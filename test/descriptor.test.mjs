@@ -281,6 +281,7 @@ ${loadFunction("hodlNormalizeOriginPath")}
 ${loadFunction("hodlParseKeyTail")}
 ${loadFunction("hodlParseKeyOrigin")}
 ${loadFunction("hodlMsigKeyParts")}
+${loadFunction("hodlMsigFieldParts")}
 ${loadFunction("hodlMsigWildcardTail")}
 ${loadFunction("hodlMsigBranchWindowError")}
 ${loadFunction("hodlMsigRowValue")}
@@ -289,6 +290,9 @@ function hodlDescriptorKeyExpressions() { return null; }
 let hodlTestBranchWindow = { start: 0, range: 2 };
 function hodlReadBranchWindow() { return hodlTestBranchWindow; }
 function setHodlTestBranchWindow(start, range) { hodlTestBranchWindow = { start, range }; }
+let hodlTestMsigRows = [];
+function setHodlTestMsigRows(rows) { hodlTestMsigRows = rows; }
+const document = { querySelectorAll(selector) { return selector === "#msig-keys .msig-key-row" ? hodlTestMsigRows : []; } };
 function hodlTText(key, vars) {
   let text = key;
   if (vars) text = text.replace(/\\{(\\w+)\\}/g, (_, n) => (vars[n] == null ? "{" + n + "}" : String(vars[n])));
@@ -296,7 +300,7 @@ function hodlTText(key, vars) {
 }
 function hodlDefaultMsigFullPath() { return "48h/0h/0h/2h"; }
 function hodlParseCustomDerivationPath(value) {
-  return { components: String(value ?? "").split("/").filter((step) => step !== "").map((step) => {
+  return { path: String(value ?? ""), components: String(value ?? "").split("/").filter((step) => step !== "").map((step) => {
     let match = step.match(/^(\\d+)([hH']?)$/);
     return match ? { index: Number(match[1]), hardened: Boolean(match[2]) } : { index: step, hardened: false };
   }) };
@@ -315,7 +319,7 @@ function hodlParseMultisigCosigner(raw) {
   if (parts.key.includes("/") || parts.key.includes("*")) throw new Error("Invalid extended key.");
   return { origin: parts.origin, key: parts.key, derivationPath: parts.derivationPath, branch: parts.branch, branches: parts.branches, bareWildcard: parts.bareWildcard, node: { depth: parts.origin ? parts.origin.path.split("/").length : hodlTestBareKeyDepth } };
 }
-export { hodlSyncMsigRowPathFromKey, hodlMsigRowValue, hodlMsigKeyParts, hodlMsigBranchWindowError, setHodlTestBranchWindow, setHodlTestBareKeyDepth };
+export { hodlSyncMsigRowPathFromKey, hodlMsigRowValue, hodlMsigKeyParts, hodlMsigBranchWindowError, setHodlTestBranchWindow, setHodlTestBareKeyDepth, setHodlTestMsigRows };
 `;
 const msigSyncPath = loadSlice("function hodlSyncMsigRowPathFromKey", "function hodlApplyMsigRowPath", msigSyncPrelude);
 const {
@@ -325,11 +329,48 @@ const {
   hodlMsigBranchWindowError: hodlMsigSyncBranchWindowError,
   setHodlTestBranchWindow: setHodlTestSyncBranchWindow,
   setHodlTestBareKeyDepth: setHodlTestSyncBareKeyDepth,
+  setHodlTestMsigRows,
 } = await import(pathToFileURL(msigSyncPath).href);
 unlinkSync(msigSyncPath);
 
+const msigApplyPrelude = `${msigSyncPrelude.replace(/export \{[^}]+\};\s*$/, "")}
+let hodlTestRederivedKey = "";
+function hodlRederiveMsigRowKey() { return hodlTestRederivedKey; }
+function setHodlTestRederivedKey(value) { hodlTestRederivedKey = value; }
+export { hodlApplyMsigRowPath, setHodlTestRederivedKey, setHodlTestBareKeyDepth };
+`;
+const msigApplyPath = loadSlice("function hodlApplyMsigRowPath", "function hodlPickMsigSessionKey", msigApplyPrelude);
+const { hodlApplyMsigRowPath, setHodlTestRederivedKey, setHodlTestBareKeyDepth: setHodlTestApplyBareKeyDepth } = await import(pathToFileURL(msigApplyPath).href);
+unlinkSync(msigApplyPath);
+
+const msigSpecPrelude = `${msigSyncPrelude.replace(/export \{[^}]+\};\s*$/, "")}
+let hodlTestSpecPath = "";
+function setHodlTestSpecPath(value) { hodlTestSpecPath = value; }
+function hodlSyncMsigRowSpec() {}
+function hodlMsigRowSpecPath() { return hodlTestSpecPath; }
+function hodlRederiveMsigRowKey() { return ""; }
+let hodlTestPathApplied = 0;
+function hodlApplyMsigRowPath() { hodlTestPathApplied += 1; }
+function hodlTestPathAppliedCount() { return hodlTestPathApplied; }
+function hodlUpdateMsigScriptDetection() {}
+function hodlCheckXpub() {}
+function hodlInvalidateMsig() {}
+function hodlSyncMsigClearButton() {}
+export { hodlApplyMsigRowSpec, setHodlTestSpecPath, hodlTestPathAppliedCount };
+`;
+const msigSpecPath = loadSlice("function hodlApplyMsigRowSpec", "function hodlDefaultMsigFullPath", msigSpecPrelude);
+const { hodlApplyMsigRowSpec, setHodlTestSpecPath, hodlTestPathAppliedCount } = await import(pathToFileURL(msigSpecPath).href);
+unlinkSync(msigSpecPath);
+
 function msigSyncRow(value) {
-  const field = (initial) => ({ value: initial ?? "", classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {} });
+  const field = (initial) => ({
+    value: initial ?? "",
+    attributes: {},
+    classList: { add() {}, remove() {}, toggle() {} },
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    getAttribute(name) { return this.attributes[name] ?? null; },
+    dispatchEvent() {},
+  });
   const row = {
     dataset: {},
     key: field(value),
@@ -755,4 +796,149 @@ test("listed-order taproot descriptor keeps multi_a() key order", () => {
   assert.match(wallet, /multi_a\(2,/);
   assert.equal(wallet.includes("sortedmulti_a"), false);
   assert.match(wallet, /\[73c5da0a\/86h\/0h\/0h\]xpubABC\/<0;1>\/\*/);
+});
+
+test("a path edit on a retained wildcard tail keeps the key and updates the origin", () => {
+  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestRederivedKey("");
+  const row = msigSyncRow(`${MSIG_SYNC_BARE}/<0;1>/*`);
+  row.fingerprint.value = "73c5da0a";
+  row.path.value = "48h/0h/1h/2h";
+  hodlApplyMsigRowPath(row, false);
+  assert.equal(row.path.getAttribute("aria-invalid"), "false");
+  assert.equal(row.dataset.msigOrigin, "48h/0h/1h/2h");
+  assert.equal(row.key.value, `${MSIG_SYNC_BARE}/<0;1>/*`);
+});
+
+test("a spec re-apply keeps a pasted key's own origin", () => {
+  const row = msigSyncRow(`${MSIG_SYNC_BARE}/0/*`);
+  row.fingerprint.value = "73c5da0a";
+  row.path.value = "48h/0h/0h/2h";
+  setHodlTestSpecPath("87h/0h/0h");
+  const applied = hodlTestPathAppliedCount();
+  hodlApplyMsigRowSpec(row);
+  assert.equal(row.path.value, "48h/0h/0h/2h", "the pasted origin path is kept");
+  assert.equal(row.key.value, `${MSIG_SYNC_BARE}/0/*`, "the key field is unchanged");
+  assert.equal(hodlTestPathAppliedCount(), applied, "the spec does not re-apply the path");
+  const empty = msigSyncRow("");
+  empty.path.value = "48h/0h/0h/2h";
+  hodlApplyMsigRowSpec(empty);
+  assert.equal(empty.path.value, "87h/0h/0h", "an empty card moves to the spec path");
+  assert.equal(hodlTestPathAppliedCount(), applied + 1, "the empty card re-applies the path once");
+});
+
+test("a session re-derivation keeps the retained wildcard tail", () => {
+  setHodlTestSyncBranchWindow(0, 2);
+  const K2 = "tpubSECONDKEY";
+  for (const tail of ["/<0;1>/*", "/0/*"]) {
+    setHodlTestRederivedKey(K2);
+    const row = msigSyncRow(`${MSIG_SYNC_BARE}${tail}`);
+    row.fingerprint.value = "73c5da0a";
+    row.path.value = "48h/0h/1h/2h";
+    hodlApplyMsigRowPath(row, false);
+    assert.equal(row.key.value, `${K2}${tail}`, tail);
+    assert.equal(row.path.getAttribute("aria-invalid"), "false", tail);
+  }
+  setHodlTestRederivedKey(K2);
+  const originRow = msigSyncRow(`[73c5da0a/48h/0h/0h/2h]${MSIG_SYNC_BARE}/<0;1>/*`);
+  originRow.fingerprint.value = "73c5da0a";
+  originRow.path.value = "48h/0h/1h/2h";
+  hodlApplyMsigRowPath(originRow, false);
+  assert.equal(originRow.key.value, K2);
+});
+
+test("a BIP45 session re-derivation keeps the cosigner step and adds one /0", () => {
+  setHodlTestSyncBranchWindow(0, 2);
+  // Each loadSlice is its own module: the depth the apply slice reads and the
+  // depth the row-value slice reads are separate closures, so set both.
+  setHodlTestSyncBareKeyDepth(1);
+  setHodlTestApplyBareKeyDepth(1);
+  try {
+    setHodlTestRederivedKey("tpubSECONDKEY");
+    const row = msigSyncRow(`${MSIG_SYNC_BARE}/0/0/*`);
+    row.fingerprint.value = "73c5da0a";
+    row.path.value = "45h";
+    hodlApplyMsigRowPath(row, false);
+    assert.equal(row.key.value, "tpubSECONDKEY/0/0/*", "the cosigner step is kept and exactly one /0 is added");
+    assert.equal(row.path.getAttribute("aria-invalid"), "false");
+    assert.equal(hodlMsigRowValue(row, true), `[73c5da0a/45h]tpubSECONDKEY/0/0/*`);
+  } finally {
+    setHodlTestSyncBareKeyDepth(4);
+    setHodlTestApplyBareKeyDepth(4);
+  }
+});
+
+test("a row whose path edit failed cannot be exported", () => {
+  setHodlTestSyncBranchWindow(0, 2);
+  const row = msigSyncRow(`${MSIG_SYNC_BARE}/<0;1>/*`);
+  row.fingerprint.value = "73c5da0a";
+  row.path.value = "48h/0h/0h/2h";
+  row.path.setAttribute("aria-invalid", "true");
+  assert.throws(() => hodlMsigRowValue(row, true));
+});
+
+test("an unhardened 45 origin round-trips through the sync and the rebuild", () => {
+  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBareKeyDepth(1);
+  try {
+    const row = msigSyncRow(`[73c5da0a/45]${MSIG_SYNC_BARE}/0/0/*`);
+    hodlSyncMsigRowPathFromKey(row);
+    assert.equal(row.key.value, `${MSIG_SYNC_BARE}/0/0/*`);
+    assert.equal(row.path.value, "45");
+    assert.equal(hodlMsigRowValue(row, true), `[73c5da0a/45]${MSIG_SYNC_BARE}/0/0/*`);
+  } finally {
+    setHodlTestSyncBareKeyDepth(4);
+  }
+});
+
+test("an originless key with fixed steps is refused by the path edit", () => {
+  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestRederivedKey("");
+  const row = msigSyncRow(`${MSIG_SYNC_BARE}/1/0/*`);
+  row.fingerprint.value = "73c5da0a";
+  row.path.value = "48h/0h/0h/2h";
+  hodlApplyMsigRowPath(row, false);
+  assert.equal(row.path.getAttribute("aria-invalid"), "true");
+});
+
+test("co-signer rows that declare different branches are refused", () => {
+  setHodlTestSyncBranchWindow(0, 2);
+  const rowA = msigSyncRow(`${MSIG_SYNC_BARE}/0/*`);
+  rowA.fingerprint.value = "73c5da0a";
+  rowA.path.value = "48h/0h/0h/2h";
+  const rowB = msigSyncRow(`${MSIG_SYNC_BARE}/1/*`);
+  rowB.fingerprint.value = "73c5da0a";
+  rowB.path.value = "48h/0h/0h/2h";
+  setHodlTestMsigRows([rowA, rowB]);
+  assert.throws(() => hodlMsigRowValue(rowA, true));
+  rowB.key.value = `${MSIG_SYNC_BARE}/0/*`;
+  assert.doesNotThrow(() => hodlMsigRowValue(rowA, true));
+  rowB.key.value = MSIG_SYNC_BARE;
+  assert.doesNotThrow(() => hodlMsigRowValue(rowA, true));
+  setHodlTestMsigRows([]);
+});
+
+test("a refused branch survives a capture and rebuild", () => {
+  setHodlTestSyncBranchWindow(0, 2);
+  const row = msigSyncRow(`[73c5da0a/48h/0h/0h/2h]${MSIG_SYNC_BARE}/5/*`);
+  const captured = hodlMsigRowValue(row, false);
+  assert.ok(captured.endsWith(`${MSIG_SYNC_BARE}/5/*`));
+  const rebuilt = msigSyncRow(captured);
+  hodlSyncMsigRowPathFromKey(rebuilt);
+  assert.equal(rebuilt.key.value, `${MSIG_SYNC_BARE}/5/*`);
+  assert.match(specText(hodlMsigSyncBranchWindowError(rebuilt, hodlMsigKeyParts(rebuilt.key.value))), /branch 5/);
+});
+
+test("an originless bare wildcard with an extra path child stays refused", () => {
+  setHodlTestSyncBranchWindow(0, 2);
+  const row = msigSyncRow(`${MSIG_SYNC_BARE}/*`);
+  row.fingerprint.value = "73c5da0a";
+  row.path.value = "48h/0h/0h/2h/1";
+  const captured = hodlMsigRowValue(row, false);
+  assert.ok(captured.endsWith(`${MSIG_SYNC_BARE}/*`), captured);
+  assert.equal(captured.includes(`${MSIG_SYNC_BARE}/1/*`), false);
+  const rebuilt = msigSyncRow(captured);
+  hodlSyncMsigRowPathFromKey(rebuilt);
+  assert.equal(rebuilt.key.value, `${MSIG_SYNC_BARE}/*`);
+  assert.match(specText(hodlMsigSyncBranchWindowError(rebuilt, hodlMsigKeyParts(rebuilt.key.value))), /no branch step/);
 });

@@ -9750,13 +9750,39 @@ var hodlWorkspace = "calc", hodlWorkspaceScrollFrame = 0;
 function hodlReadMsigXpubs() {
   return [...document.querySelectorAll("#msig-keys .msig-key-row")].map((row) => hodlMsigRowValue(row));
 }
+function hodlMsigFieldParts(row, text) {
+  let first = null;
+  try {
+    first = hodlParseCustomDerivationPath(row?.querySelector(".msig-full-path")?.value || "").components[0];
+  } catch {
+  }
+  let bip45 = Number(first?.index) === 45;
+  let originParts = hodlMsigKeyParts(text);
+  if (originParts.origin) {
+    let originFirst = originParts.origin.path.split("/")[0] || "";
+    return { parts: originParts, bip45: /^45h?$/.test(originFirst) };
+  }
+  return { parts: hodlMsigKeyParts(text, bip45), bip45 };
+}
 function hodlMsigRowValue(row, strict = false) {
   let ta = row?.querySelector("textarea"), raw = ta?.value.trim() || "";
   if (!raw) return "";
+  if (strict && row.querySelector(".msig-full-path")?.getAttribute("aria-invalid") === "true") throw new Error(hodlTText("Enter a valid BIP32 derivation path."));
   try {
+    if (strict) {
+      let tails = [...document.querySelectorAll("#msig-keys .msig-key-row")].map((other) => {
+        let otherText = other.querySelector("textarea")?.value.trim();
+        if (!otherText) return "";
+        try {
+          return hodlMsigWildcardTail(hodlMsigFieldParts(other, otherText).parts);
+        } catch {
+          return "";
+        }
+      }).filter(Boolean);
+      if (new Set(tails).size > 1) throw new Error(hodlTText("These co-signer keys end in different branches (for example /0/* and /1/*), but the form derives one shared receive/change branch below every key, so this would change the wallet. Check each key against its source; the form cannot build a wallet that mixes branches."));
+    }
     let full = hodlParseCustomDerivationPath(row.querySelector(".msig-full-path")?.value || ""),
-      bip45 = Boolean(full.components[0]?.hardened) && Number(full.components[0]?.index) === 45,
-      parts = hodlMsigKeyParts(raw, bip45);
+      { parts, bip45 } = hodlMsigFieldParts(row, raw);
     if (parts.origin) return raw;
     // The form cannot tell where fixed steps typed after a key without an
     // origin belong, so it refuses them instead of dropping them (#1518 r8).
@@ -9771,7 +9797,7 @@ function hodlMsigRowValue(row, strict = false) {
     let tail = hodlMsigWildcardTail(parts);
     // The parser strips BIP45's cosigner step 0, so the rebuilt value re-adds it, as the BIP45 compose does.
     if (tail && bip45) tail = "/0" + tail;
-    return `[${fingerprint}/${originComponents.map((component) => hodlOriginPathComponent(component.index, component.hardened)).join("/")}]${parts.key}${children.length ? "/" + children.map((component) => component.index).join("/") : ""}${tail}`;
+    return `[${fingerprint}/${originComponents.map((component) => hodlOriginPathComponent(component.index, component.hardened)).join("/")}]${parts.key}${!parts.bareWildcard && children.length ? "/" + children.map((component) => component.index).join("/") : ""}${tail}`;
   } catch (error) {
     if (strict) throw error;
     return raw;
@@ -11010,7 +11036,10 @@ function hodlApplyMsigRowSpec(row) {
   if (next && next !== pathInput.value) {
     let parsed = null;
     try {
-      parsed = ta.value.trim() ? hodlParseMultisigCosigner(ta.value) : null;
+      if (ta.value.trim()) {
+        let { parts } = hodlMsigFieldParts(row, ta.value);
+        parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key);
+      }
     } catch {
     }
     if (!parsed || hodlRederiveMsigRowKey(row, parsed, hodlParseCustomDerivationPath(next).components)) {
@@ -11183,12 +11212,7 @@ function hodlSyncMsigRowPathFromKey(row) {
     row.dataset.msigOriginDepth = String(hodlParseCustomDerivationPath(pathInput.value).components.length);
   } else {
     try {
-      let parts = hodlMsigKeyParts(ta.value), bip45 = false;
-      if (!parts.origin) {
-        let first = hodlParseCustomDerivationPath(pathInput.value).components[0];
-        bip45 = Boolean(first?.hardened) && Number(first?.index) === 45;
-        if (bip45) parts = hodlMsigKeyParts(ta.value, true);
-      }
+      let { parts, bip45 } = hodlMsigFieldParts(row, ta.value);
       let parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key);
       row.dataset.msigOriginDepth = String(parsed.node.depth);
       if (parts.origin) {
@@ -11228,12 +11252,16 @@ function hodlApplyMsigRowPath(row, renderComponents = true) {
       if (renderComponents) hodlRenderMsigPathComponents(row);
       return;
     }
-    let parsed = hodlParseMultisigCosigner(ta.value);
+    let { parts, bip45 } = hodlMsigFieldParts(row, ta.value);
+    if (!parts.origin && parts.derivationPath) throw new Error("An extended key without an origin cannot include fixed steps before the branch. Paste it with [fingerprint/path] in front, or move those steps into the derivation path field and keep only the branch (like /0/*) after the key.");
+    let parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key);
     // A session key is re-derived at the whole path, so its depth follows the
     // path; any other key keeps its depth and takes public steps after it.
     let rederived = hodlRederiveMsigRowKey(row, parsed, full.components);
     if (rederived) {
-      ta.value = rederived;
+      let tail = hodlMsigWildcardTail(parts);
+      if (tail && bip45) tail = "/0" + tail;
+      ta.value = rederived + (parts.origin ? "" : tail);
       parsed = hodlParseMultisigCosigner(rederived);
     }
     let originDepth = parsed.node.depth;
