@@ -149,6 +149,7 @@
   --text-icon-inline: 18px; /* glyphs in a line of text or a small button: lineage and Journal arrows, PSBT Editor delete */
   --footer-emoji: 21px; /* the emoji line in the page footer */
   --site-header-height: 52px; /* .header-button height plus 6px above and below */
+  --preview-strip-height: 0px; /* the preview strip inside the header; 0 in release builds */
   --site-header-pad: 16px; /* the bar's side padding; the status tag aligns to it */
   --site-min-width: 320px; /* the narrowest layout we lay out for: below this the page scrolls */
   --display: "Iowan Old Style", Palatino, Georgia, serif;
@@ -198,7 +199,7 @@
 }
 *::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover); }
 *::-webkit-scrollbar-corner { background: var(--scrollbar-track); }
-html { overflow-y: scroll; scrollbar-gutter: stable; scroll-padding-top: calc(var(--site-header-height) + 12px); }
+html { overflow-y: scroll; scrollbar-gutter: stable; scroll-padding-top: calc(calc(var(--site-header-height) + var(--preview-strip-height)) + 12px); }
 html, body { margin: 0; min-width: var(--site-min-width); background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: var(--text-base); transition: background-color .21s ease; }
 /* Flipping the theme eases the page between the two grounds rather than
    cutting. The first paint is not a transition, so the opening theme still
@@ -229,7 +230,7 @@ button:not(:disabled):active *,
 .psbted-viz-box:has(> .psbted-viz-open:active) :not(input) { color: inherit !important; }
 /* No bottom padding: the closing footer supplies the page's last band of
    space itself, so it sits flush with the bottom of the document. */
-.wrap { max-width: 1000px; margin: 0 auto; padding: calc(var(--site-header-height) + var(--space-section)) var(--gutter-page) 0; }
+.wrap { max-width: 1000px; margin: 0 auto; padding: calc(calc(var(--site-header-height) + var(--preview-strip-height)) + var(--space-section)) var(--gutter-page) 0; }
 .kicker { font-size: var(--text-label-small); letter-spacing: 0.18em; text-transform: uppercase; color: var(--accent); font-weight: 600; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-panel); padding: var(--inset-card); margin: var(--space-component) 0; }
 /* On a phone the side padding is width the content needs more than the frame
@@ -3133,7 +3134,7 @@ label.field.journal-format-control { min-width: 0; margin-top: 0; }
    privacy bar, kept in sight under the site header as one piece while the
    reader scrolls. Painted in the card surface, since content scrolls beneath. */
 .key-view-toolbar {
-  position: sticky; top: calc(var(--site-header-height) + 1px); z-index: 5;
+  position: sticky; top: calc(calc(var(--site-header-height) + var(--preview-strip-height)) + 1px); z-index: 5;
   display: grid; gap: var(--space-control);
   margin-top: var(--space-component); padding-block: var(--space-control);
   background: var(--surface);
@@ -3359,3 +3360,11 @@ details[data-ots-paths] { min-width: 0; }
 
 /* Preview build: the first-load notice covers the page even if scripts fail. */
 body:has(#preview-notice) #btc-calc, body:has(#preview-notice) #beta-disclaimer { visibility: hidden; }
+
+/* Preview build: the strip inside the header adds to the height the page clears. */
+:root:has(#preview-banner) { --preview-strip-height: 40px; }
+@media (max-width: 560px) {
+  :root:has(#preview-banner) { --preview-strip-height: 62px; }
+}
+/* The strip sits inside the fixed header, so it never scrolls away. */
+#preview-banner.preview-strip { margin: 0; padding: calc(4px + 0.75em) var(--site-header-pad) 4px; max-width: none; font-size: var(--text-control-small); line-height: 1.35; border-radius: 0; text-align: center; }

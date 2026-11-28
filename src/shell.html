@@ -1,9 +1,6 @@
 <!-- Application shell markup. Single source of truth for the page body:
      injected into index.html via the SHELL build token and assigned to
      #btc-calc by app.js at boot, so first paint and live UI can never drift. -->
-<!-- preview -->
-<p class="edge-note is-private no-print" id="preview-banner" role="note">Preview build: test seeds only. Never enter a real seed or key, or fund anything made here.</p>
-<!-- /preview -->
   <div class="site-header no-print">
     <div class="site-header-inner">
       <span class="site-logo" aria-hidden="true"></span>
@@ -14,6 +11,9 @@
         <button type="button" class="btn red header-button end-session-button" id="end-session" aria-label="End Session: wipe this page and close the tab" title="End Session"><svg class="end-session-mark" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></button>
       </div>
     </div>
+    <!-- preview -->
+    <p class="edge-note is-private preview-strip" id="preview-banner" role="note">Preview build: test seeds only. Never enter a real seed or key, or fund anything made here.</p>
+    <!-- /preview -->
   </div>
   <div class="wrap">
     <div class="beta-warning no-print" id="beta-warning" role="alert">

@@ -16,7 +16,26 @@ const watchForRemoval = (node, callback) => {
 
 const isHidden = (element) => element?.hidden === true || element?.hasAttribute?.("hidden") === true;
 
-export function initPreviewGate({ doc, storage, whenRemoved = watchForRemoval }) {
+const defaultObserve = (node, callback) => {
+  if (typeof ResizeObserver !== "function") return;
+  const observer = new ResizeObserver(callback);
+  observer.observe(node);
+};
+
+export function syncPreviewStrip({ doc, observe = defaultObserve } = {}) {
+  const strip = doc?.getElementById?.("preview-banner");
+  if (!strip) return;
+  const root = doc.documentElement;
+  if (!root?.style) return;
+  const apply = () => {
+    root.style.setProperty("--preview-strip-height", `${strip.offsetHeight}px`);
+  };
+  apply();
+  observe(strip, apply);
+}
+
+export function initPreviewGate({ doc, storage, whenRemoved = watchForRemoval, observe }) {
+  syncPreviewStrip({ doc, observe });
   const notice = doc.getElementById("preview-notice");
   if (!notice) return;
   const btcCalc = doc.getElementById("btc-calc");

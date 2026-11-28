@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyPreviewBlocks } from "../scripts/preview-blocks.mjs";
 import { checkPreviewWarning } from "../scripts/preview-warning-check.mjs";
-import { initPreviewGate, PREVIEW_ACK_KEY } from "../src/js/preview-gate.js";
+import { initPreviewGate, PREVIEW_ACK_KEY, syncPreviewStrip } from "../src/js/preview-gate.js";
 import { clearSavedPreferences } from "../src/js/end-session.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -29,6 +29,19 @@ const stationBlock = (html, id) => {
   const start = html.lastIndexOf("<", at);
   const end = html.indexOf("</section>", at);
   return end === -1 ? "" : html.slice(start, end + "</section>".length);
+};
+
+const bannerPlacement = (shell) => {
+  const headerAt = shell.indexOf('<div class="site-header no-print">');
+  const bannerAt = shell.indexOf('id="preview-banner"');
+  if (headerAt === -1 || bannerAt === -1) return null;
+  const between = shell.slice(headerAt, bannerAt);
+  return {
+    headerAt,
+    bannerAt,
+    between,
+    divBalance: (between.match(/<div\b/g) || []).length - (between.match(/<\/div>/g) || []).length,
+  };
 };
 
 // Synthetic pages for checkPreviewWarning: no build run, so a failure names
@@ -91,6 +104,13 @@ test("checkPreviewWarning refuses a preview build missing a listed station", () 
   const html = previewPage().replace(stationSection("seedqr-check", 1), "");
   assert.ok(!html.includes('id="seedqr-check"'), "fixture: the station must be gone");
   assert.throws(() => checkPreviewWarning(html, true), /Preview build is missing station id="seedqr-check"/);
+});
+
+test("checkPreviewWarning finds a station's line past a nested section", () => {
+  const nested = `<section id="seedxor-card">\n<section id="seedxor-inner"><p>inner</p></section>\n<p>${STATION_LINE}</p>\n</section>`;
+  const html = previewPage().replace(stationSection("seedxor-card", 1), nested);
+  assert.ok(html.includes('id="seedxor-inner"'), "fixture: the nested section must be present");
+  assert.doesNotThrow(() => checkPreviewWarning(html, true));
 });
 
 test("checkPreviewWarning refuses release HTML that leaks any preview text or markup", () => {
@@ -349,4 +369,178 @@ test("the notice is in the HTML before the browser-check script", () => {
   assert.notEqual(noticeAt, -1, "the preview notice is missing");
   assert.notEqual(scriptAt, -1, "the browser-check script marker is missing");
   assert.ok(noticeAt < scriptAt, "the preview notice must appear before the browser-check script");
+});
+
+test("the fixed note sits inside the site header, not above it or in the page wrap", () => {
+  const shell = applyPreviewBlocks(read("src/shell.html"), true);
+  const placement = bannerPlacement(shell);
+  assert.ok(placement, "the site header or the fixed note is missing");
+  const { headerAt, bannerAt, between, divBalance } = placement;
+  assert.ok(bannerAt > headerAt, "the fixed note must be inside the site header");
+  assert.ok(between.includes('class="site-header-inner"'), "the fixed note must be inside the header's inner block");
+  assert.ok(!between.includes('class="wrap"'), "the fixed note must not be inside the page wrap");
+  assert.ok(divBalance >= 1, `the fixed note must be inside the header's div (balance ${divBalance})`);
+  const wrapAt = shell.indexOf('<div class="wrap">');
+  assert.notEqual(wrapAt, -1, "the page wrap is missing");
+  assert.ok(bannerAt < wrapAt, "the fixed note must come before the page wrap");
+});
+
+test("the placement guard fails when the fixed note is moved below the header", () => {
+  const shell = applyPreviewBlocks(read("src/shell.html"), true);
+  const bannerAt = shell.indexOf('id="preview-banner"');
+  assert.notEqual(bannerAt, -1, "the fixed note is missing");
+  const bannerStart = shell.lastIndexOf("<", bannerAt);
+  const bannerEnd = shell.indexOf("</p>", bannerAt) + "</p>".length;
+  assert.ok(bannerStart !== -1 && bannerEnd > bannerAt, "the fixed note block is not a <p>");
+  const banner = shell.slice(bannerStart, bannerEnd);
+  const withoutBanner = shell.slice(0, bannerStart) + shell.slice(bannerEnd);
+  const headerAt = withoutBanner.indexOf('<div class="site-header no-print">');
+  assert.notEqual(headerAt, -1, "the site header is missing");
+  let depth = 0;
+  let cursor = headerAt;
+  let headerEnd = -1;
+  while (cursor < withoutBanner.length) {
+    const open = withoutBanner.indexOf("<div", cursor);
+    const close = withoutBanner.indexOf("</div>", cursor);
+    if (close === -1) break;
+    if (open !== -1 && open < close) {
+      depth += 1;
+      cursor = open + "<div".length;
+    } else {
+      depth -= 1;
+      cursor = close + "</div>".length;
+      if (depth === 0) { headerEnd = cursor; break; }
+    }
+  }
+  assert.notEqual(headerEnd, -1, "the site header has no closing </div>");
+  const moved = withoutBanner.slice(0, headerEnd) + banner + withoutBanner.slice(headerEnd);
+  const placement = bannerPlacement(moved);
+  assert.ok(placement, "the synthetic page lost the header or the note");
+  assert.ok(placement.divBalance < 1, `the guard must fail when the note is below the header (balance ${placement.divBalance})`);
+});
+
+test("the stylesheet offsets the page by the preview strip and falls back when it cannot measure", () => {
+  const css = read("src/css/styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(css, /\.wrap\s*\{[^}]*--preview-strip-height[^}]*\}/, "the .wrap padding must clear the preview strip");
+  assert.match(css, /html\s*\{[^}]*--preview-strip-height[^}]*\}/, "the html scroll padding must clear the preview strip");
+  assert.match(css, /:root:has\(#preview-banner\)\s*\{\s*--preview-strip-height:/, "the preview strip needs a CSS fallback height");
+});
+
+const topPaddingPx = (padding, emPx) => {
+  const parts = [];
+  let depth = 0;
+  let current = "";
+  for (const char of padding.trim()) {
+    if (char === "(") depth += 1;
+    if (char === ")") depth -= 1;
+    if (/\s/.test(char) && depth === 0) {
+      if (current) { parts.push(current); current = ""; }
+    } else {
+      current += char;
+    }
+  }
+  if (current) parts.push(current);
+  const top = parts[0] ?? "";
+  const px = (value) => {
+    const match = value.match(/^(-?\d*\.?\d+)px$/);
+    return match ? Number(match[1]) : null;
+  };
+  const em = (value) => {
+    const match = value.match(/^(-?\d*\.?\d+)em$/);
+    return match ? Number(match[1]) * emPx : null;
+  };
+  const calc = top.match(/^calc\(\s*(.+?)\s*\+\s*(.+?)\s*\)$/);
+  if (calc) {
+    const a = px(calc[1]) ?? em(calc[1]);
+    const b = px(calc[2]) ?? em(calc[2]);
+    return a === null || b === null ? null : a + b;
+  }
+  return px(top) ?? em(top);
+};
+
+test("the preview strip's top padding clears the hanging ONLINE tag", () => {
+  const css = read("src/css/styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = css.match(/#preview-banner\.preview-strip\s*\{([^}]*)\}/)?.[1] ?? "";
+  const padding = rule.match(/padding:\s*([^;]+);/)?.[1] ?? "";
+  assert.ok(padding, "the preview strip padding is missing");
+  const emPx = Math.min(13, ...[...css.matchAll(/--text-control-small:\s*(\d+(?:\.\d+)?)px/g)].map((match) => Number(match[1])));
+  const top = topPaddingPx(padding, emPx);
+  assert.ok(top !== null, `the preview strip top padding is not a px/em length: ${padding}`);
+  assert.ok(top >= 12, `the preview strip top padding must clear the ONLINE tag (${top}px < 12px)`);
+});
+
+test("the preview strip padding parser rejects a top padding that does not clear the tag", () => {
+  assert.equal(topPaddingPx("calc(4px + 0.75em)", 13), 13.75);
+  assert.equal(topPaddingPx("6px", 13), 6);
+  assert.equal(topPaddingPx("0.5em", 13), 6.5);
+  assert.ok(topPaddingPx("calc(4px + 0.75em)", 13) >= 12);
+  assert.ok(topPaddingPx("6px", 13) < 12);
+  assert.ok(topPaddingPx("0.5em", 13) < 12);
+});
+
+test("the no-script preview strip fallbacks clear the taller strip", () => {
+  const css = read("src/css/styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const heights = [...css.matchAll(/:root:has\(#preview-banner\)\s*\{\s*--preview-strip-height:\s*(\d+)px;/g)].map((match) => Number(match[1]));
+  assert.ok(heights.includes(40), "the base fallback must clear the taller strip");
+  assert.ok(heights.includes(62), "the wide fallback must clear the taller strip");
+});
+
+const fakeStripDoc = ({ height = 44, banner = true } = {}) => {
+  const properties = new Map();
+  const strip = banner ? { offsetHeight: height } : null;
+  const doc = {
+    _strip: strip,
+    getElementById: (id) => (id === "preview-banner" ? strip : null),
+    documentElement: { style: { setProperty: (name, value) => properties.set(name, value) } },
+  };
+  return { doc, properties, strip };
+};
+
+test("syncPreviewStrip sets the strip height and updates it when the strip resizes", () => {
+  const { doc, properties, strip } = fakeStripDoc({ height: 44 });
+  let observed;
+  const observe = (node, callback) => { observed = { node, callback }; };
+  syncPreviewStrip({ doc, observe });
+  assert.equal(properties.get("--preview-strip-height"), "44px");
+  assert.equal(observed.node, strip);
+  strip.offsetHeight = 52;
+  observed.callback();
+  assert.equal(properties.get("--preview-strip-height"), "52px");
+});
+
+test("syncPreviewStrip does nothing without a banner", () => {
+  const { doc, properties } = fakeStripDoc({ banner: false });
+  syncPreviewStrip({ doc, observe: () => { throw new Error("must not observe"); } });
+  assert.equal(properties.size, 0);
+});
+
+test("syncPreviewStrip does not throw when there is no ResizeObserver", () => {
+  const { doc, properties } = fakeStripDoc({ height: 44 });
+  const original = globalThis.ResizeObserver;
+  delete globalThis.ResizeObserver;
+  try {
+    assert.doesNotThrow(() => syncPreviewStrip({ doc }));
+    assert.equal(properties.get("--preview-strip-height"), "44px");
+  } finally {
+    if (original) globalThis.ResizeObserver = original;
+  }
+});
+
+test("initPreviewGate measures the preview strip before the notice logic", () => {
+  const { doc, properties } = fakeStripDoc({ height: 44 });
+  let observed = false;
+  initPreviewGate({ doc, storage: () => fakeStorage(), observe: () => { observed = true; } });
+  assert.equal(properties.get("--preview-strip-height"), "44px");
+  assert.equal(observed, true);
+});
+
+test("initPreviewGate measures the preview strip even when the notice was already acknowledged", () => {
+  const { doc, properties } = fakeStripDoc({ height: 44 });
+  const notice = new FakeElement("preview-notice");
+  const btcCalc = new FakeElement("btc-calc");
+  doc.elements = new Map([["preview-notice", notice], ["btc-calc", btcCalc]]);
+  doc.getElementById = (id) => (id === "preview-banner" ? doc._strip : doc.elements.get(id) ?? null);
+  initPreviewGate({ doc, storage: () => fakeStorage({ [PREVIEW_ACK_KEY]: "1" }), observe: () => {} });
+  assert.equal(properties.get("--preview-strip-height"), "44px");
+  assert.equal(notice.removed, true);
 });
