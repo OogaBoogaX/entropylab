@@ -570,7 +570,14 @@ export function musig2PsbtEvidence(doc) {
   const budget = { aggregated: 0 };
   const inputs = Array.isArray(doc.inputs) ? doc.inputs : [];
   const outputs = Array.isArray(doc.outputs) ? doc.outputs : [];
-  for (const [index, input] of inputs.entries()) records.push(...inputEvidence(index, input, budget));
-  for (const [index, output] of outputs.entries()) records.push(...outputEvidence(index, output, doc, budget));
+  // One record per participant field: the aggregation budget bounds the work,
+  // not the number of records, so they are pushed one at a time rather than
+  // spread into a single argument list.
+  for (const [index, input] of inputs.entries()) {
+    for (const record of inputEvidence(index, input, budget)) records.push(record);
+  }
+  for (const [index, output] of outputs.entries()) {
+    for (const record of outputEvidence(index, output, doc, budget)) records.push(record);
+  }
   return records;
 }

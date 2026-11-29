@@ -5,24 +5,32 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { comparePsbtDocs } from "../src/js/psbt-diff.js";
 import { musig2PsbtEvidence } from "../src/js/musig2-verify.js";
+import { parseEnvelopes } from "../src/js/inscription.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const allowlist = JSON.parse(readFileSync(join(root, "test/fixtures/spread-allowlist.json"), "utf8"));
 
-// A spread into a call, or a `.apply` whose receiver is a builtin: the shapes
-// that can exceed an engine's argument limit. `[^;]*?[(,]` steps over nested
-// calls before the spread, so `concat(varint(BigInt(n + 1)), ...parts)` counts.
-const SITE = /\b(?:replaceChildren|append|prepend|push|unshift|splice|concat|max|min|fromCharCode|fromCodePoint)\((?:[^;]*?[(,]\s*)?\.\.\.[A-Za-z_$(]|\.apply\(\s*(?:null|undefined|String|Math|this)\s*,/;
+// A spread into a call's argument list for any callee, or a `.apply` whose
+// receiver is a builtin: the shapes that can exceed an engine's argument
+// limit. It steps over nested calls in earlier arguments, so
+// `concat(varint(BigInt(n + 1)), ...parts)` counts, and it does not match a
+// rest parameter or a spread inside an array/object literal.
+const SITE = /(?<!function\s+)(?<![\w$])(?!(?:function|if|for|while|switch|catch|return|typeof|new|await)\b)[A-Za-z_$][\w$]*\s*\(\s*(?:(?:[^;()\[\]{}]|\((?:[^;()]|\([^;()]*\))*\))*?,\s*)?\.\.\.[A-Za-z_$(]|\.apply\(\s*(?:null|undefined|String|Math|this)\s*,/g;
 
-// One site per raw source line, no masking: a quote, backtick or regex
-// anywhere earlier on the line cannot swallow the site after it.
+// Comment-only lines are blanked (line numbering kept) so a commented-out
+// call is not a site, then the whole file is scanned so a call wrapped across
+// lines is seen.
+const COMMENT_ONLY = /^\s*(?:\/\/|\/\*|\*)/;
 function findSites(source, file) {
+  const text = source.split("\n").map((line) => (COMMENT_ONLY.test(line) ? "" : line)).join("\n");
+  const lines = text.split("\n");
   const sites = [];
-  const lines = source.split("\n");
-  for (let index = 0; index < lines.length; index++) {
-    const code = lines[index].trim();
-    if (code.startsWith("//") || code.startsWith("/*") || code.startsWith("*")) continue;
-    if (SITE.test(lines[index])) sites.push({ file, line: index + 1, code });
+  const seenLines = new Set();
+  for (const match of text.matchAll(SITE)) {
+    const line = text.slice(0, match.index).split("\n").length;
+    if (seenLines.has(line)) continue;
+    seenLines.add(line);
+    sites.push({ file, line, code: lines[line - 1].trim() });
   }
   return sites;
 }
@@ -34,23 +42,34 @@ test("the scanner finds every spread-into-call shape and no non-site", () => {
     "el.replaceChildren(...rows.map((r) => r))",
     "concat(header, ...parts)",
     "String.fromCharCode.apply(null, bytes)",
-    "`${parts.push(...more)}`",
-    "const header = concat(varint(BigInt(n + 1)), ...columns.map((column) => varint(column.type)));",
+    "x.push (...items)",
+    "return sha256(concatBytes(tagHash, tagHash, ...chunks));",
+    "const header = concat(varint(BigInt(n + 1)), ...columns.map((c) => varint(c.type)));",
+    "rows.push(\n  ...items.map(toRow),\n);",
+    "fn(\n  a,\n  ...rest\n)",
   ];
   const nonSites = [
     "[...a]",
     "{ ...o }",
     "function f(...args) {}",
+    "export function taggedHash(tag, ...chunks) {",
     "new Set([...a, ...b])",
-    "const x = [...list].sort();",
+    "hardenedPath([BIP85_PURPOSE, app, ...rest])",
+    'make("input", { id: "x", ...fieldAttributes("y") })',
+    "new Uint8Array([0x02, padded.length, ...padded])",
+    "normalizeEntry({ ...previous, ...fields, id: previous.id })",
     "// x.push(...y)",
   ];
   for (const line of sites) assert.equal(findSites(line, "sample.js").length, 1, line);
   for (const line of nonSites) assert.deepEqual(findSites(line, "sample.js"), [], line);
-  // A regex at statement position after `)` used to be lexed as a division, so
-  // the quote inside it opened a phantom string that blanked the rest of the
-  // file up to the next quote, hiding every site in between (wallet-export.js).
-  assert.equal(findSites("if (ok) /['\"]/.test(s);\nout.push(...items);", "sample.js").length, 1);
+});
+
+test("the scanner counts multiple spreads on one line once", () => {
+  const sites = findSites(
+    "const min = Math.min(...frac), max = Math.max(...frac);\nMath.max(...counts.values());",
+    "sample.js",
+  );
+  assert.deepEqual(sites.map((site) => site.line), [1, 2]);
 });
 
 test("spread-into-call sites are bounded or fixed", () => {
@@ -63,14 +82,18 @@ test("spread-into-call sites are bounded or fixed", () => {
     sites.push(...findSites(source, file));
   }
   const unmatched = [];
-  const used = new Set();
+  const used = new Map(allowlist.map((entry) => [entry, []]));
   for (const site of sites) {
     const matches = allowlist.filter((entry) => entry.file === site.file && site.code.includes(entry.contains));
     if (matches.length !== 1) unmatched.push({ site, matches: matches.length });
-    else used.add(matches[0]);
+    else used.get(matches[0]).push(site);
   }
   assert.deepEqual(unmatched, [], `unmatched spread sites:\n${unmatched.map(({ site, matches }) => `${site.file}:${site.line} (${matches} allowlist matches) ${site.code}`).join("\n")}`);
-  const stale = allowlist.filter((entry) => !used.has(entry));
+  // One entry per site: an entry whose substring also covers a second, new
+  // site would let that site through silently.
+  const ambiguous = allowlist.filter((entry) => used.get(entry).length > 1);
+  assert.deepEqual(ambiguous, [], `allowlist entries matching more than one site:\n${ambiguous.map((entry) => `${entry.file}: ${entry.contains}`).join("\n")}`);
+  const stale = allowlist.filter((entry) => used.get(entry).length === 0);
   assert.deepEqual(stale, [], `stale allowlist entries:\n${stale.map((entry) => `${entry.file}: ${entry.contains}`).join("\n")}`);
 });
 
@@ -89,8 +112,31 @@ test("psbt-diff compares a 200,000-pair global map without spreading it into one
 
 test("musig2-verify maps a nested 200,000-pair collection without spreading it into one call", () => {
   const pairs = Array.from({ length: 200000 }, () => ({ key: "ff", value: "00" }));
-  const doc = { inputs: [{ nested: [pairs] }], outputs: [] };
+  // The pairs sit two containers deep, so mapPairs' recursive `pairs.push`
+  // path (not just its leaf collect) runs on 200,000 items.
+  const doc = { inputs: [{ nested: [{ deeper: [pairs] }] }], outputs: [] };
   assert.deepEqual(musig2PsbtEvidence(doc), []);
+});
+
+test("musig2-verify records 200,000 participant fields without spreading them into one call", () => {
+  // One record per PSBT_IN_MUSIG2_PARTICIPANT_PUBKEYS field: the aggregation
+  // budget does not bound the number of records, so the push must not spread.
+  const fields = Array.from({ length: 200000 }, (_, index) => ({
+    key: `1a${index.toString(16).padStart(4, "0")}`,
+    value: "00".repeat(33),
+  }));
+  const records = musig2PsbtEvidence({ inputs: [fields], outputs: [] });
+  assert.equal(records.length, 200000);
+});
+
+test("inscription parses a 200,000-chunk body without spreading it into one call", () => {
+  const script = [0x00, 0x63, 0x03, 0x6f, 0x72, 0x64, 0x00];
+  for (let i = 0; i < 200000; i++) script.push(0x01, 0x00);
+  script.push(0x68);
+  const { envelopes, error } = parseEnvelopes(Uint8Array.from(script));
+  assert.equal(error, null);
+  assert.equal(envelopes.length, 1);
+  assert.equal(envelopes[0].bodyBytes, 200000);
 });
 
 test("sqlite-reader overflow concat is covered by the spread scan", () => {

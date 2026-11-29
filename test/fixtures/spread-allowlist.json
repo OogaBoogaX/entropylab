@@ -1,17 +1,5 @@
 [
   {
-    "file": "src/js/payjoin-check.js",
-    "contains": "problems.push(extra ? { code, ...extra } : { code })"
-  },
-  {
-    "file": "src/js/psbt-signer-audit.js",
-    "contains": "findings.push(finding(\"CHANGE_VERIFIED\", \"info\", \"output\", index, null, { index, scriptPubKey, fingerprint, ...foreignEvidence }))"
-  },
-  {
-    "file": "src/js/slip39.js",
-    "contains": "findings.push({ kind, ...(set ? { set } : {}), a: label(x), b: label(y)"
-  },
-  {
     "file": "src/js/app.js",
     "contains": "hodlExtendedKeyPrefixTable.push(...hodlMultisigKeyVersions)",
     "reason": "hodlMultisigKeyVersions is a module-level literal of 8 SLIP-132 multisig version bytes."
@@ -30,11 +18,6 @@
     "file": "src/js/app.js",
     "contains": "privateFields.push(...hodlSeedRecoveryFields(wallet))",
     "reason": "hodlSeedRecoveryFields returns at most 5 fixed recovery fields."
-  },
-  {
-    "file": "src/js/app.js",
-    "contains": "...account.walletDescriptor ? [",
-    "reason": "The spread is a conditional one-element array holding the wallet descriptor."
   },
   {
     "file": "src/js/app.js",
@@ -82,6 +65,11 @@
     "reason": "Options come from the app's own fixed select markup; the largest is the 2048-word BIP39 list."
   },
   {
+    "file": "src/js/hashes.js",
+    "contains": "concatBytes(...messages)",
+    "reason": "hmacSha512's message chunks: every caller passes one buffer (see the comment above concatBytes), and the WASM boundary takes a single buffer."
+  },
+  {
     "file": "src/js/journal.js",
     "contains": "pages.splice(insertion, replaceCurrent ? 1 : 0, ...mapped)",
     "reason": "The page-count guard immediately above bounds mapped.length by NOTEBOOK_MAX_PAGES."
@@ -103,18 +91,18 @@
   },
   {
     "file": "src/js/musig2-verify.js",
-    "contains": "records.push(...inputEvidence(index, input, budget))",
-    "reason": "BIP-373 participant budget: MAX_PARTICIPANTS_PER_DOCUMENT (1000) caps the records."
-  },
-  {
-    "file": "src/js/musig2-verify.js",
-    "contains": "records.push(...outputEvidence(index, output, doc, budget))",
-    "reason": "Same shared BIP-373 participant budget (MAX_PARTICIPANTS_PER_DOCUMENT = 1000)."
+    "contains": "taggedHash(\"KeyAgg list\", ...pubkeys.map((pubkey) => pubkey.slice()))",
+    "reason": "keyAgg's only in-module caller is crossCheckKeyAgg, reached from evidenceRecord with keys capped at MAX_PARTICIPANTS_PER_FIELD (100)."
   },
   {
     "file": "src/js/passphrase-vault.js",
     "contains": "String.fromCodePoint(...this.#points.subarray(i, Math.min(i + 4096, this.#length)))",
     "reason": "The loop explicitly chunks at 4096 code points per call."
+  },
+  {
+    "file": "src/js/psbt-bitbox.js",
+    "contains": "sha256(concatBytes(tagHash, tagHash, ...chunks))",
+    "reason": "taggedHash's message chunks: every caller passes a fixed, small number of chunks."
   },
   {
     "file": "src/js/qr-psbt-scan.js",
@@ -225,5 +213,10 @@
     "file": "src/js/wallet-export.js",
     "contains": "records.push(...descriptorUnitRecords(unit, deps, creationTime))",
     "reason": "The writer's fixed per-unit record set (descriptor, wallet descriptor, per-key cache, <= ~20 keys)."
+  },
+  {
+    "file": "src/js/wasm-stack-scrub.js",
+    "contains": "value(...args)",
+    "reason": "forwards its own arguments; the caller's argument count is the bound."
   }
 ]

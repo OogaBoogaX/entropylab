@@ -28,6 +28,18 @@ function concatBytes(...parts) {
   return out;
 }
 
+// The array form: a paste can carry an unbounded number of UR fragments, so
+// they are never spread into one call's argument list.
+function concatBytesList(parts) {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
 function eq(a, b) {
   if (!a || !b || a.length !== b.length) return false;
   let different = 0;
@@ -278,7 +290,7 @@ function hodlUrReassemble(raw, emptyMessage, acceptType) {
         throw new Error("UR fragment metadata do not match.");
       }
     }
-    const message = concatBytes(...ordered.map((part) => part.part.data)).slice(0, standard.messageLen);
+    const message = concatBytesList(ordered.map((part) => part.part.data)).slice(0, standard.messageLen);
     if (crc32Number(message) !== standard.checksum) {
       throw new Error("UR message checksum failed: the reassembled message is not the one the fragments belong to.");
     }
@@ -290,7 +302,7 @@ function hodlUrReassemble(raw, emptyMessage, acceptType) {
   // reassembly of same-length fragments spliced across payloads cannot be
   // refused here — the result says so instead of implying verification
   // (audit L2).
-  return { type, message: concatBytes(...ordered.map((part) => part.payload)), parts: count, wholeMessageVerified: false };
+  return { type, message: concatBytesList(ordered.map((part) => part.payload)), parts: count, wholeMessageVerified: false };
 }
 
 export function hodlUrDecodePsbt(raw) {
