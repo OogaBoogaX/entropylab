@@ -11051,10 +11051,14 @@ function hodlApplyMsigRowSpec(row) {
   // Read the retained tail under the SOURCE spec before the spec sync can
   // touch the path field: a BIP45 tail carries a cosigner step the
   // destination spec may not expect (#1518 r12).
-  let parsed = null, tail = "";
+  let parsed = null, tail = "", fixedSteps = false;
   try {
     if (ta.value.trim()) {
       let { parts } = hodlMsigFieldParts(row, ta.value);
+      // Fixed steps typed after a key without an origin have no field of
+      // their own; the validator refuses them, so a spec switch must not
+      // re-derive or rewrite the key text and drop them (#1518 r13).
+      fixedSteps = !parts.origin && Boolean(parts.derivationPath);
       parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key);
       tail = parts.bareWildcard === true ? "" : hodlMsigWildcardTail(parts);
     }
@@ -11064,7 +11068,7 @@ function hodlApplyMsigRowSpec(row) {
   let next = hodlMsigRowSpecPath(row);
   if (next && next !== pathInput.value) {
     let rederived = "";
-    if (parsed) {
+    if (parsed && !fixedSteps) {
       let components = hodlParseCustomDerivationPath(next).components;
       rederived = hodlRederiveMsigRowKey(row, parsed, components);
       if (rederived && tail) {
@@ -11074,7 +11078,7 @@ function hodlApplyMsigRowSpec(row) {
         ta.value = `${rederived}${Number(components[0]?.index) === 45 ? "/0" : ""}${tail}`;
       }
     }
-    if (!parsed || rederived) {
+    if (!fixedSteps && (!parsed || rederived)) {
       pathInput.value = next;
       hodlApplyMsigRowPath(row);
     }
@@ -11284,16 +11288,20 @@ function hodlApplyMsigRowPath(row, renderComponents = true) {
       if (renderComponents) hodlRenderMsigPathComponents(row);
       return;
     }
-    let { parts, bip45 } = hodlMsigFieldParts(row, ta.value);
+    let { parts } = hodlMsigFieldParts(row, ta.value);
     if (!parts.origin && parts.derivationPath) throw new Error("An extended key without an origin cannot include fixed steps before the branch. Paste it with [fingerprint/path] in front, or move those steps into the derivation path field and keep only the branch (like /0/*) after the key.");
     let parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key);
     // A session key is re-derived at the whole path, so its depth follows the
     // path; any other key keeps its depth and takes public steps after it.
     let rederived = hodlRederiveMsigRowKey(row, parsed, full.components);
     if (rederived) {
+      // The origin now lives in the fingerprint/path fields, so the key text
+      // is originless: keep the declared tail and spell the BIP45 cosigner
+      // step for the row's NEW path, exactly as the originless case does
+      // (#1518 r13).
       let tail = hodlMsigWildcardTail(parts);
-      if (tail && bip45) tail = "/0" + tail;
-      ta.value = rederived + (parts.origin ? "" : tail);
+      if (tail && Number(full.components[0]?.index) === 45) tail = "/0" + tail;
+      ta.value = rederived + tail;
       parsed = hodlParseMultisigCosigner(rederived);
     }
     let originDepth = parsed.node.depth;

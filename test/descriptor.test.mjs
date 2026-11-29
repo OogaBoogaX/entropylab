@@ -854,6 +854,23 @@ test("a spec switch re-reads the retained tail under the source spec", () => {
   }
 });
 
+test("a spec switch leaves an originless key with fixed steps untouched", () => {
+  setHodlTestSpecRederivedKey("tpubSECONDKEY");
+  try {
+    const row = msigSyncRow(`${MSIG_SYNC_BARE}/1/0/*`);
+    row.fingerprint.value = "73c5da0a";
+    row.path.value = "48h/0h/0h/2h";
+    setHodlTestSpecPath("87h/0h/0h");
+    const applied = hodlTestPathAppliedCount();
+    hodlApplyMsigRowSpec(row);
+    assert.equal(row.key.value, `${MSIG_SYNC_BARE}/1/0/*`, "the fixed step is not dropped");
+    assert.equal(row.path.value, "48h/0h/0h/2h", "the path is left alone");
+    assert.equal(hodlTestPathAppliedCount(), applied, "the path is not re-applied");
+  } finally {
+    setHodlTestSpecRederivedKey("");
+  }
+});
+
 test("a session re-derivation keeps the retained wildcard tail", () => {
   setHodlTestSyncBranchWindow(0, 2);
   const K2 = "tpubSECONDKEY";
@@ -867,11 +884,30 @@ test("a session re-derivation keeps the retained wildcard tail", () => {
     assert.equal(row.path.getAttribute("aria-invalid"), "false", tail);
   }
   setHodlTestRederivedKey(K2);
-  const originRow = msigSyncRow(`[73c5da0a/48h/0h/0h/2h]${MSIG_SYNC_BARE}/<0;1>/*`);
-  originRow.fingerprint.value = "73c5da0a";
-  originRow.path.value = "48h/0h/1h/2h";
-  hodlApplyMsigRowPath(originRow, false);
-  assert.equal(originRow.key.value, K2);
+  for (const tail of ["/<0;1>/*", "/0/*"]) {
+    const originRow = msigSyncRow(`[73c5da0a/48h/0h/0h/2h]${MSIG_SYNC_BARE}${tail}`);
+    originRow.fingerprint.value = "73c5da0a";
+    originRow.path.value = "48h/0h/1h/2h";
+    hodlApplyMsigRowPath(originRow, false);
+    assert.equal(originRow.key.value, `${K2}${tail}`, `origin-bearing ${tail}`);
+    assert.equal(originRow.path.getAttribute("aria-invalid"), "false", tail);
+  }
+});
+
+test("a BIP45 session re-derivation on an origin-bearing row keeps the cosigner step", () => {
+  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestApplyBareKeyDepth(1);
+  try {
+    setHodlTestRederivedKey("tpubSECONDKEY");
+    const row = msigSyncRow(`[73c5da0a/45h]${MSIG_SYNC_BARE}/0/0/*`);
+    row.fingerprint.value = "73c5da0a";
+    row.path.value = "45h";
+    hodlApplyMsigRowPath(row, false);
+    assert.equal(row.key.value, "tpubSECONDKEY/0/0/*", "the cosigner step is kept and exactly one /0 is added");
+    assert.equal(row.path.getAttribute("aria-invalid"), "false");
+  } finally {
+    setHodlTestApplyBareKeyDepth(4);
+  }
 });
 
 test("a BIP45 session re-derivation keeps the cosigner step and adds one /0", () => {
