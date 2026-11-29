@@ -23828,7 +23828,6 @@ function hodlInitWorkspace() {
   hodlInitPsbtToolTabs();
   // The station switcher ships in release builds since 2026-10-28.
   hodlInitPrivacyToolTabs();
-  if (__ENTROPYLAB_PREVIEW__) initPreviewGate({ doc: document, storage: () => window.sessionStorage });
   if (typeof hodlInitBip47 === "function") hodlInitBip47();
   hodlInitJournalToolTabs();
   hodlInitJournalNotebook();
