@@ -30,6 +30,7 @@ import { HDKey as ScureHDKey } from "@scure/bip32";
 import { HDKey } from "../src/js/hdkey.js";
 import { slip39Wordlist } from "../src/js/slip39-wordlist.js";
 import {
+  checkAllSlip39Shares,
   combineSlip39,
   compareSlip39Randomness,
   parseSlip39Share,
@@ -467,3 +468,42 @@ test("the randomness test compares two official 2-of-3 sets and finds nothing", 
   assert.deepEqual(outcome.findings, []);
   assert.deepEqual(outcome.checked, { a: { values: 1, bytes: 12 }, b: { values: 1, bytes: 28 } });
 });
+
+// ── Every share of a backup ───────────────────────────────────────────────
+// Vectors 14 to 19 are sets from one backup (2 of 4 groups, 128-bit), and 33
+// to 38 from another (256-bit); 17, 18 and 19 (and 36, 37, 38) each restore
+// it. Entered together they hold more shares and groups than it needs.
+const family = (first, last) => [...new Set(vectors.slice(first - 1, last).flatMap(([, mnemonics]) => mnemonics))];
+
+test("one backup's official subsets entered together: every share is checked, and the wallet restores", () => {
+  for (const [first, last] of [[14, 19], [33, 38]]) {
+    const texts = family(first, last);
+    const { shares } = parseAll(texts);
+    // recoverSlip39 keeps the specification's rule: exactly the thresholds.
+    assert.equal(recoverSlip39(shares).reason, "too-many-groups");
+    const checked = checkAllSlip39Shares(shares);
+    assert.equal(checked.ok, true, checked.reason);
+    assert.equal(checked.checked, texts.length);
+    assert.ok(checked.shares.length < texts.length && checked.shares.every((share) => shares.includes(share)), "a subset of the shares entered, not copies");
+    const combined = combineSlip39(checked.shares, VECTOR_PASSPHRASE);
+    assert.equal(combined.ok, true, combined.reason);
+    assert.equal(hex(combined.masterSecret), vectors[last - 1][2], `vectors ${first} to ${last}`);
+    // In another order, other shares are picked and the wallet is the same.
+    const reversed = checkAllSlip39Shares([...shares].reverse());
+    assert.equal(reversed.ok, true, reversed.reason);
+    assert.equal(hex(combineSlip39(reversed.shares, VECTOR_PASSPHRASE).masterSecret), vectors[last - 1][2]);
+  }
+});
+
+test("checking every share refuses what combining refuses, naming the share as entered", () => {
+  const { shares } = parseAll(family(14, 19));
+  const other = parseAll(vectors[3][1]).shares[0];
+  assert.deepEqual(checkAllSlip39Shares([...shares, other]), { ok: false, reason: "mismatch", field: "identifier", share: shares.length });
+  assert.deepEqual(checkAllSlip39Shares([...shares, shares[2]]), { ok: false, reason: "duplicate-member", group: shares[2].groupIndex, member: shares[2].memberIndex, share: shares.length });
+  assert.equal(checkAllSlip39Shares([]).reason, "no-shares");
+  // Vector 13: two shares whose digest fails, and vector 16: a group short of its threshold.
+  assert.equal(checkAllSlip39Shares(parseAll(vectors[12][1]).shares).reason, "digest");
+  assert.equal(checkAllSlip39Shares(parseAll(vectors[15][1]).shares).reason, "too-few-members");
+  assert.equal(checkAllSlip39Shares(parseAll(vectors[13][1]).shares).reason, "too-few-groups");
+});
+
