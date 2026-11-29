@@ -166,7 +166,11 @@ function splitRandomValues(threshold, points, digest, label) {
   return values;
 }
 
-function recover(shares, { withRandom }) {
+// The checks every set must pass, and its shares by group: the same
+// identifier, flags, thresholds, group count and length; one member
+// threshold per group; no member twice; at least the group threshold of
+// groups. Groups and their members keep the order they were entered in.
+function groupShares(shares) {
   if (!shares?.length) return refuse("no-shares");
   const first = shares[0];
   for (let i = 1; i < shares.length; i++) {
@@ -183,6 +187,13 @@ function recover(shares, { withRandom }) {
   }
   const need = first.groupThreshold;
   if (groups.size < need) return refuse("too-few-groups", { have: groups.size, need });
+  return { ok: true, first, need, groups };
+}
+
+function recover(shares, { withRandom }) {
+  const grouped = groupShares(shares);
+  if (!grouped.ok) return grouped;
+  const { first, need, groups } = grouped;
   if (groups.size > need) return refuse("too-many-groups", { have: groups.size, need });
   const ordered = [...groups.entries()].sort(([a], [b]) => a - b);
   for (const [group, members] of ordered) {
@@ -239,6 +250,67 @@ export const recoverSlip39 = (shares) => recover(shares, { withRandom: false });
 // As recoverSlip39, plus every random value the set's splits drew, group
 // level first: { level: "group" | "member", group, x, bytes }.
 export const slip39RandomValues = (shares) => recover(shares, { withRandom: true });
+
+// ── Every share of a backup ──────────────────────────────────────────────
+// Whether a split's points give `value` at x.
+function onSplit(points, x, value) {
+  const expected = interpolate(points, x);
+  try {
+    return equalBytes(expected, value);
+  } finally {
+    expected.fill(0);
+  }
+}
+
+// A backup entered with more shares than it needs, which recoverSlip39
+// refuses as the specification does. The first threshold shares of a group,
+// in the order entered, define its split and are checked by its digest;
+// every later share of the group must be that split's value at its index.
+// The first group-threshold groups define the group-level split the same
+// way, and every later group's group share, checked by its own digest, must
+// be on it. Returns the shares to combine (the first threshold of each of
+// the first groups: the same objects, in the order entered) and how many
+// were checked; or a refusal: recoverSlip39's other than "too-many-groups"
+// and "too-many-members", "stray-share" (with its group, member, place in
+// the set and the group's threshold) or "stray-group" (with its group, the
+// place of its first share and the group threshold). A bad share among the
+// ones that define a split fails that split's digest instead.
+export function checkAllSlip39Shares(shares) {
+  const grouped = groupShares(shares);
+  if (!grouped.ok) return grouped;
+  const { need, groups } = grouped;
+  for (const [group, members] of [...groups.entries()].sort(([a], [b]) => a - b)) {
+    const threshold = members[0].memberThreshold;
+    if (members.length < threshold) return refuse("too-few-members", { group, have: members.length, need: threshold });
+  }
+  const place = new Map(shares.map((share, at) => [share, at]));
+  const groupPoints = [];
+  try {
+    for (const [group, members] of groups) {
+      const threshold = members[0].memberThreshold;
+      const points = members.slice(0, threshold).map((member) => ({ x: member.memberIndex, y: member.value }));
+      const recovered = recoverSecret(threshold, points);
+      if (!recovered) return refuse("digest", { level: "member", group });
+      recovered.digest?.fill(0);
+      groupPoints.push({ x: group, y: recovered.secret, at: place.get(members[0]) });
+      for (const member of members.slice(threshold)) {
+        if (!onSplit(points, member.memberIndex, member.value)) return refuse("stray-share", { group, member: member.memberIndex, share: place.get(member), need: threshold });
+      }
+    }
+    const base = groupPoints.slice(0, need);
+    const recovered = recoverSecret(need, base);
+    if (!recovered) return refuse("digest", { level: "group" });
+    recovered.secret.fill(0);
+    recovered.digest?.fill(0);
+    for (const extra of groupPoints.slice(need)) {
+      if (!onSplit(base, extra.x, extra.y)) return refuse("stray-group", { group: extra.x, share: extra.at, need });
+    }
+  } finally {
+    for (const point of groupPoints) point.y.fill(0);
+  }
+  const picked = new Set([...groups.values()].slice(0, need).flatMap((members) => members.slice(0, members[0].memberThreshold)));
+  return { ok: true, shares: shares.filter((share) => picked.has(share)), checked: shares.length };
+}
 
 // PBKDF2 (RFC 8018) with HMAC-SHA256 as its PRF, on the repository's sha256.
 export function pbkdf2HmacSha256(password, salt, iterations, length) {

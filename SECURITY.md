@@ -710,12 +710,18 @@ length, each group has exactly its threshold of distinct members, there are
 exactly the group threshold of groups, and the digest verifies at the member
 and the group level; anything else is refused with a reason and shows no
 wallet (`test/slip39.test.mjs`, all 45 official SLIP-0039 vectors including
-the invalid ones). The passphrase must be printable ASCII and is held in a
-`PassphraseVault` field. The decrypted master secret is the BIP32 seed: it
-is used once to derive the master fingerprint and first receive addresses
-for every network, then zeroed, so a network change redraws stored public
-addresses. Decryption runs PBKDF2-HMAC-SHA256 on the page's thread, so the
-panel refuses iteration exponents above 6 instead of freezing the page.
+the invalid ones). A backup can also be entered whole: the first threshold
+shares of a group, in the order entered, make its split and every later
+share must be on it, and likewise for groups past the group threshold at the
+group level, or the panel names the share or group and shows no wallet. Only
+the first threshold shares of the first groups are combined
+(`test/slip39-reference.test.mjs`). The passphrase must be printable ASCII
+and is held in a `PassphraseVault` field. The decrypted master secret is the
+BIP32 seed: it is used once to derive the master fingerprint and first
+receive addresses for every network, then zeroed, so a network change
+redraws stored public addresses. Decryption runs PBKDF2-HMAC-SHA256 on the
+page's thread, so the panel refuses iteration exponents above 6 instead of
+freezing the page.
 
 Its randomness test compares two threshold sets from two throwaway wallets.
 It reconstructs each set's random values (the random part R of each digest
