@@ -16,10 +16,21 @@ const watchForRemoval = (node, callback) => {
 
 const isHidden = (element) => element?.hidden === true || element?.hasAttribute?.("hidden") === true;
 
+// Default watcher: a ResizeObserver when the browser has one, otherwise the
+// window's resize/load events. Returns false when neither exists, so the
+// caller leaves the stylesheet's own height in charge instead of pinning a
+// value that can never be refreshed.
 const defaultObserve = (node, callback) => {
-  if (typeof ResizeObserver !== "function") return;
-  const observer = new ResizeObserver(callback);
-  observer.observe(node);
+  if (typeof ResizeObserver === "function") {
+    const observer = new ResizeObserver(callback);
+    observer.observe(node);
+    return true;
+  }
+  const win = typeof window === "undefined" ? null : window;
+  if (typeof win?.addEventListener !== "function") return false;
+  win.addEventListener("resize", callback);
+  win.addEventListener("load", callback, { once: true });
+  return true;
 };
 
 export function syncPreviewStrip({ doc, observe = defaultObserve } = {}) {
@@ -30,8 +41,12 @@ export function syncPreviewStrip({ doc, observe = defaultObserve } = {}) {
   const apply = () => {
     root.style.setProperty("--preview-strip-height", `${strip.offsetHeight}px`);
   };
+  if (observe === defaultObserve) {
+    if (!defaultObserve(strip, apply)) return;
+  } else {
+    observe(strip, apply);
+  }
   apply();
-  observe(strip, apply);
 }
 
 export function initPreviewGate({ doc, storage, whenRemoved = watchForRemoval, observe }) {

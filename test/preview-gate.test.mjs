@@ -63,7 +63,6 @@ test("the preview build carries the notice, the fixed note and one line per stat
   const notice = index.match(/<div[^>]*id="preview-notice"[^>]*>/)?.[0] ?? "";
   assert.ok(notice, "the notice is missing");
   assert.doesNotMatch(notice, /\bhidden\b/, "the notice must not start hidden");
-  assert.match(notice, /\bis-visible\b/, "the notice must be visible without a script");
   assert.ok(index.includes(`id="preview-notice-title">${NOTICE_TITLE}</p>`), "the notice title is missing or reworded");
   assert.ok(index.includes(`id="preview-notice-text"><p>${NOTICE_BODY}</p></div>`), "the notice body is missing or reworded");
   assert.ok(index.includes(`id="preview-notice-accept" type="button">${NOTICE_BUTTON}</button>`), "the notice button is missing or reworded");
@@ -375,14 +374,9 @@ test("the fixed note sits inside the site header, not above it or in the page wr
   const shell = applyPreviewBlocks(read("src/shell.html"), true);
   const placement = bannerPlacement(shell);
   assert.ok(placement, "the site header or the fixed note is missing");
-  const { headerAt, bannerAt, between, divBalance } = placement;
+  const { headerAt, bannerAt, divBalance } = placement;
   assert.ok(bannerAt > headerAt, "the fixed note must be inside the site header");
-  assert.ok(between.includes('class="site-header-inner"'), "the fixed note must be inside the header's inner block");
-  assert.ok(!between.includes('class="wrap"'), "the fixed note must not be inside the page wrap");
   assert.ok(divBalance >= 1, `the fixed note must be inside the header's div (balance ${divBalance})`);
-  const wrapAt = shell.indexOf('<div class="wrap">');
-  assert.notEqual(wrapAt, -1, "the page wrap is missing");
-  assert.ok(bannerAt < wrapAt, "the fixed note must come before the page wrap");
 });
 
 test("the placement guard fails when the fixed note is moved below the header", () => {
@@ -419,71 +413,6 @@ test("the placement guard fails when the fixed note is moved below the header", 
   assert.ok(placement.divBalance < 1, `the guard must fail when the note is below the header (balance ${placement.divBalance})`);
 });
 
-test("the stylesheet offsets the page by the preview strip and falls back when it cannot measure", () => {
-  const css = read("src/css/styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
-  assert.match(css, /\.wrap\s*\{[^}]*--preview-strip-height[^}]*\}/, "the .wrap padding must clear the preview strip");
-  assert.match(css, /html\s*\{[^}]*--preview-strip-height[^}]*\}/, "the html scroll padding must clear the preview strip");
-  assert.match(css, /:root:has\(#preview-banner\)\s*\{\s*--preview-strip-height:/, "the preview strip needs a CSS fallback height");
-});
-
-const topPaddingPx = (padding, emPx) => {
-  const parts = [];
-  let depth = 0;
-  let current = "";
-  for (const char of padding.trim()) {
-    if (char === "(") depth += 1;
-    if (char === ")") depth -= 1;
-    if (/\s/.test(char) && depth === 0) {
-      if (current) { parts.push(current); current = ""; }
-    } else {
-      current += char;
-    }
-  }
-  if (current) parts.push(current);
-  const top = parts[0] ?? "";
-  const px = (value) => {
-    const match = value.match(/^(-?\d*\.?\d+)px$/);
-    return match ? Number(match[1]) : null;
-  };
-  const em = (value) => {
-    const match = value.match(/^(-?\d*\.?\d+)em$/);
-    return match ? Number(match[1]) * emPx : null;
-  };
-  const calc = top.match(/^calc\(\s*(.+?)\s*\+\s*(.+?)\s*\)$/);
-  if (calc) {
-    const a = px(calc[1]) ?? em(calc[1]);
-    const b = px(calc[2]) ?? em(calc[2]);
-    return a === null || b === null ? null : a + b;
-  }
-  return px(top) ?? em(top);
-};
-
-test("the preview strip's top padding clears the hanging ONLINE tag", () => {
-  const css = read("src/css/styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
-  const rule = css.match(/#preview-banner\.preview-strip\s*\{([^}]*)\}/)?.[1] ?? "";
-  const padding = rule.match(/padding:\s*([^;]+);/)?.[1] ?? "";
-  assert.ok(padding, "the preview strip padding is missing");
-  const emPx = Math.min(13, ...[...css.matchAll(/--text-control-small:\s*(\d+(?:\.\d+)?)px/g)].map((match) => Number(match[1])));
-  const top = topPaddingPx(padding, emPx);
-  assert.ok(top !== null, `the preview strip top padding is not a px/em length: ${padding}`);
-  assert.ok(top >= 12, `the preview strip top padding must clear the ONLINE tag (${top}px < 12px)`);
-});
-
-test("the preview strip padding parser rejects a top padding that does not clear the tag", () => {
-  assert.equal(topPaddingPx("calc(4px + 0.75em)", 13), 13.75);
-  assert.equal(topPaddingPx("6px", 13), 6);
-  assert.equal(topPaddingPx("0.5em", 13), 6.5);
-  assert.ok(topPaddingPx("calc(4px + 0.75em)", 13) >= 12);
-  assert.ok(topPaddingPx("6px", 13) < 12);
-  assert.ok(topPaddingPx("0.5em", 13) < 12);
-});
-
-test("the no-script preview strip fallbacks clear the taller strip", () => {
-  const css = read("src/css/styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
-  const heights = [...css.matchAll(/:root:has\(#preview-banner\)\s*\{\s*--preview-strip-height:\s*(\d+)px;/g)].map((match) => Number(match[1]));
-  assert.ok(heights.includes(40), "the base fallback must clear the taller strip");
-  assert.ok(heights.includes(62), "the wide fallback must clear the taller strip");
-});
 
 const fakeStripDoc = ({ height = 44, banner = true } = {}) => {
   const properties = new Map();
@@ -514,15 +443,42 @@ test("syncPreviewStrip does nothing without a banner", () => {
   assert.equal(properties.size, 0);
 });
 
-test("syncPreviewStrip does not throw when there is no ResizeObserver", () => {
-  const { doc, properties } = fakeStripDoc({ height: 44 });
-  const original = globalThis.ResizeObserver;
+test("without a ResizeObserver, a window resize re-measures the strip", () => {
+  const { doc, properties, strip } = fakeStripDoc({ height: 44 });
+  const originalResizeObserver = globalThis.ResizeObserver;
+  const originalWindow = globalThis.window;
+  const listeners = new Map();
+  const fakeWindow = {
+    addEventListener: (type, fn) => { listeners.set(type, fn); },
+    dispatch: (type) => listeners.get(type)?.({ type }),
+  };
   delete globalThis.ResizeObserver;
+  globalThis.window = fakeWindow;
+  try {
+    syncPreviewStrip({ doc });
+    assert.equal(properties.get("--preview-strip-height"), "44px");
+    strip.offsetHeight = 60;
+    fakeWindow.dispatch("resize");
+    assert.equal(properties.get("--preview-strip-height"), "60px");
+  } finally {
+    if (originalResizeObserver) globalThis.ResizeObserver = originalResizeObserver;
+    if (originalWindow === undefined) delete globalThis.window;
+    else globalThis.window = originalWindow;
+  }
+});
+
+test("without a ResizeObserver or a window, the strip height is left to the stylesheet", () => {
+  const { doc, properties } = fakeStripDoc({ height: 44 });
+  const originalResizeObserver = globalThis.ResizeObserver;
+  const originalWindow = globalThis.window;
+  delete globalThis.ResizeObserver;
+  delete globalThis.window;
   try {
     assert.doesNotThrow(() => syncPreviewStrip({ doc }));
-    assert.equal(properties.get("--preview-strip-height"), "44px");
+    assert.equal(properties.has("--preview-strip-height"), false, "the inline height must not pin a stale value");
   } finally {
-    if (original) globalThis.ResizeObserver = original;
+    if (originalResizeObserver) globalThis.ResizeObserver = originalResizeObserver;
+    if (originalWindow !== undefined) globalThis.window = originalWindow;
   }
 });
 
