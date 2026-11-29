@@ -480,6 +480,7 @@ export function mountSlip39Check(host, {
       case "same-identifier": return say("Both sets have the same identifier. A working generator does this for about 1 in 32,768 pairs of wallets: test again with two new wallets.");
       case "repeat": return say(finding.whole ? "{a} in the first set is the same as {b} in the second set ({length} bytes)." : "{a} in the first set and {b} in the second set share {length} bytes.", { a: valueName(finding.a), b: valueName(finding.b), length: finding.length });
       case "repeat-within": return say("{a} and {b} in {set} share {length} bytes.", { a: valueName(finding.a), b: valueName(finding.b), set: setName(finding.set), length: finding.length });
+      case "more-repeats": return say("More values repeat than are listed here; the list stops at {count}.", { count: finding.listed });
       case "pattern": return say(PATTERN_TEXT[finding.pattern] ?? PATTERN_TEXT.counter, { value: valueName(finding.value), set: setName(finding.set) });
       default: return say("Unrecognised finding.");
     }
