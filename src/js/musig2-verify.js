@@ -241,7 +241,7 @@ const mapPairs = (map, depth = 0) => {
   if (Array.isArray(map)) {
     for (const item of map) {
       if (isPairRecord(item)) collect(item);
-      else pairs.push(...mapPairs(item, depth + 1));
+      else for (const pair of mapPairs(item, depth + 1)) pairs.push(pair);
     }
     return pairs;
   }
@@ -249,10 +249,10 @@ const mapPairs = (map, depth = 0) => {
     if (Array.isArray(value)) {
       for (const item of value) {
         if (isPairRecord(item)) collect(item);
-        else pairs.push(...mapPairs(item, depth + 1));
+        else for (const pair of mapPairs(item, depth + 1)) pairs.push(pair);
       }
     } else if (value && typeof value === "object") {
-      pairs.push(...mapPairs(value, depth + 1));
+      for (const pair of mapPairs(value, depth + 1)) pairs.push(pair);
     }
   }
   // The hex-keyed fallback applies only to the map itself (depth 0), and only

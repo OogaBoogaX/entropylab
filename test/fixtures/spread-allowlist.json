@@ -1,0 +1,229 @@
+[
+  {
+    "file": "src/js/payjoin-check.js",
+    "contains": "problems.push(extra ? { code, ...extra } : { code })"
+  },
+  {
+    "file": "src/js/psbt-signer-audit.js",
+    "contains": "findings.push(finding(\"CHANGE_VERIFIED\", \"info\", \"output\", index, null, { index, scriptPubKey, fingerprint, ...foreignEvidence }))"
+  },
+  {
+    "file": "src/js/slip39.js",
+    "contains": "findings.push({ kind, ...(set ? { set } : {}), a: label(x), b: label(y)"
+  },
+  {
+    "file": "src/js/app.js",
+    "contains": "hodlExtendedKeyPrefixTable.push(...hodlMultisigKeyVersions)",
+    "reason": "hodlMultisigKeyVersions is a module-level literal of 8 SLIP-132 multisig version bytes."
+  },
+  {
+    "file": "src/js/app.js",
+    "contains": "shownCount: Math.max(0, ...branches.map",
+    "reason": "One argument per address branch: 2 for singlesig, at most ~20 BIP45 cosigner branches."
+  },
+  {
+    "file": "src/js/app.js",
+    "contains": "shown = Math.max(0, ...rows.branches.map",
+    "reason": "Three spreads over the same fixed branch set: 2 for singlesig, at most ~20 BIP45 branches."
+  },
+  {
+    "file": "src/js/app.js",
+    "contains": "privateFields.push(...hodlSeedRecoveryFields(wallet))",
+    "reason": "hodlSeedRecoveryFields returns at most 5 fixed recovery fields."
+  },
+  {
+    "file": "src/js/app.js",
+    "contains": "...account.walletDescriptor ? [",
+    "reason": "The spread is a conditional one-element array holding the wallet descriptor."
+  },
+  {
+    "file": "src/js/app.js",
+    "contains": "Math.max(report.expected, ...report.counts.map",
+    "reason": "One argument per die face: at most 6 (d6)."
+  },
+  {
+    "file": "src/js/app.js",
+    "contains": "hodlElement(\"#\" + id).replaceChildren(...nodes)",
+    "reason": "Callers pass a fixed small stack of progress-template nodes (1-3 lines)."
+  },
+  {
+    "file": "src/js/app.js",
+    "contains": "Math.max(...counts.values())",
+    "reason": "Distinct purposes cannot exceed the UI-bounded multisig co-signer row count (~20)."
+  },
+  {
+    "file": "src/js/app.js",
+    "contains": "select.replaceChildren(...specs.map",
+    "reason": "The spec list is a fixed per-script-kind table of about 4 options."
+  },
+  {
+    "file": "src/js/app.js",
+    "contains": "Math.max(...lengths)",
+    "reason": "Key lengths are fixed per format: at most 4 values."
+  },
+  {
+    "file": "src/js/app.js",
+    "contains": "nonceHtml.push(...verdictHtml)",
+    "reason": "verdictHtml is assembled from a fixed sequence of about 6 conditional paragraphs."
+  },
+  {
+    "file": "src/js/app.js",
+    "contains": "cosigners.replaceChildren(heading, ...entries.map",
+    "reason": "One entry per multisig key, bounded by the UI multisig key limit (~20)."
+  },
+  {
+    "file": "src/js/app.js",
+    "contains": "Math.max(12, ...hodlVanityMatches.map",
+    "reason": "hodlVanityMatches is the capped vanity display list with explicit overflow handling."
+  },
+  {
+    "file": "src/js/enhanced-inputs.js",
+    "contains": "list.replaceChildren(...visibleOptions.map",
+    "reason": "Options come from the app's own fixed select markup; the largest is the 2048-word BIP39 list."
+  },
+  {
+    "file": "src/js/journal.js",
+    "contains": "pages.splice(insertion, replaceCurrent ? 1 : 0, ...mapped)",
+    "reason": "The page-count guard immediately above bounds mapped.length by NOTEBOOK_MAX_PAGES."
+  },
+  {
+    "file": "src/js/journal.js",
+    "contains": "Math.max(0, ...ids)",
+    "reason": "The entries-length check caps the imported journal id set by JOURNAL_MAX_ENTRIES."
+  },
+  {
+    "file": "src/js/lifehash.js",
+    "contains": "Math.min(...frac)",
+    "reason": "frac is the fixed SIZE x SIZE LifeHash grid: 1024 values (32x32)."
+  },
+  {
+    "file": "src/js/lifehash.js",
+    "contains": "String.fromCharCode(...bytes.subarray(i, i + CHUNK))",
+    "reason": "The loop explicitly chunks at 8192 bytes per call."
+  },
+  {
+    "file": "src/js/musig2-verify.js",
+    "contains": "records.push(...inputEvidence(index, input, budget))",
+    "reason": "BIP-373 participant budget: MAX_PARTICIPANTS_PER_DOCUMENT (1000) caps the records."
+  },
+  {
+    "file": "src/js/musig2-verify.js",
+    "contains": "records.push(...outputEvidence(index, output, doc, budget))",
+    "reason": "Same shared BIP-373 participant budget (MAX_PARTICIPANTS_PER_DOCUMENT = 1000)."
+  },
+  {
+    "file": "src/js/passphrase-vault.js",
+    "contains": "String.fromCodePoint(...this.#points.subarray(i, Math.min(i + 4096, this.#length)))",
+    "reason": "The loop explicitly chunks at 4096 code points per call."
+  },
+  {
+    "file": "src/js/qr-psbt-scan.js",
+    "contains": "String.fromCharCode.apply(null, bytes.subarray(i, i + chunk))",
+    "reason": "The loop explicitly chunks at 0x8000 bytes per call."
+  },
+  {
+    "file": "src/js/security-log.js",
+    "contains": "output.replaceChildren(...entries.map(rowFor))",
+    "reason": "record() trims the list to SECURITY_LOG_LIMIT, so refresh() spreads a capped set."
+  },
+  {
+    "file": "src/js/seedqr-check.js",
+    "contains": "gridNode.replaceChildren(...nodes)",
+    "reason": "The SeedQR entry grid is bounded by the supported QR versions (~1450 nodes at 37x37)."
+  },
+  {
+    "file": "src/js/seedqr-check.js",
+    "contains": "addressList.replaceChildren(...derived.addresses.map",
+    "reason": "derive() returns the page's fixed receive-address preview, not a user-sized list."
+  },
+  {
+    "file": "src/js/seedqr-check.js",
+    "contains": "list.replaceChildren(...items)",
+    "reason": "items is differences.slice(0, MAX_LISTED) plus one 'and N more' line."
+  },
+  {
+    "file": "src/js/seedqr-grid.js",
+    "contains": "String.fromCharCode(...segments.bytes)",
+    "reason": "The payload length is bounded by the QR version's numeric-mode capacity."
+  },
+  {
+    "file": "src/js/slip39-check.js",
+    "contains": "findingList.replaceChildren(...items.map",
+    "reason": "Bounded since #1556: at most 32 repeats + 1 more-repeats + 2 identity + 1 pattern per value (<= 545)."
+  },
+  {
+    "file": "src/js/slip39.js",
+    "contains": "values.push(...splitRandomValues(threshold, points, recovered.digest",
+    "reason": "SLIP-39 caps group membership at 16, so each per-group spread is <= 16 values."
+  },
+  {
+    "file": "src/js/slip39.js",
+    "contains": "values.unshift(...splitRandomValues(need, groupPoints, recovered.digest",
+    "reason": "SLIP-39 caps the group threshold at 16."
+  },
+  {
+    "file": "src/js/sqlite-writer.js",
+    "contains": "concat(varint(BigInt(typeBytes + lengthSize)), ...columns.map((column) => varint(column.type)))",
+    "reason": "The writer emits records for its own fixed table schemas: dozens of columns, not user-sized."
+  },
+  {
+    "file": "src/js/sqlite-writer.js",
+    "contains": "return concat(header, ...columns.map((column) => column.bytes));",
+    "reason": "Same record as the header line above: one argument per column of the writer's own fixed table schemas (dozens), not user-sized."
+  },
+  {
+    "file": "src/js/tx.js",
+    "contains": "out.push(...u32(tx.version >>> 0))",
+    "reason": "Fixed four-byte spread."
+  },
+  {
+    "file": "src/js/tx.js",
+    "contains": "out.push(...varint(tx.inputs.length))",
+    "reason": "A varint is at most five bytes."
+  },
+  {
+    "file": "src/js/tx.js",
+    "contains": "out.push(...input.txid, ...u32(input.vout), ...varint(script.length))",
+    "reason": "Fixed-size fields only (32 + 4 + <=5 bytes); the script goes through the append() loop."
+  },
+  {
+    "file": "src/js/tx.js",
+    "contains": "out.push(...u32(input.sequence))",
+    "reason": "Fixed four-byte spread."
+  },
+  {
+    "file": "src/js/tx.js",
+    "contains": "out.push(...varint(tx.outputs.length))",
+    "reason": "A varint is at most five bytes."
+  },
+  {
+    "file": "src/js/tx.js",
+    "contains": "out.push(...varint(output.script.length))",
+    "reason": "Only the length varint is spread; the script bytes use append()."
+  },
+  {
+    "file": "src/js/tx.js",
+    "contains": "out.push(...u32(tx.locktime >>> 0))",
+    "reason": "Fixed four-byte spread."
+  },
+  {
+    "file": "src/js/wallet-export.js",
+    "contains": "Math.min(...indexes)",
+    "reason": "indexes are the page's own derived-address rows, capped by hodlMaxAddressIndex (hundreds)."
+  },
+  {
+    "file": "src/js/wallet-export.js",
+    "contains": "Math.max(...indexes)",
+    "reason": "Same bounded derivation window as the Math.min spread."
+  },
+  {
+    "file": "src/js/wallet-export.js",
+    "contains": "units.push(...markActiveUnits(accountUnits))",
+    "reason": "One unit per derived branch of an account: ~4 branches x the small account list."
+  },
+  {
+    "file": "src/js/wallet-export.js",
+    "contains": "records.push(...descriptorUnitRecords(unit, deps, creationTime))",
+    "reason": "The writer's fixed per-unit record set (descriptor, wallet descriptor, per-key cache, <= ~20 keys)."
+  }
+]
