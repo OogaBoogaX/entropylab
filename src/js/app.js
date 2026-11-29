@@ -9770,19 +9770,36 @@ function hodlMsigRowValue(row, strict = false) {
   if (strict && row.querySelector(".msig-full-path")?.getAttribute("aria-invalid") === "true") throw new Error(hodlTText("Enter a valid BIP32 derivation path."));
   try {
     if (strict) {
-      let tails = [...document.querySelectorAll("#msig-keys .msig-key-row")].map((other) => {
+      let branches = [...document.querySelectorAll("#msig-keys .msig-key-row")].map((other) => {
         let otherText = other.querySelector("textarea")?.value.trim();
         if (!otherText) return "";
         try {
-          return hodlMsigWildcardTail(hodlMsigFieldParts(other, otherText).parts);
+          let { parts } = hodlMsigFieldParts(other, otherText);
+          // Compare the branch VALUES, not their spelling: /0/* and /<0>/* are
+          // the same branch, exactly as the descriptor importer canonicalizes
+          // them. Multipath element order is preserved — BIP-389 expands
+          // multipath wildcards positionally, so <0;1> beside <1;0> pairs the
+          // branches differently (#1518 r12).
+          if (parts.bareWildcard === true) return "/*";
+          if (parts.branches != null) return parts.branches.join(";");
+          if (parts.branch != null) return String(parts.branch);
+          return "";
         } catch {
           return "";
         }
       }).filter(Boolean);
-      if (new Set(tails).size > 1) throw new Error(hodlTText("These co-signer keys end in different branches (for example /0/* and /1/*), but the form derives one shared receive/change branch below every key, so this would change the wallet. Check each key against its source; the form cannot build a wallet that mixes branches."));
+      if (new Set(branches).size > 1) throw new Error(hodlTText("These co-signer keys end in different branches (for example /0/* and /1/*), but the form derives one shared receive/change branch below every key, so this would change the wallet. Check each key against its source; the form cannot build a wallet that mixes branches."));
     }
     let full = hodlParseCustomDerivationPath(row.querySelector(".msig-full-path")?.value || ""),
       { parts, bip45 } = hodlMsigFieldParts(row, raw);
+    // The branch window can change after a row was edited (a restore or a
+    // programmatic set), so Calculate re-checks every row's declared branch
+    // against the CURRENT window instead of trusting the edit-time check
+    // (#1518 r12).
+    if (strict) {
+      let windowError = hodlMsigBranchWindowError(row, parts);
+      if (windowError) throw new Error(windowError);
+    }
     if (parts.origin) return raw;
     // The form cannot tell where fixed steps typed after a key without an
     // origin belong, so it refuses them instead of dropping them (#1518 r8).
@@ -11031,18 +11048,33 @@ function hodlApplyMsigRowSpec(row) {
   // spec never rewrites what a key claims — and is checked against the spec.
   let ta = row?.querySelector("textarea"), pathInput = row?.querySelector(".msig-full-path");
   if (!ta || !pathInput) return;
+  // Read the retained tail under the SOURCE spec before the spec sync can
+  // touch the path field: a BIP45 tail carries a cosigner step the
+  // destination spec may not expect (#1518 r12).
+  let parsed = null, tail = "";
+  try {
+    if (ta.value.trim()) {
+      let { parts } = hodlMsigFieldParts(row, ta.value);
+      parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key);
+      tail = parts.bareWildcard === true ? "" : hodlMsigWildcardTail(parts);
+    }
+  } catch {
+  }
   hodlSyncMsigRowSpec(row);
   let next = hodlMsigRowSpecPath(row);
   if (next && next !== pathInput.value) {
-    let parsed = null;
-    try {
-      if (ta.value.trim()) {
-        let { parts } = hodlMsigFieldParts(row, ta.value);
-        parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key);
+    let rederived = "";
+    if (parsed) {
+      let components = hodlParseCustomDerivationPath(next).components;
+      rederived = hodlRederiveMsigRowKey(row, parsed, components);
+      if (rederived && tail) {
+        // Rebuild the key field with the tail spelled for the DESTINATION
+        // spec: a BIP45 key carries a /0 cosigner step ahead of the branch,
+        // and the source parse stripped it when moving away (#1518 r12).
+        ta.value = `${rederived}${Number(components[0]?.index) === 45 ? "/0" : ""}${tail}`;
       }
-    } catch {
     }
-    if (!parsed || hodlRederiveMsigRowKey(row, parsed, hodlParseCustomDerivationPath(next).components)) {
+    if (!parsed || rederived) {
       pathInput.value = next;
       hodlApplyMsigRowPath(row);
     }

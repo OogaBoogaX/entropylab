@@ -348,7 +348,9 @@ let hodlTestSpecPath = "";
 function setHodlTestSpecPath(value) { hodlTestSpecPath = value; }
 function hodlSyncMsigRowSpec() {}
 function hodlMsigRowSpecPath() { return hodlTestSpecPath; }
-function hodlRederiveMsigRowKey() { return ""; }
+let hodlTestSpecRederivedKey = "";
+function hodlRederiveMsigRowKey() { return hodlTestSpecRederivedKey; }
+function setHodlTestSpecRederivedKey(value) { hodlTestSpecRederivedKey = value; }
 let hodlTestPathApplied = 0;
 function hodlApplyMsigRowPath() { hodlTestPathApplied += 1; }
 function hodlTestPathAppliedCount() { return hodlTestPathApplied; }
@@ -356,10 +358,10 @@ function hodlUpdateMsigScriptDetection() {}
 function hodlCheckXpub() {}
 function hodlInvalidateMsig() {}
 function hodlSyncMsigClearButton() {}
-export { hodlApplyMsigRowSpec, setHodlTestSpecPath, hodlTestPathAppliedCount };
+export { hodlApplyMsigRowSpec, setHodlTestSpecPath, setHodlTestSpecRederivedKey, hodlTestPathAppliedCount };
 `;
 const msigSpecPath = loadSlice("function hodlApplyMsigRowSpec", "function hodlDefaultMsigFullPath", msigSpecPrelude);
-const { hodlApplyMsigRowSpec, setHodlTestSpecPath, hodlTestPathAppliedCount } = await import(pathToFileURL(msigSpecPath).href);
+const { hodlApplyMsigRowSpec, setHodlTestSpecPath, setHodlTestSpecRederivedKey, hodlTestPathAppliedCount } = await import(pathToFileURL(msigSpecPath).href);
 unlinkSync(msigSpecPath);
 
 function msigSyncRow(value) {
@@ -827,6 +829,31 @@ test("a spec re-apply keeps a pasted key's own origin", () => {
   assert.equal(hodlTestPathAppliedCount(), applied + 1, "the empty card re-applies the path once");
 });
 
+test("a spec switch re-reads the retained tail under the source spec", () => {
+  setHodlTestSpecRederivedKey("tpubSECONDKEY");
+  try {
+    const toBip45 = msigSyncRow(`${MSIG_SYNC_BARE}/<0;1>/*`);
+    toBip45.fingerprint.value = "73c5da0a";
+    toBip45.path.value = "48h/0h/0h/2h";
+    setHodlTestSpecPath("45h");
+    const applied = hodlTestPathAppliedCount();
+    hodlApplyMsigRowSpec(toBip45);
+    assert.equal(toBip45.key.value, "tpubSECONDKEY/0/<0;1>/*", "the BIP45 cosigner step is added for the destination spec");
+    assert.equal(toBip45.path.value, "45h");
+    assert.equal(hodlTestPathAppliedCount(), applied + 1, "the re-derived row re-applies its path");
+
+    const toBip48 = msigSyncRow(`${MSIG_SYNC_BARE}/0/<0;1>/*`);
+    toBip48.fingerprint.value = "73c5da0a";
+    toBip48.path.value = "45h";
+    setHodlTestSpecPath("48h/0h/0h/2h");
+    hodlApplyMsigRowSpec(toBip48);
+    assert.equal(toBip48.key.value, "tpubSECONDKEY/<0;1>/*", "the BIP45 cosigner step is dropped for the destination spec");
+    assert.equal(toBip48.path.value, "48h/0h/0h/2h");
+  } finally {
+    setHodlTestSpecRederivedKey("");
+  }
+});
+
 test("a session re-derivation keeps the retained wildcard tail", () => {
   setHodlTestSyncBranchWindow(0, 2);
   const K2 = "tpubSECONDKEY";
@@ -916,6 +943,43 @@ test("co-signer rows that declare different branches are refused", () => {
   rowB.key.value = MSIG_SYNC_BARE;
   assert.doesNotThrow(() => hodlMsigRowValue(rowA, true));
   setHodlTestMsigRows([]);
+});
+
+test("co-signer rows that declare the same branch in different spellings are accepted", () => {
+  setHodlTestSyncBranchWindow(0, 2);
+  const rowA = msigSyncRow(`${MSIG_SYNC_BARE}/0/*`);
+  rowA.fingerprint.value = "73c5da0a";
+  rowA.path.value = "48h/0h/0h/2h";
+  const rowB = msigSyncRow(`${MSIG_SYNC_BARE}/<0>/*`);
+  rowB.fingerprint.value = "73c5da0a";
+  rowB.path.value = "48h/0h/0h/2h";
+  setHodlTestMsigRows([rowA, rowB]);
+  // /0/* and /<0>/* are the same branch: the descriptor importer canonicalizes
+  // them the same way, so the cross-row check must compare branch values, not
+  // the tail text.
+  assert.doesNotThrow(() => hodlMsigRowValue(rowA, true));
+  rowB.key.value = `${MSIG_SYNC_BARE}/1/*`;
+  assert.throws(() => hodlMsigRowValue(rowA, true), /different branches/);
+  rowA.key.value = `${MSIG_SYNC_BARE}/<1;0>/*`;
+  rowB.key.value = `${MSIG_SYNC_BARE}/<0;1>/*`;
+  assert.throws(() => hodlMsigRowValue(rowA, true), /different branches/);
+  rowA.key.value = `${MSIG_SYNC_BARE}/<0;1>/*`;
+  assert.doesNotThrow(() => hodlMsigRowValue(rowA, true));
+  setHodlTestMsigRows([]);
+});
+
+test("Calculate re-checks a row's declared branch against the current window", () => {
+  setHodlTestMsigRows([]);
+  setHodlTestSyncBranchWindow(5, 2);
+  const row = msigSyncRow(`${MSIG_SYNC_BARE}/5/*`);
+  row.fingerprint.value = "73c5da0a";
+  row.path.value = "48h/0h/0h/2h";
+  assert.doesNotThrow(() => hodlMsigRowValue(row, true), "branch 5 is inside the window the row was edited at");
+  // The window can change after the row was edited (a restore or a
+  // programmatic set); Calculate must re-check the declaration against the
+  // CURRENT window instead of deriving branches 0-1 for a key that names 5.
+  setHodlTestSyncBranchWindow(0, 2);
+  assert.throws(() => hodlMsigRowValue(row, true), /branch 5, outside the form's branch window 0-1/);
 });
 
 test("a refused branch survives a capture and rebuild", () => {
