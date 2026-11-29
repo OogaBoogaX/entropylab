@@ -616,8 +616,9 @@ test("optional kiosk keyboard (?osk=1) stays off by default and edits real app f
     await defaultPage.waitFor("document.getElementById('beta-disclaimer-accept')");
     await defaultPage.click("#beta-disclaimer-accept");
     await defaultPage.waitFor("!document.getElementById('beta-disclaimer-step-2').hidden");
+    await defaultPage.click("#beta-disclaimer-proof");
     assert.equal(
-      await defaultPage.evaluate(`(() => { document.getElementById('beta-disclaimer-proof').focus(); return Boolean(document.getElementById('general-osk')); })()`),
+      await defaultPage.evaluate(`Boolean(document.getElementById('general-osk'))`),
       false,
       "normal loads must install no kiosk keyboard DOM",
     );
