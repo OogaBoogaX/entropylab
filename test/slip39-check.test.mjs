@@ -455,6 +455,34 @@ test("every kind of finding is listed and relabelled", () => {
   }
 });
 
+test("a list cut short at its limit says so, with the number listed", () => {
+  const value = { level: "member", group: 0, x: 254 };
+  const repeats = Array.from({ length: 32 }, () => ({ kind: "repeat", a: value, b: value, length: 12, whole: true }));
+  const shown = (extra) => {
+    let language = "en";
+    const ui = mount({
+      translate: (text) => (language === "en" ? text : `[${language}] ${text}`),
+      testRandomness: () => ({ ok: true, findings: [...repeats, extra], checked: { a: { values: 255, bytes: 16200 }, b: { values: 255, bytes: 16200 } } }),
+    });
+    ui.choose("randomness");
+    ui.fill("a", vector(4).mnemonics);
+    ui.fill("b", vector(23).mnemonics);
+    ui.$("slip39-check-compare").click();
+    const last = () => ui.$("slip39-check-findings").querySelectorAll("li").at(-1).textContent;
+    const english = last();
+    language = "xx";
+    ui.panel.retranslate();
+    return { ui, english, translated: last() };
+  };
+  const cut = shown({ kind: "more-repeats", listed: 32 });
+  assert.equal(cut.ui.state(), "repeats");
+  assert.deepEqual(cut.ui.findings(), [...Array(32).fill("repeat"), "more-repeats"]);
+  assert.match(cut.english, /\b32\b/, "the note gives the number listed");
+  assert.ok(cut.translated.startsWith("[xx] "), "and is relabelled");
+  // Its own sentence, not the one for a finding the panel does not know.
+  assert.notEqual(cut.english, shown({ kind: "no-such-finding" }).english);
+});
+
 test("switching between the backup check and the randomness test drops the result", () => {
   const v = vector(4);
   const ui = mount();

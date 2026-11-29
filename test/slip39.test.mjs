@@ -320,6 +320,122 @@ test("the same identifier, the same secret, or both", () => {
   assert.deepEqual(kinds(same.findings), ["same-backup"]);
 });
 
+// ── The comparison's cost ─────────────────────────────────────────────────
+// The largest recovery set SLIP-39 allows is 16 groups of 16 shares: 15
+// random values at the group level (R and 14 random shares) and 15 in each
+// group, 255 in all, each up to 64 bytes (R is 4 bytes shorter).
+const largestSet = (name, length, bytesFor = (label, size) => bytesOf(label, size)) => {
+  const values = [];
+  const add = (level, group, x) => values.push(value("", x, 0, { level, group, bytes: bytesFor(`${name} ${level} ${group} ${x}`, x === 254 ? length - 4 : length) }));
+  add("group", null, 254);
+  for (let x = 0; x < 14; x++) add("group", null, x);
+  for (let group = 0; group < 16; group++) {
+    add("member", group, 254);
+    for (let x = 0; x < 14; x++) add("member", group, x);
+  }
+  return setOf(name, values, { identifier: name === "a" ? 1 : 2 });
+};
+// CPU time, not wall time: other processes' load counts in neither run, so
+// a ratio of two measures the work. The least of three runs drops one-off
+// pauses.
+const cpuMs = () => {
+  const usage = process.threadCpuUsage ? process.threadCpuUsage() : process.cpuUsage();
+  return (usage.user + usage.system) / 1000;
+};
+const cost = (run) => Math.min(...[0, 1, 2].map(() => {
+  const start = cpuMs();
+  run();
+  return cpuMs() - start;
+}));
+
+test("the comparison finds exactly what a direct search finds", () => {
+  // Every byte offset of every pair, by hand: the longest run two values share.
+  const longestRun = (x, y) => {
+    let best = 0;
+    for (let i = 0; i < x.length; i++) {
+      for (let j = 0; j < y.length; j++) {
+        let k = 0;
+        while (i + k < x.length && j + k < y.length && x[i + k] === y[j + k]) k++;
+        best = Math.max(best, k);
+      }
+    }
+    return best;
+  };
+  const label = ({ level, group, x }) => ({ level, group, x });
+  // Planted runs of 6 to 20 bytes, at offsets and between values picked from
+  // a hash, inside and between the sets; and two whole values repeated.
+  const pick = (seed, n) => createHash("sha256").update(seed).digest().readUInt32BE(0) % n;
+  const lengths = [12, 16, 28, 32, 60, 64];
+  const build = (name) => Array.from({ length: 24 }, (_, i) => value(`${name} ${i}`, i < 20 ? i : 254, lengths[i % lengths.length], { group: i % 3 }));
+  const a = setOf("a", build("a"), { identifier: 1 }), b = setOf("b", build("b"), { identifier: 2 });
+  const all = [...a.values, ...b.values];
+  for (let plant = 0; plant < 30; plant++) {
+    const from = all[pick(`from ${plant}`, all.length)].bytes, to = all[pick(`to ${plant}`, all.length)].bytes;
+    const length = Math.min(6 + pick(`length ${plant}`, 15), from.length, to.length);
+    to.set(from.subarray(pick(`at ${plant}`, from.length - length + 1)).subarray(0, length), pick(`into ${plant}`, to.length - length + 1));
+  }
+  b.values[5].bytes = Uint8Array.from(a.values[11].bytes);
+  a.values[3].bytes = Uint8Array.from(a.values[9].bytes);
+  const expected = [];
+  const check = (kind, set, x, y) => {
+    const length = longestRun(x.bytes, y.bytes);
+    if (length >= 8) expected.push({ kind, ...(set ? { set } : {}), a: label(x), b: label(y), length, whole: length === x.bytes.length && length === y.bytes.length });
+  };
+  for (const x of a.values) for (const y of b.values) check("repeat", null, x, y);
+  for (const [name, set] of [["a", a], ["b", b]]) for (let i = 0; i < set.values.length; i++) for (let j = i + 1; j < set.values.length; j++) check("repeat-within", name, set.values[i], set.values[j]);
+  assert.ok(expected.length >= 10 && expected.length <= 32, `the planted runs give ${expected.length} repeats, under the list's limit`);
+  assert.ok(expected.some((finding) => finding.length === 8) && expected.some((finding) => finding.whole), "a bare 8-byte run and a whole value are among them");
+  const { findings } = compareSlip39Randomness(a, b);
+  assert.deepEqual(findings.filter((finding) => finding.kind.startsWith("repeat")), expected);
+});
+
+test("the comparison's cost grows with a value's length, not with its square", () => {
+  // Searching every pair of offsets makes 64-byte values cost 16 times what
+  // 16-byte values cost; a search that is linear in the length makes it 4.
+  const small = largestSet("a", 16), smallB = largestSet("b", 16);
+  const large = largestSet("a", 64), largeB = largestSet("b", 64);
+  assert.deepEqual(compareSlip39Randomness(large, largeB).findings, []);
+  const ratio = cost(() => compareSlip39Randomness(large, largeB)) / Math.max(1, cost(() => compareSlip39Randomness(small, smallB)));
+  assert.ok(ratio < 8, `64-byte values cost ${ratio.toFixed(1)} times 16-byte values`);
+});
+
+test("when everything repeats, the first 32 repeats are listed, then that there are more", () => {
+  // A generator stuck on one output: every value of both sets is the same.
+  const stuck = bytesOf("stuck", 64);
+  const same = (_, size) => stuck.slice(0, size);
+  const a = largestSet("a", 64, same), b = largestSet("b", 64, same);
+  const { findings } = compareSlip39Randomness(a, b);
+  // The count first: a failing comparison of 130,000 findings is no help.
+  assert.equal(findings.length, 33, `${findings.length} findings listed`);
+  assert.deepEqual(kinds(findings), [...Array(32).fill("repeat"), "more-repeats"]);
+  // The first 32 in the order they are checked: the first value of the first
+  // set against the second set's values in turn.
+  assert.deepEqual(findings.slice(0, 32).map((finding) => [finding.a.x, finding.b.x, finding.b.group]), b.values.slice(0, 32).map((y) => [254, y.x, y.group]));
+  assert.equal(findings[32].listed, 32);
+  // It stops looking there: cheaper than comparing two sets with nothing in common.
+  const different = cost(() => compareSlip39Randomness(largestSet("a", 16), largestSet("b", 16)));
+  assert.ok(cost(() => compareSlip39Randomness(a, b)) < Math.max(5, different), "the comparison stopped at the list's limit");
+  // Repeats inside a set count toward the same limit: 10 between the sets,
+  // then 22 of the 780 inside the first.
+  const shared = Array.from({ length: 10 }, (_, i) => value(`shared ${i}`, i, 16));
+  const stuckValues = Array.from({ length: 40 }, (_, i) => value("", 10 + i, 16, { bytes: stuck.slice(0, 16) }));
+  const mixed = compareSlip39Randomness(
+    setOf("a", [...shared, ...stuckValues], { identifier: 1 }),
+    setOf("b", shared.map((v) => ({ ...v, bytes: Uint8Array.from(v.bytes) })), { identifier: 2 }),
+  ).findings;
+  assert.deepEqual(kinds(mixed), [...Array(10).fill("repeat"), ...Array(22).fill("repeat-within"), "more-repeats"]);
+  // At the limit: 32 repeats are all listed with nothing more said; 33 list
+  // 32 and say there are more. Each value of the second set copies one of
+  // the first, so each repeats once.
+  const copies = (count) => {
+    const first = Array.from({ length: count }, (_, i) => value(`copy ${i}`, i, 16));
+    const second = first.map((v) => ({ ...v, bytes: Uint8Array.from(v.bytes) }));
+    return compareSlip39Randomness(setOf("a", first, { identifier: 1 }), setOf("b", second, { identifier: 2 })).findings;
+  };
+  assert.deepEqual(kinds(copies(32)), Array(32).fill("repeat"));
+  assert.deepEqual(kinds(copies(33)), [...Array(32).fill("repeat"), "more-repeats"]);
+});
+
 test("the randomness test refuses a set that does not combine, naming the set", () => {
   const good = parseAll(vectors[3][1]).shares;
   const badDigest = parseAll(vectors[12][1]).shares;

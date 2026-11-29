@@ -743,7 +743,11 @@ It reconstructs each set's random values (the random part R of each digest
 share and, where 3 or more shares are needed, the shares drawn at random)
 and reports runs of 8 or more bytes repeated between or within the sets,
 a repeated identifier or encrypted secret, and trivial values (all zero,
-one byte repeated, a short block repeated, a counter). It decrypts nothing
+one byte repeated, a short block repeated, a counter). Each pair of values is
+matched by hashes of their 8-byte windows before a shared run is measured,
+and the search stops after 32 repeats with a note that there are more, so
+the largest sets SLIP-39 allows (255 random values each) do not freeze the
+page (`test/slip39.test.mjs`). It decrypts nothing
 and needs no passphrase, and a share entered in both sets is compared, not
 refused: a generator restarted from the same state gives two wallets the
 same random share word for word. The rebuilt values are checked against the
