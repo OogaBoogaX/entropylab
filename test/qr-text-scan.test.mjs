@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mountTextScan } from "../src/js/qr-text-scan.js";
+import { createQrScanner } from "../src/js/qr-scanner.js";
 import { MiniDocument } from "./mini-dom.mjs";
 import { collectSources } from "../scripts/i18n-sources.mjs";
 import { hodlCborBstr, hodlUrEncodeMessage, watchOnlyQrPlan } from "../src/js/psbt-ur.js";
@@ -50,8 +51,11 @@ const makeScanner = () => {
   };
 };
 
-const setup = ({ id = "text-scan", accept = "lightning", mode = "replace", win, isShown } = {}) => {
+const setup = ({ id = "text-scan", accept = "lightning", mode = "replace", win, isShown, createScanner: customScanner } = {}) => {
   const doc = new MiniDocument();
+  doc.visibilityState = "visible";
+  doc.focused = true;
+  doc.hasFocus = () => doc.focused;
   const host = doc.createElement("div");
   host.id = id;
   doc.body.appendChild(host);
@@ -74,7 +78,7 @@ const setup = ({ id = "text-scan", accept = "lightning", mode = "replace", win, 
     createScanner: (args) => {
       created.scanners += 1;
       created.scannerArgs = args;
-      return scanner;
+      return customScanner ? customScanner(args) : scanner;
     },
     wasmBytes: () => new Uint8Array([1, 2, 3]),
     doc,
@@ -392,4 +396,79 @@ test("every visible string is a t() literal the catalog sweep collects", async (
   }
   const sources = await collectSources(ROOT);
   for (const literal of SOURCE.matchAll(/\bt\("([^"]+)"/g)) assert.ok(sources.has(literal[1]), `the catalog sweep misses: ${literal[1]}`);
+});
+
+test("visible permission blur accepts a focused grant, but active blur still stops capture", async () => {
+  let grant;
+  let starts = 0;
+  const track = { stopped: false, stop() { this.stopped = true; } };
+  const stream = { getTracks: () => [track] };
+  const ctx = setup({
+    id: "text-perm-blur",
+    accept: "descriptor",
+    createScanner(args) {
+      return createQrScanner({
+        ...args,
+        isSecureContext: true,
+        mediaDevices: {
+          getUserMedia() {
+            starts += 1;
+            return new Promise((resolve) => { grant = resolve; });
+          },
+        },
+        requestFrame: () => 1,
+      });
+    },
+  });
+  try {
+    openPanel(ctx);
+    ctx.doc.focused = false;
+    ctx.doc.dispatchEvent({ type: "hodl:conceal", detail: { reason: "blur" } });
+    ctx.doc.focused = true;
+    grant(stream);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(starts, 1);
+    assert.equal(track.stopped, false, "the browser's permission prompt must not cancel its own grant");
+    assert.equal(ctx.created.scannerArgs.video.srcObject, stream);
+    assert.equal(stateOf(ctx), "scanning");
+    ctx.doc.focused = false;
+    ctx.doc.dispatchEvent({ type: "hodl:conceal", detail: { reason: "blur" } });
+    assert.equal(track.stopped, true, "blur after the grant releases active capture");
+    assert.equal(stateOf(ctx), "stopped");
+  } finally {
+    ctx.panel.destroy();
+  }
+});
+
+test("camera activation refuses unfocused, unavailable-focus and hidden grants without writing", async () => {
+  for (const mode of ["unfocused", "missing", "throws", "hidden"]) {
+    let grant;
+    const track = { stopped: false, stop() { this.stopped = true; } };
+    const stream = { getTracks: () => [track] };
+    const ctx = setup({
+      id: `text-refuse-${mode}`,
+      accept: "descriptor",
+      createScanner(args) {
+        return createQrScanner({
+          ...args,
+          isSecureContext: true,
+          mediaDevices: { getUserMedia: () => new Promise((resolve) => { grant = resolve; }) },
+          requestFrame: () => 1,
+        });
+      },
+    });
+    try {
+      openPanel(ctx);
+      if (mode === "unfocused") ctx.doc.focused = false;
+      if (mode === "missing") ctx.doc.hasFocus = undefined;
+      if (mode === "throws") ctx.doc.hasFocus = () => { throw new Error("unavailable"); };
+      if (mode === "hidden") ctx.doc.visibilityState = "hidden";
+      grant(stream);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(track.stopped, true, mode);
+      assert.equal(stateOf(ctx), "stopped", mode);
+    } finally {
+      ctx.panel.destroy();
+    }
+  }
 });
