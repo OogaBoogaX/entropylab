@@ -11078,6 +11078,15 @@ function hodlApplyMsigRowSpec(row, sourceSpec) {
   } catch {
   }
   hodlSyncMsigRowSpec(row);
+  let originSynced = false;
+  try {
+    let { parts } = hodlMsigFieldParts(row, ta.value, hodlMsigRowSpec(row));
+    if (parts.origin) {
+      hodlSyncMsigRowPathFromKey(row);
+      originSynced = true;
+    }
+  } catch {
+  }
   let next = hodlMsigRowSpecPath(row);
   if (next && next !== pathInput.value) {
     let rederived = "";
@@ -11091,7 +11100,7 @@ function hodlApplyMsigRowSpec(row, sourceSpec) {
         ta.value = `${rederived}${Number(components[0]?.index) === 45 && retainedCosignerStep == null ? "/0" : ""}${tail}`;
       }
     }
-    if (!fixedSteps && (!parsed || rederived)) {
+    if (!fixedSteps && ((!parsed && !originSynced) || rederived)) {
       pathInput.value = next;
       hodlApplyMsigRowPath(row);
     }

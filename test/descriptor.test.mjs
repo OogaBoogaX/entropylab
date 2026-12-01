@@ -409,6 +409,7 @@ const { hodlApplyMsigRowPath, setHodlTestRederivedKey, setHodlTestBareKeyDepth: 
 unlinkSync(msigApplyPath);
 
 const msigSpecPrelude = `${msigSyncPrelude.replace(/export \{[^}]+\};\s*$/, "")}
+${loadFunction("hodlSyncMsigRowPathFromKey")}
 let hodlTestSpecPath = "";
 function setHodlTestSpecPath(value) { hodlTestSpecPath = value; }
 function hodlSyncMsigRowSpec() {}
@@ -897,6 +898,24 @@ test("a spec re-apply keeps a pasted key's own origin", () => {
   assert.equal(hodlTestPathAppliedCount(), applied + 1, "the empty card re-applies the path once");
 });
 
+test("a spec switch moves a re-derived session key and its path field together", () => {
+  setHodlTestSpecRederivedKey("tpubSECONDKEY");
+  try {
+    const row = msigSyncRow(`[73c5da0a/48h/0h/0h/2h]${MSIG_SYNC_BARE}/0/*`);
+    row.path.value = "48h/0h/0h/2h";
+    row.dataset.msigAppliedSpec = "custom";
+    row.spec.value = "bip87";
+    setHodlTestSpecPath("87h/0h/0h");
+    const applied = hodlTestPathAppliedCount();
+    hodlApplyMsigRowSpec(row);
+    assert.equal(row.key.value, "tpubSECONDKEY/0/*", "the key field holds the re-derived session key");
+    assert.equal(row.path.value, "87h/0h/0h", "the path field follows the key to the destination spec path");
+    assert.equal(hodlTestPathAppliedCount(), applied + 1, "the destination path is applied once");
+  } finally {
+    setHodlTestSpecRederivedKey("");
+  }
+});
+
 test("a spec switch re-reads the retained tail under the source spec", () => {
   setHodlTestSpecRederivedKey("tpubSECONDKEY");
   try {
@@ -988,6 +1007,54 @@ test("a BIP45 to Custom switch retains the cosigner step as a fixed step", () =>
     assert.throws(() => hodlMsigRowValue(row, true), /An extended key without an origin cannot include fixed steps/);
   } finally {
     setHodlTestSpecRederivedKey("");
+    setHodlTestSyncBareKeyDepth(4);
+  }
+});
+
+test("a BIP45 to Custom switch re-splits an origin-bearing key", () => {
+  setHodlTestMsigRows([]);
+  setHodlTestSyncBranchWindow(0, 1);
+  setHodlTestSyncBareKeyDepth(1);
+  try {
+    const text = `[73c5da0a/45h]${MSIG_SYNC_BARE}/3/0/*`;
+    const row = msigSyncRow(text);
+    row.path.value = "45h";
+    row.dataset.msigAppliedSpec = "bip45";
+    assert.throws(() => hodlMsigFieldParts(row, text, "bip45"), /BIP45/);
+    hodlSyncMsigRowPathFromKey(row);
+    assert.equal(row.key.value, text, "the refused key text is left untouched");
+    assert.equal(row.fingerprint.value, "", "the refused origin stays in the key text");
+    assert.equal(row.path.value, "45h", "the refused paste leaves the path alone");
+
+    row.spec.value = "custom";
+    setHodlTestSpecPath("");
+    hodlApplyMsigRowSpec(row);
+    assert.equal(row.fingerprint.value, "73c5da0a");
+    assert.equal(row.path.value, "45h/3");
+    assert.equal(row.key.value, `${MSIG_SYNC_BARE}/0/*`);
+    assert.equal(hodlMsigRowValue(row, true), text);
+  } finally {
+    setHodlTestSyncBareKeyDepth(4);
+  }
+});
+
+test("a BIP45 to BIP87 switch keeps a re-split origin's fixed step", () => {
+  setHodlTestMsigRows([]);
+  setHodlTestSyncBranchWindow(0, 1);
+  setHodlTestSyncBareKeyDepth(3);
+  try {
+    const text = `[73c5da0a/87h/0h/4h]${MSIG_SYNC_BARE}/3/0/*`;
+    const row = msigSyncRow(text);
+    row.path.value = "45h";
+    row.dataset.msigAppliedSpec = "bip45";
+    row.spec.value = "bip87";
+    setHodlTestSpecPath("87h/0h/4h");
+    hodlApplyMsigRowSpec(row);
+    assert.equal(row.fingerprint.value, "73c5da0a");
+    assert.equal(row.key.value, `${MSIG_SYNC_BARE}/0/*`);
+    assert.equal(row.path.value, "87h/0h/4h/3", "the spec path does not overwrite the key's own path");
+    assert.equal(hodlMsigRowValue(row, true), text, "the rebuilt key keeps the pasted /3 fixed step");
+  } finally {
     setHodlTestSyncBareKeyDepth(4);
   }
 });
