@@ -5,7 +5,55 @@ export const featureGuideEntries = [
   ["psbt-tool-intro", "inspect"], ["psbted-tool-intro", "edit"],
   ["nonce-tool-intro", "nonce"], ["bip85-tool-intro", "bip85"],
   ["sp-tool-intro", "silent"], ["vanity-tool-intro", "vanity"],
+  ["seedxor-tool-intro", "seedxor"], ["core-tool-intro", "core"],
+  ["journal-tool-intro", "journal"], ["journal-notes-tool-intro", "notes"],
+  ["journal-keymanager-tool-intro", "journal-keys"], ["journal-state-tool-intro", "journal-session"],
 ];
+
+export function featureGuideStations(hodlTText = (text) => text) {
+  return [
+    { id: "calc", label: hodlTText("Keys"), stations: [
+      { name: hodlTText("Key Station"), lesson: "keys", line: hodlTText("Choose an input method for your recovery material.") },
+    ] },
+    { id: "msig", label: hodlTText("Multi Signature"), stations: [
+      { name: hodlTText("MS Station"), lesson: "multisig", line: hodlTText("Share wallet control between independent keys.") },
+    ] },
+    { id: "psbt", label: hodlTText("Transactions"), stations: [
+      { name: hodlTText("PSBT Inspector"), lesson: "inspect", line: hodlTText("Read a PSBT without changing it: where the money goes, amounts, fee, and what each signature commits to.") },
+      { name: hodlTText("PSBT Editor"), lesson: "edit", line: hodlTText("Change a PSBT's fields, compare it with another PSBT, and export the rebuilt file; check it again before signing.") },
+      { name: hodlTText("Nonce Inspector"), lesson: "nonce", line: hodlTText("Check the signatures you supply for a reused signing nonce, which can expose a private key.") },
+    ] },
+    { id: "ln", label: hodlTText("Lightning"), stations: [
+      { name: hodlTText("Decode an invoice or offer"), lesson: "ln-decode", line: hodlTText("Read what a Lightning invoice or offer asks for: amount, payee, expiry, and fallback addresses.") },
+      { name: hodlTText("Derive a Lightning node key"), lesson: "ln-node", line: hodlTText("Derive a Lightning node's key and on-chain addresses from a Core Lightning hsm_secret or an LND or ldk-node seed phrase; these can spend the node's funds.") },
+    ] },
+    { id: "core", label: hodlTText("Bitcoin Core"), stations: [
+      { name: hodlTText("Check a Bitcoin Core wallet"), lesson: "core", line: hodlTText("Open a copy of a Bitcoin Core wallet.dat, re-check its descriptor and key records, and export a rebuilt copy; keep the original and guard both.") },
+    ] },
+    { id: "bip85", label: hodlTText("Seed tools"), stations: [
+      { name: hodlTText("BIP-85 child seeds"), lesson: "bip85", line: hodlTText("Derive repeatable child seeds and keys from one parent, so one backup can restore many.") },
+      { name: hodlTText("Seed XOR"), lesson: "seedxor", line: hodlTText("Split a seed phrase into XOR parts, all needed to restore it, or combine parts, including ones made on a Coldcard.") },
+    ] },
+    { id: "sp", label: hodlTText("Privacy"), stations: [
+      { name: hodlTText("Silent Payments"), lesson: "silent", line: hodlTText("Make one reusable silent payment address that gives each payment its own on-chain address, and check supplied outputs against it.") },
+      { name: hodlTText("BIP-47"), lesson: "bip47", line: hodlTText("From BIP-47 payment codes, derive the addresses two people use to pay each other.") },
+    ] },
+    { id: "vanity", label: hodlTText("Vanity"), stations: [
+      { name: hodlTText("Vanity Address"), lesson: "vanity", line: hodlTText("Search your existing key for a chosen address prefix.") },
+    ] },
+    { id: "journal", label: hodlTText("Journal"), stations: [
+      { name: hodlTText("Journal"), lesson: "journal", line: hodlTText("Download one backup of the Journal's notes, key inputs, and session history; it can hold private keys, so guard it.") },
+      { name: hodlTText("Notes"), lesson: "notes", line: hodlTText("Write timestamped notes and insert public key references; they are part of the Journal backup.") },
+      { name: hodlTText("Keys"), lesson: "journal-keys", line: hodlTText("See the private key inputs the Journal keeps for Key Station, import more from a backup, and derive them again.") },
+      { name: hodlTText("Session"), lesson: "journal-session", line: hodlTText("Open a read-only snapshot or debug log exported from this Journal.") },
+    ] },
+    { id: "verify", label: hodlTText("Verify"), stations: [
+      { name: hodlTText("OpenTimestamps proof"), lesson: "ots", line: hodlTText("Check that a file existed by a certain time, using its .ots proof and a block header you supply; the result is only as good as that header.") },
+      { name: hodlTText("Check a SLIP-39 backup"), lesson: "slip39", line: hodlTText("Combine SLIP-39 shares to see the wallet they restore, and check a device's shares for obvious randomness flaws; passing does not prove the randomness is good.") },
+      { name: hodlTText("Check a SeedQR copy"), lesson: "seedqr", line: hodlTText("Check a hand-copied SeedQR square by square and list every wrong square.") },
+    ] },
+  ];
+}
 
 export function featureGuideLessons(hodlTText = (text) => text) {
   const glossary = {
@@ -25,18 +73,10 @@ export function featureGuideLessons(hodlTText = (text) => text) {
     "exports-public": "addresses", "exports-core": "recovery", "exports-transfer": "recovery", "bip85-recipe": "recovery", "bip85-use": "recovery",
   };
   const topics = {
-    "basics-ready": [
-      hodlTText("Keys: inputs, wallet settings, and addresses."),
-      hodlTText("MultiSig: shared control between independent keys."),
-      hodlTText("Transactions (Txns on narrow screens): inspect or edit PSBT files."),
-      hodlTText("Lightning: invoices, offers, and node keys."),
-      hodlTText("Core Wallet: check a Bitcoin Core wallet file."),
-      hodlTText("BIP-85: child recovery material."),
-      hodlTText("Privacy: Silent Payments addresses."),
-      hodlTText("Vanity: address-prefix searches."),
-      hodlTText("Journal: notes, key inputs, and session history."),
-      hodlTText("Verify: check an OpenTimestamps proof against a block header you supply."),
-    ],
+    "basics-ready": featureGuideStations(hodlTText).flatMap((tab) => [
+      tab.stations.length === 1 ? `${tab.label}: ${tab.stations[0].line}` : tab.label,
+      ...(tab.stations.length > 1 ? tab.stations.map((station) => `${station.name}: ${station.line}`) : []),
+    ]),
   };
   const step = (id, title, body, check, limit, example = "", term = null) => ({ id, title, body, check, limit, example, term: term ?? glossary[id], diagramStage: stages[id], topics: topics[id] });
   return [
@@ -168,6 +208,36 @@ export function featureGuideLessons(hodlTText = (text) => text) {
         hodlTText("Protect history files and run any private-key comparison only in a trusted offline environment."),
         hodlTText("History is correlation-sensitive metadata. Incomplete records cannot confirm reuse. A negative finding covers only the signatures and data actually checked.")),
     ] },
+    { id: "ln-decode", tool: "ln", title: hodlTText("Decode an invoice or offer"), summary: hodlTText("Read what a Lightning invoice or offer asks for before you pay it."), steps: [
+      step("ln-decode-read", hodlTText("Read before you pay"),
+        hodlTText("Paste a BOLT11 invoice or BOLT12 offer to read its amount, payee, description, and expiry when those fields are present. A BOLT11 invoice may also list on-chain fallback addresses; an offer can omit the amount and expiry."),
+        hodlTText("Compare the amount and payee with what you expect, and check the expiry. If no amount is shown, the invoice sets none. A BOLT12 offer has no checksum, so compare it with its source."),
+        hodlTText("Decoding does not pay, contact the node, or prove who runs it.")),
+      step("ln-decode-fallbacks", hodlTText("Fallbacks are a different payment"),
+        hodlTText("A BOLT11 invoice can carry an on-chain fallback address for wallets that cannot pay over Lightning."),
+        hodlTText("Use a fallback only if you mean to pay on-chain, and confirm the address another way."),
+        hodlTText("The decoder shows what the text says; it cannot tell whether the invoice is genuine.")),
+    ] },
+    { id: "ln-node", tool: "ln", title: hodlTText("Derive a Lightning node key"), summary: hodlTText("Recover a node's key and on-chain addresses from its secret."), steps: [
+      step("ln-node-secret", hodlTText("The node secret is a spending key"),
+        hodlTText("Choose an hsm_secret file (Core Lightning) or enter recovery words: the 24-word aezeed LND prints at wallet creation, or the BIP-39 phrase ldk-node uses. The station derives the node key and on-chain addresses."),
+        hodlTText("Pick the right seed format. aezeed detects a wrong passphrase; BIP-39 cannot and derives a different wallet."),
+        hodlTText("These are secret inputs. Seeds and keys stay in this page only; close it before reconnecting the computer.")),
+      step("ln-node-onchain", hodlTText("On-chain is not channels"),
+        hodlTText("The derived keys and addresses cover the node's on-chain wallet."),
+        hodlTText("Keep the node's own channel backups as well."),
+        hodlTText("This does not restore channel funds or open, close, or check channels. Never start a second node from this secret or from old channel data. Publishing an old channel state can forfeit the channel's funds.")),
+    ] },
+    { id: "core", tool: "core", title: hodlTText("Check a Bitcoin Core wallet"), summary: hodlTText("Re-check a wallet.dat's records and export a rebuilt copy."), steps: [
+      step("core-records", hodlTText("Every record decoded and re-checked"),
+        hodlTText("Upload a copy of a descriptor wallet.dat from Bitcoin Core 23 or later. Every descriptor and key record is decoded and re-checked. Private key records are listed redacted unless you choose to show them."),
+        hodlTText("Work on a copy, keep the original file, and guard both."),
+        hodlTText("Descriptor wallets only (SQLite). Older Berkeley DB wallets are refused.")),
+      step("core-descriptor", hodlTText("Adding a descriptor rebuilds the file"),
+        hodlTText("You can append a ranged descriptor and download the rebuilt file, which is re-checked first. Setting it active makes new addresses of its type come from it."),
+        hodlTText("Set a descriptor active only if you hold its keys or a tested backup. Open the rebuilt copy in Bitcoin Core, check its addresses, and back it up again: older backups do not cover the new descriptor."),
+        hodlTText("A spending wallet holds private keys. Uploaded wallets stay in this page only; close it before reconnecting the computer.")),
+    ] },
     { id: "bip85", tool: "bip85", title: hodlTText("BIP85 Child"), summary: hodlTText("Derive repeatable child recovery material."), steps: [
       step("bip85-recipe", hodlTText("One parent, many labeled recipes"),
         hodlTText("BIP85 derives child material from a parent root. Choose a seed phrase, key, hex, or password application and an index. The same complete recipe gives the same child. A BIP39 passphrase changes the parent and its children."),
@@ -179,6 +249,16 @@ export function featureGuideLessons(hodlTText = (text) => text) {
         hodlTText("Test child recovery from its recipe or its own backup."),
         hodlTText("Parent compromise threatens children; losing the parent and the child's own backup can prevent recovery. Vanity cannot write a changed result back into an immutable child.")),
     ] },
+    { id: "seedxor", tool: "bip85", title: hodlTText("Seed XOR"), summary: hodlTText("Split a seed into parts that are all needed, or combine parts."), steps: [
+      step("seedxor-parts", hodlTText("Every part is needed"),
+        hodlTText("Seed XOR combines two to four parts into one seed phrase, or deterministically splits a phrase you already hold into parts. Each part is an ordinary BIP39 seed phrase. A BIP39 passphrase is separate and never part of the XOR."),
+        hodlTText("Use a test seed: this station is a preview, not approved for real use. Record every part and the original phrase's final word, then confirm the parts restore the original phrase."),
+        hodlTText("Once the original is gone, losing any one part loses the seed. A typo in a part usually fails its checksum, but a missing or wrong valid part restores a different wallet without warning.")),
+      step("seedxor-randomness", hodlTText("A split adds no randomness"),
+        hodlTText("The split is deterministic: the same phrase always gives the same parts. EntropyLab does not generate entropy or offer a random split."),
+        hodlTText("Keep each part as carefully as the original seed; every part is secret."),
+        hodlTText("Preview only: not approved for real use. Use a test seed.")),
+    ] },
     { id: "silent", tool: "sp", title: hodlTText("Silent Payments"), summary: hodlTText("Explore payment codes, sending calculations, and receiver checks."), steps: [
       step("silent-receive", hodlTText("Share a code instead of one ordinary address"),
         hodlTText("Silent Payments derives fresh destinations from a reusable recipient code and sender inputs. This tool derives codes, labels, and scan/spend descriptors from a root. Payment URIs and DNS text can publish the code."),
@@ -189,6 +269,16 @@ export function featureGuideLessons(hodlTText = (text) => text) {
         hodlTText("Verify inputs and recipient instructions. A compatible wallet builds and broadcasts the payment."),
         hodlTText("A calculated output is not a sent payment or a balance. Missing or incorrect supplied data can prevent a meaningful check. The guide never supplies sender keys.")),
     ] },
+    { id: "bip47", tool: "sp", title: hodlTText("BIP-47"), summary: hodlTText("Derive payment addresses from two people's reusable payment codes."), steps: [
+      step("bip47-addresses", hodlTText("Two codes make a private address list"),
+        hodlTText("A BIP-47 payment code lets a compatible wallet derive payment addresses for you. With your key and a contact's payment code, this station calculates the addresses you send to and receive on. Decoding a code needs no private key."),
+        hodlTText("Choose the right key and network. Payment codes do not name a network; addresses use the one selected here. Before sending real funds, confirm the first address in a BIP-47 wallet."),
+        hodlTText("It never builds, signs, or broadcasts transactions, and it does not check the blockchain or whether an address was already used.")),
+      step("bip47-notification", hodlTText("Check a notification, keep your own records"),
+        hodlTText("A notification transaction tells a contact your code. This station can check one from data you paste. A manual override uses the public key and input you select without proving the key belongs to that input."),
+        hodlTText("Keep your own record of used indexes, and treat an override result as unverified."),
+        hodlTText("Derived receive keys can spend. Keep them hidden, and close the page before reconnecting the computer.")),
+    ] },
     { id: "vanity", tool: "vanity", title: hodlTText("Vanity Address"), summary: hodlTText("Search your existing key for a chosen address prefix."), steps: [
       step("vanity-search", hodlTText("Choose a look, then search"),
         hodlTText("Vanity starts from your existing key. Passphrase search tries counter-based passphrase extensions; derivation search tries account indexes. Each candidate is calculated normally and checked against your prefix. More characters usually mean much more work."),
@@ -198,6 +288,76 @@ export function featureGuideLessons(hodlTText = (text) => text) {
         hodlTText("A match gives the passphrase or account setting for that address. Update key explicitly applies it to Key Station and re-derives. Children remain unchanged. Resuming multi-worker searches may repeat work without skipping unfinished gaps."),
         hodlTText("Preserve the exact found passphrase or path. Independently check and back up the wallet."),
         hodlTText("Your old settings may not recover the vanity address. Found secrets stay in session memory until cleared; a copied address alone is not recovery material.")),
+    ] },
+    { id: "journal", tool: "journal", title: hodlTText("Journal"), summary: hodlTText("Keep notes, key inputs, and session history, and back them up."), steps: [
+      step("journal-backup", hodlTText("One backup with your secrets in it"),
+        hodlTText("The Journal keeps notes, reusable key inputs, and session history together. Its complete backup includes private key inputs and recovery material."),
+        hodlTText("Set a Journal password before you download the backup, and store the backup like a seed backup."),
+        hodlTText("The Journal lives only in this page until you download it.")),
+      step("journal-password", hodlTText("A password protects the files"),
+        hodlTText("A Journal password protects its files and encrypted downloads. Without one, anyone with the file can open it."),
+        hodlTText("Choose a password you can keep; it cannot be recovered."),
+        hodlTText("Closing the page does not remove downloaded files. Memory clearing is best-effort; close the page before reconnecting the computer.")),
+    ] },
+    { id: "notes", tool: "journal", title: hodlTText("Notes"), summary: hodlTText("Write timestamped notes and insert public key references."), steps: [
+      step("notes-timestamps", hodlTText("Notes with timestamps"),
+        hodlTText("Write freely and organize pages. Each new page starts with a live timestamp; Ctrl/Cmd+Enter starts another timestamped note. You can insert public key references."),
+        hodlTText("Keep secrets out of notes; insert public references instead."),
+        hodlTText("Notes are part of the complete Journal backup and share its password setting.")),
+      step("notes-export", hodlTText("Export and import pages"),
+        hodlTText("Export all note pages, or import pages, which adds them without replacing yours."),
+        hodlTText("Import only files you made or trust."),
+        hodlTText("An exported file without a password can be read by anyone who has it.")),
+    ] },
+    { id: "journal-keys", tool: "journal", title: hodlTText("Keys"), summary: hodlTText("See and restore the key inputs the Journal keeps."), steps: [
+      step("journal-keys-private", hodlTText("Saved inputs are private"),
+        hodlTText("Key Station derives keys; the Journal keeps their reusable inputs, including detached and imported ones. All are in your complete backup."),
+        hodlTText("Treat the key-input file like a seed backup."),
+        hodlTText("Imported inputs must be derived again before use.")),
+      step("journal-keys-restore", hodlTText("Restore and derive"),
+        hodlTText("Restore and derive checks an input again and makes the key available in Key Station. Records from older backups are kept for reference and are not reusable inputs."),
+        hodlTText("After deriving, confirm the fingerprint and first address against a record you made elsewhere, not against the imported file."),
+        hodlTText("Editing a saved record changes the Journal record only; it does not change keys in Key Station.")),
+    ] },
+    { id: "journal-session", tool: "journal", title: hodlTText("Session"), summary: hodlTText("Review a read-only snapshot or debug log."), steps: [
+      step("journal-session-report", hodlTText("A report, not a restore"),
+        hodlTText("The session view shows a live report of Key Station, MS Station, BIP-85, and summaries of Silent Payments and PSBT activity. You can open a snapshot or debug log exported from this Journal."),
+        hodlTText("Use it to review what happened in a session."),
+        hodlTText("Reports are read-only; a snapshot cannot reopen every tool.")),
+      step("journal-session-exports", hodlTText("Exports follow the Journal password"),
+        hodlTText("Snapshots and logs are exported with this Journal's password setting."),
+        hodlTText("Read a snapshot or log before sharing it; it can reveal addresses and wallet activity."),
+        hodlTText("Without a password, anyone with the file can read it.")),
+    ] },
+    { id: "ots", tool: "verify", title: hodlTText("OpenTimestamps proof"), summary: hodlTText("Check a timestamp proof against a block header you supply."), steps: [
+      step("ots-header", hodlTText("A proof needs a header"),
+        hodlTText("Load a .ots proof, or paste it as hex, and supply the 80-byte Bitcoin block header it points to. Add the original file or its expected digest to check the proof is for that file."),
+        hodlTText("Get the block header from a source you trust, such as your own node."),
+        hodlTText("The header is not checked against the Bitcoin network; a fake header can make a proof look valid.")),
+      step("ots-path", hodlTText("Without the file, only the path is checked"),
+        hodlTText("With no file or digest, only the proof's path to the block header is checked."),
+        hodlTText("Supply the file or its digest whenever you have it."),
+        hodlTText("A valid proof shows the data existed before that block was mined, not who made it or exactly when.")),
+    ] },
+    { id: "slip39", tool: "verify", title: hodlTText("Check a SLIP-39 backup"), summary: hodlTText("Combine SLIP-39 shares and see the wallet they restore."), steps: [
+      step("slip39-restore", hodlTText("See what your shares restore"),
+        hodlTText("Combine a threshold of matching SLIP-39 shares, with code written from the specification, and see the wallet they restore. Enough shares reconstruct the secret."),
+        hodlTText("Compare the restored fingerprint and first address with your wallet. A wrong SLIP-39 passphrase gives a different wallet with no error."),
+        hodlTText("Preview only: not approved for real use. Use test shares. Reconstructed secrets stay in this page; close it before reconnecting.")),
+      step("slip39-randomness", hodlTText("A randomness check finds only obvious flaws"),
+        hodlTText("The station can test whether a device repeats the random values it splits a secret with."),
+        hodlTText("Treat a warning as a reason to stop and investigate."),
+        hodlTText("Passing does not prove the device's randomness is good.")),
+    ] },
+    { id: "seedqr", tool: "verify", title: hodlTText("Check a SeedQR copy"), summary: hodlTText("Check a hand-copied SeedQR square by square."), steps: [
+      step("seedqr-squares", hodlTText("Every wrong square, not just unreadable ones"),
+        hodlTText("Check a SeedQR you copied by hand, square by square, with a QR reader that shares no code with the wallet that made it. It lists every wrong square, even ones a scanner would silently correct."),
+        hodlTText("Fix every listed square, then check again."),
+        hodlTText("A SeedQR is the seed. Treat the copy and the screen as secret.")),
+      step("seedqr-match", hodlTText("A match checks the copy, not the backup plan"),
+        hodlTText("A clean result means the copy matches the seed you entered."),
+        hodlTText("Store the copy as safely as the seed words."),
+        hodlTText("Preview only: not approved for real use. Use a test seed.")),
     ] },
     { id: "session", title: hodlTText("Session and safety controls"), summary: hodlTText("Understand reveal, clear, End Session, and local signals."), steps: [
       step("session-controls", hodlTText("Keep secrets out of unnecessary places"),
@@ -217,7 +377,7 @@ export function featureGuideRoutes(hodlTText = (text) => text) {
     { id: "wallet", title: hodlTText("Understand wallets"), summary: hodlTText("Start with the basics, then learn inputs, settings, and results."), lessons: ["basics", "keys", "settings", "results"] },
     { id: "recovery", title: hodlTText("Prepare for recovery"), summary: hodlTText("Distinguish public exports from spending backups and plan signer recovery."), lessons: ["exports", "multisig", "session"] },
     { id: "transaction", title: hodlTText("Understand a transaction"), summary: hodlTText("Read a proposed payment, compare edits, and understand check limits."), lessons: ["inspect", "edit", "nonce"] },
-    { id: "advanced", title: hodlTText("Explore advanced tools"), summary: hodlTText("Learn child recovery material, Silent Payments, and vanity search limits."), lessons: ["bip85", "silent", "vanity"] },
+    { id: "advanced", title: hodlTText("Explore advanced tools"), summary: hodlTText("Learn child recovery material, Silent Payments, and vanity search limits."), lessons: ["bip85", "seedxor", "silent", "bip47", "vanity"] },
   ];
 }
 export function featureGuideCheck(id, hodlTText) {
