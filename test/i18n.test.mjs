@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hodlLocaleCodes, hodlSelectableLocales, hodlNormalizeLocale, t, tHtml, hodlSetLocale, hodlGetLocale } from "../src/js/i18n.js";
 import * as labelTables from "../src/js/i18n-labels.js";
-import { collectSources } from "../scripts/i18n-sources.mjs";
+import { collectSources, normalize } from "../scripts/i18n-sources.mjs";
 import { PREVIEW_STRINGS } from "../scripts/preview-warning-check.mjs";
 import { MiniDocument, MiniNodeFilter } from "./mini-dom.mjs";
 
@@ -34,7 +34,27 @@ test("catalog content is valid and drift is report-only", () => {
 test("preview-only warning text is not a translation source", async () => {
   const sources = await collectSources(root);
   assert.ok(sources.size > 100, "fixture: the source tree has translation sources");
-  assert.deepEqual(PREVIEW_STRINGS.filter((text) => sources.has(text)), []);
+  const normalizedSources = [...sources].map((source) => normalize(source));
+  assert.deepEqual(
+    PREVIEW_STRINGS.filter((text) => normalizedSources.some((source) => source.includes(normalize(text)))),
+    [],
+  );
+});
+
+test("sources containing preview-only warning text are excluded", async (context) => {
+  const fixture = mkdtempSync(join(tmpdir(), "entropylab-i18n-preview-"));
+  context.after(() => rmSync(fixture, { recursive: true, force: true }));
+  mkdirSync(join(fixture, "src/js"), { recursive: true });
+  const files = {
+    "package.json": '{"type":"module"}',
+    "src/index.html": "<p>Note: This is a preview build, so be careful.</p><p>Keep this sentence</p>",
+    "src/shell.html": "",
+    "src/js/i18n-labels.js": "export {};",
+  };
+  for (const [name, source] of Object.entries(files)) writeFileSync(join(fixture, name), source);
+  const sources = await collectSources(fixture);
+  assert.ok(sources.has("Keep this sentence"));
+  assert.deepEqual([...sources].filter((source) => source.includes("This is a preview build")), []);
 });
 
 // The field helpers take the English label as their first argument and

@@ -219,10 +219,14 @@ export const collectSources = async (root) => {
   for (const nonSource of NON_SOURCES) sources.delete(nonSource);
   // Preview-only warning text must never reach a catalog: catalogs ship in the
   // release build and the release check refuses any preview text (one list,
-  // kept in preview-warning-check.mjs).
-  for (const previewString of PREVIEW_STRINGS) {
-    sources.delete(previewString);
-    sources.delete(normalize(previewString));
+  // kept in preview-warning-check.mjs). Match the release check's containment
+  // test so sources that merely contain preview text are excluded too.
+  const normalizedPreviewStrings = PREVIEW_STRINGS.map((text) => normalize(text));
+  for (const source of sources) {
+    const normalizedSource = normalize(source);
+    if (normalizedPreviewStrings.some((previewString) => normalizedSource.includes(previewString))) {
+      sources.delete(source);
+    }
   }
   return sources;
 };
