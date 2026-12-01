@@ -589,3 +589,208 @@ test("released PSBT scan refuses an unfocused grant and collects after focus ret
     rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
 });
+
+test("optional kiosk keyboard (?osk=1) is preview-only, stays off by default, and edits real app fields", { timeout: 180000 }, async (t) => {
+  const engine = engines.find((candidate) => candidate.kind === "chromium" && candidate.binary);
+  if (!engine) return t.skip("Chromium is required for the kiosk OSK browser check");
+  const { createPipeClient, createPage, spawnBrowser, stopBrowser } = await import("../scripts/residue-audit.mjs");
+  const workDir = mkdtempSync(join(stagingBase(), "kiosk-osk-browser-"));
+  const releaseDir = join(workDir, "release");
+  const previewDir = join(workDir, "preview");
+  mkdirSync(releaseDir);
+  mkdirSync(previewDir);
+  let child, client, releasePage, defaultPage, oskPage;
+  const server = createServer((request, response) => {
+    const pathname = (request.url || "/").split("?")[0];
+    const file = pathname === "/release" ? join(releaseDir, appFile)
+      : pathname === "/" || pathname === `/${appFile}` ? join(previewDir, appFile)
+      : null;
+    if (!file) { response.writeHead(404); response.end(); return; }
+    response.setHeader("Content-Type", "text/html");
+    response.end(readFileSync(file));
+  });
+  try {
+    execFileSync(process.execPath, [join(root, "scripts/build.mjs"), "--out", releaseDir], { stdio: "inherit" });
+    execFileSync(process.execPath, [join(root, "scripts/build.mjs"), "--preview", "--out", previewDir], { stdio: "inherit" });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const profile = join(workDir, "profile");
+    mkdirSync(profile);
+    child = spawnBrowser(engine, { profile, logPath: join(workDir, "browser.log") });
+    client = createPipeClient(child.stdio[3], child.stdio[4], { timeoutMs: 60000 });
+
+    // 1. Release build leaves ?osk=1 inert and installs no keyboard DOM.
+    releasePage = await createPage(client, `${origin}/release?osk=1`);
+    await releasePage.waitFor(`document.documentElement?.dataset.selfTestsFailed === "0" && Boolean(document.getElementById('beta-disclaimer-accept'))`);
+    await releasePage.click("#beta-disclaimer-accept");
+    await releasePage.waitFor("!document.getElementById('beta-disclaimer-step-2').hidden");
+    await releasePage.click("#beta-disclaimer-proof");
+    assert.equal(
+      await releasePage.evaluate(`Boolean(document.getElementById('general-osk'))`),
+      false,
+      "release builds must not enable the kiosk keyboard even with ?osk=1",
+    );
+    await releasePage.close();
+    releasePage = null;
+
+    // 2. Ordinary preview load without ?osk=1 installs no keyboard DOM.
+    defaultPage = await createPage(client, `${origin}/`);
+    await defaultPage.waitFor(`document.documentElement?.dataset.selfTestsFailed === "0" && document.getElementById('btc-calc')?.hasAttribute('inert') && Boolean(document.getElementById('preview-notice-accept'))`);
+    await defaultPage.click("#preview-notice-accept");
+    await defaultPage.waitFor("!document.getElementById('preview-notice') && Boolean(document.getElementById('beta-disclaimer-accept'))");
+    await defaultPage.click("#beta-disclaimer-accept");
+    await defaultPage.waitFor("!document.getElementById('beta-disclaimer-step-2').hidden");
+    await defaultPage.click("#beta-disclaimer-proof");
+    assert.equal(
+      await defaultPage.evaluate(`Boolean(document.getElementById('general-osk'))`),
+      false,
+      "normal loads must install no kiosk keyboard DOM",
+    );
+    await defaultPage.close();
+    defaultPage = null;
+
+    // 3. Opt-in preview load (?osk=1) lets the user complete the startup disclaimer gate
+    //    inside the modal overlay, survives modal removal, avoids upstream keyboard
+    //    toggle collisions, respects exclusions, supports touch, and fits viewports.
+    oskPage = await createPage(client, `${origin}/?osk=1`);
+    await oskPage.waitFor(`document.documentElement?.dataset.selfTestsFailed === "0" && document.getElementById('btc-calc')?.hasAttribute('inert') && Boolean(document.getElementById('preview-notice-accept'))`);
+    const { targetInfos } = await client.send("Target.getTargets");
+    const oskTarget = targetInfos.find((target) => target.url.includes("?osk=1"));
+    assert.ok(oskTarget, "expected ?osk=1 browser target");
+    const { sessionId } = await client.send("Target.attachToTarget", { targetId: oskTarget.targetId, flatten: true });
+    const send = (method, params = {}) => client.send(method, params, sessionId);
+    await client.send("Target.activateTarget", { targetId: oskTarget.targetId });
+
+    await oskPage.click("#preview-notice-accept");
+    await oskPage.waitFor("!document.getElementById('preview-notice') && Boolean(document.getElementById('beta-disclaimer-accept'))");
+    await oskPage.click("#beta-disclaimer-accept");
+    await oskPage.waitFor("!document.getElementById('beta-disclaimer-step-2').hidden");
+    assert.equal(
+      await oskPage.evaluate(`(() => { const p = document.getElementById('general-osk'); return Boolean(p && !p.hidden); })()`),
+      false,
+      "startup warning step 2 must not auto-open the kiosk keyboard before tapping the proof input",
+    );
+    const proofDigit = await oskPage.evaluate(`(() => {
+      const proof = [...document.querySelectorAll('[id^="beta-disclaimer-proof-text-"]')].find((node) => !node.hidden);
+      return proof.id.split('-').pop();
+    })()`);
+    await oskPage.click("#beta-disclaimer-proof");
+    await oskPage.waitFor("document.getElementById('general-osk') && !document.getElementById('general-osk').hidden");
+    assert.equal(
+      await oskPage.evaluate(`document.getElementById('general-osk').parentElement.id`),
+      "beta-disclaimer",
+      "kiosk keyboard must mount inside the open modal overlay",
+    );
+    await oskPage.evaluate(`(() => {
+      const btn = [...document.querySelectorAll('#general-osk [data-general-key]')].find((b) => b.dataset.generalKey === ${JSON.stringify(proofDigit)});
+      btn.click();
+    })()`);
+    assert.equal(await oskPage.evaluate(`document.getElementById('beta-disclaimer-proof').value`), proofDigit);
+    await oskPage.click("#beta-disclaimer-confirm");
+    await oskPage.waitFor("!document.getElementById('beta-disclaimer')");
+
+    // Toggling an upstream Key Station keyboard must not unhide #general-osk.
+    await oskPage.waitFor("document.getElementById('passphrase-keyboard-toggle')");
+    await oskPage.click("#passphrase-keyboard-toggle");
+    assert.equal(
+      await oskPage.evaluate(`(() => { const p = document.getElementById('general-osk'); return !p || p.hidden; })()`),
+      true,
+      "upstream keyboard toggle must never unhide #general-osk",
+    );
+
+    // Excluded Key Station fields keep #general-osk hidden.
+    for (const id of ["dice", "pass"]) {
+      assert.equal(
+        await oskPage.evaluate(`(() => { document.getElementById(${JSON.stringify(id)}).focus(); const p = document.getElementById('general-osk'); return !p || p.hidden; })()`),
+        true,
+        `excluded field #${id} must not open #general-osk`,
+      );
+    }
+
+    // Open derivation details and edit #derivation-path using the path layout.
+    await oskPage.evaluate(`(() => {
+      const details = document.getElementById('derivation-advanced');
+      if (details) details.open = true;
+      const input = document.getElementById('derivation-path');
+      input.value = 'm/84';
+      input.focus();
+      input.setSelectionRange(4, 4);
+    })()`);
+    await oskPage.waitFor("!document.getElementById('general-osk').hidden");
+    await oskPage.evaluate(`(() => {
+      const tap = (k) => [...document.querySelectorAll('#general-osk [data-general-key]')].find((b) => b.dataset.generalKey === k).click();
+      tap("'"); tap("/"); tap("0");
+    })()`);
+    assert.equal(await oskPage.evaluate(`document.getElementById('derivation-path').value`), "m/84'/0");
+
+    // Conceal hides the keyboard and zeroes the spacer.
+    await oskPage.evaluate(`document.dispatchEvent(new CustomEvent('hodl:conceal', { detail: { reason: 'blur' } }))`);
+    assert.equal(await oskPage.evaluate(`document.getElementById('general-osk').hidden`), true);
+
+    // Switch to Vanity and verify Bech32 (lowercase) vs Base58 (full keyboard with uppercase).
+    await oskPage.evaluate(`document.querySelector('[role=tab][aria-controls="vanity-card"]').click()`);
+    await oskPage.waitFor("!document.getElementById('vanity-card').hidden");
+    await oskPage.evaluate(`document.getElementById('vanity-prefix').focus()`);
+    await oskPage.waitFor("!document.getElementById('general-osk').hidden");
+    assert.equal(
+      await oskPage.evaluate(`Boolean([...document.querySelectorAll('#general-osk [data-general-key]')].find((b) => b.dataset.generalKey === 'mode'))`),
+      false,
+      "Bech32 vanity prefix uses the compact lowercase layout",
+    );
+    await oskPage.evaluate(`(() => {
+      const select = document.getElementById('vanity-script');
+      select.focus();
+      select.value = 'p2pkh';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      const input = document.getElementById('vanity-prefix');
+      input.value = '';
+      input.focus();
+    })()`);
+    await oskPage.waitFor("Boolean([...document.querySelectorAll('#general-osk [data-general-key]')].find((b) => b.dataset.generalKey === 'mode'))");
+    await oskPage.evaluate(`(() => {
+      const tap = (k) => [...document.querySelectorAll('#general-osk [data-general-key]')].find((b) => b.dataset.generalKey === k).click();
+      tap('mode'); tap('A');
+    })()`);
+    assert.equal(await oskPage.evaluate(`document.getElementById('vanity-prefix').value`), "A");
+
+    // Genuine touch tap inserts once without stealing focus.
+    const touchPoint = await oskPage.evaluate(`(() => {
+      const input = document.getElementById('vanity-prefix');
+      input.value = '';
+      input.focus();
+      const btn = [...document.querySelectorAll('#general-osk [data-general-key]')].find((b) => b.dataset.generalKey === 'B');
+      const r = btn.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    })()`);
+    await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [touchPoint] });
+    await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    assert.equal(await oskPage.evaluate(`document.getElementById('vanity-prefix').value`), "B");
+    assert.equal(await oskPage.evaluate(`document.activeElement.id`), "vanity-prefix");
+
+    // No horizontal clipping across kiosk and desktop viewports.
+    for (const [width, height] of [[320, 640], [480, 800], [800, 480], [1024, 600], [1920, 1080]]) {
+      await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+      await oskPage.evaluate(`(() => {
+        document.getElementById('vanity-prefix').focus();
+        return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      })()`);
+      assert.equal(
+        await oskPage.evaluate(`(() => {
+          const p = document.getElementById('general-osk'), r = p.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth + 1 && p.scrollWidth <= p.clientWidth
+            && [...p.querySelectorAll('button')].every((b) => { const br = b.getBoundingClientRect(); return br.left >= 0 && br.right <= innerWidth + 1; });
+        })()`),
+        true,
+        `horizontal clipping at ${width}x${height}`,
+      );
+    }
+  } finally {
+    if (releasePage) await releasePage.close().catch(() => {});
+    if (defaultPage) await defaultPage.close().catch(() => {});
+    if (oskPage) await oskPage.close().catch(() => {});
+    if (child) await stopBrowser(child, client);
+    client?.dispose();
+    if (server.listening) await new Promise((resolve) => server.close(resolve));
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  }
+});
