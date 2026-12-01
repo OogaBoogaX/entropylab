@@ -15,7 +15,7 @@ const allowlist = JSON.parse(readFileSync(join(root, "test/fixtures/spread-allow
 // regardless of its receiver. Rest parameters and spreads inside nested
 // array/object literals do not count. The second alternative handles a
 // computed or returned callee, whose code starts at the line's statement.
-const SITE = /(?<!function\s+)(?<![\w$])(?!(?:function|if|for|while|switch|catch|return|typeof|new|await)\b)(?:[A-Za-z_$][\w$]*\s*(?:\?\.|\.)\s*)*[A-Za-z_$][\w$]*\s*(?:\?\.\s*)?\(|(?:\]|\))\s*(?:\?\.\s*)?\(/g;
+const SITE = /(?<!function\s+)(?<![\w$])(?!(?:function|if|for|while|switch|catch|return|typeof|new|await)(?![\w$]))(?:[A-Za-z_$][\w$]*\s*(?:\?\.|\.)\s*)*[A-Za-z_$][\w$]*\s*(?:\?\.\s*)?\(|(?:\]|\))\s*(?:\?\.\s*)?\(/g;
 
 const REGEX_PREFIX = "(,=:[!&|?{};+-*%^~<>";
 const REGEX_WORDS = new Set([
@@ -50,10 +50,15 @@ const readRegex = (text, start) => {
 // remain, and identifies computed-callee matches inside literals as non-code.
 const maskSource = (text) => {
   const masked = text.split("");
-  const blank = (start, end) => {
+  const candidates = text.split("");
+  const blank = (start, end, view = masked) => {
     for (let i = start; i < end; i++) {
-      if (text[i] !== "\n" && text[i] !== "\r") masked[i] = " ";
+      if (text[i] !== "\n" && text[i] !== "\r") view[i] = " ";
     }
+  };
+  const blankComment = (start, end) => {
+    blank(start, end);
+    blank(start, end, candidates);
   };
   const readString = (start) => {
     for (let i = start + 1; i < text.length; i++) {
@@ -104,14 +109,14 @@ const maskSource = (text) => {
       if (char === "/" && text[i + 1] === "/") {
         let end = i + 2;
         while (end < text.length && text[end] !== "\n" && text[end] !== "\r") end++;
-        blank(i, end);
+        blankComment(i, end);
         i = end;
         continue;
       }
       if (char === "/" && text[i + 1] === "*") {
         const close = text.indexOf("*/", i + 2);
         const end = close === -1 ? text.length : close + 2;
-        blank(i, end);
+        blankComment(i, end);
         i = end;
         if (close === -1) return i;
         continue;
@@ -158,7 +163,7 @@ const maskSource = (text) => {
     return i;
   }
   readCode(0);
-  return masked.join("");
+  return { code: masked.join(""), candidates: candidates.join("") };
 };
 
 // Read from the opening parenthesis to its balanced closing parenthesis.
@@ -187,15 +192,13 @@ const readCall = (text, source, start, open) => {
   return null;
 };
 
-// Comment-only lines are blanked (line numbering kept) so a commented-out
-// call is not a site, then the whole file is scanned so a call wrapped across
-// lines is seen.
-const COMMENT_ONLY = /^\s*(?:\/\/|\/\*|\*)/;
+// Find candidates with comments blanked, then balance and filter them with
+// the fully masked view. Both views keep the source's exact offsets.
 function findSites(source, file, unreadable = []) {
-  const text = source.split("\n").map((line) => (COMMENT_ONLY.test(line) ? "" : line)).join("\n");
-  const code = maskSource(text);
+  const text = source;
+  const { code, candidates } = maskSource(text);
   const sites = [];
-  for (const match of text.matchAll(SITE)) {
+  for (const match of candidates.matchAll(SITE)) {
     const open = match.index + match[0].length - 1;
     const computed = match[0][0] === "]" || match[0][0] === ")";
     const inCode = code.slice(match.index, open).trim() !== "";
@@ -211,9 +214,9 @@ function findSites(source, file, unreadable = []) {
       unreadable.push({ file, line, code: text.slice(start, start + 80) });
       continue;
     }
-    const callee = text.slice(match.index, open).replace(/\s+/g, "").replace(/\?\.$/, "");
+    const callee = candidates.slice(match.index, open).replace(/\s+/g, "").replace(/\?\.$/, "");
     const isApply = callee.endsWith(".apply")
-      || (callee === "apply" && /\.\s*$/.test(text.slice(0, match.index)));
+      || (callee === "apply" && /\.\s*$/.test(candidates.slice(0, match.index)));
     if (!call.spread && !isApply) continue;
     sites.push({ file, line, code: call.code });
   }
@@ -253,6 +256,10 @@ test("the scanner finds every spread-into-call shape and no non-site", () => {
     "make(a)?.(...items)",
     "fn.apply?.(null, items)",
     "new Uint8Array(...items)",
+    "new$handler(...items)",
+    "return$(...items)",
+    "consume /* note */ (...items);",
+    "consume // note\n  (...items);",
     "rows.push( // caller's items\n  ...items,\n)",
     "fn(/* caller's items */ ...items)",
     "fn(/['\"(]/, ...items)",
@@ -270,11 +277,20 @@ test("the scanner finds every spread-into-call shape and no non-site", () => {
     "new Uint8Array([0x02, padded.length, ...padded])",
     "normalizeEntry({ ...previous, ...fields, id: previous.id })",
     "// x.push(...y)",
+    "/* x.push(...y) */",
+    "/*\n * x.push(...y)\n */",
     'throw new Error("unsupported: sh(wsh(...))")',
     "`unsupported: sh(wsh(...))`",
   ];
   for (const line of sites) assert.equal(findSites(line, "sample.js").length, 1, line);
   for (const line of nonSites) assert.deepEqual(findSites(line, "sample.js"), [], line);
+});
+
+test("a wrapped operator line does not hide a spread call", () => {
+  const unreadable = [];
+  const sites = findSites("consume(base\n  * factor, ...items);", "sample.js", unreadable);
+  assert.equal(sites.length, 1);
+  assert.deepEqual(unreadable, []);
 });
 
 test("the scanner reports every spread call on a line", () => {
