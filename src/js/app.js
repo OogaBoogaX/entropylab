@@ -9761,22 +9761,13 @@ function hodlMsigFieldParts(row, text, specId = row?.dataset?.msigAppliedSpec ||
     }
     bip45 = Number(first?.index) === 45;
   }
-  // Purpose 45 alone does not make a Custom key BIP45: parse its origin
-  // without the tail, then read every step after the key as typed.
-  if (specId != null && !bip45) {
-    let originText = /^\s*\[[^\]]*\]/.exec(text)?.[0];
-    if (originText) {
-      let tail = hodlParseKeyTail(text.slice(originText.length));
-      let origin = hodlMsigKeyParts(originText + tail.key).origin;
-      if (origin) return { parts: { origin, ...tail }, bip45 };
-    }
-  }
-  let originParts = hodlMsigKeyParts(text, bip45);
+  let cosignerStep = specId == null ? undefined : specId === "bip45";
+  let originParts = hodlMsigKeyParts(text, bip45, cosignerStep);
   if (originParts.origin) {
     let originFirst = originParts.origin.path.split("/")[0] || "";
     return { parts: originParts, bip45: specId == null ? /^45h?$/.test(originFirst) : bip45 };
   }
-  let parts = hodlMsigKeyParts(text, bip45);
+  let parts = hodlMsigKeyParts(text, bip45, cosignerStep);
   // A spec switch parses under the source spec while the select already
   // shows the destination. Carry BIP45's cosigner step as a fixed Custom step.
   if (bip45 && specId != null && row?.querySelector("[data-msig-spec]")?.value === "custom") parts = { ...parts, msigCosignerStep: 0 };
@@ -9867,11 +9858,12 @@ function hodlUpdateMsigAccount() {
     }
     return hodlSummarizeMultisigAccounts([]);
   }
-  let accountNumbers = [];
-  for (let raw of hodlReadMsigXpubs()) {
+  let accountNumbers = [], rows = [...document.querySelectorAll("#msig-keys .msig-key-row")];
+  for (let [index, raw] of hodlReadMsigXpubs().entries()) {
     if (!raw.trim()) continue;
+    let row = rows[index];
     try {
-      let parsed = hodlParseMultisigCosigner(raw.trim());
+      let parsed = hodlParseMultisigCosigner(raw.trim(), hodlMsigRowSpec(row));
       if (parsed.origin) accountNumbers.push(hodlMultisigAccountNumber(parsed.origin, kind, purpose, hodlMsigOriginHardening(parsed.origin, hardening).account));
     } catch {
     }
@@ -11061,7 +11053,7 @@ function hodlMsigRowSpecPath(row) {
   let components = hodlMsigSpecComponents(id, kind, coinType, account, hardening);
   return components ? `m${components.map((entry) => `/${hodlPathComponent(entry.index, entry.hardened)}`).join("")}` : "";
 }
-function hodlApplyMsigRowSpec(row) {
+function hodlApplyMsigRowSpec(row, sourceSpec) {
   // A spec change moves an empty card, or a session key it can re-derive, to
   // the spec's path. A pasted key keeps the origin it was exported at — a
   // spec never rewrites what a key claims — and is checked against the spec.
@@ -11070,10 +11062,12 @@ function hodlApplyMsigRowSpec(row) {
   // Read the retained tail under the SOURCE spec before the spec sync can
   // touch the path field: a BIP45 tail carries a cosigner step the
   // destination spec may not expect (#1518 r12).
-  let parsed = null, tail = "", fixedSteps = false;
+  let source = sourceSpec === undefined ? row.dataset.msigAppliedSpec || null : sourceSpec;
+  let parsed = null, tail = "", fixedSteps = false, retainedCosignerStep = null;
   try {
     if (ta.value.trim()) {
-      let { parts, bip45 } = hodlMsigFieldParts(row, ta.value);
+      let { parts, bip45 } = hodlMsigFieldParts(row, ta.value, source);
+      retainedCosignerStep = parts.msigCosignerStep;
       // Fixed steps typed after a key without an origin have no field of
       // their own; the validator refuses them, so a spec switch must not
       // re-derive or rewrite the key text and drop them (#1518 r13).
@@ -11094,7 +11088,7 @@ function hodlApplyMsigRowSpec(row) {
         // Rebuild the key field with the tail spelled for the DESTINATION
         // spec: a BIP45 key carries a /0 cosigner step ahead of the branch,
         // and the source parse stripped it when moving away (#1518 r12).
-        ta.value = `${rederived}${Number(components[0]?.index) === 45 ? "/0" : ""}${tail}`;
+        ta.value = `${rederived}${Number(components[0]?.index) === 45 && retainedCosignerStep == null ? "/0" : ""}${tail}`;
       }
     }
     if (!fixedSteps && (!parsed || rederived)) {
@@ -11123,10 +11117,14 @@ function hodlMsigFullPath(parsed) {
   let origin = hodlParseCustomDerivationPath("m/" + parsed.origin.path.replace(/h/g, "'")), suffix = parsed.derivationPath ? "/" + parsed.derivationPath : "";
   return origin.path + suffix;
 }
-function hodlMsigKeyParts(value, bip45 = false) {
+function hodlMsigKeyParts(value, bip45 = false, cosignerStep) {
   let text = String(value ?? "").trim(), expressions = hodlDescriptorKeyExpressions(text);
-  if (expressions?.length === 1) text = expressions[0].expression;
-  let parsed = hodlParseKeyOrigin(text);
+  if (expressions) {
+    if (!expressions.length) throw new Error("This descriptor does not contain an extended public key. Paste the co-signer's extended public key, for example [fingerprint/48h/0h/0h/2h]Zpub….");
+    if (expressions.length > 1) throw new Error(`This descriptor lists ${expressions.length} co-signer keys. Paste one key per co-signer field so the signing order stays explicit.`);
+    text = expressions[0].expression;
+  }
+  let parsed = hodlParseKeyOrigin(text, cosignerStep);
   if (parsed.origin) return parsed;
   // A row whose path field names BIP45 reads its tail with the parser's own
   // BIP45 rule, so a bare /0/*, /<0;1>/* or /3/0/* is refused exactly as the
@@ -11169,16 +11167,21 @@ function hodlMsigBranchWindowError(row, parsed) {
   }
   if (bareWildcard === true) return hodlTText("This key's descriptor derives addresses directly below the key (/*), with no branch step; the form always adds a branch. Import the full descriptor instead.");
   let branches = parsed?.branches ?? null;
+  let branch = parsed?.branch ?? null;
+  if (branches?.length === 1 && Number.isSafeInteger(branches[0])) {
+    branch = branches[0];
+    branches = null;
+  }
   if (branches != null) {
     let window = hodlReadBranchWindow("msig-");
     if (branches.length > 0 && branches.length === window.range && branches.every((branch, index) => Number.isSafeInteger(branch) && branch === window.start + index)) return "";
     return hodlTText("This key's descriptor uses branches {branches} in that order; the form derives branches {from}-{to} in order. Change the branch window or import the full descriptor.", { branches: branches.join(" and "), from: window.start, to: window.start + window.range - 1 });
   }
-  let branch = parsed?.branch ?? null;
   if (branch == null || !Number.isSafeInteger(branch)) return "";
   let window = hodlReadBranchWindow("msig-");
-  if (branch >= window.start && branch < window.start + window.range) return "";
-  return hodlTText("This key's descriptor uses branch {branch}, outside the form's branch window {from}-{to}. Change the branch window or import the full descriptor.", { branch, from: window.start, to: window.start + window.range - 1 });
+  if (branch < window.start || branch >= window.start + window.range) return hodlTText("This key's descriptor uses branch {branch}, outside the form's branch window {from}-{to}. Change the branch window or import the full descriptor.", { branch, from: window.start, to: window.start + window.range - 1 });
+  if (window.start === branch && window.range === 1) return "";
+  return hodlTText("This key's descriptor uses only branch {branch}; the form derives branches {from}-{to}. Set the branch window to branch {branch} only, or import the full descriptor.", { branch, from: window.start, to: window.start + window.range - 1 });
 }
 function hodlMsigPathComponentLabel(index, originDepth, spec) {
   // The card's spec names its steps; a Custom path's steps are only numbered.
@@ -11361,8 +11364,9 @@ function hodlPickMsigSessionKey(option, row) {
   ta.value = deselect ? "" : value;
   ta.dispatchEvent(new Event("input"));
   if (!deselect && hodlMsigRowSpec(row) !== spec) {
+    const source = row.dataset.msigAppliedSpec || hodlMsigRowSpec(row);
     hodlSyncMsigRowSpec(row, spec);
-    hodlApplyMsigRowSpec(row);
+    hodlApplyMsigRowSpec(row, source);
   }
 }
 function hodlParseMsigRowKey(row) {
@@ -11821,8 +11825,9 @@ function hodlInitMsig() {
     // A shortcut for every card: BIP87, or back to the script type's standard.
     // Every card takes the spec before any moves, so none reads a half-set wallet.
     let spec = hodlMsigStandardSpec(), rows = [...document.querySelectorAll("#msig-keys .msig-key-row")];
+    let sources = rows.map((row) => row.dataset.msigAppliedSpec || hodlMsigRowSpec(row));
     rows.forEach((row) => hodlSyncMsigRowSpec(row, spec));
-    rows.forEach(hodlApplyMsigRowSpec);
+    rows.forEach((row, index) => hodlApplyMsigRowSpec(row, sources[index]));
     hodlSetMsigPurpose(hodlStandardMsigPurpose());
     hodlUpdateMsigLegacyControls();
     hodlUpdateMsigKeyPlaceholders();

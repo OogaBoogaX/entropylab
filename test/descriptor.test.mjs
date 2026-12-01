@@ -290,10 +290,38 @@ test("co-signer branch window requires multipath branches in window order", () =
   // A malformed list the parser never produces is refused, not waved through.
   assert.match(specText(hodlMsigBranchWindowError(null, { branches: [] })), /in that order/);
   assert.match(specText(hodlMsigBranchWindowError(null, { branches: [0, NaN] })), /in that order/);
-  // A plain single-branch key is unchanged: branch 1 is inside the window,
-  // branch 5 is refused with the single-branch message.
-  assert.equal(hodlMsigBranchWindowError(null, single(1)), "");
+  // A plain single-branch key follows the same rule: branch 1 is inside
+  // but does not fill the window, and branch 5 is outside it.
+  assert.match(specText(hodlMsigBranchWindowError(null, single(1))), /uses only branch 1; the form derives branches 0-1/);
   assert.match(specText(hodlMsigBranchWindowError(null, single(5))), /branch 5, outside the form's branch window 0-1/);
+});
+
+test("co-signer branch window requires one declared branch to fill it", () => {
+  const body = "[73c5da0a/48h/1h/0h/2h]tpubABC";
+  const parse = (tail) => hodlParseKeyOrigin(body + tail);
+  const onlyBranch = (branch, from, to) =>
+    `This key's descriptor uses only branch ${branch}; the form derives branches ${from}-${to}. Set the branch window to branch ${branch} only, or import the full descriptor.`;
+  setHodlTestBranchWindow(0, 2);
+  const zero = parse("/0/*"), multipathZero = parse("/<0>/*");
+  const zeroMessage = onlyBranch(0, 0, 1);
+  assert.equal(specText(hodlMsigBranchWindowError(null, zero)), zeroMessage);
+  assert.equal(specText(hodlMsigBranchWindowError(null, multipathZero)), zeroMessage);
+  setHodlTestBranchWindow(0, 1);
+  assert.equal(hodlMsigBranchWindowError(null, zero), "");
+  assert.equal(hodlMsigBranchWindowError(null, multipathZero), "");
+  setHodlTestBranchWindow(1, 1);
+  assert.equal(hodlMsigBranchWindowError(null, parse("/1/*")), "");
+  setHodlTestBranchWindow(0, 2);
+  assert.equal(specText(hodlMsigBranchWindowError(null, parse("/1/*"))), onlyBranch(1, 0, 1));
+  assert.equal(
+    specText(hodlMsigBranchWindowError(null, parse("/5/*"))),
+    "This key's descriptor uses branch 5, outside the form's branch window 0-1. Change the branch window or import the full descriptor.",
+  );
+  assert.equal(hodlMsigBranchWindowError(null, parse("")), "");
+  setHodlTestBranchWindow(7, 3);
+  assert.equal(hodlMsigBranchWindowError(null, parse("")), "");
+  setHodlTestBranchWindow(0, 2);
+  assert.equal(hodlMsigBranchWindowError(null, parse("/<0;1>/*")), "");
 });
 
 // The wildcard tail a pasted key declares stays in the key field, so the
@@ -309,7 +337,9 @@ ${loadFunction("hodlMsigWildcardTail")}
 ${loadFunction("hodlMsigBranchWindowError")}
 ${loadFunction("hodlMsigRowValue")}
 function hodlError(key, vars) { return new Error(typeof key === "string" ? key : key.key); }
-function hodlDescriptorKeyExpressions() { return null; }
+let hodlTestDescriptorExpressions = null;
+function hodlDescriptorKeyExpressions() { return hodlTestDescriptorExpressions; }
+function setHodlTestDescriptorExpressions(value) { hodlTestDescriptorExpressions = value; }
 let hodlTestBranchWindow = { start: 0, range: 2 };
 function hodlReadBranchWindow() { return hodlTestBranchWindow; }
 function setHodlTestBranchWindow(start, range) { hodlTestBranchWindow = { start, range }; }
@@ -352,7 +382,7 @@ function hodlParseMultisigCosigner(raw, spec) {
   if (parts.key.includes("/") || parts.key.includes("*")) throw new Error("Invalid extended key.");
   return { origin: parts.origin, key: parts.key, derivationPath: parts.derivationPath, branch: parts.branch, branches: parts.branches, bareWildcard: parts.bareWildcard, node: { depth: parts.origin ? parts.origin.path.split("/").length : hodlTestBareKeyDepth } };
 }
-export { hodlSyncMsigRowPathFromKey, hodlMsigRowValue, hodlMsigKeyParts, hodlMsigFieldParts, hodlMsigBranchWindowError, setHodlTestBranchWindow, setHodlTestBareKeyDepth, setHodlTestMsigRows };
+export { hodlSyncMsigRowPathFromKey, hodlMsigRowValue, hodlMsigKeyParts, hodlMsigFieldParts, hodlMsigBranchWindowError, setHodlTestBranchWindow, setHodlTestBareKeyDepth, setHodlTestMsigRows, setHodlTestDescriptorExpressions };
 `;
 const msigSyncPath = loadSlice("function hodlSyncMsigRowPathFromKey", "function hodlApplyMsigRowPath", msigSyncPrelude);
 const {
@@ -364,6 +394,7 @@ const {
   setHodlTestBranchWindow: setHodlTestSyncBranchWindow,
   setHodlTestBareKeyDepth: setHodlTestSyncBareKeyDepth,
   setHodlTestMsigRows,
+  setHodlTestDescriptorExpressions,
 } = await import(pathToFileURL(msigSyncPath).href);
 unlinkSync(msigSyncPath);
 
@@ -430,7 +461,7 @@ const MSIG_SYNC_KEY = `${MSIG_SYNC_ORIGIN}tpubDFH9dgzveyD8zTbPUFuLrGmCydNvxehyNd
 const MSIG_SYNC_BARE = MSIG_SYNC_KEY.slice(MSIG_SYNC_ORIGIN.length);
 
 test("a pasted branch stays in the key field and the row value through every sync", () => {
-  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBranchWindow(0, 1);
   const row = msigSyncRow(`${MSIG_SYNC_KEY}/0/*`);
   hodlSyncMsigRowPathFromKey(row);
   assert.equal(row.key.value, `${MSIG_SYNC_BARE}/0/*`, "the key field keeps the declared branch");
@@ -447,7 +478,7 @@ test("a pasted branch stays in the key field and the row value through every syn
 });
 
 test("a branch outside the window stays refused after the next sync", () => {
-  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBranchWindow(0, 1);
   const row = msigSyncRow(`${MSIG_SYNC_KEY}/0/*`);
   hodlSyncMsigRowPathFromKey(row);
   assert.equal(hodlMsigSyncBranchWindowError(row, hodlMsigKeyParts(row.key.value)), "");
@@ -457,7 +488,7 @@ test("a branch outside the window stays refused after the next sync", () => {
   hodlSyncMsigRowPathFromKey(row);
   assert.equal(row.key.value, `${MSIG_SYNC_BARE}/0/*`);
   assert.match(specText(hodlMsigSyncBranchWindowError(row, hodlMsigKeyParts(row.key.value))), /branch 0, outside the form's branch window 5-6/);
-  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBranchWindow(0, 1);
   assert.equal(hodlMsigSyncBranchWindowError(row, hodlMsigKeyParts(row.key.value)), "");
 });
 
@@ -486,7 +517,7 @@ test("a bare wildcard stays in the key field and is refused with directions", ()
   assert.equal(hodlParseKeyOrigin(`${MSIG_SYNC_KEY}/0/*`).bareWildcard, false);
   assert.equal(hodlParseKeyOrigin(`${MSIG_SYNC_KEY}/<0;1>/*`).bareWildcard, false);
   assert.equal(hodlParseKeyOrigin(MSIG_SYNC_KEY).bareWildcard, false);
-  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBranchWindow(0, 1);
   const row = msigSyncRow(`${MSIG_SYNC_KEY}/*`);
   hodlSyncMsigRowPathFromKey(row);
   assert.equal(row.key.value, `${MSIG_SYNC_BARE}/*`);
@@ -511,8 +542,8 @@ test("a key with no wildcard keeps its bare key", () => {
 });
 
 test("a synced wildcard row round-trips through the co-signer parse on every sync", () => {
-  setHodlTestSyncBranchWindow(0, 2);
   for (const tail of ["/0/*", "/<0;1>/*"]) {
+    setHodlTestSyncBranchWindow(0, tail === "/0/*" ? 1 : 2);
     const row = msigSyncRow(`${MSIG_SYNC_KEY}${tail}`);
     hodlSyncMsigRowPathFromKey(row);
     assert.equal(row.key.value, `${MSIG_SYNC_BARE}${tail}`, "the first sync keeps the declared branch");
@@ -533,6 +564,7 @@ test("a BIP45 row keeps its cosigner step through the sync and the rebuild", () 
       ["/0/0/*", "/0/*", "/0/0/*", { branch: 0 }],
       ["/0/<0;1>/*", "/<0;1>/*", "/0/<0;1>/*", { branches: [0, 1] }],
     ]) {
+      setHodlTestSyncBranchWindow(0, declaration.branch != null ? 1 : 2);
       const row = msigSyncRow(`[73c5da0a/45h]${MSIG_SYNC_BARE}${tail}`);
       hodlSyncMsigRowPathFromKey(row);
       assert.equal(row.key.value, `${MSIG_SYNC_BARE}${tail}`, "the sync keeps the cosigner step in the key field");
@@ -559,7 +591,7 @@ test("a BIP45 row keeps its cosigner step through the sync and the rebuild", () 
 });
 
 test("an originless key with fixed steps is refused, not silently re-pathed", () => {
-  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBranchWindow(0, 1);
   const row = msigSyncRow(`${MSIG_SYNC_BARE}/1/0/*`);
   row.fingerprint.value = "73c5da0a";
   row.path.value = "48h/1h/0h/2h";
@@ -585,7 +617,7 @@ test("a typed bare tail on a BIP45 row is refused, not promoted to cosigner 0", 
 });
 
 test("editing the path field after a paste cannot change which wallet the key text names", () => {
-  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBranchWindow(0, 1);
   setHodlTestSyncBareKeyDepth(1);
   try {
     const toBip45 = msigSyncRow(`${MSIG_SYNC_KEY}/0/*`);
@@ -892,7 +924,7 @@ test("a spec switch re-reads the retained tail under the source spec", () => {
 
 test("a Custom row at purpose 45 refuses originless fixed steps", () => {
   setHodlTestMsigRows([]);
-  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBranchWindow(0, 1);
   setHodlTestSyncBareKeyDepth(1);
   try {
     const row = msigSyncRow(`${MSIG_SYNC_BARE}/0/0/*`);
@@ -909,7 +941,7 @@ test("a Custom row at purpose 45 refuses originless fixed steps", () => {
 
 test("a Custom row keeps fixed steps after a purpose-45 origin", () => {
   setHodlTestMsigRows([]);
-  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBranchWindow(0, 1);
   setHodlTestSyncBareKeyDepth(1);
   try {
     const text = `[73c5da0a/45h]${MSIG_SYNC_BARE}/0/0/*`;
@@ -937,7 +969,7 @@ test("a Custom row keeps fixed steps after a purpose-45 origin", () => {
 
 test("a BIP45 to Custom switch retains the cosigner step as a fixed step", () => {
   setHodlTestMsigRows([]);
-  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBranchWindow(0, 1);
   setHodlTestSpecRederivedKey("tpubSECONDKEY");
   setHodlTestSyncBareKeyDepth(1);
   try {
@@ -946,12 +978,13 @@ test("a BIP45 to Custom switch retains the cosigner step as a fixed step", () =>
     row.path.value = "45h";
     row.dataset.msigAppliedSpec = "bip45";
     row.spec.value = "custom";
-    setHodlTestSpecPath("45h");
+    setHodlTestSpecPath("45h/1");
     hodlApplyMsigRowSpec(row);
+    assert.equal(row.key.value, "tpubSECONDKEY/0/0/*", "the rebuilt key contains the cosigner step exactly once");
     const { parts } = hodlMsigFieldParts(row, row.key.value, "custom");
     assert.equal(parts.derivationPath, "0", "exactly one source cosigner step survives as a fixed Custom step");
     assert.equal(parts.branch, 0);
-    assert.equal(row.path.value, "45h");
+    assert.equal(row.path.value, "45h/1");
     assert.throws(() => hodlMsigRowValue(row, true), /An extended key without an origin cannot include fixed steps/);
   } finally {
     setHodlTestSpecRederivedKey("");
@@ -1016,7 +1049,7 @@ test("a BIP45 session re-derivation on an origin-bearing row keeps the cosigner 
 });
 
 test("a BIP45 session re-derivation keeps the cosigner step and adds one /0", () => {
-  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBranchWindow(0, 1);
   // Each loadSlice is its own module: the depth the apply slice reads and the
   // depth the row-value slice reads are separate closures, so set both.
   setHodlTestSyncBareKeyDepth(1);
@@ -1046,7 +1079,7 @@ test("a row whose path edit failed cannot be exported", () => {
 });
 
 test("an unhardened 45 origin round-trips through the sync and the rebuild", () => {
-  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBranchWindow(0, 1);
   setHodlTestSyncBareKeyDepth(1);
   try {
     const row = msigSyncRow(`[73c5da0a/45]${MSIG_SYNC_BARE}/0/0/*`);
@@ -1070,7 +1103,7 @@ test("an originless key with fixed steps is refused by the path edit", () => {
 });
 
 test("co-signer rows that declare different branches are refused", () => {
-  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBranchWindow(0, 1);
   const rowA = msigSyncRow(`${MSIG_SYNC_BARE}/0/*`);
   rowA.fingerprint.value = "73c5da0a";
   rowA.path.value = "48h/0h/0h/2h";
@@ -1087,7 +1120,7 @@ test("co-signer rows that declare different branches are refused", () => {
 });
 
 test("co-signer rows that declare the same branch in different spellings are accepted", () => {
-  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBranchWindow(0, 1);
   const rowA = msigSyncRow(`${MSIG_SYNC_BARE}/0/*`);
   rowA.fingerprint.value = "73c5da0a";
   rowA.path.value = "48h/0h/0h/2h";
@@ -1105,13 +1138,14 @@ test("co-signer rows that declare the same branch in different spellings are acc
   rowB.key.value = `${MSIG_SYNC_BARE}/<0;1>/*`;
   assert.throws(() => hodlMsigRowValue(rowA, true), /different branches/);
   rowA.key.value = `${MSIG_SYNC_BARE}/<0;1>/*`;
+  setHodlTestSyncBranchWindow(0, 2);
   assert.doesNotThrow(() => hodlMsigRowValue(rowA, true));
   setHodlTestMsigRows([]);
 });
 
 test("Calculate re-checks a row's declared branch against the current window", () => {
   setHodlTestMsigRows([]);
-  setHodlTestSyncBranchWindow(5, 2);
+  setHodlTestSyncBranchWindow(5, 1);
   const row = msigSyncRow(`${MSIG_SYNC_BARE}/5/*`);
   row.fingerprint.value = "73c5da0a";
   row.path.value = "48h/0h/0h/2h";
@@ -1146,4 +1180,56 @@ test("an originless bare wildcard with an extra path child stays refused", () =>
   hodlSyncMsigRowPathFromKey(rebuilt);
   assert.equal(rebuilt.key.value, `${MSIG_SYNC_BARE}/*`);
   assert.match(specText(hodlMsigSyncBranchWindowError(rebuilt, hodlMsigKeyParts(rebuilt.key.value))), /no branch step/);
+});
+
+test("a Custom co-signer card reads a descriptor tail without BIP45 cosigner stripping", () => {
+  const expression = "[73c5da0a/45h]xpubABC/0/0/*";
+  setHodlTestDescriptorExpressions([{ expression }]);
+  try {
+    const row = msigSyncRow(`wsh(${expression})`);
+    const { parts } = hodlMsigFieldParts(row, row.key.value, "custom");
+    assert.equal(parts.derivationPath, "0");
+    assert.equal(parts.branch, 0);
+  } finally {
+    setHodlTestDescriptorExpressions(null);
+  }
+});
+
+test("a BIP45 co-signer card reads a non-45 origin's cosigner step once", () => {
+  const text = "[73c5da0a/48h/0h/0h/2h]xpubABC/0/0/*";
+  const row = msigSyncRow(text);
+  const { parts, bip45 } = hodlMsigFieldParts(row, text, "bip45");
+  assert.equal(bip45, true);
+  assert.equal(parts.derivationPath, "");
+  assert.equal(parts.branch, 0);
+});
+
+test("a programmatic spec switch keeps the source tail parse after the dataset changes", () => {
+  setHodlTestSpecRederivedKey("tpubSECONDKEY");
+  try {
+    const row = msigSyncRow(`${MSIG_SYNC_BARE}/0/<0;1>/*`);
+    row.fingerprint.value = "73c5da0a";
+    row.path.value = "45h";
+    row.dataset.msigAppliedSpec = "bip45";
+    row.spec.value = "bip87";
+    // The programmatic sync records the destination before apply runs.
+    row.dataset.msigAppliedSpec = "bip87";
+    setHodlTestSpecPath("87h/0h/0h");
+    hodlApplyMsigRowSpec(row, "bip45");
+    assert.equal(row.key.value, "tpubSECONDKEY/<0;1>/*");
+    assert.equal(row.path.value, "87h/0h/0h");
+  } finally {
+    setHodlTestSpecRederivedKey("");
+  }
+});
+
+test("co-signer key parts explain descriptors with zero or multiple keys", () => {
+  try {
+    setHodlTestDescriptorExpressions([]);
+    assert.throws(() => hodlMsigKeyParts("wsh()"), /does not contain an extended public key/);
+    setHodlTestDescriptorExpressions([{ expression: "xpubA" }, { expression: "xpubB" }]);
+    assert.throws(() => hodlMsigKeyParts("wsh(sortedmulti(2,xpubA,xpubB))"), /lists 2 co-signer keys/);
+  } finally {
+    setHodlTestDescriptorExpressions(null);
+  }
 });
