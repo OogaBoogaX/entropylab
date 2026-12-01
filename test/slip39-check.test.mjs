@@ -238,6 +238,53 @@ test("refused sets show no wallet and name the failing share's field", () => {
   }
 });
 
+// Vectors 14 to 19 are sets from one backup, 2 of 4 groups; entered
+// together they hold 9 different shares. The first two groups entered need
+// 1 and 2 shares, so 3 combine and all 9 are checked.
+const allOfOneBackup = () => [...new Set([14, 15, 16, 17, 18, 19].flatMap((n) => vector(n).mnemonics))];
+
+test("all of a backup's shares, more than it needs: every one is checked and the wallet restores", () => {
+  const texts = allOfOneBackup();
+  assert.equal(texts.length, 9);
+  const ui = mount();
+  ui.fill("backup", texts);
+  ui.typePassphrase(VECTOR_PASSPHRASE);
+  ui.$("slip39-check-run").click();
+  restores(ui, vector(19).secret);
+  assert.equal(ui.$("slip39-check-summary").getAttribute("data-slip39-checked"), "9");
+  assert.equal(ui.$("slip39-check-summary").getAttribute("data-slip39-combined"), "3");
+  // Exactly the threshold: nothing more was checked.
+  ui.fill("backup", vector(17).mnemonics);
+  ui.$("slip39-check-run").click();
+  restores(ui, vector(17).secret);
+  assert.equal(ui.$("slip39-check-summary").getAttribute("data-slip39-checked"), String(vector(17).mnemonics.length));
+  assert.equal(ui.$("slip39-check-summary").getAttribute("data-slip39-combined"), String(vector(17).mnemonics.length));
+  // A changed share drops the counts with the wallet.
+  ui.fill("backup", texts);
+  assert.equal(ui.$("slip39-check-summary").hasAttribute("data-slip39-checked"), false);
+});
+
+test("a share that is not on the backup's split: no wallet, and its field is marked", () => {
+  // The panel's handling of the refusal, injected; the shares that cause it
+  // are forged and checked in test/slip39-reference.test.mjs. In the order
+  // entered, the nine shares are from groups 2, 4, 4, 4, 3, 3, 3, 4 and 1.
+  const texts = allOfOneBackup();
+  const run = (refusal) => {
+    const ui = mount({ checkAllShares: () => refusal });
+    ui.fill("backup", texts);
+    ui.typePassphrase(VECTOR_PASSPHRASE);
+    ui.$("slip39-check-run").click();
+    assert.equal(ui.state(), "failed");
+    showsNothing(ui);
+    assert.notEqual(ui.$("slip39-check-status").textContent, "");
+    return texts.map((_, i) => ui.statusOf("backup", String(i + 1)).getAttribute("data-slip39-share-state"));
+  };
+  // The eighth share, the fourth of group 4 (index 3).
+  assert.deepEqual(run({ ok: false, reason: "stray-share", group: 3, member: 4, share: 7, need: 2 }), ["ok", "ok", "ok", "ok", "ok", "ok", "ok", "error", "ok"]);
+  // Group 3 (index 2): each of its fields.
+  assert.deepEqual(run({ ok: false, reason: "stray-group", group: 2, share: 4, need: 2 }), ["ok", "ok", "ok", "ok", "error", "error", "error", "ok", "ok"]);
+});
+
 test("no shares entered: refused, with nothing shown", () => {
   const ui = mount();
   ui.$("slip39-check-run").click();
