@@ -122,7 +122,12 @@ export function keySort(pubkeys) {
 export function keyAgg(pubkeys) {
   if (!Array.isArray(pubkeys) || !pubkeys.length) throw new Error("MuSig2 key aggregation needs at least one public key.");
   const points = pubkeys.map((pubkey, signer) => parsePubkey(pubkey, signer));
-  const list = taggedHash("KeyAgg list", ...pubkeys.map((pubkey) => pubkey.slice()));
+  // keyAgg is exported, so its caller does not necessarily enforce the PSBT
+  // participant budget. Join the same bytes in a loop instead of spreading an
+  // unbounded key list into taggedHash's argument list.
+  const listBytes = new Uint8Array(pubkeys.length * 33);
+  for (let i = 0; i < pubkeys.length; i++) listBytes.set(pubkeys[i], i * 33);
+  const list = taggedHash("KeyAgg list", listBytes);
   const second = secondKey(pubkeys);
   let Q = null;
   for (let i = 0; i < pubkeys.length; i++) {

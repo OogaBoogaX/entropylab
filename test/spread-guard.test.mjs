@@ -10,12 +10,46 @@ import { parseEnvelopes } from "../src/js/inscription.js";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const allowlist = JSON.parse(readFileSync(join(root, "test/fixtures/spread-allowlist.json"), "utf8"));
 
-// A spread into a call's argument list for any callee, or a `.apply` whose
-// receiver is a builtin: the shapes that can exceed an engine's argument
-// limit. It steps over nested calls in earlier arguments, so
-// `concat(varint(BigInt(n + 1)), ...parts)` counts, and it does not match a
-// rest parameter or a spread inside an array/object literal.
-const SITE = /(?<!function\s+)(?<![\w$])(?!(?:function|if|for|while|switch|catch|return|typeof|new|await)\b)[A-Za-z_$][\w$]*\s*\(\s*(?:(?:[^;()\[\]{}]|\((?:[^;()]|\([^;()]*\))*\))*?,\s*)?\.\.\.[A-Za-z_$(]|\.apply\(\s*(?:null|undefined|String|Math|this)\s*,/g;
+// A possible call, including a method receiver. The argument parser below
+// decides whether it has a top-level spread; every `.apply` is a site
+// regardless of its receiver. Rest parameters and spreads inside nested
+// array/object literals do not count.
+const SITE = /(?<!function\s+)(?<![\w$])(?!(?:function|if|for|while|switch|catch|return|typeof|new|await)\b)(?:[A-Za-z_$][\w$]*\s*\.\s*)*[A-Za-z_$][\w$]*\s*\(/g;
+
+// Read from the opening parenthesis to its balanced closing parenthesis.
+// Strings and template literals are skipped so their brackets, semicolons and
+// spread-like contents cannot affect the parse.
+const readCall = (text, start, open) => {
+  const closers = [];
+  let spread = false;
+  for (let i = open; i < text.length; i++) {
+    const char = text[i];
+    if (char === "\"" || char === "'" || char === "`") {
+      const quote = char;
+      for (i++; i < text.length; i++) {
+        if (text[i] === "\\") i++;
+        else if (text[i] === quote) break;
+      }
+      continue;
+    }
+    if (char === "(") closers.push(")");
+    else if (char === "[") closers.push("]");
+    else if (char === "{") closers.push("}");
+    else if (char === ")" || char === "]" || char === "}") {
+      if (char !== closers.pop()) return null;
+      if (!closers.length) {
+        return {
+          code: text.slice(start, i + 1).replace(/\s+/g, " ").trim(),
+          spread,
+        };
+      }
+    } else if (closers.length === 1 && text.startsWith("...", i)
+      && /[A-Za-z_$(#]/.test(text[i + 3] || "")) {
+      spread = true;
+    }
+  }
+  return null;
+};
 
 // Comment-only lines are blanked (line numbering kept) so a commented-out
 // call is not a site, then the whole file is scanned so a call wrapped across
@@ -23,14 +57,15 @@ const SITE = /(?<!function\s+)(?<![\w$])(?!(?:function|if|for|while|switch|catch
 const COMMENT_ONLY = /^\s*(?:\/\/|\/\*|\*)/;
 function findSites(source, file) {
   const text = source.split("\n").map((line) => (COMMENT_ONLY.test(line) ? "" : line)).join("\n");
-  const lines = text.split("\n");
   const sites = [];
-  const seenLines = new Set();
   for (const match of text.matchAll(SITE)) {
+    const open = match.index + match[0].length - 1;
+    const call = readCall(text, match.index, open);
+    if (!call) continue;
+    const callee = text.slice(match.index, open).replace(/\s+/g, "");
+    if (!call.spread && !callee.endsWith(".apply")) continue;
     const line = text.slice(0, match.index).split("\n").length;
-    if (seenLines.has(line)) continue;
-    seenLines.add(line);
-    sites.push({ file, line, code: lines[line - 1].trim() });
+    sites.push({ file, line, code: call.code });
   }
   return sites;
 }
@@ -47,6 +82,16 @@ test("the scanner finds every spread-into-call shape and no non-site", () => {
     "const header = concat(varint(BigInt(n + 1)), ...columns.map((c) => varint(c.type)));",
     "rows.push(\n  ...items.map(toRow),\n);",
     "fn(\n  a,\n  ...rest\n)",
+    "consume([0], ...items)",
+    "consume({ a: 1 }, ...items)",
+    'findings.push({ side: "after" }, ...list)',
+    "el.replaceChildren(first[0], ...rest)",
+    "fn(a[i], ...items)",
+    'fn("a;b", ...items)',
+    "fn(...#items)",
+    "out.push.apply(out, items)",
+    "fn.apply(void 0, items)",
+    "Reflect.apply(fn, null, items)",
   ];
   const nonSites = [
     "[...a]",
@@ -64,12 +109,18 @@ test("the scanner finds every spread-into-call shape and no non-site", () => {
   for (const line of nonSites) assert.deepEqual(findSites(line, "sample.js"), [], line);
 });
 
-test("the scanner counts multiple spreads on one line once", () => {
+test("the scanner reports every spread call on a line", () => {
   const sites = findSites(
     "const min = Math.min(...frac), max = Math.max(...frac);\nMath.max(...counts.values());",
     "sample.js",
   );
-  assert.deepEqual(sites.map((site) => site.line), [1, 2]);
+  assert.deepEqual(sites.map((site) => site.line), [1, 1, 2]);
+});
+
+test("a site's code is the whole collapsed call", () => {
+  const sites = findSites("rows.push(\n  ...items.map(toRow),\n);", "sample.js");
+  assert.equal(sites.length, 1);
+  assert.equal(sites[0].code, "rows.push( ...items.map(toRow), )");
 });
 
 test("spread-into-call sites are bounded or fixed", () => {
@@ -84,17 +135,20 @@ test("spread-into-call sites are bounded or fixed", () => {
   const unmatched = [];
   const used = new Map(allowlist.map((entry) => [entry, []]));
   for (const site of sites) {
-    const matches = allowlist.filter((entry) => entry.file === site.file && site.code.includes(entry.contains));
+    const matches = allowlist.filter((entry) => entry.file === site.file && site.code === entry.call);
     if (matches.length !== 1) unmatched.push({ site, matches: matches.length });
     else used.get(matches[0]).push(site);
   }
   assert.deepEqual(unmatched, [], `unmatched spread sites:\n${unmatched.map(({ site, matches }) => `${site.file}:${site.line} (${matches} allowlist matches) ${site.code}`).join("\n")}`);
-  // One entry per site: an entry whose substring also covers a second, new
-  // site would let that site through silently.
-  const ambiguous = allowlist.filter((entry) => used.get(entry).length > 1);
-  assert.deepEqual(ambiguous, [], `allowlist entries matching more than one site:\n${ambiguous.map((entry) => `${entry.file}: ${entry.contains}`).join("\n")}`);
+  // Identical calls may share an entry only when it declares their exact
+  // count. Otherwise a second call covered by one entry would pass silently.
+  const ambiguous = allowlist.filter((entry) => {
+    const count = used.get(entry).length;
+    return entry.count === undefined ? count > 1 : count > 0 && count !== entry.count;
+  });
+  assert.deepEqual(ambiguous, [], `allowlist entries matching the wrong number of sites:\n${ambiguous.map((entry) => `${entry.file}: ${entry.call}`).join("\n")}`);
   const stale = allowlist.filter((entry) => used.get(entry).length === 0);
-  assert.deepEqual(stale, [], `stale allowlist entries:\n${stale.map((entry) => `${entry.file}: ${entry.contains}`).join("\n")}`);
+  assert.deepEqual(stale, [], `stale allowlist entries:\n${stale.map((entry) => `${entry.file}: ${entry.call}`).join("\n")}`);
 });
 
 test("psbt-diff compares a 200,000-pair global map without spreading it into one call", () => {
