@@ -33,6 +33,7 @@ const DIGITS = "1234567890";
 const PATHS = [DIGITS, "m/'"];
 const HEX = [DIGITS, "abcdef"];
 const LETTERS = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+const BECH32 = ["234567890", "qwertyup", "asdfghjkl", "zxcvnm"];
 const SYMBOLS = [DIGITS, "!@#$%^&*()", "-_=+[]{}", "\\|;:'\",.<>/?`~"];
 
 const RESTRICTED = {
@@ -61,10 +62,11 @@ export function isEligibleField(field) {
 export function layoutForField(field) {
   // A paired Harden checkbox supplies the apostrophe; show only the index.
   if (field.closest(".field")?.querySelector('.derivation-harden input[type="checkbox"]')) return [DIGITS];
-  // Bech32 vanity prefixes are lowercase-only; Base58 prefixes need uppercase too.
+  // Bech32 vanity prefixes only allow the 32-character Bech32 alphabet (no 1, b, i, o);
+  // Base58 prefixes need the full keyboard for uppercase letters.
   if (field.id === "vanity-prefix") {
     const fixed = field.ownerDocument?.getElementById("vanity-prefix-fixed")?.textContent?.trim() || "";
-    return /^(?:bc|tb|bcrt|sp|tsp)1[qp]/i.test(fixed) ? [DIGITS, ...LETTERS] : null;
+    return /^(?:bc|tb|bcrt|sp|tsp)1[qp]/i.test(fixed) ? BECH32 : null;
   }
   if (RESTRICTED[field.id]) return RESTRICTED[field.id];
   for (const selector of Object.keys(RESTRICTED)) {
@@ -192,8 +194,8 @@ export function initGeneralOsk(options = {}) {
       spacer.setAttribute("aria-hidden", "true");
       doc.body.append(spacer, panel);
       // Retain focus/selection on mouse and touch; click remains the activation.
-      panel.addEventListener("pointerdown", (event) => { if (event.target.closest?.("button")) event.preventDefault(); });
-      panel.addEventListener("mousedown", (event) => { if (event.target.closest?.("button")) event.preventDefault(); });
+      panel.addEventListener("pointerdown", (event) => { event.preventDefault(); });
+      panel.addEventListener("mousedown", (event) => { event.preventDefault(); });
       panel.addEventListener("click", (event) => {
         // Switching layouts removes the clicked button before document sees it.
         event.stopPropagation();
@@ -220,23 +222,33 @@ export function initGeneralOsk(options = {}) {
     if (!field?.isConnected || !isEligibleField(field)) return hide();
     if (key === "hide") return hide();
     if (key === "mode") { mode = (mode + 1) % 3; return render(); }
-    const value = field.type === "number" && numberDraft?.value === field.value ? numberDraft.raw : field.value;
     const container = field.closest(".msig-path-components");
     const componentIndex = field.dataset?.pathIndex;
-    // Number/email inputs have no selection API: append/delete at the end.
-    let start = field.selectionStart ?? value.length;
-    const end = field.selectionEnd ?? value.length;
-    if (key === "backspace" && start === end) {
-      start -= Array.from(value.slice(0, start)).pop()?.length || 0;
-    }
     const text = key === "backspace" ? "" : key;
-    const next = value.slice(0, start) + text + value.slice(end);
-    if (field.type === "number" && !/^-?\d*\.?\d*$/.test(next)) return;
-    if (text && field.maxLength >= 0 && next.length > field.maxLength) return;
+    const computeNext = () => {
+      const value = field.type === "number" && numberDraft?.value === field.value ? numberDraft.raw : field.value;
+      // Number/email inputs have no selection API: append/delete at the end.
+      let start = field.selectionStart ?? value.length;
+      const end = field.selectionEnd ?? value.length;
+      if (key === "backspace" && start === end) {
+        start -= Array.from(value.slice(0, start)).pop()?.length || 0;
+      }
+      return { start, next: value.slice(0, start) + text + value.slice(end) };
+    };
+    const isValidNext = (next) => {
+      if (field.type === "number" && !/^-?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d*)?|\.?)$/.test(next)) return false;
+      if (text && field.maxLength >= 0 && next.length > field.maxLength) return false;
+      return true;
+    };
+    if (!isValidNext(computeNext().next)) return;
     const inputType = key === "backspace" ? "deleteContentBackward" : "insertText";
     const InputEvt = win.InputEvent || globalThis.InputEvent || Event;
     const Evt = win.Event || Event;
     if (!field.dispatchEvent(new InputEvt("beforeinput", { bubbles: true, cancelable: true, inputType, data: text || null }))) return;
+    // Re-read value and selection after beforeinput in case a listener (such as
+    // Journal's empty-timestamp delete or clock commit) updated them synchronously.
+    const { start, next } = computeNext();
+    if (!isValidNext(next)) return;
     applying = true;
     try {
       field.value = next;
@@ -272,7 +284,10 @@ export function initGeneralOsk(options = {}) {
     if (panel?.contains(event.target)) return;
     // Require an explicit tap/click on the startup proof input so programmatic
     // focus never covers the warning text and required digit before reading.
-    if (event.target?.id === "beta-disclaimer-proof") return;
+    if (event.target?.id === "beta-disclaimer-proof") {
+      if (active !== event.target) hide();
+      return;
+    }
     focusedDuringClick = isEligibleField(event.target);
     show(event.target);
   };
@@ -299,7 +314,10 @@ export function initGeneralOsk(options = {}) {
     if (active && event.target?.contains?.(active)) numberDraft = null;
   };
   const onFocusOut = (event) => {
-    if (event.target === active && !panel?.contains(event.relatedTarget)) numberDraft = null;
+    if (applying || event.target !== active) return;
+    if (panel?.contains(event.relatedTarget)) return;
+    numberDraft = null;
+    if (!isEligibleField(event.relatedTarget) || event.relatedTarget?.id === "beta-disclaimer-proof") hide();
   };
   const onKeyDown = (event) => {
     if (event.key === "Escape") hide();

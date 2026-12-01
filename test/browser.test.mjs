@@ -621,7 +621,7 @@ test("optional kiosk keyboard (?osk=1) is preview-only, stays off by default, an
 
     // 1. Release build leaves ?osk=1 inert and installs no keyboard DOM.
     releasePage = await createPage(client, `${origin}/release?osk=1`);
-    await releasePage.waitFor("document.getElementById('beta-disclaimer-accept')");
+    await releasePage.waitFor(`document.documentElement?.dataset.selfTestsFailed === "0" && Boolean(document.getElementById('beta-disclaimer-accept'))`);
     await releasePage.click("#beta-disclaimer-accept");
     await releasePage.waitFor("!document.getElementById('beta-disclaimer-step-2').hidden");
     await releasePage.click("#beta-disclaimer-proof");
@@ -635,7 +635,7 @@ test("optional kiosk keyboard (?osk=1) is preview-only, stays off by default, an
 
     // 2. Ordinary preview load without ?osk=1 installs no keyboard DOM.
     defaultPage = await createPage(client, `${origin}/`);
-    await defaultPage.waitFor("document.getElementById('preview-notice-accept')");
+    await defaultPage.waitFor(`document.documentElement?.dataset.selfTestsFailed === "0" && document.getElementById('btc-calc')?.hasAttribute('inert') && Boolean(document.getElementById('preview-notice-accept'))`);
     await defaultPage.click("#preview-notice-accept");
     await defaultPage.waitFor("!document.getElementById('preview-notice') && Boolean(document.getElementById('beta-disclaimer-accept'))");
     await defaultPage.click("#beta-disclaimer-accept");
@@ -653,7 +653,7 @@ test("optional kiosk keyboard (?osk=1) is preview-only, stays off by default, an
     //    inside the modal overlay, survives modal removal, avoids upstream keyboard
     //    toggle collisions, respects exclusions, supports touch, and fits viewports.
     oskPage = await createPage(client, `${origin}/?osk=1`);
-    await oskPage.waitFor("document.getElementById('preview-notice-accept')");
+    await oskPage.waitFor(`document.documentElement?.dataset.selfTestsFailed === "0" && document.getElementById('btc-calc')?.hasAttribute('inert') && Boolean(document.getElementById('preview-notice-accept'))`);
     const { targetInfos } = await client.send("Target.getTargets");
     const oskTarget = targetInfos.find((target) => target.url.includes("?osk=1"));
     assert.ok(oskTarget, "expected ?osk=1 browser target");

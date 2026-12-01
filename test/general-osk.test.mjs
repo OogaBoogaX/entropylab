@@ -86,7 +86,7 @@ function createFakeDom() {
     get value() { return this._value; }
     set value(v) {
       const next = String(v ?? "");
-      if (this.type === "number" && next !== "" && !/^-?\d+(?:\.\d+)?$/.test(next)) {
+      if (this.type === "number" && next !== "" && !/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(next)) {
         this._value = "";
       } else {
         this._value = next;
@@ -262,6 +262,7 @@ function createFakeDom() {
       this.inputType = init.inputType;
       this.data = init.data;
       this.key = init.key;
+      this.relatedTarget = init.relatedTarget ?? null;
       this.defaultPrevented = false;
     }
     preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
@@ -407,7 +408,9 @@ test("layoutForField handles paths, harden checkboxes, vanity Bech32 vs Base58, 
   const fixed = doc.createElement("span", { id: "vanity-prefix-fixed", textContent: "bc1q" });
   const vanity = doc.createElement("input", { id: "vanity-prefix" });
   doc.body.append(fixed, vanity);
-  assert.deepEqual(layoutForField(vanity), ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]);
+  const bech32Layout = ["234567890", "qwertyup", "asdfghjkl", "zxcvnm"];
+  assert.deepEqual(layoutForField(vanity), bech32Layout);
+  assert.equal([...bech32Layout.join("")].sort().join(""), [..."qpzry9x8gf2tvdw0s3jn54khce6mua7l"].sort().join(""));
 
   fixed.textContent = "1";
   assert.equal(layoutForField(vanity), null, "Base58 vanity prefixes need the full keyboard for uppercase");
@@ -416,13 +419,13 @@ test("layoutForField handles paths, harden checkboxes, vanity Bech32 vs Base58, 
   assert.equal(layoutForField(vanity), null);
 
   fixed.textContent = "tb1p";
-  assert.deepEqual(layoutForField(vanity), ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]);
+  assert.deepEqual(layoutForField(vanity), bech32Layout);
 
   fixed.textContent = "sp1qq";
-  assert.deepEqual(layoutForField(vanity), ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]);
+  assert.deepEqual(layoutForField(vanity), bech32Layout);
 
   fixed.textContent = "tsp1qq";
-  assert.deepEqual(layoutForField(vanity), ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]);
+  assert.deepEqual(layoutForField(vanity), bech32Layout);
 
   const nonNeg = doc.createElement("input", { type: "number", min: "0", step: "1" });
   assert.deepEqual(layoutForField(nonNeg), ["1234567890"]);
@@ -613,6 +616,48 @@ test("label clicks keep keyboard open, incomplete numeric drafts do not emit bog
   press("c");
   assert.equal(spPass.value, VAULT_MASK.repeat(2));
   assert.equal(vault.text(), "ac");
+
+  // Moving focus to a non-eligible control (e.g. Tab to a button) or leaving the
+  // document hides the keyboard and drops the old active field.
+  const tabField = doc.createElement("input", { id: "tab-field" });
+  const tabBtn = doc.createElement("button", { id: "tab-btn" });
+  doc.body.append(tabField, tabBtn);
+  doc.dispatch("focusin", tabField);
+  assert.equal(panel.hidden, false);
+  doc.dispatch("focusout", tabField, { relatedTarget: tabBtn });
+  assert.equal(panel.hidden, true, "Tab to a non-eligible control must hide the keyboard");
+  doc.dispatch("focusin", tabField);
+  assert.equal(panel.hidden, false);
+  doc.dispatch("focusout", tabField, { relatedTarget: null });
+  assert.equal(panel.hidden, true, "blurring out of the document must hide the keyboard");
+
+  // Number fields holding exponent notation (e.g. 1e3) can be edited and erased.
+  const expNum = doc.createElement("input", { id: "exp-num", type: "number", step: "any", value: "1e3" });
+  doc.body.append(expNum);
+  doc.dispatch("focusin", expNum);
+  press("4");
+  assert.equal(expNum.value, "1e34");
+  press("backspace"); // "1e3"
+  assert.equal(expNum.value, "1e3");
+  press("backspace"); // "1e" (incomplete draft)
+  assert.equal(expNum.value, "");
+  press("backspace"); // "1"
+  assert.equal(expNum.value, "1");
+  press("backspace"); // ""
+  assert.equal(expNum.value, "");
+
+  // Synchronous selection/value updates inside a beforeinput listener (such as
+  // Journal's empty-timestamp delete) are honored when applying the edit.
+  const stampField = doc.createElement("textarea", { id: "stamp-field", value: "[2026-12-01]  " });
+  doc.body.append(stampField);
+  stampField.addEventListener("beforeinput", (event) => {
+    if (event.inputType === "deleteContentBackward") {
+      stampField.setSelectionRange(0, stampField.value.length);
+    }
+  });
+  doc.dispatch("focusin", stampField);
+  press("backspace");
+  assert.equal(stampField.value, "", "beforeinput selection expansion must be applied");
 
   handle.destroy();
 });
