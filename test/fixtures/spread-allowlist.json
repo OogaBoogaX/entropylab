@@ -120,11 +120,6 @@
     "reason": "taggedHash's message chunks: every caller passes a fixed, small number of chunks."
   },
   {
-    "file": "src/js/psbt-ur.js",
-    "call": "UR (ur:type/...bytewords)",
-    "reason": "Not a call: text inside the error-message string \"That is not a UR (ur:type/...bytewords).\" that the scanner reads as one."
-  },
-  {
     "file": "src/js/qr-psbt-scan.js",
     "call": "String.fromCharCode.apply(null, bytes.subarray(i, i + chunk))",
     "reason": "The loop explicitly chunks at 0x8000 bytes per call."

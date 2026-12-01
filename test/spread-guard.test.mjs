@@ -13,25 +13,162 @@ const allowlist = JSON.parse(readFileSync(join(root, "test/fixtures/spread-allow
 // A possible call, including a method receiver. The argument parser below
 // decides whether it has a top-level spread; every `.apply` is a site
 // regardless of its receiver. Rest parameters and spreads inside nested
-// array/object literals do not count.
-const SITE = /(?<!function\s+)(?<![\w$])(?!(?:function|if|for|while|switch|catch|return|typeof|new|await)\b)(?:[A-Za-z_$][\w$]*\s*\.\s*)*[A-Za-z_$][\w$]*\s*\(/g;
+// array/object literals do not count. The second alternative handles a
+// computed or returned callee, whose code starts at the line's statement.
+const SITE = /(?<!function\s+)(?<![\w$])(?!(?:function|if|for|while|switch|catch|return|typeof|new|await)\b)(?:[A-Za-z_$][\w$]*\s*(?:\?\.|\.)\s*)*[A-Za-z_$][\w$]*\s*(?:\?\.\s*)?\(|(?:\]|\))\s*(?:\?\.\s*)?\(/g;
+
+const REGEX_PREFIX = "(,=:[!&|?{};+-*%^~<>";
+const REGEX_WORDS = new Set([
+  "return", "throw", "case", "delete", "void", "typeof", "instanceof",
+  "in", "of", "new", "yield", "await", "else", "do",
+]);
+const readRegex = (text, start) => {
+  let characterClass = false;
+  for (let i = start + 1; i < text.length; i++) {
+    const char = text[i];
+    if (char === "\\") {
+      if (i + 1 >= text.length || text[i + 1] === "\n" || text[i + 1] === "\r") return null;
+      i++;
+    } else if (char === "\n" || char === "\r") {
+      return null;
+    } else if (characterClass) {
+      if (char === "]") characterClass = false;
+    } else if (char === "[") {
+      characterClass = true;
+    } else if (char === "/") {
+      i++;
+      while (i < text.length && /[A-Za-z]/.test(text[i])) i++;
+      return i;
+    }
+  }
+  return null;
+};
+
+// Blank comments, strings, regexes and template text without moving any
+// offsets. Template interpolations remain code, with their delimiters blanked.
+// This gives the call balancer a view in which only real brackets and spreads
+// remain, and identifies computed-callee matches inside literals as non-code.
+const maskSource = (text) => {
+  const masked = text.split("");
+  const blank = (start, end) => {
+    for (let i = start; i < end; i++) {
+      if (text[i] !== "\n" && text[i] !== "\r") masked[i] = " ";
+    }
+  };
+  const readString = (start) => {
+    for (let i = start + 1; i < text.length; i++) {
+      if (text[i] === "\\") {
+        i++;
+        if (text[i] === "\r" && text[i + 1] === "\n") i++;
+      } else if (text[i] === text[start]) {
+        return i + 1;
+      } else if (text[i] === "\n" || text[i] === "\r") {
+        return i;
+      }
+    }
+    return text.length;
+  };
+  function readTemplate(start) {
+    blank(start, start + 1);
+    let rawStart = start + 1;
+    let i = rawStart;
+    while (i < text.length) {
+      if (text[i] === "\\") {
+        i += 2;
+        if (text[i - 1] === "\r" && text[i] === "\n") i++;
+      } else if (text[i] === "`") {
+        blank(rawStart, i + 1);
+        return i + 1;
+      } else if (text[i] === "$" && text[i + 1] === "{") {
+        blank(rawStart, i + 2);
+        i = readCode(i + 2, true);
+        rawStart = i;
+      } else {
+        i++;
+      }
+    }
+    blank(rawStart, text.length);
+    return text.length;
+  }
+  function readCode(start, interpolation = false) {
+    let braces = 0;
+    let previous = "";
+    let word = "";
+    let i = start;
+    while (i < text.length) {
+      const char = text[i];
+      if (/\s/.test(char)) {
+        i++;
+        continue;
+      }
+      if (char === "/" && text[i + 1] === "/") {
+        let end = i + 2;
+        while (end < text.length && text[end] !== "\n" && text[end] !== "\r") end++;
+        blank(i, end);
+        i = end;
+        continue;
+      }
+      if (char === "/" && text[i + 1] === "*") {
+        const close = text.indexOf("*/", i + 2);
+        const end = close === -1 ? text.length : close + 2;
+        blank(i, end);
+        i = end;
+        if (close === -1) return i;
+        continue;
+      }
+      if (char === "\"" || char === "'") {
+        const end = readString(i);
+        blank(i, end);
+        i = end;
+        previous = char;
+        word = "";
+        continue;
+      }
+      if (char === "`") {
+        i = readTemplate(i);
+        previous = "`";
+        word = "";
+        continue;
+      }
+      if (char === "/" && (!previous || REGEX_PREFIX.includes(previous) || REGEX_WORDS.has(word))) {
+        const end = readRegex(text, i);
+        if (end !== null) {
+          blank(i, end);
+          i = end;
+          previous = "/";
+          word = "";
+          continue;
+        }
+      }
+      if (interpolation && char === "}" && braces === 0) {
+        blank(i, i + 1);
+        return i + 1;
+      }
+      if (char === "{") braces++;
+      else if (char === "}" && braces > 0) braces--;
+      if (/[\w$]/.test(char)) {
+        if (!/[\w$]/.test(previous)) word = "";
+        word += char;
+      } else {
+        word = "";
+      }
+      previous = char;
+      i++;
+    }
+    return i;
+  }
+  readCode(0);
+  return masked.join("");
+};
 
 // Read from the opening parenthesis to its balanced closing parenthesis.
-// Strings and template literals are skipped so their brackets, semicolons and
-// spread-like contents cannot affect the parse.
-const readCall = (text, start, open) => {
+// Actual code is read through the lexical mask above, so literal brackets and
+// spreads cannot affect real calls.
+const readCall = (text, source, start, open) => {
   const closers = [];
   let spread = false;
   for (let i = open; i < text.length; i++) {
     const char = text[i];
-    if (char === "\"" || char === "'" || char === "`") {
-      const quote = char;
-      for (i++; i < text.length; i++) {
-        if (text[i] === "\\") i++;
-        else if (text[i] === quote) break;
-      }
-      continue;
-    }
     if (char === "(") closers.push(")");
     else if (char === "[") closers.push("]");
     else if (char === "{") closers.push("}");
@@ -39,12 +176,11 @@ const readCall = (text, start, open) => {
       if (char !== closers.pop()) return null;
       if (!closers.length) {
         return {
-          code: text.slice(start, i + 1).replace(/\s+/g, " ").trim(),
+          code: source.slice(start, i + 1).replace(/\s+/g, " ").trim(),
           spread,
         };
       }
-    } else if (closers.length === 1 && text.startsWith("...", i)
-      && /[A-Za-z_$(#]/.test(text[i + 3] || "")) {
+    } else if (closers.length === 1 && text.startsWith("...", i)) {
       spread = true;
     }
   }
@@ -55,16 +191,30 @@ const readCall = (text, start, open) => {
 // call is not a site, then the whole file is scanned so a call wrapped across
 // lines is seen.
 const COMMENT_ONLY = /^\s*(?:\/\/|\/\*|\*)/;
-function findSites(source, file) {
+function findSites(source, file, unreadable = []) {
   const text = source.split("\n").map((line) => (COMMENT_ONLY.test(line) ? "" : line)).join("\n");
+  const code = maskSource(text);
   const sites = [];
   for (const match of text.matchAll(SITE)) {
     const open = match.index + match[0].length - 1;
-    const call = readCall(text, match.index, open);
-    if (!call) continue;
-    const callee = text.slice(match.index, open).replace(/\s+/g, "");
-    if (!call.spread && !callee.endsWith(".apply")) continue;
+    const computed = match[0][0] === "]" || match[0][0] === ")";
+    const inCode = code.slice(match.index, open).trim() !== "";
+    if (!inCode) continue;
+    let start = match.index;
+    if (computed) {
+      const lineStart = code.lastIndexOf("\n", match.index) + 1;
+      start = lineStart + code.slice(lineStart, match.index).lastIndexOf(";") + 1;
+    }
     const line = text.slice(0, match.index).split("\n").length;
+    const call = readCall(code, text, start, open);
+    if (!call) {
+      unreadable.push({ file, line, code: text.slice(start, start + 80) });
+      continue;
+    }
+    const callee = text.slice(match.index, open).replace(/\s+/g, "").replace(/\?\.$/, "");
+    const isApply = callee.endsWith(".apply")
+      || (callee === "apply" && /\.\s*$/.test(text.slice(0, match.index)));
+    if (!call.spread && !isApply) continue;
     sites.push({ file, line, code: call.code });
   }
   return sites;
@@ -73,6 +223,9 @@ function findSites(source, file) {
 test("the scanner finds every spread-into-call shape and no non-site", () => {
   const sites = [
     "out.push(...items)",
+    "out.push(... items)",
+    "out.push(...\n  items)",
+    "out.push(...[...items])",
     "Math.max(...counts.values())",
     "el.replaceChildren(...rows.map((r) => r))",
     "concat(header, ...parts)",
@@ -92,9 +245,22 @@ test("the scanner finds every spread-into-call shape and no non-site", () => {
     "out.push.apply(out, items)",
     "fn.apply(void 0, items)",
     "Reflect.apply(fn, null, items)",
+    "el.replaceChildren?.(...items)",
+    "a?.b.push(...items)",
+    "handlers[kind](...items)",
+    "handlers[kind]?.(...items)",
+    "make(a)(...items)",
+    "make(a)?.(...items)",
+    "fn.apply?.(null, items)",
+    "new Uint8Array(...items)",
+    "rows.push( // caller's items\n  ...items,\n)",
+    "fn(/* caller's items */ ...items)",
+    "fn(/['\"(]/, ...items)",
+    "fn(`outer ${ok ? `it's` : \"\"}`, ...items)",
   ];
   const nonSites = [
     "[...a]",
+    "consume([...items])",
     "{ ...o }",
     "function f(...args) {}",
     "export function taggedHash(tag, ...chunks) {",
@@ -104,6 +270,8 @@ test("the scanner finds every spread-into-call shape and no non-site", () => {
     "new Uint8Array([0x02, padded.length, ...padded])",
     "normalizeEntry({ ...previous, ...fields, id: previous.id })",
     "// x.push(...y)",
+    'throw new Error("unsupported: sh(wsh(...))")',
+    "`unsupported: sh(wsh(...))`",
   ];
   for (const line of sites) assert.equal(findSites(line, "sample.js").length, 1, line);
   for (const line of nonSites) assert.deepEqual(findSites(line, "sample.js"), [], line);
@@ -123,15 +291,39 @@ test("a site's code is the whole collapsed call", () => {
   assert.equal(sites[0].code, "rows.push( ...items.map(toRow), )");
 });
 
+test("optional and computed callees keep stable call text", () => {
+  const cases = [
+    ["a?.b.push(...items)", "a?.b.push(...items)"],
+    ["const row = handlers[kind](...items);", "const row = handlers[kind](...items)"],
+    ["return make(a)(...items);", "return make(a)(...items)"],
+    ["new Uint8Array(...items)", "Uint8Array(...items)"],
+  ];
+  for (const [source, code] of cases) {
+    const sites = findSites(source, "sample.js");
+    assert.equal(sites.length, 1, source);
+    assert.equal(sites[0].code, code, source);
+  }
+});
+
+test("the scanner collects a call it cannot read", () => {
+  const unreadable = [];
+  assert.deepEqual(findSites("out.push(...items", "sample.js", unreadable), []);
+  assert.deepEqual(unreadable, [
+    { file: "sample.js", line: 1, code: "out.push(...items" },
+  ]);
+});
+
 test("spread-into-call sites are bounded or fixed", () => {
   const dir = join(root, "src/js");
   const files = readdirSync(dir).filter((name) => name.endsWith(".js") && !name.endsWith("-wasm-b64.js"));
   const sites = [];
+  const unreadable = [];
   for (const name of files) {
     const file = `src/js/${name}`;
     const source = readFileSync(join(root, file), "utf8");
-    sites.push(...findSites(source, file));
+    sites.push(...findSites(source, file, unreadable));
   }
+  assert.deepEqual(unreadable, [], `unreadable calls:\n${unreadable.map((site) => `${site.file}:${site.line} ${site.code}`).join("\n")}`);
   const unmatched = [];
   const used = new Map(allowlist.map((entry) => [entry, []]));
   for (const site of sites) {
