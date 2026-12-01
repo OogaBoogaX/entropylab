@@ -30,6 +30,7 @@ import { HDKey as ScureHDKey } from "@scure/bip32";
 import { HDKey } from "../src/js/hdkey.js";
 import { slip39Wordlist } from "../src/js/slip39-wordlist.js";
 import {
+  checkAllSlip39Shares,
   combineSlip39,
   compareSlip39Randomness,
   parseSlip39Share,
@@ -320,6 +321,138 @@ test("the same identifier, the same secret, or both", () => {
   assert.deepEqual(kinds(same.findings), ["same-backup"]);
 });
 
+// ── The comparison's cost ─────────────────────────────────────────────────
+// The largest recovery set SLIP-39 allows is 16 groups of 16 shares: 15
+// random values at the group level (R and 14 random shares) and 15 in each
+// group, 255 in all, each up to 64 bytes (R is 4 bytes shorter).
+const largestSet = (name, length, bytesFor = (label, size) => bytesOf(label, size)) => {
+  const values = [];
+  const add = (level, group, x) => values.push(value("", x, 0, { level, group, bytes: bytesFor(`${name} ${level} ${group} ${x}`, x === 254 ? length - 4 : length) }));
+  add("group", null, 254);
+  for (let x = 0; x < 14; x++) add("group", null, x);
+  for (let group = 0; group < 16; group++) {
+    add("member", group, 254);
+    for (let x = 0; x < 14; x++) add("member", group, x);
+  }
+  return setOf(name, values, { identifier: name === "a" ? 1 : 2 });
+};
+// CPU time, not wall time: other processes' load counts in neither run, so
+// a ratio of two measures the work.
+const cpuMs = () => {
+  const usage = process.threadCpuUsage ? process.threadCpuUsage() : process.cpuUsage();
+  return (usage.user + usage.system) / 1000;
+};
+// Two runs timed in turn, so both see the same machine: warm-up, cache and
+// frequency drift hit the two alike, and the least of seven runs each drops
+// a one-off pause. A ratio of the two minima is then the work's ratio.
+const costs = (first, second) => {
+  first();
+  second();
+  let firstMs = Infinity, secondMs = Infinity;
+  for (let i = 0; i < 7; i++) {
+    let start = cpuMs();
+    first();
+    firstMs = Math.min(firstMs, cpuMs() - start);
+    start = cpuMs();
+    second();
+    secondMs = Math.min(secondMs, cpuMs() - start);
+  }
+  return [firstMs, secondMs];
+};
+
+test("the comparison finds exactly what a direct search finds", () => {
+  // Every byte offset of every pair, by hand: the longest run two values share.
+  const longestRun = (x, y) => {
+    let best = 0;
+    for (let i = 0; i < x.length; i++) {
+      for (let j = 0; j < y.length; j++) {
+        let k = 0;
+        while (i + k < x.length && j + k < y.length && x[i + k] === y[j + k]) k++;
+        best = Math.max(best, k);
+      }
+    }
+    return best;
+  };
+  const label = ({ level, group, x }) => ({ level, group, x });
+  // Planted runs of 6 to 20 bytes, at offsets and between values picked from
+  // a hash, inside and between the sets; and two whole values repeated.
+  const pick = (seed, n) => createHash("sha256").update(seed).digest().readUInt32BE(0) % n;
+  const lengths = [12, 16, 28, 32, 60, 64];
+  const build = (name) => Array.from({ length: 24 }, (_, i) => value(`${name} ${i}`, i < 20 ? i : 254, lengths[i % lengths.length], { group: i % 3 }));
+  const a = setOf("a", build("a"), { identifier: 1 }), b = setOf("b", build("b"), { identifier: 2 });
+  const all = [...a.values, ...b.values];
+  for (let plant = 0; plant < 30; plant++) {
+    const from = all[pick(`from ${plant}`, all.length)].bytes, to = all[pick(`to ${plant}`, all.length)].bytes;
+    const length = Math.min(6 + pick(`length ${plant}`, 15), from.length, to.length);
+    to.set(from.subarray(pick(`at ${plant}`, from.length - length + 1)).subarray(0, length), pick(`into ${plant}`, to.length - length + 1));
+  }
+  b.values[5].bytes = Uint8Array.from(a.values[11].bytes);
+  a.values[3].bytes = Uint8Array.from(a.values[9].bytes);
+  const expected = [];
+  const check = (kind, set, x, y) => {
+    const length = longestRun(x.bytes, y.bytes);
+    if (length >= 8) expected.push({ kind, ...(set ? { set } : {}), a: label(x), b: label(y), length, whole: length === x.bytes.length && length === y.bytes.length });
+  };
+  for (const x of a.values) for (const y of b.values) check("repeat", null, x, y);
+  for (const [name, set] of [["a", a], ["b", b]]) for (let i = 0; i < set.values.length; i++) for (let j = i + 1; j < set.values.length; j++) check("repeat-within", name, set.values[i], set.values[j]);
+  assert.ok(expected.length >= 10 && expected.length <= 32, `the planted runs give ${expected.length} repeats, under the list's limit`);
+  assert.ok(expected.some((finding) => finding.length === 8) && expected.some((finding) => finding.whole), "a bare 8-byte run and a whole value are among them");
+  const { findings } = compareSlip39Randomness(a, b);
+  assert.deepEqual(findings.filter((finding) => finding.kind.startsWith("repeat")), expected);
+});
+
+test("the comparison's cost grows with a value's length, not with its square", () => {
+  // Searching every pair of offsets makes 64-byte values cost 16 times what
+  // 16-byte values cost; a search that is linear in the length makes it 4.
+  const small = largestSet("a", 16), smallB = largestSet("b", 16);
+  const large = largestSet("a", 64), largeB = largestSet("b", 64);
+  assert.deepEqual(compareSlip39Randomness(large, largeB).findings, []);
+  // Both sizes are timed in turn, so a loaded machine slows the two alike.
+  // 12 still separates a linear search (about 4) from a quadratic one
+  // (about 16), with room for the noise a shared machine adds.
+  const [smallMs, largeMs] = costs(() => compareSlip39Randomness(small, smallB), () => compareSlip39Randomness(large, largeB));
+  const ratio = largeMs / Math.max(1, smallMs);
+  assert.ok(ratio < 12, `64-byte values cost ${ratio.toFixed(1)} times 16-byte values`);
+});
+
+test("when everything repeats, the first 32 repeats are listed, then that there are more", () => {
+  // A generator stuck on one output: every value of both sets is the same.
+  const stuck = bytesOf("stuck", 64);
+  const same = (_, size) => stuck.slice(0, size);
+  const a = largestSet("a", 64, same), b = largestSet("b", 64, same);
+  const { findings } = compareSlip39Randomness(a, b);
+  // The count first: a failing comparison of 130,000 findings is no help.
+  assert.equal(findings.length, 33, `${findings.length} findings listed`);
+  assert.deepEqual(kinds(findings), [...Array(32).fill("repeat"), "more-repeats"]);
+  // The first 32 in the order they are checked: the first value of the first
+  // set against the second set's values in turn.
+  assert.deepEqual(findings.slice(0, 32).map((finding) => [finding.a.x, finding.b.x, finding.b.group]), b.values.slice(0, 32).map((y) => [254, y.x, y.group]));
+  assert.equal(findings[32].listed, 32);
+  // It stops looking there: cheaper than comparing two sets with nothing in common.
+  const differentA = largestSet("a", 16), differentB = largestSet("b", 16);
+  const [stuckMs, differentMs] = costs(() => compareSlip39Randomness(a, b), () => compareSlip39Randomness(differentA, differentB));
+  assert.ok(stuckMs < Math.max(5, differentMs), "the comparison stopped at the list's limit");
+  // Repeats inside a set count toward the same limit: 10 between the sets,
+  // then 22 of the 780 inside the first.
+  const shared = Array.from({ length: 10 }, (_, i) => value(`shared ${i}`, i, 16));
+  const stuckValues = Array.from({ length: 40 }, (_, i) => value("", 10 + i, 16, { bytes: stuck.slice(0, 16) }));
+  const mixed = compareSlip39Randomness(
+    setOf("a", [...shared, ...stuckValues], { identifier: 1 }),
+    setOf("b", shared.map((v) => ({ ...v, bytes: Uint8Array.from(v.bytes) })), { identifier: 2 }),
+  ).findings;
+  assert.deepEqual(kinds(mixed), [...Array(10).fill("repeat"), ...Array(22).fill("repeat-within"), "more-repeats"]);
+  // At the limit: 32 repeats are all listed with nothing more said; 33 list
+  // 32 and say there are more. Each value of the second set copies one of
+  // the first, so each repeats once.
+  const copies = (count) => {
+    const first = Array.from({ length: count }, (_, i) => value(`copy ${i}`, i, 16));
+    const second = first.map((v) => ({ ...v, bytes: Uint8Array.from(v.bytes) }));
+    return compareSlip39Randomness(setOf("a", first, { identifier: 1 }), setOf("b", second, { identifier: 2 })).findings;
+  };
+  assert.deepEqual(kinds(copies(32)), Array(32).fill("repeat"));
+  assert.deepEqual(kinds(copies(33)), [...Array(32).fill("repeat"), "more-repeats"]);
+});
+
 test("the randomness test refuses a set that does not combine, naming the set", () => {
   const good = parseAll(vectors[3][1]).shares;
   const badDigest = parseAll(vectors[12][1]).shares;
@@ -351,3 +484,42 @@ test("the randomness test compares two official 2-of-3 sets and finds nothing", 
   assert.deepEqual(outcome.findings, []);
   assert.deepEqual(outcome.checked, { a: { values: 1, bytes: 12 }, b: { values: 1, bytes: 28 } });
 });
+
+// ── Every share of a backup ───────────────────────────────────────────────
+// Vectors 14 to 19 are sets from one backup (2 of 4 groups, 128-bit), and 33
+// to 38 from another (256-bit); 17, 18 and 19 (and 36, 37, 38) each restore
+// it. Entered together they hold more shares and groups than it needs.
+const family = (first, last) => [...new Set(vectors.slice(first - 1, last).flatMap(([, mnemonics]) => mnemonics))];
+
+test("one backup's official subsets entered together: every share is checked, and the wallet restores", () => {
+  for (const [first, last] of [[14, 19], [33, 38]]) {
+    const texts = family(first, last);
+    const { shares } = parseAll(texts);
+    // recoverSlip39 keeps the specification's rule: exactly the thresholds.
+    assert.equal(recoverSlip39(shares).reason, "too-many-groups");
+    const checked = checkAllSlip39Shares(shares);
+    assert.equal(checked.ok, true, checked.reason);
+    assert.equal(checked.checked, texts.length);
+    assert.ok(checked.shares.length < texts.length && checked.shares.every((share) => shares.includes(share)), "a subset of the shares entered, not copies");
+    const combined = combineSlip39(checked.shares, VECTOR_PASSPHRASE);
+    assert.equal(combined.ok, true, combined.reason);
+    assert.equal(hex(combined.masterSecret), vectors[last - 1][2], `vectors ${first} to ${last}`);
+    // In another order, other shares are picked and the wallet is the same.
+    const reversed = checkAllSlip39Shares([...shares].reverse());
+    assert.equal(reversed.ok, true, reversed.reason);
+    assert.equal(hex(combineSlip39(reversed.shares, VECTOR_PASSPHRASE).masterSecret), vectors[last - 1][2]);
+  }
+});
+
+test("checking every share refuses what combining refuses, naming the share as entered", () => {
+  const { shares } = parseAll(family(14, 19));
+  const other = parseAll(vectors[3][1]).shares[0];
+  assert.deepEqual(checkAllSlip39Shares([...shares, other]), { ok: false, reason: "mismatch", field: "identifier", share: shares.length });
+  assert.deepEqual(checkAllSlip39Shares([...shares, shares[2]]), { ok: false, reason: "duplicate-member", group: shares[2].groupIndex, member: shares[2].memberIndex, share: shares.length });
+  assert.equal(checkAllSlip39Shares([]).reason, "no-shares");
+  // Vector 13: two shares whose digest fails, and vector 16: a group short of its threshold.
+  assert.equal(checkAllSlip39Shares(parseAll(vectors[12][1]).shares).reason, "digest");
+  assert.equal(checkAllSlip39Shares(parseAll(vectors[15][1]).shares).reason, "too-few-members");
+  assert.equal(checkAllSlip39Shares(parseAll(vectors[13][1]).shares).reason, "too-few-groups");
+});
+

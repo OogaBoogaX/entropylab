@@ -128,6 +128,7 @@ export function mountTextScan(host, {
   let open = false;
   let destroyed = false;
   let cameraRunning = false;
+  let awaitingCamera = false;
   let pending = null;
   let hiddenTimer = null;
 
@@ -171,7 +172,11 @@ export function mountTextScan(host, {
     confirm.hidden = true;
   };
 
-  const concealNow = () => {
+  // A permission prompt can blur a still-visible page before getUserMedia
+  // settles. This exception never covers an active stream or a hidden page.
+  const concealNow = (event) => {
+    if (event?.detail?.reason === "blur" && awaitingCamera && doc.visibilityState === "visible") return;
+    awaitingCamera = false;
     try { scanner?.stop(); } catch {}
     dropPending();
     cameraRunning = false;
@@ -265,9 +270,11 @@ export function mountTextScan(host, {
   const restartCamera = () => {
     if (destroyed || !open || pending != null) return;
     if (!ensureScanner()) return;
+    awaitingCamera = true;
     try {
       scanner.start();
     } catch {
+      awaitingCamera = false;
       showStatus("error");
     }
   };
@@ -322,6 +329,19 @@ export function mountTextScan(host, {
 
   const onStatus = (code) => {
     if (destroyed || !open) return;
+    if (awaitingCamera && code === "scanning") {
+      let focused = false;
+      try { focused = doc.visibilityState === "visible" && doc.hasFocus() === true; } catch {}
+      if (!focused) {
+        awaitingCamera = false;
+        try { scanner?.stop(); } catch {}
+        cameraRunning = false;
+        updateAcquisition();
+        showStatus("stopped");
+        return;
+      }
+    }
+    awaitingCamera = false;
     showStatus(code);
   };
 
@@ -342,6 +362,7 @@ export function mountTextScan(host, {
     disarmHiddenCheck();
     if (!open) return;
     open = false;
+    awaitingCamera = false;
     try { scanner?.stop(); } catch {}
     panel.hidden = true;
     openButton.setAttribute("aria-expanded", "false");
@@ -365,10 +386,12 @@ export function mountTextScan(host, {
     progressLine.textContent = "";
     armHiddenCheck();
     if (!ensureScanner()) return;
+    awaitingCamera = true;
     showStatus("scanning");
     try {
       scanner.start();
     } catch {
+      awaitingCamera = false;
       showStatus("error");
     }
   };
@@ -383,6 +406,7 @@ export function mountTextScan(host, {
     else openPanel();
   });
   stopButton.addEventListener("click", () => {
+    awaitingCamera = false;
     try { scanner?.stop(); } catch {}
   });
   closeButton.addEventListener("click", () => {
@@ -406,6 +430,7 @@ export function mountTextScan(host, {
     if (destroyed) return;
     destroyed = true;
     open = false;
+    awaitingCamera = false;
     openPanels.delete(closePanel);
     disarmHiddenCheck();
     try { scanner?.stop(); } catch {}

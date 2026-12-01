@@ -241,6 +241,53 @@ test("refused sets show no wallet and name the failing share's field", () => {
   }
 });
 
+// Vectors 14 to 19 are sets from one backup, 2 of 4 groups; entered
+// together they hold 9 different shares. The first two groups entered need
+// 1 and 2 shares, so 3 combine and all 9 are checked.
+const allOfOneBackup = () => [...new Set([14, 15, 16, 17, 18, 19].flatMap((n) => vector(n).mnemonics))];
+
+test("all of a backup's shares, more than it needs: every one is checked and the wallet restores", () => {
+  const texts = allOfOneBackup();
+  assert.equal(texts.length, 9);
+  const ui = mount();
+  ui.fill("backup", texts);
+  ui.typePassphrase(VECTOR_PASSPHRASE);
+  ui.$("slip39-check-run").click();
+  restores(ui, vector(19).secret);
+  assert.equal(ui.$("slip39-check-summary").getAttribute("data-slip39-checked"), "9");
+  assert.equal(ui.$("slip39-check-summary").getAttribute("data-slip39-combined"), "3");
+  // Exactly the threshold: nothing more was checked.
+  ui.fill("backup", vector(17).mnemonics);
+  ui.$("slip39-check-run").click();
+  restores(ui, vector(17).secret);
+  assert.equal(ui.$("slip39-check-summary").getAttribute("data-slip39-checked"), String(vector(17).mnemonics.length));
+  assert.equal(ui.$("slip39-check-summary").getAttribute("data-slip39-combined"), String(vector(17).mnemonics.length));
+  // A changed share drops the counts with the wallet.
+  ui.fill("backup", texts);
+  assert.equal(ui.$("slip39-check-summary").hasAttribute("data-slip39-checked"), false);
+});
+
+test("a share that is not on the backup's split: no wallet, and its field is marked", () => {
+  // The panel's handling of the refusal, injected; the shares that cause it
+  // are forged and checked in test/slip39-reference.test.mjs. In the order
+  // entered, the nine shares are from groups 2, 4, 4, 4, 3, 3, 3, 4 and 1.
+  const texts = allOfOneBackup();
+  const run = (refusal) => {
+    const ui = mount({ checkAllShares: () => refusal });
+    ui.fill("backup", texts);
+    ui.typePassphrase(VECTOR_PASSPHRASE);
+    ui.$("slip39-check-run").click();
+    assert.equal(ui.state(), "failed");
+    showsNothing(ui);
+    assert.notEqual(ui.$("slip39-check-status").textContent, "");
+    return texts.map((_, i) => ui.statusOf("backup", String(i + 1)).getAttribute("data-slip39-share-state"));
+  };
+  // The eighth share, the fourth of group 4 (index 3).
+  assert.deepEqual(run({ ok: false, reason: "stray-share", group: 3, member: 4, share: 7, need: 2 }), ["ok", "ok", "ok", "ok", "ok", "ok", "ok", "error", "ok"]);
+  // Group 3 (index 2): each of its fields.
+  assert.deepEqual(run({ ok: false, reason: "stray-group", group: 2, share: 4, need: 2 }), ["ok", "ok", "ok", "ok", "error", "error", "error", "ok", "ok"]);
+});
+
 test("no shares entered: refused, with nothing shown", () => {
   const ui = mount();
   ui.$("slip39-check-run").click();
@@ -456,6 +503,34 @@ test("every kind of finding is listed and relabelled", () => {
     other.$("slip39-check-compare").click();
     assert.equal(other.state(), state);
   }
+});
+
+test("a list cut short at its limit says so, with the number listed", () => {
+  const value = { level: "member", group: 0, x: 254 };
+  const repeats = Array.from({ length: 32 }, () => ({ kind: "repeat", a: value, b: value, length: 12, whole: true }));
+  const shown = (extra) => {
+    let language = "en";
+    const ui = mount({
+      translate: (text) => (language === "en" ? text : `[${language}] ${text}`),
+      testRandomness: () => ({ ok: true, findings: [...repeats, extra], checked: { a: { values: 255, bytes: 16200 }, b: { values: 255, bytes: 16200 } } }),
+    });
+    ui.choose("randomness");
+    ui.fill("a", vector(4).mnemonics);
+    ui.fill("b", vector(23).mnemonics);
+    ui.$("slip39-check-compare").click();
+    const last = () => ui.$("slip39-check-findings").querySelectorAll("li").at(-1).textContent;
+    const english = last();
+    language = "xx";
+    ui.panel.retranslate();
+    return { ui, english, translated: last() };
+  };
+  const cut = shown({ kind: "more-repeats", listed: 32 });
+  assert.equal(cut.ui.state(), "repeats");
+  assert.deepEqual(cut.ui.findings(), [...Array(32).fill("repeat"), "more-repeats"]);
+  assert.match(cut.english, /\b32\b/, "the note gives the number listed");
+  assert.ok(cut.translated.startsWith("[xx] "), "and is relabelled");
+  // Its own sentence, not the one for a finding the panel does not know.
+  assert.notEqual(cut.english, shown({ kind: "no-such-finding" }).english);
 });
 
 test("switching between the backup check and the randomness test drops the result", () => {

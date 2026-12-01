@@ -31,6 +31,14 @@ through
 
 ## Features
 
+### Optional kiosk touchscreen keyboard
+
+In preview builds, on touch kiosks with no physical keyboard and no system virtual keyboard, open `entropylab.html?osk=1`, for example `file:///path/to/entropylab.html?osk=1`. Release builds and normal URLs return before installing any DOM nodes or event listeners. Do not add `?osk=1` on phones or tablets that already provide a system keyboard.
+
+Key Station inputs with dedicated keyboards, keypads, or vaults stay unchanged, as do slider-driven multisig threshold numbers. The startup disclaimer confirmation input stays closed on initial load so the disclaimer text remains visible, and opens a compact keypad when tapped. Other editable inputs and textareas open a shared bottom-docked keyboard on focus. Numeric, decimal, and telephone attributes select compact layouts, and derivation paths, fingerprints, and Bech32 vanity prefixes use specialized layouts. Base58 vanity prefixes and general text fields open a full keyboard where **aA1** cycles lowercase letters, uppercase letters, and symbols. Tap **Hide keyboard**, tap outside the panel, or press **Escape** to dismiss the keyboard. The keyboard hides automatically when private values conceal and never prints.
+
+When a non-Key-Station tool has a secret or passphrase field without its own keyboard, `?osk=1` provides plain DOM input for kiosk usability. It does not change browser memory-residue limits.
+
 When a multi-worker Vanity search stops, its next counter is the first
 unfinished counter, not the sum of candidates processed across workers.
 Resuming can repeat work from later buckets, but will not skip an unfinished
@@ -733,6 +741,62 @@ through the [computer hardening checklist](docs/Computer_Hardening_Checklist.md)
 
 To build the HTML file yourself, see [Building from source](#building-from-source).
 
+### Testing an unmerged pull request
+
+The `entropylab.html` committed on a feature branch is inherited from `rock`;
+it does not contain that pull request's unmerged changes. The public website
+also follows `rock`. For a PR retest, open its **Checks**, follow the
+**EntropyLab CI/CD** run for the current head commit, and wait for it to pass.
+Download **entropylab-candidate** and **entropylab-sha256sums** from that run's
+Artifacts section (GitHub sign-in required). Extract both, check the HTML
+against that run's `SHA256SUMS.txt`, and record the run URL, PR head, footer
+source commit and HTML digest with the results. The footer identifies the
+last commit that changed a build input, so it can predate a docs-only head.
+PR candidates are for practice testing without wallet secrets; release
+attestation and publication happen separately after merge. Alternatively,
+build the PR's checked-out sources locally. Do not commit generated HTML.
+
+### Feature guide
+
+The Guide is available only in preview builds. Use it with practice material,
+not real wallet secrets.
+
+Choose **Basics**, immediately after the newcomer introduction above the tool
+tabs, to start the eight-step beginner lesson as the first lesson of the
+**Understand wallets** route, so its finish offers the next lesson. **Guide** opens the
+contents and individual feature lessons. **Explain this tool** in each covered tool's
+introduction opens its lesson directly. Every step explains the feature,
+what to check, and its limits. No wallet secrets are needed. Optional goal-based
+routes group lessons with summaries; **Understand wallets** is the beginner route and Browse all lessons keeps direct access. Expandable diagrams
+and ungraded quick checks live only inside Guide and never block progress. Each check appears once, after its lesson concepts. First-use basics terms have expandable explanations. The dialog names the current lesson, with its step and route progress underneath. Optional diagrams follow the explanation. The final Basics step keeps a list of tool purposes inside an optional **Tool overview**.
+After a lesson heading or answer feedback receives focus, Tab and Shift+Tab continue to the neighboring controls. Those reading positions do not add stops to ordinary Tab navigation.
+
+Back, Contents, Close, and replay are always available. Closing retains your
+place for this page session; **Continue learning** resumes an unfinished lesson. After a route lesson finishes, an explicit **Continue route** action opens the next lesson. That continuation is shown before replay; **Choose another lesson** expands links to all other lessons, without opening tools. Reloading or
+leaving the page resets progress. Completing a lesson never removes Guide.
+The lessons are bundled in the downloaded preview HTML and work without network or
+browser storage. New lesson translations fall back to English until the
+translation workflow fills them.
+
+The first Basics step keeps download verification in a collapsed **Before real
+funds: verify your download** section, which explains checksums and build
+provenance and has a tappable **Verifying the download (online README)** link. Only choosing it opens GitHub in a new tab; it requires a connection, so
+read those instructions before transferring the verified file offline. The
+bundled lesson remains available without following that link.
+
+The second startup warning initially focuses its heading, not the numeric
+input, so an editing keyboard is not requested before the warning is read.
+On short screens the warning text scrolls while the reading challenge and
+confirmation controls remain available. The two acknowledgements and correct
+typed digit are still required; the warning text is not reduced or removed.
+
+Reading lessons does not derive, reveal, import, or change wallet material.
+**Open this tool** explicitly leaves the guide and uses normal tool
+navigation, which can change displayed results and runs Vanity's usual
+benchmark on entry. The guide explains limitations; it does not certify a
+wallet, transaction, or computer safe. Lightning and Journal lessons remain
+outside this Guide's current scope; both tabs are released.
+
 ### Anti-exfil QR observer
 
 Unexpected proof-verifier exceptions produce a STOP result and completion clears
@@ -778,11 +842,25 @@ result or STOP. Sparrow’s own checks and broadcast decision remain necessary.
 
 ### iPhone home-screen app
 
+Opening a downloaded HTML file through a phone's file viewer is a different
+route from loading the HTTPS site in Safari. If that route reports a failed
+**Secure browser context** check, EntropyLab will not run there. Do not bypass
+the check. Open the verified file in a current desktop browser on a trusted,
+air-gapped computer instead. Separately, the HTTPS site can be used for practice
+without wallet secrets; passing there does not establish that a downloaded file
+or an offline iPhone setup works. Exact behavior needs the iOS/browser version
+and file-opening route to be tested; no universal iPhone downloaded-file support
+is promised.
+
 On iPhone, open [entropylab.online](https://entropylab.online) in Safari, then
 choose **Share → Add to Home Screen → Open as Web App → Add**. Keep the page
 open until its first load completes. The hosted app stores the self-contained
 calculator in a versioned browser cache so the Home Screen app can reopen when
 the phone has no network connection.
+
+Check that this separate Home Screen route actually reopens while disconnected
+on the device and version being used; a saved shortcut alone is not evidence
+of offline availability.
 
 Before entering any seed phrase, private key, or other secret wallet material,
 disconnect every network available to the phone, reopen EntropyLab from the
@@ -804,6 +882,22 @@ SeedQR, anywhere on the phone or in the cloud, including Notes, Photos or
 iCloud. Scan a SeedQR live with the camera, not from a saved photo. If a photo
 was saved, delete it, including from Recently Deleted and iCloud Photos;
 deleting it cannot undo exposure that already happened.
+
+### Android wrapper (experimental)
+
+The `android/` directory builds an unsigned, non-debuggable release APK that embeds the pinned v1.1.0
+release `entropylab.html` (vendored at `android/app/src/main/assets/`, SHA-256
+checked against `android/ENTROPYLAB_HTML.sha256` at build time and again
+before the calculator opens). The app requests no Android permissions —
+including `INTERNET` — blocks network loads in its WebView, and only ever
+displays the bundled asset, so its offline guarantee comes from the platform,
+not from the page alone. The trade-off is that the Android WebView (Chromium)
+becomes part of the trusted computing base. It is a locally built package,
+not a distributed app, and has not been tested on a physical device.
+Rotation redraws the same in-memory WebView; genuine backgrounding ends the
+process and returns to a cold launch. No calculator state is serialized for
+activity or process restoration. Build instructions and the pin-update procedure are in
+[android/README.md](android/README.md).
 
 ### Verifying the download
 

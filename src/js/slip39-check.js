@@ -25,6 +25,7 @@ import { HDKey } from "./hdkey.js";
 import { addressFor } from "./addresses.js";
 import { PassphraseVault, bindVaultField } from "./passphrase-vault.js";
 import { publicFieldHtml, publicValueHtml } from "./public-data.js";
+import { checkAllSlip39Shares } from "./slip39.js";
 
 const ADDRESS_COUNT = 3;
 const NETWORKS = ["mainnet", "testnet", "signet", "regtest"];
@@ -100,6 +101,8 @@ const SET_FAILURE = {
   "too-many-groups": "This backup needs shares from exactly {need} groups; these are from {have}. Remove the extra groups' shares.",
   "too-few-members": "Group {group} needs {need} shares; {have} entered.",
   "too-many-members": "Group {group} needs exactly {need} shares; {have} entered. Remove the extra ones.",
+  "stray-share": "Share {share} is not part of this backup: it is not on the split that group {group}'s first {need} shares make. Check it word by word against its copy, or leave it out.",
+  "stray-group": "The shares of group {group} are not part of this backup: the group share they make is not on the split that the first {need} groups make. Check them against their copies, or leave them out.",
   digest: "The shares do not fit together: the digest check failed. At least one share is wrong or from another backup.",
   passphrase: "SLIP-39 passphrases use printable ASCII only: letters, digits, punctuation and spaces.",
   "iteration-exponent": "This backup's iteration exponent is {exponent}, which needs {iterations} PBKDF2 iterations. This page decrypts up to exponent {max}, so it does not freeze. The randomness test does not decrypt and works with any exponent.",
@@ -140,6 +143,8 @@ export function mountSlip39Check(host, {
   maxIterationExponent = MAX_ITERATION_EXPONENT,
   network = () => "mainnet",
   doc = document,
+  // Checks every share of a backup and picks the ones to combine.
+  checkAllShares = checkAllSlip39Shares,
 } = {}) {
   const say = sayWith(translate);
   // Text set once is kept as a function, so retranslate() can set it again
@@ -193,7 +198,7 @@ export function mountSlip39Check(host, {
 
   const backupPanel = make("div", { id: "slip39-check-backup-panel" });
   const backupShares = shareList("backup");
-  const backupNote = make("p", { class: "field-note", text: T("One share per field, as written: most shares have 20 or 33 words. Blank fields are skipped. Enter exactly the shares a recovery needs.") });
+  const backupNote = make("p", { class: "field-note", text: T("One share per field, as written: most shares have 20 or 33 words. Blank fields are skipped. Enter the shares a recovery needs, or all of them: every share past the threshold is checked against the others.") });
   const backupAddRow = make("div", { class: "row tool-actions" });
   const passLabel = make("label", { class: "field", for: "slip39-check-pass" });
   const passText = make("span", { text: T("Passphrase (optional)") });
@@ -446,6 +451,8 @@ export function mountSlip39Check(host, {
       relabel(summary, "text", () => "");
       fingerprintBlock.innerHTML = "";
       addressBlock.innerHTML = "";
+      summary.removeAttribute("data-slip39-checked");
+      summary.removeAttribute("data-slip39-combined");
       return;
     }
     fingerprintBlock.innerHTML = fieldHtml("Master fingerprint", restored.fingerprint);
@@ -533,12 +540,24 @@ export function mountSlip39Check(host, {
     };
   };
 
-  const summaryText = (shape) => () => {
+  // `wholeBackup`: more shares were entered than combined.
+  const summaryText = (shape, wholeBackup = false) => () => {
+    const list = shape.groups.map((group) => group.index + 1).join(", ");
     const groups = shape.groupCount === 1
       ? say("One group; {threshold} of its shares are needed.", { threshold: shape.groups[0].threshold })
-      : say("{need} of {count} groups are needed; these shares are from groups {list}.", { need: shape.groupThreshold, count: shape.groupCount, list: shape.groups.map((group) => group.index + 1).join(", ") });
+      : wholeBackup
+        ? say("{need} of {count} groups are needed; the shares combined are from groups {list}.", { need: shape.groupThreshold, count: shape.groupCount, list })
+        : say("{need} of {count} groups are needed; these shares are from groups {list}.", { need: shape.groupThreshold, count: shape.groupCount, list });
     const details = say("{bits}-bit master secret, identifier {identifier}, iteration exponent {exponent}.", { bits: shape.length * 8, identifier: shape.identifier, exponent: shape.iterationExponent });
     return `${groups} ${details}${shape.extendable ? ` ${say("Extendable backup.")}` : ""}`;
+  };
+
+  // The fields a "stray-share" or "stray-group" refusal names.
+  const markStray = (refusal, read) => {
+    const text = T("Not part of this backup: not on the same split as the other shares.");
+    const mark = (at) => setNote(lists.backup.entries[read.numbers[at] - 1], "error", text);
+    if (refusal.reason === "stray-share") mark(refusal.share);
+    if (refusal.reason === "stray-group") read.shares.forEach((share, at) => share.groupIndex === refusal.group && mark(at));
   };
 
   function runBackup() {
@@ -550,12 +569,17 @@ export function mountSlip39Check(host, {
       if (!read.shares.length) return fail(refusalText({ reason: "no-shares" }));
       let passphrase = null, combined = null;
       try {
+        const checked = checkAllShares(read.shares);
+        if (!checked.ok) {
+          markStray(checked, read);
+          return fail(refusalText(checked, read.numbers));
+        }
         passphrase = passVault.bytes();
-        combined = combineSlip39(read.shares, passphrase, { maxIterationExponent });
+        combined = combineSlip39(checked.shares, passphrase, { maxIterationExponent });
         if (!combined.ok) return fail(refusalText(combined, read.numbers));
         const derived = derive(combined.masterSecret);
         const { masterSecret, ...shape } = combined;
-        restored = { fingerprint: derived.fingerprint, addresses: derived.addresses, shape };
+        restored = { fingerprint: derived.fingerprint, addresses: derived.addresses, shape, checked: checked.checked, combined: checked.shares.length };
       } catch {
         return fail(T("These shares could not be combined. No wallet is shown."));
       } finally {
@@ -563,8 +587,12 @@ export function mountSlip39Check(host, {
         wipeSlip39(combined);
       }
       setState("restored");
-      setStatus("edge-note is-public", T("The shares combine: every checksum and digest is correct. This is the wallet they restore."));
-      relabel(summary, "text", summaryText(restored.shape));
+      setStatus("edge-note is-public", restored.checked > restored.combined
+        ? T("All {checked} shares belong to this backup: {combined} combine, and the other {extra} are on the same split. Every checksum and digest is correct. This is the wallet they restore.", { checked: restored.checked, combined: restored.combined, extra: restored.checked - restored.combined })
+        : T("The shares combine: every checksum and digest is correct. This is the wallet they restore."));
+      summary.setAttribute("data-slip39-checked", String(restored.checked));
+      summary.setAttribute("data-slip39-combined", String(restored.combined));
+      relabel(summary, "text", summaryText(restored.shape, restored.checked > restored.combined));
       renderRestored();
     } finally {
       wipeShares(read);
@@ -670,6 +698,7 @@ export function mountSlip39Check(host, {
       case "same-identifier": return say("Both sets have the same identifier. A working generator does this for about 1 in 32,768 pairs of wallets: test again with two new wallets.");
       case "repeat": return say(finding.whole ? "{a} in the first set is the same as {b} in the second set ({length} bytes)." : "{a} in the first set and {b} in the second set share {length} bytes.", { a: valueName(finding.a), b: valueName(finding.b), length: finding.length });
       case "repeat-within": return say("{a} and {b} in {set} share {length} bytes.", { a: valueName(finding.a), b: valueName(finding.b), set: setName(finding.set), length: finding.length });
+      case "more-repeats": return say("More values repeat than are listed here; the list stops at {count}.", { count: finding.listed });
       case "pattern": return say(PATTERN_TEXT[finding.pattern] ?? PATTERN_TEXT.counter, { value: valueName(finding.value), set: setName(finding.set) });
       default: return say("Unrecognised finding.");
     }
