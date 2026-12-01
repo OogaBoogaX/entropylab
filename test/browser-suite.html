@@ -7336,6 +7336,8 @@
     setMsigScript("p2wsh");
     input(document.getElementById("msig-network"), "0");
     input(document.getElementById("msig-n-number"), "1");
+    // The key declares branch 0 only, so the window must be exactly branch 0 (#1518 panel rule).
+    input(document.getElementById("msig-branch-range"), "1");
     input(document.getElementById("msig-x-0"), decorated);
     const walletTabs = () => [...document.querySelectorAll("#msig-tabs button")].filter((button) => button.id !== "msig-tab-lab");
     const committedBefore = walletTabs().length;
