@@ -45,7 +45,7 @@ following model:
 
 - The tool is self-contained and designed for offline, air-gapped use. It does
   not intentionally transmit sensitive data to any server.
-- The optional feature guide renders bundled, translated lesson text. It
+- The preview-only feature guide renders bundled, translated lesson text. It
   accepts known lesson IDs and keeps only lesson progress in page memory;
   it reads no wallet inputs, saves nothing in browser storage, and makes no
   network calls. Its download-verification link has a fixed GitHub README

@@ -24686,16 +24686,18 @@ async function hodlBoot() {
   hodlDecorateAppPaste();
   hodlInitPrivateCopy({ copyIcon: hodlClipboardIconMarkup, copiedIcon: hodlCopiedIconMarkup, onCopyStart: hodlJournalCopyStart });
   hodlInitEndSession();
-  hodlFeatureGuide = initFeatureGuide({
-    t: hodlTText, availableTools: ["calc", "msig", "psbt", "bip85", "sp", "vanity"],
-    onOpenTool: (tool, lesson) => {
-      hodlShowWorkspace(tool);
-      if (tool === "psbt") hodlShowPsbtTool({ inspect: "inspector", edit: "editor", nonce: "nonce" }[lesson] || "inspector", true);
-      else if (tool === "sp") hodlShowPrivacyTool("sp", true);
-      else if (tool === "bip85" && document.getElementById("seedtools-tool-tabs")) hodlShowSeedTool("bip85", true);
-      else document.querySelector(`#workspace-tabs [data-workspace="${tool}"]`)?.focus();
-    },
-  });
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    hodlFeatureGuide = initFeatureGuide({
+      t: hodlTText, availableTools: ["calc", "msig", "psbt", "bip85", "sp", "vanity"],
+      onOpenTool: (tool, lesson) => {
+        hodlShowWorkspace(tool);
+        if (tool === "psbt") hodlShowPsbtTool({ inspect: "inspector", edit: "editor", nonce: "nonce" }[lesson] || "inspector", true);
+        else if (tool === "sp") hodlShowPrivacyTool("sp", true);
+        else if (tool === "bip85" && document.getElementById("seedtools-tool-tabs")) hodlShowSeedTool("bip85", true);
+        else document.querySelector(`#workspace-tabs [data-workspace="${tool}"]`)?.focus();
+      },
+    });
+  }
   hodlBindPsbtScans();
   // Each PSBT tool's Clear closes its scan panel too.
   for (let id of ["psbt-wipe", "nonce-wipe", "psbted-wipe"]) document.getElementById(id)?.addEventListener("click", hodlResetPsbtScans);

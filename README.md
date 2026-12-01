@@ -750,6 +750,9 @@ build the PR's checked-out sources locally. Do not commit generated HTML.
 
 ### Feature guide
 
+The Guide is available only in preview builds. Use it with practice material,
+not real wallet secrets.
+
 Choose **Basics**, immediately after the newcomer introduction above the tool
 tabs, to start the eight-step beginner lesson as the first lesson of the
 **Understand wallets** route, so its finish offers the next lesson. **Guide** opens the
@@ -763,7 +766,7 @@ After a lesson heading or answer feedback receives focus, Tab and Shift+Tab cont
 Back, Contents, Close, and replay are always available. Closing retains your
 place for this page session; **Continue learning** resumes an unfinished lesson. After a route lesson finishes, an explicit **Continue route** action opens the next lesson. That continuation is shown before replay; **Choose another lesson** expands links to all other lessons, without opening tools. Reloading or
 leaving the page resets progress. Completing a lesson never removes Guide.
-The lessons are bundled in the downloaded HTML and work without network or
+The lessons are bundled in the downloaded preview HTML and work without network or
 browser storage. New lesson translations fall back to English until the
 translation workflow fills them.
 

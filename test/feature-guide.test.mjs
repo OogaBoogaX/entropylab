@@ -274,28 +274,31 @@ test("Open tool from a workspace lesson selects that lesson's station before foc
 // Built fresh from these sources, never read from the committed entropylab.html:
 // CI commits that artifact only after a merge, so on a pull request it predates
 // the change, and `npm run ci` runs this suite before its own build.
-test("the compiled candidate carries the guide entries and lesson controller", () => {
-  const root = fileURLToPath(new URL("..", import.meta.url));
-  const out = mkdtempSync(join(tmpdir(), "entropylab-guide-"));
-  try {
-    // The footer's commit stamp is not under test; a missing GIT_DIR makes the
-    // build stamp "unknown" instead of refusing a shallow or dirty checkout.
-    const env = { ...process.env, GIT_DIR: join(out, "no-git") };
-    execFileSync(process.execPath, [join(root, "scripts/build.mjs"), "--out", out], { cwd: root, env, stdio: "pipe" });
-    const html = readFileSync(join(out, "entropylab.html"), "utf8");
-    const bundle = html.match(/<script id="btc-calc-script">([\s\S]*?)<\/script>/)?.[1];
-    const doc = new MiniDocument();
-    doc.body.innerHTML = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>/gi, "");
-    assert.equal(doc.getElementById("guide-basics")?.dataset.guideOpen, "basics", "candidate is missing the beginner entry");
-    assert.ok(doc.getElementById("guide-open")?.hasAttribute("data-guide-open"));
-    for (const id of ["feature-guide-dialog", "guide-contents", "guide-download-verification"]) {
-      assert.ok(bundle?.includes(JSON.stringify(id)), `candidate is missing the guide controller handle ${id}`);
+for (const preview of [false, true]) {
+  test(`the compiled ${preview ? "preview" : "release"} has the expected Guide surface`, () => {
+    const root = fileURLToPath(new URL("..", import.meta.url));
+    const out = mkdtempSync(join(tmpdir(), "entropylab-guide-"));
+    try {
+      // The footer's commit stamp is not under test.
+      const env = { ...process.env, GIT_DIR: join(out, "no-git") };
+      const args = [join(root, "scripts/build.mjs"), "--out", out];
+      if (preview) args.push("--preview");
+      execFileSync(process.execPath, args, { cwd: root, env, stdio: "pipe" });
+      const html = readFileSync(join(out, "entropylab.html"), "utf8");
+      const bundle = html.match(/<script id="btc-calc-script">([\s\S]*?)<\/script>/)?.[1];
+      assert.ok(bundle, "app bundle missing");
+      const doc = new MiniDocument();
+      doc.body.innerHTML = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>/gi, "");
+      assert.equal(doc.getElementById("guide-basics")?.dataset.guideOpen, preview ? "basics" : undefined);
+      assert.equal(!!doc.getElementById("guide-open")?.hasAttribute("data-guide-open"), preview);
+      for (const id of ["guide-basics", "guide-open", "feature-guide-dialog", "guide-contents", "guide-download-verification"]) {
+        assert.equal(bundle.includes(id), preview, `incorrect build exposure for ${id}`);
+      }
+    } finally {
+      rmSync(out, { recursive: true, force: true });
     }
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
-});
-
+  });
+}
 test("the first basics step exposes a fixed verification link without automatic I/O or tool navigation", () => withPage(({ guide, doc, opener, opened }) => {
   guide.open("basics", opener);
   const link = doc.getElementById("guide-download-verification");

@@ -258,9 +258,35 @@
   // the export writes it ("ENTROPYLAB V1.1.0-dev", #1406).
   const versionHeader = `ENTROPYLAB ${currentVersion?.replace(/^v/, "V")}`;
 
+  const guidePreview = new URLSearchParams(location.search).get("guide-preview-test") === "1";
   await wait(500);
+  if (guidePreview) {
+    await test("the preview warning hands keyboard focus to the beta disclaimer", async () => {
+      const accept = await until(() => document.activeElement?.id === "preview-notice-accept" && document.activeElement, "preview warning focus");
+      const body = document.getElementById("preview-notice-text");
+      accept.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+      equal(document.activeElement, body);
+      body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+      equal(document.activeElement, accept);
+      accept.click();
+      equal(document.activeElement, document.getElementById("beta-disclaimer-accept"));
+      document.activeElement.click();
+      const proof = document.getElementById("beta-disclaimer-proof");
+      const digit = Array.from({ length: 10 }, (_, i) => document.getElementById(`beta-disclaimer-proof-text-${i}`)).findIndex(node => node && !node.hidden);
+      assert(digit >= 0, "reading proof is missing");
+      proof.value = String(digit);
+      proof.dispatchEvent(new Event("input", { bubbles: true }));
+      document.getElementById("beta-disclaimer-confirm").click();
+      await until(() => !document.getElementById("beta-disclaimer"), "dismissed beta warning");
+    });
+  } else {
+    await test("the released app exposes no Guide entry or context opener", () => {
+      assert(!document.querySelector("[data-guide-open]"), "release includes a Guide opener");
+      assert(!document.getElementById("feature-guide-overlay"), "release initializes the Guide dialog");
+    });
+  }
 
-  await test("MS1 calculator rejects mistyped complete seeds and clears stale results", async () => {
+  if (!guidePreview) await test("MS1 calculator rejects mistyped complete seeds and clears stale results", async () => {
     const input = document.getElementById("codex32-shares");
     const index = document.getElementById("codex32-index");
     const size = document.getElementById("codex32-size");
@@ -343,7 +369,7 @@
     equal(out.textContent, ""); equal(error.textContent, "");
   });
 
-  await test("workspace badges count fixtures, exclude benches, and preserve tab names", () => {
+  if (!guidePreview) await test("workspace badges count fixtures, exclude benches, and preserve tab names", () => {
     equal(workspaceCount("calc"), Number(document.documentElement.dataset.testKeys || 0));
     for (const id of ["msig", "bip85", "sp", "vanity"]) equal(workspaceCount(id), 0);
     assert(!document.querySelector('[data-workspace="psbt"] [data-workspace-count]'), "inspection acquired a generated-item badge");
@@ -355,7 +381,7 @@
     equal(badge.querySelectorAll("button, a, input").length, 0);
   });
 
-  await test("security log follows Important and starts with browser connectivity", () => {
+  if (!guidePreview) await test("security log follows Important and starts with browser connectivity", () => {
     const log = document.getElementById("security-log");
     const output = document.getElementById("security-log-output");
     equal(document.getElementById("important").nextElementSibling, log);
@@ -366,7 +392,7 @@
     assert(rows.every((row) => row.querySelector("time")?.dateTime && row.querySelector("[data-security-message]")?.textContent), "an event lacks its timestamp or message");
   });
 
-  await test("security log and header follow connectivity changes without a network probe", () => {
+  if (!guidePreview) await test("security log and header follow connectivity changes without a network probe", () => {
     const output = document.getElementById("security-log-output");
     const original = Object.getOwnPropertyDescriptor(navigator, "onLine");
     const before = state.network.length;
@@ -401,7 +427,7 @@
     }
   };
 
-  await test("feature guide replays, deep-links and leaves wallet inputs and network untouched", () => {
+  if (guidePreview) await test("feature guide replays, deep-links and leaves wallet inputs and network untouched", () => {
     const entry = document.getElementById("guide-open");
     const before = [...document.querySelectorAll("#calc-card input, #calc-card textarea, #calc-card select")].map((node) => [node.id, node.value, node.checked]);
     const network = state.network.length;
@@ -505,7 +531,7 @@
     }
   });
 
-  await test("guide feedback and finish actions stay usable in a narrow short dialog", () => {
+  if (guidePreview) await test("guide feedback and finish actions stay usable in a narrow short dialog", () => {
     const entry = document.getElementById("guide-open"); entry.click();
     const dialog = document.getElementById("feature-guide-dialog");
     // Exercise the real scroll container under phone-sized constraints;
@@ -544,7 +570,7 @@
     }
   });
 
-  await test("guide opens only the explicitly selected released tool", () => {
+  if (guidePreview) await test("Guide opens only the explicitly selected available tool", () => {
     const entry = document.getElementById("guide-open");
     const initialWorkspace = document.querySelector('#workspace-tabs [aria-selected="true"]').dataset.workspace;
     const initialPsbtTool = document.querySelector('#psbt-tool-tabs [aria-selected="true"]').dataset.psbtTool;
@@ -563,39 +589,43 @@
     }
   });
 
-  await test("Guide opens BIP-85 after Seed XOR and focuses the workspace in release", () => {
+  if (guidePreview) await test("Guide opens and focuses BIP-85 after Seed XOR", () => {
     const workspace = document.querySelector('#workspace-tabs [data-workspace="bip85"]');
     const initialWorkspace = document.querySelector('#workspace-tabs [aria-selected="true"]');
     const strip = document.getElementById("seedtools-tool-tabs");
-    const initialStation = strip?.querySelector('[aria-selected="true"]');
+    assert(strip, "preview must expose the seed station strip");
+    const initialStation = strip.querySelector('[aria-selected="true"]');
     const overlay = () => document.getElementById("feature-guide-overlay");
     try {
-      if (strip) {
-        workspace.click();
-        const seedXor = strip.querySelector('[data-seedtools-tool="seedxor"]');
-        seedXor.click();
-        equal(seedXor.getAttribute("aria-selected"), "true", "test must start on Seed XOR");
-        initialWorkspace.click();
-      }
+      workspace.click();
+      const seedXor = strip.querySelector('[data-seedtools-tool="seedxor"]');
+      seedXor.click();
+      equal(seedXor.getAttribute("aria-selected"), "true", "test must start on Seed XOR");
+      initialWorkspace.click();
       document.getElementById("guide-open").click();
       document.getElementById("guide-lesson-bip85").click();
       document.getElementById("guide-open-tool").click();
       assert(overlay().hidden, "tool action left guide open");
       equal(workspace.getAttribute("aria-selected"), "true");
       assert(!document.getElementById("bip85-card").hidden, "Guide did not open the BIP-85 card");
-      if (strip) {
-        const station = strip.querySelector('[data-seedtools-tool="bip85"]');
-        equal(station.getAttribute("aria-selected"), "true");
-        equal(document.activeElement, station);
-      } else {
-        equal(document.activeElement, workspace);
-      }
+      const station = strip.querySelector('[data-seedtools-tool="bip85"]');
+      equal(station.getAttribute("aria-selected"), "true");
+      equal(document.activeElement, station);
     } finally {
       if (overlay() && !overlay().hidden) document.getElementById("guide-close").click();
       initialStation?.click();
       initialWorkspace.click();
     }
   });
+
+  if (guidePreview) {
+    await test("offline Guide preview had no network connections or uncaught errors", () => {
+      equal(state.network.length, 0);
+      equal(JSON.stringify(state.uncaught), "[]");
+    });
+    report("guide-preview-results.txt");
+    return;
+  }
 
   if (new URLSearchParams(location.search).get("offline-test") === "1") {
     // This fresh file:// session exercises Edge independently of the hosted
