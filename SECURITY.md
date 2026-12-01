@@ -9,8 +9,8 @@ always use the latest version, available from the
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 1.0.0   | :white_check_mark: |
-| < 1.0.0 | :x:                |
+| 1.1.0   | :white_check_mark: |
+| < 1.1.0 | :x:                |
 
 ## Security Considerations
 
@@ -39,10 +39,22 @@ Who EntropyLab defends against, what it checks against each of them, and
 what it leaves to you: [docs/Threat_Model.md](docs/Threat_Model.md).
 
 EntropyLab handles Bitcoin private keys, seed phrases, and other secret wallet
-material. Its security posture rests on the following model:
+material. Original dice/input records plus their recipe can rebuild a wallet
+and must be protected like seed phrases. Its security posture rests on the
+following model:
 
 - The tool is self-contained and designed for offline, air-gapped use. It does
   not intentionally transmit sensitive data to any server.
+- The preview-only feature guide renders bundled, translated lesson text. It
+  accepts known lesson IDs and keeps only lesson progress in page memory;
+  it reads no wallet inputs, saves nothing in browser storage, and makes no
+  network calls. Its download-verification link has a fixed GitHub README
+  destination, opens a separate tab only on explicit selection, and sends no
+  referrer or wallet data. That external documentation requires a connection;
+  it is not required to read the bundled lesson offline. Pagehide (including End Session) clears progress and closes
+  it; a back/forward-cache restore starts fresh. Only an explicit Open this
+  tool action invokes normal released-tool navigation. A completed lesson
+  is not a security verdict or an endorsement of the user's environment.
 - The Security log below Important records initial browser-reported
   connectivity, connectivity changes, and detected browser translation.
   Its API accepts only fixed event codes, never arbitrary messages, errors,
@@ -65,7 +77,14 @@ material. Its security posture rests on the following model:
 - The downloaded `entropylab.html` remains the recommended path for sensitive
   use. It is one self-contained file, does not register the hosted service
   worker from `file://` or another host, and should be verified before transfer
-  to a dedicated computer that is disconnected from every network.
+  to a dedicated computer that is disconnected from every network. Download
+  checksums establish byte integrity; GitHub/Sigstore attestations establish
+  build provenance, not device safety.
+- The secure-context sanity check remains mandatory even for a downloaded
+  file. Mobile file viewers may expose a different browser context from an
+  HTTPS tab; success over HTTPS does not establish offline or downloaded-file
+  support on that phone. A failed secure-context check points readers back to
+  the local file on a trusted, air-gapped computer, not to the hosted calculator.
 - EntropyLab's own secp256k1 curve operations (public-key derivation, ECDSA
   signing and verification in PSBT inspection, curve point math) and its
   cryptographic hashes (SHA-256/SHA-512/RIPEMD-160/HMAC/PBKDF2) run on
@@ -534,6 +553,30 @@ material. Its security posture rests on the following model:
   to overwrite spilled frame temporaries. The Node suite asserts the derived
   key and the scrypt buffers are absent from linear memory after a decode;
   closing the tab remains the only guaranteed erasure.
+- The Codex32 tab (held back from release navigation) is a BIP-93 MS1
+  calculator: checksum completion, secret recovery and share derivation are
+  checksum math and Lagrange interpolation over exactly the strings the user
+  supplies, so it never splits a fresh seed or reads randomness. Only 16-,
+  32- and 64-byte master seeds are accepted, which keeps their complete and
+  checksum-free string lengths disjoint: a mistyped complete 16-, 32- or
+  64-byte string is refused instead of being completed into a different
+  seed, and a failed checksum is never repaired by substituting characters.
+  Completing a missing checksum requires the user to choose the expected
+  seed size from their source records; a missing or mismatched size is
+  refused. A 61-character input is ambiguous between a complete 24-byte
+  string and a 32-byte header and payload. Valid 24-byte strings are refused;
+  a mistyped one can still complete into a different seed if the user
+  incorrectly chooses 32 bytes. The size must not be guessed from the input
+  length. Editing the strings, expected size or target index clears the
+  previous result and error. Derive
+  refuses index `s`, which would reveal the secret; CW1 and CX1 strings are
+  refused. Codex32 results start concealed. Revealed results cannot be
+  selected and copy only to EntropyLab's clipboard. Conceal removes their
+  text from the page and clears that clipboard; End Session and pagehide
+  clear the inputs and overwrite the result bytes held by the calculator.
+  As elsewhere, this cannot erase browser-managed copies. See
+  [Codex32 regression tests](test/codex32.test.mjs) and
+  [browser checks](test/browser-suite.html).
 - The single-file design inlines all scripts (`script-src 'unsafe-inline'`),
   and the secp256k1 WebAssembly module adds `wasm-unsafe-eval` to the
   content security policy: Chromium and WebKit engines refuse to compile a
@@ -543,6 +586,27 @@ material. Its security posture rests on the following model:
 - Material involving loss of funds (incorrect derivations, exfiltration of
   secret data, injected script execution in the generated HTML, unexpected
   network egress) is treated as a security issue.
+- The Android wrapper in `android/` embeds the pinned v1.1.0 release
+  `entropylab.html` (vendored bytes, SHA-256
+  `8461363a3e238a117246a78d03ad8e0655e7ae126b38aafd0955a1d00b9a93f6`).
+  The [pin procedure](android/README.md#updating-to-a-future-release)
+  verifies the signed checksum against keys and fingerprints from a trusted
+  upstream checkout rather than the release's own `KEYS`. Its offline
+  guarantee is enforced by the platform: the manifest requests no permissions
+  (including `INTERNET`), the WebView blocks network loads and refuses any
+  load that is not the bundled asset, backups and device transfer are
+  excluded, and a SHA-256 pin check fails closed at build time and again
+  before the calculator opens. The wrapper adds the Android WebView
+  (Chromium) to the trusted computing base — a WebView or WebView-update
+  compromise is a risk the plain HTML path does not carry. It is a
+  non-debuggable, unsigned release build with WebView debugging explicitly
+  disabled. It has not been tested on a physical device.
+  Declared rotation/size/keyboard changes redraw the live WebView without
+  persisting its calculator session. Saved-state bundles contain no view or
+  calculator state. Genuine backgrounding still removes the task and kills
+  the process; destruction detaches and destroys the WebView. Process death
+  or unhandled recreation starts at the launch screen. Callback tests use
+  Android test doubles; real device lifecycle and erasure remain unproven.
 
 ### Released PSBT QR transport
 
@@ -633,6 +697,27 @@ Clearing remains best-effort.
 Coverage counts/indexes retained in the result are transaction metadata, not
 cryptographic secrets; Clear Capture retires that result too.
 
+### Preview-only Seed XOR
+
+The preview Seed XOR tab restores checksum-valid English BIP39 parts of the same
+12-, 18-, or 24-word length by XORing their entropy bytes and calculating the
+result's new checksum. It rejects malformed phrases, bad input checksums, and
+mixed or unsupported lengths. The library accepts two or more parts, including
+duplicate and all-zero-entropy parts as Coldcard does; the tab accepts the two
+to four parts Coldcard's Split Existing menu produces. Duplicate parts are not
+deduplicated, and an all-zero result warns without being rejected. Published
+Coldcard vectors and rejection cases pin this contract in
+[`test/seed-xor.test.mjs`](test/seed-xor.test.mjs).
+
+The deterministic split uses Coldcard's double-SHA256 domain and part labels and
+is checked against published device outputs. It transforms only the phrase the
+user supplied and never generates entropy. Results stay out of the DOM until
+revealed; private copies use EntropyLab's clipboard. Editing clears a stale
+result, while Clear, End Session, and pagehide empty every phrase field and the
+retained result, with the usual best-effort limits for JavaScript strings. The
+implementation is [`src/js/seed-xor.js`](src/js/seed-xor.js), and the markup and
+navigation are stripped from release builds by the existing preview gates.
+
 ### Released PSBT camera lifecycle
 
 PSBT scanning opts into continuous acquisition on the existing camera
@@ -651,6 +736,88 @@ capture. The ordinary private-value conceal sweep is not bypassed by the
 permission-prompt exception. Supersession and destruction leave the capture
 stopped, and activation callbacks that stop it cannot allocate a stale timer.
 Browser/OS copies and camera buffers remain outside reliable erasure.
+
+### Preview-only SLIP-39 backup check
+
+Check a SLIP-39 backup (Verify tab, `src/js/slip39-check.js`) reads the
+SLIP-39 shares a user types, one per field, and combines them with
+`src/js/slip39.js`, written from the SLIP-0039 specification. It shares no
+code with any wallet and never splits a secret or makes a random value. A
+share is read only with a valid RS1024 checksum, a valid length and zero
+padding. A set is combined only when every share agrees on identifier,
+extendable flag, iteration exponent, group threshold, group count and
+length, each group has exactly its threshold of distinct members, there are
+exactly the group threshold of groups, and the digest verifies at the member
+and the group level; anything else is refused with a reason and shows no
+wallet (`test/slip39.test.mjs`, all 45 official SLIP-0039 vectors including
+the invalid ones). A backup can also be entered whole: the first threshold
+shares of a group, in the order entered, make its split and every later
+share must be on it, and likewise for groups past the group threshold at the
+group level, or the panel names the share or group and shows no wallet. Only
+the first threshold shares of the first groups are combined
+(`test/slip39-reference.test.mjs`). The passphrase must be printable ASCII
+and is held in a `PassphraseVault` field. The decrypted master secret is the
+BIP32 seed: it is used once to derive the master fingerprint and first
+receive addresses for every network, then zeroed, so a network change
+redraws stored public addresses. Decryption runs PBKDF2-HMAC-SHA256 on the
+page's thread, so the panel refuses iteration exponents above 6 instead of
+freezing the page.
+
+Its randomness test compares two threshold sets from two throwaway wallets.
+It reconstructs each set's random values (the random part R of each digest
+share and, where 3 or more shares are needed, the shares drawn at random)
+and reports runs of 8 or more bytes repeated between or within the sets,
+a repeated identifier or encrypted secret, and trivial values (all zero,
+one byte repeated, a short block repeated, a counter). Each pair of values is
+matched by hashes of their 8-byte windows before a shared run is measured,
+and the search stops after 32 repeats with a note that there are more, so
+the largest sets SLIP-39 allows (255 random values each) do not freeze the
+page (`test/slip39.test.mjs`). It decrypts nothing
+and needs no passphrase, and a share entered in both sets is compared, not
+refused: a generator restarted from the same state gives two wallets the
+same random share word for word. The rebuilt values are checked against the
+draws of the SLIP-0039 reference implementation
+(`test/slip39-reference.test.mjs`). It is a tripwire for generators that
+repeat or are broken, not a measure of randomness: a generator that never repeats can
+still be predictable. The panel tells the user to enter throwaway wallets
+only.
+
+Typed shares, the passphrase and everything combined from them live in page
+memory and the panel's DOM only; there are no storage, clipboard or console
+writes (`test/slip39-check.test.mjs`). The master fingerprint and addresses
+are public readouts and copy like the Key Station's. Every conceal trigger takes the typed
+shares off the page until the user asks for them again, and Clear, Clear
+Fields, End Session and page exit empty the panel. This is best effort, as
+below: the fields' own text and the strings handed to the parser cannot be
+zeroed.
+
+### Preview-only SeedQR copy check
+
+Check a SeedQR copy (Verify tab) reads a hand-copied Standard or Compact
+SeedQR from squares the user taps, or from pasted digits. It has no camera or
+photo path. Its reader (`src/js/seedqr-grid.js`) is written from ISO/IEC 18004
+and shares no code with the encoder it compares against (uqr) or with any
+wallet: format information (BCH), masks, module placement, Reed-Solomon over
+GF(256), numeric and byte modes, for 21, 25 and 29 squares at level L. A copy
+shows a seed only when the format information decodes unambiguously, at most
+2, 4 or 7 codewords need correcting (the limit that keeps the specification's
+misdecode-protection codewords), and the payload is a SeedQR with a valid
+BIP39 checksum. Past that limit nothing is shown. The reader then re-encodes
+what it decoded with the copy's own mask and lists every square that
+differs, including squares a scanner would correct silently. A copy that
+decodes is still not proof that it is the wallet's seed: a 12-word checksum
+is 4 bits, so the panel asks the user to compare the master fingerprint and
+first address with the wallet. The entered squares, pasted text, passphrase
+and decoded words live in page memory and the panel's DOM only. There are no
+storage, clipboard or console writes. Words show only after Show words and
+are hidden again by every conceal trigger, which also takes the entered
+squares, the pasted digits, the picture, the list of wrong squares and the
+mask note off the page until the user asks for them again. The passphrase
+field shows bullets only, like the Key Station's (see "What the page can and
+cannot erase" below). The addresses follow the page's network. Clear, Clear
+Fields, End Session and page exit empty the panel and zero its buffers, best
+effort as above: the digit string handed to the encoder and the DOM's own
+copies cannot be zeroed.
 
 ## What the page can and cannot erase
 
@@ -815,9 +982,15 @@ extension that ignores them, or one written to steal.
   close it yourself. Chrome and Edge keep running after the last window
   closes unless "Continue running background apps" is off in their System
   settings.
-- Then close the browser and restart the computer. That is a precaution, not
-  a guarantee: a restart does not erase memory, and its contents can survive
-  a short power-off.
+- Then close the browser and shut the computer down completely: not sleep,
+  not hibernate, and not a restart, which can keep memory powered. On
+  Windows, hold Shift while you click Shut down, or turn off Fast startup;
+  otherwise Shut down saves part of the system to the hibernation file.
+  Leave it off for five to ten minutes before you turn it on again; memory
+  fades once the power is off. Reconnecting this computer to the internet
+  after a session is not advised, and if you do, do this first. It is a
+  precaution, not a guarantee: it does not erase what the system already
+  wrote to disk, such as swap or a hibernation file.
 - None of this protects a computer that is already compromised: malware or a
   malicious browser extension can read a secret as you type it.
 
@@ -826,7 +999,9 @@ extension that ignores them, or one written to steal.
 Releases are verified with the detached signatures in `SHA256SUMS.asc`
 (instructions in that file's header). Each signer's public key is committed
 under [`keys/`](keys/); the production deploy imports keys only from there,
-never from a release's `KEYS` file. The v1.0.0 signers and their keys:
+never from a release's `KEYS` file. The release signers and their keys (v1.0.0
+was signed with the first four rows; v1.1.0 by Portland.HODL, w-s-bitcoin and
+MrHodlX's interim key):
 
 | Signer | Key fingerprint | Status |
 | --- | --- | --- |
@@ -834,6 +1009,7 @@ never from a release's `KEYS` file. The v1.0.0 signers and their keys:
 | w-s-bitcoin | `542E CCA3 B5CB 74CE C957 29B3 92C2 1496 202E 3774` | |
 | timechainb | `63EF 760E E641 A585 16D5 4930 F0B7 D606 C6FD 9D52` | |
 | MrHodlX | `6443 4EE4 8A96 C38E 78B7 875F 4E7E 416E E17D 237C` | **revoked** (announced 2026-10-30) |
+| MrHodlX (interim) | `DB19 EF73 4874 43AA EAC2 6687 17AB DC5F 9867 B54F` | expires 2027-01-31 |
 
 **MrHodlX's key 64434EE4… is revoked.** It was kept on a computer later found
 to be compromised. Treat any signature from it as untrusted, including its

@@ -530,7 +530,7 @@ test("Silent Payments private-bearing inputs and revealed output are cleared", (
   assert.match(lifecycle, /getElementById\("sp-out"\)/);
   assert.match(lifecycle, /spOut\.innerHTML\s*=\s*""/);
   assert.match(lifecycle, /spError\.textContent\s*=\s*""/);
-  assert.match(lifecycle, /if \(spSession\) hodlPaintSpSession\(hodlSpNote\)/);
+  assert.match(lifecycle, /if \(spSession\) (?:try \{ )?hodlPaintSpSession\(hodlSpNote\)/);
 });
 
 test("Silent Payments recipient, verify, and label fields are explicitly cleared", () => {
@@ -1125,7 +1125,7 @@ test("the key Wipe clears the partial-phrase cache after the form restore refill
   // The slice's load-time form-element lookups need a document to call into.
   Object.assign(globalThis, { __ENTROPYLAB_TEST_HOOKS__: false, document: inert, window: inert });
   try {
-    slice = await loadAppFunctions(["hodlWipeActiveKey", "hodlSeedFinalWordContext", "hodlLastWordCache"], {
+    slice = await loadAppFunctions(["hodlWipeActiveKey", "hodlSeedInputTokens", "hodlSeedFinalWordContext", "hodlLastWordCache"], {
       stubs: {
         hodlInvalidateDerivation() {},
         hodlNewKeyState: (name, id, number) => ({ name, id, number, fields: {}, result: null }),
@@ -1745,14 +1745,16 @@ test("changing the language outside Keys keeps the selected key's wallet", async
       "hodlUpdateCoinTypeHelp", "hodlUpdateDerivationPathPreview", "hodlUpdateMsigScriptDetection",
       "hodlUpdateMsigAccount", "hodlShowMsig", "hodlRefreshKeyResult", "hodlRefreshPsbtLocale", "hodlRefreshVanityLocale", "hodlRefreshStationKeyPickers", "hodlReindexMsigKeys", "hodlRenderBip85Out", "hodlRefreshSpLocale", "hodlDecorateAppPaste", "hodlRenderKeyTabs", "hodlRenderMsigTabs", "hodlRenderStationTabs", "hodlPaintKeySummary", "hodlUpdateHardeningHelp", "hodlApplyTheme", "hodlRefreshWorkspaceErrors"])
       context[name] = () => {};
-    let logRefreshes = 0;
+    let logRefreshes = 0, guideRefreshes = 0;
     context.hodlSecurityLog = { refresh: () => logRefreshes++ };
+    context.hodlFeatureGuide = { refresh: () => guideRefreshes++ };
     vm.runInContext(functionSource("hodlApplyLocale"), context);
     leaveKeys("msig");
     // The Multisig workspace shows its own result, or none.
     context.hodlWalletResult = shown;
     context.hodlApplyLocale();
     assert.equal(logRefreshes, 1, "the security log must refresh with the locale");
+    assert.equal(guideRefreshes, 1, "the guide must refresh with the locale without dropping wallet state");
     assert.equal(state.result, result, `${shown ? "with" : "without"} a multisig result: the language change dropped the key's wallet`);
     context.hodlDisposeDroppedWallets();
     assert.deepEqual(keys, vectorRowKeys, "the language change got the selected wallet zeroed");

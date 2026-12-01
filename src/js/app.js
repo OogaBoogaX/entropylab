@@ -69,6 +69,9 @@ import { checkRbfReplacement as hodlCheckRbfReplacement } from "./psbt-rbf-check
 // The Lightning node key tool (its own workspace tab): aezeed deciphering
 // and the LND/LDK node identity derivations live in lightning.js/aezeed.js.
 import { hodlInitLn, hodlLnWipeMem } from "./lightning.js";
+import { hodlInitCodex32, hodlCodex32Wipe } from "./codex32.js";
+import { initSeedXor, seedXorWipeMem } from "./seed-xor.js";
+import { initPreviewGate } from "./preview-gate.js";
 import { hodlCompareSchnorrNonces, hodlParseSchnorr, hodlTapKeySigs, hodlTapScriptPathSigs, hodlTapScriptSigs, hodlTapSighashProblems, hodlTapWitnessShape } from "./psbt-schnorr.js";
 import {
   buildDeriveAddressesCommands,
@@ -91,7 +94,9 @@ import {
   buildBip388PolicyText,
 } from "./bip388-policy.js";
 import { initQrReferences } from "./qr-references.js";
+import { initGeneralOsk } from "./general-osk.js";
 import { addressQrButtonHtml as hodlAddressQrButton, initAddressQr as hodlInitAddressQr, watchOnlyQrButtonHtml as hodlWatchOnlyQrButton } from "./address-qr.js";
+import { initFeatureGuide } from "./feature-guide.js";
 import { initLowEntropyConfirm } from "./low-entropy-confirm.js";
 import { initFingerprintCollisionConfirm } from "./fingerprint-collision-confirm.js";
 import { initJournalClearConfirm } from "./journal-clear-confirm.js";
@@ -233,12 +238,26 @@ function hodlBitBoxLookupWord(e, t) {
 function hodlNormalizeMnemonicText(e) {
   return e.trim().toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(Boolean).join(" ");
 }
+// A seed phrase is read through the normalizer, which turns every non-letter
+// into a separator. Digits and non-ASCII letters are refused first. Like
+// non-ASCII letters, punctuation must reach the validator, which refuses
+// punctuation inside a word and treats comma, semicolon, pipe, double quote
+// and square brackets as separators (CSV and JSON pastes).
+function hodlSeedTextProblem(value) {
+  let text = String(value ?? "");
+  if (/[0-9]|[^\x00-\x7F]/.test(text)) return hodlNote("Seed words are the BIP39 English list: remove digits and non-ASCII characters.");
+  let position = 0;
+  for (let token of text.split(/[,\;|"\[\]\s]+/)) {
+    if (!token) continue;
+    if (!/[A-Za-z]/.test(token)) continue;
+    position += 1;
+    if (/[A-Za-z][^A-Za-z]+[A-Za-z]/.test(token)) return hodlNote("Word {n} has punctuation inside it. Remove the punctuation, or replace it with a space if it joins two words.", { n: position });
+  }
+  return null;
+}
 function hodlValidateMnemonic(e) {
-  // The normalizer turns every non-letter into a separator, so a digit or a
-  // non-ASCII letter glued to a word silently rewrites the phrase (and can
-  // still validate). Refuse it here too, where the PSBT, Silent Payments and
-  // Lightning stations read a pasted seed (audit follow-up).
-  if (/[0-9]|[^\x00-\x7F]/.test(String(e ?? ""))) return { ok: false, words: [], unknown: [], error: hodlNote("Seed words are the BIP39 English list: remove digits and non-ASCII characters.") };
+  let problem = hodlSeedTextProblem(e);
+  if (problem) return { ok: false, words: [], unknown: [], error: problem };
   let t = hodlNormalizeMnemonicText(e).split(" ").filter(Boolean), r = t.map((o, i) => ({ index: i, word: o })).filter(({ word: o }) => !hodlBip39Wordlist.includes(o));
   if (t.length === 0) return { ok: false, words: t, error: hodlNote("Type or paste your seed phrase."), unknown: r };
   if (![12, 15, 18, 21, 24].includes(t.length)) return { ok: false, words: t, unknown: r, error: hodlNote("A seed phrase is 12, 15, 18, 21, or 24 words. You entered {n}.", { n: t.length }) };
@@ -247,6 +266,7 @@ function hodlValidateMnemonic(e) {
   return hodlIsValidMnemonic(n, hodlBip39Wordlist) ? { ok: true, words: t, unknown: r } : { ok: false, words: t, unknown: r, error: hodlNote("Words are on the list, but the checksum does not match. One of the words is wrong, or this is not a BIP39 phrase.") };
 }
 function hodlLastWordCandidates(e) {
+  if (hodlSeedTextProblem(e)) return null;
   let t = hodlNormalizeMnemonicText(e).split(" ").filter(Boolean), n = { 11: 12, 14: 15, 17: 18, 20: 21, 23: 24 }[t.length];
   if (!n) return null;
   let o = t.filter((s) => !hodlBip39Wordlist.includes(s));
@@ -3504,10 +3524,10 @@ function hodlSeedQrExport(mnemonic, options = {}) {
   let compact = "";
   try {
     let bytes = hodlCompactSeedQrBytes(options.entropyHex);
-    if (bytes) compact = `<div class="watch-only-qr seed-qr"><div class="qr qr-seed" aria-label="CompactSeedQR">${hodlUqrRenderSvg(bytes, { ecc: "L", border: 4, pixelSize: 4, blackColor: "#111111", whiteColor: "#ffffff" })}</div><p class="muted">${hodlT("CompactSeedQR. Same seed, smaller binary code.")}</p><p class="muted">${hodlT("Compatible with: SeedSigner, Krux, Jade, Passport.")}</p></div>`;
+    if (bytes) compact = `<div class="watch-only-qr seed-qr"><div class="qr qr-seed" aria-label="CompactSeedQR">${hodlUqrRenderSvg(bytes, { ecc: "L", border: 4, pixelSize: 4, blackColor: "#111111", whiteColor: "#ffffff" })}</div><p class="muted">${hodlT("CompactSeedQR. Same seed, smaller binary code.")}</p><p class="muted">${hodlT("Compatible with: SeedSigner, Krux, Jade, Passport.")}</p>${hodlSeedQrCopyGrid("compact-seedqr", words)}</div>`;
   } catch {
   }
-  return `<details class="wallet-advanced seed-qr-export"><summary>${hodlT("SeedQR")}</summary>${passNote ? `<p class="muted">${passNote}</p>` : ""}<div class="seed-qr-pair"><div class="watch-only-qr seed-qr"><div class="qr qr-seed" aria-label="SeedQR">${hodlUqrRenderSvg(digits, { ecc: "L", border: 4, pixelSize: 4, blackColor: "#111111", whiteColor: "#ffffff" })}</div><p class="muted">${hodlT("SeedQR. Numeric.")}</p><p class="muted">${hodlT("Compatible with: SeedSigner, Krux, Jade, Passport, Coldcard Q.")}</p>${hodlPrivateFieldHtml("SeedQR digits", digits)}</div>${compact}</div></details>`;
+  return `<details class="wallet-advanced seed-qr-export"><summary>${hodlT("SeedQR")}</summary>${passNote ? `<p class="muted">${passNote}</p>` : ""}<div class="seed-qr-pair"><div class="watch-only-qr seed-qr"><div class="qr qr-seed" aria-label="SeedQR">${hodlUqrRenderSvg(digits, { ecc: "L", border: 4, pixelSize: 4, blackColor: "#111111", whiteColor: "#ffffff" })}</div><p class="muted">${hodlT("SeedQR. Numeric.")}</p><p class="muted">${hodlT("Compatible with: SeedSigner, Krux, Jade, Passport, Coldcard Q.")}</p>${hodlPrivateFieldHtml("SeedQR digits", digits)}${hodlSeedQrCopyGrid("standard-seedqr", words)}</div>${compact}</div></details>`;
 }
 var hodlSeedLengths = Object.freeze({
   12: Object.freeze({ words: 12, bits: 128, bytes: 16, hexChars: 32, hashRolls: 50, partialWords: 11, candidates: 128 }),
@@ -4785,13 +4805,8 @@ function hodlSeedCountStatus(count, targetWords = hodlTargetWordCount) {
   return entered <= config.words ? hodlT("{entered} of {words} BIP39 words entered", { entered, words: config.words }) : hodlT("{entered} entered · {words} required BIP39 words", { entered, words: config.words });
 }
 function hodlValidateTargetMnemonic(value, targetWords = hodlTargetWordCount) {
-  // Digits and non-ASCII letters are separators to the normalizer but word
-  // characters to the analyzer: "abandon1abandon" shows red and would still
-  // derive the clean phrase's wallet. Refuse them instead of silently
-  // changing the phrase (audit follow-up).
-  if (/[0-9]|[^\x00-\x7F]/.test(String(value ?? ""))) {
-    return { ok: false, words: [], error: hodlNote("Seed words are the BIP39 English list: remove digits and non-ASCII characters."), unknown: [] };
-  }
+  let problem = hodlSeedTextProblem(value);
+  if (problem) return { ok: false, words: [], error: problem, unknown: [] };
   let words = hodlNormalizeMnemonicText(value).split(" ").filter(Boolean), config = hodlSeedConfig(targetWords);
   if (!words.length) return { ok: false, words, error: hodlNote("{entered} of {words} BIP39 words entered · {n} remaining", { entered: 0, words: config.words, n: config.words }), unknown: [] };
   if (words.length !== config.words) {
@@ -4821,6 +4836,7 @@ function hodlParseSeedNumbers(value, targetWords = hodlTargetWordCount, zeroInde
 }
 function hodlSeedWordsToNumbers(value, zeroIndexed = hodlSeedZeroIndexed) {
   if (hodlLooksExtendedKey(value)) return "";
+  if (hodlSeedTextProblem(value)) return "";
   let words = hodlNormalizeMnemonicText(value).split(" ").filter(Boolean), indices = words.map((word) => hodlBip39WordIndex.get(word));
   return words.length && indices.every((index) => Number.isInteger(index)) ? indices.map((index) => index + (zeroIndexed ? 0 : 1)).join(" ") : "";
 }
@@ -4844,6 +4860,7 @@ function hodlSelectedSeedInput(targetWords = hodlTargetWordCount) {
   return { value, extended: hodlLooksExtendedKey(value), parsed: null };
 }
 function hodlTargetLastWords(value, targetWords = hodlTargetWordCount) {
+  if (hodlSeedTextProblem(value)) return null;
   let words = hodlNormalizeMnemonicText(value).split(" ").filter(Boolean), config = hodlSeedConfig(targetWords);
   if (words.length !== config.partialWords) return null;
   return hodlComputeTargetLastWords(words, config.words);
@@ -4866,8 +4883,19 @@ function hodlComputeTargetLastWords(words, targetWords = hodlTargetWordCount) {
   hodlLastWordCache.set(cacheKey, result);
   return result;
 }
+function hodlSeedInputTokens(value) {
+  let text = String(value ?? ""), tokens = [];
+  for (let match of text.matchAll(/[^\s,;|"\[\]]+/g)) {
+    let start = match.index, end = start + match[0].length;
+    while (start < end && /[\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]/.test(text[start])) start += 1;
+    while (end > start && /[\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]/.test(text[end - 1])) end -= 1;
+    if (start === end) continue;
+    tokens.push({ word: text.slice(start, end).toLowerCase(), start, end });
+  }
+  return tokens;
+}
 function hodlSeedFinalWordContext(value, targetWords = hodlTargetWordCount) {
-  let config = hodlSeedConfig(targetWords), tokens = [...String(value ?? "").matchAll(/\S+/g)].map((match) => ({ word: match[0].toLowerCase(), start: match.index, end: match.index + match[0].length }));
+  let config = hodlSeedConfig(targetWords), tokens = hodlSeedInputTokens(value);
   if (tokens.length < config.partialWords || tokens.length > config.words) return null;
   let baseTokens = tokens.slice(0, config.partialWords);
   if (baseTokens.some((token) => !hodlBip39WordSet.has(token.word))) return null;
@@ -4879,7 +4907,7 @@ function hodlSeedFinalWordContext(value, targetWords = hodlTargetWordCount) {
 function hodlAnalyzeSeedInput(input, targetWords = hodlTargetWordCount) {
   let value = input.value, config = hodlSeedConfig(targetWords);
   if (hodlLooksExtendedKey(value)) return { tokens: [], invalidRanges: [], invalidWords: [], excessCount: 0, checksumInvalid: false, extendedKey: true, finalContext: null };
-  let tokens = [...value.matchAll(/\S+/g)].map((match) => ({ word: match[0].toLowerCase(), start: match.index, end: match.index + match[0].length })), invalidRanges = [], invalidWords = [], excessCount = 0, lastIndex = tokens.length - 1, last = tokens[lastIndex], activePrefix = Boolean(last && document.activeElement === input && !/\s$/.test(value) && input.selectionStart === input.selectionEnd && input.selectionStart === last.end);
+  let tokens = hodlSeedInputTokens(value), invalidRanges = [], invalidWords = [], excessCount = 0, lastIndex = tokens.length - 1, last = tokens[lastIndex], activePrefix = Boolean(last && document.activeElement === input && !/\s$/.test(value) && input.selectionStart === input.selectionEnd && input.selectionStart === last.end);
   let finalContext = hodlSeedFinalWordContext(value, config.words);
   tokens.forEach((token, index) => {
     let listed = hodlBip39WordSet.has(token.word), options = index === config.partialWords && finalContext ? finalContext.candidates : hodlBip39Wordlist, viablePrefix = activePrefix && index === lastIndex && token.word.length > 0 && options.some((word) => word.startsWith(token.word));
@@ -6360,16 +6388,29 @@ function hodlGlobalSyncCurrentBits(targetWords = hodlTargetWordCount) {
       return analysis.invalidRanges.length ? null : hodlNumberBaseBits(value, hodlEntropyFormat, config.words);
     }
     if (hodlKeyMode === "seed") {
-      let words;
-      if (hodlSeedMethod === "numbers") words = hodlParseSeedNumbers(value, config.words, hodlSeedZeroIndexed).wordSlots;
+      let words, entered = 0;
+      if (hodlSeedMethod === "numbers") {
+        // wordSlots stops at the target count; the extra numbers sit in
+        // entries, so count those to see an over-long paste.
+        let parsed = hodlParseSeedNumbers(value, config.words, hodlSeedZeroIndexed);
+        words = parsed.wordSlots;
+        entered = parsed.entries.length;
+      }
       else if (!hodlLooksExtendedKey(value)) {
+        if (hodlSeedTextProblem(value)) return null;
+        let tokens = hodlNormalizeMnemonicText(value).split(" ").filter(Boolean);
+        entered = tokens.length;
         words = [];
-        for (let word of hodlNormalizeMnemonicText(value).split(" ").filter(Boolean)) {
+        for (let word of tokens) {
           if (!hodlBip39WordSet.has(word)) break;
           words.push(word);
         }
       }
       else return null;
+      // An over-long phrase is invalid, not truncated: publishing its first
+      // words would mirror a phrase the seed field itself rejects, while
+      // every other source publishes nothing when invalid.
+      if (entered > config.words) return null;
       let mnemonic = words.length === config.words ? words.join(" ") : "";
       if (mnemonic) return hodlIsValidMnemonic(mnemonic, hodlBip39Wordlist) ? bitsOf(hodlMnemonicToEntropy(mnemonic, hodlBip39Wordlist)) : null;
       return hodlGlobalSyncWordBits(words);
@@ -6776,6 +6817,11 @@ function hodlAppPasteLabel(id) {
     "nonce-pass": () => hodlTText("nonce passphrase"),
     "ln-seed": () => hodlTText("Lightning seed phrase"),
     "ln-pass": () => hodlTText("Lightning passphrase"),
+    "seedxor-original": () => hodlTText("original Seed XOR phrase"),
+    "seedxor-part-a": () => hodlTText("Seed XOR part A"),
+    "seedxor-part-b": () => hodlTText("Seed XOR part B"),
+    "seedxor-part-c": () => hodlTText("Seed XOR part C"),
+    "seedxor-part-d": () => hodlTText("Seed XOR part D"),
     "core-add-text": () => hodlTText("output descriptor"),
     "journal-input": () => hodlTText("raw rolls or input"),
     "journal-phrase": () => hodlTText("BIP39 seed or passphrase"),
@@ -7116,6 +7162,54 @@ const hodlPsbtScanHosts = [
   ["psbt-scan-host", "psbt-text"], ["nonce-scan-host", "nonce-text"], ["psbted-scan-host", "psbted-text"],
   ["rbf-scan-host", "psbt-rbf-original"], ["audit-scan-host", "psbt-audit-before"], ["psbted-compare-scan-host", "psbted-compare-text"],
 ];
+// Check a SLIP-39 backup (Verify tab) is preview-only the same way: release
+// builds fold the flag, so the module is never imported and there is no host.
+var hodlSlip39Check = null;
+function hodlBindSlip39Check() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./slip39-check.js").then((module) => {
+      let host = document.getElementById("slip39-check-host");
+      if (!host || hodlSlip39Check) return;
+      hodlSlip39Check = module.mountSlip39Check(host, {
+        translate: hodlTText,
+        network: () => hodlNetworkChoice,
+        // The Key Station's own readouts: a copyable field and the address table.
+        fieldHtml: (label, value) => hodlPublicFieldHtml(label, value),
+        addressTableHtml: (rows) => hodlAddressTable(rows, hodlTText("First receive addresses"), false, "slip39-receive"),
+      });
+    }).catch(() => {});
+  }
+}
+// Check a SeedQR copy (Verify tab) is preview-only the same way: release
+// builds fold the flag, so the module is never imported and there is no host.
+var hodlSeedQrCheck = null, hodlSeedQrModule = null;
+function hodlBindSeedQrCheck() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./seedqr-check.js").then((module) => {
+      hodlSeedQrModule = module;
+      let host = document.getElementById("seedqr-check-host");
+      if (!host || hodlSeedQrCheck) return;
+      hodlSeedQrCheck = module.mountSeedQrCheck(host, {
+        translate: hodlTText,
+        privateValue: (value, revealed) => hodlPrivateValue(value, "secret private-field-value", revealed),
+        network: () => hodlNetworkChoice,
+      });
+    }).catch(() => {});
+  }
+}
+// The SeedQR export's numbered copy grid and mask (preview builds, once the
+// module above has loaded); "" otherwise.
+function hodlSeedQrCopyGrid(format, words) {
+  if (typeof __ENTROPYLAB_PREVIEW__ === "undefined" || !__ENTROPYLAB_PREVIEW__ || !hodlSeedQrModule) return "";
+  let indices = Uint16Array.from(words, (word) => hodlBip39Wordlist.indexOf(word));
+  try {
+    return hodlSeedQrModule.seedQrCopyGridMarkup(format, indices, hodlTText);
+  } catch {
+    return "";
+  } finally {
+    indices.fill(0);
+  }
+}
 function hodlKeyScanHostMarkup() {
   return '<div id="key-scan-host"></div>';
 }
@@ -7485,6 +7579,14 @@ function hodlRenderKeyForm() {
         meta.textContent = status.message;
         meta.className = "muted " + (status.ok ? status.warning ? "err" : "ok" : "err");
         return;
+      }
+      if (!/[0-9]/.test(value) && !/[^\x00-\x7F]/.test(value)) {
+        let problem = hodlSeedTextProblem(value);
+        if (problem) {
+          picker.innerHTML = "";
+          hodlRenderSeedProgress("seed-meta", "words", analysis.tokens.length, config.words, hodlMetaCue(hodlTText(problem.key, problem.vars), "error"));
+          return;
+        }
       }
       let finalContext = analysis.finalContext, validation = hodlValidateTargetMnemonic(value, config.words), entered = analysis.tokens.length, progress = (cue) => hodlRenderSeedProgress("seed-meta", "words", entered, config.words, cue);
       if (finalContext) {
@@ -8930,12 +9032,18 @@ function hodlFilterBin(e) {
   return e.replace(/[^01\s]/g, "");
 }
 function hodlFilterSeed(e) {
-  // Keep non-ASCII characters: deleting them rewrites the phrase before
-  // either tokenizer sees it ("armý" became "arm" and derived that wallet).
-  // The validator refuses them, so they must survive to the field.
-  let value = String(e ?? "").replace(/[\x00-\x7F]/g, (ch) => /[a-zA-Z0-9\s]/.test(ch) ? ch : "");
-  if (hodlLooksExtendedKey(value)) return value;
-  return /^[\x00-\x7F]*$/.test(value) ? value.toLowerCase() : value;
+  // Keep every character inside the text: like non-ASCII letters, punctuation
+  // must reach the validator, which refuses punctuation inside a word and
+  // treats comma, semicolon, pipe, double quote and square brackets as
+  // separators. Wrapping punctuation around a pasted extended key is not part
+  // of the key, so only the leading and trailing characters are removed to
+  // route the text; the key test only routes it, and the key's own validation
+  // still runs later, so a key with a mark in the middle is refused, not
+  // repaired.
+  let original = String(e ?? "");
+  let edges = original.replace(/^[\s\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]+|[\s\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]+$/g, "");
+  if (hodlLooksExtendedKey(edges)) return edges;
+  return /^[\x00-\x7F]*$/.test(original) ? original.toLowerCase() : original;
 }
 function hodlFilterKey(e, t) {
   return t === "brain" ? e : e.replace(/[^0-9A-Za-z\s]/g, "");
@@ -15911,6 +16019,16 @@ function hodlSpWipeKeys() {
   hodlSpParentFingerprint = "";
   hodlSpNote = hodlNote("No session key. Receive and verify need a seed or root xprv.");
 }
+// Switching the session key replaces the wallet the station derives from, so
+// the previous key's results go with it: its verify matches, its send result
+// and a revealed spend key all belong to the key just replaced.
+function hodlSpClearResults() {
+  hodlSpReveal = false;
+  hodlSpVerifyMatches = null;
+  hodlSpSendLast = null;
+  let out = document.getElementById("sp-out");
+  if (out) out.innerHTML = "";
+}
 function hodlSpWipeMem() {
   hodlSpWipeKeys();
   hodlSpReveal = false;
@@ -16081,6 +16199,8 @@ function hodlPickSpSessionKey(state) {
   let error = document.getElementById("sp-error");
   if (error) error.textContent = "";
   try {
+    // Clear before the swap, so a pick that throws leaves no old results.
+    hodlSpClearResults();
     hodlSpUseKey(state);
     // The station's key field shows the words, as the user would type them.
     document.getElementById("sp-key").value = hodlResultMnemonic(state.result) || hodlResultRootXprv(state.result) || "";
@@ -16555,6 +16675,7 @@ function hodlInitSp() {
   let detachStationKey = () => {
     if (!hodlSpSource.startsWith("key:")) return;
     hodlSpWipeKeys();
+    hodlSpClearResults();
     hodlSpSource = document.getElementById("sp-key").value.trim() ? "manual" : "";
     if (hodlSpSource) hodlSpNote = hodlNote("Manual session key entered. It will be validated when you use this Station.");
     hodlPaintSpSession(hodlSpNote);
@@ -17207,7 +17328,6 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
     } catch (exception) {
       declaredSighashError = exception.message || String(exception);
     }
-    let declaredLabel = declaredSighashError ? "" : declaredSighash === null ? hodlTText("SIGHASH_ALL (default)") : hodlSighashLabel(declaredSighash);
     let previous = tx.inputs[index], destination = claim ? hodlAddr(claim.script, network) : hodlTText("(previous output details unavailable)"), signatures = hodlPartialSigs(entries), tapSignatures = hodlTapSigsParsed(entries), finalized = hodlFinalized(entries),
       // Whether SIGHASH 0 is Taproot's DEFAULT: decided by the resolved
       // previous output, so a P2WPKH input that merely carries a 0x13-0x18
@@ -17216,6 +17336,9 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
       taprootish = claim ? isP2tr(claim.script) : entries.some((entry) => entry.type >= 0x13 && entry.type <= 0x18),
       finalTapPolicy = [],
       finalUnread = false;
+    // SIGHASH_DEFAULT (0) is Taproot's full-commitment policy, so name it
+    // rather than reporting an unknown base type (red-team part07 #1).
+    let declaredLabel = declaredSighashError ? "" : declaredSighash === null ? hodlTText("SIGHASH_ALL (default)") : taprootish && declaredSighash === 0 ? "SIGHASH_DEFAULT (0x0)" : hodlSighashLabel(declaredSighash);
     if (finalized) {
       // Finalized signatures moved into the final script fields must not
       // escape repeated-nonce analysis (issue #87).
@@ -19927,7 +20050,8 @@ function hodlUniqueMsigName(base, index) {
 }
 function hodlMsigIdentity(state) {
   let fields = state?.fields || {};
-  return [fields.m, fields.n, fields.script, ...(Array.isArray(fields.xpubs) ? fields.xpubs : [])].join("|");
+  let keyOrder = fields.keyOrder === "listed" ? "listed" : "sorted";
+  return [fields.m, fields.n, fields.script, keyOrder, ...(Array.isArray(fields.xpubs) ? fields.xpubs : [])].join("|");
 }
 function hodlCommitDerivedMsig(action = "derive") {
   let lab = hodlMsigs[hodlActiveMsig];
@@ -20315,6 +20439,7 @@ function hodlShowWorkspace(id) {
   // invalidate the run, and lifecycle/session clearing own cancellation.
   // Leaving the Privacy workspace hides a revealed BIP-47 spending key.
   if (hodlWorkspace === "sp" && typeof hodlBip47Conceal === "function") hodlBip47Conceal();
+  if (hodlWorkspace === "bip85" && typeof hodlSeedXorConceal === "function") hodlSeedXorConceal();
   // Leaving the Transactions workspace closes an open scan panel.
   if (hodlWorkspace === "psbt" && typeof hodlResetPsbtScans === "function") hodlResetPsbtScans();
   if (typeof hodlResetTextScans === "function") hodlResetTextScans();
@@ -20336,6 +20461,8 @@ function hodlShowWorkspace(id) {
   document.getElementById("sp-card").hidden = id !== "sp";
   document.getElementById("vanity-card").hidden = id !== "vanity";
   document.getElementById("ln-card").hidden = id !== "ln";
+  document.getElementById("codex32-card").hidden = id !== "codex32";
+  document.getElementById("codex32-tool-intro").hidden = id !== "codex32";
   document.getElementById("core-card").hidden = id !== "core";
   // Preview builds only: a release build strips the Verify card.
   const verifyCard = document.getElementById("verify-card");
@@ -20348,6 +20475,7 @@ function hodlShowWorkspace(id) {
   hodlSyncPsbtTool();
   hodlSyncJournalTool();
   hodlSyncPrivacyTool();
+  if (PREVIEW) hodlSyncSeedTool();
   hodlJournalLog("workspace", id);
   hodlWalletResult = null;
   hodlRevealPrivate = false;
@@ -20502,12 +20630,21 @@ async function hodlLoadTestKeys() {
 // push the nine tools past the desktop strip (owner, 2026-10-26); the full
 // name stays the accessible name and the hover title.
 var hodlWorkspaceTabs = [["calc", "Keys", "Keys"], ["msig", "Multi Signature", "MultiSig", "MultiSig"], ["psbt", "Transactions", "Txns"], ["ln", "Lightning", "LN"], ["core", "Bitcoin Core", "Core"], ["bip85", "BIP-85 Child", "BIP-85", "BIP-85"], ["sp", "Privacy", "Privacy"], ["vanity", "Vanity Address", "Vanity", "Vanity"], ["journal", "Journal", "Journal"], ["verify", "Verify", "Verify"]];
+if (PREVIEW) {
+  let bip85Tab = hodlWorkspaceTabs.find(([id]) => id === "bip85");
+  if (bip85Tab) {
+    bip85Tab[1] = "Seed tools";
+    bip85Tab[2] = "Seeds";
+    bip85Tab[3] = "Seed tools";
+  }
+}
 // The Privacy workspace's stations: the id a station tab carries and the card
 // it shows. Later PRs add ["bip47", …] and ["check", …] rows here.
 var hodlPrivacyTools = [["sp", "sp-card"]];
 var hodlPrivacyTool = "sp";
-// Every tool is released: Lightning joined after its key worker (#1203) and
+// Lightning joined after its key worker (#1203) and
 // polish (#1211), placed after Transactions (owner, 2026-10-26).
+// Codex32 remains outside release navigation; its MS1 calculator stays in source.
 var hodlPsbtTool = "inspector";
 function hodlSyncPsbtTool() {
   let visible = hodlWorkspace === "psbt",
@@ -20620,6 +20757,74 @@ function hodlInitPrivacyToolTabs() {
   });
   hodlInitTabDrag(strip);
   hodlSyncPrivacyTool();
+}
+var hodlSeedTools = [["bip85", "bip85-card", "bip85-tool-intro", "bip85-manager"], ["seedxor", "seedxor-card", "seedxor-tool-intro"]];
+var hodlSeedTool = "bip85";
+
+function hodlSyncSeedTool() {
+  let tabs = document.getElementById("seedtools-tool-tabs");
+  if (!tabs) return;
+  let visible = hodlWorkspace === "bip85",
+      manager = document.getElementById("seedtools-manager"),
+      intro = document.getElementById("seedtools-tool-intro");
+  if (manager) manager.hidden = !visible;
+  if (intro) intro.hidden = !visible;
+  tabs.querySelectorAll("[data-seedtools-tool]").forEach((button) => {
+    let active = button.dataset.seedtoolsTool === hodlSeedTool;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+  });
+  for (let [tool, ...ids] of hodlSeedTools) {
+    let shown = visible && hodlSeedTool === tool;
+    for (let id of ids) {
+      let node = id ? document.getElementById(id) : null;
+      if (node) node.hidden = !shown;
+    }
+  }
+}
+
+// A revealed Seed XOR result never outlives the station it was shown on.
+// seed-xor.js re-renders the masked result on this change event, the same
+// way hodlConcealPrivateValues unchecks a reveal switch.
+function hodlSeedXorConceal() {
+  let reveal = document.getElementById("seedxor-reveal");
+  if (!reveal || !reveal.checked) return;
+  reveal.checked = false;
+  reveal.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function hodlShowSeedTool(id, focus = false) {
+  if (!document.getElementById("seedtools-tool-tabs")) return;
+  let next = hodlSeedTools.some(([tool]) => tool === id) ? id : "bip85",
+      changed = next !== hodlSeedTool;
+  if (changed && typeof hodlResetTextScans === "function") hodlResetTextScans();
+  if (hodlSeedTool === "seedxor" && next !== "seedxor" && typeof hodlSeedXorConceal === "function") hodlSeedXorConceal();
+  hodlSeedTool = next;
+  hodlSyncSeedTool();
+  if (changed) hodlJournalLog("tool-tab", hodlSeedTool, "bip85");
+  if (focus) document.querySelector(`#seedtools-tool-tabs [data-seedtools-tool="${hodlSeedTool}"]`)?.focus();
+}
+
+function hodlInitSeedToolTabs() {
+  let strip = document.getElementById("seedtools-tool-tabs");
+  if (!strip) return;
+  let buttons = [...strip.querySelectorAll("[data-seedtools-tool]")];
+  buttons.forEach((button, index) => {
+    button.onclick = () => hodlShowSeedTool(button.dataset.seedtoolsTool);
+    button.onkeydown = (event) => {
+      let next = null;
+      if (event.key === "ArrowRight") next = (index + 1) % buttons.length;
+      else if (event.key === "ArrowLeft") next = (index - 1 + buttons.length) % buttons.length;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = buttons.length - 1;
+      if (next === null) return;
+      event.preventDefault();
+      hodlShowSeedTool(buttons[next].dataset.seedtoolsTool, true);
+    };
+  });
+  hodlInitTabDrag(strip);
+  hodlSyncSeedTool();
 }
 var hodlJournal = createJournal();
 var hodlJournalTool = "notes";
@@ -23899,6 +24104,8 @@ function hodlInitWorkspace() {
   hodlInitPsbtToolTabs();
   // The station switcher ships in release builds since 2026-10-28.
   hodlInitPrivacyToolTabs();
+  if (PREVIEW) hodlInitSeedToolTabs();
+  if (__ENTROPYLAB_PREVIEW__) initPreviewGate({ doc: document, storage: () => window.sessionStorage });
   if (typeof hodlInitBip47 === "function") hodlInitBip47();
   hodlInitJournalToolTabs();
   hodlInitJournalNotebook();
@@ -23912,6 +24119,8 @@ function hodlInitWorkspace() {
   hodlInitVanity();
   hodlInitSp();
   hodlInitLn({ journalLog: hodlJournalLog, copyIcon: hodlClipboardIconMarkup, qrSvg: hodlQrSvg, pageNetwork: () => hodlInspectorNetwork() });
+  hodlInitCodex32({ copyIcon: hodlClipboardIconMarkup });
+  if (__ENTROPYLAB_PREVIEW__) initSeedXor({ doc: document, copyIcon: hodlClipboardIconMarkup });
 }
 var hodlKeyClearSyncQueued = false, hodlMsigClearSyncQueued = false, hodlDeriveSyncQueued = false;
 function hodlQueueKeyClearButtonSync() {
@@ -24232,6 +24441,8 @@ function hodlInitEndSession() {
 var hodlRevealIdleMs = 5 * 60 * 1000;
 function hodlConcealPrivateValues(options) {
   if (typeof hodlBip47Conceal === "function") hodlBip47Conceal();
+  try { hodlSlip39Check?.conceal(); } catch {}
+  try { hodlSeedQrCheck?.conceal(); } catch {}
   // Plain blur permits copying the opening/PSBT from another window. Other
   // conceal triggers retire the pasted host reveal, which remains sensitive.
   if (options?.reason !== "blur") {
@@ -24277,6 +24488,8 @@ function hodlInitSecretFieldAutoClear() {
     try { hodlSpWipeMem(); } catch {}
     try { hodlBip47WipeMem(); } catch {}
     try { hodlLnWipeMem(); } catch {}
+    try { hodlCodex32Wipe(); } catch {}
+    try { if (__ENTROPYLAB_PREVIEW__) seedXorWipeMem(); } catch {}
     // Every derived wallet's row key bytes, shared results included: the
     // whole session is going (#546 B2). Before the Journal wipe, which empties
     // the Key Manager's pending keys. A result can be mid-update and throw,
@@ -24284,197 +24497,224 @@ function hodlInitSecretFieldAutoClear() {
     for (let result of [hodlWalletResult, ...hodlKeys.map((state) => state.result), ...hodlKeyManagerPending.map((state) => state.result), ...hodlCommittedResults]) try {
       hodlWipeWalletKeys(result);
     } catch {}
-    hodlCommittedResults.clear();
-    try { hodlJournalWipeMem(); } catch {}
-    hodlKeys = hodlKeys.map((state) => {
-      let fields = state.fields || {}, privateKeys = fields.privateKeys;
-      if (privateKeys) Object.keys(privateKeys).forEach((kind) => {
-        privateKeys[kind] = "";
+    // One failing wipe must not skip the rest (see the rule at the top).
+    try {
+      hodlCommittedResults.clear();
+      try { hodlJournalWipeMem(); } catch {}
+      hodlKeys = hodlKeys.map((state) => {
+        let fields = state.fields || {}, privateKeys = fields.privateKeys;
+        if (privateKeys) Object.keys(privateKeys).forEach((kind) => {
+          privateKeys[kind] = "";
+        });
+        Object.keys(fields).forEach((id) => {
+          if (id === "privateKeys") return;
+          if (ArrayBuffer.isView(fields[id])) fields[id].fill(0);
+          fields[id] = "";
+        });
+        if (Array.isArray(state.diceCoinPositions)) state.diceCoinPositions.length = 0;
+        state.lastWord = "";
+        state.dplusLastWord = "";
+        state.result = null;
+        state.reveal = false;
+        state.error = "";
+        state.errorSpec = null;
+        return state.isLab ? hodlNewLabState() : hodlNewKeyState(state.name, state.id, state.number);
       });
-      Object.keys(fields).forEach((id) => {
-        if (id === "privateKeys") return;
-        if (ArrayBuffer.isView(fields[id])) fields[id].fill(0);
-        fields[id] = "";
-      });
-      if (Array.isArray(state.diceCoinPositions)) state.diceCoinPositions.length = 0;
-      state.lastWord = "";
-      state.dplusLastWord = "";
-      state.result = null;
-      state.reveal = false;
-      state.error = "";
-      state.errorSpec = null;
-      return state.isLab ? hodlNewLabState() : hodlNewKeyState(state.name, state.id, state.number);
-    });
-    hodlWalletResult = null;
-    hodlRevealPrivate = false;
-    hodlPickedLastWord = "";
-    hodlDiceCoinPositions = [];
-    // MultiSig stations hold watch-only data (the descriptor import refuses
-    // private keys), but the same restore rule applies: a bfcache restore
-    // must not bring a session's form back. Reset every tab like the
-    // station's own Clear, then re-render the (empty) active one.
-    hodlMsigs = hodlMsigs.map((state) => (state.isLab ? hodlNewMsigLabState() : hodlNewMsigState(state.name, state.id, state.number)));
-    hodlRestoreMsig();
-    for (let id of ["dice", "hex", "bin", "base4", "base8", "base32", "base64", "seed", "seed-numbers", "key", "pass", "cards", "direct-cards"]) {
-      let field = document.getElementById(id);
-      if (field) {
-        field.value = "";
-        delete field.dataset.previousValue;
-        // A beforeinput with no paired input event (aborted, or IME
-        // composition) leaves this expando holding the field's prior value.
-        delete field.hodlDiceBeforeInput;
+      hodlWalletResult = null;
+      hodlRevealPrivate = false;
+      hodlPickedLastWord = "";
+      hodlDiceCoinPositions = [];
+    } catch {}
+    try {
+      // MultiSig stations hold watch-only data (the descriptor import refuses
+      // private keys), but the same restore rule applies: a bfcache restore
+      // must not bring a session's form back. Reset every tab like the
+      // station's own Clear, then re-render the (empty) active one.
+      hodlMsigs = hodlMsigs.map((state) => (state.isLab ? hodlNewMsigLabState() : hodlNewMsigState(state.name, state.id, state.number)));
+      hodlRestoreMsig();
+    } catch {}
+    try {
+      for (let id of ["dice", "hex", "bin", "base4", "base8", "base32", "base64", "seed", "seed-numbers", "key", "pass", "cards", "direct-cards"]) {
+        let field = document.getElementById(id);
+        if (field) {
+          field.value = "";
+          delete field.dataset.previousValue;
+          // A beforeinput with no paired input event (aborted, or IME
+          // composition) leaves this expando holding the field's prior value.
+          delete field.hodlDiceBeforeInput;
+        }
       }
-    }
-    hodlClearPassphraseField();
-    let psbtKey = document.getElementById("psbt-key"), psbtPass = document.getElementById("psbt-pass");
-    if (psbtKey) psbtKey.value = "";
-    if (psbtPass) psbtPass.value = "";
-    hodlClearStationPassphrase("psbt-pass");
-    let psbtText = document.getElementById("psbt-text"), psbtAxTranscript = document.getElementById("psbt-ax-transcript"), psbtAuditBefore = document.getElementById("psbt-audit-before");
-    if (psbtText) psbtText.value = "";
-    if (psbtAxTranscript) psbtAxTranscript.value = "";
-    if (psbtAuditBefore) psbtAuditBefore.value = "";
-    // A pending audit upload must not write it back once the read finishes.
-    try { hodlPsbtRetireAuditUploads(); } catch {}
-    try { hodlPsbtRetireInspectorUploads(); } catch {}
-    // The rendered audit holds change addresses and fingerprints derived
-    // from the loaded key; retire it with the field it was computed from.
-    try { hodlPsbtClearSignerAudit(); } catch {}
-    for (let id of ["nonce-key", "nonce-pass", "nonce-text", "descriptor-reuse-text"]) {
-      let field = document.getElementById(id);
-      if (field) field.value = "";
-    }
-    // The pasted RBF original is a PSBT too: it can hide an xprv in
-    // proprietary fields, so it wipes with the same sweep, and a pending
-    // upload of it retires with the session.
-    let psbtRbfOriginal = document.getElementById("psbt-rbf-original");
-    if (psbtRbfOriginal) psbtRbfOriginal.value = "";
-    try { hodlPsbtRetireRbfUploads(); } catch {}
-    // The key-reuse verdict lists derived keys and paths: retire it with its field.
-    for (let id of ["descriptor-reuse-out", "descriptor-reuse-error"]) {
-      let output = document.getElementById(id);
-      if (output) output.innerHTML = "";
-    }
-    hodlClearStationPassphrase("nonce-pass");
-    hodlSyncPsbtControls();
-    let bip85Key = document.getElementById("bip85-key"), bip85Out = document.getElementById("bip85-out"), bip85Error = document.getElementById("bip85-error"), bip85Session = document.getElementById("bip85-session");
-    if (bip85Key) bip85Key.value = "";
-    if (bip85Out) bip85Out.innerHTML = "";
-    if (bip85Error) bip85Error.textContent = "";
-    if (bip85Session) bip85Session.textContent = hodlBip85Note;
-    hodlRenderBip85Tabs();
-    hodlSyncBip85View();
-    let spKey = document.getElementById("sp-key"), spPass = document.getElementById("sp-pass");
-    if (spKey) spKey.value = "";
-    if (spPass) spPass.value = "";
-    hodlClearStationPassphrase("sp-pass");
-    let spVins = document.getElementById("sp-send-vins");
-    if (spVins) spVins.value = "";
-    let spOut = document.getElementById("sp-out"), spError = document.getElementById("sp-error"), spSession = document.getElementById("sp-session");
-    if (spOut) spOut.innerHTML = "";
-    hodlSpVerifyMatches = null;
-    hodlSpSendLast = null;
-    if (spError) spError.textContent = "";
-    if (spSession) hodlPaintSpSession(hodlSpNote);
-    let spRecipients = document.getElementById("sp-recipients"), spVerifyVins = document.getElementById("sp-verify-vins"), spVerifyOutputs = document.getElementById("sp-verify-outputs"), spLabel = document.getElementById("sp-label"), spPayname = document.getElementById("sp-payname");
-    if (spRecipients) spRecipients.value = "";
-    if (spVerifyVins) spVerifyVins.value = "";
-    if (spVerifyOutputs) spVerifyOutputs.value = "";
-    if (spLabel) spLabel.value = "";
-    if (spPayname) spPayname.value = "";
-    let lnSeed = document.getElementById("ln-seed"), lnPass = document.getElementById("ln-pass");
-    if (lnSeed) lnSeed.value = "";
-    if (lnPass) lnPass.value = "";
-    let lnOut = document.getElementById("ln-out"), lnError = document.getElementById("ln-error");
-    if (lnOut) lnOut.innerHTML = "";
-    if (lnError) lnError.textContent = "";
-    // Found vanity passphrases and the brought-in salt are private key
-    // material; stop the grinder and drop them too. The cancelled grinder
-    // keeps the run's words and passphrase in its callbacks, so drop it with
-    // the matches, as hodlVanityClearResults does (audit A35-1).
-    hodlVanityCancel();
-    hodlVanityGrinder = null;
-    hodlVanityMatches = [];
-    hodlVanityFound = 0;
-    hodlVanityReveal = false;
-    hodlVanityRun = null;
-    hodlVanitySource = "";
-    hodlVanityApplying = false;
-    let vanityOut = document.getElementById("vanity-out");
-    if (vanityOut) {
-      vanityOut.innerHTML = "";
-      vanityOut.style.removeProperty("--vanity-pass-width");
-    }
-    hodlSetVanityError(null);
-    hodlVanitySetStatus(hodlNote("Idle. No range has been ground this session."));
-    hodlVanitySyncSource();
-    hodlVanitySyncControls();
-    // The keys above were just reset, so their passphrases (and thus the
-    // vanity picker's chips) are gone too.
-    hodlRefreshMsigSessionPickers();
-    hodlRefreshStationKeyPickers();
-    // The <pre> mirrors behind each input hold a second live copy of whatever
-    // was typed (dice rolls, seed words, passphrase, private key).
-    document.querySelectorAll(".dice-input-highlight, .dice-word-grid, #last-words, #brain-lab-hex").forEach((highlight) => {
-      highlight.textContent = "";
-    });
-    // The dealt-cards strip, the worked word/number calculations and the die
-    // fairness panel render the typed transcript back (card faces, per-word
-    // BIP39 indices, roll counts), and a progress line quotes the rejected
-    // word or token in an error cue. Emptying the field leaves these copies.
-    for (let id of ["dealt-cards", "dice-manual-calculations", "cards-manual-calculations", "number-base-calculations", "dice-fairness", "dice-meta", "cards-meta", "entropy-meta", "seed-meta", "seed-number-meta", "private-key-meta"]) {
-      let panel = document.getElementById(id);
-      if (panel) panel.textContent = "";
-    }
-    // Copy buttons keep the phrase/child secret in a data attribute.
-    document.querySelectorAll("[data-phrase]").forEach((button) => button.removeAttribute("data-phrase"));
-    hodlLastWordCache.clear(); // cached partial mnemonic phrases
-    let out = document.getElementById("out");
-    if (out) out.innerHTML = "";
-    hodlSetWorkspaceError("key", null);
-    // The PSBT editor holds the loaded document in module state; its own wipe
-    // button drops it. Last, so a failure there cannot skip the clears above.
-    let psbtEditorWipe = document.getElementById("psbted-wipe");
-    if (psbtEditorWipe) try {
-      psbtEditorWipe.dataset.journalSilent = "true";
-      psbtEditorWipe.click();
-    } catch {} finally {
-      delete psbtEditorWipe.dataset.journalSilent;
-    }
-    try { hodlKeyScan?.destroy(); } catch {}
-    hodlKeyScan = null;
-    try { hodlSeedPicker?.destroy(); } catch {}
-    hodlSeedPicker = null;
-    try { hodlSecureDicePad?.destroy(); } catch {}
-    hodlSecureDicePad = null;
-    // The PSBT panels come down before any decoder is retired (their decoders
-    // live in the same registry as the Key Station's), then the registry goes.
-    try { hodlDestroyPsbtScans(); } catch {}
-    // The seed scan panel shares the Key Station's decoders: it comes down
-    // before they are retired too.
-    try { hodlSeedScan?.destroy(); } catch {}
-    hodlSeedScan = null;
-    hodlSeedScanOpenAfterMount = false;
-    hodlKeyScanOpenAfterMount = false;
-    try { hodlDestroyTextScans(); } catch {}
-    try { hodlKeyScanModule?.retireQrDecoders(); } catch {}
-    try { hodlPsbtScanModule?.retireQrDecoders(); } catch {}
-    try { hodlTextScanModule?.retireQrDecoders(); } catch {}
-    // The form outlives the wipe: give it a fresh, closed panel.
-    try { hodlBindKeyScan(); } catch {}
-    try { hodlBindSeedScan(); } catch {}
-    // The PSBT hosts are static: give them fresh, closed panels too.
-    try { hodlBindPsbtScans(); } catch {}
-    try { hodlBindTextScans(); } catch {}
-    try { hodlSecureEntryConfirm?.close({ restoreFocus: false }); } catch {}
-    try { hodlSecureEntryEnd(); } catch {}
-    // The seed form showed the picker: redraw it as the standard field.
-    try { if (document.getElementById("seed-picker-host")) hodlSetMode(hodlKeyMode); } catch {}
-    try { hodlReleaseSecureKeyField(); } catch {}
-    // The masked key field showed the vault: redraw it as the standard field.
-    try { if (document.querySelector("[data-secure-key]")) hodlSetMode(hodlKeyMode); } catch {}
-    try { if (document.getElementById("secure-dice-host")) hodlSetMode(hodlKeyMode); } catch {}
-    hodlSyncWorkspaceCounts();
+      hodlClearPassphraseField();
+    } catch {}
+    try {
+      let psbtKey = document.getElementById("psbt-key"), psbtPass = document.getElementById("psbt-pass");
+      if (psbtKey) psbtKey.value = "";
+      if (psbtPass) psbtPass.value = "";
+      try { hodlClearStationPassphrase("psbt-pass"); } catch {}
+      let psbtText = document.getElementById("psbt-text"), psbtAxTranscript = document.getElementById("psbt-ax-transcript"), psbtAuditBefore = document.getElementById("psbt-audit-before");
+      if (psbtText) psbtText.value = "";
+      if (psbtAxTranscript) psbtAxTranscript.value = "";
+      if (psbtAuditBefore) psbtAuditBefore.value = "";
+      // A pending audit upload must not write it back once the read finishes.
+      try { hodlPsbtRetireAuditUploads(); } catch {}
+      try { hodlPsbtRetireInspectorUploads(); } catch {}
+      // The rendered audit holds change addresses and fingerprints derived
+      // from the loaded key; retire it with the field it was computed from.
+      try { hodlPsbtClearSignerAudit(); } catch {}
+    } catch {}
+    try {
+      for (let id of ["nonce-key", "nonce-pass", "nonce-text", "descriptor-reuse-text"]) {
+        let field = document.getElementById(id);
+        if (field) field.value = "";
+      }
+      // The pasted RBF original is a PSBT too: it can hide an xprv in
+      // proprietary fields, so it wipes with the same sweep, and a pending
+      // upload of it retires with the session.
+      let psbtRbfOriginal = document.getElementById("psbt-rbf-original");
+      if (psbtRbfOriginal) psbtRbfOriginal.value = "";
+      try { hodlPsbtRetireRbfUploads(); } catch {}
+      // The key-reuse verdict lists derived keys and paths: retire it with its field.
+      for (let id of ["descriptor-reuse-out", "descriptor-reuse-error"]) {
+        let output = document.getElementById(id);
+        if (output) output.innerHTML = "";
+      }
+      try { hodlClearStationPassphrase("nonce-pass"); } catch {}
+      try { hodlSyncPsbtControls(); } catch {}
+    } catch {}
+    try {
+      let bip85Key = document.getElementById("bip85-key"), bip85Out = document.getElementById("bip85-out"), bip85Error = document.getElementById("bip85-error"), bip85Session = document.getElementById("bip85-session");
+      if (bip85Key) bip85Key.value = "";
+      if (bip85Out) bip85Out.innerHTML = "";
+      if (bip85Error) bip85Error.textContent = "";
+      if (bip85Session) bip85Session.textContent = hodlBip85Note;
+      try { hodlRenderBip85Tabs(); } catch {}
+      try { hodlSyncBip85View(); } catch {}
+    } catch {}
+    try {
+      let spKey = document.getElementById("sp-key"), spPass = document.getElementById("sp-pass");
+      if (spKey) spKey.value = "";
+      if (spPass) spPass.value = "";
+      try { hodlClearStationPassphrase("sp-pass"); } catch {}
+      let spVins = document.getElementById("sp-send-vins");
+      if (spVins) spVins.value = "";
+      let spOut = document.getElementById("sp-out"), spError = document.getElementById("sp-error"), spSession = document.getElementById("sp-session");
+      if (spOut) spOut.innerHTML = "";
+      hodlSpVerifyMatches = null;
+      hodlSpSendLast = null;
+      if (spError) spError.textContent = "";
+      if (spSession) try { hodlPaintSpSession(hodlSpNote); } catch {}
+      let spRecipients = document.getElementById("sp-recipients"), spVerifyVins = document.getElementById("sp-verify-vins"), spVerifyOutputs = document.getElementById("sp-verify-outputs"), spLabel = document.getElementById("sp-label"), spPayname = document.getElementById("sp-payname");
+      if (spRecipients) spRecipients.value = "";
+      if (spVerifyVins) spVerifyVins.value = "";
+      if (spVerifyOutputs) spVerifyOutputs.value = "";
+      if (spLabel) spLabel.value = "";
+      if (spPayname) spPayname.value = "";
+      // The view can hold revealed SP private keys; hodlSyncSpView inside hodlSpWipeMem may not have run.
+      try { let spAddressView = document.getElementById("sp-address-view"); if (spAddressView) { spAddressView.replaceChildren(); spAddressView.hidden = true; } } catch {}
+    } catch {}
+    try {
+      let lnSeed = document.getElementById("ln-seed"), lnPass = document.getElementById("ln-pass");
+      if (lnSeed) lnSeed.value = "";
+      if (lnPass) lnPass.value = "";
+      let lnOut = document.getElementById("ln-out"), lnError = document.getElementById("ln-error");
+      if (lnOut) lnOut.innerHTML = "";
+      if (lnError) lnError.textContent = "";
+    } catch {}
+    try {
+      // Found vanity passphrases and the brought-in salt are private key
+      // material; stop the grinder and drop them too. The cancelled grinder
+      // keeps the run's words and passphrase in its callbacks, so drop it with
+      // the matches, as hodlVanityClearResults does (audit A35-1).
+      try { hodlVanityCancel(); } catch {}
+      hodlVanityGrinder = null;
+      hodlVanityMatches = [];
+      hodlVanityFound = 0;
+      hodlVanityReveal = false;
+      hodlVanityRun = null;
+      hodlVanitySource = "";
+      hodlVanityApplying = false;
+      let vanityOut = document.getElementById("vanity-out");
+      if (vanityOut) {
+        vanityOut.innerHTML = "";
+        vanityOut.style.removeProperty("--vanity-pass-width");
+      }
+      hodlSetVanityError(null);
+      hodlVanitySetStatus(hodlNote("Idle. No range has been ground this session."));
+      hodlVanitySyncSource();
+      hodlVanitySyncControls();
+    } catch {}
+    try {
+      // The keys above were just reset, so their passphrases (and thus the
+      // vanity picker's chips) are gone too.
+      try { hodlRefreshMsigSessionPickers(); } catch {}
+      try { hodlRefreshStationKeyPickers(); } catch {}
+      // The <pre> mirrors behind each input hold a second live copy of whatever
+      // was typed (dice rolls, seed words, passphrase, private key).
+      document.querySelectorAll(".dice-input-highlight, .dice-word-grid, #last-words, #brain-lab-hex").forEach((highlight) => {
+        highlight.textContent = "";
+      });
+      // The dealt-cards strip, the worked word/number calculations and the die
+      // fairness panel render the typed transcript back (card faces, per-word
+      // BIP39 indices, roll counts), and a progress line quotes the rejected
+      // word or token in an error cue. Emptying the field leaves these copies.
+      for (let id of ["dealt-cards", "dice-manual-calculations", "cards-manual-calculations", "number-base-calculations", "dice-fairness", "dice-meta", "cards-meta", "entropy-meta", "seed-meta", "seed-number-meta", "private-key-meta"]) {
+        let panel = document.getElementById(id);
+        if (panel) panel.textContent = "";
+      }
+      // Copy buttons keep the phrase/child secret in a data attribute.
+      document.querySelectorAll("[data-phrase]").forEach((button) => button.removeAttribute("data-phrase"));
+      hodlLastWordCache.clear(); // cached partial mnemonic phrases
+      let out = document.getElementById("out");
+      if (out) out.innerHTML = "";
+      hodlSetWorkspaceError("key", null);
+    } catch {}
+    try {
+      // The PSBT editor holds the loaded document in module state; its own wipe
+      // button drops it. Last, so a failure there cannot skip the clears above.
+      let psbtEditorWipe = document.getElementById("psbted-wipe");
+      if (psbtEditorWipe) try {
+        psbtEditorWipe.dataset.journalSilent = "true";
+        psbtEditorWipe.click();
+      } catch {} finally {
+        delete psbtEditorWipe.dataset.journalSilent;
+      }
+      try { hodlKeyScan?.destroy(); } catch {}
+      hodlKeyScan = null;
+      try { hodlSeedPicker?.destroy(); } catch {}
+      hodlSeedPicker = null;
+      try { hodlSecureDicePad?.destroy(); } catch {}
+      hodlSecureDicePad = null;
+      // The PSBT panels come down before any decoder is retired (their decoders
+      // live in the same registry as the Key Station's), then the registry goes.
+      try { hodlDestroyPsbtScans(); } catch {}
+      // The seed scan panel shares the Key Station's decoders: it comes down
+      // before they are retired too.
+      try { hodlSeedScan?.destroy(); } catch {}
+      hodlSeedScan = null;
+      hodlSeedScanOpenAfterMount = false;
+      hodlKeyScanOpenAfterMount = false;
+      try { hodlDestroyTextScans(); } catch {}
+      try { hodlKeyScanModule?.retireQrDecoders(); } catch {}
+      try { hodlPsbtScanModule?.retireQrDecoders(); } catch {}
+      try { hodlTextScanModule?.retireQrDecoders(); } catch {}
+      try { hodlSlip39Check?.clear(); } catch {}
+      try { hodlSeedQrCheck?.clear(); } catch {}
+      // The form outlives the wipe: give it a fresh, closed panel.
+      try { hodlBindKeyScan(); } catch {}
+      try { hodlBindSeedScan(); } catch {}
+      // The PSBT hosts are static: give them fresh, closed panels too.
+      try { hodlBindPsbtScans(); } catch {}
+      try { hodlBindTextScans(); } catch {}
+      try { hodlSecureEntryConfirm?.close({ restoreFocus: false }); } catch {}
+      try { hodlSecureEntryEnd(); } catch {}
+      // The seed form showed the picker: redraw it as the standard field.
+      try { if (document.getElementById("seed-picker-host")) hodlSetMode(hodlKeyMode); } catch {}
+      try { hodlReleaseSecureKeyField(); } catch {}
+      // The masked key field showed the vault: redraw it as the standard field.
+      try { if (document.querySelector("[data-secure-key]")) hodlSetMode(hodlKeyMode); } catch {}
+      try { if (document.getElementById("secure-dice-host")) hodlSetMode(hodlKeyMode); } catch {}
+      try { hodlSyncWorkspaceCounts(); } catch {}
+    } catch {}
   };
   addEventListener("pagehide", clearSecretFields);
   addEventListener("pageshow", (event) => {
@@ -24504,7 +24744,9 @@ function hodlInitFooterBuild() {
 // for the full page load: the footer markup and the LifeHash module are both
 // guaranteed by then. The page is self-contained, so load follows parse.
 addEventListener("load", hodlInitFooterBuild);
+var hodlFeatureGuide = null;
 function hodlApplyLocale() {
+  hodlFeatureGuide?.refresh();
   document.querySelectorAll("#workspace-tabs [data-workspace]").forEach((button) => {
     let entry = hodlWorkspaceTabs.find(([id]) => id === button.dataset.workspace);
     if (!entry) return;
@@ -24563,6 +24805,10 @@ function hodlApplyLocale() {
   document.querySelectorAll("#msig-keys textarea").forEach((ta) => {
     if (ta.value) hodlCheckXpub(ta);
   });
+  // Check a SLIP-39 backup relabels in place: re-mounting would drop the shares.
+  try { hodlSlip39Check?.retranslate(); } catch {}
+  // Check a SeedQR copy relabels in place: re-mounting would drop the copy.
+  try { hodlSeedQrCheck?.retranslate(); } catch {}
   try { hodlDestroyTextScans(); } catch {}
   try { hodlBindTextScans(); } catch {}
   // These three hosts are static, so a language switch re-mounts the panels
@@ -24575,6 +24821,8 @@ async function hodlBoot() {
   hodlInitStationPassphraseVaults();
   hodlInitWorkspace();
   initOtsVerifier(document);
+  hodlBindSlip39Check();
+  hodlBindSeedQrCheck();
   hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames });
   hodlLowEntropyConfirm = initLowEntropyConfirm();
   hodlFingerprintCollisionConfirm = initFingerprintCollisionConfirm();
@@ -24596,12 +24844,25 @@ async function hodlBoot() {
   hodlInitAddressBenchmark();
   hodlInitSegmentedControls();
   initQrReferences({ copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup });
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) initGeneralOsk();
   hodlInitDescriptorCopy({ onCopyStart: hodlJournalCopyStart });
   initAppClipboard();
   initAppPaste({ fill: hodlAppPasteInto });
   hodlDecorateAppPaste();
   hodlInitPrivateCopy({ copyIcon: hodlClipboardIconMarkup, copiedIcon: hodlCopiedIconMarkup, onCopyStart: hodlJournalCopyStart });
   hodlInitEndSession();
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    hodlFeatureGuide = initFeatureGuide({
+      t: hodlTText, availableTools: ["calc", "msig", "psbt", "bip85", "sp", "vanity"],
+      onOpenTool: (tool, lesson) => {
+        hodlShowWorkspace(tool);
+        if (tool === "psbt") hodlShowPsbtTool({ inspect: "inspector", edit: "editor", nonce: "nonce" }[lesson] || "inspector", true);
+        else if (tool === "sp") hodlShowPrivacyTool("sp", true);
+        else if (tool === "bip85" && document.getElementById("seedtools-tool-tabs")) hodlShowSeedTool("bip85", true);
+        else document.querySelector(`#workspace-tabs [data-workspace="${tool}"]`)?.focus();
+      },
+    });
+  }
   hodlBindPsbtScans();
   // Each PSBT tool's Clear closes its scan panel too.
   for (let id of ["psbt-wipe", "nonce-wipe", "psbted-wipe"]) document.getElementById(id)?.addEventListener("click", hodlResetPsbtScans);

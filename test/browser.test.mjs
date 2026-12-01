@@ -196,26 +196,30 @@ const stageWorkDir = () => {
   // The suite drives app internals through __entropyLabCrypto, a test-only
   // bridge the release build strips (scripts/build.mjs). Assemble the test
   // document from a hooks-enabled variant built into the work dir; the build
-  // is identical to the release except for that one compiled-in statement.
-  execFileSync(process.execPath, [join(root, "scripts/build.mjs"), "--test-hooks", "--out", workDir], { stdio: "inherit" });
-  const appHtml = readFileSync(join(workDir, appFile), "utf8");
-  const instrumentation = read("test/browser-instrumentation.html");
-  const suite = read("test/browser-suite.html");
-
-  // Inject the test instrumentation before the application stylesheet.
-  const marker = '<style id="btc-calc-style">';
-  const markerIndex = appHtml.indexOf(marker);
-  if (markerIndex === -1) throw new Error("could not find the application stylesheet marker");
-  const stageOne = `${appHtml.slice(0, markerIndex)}${instrumentation}${appHtml.slice(markerIndex)}`;
-
-  // Append the browser suite before the document end.
-  const testHtml = `${stageOne.replace(/<\/body>\s*<\/html>\s*$/, "")}${suite}</body></html>\n`;
-  const testHtmlPath = join(siteDir, "browser-tests.html");
-  writeFileSync(testHtmlPath, testHtml, "utf8");
+  // for each build flavor, keeping the actual release download unchanged.
+  const stageSuite = (fileName, preview) => {
+    const out = join(workDir, preview ? "preview" : "release");
+    const args = [join(root, "scripts/build.mjs"), "--test-hooks", "--out", out];
+    if (preview) args.push("--preview");
+    execFileSync(process.execPath, args, { stdio: "inherit" });
+    const appHtml = readFileSync(join(out, appFile), "utf8");
+    const marker = '<style id="btc-calc-style">';
+    const markerIndex = appHtml.indexOf(marker);
+    if (markerIndex === -1) throw new Error("could not find the application stylesheet marker");
+    const instrumentation = read("test/browser-instrumentation.html");
+    const suite = read("test/browser-suite.html");
+    const stageOne = `${appHtml.slice(0, markerIndex)}${instrumentation}${appHtml.slice(markerIndex)}`;
+    const testHtml = `${stageOne.replace(/<\/body>\s*<\/html>\s*$/, "")}${suite}</body></html>\n`;
+    const path = join(siteDir, fileName);
+    writeFileSync(path, testHtml, "utf8");
+    return path;
+  };
+  const testHtmlPath = stageSuite("browser-tests.html", false);
+  const guidePreviewPath = stageSuite("browser-guide-preview.html", true);
 
   writeFileSync(join(workDir, "not-found.txt"), "Not found\n", "utf8");
 
-  return { workDir, siteDir, testHtmlPath };
+  return { workDir, siteDir, testHtmlPath, guidePreviewPath };
 };
 
 // Per-engine profile and download staging. Firefox gets a user.js; the
@@ -226,9 +230,11 @@ const stageEngine = (engine, workDir) => {
   const downloadDir = join(workDir, `downloads-${engine.id}`);
   const onlineProfile = join(workDir, `${engine.id}-profile-online`);
   const offlineProfile = join(workDir, `${engine.id}-profile-offline`);
+  const guideProfile = join(workDir, `${engine.id}-profile-guide`);
   mkdirSync(downloadDir, { recursive: true });
   mkdirSync(onlineProfile, { recursive: true });
   mkdirSync(offlineProfile, { recursive: true });
+  mkdirSync(guideProfile, { recursive: true });
   if (engine.kind === "firefox") {
     const userJs = [
       'user_pref("browser.download.folderList", 2);',
@@ -244,6 +250,7 @@ const stageEngine = (engine, workDir) => {
     ].join("\n");
     writeFileSync(join(onlineProfile, "user.js"), userJs, "utf8");
     writeFileSync(join(offlineProfile, "user.js"), userJs, "utf8");
+    writeFileSync(join(guideProfile, "user.js"), userJs, "utf8");
   } else {
     const preferences = JSON.stringify(
       {
@@ -256,12 +263,12 @@ const stageEngine = (engine, workDir) => {
       null,
       2,
     );
-    for (const profile of [onlineProfile, offlineProfile]) {
+    for (const profile of [onlineProfile, offlineProfile, guideProfile]) {
       mkdirSync(join(profile, "Default"), { recursive: true });
       writeFileSync(join(profile, "Default", "Preferences"), preferences, "utf8");
     }
   }
-  return { downloadDir, onlineProfile, offlineProfile };
+  return { downloadDir, onlineProfile, offlineProfile, guideProfile };
 };
 
 // A real HTTP server: concurrent connections, correct framing, 404s.
@@ -341,44 +348,51 @@ const tail = (file, maxLines = 120) => {
   return readFileSync(file, "utf8").split("\n").slice(-maxLines).join("\n");
 };
 
-// One engine: run the hosted (online) and file:// (offline) suites
-// concurrently and fail on any failed check in either report.
+// One engine: run the hosted release and both file:// suites concurrently.
+// A failure in any of the three reports fails the engine.
 const runEngine = (engine, staging, port) => async () => {
-  const { downloadDir, onlineProfile, offlineProfile } = stageEngine(engine, staging.workDir);
+  const { downloadDir, onlineProfile, offlineProfile, guideProfile } = stageEngine(engine, staging.workDir);
   // `engine` tells the suite which browser this is, independently of the
   // page's own detection (End session's Edge warning).
   const onlineUrl = `http://127.0.0.1:${port}/browser-tests.html?online-preview=1&test-keys=8&engine=${engine.id}`;
   const offlineUrl = `${pathToFileURL(staging.testHtmlPath).href}?offline-test=1&engine=${engine.id}`;
+  const guideUrl = `${pathToFileURL(staging.guidePreviewPath).href}?guide-preview-test=1&engine=${engine.id}`;
+  const guideLog = join(staging.workDir, `${engine.id}-guide.log`);
   const onlineLog = join(staging.workDir, `${engine.id}-online.log`);
   const offlineLog = join(staging.workDir, `${engine.id}-offline.log`);
   const browsers = [
     spawnBrowser(engine, { profile: onlineProfile, url: onlineUrl, logPath: onlineLog, cwd: downloadDir }),
     spawnBrowser(engine, { profile: offlineProfile, url: offlineUrl, logPath: offlineLog, cwd: downloadDir }),
+    spawnBrowser(engine, { profile: guideProfile, url: guideUrl, logPath: guideLog, cwd: downloadDir }),
   ];
   try {
     const onlineReport = join(downloadDir, "online-results.txt");
     const offlineReport = join(downloadDir, "offline-results.txt");
+    const guideReport = join(downloadDir, "guide-preview-results.txt");
     // Watchdog, not a performance budget: this only detects a hung browser.
     // CI runners render in software and the online and offline instances share
     // a CPU. Firefox there needs close to a minute alone, and longer when the
     // job is also launching Chromium. 150s timed out on #802 with no report.
-    const [onlineDone, offlineDone] = await Promise.all([
+    const [onlineDone, offlineDone, guideDone] = await Promise.all([
       waitForFile(onlineReport, 240000),
       waitForFile(offlineReport, 240000),
+      waitForFile(guideReport, 240000),
     ]);
     assert.ok(
-      onlineDone && offlineDone,
-      `Timed out waiting for ${engine.label} test reports.\n--- ${engine.id}-online.log ---\n${tail(onlineLog)}\n--- ${engine.id}-offline.log ---\n${tail(offlineLog)}`,
+      onlineDone && offlineDone && guideDone,
+      `Timed out waiting for ${engine.label} test reports.\n--- ${engine.id}-online.log ---\n${tail(onlineLog)}\n--- ${engine.id}-offline.log ---\n${tail(offlineLog)}\n--- ${engine.id}-guide.log ---\n${tail(guideLog)}`,
     );
 
     const online = parseReport(onlineReport);
     const offline = parseReport(offlineReport);
+    const guide = parseReport(guideReport);
     // Guard against a report that exists because the suite bailed out early:
     // the hosted suite must genuinely run its full battery of checks.
     assert.ok(online.checks >= 20, `online suite report is incomplete in ${engine.label}: only ${online.checks} checks`);
     assert.ok(offline.checks >= 2, `offline suite report is incomplete in ${engine.label}: only ${offline.checks} checks`);
 
-    const all = [...offline.results, ...online.results];
+    assert.ok(guide.checks >= 6, `Guide preview suite is incomplete in ${engine.label}: only ${guide.checks} checks`);
+    const all = [...offline.results, ...online.results, ...guide.results];
     let counter = 0;
     for (const result of all) {
       counter += 1;
@@ -390,7 +404,7 @@ const runEngine = (engine, staging, port) => async () => {
       }
     }
     console.log(`1..${counter}`);
-    const failures = [...offline.failures, ...online.failures];
+    const failures = [...offline.failures, ...online.failures, ...guide.failures];
     assert.equal(
       failures.length,
       0,
@@ -572,6 +586,211 @@ test("released PSBT scan refuses an unfocused grant and collects after focus ret
     if (child) await stopBrowser(child, client);
     client?.dispose();
     if (server.listening) await new Promise(resolve => server.close(resolve));
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  }
+});
+
+test("optional kiosk keyboard (?osk=1) is preview-only, stays off by default, and edits real app fields", { timeout: 180000 }, async (t) => {
+  const engine = engines.find((candidate) => candidate.kind === "chromium" && candidate.binary);
+  if (!engine) return t.skip("Chromium is required for the kiosk OSK browser check");
+  const { createPipeClient, createPage, spawnBrowser, stopBrowser } = await import("../scripts/residue-audit.mjs");
+  const workDir = mkdtempSync(join(stagingBase(), "kiosk-osk-browser-"));
+  const releaseDir = join(workDir, "release");
+  const previewDir = join(workDir, "preview");
+  mkdirSync(releaseDir);
+  mkdirSync(previewDir);
+  let child, client, releasePage, defaultPage, oskPage;
+  const server = createServer((request, response) => {
+    const pathname = (request.url || "/").split("?")[0];
+    const file = pathname === "/release" ? join(releaseDir, appFile)
+      : pathname === "/" || pathname === `/${appFile}` ? join(previewDir, appFile)
+      : null;
+    if (!file) { response.writeHead(404); response.end(); return; }
+    response.setHeader("Content-Type", "text/html");
+    response.end(readFileSync(file));
+  });
+  try {
+    execFileSync(process.execPath, [join(root, "scripts/build.mjs"), "--out", releaseDir], { stdio: "inherit" });
+    execFileSync(process.execPath, [join(root, "scripts/build.mjs"), "--preview", "--out", previewDir], { stdio: "inherit" });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const profile = join(workDir, "profile");
+    mkdirSync(profile);
+    child = spawnBrowser(engine, { profile, logPath: join(workDir, "browser.log") });
+    client = createPipeClient(child.stdio[3], child.stdio[4], { timeoutMs: 60000 });
+
+    // 1. Release build leaves ?osk=1 inert and installs no keyboard DOM.
+    releasePage = await createPage(client, `${origin}/release?osk=1`);
+    await releasePage.waitFor(`document.documentElement?.dataset.selfTestsFailed === "0" && Boolean(document.getElementById('beta-disclaimer-accept'))`);
+    await releasePage.click("#beta-disclaimer-accept");
+    await releasePage.waitFor("!document.getElementById('beta-disclaimer-step-2').hidden");
+    await releasePage.click("#beta-disclaimer-proof");
+    assert.equal(
+      await releasePage.evaluate(`Boolean(document.getElementById('general-osk'))`),
+      false,
+      "release builds must not enable the kiosk keyboard even with ?osk=1",
+    );
+    await releasePage.close();
+    releasePage = null;
+
+    // 2. Ordinary preview load without ?osk=1 installs no keyboard DOM.
+    defaultPage = await createPage(client, `${origin}/`);
+    await defaultPage.waitFor(`document.documentElement?.dataset.selfTestsFailed === "0" && document.getElementById('btc-calc')?.hasAttribute('inert') && Boolean(document.getElementById('preview-notice-accept'))`);
+    await defaultPage.click("#preview-notice-accept");
+    await defaultPage.waitFor("!document.getElementById('preview-notice') && Boolean(document.getElementById('beta-disclaimer-accept'))");
+    await defaultPage.click("#beta-disclaimer-accept");
+    await defaultPage.waitFor("!document.getElementById('beta-disclaimer-step-2').hidden");
+    await defaultPage.click("#beta-disclaimer-proof");
+    assert.equal(
+      await defaultPage.evaluate(`Boolean(document.getElementById('general-osk'))`),
+      false,
+      "normal loads must install no kiosk keyboard DOM",
+    );
+    await defaultPage.close();
+    defaultPage = null;
+
+    // 3. Opt-in preview load (?osk=1) lets the user complete the startup disclaimer gate
+    //    inside the modal overlay, survives modal removal, avoids upstream keyboard
+    //    toggle collisions, respects exclusions, supports touch, and fits viewports.
+    oskPage = await createPage(client, `${origin}/?osk=1`);
+    await oskPage.waitFor(`document.documentElement?.dataset.selfTestsFailed === "0" && document.getElementById('btc-calc')?.hasAttribute('inert') && Boolean(document.getElementById('preview-notice-accept'))`);
+    const { targetInfos } = await client.send("Target.getTargets");
+    const oskTarget = targetInfos.find((target) => target.url.includes("?osk=1"));
+    assert.ok(oskTarget, "expected ?osk=1 browser target");
+    const { sessionId } = await client.send("Target.attachToTarget", { targetId: oskTarget.targetId, flatten: true });
+    const send = (method, params = {}) => client.send(method, params, sessionId);
+    await client.send("Target.activateTarget", { targetId: oskTarget.targetId });
+
+    await oskPage.click("#preview-notice-accept");
+    await oskPage.waitFor("!document.getElementById('preview-notice') && Boolean(document.getElementById('beta-disclaimer-accept'))");
+    await oskPage.click("#beta-disclaimer-accept");
+    await oskPage.waitFor("!document.getElementById('beta-disclaimer-step-2').hidden");
+    assert.equal(
+      await oskPage.evaluate(`(() => { const p = document.getElementById('general-osk'); return Boolean(p && !p.hidden); })()`),
+      false,
+      "startup warning step 2 must not auto-open the kiosk keyboard before tapping the proof input",
+    );
+    const proofDigit = await oskPage.evaluate(`(() => {
+      const proof = [...document.querySelectorAll('[id^="beta-disclaimer-proof-text-"]')].find((node) => !node.hidden);
+      return proof.id.split('-').pop();
+    })()`);
+    await oskPage.click("#beta-disclaimer-proof");
+    await oskPage.waitFor("document.getElementById('general-osk') && !document.getElementById('general-osk').hidden");
+    assert.equal(
+      await oskPage.evaluate(`document.getElementById('general-osk').parentElement.id`),
+      "beta-disclaimer",
+      "kiosk keyboard must mount inside the open modal overlay",
+    );
+    await oskPage.evaluate(`(() => {
+      const btn = [...document.querySelectorAll('#general-osk [data-general-key]')].find((b) => b.dataset.generalKey === ${JSON.stringify(proofDigit)});
+      btn.click();
+    })()`);
+    assert.equal(await oskPage.evaluate(`document.getElementById('beta-disclaimer-proof').value`), proofDigit);
+    await oskPage.click("#beta-disclaimer-confirm");
+    await oskPage.waitFor("!document.getElementById('beta-disclaimer')");
+
+    // Toggling an upstream Key Station keyboard must not unhide #general-osk.
+    await oskPage.waitFor("document.getElementById('passphrase-keyboard-toggle')");
+    await oskPage.click("#passphrase-keyboard-toggle");
+    assert.equal(
+      await oskPage.evaluate(`(() => { const p = document.getElementById('general-osk'); return !p || p.hidden; })()`),
+      true,
+      "upstream keyboard toggle must never unhide #general-osk",
+    );
+
+    // Excluded Key Station fields keep #general-osk hidden.
+    for (const id of ["dice", "pass"]) {
+      assert.equal(
+        await oskPage.evaluate(`(() => { document.getElementById(${JSON.stringify(id)}).focus(); const p = document.getElementById('general-osk'); return !p || p.hidden; })()`),
+        true,
+        `excluded field #${id} must not open #general-osk`,
+      );
+    }
+
+    // Open derivation details and edit #derivation-path using the path layout.
+    await oskPage.evaluate(`(() => {
+      const details = document.getElementById('derivation-advanced');
+      if (details) details.open = true;
+      const input = document.getElementById('derivation-path');
+      input.value = 'm/84';
+      input.focus();
+      input.setSelectionRange(4, 4);
+    })()`);
+    await oskPage.waitFor("!document.getElementById('general-osk').hidden");
+    await oskPage.evaluate(`(() => {
+      const tap = (k) => [...document.querySelectorAll('#general-osk [data-general-key]')].find((b) => b.dataset.generalKey === k).click();
+      tap("'"); tap("/"); tap("0");
+    })()`);
+    assert.equal(await oskPage.evaluate(`document.getElementById('derivation-path').value`), "m/84'/0");
+
+    // Conceal hides the keyboard and zeroes the spacer.
+    await oskPage.evaluate(`document.dispatchEvent(new CustomEvent('hodl:conceal', { detail: { reason: 'blur' } }))`);
+    assert.equal(await oskPage.evaluate(`document.getElementById('general-osk').hidden`), true);
+
+    // Switch to Vanity and verify Bech32 (lowercase) vs Base58 (full keyboard with uppercase).
+    await oskPage.evaluate(`document.querySelector('[role=tab][aria-controls="vanity-card"]').click()`);
+    await oskPage.waitFor("!document.getElementById('vanity-card').hidden");
+    await oskPage.evaluate(`document.getElementById('vanity-prefix').focus()`);
+    await oskPage.waitFor("!document.getElementById('general-osk').hidden");
+    assert.equal(
+      await oskPage.evaluate(`Boolean([...document.querySelectorAll('#general-osk [data-general-key]')].find((b) => b.dataset.generalKey === 'mode'))`),
+      false,
+      "Bech32 vanity prefix uses the compact lowercase layout",
+    );
+    await oskPage.evaluate(`(() => {
+      const select = document.getElementById('vanity-script');
+      select.focus();
+      select.value = 'p2pkh';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      const input = document.getElementById('vanity-prefix');
+      input.value = '';
+      input.focus();
+    })()`);
+    await oskPage.waitFor("Boolean([...document.querySelectorAll('#general-osk [data-general-key]')].find((b) => b.dataset.generalKey === 'mode'))");
+    await oskPage.evaluate(`(() => {
+      const tap = (k) => [...document.querySelectorAll('#general-osk [data-general-key]')].find((b) => b.dataset.generalKey === k).click();
+      tap('mode'); tap('A');
+    })()`);
+    assert.equal(await oskPage.evaluate(`document.getElementById('vanity-prefix').value`), "A");
+
+    // Genuine touch tap inserts once without stealing focus.
+    const touchPoint = await oskPage.evaluate(`(() => {
+      const input = document.getElementById('vanity-prefix');
+      input.value = '';
+      input.focus();
+      const btn = [...document.querySelectorAll('#general-osk [data-general-key]')].find((b) => b.dataset.generalKey === 'B');
+      const r = btn.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    })()`);
+    await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [touchPoint] });
+    await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    assert.equal(await oskPage.evaluate(`document.getElementById('vanity-prefix').value`), "B");
+    assert.equal(await oskPage.evaluate(`document.activeElement.id`), "vanity-prefix");
+
+    // No horizontal clipping across kiosk and desktop viewports.
+    for (const [width, height] of [[320, 640], [480, 800], [800, 480], [1024, 600], [1920, 1080]]) {
+      await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+      await oskPage.evaluate(`(() => {
+        document.getElementById('vanity-prefix').focus();
+        return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      })()`);
+      assert.equal(
+        await oskPage.evaluate(`(() => {
+          const p = document.getElementById('general-osk'), r = p.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth + 1 && p.scrollWidth <= p.clientWidth
+            && [...p.querySelectorAll('button')].every((b) => { const br = b.getBoundingClientRect(); return br.left >= 0 && br.right <= innerWidth + 1; });
+        })()`),
+        true,
+        `horizontal clipping at ${width}x${height}`,
+      );
+    }
+  } finally {
+    if (releasePage) await releasePage.close().catch(() => {});
+    if (defaultPage) await defaultPage.close().catch(() => {});
+    if (oskPage) await oskPage.close().catch(() => {});
+    if (child) await stopBrowser(child, client);
+    client?.dispose();
+    if (server.listening) await new Promise((resolve) => server.close(resolve));
     rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
 });
