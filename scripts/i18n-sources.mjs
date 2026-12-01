@@ -13,10 +13,12 @@
 //   3. text nodes, aria-label/placeholder/title attributes, and
 //      [data-i18n-rich] blocks in src/shell.html and src/index.html.
 // <noscript> content cannot be translated (no JavaScript, no sweep) and build
-// tokens ({{VERSION}}…) never match at runtime; both are excluded.
+// tokens ({{VERSION}}…) never match at runtime; both are excluded, as is
+// preview-only warning text, which must never reach a catalog.
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { PREVIEW_STRINGS } from "./preview-warning-check.mjs";
 
 export const normalize = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
 
@@ -215,5 +217,12 @@ export const collectSources = async (root) => {
     for (const source of markupSources(root, file)) sources.add(source);
   }
   for (const nonSource of NON_SOURCES) sources.delete(nonSource);
+  // Preview-only warning text must never reach a catalog: catalogs ship in the
+  // release build and the release check refuses any preview text (one list,
+  // kept in preview-warning-check.mjs).
+  for (const previewString of PREVIEW_STRINGS) {
+    sources.delete(previewString);
+    sources.delete(normalize(previewString));
+  }
   return sources;
 };

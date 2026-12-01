@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { hodlLocaleCodes, hodlSelectableLocales, hodlNormalizeLocale, t, tHtml, hodlSetLocale, hodlGetLocale } from "../src/js/i18n.js";
 import * as labelTables from "../src/js/i18n-labels.js";
 import { collectSources } from "../scripts/i18n-sources.mjs";
+import { PREVIEW_STRINGS } from "../scripts/preview-warning-check.mjs";
 import { MiniDocument, MiniNodeFilter } from "./mini-dom.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -28,6 +29,12 @@ test("catalog content is valid and drift is report-only", () => {
   // PR must be able to change English copy without touching every locale,
   // and the translation workflow fills and prunes afterwards.
   execFileSync(process.execPath, [join(root, "scripts/i18n-sync.mjs")], { stdio: "pipe" });
+});
+
+test("preview-only warning text is not a translation source", async () => {
+  const sources = await collectSources(root);
+  assert.ok(sources.size > 100, "fixture: the source tree has translation sources");
+  assert.deepEqual(PREVIEW_STRINGS.filter((text) => sources.has(text)), []);
 });
 
 // The field helpers take the English label as their first argument and
