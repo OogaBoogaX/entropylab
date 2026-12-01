@@ -24681,7 +24681,7 @@ async function hodlBoot() {
   hodlInitAddressBenchmark();
   hodlInitSegmentedControls();
   initQrReferences({ copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup });
-  initGeneralOsk();
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) initGeneralOsk();
   hodlInitDescriptorCopy({ onCopyStart: hodlJournalCopyStart });
   initAppClipboard();
   initAppPaste({ fill: hodlAppPasteInto });

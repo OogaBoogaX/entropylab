@@ -33,7 +33,7 @@ through
 
 ### Optional kiosk touchscreen keyboard
 
-On touch kiosks with no physical keyboard and no system virtual keyboard, open `entropylab.html?osk=1`, for example `file:///path/to/entropylab.html?osk=1`. Normal URLs return before installing any DOM nodes or event listeners. Do not add `?osk=1` on phones or tablets that already provide a system keyboard.
+In preview builds, on touch kiosks with no physical keyboard and no system virtual keyboard, open `entropylab.html?osk=1`, for example `file:///path/to/entropylab.html?osk=1`. Release builds and normal URLs return before installing any DOM nodes or event listeners. Do not add `?osk=1` on phones or tablets that already provide a system keyboard.
 
 Key Station inputs with dedicated keyboards, keypads, or vaults stay unchanged, as do slider-driven multisig threshold numbers. The startup disclaimer confirmation input stays closed on initial load so the disclaimer text remains visible, and opens a compact keypad when tapped. Other editable inputs and textareas open a shared bottom-docked keyboard on focus. Numeric, decimal, and telephone attributes select compact layouts, and derivation paths, fingerprints, and Bech32 vanity prefixes use specialized layouts. Base58 vanity prefixes and general text fields open a full keyboard where **aA1** cycles lowercase letters, uppercase letters, and symbols. Tap **Hide keyboard**, tap outside the panel, or press **Escape** to dismiss the keyboard. The keyboard hides automatically when private values conceal and never prints.
 

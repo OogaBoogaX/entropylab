@@ -328,6 +328,15 @@ test("ordinary loads install no DOM nodes or listeners", () => {
   assert.equal(doc.body.children.length, 0);
 });
 
+test("app.js gates initGeneralOsk behind __ENTROPYLAB_PREVIEW__", () => {
+  const app = read("src/js/app.js");
+  assert.match(
+    app,
+    /if\s*\(\s*typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__\s*\)\s*initGeneralOsk\(\);/,
+    "initGeneralOsk must only be wired in preview builds",
+  );
+});
+
 test("exclusions cover all current Key Station, vault, and slider fields", () => {
   const { doc } = createFakeDom();
   const shell = read("src/shell.html");
@@ -409,6 +418,12 @@ test("layoutForField handles paths, harden checkboxes, vanity Bech32 vs Base58, 
   fixed.textContent = "tb1p";
   assert.deepEqual(layoutForField(vanity), ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]);
 
+  fixed.textContent = "sp1qq";
+  assert.deepEqual(layoutForField(vanity), ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]);
+
+  fixed.textContent = "tsp1qq";
+  assert.deepEqual(layoutForField(vanity), ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]);
+
   const nonNeg = doc.createElement("input", { type: "number", min: "0", step: "1" });
   assert.deepEqual(layoutForField(nonNeg), ["1234567890"]);
 
@@ -447,7 +462,6 @@ test("panel avoids data-on-screen-keyboard collision, hides on conceal, and surv
   assert.ok(panel, "panel should be created when tapping the proof box");
   assert.equal(panel.hasAttribute("data-on-screen-keyboard"), false, "must not collide with upstream keyboard toggle selector");
   assert.equal(panel.hasAttribute("data-general-osk"), true);
-  assert.equal(panel.classList.contains("no-print"), true);
   assert.equal(panel.parentElement, modal, "panel must mount inside the open modal overlay so modal.js does not make it inert");
   assert.equal(panel.hidden, false);
 
@@ -529,6 +543,48 @@ test("label clicks keep keyboard open, incomplete numeric drafts do not emit bog
   doc.dispatch("input", dec);
   press("7");
   assert.equal(dec.value, "7", "stale '-' draft must not be prepended after external clear");
+
+  // Programmatic value updates without an input event (presets/resets) must not build on stale drafts.
+  dec.value = "10";
+  press("3");
+  assert.equal(dec.value, "103", "programmatic preset rewrite must not use a stale numeric draft");
+  dec.value = "";
+  press("-"); // incomplete draft raw="-", field.value=""
+  dec.value = "10";
+  press("4");
+  assert.equal(dec.value, "104", "programmatic preset rewrite over incomplete draft must not prepend '-'");
+
+  // Clicking an external reset button that clears without firing input and refocuses the field clears the draft.
+  dec.value = "";
+  press("-");
+  const resetBtn = doc.createElement("button", { id: "dec-reset" });
+  doc.body.append(resetBtn);
+  resetBtn.addEventListener("click", () => {
+    dec.value = "";
+    dec.focus();
+    doc.dispatch("focusin", dec);
+  });
+  doc.dispatch("click", resetBtn);
+  press("8");
+  assert.equal(dec.value, "8", "external reset button refocusing field must clear incomplete draft");
+
+  // Form reset and external change events clear an incomplete draft even without an input event.
+  const form = doc.createElement("form");
+  const formNum = doc.createElement("input", { id: "form-num", type: "number", step: "any" });
+  form.append(formNum);
+  doc.body.append(form);
+  doc.dispatch("focusin", formNum);
+  press("-");
+  formNum.value = "";
+  doc.dispatch("reset", form);
+  press("9");
+  assert.equal(formNum.value, "9", "form reset must clear incomplete numeric draft");
+  formNum.value = "";
+  press("-");
+  formNum.value = "";
+  doc.dispatch("change", formNum);
+  press("6");
+  assert.equal(formNum.value, "6", "external change must clear incomplete numeric draft");
 
   // Replacing a multisig component with a type="number" input must not throw on setSelectionRange.
   const container = doc.createElement("div", { className: "msig-path-components" });

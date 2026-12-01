@@ -590,20 +590,28 @@ test("released PSBT scan refuses an unfocused grant and collects after focus ret
   }
 });
 
-test("optional kiosk keyboard (?osk=1) stays off by default and edits real app fields", { timeout: 180000 }, async (t) => {
+test("optional kiosk keyboard (?osk=1) is preview-only, stays off by default, and edits real app fields", { timeout: 180000 }, async (t) => {
   const engine = engines.find((candidate) => candidate.kind === "chromium" && candidate.binary);
   if (!engine) return t.skip("Chromium is required for the kiosk OSK browser check");
   const { createPipeClient, createPage, spawnBrowser, stopBrowser } = await import("../scripts/residue-audit.mjs");
   const workDir = mkdtempSync(join(stagingBase(), "kiosk-osk-browser-"));
-  let child, client, defaultPage, oskPage;
+  const releaseDir = join(workDir, "release");
+  const previewDir = join(workDir, "preview");
+  mkdirSync(releaseDir);
+  mkdirSync(previewDir);
+  let child, client, releasePage, defaultPage, oskPage;
   const server = createServer((request, response) => {
     const pathname = (request.url || "/").split("?")[0];
-    if (pathname !== "/" && pathname !== `/${appFile}`) { response.writeHead(404); response.end(); return; }
+    const file = pathname === "/release" ? join(releaseDir, appFile)
+      : pathname === "/" || pathname === `/${appFile}` ? join(previewDir, appFile)
+      : null;
+    if (!file) { response.writeHead(404); response.end(); return; }
     response.setHeader("Content-Type", "text/html");
-    response.end(readFileSync(join(workDir, appFile)));
+    response.end(readFileSync(file));
   });
   try {
-    execFileSync(process.execPath, [join(root, "scripts/build.mjs"), "--out", workDir], { stdio: "inherit" });
+    execFileSync(process.execPath, [join(root, "scripts/build.mjs"), "--out", releaseDir], { stdio: "inherit" });
+    execFileSync(process.execPath, [join(root, "scripts/build.mjs"), "--preview", "--out", previewDir], { stdio: "inherit" });
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const origin = `http://127.0.0.1:${server.address().port}`;
     const profile = join(workDir, "profile");
@@ -611,9 +619,25 @@ test("optional kiosk keyboard (?osk=1) stays off by default and edits real app f
     child = spawnBrowser(engine, { profile, logPath: join(workDir, "browser.log") });
     client = createPipeClient(child.stdio[3], child.stdio[4], { timeoutMs: 60000 });
 
-    // 1. Ordinary load without ?osk=1 installs no keyboard DOM.
+    // 1. Release build leaves ?osk=1 inert and installs no keyboard DOM.
+    releasePage = await createPage(client, `${origin}/release?osk=1`);
+    await releasePage.waitFor("document.getElementById('beta-disclaimer-accept')");
+    await releasePage.click("#beta-disclaimer-accept");
+    await releasePage.waitFor("!document.getElementById('beta-disclaimer-step-2').hidden");
+    await releasePage.click("#beta-disclaimer-proof");
+    assert.equal(
+      await releasePage.evaluate(`Boolean(document.getElementById('general-osk'))`),
+      false,
+      "release builds must not enable the kiosk keyboard even with ?osk=1",
+    );
+    await releasePage.close();
+    releasePage = null;
+
+    // 2. Ordinary preview load without ?osk=1 installs no keyboard DOM.
     defaultPage = await createPage(client, `${origin}/`);
-    await defaultPage.waitFor("document.getElementById('beta-disclaimer-accept')");
+    await defaultPage.waitFor("document.getElementById('preview-notice-accept')");
+    await defaultPage.click("#preview-notice-accept");
+    await defaultPage.waitFor("!document.getElementById('preview-notice') && Boolean(document.getElementById('beta-disclaimer-accept'))");
     await defaultPage.click("#beta-disclaimer-accept");
     await defaultPage.waitFor("!document.getElementById('beta-disclaimer-step-2').hidden");
     await defaultPage.click("#beta-disclaimer-proof");
@@ -625,11 +649,11 @@ test("optional kiosk keyboard (?osk=1) stays off by default and edits real app f
     await defaultPage.close();
     defaultPage = null;
 
-    // 2. Opt-in load (?osk=1) lets the user complete the startup disclaimer gate
+    // 3. Opt-in preview load (?osk=1) lets the user complete the startup disclaimer gate
     //    inside the modal overlay, survives modal removal, avoids upstream keyboard
     //    toggle collisions, respects exclusions, supports touch, and fits viewports.
     oskPage = await createPage(client, `${origin}/?osk=1`);
-    await oskPage.waitFor("document.getElementById('beta-disclaimer-accept')");
+    await oskPage.waitFor("document.getElementById('preview-notice-accept')");
     const { targetInfos } = await client.send("Target.getTargets");
     const oskTarget = targetInfos.find((target) => target.url.includes("?osk=1"));
     assert.ok(oskTarget, "expected ?osk=1 browser target");
@@ -637,6 +661,8 @@ test("optional kiosk keyboard (?osk=1) stays off by default and edits real app f
     const send = (method, params = {}) => client.send(method, params, sessionId);
     await client.send("Target.activateTarget", { targetId: oskTarget.targetId });
 
+    await oskPage.click("#preview-notice-accept");
+    await oskPage.waitFor("!document.getElementById('preview-notice') && Boolean(document.getElementById('beta-disclaimer-accept'))");
     await oskPage.click("#beta-disclaimer-accept");
     await oskPage.waitFor("!document.getElementById('beta-disclaimer-step-2').hidden");
     assert.equal(
@@ -759,6 +785,7 @@ test("optional kiosk keyboard (?osk=1) stays off by default and edits real app f
       );
     }
   } finally {
+    if (releasePage) await releasePage.close().catch(() => {});
     if (defaultPage) await defaultPage.close().catch(() => {});
     if (oskPage) await oskPage.close().catch(() => {});
     if (child) await stopBrowser(child, client);

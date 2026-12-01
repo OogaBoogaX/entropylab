@@ -1,6 +1,6 @@
 // Optional kiosk on-screen keyboard.
 //
-// Activates only when the launch URL carries `?osk=1` (works with file://).
+// Activates only in preview builds when the launch URL carries `?osk=1` (works with file://).
 // Ordinary loads return immediately and install no DOM nodes or listeners.
 //
 // Excludes inputs that already own an EntropyLab keyboard, keypad, vault, or
@@ -64,7 +64,7 @@ export function layoutForField(field) {
   // Bech32 vanity prefixes are lowercase-only; Base58 prefixes need uppercase too.
   if (field.id === "vanity-prefix") {
     const fixed = field.ownerDocument?.getElementById("vanity-prefix-fixed")?.textContent?.trim() || "";
-    return /^(?:bc|tb|bcrt)1[qp]/i.test(fixed) ? [DIGITS, ...LETTERS] : null;
+    return /^(?:bc|tb|bcrt|sp|tsp)1[qp]/i.test(fixed) ? [DIGITS, ...LETTERS] : null;
   }
   if (RESTRICTED[field.id]) return RESTRICTED[field.id];
   for (const selector of Object.keys(RESTRICTED)) {
@@ -241,7 +241,7 @@ export function initGeneralOsk(options = {}) {
     try {
       field.value = next;
       const incompleteNumber = field.type === "number" && next !== "" && field.value === "";
-      numberDraft = field.type === "number" ? { raw: next, value: field.value } : null;
+      numberDraft = incompleteNumber ? { raw: next, value: field.value } : null;
       if (field.selectionStart !== null && typeof field.setSelectionRange === "function") {
         field.setSelectionRange(start + text.length, start + text.length);
       }
@@ -276,8 +276,9 @@ export function initGeneralOsk(options = {}) {
     focusedDuringClick = isEligibleField(event.target);
     show(event.target);
   };
-  const onClickCapture = () => {
+  const onClickCapture = (event) => {
     focusedDuringClick = false;
+    if (!panel?.contains(event.target) && event.target !== active) numberDraft = null;
   };
   const onClick = (event) => {
     if (panel?.contains(event.target)) return;
@@ -291,17 +292,26 @@ export function initGeneralOsk(options = {}) {
       if (active !== target) show(target);
     } else hide();
   };
-  const onInput = (event) => {
+  const onExternalValue = (event) => {
     if (!applying && event.target === active) numberDraft = null;
+  };
+  const onReset = (event) => {
+    if (active && event.target?.contains?.(active)) numberDraft = null;
+  };
+  const onFocusOut = (event) => {
+    if (event.target === active && !panel?.contains(event.relatedTarget)) numberDraft = null;
   };
   const onKeyDown = (event) => {
     if (event.key === "Escape") hide();
   };
 
   doc.addEventListener("focusin", onFocusIn);
+  doc.addEventListener("focusout", onFocusOut);
   doc.addEventListener("click", onClickCapture, true);
   doc.addEventListener("click", onClick);
-  doc.addEventListener("input", onInput, true);
+  doc.addEventListener("input", onExternalValue, true);
+  doc.addEventListener("change", onExternalValue, true);
+  doc.addEventListener("reset", onReset, true);
   doc.addEventListener("keydown", onKeyDown);
   doc.addEventListener("hodl:conceal", hide);
   win.addEventListener("resize", fit);
@@ -314,9 +324,12 @@ export function initGeneralOsk(options = {}) {
       hide();
       resizeObserver?.disconnect();
       doc.removeEventListener("focusin", onFocusIn);
+      doc.removeEventListener("focusout", onFocusOut);
       doc.removeEventListener("click", onClickCapture, true);
       doc.removeEventListener("click", onClick);
-      doc.removeEventListener("input", onInput, true);
+      doc.removeEventListener("input", onExternalValue, true);
+      doc.removeEventListener("change", onExternalValue, true);
+      doc.removeEventListener("reset", onReset, true);
       doc.removeEventListener("keydown", onKeyDown);
       doc.removeEventListener("hodl:conceal", hide);
       win.removeEventListener("resize", fit);
