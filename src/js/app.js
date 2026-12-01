@@ -8993,7 +8993,7 @@ function hodlFilterXpub(e) {
 function hodlNormalizeOriginPath(path) {
   return String(path ?? "").trim().replace(/^m\//i, "").replace(/'/g, "h").replace(/H/g, "h");
 }
-function hodlParseKeyOrigin(raw) {
+function hodlParseKeyOrigin(raw, cosignerStep) {
   let input = String(raw ?? "").trim();
   let match = input.match(/^\[([0-9a-fA-F]{8})\/([0-9A-Za-z/']+)\](.+)$/);
   if (!match) return { origin: null, key: input };
@@ -9030,7 +9030,7 @@ function hodlParseKeyOrigin(raw) {
   // wallet, while the import panel already refused those shapes and a bare
   // /0/* (issue #389; red-team sweep of 0eed735). A manually appended child
   // path has no wildcard and is honored in full.
-  if (hadWildcard && /^45h?$/.test(path.split("/")[0] || "")) {
+  if (hadWildcard && (cosignerStep === true || (cosignerStep === undefined && /^45h?$/.test(path.split("/")[0] || "")))) {
     if (tokens.length !== 2 || !/^\d+$/.test(tokens[0]) || Number(tokens[0]) !== 0) throw hodlError("A BIP45 key must have plain cosigner step 0 before its branch, like /0/0/* or /0/<0;1>/*. This tool derives only cosigner 0; another cosigner step would derive a different wallet.");
     tokens.shift();
   }
@@ -9327,7 +9327,7 @@ function hodlDescriptorKeyExpressions(raw) {
   for (let match of text.matchAll(pattern)) expressions.push({ origin: match[1] || null, key: match[2], expression: match[0] });
   return expressions;
 }
-function hodlParseMultisigCosigner(raw) {
+function hodlParseMultisigCosigner(raw, spec) {
   let text = String(raw ?? "").trim(), expressions = hodlDescriptorKeyExpressions(text);
   if (expressions) {
     if (!expressions.length) throw new Error("This descriptor does not contain an extended public key. Paste the co-signer's extended public key, for example [fingerprint/48h/0h/0h/2h]Zpub….");
@@ -9337,7 +9337,7 @@ function hodlParseMultisigCosigner(raw) {
     // can take, so the descriptor's derivation suffix stays behind.
     text = expressions[0].origin ? expressions[0].expression : expressions[0].key;
   }
-  let parsedOrigin = hodlParseKeyOrigin(text), parsed = hodlParseExtendedKey(parsedOrigin.key);
+  let parsedOrigin = hodlParseKeyOrigin(text, spec == null ? undefined : spec === "bip45"), parsed = hodlParseExtendedKey(parsedOrigin.key);
   parsed.origin = parsedOrigin.origin;
   parsed.derivationPath = parsedOrigin.derivationPath || "";
   parsed.branch = parsedOrigin.branch ?? null;
@@ -11073,12 +11073,12 @@ function hodlApplyMsigRowSpec(row) {
   let parsed = null, tail = "", fixedSteps = false;
   try {
     if (ta.value.trim()) {
-      let { parts } = hodlMsigFieldParts(row, ta.value);
+      let { parts, bip45 } = hodlMsigFieldParts(row, ta.value);
       // Fixed steps typed after a key without an origin have no field of
       // their own; the validator refuses them, so a spec switch must not
       // re-derive or rewrite the key text and drop them (#1518 r13).
       fixedSteps = !parts.origin && Boolean(parts.derivationPath);
-      parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key);
+      parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key, bip45 ? "bip45" : "custom");
       tail = parts.bareWildcard === true ? "" : hodlMsigWildcardTail(parts);
     }
   } catch {
@@ -11269,7 +11269,7 @@ function hodlSyncMsigRowPathFromKey(row) {
   } else {
     try {
       let { parts, bip45 } = hodlMsigFieldParts(row, ta.value, hodlMsigRowSpec(row));
-      let parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key);
+      let parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key, bip45 ? "bip45" : "custom");
       row.dataset.msigOriginDepth = String(parsed.node.depth);
       if (parts.origin) {
         fingerprint.value = parts.origin.fingerprint;
@@ -11308,9 +11308,9 @@ function hodlApplyMsigRowPath(row, renderComponents = true) {
       if (renderComponents) hodlRenderMsigPathComponents(row);
       return;
     }
-    let { parts } = hodlMsigFieldParts(row, ta.value, hodlMsigRowSpec(row));
+    let spec = hodlMsigRowSpec(row), { parts } = hodlMsigFieldParts(row, ta.value, spec);
     if (!parts.origin && parts.derivationPath) throw new Error("An extended key without an origin cannot include fixed steps before the branch. Paste it with [fingerprint/path] in front, or move those steps into the derivation path field and keep only the branch (like /0/*) after the key.");
-    let parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key);
+    let parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key, spec);
     // A session key is re-derived at the whole path, so its depth follows the
     // path; any other key keeps its depth and takes public steps after it.
     let rederived = hodlRederiveMsigRowKey(row, parsed, full.components);
@@ -11322,7 +11322,7 @@ function hodlApplyMsigRowPath(row, renderComponents = true) {
       let tail = hodlMsigWildcardTail(parts);
       if (tail && hodlMsigRowSpec(row) === "bip45") tail = "/0" + tail;
       ta.value = rederived + tail;
-      parsed = hodlParseMultisigCosigner(rederived);
+      parsed = hodlParseMultisigCosigner(rederived, spec);
     }
     let originDepth = parsed.node.depth;
     if (full.components.length < originDepth) throw new Error(`This depth-${originDepth} extended key needs at least ${originDepth} path steps.`);
@@ -11367,7 +11367,7 @@ function hodlPickMsigSessionKey(option, row) {
 }
 function hodlParseMsigRowKey(row) {
   try {
-    return hodlParseMultisigCosigner(hodlMsigRowValue(row));
+    return hodlParseMultisigCosigner(hodlMsigRowValue(row), hodlMsigRowSpec(row));
   } catch {
     return null;
   }
@@ -11669,7 +11669,8 @@ function hodlDuplicateMultisigKey(ta, parsed) {
   for (let other of document.querySelectorAll("#msig-keys textarea")) {
     if (other === ta || !other.value.trim()) continue;
     try {
-      if (hodlCanonicalMultisigKey(hodlParseMultisigCosigner(hodlMsigRowValue(other.closest(".msig-key-row"), true))) === canonical) return true;
+      let otherRow = other.closest(".msig-key-row");
+      if (hodlCanonicalMultisigKey(hodlParseMultisigCosigner(hodlMsigRowValue(otherRow, true), hodlMsigRowSpec(otherRow))) === canonical) return true;
     } catch {
     }
   }
@@ -11703,7 +11704,7 @@ function hodlCheckXpub(ta) {
   }
   try {
     value = hodlMsigRowValue(row, true);
-    let parsed = hodlParseMultisigCosigner(value), coinType = hodlReadCoinType(document.getElementById("msig-network")), network = hodlNetworkFromCoinType(coinType), kind = hodlScriptKind(), purpose = hodlReadMsigPurpose(), hardening = hodlReadHardening("msig-"), spec = hodlMsigRowSpec(row), specPurpose = hodlMsigSpec(spec)?.purpose ?? null;
+    let spec = hodlMsigRowSpec(row), parsed = hodlParseMultisigCosigner(value, spec), coinType = hodlReadCoinType(document.getElementById("msig-network")), network = hodlNetworkFromCoinType(coinType), kind = hodlScriptKind(), purpose = hodlReadMsigPurpose(), hardening = hodlReadHardening("msig-"), specPurpose = hodlMsigSpec(spec)?.purpose ?? null;
     if (kind === "mixed") throw new Error("These keys do not define one compatible multisig policy. Use one script type.");
     if (parsed.isPrivate) throw new Error("Paste an extended public key, never an extended private key.");
     let branchError = hodlMsigBranchWindowError(row, parsed);
@@ -11944,9 +11945,16 @@ function hodlValidatedMsigInputs() {
   let kind = hodlScriptKind(), purpose = hodlReadMsigPurpose(), nodes = [], xpubs = [], keyTokens = [], accountNumbers = [], specs = [], customCosigners = [];
   if (kind === "mixed") throw hodlError("Co-signer keys indicate different script types. Export every key for the same multisig script type before deriving.");
   for (let index = 0; index < n; index++) {
-    let field = document.getElementById("msig-x-" + index), row = field?.closest(".msig-key-row"), raw = row ? hodlMsigRowValue(row, true) : "";
+    let field = document.getElementById("msig-x-" + index), row = field?.closest(".msig-key-row"), raw = "";
+    if (row) {
+      try {
+        raw = hodlMsigRowValue(row, true);
+      } catch (error) {
+        throw hodlError("Co-signer {n}: {reason}", { n: index + 1, reason: error.message });
+      }
+    }
     if (!raw) throw hodlError("Paste an origin and extended public key for co-signer {n}.", { n: index + 1 });
-    let parsed = hodlParseMultisigCosigner(raw), spec = hodlMsigRowSpec(row), specPurpose = hodlMsigSpec(spec)?.purpose ?? null;
+    let spec = hodlMsigRowSpec(row), parsed = hodlParseMultisigCosigner(raw, spec), specPurpose = hodlMsigSpec(spec)?.purpose ?? null;
     if (parsed.isPrivate) throw hodlError("Co-signer {n} is an extended private key. Paste only an extended public key.", { n: index + 1 });
     let branchError = hodlMsigBranchWindowError(row, parsed);
     if (branchError) throw hodlError("Co-signer {n}: {reason}", { n: index + 1, reason: branchError });

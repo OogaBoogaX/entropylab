@@ -87,7 +87,7 @@ function loadSlice(startNeedle, endNeedle, extra) {
 
 const originPath = loadSlice(
   "function hodlFilterXpub",
-  "function hodlParseMultisigCosigner",
+  "// The descriptor import panel imports a whole multisig descriptor at once",
   `import { readFileSync } from "node:fs";
 function hodlT(key, vars) {
   let text = key;
@@ -102,12 +102,15 @@ function hodlError(key, vars) {
 }
 const hodlMaxPurpose = 2147483647;
 const hodlCoinTypeFromNetwork = (network) => network === 'mainnet' ? 0 : 1;
-export { hodlFilterXpub, hodlNormalizeOriginPath, hodlParseKeyOrigin, hodlOriginPathIndexes, hodlOriginMatchesParsedKey, hodlMultisigPurposeIndex, hodlOriginScriptError, hodlMultisigAccountNumber, hodlSummarizeMultisigAccounts, hodlMultisigAccountWarning, hodlMultisigOriginScriptKind, hodlMultisigScriptEvidence, hodlSummarizeMultisigScriptKinds };`,
+${loadFunction("hodlStripDescriptorChecksum")}
+function hodlParseExtendedKey(key) { return { key }; }
+export { hodlFilterXpub, hodlNormalizeOriginPath, hodlParseKeyOrigin, hodlParseMultisigCosigner, hodlOriginPathIndexes, hodlOriginMatchesParsedKey, hodlMultisigPurposeIndex, hodlOriginScriptError, hodlMultisigAccountNumber, hodlSummarizeMultisigAccounts, hodlMultisigAccountWarning, hodlMultisigOriginScriptKind, hodlMultisigScriptEvidence, hodlSummarizeMultisigScriptKinds };`,
 );
 const {
   hodlFilterXpub,
   hodlNormalizeOriginPath,
   hodlParseKeyOrigin,
+  hodlParseMultisigCosigner,
   hodlOriginPathIndexes,
   hodlOriginMatchesParsedKey,
   hodlMultisigPurposeIndex,
@@ -235,6 +238,26 @@ test("origin parse honors a trailing numeric path, with or without decoration", 
   assert.throws(() => hodlParseKeyOrigin(body + "/0/<0;1>/2"), /must be the last trailing path step/);
 });
 
+test("the co-signer card, not the origin, decides whether the BIP45 cosigner step is read", () => {
+  const text = "[73c5da0a/45h]xpubABC/0/0/*";
+  const custom = hodlParseMultisigCosigner(text, "custom");
+  assert.equal(custom.derivationPath, "0");
+  assert.equal(custom.branch, 0);
+  assert.equal(hodlParseMultisigCosigner(text, "bip45").derivationPath, "");
+  assert.equal(hodlParseMultisigCosigner(text, "bip45").branch, 0);
+  assert.equal(hodlParseMultisigCosigner(text).derivationPath, "");
+  assert.equal(hodlParseMultisigCosigner(text).branch, 0);
+
+  const fixed = hodlParseMultisigCosigner("[73c5da0a/45h]xpubABC/3/0/*", "custom");
+  assert.equal(fixed.derivationPath, "3");
+  assert.equal(fixed.branch, 0);
+  assert.throws(() => hodlParseMultisigCosigner("[73c5da0a/45h]xpubABC/3/0/*", "bip45"), /BIP45/);
+
+  const cardBip45 = hodlParseMultisigCosigner("[73c5da0a/48h/0h/0h/2h]xpubABC/0/0/*", "bip45");
+  assert.equal(cardBip45.derivationPath, "");
+  assert.equal(cardBip45.branch, 0);
+});
+
 test("co-signer branch window refuses multipath branches outside it", () => {
   const body = "[73c5da0a/48h/1h/0h/2h]tpubDFH9dgzveyD8zTbPUFuLrGmCydNvxehyNdUXKJAQN8x4aZ4j6UZqGfnqFrD4NqyaTVGKbvEW54tsvPTK2UoSbCC1PJY8iCNiwTL3RWZEheQ";
   const outside = hodlParseKeyOrigin(body + "/<2;3>/*");
@@ -324,8 +347,8 @@ function hodlRenderMsigPathComponents() {}
 // has no "/" or "*".
 let hodlTestBareKeyDepth = 4;
 function setHodlTestBareKeyDepth(depth) { hodlTestBareKeyDepth = depth; }
-function hodlParseMultisigCosigner(raw) {
-  let parts = hodlParseKeyOrigin(raw);
+function hodlParseMultisigCosigner(raw, spec) {
+  let parts = hodlParseKeyOrigin(raw, spec == null ? undefined : spec === "bip45");
   if (parts.key.includes("/") || parts.key.includes("*")) throw new Error("Invalid extended key.");
   return { origin: parts.origin, key: parts.key, derivationPath: parts.derivationPath, branch: parts.branch, branches: parts.branches, bareWildcard: parts.bareWildcard, node: { depth: parts.origin ? parts.origin.path.split("/").length : hodlTestBareKeyDepth } };
 }
