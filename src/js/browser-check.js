@@ -128,17 +128,17 @@
   // Check names are trusted literals defined above, never user input.
   const rows = failed.map((name) => `<tr><td>${name}</td><td>Failed</td></tr>`).join("");
   const wasmFailed = failed.includes("WebAssembly (secp256k1 engine)");
-  // Lockdown Mode (iPhone, iPad, Mac) disables WebAssembly. There is no JS
-  // secp256k1 fallback: wallet math is libsecp256k1 compiled to WASM.
   const secureFailed = failed.includes("Secure browser context");
-  const contextAdvice = secureFailed
+  const offlineAdvice = `<p class="sanity-failure-advice">Open this file in a current, mainstream browser such as Firefox on a trusted, air-gapped computer.</p>`;
+  // On an insecure host, direct the reader back to the verified offline file.
+  // Lockdown Mode guidance is only relevant once the context check passes.
+  const advice = secureFailed
     ? `<p class="sanity-failure-advice" data-browser-help="secure-context">This browser or file viewer does not provide a secure context. Some phone file-opening routes cannot run this calculator. Downloading the file alone does not make that route supported, and this check cannot be bypassed.</p>
-    <p class="sanity-failure-advice">For practice only, open <a href="https://entropylab.online" target="_blank" rel="noopener noreferrer">the HTTPS site in your browser</a> instead of a file preview. Do not enter wallet secrets while online. A working HTTPS page does not establish a working offline iPhone setup.</p>`
-    : "";
-  const advice = contextAdvice + (wasmFailed
-    ? `<p class="sanity-failure-advice">iPhone, iPad, and Mac Lockdown Mode block WebAssembly. This calculator needs it for secp256k1.</p>
+    ${offlineAdvice}`
+    : wasmFailed
+      ? `<p class="sanity-failure-advice">iPhone, iPad, and Mac Lockdown Mode block WebAssembly. This calculator needs it for secp256k1.</p>
     <p class="sanity-failure-advice">In Safari: tap the page-menu button in the address bar, tap More, turn off Lockdown Mode for this website, then reload. Or open the saved HTML in Firefox on a trusted air-gapped computer. Do not enter seed material until every check passes.</p>`
-    : `<p class="sanity-failure-advice">Open this file in a current, mainstream browser such as Firefox on a trusted, air-gapped computer.</p>`);
+      : offlineAdvice;
   document.body.innerHTML = `
 <main class="sanity-failure">
   <div class="sanity-failure-card" role="alert">

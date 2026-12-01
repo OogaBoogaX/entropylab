@@ -15,11 +15,17 @@ import { collectSources } from "../scripts/i18n-sources.mjs";
 test("guide catalog omits held-back workspace lessons", () => {
   const lessons = featureGuideLessons();
   assert.ok(lessons.length > 0);
+  // The entry tuples contain lesson IDs; the session accepts workspace IDs.
+  const tools = featureGuideEntries.map(([, id]) => lessons.find(lesson => lesson.id === id)?.tool);
+  assert.ok(tools.every(Boolean), "every contextual entry must map to a real workspace");
+  const session = createFeatureGuideSession(lessons, tools);
+  session.choose("keys");
+  assert.equal(session.view().tool, "calc", "an available lesson must retain its navigation");
   for (const id of ["lightning", "journal"]) {
     assert.equal(lessons.some(lesson => lesson.id === id || lesson.tool === id), false);
-    const session = createFeatureGuideSession(lessons, featureGuideEntries.map(entry => entry.tool));
     session.choose(id);
     assert.equal(session.view().lessonId, null);
+    assert.equal(session.view().tool, null);
   }
 });
 

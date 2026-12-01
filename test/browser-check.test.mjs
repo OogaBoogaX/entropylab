@@ -230,6 +230,14 @@ test("an insecure context kills the page and lists the failure", () => {
   assert.ok(body.innerHTML.includes('data-browser-help="secure-context"'), "the blocked host needs specific context/file-viewer guidance");
 });
 
+test("an insecure context offers only offline recovery, even with other failures", () => {
+  for (const options of [{ secure: false }, { secure: false, webAssemblyImpl: undefined }]) {
+    const { body } = loadModule(options);
+    assert.doesNotMatch(body.innerHTML, /<a\b|entropylab\.online/i);
+    assert.equal(body.innerHTML.match(/trusted, air-gapped computer/g)?.length, 1);
+  }
+});
+
 test("context guidance never permits an insecure host even when every other check passes", () => {
   for (const secure of [false, undefined, null, 1, "true"]) {
     const { body, documentElement } = loadModule({ secure });

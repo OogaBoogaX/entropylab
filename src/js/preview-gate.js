@@ -55,6 +55,7 @@ export function initPreviewGate({ doc, storage, whenRemoved = watchForRemoval, o
   if (!notice) return;
   const btcCalc = doc.getElementById("btc-calc");
   const button = doc.getElementById("preview-notice-accept");
+  const text = doc.getElementById("preview-notice-text");
   const setInert = () => btcCalc?.setAttribute("inert", "");
   const clearInert = () => btcCalc?.removeAttribute("inert");
   // The beta disclaimer's Tab trap is a keydown listener on its overlay, so it
@@ -95,7 +96,9 @@ export function initPreviewGate({ doc, storage, whenRemoved = watchForRemoval, o
   notice.addEventListener("keydown", (event) => {
     if (event.key !== "Tab") return;
     event.preventDefault();
-    button?.focus();
+    // Two controls: the next and previous destination are the same.
+    if (event.target === button && text) text.focus();
+    else button?.focus();
   });
   button?.addEventListener("click", () => {
     try {

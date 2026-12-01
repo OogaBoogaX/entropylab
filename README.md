@@ -834,10 +834,12 @@ result or STOP. Sparrow’s own checks and broadcast decision remain necessary.
 Opening a downloaded HTML file through a phone's file viewer is a different
 route from loading the HTTPS site in Safari. If that route reports a failed
 **Secure browser context** check, EntropyLab will not run there. Do not bypass
-the check. The HTTPS site can be used for practice without wallet secrets;
-passing there does not establish that a downloaded file or an offline iPhone
-setup works. Exact behavior needs the iOS/browser version and file-opening
-route to be tested; no universal iPhone downloaded-file support is promised.
+the check. Open the verified file in a current desktop browser on a trusted,
+air-gapped computer instead. Separately, the HTTPS site can be used for practice
+without wallet secrets; passing there does not establish that a downloaded file
+or an offline iPhone setup works. Exact behavior needs the iOS/browser version
+and file-opening route to be tested; no universal iPhone downloaded-file support
+is promised.
 
 On iPhone, open [entropylab.online](https://entropylab.online) in Safari, then
 choose **Share → Add to Home Screen → Open as Web App → Add**. Keep the page

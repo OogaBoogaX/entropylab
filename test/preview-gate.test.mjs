@@ -64,7 +64,7 @@ test("the preview build carries the notice, the fixed note and one line per stat
   assert.ok(notice, "the notice is missing");
   assert.doesNotMatch(notice, /\bhidden\b/, "the notice must not start hidden");
   assert.ok(index.includes(`id="preview-notice-title">${NOTICE_TITLE}</p>`), "the notice title is missing or reworded");
-  assert.ok(index.includes(`id="preview-notice-text"><p>${NOTICE_BODY}</p></div>`), "the notice body is missing or reworded");
+  assert.ok(index.includes(`<p>${NOTICE_BODY}</p>`), "the notice body is missing or reworded");
   assert.ok(index.includes(`id="preview-notice-accept" type="button">${NOTICE_BUTTON}</button>`), "the notice button is missing or reworded");
   assert.ok(shell.includes(`id="preview-banner" role="note">${FIXED_NOTE}</p>`), "the fixed note is missing or reworded");
   for (const id of ["slip39-check", "seedqr-check", "seedxor-card"]) {
@@ -151,6 +151,7 @@ const fakeDoc = ({ notice = true, btcCalc = true } = {}) => {
   if (btcCalc) elements.set("btc-calc", new FakeElement("btc-calc"));
   if (notice) {
     elements.set("preview-notice", new FakeElement("preview-notice"));
+    elements.set("preview-notice-text", new FakeElement("preview-notice-text"));
     elements.set("preview-notice-accept", new FakeElement("preview-notice-accept"));
   }
   return { getElementById: (id) => elements.get(id) ?? null, elements };
@@ -238,15 +239,21 @@ test("a document without the notice is left alone", () => {
   assert.equal(btcCalc.hasAttribute("inert"), false);
 });
 
-test("Tab is trapped on the button while the notice is up", () => {
+test("Tab reaches the notice text and cycles between it and the acknowledgement", () => {
   const doc = fakeDoc();
   initPreviewGate({ doc, storage: () => fakeStorage() });
   const notice = doc.getElementById("preview-notice");
   const button = doc.getElementById("preview-notice-accept");
-  let prevented = false;
-  notice.dispatch("keydown", { key: "Tab", preventDefault: () => { prevented = true; } });
-  assert.equal(prevented, true, "Tab must not leave the notice");
-  assert.equal(button.focused, true, "focus must stay on the button");
+  const text = doc.getElementById("preview-notice-text");
+  for (const shiftKey of [false, true]) {
+    for (const [target, next] of [[button, text], [text, button]]) {
+      let prevented = false;
+      button.focused = text.focused = false;
+      notice.dispatch("keydown", { key: "Tab", target, shiftKey, preventDefault: () => { prevented = true; } });
+      assert.equal(prevented, true, "Tab must not leave the notice");
+      assert.equal(next.focused, true, "Tab must move to the other notice control");
+    }
+  }
 });
 
 // The preview notice hid the beta disclaimer (visibility: hidden), so its

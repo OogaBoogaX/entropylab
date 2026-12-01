@@ -83,8 +83,8 @@ following model:
 - The secure-context sanity check remains mandatory even for a downloaded
   file. Mobile file viewers may expose a different browser context from an
   HTTPS tab; success over HTTPS does not establish offline or downloaded-file
-  support on that phone. The failure screen offers a practice-only HTTPS
-  route, not a bypass or permission to enter wallet secrets online.
+  support on that phone. A failed secure-context check points readers back to
+  the local file on a trusted, air-gapped computer, not to the hosted calculator.
 - EntropyLab's own secp256k1 curve operations (public-key derivation, ECDSA
   signing and verification in PSBT inspection, curve point math) and its
   cryptographic hashes (SHA-256/SHA-512/RIPEMD-160/HMAC/PBKDF2) run on
