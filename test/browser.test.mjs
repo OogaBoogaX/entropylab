@@ -196,26 +196,30 @@ const stageWorkDir = () => {
   // The suite drives app internals through __entropyLabCrypto, a test-only
   // bridge the release build strips (scripts/build.mjs). Assemble the test
   // document from a hooks-enabled variant built into the work dir; the build
-  // is identical to the release except for that one compiled-in statement.
-  execFileSync(process.execPath, [join(root, "scripts/build.mjs"), "--test-hooks", "--out", workDir], { stdio: "inherit" });
-  const appHtml = readFileSync(join(workDir, appFile), "utf8");
-  const instrumentation = read("test/browser-instrumentation.html");
-  const suite = read("test/browser-suite.html");
-
-  // Inject the test instrumentation before the application stylesheet.
-  const marker = '<style id="btc-calc-style">';
-  const markerIndex = appHtml.indexOf(marker);
-  if (markerIndex === -1) throw new Error("could not find the application stylesheet marker");
-  const stageOne = `${appHtml.slice(0, markerIndex)}${instrumentation}${appHtml.slice(markerIndex)}`;
-
-  // Append the browser suite before the document end.
-  const testHtml = `${stageOne.replace(/<\/body>\s*<\/html>\s*$/, "")}${suite}</body></html>\n`;
-  const testHtmlPath = join(siteDir, "browser-tests.html");
-  writeFileSync(testHtmlPath, testHtml, "utf8");
+  // for each build flavor, keeping the actual release download unchanged.
+  const stageSuite = (fileName, preview) => {
+    const out = join(workDir, preview ? "preview" : "release");
+    const args = [join(root, "scripts/build.mjs"), "--test-hooks", "--out", out];
+    if (preview) args.push("--preview");
+    execFileSync(process.execPath, args, { stdio: "inherit" });
+    const appHtml = readFileSync(join(out, appFile), "utf8");
+    const marker = '<style id="btc-calc-style">';
+    const markerIndex = appHtml.indexOf(marker);
+    if (markerIndex === -1) throw new Error("could not find the application stylesheet marker");
+    const instrumentation = read("test/browser-instrumentation.html");
+    const suite = read("test/browser-suite.html");
+    const stageOne = `${appHtml.slice(0, markerIndex)}${instrumentation}${appHtml.slice(markerIndex)}`;
+    const testHtml = `${stageOne.replace(/<\/body>\s*<\/html>\s*$/, "")}${suite}</body></html>\n`;
+    const path = join(siteDir, fileName);
+    writeFileSync(path, testHtml, "utf8");
+    return path;
+  };
+  const testHtmlPath = stageSuite("browser-tests.html", false);
+  const guidePreviewPath = stageSuite("browser-guide-preview.html", true);
 
   writeFileSync(join(workDir, "not-found.txt"), "Not found\n", "utf8");
 
-  return { workDir, siteDir, testHtmlPath };
+  return { workDir, siteDir, testHtmlPath, guidePreviewPath };
 };
 
 // Per-engine profile and download staging. Firefox gets a user.js; the
@@ -226,9 +230,11 @@ const stageEngine = (engine, workDir) => {
   const downloadDir = join(workDir, `downloads-${engine.id}`);
   const onlineProfile = join(workDir, `${engine.id}-profile-online`);
   const offlineProfile = join(workDir, `${engine.id}-profile-offline`);
+  const guideProfile = join(workDir, `${engine.id}-profile-guide`);
   mkdirSync(downloadDir, { recursive: true });
   mkdirSync(onlineProfile, { recursive: true });
   mkdirSync(offlineProfile, { recursive: true });
+  mkdirSync(guideProfile, { recursive: true });
   if (engine.kind === "firefox") {
     const userJs = [
       'user_pref("browser.download.folderList", 2);',
@@ -244,6 +250,7 @@ const stageEngine = (engine, workDir) => {
     ].join("\n");
     writeFileSync(join(onlineProfile, "user.js"), userJs, "utf8");
     writeFileSync(join(offlineProfile, "user.js"), userJs, "utf8");
+    writeFileSync(join(guideProfile, "user.js"), userJs, "utf8");
   } else {
     const preferences = JSON.stringify(
       {
@@ -256,12 +263,12 @@ const stageEngine = (engine, workDir) => {
       null,
       2,
     );
-    for (const profile of [onlineProfile, offlineProfile]) {
+    for (const profile of [onlineProfile, offlineProfile, guideProfile]) {
       mkdirSync(join(profile, "Default"), { recursive: true });
       writeFileSync(join(profile, "Default", "Preferences"), preferences, "utf8");
     }
   }
-  return { downloadDir, onlineProfile, offlineProfile };
+  return { downloadDir, onlineProfile, offlineProfile, guideProfile };
 };
 
 // A real HTTP server: concurrent connections, correct framing, 404s.
@@ -341,44 +348,51 @@ const tail = (file, maxLines = 120) => {
   return readFileSync(file, "utf8").split("\n").slice(-maxLines).join("\n");
 };
 
-// One engine: run the hosted (online) and file:// (offline) suites
-// concurrently and fail on any failed check in either report.
+// One engine: run the hosted release and both file:// suites concurrently.
+// A failure in any of the three reports fails the engine.
 const runEngine = (engine, staging, port) => async () => {
-  const { downloadDir, onlineProfile, offlineProfile } = stageEngine(engine, staging.workDir);
+  const { downloadDir, onlineProfile, offlineProfile, guideProfile } = stageEngine(engine, staging.workDir);
   // `engine` tells the suite which browser this is, independently of the
   // page's own detection (End session's Edge warning).
   const onlineUrl = `http://127.0.0.1:${port}/browser-tests.html?online-preview=1&test-keys=8&engine=${engine.id}`;
   const offlineUrl = `${pathToFileURL(staging.testHtmlPath).href}?offline-test=1&engine=${engine.id}`;
+  const guideUrl = `${pathToFileURL(staging.guidePreviewPath).href}?guide-preview-test=1&engine=${engine.id}`;
+  const guideLog = join(staging.workDir, `${engine.id}-guide.log`);
   const onlineLog = join(staging.workDir, `${engine.id}-online.log`);
   const offlineLog = join(staging.workDir, `${engine.id}-offline.log`);
   const browsers = [
     spawnBrowser(engine, { profile: onlineProfile, url: onlineUrl, logPath: onlineLog, cwd: downloadDir }),
     spawnBrowser(engine, { profile: offlineProfile, url: offlineUrl, logPath: offlineLog, cwd: downloadDir }),
+    spawnBrowser(engine, { profile: guideProfile, url: guideUrl, logPath: guideLog, cwd: downloadDir }),
   ];
   try {
     const onlineReport = join(downloadDir, "online-results.txt");
     const offlineReport = join(downloadDir, "offline-results.txt");
+    const guideReport = join(downloadDir, "guide-preview-results.txt");
     // Watchdog, not a performance budget: this only detects a hung browser.
     // CI runners render in software and the online and offline instances share
     // a CPU. Firefox there needs close to a minute alone, and longer when the
     // job is also launching Chromium. 150s timed out on #802 with no report.
-    const [onlineDone, offlineDone] = await Promise.all([
+    const [onlineDone, offlineDone, guideDone] = await Promise.all([
       waitForFile(onlineReport, 240000),
       waitForFile(offlineReport, 240000),
+      waitForFile(guideReport, 240000),
     ]);
     assert.ok(
-      onlineDone && offlineDone,
-      `Timed out waiting for ${engine.label} test reports.\n--- ${engine.id}-online.log ---\n${tail(onlineLog)}\n--- ${engine.id}-offline.log ---\n${tail(offlineLog)}`,
+      onlineDone && offlineDone && guideDone,
+      `Timed out waiting for ${engine.label} test reports.\n--- ${engine.id}-online.log ---\n${tail(onlineLog)}\n--- ${engine.id}-offline.log ---\n${tail(offlineLog)}\n--- ${engine.id}-guide.log ---\n${tail(guideLog)}`,
     );
 
     const online = parseReport(onlineReport);
     const offline = parseReport(offlineReport);
+    const guide = parseReport(guideReport);
     // Guard against a report that exists because the suite bailed out early:
     // the hosted suite must genuinely run its full battery of checks.
     assert.ok(online.checks >= 20, `online suite report is incomplete in ${engine.label}: only ${online.checks} checks`);
     assert.ok(offline.checks >= 2, `offline suite report is incomplete in ${engine.label}: only ${offline.checks} checks`);
 
-    const all = [...offline.results, ...online.results];
+    assert.ok(guide.checks >= 6, `Guide preview suite is incomplete in ${engine.label}: only ${guide.checks} checks`);
+    const all = [...offline.results, ...online.results, ...guide.results];
     let counter = 0;
     for (const result of all) {
       counter += 1;
@@ -390,7 +404,7 @@ const runEngine = (engine, staging, port) => async () => {
       }
     }
     console.log(`1..${counter}`);
-    const failures = [...offline.failures, ...online.failures];
+    const failures = [...offline.failures, ...online.failures, ...guide.failures];
     assert.equal(
       failures.length,
       0,

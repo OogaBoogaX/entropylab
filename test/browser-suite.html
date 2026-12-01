@@ -258,9 +258,35 @@
   // the export writes it ("ENTROPYLAB V1.1.0-dev", #1406).
   const versionHeader = `ENTROPYLAB ${currentVersion?.replace(/^v/, "V")}`;
 
+  const guidePreview = new URLSearchParams(location.search).get("guide-preview-test") === "1";
   await wait(500);
+  if (guidePreview) {
+    await test("the preview warning hands keyboard focus to the beta disclaimer", async () => {
+      const accept = await until(() => document.activeElement?.id === "preview-notice-accept" && document.activeElement, "preview warning focus");
+      const body = document.getElementById("preview-notice-text");
+      accept.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+      equal(document.activeElement, body);
+      body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+      equal(document.activeElement, accept);
+      accept.click();
+      equal(document.activeElement, document.getElementById("beta-disclaimer-accept"));
+      document.activeElement.click();
+      const proof = document.getElementById("beta-disclaimer-proof");
+      const digit = Array.from({ length: 10 }, (_, i) => document.getElementById(`beta-disclaimer-proof-text-${i}`)).findIndex(node => node && !node.hidden);
+      assert(digit >= 0, "reading proof is missing");
+      proof.value = String(digit);
+      proof.dispatchEvent(new Event("input", { bubbles: true }));
+      document.getElementById("beta-disclaimer-confirm").click();
+      await until(() => !document.getElementById("beta-disclaimer"), "dismissed beta warning");
+    });
+  } else {
+    await test("the released app exposes no Guide entry or context opener", () => {
+      assert(!document.querySelector("[data-guide-open]"), "release includes a Guide opener");
+      assert(!document.getElementById("feature-guide-overlay"), "release initializes the Guide dialog");
+    });
+  }
 
-  await test("MS1 calculator rejects mistyped complete seeds and clears stale results", async () => {
+  if (!guidePreview) await test("MS1 calculator rejects mistyped complete seeds and clears stale results", async () => {
     const input = document.getElementById("codex32-shares");
     const index = document.getElementById("codex32-index");
     const size = document.getElementById("codex32-size");
@@ -343,7 +369,7 @@
     equal(out.textContent, ""); equal(error.textContent, "");
   });
 
-  await test("workspace badges count fixtures, exclude benches, and preserve tab names", () => {
+  if (!guidePreview) await test("workspace badges count fixtures, exclude benches, and preserve tab names", () => {
     equal(workspaceCount("calc"), Number(document.documentElement.dataset.testKeys || 0));
     for (const id of ["msig", "bip85", "sp", "vanity"]) equal(workspaceCount(id), 0);
     assert(!document.querySelector('[data-workspace="psbt"] [data-workspace-count]'), "inspection acquired a generated-item badge");
@@ -355,7 +381,7 @@
     equal(badge.querySelectorAll("button, a, input").length, 0);
   });
 
-  await test("security log follows Important and starts with browser connectivity", () => {
+  if (!guidePreview) await test("security log follows Important and starts with browser connectivity", () => {
     const log = document.getElementById("security-log");
     const output = document.getElementById("security-log-output");
     equal(document.getElementById("important").nextElementSibling, log);
@@ -366,7 +392,7 @@
     assert(rows.every((row) => row.querySelector("time")?.dateTime && row.querySelector("[data-security-message]")?.textContent), "an event lacks its timestamp or message");
   });
 
-  await test("security log and header follow connectivity changes without a network probe", () => {
+  if (!guidePreview) await test("security log and header follow connectivity changes without a network probe", () => {
     const output = document.getElementById("security-log-output");
     const original = Object.getOwnPropertyDescriptor(navigator, "onLine");
     const before = state.network.length;
@@ -391,6 +417,215 @@
       window.dispatchEvent(new Event(navigator.onLine ? "online" : "offline"));
     }
   });
+
+  const reachGuideQuiz = () => {
+    for (let clicks = 0; !document.getElementById("guide-check"); clicks += 1) {
+      assert(clicks < 8, "quiz did not appear within 8 clicks");
+      const next = document.getElementById("guide-next");
+      assert(next, "Next disappeared before the quiz");
+      next.click();
+    }
+  };
+
+  if (guidePreview) await test("feature guide replays, deep-links and leaves wallet inputs and network untouched", () => {
+    const entry = document.getElementById("guide-open");
+    const before = [...document.querySelectorAll("#calc-card input, #calc-card textarea, #calc-card select")].map((node) => [node.id, node.value, node.checked]);
+    const network = state.network.length;
+    const activeTool = document.querySelector('#workspace-tabs [aria-selected="true"]').dataset.workspace;
+    const overlay = () => document.getElementById("feature-guide-overlay");
+    try {
+      const basics = document.getElementById("guide-basics");
+      assert(basics, "the page has no direct beginner entry");
+      basics.click();
+      equal(document.getElementById("guide-step").dataset.guideStep, "basics-safety");
+      const verification = document.getElementById("guide-download-verification");
+      assert(verification, "download verification has no actionable link");
+      equal(verification.href, "https://github.com/OogaBoogaX/entropylab#verifying-the-download");
+      equal(verification.target, "_blank");
+      assert(verification.relList.contains("noopener") && verification.relList.contains("noreferrer"), "external documentation must not get opener/referrer access");
+      const basicsClose = document.getElementById("guide-close");
+      const heading = document.getElementById("guide-focus");
+      equal(document.activeElement, heading);
+      heading.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+      equal(document.activeElement, verification.closest("details").querySelector("summary"), "Tab from the lesson heading must continue into the lesson");
+      heading.focus();
+      heading.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+      equal(document.activeElement, basicsClose, "Shift+Tab from the heading must reach the preceding control");
+      basicsClose.focus();
+      basicsClose.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+      // The verification detail is collapsed: its summary takes focus, the link only once opened.
+      equal(document.activeElement, verification.closest("details").querySelector("summary"));
+      basicsClose.click();
+      equal(document.activeElement, basics);
+      entry.focus(); entry.click();
+      const dialog = document.getElementById("feature-guide-dialog");
+      equal(dialog.getAttribute("role"), "dialog");
+      equal(dialog.getAttribute("aria-modal"), "true");
+      assert(document.getElementById(dialog.getAttribute("aria-labelledby")), "guide has no accessible title");
+      document.getElementById("guide-route-wallet").click();
+      assert(!document.getElementById("guide-check"), "quiz precedes concepts");
+      assert(document.getElementById("guide-back").disabled, "first step can go backwards");
+      document.getElementById("guide-next").click();
+      const second = document.getElementById("guide-step").dataset.guideStep;
+      document.getElementById("guide-close").click();
+      equal(document.activeElement, entry);
+      assert(overlay().hidden, "Close left guide visible");
+      entry.click(); document.getElementById("guide-resume").click();
+      equal(document.getElementById("guide-step").dataset.guideStep, second);
+      reachGuideQuiz();
+      document.getElementById("guide-check").open = true;
+      document.getElementById("guide-answer-0").click();
+      equal(document.getElementById("guide-feedback").dataset.guideCorrect, "false");
+      document.getElementById("guide-answer-1").click();
+      equal(document.getElementById("guide-feedback").dataset.guideCorrect, "true");
+      equal(document.activeElement, document.getElementById("guide-feedback"));
+      const feedback = document.getElementById("guide-feedback");
+      feedback.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+      equal(document.activeElement, document.getElementById("guide-contents"), "Tab from feedback must continue to the following control");
+      feedback.focus();
+      feedback.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+      equal(document.activeElement, document.getElementById("guide-answer-1"), "Shift+Tab from feedback must return to the preceding answer");
+      document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+      equal(document.activeElement, document.getElementById("guide-contents"), "ordinary traversal must skip feedback");
+      document.getElementById("guide-next").click();
+      document.getElementById("guide-close").click(); entry.click();
+      assert(!document.getElementById("guide-resume"), "completed lesson resumes its finish screen");
+      document.getElementById("guide-continue-route").click();
+      equal(document.getElementById("guide-step").dataset.guideStep, "keys-methods");
+      document.getElementById("guide-contents").click();
+      // Every catalog route finishes and can be read again, including availability notes.
+      const ids = [...document.querySelectorAll('[data-guide-action="choose"]')].map((node) => node.dataset.guideLesson);
+      for (const held of ["journal", "lightning"]) {
+        assert(!ids.includes(held), `${held} unexpectedly appears as a guide lesson`);
+      }
+      for (const id of ids) {
+        document.getElementById(`guide-lesson-${id}`).click();
+        let count = 0;
+        while (document.getElementById("guide-next")) {
+          assert(++count <= 8, "lesson navigation did not terminate");
+          document.getElementById("guide-next").click();
+        }
+        equal(document.getElementById("guide-content").dataset.guideComplete, id);
+        document.getElementById("guide-restart").click();
+        assert(document.getElementById("guide-back").disabled, "replay did not start at first step");
+        document.getElementById("guide-contents").click();
+      }
+      document.getElementById("guide-close").click();
+      document.querySelector('#calc-tool-intro [data-guide-open]').click();
+      assert(document.getElementById("guide-step"), "context entry did not open a lesson");
+      document.getElementById("guide-back").focus();
+      // Shared modal trap: Shift+Tab from the first available control wraps.
+      const close = document.getElementById("guide-close");
+      close.focus();
+      close.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+      const focusable = [...dialog.querySelectorAll("button, summary")].filter(node => !node.disabled && !node.closest("[hidden]"));
+      equal(document.activeElement, focusable.at(-1));
+      overlay().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      assert(overlay().hidden, "Escape did not close guide");
+      equal(document.activeElement, document.querySelector('#calc-tool-intro [data-guide-open]'));
+      equal(JSON.stringify([...document.querySelectorAll("#calc-card input, #calc-card textarea, #calc-card select")].map((node) => [node.id, node.value, node.checked])), JSON.stringify(before));
+      equal(document.querySelector('#workspace-tabs [aria-selected="true"]').dataset.workspace, activeTool);
+      equal(state.network.length, network);
+    } finally {
+      document.getElementById("guide-close")?.click();
+    }
+  });
+
+  if (guidePreview) await test("guide feedback and finish actions stay usable in a narrow short dialog", () => {
+    const entry = document.getElementById("guide-open"); entry.click();
+    const dialog = document.getElementById("feature-guide-dialog");
+    // Exercise the real scroll container under phone-sized constraints;
+    // separate visual captures use the actual 320px mobile viewport.
+    dialog.style.width = "320px"; dialog.style.maxHeight = "480px";
+    try {
+      document.getElementById("guide-route-wallet").click();
+      // Step 1 stays short at phone size: at most about two and a half screens of the scroll area (it was over three).
+      const first = document.getElementById("guide-content");
+      assert(first.scrollHeight <= 2.5 * first.clientHeight, `step 1 runs ${first.scrollHeight}px in a ${first.clientHeight}px view`);
+      reachGuideQuiz();
+      document.getElementById("guide-check").open = true;
+      document.getElementById("guide-answer-1").scrollIntoView({ block: "center" });
+      document.getElementById("guide-answer-1").click();
+      const content = document.getElementById("guide-content");
+      const feedback = document.getElementById("guide-feedback").getBoundingClientRect();
+      const box = content.getBoundingClientRect();
+      assert(feedback.top >= box.top - 1 && feedback.bottom <= box.bottom + 1, "answer feedback is clipped");
+      equal(document.activeElement, document.getElementById("guide-feedback"));
+      document.getElementById("guide-next").click();
+      const [a, b] = Array.from(document.getElementById("guide-finish-actions").children, node => node.getBoundingClientRect());
+      const gap = b.top >= a.bottom ? b.top - a.bottom : b.left - a.right;
+      const rhythm = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--space-control"));
+      assert(gap >= rhythm - 1, "finish buttons touch");
+      const actions = document.getElementById("guide-finish-actions");
+      const below = actions.nextElementSibling.getBoundingClientRect().top - actions.getBoundingClientRect().bottom;
+      const component = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--space-component"));
+      assert(below >= component - 1, `finish actions touch the lesson list (${below}px)`);
+      assert(content.scrollWidth <= content.clientWidth, "narrow guide overflows horizontally");
+      document.getElementById("guide-finish-browse").open = true;
+      document.getElementById("guide-finish-inspect").click();
+      equal(document.getElementById("guide-step").dataset.guideStep, "inspect-worksheet");
+    } finally {
+      dialog.style.width = ""; dialog.style.maxHeight = "";
+      document.getElementById("guide-close")?.click();
+    }
+  });
+
+  if (guidePreview) await test("Guide opens only the explicitly selected available tool", () => {
+    const entry = document.getElementById("guide-open");
+    const initialWorkspace = document.querySelector('#workspace-tabs [aria-selected="true"]').dataset.workspace;
+    const initialPsbtTool = document.querySelector('#psbt-tool-tabs [aria-selected="true"]').dataset.psbtTool;
+    const cases = [["keys", "calc", null], ["inspect", "psbt", "inspector"], ["edit", "psbt", "editor"], ["nonce", "psbt", "nonce"]];
+    try {
+      for (const [lesson, workspace, subtool] of cases) {
+        entry.click(); document.getElementById(`guide-lesson-${lesson}`).click();
+        document.getElementById("guide-open-tool").click();
+        assert(document.getElementById("feature-guide-overlay").hidden, "tool action left guide open");
+        equal(document.querySelector('#workspace-tabs [aria-selected="true"]').dataset.workspace, workspace);
+        if (subtool) equal(document.querySelector('#psbt-tool-tabs [aria-selected="true"]').dataset.psbtTool, subtool);
+      }
+    } finally {
+      document.querySelector(`#psbt-tool-tabs [data-psbt-tool="${initialPsbtTool}"]`).click();
+      document.querySelector(`#workspace-tabs [data-workspace="${initialWorkspace}"]`).click();
+    }
+  });
+
+  if (guidePreview) await test("Guide opens and focuses BIP-85 after Seed XOR", () => {
+    const workspace = document.querySelector('#workspace-tabs [data-workspace="bip85"]');
+    const initialWorkspace = document.querySelector('#workspace-tabs [aria-selected="true"]');
+    const strip = document.getElementById("seedtools-tool-tabs");
+    assert(strip, "preview must expose the seed station strip");
+    const initialStation = strip.querySelector('[aria-selected="true"]');
+    const overlay = () => document.getElementById("feature-guide-overlay");
+    try {
+      workspace.click();
+      const seedXor = strip.querySelector('[data-seedtools-tool="seedxor"]');
+      seedXor.click();
+      equal(seedXor.getAttribute("aria-selected"), "true", "test must start on Seed XOR");
+      initialWorkspace.click();
+      document.getElementById("guide-open").click();
+      document.getElementById("guide-lesson-bip85").click();
+      document.getElementById("guide-open-tool").click();
+      assert(overlay().hidden, "tool action left guide open");
+      equal(workspace.getAttribute("aria-selected"), "true");
+      assert(!document.getElementById("bip85-card").hidden, "Guide did not open the BIP-85 card");
+      const station = strip.querySelector('[data-seedtools-tool="bip85"]');
+      equal(station.getAttribute("aria-selected"), "true");
+      equal(document.activeElement, station);
+    } finally {
+      if (overlay() && !overlay().hidden) document.getElementById("guide-close").click();
+      initialStation?.click();
+      initialWorkspace.click();
+    }
+  });
+
+  if (guidePreview) {
+    await test("offline Guide preview had no network connections or uncaught errors", () => {
+      equal(state.network.length, 0);
+      equal(JSON.stringify(state.uncaught), "[]");
+    });
+    report("guide-preview-results.txt");
+    return;
+  }
 
   if (new URLSearchParams(location.search).get("offline-test") === "1") {
     // This fresh file:// session exercises Edge independently of the hosted
@@ -1920,6 +2155,32 @@
       accept.getBoundingClientRect().top - text.getBoundingClientRect().bottom >= 24,
       "The confirmation button crowds the warning text",
     );
+  });
+
+  await test("the disclaimer keeps the proof controls in view when its warning scrolls", () => {
+    const first = document.getElementById("beta-disclaimer-step-1");
+    const card = document.getElementById("beta-disclaimer-step-2");
+    const text = document.getElementById("beta-disclaimer-confirm-text");
+    const warning = document.createElement("p");
+    const proofText = document.getElementById("beta-disclaimer-proof-text-0");
+    // Stand in for a long translation or enlarged browser text at this size.
+    warning.textContent = text.textContent.repeat(12);
+    text.append(warning);
+    first.hidden = true;
+    card.hidden = false;
+    proofText.hidden = false;
+    try {
+      assert(text.scrollHeight > text.clientHeight, "the long warning is not scrollable");
+      for (const id of ["beta-disclaimer-confirm-title", "beta-disclaimer-proof-label", "beta-disclaimer-proof", "beta-disclaimer-confirm"]) {
+        const rect = document.getElementById(id).getBoundingClientRect();
+        assert(rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight, id + " is clipped by the viewport");
+      }
+    } finally {
+      card.hidden = true;
+      first.hidden = false;
+      proofText.hidden = true;
+      warning.remove();
+    }
   });
 
   await test("tool tabs answer the arrow keys and name themselves in full", async () => {
