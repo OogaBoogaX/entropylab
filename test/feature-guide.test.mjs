@@ -12,7 +12,7 @@ import { createFeatureGuideSession, initFeatureGuide } from "../src/js/feature-g
 import { featureGuideLessons, featureGuideEntries, featureGuideStations } from "../src/js/feature-guide-content.js";
 import { collectSources } from "../scripts/i18n-sources.mjs";
 
-test("guide catalog accepts known lesson IDs and contextual workspace navigation", () => {
+test("guide catalog omits held-back workspace lessons", () => {
   const lessons = featureGuideLessons();
   assert.ok(lessons.length > 0);
   // The entry tuples contain lesson IDs; the session accepts workspace IDs.
@@ -21,7 +21,7 @@ test("guide catalog accepts known lesson IDs and contextual workspace navigation
   const session = createFeatureGuideSession(lessons, tools);
   session.choose("keys");
   assert.equal(session.view().tool, "calc", "an available lesson must retain its navigation");
-  for (const id of ["lightning", "missing-workspace"]) {
+  for (const id of ["lightning", "journal", "ln"]) {
     assert.equal(lessons.some(lesson => lesson.id === id || lesson.tool === id), false);
     session.choose(id);
     assert.equal(session.view().lessonId, null);
@@ -143,8 +143,8 @@ test("lazy dialog, deep links, close/resume, repeated completion and explicit na
   click('[data-guide-action="open-tool"]');
   assert.deepEqual(opened, ["calc"]);
   assert.equal(guide.isOpen(), false);
-  guide.open("journal", opener);
-  assert.ok(doc.querySelector('[data-guide-action="open-tool"]'), "journal has an Open-tool target");
+  guide.open("core", opener);
+  assert.ok(doc.querySelector('[data-guide-action="open-tool"]'), "core has an Open-tool target");
   guide.open("missing", opener);
   assert.ok(doc.querySelector('[data-guide-lesson="basics"]'));
 }));
@@ -174,18 +174,12 @@ const expectedLessonSteps = {
   inspect: 2,
   edit: 2,
   nonce: 2,
-  "ln-decode": 2,
-  "ln-node": 2,
   core: 2,
   bip85: 2,
   seedxor: 2,
   silent: 2,
   bip47: 2,
   vanity: 2,
-  journal: 2,
-  notes: 2,
-  "journal-keys": 2,
-  "journal-session": 2,
   ots: 2,
   slip39: 2,
   seedqr: 2,
@@ -195,7 +189,7 @@ const expectedLessonSteps = {
 test("catalog covers released workspaces with complete steps, unique IDs, and extracted translations", async () => {
   const lessons = featureGuideLessons();
   assert.deepEqual(lessons.map((item) => item.id).sort(), Object.keys(expectedLessonSteps).sort());
-  assert.deepEqual([...new Set(lessons.map((item) => item.tool).filter(Boolean))].sort(), ["bip85", "calc", "core", "journal", "ln", "msig", "psbt", "sp", "vanity", "verify"]);
+  assert.deepEqual([...new Set(lessons.map((item) => item.tool).filter(Boolean))].sort(), ["bip85", "calc", "core", "msig", "psbt", "sp", "vanity", "verify"]);
   const sources = await collectSources(fileURLToPath(new URL("..", import.meta.url)));
   const strings = [];
   const stepIds = [];
@@ -219,10 +213,6 @@ test("catalog covers released workspaces with complete steps, unique IDs, and ex
   assert.ok(strings.every((text) => typeof text === "string" && text.length > 0), "guide text must be non-empty");
   assert.ok(strings.every((text) => sources.has(text)), "guide content must be available to translation automation");
   assert.ok(featureGuideEntries.every(([, lesson]) => lessons.some((item) => item.id === lesson)));
-  const onChain = lessons.find((item) => item.id === "ln-node").steps.find((step) => step.id === "ln-node-onchain");
-  assert.ok(onChain);
-  assert.ok(onChain.limit.includes("Never start a second node"));
-  assert.ok(onChain.limit.includes("forfeit"));
 });
 // hodlApplyLocale() calls refresh() on every language change, so every guide
 // entry (Basics, the general Guide button and each Explain this tool button)
@@ -563,12 +553,12 @@ const expectedStationTabs = [
   ["calc", ["keys"]],
   ["msig", ["multisig"]],
   ["psbt", ["inspect", "edit", "nonce"]],
-  ["ln", ["ln-decode", "ln-node"]],
+  ["ln", [null, null]],
   ["core", ["core"]],
   ["bip85", ["bip85", "seedxor"]],
   ["sp", ["silent", "bip47"]],
   ["vanity", ["vanity"]],
-  ["journal", ["journal", "notes", "journal-keys", "journal-session"]],
+  ["journal", [null, null, null, null]],
   ["verify", ["ots", "slip39", "seedqr"]],
 ];
 
@@ -597,7 +587,7 @@ test("the station table drives every Basics tab and multi-station line", async (
 
 test("each station lesson offers its tool and navigates only on the explicit action", () => withPage(({ guide, doc, click, opened, opener }) => {
   const lessons = featureGuideLessons();
-  for (const id of expectedStationTabs.flatMap(([, stations]) => stations)) {
+  for (const id of expectedStationTabs.flatMap(([, stations]) => stations).filter(Boolean)) {
     const tool = lessons.find(lesson => lesson.id === id)?.tool;
     assert.ok(tool, `${id} has a workspace tool`);
     guide.open(id, opener);
@@ -640,8 +630,6 @@ test("existing and new Explain this tool entries open their own lessons", () => 
     ["nonce-tool-intro", "nonce"], ["bip85-tool-intro", "bip85"],
     ["sp-tool-intro", "silent"], ["vanity-tool-intro", "vanity"],
     ["seedxor-tool-intro", "seedxor"], ["core-tool-intro", "core"],
-    ["journal-tool-intro", "journal"], ["journal-notes-tool-intro", "notes"],
-    ["journal-keymanager-tool-intro", "journal-keys"], ["journal-state-tool-intro", "journal-session"],
   ];
   assert.deepEqual(featureGuideEntries, expected);
   const lessons = featureGuideLessons();
