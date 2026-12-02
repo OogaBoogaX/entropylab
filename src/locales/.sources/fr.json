@@ -2910,5 +2910,8 @@
   "Switch keyboard layout": "2dd001f0a4f74310236168935fd1f822944fb90fa07814e655296a07668f6aa0",
   "Space": "20eac5aae274985fd88629d19eddccbbec21dacd82a8c7a7dd99661f2135be02",
   "Enter": "dc8659db6d416dc32fcad510cc921af3c7eaf1176ddedfbe050ecf708fbac087",
-  "New here? Explore the basics or choose a feature lesson.": "26215ff54325d1dd41c6a117d42383c892139d9a41067391f313b82486da9837"
+  "New here? Explore the basics or choose a feature lesson.": "26215ff54325d1dd41c6a117d42383c892139d9a41067391f313b82486da9837",
+  "Keys: results and stations": "8000dcaceed3140bbfb95d695dbfeefe7b389e6d3b34e9e9dd9e7f6526d8be94",
+  "Recognize keys, check addresses, and edit station entries.": "e5c8c004b8154c7c5bb43acaad09ee83126f399d0f82a333ae3fd45950dffd57",
+  "Name each station tab to recognize it. Edit Input reloads its recipe. Derive New Key adds a tab; Update Existing Key replaces the source after successful derivation. Removing a tab removes that session entry.": "191351cf739c8b2275b1d17f004ce0d3831ffc2252fe15a99b1acc8e6b818ad7"
 }
