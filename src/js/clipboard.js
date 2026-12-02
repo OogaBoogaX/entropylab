@@ -103,8 +103,9 @@ const armLateClear = (host) => {
     write.then(async () => {
       if (lateClear !== token || !token.writes.has(write)) return;
       token.writes.delete(write);
-      // A refused late clear leaves ownership set so a later clear can retry.
-      if (await clearClipboardNow(host)) wroteClipboard = false;
+      // A refused or superseded late clear leaves ownership set so a later clear can retry.
+      const landedAtClear = writesLanded;
+      if (await clearClipboardNow(host) && writesLanded === landedAtClear) wroteClipboard = false;
     }, () => {
       token.writes.delete(write);
     }).catch(() => {});
@@ -201,8 +202,9 @@ export const clearClipboard = async ({ host = document.body } = {}) => {
   if (pendingAtDeadline) armLateClear(host);
   const firstCleared = firstClear ? await firstClear : false;
   if (!wroteClipboard && !pendingAtDeadline) return firstCleared;
+  const landedAtFinalClear = writesLanded;
   const cleared = await clearClipboardNow(host);
-  if (cleared) wroteClipboard = false;
+  if (cleared && writesLanded === landedAtFinalClear) wroteClipboard = false;
   // A pending write can still restore its text after this clear. The late
   // clear remains armed, but the session-ended screen must not claim success.
   return pendingAtDeadline ? false : cleared;

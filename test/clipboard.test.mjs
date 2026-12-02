@@ -539,6 +539,45 @@ test("End session re-clears a native write that lands after its deadline", async
   });
 });
 
+test("a clear that finishes after a write landed keeps the clipboard ours", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const module = await freshClipboard("clear-after-landed-write");
+  let releaseWrite, resolveFinalClear;
+  const write = new Promise((resolve) => { releaseWrite = resolve; });
+  const finalClear = new Promise((resolve) => { resolveFinalClear = resolve; });
+  const written = [];
+  let clears = 0;
+  const page = fakePage({ execResult: false, clipboard: { writeText: (text) => {
+    written.push(text);
+    if (text === PHRASE) return write;
+    clears += 1;
+    if (clears === 1) return finalClear;
+    if (clears === 2) return Promise.reject(new Error("NotAllowedError"));
+    return Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    const copying = module.copyText(PHRASE);
+    let result;
+    const clearing = module.clearClipboard().then((value) => { result = value; });
+    t.mock.timers.tick(2000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(result, undefined);
+    assert.equal(clears, 1, "the final clear was not submitted");
+    releaseWrite();
+    assert.equal(await copying, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(clears, 2, "the landed write did not attempt its late clear");
+    resolveFinalClear();
+    await clearing;
+    assert.equal(result, false, "a write pending at the deadline must not report a clear");
+    const beforeRetry = clears;
+    const retrying = module.clearClipboard();
+    assert.equal(clears, beforeRetry + 1, "a clear that finished after the write landed dropped ownership");
+    assert.equal(await retrying, true);
+    assert.deepEqual(written, [PHRASE, "", "", ""]);
+  });
+});
+
 test("End session refuses a fresh copy without disarming the late clear", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const module = await freshClipboard("fresh-after-deadline");
