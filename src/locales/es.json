@@ -1203,7 +1203,6 @@
   "A BIP-85 child is fixed by its parent and index. Copy the match instead of changing the child.": "Un hijo BIP-85 está fijado por su padre e índice. Copia la coincidencia en lugar de cambiar el hijo.",
   "Key {key} is no longer in Key Station, so there is nothing to update.": "La clave {key} ya no está en Key Station, por lo que no hay nada que actualizar.",
   "(none recorded)": "(ninguno registrado)",
-  "Deriving the updated key failed.": "Falló la derivación de la clave actualizada.",
   "Saved to key {key}: account {n} is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it.": "Guardado en la clave {key}: la cuenta {n} está ahora en la clave — su huella digital maestra y LifeHash cambiaron de {from} a {key}. Abre la pestaña Claves para revisarla y exportarla.",
   "Saved to key {key}: account {n} is now on the key. Open the Keys tab to review and export it.": "Guardado en la clave {key}: la cuenta {n} está ahora en la clave. Abre la pestaña Claves para revisarla y exportarla.",
   "Saved to key {key}: the new passphrase is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it.": "Guardado en la clave {key}: la nueva frase de contraseña está ahora en la clave — su huella digital maestra y LifeHash cambiaron de {from} a {key}. Abre la pestaña Claves para revisarla y exportarla.",
@@ -2984,5 +2983,16 @@
   "A clean result means the copy matches the seed you entered.": "Un resultado limpio significa que la copia coincide con la semilla que ingresaste.",
   "Store the copy as safely as the seed words.": "Almacena la copia tan segura como las palabras semilla.",
   "This station": "Esta estación",
-  "A BIP45 key's trailing path has an empty step (//). Remove the extra slash.": "La ruta final de una clave BIP45 tiene un paso vacío (//). Elimina la barra extra."
+  "A BIP45 key's trailing path has an empty step (//). Remove the extra slash.": "La ruta final de una clave BIP45 tiene un paso vacío (//). Elimina la barra extra.",
+  "Copy QR image": "Copiar imagen QR",
+  "Save PNG": "Guardar PNG",
+  "The QR image could not be copied. Use Save PNG instead.": "No se pudo copiar la imagen QR. Usa Guardar PNG en su lugar.",
+  "The PNG could not be saved. You can still scan the QR on screen.": "No se pudo guardar el PNG. Aún puedes escanear el QR en pantalla.",
+  "A BIP-85 child can't be updated. Write down this match's account number before you send funds here.": "Un hijo BIP-85 no se puede actualizar. Anota el número de cuenta de esta coincidencia antes de enviar fondos aquí.",
+  "A BIP-85 child can't be updated. Write down this match's passphrase before you send funds here.": "Un hijo BIP-85 no se puede actualizar. Anota la frase de contraseña de esta coincidencia antes de enviar fondos aquí.",
+  "Not saved yet. Write down this match's account number and use Update key before you send funds here.": "Aún no se ha guardado. Anota el número de cuenta de esta coincidencia y usa Actualizar clave antes de enviar fondos aquí.",
+  "Not saved yet. Write down this match's passphrase and use Update key before you send funds here.": "Aún no se ha guardado. Anota la frase de contraseña de esta coincidencia y usa Actualizar clave antes de enviar fondos aquí.",
+  "Match {n}": "Coincidencia {n}",
+  "The update to key {key} did not finish, so the match was not saved. Select Update key again.": "La actualización de la clave {key} no finalizó, por lo que la coincidencia no se guardó. Selecciona Actualizar clave de nuevo.",
+  "Address {n}": "Dirección {n}"
 }
