@@ -103,7 +103,7 @@ function hodlError(key, vars) {
 const hodlMaxPurpose = 2147483647;
 const hodlCoinTypeFromNetwork = (network) => network === 'mainnet' ? 0 : 1;
 ${loadFunction("hodlStripDescriptorChecksum")}
-function hodlParseExtendedKey(key) { return { key }; }
+function hodlParseExtendedKey(key) { return { xkey: key, depth: 0, node: { depth: 0 } }; }
 export { hodlFilterXpub, hodlNormalizeOriginPath, hodlParseKeyOrigin, hodlParseMultisigCosigner, hodlOriginPathIndexes, hodlOriginMatchesParsedKey, hodlMultisigPurposeIndex, hodlOriginScriptError, hodlMultisigAccountNumber, hodlSummarizeMultisigAccounts, hodlMultisigAccountWarning, hodlMultisigOriginScriptKind, hodlMultisigScriptEvidence, hodlSummarizeMultisigScriptKinds };`,
 );
 const {
@@ -412,7 +412,8 @@ function setHodlTestBareKeyDepth(depth) { hodlTestBareKeyDepth = depth; }
 function hodlParseMultisigCosigner(raw, spec) {
   let parts = hodlParseKeyOrigin(raw, spec == null ? undefined : spec === "bip45");
   if (parts.key.includes("/") || parts.key.includes("*")) throw new Error("Invalid extended key.");
-  return { origin: parts.origin, key: parts.key, derivationPath: parts.derivationPath, branch: parts.branch, branches: parts.branches, bareWildcard: parts.bareWildcard, node: { depth: parts.origin ? parts.origin.path.split("/").length : hodlTestBareKeyDepth } };
+  let depth = parts.origin ? parts.origin.path.split("/").length : hodlTestBareKeyDepth;
+  return { origin: parts.origin, xkey: parts.key, derivationPath: parts.derivationPath, branch: parts.branch, branches: parts.branches, bareWildcard: parts.bareWildcard, depth, node: { depth } };
 }
 export { hodlSyncMsigRowPathFromKey, hodlMsigRowValue, hodlMsigKeyParts, hodlMsigFieldParts, hodlMsigBranchWindowError, setHodlTestBranchWindow, setHodlTestBareKeyDepth, setHodlTestMsigRows, setHodlTestDescriptorExpressions };
 `;
@@ -1096,6 +1097,32 @@ test("a BIP45 to Custom switch moves the retained cosigner step into the path", 
   }
 });
 
+test("a BIP45 to Custom switch cannot complete a short origin with the cosigner step", () => {
+  setHodlTestMsigRows([]);
+  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBareKeyDepth(2);
+  setHodlTestSpecBareKeyDepth(2);
+  setHodlTestSpecRederivedKey("");
+  try {
+    const text = `${MSIG_SYNC_BARE}/0/<0;1>/*`;
+    const row = msigSyncRow(text);
+    row.fingerprint.value = "73c5da0a";
+    row.path.value = "45h";
+    row.spec.value = "bip45";
+    row.dataset.msigAppliedSpec = "bip45";
+    assert.throws(() => hodlMsigRowValue(row, true), /needs at least 2 path steps/);
+    row.spec.value = "custom";
+    setHodlTestSpecPath("");
+    hodlApplyMsigRowSpec(row);
+    assert.equal(row.key.value, text, "a short origin is not completed with a public child step");
+    assert.equal(row.path.value, "45h", "the refused path is left alone");
+    assert.throws(() => hodlMsigRowValue(row, true));
+  } finally {
+    setHodlTestSyncBareKeyDepth(4);
+    setHodlTestSpecBareKeyDepth(4);
+  }
+});
+
 test("a non-strict row read carries the origin when BIP45 refuses a pasted tail", () => {
   setHodlTestMsigRows([]);
   setHodlTestSyncBranchWindow(0, 2);
@@ -1115,6 +1142,29 @@ test("a non-strict row read carries the origin when BIP45 refuses a pasted tail"
     assert.equal(rebuilt.fingerprint.value, "63969fb2");
     assert.equal(rebuilt.path.value, "87h/0h/0h");
     assert.equal(rebuilt.key.value, `${MSIG_SYNC_BARE}/<0;1>/*`);
+  } finally {
+    setHodlTestSyncBareKeyDepth(4);
+  }
+});
+
+test("a non-strict rebuild does not promote fixed steps into an origin", () => {
+  setHodlTestMsigRows([]);
+  setHodlTestSyncBranchWindow(0, 1);
+  setHodlTestSyncBareKeyDepth(3);
+  try {
+    const raw = `${MSIG_SYNC_BARE}/7/0/*`;
+    const row = msigSyncRow(raw);
+    row.fingerprint.value = "73c5da0a";
+    row.path.value = "48h/0h/0h";
+    row.spec.value = "custom";
+    assert.throws(() => hodlMsigRowValue(row, true), /An extended key without an origin cannot include fixed steps/);
+    const captured = hodlMsigRowValue(row, false);
+    assert.equal(captured, raw, "a refused row is captured without a synthetic origin");
+    const rebuilt = msigSyncRow(captured);
+    rebuilt.spec.value = "custom";
+    hodlSyncMsigRowPathFromKey(rebuilt);
+    assert.equal(rebuilt.key.value, raw, "the rebuild keeps the fixed steps in the key text");
+    assert.throws(() => hodlMsigRowValue(rebuilt, true), /An extended key without an origin cannot include fixed steps/);
   } finally {
     setHodlTestSyncBareKeyDepth(4);
   }

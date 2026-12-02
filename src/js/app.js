@@ -9932,7 +9932,7 @@ function hodlMsigRowValue(row, strict = false) {
         full = hodlParseCustomDerivationPath(row.querySelector(".msig-full-path")?.value || ""),
         parts = hodlMsigKeyParts(raw, false),
         parsed = hodlParseMultisigCosigner(parts.key);
-      if (!parts.origin && /^[0-9a-f]{8}$/.test(fingerprint) && fingerprint !== "00000000" && full.components.length === parsed.node.depth) {
+      if (!parts.origin && parts.derivationPath === "" && /^[0-9a-f]{8}$/.test(fingerprint) && fingerprint !== "00000000" && full.components.length === parsed.node.depth) {
         let originComponents = full.components.slice(0, parsed.node.depth);
         return `[${fingerprint}/${originComponents.map((component) => hodlOriginPathComponent(component.index, component.hardened)).join("/")}]${raw}`;
       }
@@ -11175,11 +11175,12 @@ function hodlApplyMsigRowSpec(row, sourceSpec) {
   // touch the path field: a BIP45 tail carries a cosigner step the
   // destination spec may not expect (#1518 r12).
   let source = sourceSpec === undefined ? row.dataset.msigAppliedSpec || null : sourceSpec;
-  let parsed = null, tail = "", fixedSteps = false, retainedCosignerStep = null;
+  let parsed = null, tail = "", fixedSteps = false, retainedCosignerStep = null, sourceKey = "";
   try {
     if (ta.value.trim()) {
       let { parts, bip45 } = hodlMsigFieldParts(row, ta.value, source);
       retainedCosignerStep = parts.msigCosignerStep;
+      sourceKey = parts.key;
       // Fixed steps typed after a key without an origin have no field of
       // their own; the validator refuses them, so a spec switch must not
       // re-derive or rewrite the key text and drop them (#1518 r13).
@@ -11205,9 +11206,9 @@ function hodlApplyMsigRowSpec(row, sourceSpec) {
     // source BIP45 parse retained into the path and keep only the branch.
     try {
       let components = hodlParseCustomDerivationPath(pathInput.value).components, step = `/${retainedCosignerStep}`;
-      if (components.length && tail.startsWith(step)) {
+      if (components.length >= parsed.node.depth && tail.startsWith(step)) {
         pathInput.value += step;
-        ta.value = parsed.key + tail.slice(step.length);
+        ta.value = sourceKey + tail.slice(step.length);
         hodlApplyMsigRowPath(row);
       }
     } catch {

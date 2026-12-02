@@ -128,6 +128,19 @@ test("a manually appended BIP45 child path is not mistaken for descriptor decora
   assert.equal(hodlHex.encode(hodlMsigDerivedNode(parsed).publicKey), hodlHex.encode(bip45Node.derive("m/5").publicKey));
 });
 
+test("BIP45 public steps compose independently with cosigner, branch and index", () => {
+  const publicStep = hodlParseMultisigCosigner(`${BIP45_EXPORT}/0/0/20/*`);
+  assert.equal(
+    hodlHex.encode(hodlMsigDerivedNode(publicStep).derive("m/0/20/0").publicKey),
+    hodlHex.encode(bip45Node.derive("m/0/0/20/0").publicKey),
+  );
+  const deeper = hodlParseMultisigCosigner(`${BIP45_EXPORT}/7/0/1/*`);
+  assert.equal(
+    hodlHex.encode(hodlMsigDerivedNode(deeper).derive("m/0/1/0").publicKey),
+    hodlHex.encode(bip45Node.derive("m/7/0/1/0").publicKey),
+  );
+});
+
 // Red-team sweep of 0eed735: the co-signer field dropped ANY first step after
 // a BIP45 origin, so /3/0/*, Copay's /2147483647/0/* and /0h/0/* all derived
 // cosigner 0's addresses while the field showed the key as valid. The import
