@@ -198,7 +198,8 @@ function randomDecoration(bip45 = false) {
   // branch; the co-signer field refuses any other BIP45 shape (#1460).
   let out = (bip45 ? "/0" : "") + (nextByte() % 2 === 0 ? `/${nextInt(4)}` : `/<${nextInt(3)};${nextInt(3) + 1}>`);
   out += "/*";
-  if (nextByte() % 3 === 0) out += "/";
+  // A BIP45 wildcard with a trailing slash is refused by the co-signer field.
+  if (nextByte() % 3 === 0 && !bip45) out += "/";
   return out;
 }
 

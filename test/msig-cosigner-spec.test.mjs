@@ -76,6 +76,9 @@ test("a pasted origin pre-selects the spec its purpose names, where that spec se
   assert.equal(hodlMsigSpecFromOrigin({ path: "87h/1h/0h" }, "p2wsh"), "bip87");
   assert.equal(hodlMsigSpecFromOrigin({ path: "87h/0h/0h" }, "p2tr"), "bip87");
   assert.equal(hodlMsigSpecFromOrigin({ path: "45h" }, "p2sh"), "bip45");
+  // Only m/45' itself is BIP45; a key below it is Custom.
+  assert.equal(hodlMsigSpecFromOrigin({ path: "45h/0" }, "p2sh"), "custom");
+  assert.equal(hodlMsigSpecFromOrigin({ path: "45/2" }, "p2sh"), "custom");
   assert.equal(hodlMsigSpecFromOrigin({ path: "84h/0h/0h" }, "p2wsh"), "bip84");
   assert.equal(hodlMsigSpecFromOrigin({ path: "86h/0h/0h" }, "p2tr"), "bip86");
   // A purpose no spec uses is Custom.
@@ -91,6 +94,9 @@ test("a known spec's key on the wrong script type pre-selects nothing and is nam
     ["49h/0h/0h", "p2wsh"], // BIP49 belongs to Nested SegWit
     ["86h/0h/0h", "p2wsh"], // BIP86 belongs to Taproot
     ["45h", "p2wsh"], // BIP45 belongs to Legacy
+    ["45h/0", "p2wsh"], // A key below m/45' is still a foreign BIP45 export
+    ["45h/0", "p2sh-p2wsh"],
+    ["45h/0", "p2tr"],
     ["48h/0h/0h/2h", "p2tr"], // BIP48 belongs to the SegWit types
     ["48h/0h/0h/2h", "p2sh"],
   ]) {

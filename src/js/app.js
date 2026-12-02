@@ -9115,7 +9115,7 @@ function hodlParseKeyOrigin(raw, cosignerStep) {
   let input = String(raw ?? "").trim();
   let match = input.match(/^\[([0-9a-fA-F]{8})\/([0-9A-Za-z/']+)\](.+)$/);
   if (!match) return { origin: null, key: input };
-  let fingerprint = match[1].toLowerCase(), path = hodlNormalizeOriginPath(match[2]), rest = String(match[3] || "").trim().replace(/\/+$/, "");
+  let fingerprint = match[1].toLowerCase(), path = hodlNormalizeOriginPath(match[2]), rawRest = String(match[3] || "").trim(), rest = rawRest.replace(/\/+$/, "");
   // The extended key carries no "/", so the first slash splits the key from
   // a trailing descriptor key-expression path. The path is honored in full:
   // the co-signer's public keys derive through it, so one account key can
@@ -9125,7 +9125,8 @@ function hodlParseKeyOrigin(raw, cosignerStep) {
   // marker itself: a sole numeric step ahead of the wildcard (/0/*), the
   // multipath form (/<0;1>/*), and the BIP45 cosigner step.
   let slash = rest.indexOf("/"), key = slash < 0 ? rest : rest.slice(0, slash);
-  let tokens = slash < 0 ? [] : rest.slice(slash + 1).split("/").filter((token) => token !== "");
+  let rawTail = slash < 0 ? "" : rest.slice(slash);
+  let tokens = slash < 0 ? [] : rawTail.slice(1).split("/").filter((token) => token !== "");
   for (let token of tokens) {
     if (!/^(?:\*|<\d+(?:;\d+)*>|\d+[hH']?)$/.test(token)) throw hodlError("Trailing path steps must be numbers, a wildcard *, or a multipath step like <0;1>.");
   }
@@ -9141,16 +9142,20 @@ function hodlParseKeyOrigin(raw, cosignerStep) {
   // out-of-range one was dropped as the branch marker instead of refused
   // (#1460 gate, Gemini).
   if (tokens.some((token) => (token.match(/\d+/g) || []).some((digits) => Number(digits) > 2147483647))) throw hodlError("A derivation path index after the extended key is out of range (0 to 2,147,483,647).");
-  // A BIP45 key derives as key/cosigner/branch/*, and the BIP45 compose always
-  // re-adds cosigner 0 (key/0/<branch>/*). So the descriptor's shape must be
-  // exactly plain 0, then the branch. Dropping any first step derived cosigner
-  // 0's addresses for /3/0/*, Copay's /2147483647/0/* or /0h/0/*, a different
-  // wallet, while the import panel already refused those shapes and a bare
-  // /0/* (issue #389; red-team sweep of 0eed735). A manually appended child
-  // path has no wildcard and is honored in full.
-  if (hadWildcard && (cosignerStep === true || (cosignerStep === undefined && /^45h?$/.test(path.split("/")[0] || "")))) {
-    if (tokens.length !== 2 || !/^\d+$/.test(tokens[0]) || Number(tokens[0]) !== 0) throw hodlError("A BIP45 key must have plain cosigner step 0 before its branch, like /0/0/* or /0/<0;1>/*. This tool derives only cosigner 0; another cosigner step would derive a different wallet.");
-    tokens.shift();
+  // A BIP45 key derives as key/<public>/cosigner/branch/*, and the BIP45
+  // compose always re-adds cosigner 0 (key/<public>/0/<branch>/*). Require
+  // plain cosigner 0 immediately before the branch and remove only that step,
+  // leaving any public steps ahead of it in the path, as the importer does.
+  // A hardened or non-zero cosigner step (/3/0/*, Copay's /2147483647/0/* or
+  // /0h/0/*) names a different wallet, and a bare /0/* has no cosigner step;
+  // the import panel refuses those shapes too (issue #389; red-team sweep of
+  // 0eed735). A manually appended child path has no wildcard and is honored
+  // in full.
+  if (hadWildcard && (cosignerStep === true || (cosignerStep === undefined && /^45h?$/.test(path)))) {
+    if (rawRest.includes("//") || rawRest.endsWith("/")) throw hodlError("A BIP45 key's trailing path has an empty step (//). Remove the extra slash.");
+    let cosignerAt = tokens.length - 2;
+    if (cosignerAt < 0 || !/^\d+$/.test(tokens[cosignerAt]) || tokens[cosignerAt] !== "0") throw hodlError("A BIP45 key must have plain cosigner step 0 before its branch, like /0/0/* or /0/<0;1>/*. This tool derives only cosigner 0; another cosigner step would derive a different wallet.");
+    tokens.splice(cosignerAt, 1);
   }
   if (tokens.filter((token) => token.startsWith("<")).length > 1) throw hodlError("Only one multipath step like <0;1> is supported in a trailing path.");
   let multipathAt = tokens.findIndex((token) => token.startsWith("<"));
@@ -9269,6 +9274,7 @@ function hodlMsigSpecFromOrigin(origin, kind) {
   // type pre-selects nothing (null), so the card keeps its spec and refuses
   // the key with the reason — a wrong export is never silently Custom.
   let purpose = hodlMsigOriginPurpose(origin);
+  if (purpose === 45 && hodlMsigSpecsFor(kind).some((spec) => spec.id === "bip45") && !/^45h?$/.test(hodlNormalizeOriginPath(origin?.path))) return "custom";
   let served = hodlMsigSpecsFor(kind).find((spec) => spec.purpose != null && spec.purpose === purpose);
   if (served) return served.id;
   return hodlMsigSpecs.some((spec) => spec.purpose != null && spec.purpose === purpose) ? null : "custom";
@@ -9442,12 +9448,19 @@ function hodlDescriptorKeyExpressions(raw) {
   let text = hodlStripDescriptorChecksum(String(raw ?? "").trim());
   if (!text.includes("(")) return null;
   let pattern = /(\[[0-9a-fA-F]{8}\/[0-9A-Za-z/'hH]+\])?((?:[xyztuv]pub|[YZUV]pub)[1-9A-HJ-NP-Za-km-z]{20,})(?:\/(?:<\d+(?:;\d+)*>|\d+))*(?:\/\*(?:<\d+(?:;\d+)>)?)?/g, expressions = [];
-  for (let match of text.matchAll(pattern)) expressions.push({ origin: match[1] || null, key: match[2], expression: match[0] });
+  for (let match of text.matchAll(pattern)) {
+    let end = match.index + match[0].length, start = match.index;
+    while (start > 0 && (text[start - 1] === " " || text[start - 1] === "\t")) start--;
+    while (end < text.length && (text[end] === " " || text[end] === "\t")) end++;
+    let startsAtBoundary = start === 0 || text[start - 1] === "(" || text[start - 1] === ",";
+    expressions.push({ origin: match[1] || null, key: match[2], expression: match[0], complete: startsAtBoundary && (end === text.length || text[end] === ")" || text[end] === ",") });
+  }
   return expressions;
 }
 function hodlParseMultisigCosigner(raw, spec) {
   let text = String(raw ?? "").trim(), expressions = hodlDescriptorKeyExpressions(text);
   if (expressions) {
+    if (expressions.some((expression) => expression.complete === false)) throw new Error("Part of this descriptor's key expression could not be read. Paste the key as the co-signer exported it, for example [fingerprint/48h/0h/0h/2h]Zpub….");
     if (!expressions.length) throw new Error("This descriptor does not contain an extended public key. Paste the co-signer's extended public key, for example [fingerprint/48h/0h/0h/2h]Zpub….");
     if (expressions.length > 1) throw new Error(`This descriptor lists ${expressions.length} co-signer keys. Paste one key per co-signer field so the signing order stays explicit.`);
     // With an origin the whole expression goes through, its trailing path
@@ -9536,7 +9549,7 @@ function hodlMsigDescriptorKeyText(expr, index) {
   // as key/0/<branch>/*. So the cosigner step is required, not optional —
   // treating a bare /0/* as branch 0 accepted sh(sortedmulti(2,A/0/*,B/0/0/*))
   // and rebuilt A as A/0/0/*, a different wallet (issue #389).
-  if (/^45h?$/.test(parsed.origin?.path.split("/")[0] || "")) {
+  if (/^45h?$/.test(parsed.origin?.path || "")) {
     if (tail.length < 2 || tail[tail.length - 2] !== "0") throw new Error(label + "the descriptor derives this BIP45 key through /" + steps.join("/") + ", which the form cannot reproduce: it derives BIP45 keys through co-signer index 0 and then the receive and change branches (/0/0/*, /0/1/*, or /0/<0;1>/*). Importing it would change the wallet.");
     tail = [...tail.slice(0, -2), tail[tail.length - 1]];
   }
@@ -9872,18 +9885,20 @@ function hodlMsigFieldParts(row, text, specId = row?.dataset?.msigAppliedSpec ||
   let bip45;
   if (specId != null) bip45 = specId === "bip45";
   else {
-    let first = null;
+    let first = null, singleStep = false;
     try {
-      first = hodlParseCustomDerivationPath(row?.querySelector(".msig-full-path")?.value || "").components[0];
+      let components = hodlParseCustomDerivationPath(row?.querySelector(".msig-full-path")?.value || "").components;
+      first = components[0];
+      singleStep = components.length === 1;
     } catch {
     }
-    bip45 = Number(first?.index) === 45;
+    bip45 = singleStep && Number(first?.index) === 45;
   }
   let cosignerStep = specId == null ? undefined : specId === "bip45";
   let originParts = hodlMsigKeyParts(text, bip45, cosignerStep);
   if (originParts.origin) {
-    let originFirst = originParts.origin.path.split("/")[0] || "";
-    return { parts: originParts, bip45: specId == null ? /^45h?$/.test(originFirst) : bip45 };
+    let originPath = hodlNormalizeOriginPath(originParts.origin.path);
+    return { parts: originParts, bip45: specId == null ? /^45h?$/.test(originPath) : bip45 };
   }
   let parts = hodlMsigKeyParts(text, bip45, cosignerStep);
   // A spec switch parses under the source spec while the select already
@@ -9944,6 +9959,24 @@ function hodlMsigRowValue(row, strict = false) {
     return `[${fingerprint}/${originComponents.map((component) => hodlOriginPathComponent(component.index, component.hardened)).join("/")}]${parts.key}${!parts.bareWildcard && children.length ? "/" + children.map((component) => component.index).join("/") : ""}${tail}`;
   } catch (error) {
     if (strict) throw error;
+    // A rebuild must not lose the origin fields merely because the current
+    // spec refuses the retained tail. Strict validation still refuses it.
+    try {
+      let fingerprint = row.querySelector(".msig-master-fingerprint")?.value.trim().toLowerCase() || "",
+        full = hodlParseCustomDerivationPath(row.querySelector(".msig-full-path")?.value || ""),
+        parts = hodlMsigKeyParts(raw, false),
+        parsed = hodlParseMultisigCosigner(parts.key);
+      if (!parts.origin && parts.derivationPath === "" && !parts.bareWildcard && raw.startsWith(parts.key) && /^[0-9a-f]{8}$/.test(fingerprint) && fingerprint !== "00000000" && full.components.length >= parsed.node.depth) {
+        let originComponents = full.components.slice(0, parsed.node.depth),
+          origin = `[${fingerprint}/${originComponents.map((component) => hodlOriginPathComponent(component.index, component.hardened)).join("/")}]`;
+        if (full.components.length === parsed.node.depth) return `${origin}${raw}`;
+        let children = full.components.slice(parsed.node.depth);
+        if (!children.some((component) => component.hardened)) {
+          return `${origin}${parts.key}/${children.map((component) => component.index).join("/")}${raw.slice(parts.key.length)}`;
+        }
+      }
+    } catch {
+    }
     return raw;
   }
 }
@@ -11175,17 +11208,22 @@ function hodlApplyMsigRowSpec(row, sourceSpec) {
   // A spec change moves an empty card, or a session key it can re-derive, to
   // the spec's path. A pasted key keeps the origin it was exported at — a
   // spec never rewrites what a key claims — and is checked against the spec.
+  // By design, a session key re-derives at the destination spec's standard
+  // path and the path field shows it: BIP45 -> Custom -> BIP45 on a session
+  // key pasted as [73c5da0a/45h]X/5/0/<0;1>/* ends at m/45'/0/<0;1>/*, not
+  // m/45'/5/0/<0;1>/*. A pasted key the tool cannot re-derive is never moved.
   let ta = row?.querySelector("textarea"), pathInput = row?.querySelector(".msig-full-path");
   if (!ta || !pathInput) return;
   // Read the retained tail under the SOURCE spec before the spec sync can
   // touch the path field: a BIP45 tail carries a cosigner step the
   // destination spec may not expect (#1518 r12).
   let source = sourceSpec === undefined ? row.dataset.msigAppliedSpec || null : sourceSpec;
-  let parsed = null, tail = "", fixedSteps = false, retainedCosignerStep = null;
+  let parsed = null, tail = "", fixedSteps = false, retainedCosignerStep = null, sourceKey = "";
   try {
     if (ta.value.trim()) {
       let { parts, bip45 } = hodlMsigFieldParts(row, ta.value, source);
       retainedCosignerStep = parts.msigCosignerStep;
+      sourceKey = parts.key;
       // Fixed steps typed after a key without an origin have no field of
       // their own; the validator refuses them, so a spec switch must not
       // re-derive or rewrite the key text and drop them (#1518 r13).
@@ -11206,7 +11244,19 @@ function hodlApplyMsigRowSpec(row, sourceSpec) {
   } catch {
   }
   let next = hodlMsigRowSpecPath(row);
-  if (next && next !== pathInput.value) {
+  if (!next && parsed && !parsed.origin && !fixedSteps && retainedCosignerStep != null && tail) {
+    // Custom has no spec path to apply below: move the cosigner step the
+    // source BIP45 parse retained into the path and keep only the branch.
+    try {
+      let components = hodlParseCustomDerivationPath(pathInput.value).components, step = `/${retainedCosignerStep}`;
+      if (components.length >= parsed.node.depth && tail.startsWith(step)) {
+        pathInput.value += step;
+        ta.value = sourceKey + tail.slice(step.length);
+        hodlApplyMsigRowPath(row);
+      }
+    } catch {
+    }
+  } else if (next && next !== pathInput.value) {
     let rederived = "";
     if (parsed && !fixedSteps) {
       let components = hodlParseCustomDerivationPath(next).components;
@@ -11221,6 +11271,19 @@ function hodlApplyMsigRowSpec(row, sourceSpec) {
     if (!fixedSteps && ((!parsed && !originSynced) || rederived)) {
       pathInput.value = next;
       hodlApplyMsigRowPath(row);
+    }
+    if (hodlMsigRowSpec(row) === "bip45" && parsed && !fixedSteps && !originSynced && !rederived) {
+      // Coming back to BIP45, a pasted BIP45 key's cosigner step returns
+      // from the path field to the key text; the wallet is unchanged.
+      try {
+        let value = hodlMsigRowValue(row, false);
+        let { parts } = hodlMsigFieldParts(row, value, "bip45");
+        if (parts.origin && /^45h?$/.test(hodlNormalizeOriginPath(parts.origin.path))) {
+          ta.value = value;
+          hodlSyncMsigRowPathFromKey(row);
+        }
+      } catch {
+      }
     }
   }
   hodlRenderMsigPathComponents(row);
@@ -11247,6 +11310,7 @@ function hodlMsigFullPath(parsed) {
 function hodlMsigKeyParts(value, bip45 = false, cosignerStep) {
   let text = String(value ?? "").trim(), expressions = hodlDescriptorKeyExpressions(text);
   if (expressions) {
+    if (expressions.some((expression) => expression.complete === false)) throw new Error("Part of this descriptor's key expression could not be read. Paste the key as the co-signer exported it, for example [fingerprint/48h/0h/0h/2h]Zpub….");
     if (!expressions.length) throw new Error("This descriptor does not contain an extended public key. Paste the co-signer's extended public key, for example [fingerprint/48h/0h/0h/2h]Zpub….");
     if (expressions.length > 1) throw new Error(`This descriptor lists ${expressions.length} co-signer keys. Paste one key per co-signer field so the signing order stays explicit.`);
     text = expressions[0].expression;

@@ -128,6 +128,57 @@ test("a manually appended BIP45 child path is not mistaken for descriptor decora
   assert.equal(hodlHex.encode(hodlMsigDerivedNode(parsed).publicKey), hodlHex.encode(bip45Node.derive("m/5").publicKey));
 });
 
+test("BIP45 public steps compose independently with cosigner, branch and index", () => {
+  const publicStep = hodlParseMultisigCosigner(`${BIP45_EXPORT}/0/0/20/*`);
+  assert.equal(
+    hodlHex.encode(hodlMsigDerivedNode(publicStep).derive("m/0/20/0").publicKey),
+    hodlHex.encode(bip45Node.derive("m/0/0/20/0").publicKey),
+  );
+  const deeper = hodlParseMultisigCosigner(`${BIP45_EXPORT}/7/0/1/*`);
+  assert.equal(
+    hodlHex.encode(hodlMsigDerivedNode(deeper).derive("m/0/1/0").publicKey),
+    hodlHex.encode(bip45Node.derive("m/7/0/1/0").publicKey),
+  );
+});
+
+test("BIP45 auto-detection requires a depth-1 purpose origin", () => {
+  const cosignerNode = HDKey.fromMasterSeed(seed).derive("m/45'/2");
+  const parsed = hodlParseMultisigCosigner(`[73c5da0a/45h/2]${cosignerNode.publicExtendedKey}/7/0/1/*`);
+  assert.equal(parsed.derivationPath, "7/0");
+  assert.equal(parsed.branch, 1);
+  assert.equal(
+    hodlHex.encode(hodlMsigDerivedNode(parsed).publicKey),
+    hodlHex.encode(cosignerNode.derive("m/7/0").publicKey),
+  );
+  const purpose = hodlParseKeyOrigin(`${BIP45_EXPORT}/0/0/*`);
+  assert.equal(purpose.derivationPath, "");
+  assert.equal(purpose.branch, 0);
+});
+
+test("a depth-2 45h origin accepts a Custom multipath export", () => {
+  const sessionNode = HDKey.fromMasterSeed(seed).derive("m/45'/0");
+  const parsed = hodlParseMultisigCosigner(`[73c5da0a/45h/0]${sessionNode.publicExtendedKey}/<0;1>/*`);
+  assert.equal(parsed.derivationPath, "");
+  assert.deepEqual(parsed.branches, [0, 1]);
+});
+
+test("a descriptor key expression refuses an origin prefix that was not read", () => {
+  for (const text of [
+    `wsh([4ba43603/48h/0h/9h/2h ]${node.publicExtendedKey}/<0;1>/*)`,
+    `sh(wpkh([4ba4360/45h]${bip45Node.publicExtendedKey}/0/0/*))`,
+  ]) {
+    assert.throws(
+      () => hodlParseMultisigCosigner(text),
+      /Part of this descriptor's key expression could not be read\./,
+      text,
+    );
+  }
+  const parsed = hodlParseMultisigCosigner(`wsh([73c5da0a/48h/0h/0h/2h]${node.publicExtendedKey}/<0;1>/*)`);
+  assert.equal(parsed.origin.fingerprint, "73c5da0a");
+  assert.equal(parsed.origin.path, "48h/0h/0h/2h");
+  assert.deepEqual(parsed.branches, [0, 1]);
+});
+
 // Red-team sweep of 0eed735: the co-signer field dropped ANY first step after
 // a BIP45 origin, so /3/0/*, Copay's /2147483647/0/* and /0h/0/* all derived
 // cosigner 0's addresses while the field showed the key as valid. The import
@@ -135,9 +186,26 @@ test("a manually appended BIP45 child path is not mistaken for descriptor decora
 test("a BIP45 key in the field keeps only plain cosigner 0 ahead of its branch", () => {
   assert.equal(hodlParseMultisigCosigner(`${BIP45_EXPORT}/0/0/*`).derivationPath, "");
   assert.equal(hodlParseMultisigCosigner(`${BIP45_EXPORT}/0/<0;1>/*`).derivationPath, "");
-  for (const tail of ["/3/0/*", "/2147483647/0/*", "/0h/0/*", "/0/*", "/0/0/20/*", "/1/<0;1>/*"]) {
+  // A step ahead of cosigner 0 is a public child step (the importer agrees).
+  const publicStep = hodlParseMultisigCosigner(`${BIP45_EXPORT}/0/0/20/*`);
+  assert.equal(publicStep.derivationPath, "0");
+  assert.equal(publicStep.branch, 20);
+  for (const tail of ["/3/0/*", "/2147483647/0/*", "/0h/0/*", "/0/*", "/0/3/1/*", "/7/00/0/*", "/1/<0;1>/*"]) {
     assert.throws(() => hodlParseMultisigCosigner(`${BIP45_EXPORT}${tail}`), /must have plain cosigner step 0 before its branch/, tail);
   }
+});
+
+test("a BIP45 wildcard tail refuses an empty step without rejecting public steps", () => {
+  for (const tail of ["/7//0/0/*", "//0/0/*", "/0/0/*//", "/7/0/0/*/"]) {
+    assert.throws(
+      () => hodlParseMultisigCosigner(`${BIP45_EXPORT}${tail}`),
+      /empty step \(\/\/\)/,
+      tail,
+    );
+  }
+  const publicStep = hodlParseMultisigCosigner(`${BIP45_EXPORT}/7/0/0/*`);
+  assert.equal(publicStep.derivationPath, "7");
+  assert.equal(publicStep.branch, 0);
 });
 
 test("a sole hardened step before the wildcard is refused, not dropped as the branch", () => {
