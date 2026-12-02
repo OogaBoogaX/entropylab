@@ -7346,13 +7346,10 @@
     assert(document.querySelector("#msig-out .account-result-card"), "Arrived-spec multisig derivation did not produce a result card");
   };
   const firstMsigArrivedSpecAddress = () => {
-    const card = document.querySelector("#msig-out .account-result-card");
-    assert(card, "multisig result card is missing");
-    const address = card.querySelector("[data-address]");
-    if (address) return address.dataset.address || address.textContent.trim();
-    const match = card.textContent.match(/\b3[a-km-zA-HJ-NP-Z1-9]{25,34}\b/);
-    assert(match, "the first P2SH receive address is missing from the result");
-    return match[0];
+    const button = document.querySelector('#msig-out [data-address-table="msig-receive"] [data-address-qr]');
+    const address = button ? button.parentElement.querySelector("[data-public-value]").textContent : "";
+    assert(address, "the first P2SH receive address is missing from the result");
+    return address;
   };
   const assertMsigArrivedSpecBip48Row = async () => {
     const row = document.querySelector("#msig-keys .msig-key-row");
