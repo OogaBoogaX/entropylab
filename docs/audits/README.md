@@ -8,7 +8,11 @@ report or draft security advisory until the responsible maintainer approves
 disclosure. Follow
 [private review and publication](../../SECURITY.md#private-review-and-publication).
 Lows and hardening confined to unreleased code stay in ordinary public PRs.
-A public branch or draft PR is not a private place to stage a report.
+A defect that exists only in a pull request's own unmerged changes is ordinary
+review feedback: say it on that pull request. If the same defect also exists
+on rock, the preview site, or any release, or you are unsure whether it does,
+treat it as an unpublished finding. A public branch or draft PR is not a
+private place to stage a report.
 
 After review and coordinated disclosure, file each cleared report as
 `YYYY-MM-DD-<auditor-or-scope>.md`. Identify any partial publication explicitly

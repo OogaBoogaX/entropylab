@@ -200,8 +200,12 @@ for UI testing only and must never receive funds. The loader and its
   [private review and publication](SECURITY.md#private-review-and-publication)
   before opening a public fix PR or adding a report to `docs/audits/`.
   Lows and hardening confined to unreleased code stay in ordinary public PRs.
-  Public branches, draft PRs, comments, CI logs, and artifacts can disclose
-  the issue too. Existing public audit records remain available.
+  A defect that exists only in a pull request's own unmerged changes is
+  ordinary review feedback: say it on that pull request. If the same defect
+  also exists on rock, the preview site, or any release, or you are unsure
+  whether it does, treat it as an unpublished finding. Public branches, draft
+  PRs, comments, CI logs, and artifacts can disclose the issue too. Existing
+  public audit records remain available.
 - **License:** public domain ([LICENSE](LICENSE)). By opening a pull request
   you confirm your contribution can be public domain; if not, open an issue
   instead. Exceptions: `src/js/lifehash.js` is an adaptation of the LifeHash

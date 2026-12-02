@@ -519,11 +519,15 @@ A maintainer will acknowledge the report and coordinate its review.
    reproduction and supporting red-team notes, in a private report or draft
    security advisory while assessing validity, impact, and severity and until
    the responsible maintainer approves disclosure. Lows and hardening
-   confined to unreleased code stay in ordinary public PRs. The owner or
-   responsible maintainer coordinates the response and invites only the
-   people needed to investigate, implement, or independently review the fix.
-   Review GitHub's existing advisory access as well as explicit invitations;
-   ordinary contribution history is not a reason to grant access.
+   confined to unreleased code stay in ordinary public PRs. A defect that
+   exists only in a pull request's own unmerged changes is ordinary review
+   feedback: say it on that pull request. If the same defect also exists on
+   rock, the preview site, or any release, or you are unsure whether it does,
+   treat it as an unpublished finding. The owner or responsible maintainer
+   coordinates the response and invites only the people needed to
+   investigate, implement, or independently review the fix. Review GitHub's
+   existing advisory access as well as explicit invitations; ordinary
+   contribution history is not a reason to grant access.
 2. Develop sensitive fixes and regression tests in the advisory's temporary
    private fork. Run the full test suite on a private fix before it merges; an
    advisory's temporary private fork may not run CI. Do not push them to
