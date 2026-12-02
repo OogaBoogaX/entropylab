@@ -54,6 +54,41 @@ const trackWrite = (write) => {
   return pending;
 };
 
+// A write still pending at End session's deadline can put its text back after
+// the clear. Each such write gets one late clear if it fulfills.
+let lateClear = null;
+
+const clearClipboardNow = async (host) => {
+  const writeText = navigator.clipboard?.writeText;
+  let cleared = false;
+  if (typeof writeText === "function") {
+    try {
+      await writeText.call(navigator.clipboard, "");
+      cleared = true;
+    } catch {}
+  }
+  if (!cleared) cleared = fallbackCopy(" ", host);
+  return cleared;
+};
+
+// Starting another copy does not disarm the token: the late clear can wipe
+// that newer copy too (the user can copy it again), but a stalled private
+// write must not survive End session. A second End session replaces the token.
+const armLateClear = (host) => {
+  const token = { writes: new Set(pendingWrites) };
+  lateClear = token;
+  for (const write of token.writes) {
+    write.then(async () => {
+      if (lateClear !== token || !token.writes.has(write)) return;
+      token.writes.delete(write);
+      // A refused late clear leaves ownership set so a later clear can retry.
+      if (await clearClipboardNow(host)) wroteClipboard = false;
+    }, () => {
+      token.writes.delete(write);
+    }).catch(() => {});
+  }
+};
+
 export const copyText = async (text, { host = document.body, isCurrent = () => true } = {}) => {
   if (!text || !isCurrent()) return false;
   // Copying something else ends what is on EntropyLab's clipboard, but only
@@ -111,18 +146,27 @@ export const copyImage = async (blob) => {
 // the browser refused.
 export const clearClipboard = async ({ host = document.body } = {}) => {
   // A write submitted before End session can still land after an early clear.
-  // Wait for every such write before deciding whether the clipboard is ours.
-  while (pendingWrites.size) await Promise.allSettled([...pendingWrites]);
-  if (!wroteClipboard) return false;
-  const writeText = navigator.clipboard?.writeText;
-  let cleared = false;
-  if (typeof writeText === "function") {
+  // Wait for every such write before deciding whether the clipboard is ours,
+  // with one total deadline so an open permission prompt cannot hang the wait.
+  const hadPendingWrites = pendingWrites.size > 0;
+  if (hadPendingWrites) {
+    let timer;
+    const deadline = new Promise((resolve) => { timer = setTimeout(resolve, 2000); });
+    const settled = (async () => {
+      while (pendingWrites.size) await Promise.allSettled([...pendingWrites]);
+    })();
     try {
-      await writeText.call(navigator.clipboard, "");
-      cleared = true;
-    } catch {}
+      await Promise.race([settled, deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
-  if (!cleared) cleared = fallbackCopy(" ", host);
+  // Only a write still pending at the deadline can land after this clear.
+  // If everything settled by rejecting, the clipboard was never ours.
+  const pendingAtDeadline = hadPendingWrites && pendingWrites.size > 0;
+  if (pendingAtDeadline) armLateClear(host);
+  if (!wroteClipboard && !pendingAtDeadline) return false;
+  const cleared = await clearClipboardNow(host);
   if (cleared) wroteClipboard = false;
   return cleared;
 };

@@ -903,7 +903,7 @@ async function vanityApplyHarness({ method, script, address = applyRecordedAddre
     hodlVanityErrorNote: null,
   });
   // The station's real error line: refusals land in #vanity-error as text.
-  vm.runInContext(["hodlNote", "hodlFormatNote", "hodlError", "hodlSetVanityError", "hodlCalculateKey", "hodlVanityApplyMatch", "hodlVanityMarkSaved"].map(extract).join("\n"), context);
+  vm.runInContext(["hodlNote", "hodlFormatNote", "hodlError", "hodlSetVanityError", "hodlCalculateKey", "hodlVanityApplyMatch", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved"].map(extract).join("\n"), context);
   return { context, elements, match, source, run };
 }
 test("Vanity Update Key preserves the searched script and path across initial purpose matching", async () => {

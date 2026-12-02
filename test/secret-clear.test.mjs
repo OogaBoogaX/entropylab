@@ -1823,15 +1823,17 @@ test("saving a vanity passphrase match to its key zeroes the wallet the key had"
   });
   const page = { "calc-card": { hidden: false }, "vanity-error": { textContent: "" } }, byId = context.document.getElementById;
   context.document.getElementById = (id) => page[id] ?? byId(id);
-  for (const name of ["hodlVanityApplyMatch", "hodlVanityMarkSaved", "hodlFillLabFromKey"]) vm.runInContext(functionSource(name), context);
+  for (const name of ["hodlVanityApplyMatch", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved", "hodlFillLabFromKey"]) vm.runInContext(functionSource(name), context);
   setIdentity("after-vanity");
   let settled = false;
   const applied = context.hodlVanityApplyMatch(0).finally(() => { settled = true; });
   await driveUntil(() => settled);
   await applied;
   const saved = context.hodlKeys.find((state) => state.id === source.id);
+  const match = context.hodlVanityMatches[0];
   assert.equal(page["vanity-error"].textContent, "", "saving the match failed");
   assert.equal(saved?.result?.masterIdentity, "after-vanity", "the match was not saved to its key");
+  assert.equal(context.hodlVanityMatchSaved(match), true, "the applied match does not read as saved against its real key");
   assert.equal(context.hodlKeys.filter((state) => !state.isLab).length, 1, "the new wallet stayed in a second tab");
   assert.ok(allZero(previous), "the key's previous wallet kept its row key bytes");
   assert.ok(!held(previousResult), "the Key Station still references the key's previous wallet");

@@ -31,6 +31,134 @@ test("vanity saved labels move to the last applied match", async () => {
   assert.equal(only.savedTo, "Only key");
 });
 
+test("a vanity match is saved only while its key keeps the saved derivation", async () => {
+  // Key Station keeps these settings on fields; the result carries the
+  // fingerprint, not script/path/account duplicates.
+  const key = {
+    id: 7,
+    isLab: false,
+    accountId: "bip84",
+    fields: {
+      script: "bip84",
+      derivationAccountPath: "m/84'/0'/0'",
+      account: "0'",
+      accountHarden: true,
+      branchStart: 0,
+      branchHarden: false,
+      addressStart: 0,
+      addressHarden: false,
+    },
+    result: { masterFingerprint: "fp-a" },
+  };
+  const match = { savedTo: "" };
+  const other = { savedTo: "Key A", savedKeyId: 7, savedSignature: "stale" };
+  const marker = await loadAppFunctions(["hodlVanityMarkSaved", "hodlVanityKeySignature"]);
+  marker.hodlVanityMarkSaved([match, other], match, "Key A", key);
+  assert.equal(match.savedKeyId, key.id, "the committed key's identity was not recorded");
+
+  const keys = [key];
+  const { hodlVanityMatchSaved } = await loadAppFunctions(["hodlVanityMatchSaved", "hodlVanityKeySignature"], {
+    stubs: { hodlKeys: keys },
+  });
+  assert.equal(hodlVanityMatchSaved(match), true, "the real key shape is not saved to its unchanged key");
+  assert.ok(match.savedSignature, "the apply-time key signature was not recorded");
+  assert.deepEqual(
+    [other.savedTo, other.savedKeyId, other.savedSignature],
+    ["", null, ""],
+    "saving one match must clear another match's complete saved state",
+  );
+
+  key.fields = { ...key.fields, account: "1'" };
+  assert.equal(hodlVanityMatchSaved(match), false, "an account change left the match marked saved");
+  key.fields = { ...key.fields, account: "0'" };
+  assert.equal(hodlVanityMatchSaved(match), true);
+  key.fields = { ...key.fields, derivationAccountPath: "m/84'/0'/1'" };
+  assert.equal(hodlVanityMatchSaved(match), false, "a derivation-path change left the match marked saved");
+  key.fields = { ...key.fields, derivationAccountPath: "m/84'/0'/0'" };
+  assert.equal(hodlVanityMatchSaved(match), true);
+  keys.length = 0;
+  assert.equal(hodlVanityMatchSaved(match), false, "removing the key left the match marked saved");
+});
+
+test("a cancelled vanity update cannot mark its match saved on the active key", async () => {
+  const errors = [];
+  const noop = () => {};
+  let slice;
+  const source = { id: 1, isLab: false, name: "Key A", result: { masterFingerprint: "fp-a" }, fields: {} };
+  const other = { id: 2, isLab: false, name: "Key B", result: { masterFingerprint: "fp-b" }, fields: {} };
+  const lab = { isLab: true, result: null, fields: {} };
+  const match = { savedTo: "", passphrase: "new passphrase", index: null, address: ADDRESS };
+  const run = {
+    sourceKind: "mnemonic",
+    sourceId: source.id,
+    sourceLabel: "Key A",
+    sourceFingerprint: "fp-a",
+    method: "passphrase",
+    script: "p2wpkh",
+    path: [],
+    pathText: "",
+    accountHardened: false,
+  };
+  const keys = [source, other, lab];
+  const matches = [match];
+  const stubs = {
+    hodlSetVanityError: (error) => { errors.push(error); },
+    hodlVanityMatchSaved: () => false,
+    hodlVanityKeyLabel: (state) => state.name,
+    hodlActiveDerivation: null,
+    hodlVanityPlan: () => ({ pathPrefix: [], path: [] }),
+    hodlDisplayDerivationPath: (text) => text,
+    hodlVanityMatchAddress: () => ADDRESS,
+    hodlErrorSpecFrom: (exception) => exception.message,
+    hodlError: (message) => new Error(message),
+    hodlRenderVanityOut: noop,
+    hodlVanitySyncControls: noop,
+    hodlFillLabFromKey: () => 2,
+    hodlStoredPassphraseBytes: (value) => value,
+    hodlScriptTypes: [],
+    hodlRenderKeyTabs: noop,
+    hodlRestoreKey: noop,
+    hodlWorkspace: "vanity",
+    hodlDeriveWithProgress: async () => { slice.__set.hodlActiveKey(1); },
+    hodlCalculateKey: noop,
+    hodlSpSource: "",
+    hodlBip85Source: "",
+    hodlPsbtSource: "",
+    hodlPickSpSessionKey: noop,
+    hodlPickBip85SessionKey: noop,
+    hodlUseActiveKeyForPsbt: noop,
+    hodlPsbtWipeMem: noop,
+    hodlPaintPsbtSession: noop,
+    hodlSyncPsbtControls: noop,
+    hodlVanitySetStatus: noop,
+    hodlNote: (text) => text,
+    hodlDisposeDroppedWallets: noop,
+    hodlVanityMatches: matches,
+    hodlVanityRun: run,
+    hodlKeys: keys,
+  };
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const document = new MiniDocument();
+  const calcCard = document.createElement("div");
+  document.getElementById = () => calcCard;
+  Object.defineProperty(globalThis, "document", { configurable: true, value: document });
+  try {
+    slice = await loadAppFunctions(["hodlVanityApplyMatch"], {
+      stubs,
+      settable: ["hodlVanityApplying", "hodlActiveKey"],
+    });
+    slice.__set.hodlActiveKey(0);
+    slice.__set.hodlVanityApplying(false);
+    await slice.hodlVanityApplyMatch(0);
+    assert.equal(match.savedTo, "", "a cancelled update must leave the match unsaved");
+    assert.equal(run.sourceFingerprint, "fp-a", "a cancelled update moved the run's fingerprint anchor");
+    assert.ok(errors.at(-1)?.includes("did not finish"), "the cancelled update was not reported");
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "document", saved);
+    else delete globalThis.document;
+  }
+});
+
 test("an empty address renders no button", () => {
   assert.equal(addressQrButtonHtml(""), "");
   assert.equal(addressQrButtonHtml(null), "");

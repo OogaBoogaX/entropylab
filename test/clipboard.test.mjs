@@ -310,6 +310,109 @@ test("End session waits for a pending image write before clearing", async () => 
   }
 });
 
+test("End session bounds a never-settling write and still attempts the clear", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const module = await freshClipboard("pending-forever");
+  const written = [];
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    written.push(text);
+    return text === "" ? Promise.resolve() : new Promise(() => {});
+  } } });
+  await runWith(page, async () => {
+    void module.copyText(PHRASE);
+    let result;
+    const clearing = module.clearClipboard().then((value) => { result = value; });
+    t.mock.timers.tick(1999);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(result, undefined);
+    assert.deepEqual(written, [PHRASE]);
+    t.mock.timers.tick(1);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(result, true, "End session did not finish at the deadline");
+    await clearing;
+    assert.deepEqual(written, [PHRASE, ""], "the pending write did not lead to a clear attempt");
+  });
+});
+
+test("End session re-clears a native write that lands after its deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const module = await freshClipboard("late-after-deadline");
+  let release, contents = "unrelated";
+  const gate = new Promise((resolve) => { release = resolve; });
+  const written = [];
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    written.push(text);
+    if (text === PHRASE) return gate.then(() => { contents = text; });
+    contents = text;
+    return Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    const copying = module.copyText(PHRASE);
+    const clearing = module.clearClipboard();
+    t.mock.timers.tick(2000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(await clearing, true);
+    assert.equal(contents, "");
+    release();
+    assert.equal(await copying, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(written, [PHRASE, "", ""], "the late landing was not cleared again");
+    assert.equal(contents, "", "the secret landed after End session and stayed there");
+    assert.equal(await module.clearClipboard(), false, "the late clear left the page owning the clipboard");
+  });
+});
+
+test("the late clear wins over a copy started after End session", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const module = await freshClipboard("fresh-after-deadline");
+  const freshText = "fresh public text";
+  let releaseLate, releaseFresh, contents = "unrelated";
+  const late = new Promise((resolve) => { releaseLate = resolve; });
+  const fresh = new Promise((resolve) => { releaseFresh = resolve; });
+  const written = [];
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    written.push(text);
+    if (text === PHRASE) return late.then(() => { contents = text; });
+    if (text === freshText) return fresh.then(() => { contents = text; });
+    contents = text;
+    return Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    const copying = module.copyText(PHRASE);
+    const clearing = module.clearClipboard();
+    t.mock.timers.tick(2000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(await clearing, true);
+    const freshCopy = module.copyText(freshText);
+    releaseFresh();
+    assert.equal(await freshCopy, true);
+    releaseLate();
+    assert.equal(await copying, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(written, [PHRASE, "", freshText, ""], "the stalled write did not get exactly one late clear");
+    assert.equal(contents, "", "the stalled write landed after the fresh copy and survived End session");
+  });
+});
+
+test("a pending write that rejects before the deadline does not make the clipboard ours", async () => {
+  const module = await freshClipboard("rejected-before-deadline");
+  let reject;
+  const native = new Promise((_resolve, no) => { reject = no; });
+  const written = [];
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    written.push(text);
+    return text === "" ? Promise.resolve() : native;
+  } }, execResult: false });
+  await runWith(page, async () => {
+    const copying = module.copyText(PHRASE);
+    const clearing = module.clearClipboard();
+    reject(new Error("NotAllowedError"));
+    assert.equal(await copying, false);
+    assert.equal(await clearing, false, "a rejected write made an unrelated clipboard ours");
+    assert.deepEqual(written, [PHRASE], "End session called writeText after every write failed");
+  });
+});
+
 // A boxed copy control, as the confirmation sees it.
 const iconButton = () => {
   const attributes = {};

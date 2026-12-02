@@ -23423,7 +23423,7 @@ function hodlRenderVanityOut() {
   let keyCell = (match) => `<td class="vanity-key-cell">${hodlVanityKeyMarkup(hodlVanityMatchFingerprint(match, run))}</td>`;
   let applyMarkup = (match, index) => run.sourceKind === "bip85"
     ? `<span class="vanity-saved">${hodlT("BIP-85 child unchanged")}</span>`
-    : match.savedTo
+    : hodlVanityMatchSaved(match)
     // Just the confirmation in the row; which key it went to stays on hover,
     // for screen readers, and in the status line below the table.
     ? `<span class="vanity-saved" role="status" title="${hodlTAttr("Saved to key {key}", { key: match.savedTo })}" aria-label="${hodlTAttr("Saved to key {key}", { key: match.savedTo })}">${hodlCopiedIconMarkup()}${hodlT("Saved")}</span>`
@@ -23431,7 +23431,7 @@ function hodlRenderVanityOut() {
   let addressQrMarkup = (match, index) => {
     if (!PREVIEW) return "";
     let note = "";
-    if (!match.savedTo) {
+    if (!hodlVanityMatchSaved(match)) {
       if (run.sourceKind === "bip85") {
         note = derivation
           ? hodlTText("A BIP-85 child can't be updated. Write down this match's account number before you send funds here.")
@@ -23704,17 +23704,42 @@ function hodlVanityMatchAddress(match, run, state) {
 // Edit input → Derive path the Keys tab uses by hand. The key keeps its tab
 // (id, colour, custom name) even when a new passphrase gives it a new
 // fingerprint; the lab tab gets back whatever the user had in it.
-function hodlVanityMarkSaved(matches, match, label) {
+function hodlVanityKeySignature(key) {
+  let fields = key?.fields || {};
+  return JSON.stringify([
+    key?.result?.masterFingerprint || "",
+    ...["script", "derivationAccountPath", "account", "accountHarden", "branchStart", "branchHarden", "addressStart", "addressHarden"].map((name) => fields[name] ?? ""),
+    key?.accountId ?? "",
+  ]);
+}
+
+function hodlVanityMarkSaved(matches, match, label, key) {
   for (const other of matches) {
-    if (other !== match) other.savedTo = "";
+    if (other !== match) {
+      other.savedTo = "";
+      other.savedKeyId = null;
+      other.savedSignature = "";
+    }
   }
   match.savedTo = label;
+  match.savedKeyId = key?.id ?? null;
+  match.savedSignature = key ? hodlVanityKeySignature(key) : "";
+}
+
+// A label alone outlives edits to the key. The address warning stays hidden
+// only while the same stored key keeps the identity and derivation settings
+// recorded when the match was applied.
+function hodlVanityMatchSaved(match) {
+  if (!match?.savedTo || match.savedKeyId == null) return false;
+  let key = hodlKeys.find((state) => !state.isLab && state.id === match.savedKeyId);
+  if (!key?.result) return false;
+  return hodlVanityKeySignature(key) === match.savedSignature;
 }
 
 async function hodlVanityApplyMatch(index) {
   let match = hodlVanityMatches[index], run = hodlVanityRun;
   hodlSetVanityError(null);
-  if (!match || !run || hodlVanityApplying || match.savedTo) return;
+  if (!match || !run || hodlVanityApplying || (match.savedTo && hodlVanityMatchSaved(match))) return;
   if (run.sourceKind === "bip85") {
     hodlSetVanityError(hodlNote("A BIP-85 child is fixed by its parent and index. Copy the match instead of changing the child."));
     return;
@@ -23767,6 +23792,7 @@ async function hodlVanityApplyMatch(index) {
     hodlSetVanityError(hodlNote("Key {key} derives {found} at this match's path, not the recorded address {expected} — the match record is inconsistent. Nothing was changed; grind again.", { key: hodlVanityKeyLabel(state), found: recomputed, expected: match.address || hodlNote("(none recorded)") }));
     return;
   }
+  let previousResult = state.result, previousFingerprint = state.result?.masterFingerprint || "";
   hodlVanityApplying = true;
   let lab = hodlKeys.find((candidate) => candidate.isLab) || null;
   try {
@@ -23788,12 +23814,17 @@ async function hodlVanityApplyMatch(index) {
     hodlRestoreKey();
     document.getElementById("calc-card").hidden = hodlWorkspace !== "calc";
     await hodlDeriveWithProgress("key", (progress) => hodlCalculateKey(progress, "update"));
-    let active = hodlKeys[hodlActiveKey];
-    if (!active || active.isLab || !active.result) throw active?.error ? new Error(active.error) : hodlError("Deriving the updated key failed.");
-    let updated = hodlKeys[hodlActiveKey];
+    // Selecting another key cancels the derive but lets this await return
+    // normally. A new result object or fingerprint on the source id proves
+    // the commit; account-only updates can keep the same fingerprint.
+    let updated = hodlKeys.find((candidate) => !candidate.isLab && candidate.id === state.id);
+    if (!updated?.result || (updated.result === previousResult && (updated.result.masterFingerprint || "") === previousFingerprint)) {
+      hodlSetVanityError(hodlNote("The update to key {key} did not finish, so the match was not saved. Select Update key again.", { key: run.sourceLabel }));
+      return;
+    }
     // The key can hold only one of these matches. Any match applied earlier
     // is unsaved again, so its Update key button and QR warning come back.
-    hodlVanityMarkSaved(hodlVanityMatches, match, hodlVanityKeyLabel(updated));
+    hodlVanityMarkSaved(hodlVanityMatches, match, hodlVanityKeyLabel(updated), updated);
     // The key now carries the identity this run just wrote; later matches
     // from the same run are still checked against it (audit B5).
     run.sourceFingerprint = updated.result?.masterFingerprint || run.sourceFingerprint;
