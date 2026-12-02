@@ -41,6 +41,7 @@
   --scrollbar-thumb: #4a4a4a;
   /* Fixed colours that do not follow the theme ramp. */
   --image-ground: #fff; /* the white matte behind LifeHash icons and QR codes; QR codes need it to scan */
+  --image-ink: #111111; /* the dark squares drawn on --image-ground, matching the QR images' own ink */
   --on-color: #fff; /* ink on a coloured ground: dismiss buttons, the network glyph, a running Derive */
   --wordmark: #ffffff; /* the EntropyLab wordmark runs to the end of the ramp, not to --fg */
   --progress-start: #c66500; /* derive progress gradient, either side of --accent */
@@ -148,6 +149,7 @@
   --text-icon-inline: 18px; /* glyphs in a line of text or a small button: lineage and Journal arrows, PSBT Editor delete */
   --footer-emoji: 21px; /* the emoji line in the page footer */
   --site-header-height: 52px; /* .header-button height plus 6px above and below */
+  --preview-strip-height: 0px; /* the preview strip inside the header; 0 in release builds */
   --site-header-pad: 16px; /* the bar's side padding; the status tag aligns to it */
   --site-min-width: 320px; /* the narrowest layout we lay out for: below this the page scrolls */
   --display: "Iowan Old Style", Palatino, Georgia, serif;
@@ -197,7 +199,7 @@
 }
 *::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover); }
 *::-webkit-scrollbar-corner { background: var(--scrollbar-track); }
-html { overflow-y: scroll; scrollbar-gutter: stable; scroll-padding-top: calc(var(--site-header-height) + 12px); }
+html { overflow-y: scroll; scrollbar-gutter: stable; scroll-padding-top: calc(calc(var(--site-header-height) + var(--preview-strip-height)) + 12px); }
 html, body { margin: 0; min-width: var(--site-min-width); background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: var(--text-base); transition: background-color .21s ease; }
 /* Flipping the theme eases the page between the two grounds rather than
    cutting. The first paint is not a transition, so the opening theme still
@@ -228,7 +230,7 @@ button:not(:disabled):active *,
 .psbted-viz-box:has(> .psbted-viz-open:active) :not(input) { color: inherit !important; }
 /* No bottom padding: the closing footer supplies the page's last band of
    space itself, so it sits flush with the bottom of the document. */
-.wrap { max-width: 1000px; margin: 0 auto; padding: calc(var(--site-header-height) + var(--space-section)) var(--gutter-page) 0; }
+.wrap { max-width: 1000px; margin: 0 auto; padding: calc(calc(var(--site-header-height) + var(--preview-strip-height)) + var(--space-section)) var(--gutter-page) 0; }
 .kicker { font-size: var(--text-label-small); letter-spacing: 0.18em; text-transform: uppercase; color: var(--accent); font-weight: 600; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-panel); padding: var(--inset-card); margin: var(--space-component) 0; }
 /* On a phone the side padding is width the content needs more than the frame
@@ -1322,6 +1324,38 @@ td { border-top: 1px solid var(--border); padding: var(--inset-cell); vertical-a
   border: 1px solid var(--border); border-radius: var(--radius-container); background: var(--surface);
   box-shadow: 0 16px 36px var(--scrim);
 }
+/* Guide uses the shared modal, notes, buttons and spacing rhythm. */
+.guide-entry { margin-bottom: var(--space-section); font-size: var(--text-body); }
+.guide-explain { margin-top: var(--space-component); }
+.feature-guide-card {
+  --modal-width: 640px;
+  max-height: calc(100dvh - var(--space-lede)); box-sizing: border-box;
+  padding: var(--inset-card);
+  display: flex; flex-direction: column;
+  font-size: var(--text-base); overflow-wrap: anywhere;
+}
+.feature-guide-card > .row { justify-content: space-between; flex: 0 0 auto; }
+.feature-guide-card > .row:first-child { flex-wrap: nowrap; align-items: flex-start; }
+/* Compact navigation keeps the reading area available in a narrow dialog. */
+.feature-guide-card > .modal-actions .btn { padding: var(--inset-button-tight); }
+.feature-guide-card .modal-title { margin: 0; flex: 1; min-width: 0; }
+.feature-guide-card > .field-note { margin: var(--space-control) 0 0; }
+.feature-guide-card > .field-note[hidden] { display: none; }
+.guide-content { margin-top: var(--space-section); min-height: 0; overflow-y: auto; }
+.guide-content p { margin: 0; line-height: 1.6; }
+.guide-content ul { padding-left: var(--indent-list); line-height: 1.6; }
+.guide-content ul > li + li { margin-top: var(--space-control); }
+/* Labels reset first, so the shared rhythm below still separates a label that follows a block. */
+.guide-content .label { margin: 0 0 var(--space-control); }
+.feature-guide-card .guide-content > * + *, .feature-guide-card .guide-step > * + * { margin-top: var(--space-component); }
+.guide-content h3 { margin: 0; font-size: var(--text-heading-small); }
+.guide-lessons { display: grid; gap: var(--space-control); }
+.guide-lessons > .btn { display: grid; gap: var(--space-control); height: auto; text-align: start; white-space: normal; padding: var(--inset-box); }
+.guide-lessons > .btn > .muted { font-size: var(--text-body); font-weight: normal; }
+.guide-chain { display: flex; flex-wrap: wrap; gap: var(--space-control); padding-left: var(--indent-list); }
+.guide-chain li { padding: var(--inset-chip); margin-right: var(--space-component); }
+.guide-chain [aria-current] { color: var(--accent); font-weight: bold; border-bottom: 1px solid var(--accent); }
+#guide-check > * + *, #guide-story > * + *, #guide-browse > * + *, #guide-finish-browse > * + *, #guide-tool-overview > * + *, #guide-verify > * + * { margin-top: var(--space-component); }
 .modal-title { margin: 0 0 var(--space-section); font-weight: 600; font-size: var(--text-heading-small); overflow-wrap: anywhere; }
 @media (max-width: 520px) { .modal-card { padding: var(--inset-card); } }
 /* The gate alone fades in, and wears the danger frame its warning calls for. */
@@ -1360,18 +1394,21 @@ td { border-top: 1px solid var(--border); padding: var(--inset-cell); vertical-a
    flex column the text and button margins add instead of collapsing, so the
    text keeps only the difference: a card that fits keeps its --space-intro
    gap and lays out as before. */
-.end-session-card {
+.disclaimer-card:not([hidden]), .end-session-card {
   display: flex; flex-direction: column;
 }
-.end-session-card, .modal-card.is-scrollable {
+.disclaimer-card:not([hidden]), .end-session-card, .modal-card.is-scrollable {
   max-height: calc(100vh - 2 * var(--inset-modal)); max-height: calc(100dvh - 2 * var(--inset-modal));
 }
 .modal-card.is-scrollable { overflow-y: auto; }
-.end-session-card > * { flex-shrink: 0; }
-.end-session-card > .end-session-text {
+:is(.disclaimer-card, .end-session-card) > * { flex-shrink: 0; }
+.disclaimer-card > .disclaimer-text, .end-session-card > .end-session-text {
   flex-shrink: 1; min-height: 0; overflow-y: auto;
+}
+.end-session-card > .end-session-text {
   margin-bottom: calc(var(--space-intro) - var(--space-component));
 }
+.disclaimer-proof-label { margin: 0 0 var(--space-component); }
 /* The second step's answer: a one-digit field left of the button, which stays
    disabled until the reader types 3. The field takes the button's height. */
 .disclaimer-proof-row { display: flex; justify-content: center; align-items: center; gap: var(--space-control); }
@@ -2651,6 +2688,29 @@ label.field.journal-format-control { min-width: 0; margin-top: 0; }
 #slip39-check .segmented-control, #slip39-check-random-panel > .edge-note, #slip39-check-result > * + * { margin-top: var(--space-component); }
 /* The verdict note's headline, findings and tally keep the gap .edge-note > p + p states. */
 #slip39-check-status > * + * { margin-top: var(--space-control); }
+/* Check a SeedQR copy (Verify tab, preview builds only). The entry grid is a
+   copy template on the QR images' fixed ground and ink: numbered edges, a
+   heavier rule after every 5th square, and a wrong square on the danger edge. */
+#seedqr-check [hidden] { display: none; }
+#seedqr-check .segmented-control, #seedqr-check-grid-panel > .field-note, #seedqr-check-text-panel, #seedqr-check-result > * + * { margin-top: var(--space-component); }
+.seedqr-entry-grid {
+  display: grid; grid-template-columns: auto repeat(var(--seedqr-columns, 25), minmax(0, 1fr));
+  width: 100%; max-width: 640px; margin-top: var(--space-component); padding: var(--inset-box);
+  background: var(--image-ground); border-radius: var(--radius-control); color: var(--image-ink);
+}
+.seedqr-entry-heading, .seedqr-entry-corner { font-family: var(--mono); font-size: var(--text-micro); line-height: 1; text-align: center; align-self: center; padding: var(--space-hairline); }
+.seedqr-entry-heading.is-group-end { font-weight: 700; }
+.seedqr-entry-cell {
+  aspect-ratio: 1; min-width: 0; margin: 0; padding: 0; border-radius: 0; cursor: pointer;
+  border: 1px solid color-mix(in oklab, var(--image-ink) 30%, var(--image-ground)); background: var(--image-ground);
+}
+.seedqr-entry-cell.is-group-end-col { border-right: 2px solid var(--image-ink); }
+.seedqr-entry-cell.is-group-end-row { border-bottom: 2px solid var(--image-ink); }
+.seedqr-entry-cell[aria-pressed="true"] { background: var(--image-ink); }
+.seedqr-entry-cell[data-seedqr-wrong] { box-shadow: inset 0 0 0 3px var(--danger-bright); }
+.seedqr-entry-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.seedqr-check-picture svg, .seedqr-copy-grid-image svg { width: 100%; max-width: 420px; height: auto; }
+#seedqr-check-words-value { flex: 1 1 auto; min-width: 0; }
 #seed-picker-host [hidden] { display: none; }
 #seed-picker-chips, #seed-picker-matches, #seed-picker-replace-matches { flex-wrap: wrap; gap: var(--space-control); }
 #seed-picker-chips .btn, #seed-picker-matches .btn, #seed-picker-replace-matches .btn { min-height: 44px; min-width: 44px; }
@@ -3109,7 +3169,7 @@ label.field.journal-format-control { min-width: 0; margin-top: 0; }
    privacy bar, kept in sight under the site header as one piece while the
    reader scrolls. Painted in the card surface, since content scrolls beneath. */
 .key-view-toolbar {
-  position: sticky; top: calc(var(--site-header-height) + 1px); z-index: 5;
+  position: sticky; top: calc(calc(var(--site-header-height) + var(--preview-strip-height)) + 1px); z-index: 5;
   display: grid; gap: var(--space-control);
   margin-top: var(--space-component); padding-block: var(--space-control);
   background: var(--surface);
@@ -3332,3 +3392,66 @@ details[data-ots-paths] { min-width: 0; }
 /* BIP-47 station (preview). Its notes and buttons toggle `hidden`; .field-note
    and .btn set display, which would override it. */
 #bip47-card [hidden] { display: none; }
+
+/* Preview build: the first-load notice covers the page even if scripts fail. */
+body:has(#preview-notice) #btc-calc, body:has(#preview-notice) #beta-disclaimer { visibility: hidden; }
+
+/* Preview build: the strip inside the header adds to the height the page clears. */
+:root:has(#preview-banner) { --preview-strip-height: 40px; }
+@media (max-width: 560px) {
+  :root:has(#preview-banner) { --preview-strip-height: 62px; }
+}
+/* The strip sits inside the fixed header, so it never scrolls away. */
+#preview-banner.preview-strip { margin: 0; padding: calc(4px + 0.75em) var(--site-header-pad) 4px; max-width: none; font-size: var(--text-control-small); line-height: 1.35; border-radius: 0; text-align: center; }
+
+/* Optional kiosk on-screen keyboard (?osk=1). Reuses .seed-keyboard and
+   .seed-keyboard-key visual styling; only dock geometry lives here. */
+.general-osk-panel {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  max-width: none;
+  margin: 0;
+  border-radius: var(--radius-container) var(--radius-container) 0 0;
+  border-bottom: none;
+  z-index: 150;
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: var(--space-control) max(var(--space-control), env(safe-area-inset-right)) max(var(--space-control), env(safe-area-inset-bottom)) max(var(--space-control), env(safe-area-inset-left));
+}
+.general-osk-panel[hidden] { display: none; }
+.general-osk-panel .general-osk-key-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-tight);
+  max-width: 1000px;
+  margin: var(--space-tight) auto;
+}
+.general-osk-panel .general-osk-key-row .seed-keyboard-key {
+  flex: 1 1 44px;
+  width: auto;
+  min-width: 0;
+  max-width: 90px;
+  min-height: 44px;
+  padding: var(--space-tight);
+  box-sizing: border-box;
+  font-size: clamp(var(--text-field), 2vw, var(--text-keypad));
+  touch-action: manipulation;
+}
+.general-osk-full .general-osk-key-row {
+  display: grid;
+  grid-template-columns: repeat(var(--osk-columns-wide), minmax(0, 1fr));
+  width: 100%;
+}
+.general-osk-full .general-osk-key-row .seed-keyboard-key {
+  max-width: none;
+}
+@media (max-width: 479px) {
+  .general-osk-full .general-osk-key-row {
+    grid-template-columns: repeat(var(--osk-columns-narrow), minmax(0, 1fr));
+  }
+}

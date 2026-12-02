@@ -11,6 +11,9 @@
         <button type="button" class="btn red header-button end-session-button" id="end-session" aria-label="End Session: wipe this page and close the tab" title="End Session"><svg class="end-session-mark" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></button>
       </div>
     </div>
+    <!-- preview -->
+    <p class="edge-note is-private preview-strip" id="preview-banner" role="note">Preview build: test seeds only. Never enter a real seed or key, or fund anything made here.</p>
+    <!-- /preview -->
   </div>
   <div class="wrap">
     <div class="beta-warning no-print" id="beta-warning" role="alert">
@@ -47,6 +50,13 @@
         <li>Keep your private keys offline.</li>
       </ul>
     </section>
+    <!-- preview -->
+    <div class="row guide-entry no-print">
+      <span class="muted">New here? Explore the basics or choose a feature lesson.</span>
+      <button type="button" class="btn primary" id="guide-basics" data-guide-open="basics">Basics</button>
+      <button type="button" class="btn secondary" id="guide-open" data-guide-open="">Guide</button>
+    </div>
+    <!-- /preview -->
     <nav class="workspace no-print" id="workspace">
       <button type="button" class="workspace-more" id="workspace-more" aria-controls="workspace-tabs" aria-label="Scroll the tool list to see more tools" hidden>More tools<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button>
       <div class="workspace-tabs" id="workspace-tabs" role="tablist" aria-label="Tool">
@@ -58,9 +68,6 @@
         <button type="button" class="workspace-tab" role="tab" aria-selected="false" aria-controls="bip85-card" aria-label="BIP-85 Child" title="BIP-85 Child"><span class="workspace-tab-full">BIP-85</span><span class="workspace-tab-short">BIP-85</span></button>
         <button type="button" class="workspace-tab" role="tab" aria-selected="false" aria-controls="sp-card bip47-card" aria-label="Privacy"><span class="workspace-tab-full">Privacy</span><span class="workspace-tab-short">Privacy</span></button>
         <button type="button" class="workspace-tab" role="tab" aria-selected="false" aria-controls="vanity-card" aria-label="Vanity Address" title="Vanity Address"><span class="workspace-tab-full">Vanity</span><span class="workspace-tab-short">Vanity</span></button>
-        <!-- preview -->
-        <button type="button" class="workspace-tab" role="tab" aria-selected="false" aria-controls="seedxor-card" aria-label="Seed XOR" title="Seed XOR"><span class="workspace-tab-full">Seed XOR</span><span class="workspace-tab-short">XOR</span></button>
-        <!-- /preview -->
         <button type="button" class="workspace-tab" role="tab" aria-selected="false" aria-controls="verify-card" aria-label="Verify"><span class="workspace-tab-full">Verify</span><span class="workspace-tab-short">Verify</span></button>
       </div>
     </nav>
@@ -334,6 +341,20 @@ words, pick one of the checksum words.</span></span>
           <button class="btn red clear-current-action" id="vanity-wipe" type="button" disabled>Clear Results</button>
         </div>
       </div>
+      <!-- preview -->
+      <div class="tool-intro edge-note is-info" id="seedtools-tool-intro" hidden>
+        <h2>Seed tools</h2>
+        <p class="muted tool-intro-note">Derive a BIP-85 child seed, or restore or split a seed with Seed XOR. Makes no new entropy. Nothing leaves this page.</p>
+      </div>
+      <div class="key-manager no-print" id="seedtools-manager" hidden>
+        <div class="key-tab-strip">
+          <div class="key-tabs" id="seedtools-tool-tabs" role="tablist" aria-label="Seed tools stations">
+            <button class="tab key-tab active" id="seedtools-bip85-tab" type="button" role="tab" aria-selected="true" aria-controls="bip85-card" data-seedtools-tool="bip85"><span class="key-tab-label">BIP-85 child seeds</span></button>
+            <button class="tab key-tab" id="seedtools-seedxor-tab" type="button" role="tab" aria-selected="false" aria-controls="seedxor-card" data-seedtools-tool="seedxor"><span class="key-tab-label">Seed XOR</span></button>
+          </div>
+        </div>
+      </div>
+      <!-- /preview -->
       <div class="tool-intro edge-note is-info" id="bip85-tool-intro" hidden>
         <h2>Child seeds from a parent key</h2>
         <p class="muted tool-intro-note">Same parent, same settings, same child every time. English BIP-39 children match COLDCARD. No new entropy is generated.</p>
@@ -1000,7 +1021,15 @@ words, pick one of the checksum words.</span></span>
         <section class="tool-section" id="slip39-check" aria-labelledby="slip39-check-heading">
           <h3 class="label" id="slip39-check-heading">Check a SLIP-39 backup</h3>
           <p class="muted label-description">Combines SLIP-39 shares with code written from the specification and shows the wallet they restore. It can also test whether a device repeats the random values it splits a secret with. Nothing leaves this page.</p>
+          <p class="edge-note is-private preview-station-note">Preview only: not approved for real use. Use a test seed, and do not fund anything made here.</p>
           <div id="slip39-check-host"></div>
+        </section>
+        <hr class="result-divider">
+        <section class="tool-section" id="seedqr-check" aria-labelledby="seedqr-check-heading">
+          <h3 class="label" id="seedqr-check-heading">Check a SeedQR copy</h3>
+          <p class="muted label-description">Checks a SeedQR you copied by hand, square by square, with a QR reader that shares no code with the wallet that made it. It lists every wrong square, even ones a scanner would silently correct. Nothing leaves this page.</p>
+          <p class="edge-note is-private preview-station-note">Preview only: not approved for real use. Use a test seed, and do not fund anything made here.</p>
+          <div id="seedqr-check-host"></div>
         </section>
         <!-- /preview -->
       </section>
@@ -1055,12 +1084,52 @@ words, pick one of the checksum words.</span></span>
         <div id="ln-out" aria-live="polite"></div>
         <p class="muted">Seeds and derived keys remain in this page only and are never stored or sent. Memory clearing is best-effort because browsers may retain internal copies; close the page before reconnecting the computer.</p>
       </div>
+    <div class="tool-intro edge-note is-info" id="codex32-tool-intro" hidden>
+        <h2>Codex32 MS1</h2>
+        <p class="muted tool-intro-note">BIP-93 master-seed strings only. You supply the shares. Checksum, recover, and derive are deterministic. This does not generate a wallet or split a seed. Nothing leaves this page.</p>
+      </div>
+      <section class="card no-print tool-card" id="codex32-card" role="tabpanel" hidden>
+        <label class="field">MS1 strings
+          <textarea id="codex32-shares" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="One MS1 string per line" aria-describedby="codex32-shares-help"></textarea>
+          <span class="field-note" id="codex32-shares-help">Calculate Checksum takes one header and payload, without a checksum. Choose its expected seed size below; the input length cannot establish whether a checksum is missing. Recover and Derive take exactly the threshold number of valid MS1 strings. Other prefixes are rejected. Only 16-, 32-, and 64-byte seeds (128, 256, and 512 bits) are supported. A complete supported string with a failed checksum is rejected; characters are never substituted to repair it.</span>
+        </label>
+        <label class="field">Expected seed size for checksum completion
+          <select id="codex32-size" aria-describedby="codex32-size-help">
+            <option value="" selected>Choose the expected seed size</option>
+            <option value="16">16 bytes (128 bits)</option>
+            <option value="32">32 bytes (256 bits)</option>
+            <option value="64">64 bytes (512 bits)</option>
+          </select>
+          <span class="field-note" id="codex32-size-help">Use the size recorded with your source material. Do not infer it from this string or guess: a mistyped 24-byte complete string has the same length as a 32-byte header and payload. This choice is not used for recovery or share derivation.</span>
+        </label>
+        <label class="field">New share index
+          <input id="codex32-index" spellcheck="false" autocomplete="off" autocapitalize="off" maxlength="1" aria-describedby="codex32-index-help">
+          <span class="field-note" id="codex32-index-help">One bech32 character, used only by Derive share. Not used for checksum or recovery. Index s is refused: deriving to it would reveal the secret.</span>
+        </label>
+        <div class="row tool-actions">
+          <button class="btn primary" id="codex32-checksum" type="button">Calculate Checksum</button>
+          <button class="btn secondary" id="codex32-recover" type="button">Recover secret</button>
+          <button class="btn secondary" id="codex32-derive" type="button">Derive share</button>
+          <button class="btn red" id="codex32-clear" type="button">Clear</button>
+        </div>
+        <p class="err" id="codex32-error" role="alert"></p>
+        <div id="codex32-result" hidden>
+          <label class="choice"><input type="checkbox" id="codex32-reveal" data-private-reveal aria-controls="codex32-readout">
+            <span class="private-heading">Reveal private result</span>
+          </label>
+          <div class="private-field is-revealed" id="codex32-readout" data-private-field hidden>
+            <p class="label copy-field-label">Codex32 result<span id="codex32-copy"></span></p>
+            <pre class="mono" id="codex32-out" data-i18n-skip translate="no"></pre>
+          </div>
+        </div>
+      </section>
     <!-- preview -->
     <div class="tool-intro edge-note is-info" id="seedxor-tool-intro" hidden>
       <h2>Restore or split a seed with Seed XOR</h2>
       <p class="muted tool-intro-note">Combine parts made on a Coldcard, or deterministically split a phrase you already hold. Each part is an ordinary BIP39 seed phrase; you need every part to restore the original. A BIP39 passphrase is separate and is never included in the XOR.</p>
     </div>
     <section class="card no-print tool-card" id="seedxor-card" role="tabpanel" aria-label="Seed XOR" hidden>
+      <p class="edge-note is-private preview-station-note">Preview only: not approved for real use. Use a test seed, and do not fund anything made here.</p>
       <p class="label" id="seedxor-mode-label">Action</p>
       <div class="row segmented-control is-wide is-half" id="seedxor-modes" role="group" aria-labelledby="seedxor-mode-label">
         <button type="button" class="tab active" id="seedxor-mode-restore" data-seedxor-mode="restore" aria-pressed="true" aria-controls="seedxor-restore-panel">Restore</button>

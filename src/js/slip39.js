@@ -30,6 +30,10 @@ const ROUNDS = 4;
 // The randomness test reports a common run of this many bytes: two
 // independent 32-byte values share one with odds near 2^-54.
 const MIN_REPEAT_BYTES = 8;
+// Repeats listed before the list says there are more and the search stops:
+// a stuck generator repeats every pair of values, up to 130,000 pairs in the
+// largest sets, and the first few already say it.
+const MAX_LISTED_REPEATS = 32;
 
 const wordIndex = new Map(slip39Wordlist.map((word, index) => [word, index]));
 const asciiCodes = (text) => Array.from(text, (character) => character.charCodeAt(0));
@@ -166,7 +170,11 @@ function splitRandomValues(threshold, points, digest, label) {
   return values;
 }
 
-function recover(shares, { withRandom }) {
+// The checks every set must pass, and its shares by group: the same
+// identifier, flags, thresholds, group count and length; one member
+// threshold per group; no member twice; at least the group threshold of
+// groups. Groups and their members keep the order they were entered in.
+function groupShares(shares) {
   if (!shares?.length) return refuse("no-shares");
   const first = shares[0];
   for (let i = 1; i < shares.length; i++) {
@@ -183,6 +191,13 @@ function recover(shares, { withRandom }) {
   }
   const need = first.groupThreshold;
   if (groups.size < need) return refuse("too-few-groups", { have: groups.size, need });
+  return { ok: true, first, need, groups };
+}
+
+function recover(shares, { withRandom }) {
+  const grouped = groupShares(shares);
+  if (!grouped.ok) return grouped;
+  const { first, need, groups } = grouped;
   if (groups.size > need) return refuse("too-many-groups", { have: groups.size, need });
   const ordered = [...groups.entries()].sort(([a], [b]) => a - b);
   for (const [group, members] of ordered) {
@@ -239,6 +254,67 @@ export const recoverSlip39 = (shares) => recover(shares, { withRandom: false });
 // As recoverSlip39, plus every random value the set's splits drew, group
 // level first: { level: "group" | "member", group, x, bytes }.
 export const slip39RandomValues = (shares) => recover(shares, { withRandom: true });
+
+// ── Every share of a backup ──────────────────────────────────────────────
+// Whether a split's points give `value` at x.
+function onSplit(points, x, value) {
+  const expected = interpolate(points, x);
+  try {
+    return equalBytes(expected, value);
+  } finally {
+    expected.fill(0);
+  }
+}
+
+// A backup entered with more shares than it needs, which recoverSlip39
+// refuses as the specification does. The first threshold shares of a group,
+// in the order entered, define its split and are checked by its digest;
+// every later share of the group must be that split's value at its index.
+// The first group-threshold groups define the group-level split the same
+// way, and every later group's group share, checked by its own digest, must
+// be on it. Returns the shares to combine (the first threshold of each of
+// the first groups: the same objects, in the order entered) and how many
+// were checked; or a refusal: recoverSlip39's other than "too-many-groups"
+// and "too-many-members", "stray-share" (with its group, member, place in
+// the set and the group's threshold) or "stray-group" (with its group, the
+// place of its first share and the group threshold). A bad share among the
+// ones that define a split fails that split's digest instead.
+export function checkAllSlip39Shares(shares) {
+  const grouped = groupShares(shares);
+  if (!grouped.ok) return grouped;
+  const { need, groups } = grouped;
+  for (const [group, members] of [...groups.entries()].sort(([a], [b]) => a - b)) {
+    const threshold = members[0].memberThreshold;
+    if (members.length < threshold) return refuse("too-few-members", { group, have: members.length, need: threshold });
+  }
+  const place = new Map(shares.map((share, at) => [share, at]));
+  const groupPoints = [];
+  try {
+    for (const [group, members] of groups) {
+      const threshold = members[0].memberThreshold;
+      const points = members.slice(0, threshold).map((member) => ({ x: member.memberIndex, y: member.value }));
+      const recovered = recoverSecret(threshold, points);
+      if (!recovered) return refuse("digest", { level: "member", group });
+      recovered.digest?.fill(0);
+      groupPoints.push({ x: group, y: recovered.secret, at: place.get(members[0]) });
+      for (const member of members.slice(threshold)) {
+        if (!onSplit(points, member.memberIndex, member.value)) return refuse("stray-share", { group, member: member.memberIndex, share: place.get(member), need: threshold });
+      }
+    }
+    const base = groupPoints.slice(0, need);
+    const recovered = recoverSecret(need, base);
+    if (!recovered) return refuse("digest", { level: "group" });
+    recovered.secret.fill(0);
+    recovered.digest?.fill(0);
+    for (const extra of groupPoints.slice(need)) {
+      if (!onSplit(base, extra.x, extra.y)) return refuse("stray-group", { group: extra.x, share: extra.at, need });
+    }
+  } finally {
+    for (const point of groupPoints) point.y.fill(0);
+  }
+  const picked = new Set([...groups.values()].slice(0, need).flatMap((members) => members.slice(0, members[0].memberThreshold)));
+  return { ok: true, shares: shares.filter((share) => picked.has(share)), checked: shares.length };
+}
 
 // PBKDF2 (RFC 8018) with HMAC-SHA256 as its PRF, on the repository's sha256.
 export function pbkdf2HmacSha256(password, salt, iterations, length) {
@@ -336,6 +412,30 @@ function longestCommonRun(a, b) {
   return best;
 }
 
+// A value's 8-byte windows, each as a 32-bit FNV-1a hash, sorted. Two values
+// share a run of 8 or more bytes only if their lists share a hash, which a
+// merge finds in time linear in their lengths; the exact run, which costs
+// the product of the lengths, is then measured only for those pairs. A hash
+// shared by chance costs one exact measurement and is never reported.
+function windowHashes(bytes) {
+  const hashes = new Uint32Array(Math.max(0, bytes.length - MIN_REPEAT_BYTES + 1));
+  for (let i = 0; i < hashes.length; i++) {
+    let hash = 0x811c9dc5;
+    for (let k = 0; k < MIN_REPEAT_BYTES; k++) hash = Math.imul(hash ^ bytes[i + k], 0x01000193);
+    hashes[i] = hash;
+  }
+  return hashes.sort();
+}
+
+function shareAHash(a, b) {
+  for (let i = 0, j = 0; i < a.length && j < b.length; ) {
+    if (a[i] === b[j]) return true;
+    if (a[i] < b[j]) i++;
+    else j++;
+  }
+  return false;
+}
+
 // A value no working generator gives: all zero, one byte repeated, a block
 // of 2 to 4 bytes repeated, or a counter (1, 2 or 4-byte words, either byte
 // order, rising or falling by one fixed step).
@@ -366,7 +466,9 @@ function trivialPattern(bytes) {
 // Two sets' random values (slip39RandomValues results) to findings:
 // "same-backup" (same identifier and encrypted secret: nothing else is
 // listed), "same-secret", "same-identifier", "repeat" (a run of 8 or more
-// bytes in both sets), "repeat-within" (in one set) and "pattern".
+// bytes in both sets), "repeat-within" (in one set), "more-repeats" (after
+// the first 32 repeats, when there are more: the search stops there) and
+// "pattern".
 export function compareSlip39Randomness(a, b) {
   const tally = (set) => ({ values: set.values.length, bytes: set.values.reduce((sum, value) => sum + value.bytes.length, 0) });
   const checked = { a: tally(a), b: tally(b) };
@@ -375,14 +477,31 @@ export function compareSlip39Randomness(a, b) {
   const findings = [];
   if (sameSecret) findings.push({ kind: "same-secret" });
   if (sameIdentifier) findings.push({ kind: "same-identifier" });
+  const hashes = new Map([...a.values, ...b.values].map((value) => [value, windowHashes(value.bytes)]));
+  let listed = 0;
+  // False once the list is full and one more repeat was found.
   const repeat = (kind, set, x, y) => {
+    if (!shareAHash(hashes.get(x), hashes.get(y))) return true;
     const length = longestCommonRun(x.bytes, y.bytes);
-    if (length < MIN_REPEAT_BYTES) return;
+    if (length < MIN_REPEAT_BYTES) return true;
+    if (listed === MAX_LISTED_REPEATS) {
+      findings.push({ kind: "more-repeats", listed });
+      return false;
+    }
+    listed++;
     findings.push({ kind, ...(set ? { set } : {}), a: label(x), b: label(y), length, whole: length === x.bytes.length && length === y.bytes.length });
+    return true;
   };
-  for (const x of a.values) for (const y of b.values) repeat("repeat", null, x, y);
-  for (const [name, set] of [["a", a], ["b", b]]) {
-    for (let i = 0; i < set.values.length; i++) for (let j = i + 1; j < set.values.length; j++) repeat("repeat-within", name, set.values[i], set.values[j]);
+  const search = () => {
+    for (const x of a.values) for (const y of b.values) if (!repeat("repeat", null, x, y)) return;
+    for (const [name, set] of [["a", a], ["b", b]]) {
+      for (let i = 0; i < set.values.length; i++) for (let j = i + 1; j < set.values.length; j++) if (!repeat("repeat-within", name, set.values[i], set.values[j])) return;
+    }
+  };
+  try {
+    search();
+  } finally {
+    for (const list of hashes.values()) list.fill(0);
   }
   for (const [name, set] of [["a", a], ["b", b]]) {
     for (const value of set.values) {
