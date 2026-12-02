@@ -7225,6 +7225,21 @@ function hodlBindSeedQrCheck() {
     }).catch(() => {});
   }
 }
+// Compare recovery details (Verify tab) is preview-only the same way: release
+// builds fold the flag, so the module is never imported and there is no host.
+var hodlRecoveryEq = null;
+function hodlBindRecoveryEq() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./recovery-eq-view.js").then((module) => {
+      let host = document.getElementById("recovery-eq-host");
+      if (!host || hodlRecoveryEq) return;
+      hodlRecoveryEq = module.mountRecoveryEq(host, {
+        translate: hodlTText,
+        network: () => hodlNetworkChoice,
+      });
+    }).catch(() => {});
+  }
+}
 // The SeedQR export's numbered copy grid and mask (preview builds, once the
 // module above has loaded); "" otherwise.
 function hodlSeedQrCopyGrid(format, words) {
@@ -24670,6 +24685,7 @@ function hodlConcealPrivateValues(options) {
   if (typeof hodlBip47Conceal === "function") hodlBip47Conceal();
   try { hodlSlip39Check?.conceal(); } catch {}
   try { hodlSeedQrCheck?.conceal(); } catch {}
+  try { hodlRecoveryEq?.conceal(); } catch {}
   // Plain blur permits copying the opening/PSBT from another window. Other
   // conceal triggers retire the pasted host reveal, which remains sensitive.
   if (options?.reason !== "blur") {
@@ -24926,6 +24942,7 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlTextScanModule?.retireQrDecoders(); } catch {}
       try { hodlSlip39Check?.clear(); } catch {}
       try { hodlSeedQrCheck?.clear(); } catch {}
+      try { hodlRecoveryEq?.clear(); } catch {}
       // The form outlives the wipe: give it a fresh, closed panel.
       try { hodlBindKeyScan(); } catch {}
       try { hodlBindSeedScan(); } catch {}
@@ -25036,6 +25053,8 @@ function hodlApplyLocale() {
   try { hodlSlip39Check?.retranslate(); } catch {}
   // Check a SeedQR copy relabels in place: re-mounting would drop the copy.
   try { hodlSeedQrCheck?.retranslate(); } catch {}
+  // Compare recovery details relabels in place: re-mounting would drop the records.
+  try { hodlRecoveryEq?.retranslate(); } catch {}
   try { hodlDestroyTextScans(); } catch {}
   try { hodlBindTextScans(); } catch {}
   // These three hosts are static, so a language switch re-mounts the panels
@@ -25050,6 +25069,7 @@ async function hodlBoot() {
   initOtsVerifier(document);
   hodlBindSlip39Check();
   hodlBindSeedQrCheck();
+  hodlBindRecoveryEq();
   hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames, imageActions: PREVIEW });
   hodlLowEntropyConfirm = initLowEntropyConfirm();
   hodlFingerprintCollisionConfirm = initFingerprintCollisionConfirm();

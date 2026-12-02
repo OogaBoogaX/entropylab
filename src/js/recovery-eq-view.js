@@ -1,0 +1,314 @@
+// The Verify tab's "Compare recovery details" panel (preview builds only).
+// It collects the user's records, refuses obvious private material in public
+// fields, and renders only verdicts and step names from recovery-equivalence.
+// The phrase and passphrase stay in their fields, the compare call's local
+// scope and the conceal closure: no result, translation binding, storage,
+// clipboard, log or network operation receives them. Step details are never
+// rendered, so none can echo secret input. Any edit clears the result;
+// conceal() empties and hides the secret fields until they are restored, and
+// clear() empties every field and drops anything held.
+
+import { compareRecoveryArtifacts } from "./recovery-equivalence.js";
+
+// Shape checks intentionally fail closed before the comparison module sees a
+// public field. Uppercase SLIP-132 private prefixes are multisig private keys
+// and are refused too. A WIF-shaped string is refused without decoding it.
+const PRIVATE_EXTENDED = /^(?:[xtyzuv]prv|[YZUV]prv)/;
+const DESCRIPTOR_PRIVATE = /\b(?:[xtyzuv]prv|[YZUV]prv)/;
+const WIF = /^[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}$/;
+const DESCRIPTOR_WIF = /(?:^|[^1-9A-HJ-NP-Za-km-z])[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}(?![1-9A-HJ-NP-Za-km-z])/;
+const RECORD_KINDS = {
+  phrase: "recovery phrase",
+  extended: "extended public key",
+  descriptor: "output descriptor",
+  address: "address",
+};
+
+function sayWith(translate) {
+  // A translation may or may not fill {placeholders}; fill any it leaves.
+  return (text, vars) => {
+    const translated = String(translate(text, vars) ?? "");
+    if (!vars) return translated;
+    return translated.replace(/\{(\w+)\}/g, (match, name) => (
+      Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match
+    ));
+  };
+}
+
+export function mountRecoveryEq(host, { translate = (s) => s, network = () => "mainnet" } = {}) {
+  const say = sayWith(translate);
+  const doc = host.ownerDocument ?? globalThis.document;
+  const live = [];
+  const make = (tag, props = {}) => {
+    const node = doc.createElement(tag);
+    for (const [name, value] of Object.entries(props)) {
+      if (name === "class") node.className = value;
+      else node.setAttribute(name, value);
+    }
+    return node;
+  };
+  const putText = (node, text) => {
+    const update = () => { node.textContent = say(text); };
+    live.push(update);
+    update();
+    return node;
+  };
+  const labelledField = (tag, id, label, props = {}) => {
+    const wrapper = make("label", { class: "field", for: id });
+    const caption = putText(make("span"), label);
+    const input = make(tag, {
+      id,
+      spellcheck: "false",
+      autocomplete: "off",
+      autocapitalize: "off",
+      autocorrect: "off",
+      ...props,
+    });
+    wrapper.append(caption, input);
+    return { wrapper, input };
+  };
+
+  const secretHeading = putText(make("h4", { class: "label", id: "recovery-eq-secret-heading" }), "Secret records (optional)");
+  const secretNote = putText(make("p", { class: "edge-note is-private", id: "recovery-eq-secret-note" }), "Never share these. Anyone who has them can take the coins.");
+  const phrase = labelledField("textarea", "recovery-eq-phrase", "Recovery phrase", { rows: "3" });
+  const passphrase = labelledField("input", "recovery-eq-passphrase", "Passphrase", { type: "password" });
+  const passphraseHint = putText(make("span", { class: "field-note" }), "Leave empty if the wallet has no passphrase.");
+  passphrase.wrapper.append(passphraseHint);
+  const secretGroup = make("div", { id: "recovery-eq-secret-records" });
+  secretGroup.append(secretHeading, secretNote, phrase.wrapper, passphrase.wrapper);
+
+  const publicHeading = putText(make("h4", { class: "label", id: "recovery-eq-public-heading" }), "Public records");
+  const publicNote = putText(make("p", { class: "edge-note is-muted", id: "recovery-eq-public-note" }), "These cannot spend coins, but they reveal your addresses and balances.");
+  const extended = labelledField("input", "recovery-eq-extended", "Extended public key (xpub, ypub, zpub)");
+  const descriptor = labelledField("textarea", "recovery-eq-descriptor", "Output descriptor", { rows: "3" });
+  const address = labelledField("input", "recovery-eq-address", "Address");
+  const index = labelledField("input", "recovery-eq-index", "Receive index", { type: "number", min: "0", step: "1" });
+  index.input.value = "0";
+  const indexHint = putText(make("span", { class: "field-note" }), "The address is compared at this receive index only.");
+  index.wrapper.append(indexHint);
+  const publicGroup = make("div", { id: "recovery-eq-public-records" });
+  publicGroup.append(publicHeading, publicNote, extended.wrapper, descriptor.wrapper, address.wrapper, index.wrapper);
+
+  const compareButton = putText(make("button", { type: "button", class: "btn primary", id: "recovery-eq-compare" }), "Compare");
+  const clearButton = putText(make("button", { type: "button", class: "btn red", id: "recovery-eq-clear" }), "Clear all");
+  const actions = make("div", { class: "row tool-actions" });
+  actions.append(compareButton, clearButton);
+  const result = make("div", { id: "recovery-eq-result", role: "status", "aria-live": "polite", "data-state": "empty" });
+  const concealedBlock = make("div", { id: "recovery-eq-concealed" });
+  concealedBlock.hidden = true;
+  const concealedNote = putText(make("p", { class: "edge-note is-muted" }), "Your recovery details were hidden when you left the page or stopped using it. Show them again to carry on.");
+  const concealedActions = make("div", { class: "row tool-actions" });
+  const unconcealButton = putText(make("button", { type: "button", class: "btn secondary", id: "recovery-eq-unconceal" }), "Show my recovery details");
+  concealedActions.append(unconcealButton);
+  concealedBlock.append(concealedNote, concealedActions);
+  host.replaceChildren(secretGroup, concealedBlock, publicGroup, actions, result);
+
+  const fields = {
+    phrase: phrase.input,
+    passphrase: passphrase.input,
+    extended: extended.input,
+    descriptor: descriptor.input,
+    address: address.input,
+    index: index.input,
+  };
+  // Only public rendering state is retained for retranslation. The artifacts
+  // object and comparison details are never retained; while concealed, the
+  // exact secret field values are held only in heldSecrets.
+  let outcome = null;
+  let concealed = false;
+  let heldSecrets = null;
+
+  const layoutConcealment = () => {
+    secretGroup.hidden = concealed;
+    result.hidden = concealed;
+    concealedBlock.hidden = !concealed;
+  };
+
+  const clearResult = () => {
+    outcome = null;
+    result.replaceChildren();
+    result.setAttribute("data-state", "empty");
+  };
+  const appendText = (parent, tag, text, props = {}) => {
+    const node = make(tag, props);
+    node.textContent = text;
+    parent.append(node);
+    return node;
+  };
+
+  const renderOutcome = () => {
+    result.replaceChildren();
+    if (!outcome) {
+      result.setAttribute("data-state", "empty");
+      return;
+    }
+    if (outcome.kind === "error") {
+      result.setAttribute("data-state", "error");
+      const note = make("div", { class: "edge-note is-private", "data-recovery-eq-error": "" });
+      appendText(note, "p", say(outcome.text));
+      result.append(note);
+      return;
+    }
+
+    const { verdict } = outcome;
+    result.setAttribute("data-state", verdict);
+    const tone = verdict === "consistent" ? "edge-note is-public"
+      : verdict === "inconsistent" ? "edge-note is-private" : "edge-note is-muted";
+    const note = make("div", { class: tone, "data-recovery-eq-verdict": verdict });
+    if (verdict === "consistent") {
+      appendText(note, "p", say("Match. These records describe the same wallet."));
+      const items = outcome.items.map((item) => say(RECORD_KINDS[item])).join(", ");
+      appendText(note, "p", say("Compared: {items}.", { items }));
+    } else if (verdict === "inconsistent") {
+      appendText(note, "p", say("Mismatch. These records do not describe the same wallet."));
+      const failedStep = outcome.mismatchAt ?? outcome.steps.find((step) => step.ok === false)?.name;
+      if (failedStep) appendText(note, "p", say("First failed step: {step}.", { step: say(failedStep) }));
+    } else {
+      appendText(note, "p", say(outcome.unsupported
+        ? "Not checked. This wallet type is not supported."
+        : "Not checked. These records have nothing in common to compare."));
+      appendText(note, "p", say("This is not a pass and not a fail."));
+    }
+
+    // Render only steps the module actually returned. A tri-state step from a
+    // future module can say Not checked; no missing step is invented here.
+    if (verdict !== "insufficient" && outcome.steps.length) {
+      const list = make("ul", { id: "recovery-eq-steps" });
+      for (const step of outcome.steps) {
+        const template = step.ok === true ? "{step}: Match"
+          : step.ok === false ? "{step}: Mismatch" : "{step}: Not checked";
+        appendText(list, "li", say(template, { step: say(step.name) }), { "data-recovery-eq-step": step.name });
+      }
+      note.append(list);
+    }
+    if (verdict === "inconsistent" && outcome.phraseGiven) {
+      appendText(note, "p", say("A wrong passphrase gives a different wallet. Check it first."));
+    }
+    result.append(note);
+    if (outcome.addressGiven) {
+      appendText(result, "p", say("Address compared at receive index {n} only.", { n: outcome.receiveIndex }), { class: "muted" });
+    }
+    appendText(result, "p", say("A match does not prove the backup is complete or that coins are there."), { class: "edge-note is-muted" });
+  };
+
+  const showError = (text) => {
+    outcome = { kind: "error", text };
+    renderOutcome();
+  };
+  const refusePrivate = (field) => {
+    field.value = "";
+    showError("This is a private key. This field takes public records only. The field was cleared.");
+  };
+  const currentNetwork = () => {
+    let choice;
+    try { choice = network(); } catch {}
+    return choice === "mainnet" ? "mainnet" : "testnet";
+  };
+
+  const runCompare = () => {
+    if (concealed) return;
+    clearResult();
+    const value = (field) => String(field.value ?? "");
+    const phraseValue = value(fields.phrase);
+    const passphraseValue = value(fields.passphrase);
+    const extendedValue = value(fields.extended).trim();
+    const descriptorValue = value(fields.descriptor).trim();
+    const addressValue = value(fields.address).trim();
+    const phraseGiven = phraseValue.trim() !== "";
+
+    if (passphraseValue !== "" && !phraseGiven) {
+      return showError("A passphrase needs a recovery phrase.");
+    }
+    // These refusals precede both the record count and the module call, so a
+    // lone private key is cleared rather than merely reported as one record.
+    if (PRIVATE_EXTENDED.test(extendedValue) || WIF.test(extendedValue)) return refusePrivate(fields.extended);
+    if (PRIVATE_EXTENDED.test(addressValue) || WIF.test(addressValue)) return refusePrivate(fields.address);
+    if (DESCRIPTOR_PRIVATE.test(descriptorValue) || DESCRIPTOR_WIF.test(descriptorValue)) return refusePrivate(fields.descriptor);
+
+    const items = [];
+    if (phraseGiven) items.push("phrase");
+    if (extendedValue) items.push("extended");
+    if (descriptorValue) items.push("descriptor");
+    if (addressValue) items.push("address");
+    if (items.length < 2) return showError("Enter at least two records.");
+
+    const artifacts = {};
+    if (phraseGiven) {
+      artifacts.mnemonic = phraseValue;
+      // BIP-39 passphrases are exact text and are never trimmed.
+      artifacts.passphrase = passphraseValue;
+    }
+    if (extendedValue) artifacts[/^(?:xpub|tpub)/.test(extendedValue) ? "xpub" : "slip132"] = extendedValue;
+    if (descriptorValue) artifacts.descriptor = descriptorValue;
+    if (addressValue) artifacts.address = addressValue;
+    const indexText = value(fields.index).trim();
+    const receiveIndex = indexText === "" ? 0 : Number(indexText);
+
+    let compared = null;
+    let failed = false;
+    try {
+      compared = compareRecoveryArtifacts(artifacts, { network: currentNetwork(), receiveIndex });
+    } catch {
+      failed = true;
+    }
+    const valid = !failed && compared && ["consistent", "inconsistent", "insufficient"].includes(compared.verdict);
+    const steps = valid && Array.isArray(compared.steps)
+      ? compared.steps.map((step) => ({ name: String(step?.name ?? ""), ok: step?.ok }))
+      : [];
+    outcome = {
+      kind: "verdict",
+      verdict: valid ? compared.verdict : "insufficient",
+      steps,
+      mismatchAt: valid && typeof compared.mismatchAt === "string" ? compared.mismatchAt : null,
+      items,
+      phraseGiven,
+      addressGiven: addressValue !== "",
+      receiveIndex,
+      unsupported: !valid || steps.some((step) => step.name === "Support" && step.ok === false),
+    };
+    renderOutcome();
+  };
+
+  const conceal = () => {
+    if (concealed) return;
+    const phraseValue = String(fields.phrase.value ?? "");
+    const passphraseValue = String(fields.passphrase.value ?? "");
+    if (phraseValue === "" && passphraseValue === "") return;
+    heldSecrets = { phrase: phraseValue, passphrase: passphraseValue };
+    fields.phrase.value = "";
+    fields.passphrase.value = "";
+    concealed = true;
+    layoutConcealment();
+  };
+  const unconceal = () => {
+    if (!concealed) return;
+    fields.phrase.value = heldSecrets?.phrase ?? "";
+    fields.passphrase.value = heldSecrets?.passphrase ?? "";
+    heldSecrets = null;
+    concealed = false;
+    layoutConcealment();
+  };
+
+  const clear = () => {
+    concealed = false;
+    heldSecrets = null;
+    for (const field of Object.values(fields)) field.value = "";
+    clearResult();
+    layoutConcealment();
+  };
+  for (const field of Object.values(fields)) field.oninput = clearResult;
+  compareButton.onclick = runCompare;
+  clearButton.onclick = clear;
+  unconcealButton.onclick = unconceal;
+
+  return {
+    clear,
+    conceal,
+    // Relabel without remounting: typed records and the public result state
+    // survive a language switch, while no secret enters the live bindings.
+    retranslate() {
+      for (const update of live) update();
+      renderOutcome();
+    },
+  };
+}
