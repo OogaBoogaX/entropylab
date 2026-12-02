@@ -9103,7 +9103,8 @@ function hodlParseKeyOrigin(raw, cosignerStep) {
   // marker itself: a sole numeric step ahead of the wildcard (/0/*), the
   // multipath form (/<0;1>/*), and the BIP45 cosigner step.
   let slash = rest.indexOf("/"), key = slash < 0 ? rest : rest.slice(0, slash);
-  let tokens = slash < 0 ? [] : rest.slice(slash + 1).split("/").filter((token) => token !== "");
+  let rawTail = slash < 0 ? "" : rest.slice(slash);
+  let tokens = slash < 0 ? [] : rawTail.slice(1).split("/").filter((token) => token !== "");
   for (let token of tokens) {
     if (!/^(?:\*|<\d+(?:;\d+)*>|\d+[hH']?)$/.test(token)) throw hodlError("Trailing path steps must be numbers, a wildcard *, or a multipath step like <0;1>.");
   }
@@ -9129,6 +9130,7 @@ function hodlParseKeyOrigin(raw, cosignerStep) {
   // 0eed735). A manually appended child path has no wildcard and is honored
   // in full.
   if (hadWildcard && (cosignerStep === true || (cosignerStep === undefined && /^45h?$/.test(path.split("/")[0] || "")))) {
+    if (rawTail.includes("//")) throw hodlError("A BIP45 key's trailing path has an empty step (//). Remove the extra slash.");
     let cosignerAt = tokens.length - 2;
     if (cosignerAt < 0 || !/^\d+$/.test(tokens[cosignerAt]) || Number(tokens[cosignerAt]) !== 0) throw hodlError("A BIP45 key must have plain cosigner step 0 before its branch, like /0/0/* or /0/<0;1>/*. This tool derives only cosigner 0; another cosigner step would derive a different wallet.");
     tokens.splice(cosignerAt, 1);

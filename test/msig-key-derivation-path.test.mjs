@@ -157,6 +157,19 @@ test("a BIP45 key in the field keeps only plain cosigner 0 ahead of its branch",
   }
 });
 
+test("a BIP45 wildcard tail refuses an empty step without rejecting public steps", () => {
+  for (const tail of ["/7//0/0/*", "//0/0/*"]) {
+    assert.throws(
+      () => hodlParseMultisigCosigner(`${BIP45_EXPORT}${tail}`),
+      /empty step \(\/\/\)/,
+      tail,
+    );
+  }
+  const publicStep = hodlParseMultisigCosigner(`${BIP45_EXPORT}/7/0/0/*`);
+  assert.equal(publicStep.derivationPath, "7");
+  assert.equal(publicStep.branch, 0);
+});
+
 test("a sole hardened step before the wildcard is refused, not dropped as the branch", () => {
   assert.throws(() => hodlParseMultisigCosigner(`${EXPORT}/0h/*`), /must be unhardened/);
   assert.throws(() => hodlParseMultisigCosigner(`${EXPORT}/1'/*`), /must be unhardened/);

@@ -288,6 +288,9 @@ test("BIP45 row parsing agrees with descriptor import on public steps and branch
     assert.equal(parsed.derivationPath, importedPath, tail);
     assert.equal(parsedBranch, imported.branch, tail);
   }
+  const emptyStep = `${BIP45_VECTOR_KEY}/7//0/0/*`;
+  assert.throws(() => hodlParseKeyOrigin(emptyStep), /empty step \(\/\/\)/);
+  assert.throws(() => hodlMsigDescriptorKeyText(emptyStep, 0));
 });
 
 test("co-signer branch window refuses multipath branches outside it", () => {
