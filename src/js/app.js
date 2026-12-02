@@ -4197,12 +4197,30 @@ function hodlSyncDiceHighlight(input) {
   highlight.scrollTop = input.scrollTop;
   highlight.scrollLeft = input.scrollLeft;
 }
+const hodlHighlightMaxRanges = 1000;
+function hodlMergeHighlightRanges(ranges) {
+  let merged = [];
+  for (const [start, end, className] of ranges) {
+    let previous = merged[merged.length - 1];
+    if (previous && start <= previous[1] && previous[2] === className) previous[1] = Math.max(previous[1], end);
+    else merged.push([start, end, className]);
+  }
+  if (merged.length > hodlHighlightMaxRanges) {
+    let firstDropped = merged[hodlHighlightMaxRanges - 1],
+      end = firstDropped[1];
+    for (let index = hodlHighlightMaxRanges; index < merged.length; index++) end = Math.max(end, merged[index][1]);
+    merged.length = hodlHighlightMaxRanges - 1;
+    merged.push([firstDropped[0], end, firstDropped[2]]);
+  }
+  return merged;
+}
 function hodlRenderInputHighlight(input, ranges = []) {
   let highlight = input.closest(".dice-input-shell")?.querySelector(".dice-input-highlight");
   if (!highlight) return;
   let fragment = document.createDocumentFragment(),
     cursor = 0,
     normalized = ranges.map(range => [Math.max(0, Number(range[0]) || 0), Math.min(input.value.length, Number(range[1]) || 0), range[2] || "dice-roll-invalid"]).filter(([start, end]) => end > start).sort((a, b) => a[0] - b[0]);
+  normalized = hodlMergeHighlightRanges(normalized);
   normalized.forEach(([rangeStart, rangeEnd, className]) => {
     let start = Math.max(cursor, rangeStart),
       end = Math.max(start, rangeEnd);
