@@ -942,6 +942,44 @@ test("a spec re-apply keeps a pasted key's own origin", () => {
   assert.equal(hodlTestPathAppliedCount(), applied + 1, "the empty card re-applies the path once");
 });
 
+test("a failed BIP45 source parse keeps a pasted key's public step", () => {
+  setHodlTestSpecBareKeyDepth(3);
+  setHodlTestSpecRederivedKey("");
+  try {
+    const text = `${MSIG_SYNC_BARE}/<0;1>/*`;
+    const row = msigSyncRow(text);
+    row.fingerprint.value = "63969fb2";
+    row.path.value = "87h/0h/0h/7";
+    row.spec.value = "bip87";
+    setHodlTestSpecPath("87h/0h/0h");
+    const applied = hodlTestPathAppliedCount();
+    hodlApplyMsigRowSpec(row, "bip45");
+    assert.equal(row.path.value, "87h/0h/0h/7", "the destination spec dropped the pasted public step");
+    assert.equal(row.key.value, text, "the key text changed");
+    assert.equal(hodlTestPathAppliedCount(), applied, "the destination path was re-applied");
+  } finally {
+    setHodlTestSpecBareKeyDepth(4);
+  }
+});
+
+test("a failed BIP45 source parse keeps a pasted key's origin", () => {
+  setHodlTestSpecBareKeyDepth(3);
+  setHodlTestSpecRederivedKey("");
+  try {
+    const row = msigSyncRow(`${MSIG_SYNC_BARE}/<0;1>/*`);
+    row.fingerprint.value = "63969fb2";
+    row.path.value = "87h/0h/0h";
+    row.spec.value = "bip44";
+    setHodlTestSpecPath("44h/0h/0h");
+    const applied = hodlTestPathAppliedCount();
+    hodlApplyMsigRowSpec(row, "bip45");
+    assert.equal(row.path.value, "87h/0h/0h", "the destination spec rewrote the pasted origin");
+    assert.equal(hodlTestPathAppliedCount(), applied, "the destination path was re-applied");
+  } finally {
+    setHodlTestSpecBareKeyDepth(4);
+  }
+});
+
 test("a spec switch moves a re-derived session key and its path field together", () => {
   setHodlTestSpecRederivedKey("tpubSECONDKEY");
   try {
