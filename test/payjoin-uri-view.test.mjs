@@ -1,0 +1,401 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+import { mountPayjoinUri } from "../src/js/payjoin-uri-view.js";
+import { secp256k1Ready } from "../src/js/secp256k1.js";
+
+await secp256k1Ready;
+
+// BIP 77's example. The expected decoded values are the hand-decoded values
+// already pinned by test/payjoin-uri.test.mjs, not values produced by the view.
+const BIP77_EXAMPLE =
+  "bitcoin:tb1q6q6de88mj8qkg0q5lupmpfexwnqjsr4d2gvx2p?amount=0.00666666&pjos=0&pj=HTTPS://PAYJO.IN/TXJCGKTKXLUUZ%23EX1WKV8CEC-OH1QYPM59NK2LXXS4890SUAXXYT25Z2VAPHP0X7YEYCJXGWAG6UG9ZU6NQ-RK1Q0DJS3VVDXWQQTLQ8022QGXSX7ML9PHZ6EDSF6AKEWQG758JPS2EV";
+
+const ADDRESS = "tb1q6q6de88mj8qkg0q5lupmpfexwnqjsr4d2gvx2p";
+const OHTTP_KEY = "03ba167657cc6854e57c39d3188b5504a674370bcde264989190eea35c4145cd4c";
+const RECEIVER_KEY = "03db28458c699c002fe03bd4a020d037b7f286e2d65b04ebb6cb808f50f20c1596";
+const FINAL_NOTE = "Decoded only. The address was not compared with your loaded keys, and this page cannot tell who runs the directory or holds the receiver key.";
+
+class FakeNode {
+  constructor(ownerDocument, tag) {
+    this.ownerDocument = ownerDocument;
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.attributes = {};
+    this.listeners = new Map();
+    this.id = "";
+    this.className = "";
+    this.value = "";
+    this.hidden = false;
+    this._text = "";
+  }
+
+  append(...nodes) {
+    for (const node of nodes) {
+      node.parentNode = this;
+      this.children.push(node);
+    }
+  }
+
+  appendChild(node) {
+    this.append(node);
+    return node;
+  }
+
+  replaceChildren(...nodes) {
+    for (const child of this.children) child.parentNode = null;
+    this.children = [];
+    this._text = "";
+    this.append(...nodes);
+  }
+
+  set textContent(value) {
+    this._text = String(value);
+    this.children = [];
+  }
+
+  get textContent() {
+    return this._text + this.children.map((child) => child.textContent).join("");
+  }
+
+  set innerHTML(value) {
+    parseHtml(this, String(value));
+  }
+
+  setAttribute(name, value) {
+    const text = String(value);
+    this.attributes[name] = text;
+    if (name === "id") this.id = text;
+    if (name === "class") this.className = text;
+  }
+
+  getAttribute(name) {
+    return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
+  }
+
+  addEventListener(type, listener) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(listener);
+  }
+
+  dispatchEvent(event) {
+    event.target = this;
+    for (const listener of this.listeners.get(event.type) ?? []) listener.call(this, event);
+    return true;
+  }
+}
+
+class FakeDocument {
+  createElement(tag) {
+    return new FakeNode(this, tag);
+  }
+}
+
+function decodeHtml(text) {
+  const named = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+  return text.replace(/&(?:#(\d+)|#x([\da-f]+)|([a-z]+));/gi, (match, decimal, hex, name) => {
+    if (decimal) return String.fromCodePoint(Number(decimal));
+    if (hex) return String.fromCodePoint(parseInt(hex, 16));
+    return named[name.toLowerCase()] ?? match;
+  });
+}
+
+function appendHtmlText(parent, text) {
+  if (!text) return;
+  const node = parent.ownerDocument.createElement("#text");
+  node.textContent = decodeHtml(text);
+  parent.appendChild(node);
+}
+
+// Enough HTML parsing for the trusted public-field builder, including the
+// browser's distinction between escaped text and a markup-looking element.
+function parseHtml(host, html) {
+  host.replaceChildren();
+  const stack = [host];
+  const voidTags = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+  const tokens = html.match(/<[^>]*>|[^<]+/g) ?? [];
+  for (const token of tokens) {
+    if (!token.startsWith("<")) {
+      appendHtmlText(stack[stack.length - 1], token);
+      continue;
+    }
+    const closing = token.match(/^<\/\s*([^\s>]+)\s*>$/);
+    if (closing) {
+      const index = stack.map((node) => node.tagName).lastIndexOf(closing[1].toUpperCase());
+      if (index > 0) stack.length = index;
+      continue;
+    }
+    const opening = token.match(/^<\s*([a-z][\w:-]*)([\s\S]*?)\/?\s*>$/i);
+    if (!opening) {
+      appendHtmlText(stack[stack.length - 1], token);
+      continue;
+    }
+    const element = host.ownerDocument.createElement(opening[1]);
+    for (const match of opening[2].matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+      element.setAttribute(match[1], decodeHtml(match[2] ?? match[3] ?? match[4] ?? ""));
+    }
+    stack[stack.length - 1].appendChild(element);
+    if (!token.endsWith("/>") && !voidTags.has(opening[1].toLowerCase())) stack.push(element);
+  }
+}
+
+function descendants(node) {
+  return [node, ...node.children.flatMap(descendants)];
+}
+
+function byId(host, id) {
+  const node = descendants(host).find((candidate) => candidate.id === id);
+  assert.ok(node, `missing #${id}`);
+  return node;
+}
+
+function rows(host) {
+  return descendants(host)
+    .filter((node) => node.getAttribute("data-payjoin-row") !== null)
+    .map((row) => {
+      const publicValue = descendants(row).find((node) => node.getAttribute("data-public-value") !== null) ?? null;
+      const paragraphs = row.children.filter((child) => child.tagName === "P");
+      const dd = row.children.find((child) => child.tagName === "DD");
+      const value = publicValue?.textContent ?? paragraphs[1]?.textContent ?? dd?.textContent;
+      assert.notEqual(value, undefined, "each row has one value");
+      return {
+        key: row.getAttribute("data-payjoin-row"),
+        value,
+        publicValue,
+        node: row,
+      };
+    });
+}
+
+function notes(host) {
+  return descendants(host)
+    .filter((node) => node.getAttribute("data-payjoin-note") !== null)
+    .map((node) => ({ key: node.getAttribute("data-payjoin-note"), text: node.textContent }));
+}
+
+function mountView(at = 1736218740) {
+  const document = new FakeDocument();
+  const host = document.createElement("div");
+  const view = mountPayjoinUri(host, { now: () => at });
+  return { host, view };
+}
+
+async function decode(host, text) {
+  byId(host, "payjoin-uri-text").value = text;
+  await byId(host, "payjoin-uri-decode").onclick();
+}
+
+test("the BIP-77 example shows the decided rows and values", async () => {
+  const { host } = mountView();
+  await decode(host, BIP77_EXAMPLE);
+  const shown = rows(host);
+  assert.deepEqual(shown.map(({ key }) => key), [
+    "version",
+    "address",
+    "network",
+    "amount",
+    "pjos",
+    "expiry",
+    "endpoint",
+    "mailbox",
+    "receiver-key",
+    "ohttp-key",
+  ]);
+  const values = Object.fromEntries(shown.map((row) => [row.key, row.value]));
+  assert.equal(values.version, "Version 2 (BIP-77, through a directory)");
+  assert.equal(values.address, ADDRESS);
+  assert.equal(values.network, "testnet");
+  assert.equal(values.amount, "0.00666666 BTC");
+  assert.equal(values.pjos, "Not allowed (pjos=0)");
+  assert.equal(values.endpoint, "https://payjo.in");
+  assert.equal(values.mailbox, "TXJCGKTKXLUUZ");
+  assert.equal(values["receiver-key"], RECEIVER_KEY);
+  assert.equal(values["ohttp-key"], OHTTP_KEY);
+  const shownNotes = notes(host);
+  assert.equal(shownNotes.some((note) => note.key === "output-substitution"), false);
+  assert.equal(shownNotes[shownNotes.length - 1].key, "decoded-only");
+  assert.equal(shownNotes[shownNotes.length - 1].text, FINAL_NOTE);
+});
+
+test("code rows use public readouts and prose rows use plain paragraphs", async () => {
+  const { host } = mountView();
+  await decode(host, BIP77_EXAMPLE);
+  const shown = rows(host);
+  for (const key of ["address", "endpoint", "mailbox", "receiver-key", "ohttp-key"]) {
+    const row = shown.find((candidate) => candidate.key === key);
+    assert.ok(row?.publicValue, `${key} has a public readout`);
+    assert.equal(row.publicValue.textContent, row.value);
+  }
+  for (const key of ["version", "network", "amount", "pjos", "expiry"]) {
+    const row = shown.find((candidate) => candidate.key === key);
+    assert.ok(row);
+    assert.equal(row.publicValue, null);
+    assert.deepEqual(row.node.children.map((child) => child.tagName), ["P", "P"]);
+  }
+});
+
+test("a missing address has no public readout or copy control, while a present address keeps both", async () => {
+  const pj = encodeURIComponent("https://example.com/pj");
+  const withoutAddress = mountView();
+  await decode(withoutAddress.host, `bitcoin:?pj=${pj}`);
+  const missing = rows(withoutAddress.host).find((row) => row.key === "address");
+  assert.ok(missing);
+  assert.equal(missing.publicValue, null);
+  assert.deepEqual(missing.node.children.map((child) => child.tagName), ["P", "P"]);
+  assert.equal(descendants(missing.node).some((node) => node.getAttribute("data-public-copy") !== null), false);
+
+  const withAddress = mountView();
+  await decode(withAddress.host, `bitcoin:${ADDRESS}?pj=${pj}`);
+  const present = rows(withAddress.host).find((row) => row.key === "address");
+  assert.ok(present?.publicValue);
+  assert.equal(present.value, ADDRESS);
+  assert.ok(descendants(present.node).some((node) => node.getAttribute("data-public-copy") !== null));
+});
+
+test("absent pjos means allowed by default and shows the substitution warning", async () => {
+  const { host } = mountView();
+  await decode(host, BIP77_EXAMPLE.replace("&pjos=0", ""));
+  const substitution = rows(host).find((row) => row.key === "pjos");
+  assert.equal(substitution.value, "Allowed (not set in the URI; allowed by default)");
+  const warning = notes(host).find((note) => note.key === "output-substitution");
+  assert.ok(warning);
+  assert.equal(warning.text, "The receiver may replace its output, so the final transaction can pay a different address than the one shown. Check the outputs on your signer.");
+  const shownNotes = notes(host);
+  assert.equal(shownNotes[shownNotes.length - 1].key, "decoded-only");
+});
+
+test("a URI endpoint carrying markup-like characters never creates an element", async () => {
+  const { host } = mountView();
+  const endpointText = "https://example.com/<img src=x>";
+  await decode(host, `bitcoin:${ADDRESS}?pj=${encodeURIComponent(endpointText)}`);
+  const endpoint = rows(host).find((row) => row.key === "endpoint");
+  assert.ok(endpoint?.publicValue);
+  // A decoder may retain the supplied URL or apply the URL Standard's
+  // normalization; neither result may be parsed as markup.
+  assert.ok([endpointText, new URL(endpointText).href].includes(endpoint.value));
+  assert.equal(descendants(endpoint.node).some((node) => node.tagName === "IMG"), false);
+});
+
+test("a missing code value renders its translated placeholder as plain text", async () => {
+  const document = new FakeDocument();
+  const host = document.createElement("div");
+  mountPayjoinUri(host, {
+    translate: (text) => (text === "Not set" ? "<img src=x>" : text),
+  });
+  await decode(host, `bitcoin:?pj=${encodeURIComponent("https://example.com/pj")}`);
+  const address = rows(host).find((row) => row.key === "address");
+  assert.ok(address);
+  assert.equal(address.publicValue, null);
+  assert.deepEqual(address.node.children.map((child) => child.tagName), ["P", "P"]);
+  assert.equal(address.value, "<img src=x>");
+  assert.equal(descendants(address.node).some((node) => node.tagName === "IMG"), false);
+});
+
+test("a malformed URI shows one refusal note and no rows", async () => {
+  const { host } = mountView();
+  await decode(host, "not a bitcoin URI");
+  assert.equal(byId(host, "payjoin-uri-result").children.length, 1);
+  assert.equal(rows(host).length, 0);
+  const shownNotes = notes(host);
+  assert.equal(shownNotes.length, 1);
+  assert.equal(shownNotes[0].key, "decode-error");
+  assert.match(shownNotes[0].text, /^Not decoded: /);
+});
+
+test("an expired request shows its UTC expiry and the expired warning", async () => {
+  const { host } = mountView(1736218742);
+  await decode(host, BIP77_EXAMPLE);
+  const expiry = rows(host).find((row) => row.key === "expiry");
+  // EX is 1736218741, independently 2025-01-07 02:59:01 UTC.
+  assert.equal(expiry.value, "Expired at 2025-01-07 02:59 UTC by this device's clock.");
+  const warning = notes(host).find((note) => note.key === "expired");
+  assert.ok(warning);
+  assert.equal(warning.text, "This request has expired by this device's clock. Ask the receiver for a new one.");
+});
+
+test("time left uses the app's existing units and always rounds down", async () => {
+  const cases = [
+    [59, "59 seconds"],
+    [1, "1 second"],
+    [119, "119 seconds"],
+    [120, "2 minutes"],
+    [7199, "119 minutes"],
+    [7200, "2 hours"],
+    [172799, "47 hours"],
+    [172800, "2 days"],
+    [5700, "95 minutes"],
+  ];
+  // The BIP-77 example's EX is 1736218741, independently 2025-01-07 02:59:01 UTC.
+  for (const [seconds, duration] of cases) {
+    const { host } = mountView(1736218741 - seconds);
+    await decode(host, BIP77_EXAMPLE);
+    const expiry = rows(host).find((row) => row.key === "expiry");
+    assert.ok(expiry);
+    assert.equal(expiry.value, `${duration} left. Ends 2025-01-07 02:59 UTC by this device's clock.`);
+  }
+});
+
+test("editing clears the result, clear empties both, and retranslate keeps the text", async () => {
+  const { host, view } = mountView();
+  await decode(host, BIP77_EXAMPLE);
+  assert.ok(rows(host).length > 0);
+  const field = byId(host, "payjoin-uri-text");
+  field.value += " ";
+  field.dispatchEvent({ type: "input" });
+  assert.equal(rows(host).length, 0);
+  assert.equal(byId(host, "payjoin-uri-result").children.length, 0);
+
+  await decode(host, BIP77_EXAMPLE);
+  const kept = field.value;
+  view.retranslate();
+  assert.equal(field.value, kept);
+  assert.ok(rows(host).length > 0);
+
+  view.clear();
+  assert.equal(field.value, "");
+  assert.equal(rows(host).length, 0);
+  assert.equal(byId(host, "payjoin-uri-result").children.length, 0);
+});
+
+test("the Clear button calls onClear once after emptying the view, but clear() does not", () => {
+  const document = new FakeDocument();
+  const host = document.createElement("div");
+  let calls = 0;
+  let valueAtCallback = null;
+  const view = mountPayjoinUri(host, {
+    onClear: () => {
+      calls += 1;
+      valueAtCallback = byId(host, "payjoin-uri-text").value;
+    },
+  });
+  byId(host, "payjoin-uri-text").value = BIP77_EXAMPLE;
+  byId(host, "payjoin-uri-clear").onclick();
+  assert.equal(calls, 1);
+  assert.equal(valueAtCallback, "");
+  view.clear();
+  assert.equal(calls, 1);
+});
+
+test("tool switches close the Payjoin card's text scan panel", () => {
+  const source = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+  const start = source.indexOf("function hodlShowPsbtTool(id, focus = false) {");
+  const end = source.indexOf("\nfunction hodlInitPsbtToolTabs()", start);
+  assert.ok(start >= 0 && end > start, "hodlShowPsbtTool source is present");
+  const body = source.slice(start, end);
+  assert.match(body, /hodlResetTextScans\("payjoin-card"\)/);
+});
+
+test("fieldHtml output is the view's only HTML parsing sink", () => {
+  const source = readFileSync(new URL("../src/js/payjoin-uri-view.js", import.meta.url), "utf8");
+  const assignments = [...source.matchAll(/\b\w+\.innerHTML\s*=\s*[^;]+;/g)].map(([assignment]) => assignment.trim());
+  assert.deepEqual(assignments, ["row.innerHTML = fieldHtml(say(labelText), String(value));"]);
+  assert.doesNotMatch(source, /\bouterHTML\b/);
+  assert.doesNotMatch(source, /\binsertAdjacentHTML\b/);
+});
+
+test("the app supplies its public field builder", () => {
+  const source = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+  assert.match(source, /hodlPayjoinUri = module\.mountPayjoinUri\(host, \{\s*translate: hodlTText,\s*fieldHtml: \(label, value\) => hodlPublicFieldHtml\(label, value\),\s*onClear:/);
+});

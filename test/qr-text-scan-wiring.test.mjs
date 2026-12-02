@@ -273,7 +273,9 @@ test("switching PSBT tools resets the card only when the tool changes", () => {
   context.hodlShowPsbtTool("inspector");
   assert.deepEqual(resets, []);
   context.hodlShowPsbtTool("editor");
-  assert.deepEqual(resets, ["psbt-card"]);
+  assert.deepEqual(resets, ["psbt-card", "payjoin-card"]);
+  context.hodlShowPsbtTool("editor");
+  assert.deepEqual(resets, ["psbt-card", "payjoin-card"]);
 });
 
 test("switching privacy tools resets the text panels only when the tool changes", () => {
