@@ -32,10 +32,15 @@ compares `src/js/slip39.js` with these draws.
 
 It also holds 5 `dice` sets, which pin Make shares from dice end to end: the
 master secret is the first 16 or 32 bytes of SHA-256 of the roll digits, and
-every splitting draw comes from HKDF-SHA256 of that hash (info "EntropyLab
-SLIP-39 shares"). And 5 `resplit` sets, which pin Replace these shares: an
-earlier set's encrypted master secret split again by the reference's
-`split_ems` from HKDF-SHA256 of the roll hash (info "EntropyLab SLIP-39
-re-split"), with a new identifier for an extendable backup. The generator
-checks each against the reference's own combine, with another passphrase
-too. The SHA-256 and HKDF for both run in Python's standard library.
+every splitting draw comes from HKDF-SHA256 of that hash, its info bound to
+the settings ("EntropyLab SLIP-39 shares", the length, threshold and count,
+then SHA-256 of the passphrase). And 5 `resplit` sets, which pin Replace
+these shares: an earlier set's encrypted master secret split again by the
+reference's `split_ems` from HKDF-SHA256 of the roll hash, its info bound to
+the new settings and the old set ("EntropyLab SLIP-39 re-split", the length,
+threshold and count, then `binding`, the old set's digest from its recorded
+draws), with a new identifier for an extendable backup. `resplitRefused`
+holds rolls whose re-split draws the old identifier, which the page refuses.
+The generator checks each set against the reference's own combine, with
+another passphrase too. The SHA-256 and HKDF run in Python's standard
+library.

@@ -27,15 +27,21 @@ The "dice" sets pin EntropyLab's Make shares from dice end to end, with the
 convention computed here independently: pool = SHA-256 of the roll digits
 (the Key Station's "hashed rolls", faces 1-6), master secret = the first 16
 or 32 bytes of the pool, and every splitting draw read in order from
-HKDF-SHA256 (RFC 5869, empty salt, info "EntropyLab SLIP-39 shares") of the
-pool. The original (not extendable) format, iteration exponent 1.
+HKDF-SHA256 (RFC 5869, empty salt) of the pool, with the info bound to the
+settings: "EntropyLab SLIP-39 shares", the secret's length, the threshold and
+the count (a byte each), then SHA-256 of the passphrase. The original (not
+extendable) format, iteration exponent 1.
 
 The "resplit" sets pin Replace these shares: an earlier set's encrypted
 master secret (recovered by the reference) split again by the reference's
-split_ems, with every draw read from HKDF-SHA256 of the roll hash (info
-"EntropyLab SLIP-39 re-split"). An extendable set gets a new identifier,
-drawn first; the original format keeps its identifier, which salts the
-encryption. Each set is checked to restore the original master secret with
+split_ems, with every draw read from HKDF-SHA256 of the roll hash, the info
+bound to the new settings and to the old set: "EntropyLab SLIP-39 re-split",
+the length, threshold and count, then the old set's digest (its identifier,
+flags, encrypted secret and every random value its splits drew, from the
+recorded draws). An extendable set gets a new identifier, drawn first; the
+original format keeps its identifier, which salts the encryption. The
+"resplitRefused" entry holds rolls, found by searching in order, whose
+stream draws the old identifier of an extendable set. Each set is checked to restore the original master secret with
 the original passphrase, and the same secret as the old shares with another
 passphrase.
 """
@@ -131,10 +137,16 @@ def dice_rolls(label: str, count: int) -> str:
     return rolls
 
 
+def bound_info(label: bytes, n: int, threshold: int, count: int, digest: bytes) -> bytes:
+    """A stream's info: the label, the secret's length, the threshold and the count, then a 32-byte digest."""
+    return label + bytes([n, threshold, count]) + digest
+
+
 def dice_set(name: str, rolls: str, n: int, threshold: int, count: int, passphrase: str = "") -> dict:
     pool = hashlib.sha256(rolls.encode()).digest()
     need = 2 + ((threshold - 2) * n + (n - 4) if threshold >= 2 else 0)
-    stream = HkdfStream(pool, b"EntropyLab SLIP-39 shares", need)
+    info = bound_info(b"EntropyLab SLIP-39 shares", n, threshold, count, hashlib.sha256(passphrase.encode()).digest())
+    stream = HkdfStream(pool, info, need)
     spec = dict(name=name, masterSecret=pool[:n], passphrase=passphrase, iterationExponent=1, extendable=False, groupThreshold=1, groups=[(threshold, count)], stream=stream)
     out = generate(spec)
     assert stream.buffer == b"", "every drawn byte is used"
@@ -146,17 +158,50 @@ def rolls_needed(n: int) -> int:
     return math.ceil(n * 8 / math.log2(6))
 
 
-def resplit_set(name: str, base: dict, rolls: str, threshold: int, count: int) -> dict:
+def set_digest(base: dict, groups_used: list) -> bytes:
+    """The old set's digest: identifier, flags and encrypted secret, then every random
+    value its splits drew (the recorded draws), group level first, each split's R
+    before its random shares, each behind its level, group, x and length."""
+    ems = bytes.fromhex(base["encryptedMasterSecret"])
+    out = bytes([base["identifier"] >> 8, base["identifier"] & 255, 1 if base["extendable"] else 0, base["iterationExponent"], len(ems)]) + ems
+
+    def split(level, group):
+        nonlocal out
+        draws = [d for d in base["draws"] if d["kind"] != "identifier" and d["level"] == level and (level == "group" or d.get("group") == group)]
+        ordered = [d for d in draws if d["kind"] == "digest-random"] + sorted((d for d in draws if d["kind"] == "share"), key=lambda d: d["x"])
+        for d in ordered:
+            value = bytes.fromhex(d["hex"])
+            out += bytes([0 if level == "group" else 1, 255 if group is None else group, d["x"], len(value)]) + value
+
+    split("group", None)
+    for group in groups_used:
+        split("member", group)
+    return hashlib.sha256(out).digest()
+
+
+def old_set(base: dict) -> list:
     old = []
     for index, (group_threshold, _count) in enumerate(base["groups"][: base["groupThreshold"]]):
         old += base["mnemonics"][index][:group_threshold]
+    return old
+
+
+def resplit_info(base: dict, n: int, threshold: int, count: int) -> bytes:
+    return bound_info(b"EntropyLab SLIP-39 re-split", n, threshold, count, set_digest(base, list(range(base["groupThreshold"]))))
+
+
+def resplit_set(name: str, base: dict, rolls: str, threshold: int, count: int) -> dict:
+    old = old_set(base)
     ems = shamir.recover_ems(shamir_mnemonic.decode_mnemonics(old))
+    assert ems.ciphertext.hex() == base["encryptedMasterSecret"], name
     n = len(ems.ciphertext)
     assert len(rolls) >= rolls_needed(n), name
     pool = hashlib.sha256(rolls.encode()).digest()
     need = (2 if ems.extendable else 0) + ((threshold - 2) * n + (n - 4) if threshold >= 2 else 0)
-    stream = HkdfStream(pool, b"EntropyLab SLIP-39 re-split", need)
+    info = resplit_info(base, n, threshold, count)
+    stream = HkdfStream(pool, info, need)
     identifier = (int.from_bytes(stream.take(2), "big") & 0x7FFF) if ems.extendable else ems.identifier
+    assert not ems.extendable or identifier != ems.identifier, f"{name}: the new identifier is the old one"
     again = shamir.EncryptedMasterSecret(identifier, ems.extendable, ems.iteration_exponent, ems.ciphertext)
     shamir.RANDOM_BYTES = stream.take
     try:
@@ -168,7 +213,20 @@ def resplit_set(name: str, base: dict, rolls: str, threshold: int, count: int) -
     secret = bytes.fromhex(base["masterSecret"])
     assert shamir_mnemonic.combine_mnemonics(mnemonics[-threshold:], base["passphrase"].encode()) == secret
     assert shamir_mnemonic.combine_mnemonics(mnemonics[:threshold], b"another passphrase") == shamir_mnemonic.combine_mnemonics(old, b"another passphrase")
-    return {"name": name, "base": base["name"], "old": old, "rolls": rolls, "pool": pool.hex(), "groups": [[threshold, count]], "identifier": identifier, "keptIdentifier": not ems.extendable, "mnemonics": mnemonics}
+    return {"name": name, "base": base["name"], "old": old, "rolls": rolls, "pool": pool.hex(), "binding": set_digest(base, list(range(base["groupThreshold"]))).hex(), "groups": [[threshold, count]], "identifier": identifier, "keptIdentifier": not ems.extendable, "mnemonics": mnemonics}
+
+
+def resplit_same_identifier(name: str, base: dict, threshold: int, count: int) -> dict:
+    """Rolls whose re-split stream draws the old identifier: searched in order."""
+    assert base["extendable"], name
+    n = len(bytes.fromhex(base["encryptedMasterSecret"]))
+    info = resplit_info(base, n, threshold, count)
+    for attempt in range(1 << 20):
+        rolls = dice_rolls(f"{name} {attempt}", rolls_needed(n))
+        pool = hashlib.sha256(rolls.encode()).digest()
+        if int.from_bytes(HkdfStream(pool, info, 2).take(2), "big") & 0x7FFF == base["identifier"]:
+            return {"name": name, "base": base["name"], "old": old_set(base), "rolls": rolls, "groups": [[threshold, count]], "reason": "same-identifier", "attempt": attempt}
+    raise AssertionError(f"{name}: no colliding rolls found")
 
 
 RESPLIT = [
@@ -321,6 +379,7 @@ def main():
     }
     by_name = {entry["name"]: entry for entry in sets}
     out["resplit"] = [resplit_set(name, by_name[base], dice_rolls(label, rolls), threshold, count) for name, base, label, rolls, threshold, count in RESPLIT]
+    out["resplitRefused"] = [resplit_same_identifier("re-split 2-of-3 (extendable) drawing the old identifier", by_name["2-of-3, 128-bit, passphrase"], 2, 3)]
     OUT.write_text(json.dumps(out, indent=1) + "\n")
     print(f"wrote {OUT.relative_to(ROOT)}: {len(sets)} sets, {len(out['dice'])} dice sets, {len(out['resplit'])} re-split sets")
 

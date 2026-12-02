@@ -2,9 +2,10 @@
 // Codes"), written from the specification for the Verify tab's "Check a
 // SLIP-39 backup" (preview builds only). It reads shares, combines a
 // threshold set into the encrypted master secret, decrypts it with the
-// passphrase, and reconstructs the random values a set was split with, for
-// the randomness test. It never splits a secret and never makes a random
-// value.
+// passphrase, reconstructs the random values a set was split with, for the
+// randomness test, and splits a secret into shares. It never makes a random
+// value: a split reads every one from the byte source it is given, and the
+// dice functions derive that source from the user's rolls.
 //
 // Security contract (test/slip39.test.mjs): a share is read only with a
 // valid RS1024 checksum, a valid length and zero padding. A set is combined
@@ -352,7 +353,8 @@ function feistel(input, passphrase, { identifier, extendable, iterationExponent 
   const half = input.length / 2;
   const prefix = extendable ? [] : [...CUSTOMIZATION.original, identifier >>> 8, identifier & 0xff];
   const iterations = (BASE_ITERATIONS << iterationExponent) / ROUNDS;
-  let left = input.slice(0, half), right = input.slice(half);
+  // Owned copies: a Buffer's slice is a view, and the halves are zeroed.
+  let left = Uint8Array.from(input.subarray(0, half)), right = Uint8Array.from(input.subarray(half));
   for (const round of rounds) {
     const password = new Uint8Array(1 + passphrase.length);
     password[0] = round;
@@ -443,23 +445,25 @@ const take = (randomBytes, n) => {
 // secret at x = 255, and every other share interpolated.
 function splitSecret(threshold, count, secret, randomBytes) {
   if (threshold === 1) return Array.from({ length: count }, (_, x) => ({ x, y: Uint8Array.from(secret) }));
+  // Every draw is zeroed on the way out, also when the byte source fails.
   const drawn = [];
-  for (let x = 0; x < threshold - 2; x++) drawn.push({ x, y: take(randomBytes, secret.length) });
-  const random = take(randomBytes, secret.length - DIGEST_BYTES);
-  const check = hmacSha256(random, secret);
-  const digest = new Uint8Array(secret.length);
-  digest.set(check.subarray(0, DIGEST_BYTES));
-  digest.set(random, DIGEST_BYTES);
-  check.fill(0);
-  random.fill(0);
+  let random = null, digest = null;
   try {
+    for (let x = 0; x < threshold - 2; x++) drawn.push({ x, y: take(randomBytes, secret.length) });
+    random = take(randomBytes, secret.length - DIGEST_BYTES);
+    const check = hmacSha256(random, secret);
+    digest = new Uint8Array(secret.length);
+    digest.set(check.subarray(0, DIGEST_BYTES));
+    digest.set(random, DIGEST_BYTES);
+    check.fill(0);
     const base = [...drawn, { x: DIGEST_INDEX, y: digest }, { x: SECRET_INDEX, y: secret }];
     const shares = drawn.map(({ x, y }) => ({ x, y: Uint8Array.from(y) }));
     for (let x = threshold - 2; x < count; x++) shares.push({ x, y: interpolate(base, x) });
     return shares;
   } finally {
     for (const point of drawn) point.y.fill(0);
-    digest.fill(0);
+    random?.fill(0);
+    digest?.fill(0);
   }
 }
 
@@ -556,7 +560,8 @@ function hkdfSource(ikm, info, length) {
   let stream = null, offset = 0;
   const randomBytes = (n) => {
     stream ??= hkdfSha256(ikm, new Uint8Array(0), info, length());
-    const out = stream.slice(offset, offset + n);
+    // A view: take() copies it, and wipe() clears the bytes behind it.
+    const out = stream.subarray(offset, offset + n);
     offset += n;
     return out;
   };
@@ -565,14 +570,29 @@ function hkdfSource(ikm, info, length) {
   return randomBytes;
 }
 
+// A stream's info: its label, then the secret's length, the threshold and
+// the count (a byte each), then a 32-byte digest of what else it is bound to.
+function boundInfo(label, length, threshold, count, digest) {
+  const info = new Uint8Array(label.length + 3 + digest.length);
+  info.set(label);
+  info.set([length, threshold, count], label.length);
+  info.set(digest, label.length + 3);
+  return info;
+}
+
 // Make shares from dice: the rolls are the only randomness. As the Key
 // Station's hashed rolls, the master secret is the first 16 or 32 bytes of
 // SHA-256 of the roll digits; every splitting value is read in order from
-// HKDF-SHA256 of that hash (empty salt, info "EntropyLab SLIP-39 shares").
-// One group, threshold-of-count, iteration exponent 1, the original (not
-// extendable) format that every SLIP-39 wallet restores. Shares below the
-// threshold keep the secret as long as the rolls cannot be guessed.
-// Refusals: "length", readDice's (50 rolls for 128 bits, 100 for 256) and
+// HKDF-SHA256 of that hash (empty salt), with the info bound to the
+// settings: "EntropyLab SLIP-39 shares", the secret's length, the threshold,
+// the count, and SHA-256 of the passphrase. The same rolls and settings make
+// the same set again; the same rolls with any other setting make the same
+// wallet in an unrelated set, with its own identifier and random values, so
+// no two sets made from one set of rolls share a random value. One group,
+// threshold-of-count, iteration exponent 1, the original (not extendable)
+// format that every SLIP-39 wallet restores. Shares below the threshold
+// keep the secret as long as the rolls cannot be guessed. Refusals:
+// "length", readDice's (50 rolls for 128 bits, 100 for 256) and
 // splitSlip39's.
 const DICE_INFO = Uint8Array.from(asciiCodes("EntropyLab SLIP-39 shares"));
 export function slip39SharesFromDice(text, { bytes = 16, threshold, count, passphrase = new Uint8Array(0) } = {}) {
@@ -582,7 +602,10 @@ export function slip39SharesFromDice(text, { bytes = 16, threshold, count, passp
   const pool = sha256(dice.digits);
   dice.all.fill(0);
   const masterSecret = pool.slice(0, bytes);
-  const randomBytes = hkdfSource(pool, DICE_INFO, () => 2 + splitDraws(threshold, bytes));
+  const passphraseDigest = sha256(passphrase);
+  const info = boundInfo(DICE_INFO, bytes, threshold, count, passphraseDigest);
+  passphraseDigest.fill(0);
+  const randomBytes = hkdfSource(pool, info, () => 2 + splitDraws(threshold, bytes));
   try {
     const result = splitSlip39(masterSecret, { groups: [[threshold, count]], passphrase, iterationExponent: 1, extendable: false, randomBytes });
     if (!result.ok) {
@@ -593,40 +616,73 @@ export function slip39SharesFromDice(text, { bytes = 16, threshold, count, passp
     return { ok: true, masterSecret, identifier: result.identifier, shares: result.groups[0], rolls: dice.rolls };
   } finally {
     pool.fill(0);
+    info.fill(0);
     randomBytes.wipe();
+  }
+}
+
+// The set a re-split replaces, as a 32-byte digest: its identifier, flags
+// and encrypted secret, then every random value its splits drew, as
+// recover gives them (group level first, each split's R before its random
+// shares), each behind its level, group, x and length.
+function setDigest({ identifier, extendable, iterationExponent, ems, values }) {
+  const parts = [Uint8Array.of(identifier >>> 8, identifier & 0xff, extendable ? 1 : 0, iterationExponent, ems.length), ems];
+  for (const { level, group, x, bytes } of values) parts.push(Uint8Array.of(level === "group" ? 0 : 1, group ?? 255, x, bytes.length), bytes);
+  const all = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    all.set(part, at);
+    at += part.length;
+  }
+  try {
+    return sha256(all);
+  } finally {
+    all.fill(0);
   }
 }
 
 // Replace these shares: a threshold set to new shares of the same encrypted
 // master secret, so every passphrase opens the same wallet as before and no
 // passphrase is needed. The rolls are the only new randomness: every value
-// the split draws is read from HKDF-SHA256 of SHA-256 of the roll digits
-// (info "EntropyLab SLIP-39 re-split"), and at least as many rolls as the
-// secret has bits are needed (slip39DiceRollsNeeded). An extendable backup
-// gets a new identifier, drawn first, so an old share cannot be mixed in;
-// the original format keeps its identifier, which salts the encryption.
-// The new shares are read back before return and must carry the same
-// encrypted secret. Refusals: recoverSlip39's, checkGroups', readDice's.
+// the split draws is read from HKDF-SHA256 of SHA-256 of the roll digits,
+// with the info bound to the new settings and to the set it replaces:
+// "EntropyLab SLIP-39 re-split", the secret's length, the threshold, the
+// count, and the old set's digest (setDigest). So the same rolls give an
+// unrelated set for other settings, and replacing the new set again with
+// them gives another. At least as many rolls as the secret has bits are
+// needed (slip39DiceRollsNeeded). An extendable backup gets a new
+// identifier, drawn first, so an old share cannot be mixed in; the original
+// format keeps its identifier, which salts the encryption. The new shares
+// are read back before return and must carry the same encrypted secret.
+// Refusals: recoverSlip39's, checkGroups', readDice's, "no-change" (a set
+// with no random value made again as one share, which would be the same
+// share) and "same-identifier" (an extendable set's new identifier came out
+// as the old one: another roll gives another).
 const RESPLIT_INFO = Uint8Array.from(asciiCodes("EntropyLab SLIP-39 re-split"));
 export function slip39ResplitFromDice(shares, text, { threshold, count } = {}) {
-  const recovered = recover(shares, { withRandom: false });
+  const recovered = recover(shares, { withRandom: true });
   if (!recovered.ok) return recovered;
-  const { ems, extendable, iterationExponent, length } = recovered;
+  const { ems, extendable, iterationExponent, length, values } = recovered;
   try {
     const invalid = checkGroups(1, [[threshold, count]]);
     if (invalid) return invalid;
+    if (threshold === 1 && values.length === 0) return refuse("no-change");
     const dice = readDice(text, slip39DiceRollsNeeded(length));
     if (!dice.ok) return dice;
     const pool = sha256(dice.digits);
     dice.all.fill(0);
+    const old = setDigest(recovered);
+    const info = boundInfo(RESPLIT_INFO, length, threshold, count, old);
+    old.fill(0);
     const draws = (extendable ? 2 : 0) + splitDraws(threshold, length);
-    const randomBytes = hkdfSource(pool, RESPLIT_INFO, () => draws);
+    const randomBytes = hkdfSource(pool, info, () => draws);
     try {
       let identifier = recovered.identifier;
       if (extendable) {
         const id = take(randomBytes, 2);
         identifier = ((id[0] << 8) | id[1]) & 0x7fff;
         id.fill(0);
+        if (identifier === recovered.identifier) return refuse("same-identifier");
       }
       const [made] = splitEms(ems, { identifier, extendable, iterationExponent, groupThreshold: 1, groups: [[threshold, count]], randomBytes });
       if (randomBytes.used() !== draws) throw new Error("The split drew an unexpected number of bytes.");
@@ -639,10 +695,12 @@ export function slip39ResplitFromDice(shares, text, { threshold, count } = {}) {
       return { ok: true, shares: made, identifier, keptIdentifier: !extendable, length, rolls: dice.rolls };
     } finally {
       pool.fill(0);
+      info.fill(0);
       randomBytes.wipe();
     }
   } finally {
     ems.fill(0);
+    for (const value of values) value.bytes.fill(0);
   }
 }
 
