@@ -115,6 +115,8 @@ const MAKE_FAILURE = {
   "threshold-one": "With one share needed, make just one: copies of a share are all the same share.",
   count: "Make between 1 and 16 shares.",
   passphrase: "SLIP-39 passphrases use printable ASCII only: letters, digits, punctuation and spaces.",
+  "no-change": "This backup is a single share with nothing random in it: made again as one share, it would be the same share. Choose more shares, or keep the one you have.",
+  "same-identifier": "The new identifier came out the same as the old one, so old and new shares could be mixed up. Add one more roll and make them again.",
 };
 const PATTERN_TEXT = {
   zero: "{value} in {set} is all zero bytes.",
@@ -270,7 +272,7 @@ export function mountSlip39Check(host, {
   const madeActions = make("div", { class: "row tool-actions" });
   const madeReveal = make("button", { type: "button", class: "btn secondary", id: "slip39-check-made-reveal", "aria-pressed": "false" });
   const madeList = make("div", { id: "slip39-check-made-list" });
-  const madeNote = make("p", { class: "edge-note is-info", id: "slip39-check-made-note", text: T("Write each share on its own card, word for word, and keep the cards apart. Then type a recovery set back in Check a backup to make sure every copy is right. On your hardware wallet, restore from SLIP-39 (Shamir) shares.") });
+  const madeNote = make("p", { class: "edge-note is-info", id: "slip39-check-made-note", text: T("Write each share on its own card, word for word, and keep the cards apart. Then type the cards back in Check a backup: every share you type is checked against the wallet made here, and a share you leave out is not checked. On your hardware wallet, restore from SLIP-39 (Shamir) shares.") });
   const madeCheckRow = make("div", { class: "row tool-actions" });
   const madeCheck = make("button", { type: "button", class: "btn primary", id: "slip39-check-made-check", text: T("Check my written shares") });
   const restoredBlock = make("div", { id: "slip39-check-restored", hidden: true });
@@ -326,6 +328,9 @@ export function mountSlip39Check(host, {
   let current = "backup";
   let restored = null; // { fingerprint, addresses: { network: [...] }, shape }
   let made = null; // { shares: [words], threshold, count } while shares made from dice show
+  // The made wallet's fingerprint while its written shares are checked:
+  // set by Check my written shares, dropped by any other mode change or Clear.
+  let expected = null;
   let madeShown = false;
   let size = 16;
   let concealed = false;
@@ -442,10 +447,11 @@ export function mountSlip39Check(host, {
 
   // The builders' markup carries the readouts' copy and QR controls; it is
   // drawn again, in the page's language, on a network or language change.
+  const resplitOffered = () => !concealed && Boolean(restored) && current === "backup" && !made;
   const renderRestored = () => {
     restoredBlock.hidden = !restored;
     // Offered only under a backup combined in this mode, until it is re-split.
-    resplitBlock.hidden = !(restored && current === "backup" && !made);
+    resplitBlock.hidden = !resplitOffered();
     countResplit();
     if (!restored) {
       relabel(summary, "text", () => "");
@@ -453,6 +459,7 @@ export function mountSlip39Check(host, {
       addressBlock.innerHTML = "";
       summary.removeAttribute("data-slip39-checked");
       summary.removeAttribute("data-slip39-combined");
+      summary.removeAttribute("data-slip39-describes");
       return;
     }
     fingerprintBlock.innerHTML = fieldHtml("Master fingerprint", restored.fingerprint);
@@ -495,6 +502,7 @@ export function mountSlip39Check(host, {
   };
 
   const resetResult = () => {
+    result.removeAttribute("data-slip39-expected");
     restored = null;
     made = null;
     madeShown = false;
@@ -587,11 +595,20 @@ export function mountSlip39Check(host, {
         wipeSlip39(combined);
       }
       setState("restored");
-      setStatus("edge-note is-public", restored.checked > restored.combined
-        ? T("All {checked} shares belong to this backup: {combined} combine, and the other {extra} are on the same split. Every checksum and digest is correct. This is the wallet they restore.", { checked: restored.checked, combined: restored.combined, extra: restored.checked - restored.combined })
+      if (expected) {
+        const same = restored.fingerprint === expected;
+        result.setAttribute("data-slip39-expected", same ? "match" : "mismatch");
+        if (!same) {
+          setStatus("edge-note is-private", T("These shares restore a different wallet from the one just made: master fingerprint {got}, not {want}. A share or the passphrase differs from what was made. Destroy nothing until they match.", { got: restored.fingerprint, want: expected }));
+        } else {
+          setStatus("edge-note is-public", T("These shares restore the wallet just made, master fingerprint {want}. Every checksum and digest is correct.", { want: expected }));
+        }
+      } else setStatus("edge-note is-public", restored.checked > restored.combined
+        ? T("All {checked} shares belong to this backup: {combined} combine, and every other one is on the same split. Every checksum and digest is correct. This is the wallet they restore.", { checked: restored.checked, combined: restored.combined })
         : T("The shares combine: every checksum and digest is correct. This is the wallet they restore."));
       summary.setAttribute("data-slip39-checked", String(restored.checked));
       summary.setAttribute("data-slip39-combined", String(restored.combined));
+      summary.setAttribute("data-slip39-describes", "entered");
       relabel(summary, "text", summaryText(restored.shape, restored.checked > restored.combined));
       renderRestored();
     } finally {
@@ -599,13 +616,21 @@ export function mountSlip39Check(host, {
     }
   }
 
+  // A roll count under a dice box: "ok" only for text the maker accepts
+  // (faces 1 to 6, with spaces or line breaks between them, and enough of
+  // them), "invalid" for any other character, "short" otherwise.
+  const showRolls = (count, cue, text, need) => {
+    const have = (text.match(/[1-6]/g) ?? []).length;
+    const state = /[^1-6\s]/.test(text) ? "invalid" : have >= need ? "ok" : "short";
+    count.setAttribute("data-slip39-rolls", String(have));
+    count.setAttribute("data-slip39-rolls-needed", String(need));
+    count.setAttribute("data-slip39-rolls-state", state);
+    cue.className = { ok: "meta-cue", invalid: "meta-cue is-error" }[state] ?? "";
+    relabel(cue, "text", state === "invalid" ? T("{have} of {need} rolls. Only the faces 1 to 6 can be typed here, with spaces or line breaks between them.", { have, need }) : T("{have} of {need} rolls", { have, need }));
+  };
   // The re-split's roll count: as many rolls as the backup's secret has bits.
   function countResplit() {
-    const have = (resplitDice.value.match(/[1-6]/g) ?? []).length, need = slip39DiceRollsNeeded(restored?.shape.length ?? 16);
-    resplitCount.setAttribute("data-slip39-rolls", String(have));
-    resplitCount.setAttribute("data-slip39-rolls-needed", String(need));
-    resplitCue.className = have >= need ? "meta-cue" : "";
-    relabel(resplitCue, "text", T("{have} of {need} rolls", { have, need }));
+    showRolls(resplitCount, resplitCue, resplitDice.value, slip39DiceRollsNeeded(restored?.shape.length ?? 16));
   }
   function setResplitStatus(text) {
     relabel(resplitStatus, "text", text ?? (() => ""));
@@ -620,7 +645,10 @@ export function mountSlip39Check(host, {
     let outcome = null;
     try {
       if (read.failed || !read.shares.length) return setResplitStatus(T("The shares above could not be read again. Combine them again."));
-      outcome = slip39ResplitFromDice(read.shares, resplitDice.value, { threshold, count });
+      // A backup entered whole is re-split from the shares its check combined.
+      const checked = checkAllShares(read.shares);
+      if (!checked.ok) return setResplitStatus(refusalText(checked, read.numbers));
+      outcome = slip39ResplitFromDice(checked.shares, resplitDice.value, { threshold, count });
       if (!outcome.ok) {
         const vars = { ...outcome, bits: restored.shape.length * 8 }, text = MAKE_FAILURE[outcome.reason] ?? SET_FAILURE[outcome.reason] ?? SET_FAILURE.digest;
         return setResplitStatus(() => `${say(text, vars)} ${say("No shares were made.")}`);
@@ -632,6 +660,9 @@ export function mountSlip39Check(host, {
     }
     made = { shares: outcome.shares, threshold, count, rolls: outcome.rolls };
     madeShown = false;
+    const { extendable, iterationExponent, length } = restored.shape;
+    summary.setAttribute("data-slip39-describes", "made");
+    relabel(summary, "text", summaryText({ identifier: outcome.identifier, extendable, iterationExponent, groupThreshold: 1, groupCount: 1, length, groups: [{ index: 0, threshold, members: [] }] }));
     setState("made");
     setStatus("edge-note is-public", T("Made {count} new shares for the same wallet from {rolls} rolls. Any {threshold} of them restore it. Once they are written and checked, destroy every old share.", { count, rolls: made.rolls, threshold }));
     renderMade();
@@ -639,13 +670,7 @@ export function mountSlip39Check(host, {
   }
 
   // The roll count under the dice field, as the Key Station counts rolls.
-  const countRolls = () => {
-    const have = (diceInput.value.match(/[1-6]/g) ?? []).length, need = slip39DiceRollsNeeded(size);
-    diceCount.setAttribute("data-slip39-rolls", String(have));
-    diceCount.setAttribute("data-slip39-rolls-needed", String(need));
-    diceCue.className = have >= need ? "meta-cue" : "";
-    relabel(diceCue, "text", T("{have} of {need} rolls", { have, need }));
-  };
+  const countRolls = () => showRolls(diceCount, diceCue, diceInput.value, slip39DiceRollsNeeded(size));
   const setSize = (next) => {
     size = next;
     for (const button of sizeButtons) button.setAttribute("aria-pressed", String(Number(button.getAttribute("data-value")) === size));
@@ -681,6 +706,7 @@ export function mountSlip39Check(host, {
     }
     setState("made");
     setStatus("edge-note is-public", T("Made {count} shares from {rolls} rolls. Any {threshold} of them restore the wallet below.", { count, rolls: made.rolls, threshold }));
+    summary.setAttribute("data-slip39-describes", "made");
     relabel(summary, "text", summaryText(restored.shape));
     renderMade();
     renderRestored();
@@ -749,12 +775,14 @@ export function mountSlip39Check(host, {
     randomPanel.hidden = concealed || current !== "randomness";
     makePanel.hidden = concealed || current !== "make";
     concealedBlock.hidden = !concealed;
+    resplitBlock.hidden = !resplitOffered();
     (concealed ? concealedActions : { backup: runRow, randomness: compareRow, make: makeRow }[current]).append(clearButton);
     for (const button of modeButtons) button.setAttribute("aria-pressed", String(button.getAttribute("data-value") === current));
   };
 
   const setMode = (next) => {
     if (destroyed || concealed) return;
+    expected = null;
     current = next;
     resetResult();
     clearNotes();
@@ -797,6 +825,7 @@ export function mountSlip39Check(host, {
 
   const clear = () => {
     concealed = false;
+    expected = null;
     for (const set of Object.keys(held)) delete held[set];
     for (const set of Object.keys(lists)) resetList(set);
     passField.clear();
@@ -811,6 +840,11 @@ export function mountSlip39Check(host, {
     resetResult();
     layout();
   };
+
+  // The rolls are the wallet's only randomness, and no private value may reach
+  // the OS clipboard: as the dice pad does, both boxes refuse copy, cut and drag.
+  const blockClipboard = (event) => event.preventDefault();
+  for (const box of [diceInput, resplitDice]) for (const type of ["copy", "cut", "dragstart"]) box.addEventListener(type, blockClipboard);
 
   for (const button of modeButtons) button.onclick = () => setMode(button.getAttribute("data-value"));
   runButton.onclick = runBackup;
@@ -841,8 +875,10 @@ export function mountSlip39Check(host, {
   // The written copies are checked from paper: the backup check opens empty.
   madeCheck.onclick = () => {
     if (destroyed || concealed) return;
+    const fingerprint = restored?.fingerprint ?? null;
     resetList("backup");
     setMode("backup");
+    expected = fingerprint;
   };
   unconcealButton.onclick = unconceal;
   clearButton.onclick = clear;

@@ -832,3 +832,124 @@ test("clear() leaves no re-split roll; a language switch relabels the section", 
   assert.equal(dice.value, "");
   assert.equal(ui.$("slip39-check-resplit").hidden, true);
 });
+
+// ── Review round on making and replacing shares ───────────────────────────
+
+test("the rolls cannot be copied, cut or dragged out of either dice box", () => {
+  const ui = mount();
+  for (const id of ["slip39-check-make-dice", "slip39-check-resplit-dice"]) {
+    for (const type of ["copy", "cut", "dragstart"]) {
+      let prevented = false;
+      ui.$(id).dispatchEvent({ type, cancelable: true, preventDefault() { prevented = true; } });
+      assert.equal(prevented, true, `${type} on ${id}`);
+    }
+  }
+});
+
+test("Check my written shares compares the shares typed back with the wallet just made", () => {
+  const entry = diceSet("dice 3-of-5, 256-bit, passphrase");
+  const ui = mount();
+  makeShares(ui, entry);
+  const made = ui.fingerprint();
+  ui.$("slip39-check-made-check").click();
+  const expectation = () => ui.$("slip39-check-result").getAttribute("data-slip39-expected");
+  assert.equal(expectation(), null);
+  // The written shares with their passphrase: the wallet just made.
+  ui.fill("backup", entry.mnemonics[0].slice(1, 4));
+  ui.typePassphrase(entry.passphrase);
+  ui.$("slip39-check-run").click();
+  assert.equal(ui.state(), "restored");
+  assert.equal(ui.fingerprint(), made);
+  assert.equal(expectation(), "match");
+  // A different backup restores a wallet too, and the page says it is not that one.
+  ui.fill("backup", vector(4).mnemonics);
+  ui.typePassphrase(VECTOR_PASSPHRASE);
+  ui.$("slip39-check-run").click();
+  assert.equal(ui.state(), "restored");
+  assert.equal(expectation(), "mismatch");
+  // Switching modes or Clear ends the comparison.
+  ui.panel.clear();
+  ui.fill("backup", vector(4).mnemonics);
+  ui.typePassphrase(VECTOR_PASSPHRASE);
+  ui.$("slip39-check-run").click();
+  assert.equal(expectation(), null);
+  const other = mount();
+  makeShares(other, entry);
+  other.$("slip39-check-made-check").click();
+  other.choose("randomness");
+  other.choose("backup");
+  other.fill("backup", vector(4).mnemonics);
+  other.typePassphrase(VECTOR_PASSPHRASE);
+  other.$("slip39-check-run").click();
+  assert.equal(other.$("slip39-check-result").getAttribute("data-slip39-expected"), null);
+});
+
+test("a roll count shows success only for rolls the maker accepts", () => {
+  const ui = mount();
+  ui.choose("make");
+  const state = (dice, count, text) => {
+    dice.value = text;
+    dice.dispatchEvent({ type: "input" });
+    return count.getAttribute("data-slip39-rolls-state");
+  };
+  const makeDice = ui.$("slip39-check-make-dice"), makeCount = ui.$("slip39-check-make-count");
+  assert.equal(state(makeDice, makeCount, "123456".repeat(8) + "1"), "short");
+  assert.equal(state(makeDice, makeCount, "123456".repeat(9)), "ok");
+  assert.equal(state(makeDice, makeCount, "1 2 3 4 5 6\n".repeat(9)), "ok");
+  assert.equal(state(makeDice, makeCount, "123456".repeat(9) + "7"), "invalid");
+  assert.equal(state(makeDice, makeCount, "123456".repeat(9) + ","), "invalid");
+  ui.choose("backup");
+  combineOld(ui, resplitSet("re-split 5-of-8"));
+  const resplitDice = ui.$("slip39-check-resplit-dice"), resplitCount = ui.$("slip39-check-resplit-count");
+  assert.equal(state(resplitDice, resplitCount, "123456".repeat(8)), "short");
+  assert.equal(state(resplitDice, resplitCount, "123456".repeat(9)), "ok");
+  assert.equal(state(resplitDice, resplitCount, "123456".repeat(9) + "0"), "invalid");
+});
+
+test("Replace these shares is hidden while the panel is concealed", () => {
+  const ui = mount();
+  combineOld(ui, resplitSet("re-split 5-of-8"));
+  assert.equal(ui.$("slip39-check-resplit").hidden, false);
+  ui.panel.conceal();
+  assert.equal(ui.$("slip39-check-resplit").hidden, true);
+  ui.$("slip39-check-unconceal").click();
+  assert.equal(ui.$("slip39-check-resplit").hidden, false);
+});
+
+test("after a re-split, the summary describes the new shares", () => {
+  const entry = resplitSet("re-split 5-of-8");
+  const ui = mount();
+  combineOld(ui, entry);
+  const summary = ui.$("slip39-check-summary");
+  assert.equal(summary.getAttribute("data-slip39-describes"), "entered");
+  const before = summary.textContent;
+  resplit(ui, entry);
+  assert.equal(ui.state(), "made");
+  assert.equal(summary.getAttribute("data-slip39-describes"), "made");
+  assert.notEqual(summary.textContent, before);
+});
+
+test("Replace these shares works after a backup was combined from all its shares", () => {
+  const base = fixture.sets.find((set) => set.name === "2-of-3, 128-bit, passphrase");
+  const ui = mount();
+  ui.fill("backup", base.mnemonics[0]);
+  ui.typePassphrase(base.passphrase);
+  ui.$("slip39-check-run").click();
+  assert.equal(ui.$("slip39-check-summary").getAttribute("data-slip39-checked"), "3");
+  resplit(ui, { groups: [[2, 3]], rolls: fixture.resplit[0].rolls });
+  assert.equal(ui.state(), "made");
+  assert.equal(madeShares(ui).length, 3);
+});
+
+test("re-splitting a one-share backup as one share is refused: it would be the same share", () => {
+  const base = fixture.sets.find((set) => set.name === "1-of-1, 128-bit");
+  const ui = mount();
+  ui.fill("backup", base.mnemonics[0]);
+  ui.$("slip39-check-run").click();
+  const fingerprint = ui.fingerprint();
+  resplit(ui, { groups: [[1, 1]], rolls: fixture.resplit[0].rolls });
+  assert.equal(ui.state(), "restored");
+  assert.equal(ui.$("slip39-check-resplit-status").hidden, false);
+  assert.equal(madeShares(ui).length, 0);
+  assert.equal(ui.fingerprint(), fingerprint);
+});
