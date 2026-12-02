@@ -51,9 +51,13 @@ let sessionEnding = false;
 // A native write cannot be retracted once submitted. Track it so End session
 // waits for its outcome; only a fulfilled write marks the clipboard as ours.
 const pendingWrites = new Set();
+// The early clear uses this count to tell whether a write re-established
+// ownership after that clear started.
+let writesLanded = 0;
 const trackWrite = (write) => {
   const pending = Promise.resolve(write).then(() => {
     wroteClipboard = true;
+    writesLanded += 1;
   }).finally(() => pendingWrites.delete(pending));
   pendingWrites.add(pending);
   return pending;
@@ -170,8 +174,9 @@ export const clearClipboard = async ({ host = document.body } = {}) => {
   // If the page already owns the clipboard, submit the first clear in the
   // confirm click's activation. Its result is remembered below; the pending
   // write wait still decides whether another clear is needed.
+  const landedAtClear = writesLanded;
   const firstClear = wroteClipboard ? clearClipboardNow(host).then((cleared) => {
-    if (cleared) wroteClipboard = false;
+    if (cleared && writesLanded === landedAtClear) wroteClipboard = false;
     return cleared;
   }) : null;
   // A write submitted before End session can still land after an early clear.
@@ -200,7 +205,7 @@ export const clearClipboard = async ({ host = document.body } = {}) => {
   if (cleared) wroteClipboard = false;
   // A pending write can still restore its text after this clear. The late
   // clear remains armed, but the session-ended screen must not claim success.
-  return pendingAtDeadline ? false : firstCleared || cleared;
+  return pendingAtDeadline ? false : cleared;
 };
 
 // A boxed copy control at rest: the clipboard icon and its label, with any

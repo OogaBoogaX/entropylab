@@ -369,6 +369,87 @@ test("End session submits an owned clear before waiting for a later pending writ
   });
 });
 
+test("End session re-clears a write that lands just after the early clear's write", async () => {
+  const module = await freshClipboard("early-clear-late-write");
+  const lateText = "second copy";
+  const written = [];
+  let landLateWrite, clears = 0;
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    if (text === lateText) return new Promise((resolve) => {
+      landLateWrite = () => { written.push(text); resolve(); };
+    });
+    if (text === "") {
+      clears += 1;
+      return Promise.resolve().then(() => {
+        written.push(text);
+        // Commit the pending copy after this clear's write but before the
+        // clear's ownership continuation can run.
+        if (clears === 1) landLateWrite();
+      });
+    }
+    written.push(text);
+    return Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    assert.equal(await module.copyText(PHRASE), true);
+    const copying = module.copyText(lateText);
+    const clearing = module.clearClipboard();
+    assert.equal(await copying, true);
+    assert.equal(await clearing, true);
+    assert.equal(clears, 2, "the write behind the early clear did not get a second clear");
+    assert.deepEqual(written, [PHRASE, "", lateText, ""], "the final clear must follow the late write");
+  });
+});
+
+test("End session reports a failed second clear after a write lands during the wait", async () => {
+  const module = await freshClipboard("failed-second-clear-after-late-write");
+  const lateText = "second copy";
+  const written = [];
+  let landLateWrite, clears = 0;
+  const page = fakePage({ execResult: false, clipboard: { writeText: (text) => {
+    if (text === lateText) return new Promise((resolve) => {
+      landLateWrite = () => { written.push(text); resolve(); };
+    });
+    if (text === "") {
+      clears += 1;
+      if (clears === 2) return Promise.reject(new Error("NotAllowedError"));
+    }
+    written.push(text);
+    return Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    assert.equal(await module.copyText(PHRASE), true);
+    const copying = module.copyText(lateText);
+    const clearing = module.clearClipboard();
+    // Let the successful early clear finish before the pending write lands.
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(clears, 1);
+    landLateWrite();
+    assert.equal(await copying, true);
+    const cleared = await clearing;
+    assert.equal(clears, 2, "the late write did not trigger the second clear");
+    assert.equal(cleared, false, "the early clear's success masked the second clear's failure");
+    assert.deepEqual(written, [PHRASE, "", lateText]);
+  });
+});
+
+test("End session keeps one successful early clear when no write is pending", async () => {
+  const module = await freshClipboard("single-early-clear");
+  const written = [];
+  let clears = 0;
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    if (text === "") clears += 1;
+    written.push(text);
+    return Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    assert.equal(await module.copyText(PHRASE), true);
+    assert.equal(await module.clearClipboard(), true);
+    assert.equal(clears, 1);
+    assert.deepEqual(written, [PHRASE, ""]);
+  });
+});
+
 test("a native write rejected after End session never starts an execCommand copy", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const module = await freshClipboard("late-reject-no-fallback");
