@@ -2906,5 +2906,12 @@
   "Switch keyboard layout": "Cambiar distribución del teclado",
   "Space": "Espacio",
   "Enter": "Intro",
-  "New here? Explore the basics or choose a feature lesson.": "¿Eres nuevo aquí? Explora los conceptos básicos o elige una lección de funciones."
+  "New here? Explore the basics or choose a feature lesson.": "¿Eres nuevo aquí? Explora los conceptos básicos o elige una lección de funciones.",
+  "air gap": "air gap",
+  "Keys: results and stations": "Claves: resultados y estaciones",
+  "Recognize keys, check addresses, and edit station entries.": "Reconoce claves, verifica direcciones y edita entradas de estación.",
+  "Name each station tab to recognize it. Edit Input reloads its recipe. Derive New Key adds a tab; Update Existing Key replaces the source after successful derivation. Removing a tab removes that session entry.": "Nombra cada pestaña de estación para reconocerla. Editar entrada recarga su receta. Derivar nueva clave añade una pestaña; Actualizar clave existente reemplaza la fuente después de una derivación exitosa. Eliminar una pestaña elimina esa entrada de sesión.",
+  "Explain every difference before giving the edited file to a signer.": "Explica cada diferencia antes de entregar el archivo editado a un firmante.",
+  "Comparison reports differences, not safety. Insane editing allows deliberately broken files for expert experiments; leave it off for ordinary work.": "La comparación informa diferencias, no seguridad. La edición insana permite archivos deliberadamente rotos para experimentos de expertos; déjala desactivada para trabajo ordinario.",
+  "Continue route: {lesson}": "Continuar ruta: {lesson}"
 }
