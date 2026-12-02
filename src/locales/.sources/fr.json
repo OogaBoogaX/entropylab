@@ -2983,5 +2983,6 @@
   "Store the copy as safely as the seed words.": "10eebd6d48ca26d4b0ea6c408cd039471b92d4730b20daeba07f39b2ae884749",
   "This station": "c6c92a4a0b4ab54edb7458e1341bfc19c5365ca4ff95f425aece797e7f7a9202",
   "Derive a Lightning node's key and on-chain addresses from a Core Lightning hsm_secret or an LND or ldk-node seed phrase; these can spend the node's funds.": "8dbf82580d9c028764401f65983bfb3876c1b9c2c2a1660269e8bdbca75ee7c3",
-  "A randomness check finds only obvious flaws": "823c06330aa24781981454d30edc7414f9c899b98b641bb7d9268c63df61a0ef"
+  "A randomness check finds only obvious flaws": "823c06330aa24781981454d30edc7414f9c899b98b641bb7d9268c63df61a0ef",
+  "A BIP45 key's trailing path has an empty step (//). Remove the extra slash.": "62d6957c07a2ba3e611d1e5656530610e89c5062aaf0abb19806eb606c6b8d0f"
 }
