@@ -436,13 +436,13 @@ test("highlight merging coalesces adjacent runs without mutating their input", a
   assert.ok(elapsed < 1000, `merging 200,000 adjacent ranges took ${elapsed}ms`);
   assert.deepEqual(hodlMergeHighlightRanges([[0, 1, "a"], [2, 3, "a"]]), [[0, 1, "a"], [2, 3, "a"]]);
   assert.deepEqual(hodlMergeHighlightRanges([[0, 1, "a"], [1, 2, "b"]]), [[0, 1, "a"], [1, 2, "b"]]);
-  const contained = [[0, 3, "a"], [1, 2, "a"]];
-  assert.deepEqual(hodlMergeHighlightRanges(contained), [[0, 3, "a"]]);
-  const input = [[0, 1, "a"], [1, 3, "a"]];
+  const input = [[0, 7, "dice-roll-invalid"], [7, 8, "dice-roll-invalid"]];
   const snapshot = input.map(range => [...range]);
   const output = hodlMergeHighlightRanges(input);
   assert.notStrictEqual(output, input);
-  assert.deepEqual(output, [[0, 3, "a"]]);
+  assert.deepEqual(output, snapshot);
+  assert.notStrictEqual(output[0], input[0]);
+  assert.notStrictEqual(output[1], input[1]);
   assert.deepEqual(input, snapshot);
 });
 

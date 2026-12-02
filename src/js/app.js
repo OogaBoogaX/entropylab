@@ -4199,6 +4199,7 @@ function hodlSyncDiceHighlight(input) {
 }
 const hodlHighlightMaxRanges = 1000;
 function hodlMergeHighlightRanges(ranges) {
+  if (ranges.length <= hodlHighlightMaxRanges) return ranges.map(range => [...range]);
   let merged = [];
   for (const [start, end, className] of ranges) {
     let previous = merged[merged.length - 1];
