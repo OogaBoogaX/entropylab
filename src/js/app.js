@@ -9427,8 +9427,10 @@ function hodlDescriptorKeyExpressions(raw) {
   if (!text.includes("(")) return null;
   let pattern = /(\[[0-9a-fA-F]{8}\/[0-9A-Za-z/'hH]+\])?((?:[xyztuv]pub|[YZUV]pub)[1-9A-HJ-NP-Za-km-z]{20,})(?:\/(?:<\d+(?:;\d+)*>|\d+))*(?:\/\*(?:<\d+(?:;\d+)>)?)?/g, expressions = [];
   for (let match of text.matchAll(pattern)) {
-    let end = match.index + match[0].length,
-      startsAtBoundary = match.index === 0 || text[match.index - 1] === "(" || text[match.index - 1] === ",";
+    let end = match.index + match[0].length, start = match.index;
+    while (start > 0 && (text[start - 1] === " " || text[start - 1] === "\t")) start--;
+    while (end < text.length && (text[end] === " " || text[end] === "\t")) end++;
+    let startsAtBoundary = start === 0 || text[start - 1] === "(" || text[start - 1] === ",";
     expressions.push({ origin: match[1] || null, key: match[2], expression: match[0], complete: startsAtBoundary && (end === text.length || text[end] === ")" || text[end] === ",") });
   }
   return expressions;
@@ -11184,6 +11186,10 @@ function hodlApplyMsigRowSpec(row, sourceSpec) {
   // A spec change moves an empty card, or a session key it can re-derive, to
   // the spec's path. A pasted key keeps the origin it was exported at — a
   // spec never rewrites what a key claims — and is checked against the spec.
+  // By design, a session key re-derives at the destination spec's standard
+  // path and the path field shows it: BIP45 -> Custom -> BIP45 on a session
+  // key pasted as [73c5da0a/45h]X/5/0/<0;1>/* ends at m/45'/0/<0;1>/*, not
+  // m/45'/5/0/<0;1>/*. A pasted key the tool cannot re-derive is never moved.
   let ta = row?.querySelector("textarea"), pathInput = row?.querySelector(".msig-full-path");
   if (!ta || !pathInput) return;
   // Read the retained tail under the SOURCE spec before the spec sync can

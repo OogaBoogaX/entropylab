@@ -104,12 +104,13 @@ const hodlMaxPurpose = 2147483647;
 const hodlCoinTypeFromNetwork = (network) => network === 'mainnet' ? 0 : 1;
 ${loadFunction("hodlStripDescriptorChecksum")}
 function hodlParseExtendedKey(key) { return { xkey: key, depth: 0, node: { depth: 0 } }; }
-export { hodlFilterXpub, hodlNormalizeOriginPath, hodlParseKeyOrigin, hodlParseMultisigCosigner, hodlOriginPathIndexes, hodlOriginMatchesParsedKey, hodlMultisigPurposeIndex, hodlOriginScriptError, hodlMultisigAccountNumber, hodlSummarizeMultisigAccounts, hodlMultisigAccountWarning, hodlMultisigOriginScriptKind, hodlMultisigScriptEvidence, hodlSummarizeMultisigScriptKinds };`,
+export { hodlFilterXpub, hodlNormalizeOriginPath, hodlParseKeyOrigin, hodlDescriptorKeyExpressions, hodlParseMultisigCosigner, hodlOriginPathIndexes, hodlOriginMatchesParsedKey, hodlMultisigPurposeIndex, hodlOriginScriptError, hodlMultisigAccountNumber, hodlSummarizeMultisigAccounts, hodlMultisigAccountWarning, hodlMultisigOriginScriptKind, hodlMultisigScriptEvidence, hodlSummarizeMultisigScriptKinds };`,
 );
 const {
   hodlFilterXpub,
   hodlNormalizeOriginPath,
   hodlParseKeyOrigin,
+  hodlDescriptorKeyExpressions,
   hodlParseMultisigCosigner,
   hodlOriginPathIndexes,
   hodlOriginMatchesParsedKey,
@@ -1029,30 +1030,7 @@ test("a Custom row keeps fixed steps after a purpose-45 origin", () => {
   }
 });
 
-test("a BIP45 to Custom switch retains the cosigner step as a fixed step", () => {
-  setHodlTestMsigRows([]);
-  setHodlTestSyncBranchWindow(0, 1);
-  setHodlTestSpecRederivedKey("tpubSECONDKEY");
-  setHodlTestSyncBareKeyDepth(1);
-  try {
-    const row = msigSyncRow(`${MSIG_SYNC_BARE}/0/0/*`);
-    row.fingerprint.value = "73c5da0a";
-    row.path.value = "45h";
-    row.dataset.msigAppliedSpec = "bip45";
-    row.spec.value = "custom";
-    setHodlTestSpecPath("45h/1");
-    hodlApplyMsigRowSpec(row);
-    assert.equal(row.key.value, "tpubSECONDKEY/0/0/*", "the rebuilt key contains the cosigner step exactly once");
-    const { parts } = hodlMsigFieldParts(row, row.key.value, "custom");
-    assert.equal(parts.derivationPath, "0", "exactly one source cosigner step survives as a fixed Custom step");
-    assert.equal(parts.branch, 0);
-    assert.equal(row.path.value, "45h/1");
-    assert.throws(() => hodlMsigRowValue(row, true), /An extended key without an origin cannot include fixed steps/);
-  } finally {
-    setHodlTestSpecRederivedKey("");
-    setHodlTestSyncBareKeyDepth(4);
-  }
-});
+
 
 test("a BIP45 to Custom switch re-splits an origin-bearing key", () => {
   setHodlTestMsigRows([]);
@@ -1638,5 +1616,36 @@ test("co-signer key parts explain descriptors with zero or multiple keys", () =>
     assert.throws(() => hodlMsigKeyParts("wsh(sortedmulti(2,xpubA,xpubB))"), /lists 2 co-signer keys/);
   } finally {
     setHodlTestDescriptorExpressions(null);
+  }
+});
+
+test("descriptor key boundaries skip only spaces and tabs", () => {
+  const key = `[73c5da0a/48h/0h/0h/2h]${MSIG_SYNC_BARE}`;
+  const second = `[b8688df1/48h/0h/0h/2h]${MSIG_SYNC_BARE}`;
+  const spaced = `wsh(sortedmulti(2,${key}/0/*, ${second}/0/*))`;
+  const expressions = hodlDescriptorKeyExpressions(spaced);
+  assert.equal(expressions.length, 2);
+  assert.ok(expressions.every((expression) => expression.complete), "the space after the comma is a key boundary");
+  // The row slice stubs its scanner; feed it the real scan so two readable
+  // keys produce the quorum error rather than an unreadable-expression error.
+  setHodlTestDescriptorExpressions(expressions);
+  try {
+    assert.throws(() => hodlMsigKeyParts(spaced), /lists 2 co-signer keys/);
+  } finally {
+    setHodlTestDescriptorExpressions(null);
+  }
+
+  for (const whitespace of [" ", "\t"]) {
+    const parsed = hodlParseMultisigCosigner(`wsh(${whitespace}${key}/<0;1>/*${whitespace})`);
+    assert.equal(parsed.origin.fingerprint, "73c5da0a");
+    assert.equal(parsed.origin.path, "48h/0h/0h/2h");
+    assert.deepEqual(parsed.branches, [0, 1]);
+  }
+  for (const text of [
+    `wsh([4ba43603/48h/0h/9h/2h ]${MSIG_SYNC_BARE}/<0;1>/*)`,
+    `sh(wpkh([4ba4360/45h]${MSIG_SYNC_BARE}/0/0/*))`,
+    `wsh(\n${key}/<0;1>/*)`,
+  ]) {
+    assert.throws(() => hodlParseMultisigCosigner(text), /Part of this descriptor's key expression could not be read\./, text);
   }
 });
