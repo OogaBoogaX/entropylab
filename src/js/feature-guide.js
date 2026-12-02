@@ -1,5 +1,5 @@
 import { createModal } from "./modal.js";
-import { featureGuideLessons, featureGuideEntries, featureGuideRoutes, featureGuideCheck } from "./feature-guide-content.js";
+import { featureGuideLessons, featureGuideEntries, featureGuideRoutes, featureGuideCheck, featureGuideStations } from "./feature-guide-content.js";
 
 // This state contains only public lesson IDs and progress, never wallet data.
 export function createFeatureGuideSession(lessons, availableTools) {
@@ -146,7 +146,25 @@ export function initFeatureGuide({ t: hodlTText, availableTools, onOpenTool, win
         const body = element("section", "", "guide-step", "guide-step");
         body.dataset.guideStep = step.id;
         focus = element("h3", step.title);
-        body.append(focus, element("p", step.body));
+        body.append(focus);
+        const stationTab = view.index === 0 ? featureGuideStations(hodlTText).find((tab) => tab.stations.length > 1 && tab.stations.some((station) => station.lesson === lesson.id)) : null;
+        if (stationTab) {
+          const stations = element("ul", "", "", "guide-stations");
+          stations.dataset.guideStations = stationTab.id;
+          for (const station of stationTab.stations) {
+            const item = element("li");
+            item.dataset.guideStation = station.lesson;
+            item.append(element("strong", station.name));
+            if (station.lesson === lesson.id) {
+              item.setAttribute("aria-current", "true");
+              item.append(element("p", hodlTText("This station"), "field-note"));
+            }
+            item.append(element("p", station.line));
+            stations.append(item);
+          }
+          body.append(stations);
+        }
+        body.append(element("p", step.body));
         if (step.topics) {
           const overview = element("details", "", "", "guide-tool-overview");
           overview.append(element("summary", hodlTText("Tool overview")));

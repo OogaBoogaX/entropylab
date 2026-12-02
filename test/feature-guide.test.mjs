@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MiniDocument } from "./mini-dom.mjs";
 import { createFeatureGuideSession, initFeatureGuide } from "../src/js/feature-guide.js";
-import { featureGuideLessons, featureGuideEntries } from "../src/js/feature-guide-content.js";
+import { featureGuideLessons, featureGuideEntries, featureGuideStations } from "../src/js/feature-guide-content.js";
 import { collectSources } from "../scripts/i18n-sources.mjs";
 
 test("guide catalog omits held-back workspace lessons", () => {
@@ -21,7 +21,7 @@ test("guide catalog omits held-back workspace lessons", () => {
   const session = createFeatureGuideSession(lessons, tools);
   session.choose("keys");
   assert.equal(session.view().tool, "calc", "an available lesson must retain its navigation");
-  for (const id of ["lightning", "journal"]) {
+  for (const id of ["lightning", "journal", "ln"]) {
     assert.equal(lessons.some(lesson => lesson.id === id || lesson.tool === id), false);
     session.choose(id);
     assert.equal(session.view().lessonId, null);
@@ -76,11 +76,11 @@ test("unknown lesson IDs return to contents and hidden tools have no navigation 
   assert.equal(session.view().mode, "contents");
 });
 
-function withPage(run, translate = (text) => text) {
+function withPage(run, translate = (text, params) => text.replace(/\{(\w+)\}/g, (_, key) => params?.[key] ?? "")) {
   const saved = Object.getOwnPropertyDescriptors(globalThis);
   const random = Math.random;
   const doc = new MiniDocument(), handlers = {}, events = {}, opened = [];
-  doc.body.innerHTML = '<button id="guide-open" data-guide-open=""></button><div id="calc-tool-intro"></div><textarea id="seed"></textarea>';
+  doc.body.innerHTML = `<button id="guide-open" data-guide-open=""></button>${featureGuideEntries.map(([id]) => `<div id="${id}"></div>`).join("")}<textarea id="seed"></textarea>`;
   Object.defineProperty(doc.getElementById("seed"), "value", { get() { throw new Error("guide read a secret"); }, set() { throw new Error("guide wrote a secret"); } });
   const create = doc.createElement.bind(doc);
   doc.createElement = (tag) => { const node = create(tag); node.focus = () => { doc.activeElement = node; }; return node; };
@@ -94,7 +94,7 @@ function withPage(run, translate = (text) => text) {
   Math.random = () => { throw new Error("guide manufactured randomness"); };
   Object.defineProperty(globalThis, "crypto", { configurable: true, get() { throw new Error("guide accessed cryptography"); } });
   try {
-    const guide = initFeatureGuide({ win, t: translate, availableTools: ["calc", "msig", "psbt", "bip85", "sp", "vanity"], onOpenTool: (id) => opened.push(id) });
+    const guide = initFeatureGuide({ win, t: translate, availableTools: ["calc", "msig", "psbt", "ln", "core", "bip85", "sp", "vanity", "journal", "verify"], onOpenTool: (tool, lesson) => opened.push([tool, lesson]) });
     const click = (selector) => {
       const target = doc.querySelector(selector);
       assert.ok(target, `missing control ${selector}`);
@@ -141,10 +141,10 @@ test("lazy dialog, deep links, close/resume, repeated completion and explicit na
   assert.equal(doc.getElementById("guide-step").dataset.guideStep, featureGuideLessons().find((item) => item.id === "keys").steps[0].id);
   assert.deepEqual(opened, []);
   click('[data-guide-action="open-tool"]');
-  assert.deepEqual(opened, ["calc"]);
+  assert.deepEqual(opened, [["calc", "keys"]]);
   assert.equal(guide.isOpen(), false);
-  guide.open("journal", opener);
-  assert.equal(doc.querySelector('[data-guide-action="open-tool"]'), null);
+  guide.open("core", opener);
+  assert.ok(doc.querySelector('[data-guide-action="open-tool"]'), "core has an Open-tool target");
   guide.open("missing", opener);
   assert.ok(doc.querySelector('[data-guide-lesson="basics"]'));
 }));
@@ -164,29 +164,63 @@ test("translated or hostile lesson content stays text; refresh preserves step; t
   guide.open(null, opener);
   assert.equal(doc.querySelector('[data-guide-action="resume"]'), null);
 }, (text) => `<img src=x onerror=alert(1)>${text}`));
+
+test("hostile translations through the station list stay text", () => withPage(({ doc, guide, opener }) => {
+  guide.open("inspect", opener);
+  const stations = doc.getElementById("guide-stations");
+  assert.ok(stations, "the first step renders the station list");
+  assert.equal(stations.querySelector("img"), null);
+  assert.equal(stations.querySelector("script"), null);
+  assert.ok(stations.textContent.includes("<img"));
+}, (text) => `<img src=x onerror=alert(1)>${text}`));
+
+const expectedLessonSteps = {
+  basics: 8,
+  keys: 2,
+  settings: 2,
+  results: 2,
+  exports: 3,
+  multisig: 2,
+  inspect: 2,
+  edit: 2,
+  nonce: 2,
+  core: 2,
+  bip85: 2,
+  seedxor: 2,
+  silent: 2,
+  bip47: 2,
+  vanity: 2,
+  ots: 2,
+  slip39: 2,
+  seedqr: 2,
+  session: 2,
+};
+
 test("catalog covers released workspaces with complete steps, unique IDs, and extracted translations", async () => {
   const lessons = featureGuideLessons();
-  assert.equal(lessons.find((item) => item.id === "basics").steps.length, 8);
-  assert.deepEqual([...new Set(lessons.map((item) => item.tool).filter(Boolean))].sort(), ["bip85", "calc", "msig", "psbt", "sp", "vanity"]);
+  assert.deepEqual(lessons.map((item) => item.id).sort(), Object.keys(expectedLessonSteps).sort());
+  assert.deepEqual([...new Set(lessons.map((item) => item.tool).filter(Boolean))].sort(), ["bip85", "calc", "core", "msig", "psbt", "sp", "vanity", "verify"]);
   const sources = await collectSources(fileURLToPath(new URL("..", import.meta.url)));
   const strings = [];
   const stepIds = [];
   for (const lesson of lessons) {
     strings.push(lesson.title, lesson.summary);
-    assert.ok(lesson.steps.length >= 2);
+    assert.equal(lesson.steps.length, expectedLessonSteps[lesson.id], `${lesson.id} step count`);
     for (const step of lesson.steps) {
       stepIds.push(step.id);
-      for (const field of ["title", "body", "check", "limit"]) {
-        assert.ok(typeof step[field] === "string" && step[field].length);
-        strings.push(step[field]);
-      }
+      for (const field of ["title", "body", "check", "limit"]) strings.push(step[field]);
       if (step.example) strings.push(step.example);
       if (step.term) strings.push(...step.term);
-      if (step.topics) strings.push(...step.topics);
     }
+  }
+  // Basics topics are composed from these independently translated parts.
+  for (const tab of featureGuideStations()) {
+    strings.push(tab.label);
+    for (const station of tab.stations) strings.push(station.name, station.line);
   }
   assert.equal(new Set(stepIds).size, stepIds.length);
   assert.equal(new Set(lessons.map((item) => item.id)).size, lessons.length);
+  assert.ok(strings.every((text) => typeof text === "string" && text.length > 0), "guide text must be non-empty");
   assert.ok(strings.every((text) => sources.has(text)), "guide content must be available to translation automation");
   assert.ok(featureGuideEntries.every(([, lesson]) => lessons.some((item) => item.id === lesson)));
 });
@@ -267,6 +301,12 @@ test("Open tool from a workspace lesson selects that lesson's station before foc
   const bip85Preview = run("bip85", "bip85", true);
   assert.equal(bip85Preview.seedTool, "bip85", "the Guide must not leave Seed XOR selected");
   assert.deepEqual(bip85Preview.calls, [["workspace", "bip85"], ["seed", "bip85", true]]);
+  const seedxorPreview = run("bip85", "seedxor", true);
+  assert.equal(seedxorPreview.seedTool, "seedxor", "the Seed XOR lesson selects its own station");
+  assert.deepEqual(seedxorPreview.calls, [["workspace", "bip85"], ["seed", "seedxor", true]]);
+  const bip47 = run("sp", "bip47");
+  assert.equal(bip47.privacy, "bip47", "the BIP-47 lesson selects its own station");
+  assert.deepEqual(bip47.calls, [["workspace", "sp"], ["privacy", "bip47", true]]);
   assert.deepEqual(run("bip85", "bip85").calls, [["workspace", "bip85"], ["focus", '#workspace-tabs [data-workspace="bip85"]']]);
   assert.deepEqual(run("calc", "keys").calls, [["workspace", "calc"], ["focus", '#workspace-tabs [data-workspace="calc"]']]);
 });
@@ -525,18 +565,120 @@ test("the final basics step keeps the tool overview optional without hiding the 
   assert.equal(doc.getElementById("guide-check").closest("#guide-tool-overview"), null);
 }));
 
+const expectedStationTabs = [
+  ["calc", ["keys"]],
+  ["msig", ["multisig"]],
+  ["psbt", ["inspect", "edit", "nonce"]],
+  ["ln", [null, null]],
+  ["core", ["core"]],
+  ["bip85", ["bip85", "seedxor"]],
+  ["sp", ["silent", "bip47"]],
+  ["vanity", ["vanity"]],
+  ["journal", [null, null, null, null]],
+  ["verify", ["ots", "slip39", "seedqr"]],
+];
+
+test("the station table drives every Basics tab and multi-station line", async () => {
+  const stations = featureGuideStations();
+  assert.deepEqual(stations.map(tab => [tab.id, tab.stations.map(station => station.lesson)]), expectedStationTabs);
+  const joins = [];
+  const translate = (text, params) => {
+    if (text === "{label}: {line}") joins.push(params);
+    return text.replace(/\{(\w+)\}/g, (_, key) => params?.[key] ?? "");
+  };
+  const ready = featureGuideLessons(translate)[0].steps.find(step => step.id === "basics-ready");
+  const expectedTopics = stations.flatMap(tab => [
+    tab.stations.length === 1 ? `${tab.label}: ${tab.stations[0].line}` : tab.label,
+    ...(tab.stations.length > 1 ? tab.stations.map(station => `${station.name}: ${station.line}`) : []),
+  ]);
+  assert.deepEqual(ready.topics, expectedTopics, "the rendered English overview is unchanged");
+  const expectedJoins = stations.flatMap(tab => tab.stations.map(station => ({
+    label: tab.stations.length === 1 ? tab.label : station.name,
+    line: station.line,
+  })));
+  assert.deepEqual(joins, expectedJoins, "each station line is joined through one translation unit");
+  const sources = await collectSources(fileURLToPath(new URL("..", import.meta.url)));
+  assert.ok(sources.has("{label}: {line}"), "the joined overview sentence is extracted for translation");
+});
+
+test("each station lesson offers its tool and navigates only on the explicit action", () => withPage(({ guide, doc, click, opened, opener }) => {
+  const lessons = featureGuideLessons();
+  for (const id of expectedStationTabs.flatMap(([, stations]) => stations).filter(Boolean)) {
+    const tool = lessons.find(lesson => lesson.id === id)?.tool;
+    assert.ok(tool, `${id} has a workspace tool`);
+    guide.open(id, opener);
+    assert.ok(doc.querySelector('[data-guide-action="open-tool"]'), `${id} offers Open this tool`);
+    assert.deepEqual(opened, [], `${id} does not navigate when opened`);
+    click('[data-guide-action="open-tool"]');
+    assert.deepEqual(opened, [[tool, id]], id);
+    opened.length = 0;
+  }
+}));
+
+test("multi-station first steps list every neighbour and mark only the current station", () => withPage(({ guide, doc, click, opener }) => {
+  const cases = [
+    ["inspect", "psbt", ["inspect", "edit", "nonce"]],
+    ["edit", "psbt", ["inspect", "edit", "nonce"]],
+    ["nonce", "psbt", ["inspect", "edit", "nonce"]],
+    ["silent", "sp", ["silent", "bip47"]],
+    ["bip47", "sp", ["silent", "bip47"]],
+  ];
+  for (const [id, tab, stationIds] of cases) {
+    guide.open(id, opener);
+    const list = doc.getElementById("guide-stations");
+    assert.equal(list?.dataset.guideStations, tab, id);
+    assert.ok(list.closest("#guide-step"), `${id} places the list in its step`);
+    assert.deepEqual(list.querySelectorAll("[data-guide-station]").map(node => node.dataset.guideStation), stationIds, id);
+    const current = list.querySelectorAll('[aria-current="true"]');
+    assert.equal(current.length, 1, id);
+    assert.equal(current[0].dataset.guideStation, id);
+    click("#guide-next");
+    assert.equal(doc.getElementById("guide-stations"), null, `${id} lists stations only on its first step`);
+  }
+  guide.open("vanity", opener);
+  assert.equal(doc.getElementById("guide-stations"), null, "single-station tabs show no station list");
+}));
+
+test("existing and new Explain this tool entries open their own lessons", () => withPage(({ doc, click }) => {
+  const expected = [
+    ["calc-tool-intro", "keys"], ["msig-tool-intro", "multisig"],
+    ["psbt-tool-intro", "inspect"], ["psbted-tool-intro", "edit"],
+    ["nonce-tool-intro", "nonce"], ["bip85-tool-intro", "bip85"],
+    ["sp-tool-intro", "silent"], ["vanity-tool-intro", "vanity"],
+    ["seedxor-tool-intro", "seedxor"], ["core-tool-intro", "core"],
+  ];
+  assert.deepEqual(featureGuideEntries, expected);
+  const lessons = featureGuideLessons();
+  for (const [intro, id] of expected) {
+    const selector = `#${intro} [data-guide-open]`;
+    assert.equal(doc.querySelector(selector)?.dataset.guideOpen, id, intro);
+    click(selector);
+    assert.equal(doc.getElementById("guide-step").dataset.guideStep, lessons.find(lesson => lesson.id === id).steps[0].id, intro);
+    click("#guide-close");
+  }
+}));
+
 // Contract with the workspace tab strip (app.js builds it from
-// hodlWorkspaceTabs): the basics tour's tool list names every released tab by
-// the label the strip shows, so a renamed or added tab cannot leave the guide
-// pointing at a tab that does not exist.
-test("basics tour names every released workspace tab by its shown label", () => {
+// hodlWorkspaceTabs): every released tab ID has one station-table entry, and
+// the Basics map uses the wide label shown by the preview tab strip.
+test("basics tour covers every released workspace tab by its shown label", () => {
   const source = readFileSync(fileURLToPath(new URL("../src/js/app.js", import.meta.url)), "utf8");
   const match = source.match(/^var hodlWorkspaceTabs = (\[.*\]);$/m);
   assert.ok(match, "hodlWorkspaceTabs declaration not found");
   const tabs = JSON.parse(match[1]);
   assert.ok(tabs.length > 0);
-  const ready = featureGuideLessons()[0].steps.find(step => step.id === "basics-ready");
+  const preview = source.match(/^if \(PREVIEW\) \{([\s\S]*?)^\}$/m);
+  assert.ok(preview, "preview tab rename block not found");
+  const assignments = [...preview[1].matchAll(/bip85Tab\[(\d+)\] = ("(?:[^"\\]|\\.)*");/g)];
+  assert.deepEqual(assignments.map((assignment) => Number(assignment[1])), [1, 2, 3], "the preview rename has three parsed assignments");
+  const bip85 = tabs.find(([id]) => id === "bip85");
+  assert.ok(bip85);
+  for (const [, index, value] of assignments) bip85[Number(index)] = JSON.parse(value);
+  const stations = featureGuideStations();
+  const appTabIds = tabs.map(([id]) => id).sort();
+  const stationTabIds = stations.map(tab => tab.id).sort();
+  assert.deepEqual(stationTabIds, appTabIds, "the station table must cover exactly the app workspace tab ids");
   for (const [id, label, , wide = label] of tabs) {
-    assert.ok(ready.topics.some(topic => topic.includes(wide)), `basics-ready omits the ${id} tab label "${wide}"`);
+    assert.equal(stations.find(tab => tab.id === id)?.label, wide, `${id} uses its wide preview tab label`);
   }
 });
