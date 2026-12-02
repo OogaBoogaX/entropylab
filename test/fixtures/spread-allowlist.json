@@ -136,13 +136,18 @@
   },
   {
     "file": "src/js/seedqr-check.js",
+    "call": "seedBlock.append(seedSummary, wordsRow, passLabel, passInput, fingerprintLabel, fingerprintValue, addressLabel, addressList, ...(addressTable ? [addressTable] : []), finalNote)",
+    "reason": "A literal array of at most one element (the address table when it is shown), so the append has at most ten arguments."
+  },
+  {
+    "file": "src/js/seedqr-check.js",
     "call": "gridNode.replaceChildren(...nodes)",
     "reason": "The SeedQR entry grid is bounded by the supported QR versions (~1450 nodes at 37x37)."
   },
   {
     "file": "src/js/seedqr-check.js",
-    "call": "addressList.replaceChildren(...derived.addresses.map((address) => make(\"li\", { class: \"addr-text\", \"data-public-value\": \"\", text: address })))",
-    "reason": "derive() returns the page's fixed receive-address preview, not a user-sized list."
+    "call": "addressList.replaceChildren(...(showTable ? [] : derived.addresses.map((address) => make(\"li\", { class: \"addr-text\", \"data-public-value\": \"\", text: address }))))",
+    "reason": "derive() returns the page's fixed receive-address preview, not a user-sized list. The call spreads that preview or nothing while the address table is shown."
   },
   {
     "file": "src/js/seedqr-check.js",

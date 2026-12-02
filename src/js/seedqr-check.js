@@ -121,6 +121,7 @@ export function mountSeedQrCheck(host, {
   privateValue = (value) => escapeHtml(value),
   derive = defaultDerive,
   network = () => "mainnet",
+  addressTableHtml = null,
   doc = document,
   win = window,
 } = {}) {
@@ -203,6 +204,9 @@ export function mountSeedQrCheck(host, {
   const fingerprintValue = make("p", { class: "addr-text", id: "seedqr-check-fingerprint", "data-public-value": "", "data-i18n-skip": "", translate: "no" });
   const addressLabel = make("p", { class: "label", id: "seedqr-check-address-label", text: () => say("First receive addresses (Native SegWit, m/84'/{coin}'/0'/0/0 to /2)", { coin: coinType(currentNetwork()) }) });
   const addressList = make("ol", { class: "seedqr-check-addresses", id: "seedqr-check-addresses", start: "0", "data-i18n-skip": "", translate: "no" });
+  const addressTable = typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__ && typeof addressTableHtml === "function"
+    ? make("div", { id: "seedqr-check-address-table", hidden: true })
+    : null;
   const finalNote = make("p", { class: "edge-note is-info", id: "seedqr-check-final", text: T(FINAL_CHECK) });
 
   gridActions.append(fixedButton, checkButton);
@@ -212,7 +216,7 @@ export function mountSeedQrCheck(host, {
   concealedActions.append(unconcealButton);
   concealedBlock.append(concealedNote, concealedActions);
   wordsRow.append(wordsValue, revealButton);
-  seedBlock.append(seedSummary, wordsRow, passLabel, passInput, fingerprintLabel, fingerprintValue, addressLabel, addressList, finalNote);
+  seedBlock.append(seedSummary, wordsRow, passLabel, passInput, fingerprintLabel, fingerprintValue, addressLabel, addressList, ...(addressTable ? [addressTable] : []), finalNote);
   result.append(status, list, picture, pictureNote, seedBlock);
   const clearRow = make("div", { class: "row tool-actions" });
   clearRow.append(clearButton);
@@ -279,6 +283,10 @@ export function mountSeedQrCheck(host, {
     wordsValue.innerHTML = "";
     fingerprintValue.textContent = "";
     addressList.replaceChildren();
+    addressList.hidden = false;
+    addressLabel.hidden = false;
+    addressTable?.replaceChildren();
+    if (addressTable) addressTable.hidden = true;
     seedBlock.hidden = true;
   };
 
@@ -386,18 +394,39 @@ export function mountSeedQrCheck(host, {
   const renderDerived = () => {
     if (!seed) return;
     let derived, passphrase = null;
+    const networkName = currentNetwork();
     try {
       passphrase = passVault.bytes();
-      derived = derive(seed.indices, passphrase, currentNetwork());
+      derived = derive(seed.indices, passphrase, networkName);
     } catch {
       fingerprintValue.textContent = say("Unavailable");
       addressList.replaceChildren();
+      addressList.hidden = false;
+      addressLabel.hidden = false;
+      addressTable?.replaceChildren();
+      if (addressTable) addressTable.hidden = true;
       return;
     } finally {
       passphrase?.fill(0);
     }
     fingerprintValue.textContent = derived.fingerprint;
-    addressList.replaceChildren(...derived.addresses.map((address) => make("li", { class: "addr-text", "data-public-value": "", text: address })));
+    let tableHtml = "";
+    if (addressTable) {
+      const rows = derived.addresses.map((address, index) => ({
+        index,
+        path: `m/84'/${coinType(networkName)}'/0'/0/${index}`,
+        address,
+      }));
+      tableHtml = String(addressTableHtml(rows) ?? "");
+    }
+    const showTable = Boolean(addressTable && tableHtml);
+    if (addressTable) {
+      addressTable.innerHTML = showTable ? tableHtml : "";
+      addressTable.hidden = !showTable;
+    }
+    addressList.hidden = showTable;
+    addressLabel.hidden = showTable;
+    addressList.replaceChildren(...(showTable ? [] : derived.addresses.map((address) => make("li", { class: "addr-text", "data-public-value": "", text: address }))));
   };
 
   const showDifferences = (differences) => {

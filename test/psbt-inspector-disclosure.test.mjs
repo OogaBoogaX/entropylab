@@ -160,6 +160,7 @@ function renderScope(overrides = {}) {
     hodlFinalized: () => false,
     hodlAddr: () => "bc1qexample",
     hodlPublicInlineHtml: (text) => escapeHtml(text),
+    hodlAddressQrButton: () => "",
     hodlFind: () => [],
     hodlCompareNonces: () => ({ reused: [], possible: [], crossKey: [] }),
     hodlCompareSchnorrNonces: () => ({ reused: [], incomplete: false }),

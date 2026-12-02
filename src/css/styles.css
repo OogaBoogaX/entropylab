@@ -2309,10 +2309,13 @@ label.field.journal-format-control { min-width: 0; margin-top: 0; }
 .addr-qr-copy > span { grid-area: 1 / 1; }
 .addr-qr-copy:not(.is-copied) > .addr-qr-copy-done, .addr-qr-copy.is-copied > .addr-qr-copy-idle { visibility: hidden; }
 .addr-qr-copy-done svg { color: var(--ok-bright); }
-/* Every viewer modal closes on one row: copy at the start, the actions that
-   answer it (Apply, then a red Close) together at the end. */
+/* Viewer modal actions put copy at the start and the actions that answer it
+   (Apply, then a red Close) at the end. */
 .modal-actions { margin-top: var(--space-component); justify-content: space-between; }
 .modal-actions-end { display: flex; flex-wrap: wrap; gap: var(--space-control); margin-inline-start: auto; }
+/* The address QR preview keeps its exports together at the row's start. */
+.addr-qr-export-actions { flex-wrap: wrap; justify-content: flex-start; gap: var(--space-control); }
+.addr-qr-export-actions .btn, .addr-qr-export-actions + .modal-actions .btn { padding: var(--inset-button-tight); }
 /* Shown when Derive Key is pressed with less entropy than recommended. The
    card carries the station vocabulary: a label titles it, the shortfall is a
    private note, the counts are help text, and the actions close it as a split

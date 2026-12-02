@@ -806,6 +806,15 @@ if (__ENTROPYLAB_TEST_HOOKS__ && globalThis.__entropyLabTest) globalThis.__entro
 if (__ENTROPYLAB_TEST_HOOKS__ && globalThis.__entropyLabTest) globalThis.__entropyLabAppClipboard = () => appClipboardText();
 if (__ENTROPYLAB_TEST_HOOKS__ && globalThis.__entropyLabTest) globalThis.__entropyLabAppClipboardPut = (text) => appClipboardPut(text);
 if (__ENTROPYLAB_TEST_HOOKS__ && globalThis.__entropyLabTest) globalThis.__entropyLabI18n = { sanitizeCatalogHtml: hodlSanitizeCatalogHtml, tHtml: hodlT, tAttr: hodlTAttr };
+if (__ENTROPYLAB_TEST_HOOKS__ && globalThis.__entropyLabTest && typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) globalThis.__entropyLabQrDecode = async (rgba, width, height) => {
+  const { createQrFrameDecoder } = await import("./qr-frame-decoder.js");
+  const decoder = createQrFrameDecoder();
+  try {
+    return await decoder.decode(rgba, width, height);
+  } finally {
+    decoder.stop();
+  }
+};
 function hodlJournalTestHooks() {
   return { openExport: (file) => hodlJournalOpenExport(file, hodlJournalKeys), passwordProtected: () => Boolean(hodlJournalKeys?.passwordProtected) };
 }
@@ -1829,7 +1838,7 @@ function hodlAddressIndexHtml(index) {
 function hodlAddressTableRows(rows, includeWif = false, rowOffset = 0) {
   return rows.map((row, offset) => {
     let copyLabel = hodlTText("Copy WIF for address #{n} to EntropyLab's clipboard", { n: row.index });
-    return `<tr aria-rowindex="${rowOffset + offset + 2}"><th scope="row">${hodlAddressIndexHtml(row.index)}</th><td>${hodlPublicInlineHtml(hodlDisplayDerivationPath(row.path), { clipboard: false, className: "" })}</td><td data-copy-group><button type="button" class="addr-text" data-copy-field data-public-value data-i18n-skip translate="no" title="${hodlTAttr("Copy")}">${hodlEscapeHtml(row.address)}</button>${hodlAddressQrButton(row.address, hodlT("Address #{n}", { n: row.index }))}<span class="copy-field-status is-icon-only" data-copy-status aria-live="polite"></span></td>${includeWif ? `<td data-private-field>${hodlPrivateValue(hodlRowWifCell(row), "mono table-private-field-value")}${hodlRevealPrivate && row.privateKey ? hodlPrivateCopyButton({ label: copyLabel }) : ""}</td>` : ""}</tr>`;
+    return `<tr aria-rowindex="${rowOffset + offset + 2}"><th scope="row">${hodlAddressIndexHtml(row.index)}</th><td>${hodlPublicInlineHtml(hodlDisplayDerivationPath(row.path), { clipboard: false, className: "" })}</td><td data-copy-group><button type="button" class="addr-text" data-copy-field data-public-value data-i18n-skip translate="no" title="${hodlTAttr("Copy")}">${hodlEscapeHtml(row.address)}</button>${hodlAddressQrButton(row.address, hodlT("Address #{n}", { n: row.index }), { kind: "address" })}<span class="copy-field-status is-icon-only" data-copy-status aria-live="polite"></span></td>${includeWif ? `<td data-private-field>${hodlPrivateValue(hodlRowWifCell(row), "mono table-private-field-value")}${hodlRevealPrivate && row.privateKey ? hodlPrivateCopyButton({ label: copyLabel }) : ""}</td>` : ""}</tr>`;
   }).join("");
 }
 function hodlAddressVirtualSpacer(height, columns) {
@@ -7211,6 +7220,7 @@ function hodlBindSeedQrCheck() {
         translate: hodlTText,
         privateValue: (value, revealed) => hodlPrivateValue(value, "secret private-field-value", revealed),
         network: () => hodlNetworkChoice,
+        addressTableHtml: (rows) => hodlAddressTable(rows, hodlTText("First receive addresses"), false, "seedqr-receive"),
       });
     }).catch(() => {});
   }
@@ -16483,8 +16493,8 @@ function hodlSpEscape(value) {
 // confirms beside the group's label; `extra` follows the value, `afterLabel`
 // sits between the label and the value.
 function hodlSpCopyGroupHtml(label, id, value, extra = "", options = null) {
-  let className = options?.className || "", afterLabel = options?.afterLabel || "";
-  return `<div class="sp-copy${className ? " " + className : ""}">${hodlPublicFieldMarkup(label, value, { copyIcon: hodlClipboardIconMarkup, id, afterLabel })}${extra}</div>`;
+  let className = options?.className || "", afterLabel = options?.afterLabel || "", qrHtml = options?.qrHtml || "";
+  return `<div class="sp-copy${className ? " " + className : ""}">${hodlPublicFieldMarkup(label, value, { copyIcon: hodlClipboardIconMarkup, id, afterLabel, qrHtml })}${extra}</div>`;
 }
 function hodlDeriveSpAddress() {
   hodlSpDeriveSessionKeys();
@@ -16716,8 +16726,8 @@ function hodlPaintSpSend() {
     + notes
     + (sent.lightning ? `<p class="muted">${hodlT("Lightning parameters in the URI were ignored. This page does not pay invoices or offers.")}</p>` : "")
     + sent.outputs.map((xonly, index) => {
-      let address = p2trAddressFromXonly(xonly, network), publicKeyLabel = hodlTText("Output public key");
-      return hodlSpCopyGroupHtml(hodlT("Output {n}", { n: index + 1 }), `sp-out-addr-${index}`, address, `<p>${hodlPublicInlineHtml(xonly, { id: `sp-out-xonly-${index}`, className: "psbt-kv", label: publicKeyLabel })}</p>`);
+      let address = p2trAddressFromXonly(xonly, network), publicKeyLabel = hodlTText("Output public key"), outputLabel = hodlT("Output {n}", { n: index + 1 });
+      return hodlSpCopyGroupHtml(outputLabel, `sp-out-addr-${index}`, address, `<p>${hodlPublicInlineHtml(xonly, { id: `sp-out-xonly-${index}`, className: "psbt-kv", label: publicKeyLabel })}</p>`, { qrHtml: hodlAddressQrButton(address, outputLabel, { kind: "address", previewOnly: true }) });
     }).join("");
 }
 // The last scan's matches, kept so the reveal switch and a language switch
@@ -16760,8 +16770,9 @@ function hodlPaintSpVerify() {
       }
     }
     let labelNote = row.label === null ? "" : " · " + (row.label === 0 ? hodlT("label m = {m} (change)", { m: row.label }) : hodlT("label m = {m}", { m: row.label }));
-    return hodlSpCopyGroupHtml(hodlT("Matched output {n}", { n: index + 1 }) + labelNote, "", address,
-      `${hodlPrivateFieldHtml("BIP-352 tweak", row.priv_key_tweak, undefined, "label", true)}${hodlPrivateFieldMarkup(`${hodlT("Spend private key")}${hodlPrivacyEyeMarkup(revealed)}`, hodlPrivateValue(spend, undefined, revealed), { revealed })}`);
+    let outputLabel = hodlT("Matched output {n}", { n: index + 1 });
+    return hodlSpCopyGroupHtml(outputLabel + labelNote, "", address,
+      `${hodlPrivateFieldHtml("BIP-352 tweak", row.priv_key_tweak, undefined, "label", true)}${hodlPrivateFieldMarkup(`${hodlT("Spend private key")}${hodlPrivacyEyeMarkup(revealed)}`, hodlPrivateValue(spend, undefined, revealed), { revealed })}`, { qrHtml: hodlAddressQrButton(address, outputLabel, { kind: "address", previewOnly: true }) });
   }).join("");
   document.getElementById("sp-verify-reveal")?.addEventListener("change", (event) => {
     matches.reveal = event.target.checked;
@@ -17186,7 +17197,7 @@ function hodlRenderOutputHtml(output, index, network, map, entries, derivationBu
   } else if (scan.state === "no-session") {
     extra = "<br><span class='muted'>" + hodlT("Load a session key to see if this output is yours.") + "</span>";
   }
-  let addressHtml = address.startsWith("script ") ? `<span class="psbt-address">${hodlEscapeHtml(address)}</span>` : hodlPublicInlineHtml(address, { className: "psbt-address", label: hodlTText("Address") });
+  let addressHtml = address.startsWith("script ") ? `<span class="psbt-address">${hodlEscapeHtml(address)}</span>` : hodlPublicInlineHtml(address, { className: "psbt-address", label: hodlTText("Address") }) + hodlAddressQrButton(address, hodlTText("Output {n}", { n: index }), { kind: "address", previewOnly: true });
   return "<p class='" + className + "'><strong>" + hodlT("Output {n}", { n: index }) + "</strong><br><span class='psbt-amount'>" + hodlSats(output.amount) + " BTC</span><br>" + addressHtml + extra + "</p>";
 }
 function hodlOwnershipWarning(outputs, network, map) {
@@ -17538,7 +17549,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
     let inputSigned = signatures.length + parsedTapSignatures > 0 || finalized;
     if (inputSigned) signedInputs++;
     let inputHasProblem = false;
-    let destinationHtml = claim && !destination.startsWith("script ") ? hodlPublicInlineHtml(destination, { className: "psbt-address", label: hodlTText("Address") }) : hodlEscapeHtml(destination);
+    let destinationHtml = claim && !destination.startsWith("script ") ? hodlPublicInlineHtml(destination, { className: "psbt-address", label: hodlTText("Address") }) + hodlAddressQrButton(destination, hodlTText("Address"), { kind: "address", previewOnly: true }) : hodlEscapeHtml(destination);
     // Everything in this loop — UTXO claim resolution and the fee total,
     // conflict and sighash-policy warnings, inscription findings, nonce and
     // signature analysis — runs for EVERY input, so every summary count
@@ -23694,6 +23705,40 @@ function hodlRenderVanityOut() {
   hodlSyncWorkspaceCounts();
   let box = document.getElementById("vanity-out"), heading = document.getElementById("vanity-matches-heading");
   if (!box) return;
+  // The key behind a match can change without re-rendering this list. Compute
+  // the warning from current state both here and immediately before a QR opens.
+  let addressQrNote = (match) => {
+    if (hodlVanityMatchSaved(match)) return "";
+    let currentRun = hodlVanityRun, currentDerivation = currentRun?.method === "derivation";
+    if (currentRun?.sourceKind === "bip85") {
+      return currentDerivation
+        ? hodlTText("A BIP-85 child can't be updated. Write down this match's account number before you send funds here.")
+        : hodlTText("A BIP-85 child can't be updated. Write down this match's passphrase before you send funds here.");
+    }
+    return currentDerivation
+      ? hodlTText("Not saved yet. Write down this match's account number and use Update key before you send funds here.")
+      : hodlTText("Not saved yet. Write down this match's passphrase and use Update key before you send funds here.");
+  };
+  if (!box.hodlVanityAddressQrBeforeOpen) {
+    box.addEventListener("address-qr:before-open", (event) => {
+      let target = event.detail?.target;
+      let match = hodlVanityMatches.find((candidate) => candidate.address === target?.dataset?.addressQr);
+      if (!match) return;
+      let note = addressQrNote(match);
+      if (note) target.dataset.addressQrNote = note;
+      else target.removeAttribute("data-address-qr-note");
+    });
+    box.hodlVanityAddressQrBeforeOpen = true;
+  }
+  // Workspace switching toggles the card's hidden state. Refresh the baked
+  // Saved badge and Update key button whenever Vanity is shown again.
+  let vanityCard = document.getElementById("vanity-card");
+  if (vanityCard && typeof MutationObserver === "function" && !box.hodlVanityCardObserver) {
+    box.hodlVanityCardObserver = new MutationObserver(() => {
+      if (!vanityCard.hidden) hodlRenderVanityOut();
+    });
+    box.hodlVanityCardObserver.observe(vanityCard, { attributes: true, attributeFilter: ["hidden"] });
+  }
   let method = hodlVanityRun?.method || hodlVanityMethod();
   // The heading always shows, naming what the chosen mode finds.
   if (heading) heading.textContent = method === "derivation" ? hodlTText("Matching accounts") : hodlTText("Matching passphrases");
@@ -23709,15 +23754,20 @@ function hodlRenderVanityOut() {
   let keyCell = (match) => `<td class="vanity-key-cell">${hodlVanityKeyMarkup(hodlVanityMatchFingerprint(match, run))}</td>`;
   let applyMarkup = (match, index) => run.sourceKind === "bip85"
     ? `<span class="vanity-saved">${hodlT("BIP-85 child unchanged")}</span>`
-    : match.savedTo
+    : hodlVanityMatchSaved(match)
     // Just the confirmation in the row; which key it went to stays on hover,
     // for screen readers, and in the status line below the table.
     ? `<span class="vanity-saved" role="status" title="${hodlTAttr("Saved to key {key}", { key: match.savedTo })}" aria-label="${hodlTAttr("Saved to key {key}", { key: match.savedTo })}">${hodlCopiedIconMarkup()}${hodlT("Saved")}</span>`
     : `<button type="button" class="btn secondary vanity-apply" data-vanity-apply="${index}" ${hodlVanityApplying ? "disabled" : ""} title="${hodlTAttr(derivation ? "Write this account index to key {key} and re-derive it" : "Write this passphrase to key {key} and re-derive it", { key: run.sourceLabel })}">${hodlVanityApplying ? hodlT("Updating…") : hodlT("Update Key")}</button>`;
+  let addressQrMarkup = (match, index) => {
+    if (!PREVIEW) return "";
+    let note = addressQrNote(match);
+    return hodlAddressQrButton(match.address, hodlTText("Match {n}", { n: index + 1 }), { kind: "address", note });
+  };
   // Passphrases are private key material: masked until the reveal toggle, and
   // copied from match state (never a DOM attribute) so the wipe drops them.
   let rows = hodlVanityMatches.map((match, index) => {
-    let address = `<td><span class="vanity-secret"><button type="button" class="addr-text mono" data-public-value data-i18n-skip translate="no" data-vanity-copy-address-value="${index}">${hodlEscapeHtml(match.address)}</button>${copyMarkup("data-vanity-copy-address", index, hodlTAttr("Copy address"))}</span></td>`;
+    let address = `<td><span class="vanity-secret"><button type="button" class="addr-text mono" data-public-value data-i18n-skip translate="no" data-vanity-copy-address-value="${index}">${hodlEscapeHtml(match.address)}</button>${copyMarkup("data-vanity-copy-address", index, hodlTAttr("Copy address"))}${addressQrMarkup(match, index)}</span></td>`;
     if (derivation) {
       return `<tr><th scope="row">${index + 1}</th><td class="mono">${match.index}${run.accountHardened ? "'" : ""}</td><td class="mono">${hodlEscapeHtml(hodlDisplayDerivationPath(match.path))}</td>${address}${keyCell(match)}<td class="vanity-apply-cell">${applyMarkup(match, index)}</td></tr>`;
     }
@@ -23974,10 +24024,42 @@ function hodlVanityMatchAddress(match, run, state) {
 // Edit input → Derive path the Keys tab uses by hand. The key keeps its tab
 // (id, colour, custom name) even when a new passphrase gives it a new
 // fingerprint; the lab tab gets back whatever the user had in it.
+function hodlVanityKeySignature(key) {
+  let fields = key?.fields || {};
+  return JSON.stringify([
+    key?.result?.masterFingerprint || "",
+    ...["script", "network", "coinType", "derivationAccountPath", "account", "accountHarden", "branchStart", "branchHarden", "addressStart", "addressHarden"].map((name) => fields[name] ?? ""),
+    key?.accountId ?? "",
+  ]);
+}
+
+function hodlVanityMarkSaved(matches, match, label, key) {
+  for (const other of matches) {
+    if (other !== match) {
+      other.savedTo = "";
+      other.savedKeyId = null;
+      other.savedSignature = "";
+    }
+  }
+  match.savedTo = label;
+  match.savedKeyId = key?.id ?? null;
+  match.savedSignature = key ? hodlVanityKeySignature(key) : "";
+}
+
+// A label alone outlives edits to the key. The address warning stays hidden
+// only while the same stored key keeps the identity and derivation settings
+// recorded when the match was applied.
+function hodlVanityMatchSaved(match) {
+  if (!match?.savedTo || match.savedKeyId == null) return false;
+  let key = hodlKeys.find((state) => !state.isLab && state.id === match.savedKeyId);
+  if (!key?.result) return false;
+  return hodlVanityKeySignature(key) === match.savedSignature;
+}
+
 async function hodlVanityApplyMatch(index) {
   let match = hodlVanityMatches[index], run = hodlVanityRun;
   hodlSetVanityError(null);
-  if (!match || !run || hodlVanityApplying || match.savedTo) return;
+  if (!match || !run || hodlVanityApplying || (match.savedTo && hodlVanityMatchSaved(match))) return;
   if (run.sourceKind === "bip85") {
     hodlSetVanityError(hodlNote("A BIP-85 child is fixed by its parent and index. Copy the match instead of changing the child."));
     return;
@@ -24030,6 +24112,7 @@ async function hodlVanityApplyMatch(index) {
     hodlSetVanityError(hodlNote("Key {key} derives {found} at this match's path, not the recorded address {expected} — the match record is inconsistent. Nothing was changed; grind again.", { key: hodlVanityKeyLabel(state), found: recomputed, expected: match.address || hodlNote("(none recorded)") }));
     return;
   }
+  let previousResult = state.result, previousFingerprint = state.result?.masterFingerprint || "";
   hodlVanityApplying = true;
   let lab = hodlKeys.find((candidate) => candidate.isLab) || null;
   try {
@@ -24051,10 +24134,17 @@ async function hodlVanityApplyMatch(index) {
     hodlRestoreKey();
     document.getElementById("calc-card").hidden = hodlWorkspace !== "calc";
     await hodlDeriveWithProgress("key", (progress) => hodlCalculateKey(progress, "update"));
-    let active = hodlKeys[hodlActiveKey];
-    if (!active || active.isLab || !active.result) throw active?.error ? new Error(active.error) : hodlError("Deriving the updated key failed.");
-    let updated = hodlKeys[hodlActiveKey];
-    match.savedTo = hodlVanityKeyLabel(updated);
+    // Selecting another key cancels the derive but lets this await return
+    // normally. A new result object or fingerprint on the source id proves
+    // the commit; account-only updates can keep the same fingerprint.
+    let updated = hodlKeys.find((candidate) => !candidate.isLab && candidate.id === state.id);
+    if (!updated?.result || (updated.result === previousResult && (updated.result.masterFingerprint || "") === previousFingerprint)) {
+      hodlSetVanityError(hodlNote("The update to key {key} did not finish, so the match was not saved. Select Update key again.", { key: run.sourceLabel }));
+      return;
+    }
+    // The key can hold only one of these matches. Any match applied earlier
+    // is unsaved again, so its Update key button and QR warning come back.
+    hodlVanityMarkSaved(hodlVanityMatches, match, hodlVanityKeyLabel(updated), updated);
     // The key now carries the identity this run just wrote; later matches
     // from the same run are still checked against it (audit B5).
     run.sourceFingerprint = updated.result?.masterFingerprint || run.sourceFingerprint;
@@ -24957,7 +25047,7 @@ async function hodlBoot() {
   initOtsVerifier(document);
   hodlBindSlip39Check();
   hodlBindSeedQrCheck();
-  hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames });
+  hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames, imageActions: PREVIEW });
   hodlLowEntropyConfirm = initLowEntropyConfirm();
   hodlFingerprintCollisionConfirm = initFingerprintCollisionConfirm();
   hodlInitDefaultTabStates();
