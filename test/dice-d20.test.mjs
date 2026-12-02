@@ -125,7 +125,7 @@ test("the base-20 fraction expands to bits that are fixed by inspection", () => 
   for (const [label, transcript, expected] of cases) {
     const entropy = api.hodlDiceEntropy(transcript, "d20", 24);
     assert.equal(entropy.ok, true, `${label}: refused`);
-    assert.equal(entropy.hex, expected, label);
+    assert.equal(hodlHex.encode(entropy.bytes), expected, label);
   }
 });
 
@@ -137,7 +137,7 @@ test("the hashed D20 transcript is SHA-256 over the faces joined by a hyphen", (
     assert.equal(entropy.ok, true, `${words}: refused`);
     assert.equal(api.hodlD20Transcript(rolls), rolls.join("-"), `${words}: transcript not canonical`);
     const reference = createHash("sha256").update(rolls.join("-")).digest("hex");
-    assert.equal(entropy.hex, reference.slice(0, config.bytes * 2), `${words}: not the SHA-256 of the transcript`);
+    assert.equal(hodlHex.encode(entropy.bytes), reference.slice(0, config.bytes * 2), `${words}: not the SHA-256 of the transcript`);
   }
 });
 
@@ -149,7 +149,7 @@ test("separators and spacing do not change the transcript", () => {
     const first = api.hodlDiceEntropy(written[0], method, 12);
     assert.equal(first.ok, true, `${method}: refused`);
     for (const value of written.slice(1)) {
-      assert.equal(api.hodlDiceEntropy(value, method, 12).hex, first.hex, `${method}: ${JSON.stringify(value.slice(0, 12))} differs`);
+      assert.equal(hodlHex.encode(api.hodlDiceEntropy(value, method, 12).bytes), hodlHex.encode(first.bytes), `${method}: ${JSON.stringify(value.slice(0, 12))} differs`);
     }
   }
 });
@@ -196,9 +196,9 @@ test("the two D20 methods are deterministic and differ from one another", () => 
   const results = METHODS.map((method) => api.hodlDiceEntropy(transcript, method, 24));
   for (const [index, method] of METHODS.entries()) {
     assert.equal(results[index].ok, true, `${method}: refused`);
-    assert.equal(api.hodlDiceEntropy(transcript, method, 24).hex, results[index].hex, `${method}: not deterministic`);
+    assert.equal(hodlHex.encode(api.hodlDiceEntropy(transcript, method, 24).bytes), hodlHex.encode(results[index].bytes), `${method}: not deterministic`);
   }
-  assert.notEqual(results[0].hex, results[1].hex, "conversion and hash produced the same entropy");
+  assert.notEqual(hodlHex.encode(results[0].bytes), hodlHex.encode(results[1].bytes), "conversion and hash produced the same entropy");
 });
 
 test("both D20 methods derive a full mnemonic at every target size", () => {
