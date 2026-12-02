@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadAppFunctions } from "./app-slice-harness.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const app = readFileSync(join(root, "src/js/app.js"), "utf8");
@@ -423,4 +424,60 @@ test("the single-key view leads with the address the key most likely holds funds
   // Hex carries no hint, and a result without a source takes the same default.
   assert.equal(hodlSingleLeadAddress({ source: "hex", compressed: null }), "p2wpkh");
   assert.equal(hodlSingleLeadAddress({ kind: "single" }), "p2wpkh");
+});
+
+test("highlight merging coalesces adjacent runs without mutating their input", async () => {
+  const { hodlMergeHighlightRanges } = await loadAppFunctions(["hodlMergeHighlightRanges"]);
+  const ranges = Array.from({ length: 200000 }, (_, index) => [index, index + 1, "dice-roll-invalid"]);
+  const started = Date.now();
+  const merged = hodlMergeHighlightRanges(ranges);
+  const elapsed = Date.now() - started;
+  assert.deepEqual(merged, [[0, 200000, "dice-roll-invalid"]]);
+  assert.ok(elapsed < 1000, `merging 200,000 adjacent ranges took ${elapsed}ms`);
+  // These below-cap cases pin the unchanged path; they never reach the merge loop.
+  assert.deepEqual(hodlMergeHighlightRanges([[0, 1, "a"], [2, 3, "a"]]), [[0, 1, "a"], [2, 3, "a"]]);
+  assert.deepEqual(hodlMergeHighlightRanges([[0, 1, "a"], [1, 2, "b"]]), [[0, 1, "a"], [1, 2, "b"]]);
+  const input = [[0, 7, "dice-roll-invalid"], [7, 8, "dice-roll-invalid"]];
+  const snapshot = input.map(range => [...range]);
+  const output = hodlMergeHighlightRanges(input);
+  assert.notStrictEqual(output, input);
+  assert.deepEqual(output, snapshot);
+  assert.notStrictEqual(output[0], input[0]);
+  assert.notStrictEqual(output[1], input[1]);
+  assert.deepEqual(input, snapshot);
+});
+
+test("highlight merging caps separated ranges and preserves ranges below the cap", async () => {
+  const { hodlMergeHighlightRanges } = await loadAppFunctions(["hodlMergeHighlightRanges"]);
+  const ranges = Array.from({ length: 200000 }, (_, index) => [2 * index, 2 * index + 1, "dice-roll-invalid"]);
+  const started = Date.now();
+  const merged = hodlMergeHighlightRanges(ranges);
+  const elapsed = Date.now() - started;
+  assert.equal(merged.length, 1000);
+  assert.deepEqual(merged.slice(0, 999), ranges.slice(0, 999));
+  assert.deepEqual(merged[merged.length - 1], [2 * 999, 2 * 199999 + 1, "dice-roll-invalid"]);
+  assert.ok(elapsed < 1000, `merging 200,000 separated ranges took ${elapsed}ms`);
+  const belowCap = Array.from({ length: 999 }, (_, index) => [2 * index, 2 * index + 1, "dice-roll-invalid"]);
+  assert.deepEqual(hodlMergeHighlightRanges(belowCap), belowCap);
+});
+
+test("highlight merging past the cap respects classes, gaps, and touching runs", async () => {
+  const { hodlMergeHighlightRanges } = await loadAppFunctions(["hodlMergeHighlightRanges"]);
+  // Each input has 1001 ranges, forcing the merge loop rather than the unchanged path.
+  const alternating = Array.from({ length: 1001 }, (_, index) => [index, index + 1, index % 2 ? "b" : "a"]);
+  let result = hodlMergeHighlightRanges(alternating);
+  assert.equal(result.length, 1000);
+  assert.deepEqual(result.slice(0, 999), alternating.slice(0, 999));
+  assert.deepEqual(result[0], [0, 1, "a"]);
+  assert.deepEqual(result[1], [1, 2, "b"]);
+
+  const separated = Array.from({ length: 1001 }, (_, index) => [2 * index, 2 * index + 1, "a"]);
+  result = hodlMergeHighlightRanges(separated);
+  assert.equal(result.length, 1000);
+  assert.deepEqual(result[0], [0, 1, "a"]);
+  assert.deepEqual(result[1], [2, 3, "a"]);
+
+  const touching = Array.from({ length: 1001 }, (_, index) => [index, index + 1, "a"]);
+  result = hodlMergeHighlightRanges(touching);
+  assert.deepEqual(result, [[0, 1001, "a"]]);
 });

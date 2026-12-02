@@ -882,7 +882,7 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
   }
 
   // Phase G — change / wallet verification.
-  findings.push(...changeResult.findings);
+  for (const item of changeResult.findings) findings.push(item);
 
   // Phase H — origin consistency.
   const origin = afterDoc.sanitize?.xpubDerivesChild;

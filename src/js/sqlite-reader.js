@@ -28,7 +28,9 @@ var hodlSqliteReader = (() => {
   const utf8 = (text) => new TextEncoder().encode(text);
   const decodeText = (bytes) => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 
-  const concat = (...parts) => {
+  // One array argument, never a spread: an overflow chain is as long as the
+  // imported file, and a spread of it would exceed the engine argument limit.
+  const concat = (parts) => {
     let total = 0;
     for (const part of parts) total += part.length;
     const out = new Uint8Array(total);
@@ -166,7 +168,7 @@ var hodlSqliteReader = (() => {
         chunks.push(piece);
         remaining -= piece.length;
       }
-      return concat(...chunks);
+      return concat(chunks);
     };
 
     const tableLeafCell = (page, offset, visited) => {
@@ -183,7 +185,7 @@ var hodlSqliteReader = (() => {
         const overflowAt = rowid.next + local;
         if (overflowAt + 4 > page.length) throw new Error("sqlite read: truncated overflow pointer");
         const firstOverflow = new DataView(page.buffer, page.byteOffset + overflowAt, 4).getUint32(0, false);
-        payload = concat(page.slice(rowid.next, overflowAt), readOverflow(firstOverflow, length - local, visited));
+        payload = concat([page.slice(rowid.next, overflowAt), readOverflow(firstOverflow, length - local, visited)]);
       }
       if (payload.length !== length) throw new Error("sqlite read: record payload came up short");
       return { rowid: rowid.value, payload };

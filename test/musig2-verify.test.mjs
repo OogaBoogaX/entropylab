@@ -60,6 +60,14 @@ test("keyAgg matches the BIP-327 key aggregation vectors", () => {
   }
 });
 
+test("keyAgg's joined KeyAgg list preserves the BIP-327 aggregate", () => {
+  const vectors = fixture("bip327-key_agg_vectors.json");
+  const pubkeys = vectors.pubkeys.map(hexToBytes);
+  const testCase = vectors.valid_test_cases[0];
+  const selected = testCase.key_indices.map((index) => pubkeys[index]);
+  assert.equal(bytesToHex(xonly(keyAgg(selected))), lower(testCase.expected));
+});
+
 test("keyAgg refuses the BIP-327 invalid contributions", () => {
   const vectors = fixture("bip327-key_agg_vectors.json");
   const pubkeys = vectors.pubkeys.map(hexToBytes);
