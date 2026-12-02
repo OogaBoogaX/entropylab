@@ -2913,5 +2913,11 @@
   "New here? Explore the basics or choose a feature lesson.": "26215ff54325d1dd41c6a117d42383c892139d9a41067391f313b82486da9837",
   "Keys: results and stations": "8000dcaceed3140bbfb95d695dbfeefe7b389e6d3b34e9e9dd9e7f6526d8be94",
   "Recognize keys, check addresses, and edit station entries.": "e5c8c004b8154c7c5bb43acaad09ee83126f399d0f82a333ae3fd45950dffd57",
-  "Name each station tab to recognize it. Edit Input reloads its recipe. Derive New Key adds a tab; Update Existing Key replaces the source after successful derivation. Removing a tab removes that session entry.": "191351cf739c8b2275b1d17f004ce0d3831ffc2252fe15a99b1acc8e6b818ad7"
+  "Name each station tab to recognize it. Edit Input reloads its recipe. Derive New Key adds a tab; Update Existing Key replaces the source after successful derivation. Removing a tab removes that session entry.": "191351cf739c8b2275b1d17f004ce0d3831ffc2252fe15a99b1acc8e6b818ad7",
+  "These co-signer keys end in different branches (for example /0/* and /1/*), but the form derives one shared receive/change branch below every key, so this would change the wallet. Check each key against its source; the form cannot build a wallet that mixes branches.": "ee0597802e5e3d4f5e42e6222cde7126b93e14d65d03bbd5911e50d9a84b3dc9",
+  "This key's descriptor derives addresses directly below the key (/*), with no branch step; the form always adds a branch. Import the full descriptor instead.": "46b242ab7ef0d6cb145c44b6d207e3eb1df6ba99cf806bb79e1d752112d5407c",
+  "This key's descriptor uses branches {branches} in that order; the form derives branches {from}-{to} in order. Change the branch window or import the full descriptor.": "b7583e4623282c0dde7de4a881ac3e6b3eebdb9eb5516a0ee7883fb972b9bd41",
+  "This key's descriptor uses branch {branch}, outside the form's branch window {from}-{to}. Change the branch window or import the full descriptor.": "3f39db9e86363da564f2478a187554af6a48ed02b1462d3d67423a56f4e33234",
+  "This key's descriptor uses only branch {branch}; the form derives branches {from}-{to}. Set the branch window to branch {branch} only, or import the full descriptor.": "045d6cc3ea549ab9919ff1e5cdfe5b1da9d19de94a57676061e006271664531b",
+  "A check covers only its stated scope. Independently verify the destination, amount, change, and fee.": "f2c51b5b6453b3fb065399de4929321ec3153f894f4e414d6dd68dbd649a6ce9"
 }
