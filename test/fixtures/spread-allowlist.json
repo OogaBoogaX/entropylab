@@ -80,6 +80,11 @@
     "reason": "Options come from the app's own fixed select markup; the largest is the 2048-word BIP39 list."
   },
   {
+    "file": "src/js/general-osk.js",
+    "call": "keysByRow[keysByRow.length - 1].push(\"mode\", \" \", ...(active.tagName === \"TEXTAREA\" ? [\"\\n\"] : []), \"hide\")",
+    "reason": "A literal array of at most one element (the newline key for a textarea), so the push has at most four arguments."
+  },
+  {
     "file": "src/js/hashes.js",
     "call": "concatBytes(...messages)",
     "reason": "hmacSha512's message chunks: every caller passes one buffer (see the comment above concatBytes), and the WASM boundary takes a single buffer."
