@@ -11228,6 +11228,9 @@ function hodlApplyMsigRowSpec(row, sourceSpec) {
   // touch the path field: a BIP45 tail carries a cosigner step the
   // destination spec may not expect (#1518 r12).
   let source = sourceSpec === undefined ? row.dataset.msigAppliedSpec || null : sourceSpec;
+  // parsed is also null when the source spec refuses the key text; that
+  // does not make a non-empty card empty.
+  let empty = !ta.value.trim();
   let parsed = null, tail = "", fixedSteps = false, retainedCosignerStep = null, sourceKey = "";
   try {
     if (ta.value.trim()) {
@@ -11278,7 +11281,7 @@ function hodlApplyMsigRowSpec(row, sourceSpec) {
         ta.value = `${rederived}${Number(components[0]?.index) === 45 && retainedCosignerStep == null ? "/0" : ""}${tail}`;
       }
     }
-    if (!fixedSteps && ((!parsed && !originSynced) || rederived)) {
+    if (!fixedSteps && ((empty && !originSynced) || rederived)) {
       pathInput.value = next;
       hodlApplyMsigRowPath(row);
     }
