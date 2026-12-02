@@ -13,6 +13,20 @@ pull requests, to the code or test that backs it.
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) before making changes. The short
   version: never generate entropy used for key material, no network egress, output stays a single
   self-contained `entropylab.html`.
+- **Unpublished security findings:** follow
+  [SECURITY.md](SECURITY.md#private-review-and-publication). Keep any finding
+  that is exploitable in a signed release, is Medium or higher, or whose
+  severity or exposure you are unsure of, with its reproduction and fix, in
+  the GitHub private report or draft advisory until the responsible
+  maintainer approves disclosure. Public branches, draft pull requests,
+  comments, CI logs, and artifacts are not private channels. Lows and
+  hardening confined to unreleased code stay in ordinary public PRs. A defect
+  that exists only in a pull request's own unmerged changes is ordinary review
+  feedback: say it on that pull request. If the same defect also exists on
+  rock, the preview site, or any release, or you are unsure whether it does,
+  treat it as an unpublished finding. If you cannot reach the advisory, stop
+  and tell the responsible maintainer privately; never post details publicly,
+  send them elsewhere, or drop the finding.
 - **Read before acting:** read a file before editing or overwriting it — edit
   what is actually on disk, not what you assume.
 - **Never assume:** when something is unknown, check the documentation or the

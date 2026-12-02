@@ -258,7 +258,7 @@ test("the multisig account note, placeholder and warning follow the page languag
      ${appSlice("hodlUpdateMsigAccount")}
      return hodlUpdateMsigAccount;`,
   )(
-    { getElementById: (id) => elements[id] ?? null },
+    { getElementById: (id) => elements[id] ?? null, querySelectorAll: () => [] },
     (key, vars) => `<${locale}>` + key.replace(/\{(\w+)\}/g, (whole, name) => (vars?.[name] == null ? whole : String(vars[name]))),
     () => kind, () => ({ account: true }), () => purpose, () => purpose, () => {}, () => [], () => summary,
   );

@@ -8,7 +8,9 @@
 // identifier and flags the reference wrote, and rebuilds exactly the random
 // values the reference drew for the groups the subset uses: R of each digest
 // share and the shares drawn at random at x = 0..T-3, at both levels. A set
-// with one share or one group more than its threshold is refused. The
+// with one share or one group more than its threshold is refused by
+// recoverSlip39; checkAllSlip39Shares checks every share of a full backup
+// against the split, and names one that is not on it. The
 // randomness test finds each planted repeat or pattern and nothing in
 // independent sets. Expected values are the reference's recorded draws and
 // the fixture's plan, never this repository's output.
@@ -19,7 +21,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MiniDocument } from "./mini-dom.mjs";
-import { combineSlip39, parseSlip39Share, recoverSlip39, slip39RandomValues, testSlip39Randomness } from "../src/js/slip39.js";
+import { checkAllSlip39Shares, combineSlip39, parseSlip39Share, recoverSlip39, slip39RandomValues, testSlip39Randomness } from "../src/js/slip39.js";
+import { slip39Wordlist } from "../src/js/slip39-wordlist.js";
 import { mountSlip39Check } from "../src/js/slip39-check.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -91,6 +94,77 @@ test("one share or one group over the threshold is refused; exactly the threshol
   assert.deepEqual(recoverSlip39(parse([...first.slice(0, 3), ...second.slice(0, 3)])), { ok: false, reason: "too-many-members", group: 0, have: 3, need: 2 });
   assert.deepEqual(recoverSlip39(parse([...first.slice(0, 2), ...second.slice(0, 3), ...third])), { ok: false, reason: "too-many-groups", have: 3, need: 2 });
   assert.deepEqual(recoverSlip39(parse([...first.slice(0, 2), ...second.slice(0, 2)])), { ok: false, reason: "too-few-members", group: 1, have: 2, need: 3 });
+});
+
+// ── Every share of a backup ───────────────────────────────────────────────
+// The first threshold shares of each of the first groups, in the order the
+// reference wrote them: the shares a check of all of them should combine.
+const firstThresholds = (entry) => {
+  const picked = [];
+  let offset = 0;
+  for (const [group, list] of entry.mnemonics.entries()) {
+    if (group < entry.groupThreshold) for (let i = 0; i < entry.groups[group][0]; i++) picked.push(offset + i);
+    offset += list.length;
+  }
+  return picked;
+};
+
+test("every share of every reference backup is checked, and the shares picked combine like a threshold subset", () => {
+  for (const entry of fixture.sets) {
+    const all = parse(entry.mnemonics.flat());
+    const checked = checkAllSlip39Shares(all);
+    assert.equal(checked.ok, true, `${entry.name}: ${checked.reason}`);
+    assert.equal(checked.checked, all.length, entry.name);
+    assert.deepEqual(checked.shares.map((share) => all.indexOf(share)), firstThresholds(entry), entry.name);
+    assert.equal(hex(recoverSlip39(checked.shares).ems), hex(recoverSlip39(parse(subsets(entry)[1].mnemonics)).ems), entry.name);
+  }
+});
+
+// RS1024 as the SLIP-0039 specification gives it, to forge a share whose
+// checksum is valid but whose value is one bit off its backup's split.
+const RS1024_GENERATOR = [0xe0e040, 0x1c1c080, 0x3838100, 0x7070200, 0xe0e0009, 0x1c0c2412, 0x38086c24, 0x3090fc48, 0x21b1f890, 0x3f3f120];
+const polymod = (values) => {
+  let check = 1;
+  for (const value of values) {
+    const top = check >>> 20;
+    check = ((check & 0xfffff) << 10) ^ value;
+    for (let i = 0; i < 10; i++) if ((top >>> i) & 1) check ^= RS1024_GENERATOR[i];
+  }
+  return check;
+};
+const offSplit = (mnemonic) => {
+  const words = mnemonic.split(" ").map((word) => slip39Wordlist.indexOf(word));
+  const extendable = (((words[0] << 10) | words[1]) >>> 4) & 1;
+  const data = words.slice(0, -3);
+  data[data.length - 1] ^= 1; // the value's last bit: no padding there
+  const sum = polymod([...ascii(extendable ? "shamir_extendable" : "shamir"), ...data, 0, 0, 0]) ^ 1;
+  return [...data, (sum >>> 20) & 1023, (sum >>> 10) & 1023, sum & 1023].map((index) => slip39Wordlist[index]).join(" ");
+};
+
+test("a share past the threshold that is not on the split is named; among the first, the digest fails", () => {
+  const texts = set("3-of-5, 256-bit, e=1").mnemonics[0];
+  const forged = offSplit(texts[4]);
+  assert.notEqual(forged, texts[4]);
+  assert.equal(parseSlip39Share(forged).ok, true, "the forged share's checksum is valid");
+  const shares = parse([...texts.slice(0, 4), forged]);
+  assert.deepEqual(checkAllSlip39Shares(shares), { ok: false, reason: "stray-share", group: 0, member: shares[4].memberIndex, share: 4, need: 3 });
+  // The first three define the split: a bad share among them breaks the digest.
+  assert.deepEqual(checkAllSlip39Shares(parse([forged, ...texts.slice(0, 4)])), { ok: false, reason: "digest", level: "member", group: 0 });
+});
+
+test("a group past the group threshold whose group share is not on the split is named", () => {
+  // Groups (2 of 3), (3 of 5) and (1 of 1); 2 groups needed. The last
+  // group's one share is its group share.
+  const [first, second, third] = set("2 of 3 groups, 128-bit, not extendable").mnemonics;
+  const forged = offSplit(third[0]);
+  assert.equal(parseSlip39Share(forged).ok, true);
+  assert.deepEqual(checkAllSlip39Shares(parse([...first, ...second, forged])), { ok: false, reason: "stray-group", group: 2, share: 8, need: 2 });
+  // Entered first, it is one of the groups that define the split.
+  assert.deepEqual(checkAllSlip39Shares(parse([forged, ...first, ...second])), { ok: false, reason: "digest", level: "group" });
+  // A group past the threshold still needs its own threshold of shares.
+  assert.deepEqual(checkAllSlip39Shares(parse([...first, ...third, ...second.slice(0, 2)])), { ok: false, reason: "too-few-members", group: 1, have: 2, need: 3 });
+  // A whole group from another split of the same shape fails its own digest.
+  assert.deepEqual(checkAllSlip39Shares(parse([...first, ...third, offSplit(second[0]), ...second.slice(1)])), { ok: false, reason: "digest", level: "member", group: 1 });
 });
 
 // The randomness test on the reference's sets, each built to show one thing.
