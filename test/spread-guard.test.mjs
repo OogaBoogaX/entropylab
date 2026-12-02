@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { parse } from "acorn";
 import { comparePsbtDocs } from "../src/js/psbt-diff.js";
 import { musig2PsbtEvidence } from "../src/js/musig2-verify.js";
 import { parseEnvelopes } from "../src/js/inscription.js";
@@ -10,216 +11,56 @@ import { parseEnvelopes } from "../src/js/inscription.js";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const allowlist = JSON.parse(readFileSync(join(root, "test/fixtures/spread-allowlist.json"), "utf8"));
 
-// A possible call, including a method receiver. The argument parser below
-// decides whether it has a top-level spread; every `.apply` is a site
-// regardless of its receiver. Rest parameters and spreads inside nested
-// array/object literals do not count. The second alternative handles a
-// computed or returned callee, whose code starts at the line's statement.
-const SITE = /(?<!function\s+)(?<![\w$])(?!(?:function|if|for|while|switch|catch|return|typeof|new|await)(?![\w$]))(?:[A-Za-z_$][\w$]*\s*(?:\?\.|\.)\s*)*[A-Za-z_$][\w$]*\s*(?:\?\.\s*)?\(|(?:\]|\))\s*(?:\?\.\s*)?\(/g;
-
-const REGEX_PREFIX = "(,=:[!&|?{};+-*%^~<>";
-const REGEX_WORDS = new Set([
-  "return", "throw", "case", "delete", "void", "typeof", "instanceof",
-  "in", "of", "new", "yield", "await", "else", "do",
-]);
-const readRegex = (text, start) => {
-  let characterClass = false;
-  for (let i = start + 1; i < text.length; i++) {
-    const char = text[i];
-    if (char === "\\") {
-      if (i + 1 >= text.length || text[i + 1] === "\n" || text[i + 1] === "\r") return null;
-      i++;
-    } else if (char === "\n" || char === "\r") {
-      return null;
-    } else if (characterClass) {
-      if (char === "]") characterClass = false;
-    } else if (char === "[") {
-      characterClass = true;
-    } else if (char === "/") {
-      i++;
-      while (i < text.length && /[A-Za-z]/.test(text[i])) i++;
-      return i;
-    }
-  }
-  return null;
-};
-
-// Blank comments, strings, regexes and template text without moving any
-// offsets. Template interpolations remain code, with their delimiters blanked.
-// This gives the call balancer a view in which only real brackets and spreads
-// remain, and identifies computed-callee matches inside literals as non-code.
-const maskSource = (text) => {
-  const masked = text.split("");
-  const candidates = text.split("");
-  const blank = (start, end, view = masked) => {
-    for (let i = start; i < end; i++) {
-      if (text[i] !== "\n" && text[i] !== "\r") view[i] = " ";
-    }
-  };
-  const blankComment = (start, end) => {
-    blank(start, end);
-    blank(start, end, candidates);
-  };
-  const readString = (start) => {
-    for (let i = start + 1; i < text.length; i++) {
-      if (text[i] === "\\") {
-        i++;
-        if (text[i] === "\r" && text[i + 1] === "\n") i++;
-      } else if (text[i] === text[start]) {
-        return i + 1;
-      } else if (text[i] === "\n" || text[i] === "\r") {
-        return i;
-      }
-    }
-    return text.length;
-  };
-  function readTemplate(start) {
-    blank(start, start + 1);
-    let rawStart = start + 1;
-    let i = rawStart;
-    while (i < text.length) {
-      if (text[i] === "\\") {
-        i += 2;
-        if (text[i - 1] === "\r" && text[i] === "\n") i++;
-      } else if (text[i] === "`") {
-        blank(rawStart, i + 1);
-        return i + 1;
-      } else if (text[i] === "$" && text[i + 1] === "{") {
-        blank(rawStart, i + 2);
-        i = readCode(i + 2, true);
-        rawStart = i;
-      } else {
-        i++;
-      }
-    }
-    blank(rawStart, text.length);
-    return text.length;
-  }
-  function readCode(start, interpolation = false) {
-    let braces = 0;
-    let previous = "";
-    let word = "";
-    let i = start;
-    while (i < text.length) {
-      const char = text[i];
-      if (/\s/.test(char)) {
-        i++;
-        continue;
-      }
-      if (char === "/" && text[i + 1] === "/") {
-        let end = i + 2;
-        while (end < text.length && text[end] !== "\n" && text[end] !== "\r") end++;
-        blankComment(i, end);
-        i = end;
-        continue;
-      }
-      if (char === "/" && text[i + 1] === "*") {
-        const close = text.indexOf("*/", i + 2);
-        const end = close === -1 ? text.length : close + 2;
-        blankComment(i, end);
-        i = end;
-        if (close === -1) return i;
-        continue;
-      }
-      if (char === "\"" || char === "'") {
-        const end = readString(i);
-        blank(i, end);
-        i = end;
-        previous = char;
-        word = "";
-        continue;
-      }
-      if (char === "`") {
-        i = readTemplate(i);
-        previous = "`";
-        word = "";
-        continue;
-      }
-      if (char === "/" && (!previous || REGEX_PREFIX.includes(previous) || REGEX_WORDS.has(word))) {
-        const end = readRegex(text, i);
-        if (end !== null) {
-          blank(i, end);
-          i = end;
-          previous = "/";
-          word = "";
-          continue;
-        }
-      }
-      if (interpolation && char === "}" && braces === 0) {
-        blank(i, i + 1);
-        return i + 1;
-      }
-      if (char === "{") braces++;
-      else if (char === "}" && braces > 0) braces--;
-      if (/[\w$]/.test(char)) {
-        if (!/[\w$]/.test(previous)) word = "";
-        word += char;
-      } else {
-        word = "";
-      }
-      previous = char;
-      i++;
-    }
-    return i;
-  }
-  readCode(0);
-  return { code: masked.join(""), candidates: candidates.join("") };
-};
-
-// Read from the opening parenthesis to its balanced closing parenthesis.
-// Actual code is read through the lexical mask above, so literal brackets and
-// spreads cannot affect real calls.
-const readCall = (text, source, start, open) => {
-  const closers = [];
-  let spread = false;
-  for (let i = open; i < text.length; i++) {
-    const char = text[i];
-    if (char === "(") closers.push(")");
-    else if (char === "[") closers.push("]");
-    else if (char === "{") closers.push("}");
-    else if (char === ")" || char === "]" || char === "}") {
-      if (char !== closers.pop()) return null;
-      if (!closers.length) {
-        return {
-          code: source.slice(start, i + 1).replace(/\s+/g, " ").trim(),
-          spread,
-        };
-      }
-    } else if (closers.length === 1 && text.startsWith("...", i)) {
-      spread = true;
-    }
-  }
-  return null;
-};
-
-// Find candidates with comments blanked, then balance and filter them with
-// the fully masked view. Both views keep the source's exact offsets.
+// Parse instead of masking: only real call nodes can become sites. Starting
+// at the callee preserves the call text used by the allowlist (and excludes
+// `new`, as the old scanner did).
 function findSites(source, file, unreadable = []) {
-  const text = source;
-  const { code, candidates } = maskSource(text);
-  const sites = [];
-  for (const match of candidates.matchAll(SITE)) {
-    const open = match.index + match[0].length - 1;
-    const computed = match[0][0] === "]" || match[0][0] === ")";
-    const inCode = code.slice(match.index, open).trim() !== "";
-    if (!inCode) continue;
-    let start = match.index;
-    if (computed) {
-      const lineStart = code.lastIndexOf("\n", match.index) + 1;
-      start = lineStart + code.slice(lineStart, match.index).lastIndexOf(";") + 1;
-    }
-    const line = text.slice(0, match.index).split("\n").length;
-    const call = readCall(code, text, start, open);
-    if (!call) {
-      unreadable.push({ file, line, code: text.slice(start, start + 80) });
-      continue;
-    }
-    const callee = candidates.slice(match.index, open).replace(/\s+/g, "").replace(/\?\.$/, "");
-    const isApply = callee.endsWith(".apply")
-      || (callee === "apply" && /\.\s*$/.test(candidates.slice(0, match.index)));
-    if (!call.spread && !isApply) continue;
-    sites.push({ file, line, code: call.code });
+  let ast;
+  try {
+    ast = parse(source, {
+      ecmaVersion: "latest",
+      sourceType: "module",
+      allowHashBang: true,
+      locations: true,
+    });
+  } catch (error) {
+    unreadable.push({ file, line: error.loc?.line ?? 1, code: error.message });
+    return [];
   }
+  const sites = [];
+  const walk = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (node.type === "CallExpression" || node.type === "NewExpression") {
+      const spread = node.arguments.some((argument) => argument.type === "SpreadElement");
+      // .apply is the other spread-into-call form guarded by this test.
+      const apply = node.callee.type === "MemberExpression"
+        && !node.callee.computed
+        && node.callee.property.type === "Identifier"
+        && node.callee.property.name === "apply";
+      if (spread || apply) {
+        // The old scanner reported a non-computed member on a returned callee
+        // from the property onward; the allowlist pins that call text.
+        const startNode = node.callee.type === "MemberExpression"
+          && !node.callee.computed
+          && node.callee.object.type === "CallExpression"
+          ? node.callee.property
+          : node.callee;
+        sites.push({
+          file,
+          line: startNode.loc.start.line,
+          code: source.slice(startNode.start, node.end).replace(/\s+/g, " ").trim(),
+        });
+      }
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) {
+        for (const child of value) walk(child);
+      } else if (value && typeof value === "object") {
+        walk(value);
+      }
+    }
+  };
+  walk(ast);
   return sites;
 }
 
@@ -234,7 +75,7 @@ test("the scanner finds every spread-into-call shape and no non-site", () => {
     "concat(header, ...parts)",
     "String.fromCharCode.apply(null, bytes)",
     "x.push (...items)",
-    "return sha256(concatBytes(tagHash, tagHash, ...chunks));",
+    "function f() { return sha256(concatBytes(tagHash, tagHash, ...chunks)); }",
     "const header = concat(varint(BigInt(n + 1)), ...columns.map((c) => varint(c.type)));",
     "rows.push(\n  ...items.map(toRow),\n);",
     "fn(\n  a,\n  ...rest\n)",
@@ -244,7 +85,7 @@ test("the scanner finds every spread-into-call shape and no non-site", () => {
     "el.replaceChildren(first[0], ...rest)",
     "fn(a[i], ...items)",
     'fn("a;b", ...items)',
-    "fn(...#items)",
+    "class C { #items; m() { fn(...this.#items); } }",
     "out.push.apply(out, items)",
     "fn.apply(void 0, items)",
     "Reflect.apply(fn, null, items)",
@@ -268,9 +109,9 @@ test("the scanner finds every spread-into-call shape and no non-site", () => {
   const nonSites = [
     "[...a]",
     "consume([...items])",
-    "{ ...o }",
+    "({ ...o })",
     "function f(...args) {}",
-    "export function taggedHash(tag, ...chunks) {",
+    "export function taggedHash(tag, ...chunks) {}",
     "new Set([...a, ...b])",
     "hardenedPath([BIP85_PURPOSE, app, ...rest])",
     'make("input", { id: "x", ...fieldAttributes("y") })',
@@ -284,6 +125,198 @@ test("the scanner finds every spread-into-call shape and no non-site", () => {
   ];
   for (const line of sites) assert.equal(findSites(line, "sample.js").length, 1, line);
   for (const line of nonSites) assert.deepEqual(findSites(line, "sample.js"), [], line);
+});
+
+test("the AST distinguishes call spreads from other spread syntax", () => {
+  for (const source of ["new C(...args)", "obj?.m(...xs)"]) {
+    assert.equal(findSites(source, "sample.js").length, 1, source);
+  }
+  for (const source of ["[...a]", "({ ...o })", "function f(...rest) {}"]) {
+    const unreadable = [];
+    assert.deepEqual(findSites(source, "sample.js", unreadable), [], source);
+    assert.deepEqual(unreadable, [], source);
+  }
+});
+
+test("template, regex and comment text cannot create a site", () => {
+  const sources = [
+    "const t = `f(...x)`;",
+    "const r = /f(...x)/;",
+    "// f(...x)\n/* f(...x) */",
+  ];
+  for (const source of sources) {
+    const unreadable = [];
+    assert.deepEqual(findSites(source, "sample.js", unreadable), [], source);
+    assert.deepEqual(unreadable, [], source);
+  }
+});
+
+test("an identifier named of does not make division start a regex", () => {
+  const source = "let of = 4; let r = of / 2; out.push(...items)";
+  assert.equal(findSites(source, "sample.js").length, 1);
+  // The second division closes the old scanner's bogus regex, exposing the
+  // hidden call; without it the old reader rejects the unclosed regex instead.
+  assert.equal(findSites(`${source}; let q = 8 / 2;`, "sample.js").length, 1);
+});
+
+test("a for-of head still treats its iterable as a regex", () => {
+  const unreadable = [];
+  assert.deepEqual(findSites("for (const m of /a/g.exec(s)) fn(m)", "sample.js", unreadable), []);
+  assert.deepEqual(unreadable, []);
+  assert.deepEqual(findSites("for (const m of /fn(...fake)/g.exec(s)) fn(m)", "sample.js"), []);
+});
+
+test("a for-await-of head still treats its iterable as a regex", () => {
+  const unreadable = [];
+  assert.deepEqual(findSites("async function f() { for await (const m of /fn(...fake)/g.exec(s)) fn(m) }", "sample.js", unreadable), []);
+  assert.deepEqual(unreadable, []);
+  assert.equal(findSites("async function f() { for await (const m of /x=/g.exec(s)) fn(...items) / 2; }", "sample.js", unreadable).length, 1);
+  assert.deepEqual(unreadable, []);
+});
+
+test("in before a regex inside a template interpolation keeps the call visible", () => {
+  const unreadable = [];
+  assert.equal(
+    findSites("const t = `${x in /}/.test(fn(...items))}`;", "sample.js", unreadable).length,
+    1,
+  );
+  assert.deepEqual(unreadable, []);
+});
+
+test("method rest parameters are not sites", () => {
+  const unreadable = [];
+  assert.deepEqual(findSites("({ add(...items) {} })", "sample.js", unreadable), []);
+  assert.deepEqual(unreadable, []);
+});
+
+test("a labeled block is a block, not an object literal", () => {
+  const unreadable = [];
+  assert.deepEqual(
+    findSites("label: { if (a) /fn(...fake)/.test(s); }", "sample.js", unreadable),
+    [],
+  );
+  assert.deepEqual(unreadable, []);
+});
+
+test("the round-13b labeled-block examples keep later calls visible", () => {
+  const sources = [
+    "label: { if (raw) /[`]/.test(raw); out.push(...items); }",
+    "const t = `${() => { label: { if (a) /}}/.test(s); } fn(...items); }}`;",
+  ];
+  for (const source of sources) {
+    const unreadable = [];
+    assert.equal(findSites(source, "sample.js", unreadable).length, 1, source);
+    assert.deepEqual(unreadable, [], source);
+  }
+});
+
+test("a case clause block is a block, not an object literal", () => {
+  const source = "switch (x) { case 1: { if (a) /`/.test(s); } } out.push(...items);";
+  const unreadable = [];
+  assert.equal(findSites(source, "sample.js", unreadable).length, 1);
+  assert.deepEqual(unreadable, []);
+});
+
+test("an object property value after a colon stays an object literal", () => {
+  const source = "const o = { a: { if: 1 } }; out.push(...items) / 2;";
+  const unreadable = [];
+  assert.equal(findSites(source, "sample.js", unreadable).length, 1);
+  assert.deepEqual(unreadable, []);
+});
+
+test("calls followed by blocks are not declarations", () => {
+  const sources = [
+    "class A extends mix(...items) {}",
+    "out.push(...items)\n{ }",
+    "out.push.apply(out, items)\n{ }",
+  ];
+  for (const source of sources) assert.equal(findSites(source, "sample.js").length, 1, source);
+});
+
+test("a regex can start a braceless control-statement body", () => {
+  const sources = [
+    "if (raw) /['\"]/.test(raw); out.push(...items);",
+    "if (raw) /[`]/.test(raw);\nout.push(...items);",
+    "while (raw) /['\"]/.test(raw); out.push(...items);",
+    "for (;raw;) /['\"]/.test(raw); out.push(...items);",
+  ];
+  for (const source of sources) {
+    const unreadable = [];
+    assert.equal(findSites(source, "sample.js", unreadable).length, 1, source);
+    assert.deepEqual(unreadable, [], source);
+  }
+});
+
+test("division after properties and postfix updates is not a regex", () => {
+  const sources = [
+    "const share = stats.in / Math.max(...counts); // ratio",
+    "const step = i++ / Math.max(...counts); // ratio",
+    "const step = i-- / Math.max(...counts); // ratio",
+    "a++ / 2; out.push(...items)",
+  ];
+  for (const source of sources) {
+    const unreadable = [];
+    assert.equal(findSites(source, "sample.js", unreadable).length, 1, source);
+    assert.deepEqual(unreadable, [], source);
+  }
+});
+
+test("property-named control words do not turn division into a regex", () => {
+  const sources = [
+    "const r = stats.for(a) / b + fn(...items) / 2;",
+    "opts.if(x) / a + fn(...items) / b",
+    "cfg.while(x) / a + fn(...items) / b",
+    "obj.if(x) / 2; out.push(...items) / 1",
+  ];
+  for (const source of sources) {
+    const unreadable = [];
+    assert.equal(findSites(source, "sample.js", unreadable).length, 1, source);
+    assert.deepEqual(unreadable, [], source);
+  }
+});
+
+test("postfix updates on bracketed and called members are division", () => {
+  const sources = [
+    "a[b]++ / 2 / fn(...items)",
+    "f().x++ / 2 / fn(...items)",
+    "a[b]++ / 2; out.push(...items) / 1",
+  ];
+  for (const source of sources) {
+    const unreadable = [];
+    assert.equal(findSites(source, "sample.js", unreadable).length, 1, source);
+    assert.deepEqual(unreadable, [], source);
+  }
+});
+
+test("division after an expression cannot hide a later spread call", () => {
+  const leftContexts = [
+    "x",
+    "x++",
+    "a[b]++",
+    "f()",
+    "obj.if(y)",
+    "obj.for(y)",
+    "obj.while(y)",
+    '"s"',
+    "1",
+  ];
+  for (const left of leftContexts) {
+    const source = `${left} / 2; out.push(...items) / 1;`;
+    const unreadable = [];
+    assert.equal(findSites(source, "sample.js", unreadable).length, 1, source);
+    assert.deepEqual(unreadable, [], source);
+  }
+});
+
+test("if heads blank regex bodies, not fake calls", () => {
+  const unreadable = [];
+  assert.deepEqual(findSites("if (x) /fn(...fake)/.test(s)", "sample.js", unreadable), []);
+  assert.deepEqual(unreadable, []);
+  assert.equal(
+    findSites("if (x) /fn(...fake)/.test(s); out.push(...items)", "sample.js", unreadable).length,
+    1,
+  );
+  assert.deepEqual(unreadable, []);
 });
 
 test("a wrapped operator line does not hide a spread call", () => {
@@ -310,9 +343,10 @@ test("a site's code is the whole collapsed call", () => {
 test("optional and computed callees keep stable call text", () => {
   const cases = [
     ["a?.b.push(...items)", "a?.b.push(...items)"],
-    ["const row = handlers[kind](...items);", "const row = handlers[kind](...items)"],
-    ["return make(a)(...items);", "return make(a)(...items)"],
+    ["const row = handlers[kind](...items);", "handlers[kind](...items)"],
+    ["make(a)(...items)", "make(a)(...items)"],
     ["new Uint8Array(...items)", "Uint8Array(...items)"],
+    ['hodlElement("#" + id).replaceChildren(...nodes)', "replaceChildren(...nodes)"],
   ];
   for (const [source, code] of cases) {
     const sites = findSites(source, "sample.js");
@@ -321,12 +355,13 @@ test("optional and computed callees keep stable call text", () => {
   }
 });
 
-test("the scanner collects a call it cannot read", () => {
+test("a file that fails to parse is reported as unreadable", () => {
   const unreadable = [];
   assert.deepEqual(findSites("out.push(...items", "sample.js", unreadable), []);
-  assert.deepEqual(unreadable, [
-    { file: "sample.js", line: 1, code: "out.push(...items" },
-  ]);
+  assert.equal(unreadable.length, 1);
+  assert.equal(unreadable[0].file, "sample.js");
+  assert.equal(unreadable[0].line, 1);
+  assert.match(unreadable[0].code, /^Unexpected token /);
 });
 
 test("spread-into-call sites are bounded or fixed", () => {
