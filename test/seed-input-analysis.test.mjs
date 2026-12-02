@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { validateMnemonic as scureValidate } from "@scure/bip39";
 import { wordlist as scureEnglish } from "@scure/bip39/wordlists/english.js";
+import { loadAppFunctions } from "./app-slice-harness.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const app = readFileSync(join(root, "src/js/app.js"), "utf8");
@@ -60,6 +61,7 @@ const source = [
     "hodlSeedConfig",
     "hodlLooksExtendedKey",
     "hodlComputeTargetLastWords",
+    "hodlSeedInputTokens",
     "hodlSeedFinalWordContext",
     "hodlAnalyzeSeedInput",
     "hodlAnalyzeBip39Passphrase",
@@ -68,7 +70,7 @@ const source = [
     "hodlPassphraseBip39CanEnterCharacter",
     "hodlPassphraseBip39CanEnterSpace",
   ].map(slice),
-  "export { hodlComputeTargetLastWords, hodlSeedFinalWordContext, hodlAnalyzeSeedInput, hodlAnalyzeBip39Passphrase, hodlSeedKeyboardCanEnterCharacter, hodlSeedKeyboardCanEnterSpace, hodlPassphraseBip39CanEnterCharacter, hodlPassphraseBip39CanEnterSpace };",
+  "export { hodlComputeTargetLastWords, hodlSeedInputTokens, hodlSeedFinalWordContext, hodlAnalyzeSeedInput, hodlAnalyzeBip39Passphrase, hodlSeedKeyboardCanEnterCharacter, hodlSeedKeyboardCanEnterSpace, hodlPassphraseBip39CanEnterCharacter, hodlPassphraseBip39CanEnterSpace };",
 ].join("\n");
 
 const modulePath = join(root, "test", `.seed-input-analysis-${process.pid}.mjs`);
@@ -80,6 +82,7 @@ try {
   unlinkSync(modulePath);
 }
 const {
+  hodlSeedInputTokens,
   hodlSeedFinalWordContext,
   hodlAnalyzeSeedInput,
   hodlAnalyzeBip39Passphrase,
@@ -96,6 +99,7 @@ const bruteForceLastWords = (baseWords, targetWords) =>
 // entropy 7f…7f is "legal winner …" ×23 + "title".
 const BASE_11 = Array(11).fill("abandon");
 const BASE_23 = "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth".split(" ");
+const PHRASE = [...BASE_11, "about"];
 
 const inputOf = (value, caret = null) => {
   const at = caret ?? value.length;
@@ -140,6 +144,48 @@ test("seed analysis bypasses extended keys and flags excess and unknown words", 
   assert.deepEqual(excess.invalidRanges.length, 1, "only the 25th word is excess");
   const unknown = hodlAnalyzeSeedInput(inputOf([...BASE_23, "zzzz"].join(" ")), 24);
   assert.deepEqual(unknown.invalidWords, [{ index: 23, word: "zzzz" }]);
+});
+
+test("the last-word picker reads the same separators as the validator", () => {
+  const context = hodlSeedFinalWordContext(PHRASE.join(", "), 12);
+  assert.ok(context);
+  assert.equal(context.selected, "about");
+  assert.ok(context.candidates.includes("about"));
+});
+
+test("the seed analyzer splits the same separators as the validator", () => {
+  for (const value of [PHRASE.join(", "), PHRASE.join(","), JSON.stringify(PHRASE), PHRASE.join(" ") + "."]) {
+    const analysis = hodlAnalyzeSeedInput(inputOf(value), 12);
+    assert.equal(analysis.tokens.length, 12, value);
+    assert.deepEqual(analysis.tokens.map((token) => token.word), PHRASE, value);
+    assert.deepEqual(analysis.invalidRanges, [], value);
+    assert.deepEqual(analysis.invalidWords, [], value);
+    assert.equal(analysis.checksumInvalid, false, value);
+  }
+});
+
+test("seed input tokens keep core offsets and skip empty edge-punctuation matches", () => {
+  assert.deepEqual(hodlSeedInputTokens("abandon, ability"), [
+    { word: "abandon", start: 0, end: 7 },
+    { word: "ability", start: 9, end: 16 },
+  ]);
+  assert.deepEqual(hodlSeedInputTokens("abandon . ability").map((token) => token.word), ["abandon", "ability"]);
+  assert.deepEqual(hodlSeedInputTokens("abandon - ability").map((token) => token.word), ["abandon", "ability"]);
+});
+
+test("punctuation inside a word and digits stay in the token for the validator", () => {
+  const dotted = hodlAnalyzeSeedInput(inputOf("aban.don"), 12);
+  assert.deepEqual(dotted.tokens.map((token) => token.word), ["aban.don"]);
+  assert.deepEqual(dotted.invalidWords, [{ index: 0, word: "aban.don" }]);
+
+  const digit = hodlAnalyzeSeedInput(inputOf("abandon1"), 12);
+  assert.deepEqual(digit.tokens.map((token) => token.word), ["abandon1"]);
+  assert.deepEqual(digit.invalidWords, [{ index: 0, word: "abandon1" }]);
+
+  const hyphenated = hodlAnalyzeSeedInput(inputOf(PHRASE.join("-")), 12);
+  assert.equal(hyphenated.tokens.length, 1);
+  assert.equal(hyphenated.tokens[0].word, PHRASE.join("-"));
+  assert.equal(hyphenated.invalidWords.length, 1);
 });
 
 test("seed analysis treats the word under the caret as a viable prefix", () => {
@@ -277,4 +323,21 @@ test("the passphrase keyboard blocks any keystroke that breaks word-list validit
   assert.equal(hodlPassphraseBip39CanEnterSpace(inputOf("aba")), false, "no space while a word is incomplete");
   assert.equal(hodlPassphraseBip39CanEnterSpace(inputOf("")), false);
   assert.equal(hodlPassphraseBip39CanEnterSpace(inputOf("abandon zzz")), false, "no space after an invalid word");
+});
+
+test("digits and non-ASCII characters are refused, not normalized into a valid phrase", async () => {
+  // hodlNormalizeMnemonicText treats anything outside a-z/space as a
+  // separator, so "abandon1abandon" passed validation as two valid words
+  // while the analyzer painted it red. Both halves must agree.
+  const { hodlValidateTargetMnemonic, hodlValidateMnemonic } = await loadAppFunctions(["hodlValidateTargetMnemonic", "hodlValidateMnemonic"]);
+  const valid = [...BASE_11, "about"].join(" ");
+  assert.equal(hodlValidateTargetMnemonic(valid, 12).ok, true, "a valid phrase must still pass");
+  assert.equal(hodlValidateMnemonic(valid).ok, true, "a valid phrase must still pass everywhere");
+  for (const value of [
+    [...BASE_11, "about"].join("1"),
+    [...BASE_11, "about"].join(" \u00e9 "),
+  ]) {
+    assert.equal(hodlValidateTargetMnemonic(value, 12).ok, false, `${JSON.stringify(value)} was normalized into a phrase`);
+    assert.equal(hodlValidateMnemonic(value).ok, false, `${JSON.stringify(value)} was normalized into a phrase elsewhere`);
+  }
 });

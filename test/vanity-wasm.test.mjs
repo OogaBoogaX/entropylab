@@ -861,10 +861,16 @@ async function vanityApplyHarness({ method, script, address = applyRecordedAddre
     Uint8Array, ArrayBuffer, TextEncoder, TextDecoder,
     document: { getElementById: id => elements[id] || null },
     hodlKeys: [lab, source], hodlActiveKey: 1, hodlActiveDerivation: null, hodlDerivationGeneration: 0,
+    hodlKeyManagerPending: [], hodlJournalGeneration: 0,
     hodlWalletResult: source.result, hodlCommittedResults: new Set(), hodlWalletDatBirthday: "genesis",
     hodlKeyMode: "seed", hodlTargetWordCount: 12, hodlSeedMethod: "words", hodlNetworkChoice: "mainnet",
+    // Secure entry stays off here; its wiring is covered in secure-entry-wiring.test.mjs.
+    hodlSecureSeedActive: () => false, hodlSecureEntryHasData: () => false, hodlSecureEntryDropKey() {},
+    hodlSecureSeedApplies: () => false, hodlSecureEntryBackupRefusal: () => null, hodlSecureKeyOf: () => null, hodlSecureEntryHeld: () => false,
+    hodlRenderSecureEntryControl() {}, hodlSeedPicker: null, hodlMountSeedPicker() {},
+    hodlSecureDiceActive: () => false, hodlSecureDiceApplies: () => false, hodlSecureDicePad: null, hodlMountSecureDicePad() {},
     hodlVanityMatches: [match], hodlVanityRun: run, hodlVanityApplying: false,
-    hodlWorkspace: "vanity", hodlSpSource: "", hodlBip85Source: "", hodlOutEl: { innerHTML: "" },
+    hodlWorkspace: "vanity", hodlSpSource: "", hodlBip85Source: "", hodlPsbtSource: "", hodlOutEl: { innerHTML: "" },
     hodlScriptTypes: api.hodlScriptTypes, hodlScriptDefinition: api.hodlScriptDefinition,
     hodlVanityPlan: () => ({ node: null, pathPrefix: [], path: runPath }),
     hodlVanityMatchAddress: api.hodlVanityMatchAddress || (() => { throw new Error("the match verifier is not wired"); }),
@@ -894,8 +900,10 @@ async function vanityApplyHarness({ method, script, address = applyRecordedAddre
     hodlCommitDerivedKey: () => { const draft = context.hodlKeys[0]; Object.assign(source, { fields: draft.fields, accountId: draft.accountId, result: draft.result }); context.hodlKeys[0] = lab; context.hodlActiveKey = 1; },
     hodlJournalLog() {}, hodlSnapshotKeySummary() {}, hodlJournalCaptureDerivedKey() {}, hodlFocusWalletResult() {},
     hodlDeriveWithProgress: (_, derive) => derive({ setTotal() {}, step() {} }),
+    hodlVanityErrorNote: null,
   });
-  vm.runInContext(["hodlCalculateKey", "hodlVanityApplyMatch"].map(extract).join("\n"), context);
+  // The station's real error line: refusals land in #vanity-error as text.
+  vm.runInContext(["hodlNote", "hodlFormatNote", "hodlError", "hodlSetVanityError", "hodlCalculateKey", "hodlVanityApplyMatch"].map(extract).join("\n"), context);
   return { context, elements, match, source, run };
 }
 test("Vanity Update Key preserves the searched script and path across initial purpose matching", async () => {
@@ -989,3 +997,155 @@ test("Vanity Update Key applies a second honest match from the same run, and sti
     }
   }
 });
+
+// Audit L10: the PSBT session is loaded by key id ("key:{id}") but the vanity
+// apply refreshed only the SP and BIP-85 sessions, so an updated key left the
+// PSBT station holding the OLD seed while its session line kept naming the
+// key. The apply must reload the PSBT session too — and if the key's new
+// shape has no session material, fall back to inspect-only instead of
+// aborting the apply.
+test("Vanity Update Key reloads a PSBT session loaded from the updated key (audit L10)", async () => {
+  const { context, elements, source } = await vanityApplyHarness({ method: "passphrase", script: "p2wpkh" });
+  context.hodlPsbtSource = "key:7";
+  const reloaded = [];
+  context.hodlUseActiveKeyForPsbt = (state) => reloaded.push(state);
+  await context.hodlVanityApplyMatch(0);
+  assert.equal(elements["vanity-error"].textContent, "", "the apply failed");
+  assert.deepEqual(reloaded, [source], "the PSBT session was not reloaded from the updated key");
+});
+test("Vanity Update Key leaves the PSBT session inspect-only when the key has no session material (audit L10)", async () => {
+  const { context, elements, match } = await vanityApplyHarness({ method: "passphrase", script: "p2wpkh" });
+  context.hodlPsbtSource = "key:7";
+  context.hodlUseActiveKeyForPsbt = () => { throw new Error("no session material"); };
+  let wiped = 0;
+  context.hodlPsbtWipeMem = () => { wiped += 1; };
+  context.hodlPaintPsbtSession = () => {};
+  context.hodlSyncPsbtControls = () => {};
+  await context.hodlVanityApplyMatch(0);
+  assert.equal(elements["vanity-error"].textContent, "", "the session reload failure must not abort the apply");
+  assert.ok(match.savedTo, "the match was not saved");
+  assert.equal(wiped, 1, "the stale session must be wiped to inspect-only");
+});
+
+// The chunk loop yields with setTimeout, outside onmessage's try/catch. If a
+// later chunk throws (WASM trap, allocation failure), the worker used to die
+// silently with the mnemonic/node still in its persistent buffers. The
+// deferred chunk must wipe those buffers and report the error instead.
+test("a deferred grind chunk that throws wipes the key buffers and reports", async () => {
+  const posted = [];
+  const buffer = new ArrayBuffer(1 << 16);
+  const allocations = [];
+  let next = 16;
+  let calls = 0;
+  const exports = {
+    memory: { buffer },
+    vanity_alloc(size) {
+      const at = next;
+      allocations.push({ at, size });
+      next += size + 8;
+      return at;
+    },
+    vanity_grind(_mode, _keyPtr, _keyLen, _saltPtr, _saltLen, _pathPtr, _pathLen, _slot, _prefixPtr, _prefixLen, _passLen, _cursor, chunk, outPtr) {
+      calls += 1;
+      if (calls === 2) throw new Error("grind failed");
+      const header = new DataView(buffer, outPtr, 12);
+      header.setBigUint64(0, BigInt(chunk), true); // a full chunk: keep looping
+      header.setUint32(8, 0, true); // no records
+      return 0;
+    },
+  };
+  const context = vm.createContext({
+    TextEncoder, TextDecoder, setTimeout, clearTimeout,
+    self: {},
+    postMessage: (message) => posted.push(message),
+    WebAssembly: { instantiate: () => Promise.resolve({ instance: { exports } }) },
+  });
+  vm.runInContext(VANITY_WORKER_SOURCE, context);
+  context.self.onmessage({ data: { type: "init", wasm: new ArrayBuffer(0) } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const message = vm.runInContext(
+    `({ type: "grind", mode: 0, key: new Uint8Array([1, 2, 3]), salt: new Uint8Array([4, 5]), path: [0], count: 64, start: 0, prefix: "bc1q", passLen: 1, script: 0 })`,
+    context,
+  );
+  context.self.onmessage({ data: message });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const error = posted.find((entry) => entry.type === "error");
+  assert.equal(error?.message, "grind failed", "the deferred failure was not reported");
+  assert.equal(calls, 2, "the second chunk did not run");
+  const [, salt, key] = allocations;
+  const bytes = new Uint8Array(buffer);
+  assert.ok(bytes.slice(salt.at, salt.at + salt.size).every((byte) => byte === 0), "the starting passphrase was left in the worker heap");
+  assert.ok(bytes.slice(key.at, key.at + key.size).every((byte) => byte === 0), "the mnemonic/node bytes were left in the worker heap");
+});
+
+// A counter field reads only the digits a counter limit can need: a pasted run
+// of digits reached BigInt whole on every keystroke (red-team sweep 0eed735,
+// part12 #4). Every limit is below 10^20, so a longer number is refused the
+// same way the first out-of-range one is.
+test("a very long vanity counter is refused without BigInt reading every digit", async () => {
+  const values = {}, lengths = [];
+  let method = "derivation";
+  const { hodlVanityParseFields } = await loadAppFunctions(["hodlVanityParseFields"], { stubs: {
+    document: { getElementById: (id) => ({ value: values[id] ?? "" }) },
+    hodlVanityMethod: () => method,
+    hodlVanityScriptId: () => "p2wpkh",
+    hodlVanityPrefixValue: () => "bc1qa",
+    BigInt: (text) => { lengths.push(String(text).length); return BigInt(text); },
+  } });
+  const errorFor = (start, count) => {
+    Object.assign(values, method === "derivation" ? { "vanity-account-start": start, "vanity-account-count": count } : { "vanity-start": start, "vanity-count": count });
+    try {
+      hodlVanityParseFields();
+    } catch (error) {
+      assert.ok(!(error instanceof TypeError) && !(error instanceof ReferenceError), String(error));
+      return error.message;
+    }
+    return null;
+  };
+  const million = 1_000_000;
+  for (const kind of ["derivation", "passphrase"]) {
+    method = kind;
+    values["vanity-length"] = "8";
+    Object.assign(values, kind === "derivation" ? { "vanity-account-start": "0".repeat(million) + "5", "vanity-account-count": "1" } : { "vanity-start": "0".repeat(million) + "5", "vanity-count": "1" });
+    assert.equal(hodlVanityParseFields().start, 5n, `${kind}: leading zeros keep the value`);
+    const firstTooLarge = kind === "derivation" ? "2147483648" : String(62n ** 8n);
+    assert.ok(errorFor(firstTooLarge, "1"), `${kind}: the first start past the limit is refused`);
+    assert.equal(errorFor("9".repeat(million), "1"), errorFor(firstTooLarge, "1"), `${kind}: a million-digit start is refused the same way`);
+    assert.equal(errorFor("0", "9".repeat(million)), errorFor("0", firstTooLarge + "0"), `${kind}: a million-digit range is refused the same way`);
+  }
+  assert.ok(Math.max(...lengths) <= 21, `BigInt read at most 21 characters, not ${Math.max(...lengths)}`);
+  method = "derivation";
+  assert.equal(errorFor("2147483647", "1"), null, "the last account index still parses");
+  assert.equal(hodlVanityParseFields().start, 2147483647n);
+});
+
+// For passphrases of 12 characters or more the counter space (62^n) passes
+// 10^20, but every limit is capped at the 64-bit counter, which is below it,
+// so the 10^20 a 21-digit counter is read as is still refused (#1477 r2 gate,
+// GLM).
+test("a 21-digit vanity counter is refused for long passphrases too", async () => {
+  const values = { "vanity-length": "12", "vanity-count": "1" };
+  const { hodlVanityParseFields } = await loadAppFunctions(["hodlVanityParseFields"], { stubs: {
+    document: { getElementById: (id) => ({ value: values[id] ?? "" }) },
+    hodlVanityMethod: () => "passphrase",
+    hodlVanityScriptId: () => "p2wpkh",
+    hodlVanityPrefixValue: () => "bc1qa",
+  } });
+  const errorFor = (start, count = "1") => {
+    Object.assign(values, { "vanity-start": start, "vanity-count": count });
+    try {
+      hodlVanityParseFields();
+    } catch (error) {
+      return error.message;
+    }
+    return null;
+  };
+  const top = String((1n << 64n) - 1n);
+  for (const length of ["12", "20"]) {
+    values["vanity-length"] = length;
+    assert.ok(errorFor(top), `length ${length}: the 64-bit top is refused`);
+    assert.equal(errorFor("1" + "0".repeat(20)), errorFor(top), `length ${length}: a 21-digit start is refused the same way`);
+    assert.equal(errorFor("0", "9".repeat(25)), errorFor("0", top + "0"), `length ${length}: a 25-digit range is refused the same way`);
+  }
+});
+
