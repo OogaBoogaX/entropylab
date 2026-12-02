@@ -2981,5 +2981,7 @@
   "A match checks the copy, not the backup plan": "Une correspondance vérifie la copie, pas le plan de sauvegarde",
   "A clean result means the copy matches the seed you entered.": "Un résultat propre signifie que la copie correspond à la graine que vous avez entrée.",
   "Store the copy as safely as the seed words.": "Stockez la copie aussi sûrement que les mots de la graine.",
-  "This station": "Cette station"
+  "This station": "Cette station",
+  "Derive a Lightning node's key and on-chain addresses from a Core Lightning hsm_secret or an LND or ldk-node seed phrase; these can spend the node's funds.": "Dérivez la clé et les adresses on-chain d'un nœud Lightning à partir d'un hsm_secret de Core Lightning ou d'une phrase secrète LND ou ldk-node ; celles-ci peuvent dépenser les fonds du nœud.",
+  "A randomness check finds only obvious flaws": "Une vérification de la randomisation ne trouve que des défauts évidents"
 }
