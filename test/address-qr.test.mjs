@@ -5,9 +5,13 @@
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { addressQrButtonHtml, initAddressQr, watchOnlyQrButtonHtml } from "../src/js/address-qr.js";
+import { addressQrButtonHtml, addressQrPngTextLines, initAddressQr, watchOnlyQrButtonHtml } from "../src/js/address-qr.js";
+import * as clipboard from "../src/js/clipboard.js";
 import { WATCH_ONLY_QR_STATIC_MAX_CHARS, hodlUrDecodeWatchOnly, watchOnlyQrFrames } from "../src/js/psbt-ur.js";
 import { MiniDocument, MiniElement } from "./mini-dom.mjs";
+import { psbtDiffHtml } from "../src/js/psbt-editor.js";
+import { hodlInitLn, hodlLnSetWorkerFactory } from "../src/js/lightning.js";
+import { mountSeedQrCheck } from "../src/js/seedqr-check.js";
 
 const ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
 
@@ -49,6 +53,87 @@ test("a payload can ask the overlay for an animated sequence", () => {
   assert.ok(addressQrButtonHtml("x", "y", { animate: '"><img src=x>' }).includes("&quot;&gt;&lt;img"), "animate kind was not escaped");
 });
 
+test("the button carries an escaped address kind and field note", () => {
+  const html = addressQrButtonHtml(ADDRESS, "Match 1", { kind: "address", note: `Not saved <yet> "quoted" & 'safe'` });
+  assert.ok(html.includes('data-address-qr-kind="address"'));
+  assert.ok(html.includes('data-address-qr-note="Not saved &lt;yet&gt; &quot;quoted&quot; &amp; &#39;safe&#39;"'));
+  assert.ok(!addressQrButtonHtml(ADDRESS, "Match 1", { kind: "address" }).includes("data-address-qr-note"));
+  const hostile = addressQrButtonHtml(ADDRESS, "Match 1", { kind: 'address"><img src=x>', note: '"><img src=x>' });
+  assert.ok(!hostile.includes("<img"), "kind or note injected markup");
+});
+
+test("the PNG caption wraps every character and refuses an overflow", () => {
+  const first = "a".repeat(48), second = "b".repeat(48);
+  assert.deepEqual(addressQrPngTextLines(first + second + "c"), [first, second, "c"]);
+  assert.equal(addressQrPngTextLines("x".repeat(384)).length, 8);
+  assert.equal(addressQrPngTextLines("x".repeat(385)), null, "an overlong caption must be refused, not cut");
+  assert.equal(addressQrPngTextLines(""), null);
+});
+
+test("canCopyImage requires the image clipboard and PNG support", () => {
+  const saved = Object.fromEntries(["navigator", "ClipboardItem"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const define = (key, value) => Object.defineProperty(globalThis, key, { configurable: true, value });
+  const write = async () => {};
+  class PngItem {
+    static supports(type) { return type === "image/png"; }
+  }
+  try {
+    assert.equal(typeof clipboard.canCopyImage, "function", "clipboard.js exports the capability check");
+    define("ClipboardItem", PngItem);
+    define("navigator", { clipboard: { write } });
+    assert.equal(clipboard.canCopyImage(), true);
+    define("navigator", { clipboard: {} });
+    assert.equal(clipboard.canCopyImage(), false, "writeText alone cannot copy an image");
+    define("navigator", { clipboard: { write } });
+    define("ClipboardItem", class { static supports() { return false; } });
+    assert.equal(clipboard.canCopyImage(), false, "an explicit PNG refusal hides the action");
+    define("ClipboardItem", class { static supports() { throw new Error("denied"); } });
+    assert.equal(clipboard.canCopyImage(), false, "a throwing capability check fails closed");
+    define("ClipboardItem", undefined);
+    assert.equal(clipboard.canCopyImage(), false);
+    define("ClipboardItem", PngItem);
+    define("navigator", undefined);
+    assert.equal(clipboard.canCopyImage(), false);
+  } finally {
+    for (const [key, descriptor] of Object.entries(saved)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+});
+
+test("copyImage writes one PNG item and propagates a refused write", async () => {
+  const saved = Object.fromEntries(["navigator", "ClipboardItem"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const define = (key, value) => Object.defineProperty(globalThis, key, { configurable: true, value });
+  const writes = [];
+  let refusal = null;
+  class ImageItem {
+    static supports(type) { return type === "image/png"; }
+    constructor(items) { this.items = items; }
+  }
+  try {
+    assert.equal(typeof clipboard.copyImage, "function", "clipboard.js exports the image writer");
+    define("ClipboardItem", ImageItem);
+    define("navigator", { clipboard: { write: async (items) => {
+      writes.push(items);
+      if (refusal) throw refusal;
+    } } });
+    const blob = { marker: "PNG bytes" };
+    await clipboard.copyImage(blob);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].length, 1, "exactly one clipboard item is written");
+    assert.ok(writes[0][0] instanceof ImageItem);
+    assert.deepEqual(writes[0][0].items, { "image/png": blob });
+    refusal = new Error("clipboard refused");
+    await assert.rejects(clipboard.copyImage(blob), /clipboard refused/);
+  } finally {
+    for (const [key, descriptor] of Object.entries(saved)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+});
+
 // The overlay is a body-level sibling of every wiped view, and the payloads
 // it carries can be an edited PSBT (base64) — key material if the PSBT holds
 // an xprv. Once the dialog goes out of scope it must keep none of it.
@@ -78,8 +163,8 @@ test("pagehide and persisted pageshow release the overlay contents", () => {
 const PSBT = readFileSync(new URL("fixtures/psbt/p2wpkh-1in-2out.b64", import.meta.url), "utf8").trim();
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-async function withOverlay(run, { fallback = false, frames = null, renderQr = () => "<svg></svg>" } = {}) {
-  const saved = Object.fromEntries(["document", "navigator", "addEventListener"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+async function withOverlay(run, { fallback = false, frames = null, renderQr = () => "<svg></svg>", imageActions = false, imageClipboard = false } = {}) {
+  const saved = Object.fromEntries(["document", "navigator", "addEventListener", "ClipboardItem"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   const document = new MiniDocument(), writes = [], listeners = new WeakMap();
   const listen = function (type, callback) {
     if (!listeners.has(this)) listeners.set(this, new Map());
@@ -95,8 +180,13 @@ async function withOverlay(run, { fallback = false, frames = null, renderQr = ()
   } });
   document.addEventListener = listen;
   document.execCommand = () => { writes.push(document.querySelector("textarea")?.value); return true; };
+  const clipboard = { writeText: async (text) => { writes.push(text); } };
+  if (imageClipboard) clipboard.write = async () => {};
   Object.defineProperty(globalThis, "document", { configurable: true, value: document });
-  Object.defineProperty(globalThis, "navigator", { configurable: true, value: fallback ? {} : { clipboard: { writeText: async (text) => { writes.push(text); } } } });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: fallback ? {} : { clipboard } });
+  Object.defineProperty(globalThis, "ClipboardItem", { configurable: true, value: imageClipboard ? class {
+    static supports(type) { return type === "image/png"; }
+  } : undefined });
   Object.defineProperty(globalThis, "addEventListener", { configurable: true, value: (type, callback) => listen.call(globalThis, type, callback) });
   mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const fire = (node, type, event) => { for (const listener of listeners.get(node)?.get(type) || []) listener(event); };
@@ -107,10 +197,10 @@ async function withOverlay(run, { fallback = false, frames = null, renderQr = ()
     fire(document, "click", { target: node });
     await settle();
   };
-  initAddressQr(renderQr, { copy: () => "<svg></svg>", copied: () => "<svg></svg>" }, { frames });
-  const open = async (value, animate = "") => {
+  initAddressQr(renderQr, { copy: () => "<svg></svg>", copied: () => "<svg></svg>" }, { frames, imageActions });
+  const open = async (value, animate = "", options = {}) => {
     const host = document.createElement("div");
-    host.innerHTML = addressQrButtonHtml(value, "Fixture", { animate });
+    host.innerHTML = addressQrButtonHtml(value, "Fixture", { animate, ...options });
     document.body.append(host);
     await click(host.querySelector("button"));
   };
@@ -153,6 +243,65 @@ test("the QR copy button stays before Close in the actions row across reopenings
     assert.deepEqual([...actions.children].map((button) => button.id), [copyButton.id, closeButton.id]);
     await click(closeButton);
   }
+}));
+
+test("address image actions show their note and reset on close", () => withOverlay(async ({ document, click, open }) => {
+  await open(ADDRESS, "", { kind: "address", note: "Not saved yet." });
+  const copyImage = document.getElementById("addr-qr-copy-image"), save = document.getElementById("addr-qr-save");
+  assert.equal(copyImage.hidden, false);
+  assert.equal(save.hidden, false);
+  assert.equal(save.disabled, false);
+  assert.equal(document.getElementById("addr-qr-note").textContent, "Not saved yet.");
+  await click(document.getElementById("addr-qr-close"));
+  assert.equal(document.getElementById("addr-qr-note").textContent, "");
+  assert.equal(copyImage.hidden, true);
+  assert.equal(save.hidden, true);
+}, { imageActions: true, imageClipboard: true }));
+
+test("image actions stay hidden without an explicit static address kind", () => withOverlay(async ({ document, click, open }) => {
+  const copyImage = document.getElementById("addr-qr-copy-image"), save = document.getElementById("addr-qr-save");
+  for (const [value, animate, options] of [
+    [PSBT, "psbt", {}],
+    [ADDRESS, "psbt", { kind: "address" }],
+    [ADDRESS, "", {}],
+    [ADDRESS, "", { kind: "watch" }],
+  ]) {
+    await open(value, animate, options);
+    assert.equal(copyImage.hidden, true);
+    assert.equal(save.hidden, true);
+    await click(document.getElementById("addr-qr-close"));
+  }
+}, { imageActions: true, imageClipboard: true }));
+
+test("Save PNG remains available when image clipboard writes are unsupported", () => withOverlay(async ({ document, open }) => {
+  await open(ADDRESS, "", { kind: "address" });
+  assert.equal(document.getElementById("addr-qr-copy-image").hidden, true);
+  assert.equal(document.getElementById("addr-qr-save").hidden, false);
+}, { imageActions: true }));
+
+test("preview exports share one row and Close sits alone in the following row", () => withOverlay(async ({ document, open }) => {
+  await open(ADDRESS, "", { kind: "address" });
+  const copy = document.getElementById("addr-qr-copy"), copyImage = document.getElementById("addr-qr-copy-image");
+  const save = document.getElementById("addr-qr-save"), close = document.getElementById("addr-qr-close");
+  const exportRow = copy.parentElement;
+  assert.equal(copyImage.parentElement, exportRow);
+  assert.equal(save.parentElement, exportRow);
+  assert.deepEqual([...exportRow.children].map((control) => control.id), [copy.id, copyImage.id, save.id]);
+  const closeContainer = close.parentElement;
+  assert.deepEqual([...closeContainer.children].map((control) => control.id), [close.id]);
+  const closeRow = closeContainer.parentElement;
+  assert.equal(closeRow.parentElement, exportRow.parentElement);
+  const cardChildren = [...exportRow.parentElement.children];
+  assert.equal(cardChildren.indexOf(closeRow), cardChildren.indexOf(exportRow) + 1);
+}, { imageActions: true, imageClipboard: true }));
+
+test("image action controls are absent when the option is off", () => withOverlay(async ({ document, open }) => {
+  await open(ADDRESS, "", { kind: "address" });
+  assert.equal(document.getElementById("addr-qr-copy-image"), null);
+  assert.equal(document.getElementById("addr-qr-save"), null);
+  const copy = document.getElementById("addr-qr-copy"), close = document.getElementById("addr-qr-close");
+  assert.equal(close.parentElement, copy.parentElement);
+  assert.deepEqual([...copy.parentElement.children].map((control) => control.id), [copy.id, close.id]);
 }));
 
 test("returning to a public address restores text and QR-image copying", () => withOverlay(async ({ document, writes, click, open }) => {
@@ -229,4 +378,277 @@ test("a watch-only field with private key material offers no QR button", () => {
     assert.deepEqual(spy.asked, []);
     assert.deepEqual(spy.drawn, []);
   }, { frames: spy.frames, renderQr: spy.renderQr });
+});
+
+// Independent fixtures: the Bitcoin genesis output and BIP-84's first
+// receiving address. The remaining well-known address is only render input.
+const GENESIS_ADDRESS = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+const GENESIS_SCRIPT = "76a91462e907b15cbf27d5425399ebf6f0fb50ebb88f1888ac";
+const BIP84_ADDRESS = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
+const SEEDQR_ADDRESSES = [
+  GENESIS_ADDRESS,
+  "1BoatSLRHtKNngkdXEeobR76b53LETtpyT",
+  BIP84_ADDRESS,
+];
+
+const withGlobal = (name, value, run) => {
+  const had = Object.prototype.hasOwnProperty.call(globalThis, name);
+  const previous = globalThis[name];
+  try {
+    if (value === undefined) Reflect.deleteProperty(globalThis, name);
+    else globalThis[name] = value;
+    return run();
+  } finally {
+    if (had) globalThis[name] = previous;
+    else Reflect.deleteProperty(globalThis, name);
+  }
+};
+const withPreview = (enabled, run) => withGlobal("__ENTROPYLAB_PREVIEW__", enabled, run);
+
+const assertAddressQr = (html, address) => {
+  assert.ok(html.includes(`data-address-qr="${address}"`), "the QR must carry the complete underlying address");
+  assert.ok(html.includes('data-address-qr-kind="address"'), "the button must be an address QR");
+};
+
+// A deliberately small DOM for the two existing mount/render entry points.
+// It does not parse innerHTML, which is sufficient because these tests inspect
+// the rendered markup rather than querying elements created inside it.
+class FakeNode {
+  constructor(tagName, ownerDocument) {
+    this.tagName = tagName.toUpperCase();
+    this.ownerDocument = ownerDocument;
+    this.children = [];
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.dataset = {};
+    this.style = { setProperty() {} };
+    this.value = "";
+    this.id = "";
+    this.className = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.checked = false;
+    this._text = "";
+    this._html = "";
+  }
+  set textContent(value) {
+    this._text = String(value ?? "");
+    this._html = "";
+    this.children = [];
+  }
+  get textContent() {
+    return this._text + this.children.map((child) => child.textContent).join("");
+  }
+  set innerHTML(value) {
+    this._html = String(value ?? "");
+    this._text = "";
+    this.children = [];
+  }
+  get innerHTML() {
+    return this._html;
+  }
+  setAttribute(name, value) {
+    const text = String(value);
+    this.attributes.set(name, text);
+    if (name === "id") this.id = text;
+  }
+  getAttribute(name) {
+    return this.attributes.has(name) ? this.attributes.get(name) : null;
+  }
+  removeAttribute(name) {
+    this.attributes.delete(name);
+  }
+  appendChild(child) {
+    child.parentElement = this;
+    this.children.push(child);
+    return child;
+  }
+  append(...children) {
+    for (const child of children) this.appendChild(child);
+  }
+  replaceChildren(...children) {
+    this.children = [];
+    this._text = "";
+    this._html = "";
+    this.append(...children);
+  }
+  addEventListener(type, listener) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(listener);
+  }
+  removeEventListener(type, listener) {
+    const listeners = this.listeners.get(type) || [];
+    this.listeners.set(type, listeners.filter((candidate) => candidate !== listener));
+  }
+  dispatchEvent(event) {
+    try {
+      if (!event.target) Object.defineProperty(event, "target", { configurable: true, value: this });
+    } catch {
+      // A plain event-like object already has a writable target.
+    }
+    for (const listener of this.listeners.get(event.type) || []) listener.call(this, event);
+    return true;
+  }
+  querySelectorAll(selector) {
+    const match = /^\[([^\]]+)\]$/.exec(selector);
+    if (!match) return [];
+    const attribute = match[1], found = [];
+    const visit = (node) => {
+      for (const child of node.children) {
+        if (child.getAttribute(attribute) !== null) found.push(child);
+        visit(child);
+      }
+    };
+    visit(this);
+    return found;
+  }
+}
+
+class FakeDocument {
+  constructor() {
+    this.nodes = [];
+    this.listeners = new Map();
+    this.defaultView = {
+      matchMedia: () => ({ matches: false }),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+  }
+  createElement(tagName) {
+    const node = new FakeNode(tagName, this);
+    this.nodes.push(node);
+    return node;
+  }
+  getElementById(id) {
+    return this.nodes.find((node) => node.id === id) || null;
+  }
+  addEventListener(type, listener) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(listener);
+  }
+  removeEventListener(type, listener) {
+    const listeners = this.listeners.get(type) || [];
+    this.listeners.set(type, listeners.filter((candidate) => candidate !== listener));
+  }
+}
+
+const addElement = (doc, id, value = "") => {
+  const node = doc.createElement("div");
+  node.id = id;
+  node.value = value;
+  return node;
+};
+const markupOf = (node) => `${node._html}${node._text}${node.children.map(markupOf).join("")}`;
+
+test("PSBT editor address QRs are preview-only and carry the decoded address", () => {
+  const render = () => {
+    const before = { tx: { outputs: [{ asm: "" }] } };
+    const after = { tx: { outputs: [{ asm: "" }] } };
+    const diff = {
+      equal: false,
+      transactionChanged: true,
+      signingChanged: false,
+      metadataChanged: false,
+      changes: [{
+        category: "transaction",
+        kind: "changed",
+        scope: "output",
+        index: 0,
+        field: "scriptPubKey",
+        before: "6a00",
+        after: GENESIS_SCRIPT,
+      }],
+    };
+    return psbtDiffHtml(diff, before, after, "mainnet");
+  };
+
+  // Before the fix this renders the genesis address but no QR button.
+  assertAddressQr(withPreview(true, render), GENESIS_ADDRESS);
+  const release = withPreview(undefined, render);
+  assert.ok(release.includes(GENESIS_ADDRESS), "the release address readout must remain");
+  assert.ok(!release.includes("data-address-qr"), "release markup must not gain an address QR");
+});
+
+test("CLN receive-address QRs use the full address and disappear outside preview", () => {
+  const doc = new FakeDocument();
+  addElement(doc, "ln-out");
+  addElement(doc, "ln-error");
+  addElement(doc, "ln-session");
+  addElement(doc, "ln-go");
+  addElement(doc, "ln-wipe");
+  addElement(doc, "ln-format", "cln-hsm");
+  addElement(doc, "ln-seed", "abandon");
+  addElement(doc, "ln-pass");
+
+  const result = {
+    format: "cln-hsm",
+    nodePubKey: "02".repeat(33),
+    path: "m/84'/0'/0'",
+    network: "mainnet",
+    descriptors: [],
+    addresses: [BIP84_ADDRESS],
+  };
+  const worker = {
+    onmessage: null,
+    onerror: null,
+    postMessage(data) {
+      if (data.type === "derive") this.onmessage?.({ data: { type: "derived", run: data.run, result } });
+    },
+    terminate() {},
+  };
+  hodlLnSetWorkerFactory(() => ({ worker, url: null }));
+  const inDom = (run) => withGlobal("document", doc, () => withGlobal("window", doc.defaultView, run));
+  inDom(() => hodlInitLn({ pageNetwork: () => "mainnet" }));
+  const render = (enabled) => inDom(() => withPreview(enabled, () => {
+    doc.getElementById("ln-go").onclick();
+    return doc.getElementById("ln-out").innerHTML;
+  }));
+
+  // The fake worker answers through the module's existing derive/render path.
+  assertAddressQr(render(true), BIP84_ADDRESS);
+  const release = render(undefined);
+  assert.ok(release.includes(BIP84_ADDRESS), "the release address readout must remain");
+  assert.ok(!release.includes("data-address-qr"), "release markup must not gain an address QR");
+});
+
+test("SeedQR check uses the supplied address table only in preview", () => {
+  const render = (enabled) => withPreview(enabled, () => {
+    const doc = new FakeDocument();
+    const host = doc.createElement("div");
+    let calls = 0, rows = null;
+    const panel = mountSeedQrCheck(host, {
+      derive: () => ({ fingerprint: "00000000", addresses: SEEDQR_ADDRESSES }),
+      network: () => "mainnet",
+      doc,
+      win: doc.defaultView,
+      addressTableHtml: (tableRows) => {
+        calls += 1;
+        rows = tableRows;
+        return tableRows.map((row) => addressQrButtonHtml(row.address, `Address ${row.index}`, { kind: "address" })).join("");
+      },
+    });
+    try {
+      // All-zero 128-bit entropy is a valid CompactSeedQR/BIP-39 fixture
+      // (abandon ×11, about), independently of the renderer under test.
+      doc.getElementById("seedqr-check-text").value = "0".repeat(32);
+      doc.getElementById("seedqr-check-text-run").onclick();
+      return { html: markupOf(host), calls, rows };
+    } finally {
+      panel.destroy();
+    }
+  });
+
+  const preview = render(true);
+  for (const address of SEEDQR_ADDRESSES) assertAddressQr(preview.html, address);
+  assert.equal(preview.calls, 1);
+  assert.deepEqual(preview.rows.map((row) => row.path), [
+    "m/84'/0'/0'/0/0",
+    "m/84'/0'/0'/0/1",
+    "m/84'/0'/0'/0/2",
+  ]);
+
+  const release = render(undefined);
+  assert.equal(release.calls, 0, "release must retain the default list");
+  assert.ok(!release.html.includes("data-address-qr"));
+  for (const address of SEEDQR_ADDRESSES) assert.ok(release.html.includes(address));
 });

@@ -227,10 +227,10 @@ test("UI construction wipes byte keys on success and throw, and suppresses the s
   setup();
   for(const fail of [false,true]){
     let saved;
-    const render=new Function("hodlSpParseRecipients","hodlSpHrp","hodlSpNetwork","decodeSilentPaymentAddress","hodlSpParseVins","hodlSpDeriveVinKeys","hodlSpWipeVinKeys","createSilentPaymentOutputs","hodlT",
+    const render=new Function("hodlSpParseRecipients","hodlSpHrp","hodlSpNetwork","decodeSilentPaymentAddress","hodlSpParseVins","hodlSpDeriveVinKeys","hodlSpWipeVinKeys","createSilentPaymentOutputs","hodlT","hodlAddressQrButton",
       `let hodlSpSendLast = null; ${loadSlice("hodlRenderSpSend")}; ${loadSlice("hodlPaintSpSend")}; return hodlRenderSpSend;`)(
       ()=>({recipients:[]}),()=>"tsp",()=>"testnet",()=>{},()=>[vinOf(OWNED_SCRIPT)],hodlSpDeriveVinKeys,hodlSpWipeVinKeys,
-      (vins,recipients,options)=>{saved=vins;assert.equal(options.includePrivateKeySum,false);if(fail)throw new Error("construction failed");return {outputs:[]};},(text)=>text);
+      (vins,recipients,options)=>{saved=vins;assert.equal(options.includePrivateKeySum,false);if(fail)throw new Error("construction failed");return {outputs:[]};},(text)=>text,()=>"");
     const original=document.getElementById;document.getElementById=id=>id==="sp-out"?{}:original(id);
     if(fail)assert.throws(render,/construction failed/);else render();
     assert.ok(saved[0].private_key.every(b=>b===0));
@@ -251,7 +251,7 @@ test("SP send discloses unused fallback text safely and keeps the published outp
   const render = new Function(
     "document", "hodlSpParseRecipients", "hodlSpHrp", "hodlSpNetwork", "decodeSilentPaymentAddress",
     "hodlSpParseVins", "hodlSpDeriveVinKeys", "hodlSpWipeVinKeys", "createSilentPaymentOutputs",
-    "p2trAddressFromXonly", "hodlT", "hodlTAttr", "hodlTText", "hodlPublicInlineHtml", "hodlSpCopyGroupHtml",
+    "p2trAddressFromXonly", "hodlT", "hodlTAttr", "hodlTText", "hodlPublicInlineHtml", "hodlSpCopyGroupHtml", "hodlAddressQrButton",
     `let hodlSpSendLast = null; ${loadSlice("hodlSpEscape")}; ${loadSlice("hodlRenderSpSend")}; ${loadSlice("hodlPaintSpSend")}; return hodlRenderSpSend;`,
   )(
     document, parseRecipientLines, () => "sp", () => "mainnet", decodeSilentPaymentAddress,
@@ -261,7 +261,7 @@ test("SP send discloses unused fallback text safely and keeps the published outp
       actualOutputs = result.outputs;
       return result;
     },
-    p2trAddressFromXonly, tHtml, tAttr, tText, readouts.hodlPublicInlineHtml, readouts.hodlSpCopyGroupHtml,
+    p2trAddressFromXonly, tHtml, tAttr, tText, readouts.hodlPublicInlineHtml, readouts.hodlSpCopyGroupHtml, () => "",
   );
   for (const path of ["", fallback, '<img src=x onerror="alert(1)">']) {
     recipients.value = `bitcoin:${path}?sp=${sp}`;
@@ -364,6 +364,7 @@ test("a language switch paints the last send and scan again from what they kept"
       document: { getElementById: (id) => elements[id] ?? null },
       hodlT: mark, hodlTText: mark, hodlTAttr: mark,
       hodlSpCopyGroupHtml: (label, id, address, extra = "") => `<div>${label} ${address}${extra}</div>`,
+      hodlAddressQrButton: () => "",
       hodlPublicInlineHtml: (value) => value,
       hodlPrivacyBarMarkup: () => "",
       hodlPrivateFieldHtml: (label) => mark(label),

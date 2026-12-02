@@ -72,6 +72,28 @@ export const copyText = async (text, { host = document.body, isCurrent = () => t
   return copied;
 };
 
+// Image clipboard support is checked where the write happens, so every image
+// copy control gets the same answer. A throwing capability check fails closed.
+export const canCopyImage = () => {
+  try {
+    return typeof ClipboardItem === "function" && typeof navigator !== "undefined" &&
+      typeof navigator.clipboard?.write === "function" && ClipboardItem.supports?.("image/png") !== false;
+  } catch {
+    return false;
+  }
+};
+
+// There is no execCommand fallback for a Blob. Only a completed write marks
+// the clipboard as ours; every failure rejects so the caller can show its own
+// failure note instead of claiming a copy or silently choosing another export.
+export const copyImage = async (blob) => {
+  if (!canCopyImage()) throw new Error("CLIPBOARD_IMAGE_UNSUPPORTED");
+  const generation = appClipboardGeneration();
+  await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+  wroteClipboard = true;
+  if (appClipboardHas() && appClipboardGeneration() === generation) appClipboardClear();
+};
+
 // End session: replaces the clipboard's current item when this page wrote
 // it. The Clipboard API takes an empty string; the fallback needs a
 // selection, so it copies one space. Clipboard history and sync keep their
