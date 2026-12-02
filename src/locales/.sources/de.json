@@ -2983,5 +2983,6 @@
   "A match checks the copy, not the backup plan": "c186bfd69ef56ce31434c2094e397137376fcc7e38234cd804f03c6580c7bba9",
   "A clean result means the copy matches the seed you entered.": "f0c5d1500e0c3c5e73f015de249e84cd7159a00b78fa92ec376eba9ecead9ae8",
   "Store the copy as safely as the seed words.": "10eebd6d48ca26d4b0ea6c408cd039471b92d4730b20daeba07f39b2ae884749",
-  "This station": "c6c92a4a0b4ab54edb7458e1341bfc19c5365ca4ff95f425aece797e7f7a9202"
+  "This station": "c6c92a4a0b4ab54edb7458e1341bfc19c5365ca4ff95f425aece797e7f7a9202",
+  "A BIP45 key's trailing path has an empty step (//). Remove the extra slash.": "62d6957c07a2ba3e611d1e5656530610e89c5062aaf0abb19806eb606c6b8d0f"
 }
