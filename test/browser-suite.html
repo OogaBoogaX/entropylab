@@ -7768,7 +7768,8 @@
     equal(firstMsigArrivedSpecAddress(), firstAddress, "the BIP45-to-Custom switch changed the first receive address");
 
     setMsigArrivedSpec("bip45");
-    equal(row.querySelector(".msig-full-path").value, "m/45'", "the Custom cosigner step did not leave the BIP45 path");
+    const backRow = document.querySelector("#msig-keys .msig-key-row");
+    equal(backRow.querySelector(".msig-full-path").value, "m/45'", "the Custom cosigner step did not leave the BIP45 path");
     equal(document.getElementById("msig-x-0").value, `${bareKey}/0/<0;1>/*`, "the BIP45 key text did not regain its cosigner step");
     await until(() => !document.getElementById("msig-go").disabled, "Custom-to-BIP45 derive button");
     await deriveMsigArrivedSpec();
