@@ -9129,8 +9129,8 @@ function hodlParseKeyOrigin(raw, cosignerStep) {
   // the import panel refuses those shapes too (issue #389; red-team sweep of
   // 0eed735). A manually appended child path has no wildcard and is honored
   // in full.
-  if (hadWildcard && (cosignerStep === true || (cosignerStep === undefined && /^45h?$/.test(path.split("/")[0] || "")))) {
-    if (rawRest.includes("//")) throw hodlError("A BIP45 key's trailing path has an empty step (//). Remove the extra slash.");
+  if (hadWildcard && (cosignerStep === true || (cosignerStep === undefined && /^45h?$/.test(path)))) {
+    if (rawRest.includes("//") || rawRest.endsWith("/")) throw hodlError("A BIP45 key's trailing path has an empty step (//). Remove the extra slash.");
     let cosignerAt = tokens.length - 2;
     if (cosignerAt < 0 || !/^\d+$/.test(tokens[cosignerAt]) || tokens[cosignerAt] !== "0") throw hodlError("A BIP45 key must have plain cosigner step 0 before its branch, like /0/0/* or /0/<0;1>/*. This tool derives only cosigner 0; another cosigner step would derive a different wallet.");
     tokens.splice(cosignerAt, 1);
@@ -9252,6 +9252,7 @@ function hodlMsigSpecFromOrigin(origin, kind) {
   // type pre-selects nothing (null), so the card keeps its spec and refuses
   // the key with the reason — a wrong export is never silently Custom.
   let purpose = hodlMsigOriginPurpose(origin);
+  if (purpose === 45 && hodlMsigSpecsFor(kind).some((spec) => spec.id === "bip45") && !/^45h?$/.test(hodlNormalizeOriginPath(origin?.path))) return "custom";
   let served = hodlMsigSpecsFor(kind).find((spec) => spec.purpose != null && spec.purpose === purpose);
   if (served) return served.id;
   return hodlMsigSpecs.some((spec) => spec.purpose != null && spec.purpose === purpose) ? null : "custom";
@@ -9426,8 +9427,9 @@ function hodlDescriptorKeyExpressions(raw) {
   if (!text.includes("(")) return null;
   let pattern = /(\[[0-9a-fA-F]{8}\/[0-9A-Za-z/'hH]+\])?((?:[xyztuv]pub|[YZUV]pub)[1-9A-HJ-NP-Za-km-z]{20,})(?:\/(?:<\d+(?:;\d+)*>|\d+))*(?:\/\*(?:<\d+(?:;\d+)>)?)?/g, expressions = [];
   for (let match of text.matchAll(pattern)) {
-    let end = match.index + match[0].length;
-    expressions.push({ origin: match[1] || null, key: match[2], expression: match[0], complete: end === text.length || text[end] === ")" || text[end] === "," });
+    let end = match.index + match[0].length,
+      startsAtBoundary = match.index === 0 || text[match.index - 1] === "(" || text[match.index - 1] === ",";
+    expressions.push({ origin: match[1] || null, key: match[2], expression: match[0], complete: startsAtBoundary && (end === text.length || text[end] === ")" || text[end] === ",") });
   }
   return expressions;
 }
@@ -9523,7 +9525,7 @@ function hodlMsigDescriptorKeyText(expr, index) {
   // as key/0/<branch>/*. So the cosigner step is required, not optional —
   // treating a bare /0/* as branch 0 accepted sh(sortedmulti(2,A/0/*,B/0/0/*))
   // and rebuilt A as A/0/0/*, a different wallet (issue #389).
-  if (/^45h?$/.test(parsed.origin?.path.split("/")[0] || "")) {
+  if (/^45h?$/.test(parsed.origin?.path || "")) {
     if (tail.length < 2 || tail[tail.length - 2] !== "0") throw new Error(label + "the descriptor derives this BIP45 key through /" + steps.join("/") + ", which the form cannot reproduce: it derives BIP45 keys through co-signer index 0 and then the receive and change branches (/0/0/*, /0/1/*, or /0/<0;1>/*). Importing it would change the wallet.");
     tail = [...tail.slice(0, -2), tail[tail.length - 1]];
   }
@@ -9859,18 +9861,20 @@ function hodlMsigFieldParts(row, text, specId = row?.dataset?.msigAppliedSpec ||
   let bip45;
   if (specId != null) bip45 = specId === "bip45";
   else {
-    let first = null;
+    let first = null, singleStep = false;
     try {
-      first = hodlParseCustomDerivationPath(row?.querySelector(".msig-full-path")?.value || "").components[0];
+      let components = hodlParseCustomDerivationPath(row?.querySelector(".msig-full-path")?.value || "").components;
+      first = components[0];
+      singleStep = components.length === 1;
     } catch {
     }
-    bip45 = Number(first?.index) === 45;
+    bip45 = singleStep && Number(first?.index) === 45;
   }
   let cosignerStep = specId == null ? undefined : specId === "bip45";
   let originParts = hodlMsigKeyParts(text, bip45, cosignerStep);
   if (originParts.origin) {
-    let originFirst = originParts.origin.path.split("/")[0] || "";
-    return { parts: originParts, bip45: specId == null ? /^45h?$/.test(originFirst) : bip45 };
+    let originPath = hodlNormalizeOriginPath(originParts.origin.path);
+    return { parts: originParts, bip45: specId == null ? /^45h?$/.test(originPath) : bip45 };
   }
   let parts = hodlMsigKeyParts(text, bip45, cosignerStep);
   // A spec switch parses under the source spec while the select already
@@ -9938,9 +9942,14 @@ function hodlMsigRowValue(row, strict = false) {
         full = hodlParseCustomDerivationPath(row.querySelector(".msig-full-path")?.value || ""),
         parts = hodlMsigKeyParts(raw, false),
         parsed = hodlParseMultisigCosigner(parts.key);
-      if (!parts.origin && parts.derivationPath === "" && /^[0-9a-f]{8}$/.test(fingerprint) && fingerprint !== "00000000" && full.components.length === parsed.node.depth) {
-        let originComponents = full.components.slice(0, parsed.node.depth);
-        return `[${fingerprint}/${originComponents.map((component) => hodlOriginPathComponent(component.index, component.hardened)).join("/")}]${raw}`;
+      if (!parts.origin && parts.derivationPath === "" && !parts.bareWildcard && raw.startsWith(parts.key) && /^[0-9a-f]{8}$/.test(fingerprint) && fingerprint !== "00000000" && full.components.length >= parsed.node.depth) {
+        let originComponents = full.components.slice(0, parsed.node.depth),
+          origin = `[${fingerprint}/${originComponents.map((component) => hodlOriginPathComponent(component.index, component.hardened)).join("/")}]`;
+        if (full.components.length === parsed.node.depth) return `${origin}${raw}`;
+        let children = full.components.slice(parsed.node.depth);
+        if (!children.some((component) => component.hardened)) {
+          return `${origin}${parts.key}/${children.map((component) => component.index).join("/")}${raw.slice(parts.key.length)}`;
+        }
       }
     } catch {
     }

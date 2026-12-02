@@ -404,11 +404,11 @@ function hodlMsigRowSpec(row) {
   let selected = row?.querySelector("[data-msig-spec]")?.value;
   if (selected) return selected;
   if (row?.dataset?.msigAppliedSpec) return row.dataset.msigAppliedSpec;
-  let first = String(row?.querySelector(".msig-full-path")?.value || "").split("/")[0] || "";
-  if (/^45(?:h|')?$/.test(first)) return "bip45";
-  let text = row?.querySelector("textarea")?.value || "", originFirst = "";
-  if (text.startsWith("[")) originFirst = text.slice(1).split("]")[0].split("/")[1] || "";
-  return /^45(?:h|')?$/.test(originFirst) ? "bip45" : "custom";
+  let pathField = String(row?.querySelector(".msig-full-path")?.value || "");
+  if (/^45(?:h|')?$/.test(pathField)) return "bip45";
+  let text = row?.querySelector("textarea")?.value || "", originPath = "";
+  if (text.startsWith("[")) originPath = text.slice(1).split("]")[0].split("/").slice(1).join("/");
+  return /^45(?:h|')?$/.test(originPath) ? "bip45" : "custom";
 }
 function hodlOriginPathComponent(index, hardened) { return String(index) + (hardened ? "h" : ""); }
 function hodlMsigFullPath(parsed) { return parsed.derivationPath ? parsed.origin.path + "/" + parsed.derivationPath : parsed.origin.path; }
@@ -1157,6 +1157,82 @@ test("a non-strict row read carries the origin when BIP45 refuses a pasted tail"
   }
 });
 
+test("a non-strict rebuild restores a BIP45 origin deeper than the key", () => {
+  setHodlTestMsigRows([]);
+  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBareKeyDepth(1);
+  try {
+    const raw = `${MSIG_SYNC_BARE}/<0;1>/*`;
+    const row = msigSyncRow(raw);
+    row.fingerprint.value = "4ba43603";
+    row.path.value = "45h/0";
+    row.spec.value = "bip45";
+    row.dataset.msigAppliedSpec = "bip45";
+    assert.throws(() => hodlMsigRowValue(row, true), /BIP45/);
+    assert.equal(hodlMsigRowValue(row, false), `[4ba43603/45h]${MSIG_SYNC_BARE}/0/<0;1>/*`);
+    row.path.value = "45h/0h";
+    assert.equal(hodlMsigRowValue(row, false), raw, "a hardened child is not rebuilt");
+  } finally {
+    setHodlTestSyncBareKeyDepth(4);
+  }
+});
+
+test("a non-strict deeper-path rebuild leaves a bare wildcard unchanged", () => {
+  setHodlTestMsigRows([]);
+  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBareKeyDepth(1);
+  try {
+    const raw = `${MSIG_SYNC_BARE}/*`;
+    const row = msigSyncRow(raw);
+    row.fingerprint.value = "4ba43603";
+    row.path.value = "45h/0";
+    row.spec.value = "bip45";
+    row.dataset.msigAppliedSpec = "bip45";
+    assert.equal(hodlMsigRowValue(row, false), raw);
+  } finally {
+    setHodlTestSyncBareKeyDepth(4);
+  }
+});
+
+test("a non-strict deeper-path rebuild leaves descriptor text unchanged", () => {
+  setHodlTestMsigRows([]);
+  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBareKeyDepth(1);
+  setHodlTestDescriptorExpressions([{ expression: `${MSIG_SYNC_BARE}/0/*` }]);
+  try {
+    const raw = `wsh(multi(1,${MSIG_SYNC_BARE}/0/*))`;
+    const row = msigSyncRow(raw);
+    row.fingerprint.value = "4ba43603";
+    row.path.value = "45h/0";
+    row.spec.value = "bip45";
+    row.dataset.msigAppliedSpec = "bip45";
+    assert.equal(hodlMsigRowValue(row, false), raw);
+  } finally {
+    setHodlTestSyncBareKeyDepth(4);
+    setHodlTestDescriptorExpressions(null);
+  }
+});
+
+test("a non-strict equal-depth rebuild leaves descriptor text unchanged", () => {
+  setHodlTestMsigRows([]);
+  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBareKeyDepth(3);
+  setHodlTestDescriptorExpressions([{ expression: `${MSIG_SYNC_BARE}/<0;1>/*` }]);
+  try {
+    const raw = `sh(wpkh(${MSIG_SYNC_BARE}/<0;1>/*))`;
+    const row = msigSyncRow(raw);
+    row.fingerprint.value = "63969fb2";
+    row.path.value = "87h/0h/0h";
+    row.spec.value = "bip45";
+    row.dataset.msigAppliedSpec = "bip45";
+    assert.throws(() => hodlMsigRowValue(row, true), /BIP45/);
+    assert.equal(hodlMsigRowValue(row, false), raw);
+  } finally {
+    setHodlTestSyncBareKeyDepth(4);
+    setHodlTestDescriptorExpressions(null);
+  }
+});
+
 test("a non-strict rebuild does not promote fixed steps into an origin", () => {
   setHodlTestMsigRows([]);
   setHodlTestSyncBranchWindow(0, 1);
@@ -1419,6 +1495,44 @@ test("a Custom co-signer card reads a descriptor tail without BIP45 cosigner str
     assert.equal(parts.branch, 0);
   } finally {
     setHodlTestDescriptorExpressions(null);
+  }
+});
+
+test("only a single-step 45 origin or path field auto-selects BIP45", () => {
+  const purposeText = `${BIP45_VECTOR_KEY}/0/0/*`;
+  const purpose = hodlMsigFieldParts(msigSyncRow(purposeText), purposeText);
+  assert.equal(purpose.bip45, true);
+  assert.equal(purpose.parts.derivationPath, "", "the depth-1 BIP45 key still loses cosigner step 0");
+  assert.equal(purpose.parts.branch, 0);
+
+  const row = msigSyncRow(`${MSIG_SYNC_BARE}/0/<0;1>/*`);
+  row.path.value = "45h/0";
+  const custom = hodlMsigFieldParts(row, row.key.value);
+  assert.equal(custom.bip45, false);
+  assert.equal(custom.parts.derivationPath, "0", "a multi-step 45 path does not consume a cosigner step");
+  assert.deepEqual(custom.parts.branches, [0, 1]);
+  row.path.value = "45h";
+  assert.equal(hodlMsigFieldParts(row, row.key.value).bip45, true);
+});
+
+test("a depth-2 45h origin round-trips as Custom on a fresh row", () => {
+  setHodlTestMsigRows([]);
+  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBareKeyDepth(2);
+  try {
+    const text = `[73c5da0a/45h/0]${MSIG_SYNC_BARE}/<0;1>/*`;
+    const row = msigSyncRow(text);
+    const field = hodlMsigFieldParts(row, text);
+    assert.equal(field.bip45, false);
+    assert.equal(field.parts.derivationPath, "");
+    assert.deepEqual(field.parts.branches, [0, 1]);
+    hodlSyncMsigRowPathFromKey(row);
+    assert.equal(row.key.value, `${MSIG_SYNC_BARE}/<0;1>/*`);
+    assert.equal(row.path.value, "45h/0");
+    assert.equal(hodlMsigRowValue(row, true), text);
+  } finally {
+    setHodlTestSyncBareKeyDepth(4);
+    setHodlTestMsigRows([]);
   }
 });
 

@@ -259,6 +259,18 @@ test("an accepted import reconstructs the descriptor's own addresses (rust-minis
   for (const reconstructed of shared) for (const expansion of reversedPairs) assert.notEqual(reconstructed, expansion);
 });
 
+test("only a depth-1 45h origin imports with the BIP45 cosigner rule", () => {
+  const deepNode = master.derive("m/45'/2");
+  const deepKey = `[${fingerprint}/45h/2]${deepNode.publicExtendedKey}`;
+  const parsed = hodlParseMsigDescriptor(`sh(sortedmulti(1,${deepKey}/7/0/1/*))`);
+  assert.deepEqual(parsed.keys, [`${deepKey}/7/0`], "the depth-2 key keeps 7/0 as public steps; 0 is not a cosigner step");
+  assert.deepEqual([parsed.branchStart, parsed.branchRange], [1, 1]);
+
+  const purposeKey = "[4ba43603/45h]xpub68Sk9CE4iDfkycqLqvfH9fYkidbuzPzwnasaazMtJQeR3iNVFFqgtaiECtKbs29FXzordUi1ANqogtZQ9WbgLjer3RuEAWpYjCkGyKdo7Ft";
+  const purpose = hodlParseMsigDescriptor(`sh(sortedmulti(1,${purposeKey}/0/0/*))`);
+  assert.deepEqual(purpose.keys, [purposeKey], "the depth-1 purpose key still loses cosigner step 0");
+});
+
 test("a BIP45 cosigner step ahead of the branch wildcard still imports", () => {
   // sh(multi) over 45-purpose origins: /0/0/* is cosigner 0, receive branch —
   // exactly what the BIP45 compose re-derives.
