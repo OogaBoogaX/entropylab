@@ -1290,6 +1290,72 @@ test("a programmatic spec switch keeps the source tail parse after the dataset c
   }
 });
 
+test("the key input re-reads the arrived text after its origin changes the row spec", () => {
+  const source = extract(
+    '    ta.oninput = () => {\n      ta.value = hodlFilterXpub(ta.value);',
+    "    pathInput.addEventListener",
+  );
+  const arrivedText = "[4ba43603/45h]xpub68Sk9CE4iDfkycqLqvfH9fYkidbuzPzwnasaazMtJQeR3iNVFFqgtaiECtKbs29FXzordUi1ANqogtZQ9WbgLjer3RuEAWpYjCkGyKdo7Ft/0/<0;1>/*";
+  const bareKey = arrivedText.match(/\]([^/]+)/)[1];
+  const ta = { value: arrivedText };
+  const row = { dataset: {}, spec: "bip48" };
+  const syncs = [];
+  let kind = "p2wsh";
+  const noop = () => {};
+  const oninput = new Function(
+    "ta",
+    "row",
+    "document",
+    "hodlFilterXpub",
+    "hodlMsigKeyParts",
+    "hodlMsigRowSpec",
+    "hodlSyncMsigRowPathFromKey",
+    "hodlUpdateMsigScriptDetection",
+    "hodlMsigSpecFromOrigin",
+    "hodlScriptKind",
+    "hodlSyncMsigRowSpec",
+    "hodlCheckXpub",
+    "hodlInvalidateMsig",
+    "hodlRefreshMsigSessionPickers",
+    "hodlSyncMsigDescriptorImport",
+    `${source}\nreturn ta.oninput;`,
+  )(
+    ta,
+    row,
+    { querySelectorAll: () => [] },
+    (value) => value,
+    () => ({ origin: { fingerprint: "4ba43603", path: "45h" } }),
+    () => row.spec,
+    () => {
+      syncs.push({ spec: row.spec, text: ta.value });
+      ta.value = bareKey + (row.spec === "bip45" ? "/0/<0;1>/*" : "/<0;1>/*");
+    },
+    () => {
+      kind = "p2sh";
+    },
+    (origin, detectedKind) => {
+      assert.equal(origin.path, "45h");
+      assert.equal(detectedKind, "p2sh");
+      return "bip45";
+    },
+    () => kind,
+    (target, id) => {
+      target.spec = id;
+      target.dataset.msigAppliedSpec = id;
+    },
+    noop,
+    noop,
+    noop,
+    noop,
+  );
+  oninput();
+  assert.deepEqual(syncs, [
+    { spec: "bip48", text: arrivedText },
+    { spec: "bip45", text: arrivedText },
+  ]);
+  assert.equal(ta.value, `${bareKey}/0/<0;1>/*`);
+});
+
 test("co-signer key parts explain descriptors with zero or multiple keys", () => {
   try {
     setHodlTestDescriptorExpressions([]);

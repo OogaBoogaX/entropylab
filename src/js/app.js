@@ -11544,8 +11544,9 @@ function hodlFillKeys(values, specs) {
       ta.value = hodlFilterXpub(ta.value);
       // A newly arrived key's origin pre-selects the card's spec, once the
       // script type it implies is known.
-      let arrived = null;
+      let arrived = null, arrivedText = ta.value, arrivedRowSpec = null;
       if (row.dataset.msigPathUpdate !== "true") {
+        arrivedRowSpec = hodlMsigRowSpec(row);
         try {
           arrived = hodlMsigKeyParts(ta.value).origin;
         } catch {
@@ -11557,6 +11558,12 @@ function hodlFillKeys(values, specs) {
       if (arrivedSpec) {
         hodlSyncMsigRowSpec(row, arrivedSpec);
         hodlUpdateMsigScriptDetection();
+      }
+      // The first sync used the card's old spec. If the origin moved the card,
+      // re-read the text that arrived under the spec the card settled on.
+      if (arrived && row.dataset.msigPathUpdate !== "true" && hodlMsigRowSpec(row) !== arrivedRowSpec) {
+        ta.value = arrivedText;
+        hodlSyncMsigRowPathFromKey(row);
       }
       document.querySelectorAll("#msig-keys textarea").forEach(hodlCheckXpub);
       hodlInvalidateMsig();

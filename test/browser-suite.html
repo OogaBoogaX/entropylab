@@ -7320,6 +7320,95 @@
     await until(() => !document.getElementById("calc-card").hidden, "key workspace");
   });
 
+  const openMsigArrivedSpecLab = async (kind) => {
+    document.querySelector('#workspace [data-workspace="msig"]').click();
+    await until(() => !document.getElementById("msig-card").hidden, "multisig workspace");
+    [...document.querySelectorAll("#msig-tabs button")].find((button) => button.id === "msig-tab-lab").click();
+    const wipe = document.getElementById("msig-wipe");
+    if (!wipe.disabled) wipe.click();
+    const script = document.querySelector(`#msig-script-tabs [data-msig-script="${kind}"]`);
+    assert(script, `script type segment ${kind} is missing`);
+    script.click();
+    input(document.getElementById("msig-network"), "0");
+    input(document.getElementById("msig-n-number"), "1");
+  };
+  const setMsigArrivedSpec = (id) => {
+    const select = document.querySelector("#msig-keys [data-msig-spec]");
+    assert(select, "co-signer spec select is missing");
+    select.value = id;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const deriveMsigArrivedSpec = async () => {
+    const go = await until(() => !document.getElementById("msig-go").disabled && document.getElementById("msig-go"), "arrived-spec multisig derive button");
+    go.click();
+    await until(() => document.querySelector("#msig-out .account-result-card") || document.getElementById("msig-error").textContent, "arrived-spec multisig result");
+    assert(!document.getElementById("msig-error").textContent, `Arrived-spec multisig derivation failed: ${document.getElementById("msig-error").textContent}`);
+    assert(document.querySelector("#msig-out .account-result-card"), "Arrived-spec multisig derivation did not produce a result card");
+  };
+  const firstMsigArrivedSpecAddress = () => {
+    const card = document.querySelector("#msig-out .account-result-card");
+    assert(card, "multisig result card is missing");
+    const address = card.querySelector("[data-address]");
+    if (address) return address.dataset.address || address.textContent.trim();
+    const match = card.textContent.match(/\b3[a-km-zA-HJ-NP-Z1-9]{25,34}\b/);
+    assert(match, "the first P2SH receive address is missing from the result");
+    return match[0];
+  };
+  const assertMsigArrivedSpecBip48Row = async () => {
+    const row = document.querySelector("#msig-keys .msig-key-row");
+    equal(row.querySelector("[data-msig-spec]").value, "bip48", "the BIP48 origin did not select BIP48");
+    equal(row.querySelector(".msig-master-fingerprint").value, "4ba43603", "the BIP48 origin did not fill the fingerprint");
+    equal(row.querySelector(".msig-full-path").value, "m/48'/0'/0'/2'", "the BIP48 origin did not fill its account path");
+    assert(document.getElementById("msig-x-0").value.endsWith("/<0;1>/*"), "the BIP48 branch tail was changed");
+    await until(() => !document.getElementById("msig-go").disabled, "BIP48 arrived-spec derive button");
+  };
+
+  await test("multisig paste reads a BIP45 key under the spec its origin selects", async () => {
+    // Fixed public test vector: seed 0x01…01, BIP45 purpose key. Nothing secret.
+    const decorated = "[4ba43603/45h]xpub68Sk9CE4iDfkycqLqvfH9fYkidbuzPzwnasaazMtJQeR3iNVFFqgtaiECtKbs29FXzordUi1ANqogtZQ9WbgLjer3RuEAWpYjCkGyKdo7Ft/0/<0;1>/*";
+    await openMsigArrivedSpecLab("p2wsh");
+    equal(document.querySelector("#msig-keys [data-msig-spec]").value, "bip48", "the fresh P2WSH card did not start on BIP48");
+    input(document.getElementById("msig-x-0"), decorated);
+    const row = document.querySelector("#msig-keys .msig-key-row");
+    equal(row.querySelector("[data-msig-spec]").value, "bip45", "the BIP45 origin did not select BIP45");
+    equal(row.querySelector(".msig-full-path").value, "m/45'", "the BIP45 purpose path acquired a fixed step");
+    assert(document.getElementById("msig-x-0").value.endsWith("/0/<0;1>/*"), "the BIP45 cosigner step or branch was changed");
+    equal(row.querySelector(".msig-master-fingerprint").value, "4ba43603", "the BIP45 origin did not fill the fingerprint");
+    await deriveMsigArrivedSpec();
+    const firstAddress = firstMsigArrivedSpecAddress();
+
+    await openMsigArrivedSpecLab("p2sh");
+    input(document.getElementById("msig-x-0"), decorated);
+    await deriveMsigArrivedSpec();
+    equal(firstMsigArrivedSpecAddress(), firstAddress, "the two paste orders derived different first receive addresses");
+  });
+
+  await test("multisig paste re-reads a BIP45 key after a Custom card selects BIP45", async () => {
+    const decorated = "[4ba43603/45h]xpub68Sk9CE4iDfkycqLqvfH9fYkidbuzPzwnasaazMtJQeR3iNVFFqgtaiECtKbs29FXzordUi1ANqogtZQ9WbgLjer3RuEAWpYjCkGyKdo7Ft/0/<0;1>/*";
+    await openMsigArrivedSpecLab("p2sh");
+    setMsigArrivedSpec("custom");
+    input(document.getElementById("msig-x-0"), decorated);
+    const row = document.querySelector("#msig-keys .msig-key-row");
+    equal(row.querySelector("[data-msig-spec]").value, "bip45", "the BIP45 origin did not leave Custom for BIP45");
+    equal(row.querySelector(".msig-full-path").value, "m/45'", "the Custom parse left a fixed step in the BIP45 path");
+    await until(() => !document.getElementById("msig-go").disabled, "Custom-card BIP45 paste derive button");
+  });
+
+  await test("multisig paste re-reads a tailed BIP48 key after the card spec changes", async () => {
+    const decorated = "[4ba43603/48h/0h/0h/2h]xpub6DknhdAsmeDQc7uaCcTBvPM5HJ2sN2gaBmNiJJtpczK3hMQWdKeodaBUSgi9qJrMKqPLqPuNFa7egPzCn8oJ7uU1zzhgAeHvzgYpxqchsQS/<0;1>/*";
+    await openMsigArrivedSpecLab("p2wsh");
+    setMsigArrivedSpec("custom");
+    input(document.getElementById("msig-x-0"), decorated);
+    await assertMsigArrivedSpecBip48Row();
+
+    // The reverse failing order is a BIP45 card receiving a non-BIP45 tail:
+    // its first parse throws before filling the origin fields.
+    await openMsigArrivedSpecLab("p2sh");
+    equal(document.querySelector("#msig-keys [data-msig-spec]").value, "bip45", "the fresh P2SH card did not start on BIP45");
+    input(document.getElementById("msig-x-0"), decorated);
+    await assertMsigArrivedSpecBip48Row();
+  });
+
   await test("multisig Edit input restores the wallet's pasted keys and settings in the lab", async () => {
     // Fixed public test vector: seed 0x01…01 at m/48'/0'/0'/2'. Nothing secret.
     const decorated = "[932f8b09/48h/0h/0h/2h]xpub6ESghgmLD5FuqvXEbeiDS5WDT7nrbkcQHVGCcatqeMSqgeH7MjExsH6wnbgo5DU8bUUGGhQf9D8DwjHRBaGTq2VzbzHsQZMWPdcETmmbLAr/0/*";
