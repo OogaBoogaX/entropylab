@@ -2983,5 +2983,6 @@
   "A match checks the copy, not the backup plan": "Una coincidencia verifica la copia, no el plan de respaldo",
   "A clean result means the copy matches the seed you entered.": "Un resultado limpio significa que la copia coincide con la semilla que ingresaste.",
   "Store the copy as safely as the seed words.": "Almacena la copia tan segura como las palabras semilla.",
-  "This station": "Esta estación"
+  "This station": "Esta estación",
+  "A BIP45 key's trailing path has an empty step (//). Remove the extra slash.": "La ruta final de una clave BIP45 tiene un paso vacío (//). Elimina la barra extra."
 }
