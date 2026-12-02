@@ -1202,7 +1202,6 @@
   "A BIP-85 child is fixed by its parent and index. Copy the match instead of changing the child.": "Ein BIP-85-Kind wird durch seinen Elternteil und seinen Index festgelegt. Kopieren Sie den Treffer, anstatt das Kind zu ändern.",
   "Key {key} is no longer in Key Station, so there is nothing to update.": "Schlüssel {key} ist nicht mehr in der Schlüsselstation, daher gibt es nichts zu aktualisieren.",
   "(none recorded)": "(keine Aufzeichnung)",
-  "Deriving the updated key failed.": "Das Ableiten des aktualisierten Schlüssels ist fehlgeschlagen.",
   "Saved to key {key}: account {n} is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it.": "Gespeichert auf Schlüssel {key}: Konto {n} ist jetzt auf dem Schlüssel — sein Master-Fingerabdruck und LifeHash haben sich von {from} zu {key} geändert. Öffnen Sie die Registerkarte „Schlüssel“, um ihn zu überprüfen und zu exportieren.",
   "Saved to key {key}: account {n} is now on the key. Open the Keys tab to review and export it.": "Gespeichert auf Schlüssel {key}: Konto {n} ist jetzt auf dem Schlüssel. Öffnen Sie die Registerkarte „Schlüssel“, um es zu überprüfen und zu exportieren.",
   "Saved to key {key}: the new passphrase is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it.": "Gespeichert auf Schlüssel {key}: Die neue Passphrase ist jetzt auf dem Schlüssel — sein Master-Fingerabdruck und LifeHash haben sich von {from} zu {key} geändert. Öffnen Sie die Registerkarte „Schlüssel“, um sie zu überprüfen und zu exportieren.",
@@ -2984,5 +2983,16 @@
   "A clean result means the copy matches the seed you entered.": "Ein sauberes Ergebnis bedeutet, dass die Kopie mit dem von Ihnen eingegebenen Seed übereinstimmt.",
   "Store the copy as safely as the seed words.": "Bewahren Sie die Kopie genauso sicher auf wie die Seed-Wörter.",
   "This station": "Diese Station",
-  "A BIP45 key's trailing path has an empty step (//). Remove the extra slash.": "Der nachfolgende Pfad eines BIP45-Schlüssels hat einen leeren Schritt (//). Entfernen Sie den zusätzlichen Schrägstrich."
+  "A BIP45 key's trailing path has an empty step (//). Remove the extra slash.": "Der nachfolgende Pfad eines BIP45-Schlüssels hat einen leeren Schritt (//). Entfernen Sie den zusätzlichen Schrägstrich.",
+  "Copy QR image": "QR-Bild kopieren",
+  "Save PNG": "PNG speichern",
+  "The QR image could not be copied. Use Save PNG instead.": "Das QR-Bild konnte nicht kopiert werden. Verwenden Sie stattdessen PNG speichern.",
+  "The PNG could not be saved. You can still scan the QR on screen.": "Das PNG konnte nicht gespeichert werden. Sie können den QR-Code immer noch auf dem Bildschirm scannen.",
+  "A BIP-85 child can't be updated. Write down this match's account number before you send funds here.": "Ein BIP-85-Kind kann nicht aktualisiert werden. Notieren Sie die Kontonummer dieses Matches, bevor Sie hierher Gelder senden.",
+  "A BIP-85 child can't be updated. Write down this match's passphrase before you send funds here.": "Ein BIP-85-Kind kann nicht aktualisiert werden. Notieren Sie die Passphrase dieses Matches, bevor Sie hierher Gelder senden.",
+  "Not saved yet. Write down this match's account number and use Update key before you send funds here.": "Noch nicht gespeichert. Notieren Sie die Kontonummer dieses Matches und verwenden Sie Schlüssel aktualisieren, bevor Sie hierher Gelder senden.",
+  "Not saved yet. Write down this match's passphrase and use Update key before you send funds here.": "Noch nicht gespeichert. Notieren Sie die Passphrase dieses Matches und verwenden Sie Schlüssel aktualisieren, bevor Sie hierher Gelder senden.",
+  "Match {n}": "Match {n}",
+  "The update to key {key} did not finish, so the match was not saved. Select Update key again.": "Das Update für Schlüssel {key} wurde nicht abgeschlossen, daher wurde das Match nicht gespeichert. Wählen Sie erneut Schlüssel aktualisieren.",
+  "Address {n}": "Adresse {n}"
 }
