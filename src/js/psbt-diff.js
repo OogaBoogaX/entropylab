@@ -116,11 +116,11 @@ export const comparePsbtDocs = (before, after) => {
   compareIndexed(changes, leftTx.inputs, rightTx.inputs, "input", ["txid", "vout", "scriptSig", "sequence"]);
   compareIndexed(changes, leftTx.outputs, rightTx.outputs, "output", ["value", "scriptPubKey"]);
   const globalPairs = (doc) => (doc.globals || []).filter((pair) => pair.key !== UNSIGNED_TX_GLOBAL_KEY);
-  changes.push(...compareMap(globalPairs(before), globalPairs(after), "global"));
+  for (const change of compareMap(globalPairs(before), globalPairs(after), "global")) changes.push(change);
   const inputCount = Math.max((before.inputs || []).length, (after.inputs || []).length);
-  for (let index = 0; index < inputCount; index++) changes.push(...compareMap(before.inputs?.[index], after.inputs?.[index], "input-map", index));
+  for (let index = 0; index < inputCount; index++) for (const change of compareMap(before.inputs?.[index], after.inputs?.[index], "input-map", index)) changes.push(change);
   const outputCount = Math.max((before.outputs || []).length, (after.outputs || []).length);
-  for (let index = 0; index < outputCount; index++) changes.push(...compareMap(before.outputs?.[index], after.outputs?.[index], "output-map", index));
+  for (let index = 0; index < outputCount; index++) for (const change of compareMap(before.outputs?.[index], after.outputs?.[index], "output-map", index)) changes.push(change);
   const transactionChanges = changes.filter((change) => change.category === "transaction");
   const signingChanges = changes.filter((change) => change.category === "signing");
   const metadataChanges = changes.filter((change) => change.category === "metadata");

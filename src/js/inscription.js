@@ -39,6 +39,17 @@ const concatBytes = (...parts) => {
   }
   return out;
 };
+// The array form: a witness can carry an unbounded number of body chunks, so
+// they are never spread into one call's argument list.
+const concatBytesList = (parts) => {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+};
 const utf8Decode = (bytes) => {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -156,7 +167,7 @@ function fieldsFromPayload(payload) {
     if (n % 2 === 0 && !(n in KNOWN_TAGS)) unrecognizedEven = true;
   }
   const incomplete = fields.some((field) => field.incomplete);
-  const body = bodyChunks.length ? concatBytes(...bodyChunks) : new Uint8Array();
+  const body = bodyChunks.length ? concatBytesList(bodyChunks) : new Uint8Array();
   return {
     contentType: contentType ? utf8Decode(contentType) || bytesToHex(contentType) : null,
     contentEncoding: encoding ? utf8Decode(encoding) || bytesToHex(encoding) : null,

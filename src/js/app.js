@@ -4197,12 +4197,31 @@ function hodlSyncDiceHighlight(input) {
   highlight.scrollTop = input.scrollTop;
   highlight.scrollLeft = input.scrollLeft;
 }
+const hodlHighlightMaxRanges = 1000;
+function hodlMergeHighlightRanges(ranges) {
+  if (ranges.length <= hodlHighlightMaxRanges) return ranges.map(range => [...range]);
+  let merged = [];
+  for (const [start, end, className] of ranges) {
+    let previous = merged[merged.length - 1];
+    if (previous && start <= previous[1] && previous[2] === className) previous[1] = Math.max(previous[1], end);
+    else merged.push([start, end, className]);
+  }
+  if (merged.length > hodlHighlightMaxRanges) {
+    let firstDropped = merged[hodlHighlightMaxRanges - 1],
+      end = firstDropped[1];
+    for (let index = hodlHighlightMaxRanges; index < merged.length; index++) end = Math.max(end, merged[index][1]);
+    merged.length = hodlHighlightMaxRanges - 1;
+    merged.push([firstDropped[0], end, firstDropped[2]]);
+  }
+  return merged;
+}
 function hodlRenderInputHighlight(input, ranges = []) {
   let highlight = input.closest(".dice-input-shell")?.querySelector(".dice-input-highlight");
   if (!highlight) return;
   let fragment = document.createDocumentFragment(),
     cursor = 0,
     normalized = ranges.map(range => [Math.max(0, Number(range[0]) || 0), Math.min(input.value.length, Number(range[1]) || 0), range[2] || "dice-roll-invalid"]).filter(([start, end]) => end > start).sort((a, b) => a[0] - b[0]);
+  normalized = hodlMergeHighlightRanges(normalized);
   normalized.forEach(([rangeStart, rangeEnd, className]) => {
     let start = Math.max(cursor, rangeStart),
       end = Math.max(start, rangeEnd);
@@ -7835,7 +7854,8 @@ function hodlPrivateKeyInputAnalysis(value, kind, network, trimBrainWallet = hod
   }
   if (selected === "hex-key") {
     let prefixed = entries[0]?.character === "0" && /^x$/i.test(entries[1]?.character || ""), characters = entries.slice(prefixed ? 2 : 0), valid = characters.filter((entry) => /^[0-9a-fA-F]$/.test(entry.character)), invalid2 = characters.filter((entry) => !/^[0-9a-fA-F]$/.test(entry.character)), excess2 = valid.slice(64);
-    invalidRanges.push(...invalid2.map((entry) => [entry.start, entry.end]), ...excess2.map((entry) => [entry.start, entry.end]));
+    for (const entry of invalid2) invalidRanges.push([entry.start, entry.end]);
+    for (const entry of excess2) invalidRanges.push([entry.start, entry.end]);
     let count2 = valid.length, remaining = Math.max(0, 64 - count2);
     if (invalid2.length) errors.push(invalidError(invalid2.length, hodlTText("use only 0–9 and a–f")));
     if (excess2.length) errors.push(extraError(excess2.length));
@@ -7853,7 +7873,8 @@ function hodlPrivateKeyInputAnalysis(value, kind, network, trimBrainWallet = hod
     let alphabet = /^[1-9A-HJ-NP-Za-km-z]$/, prefixes = network === "testnet" ? ["9", "c"] : ["5", "K", "L"], invalid2 = entries.filter((entry) => !alphabet.test(entry.character));
     if (first && !prefixes.includes(first.character) && !invalid2.includes(first)) invalid2.push(first);
     let required2 = first && ["5", "9"].includes(first.character) ? 51 : first && ["K", "L", "c"].includes(first.character) ? 52 : null, count2 = entries.length, excess2 = required2 ? entries.slice(required2) : [];
-    invalidRanges.push(...invalid2.map((entry) => [entry.start, entry.end]), ...excess2.map((entry) => [entry.start, entry.end]));
+    for (const entry of invalid2) invalidRanges.push([entry.start, entry.end]);
+    for (const entry of excess2) invalidRanges.push([entry.start, entry.end]);
     if (invalid2.length) errors.push(invalidError(invalid2.length, hodlTText("use {network} Base58 WIF characters", { network })));
     if (excess2.length) errors.push(extraError(excess2.length));
     // Until the first character settles the length, the prefix is the next
@@ -7874,7 +7895,8 @@ function hodlPrivateKeyInputAnalysis(value, kind, network, trimBrainWallet = hod
     return result(counted(required2 ? count2 > required2 ? hodlTText("{count} WIF characters entered · {required} required", { count: hodlMetaToken, required: required2 }) : hodlTText("{count} of {required} WIF characters entered", { count: hodlMetaToken, required: required2 }) : hodlTText("{count} of 51 or 52 WIF characters entered", { count: hodlMetaToken }), count2, required2), { count: count2, required: required2, remaining: required2 ? Math.max(0, required2 - count2) : null });
   }
   let invalid = entries.filter((entry, index) => index === 0 ? entry.character !== "S" : !/^[1-9A-HJ-NP-Za-km-z]$/.test(entry.character)), count = entries.length, required = count <= 22 ? 22 : count <= 26 ? 26 : 30, excess = entries.slice(30);
-  invalidRanges.push(...invalid.map((entry) => [entry.start, entry.end]), ...excess.map((entry) => [entry.start, entry.end]));
+  for (const entry of invalid) invalidRanges.push([entry.start, entry.end]);
+  for (const entry of excess) invalidRanges.push([entry.start, entry.end]);
   if (invalid.length) errors.push(invalidError(invalid.length, hodlTText("use S followed by Bitcoin Base58 characters")));
   if (excess.length) errors.push(extraError(excess.length));
   if (!count) next = hodlTText("Start with S");
@@ -12946,7 +12968,7 @@ function hodlFinalSigs(entries, witnessUtxo, tx, index, signatureChecks) {
   for (let entry of hodlFind(entries, 7)) {
     if (entry.keydata.length) { malformed = true; continue; }
     try {
-      items.push(...hodlScriptPushes(entry.val));
+      for (const item of hodlScriptPushes(entry.val)) items.push(item);
     } catch {
       malformed = true;
     }
@@ -12961,7 +12983,7 @@ function hodlFinalSigs(entries, witnessUtxo, tx, index, signatureChecks) {
     try {
       let stack = hodlWitnessStackItems(entry.val);
       if (!witnessUtxo && hodlTapWitnessShape(stack)) continue;
-      items.push(...stack);
+      for (const item of stack) items.push(item);
     } catch {
       malformed = true;
     }
