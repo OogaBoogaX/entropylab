@@ -262,6 +262,54 @@ test("a clear the browser refuses reports false", async () => {
   assert.equal(await runWith(page, () => module.clearClipboard()), false);
 });
 
+test("End session waits for a pending native text write before clearing", async () => {
+  const module = await freshClipboard("pending-text");
+  let release, contents = "unrelated";
+  const gate = new Promise((resolve) => { release = resolve; });
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    if (text === "") {
+      contents = "";
+      return Promise.resolve();
+    }
+    return gate.then(() => { contents = text; });
+  } } });
+  await runWith(page, async () => {
+    const copying = module.copyText(PHRASE);
+    const clearing = module.clearClipboard();
+    release();
+    assert.equal(await copying, true);
+    assert.equal(await clearing, true);
+    assert.equal(contents, "");
+  });
+});
+
+test("End session waits for a pending image write before clearing", async () => {
+  const module = await freshClipboard("pending-image");
+  let release, contents = "unrelated";
+  const gate = new Promise((resolve) => { release = resolve; });
+  const page = fakePage({ clipboard: {
+    write: () => gate.then(() => { contents = "image"; }),
+    writeText: async (text) => { contents = text; },
+  } });
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "ClipboardItem");
+  Object.defineProperty(globalThis, "ClipboardItem", { configurable: true, value: class {
+    static supports(type) { return type === "image/png"; }
+  } });
+  try {
+    await runWith(page, async () => {
+      const copying = module.copyImage({ marker: "PNG bytes" });
+      const clearing = module.clearClipboard();
+      release();
+      await copying;
+      assert.equal(await clearing, true);
+      assert.equal(contents, "");
+    });
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "ClipboardItem", saved);
+    else delete globalThis.ClipboardItem;
+  }
+});
+
 // A boxed copy control, as the confirmation sees it.
 const iconButton = () => {
   const attributes = {};

@@ -43,6 +43,17 @@ const fallbackCopy = (text, host) => {
 // clipboard the page might have written.
 let wroteClipboard = false;
 
+// A native write cannot be retracted once submitted. Track it so End session
+// waits for its outcome; only a fulfilled write marks the clipboard as ours.
+const pendingWrites = new Set();
+const trackWrite = (write) => {
+  const pending = Promise.resolve(write).then(() => {
+    wroteClipboard = true;
+  }).finally(() => pendingWrites.delete(pending));
+  pendingWrites.add(pending);
+  return pending;
+};
+
 export const copyText = async (text, { host = document.body, isCurrent = () => true } = {}) => {
   if (!text || !isCurrent()) return false;
   // Copying something else ends what is on EntropyLab's clipboard, but only
@@ -55,8 +66,7 @@ export const copyText = async (text, { host = document.body, isCurrent = () => t
   const writeText = navigator.clipboard?.writeText;
   if (typeof writeText === "function") {
     try {
-      await writeText.call(navigator.clipboard, text);
-      wroteClipboard = true;
+      await trackWrite(writeText.call(navigator.clipboard, text));
       endAppClipboard();
       return true;
     } catch {}
@@ -89,8 +99,7 @@ export const canCopyImage = () => {
 export const copyImage = async (blob) => {
   if (!canCopyImage()) throw new Error("CLIPBOARD_IMAGE_UNSUPPORTED");
   const generation = appClipboardGeneration();
-  await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-  wroteClipboard = true;
+  await trackWrite(navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]));
   if (appClipboardHas() && appClipboardGeneration() === generation) appClipboardClear();
 };
 
@@ -101,6 +110,9 @@ export const copyImage = async (blob) => {
 // the clipboard was cleared, false when there was nothing of ours on it or
 // the browser refused.
 export const clearClipboard = async ({ host = document.body } = {}) => {
+  // A write submitted before End session can still land after an early clear.
+  // Wait for every such write before deciding whether the clipboard is ours.
+  while (pendingWrites.size) await Promise.allSettled([...pendingWrites]);
   if (!wroteClipboard) return false;
   const writeText = navigator.clipboard?.writeText;
   let cleared = false;

@@ -847,6 +847,7 @@
     equal(document.getElementById("key-summary-fingerprint").textContent, activeFingerprint, "the active key changed");
     equal(derivedFirstAddress(), originalFirstAddress, "the active key's first address changed");
     const tab = [...document.querySelectorAll("#key-tabs .key-tab")].find((candidate) => candidate.textContent.includes(activeFingerprint));
+
     tab.click();
     await until(() => !document.getElementById("delete-key").disabled, "Delete current key to enable");
     document.getElementById("delete-key").click();
@@ -855,9 +856,9 @@
   });
 
   if (guidePreview) await test("raw transaction output QRs carry the complete output addresses", async () => {
-    // BIP-143's native-P2WPKH example unsigned transaction. Its two output
-    // addresses are read back through the rows' copy controls, never through
-    // their potentially shortened visible text.
+    // BIP-143's native-P2WPKH example unsigned transaction. The expected
+    // addresses are independent base58check encodings of its output scripts;
+    // the page's copy controls are checked against them, not used as expectations.
     const raw = "0100000002fff7f7881a8099afa6940d42d1e7f6362bec38171ea3edf433541db4e4ad969f0000000000eeffffffef51e1b804cc89d182d279655c3aa89e815b1b309fe287d9b2b55d57b90ec68a0100000000ffffffff02202cb206000000001976a9148280b37df378db99f66f85c95a783a76ac7a6d5988ac9093510d000000001976a9143bde42dbee7e4dbe6a21b2d50ce2f0167faa815988ac11000000";
     document.querySelector('#workspace [data-workspace="psbt"]').click();
     document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
@@ -868,16 +869,19 @@
     await until(() => document.querySelector("#psbt-out [data-address-qr]") || document.getElementById("psbt-error").textContent, "raw transaction report");
     equal(document.getElementById("psbt-error").textContent, "", "the BIP-143 raw transaction was rejected");
 
+    const currentNetwork = document.getElementById("network-picker")?.dataset.network || "mainnet";
+    const expectedAddresses = currentNetwork === "mainnet"
+      ? ["1Cu32FVupVCgHkMMRJdYJugxwo2Aprgk7H", "16TZ8J6Q5iZKBWizWzFAYnrsaox5Z5aBRV"]
+      : ["msQzKJatdWdw4rpy8sbv8puHoncseekYCf", "mkyWRMBNtjzZxdCcEZDYNi5CSoYnRaKACc"];
     const buttons = [...document.querySelectorAll('#psbt-out [data-address-qr-kind="address"]')];
     equal(buttons.length, 2, "each raw-transaction output needs an address QR");
-    const addresses = [];
-    for (const button of buttons) {
+    for (const [index, button] of buttons.entries()) {
       const copy = button.closest("p")?.querySelector("[data-public-copy]");
       assert(copy, "the output address copy control is missing");
       const address = await copiedBy(copy);
       assert(address, "the output copy control returned no address");
-      equal(button.dataset.addressQr, address, "the QR must carry the output's complete address");
-      addresses.push(address);
+      equal(address, expectedAddresses[index], "the copy control must carry the complete BIP-143 output address");
+      equal(button.dataset.addressQr, expectedAddresses[index], "the QR must carry the complete BIP-143 output address");
     }
 
     assert(typeof globalThis.__entropyLabQrDecode === "function", "the preview QR decoder bridge is missing");
@@ -901,7 +905,7 @@
       context.imageSmoothingEnabled = false;
       context.drawImage(qrImage, 0, 0, 512, 512);
       const rgba = context.getImageData(0, 0, 512, 512).data;
-      equal(await globalThis.__entropyLabQrDecode(rgba, 512, 512), addresses[index], "the decoded QR payload must equal the output address");
+      equal(await globalThis.__entropyLabQrDecode(rgba, 512, 512), expectedAddresses[index], "the decoded QR payload must equal the BIP-143 output address");
       document.getElementById("addr-qr-close").click();
       await until(() => document.getElementById("addr-qr-overlay").hidden, "the output QR dialog to close");
     }

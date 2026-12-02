@@ -130,6 +130,7 @@ export const initAddressQr = (renderQr, icons = {}, { frames = null, imageAction
   text.title = copyLabel;
   image.title = copyLabel;
   let payload = "", // the full value; the line above may show it shortened
+    noteText = "", // the dialog's own note, retained when an export failure is added
     frameTimer = 0, // cycling a UR sequence, when the payload needs one
     copiedTimer = 0;
 
@@ -216,10 +217,16 @@ export const initAddressQr = (renderQr, icons = {}, { frames = null, imageAction
     });
   };
   const imageActionFailed = (value) => {
-    if (!overlay.hidden && payload === value) note.textContent = t("The QR image could not be copied. Use Save PNG instead.");
+    if (overlay.hidden || payload !== value) return;
+    const failure = t("The QR image could not be copied. Use Save PNG instead.");
+    note.setAttribute("data-address-qr-failure", "copy");
+    note.textContent = noteText ? `${noteText} ${failure}` : failure;
   };
   const saveActionFailed = (value) => {
-    if (!overlay.hidden && payload === value) note.textContent = t("The PNG could not be saved. You can still scan the QR on screen.");
+    if (overlay.hidden || payload !== value) return;
+    const failure = t("The PNG could not be saved. You can still scan the QR on screen.");
+    note.setAttribute("data-address-qr-failure", "save");
+    note.textContent = noteText ? `${noteText} ${failure}` : failure;
   };
   const copyImage = async () => {
     const value = payload;
@@ -264,6 +271,8 @@ export const initAddressQr = (renderQr, icons = {}, { frames = null, imageAction
     clearInterval(frameTimer);
     frameTimer = 0;
     note.textContent = "";
+    noteText = "";
+    note.removeAttribute("data-address-qr-failure");
     resetImageActions();
     // The payload can be an edited PSBT: no textual copy stays either.
     title.textContent = "";
@@ -279,6 +288,8 @@ export const initAddressQr = (renderQr, icons = {}, { frames = null, imageAction
     clearInterval(frameTimer);
     frameTimer = 0;
     note.textContent = "";
+    noteText = "";
+    note.removeAttribute("data-address-qr-failure");
     resetImageActions();
     title.textContent = "";
     text.textContent = "";
@@ -298,6 +309,8 @@ export const initAddressQr = (renderQr, icons = {}, { frames = null, imageAction
     if (!value) return;
     clearInterval(frameTimer);
     frameTimer = 0;
+    noteText = target.dataset.addressQrNote || "";
+    note.removeAttribute("data-address-qr-failure");
     title.textContent = target.dataset.addressQrLabel || value;
     payload = value;
     text.textContent = value.length > DISPLAY_LIMIT ? shortenMiddle(value) : value;
@@ -326,7 +339,7 @@ export const initAddressQr = (renderQr, icons = {}, { frames = null, imageAction
       draw();
       frameTimer = setInterval(draw, 600);
     } else {
-      note.textContent = target.dataset.addressQrNote || "";
+      note.textContent = noteText;
       try {
         image.innerHTML = renderQr(value);
       } catch {

@@ -1823,7 +1823,7 @@ test("saving a vanity passphrase match to its key zeroes the wallet the key had"
   });
   const page = { "calc-card": { hidden: false }, "vanity-error": { textContent: "" } }, byId = context.document.getElementById;
   context.document.getElementById = (id) => page[id] ?? byId(id);
-  for (const name of ["hodlVanityApplyMatch", "hodlFillLabFromKey"]) vm.runInContext(functionSource(name), context);
+  for (const name of ["hodlVanityApplyMatch", "hodlVanityMarkSaved", "hodlFillLabFromKey"]) vm.runInContext(functionSource(name), context);
   setIdentity("after-vanity");
   let settled = false;
   const applied = context.hodlVanityApplyMatch(0).finally(() => { settled = true; });

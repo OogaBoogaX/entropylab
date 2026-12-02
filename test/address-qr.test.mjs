@@ -12,8 +12,24 @@ import { MiniDocument, MiniElement } from "./mini-dom.mjs";
 import { psbtDiffHtml } from "../src/js/psbt-editor.js";
 import { hodlInitLn, hodlLnSetWorkerFactory } from "../src/js/lightning.js";
 import { mountSeedQrCheck } from "../src/js/seedqr-check.js";
+import { loadAppFunctions } from "./app-slice-harness.mjs";
 
 const ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+
+test("vanity saved labels move to the last applied match", async () => {
+  const { hodlVanityMarkSaved } = await loadAppFunctions(["hodlVanityMarkSaved"]);
+  const a = { savedTo: "" }, b = { savedTo: "" };
+  hodlVanityMarkSaved([a, b], a, "Key A");
+  hodlVanityMarkSaved([a, b], b, "Key B");
+  assert.equal(a.savedTo, "", "applying B must clear A's saved label");
+  assert.equal(b.savedTo, "Key B");
+  hodlVanityMarkSaved([a, b], a, "Key A");
+  assert.equal(a.savedTo, "Key A");
+  assert.equal(b.savedTo, "", "reapplying A must clear B's saved label");
+  const only = { savedTo: "" };
+  hodlVanityMarkSaved([only], only, "Only key");
+  assert.equal(only.savedTo, "Only key");
+});
 
 test("an empty address renders no button", () => {
   assert.equal(addressQrButtonHtml(""), "");
@@ -273,7 +289,7 @@ test("image actions stay hidden without an explicit static address kind", () => 
   }
 }, { imageActions: true, imageClipboard: true }));
 
-const withPngHarness = async (run, { pngBlob = { marker: "PNG bytes" } } = {}) => {
+const withPngHarness = async (run, { pngBlob = { marker: "PNG bytes" }, imageClipboard = false } = {}) => {
   const saved = Object.fromEntries(["Image", "URL"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   const clicks = [], revoked = [];
   class FakeImage {
@@ -302,7 +318,7 @@ const withPngHarness = async (run, { pngBlob = { marker: "PNG bytes" } } = {}) =
         return element;
       };
       await run({ document, open, click, clicks, revoked });
-    }, { imageActions: true });
+    }, { imageActions: true, imageClipboard });
   } finally {
     for (const [key, descriptor] of Object.entries(saved)) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
@@ -331,11 +347,34 @@ test("Save PNG revokes its object URL after the download click task", () => with
 
 test("a failed Save PNG shows the save-failure note", () => withPngHarness(async ({ document, open, click, clicks, revoked }) => {
   await open(ADDRESS, "", { kind: "address" });
+  const note = document.getElementById("addr-qr-note");
+  assert.equal(note.textContent, "");
   await click(document.getElementById("addr-qr-save"));
-  assert.equal(document.getElementById("addr-qr-note").textContent, "The PNG could not be saved. You can still scan the QR on screen.");
+  assert.equal(note.getAttribute("data-address-qr-failure"), "save");
+  assert.notEqual(note.textContent, "", "the failure did not change the note");
   assert.deepEqual(clicks, []);
   assert.deepEqual(revoked, []);
 }, { pngBlob: null }));
+
+test("a failed Save PNG keeps an unsaved match's warning", () => withPngHarness(async ({ document, open, click }) => {
+  const warning = "Write down this match before funding its address.";
+  await open(ADDRESS, "", { kind: "address", note: warning });
+  const note = document.getElementById("addr-qr-note");
+  await click(document.getElementById("addr-qr-save"));
+  assert.ok(note.textContent.startsWith(warning), "the save failure replaced the unsaved-match warning");
+  assert.ok(note.textContent.length > warning.length, "the save failure was not added to the warning");
+  assert.equal(note.getAttribute("data-address-qr-failure"), "save");
+}, { pngBlob: null }));
+
+test("a failed image copy keeps an unsaved match's warning", () => withPngHarness(async ({ document, open, click }) => {
+  const warning = "Write down this match before funding its address.";
+  await open(ADDRESS, "", { kind: "address", note: warning });
+  const note = document.getElementById("addr-qr-note");
+  await click(document.getElementById("addr-qr-copy-image"));
+  assert.ok(note.textContent.startsWith(warning), "the copy failure replaced the unsaved-match warning");
+  assert.ok(note.textContent.length > warning.length, "the copy failure was not added to the warning");
+  assert.equal(note.getAttribute("data-address-qr-failure"), "copy");
+}, { pngBlob: null, imageClipboard: true }));
 
 test("preview exports share one row and Close sits alone in the following row", () => withOverlay(async ({ document, open }) => {
   await open(ADDRESS, "", { kind: "address" });

@@ -23704,6 +23704,13 @@ function hodlVanityMatchAddress(match, run, state) {
 // Edit input → Derive path the Keys tab uses by hand. The key keeps its tab
 // (id, colour, custom name) even when a new passphrase gives it a new
 // fingerprint; the lab tab gets back whatever the user had in it.
+function hodlVanityMarkSaved(matches, match, label) {
+  for (const other of matches) {
+    if (other !== match) other.savedTo = "";
+  }
+  match.savedTo = label;
+}
+
 async function hodlVanityApplyMatch(index) {
   let match = hodlVanityMatches[index], run = hodlVanityRun;
   hodlSetVanityError(null);
@@ -23784,7 +23791,9 @@ async function hodlVanityApplyMatch(index) {
     let active = hodlKeys[hodlActiveKey];
     if (!active || active.isLab || !active.result) throw active?.error ? new Error(active.error) : hodlError("Deriving the updated key failed.");
     let updated = hodlKeys[hodlActiveKey];
-    match.savedTo = hodlVanityKeyLabel(updated);
+    // The key can hold only one of these matches. Any match applied earlier
+    // is unsaved again, so its Update key button and QR warning come back.
+    hodlVanityMarkSaved(hodlVanityMatches, match, hodlVanityKeyLabel(updated));
     // The key now carries the identity this run just wrote; later matches
     // from the same run are still checked against it (audit B5).
     run.sourceFingerprint = updated.result?.masterFingerprint || run.sourceFingerprint;
