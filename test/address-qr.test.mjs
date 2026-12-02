@@ -167,7 +167,7 @@ test("a cancelled vanity update cannot mark its match saved on the active key", 
     hodlPaintPsbtSession: noop,
     hodlSyncPsbtControls: noop,
     hodlVanitySetStatus: noop,
-    hodlNote: (text) => text,
+    hodlNote: (text, values) => ({ note: true, values }),
     hodlDisposeDroppedWallets: noop,
     hodlVanityMatches: matches,
     hodlVanityRun: run,
@@ -188,7 +188,9 @@ test("a cancelled vanity update cannot mark its match saved on the active key", 
     await slice.hodlVanityApplyMatch(0);
     assert.equal(match.savedTo, "", "a cancelled update must leave the match unsaved");
     assert.equal(run.sourceFingerprint, "fp-a", "a cancelled update moved the run's fingerprint anchor");
-    assert.ok(errors.at(-1)?.includes("did not finish"), "the cancelled update was not reported");
+    const reported = errors.filter(Boolean);
+    assert.equal(reported.length, 1, "the cancelled update was not reported exactly once");
+    assert.equal(reported[0]?.values?.key, run.sourceLabel, "the cancelled update reported the wrong key");
   } finally {
     if (saved) Object.defineProperty(globalThis, "document", saved);
     else delete globalThis.document;
