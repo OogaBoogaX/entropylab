@@ -1205,7 +1205,6 @@
   "A BIP-85 child is fixed by its parent and index. Copy the match instead of changing the child.": "Un enfant BIP-85 est fixé par son parent et son index. Copiez la correspondance au lieu de modifier l'enfant.",
   "Key {key} is no longer in Key Station, so there is nothing to update.": "La clé {key} n'est plus dans la station de clés, il n'y a donc rien à mettre à jour.",
   "(none recorded)": "(aucun enregistré)",
-  "Deriving the updated key failed.": "La dérivation de la clé mise à jour a échoué.",
   "Saved to key {key}: account {n} is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it.": "Enregistré dans la clé {key} : le compte {n} est maintenant sur la clé — son empreinte maître et son LifeHash ont changé de {from} à {key}. Ouvrez l'onglet Clés pour l'examiner et l'exporter.",
   "Saved to key {key}: account {n} is now on the key. Open the Keys tab to review and export it.": "Enregistré dans la clé {key} : le compte {n} est maintenant sur la clé. Ouvrez l'onglet Clés pour l'examiner et l'exporter.",
   "Saved to key {key}: the new passphrase is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it.": "Enregistré dans la clé {key} : la nouvelle phrase de passe est maintenant sur la clé — son empreinte maître et son LifeHash ont changé de {from} à {key}. Ouvrez l'onglet Clés pour l'examiner et l'exporter.",
@@ -2984,5 +2983,16 @@
   "This station": "Cette station",
   "Derive a Lightning node's key and on-chain addresses from a Core Lightning hsm_secret or an LND or ldk-node seed phrase; these can spend the node's funds.": "Dérivez la clé et les adresses on-chain d'un nœud Lightning à partir d'un hsm_secret de Core Lightning ou d'une phrase secrète LND ou ldk-node ; celles-ci peuvent dépenser les fonds du nœud.",
   "A randomness check finds only obvious flaws": "Une vérification de la randomisation ne trouve que des défauts évidents",
-  "A BIP45 key's trailing path has an empty step (//). Remove the extra slash.": "Le chemin final d'une clé BIP45 a une étape vide (//). Supprimez la barre oblique supplémentaire."
+  "A BIP45 key's trailing path has an empty step (//). Remove the extra slash.": "Le chemin final d'une clé BIP45 a une étape vide (//). Supprimez la barre oblique supplémentaire.",
+  "Copy QR image": "Copier l'image QR",
+  "Save PNG": "Enregistrer PNG",
+  "The QR image could not be copied. Use Save PNG instead.": "L'image QR n'a pas pu être copiée. Utilisez Enregistrer PNG à la place.",
+  "The PNG could not be saved. You can still scan the QR on screen.": "Le PNG n'a pas pu être enregistré. Vous pouvez toujours scanner le QR à l'écran.",
+  "A BIP-85 child can't be updated. Write down this match's account number before you send funds here.": "Un enfant BIP-85 ne peut pas être mis à jour. Notez le numéro de compte de cette correspondance avant d'envoyer des fonds ici.",
+  "A BIP-85 child can't be updated. Write down this match's passphrase before you send funds here.": "Un enfant BIP-85 ne peut pas être mis à jour. Notez la passphrase de cette correspondance avant d'envoyer des fonds ici.",
+  "Not saved yet. Write down this match's account number and use Update key before you send funds here.": "Pas encore enregistré. Notez le numéro de compte de cette correspondance et utilisez Mettre à jour la clé avant d'envoyer des fonds ici.",
+  "Not saved yet. Write down this match's passphrase and use Update key before you send funds here.": "Pas encore enregistré. Notez la passphrase de cette correspondance et utilisez Mettre à jour la clé avant d'envoyer des fonds ici.",
+  "Match {n}": "Correspondance {n}",
+  "The update to key {key} did not finish, so the match was not saved. Select Update key again.": "La mise à jour de la clé {key} n'a pas abouti, la correspondance n'a donc pas été enregistrée. Sélectionnez Mettre à jour la clé à nouveau.",
+  "Address {n}": "Adresse {n}"
 }
