@@ -34,9 +34,14 @@ function findSites(source, file, unreadable = []) {
       const spread = node.arguments.some((argument) => argument.type === "SpreadElement");
       // .apply is the other spread-into-call form guarded by this test.
       const apply = node.callee.type === "MemberExpression"
-        && !node.callee.computed
-        && node.callee.property.type === "Identifier"
-        && node.callee.property.name === "apply";
+        && (node.callee.computed
+          ? (node.callee.property.type === "Literal"
+            && node.callee.property.value === "apply")
+            || (node.callee.property.type === "TemplateLiteral"
+              && node.callee.property.expressions.length === 0
+              && node.callee.property.quasis[0].value.cooked === "apply")
+          : node.callee.property.type === "Identifier"
+            && node.callee.property.name === "apply");
       if (spread || apply) {
         // The old scanner reported a non-computed member on a returned callee
         // from the property onward; the allowlist pins that call text.
@@ -88,6 +93,8 @@ test("the scanner finds every spread-into-call shape and no non-site", () => {
     "class C { #items; m() { fn(...this.#items); } }",
     "out.push.apply(out, items)",
     "fn.apply(void 0, items)",
+    'fn["apply"](null, items)',
+    'fn[`apply`](null, items)',
     "Reflect.apply(fn, null, items)",
     "el.replaceChildren?.(...items)",
     "a?.b.push(...items)",
@@ -124,7 +131,11 @@ test("the scanner finds every spread-into-call shape and no non-site", () => {
     "`unsupported: sh(wsh(...))`",
   ];
   for (const line of sites) assert.equal(findSites(line, "sample.js").length, 1, line);
-  for (const line of nonSites) assert.deepEqual(findSites(line, "sample.js"), [], line);
+  for (const line of nonSites) {
+    const unreadable = [];
+    assert.deepEqual(findSites(line, "sample.js", unreadable), [], line);
+    assert.deepEqual(unreadable, [], line);
+  }
 });
 
 test("the AST distinguishes call spreads from other spread syntax", () => {
