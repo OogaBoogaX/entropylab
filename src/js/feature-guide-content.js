@@ -15,7 +15,7 @@ export function featureGuideStations(hodlTText = (text) => text) {
     { id: "calc", label: hodlTText("Keys"), stations: [
       { name: hodlTText("Key Station"), lesson: "keys", line: hodlTText("Choose an input method for your recovery material.") },
     ] },
-    { id: "msig", label: hodlTText("Multi Signature"), stations: [
+    { id: "msig", label: hodlTText("MultiSig"), stations: [
       { name: hodlTText("MS Station"), lesson: "multisig", line: hodlTText("Share wallet control between independent keys.") },
     ] },
     { id: "psbt", label: hodlTText("Transactions"), stations: [
@@ -55,7 +55,7 @@ export function featureGuideStations(hodlTText = (text) => text) {
   ];
 }
 
-export function featureGuideLessons(hodlTText = (text) => text) {
+export function featureGuideLessons(hodlTText = (text, params) => text.replace(/\{(\w+)\}/g, (_, key) => params?.[key] ?? "")) {
   const glossary = {
     "basics-safety": [hodlTText("air gap"), hodlTText("A computer isolated from every network, including Wi-Fi, Bluetooth, and wired connections. The browser cannot prove this isolation.")],
     "basics-family": [hodlTText("seed phrase"), hodlTText("Recovery words that can rebuild a family of wallet keys.")],
@@ -74,8 +74,8 @@ export function featureGuideLessons(hodlTText = (text) => text) {
   };
   const topics = {
     "basics-ready": featureGuideStations(hodlTText).flatMap((tab) => [
-      tab.stations.length === 1 ? `${tab.label}: ${tab.stations[0].line}` : tab.label,
-      ...(tab.stations.length > 1 ? tab.stations.map((station) => `${station.name}: ${station.line}`) : []),
+      tab.stations.length === 1 ? hodlTText("{label}: {line}", { label: tab.label, line: tab.stations[0].line }) : tab.label,
+      ...(tab.stations.length > 1 ? tab.stations.map((station) => hodlTText("{label}: {line}", { label: station.name, line: station.line })) : []),
     ]),
   };
   const step = (id, title, body, check, limit, example = "", term = null) => ({ id, title, body, check, limit, example, term: term ?? glossary[id], diagramStage: stages[id], topics: topics[id] });

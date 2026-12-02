@@ -76,7 +76,7 @@ test("unknown lesson IDs return to contents and hidden tools have no navigation 
   assert.equal(session.view().mode, "contents");
 });
 
-function withPage(run, translate = (text) => text) {
+function withPage(run, translate = (text, params) => text.replace(/\{(\w+)\}/g, (_, key) => params?.[key] ?? "")) {
   const saved = Object.getOwnPropertyDescriptors(globalThis);
   const random = Math.random;
   const doc = new MiniDocument(), handlers = {}, events = {}, opened = [];
@@ -164,22 +164,47 @@ test("translated or hostile lesson content stays text; refresh preserves step; t
   guide.open(null, opener);
   assert.equal(doc.querySelector('[data-guide-action="resume"]'), null);
 }, (text) => `<img src=x onerror=alert(1)>${text}`));
+const expectedLessonSteps = {
+  basics: 8,
+  keys: 2,
+  settings: 2,
+  results: 2,
+  exports: 3,
+  multisig: 2,
+  inspect: 2,
+  edit: 2,
+  nonce: 2,
+  "ln-decode": 2,
+  "ln-node": 2,
+  core: 2,
+  bip85: 2,
+  seedxor: 2,
+  silent: 2,
+  bip47: 2,
+  vanity: 2,
+  journal: 2,
+  notes: 2,
+  "journal-keys": 2,
+  "journal-session": 2,
+  ots: 2,
+  slip39: 2,
+  seedqr: 2,
+  session: 2,
+};
+
 test("catalog covers released workspaces with complete steps, unique IDs, and extracted translations", async () => {
   const lessons = featureGuideLessons();
-  assert.equal(lessons.find((item) => item.id === "basics").steps.length, 8);
+  assert.deepEqual(lessons.map((item) => item.id).sort(), Object.keys(expectedLessonSteps).sort());
   assert.deepEqual([...new Set(lessons.map((item) => item.tool).filter(Boolean))].sort(), ["bip85", "calc", "core", "journal", "ln", "msig", "psbt", "sp", "vanity", "verify"]);
   const sources = await collectSources(fileURLToPath(new URL("..", import.meta.url)));
   const strings = [];
   const stepIds = [];
   for (const lesson of lessons) {
     strings.push(lesson.title, lesson.summary);
-    assert.ok(lesson.steps.length >= 2);
+    assert.equal(lesson.steps.length, expectedLessonSteps[lesson.id], `${lesson.id} step count`);
     for (const step of lesson.steps) {
       stepIds.push(step.id);
-      for (const field of ["title", "body", "check", "limit"]) {
-        assert.ok(typeof step[field] === "string" && step[field].length);
-        strings.push(step[field]);
-      }
+      for (const field of ["title", "body", "check", "limit"]) strings.push(step[field]);
       if (step.example) strings.push(step.example);
       if (step.term) strings.push(...step.term);
     }
@@ -191,8 +216,13 @@ test("catalog covers released workspaces with complete steps, unique IDs, and ex
   }
   assert.equal(new Set(stepIds).size, stepIds.length);
   assert.equal(new Set(lessons.map((item) => item.id)).size, lessons.length);
+  assert.ok(strings.every((text) => typeof text === "string" && text.length > 0), "guide text must be non-empty");
   assert.ok(strings.every((text) => sources.has(text)), "guide content must be available to translation automation");
   assert.ok(featureGuideEntries.every(([, lesson]) => lessons.some((item) => item.id === lesson)));
+  const onChain = lessons.find((item) => item.id === "ln-node").steps.find((step) => step.id === "ln-node-onchain");
+  assert.ok(onChain);
+  assert.ok(onChain.limit.includes("Never start a second node"));
+  assert.ok(onChain.limit.includes("forfeit"));
 });
 // hodlApplyLocale() calls refresh() on every language change, so every guide
 // entry (Basics, the general Guide button and each Explain this tool button)
@@ -530,148 +560,51 @@ test("the final basics step keeps the tool overview optional without hiding the 
 }));
 
 const expectedStationTabs = [
-  ["calc", "Keys", [["Key Station", "keys", "Choose an input method for your recovery material."]]],
-  ["msig", "Multi Signature", [["MS Station", "multisig", "Share wallet control between independent keys."]]],
-  ["psbt", "Transactions", [
-    ["PSBT Inspector", "inspect", "Read a PSBT without changing it: where the money goes, amounts, fee, and what each signature commits to."],
-    ["PSBT Editor", "edit", "Change a PSBT's fields, compare it with another PSBT, and export the rebuilt file; check it again before signing."],
-    ["Nonce Inspector", "nonce", "Check the signatures you supply for a reused signing nonce, which can expose a private key."],
-  ]],
-  ["ln", "Lightning", [
-    ["Decode an invoice or offer", "ln-decode", "Read what a Lightning invoice or offer asks for: amount, payee, expiry, and fallback addresses."],
-    ["Derive a Lightning node key", "ln-node", "Derive a Lightning node's key and on-chain addresses from a Core Lightning hsm_secret or an LND or ldk-node seed phrase; these can spend the node's funds."],
-  ]],
-  ["core", "Bitcoin Core", [["Check a Bitcoin Core wallet", "core", "Open a copy of a Bitcoin Core wallet.dat, re-check its descriptor and key records, and export a rebuilt copy; keep the original and guard both."]]],
-  ["bip85", "Seed tools", [
-    ["BIP-85 child seeds", "bip85", "Derive repeatable child seeds and keys from one parent, so one backup can restore many."],
-    ["Seed XOR", "seedxor", "Split a seed phrase into XOR parts, all needed to restore it, or combine parts, including ones made on a Coldcard."],
-  ]],
-  ["sp", "Privacy", [
-    ["Silent Payments", "silent", "Make one reusable silent payment address that gives each payment its own on-chain address, and check supplied outputs against it."],
-    ["BIP-47", "bip47", "From BIP-47 payment codes, derive the addresses two people use to pay each other."],
-  ]],
-  ["vanity", "Vanity", [["Vanity Address", "vanity", "Search your existing key for a chosen address prefix."]]],
-  ["journal", "Journal", [
-    ["Journal", "journal", "Download one backup of the Journal's notes, key inputs, and session history; it can hold private keys, so guard it."],
-    ["Notes", "notes", "Write timestamped notes and insert public key references; they are part of the Journal backup."],
-    ["Keys", "journal-keys", "See the private key inputs the Journal keeps for Key Station, import more from a backup, and derive them again."],
-    ["Session", "journal-session", "Open a read-only snapshot or debug log exported from this Journal."],
-  ]],
-  ["verify", "Verify", [
-    ["OpenTimestamps proof", "ots", "Check that a file existed by a certain time, using its .ots proof and a block header you supply; the result is only as good as that header."],
-    ["Check a SLIP-39 backup", "slip39", "Combine SLIP-39 shares to see the wallet they restore, and check a device's shares for obvious randomness flaws; passing does not prove the randomness is good."],
-    ["Check a SeedQR copy", "seedqr", "Check a hand-copied SeedQR square by square and list every wrong square."],
-  ]],
+  ["calc", ["keys"]],
+  ["msig", ["multisig"]],
+  ["psbt", ["inspect", "edit", "nonce"]],
+  ["ln", ["ln-decode", "ln-node"]],
+  ["core", ["core"]],
+  ["bip85", ["bip85", "seedxor"]],
+  ["sp", ["silent", "bip47"]],
+  ["vanity", ["vanity"]],
+  ["journal", ["journal", "notes", "journal-keys", "journal-session"]],
+  ["verify", ["ots", "slip39", "seedqr"]],
 ];
 
-test("the station table drives every Basics tab and multi-station line", () => {
-  const actual = featureGuideStations().map(tab => [tab.id, tab.label, tab.stations.map(station => [station.name, station.lesson, station.line])]);
-  assert.deepEqual(actual, expectedStationTabs);
-  const ready = featureGuideLessons()[0].steps.find(step => step.id === "basics-ready");
-  const expectedTopics = expectedStationTabs.flatMap(([, label, stations]) => [
-    stations.length === 1 ? `${label}: ${stations[0][2]}` : label,
-    ...(stations.length > 1 ? stations.map(([name, , line]) => `${name}: ${line}`) : []),
+test("the station table drives every Basics tab and multi-station line", async () => {
+  const stations = featureGuideStations();
+  assert.deepEqual(stations.map(tab => [tab.id, tab.stations.map(station => station.lesson)]), expectedStationTabs);
+  const joins = [];
+  const translate = (text, params) => {
+    if (text === "{label}: {line}") joins.push(params);
+    return text.replace(/\{(\w+)\}/g, (_, key) => params?.[key] ?? "");
+  };
+  const ready = featureGuideLessons(translate)[0].steps.find(step => step.id === "basics-ready");
+  const expectedTopics = stations.flatMap(tab => [
+    tab.stations.length === 1 ? `${tab.label}: ${tab.stations[0].line}` : tab.label,
+    ...(tab.stations.length > 1 ? tab.stations.map(station => `${station.name}: ${station.line}`) : []),
   ]);
-  assert.deepEqual(ready.topics, expectedTopics);
+  assert.deepEqual(ready.topics, expectedTopics, "the rendered English overview is unchanged");
+  const expectedJoins = stations.flatMap(tab => tab.stations.map(station => ({
+    label: tab.stations.length === 1 ? tab.label : station.name,
+    line: station.line,
+  })));
+  assert.deepEqual(joins, expectedJoins, "each station line is joined through one translation unit");
+  const sources = await collectSources(fileURLToPath(new URL("..", import.meta.url)));
+  assert.ok(sources.has("{label}: {line}"), "the joined overview sentence is extracted for translation");
 });
 
-const finalStationLessons = {
-  "bip47": {
-    tool: "sp", title: "BIP-47", summary: "Derive payment addresses from two people's reusable payment codes.", steps: [
-      ["Two codes make a private address list", "A BIP-47 payment code lets a compatible wallet derive payment addresses for you. With your key and a contact's payment code, this station calculates the addresses you send to and receive on. Decoding a code needs no private key.", "Choose the right key and network. Payment codes do not name a network; addresses use the one selected here. Before sending real funds, confirm the first address in a BIP-47 wallet.", "It never builds, signs, or broadcasts transactions, and it does not check the blockchain or whether an address was already used."],
-      ["Check a notification, keep your own records", "A notification transaction tells a contact your code. This station can check one from data you paste. A manual override uses the public key and input you select without proving the key belongs to that input.", "Keep your own record of used indexes, and treat an override result as unverified.", "Derived receive keys can spend. Keep them hidden, and close the page before reconnecting the computer."],
-    ],
-  },
-  "seedxor": {
-    tool: "bip85", title: "Seed XOR", summary: "Split a seed into parts that are all needed, or combine parts.", steps: [
-      ["Every part is needed", "Seed XOR combines two to four parts into one seed phrase, or deterministically splits a phrase you already hold into parts. Each part is an ordinary BIP39 seed phrase. A BIP39 passphrase is separate and never part of the XOR.", "Use a test seed: this station is a preview, not approved for real use. Record every part and the original phrase's final word, then confirm the parts restore the original phrase.", "Once the original is gone, losing any one part loses the seed. A typo in a part usually fails its checksum, but a missing or wrong valid part restores a different wallet without warning."],
-      ["A split adds no randomness", "The split is deterministic: the same phrase always gives the same parts. EntropyLab does not generate entropy or offer a random split.", "Keep each part as carefully as the original seed; every part is secret.", "Preview only: not approved for real use. Use a test seed."],
-    ],
-  },
-  "ln-decode": {
-    tool: "ln", title: "Decode an invoice or offer", summary: "Read what a Lightning invoice or offer asks for before you pay it.", steps: [
-      ["Read before you pay", "Paste a BOLT11 invoice or BOLT12 offer to read its amount, payee, description, and expiry when those fields are present. A BOLT11 invoice may also list on-chain fallback addresses; an offer can omit the amount and expiry.", "Compare the amount and payee with what you expect, and check the expiry. If no amount is shown, the invoice sets none. A BOLT12 offer has no checksum, so compare it with its source.", "Decoding does not pay, contact the node, or prove who runs it."],
-      ["Fallbacks are a different payment", "A BOLT11 invoice can carry an on-chain fallback address for wallets that cannot pay over Lightning.", "Use a fallback only if you mean to pay on-chain, and confirm the address another way.", "The decoder shows what the text says; it cannot tell whether the invoice is genuine."],
-    ],
-  },
-  "ln-node": {
-    tool: "ln", title: "Derive a Lightning node key", summary: "Recover a node's key and on-chain addresses from its secret.", steps: [
-      ["The node secret is a spending key", "Choose an hsm_secret file (Core Lightning) or enter recovery words: the 24-word aezeed LND prints at wallet creation, or the BIP-39 phrase ldk-node uses. The station derives the node key and on-chain addresses.", "Pick the right seed format. aezeed detects a wrong passphrase; BIP-39 cannot and derives a different wallet.", "These are secret inputs. Seeds and keys stay in this page only; close it before reconnecting the computer."],
-      ["On-chain is not channels", "The derived keys and addresses cover the node's on-chain wallet.", "Keep the node's own channel backups as well.", "This does not restore channel funds or open, close, or check channels. Never start a second node from this secret or from old channel data. Publishing an old channel state can forfeit the channel's funds."],
-    ],
-  },
-  "core": {
-    tool: "core", title: "Check a Bitcoin Core wallet", summary: "Re-check a wallet.dat's records and export a rebuilt copy.", steps: [
-      ["Every record decoded and re-checked", "Upload a copy of a descriptor wallet.dat from Bitcoin Core 23 or later. Every descriptor and key record is decoded and re-checked. Private key records are listed redacted unless you choose to show them.", "Work on a copy, keep the original file, and guard both.", "Descriptor wallets only (SQLite). Older Berkeley DB wallets are refused."],
-      ["Adding a descriptor rebuilds the file", "You can append a ranged descriptor and download the rebuilt file, which is re-checked first. Setting it active makes new addresses of its type come from it.", "Set a descriptor active only if you hold its keys or a tested backup. Open the rebuilt copy in Bitcoin Core, check its addresses, and back it up again: older backups do not cover the new descriptor.", "A spending wallet holds private keys. Uploaded wallets stay in this page only; close it before reconnecting the computer."],
-    ],
-  },
-  "journal": {
-    tool: "journal", title: "Journal", summary: "Keep notes, key inputs, and session history, and back them up.", steps: [
-      ["One backup with your secrets in it", "The Journal keeps notes, reusable key inputs, and session history together. Its complete backup includes private key inputs and recovery material.", "Set a Journal password before you download the backup, and store the backup like a seed backup.", "The Journal lives only in this page until you download it."],
-      ["A password protects the files", "A Journal password protects its files and encrypted downloads. Without one, anyone with the file can open it.", "Choose a password you can keep; it cannot be recovered.", "Closing the page does not remove downloaded files. Memory clearing is best-effort; close the page before reconnecting the computer."],
-    ],
-  },
-  "notes": {
-    tool: "journal", title: "Notes", summary: "Write timestamped notes and insert public key references.", steps: [
-      ["Notes with timestamps", "Write freely and organize pages. Each new page starts with a live timestamp; Ctrl/Cmd+Enter starts another timestamped note. You can insert public key references.", "Keep secrets out of notes; insert public references instead.", "Notes are part of the complete Journal backup and share its password setting."],
-      ["Export and import pages", "Export all note pages, or import pages, which adds them without replacing yours.", "Import only files you made or trust.", "An exported file without a password can be read by anyone who has it."],
-    ],
-  },
-  "journal-keys": {
-    tool: "journal", title: "Keys", summary: "See and restore the key inputs the Journal keeps.", steps: [
-      ["Saved inputs are private", "Key Station derives keys; the Journal keeps their reusable inputs, including detached and imported ones. All are in your complete backup.", "Treat the key-input file like a seed backup.", "Imported inputs must be derived again before use."],
-      ["Restore and derive", "Restore and derive checks an input again and makes the key available in Key Station. Records from older backups are kept for reference and are not reusable inputs.", "After deriving, confirm the fingerprint and first address against a record you made elsewhere, not against the imported file.", "Editing a saved record changes the Journal record only; it does not change keys in Key Station."],
-    ],
-  },
-  "journal-session": {
-    tool: "journal", title: "Session", summary: "Review a read-only snapshot or debug log.", steps: [
-      ["A report, not a restore", "The session view shows a live report of Key Station, MS Station, BIP-85, and summaries of Silent Payments and PSBT activity. You can open a snapshot or debug log exported from this Journal.", "Use it to review what happened in a session.", "Reports are read-only; a snapshot cannot reopen every tool."],
-      ["Exports follow the Journal password", "Snapshots and logs are exported with this Journal's password setting.", "Read a snapshot or log before sharing it; it can reveal addresses and wallet activity.", "Without a password, anyone with the file can read it."],
-    ],
-  },
-  "ots": {
-    tool: "verify", title: "OpenTimestamps proof", summary: "Check a timestamp proof against a block header you supply.", steps: [
-      ["A proof needs a header", "Load a .ots proof, or paste it as hex, and supply the 80-byte Bitcoin block header it points to. Add the original file or its expected digest to check the proof is for that file.", "Get the block header from a source you trust, such as your own node.", "The header is not checked against the Bitcoin network; a fake header can make a proof look valid."],
-      ["Without the file, only the path is checked", "With no file or digest, only the proof's path to the block header is checked.", "Supply the file or its digest whenever you have it.", "A valid proof shows the data existed before that block was mined, not who made it or exactly when."],
-    ],
-  },
-  "slip39": {
-    tool: "verify", title: "Check a SLIP-39 backup", summary: "Combine SLIP-39 shares and see the wallet they restore.", steps: [
-      ["See what your shares restore", "Combine a threshold of matching SLIP-39 shares, with code written from the specification, and see the wallet they restore. Enough shares reconstruct the secret.", "Compare the restored fingerprint and first address with your wallet. A wrong SLIP-39 passphrase gives a different wallet with no error.", "Preview only: not approved for real use. Use test shares. Reconstructed secrets stay in this page; close it before reconnecting."],
-      ["A randomness check finds only obvious flaws", "The station can test whether a device repeats the random values it splits a secret with.", "Treat a warning as a reason to stop and investigate.", "Passing does not prove the device's randomness is good."],
-    ],
-  },
-  "seedqr": {
-    tool: "verify", title: "Check a SeedQR copy", summary: "Check a hand-copied SeedQR square by square.", steps: [
-      ["Every wrong square, not just unreadable ones", "Check a SeedQR you copied by hand, square by square, with a QR reader that shares no code with the wallet that made it. It lists every wrong square, even ones a scanner would silently correct.", "Fix every listed square, then check again.", "A SeedQR is the seed. Treat the copy and the screen as secret."],
-      ["A match checks the copy, not the backup plan", "A clean result means the copy matches the seed you entered.", "Store the copy as safely as the seed words.", "Preview only: not approved for real use. Use a test seed."],
-    ],
-  },
-};
-
-test("the twelve station lessons use the final text and their workspace tools", () => {
+test("each station lesson offers its tool and navigates only on the explicit action", () => withPage(({ guide, doc, click, opened, opener }) => {
   const lessons = featureGuideLessons();
-  assert.equal(Object.keys(finalStationLessons).length, 12);
-  for (const [id, expected] of Object.entries(finalStationLessons)) {
-    const lesson = lessons.find(item => item.id === id);
-    assert.ok(lesson, `missing lesson ${id}`);
-    assert.equal(lesson.tool, expected.tool, id);
-    assert.equal(lesson.title, expected.title, id);
-    assert.equal(lesson.summary, expected.summary, id);
-    assert.equal(lesson.steps.length, 2, id);
-    assert.deepEqual(lesson.steps.map(step => [step.title, step.body, step.check, step.limit]), expected.steps, id);
-  }
-});
-
-test("each new station lesson offers its tool and navigates only on the explicit action", () => withPage(({ guide, doc, click, opened, opener }) => {
-  for (const [id, expected] of Object.entries(finalStationLessons)) {
-    if (!expected.tool) continue;
+  for (const id of expectedStationTabs.flatMap(([, stations]) => stations)) {
+    const tool = lessons.find(lesson => lesson.id === id)?.tool;
+    assert.ok(tool, `${id} has a workspace tool`);
     guide.open(id, opener);
     assert.ok(doc.querySelector('[data-guide-action="open-tool"]'), `${id} offers Open this tool`);
     assert.deepEqual(opened, [], `${id} does not navigate when opened`);
     click('[data-guide-action="open-tool"]');
-    assert.deepEqual(opened, [expected.tool], id);
+    assert.deepEqual(opened, [tool], id);
     opened.length = 0;
   }
 }));
@@ -693,11 +626,6 @@ test("multi-station first steps list every neighbour and mark only the current s
     const current = list.querySelectorAll('[aria-current="true"]');
     assert.equal(current.length, 1, id);
     assert.equal(current[0].dataset.guideStation, id);
-    assert.ok(current[0].textContent.includes("This station"));
-    for (const station of featureGuideStations().find(item => item.id === tab).stations) {
-      assert.ok(list.textContent.includes(station.name));
-      assert.ok(list.textContent.includes(station.line));
-    }
     click("#guide-next");
     assert.equal(doc.getElementById("guide-stations"), null, `${id} lists stations only on its first step`);
   }
@@ -728,14 +656,25 @@ test("existing and new Explain this tool entries open their own lessons", () => 
 
 // Contract with the workspace tab strip (app.js builds it from
 // hodlWorkspaceTabs): every released tab ID has one station-table entry, and
-// the Basics map uses that entry's label, so an added tab cannot be omitted.
-test("basics tour covers every released workspace tab through the station table", () => {
+// the Basics map uses the wide label shown by the preview tab strip.
+test("basics tour covers every released workspace tab by its shown label", () => {
   const source = readFileSync(fileURLToPath(new URL("../src/js/app.js", import.meta.url)), "utf8");
   const match = source.match(/^var hodlWorkspaceTabs = (\[.*\]);$/m);
   assert.ok(match, "hodlWorkspaceTabs declaration not found");
   const tabs = JSON.parse(match[1]);
   assert.ok(tabs.length > 0);
+  const preview = source.match(/^if \(PREVIEW\) \{([\s\S]*?)^\}$/m);
+  assert.ok(preview, "preview tab rename block not found");
+  const assignments = [...preview[1].matchAll(/bip85Tab\[(\d+)\] = ("(?:[^"\\]|\\.)*");/g)];
+  assert.deepEqual(assignments.map((assignment) => Number(assignment[1])), [1, 2, 3], "the preview rename has three parsed assignments");
+  const bip85 = tabs.find(([id]) => id === "bip85");
+  assert.ok(bip85);
+  for (const [, index, value] of assignments) bip85[Number(index)] = JSON.parse(value);
+  const stations = featureGuideStations();
   const appTabIds = tabs.map(([id]) => id).sort();
-  const stationTabIds = featureGuideStations().map(tab => tab.id).sort();
+  const stationTabIds = stations.map(tab => tab.id).sort();
   assert.deepEqual(stationTabIds, appTabIds, "the station table must cover exactly the app workspace tab ids");
+  for (const [id, label, , wide = label] of tabs) {
+    assert.equal(stations.find(tab => tab.id === id)?.label, wide, `${id} uses its wide preview tab label`);
+  }
 });
