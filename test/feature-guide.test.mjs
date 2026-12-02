@@ -164,6 +164,16 @@ test("translated or hostile lesson content stays text; refresh preserves step; t
   guide.open(null, opener);
   assert.equal(doc.querySelector('[data-guide-action="resume"]'), null);
 }, (text) => `<img src=x onerror=alert(1)>${text}`));
+
+test("hostile translations through the station list stay text", () => withPage(({ doc, guide, opener }) => {
+  guide.open("inspect", opener);
+  const stations = doc.getElementById("guide-stations");
+  assert.ok(stations, "the first step renders the station list");
+  assert.equal(stations.querySelector("img"), null);
+  assert.equal(stations.querySelector("script"), null);
+  assert.ok(stations.textContent.includes("<img"));
+}, (text) => `<img src=x onerror=alert(1)>${text}`));
+
 const expectedLessonSteps = {
   basics: 8,
   keys: 2,
