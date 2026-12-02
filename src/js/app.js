@@ -9093,7 +9093,7 @@ function hodlParseKeyOrigin(raw, cosignerStep) {
   let input = String(raw ?? "").trim();
   let match = input.match(/^\[([0-9a-fA-F]{8})\/([0-9A-Za-z/']+)\](.+)$/);
   if (!match) return { origin: null, key: input };
-  let fingerprint = match[1].toLowerCase(), path = hodlNormalizeOriginPath(match[2]), rest = String(match[3] || "").trim().replace(/\/+$/, "");
+  let fingerprint = match[1].toLowerCase(), path = hodlNormalizeOriginPath(match[2]), rawRest = String(match[3] || "").trim(), rest = rawRest.replace(/\/+$/, "");
   // The extended key carries no "/", so the first slash splits the key from
   // a trailing descriptor key-expression path. The path is honored in full:
   // the co-signer's public keys derive through it, so one account key can
@@ -9130,9 +9130,9 @@ function hodlParseKeyOrigin(raw, cosignerStep) {
   // 0eed735). A manually appended child path has no wildcard and is honored
   // in full.
   if (hadWildcard && (cosignerStep === true || (cosignerStep === undefined && /^45h?$/.test(path.split("/")[0] || "")))) {
-    if (rawTail.includes("//")) throw hodlError("A BIP45 key's trailing path has an empty step (//). Remove the extra slash.");
+    if (rawRest.includes("//")) throw hodlError("A BIP45 key's trailing path has an empty step (//). Remove the extra slash.");
     let cosignerAt = tokens.length - 2;
-    if (cosignerAt < 0 || !/^\d+$/.test(tokens[cosignerAt]) || Number(tokens[cosignerAt]) !== 0) throw hodlError("A BIP45 key must have plain cosigner step 0 before its branch, like /0/0/* or /0/<0;1>/*. This tool derives only cosigner 0; another cosigner step would derive a different wallet.");
+    if (cosignerAt < 0 || !/^\d+$/.test(tokens[cosignerAt]) || tokens[cosignerAt] !== "0") throw hodlError("A BIP45 key must have plain cosigner step 0 before its branch, like /0/0/* or /0/<0;1>/*. This tool derives only cosigner 0; another cosigner step would derive a different wallet.");
     tokens.splice(cosignerAt, 1);
   }
   if (tokens.filter((token) => token.startsWith("<")).length > 1) throw hodlError("Only one multipath step like <0;1> is supported in a trailing path.");
@@ -9425,12 +9425,16 @@ function hodlDescriptorKeyExpressions(raw) {
   let text = hodlStripDescriptorChecksum(String(raw ?? "").trim());
   if (!text.includes("(")) return null;
   let pattern = /(\[[0-9a-fA-F]{8}\/[0-9A-Za-z/'hH]+\])?((?:[xyztuv]pub|[YZUV]pub)[1-9A-HJ-NP-Za-km-z]{20,})(?:\/(?:<\d+(?:;\d+)*>|\d+))*(?:\/\*(?:<\d+(?:;\d+)>)?)?/g, expressions = [];
-  for (let match of text.matchAll(pattern)) expressions.push({ origin: match[1] || null, key: match[2], expression: match[0] });
+  for (let match of text.matchAll(pattern)) {
+    let end = match.index + match[0].length;
+    expressions.push({ origin: match[1] || null, key: match[2], expression: match[0], complete: end === text.length || text[end] === ")" || text[end] === "," });
+  }
   return expressions;
 }
 function hodlParseMultisigCosigner(raw, spec) {
   let text = String(raw ?? "").trim(), expressions = hodlDescriptorKeyExpressions(text);
   if (expressions) {
+    if (expressions.some((expression) => expression.complete === false)) throw new Error("Part of this descriptor's key expression could not be read. Paste the key as the co-signer exported it, for example [fingerprint/48h/0h/0h/2h]Zpub….");
     if (!expressions.length) throw new Error("This descriptor does not contain an extended public key. Paste the co-signer's extended public key, for example [fingerprint/48h/0h/0h/2h]Zpub….");
     if (expressions.length > 1) throw new Error(`This descriptor lists ${expressions.length} co-signer keys. Paste one key per co-signer field so the signing order stays explicit.`);
     // With an origin the whole expression goes through, its trailing path
@@ -11256,6 +11260,7 @@ function hodlMsigFullPath(parsed) {
 function hodlMsigKeyParts(value, bip45 = false, cosignerStep) {
   let text = String(value ?? "").trim(), expressions = hodlDescriptorKeyExpressions(text);
   if (expressions) {
+    if (expressions.some((expression) => expression.complete === false)) throw new Error("Part of this descriptor's key expression could not be read. Paste the key as the co-signer exported it, for example [fingerprint/48h/0h/0h/2h]Zpub….");
     if (!expressions.length) throw new Error("This descriptor does not contain an extended public key. Paste the co-signer's extended public key, for example [fingerprint/48h/0h/0h/2h]Zpub….");
     if (expressions.length > 1) throw new Error(`This descriptor lists ${expressions.length} co-signer keys. Paste one key per co-signer field so the signing order stays explicit.`);
     text = expressions[0].expression;

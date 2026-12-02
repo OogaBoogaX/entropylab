@@ -264,6 +264,13 @@ const hodlMsigDescriptorKeyText = new Function(
   `${loadFunction("hodlMsigDescriptorKeyText")}\nreturn hodlMsigDescriptorKeyText;`,
 )(hodlParseMultisigCosigner);
 
+test("a co-signer field refuses a descriptor key expression read only in part", () => {
+  assert.throws(
+    () => hodlParseMultisigCosigner(`sh(wpkh(${BIP45_VECTOR_KEY}/0//0/*))`, "bip45"),
+    /Part of this descriptor's key expression could not be read\./,
+  );
+});
+
 test("BIP45 origin parse keeps public steps and still requires plain cosigner 0", () => {
   const multipath = hodlParseKeyOrigin(`${BIP45_VECTOR_KEY}/0/0/<0;1>/*`);
   assert.equal(multipath.derivationPath, "0");

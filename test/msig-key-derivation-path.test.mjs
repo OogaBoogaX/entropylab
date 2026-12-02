@@ -152,13 +152,13 @@ test("a BIP45 key in the field keeps only plain cosigner 0 ahead of its branch",
   const publicStep = hodlParseMultisigCosigner(`${BIP45_EXPORT}/0/0/20/*`);
   assert.equal(publicStep.derivationPath, "0");
   assert.equal(publicStep.branch, 20);
-  for (const tail of ["/3/0/*", "/2147483647/0/*", "/0h/0/*", "/0/*", "/0/3/1/*", "/1/<0;1>/*"]) {
+  for (const tail of ["/3/0/*", "/2147483647/0/*", "/0h/0/*", "/0/*", "/0/3/1/*", "/7/00/0/*", "/1/<0;1>/*"]) {
     assert.throws(() => hodlParseMultisigCosigner(`${BIP45_EXPORT}${tail}`), /must have plain cosigner step 0 before its branch/, tail);
   }
 });
 
 test("a BIP45 wildcard tail refuses an empty step without rejecting public steps", () => {
-  for (const tail of ["/7//0/0/*", "//0/0/*"]) {
+  for (const tail of ["/7//0/0/*", "//0/0/*", "/0/0/*//"]) {
     assert.throws(
       () => hodlParseMultisigCosigner(`${BIP45_EXPORT}${tail}`),
       /empty step \(\/\/\)/,
