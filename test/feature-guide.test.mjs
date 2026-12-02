@@ -94,7 +94,7 @@ function withPage(run, translate = (text, params) => text.replace(/\{(\w+)\}/g, 
   Math.random = () => { throw new Error("guide manufactured randomness"); };
   Object.defineProperty(globalThis, "crypto", { configurable: true, get() { throw new Error("guide accessed cryptography"); } });
   try {
-    const guide = initFeatureGuide({ win, t: translate, availableTools: ["calc", "msig", "psbt", "ln", "core", "bip85", "sp", "vanity", "journal", "verify"], onOpenTool: (id) => opened.push(id) });
+    const guide = initFeatureGuide({ win, t: translate, availableTools: ["calc", "msig", "psbt", "ln", "core", "bip85", "sp", "vanity", "journal", "verify"], onOpenTool: (tool, lesson) => opened.push([tool, lesson]) });
     const click = (selector) => {
       const target = doc.querySelector(selector);
       assert.ok(target, `missing control ${selector}`);
@@ -141,7 +141,7 @@ test("lazy dialog, deep links, close/resume, repeated completion and explicit na
   assert.equal(doc.getElementById("guide-step").dataset.guideStep, featureGuideLessons().find((item) => item.id === "keys").steps[0].id);
   assert.deepEqual(opened, []);
   click('[data-guide-action="open-tool"]');
-  assert.deepEqual(opened, ["calc"]);
+  assert.deepEqual(opened, [["calc", "keys"]]);
   assert.equal(guide.isOpen(), false);
   guide.open("core", opener);
   assert.ok(doc.querySelector('[data-guide-action="open-tool"]'), "core has an Open-tool target");
@@ -301,6 +301,12 @@ test("Open tool from a workspace lesson selects that lesson's station before foc
   const bip85Preview = run("bip85", "bip85", true);
   assert.equal(bip85Preview.seedTool, "bip85", "the Guide must not leave Seed XOR selected");
   assert.deepEqual(bip85Preview.calls, [["workspace", "bip85"], ["seed", "bip85", true]]);
+  const seedxorPreview = run("bip85", "seedxor", true);
+  assert.equal(seedxorPreview.seedTool, "seedxor", "the Seed XOR lesson selects its own station");
+  assert.deepEqual(seedxorPreview.calls, [["workspace", "bip85"], ["seed", "seedxor", true]]);
+  const bip47 = run("sp", "bip47");
+  assert.equal(bip47.privacy, "bip47", "the BIP-47 lesson selects its own station");
+  assert.deepEqual(bip47.calls, [["workspace", "sp"], ["privacy", "bip47", true]]);
   assert.deepEqual(run("bip85", "bip85").calls, [["workspace", "bip85"], ["focus", '#workspace-tabs [data-workspace="bip85"]']]);
   assert.deepEqual(run("calc", "keys").calls, [["workspace", "calc"], ["focus", '#workspace-tabs [data-workspace="calc"]']]);
 });
@@ -604,7 +610,7 @@ test("each station lesson offers its tool and navigates only on the explicit act
     assert.ok(doc.querySelector('[data-guide-action="open-tool"]'), `${id} offers Open this tool`);
     assert.deepEqual(opened, [], `${id} does not navigate when opened`);
     click('[data-guide-action="open-tool"]');
-    assert.deepEqual(opened, [tool], id);
+    assert.deepEqual(opened, [[tool, id]], id);
     opened.length = 0;
   }
 }));
