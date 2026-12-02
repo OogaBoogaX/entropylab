@@ -12,10 +12,13 @@ Guidelines for AI coding agents.
   the GitHub private report or draft advisory until the responsible
   maintainer approves disclosure. Public branches, draft pull requests,
   comments, CI logs, and artifacts are not private channels. Lows and
-  hardening confined to unreleased code stay in ordinary public PRs. If you
-  cannot reach the advisory, stop and tell the responsible maintainer
-  privately; never post details publicly, send them elsewhere, or drop the
-  finding.
+  hardening confined to unreleased code stay in ordinary public PRs. A defect
+  that exists only in a pull request's own unmerged changes is ordinary review
+  feedback: say it on that pull request. If the same defect also exists on
+  rock, the preview site, or any release, or you are unsure whether it does,
+  treat it as an unpublished finding. If you cannot reach the advisory, stop
+  and tell the responsible maintainer privately; never post details publicly,
+  send them elsewhere, or drop the finding.
 - **Read before acting:** read a file before editing or overwriting it — edit
   what is actually on disk, not what you assume.
 - **Never assume:** when something is unknown, check the documentation or the
