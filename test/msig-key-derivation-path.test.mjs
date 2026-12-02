@@ -135,7 +135,11 @@ test("a manually appended BIP45 child path is not mistaken for descriptor decora
 test("a BIP45 key in the field keeps only plain cosigner 0 ahead of its branch", () => {
   assert.equal(hodlParseMultisigCosigner(`${BIP45_EXPORT}/0/0/*`).derivationPath, "");
   assert.equal(hodlParseMultisigCosigner(`${BIP45_EXPORT}/0/<0;1>/*`).derivationPath, "");
-  for (const tail of ["/3/0/*", "/2147483647/0/*", "/0h/0/*", "/0/*", "/0/0/20/*", "/1/<0;1>/*"]) {
+  // A step ahead of cosigner 0 is a public child step (the importer agrees).
+  const publicStep = hodlParseMultisigCosigner(`${BIP45_EXPORT}/0/0/20/*`);
+  assert.equal(publicStep.derivationPath, "0");
+  assert.equal(publicStep.branch, 20);
+  for (const tail of ["/3/0/*", "/2147483647/0/*", "/0h/0/*", "/0/*", "/0/3/1/*", "/1/<0;1>/*"]) {
     assert.throws(() => hodlParseMultisigCosigner(`${BIP45_EXPORT}${tail}`), /must have plain cosigner step 0 before its branch/, tail);
   }
 });

@@ -7751,6 +7751,46 @@
     await assertMsigArrivedSpecBip48Row();
   });
 
+  await test("multisig BIP45 to Custom keeps a pasted tailed key's wallet", async () => {
+    const decorated = "[4ba43603/45h]xpub68Sk9CE4iDfkycqLqvfH9fYkidbuzPzwnasaazMtJQeR3iNVFFqgtaiECtKbs29FXzordUi1ANqogtZQ9WbgLjer3RuEAWpYjCkGyKdo7Ft/0/<0;1>/*";
+    const bareKey = decorated.match(/\]([^/]+)/)[1];
+    await openMsigArrivedSpecLab("p2sh");
+    input(document.getElementById("msig-x-0"), decorated);
+    await deriveMsigArrivedSpec();
+    const firstAddress = firstMsigArrivedSpecAddress();
+
+    setMsigArrivedSpec("custom");
+    const row = document.querySelector("#msig-keys .msig-key-row");
+    equal(row.querySelector(".msig-full-path").value, "m/45'/0", "the BIP45 cosigner step did not move into the Custom path");
+    equal(document.getElementById("msig-x-0").value, `${bareKey}/<0;1>/*`, "the Custom key text did not keep only the branch tail");
+    await until(() => !document.getElementById("msig-go").disabled, "BIP45-to-Custom derive button");
+    await deriveMsigArrivedSpec();
+    equal(firstMsigArrivedSpecAddress(), firstAddress, "the BIP45-to-Custom switch changed the first receive address");
+  });
+
+  await test("multisig rebuild keeps a pasted origin while BIP45 refuses its tail", async () => {
+    const decorated = "[63969fb2/87h/0h/0h]xpub6CiYiNEkeCVkJJNmhDHaZrcDNY8bv4pnAepV4uBLPB7qFYsMDGP4QHLbRquL5LNPv3KyNXXdDE3XkAMc7xKRT8vGVF2bkWn8qZTi7LYF6s4/<0;1>/*";
+    const bareKey = decorated.match(/\]([^/]+)/)[1];
+    await openMsigArrivedSpecLab("p2sh");
+    input(document.getElementById("msig-x-0"), decorated);
+    let row = document.querySelector("#msig-keys .msig-key-row");
+    equal(row.querySelector("[data-msig-spec]").value, "bip87", "the BIP87 origin did not select BIP87");
+    equal(row.querySelector(".msig-master-fingerprint").value, "63969fb2", "the BIP87 origin did not fill the fingerprint");
+    equal(row.querySelector(".msig-full-path").value, "m/87'/0'/0'", "the BIP87 origin did not fill its account path");
+
+    setMsigArrivedSpec("bip45");
+    const order = document.getElementById("msig-key-order");
+    order.value = order.value === "listed" ? "sorted" : "listed";
+    order.dispatchEvent(new Event("change", { bubbles: true }));
+    setMsigArrivedSpec("bip87");
+
+    row = document.querySelector("#msig-keys .msig-key-row");
+    equal(row.querySelector(".msig-master-fingerprint").value, "63969fb2", "the rebuild dropped the pasted fingerprint");
+    equal(row.querySelector(".msig-full-path").value, "m/87'/0'/0'", "the rebuild dropped the pasted origin path");
+    equal(document.getElementById("msig-x-0").value, `${bareKey}/<0;1>/*`, "the rebuild changed the pasted branch tail");
+    await until(() => !document.getElementById("msig-go").disabled, "BIP87 derive button after the rebuild");
+  });
+
   await test("multisig Edit input restores the wallet's pasted keys and settings in the lab", async () => {
     // Fixed public test vector: seed 0x01…01 at m/48'/0'/0'/2'. Nothing secret.
     const decorated = "[932f8b09/48h/0h/0h/2h]xpub6ESghgmLD5FuqvXEbeiDS5WDT7nrbkcQHVGCcatqeMSqgeH7MjExsH6wnbgo5DU8bUUGGhQf9D8DwjHRBaGTq2VzbzHsQZMWPdcETmmbLAr/0/*";
