@@ -120,27 +120,107 @@ test("BIP-93 vector 3 accepts arbitrary discarded bits without changing the mast
   ]) assert.equal(parseCodex32(variant).masterSeedHex, expected);
 });
 
-test("editing checksum inputs, shares, or the target immediately retires the previous result", (t) => {
+function codex32Dom(t, options) {
   const previous = globalThis.document;
-  const nodes = new Map(["shares", "index", "size", "out", "result", "readout", "reveal", "copy", "error", "checksum", "recover", "derive", "clear"].map((name) => [
-    "codex32-" + name,
-    Object.assign(new EventTarget(), { value: "", textContent: "", dataset: {}, checked: false, hidden: false, toggleAttribute() {} }),
-  ]));
+  const names = [
+    "shares", "index", "size", "out", "result", "readout", "reveal", "copy", "error", "run", "clear",
+    "mode-checksum", "mode-recover", "mode-derive", "shares-label", "size-field", "index-field", "checksum-note",
+  ];
+  const nodes = new Map(names.map((name) => {
+    const node = Object.assign(new EventTarget(), {
+      value: "",
+      textContent: "",
+      dataset: {},
+      checked: false,
+      hidden: false,
+      attrs: {},
+      classes: new Set(),
+      toggleAttribute() {},
+      setAttribute(name, value) { this.attrs[name] = value; },
+      getAttribute(name) { return this.attrs[name]; },
+    });
+    node.classList = {
+      toggle(name, on) { if (on) node.classes.add(name); else node.classes.delete(name); },
+    };
+    return ["codex32-" + name, node];
+  }));
   const field = (name) => nodes.get("codex32-" + name);
   const click = (name) => field(name).dispatchEvent(new Event("click"));
+  globalThis.document = Object.assign(new EventTarget(), { getElementById: (id) => nodes.get(id) });
+  t.after(() => {
+    hodlCodex32Wipe();
+    globalThis.document = previous;
+  });
+  hodlCodex32Wipe();
+  hodlInitCodex32(options);
   let sizeSyncs = 0;
   field("size").addEventListener("entropylab:sync-select", () => { sizeSyncs++; });
-  globalThis.document = Object.assign(new EventTarget(), { getElementById: (id) => nodes.get(id) });
-  t.after(() => { globalThis.document = previous; });
-  hodlInitCodex32();
   const reveal = () => {
     field("reveal").checked = true;
     field("reveal").dispatchEvent(new Event("change"));
   };
+  return { field, click, reveal, sizeSyncs: () => sizeSyncs };
+}
+
+test("mode switching translates the run button and shares label", (t) => {
+  const { field, click } = codex32Dom(t, { translate: (text) => "T:" + text });
+  assert.equal(field("run").textContent, "T:Complete checksum");
+  assert.equal(field("shares-label").textContent, "T:Header and payload");
+  for (const [mode, runLabel, sharesLabel] of [
+    ["recover", "Recover secret", "Shares, one per line"],
+    ["derive", "Derive share", "Shares, one per line"],
+    ["checksum", "Complete checksum", "Header and payload"],
+  ]) {
+    click("mode-" + mode);
+    assert.equal(field("run").textContent, "T:" + runLabel);
+    assert.equal(field("shares-label").textContent, "T:" + sharesLabel);
+  }
+});
+
+test("a language switch retranslates the active mode and copy button in place", async (t) => {
+  let locale = "es";
+  const copyText = "Copy to EntropyLab's clipboard";
+  const translate = (text) => text === copyText ? locale + ":copy" : locale + ":" + text;
+  const { field, click } = codex32Dom(t, { translate });
+  const copyLabel = () => field("copy").innerHTML.match(/data-copy-label="([^"]*)"/)?.[1];
+  const initialCopyLabel = copyLabel();
+  click("mode-recover");
+  assert.equal(field("run").textContent, "es:Recover secret");
+  locale = "fr";
+  // The static sweep restores the checksum-mode labels captured at mount.
+  field("run").textContent = translate("Complete checksum");
+  field("shares-label").textContent = translate("Header and payload");
+  const retranslate = (await import("../src/js/codex32.js")).hodlCodex32Retranslate;
+  retranslate?.();
+  assert.equal(field("run").textContent, "fr:Recover secret");
+  assert.equal(field("shares-label").textContent, "fr:Shares, one per line");
+  assert.equal(initialCopyLabel, "es:copy");
+  assert.equal(copyLabel(), "fr:copy");
+});
+
+test("mode switching keeps English labels when no translator is supplied", (t) => {
+  const { field, click } = codex32Dom(t);
+  assert.equal(field("run").textContent, "Complete checksum");
+  assert.equal(field("shares-label").textContent, "Header and payload");
+  for (const [mode, runLabel, sharesLabel] of [
+    ["recover", "Recover secret", "Shares, one per line"],
+    ["derive", "Derive share", "Shares, one per line"],
+    ["checksum", "Complete checksum", "Header and payload"],
+  ]) {
+    click("mode-" + mode);
+    assert.equal(field("run").textContent, runLabel);
+    assert.equal(field("shares-label").textContent, sharesLabel);
+  }
+});
+
+test("editing checksum inputs, shares, or the target immediately retires the previous result", (t) => {
+  const dom = codex32Dom(t);
+  const { field, click, reveal } = dom;
   for (const [name, event] of [["shares", "input"], ["index", "input"], ["size", "change"]]) {
     field("shares").value = shareA + "\n" + shareC;
     field("size").value = "32";
-    click("recover");
+    click("mode-recover");
+    click("run");
     assert.equal(field("out").textContent, "", "recover must not display private material by default");
     assert.equal(field("readout").hidden, true);
     reveal();
@@ -155,11 +235,12 @@ test("editing checksum inputs, shares, or the target immediately retires the pre
   }
   field("shares").value = v4.slice(0, -13);
   field("size").value = "";
-  click("checksum");
+  click("mode-checksum");
+  click("run");
   assert.equal(field("out").textContent, "");
   assert.match(field("error").textContent, /seed size/i);
   field("size").value = "32";
-  click("checksum");
+  click("run");
   assert.equal(field("out").textContent, "");
   reveal();
   assert.equal(field("out").textContent, v4 + "\nffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100");
@@ -178,7 +259,63 @@ test("editing checksum inputs, shares, or the target immediately retires the pre
   assert.equal(field("result").hidden, true);
   reveal();
   assert.equal(field("out").textContent, "", "a wiped result is no longer available to reveal");
-  assert.equal(sizeSyncs, 2, "input edits and Clear refresh the shared size picker");
+  assert.equal(dom.sizeSyncs(), 2, "input edits and Clear refresh the shared size picker");
+});
+
+test("mode switching shows the active fields, clears the result and error, and keeps the textarea", (t) => {
+  const { field, click, reveal } = codex32Dom(t);
+  assert.equal(field("size-field").hidden, false);
+  assert.equal(field("index-field").hidden, true);
+  assert.equal(field("checksum-note").hidden, false);
+  assert.equal(field("mode-checksum").getAttribute("aria-pressed"), "true");
+  field("shares").value = v1.slice(0, -13);
+  field("size").value = "16";
+  click("run");
+  reveal();
+  assert.ok(field("out").textContent);
+  field("error").textContent = "earlier validation error";
+  click("mode-recover");
+  assert.equal(field("shares").value, v1.slice(0, -13), "mode switches keep the textarea");
+  assert.equal(field("out").textContent, "");
+  assert.equal(field("result").hidden, true);
+  assert.equal(field("error").textContent, "");
+  assert.equal(field("reveal").checked, false);
+  assert.equal(field("size-field").hidden, true);
+  assert.equal(field("index-field").hidden, true);
+  assert.equal(field("checksum-note").hidden, true);
+  assert.equal(field("mode-recover").getAttribute("aria-pressed"), "true");
+  assert.equal(field("mode-checksum").getAttribute("aria-pressed"), "false");
+  click("mode-derive");
+  assert.equal(field("size-field").hidden, true);
+  assert.equal(field("index-field").hidden, false);
+  assert.equal(field("checksum-note").hidden, true);
+  click("mode-checksum");
+  assert.equal(field("size-field").hidden, false);
+  assert.equal(field("index-field").hidden, true);
+  assert.equal(field("checksum-note").hidden, false);
+  assert.equal(field("shares").value, v1.slice(0, -13));
+});
+
+test("the primary button runs all three BIP-93 calculations", (t) => {
+  const { field, click, reveal } = codex32Dom(t);
+  field("shares").value = shareA + "\n" + shareC;
+  click("run");
+  assert.equal(field("error").textContent, "Complete checksum takes one header and payload.");
+  field("shares").value = v1.slice(0, -13);
+  field("size").value = "16";
+  click("run");
+  reveal();
+  assert.equal(field("out").textContent, v1 + "\n318c6318c6318c6318c6318c6318c631");
+  click("mode-recover");
+  field("shares").value = shareA + "\n" + shareC;
+  click("run");
+  reveal();
+  assert.equal(field("out").textContent, secret2 + "\nd1808e096b35b209ca12132b264662a5");
+  click("mode-derive");
+  field("index").value = "d";
+  click("run");
+  reveal();
+  assert.equal(field("out").textContent, shareD);
 });
 
 test("Calculate Checksum does not substitute a character to repair a bad payload", () => {
@@ -306,11 +443,24 @@ test("the calculator does not generate entropy or accept other prefixes as tools
   const source = read("src/js/codex32.js");
   assert.doesNotMatch(source, /getRandomValues|Math\.random/);
   const shell = read("src/shell.html");
-  assert.doesNotMatch(shell, /CW1|CX1/);
   assert.match(shell, /id="codex32-card"/);
+  assert.match(shell, /data-codex32-mode="checksum"/);
   const app = read("src/js/app.js");
   assert.match(app, /hodlInitCodex32\(\{/);
-  assert.match(app, /getElementById\("codex32-card"\)\.hidden = id !== "codex32"/);
-  assert.doesNotMatch(app, /\["codex32",/);
+  assert.doesNotMatch(app, /getElementById\("codex32-card"\)\.hidden/);
+  assert.match(app, /\["codex32", "codex32-card", "codex32-tool-intro"\]/);
   assert.match(app, /hodlCodex32Wipe\(\)/);
+});
+
+test("Codex32 mode-only field ids sit on wrappers that honour hidden", () => {
+  const shell = read("src/shell.html");
+  for (const [id, initiallyHidden] of [
+    ["codex32-size-field", false],
+    ["codex32-index-field", true],
+  ]) {
+    const opening = new RegExp(`<([a-z][a-z0-9]*)\\b[^>]*\\sid="${id}"[^>]*>`, "i").exec(shell);
+    assert.ok(opening, `${id} is missing`);
+    assert.equal(opening[1], "div", `${id} must be on its wrapper, not on the field label`);
+    assert.equal(/\shidden(?:\s|=|>)/.test(opening[0]), initiallyHidden, `${id} has the wrong initial hidden state`);
+  }
 });
