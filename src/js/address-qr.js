@@ -43,9 +43,10 @@ export const addressQrPngTextLines = (value) => {
 // names the address ("Address #3") for the overlay title and the aria-label.
 // Addresses are public data, so the button is also shown in tables that
 // include a WIF column — but it only ever encodes the address.
-export const addressQrButtonHtml = (address, label, { animate = "", kind = "", note = "" } = {}) => {
+export const addressQrButtonHtml = (address, label, { animate = "", kind = "", note = "", previewOnly = false } = {}) => {
   const value = String(address ?? "");
   if (!value) return "";
+  if (previewOnly && !(typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__)) return "";
   const caption = String(label ?? "") || value;
   // `animate` names a payload kind the overlay can ask its frames provider to
   // split — a PSBT past a single code's capacity becomes a UR sequence rather
@@ -217,6 +218,9 @@ export const initAddressQr = (renderQr, icons = {}, { frames = null, imageAction
   const imageActionFailed = (value) => {
     if (!overlay.hidden && payload === value) note.textContent = t("The QR image could not be copied. Use Save PNG instead.");
   };
+  const saveActionFailed = (value) => {
+    if (!overlay.hidden && payload === value) note.textContent = t("The PNG could not be saved. You can still scan the QR on screen.");
+  };
   const copyImage = async () => {
     const value = payload;
     if (!value || !copyImageButton || copyImageButton.hidden) return;
@@ -248,10 +252,10 @@ export const initAddressQr = (renderQr, icons = {}, { frames = null, imageAction
         link.click();
       } finally {
         link.remove();
-        URL.revokeObjectURL(url);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } catch {
-      imageActionFailed(value);
+      saveActionFailed(value);
     }
   };
 

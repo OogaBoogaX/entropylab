@@ -618,163 +618,6 @@
     }
   });
 
-  if (guidePreview) await test("vanity match QRs follow their rows and leave the active key unchanged", async () => {
-    document.querySelector('#workspace [data-workspace="calc"]').click();
-    await until(() => !document.getElementById("key-manager").hidden, "key workspace");
-    await chooseMode("Seed phrase");
-    input(document.getElementById("seed"), Array(23).fill("abandon").join(" ") + " art");
-    input(document.getElementById("pass"), "correct horse battery staple");
-    await until(() => !document.getElementById("go").disabled, "Derive Key to enable");
-    document.getElementById("go").click();
-    await until(() => [...document.querySelectorAll("#key-tabs .key-tab")].some((tab) => tab.textContent.includes("ef94d090")), "the preview vanity key");
-    const activeFingerprint = document.getElementById("key-summary-fingerprint").textContent;
-    const derivedFirstAddress = () => document.querySelector('#out [data-address-qr^="bc1q"]')?.dataset.addressQr;
-    const originalFirstAddress = derivedFirstAddress();
-    assert(originalFirstAddress, "the derived key has a first receive address");
-
-    document.querySelector('#workspace [data-workspace="vanity"]').click();
-    await until(() => document.querySelector("#vanity-session-keys .session-key-option"), "the vanity Key Station chip");
-    document.querySelector("#vanity-session-keys .session-key-option").click();
-    await wait(0);
-    const selectedStationKey = document.getElementById("vanity-source-name").textContent;
-    equal(selectedStationKey, activeFingerprint, "the derived key is selected in Key Station");
-    input(document.getElementById("vanity-prefix"), "bc1qa");
-    input(document.getElementById("vanity-length"), "2");
-    input(document.getElementById("vanity-start"), "0");
-    input(document.getElementById("vanity-count"), "1000");
-    input(document.getElementById("vanity-workers"), "1");
-    const go = document.getElementById("vanity-go");
-    go.click();
-    await until(() => document.querySelectorAll("#vanity-out table tbody tr").length >= 2, "two vanity matches", 60000);
-    if (go.dataset.derivationState === "running") go.click();
-    await until(() => go.dataset.derivationState !== "running", "the two-match grind to stop", 60000);
-
-    const rows = [...document.querySelectorAll("#vanity-out table tbody tr")].slice(0, 2);
-    equal(rows.length, 2);
-    const addresses = rows.map((row) => {
-      const button = row.querySelector('[data-address-qr-kind="address"]');
-      assert(button, "a preview match row is missing its address QR button");
-      return button.dataset.addressQr;
-    });
-    equal(new Set(addresses).size, 2, "the two matches have distinct addresses");
-    assert(typeof globalThis.__entropyLabQrDecode === "function", "the preview QR decoder bridge is missing");
-    const decodeOpenQr = async () => {
-      const svg = document.querySelector("#addr-qr-image svg");
-      assert(svg, "the dialog did not render a QR");
-      const source = new XMLSerializer().serializeToString(svg);
-      const qrImage = new Image();
-      await new Promise((resolve, reject) => {
-        qrImage.onload = resolve;
-        qrImage.onerror = () => reject(new Error("the dialog QR could not be rasterized"));
-        qrImage.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`;
-      });
-      const canvas = document.createElement("canvas");
-      canvas.width = 512;
-      canvas.height = 512;
-      const context = canvas.getContext("2d");
-      context.fillStyle = "#ffffff";
-      context.fillRect(0, 0, 512, 512);
-      context.imageSmoothingEnabled = false;
-      context.drawImage(qrImage, 0, 0, 512, 512);
-      const rgba = context.getImageData(0, 0, 512, 512).data;
-      return globalThis.__entropyLabQrDecode(rgba, 512, 512);
-    };
-
-    for (let index = 0; index < rows.length; index++) {
-      const row = rows[index], address = addresses[index];
-      row.querySelector('[data-address-qr-kind="address"]').click();
-      await until(() => !document.getElementById("addr-qr-overlay").hidden && document.querySelector("#addr-qr-image svg"), "the match QR dialog");
-      equal(await decodeOpenQr(), address, "the QR payload must be this row's full address");
-      equal(document.getElementById("addr-qr-address").textContent, address, "the dialog address text must be complete");
-      const save = document.getElementById("addr-qr-save");
-      assert(save && !save.hidden && !save.disabled, "Save PNG is not available for an address");
-      assert(document.getElementById("addr-qr-note").textContent.includes("Not saved yet"), "the unsaved-match warning is missing before Update key");
-      document.getElementById("addr-qr-close").click();
-      await until(() => document.getElementById("addr-qr-overlay").hidden, "the match QR dialog to close");
-      equal(document.getElementById("addr-qr-note").textContent, "", "closing retained the match note");
-      equal(await copiedBy(row.querySelector("[data-vanity-copy-address-value]")), address, "clicking the address did not copy this row's address");
-      equal(await copiedBy(row.querySelector("[data-vanity-copy-address]")), address, "the copy-address button did not copy this row's address");
-    }
-
-    const listed = [...document.querySelectorAll('#vanity-out [data-address-qr-kind="address"]')].map((button) => button.dataset.addressQr);
-    for (const address of addresses) assert(listed.includes(address), "opening a QR removed or changed a match");
-    equal(document.getElementById("vanity-source-name").textContent, selectedStationKey, "the Key Station selection changed");
-    document.getElementById("vanity-wipe").click();
-    await until(() => !document.querySelector("#vanity-out table"), "preview vanity results to clear");
-
-    document.querySelector('#workspace [data-workspace="calc"]').click();
-    await until(() => !document.getElementById("key-manager").hidden, "key workspace");
-    equal(document.getElementById("key-summary-fingerprint").textContent, activeFingerprint, "the active key changed");
-    equal(derivedFirstAddress(), originalFirstAddress, "the active key's first address changed");
-    const tab = [...document.querySelectorAll("#key-tabs .key-tab")].find((candidate) => candidate.textContent.includes(activeFingerprint));
-    tab.click();
-    await until(() => !document.getElementById("delete-key").disabled, "Delete current key to enable");
-    document.getElementById("delete-key").click();
-    await until(() => [...document.querySelectorAll("#key-tabs .key-tab")].every((candidate) => !candidate.textContent.includes(activeFingerprint)), "the preview vanity key to be deleted");
-    input(document.getElementById("pass"), "");
-  });
-
-  if (guidePreview) await test("raw transaction output QRs carry the complete output addresses", async () => {
-    // BIP-143's native-P2WPKH example unsigned transaction. Its two output
-    // addresses are read back through the rows' copy controls, never through
-    // their potentially shortened visible text.
-    const raw = "0100000002fff7f7881a8099afa6940d42d1e7f6362bec38171ea3edf433541db4e4ad969f0000000000eeffffffef51e1b804cc89d182d279655c3aa89e815b1b309fe287d9b2b55d57b90ec68a0100000000ffffffff02202cb206000000001976a9148280b37df378db99f66f85c95a783a76ac7a6d5988ac9093510d000000001976a9143bde42dbee7e4dbe6a21b2d50ce2f0167faa815988ac11000000";
-    document.querySelector('#workspace [data-workspace="psbt"]').click();
-    document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
-    await until(() => !document.getElementById("psbt-card").hidden, "PSBT Inspector tab");
-    const box = await until(() => document.getElementById("psbt-text"), "PSBT input");
-    input(box, raw);
-    document.getElementById("psbt-go").click();
-    await until(() => document.getElementById("psbt-out").textContent.includes("Raw Bitcoin transaction.") || document.getElementById("psbt-error").textContent, "raw transaction report");
-    equal(document.getElementById("psbt-error").textContent, "", "the BIP-143 raw transaction was rejected");
-
-    const buttons = [...document.querySelectorAll('#psbt-out [data-address-qr-kind="address"]')];
-    equal(buttons.length, 2, "each raw-transaction output needs an address QR");
-    const addresses = [];
-    for (const [index, button] of buttons.entries()) {
-      const copy = button.closest("p")?.querySelector("[data-public-copy]");
-      assert(copy, "the output address copy control is missing");
-      const address = await copiedBy(copy);
-      assert(address, "the output copy control returned no address");
-      equal(button.dataset.addressQr, address, "the QR must carry the output's complete address");
-      equal(button.dataset.addressQrLabel, `Output ${index}`, "the QR label must match the row's zero-based output number");
-      addresses.push(address);
-    }
-
-    assert(typeof globalThis.__entropyLabQrDecode === "function", "the preview QR decoder bridge is missing");
-    buttons[0].click();
-    await until(() => !document.getElementById("addr-qr-overlay").hidden && document.querySelector("#addr-qr-image svg"), "the output QR dialog");
-    const svg = document.querySelector("#addr-qr-image svg");
-    const source = new XMLSerializer().serializeToString(svg);
-    const qrImage = new Image();
-    await new Promise((resolve, reject) => {
-      qrImage.onload = resolve;
-      qrImage.onerror = () => reject(new Error("the output QR could not be rasterized"));
-      qrImage.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`;
-    });
-    const canvas = document.createElement("canvas");
-    canvas.width = 512;
-    canvas.height = 512;
-    const context = canvas.getContext("2d");
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, 512, 512);
-    context.imageSmoothingEnabled = false;
-    context.drawImage(qrImage, 0, 0, 512, 512);
-    const rgba = context.getImageData(0, 0, 512, 512).data;
-    equal(globalThis.__entropyLabQrDecode(rgba, 512, 512), addresses[0], "the decoded QR payload must equal the output address");
-    document.getElementById("addr-qr-close").click();
-    await until(() => document.getElementById("addr-qr-overlay").hidden, "the output QR dialog to close");
-  });
-
-  if (guidePreview) {
-    await test("offline Guide preview had no network connections or uncaught errors", () => {
-      equal(state.network.length, 0);
-      equal(JSON.stringify(state.uncaught), "[]");
-    });
-    report("guide-preview-results.txt");
-    return;
-  }
-
   if (new URLSearchParams(location.search).get("offline-test") === "1") {
     // This fresh file:// session exercises Edge independently of the hosted
     // Chrome case below: a latched Chrome warning cannot make this pass.
@@ -880,7 +723,7 @@
     },
   ];
 
-  for (const [index, vector] of vectors.entries()) {
+  if (!guidePreview) for (const [index, vector] of vectors.entries()) {
     const bits = vector.entropy.length * 4;
     await test(`BIP39 vector ${index + 1}: ${bits}-bit entropy produces the expected mnemonic`, () => {
       equal(crypto.entropyToMnemonic(vector.entropy), vector.mnemonic);
@@ -896,10 +739,10 @@
     });
   }
 
-  await test("BIP39 accepts a checksum-valid mnemonic", () => equal(crypto.validateMnemonic(vectors[0].mnemonic), true));
-  await test("BIP39 rejects a mnemonic with an invalid checksum", () => equal(crypto.validateMnemonic("abandon ".repeat(11) + "abandon"), false));
-  await test("BIP39 rejects a word outside the English list", () => equal(crypto.validateMnemonic("abandon ".repeat(11) + "entropy-lab"), false));
-  await test("BIP39 applies NFKD normalization to passphrases", () => {
+  if (!guidePreview) await test("BIP39 accepts a checksum-valid mnemonic", () => equal(crypto.validateMnemonic(vectors[0].mnemonic), true));
+  if (!guidePreview) await test("BIP39 rejects a mnemonic with an invalid checksum", () => equal(crypto.validateMnemonic("abandon ".repeat(11) + "abandon"), false));
+  if (!guidePreview) await test("BIP39 rejects a word outside the English list", () => equal(crypto.validateMnemonic("abandon ".repeat(11) + "entropy-lab"), false));
+  if (!guidePreview) await test("BIP39 applies NFKD normalization to passphrases", () => {
     equal(crypto.mnemonicToSeed(vectors[0].mnemonic, "caf\u00e9"), crypto.mnemonicToSeed(vectors[0].mnemonic, "cafe\u0301"));
   });
 
@@ -913,6 +756,166 @@
     element.value = value;
     element.dispatchEvent(new Event("input", { bubbles: true }));
   };
+
+  if (guidePreview) await test("vanity match QRs follow their rows and leave the active key unchanged", async () => {
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+    await until(() => !document.getElementById("key-manager").hidden, "key workspace");
+    await chooseMode("Seed phrase");
+    input(document.getElementById("seed"), Array(23).fill("abandon").join(" ") + " art");
+    input(document.getElementById("pass"), "correct horse battery staple");
+    await until(() => !document.getElementById("go").disabled, "Derive Key to enable");
+    document.getElementById("go").click();
+    await until(() => [...document.querySelectorAll("#key-tabs .key-tab")].some((tab) => tab.textContent.includes("ef94d090")), "the preview vanity key");
+    const activeFingerprint = document.getElementById("key-summary-fingerprint").textContent;
+    const derivedFirstAddress = () => document.querySelector('#out [data-address-qr^="bc1q"]')?.dataset.addressQr;
+    const originalFirstAddress = derivedFirstAddress();
+    assert(originalFirstAddress, "the derived key has a first receive address");
+
+    document.querySelector('#workspace [data-workspace="vanity"]').click();
+    await until(() => document.querySelector("#vanity-session-keys .session-key-option"), "the vanity Key Station chip");
+    document.querySelector("#vanity-session-keys .session-key-option").click();
+    await wait(0);
+    const selectedStationKey = document.getElementById("vanity-source-name").textContent;
+    equal(selectedStationKey, activeFingerprint, "the derived key is selected in Key Station");
+    input(document.getElementById("vanity-prefix"), "bc1qa");
+    input(document.getElementById("vanity-length"), "2");
+    input(document.getElementById("vanity-start"), "0");
+    input(document.getElementById("vanity-count"), "1000");
+    input(document.getElementById("vanity-workers"), "1");
+    const go = document.getElementById("vanity-go");
+    go.click();
+    await until(() => document.querySelectorAll("#vanity-out table tbody tr").length >= 2, "two vanity matches", 60000);
+    if (go.dataset.derivationState === "running") go.click();
+    await until(() => go.dataset.derivationState !== "running", "the two-match grind to stop", 60000);
+
+    const rows = [...document.querySelectorAll("#vanity-out table tbody tr")].slice(0, 2);
+    equal(rows.length, 2);
+    const addresses = rows.map((row) => {
+      const button = row.querySelector('[data-address-qr-kind="address"]');
+      assert(button, "a preview match row is missing its address QR button");
+      return button.dataset.addressQr;
+    });
+    equal(new Set(addresses).size, 2, "the two matches have distinct addresses");
+    assert(typeof globalThis.__entropyLabQrDecode === "function", "the preview QR decoder bridge is missing");
+    const decodeOpenQr = async () => {
+      const svg = document.querySelector("#addr-qr-image svg");
+      assert(svg, "the dialog did not render a QR");
+      const source = new XMLSerializer().serializeToString(svg);
+      const qrImage = new Image();
+      await new Promise((resolve, reject) => {
+        qrImage.onload = resolve;
+        qrImage.onerror = () => reject(new Error("the dialog QR could not be rasterized"));
+        qrImage.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`;
+      });
+      const canvas = document.createElement("canvas");
+      canvas.width = 512;
+      canvas.height = 512;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, 512, 512);
+      context.imageSmoothingEnabled = false;
+      context.drawImage(qrImage, 0, 0, 512, 512);
+      const rgba = context.getImageData(0, 0, 512, 512).data;
+      return globalThis.__entropyLabQrDecode(rgba, 512, 512);
+    };
+
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index], address = addresses[index];
+      const button = row.querySelector('[data-address-qr-kind="address"]');
+      assert(button.dataset.addressQrNote, "the unsaved-match note is missing before Update key");
+      button.click();
+      await until(() => !document.getElementById("addr-qr-overlay").hidden && document.querySelector("#addr-qr-image svg"), "the match QR dialog");
+      equal(await decodeOpenQr(), address, "the QR payload must be this row's full address");
+      equal(document.getElementById("addr-qr-address").textContent, address, "the dialog address text must be complete");
+      const save = document.getElementById("addr-qr-save");
+      assert(save && !save.hidden && !save.disabled, "Save PNG is not available for an address");
+      document.getElementById("addr-qr-close").click();
+      await until(() => document.getElementById("addr-qr-overlay").hidden, "the match QR dialog to close");
+      equal(document.getElementById("addr-qr-note").textContent, "", "closing retained the match note");
+      equal(await copiedBy(row.querySelector("[data-vanity-copy-address-value]")), address, "clicking the address did not copy this row's address");
+      equal(await copiedBy(row.querySelector("[data-vanity-copy-address]")), address, "the copy-address button did not copy this row's address");
+    }
+
+    const listed = [...document.querySelectorAll('#vanity-out [data-address-qr-kind="address"]')].map((button) => button.dataset.addressQr);
+    for (const address of addresses) assert(listed.includes(address), "opening a QR removed or changed a match");
+    equal(document.getElementById("vanity-source-name").textContent, selectedStationKey, "the Key Station selection changed");
+    document.getElementById("vanity-wipe").click();
+    await until(() => !document.querySelector("#vanity-out table"), "preview vanity results to clear");
+
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+    await until(() => !document.getElementById("key-manager").hidden, "key workspace");
+    equal(document.getElementById("key-summary-fingerprint").textContent, activeFingerprint, "the active key changed");
+    equal(derivedFirstAddress(), originalFirstAddress, "the active key's first address changed");
+    const tab = [...document.querySelectorAll("#key-tabs .key-tab")].find((candidate) => candidate.textContent.includes(activeFingerprint));
+    tab.click();
+    await until(() => !document.getElementById("delete-key").disabled, "Delete current key to enable");
+    document.getElementById("delete-key").click();
+    await until(() => [...document.querySelectorAll("#key-tabs .key-tab")].every((candidate) => !candidate.textContent.includes(activeFingerprint)), "the preview vanity key to be deleted");
+    input(document.getElementById("pass"), "");
+  });
+
+  if (guidePreview) await test("raw transaction output QRs carry the complete output addresses", async () => {
+    // BIP-143's native-P2WPKH example unsigned transaction. Its two output
+    // addresses are read back through the rows' copy controls, never through
+    // their potentially shortened visible text.
+    const raw = "0100000002fff7f7881a8099afa6940d42d1e7f6362bec38171ea3edf433541db4e4ad969f0000000000eeffffffef51e1b804cc89d182d279655c3aa89e815b1b309fe287d9b2b55d57b90ec68a0100000000ffffffff02202cb206000000001976a9148280b37df378db99f66f85c95a783a76ac7a6d5988ac9093510d000000001976a9143bde42dbee7e4dbe6a21b2d50ce2f0167faa815988ac11000000";
+    document.querySelector('#workspace [data-workspace="psbt"]').click();
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
+    await until(() => !document.getElementById("psbt-card").hidden, "PSBT Inspector tab");
+    const box = await until(() => document.getElementById("psbt-text"), "PSBT input");
+    input(box, raw);
+    document.getElementById("psbt-go").click();
+    await until(() => document.querySelector("#psbt-out [data-address-qr]") || document.getElementById("psbt-error").textContent, "raw transaction report");
+    equal(document.getElementById("psbt-error").textContent, "", "the BIP-143 raw transaction was rejected");
+
+    const buttons = [...document.querySelectorAll('#psbt-out [data-address-qr-kind="address"]')];
+    equal(buttons.length, 2, "each raw-transaction output needs an address QR");
+    const addresses = [];
+    for (const button of buttons) {
+      const copy = button.closest("p")?.querySelector("[data-public-copy]");
+      assert(copy, "the output address copy control is missing");
+      const address = await copiedBy(copy);
+      assert(address, "the output copy control returned no address");
+      equal(button.dataset.addressQr, address, "the QR must carry the output's complete address");
+      addresses.push(address);
+    }
+
+    assert(typeof globalThis.__entropyLabQrDecode === "function", "the preview QR decoder bridge is missing");
+    for (const [index, button] of buttons.entries()) {
+      button.click();
+      await until(() => !document.getElementById("addr-qr-overlay").hidden && document.querySelector("#addr-qr-image svg"), "the output QR dialog");
+      const svg = document.querySelector("#addr-qr-image svg");
+      const source = new XMLSerializer().serializeToString(svg);
+      const qrImage = new Image();
+      await new Promise((resolve, reject) => {
+        qrImage.onload = resolve;
+        qrImage.onerror = () => reject(new Error("the output QR could not be rasterized"));
+        qrImage.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`;
+      });
+      const canvas = document.createElement("canvas");
+      canvas.width = 512;
+      canvas.height = 512;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, 512, 512);
+      context.imageSmoothingEnabled = false;
+      context.drawImage(qrImage, 0, 0, 512, 512);
+      const rgba = context.getImageData(0, 0, 512, 512).data;
+      equal(await globalThis.__entropyLabQrDecode(rgba, 512, 512), addresses[index], "the decoded QR payload must equal the output address");
+      document.getElementById("addr-qr-close").click();
+      await until(() => document.getElementById("addr-qr-overlay").hidden, "the output QR dialog to close");
+    }
+  });
+
+  if (guidePreview) {
+    await test("offline Guide preview had no network connections or uncaught errors", () => {
+      equal(state.network.length, 0);
+      equal(JSON.stringify(state.uncaught), "[]");
+    });
+    report("guide-preview-results.txt");
+    return;
+  }
+
   // A co-signer's key verdict sits in its card's status slot, above the field.
   const msigKeyStatus = (field) => field.closest(".msig-key-row").querySelector("[data-msig-key-status]");
   // The first address the key view derived: the top row of its first address

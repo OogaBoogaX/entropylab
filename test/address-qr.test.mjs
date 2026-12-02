@@ -273,11 +273,69 @@ test("image actions stay hidden without an explicit static address kind", () => 
   }
 }, { imageActions: true, imageClipboard: true }));
 
+const withPngHarness = async (run, { pngBlob = { marker: "PNG bytes" } } = {}) => {
+  const saved = Object.fromEntries(["Image", "URL"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const clicks = [], revoked = [];
+  class FakeImage {
+    set src(value) { this.onload?.(); }
+  }
+  Object.defineProperty(globalThis, "Image", { configurable: true, value: FakeImage });
+  Object.defineProperty(globalThis, "URL", { configurable: true, value: {
+    createObjectURL: () => "blob:address-qr",
+    revokeObjectURL: (url) => { revoked.push(url); },
+  } });
+  try {
+    await withOverlay(async ({ document, open, click }) => {
+      const createElement = document.createElement.bind(document);
+      document.createElement = (tagName) => {
+        const element = createElement(tagName);
+        if (tagName === "canvas") {
+          element.getContext = () => ({
+            fillRect() {},
+            drawImage() {},
+            measureText: () => ({ width: 0 }),
+            fillText() {},
+          });
+          element.toBlob = (callback) => callback(pngBlob);
+        }
+        if (tagName === "a") element.click = () => { clicks.push(element.href); };
+        return element;
+      };
+      await run({ document, open, click, clicks, revoked });
+    }, { imageActions: true });
+  } finally {
+    for (const [key, descriptor] of Object.entries(saved)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+};
+
 test("Save PNG remains available when image clipboard writes are unsupported", () => withOverlay(async ({ document, open }) => {
   await open(ADDRESS, "", { kind: "address" });
   assert.equal(document.getElementById("addr-qr-copy-image").hidden, true);
   assert.equal(document.getElementById("addr-qr-save").hidden, false);
 }, { imageActions: true }));
+
+test("Save PNG revokes its object URL after the download click task", () => withPngHarness(async ({ document, open, click, clicks, revoked }) => {
+  await open(ADDRESS, "", { kind: "address" });
+  await click(document.getElementById("addr-qr-save"));
+  assert.deepEqual(clicks, ["blob:address-qr"]);
+  assert.deepEqual(revoked, [], "the object URL was revoked in the click task");
+  mock.timers.tick(999);
+  assert.deepEqual(revoked, []);
+  mock.timers.tick(1);
+  assert.deepEqual(revoked, ["blob:address-qr"]);
+  assert.equal(document.getElementById("addr-qr-note").textContent, "");
+}));
+
+test("a failed Save PNG shows the save-failure note", () => withPngHarness(async ({ document, open, click, clicks, revoked }) => {
+  await open(ADDRESS, "", { kind: "address" });
+  await click(document.getElementById("addr-qr-save"));
+  assert.equal(document.getElementById("addr-qr-note").textContent, "The PNG could not be saved. You can still scan the QR on screen.");
+  assert.deepEqual(clicks, []);
+  assert.deepEqual(revoked, []);
+}, { pngBlob: null }));
 
 test("preview exports share one row and Close sits alone in the following row", () => withOverlay(async ({ document, open }) => {
   await open(ADDRESS, "", { kind: "address" });
@@ -409,6 +467,16 @@ const assertAddressQr = (html, address) => {
   assert.ok(html.includes(`data-address-qr="${address}"`), "the QR must carry the complete underlying address");
   assert.ok(html.includes('data-address-qr-kind="address"'), "the button must be an address QR");
 };
+
+test("preview-only address QR buttons follow the build flag", () => {
+  const options = { kind: "address", previewOnly: true };
+  assert.equal(withPreview(undefined, () => addressQrButtonHtml(ADDRESS, "Address", options)), "");
+  assertAddressQr(withPreview(true, () => addressQrButtonHtml(ADDRESS, "Address", options)), ADDRESS);
+  for (const enabled of [undefined, true]) {
+    const html = withPreview(enabled, () => addressQrButtonHtml(ADDRESS, "Address", { kind: "address" }));
+    assertAddressQr(html, ADDRESS);
+  }
+});
 
 // A deliberately small DOM for the two existing mount/render entry points.
 // It does not parse innerHTML, which is sufficient because these tests inspect
