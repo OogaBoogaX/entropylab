@@ -6,12 +6,16 @@ Guidelines for AI coding agents.
   version: never generate entropy used for key material, no network egress, output stays a single
   self-contained `entropylab.html`.
 - **Unpublished security findings:** follow
-  [SECURITY.md](SECURITY.md#private-review-and-publication). Keep new red-team
-  findings, reproductions, and security-fix work in a private report or draft
-  advisory until the responsible maintainer approves disclosure. Public
-  branches, draft pull requests, comments, CI logs, and artifacts are not
-  private channels. If your tools cannot access the approved private
-  workspace, hand off privately instead of posting the details publicly.
+  [SECURITY.md](SECURITY.md#private-review-and-publication). Keep any finding
+  that is exploitable in a signed release, is Medium or higher, or whose
+  severity or exposure you are unsure of, with its reproduction and fix, in
+  the GitHub private report or draft advisory until the responsible
+  maintainer approves disclosure. Public branches, draft pull requests,
+  comments, CI logs, and artifacts are not private channels. Lows and
+  hardening confined to unreleased code stay in ordinary public PRs. If you
+  cannot reach the advisory, stop and tell the responsible maintainer
+  privately; never post details publicly, send them elsewhere, or drop the
+  finding.
 - **Read before acting:** read a file before editing or overwriting it — edit
   what is actually on disk, not what you assume.
 - **Never assume:** when something is unknown, check the documentation or the

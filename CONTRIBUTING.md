@@ -193,10 +193,13 @@ for UI testing only and must never receive funds. The loader and its
 - **Not accepted:** anything violating sections 1 or 3; license/authorship
   changes (the software is public domain); changes that obscure what the
   compiled `entropylab.html` does.
-- **Security issues and red-team work:** start unpublished findings in a
-  private report or draft GitHub Security Advisory. Follow
+- **Security issues and red-team work:** keep any finding that is exploitable
+  in a signed release (any severity), is Medium or higher, or whose severity
+  or exposure is uncertain in a private report or draft GitHub Security
+  Advisory until the responsible maintainer approves disclosure. Follow
   [private review and publication](SECURITY.md#private-review-and-publication)
   before opening a public fix PR or adding a report to `docs/audits/`.
+  Lows and hardening confined to unreleased code stay in ordinary public PRs.
   Public branches, draft PRs, comments, CI logs, and artifacts can disclose
   the issue too. Existing public audit records remain available.
 - **License:** public domain ([LICENSE](LICENSE)). By opening a pull request

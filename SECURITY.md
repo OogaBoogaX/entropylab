@@ -502,8 +502,10 @@ Report suspected security issues, including new red-team findings, through
 [GitHub's private vulnerability reporting form](https://github.com/OogaBoogaX/entropylab/security/advisories/new).
 Do not publish the details in an issue, PR, branch, comment, or audit report.
 If the form is unavailable, contact the project owner or a maintainer through
-an established private channel to arrange a private report. Do not fall back
-to a public issue or include the reproduction in a public request for contact.
+an established private channel to arrange a private report. If private
+reporting is unavailable, reach the maintainers through the
+[official website](https://entropylab.online). Do not fall back to a public
+issue or include the reproduction in a public request for contact.
 
 Include the affected version or commit, impact, relevant input type and
 derivation path, and a minimal reproduction using test-only material. Never
@@ -512,17 +514,23 @@ A maintainer will acknowledge the report and coordinate its review.
 
 ### Private review and publication
 
-1. Keep unpublished findings and supporting red-team notes in a private report
-   or draft security advisory while assessing validity, impact, and severity.
-   The owner or responsible maintainer coordinates the response and invites
-   only the people needed to investigate, implement, or independently review
-   the fix. Review GitHub's existing advisory access as well as explicit
-   invitations; ordinary contribution history is not a reason to grant access.
+1. Keep any finding that is exploitable in a signed release (any severity),
+   is Medium or higher, or whose severity or exposure is uncertain, with its
+   reproduction and supporting red-team notes, in a private report or draft
+   security advisory while assessing validity, impact, and severity and until
+   the responsible maintainer approves disclosure. Lows and hardening
+   confined to unreleased code stay in ordinary public PRs. The owner or
+   responsible maintainer coordinates the response and invites only the
+   people needed to investigate, implement, or independently review the fix.
+   Review GitHub's existing advisory access as well as explicit invitations;
+   ordinary contribution history is not a reason to grant access.
 2. Develop sensitive fixes and regression tests in the advisory's temporary
-   private fork. Do not push them to public branches or draft PRs, or expose
-   reproductions through public CI logs or artifacts, before disclosure is
-   approved. Use only tools and workspaces approved for the private material;
-   if an agent lacks private access, arrange a private handoff.
+   private fork. Run the full test suite on a private fix before it merges; an
+   advisory's temporary private fork may not run CI. Do not push them to
+   public branches or draft PRs, or expose reproductions through public CI
+   logs or artifacts, before disclosure is approved. Use only tools and
+   workspaces approved for the private material; if an agent lacks private
+   access, arrange a private handoff.
 3. Record the affected commits/releases, reproduction, decision, fix, and
    independent review in the private discussion. For a code fix, retain the
    existing requirement for a regression that fails before the fix and passes
@@ -549,7 +557,7 @@ workspace.
 ### Owner setup
 
 The repository owner or an administrator should confirm that **Private
-vulnerability reporting** is enabled under **Settings → Advanced Security**.
+vulnerability reporting** is enabled under **Settings → Code security and analysis**.
 If it is disabled, enable it and confirm that **Report a vulnerability** is
 available on the repository's Advisories page. These documentation changes
 do not enable the setting or grant anyone access. Review the responders and

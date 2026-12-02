@@ -1,9 +1,13 @@
 # Audit archive and remediation ledger
 
 This is the **public archive** of reports cleared for publication, not an
-inbox for new red-team findings. Start unpublished findings and supporting
-notes in a private vulnerability report or draft security advisory, following
+inbox for new red-team findings. Keep any finding that is exploitable in a
+signed release (any severity), is Medium or higher, or whose severity or
+exposure is uncertain, with its supporting notes, in a private vulnerability
+report or draft security advisory until the responsible maintainer approves
+disclosure. Follow
 [private review and publication](../../SECURITY.md#private-review-and-publication).
+Lows and hardening confined to unreleased code stay in ordinary public PRs.
 A public branch or draft PR is not a private place to stage a report.
 
 After review and coordinated disclosure, file each cleared report as
