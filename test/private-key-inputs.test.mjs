@@ -434,6 +434,7 @@ test("highlight merging coalesces adjacent runs without mutating their input", a
   const elapsed = Date.now() - started;
   assert.deepEqual(merged, [[0, 200000, "dice-roll-invalid"]]);
   assert.ok(elapsed < 1000, `merging 200,000 adjacent ranges took ${elapsed}ms`);
+  // These below-cap cases pin the unchanged path; they never reach the merge loop.
   assert.deepEqual(hodlMergeHighlightRanges([[0, 1, "a"], [2, 3, "a"]]), [[0, 1, "a"], [2, 3, "a"]]);
   assert.deepEqual(hodlMergeHighlightRanges([[0, 1, "a"], [1, 2, "b"]]), [[0, 1, "a"], [1, 2, "b"]]);
   const input = [[0, 7, "dice-roll-invalid"], [7, 8, "dice-roll-invalid"]];
@@ -458,4 +459,25 @@ test("highlight merging caps separated ranges and preserves ranges below the cap
   assert.ok(elapsed < 1000, `merging 200,000 separated ranges took ${elapsed}ms`);
   const belowCap = Array.from({ length: 999 }, (_, index) => [2 * index, 2 * index + 1, "dice-roll-invalid"]);
   assert.deepEqual(hodlMergeHighlightRanges(belowCap), belowCap);
+});
+
+test("highlight merging past the cap respects classes, gaps, and touching runs", async () => {
+  const { hodlMergeHighlightRanges } = await loadAppFunctions(["hodlMergeHighlightRanges"]);
+  // Each input has 1001 ranges, forcing the merge loop rather than the unchanged path.
+  const alternating = Array.from({ length: 1001 }, (_, index) => [index, index + 1, index % 2 ? "b" : "a"]);
+  let result = hodlMergeHighlightRanges(alternating);
+  assert.equal(result.length, 1000);
+  assert.deepEqual(result.slice(0, 999), alternating.slice(0, 999));
+  assert.deepEqual(result[0], [0, 1, "a"]);
+  assert.deepEqual(result[1], [1, 2, "b"]);
+
+  const separated = Array.from({ length: 1001 }, (_, index) => [2 * index, 2 * index + 1, "a"]);
+  result = hodlMergeHighlightRanges(separated);
+  assert.equal(result.length, 1000);
+  assert.deepEqual(result[0], [0, 1, "a"]);
+  assert.deepEqual(result[1], [2, 3, "a"]);
+
+  const touching = Array.from({ length: 1001 }, (_, index) => [index, index + 1, "a"]);
+  result = hodlMergeHighlightRanges(touching);
+  assert.deepEqual(result, [[0, 1001, "a"]]);
 });
