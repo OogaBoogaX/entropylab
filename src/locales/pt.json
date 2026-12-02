@@ -2910,5 +2910,9 @@
   "Switch keyboard layout": "Mudar layout do teclado",
   "Space": "Espaço",
   "Enter": "Enter",
-  "New here? Explore the basics or choose a feature lesson.": "Novo aqui? Explore o básico ou escolha uma lição de recurso."
+  "New here? Explore the basics or choose a feature lesson.": "Novo aqui? Explore o básico ou escolha uma lição de recurso.",
+  "Keys: results and stations": "Chaves: resultados e estações",
+  "Recognize keys, check addresses, and edit station entries.": "Reconheça chaves, verifique endereços e edite entradas de estação.",
+  "Name each station tab to recognize it. Edit Input reloads its recipe. Derive New Key adds a tab; Update Existing Key replaces the source after successful derivation. Removing a tab removes that session entry.": "Nomeie cada aba de estação para reconhecê-la. Editar Entrada recarrega sua receita. Derivar Nova Chave adiciona uma aba; Atualizar Chave Existente substitui a origem após derivação bem-sucedida. Remover uma aba remove essa entrada de sessão.",
+  "Back up the policy as well as the keys": "Faça backup da política, bem como das chaves"
 }
