@@ -11250,6 +11250,19 @@ function hodlApplyMsigRowSpec(row, sourceSpec) {
       pathInput.value = next;
       hodlApplyMsigRowPath(row);
     }
+    if (hodlMsigRowSpec(row) === "bip45" && parsed && !fixedSteps && !originSynced && !rederived) {
+      // Coming back to BIP45, a pasted BIP45 key's cosigner step returns
+      // from the path field to the key text; the wallet is unchanged.
+      try {
+        let value = hodlMsigRowValue(row, false);
+        let { parts } = hodlMsigFieldParts(row, value, "bip45");
+        if (parts.origin && /^45h?$/.test(hodlNormalizeOriginPath(parts.origin.path))) {
+          ta.value = value;
+          hodlSyncMsigRowPathFromKey(row);
+        }
+      } catch {
+      }
+    }
   }
   hodlRenderMsigPathComponents(row);
   hodlUpdateMsigScriptDetection();

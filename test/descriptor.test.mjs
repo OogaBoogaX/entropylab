@@ -1085,6 +1085,115 @@ test("a BIP45 to Custom switch moves the retained cosigner step into the path", 
   }
 });
 
+test("a Custom back to BIP45 switch re-spells a pasted BIP45 key", () => {
+  setHodlTestMsigRows([]);
+  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBareKeyDepth(1);
+  setHodlTestSpecBareKeyDepth(1);
+  setHodlTestSpecRederivedKey("");
+  try {
+    const text = `[73c5da0a/45h]${MSIG_SYNC_BARE}/0/<0;1>/*`;
+    const row = msigSyncRow(text);
+    row.spec.value = "bip45";
+    row.dataset.msigAppliedSpec = "bip45";
+    hodlSyncMsigRowPathFromKey(row);
+    row.spec.value = "custom";
+    setHodlTestSpecPath("");
+    hodlApplyMsigRowSpec(row);
+    assert.equal(row.key.value, `${MSIG_SYNC_BARE}/<0;1>/*`);
+    assert.equal(row.path.value, "45h/0");
+
+    row.spec.value = "bip45";
+    setHodlTestSpecPath("45h");
+    hodlApplyMsigRowSpec(row, "custom");
+    assert.equal(row.key.value, `${MSIG_SYNC_BARE}/0/<0;1>/*`);
+    assert.equal(row.path.value, "45h");
+    assert.equal(hodlMsigRowValue(row, true), text);
+  } finally {
+    setHodlTestSyncBareKeyDepth(4);
+    setHodlTestSpecBareKeyDepth(4);
+  }
+});
+
+test("a Custom back to BIP45 switch keeps a pasted key's public step", () => {
+  setHodlTestMsigRows([]);
+  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBareKeyDepth(1);
+  setHodlTestSpecBareKeyDepth(1);
+  setHodlTestSpecRederivedKey("");
+  try {
+    const text = `[73c5da0a/45h]${MSIG_SYNC_BARE}/5/0/<0;1>/*`;
+    const row = msigSyncRow(text);
+    row.spec.value = "bip45";
+    row.dataset.msigAppliedSpec = "bip45";
+    hodlSyncMsigRowPathFromKey(row);
+    row.spec.value = "custom";
+    setHodlTestSpecPath("");
+    hodlApplyMsigRowSpec(row);
+    assert.equal(row.key.value, `${MSIG_SYNC_BARE}/<0;1>/*`);
+    assert.equal(row.path.value, "45h/5/0");
+
+    row.spec.value = "bip45";
+    setHodlTestSpecPath("45h");
+    hodlApplyMsigRowSpec(row, "custom");
+    assert.equal(row.key.value, `${MSIG_SYNC_BARE}/0/<0;1>/*`);
+    assert.equal(row.path.value, "45h/5");
+    assert.equal(hodlMsigRowValue(row, true), text);
+  } finally {
+    setHodlTestSyncBareKeyDepth(4);
+    setHodlTestSpecBareKeyDepth(4);
+  }
+});
+
+test("a Custom row without a cosigner step 0 is not re-spelled as BIP45", () => {
+  setHodlTestMsigRows([]);
+  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBareKeyDepth(1);
+  setHodlTestSpecBareKeyDepth(1);
+  setHodlTestSpecRederivedKey("");
+  try {
+    const raw = `${MSIG_SYNC_BARE}/<0;1>/*`;
+    const row = msigSyncRow(raw);
+    row.fingerprint.value = "73c5da0a";
+    row.path.value = "45h/5";
+    row.spec.value = "custom";
+    row.dataset.msigAppliedSpec = "custom";
+    row.spec.value = "bip45";
+    setHodlTestSpecPath("45h");
+    hodlApplyMsigRowSpec(row, "custom");
+    assert.equal(row.key.value, raw);
+    assert.equal(row.path.value, "45h/5");
+    assert.throws(() => hodlMsigRowValue(row, true), /BIP45/);
+  } finally {
+    setHodlTestSyncBareKeyDepth(4);
+    setHodlTestSpecBareKeyDepth(4);
+  }
+});
+
+test("a Custom row with another origin is not re-spelled as BIP45", () => {
+  setHodlTestMsigRows([]);
+  setHodlTestSyncBranchWindow(0, 2);
+  setHodlTestSyncBareKeyDepth(3);
+  setHodlTestSpecBareKeyDepth(3);
+  setHodlTestSpecRederivedKey("");
+  try {
+    const raw = `${MSIG_SYNC_BARE}/<0;1>/*`;
+    const row = msigSyncRow(raw);
+    row.fingerprint.value = "73c5da0a";
+    row.path.value = "87h/0h/0h/0";
+    row.spec.value = "custom";
+    row.dataset.msigAppliedSpec = "custom";
+    row.spec.value = "bip45";
+    setHodlTestSpecPath("45h");
+    hodlApplyMsigRowSpec(row, "custom");
+    assert.equal(row.key.value, raw);
+    assert.equal(row.path.value, "87h/0h/0h/0");
+  } finally {
+    setHodlTestSyncBareKeyDepth(4);
+    setHodlTestSpecBareKeyDepth(4);
+  }
+});
+
 test("a BIP45 to Custom switch cannot complete a short origin with the cosigner step", () => {
   setHodlTestMsigRows([]);
   setHodlTestSyncBranchWindow(0, 2);

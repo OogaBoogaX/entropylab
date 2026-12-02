@@ -7766,6 +7766,13 @@
     await until(() => !document.getElementById("msig-go").disabled, "BIP45-to-Custom derive button");
     await deriveMsigArrivedSpec();
     equal(firstMsigArrivedSpecAddress(), firstAddress, "the BIP45-to-Custom switch changed the first receive address");
+
+    setMsigArrivedSpec("bip45");
+    equal(row.querySelector(".msig-full-path").value, "m/45'", "the Custom cosigner step did not leave the BIP45 path");
+    equal(document.getElementById("msig-x-0").value, `${bareKey}/0/<0;1>/*`, "the BIP45 key text did not regain its cosigner step");
+    await until(() => !document.getElementById("msig-go").disabled, "Custom-to-BIP45 derive button");
+    await deriveMsigArrivedSpec();
+    equal(firstMsigArrivedSpecAddress(), firstAddress, "the Custom-to-BIP45 switch changed the first receive address");
   });
 
   await test("multisig rebuild keeps a pasted origin while BIP45 refuses its tail", async () => {
