@@ -23641,6 +23641,40 @@ function hodlRenderVanityOut() {
   hodlSyncWorkspaceCounts();
   let box = document.getElementById("vanity-out"), heading = document.getElementById("vanity-matches-heading");
   if (!box) return;
+  // The key behind a match can change without re-rendering this list. Compute
+  // the warning from current state both here and immediately before a QR opens.
+  let addressQrNote = (match) => {
+    if (hodlVanityMatchSaved(match)) return "";
+    let currentRun = hodlVanityRun, currentDerivation = currentRun?.method === "derivation";
+    if (currentRun?.sourceKind === "bip85") {
+      return currentDerivation
+        ? hodlTText("A BIP-85 child can't be updated. Write down this match's account number before you send funds here.")
+        : hodlTText("A BIP-85 child can't be updated. Write down this match's passphrase before you send funds here.");
+    }
+    return currentDerivation
+      ? hodlTText("Not saved yet. Write down this match's account number and use Update key before you send funds here.")
+      : hodlTText("Not saved yet. Write down this match's passphrase and use Update key before you send funds here.");
+  };
+  if (!box.hodlVanityAddressQrBeforeOpen) {
+    box.addEventListener("address-qr:before-open", (event) => {
+      let target = event.detail?.target;
+      let match = hodlVanityMatches.find((candidate) => candidate.address === target?.dataset?.addressQr);
+      if (!match) return;
+      let note = addressQrNote(match);
+      if (note) target.dataset.addressQrNote = note;
+      else target.removeAttribute("data-address-qr-note");
+    });
+    box.hodlVanityAddressQrBeforeOpen = true;
+  }
+  // Workspace switching toggles the card's hidden state. Refresh the baked
+  // Saved badge and Update key button whenever Vanity is shown again.
+  let vanityCard = document.getElementById("vanity-card");
+  if (vanityCard && typeof MutationObserver === "function" && !box.hodlVanityCardObserver) {
+    box.hodlVanityCardObserver = new MutationObserver(() => {
+      if (!vanityCard.hidden) hodlRenderVanityOut();
+    });
+    box.hodlVanityCardObserver.observe(vanityCard, { attributes: true, attributeFilter: ["hidden"] });
+  }
   let method = hodlVanityRun?.method || hodlVanityMethod();
   // The heading always shows, naming what the chosen mode finds.
   if (heading) heading.textContent = method === "derivation" ? hodlTText("Matching accounts") : hodlTText("Matching passphrases");
@@ -23663,18 +23697,7 @@ function hodlRenderVanityOut() {
     : `<button type="button" class="btn secondary vanity-apply" data-vanity-apply="${index}" ${hodlVanityApplying ? "disabled" : ""} title="${hodlTAttr(derivation ? "Write this account index to key {key} and re-derive it" : "Write this passphrase to key {key} and re-derive it", { key: run.sourceLabel })}">${hodlVanityApplying ? hodlT("Updating…") : hodlT("Update Key")}</button>`;
   let addressQrMarkup = (match, index) => {
     if (!PREVIEW) return "";
-    let note = "";
-    if (!hodlVanityMatchSaved(match)) {
-      if (run.sourceKind === "bip85") {
-        note = derivation
-          ? hodlTText("A BIP-85 child can't be updated. Write down this match's account number before you send funds here.")
-          : hodlTText("A BIP-85 child can't be updated. Write down this match's passphrase before you send funds here.");
-      } else {
-        note = derivation
-          ? hodlTText("Not saved yet. Write down this match's account number and use Update key before you send funds here.")
-          : hodlTText("Not saved yet. Write down this match's passphrase and use Update key before you send funds here.");
-      }
-    }
+    let note = addressQrNote(match);
     return hodlAddressQrButton(match.address, hodlTText("Match {n}", { n: index + 1 }), { kind: "address", note });
   };
   // Passphrases are private key material: masked until the reveal toggle, and
@@ -23941,7 +23964,7 @@ function hodlVanityKeySignature(key) {
   let fields = key?.fields || {};
   return JSON.stringify([
     key?.result?.masterFingerprint || "",
-    ...["script", "derivationAccountPath", "account", "accountHarden", "branchStart", "branchHarden", "addressStart", "addressHarden"].map((name) => fields[name] ?? ""),
+    ...["script", "network", "coinType", "derivationAccountPath", "account", "accountHarden", "branchStart", "branchHarden", "addressStart", "addressHarden"].map((name) => fields[name] ?? ""),
     key?.accountId ?? "",
   ]);
 }

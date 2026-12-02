@@ -626,7 +626,7 @@ test("the vanity station's Wipe keeps nothing of a finished grind", async () => 
 test("a masked vanity table sizes its passphrase column by the mask, not the passphrases", () => {
   const widthWith = (passphrase, reveal) => {
     const calls = [];
-    const out = { innerHTML: "", querySelectorAll: () => [], style: { setProperty: (name, value) => calls.push([name, value]), removeProperty() {} } };
+    const out = { innerHTML: "", querySelectorAll: () => [], addEventListener() {}, style: { setProperty: (name, value) => calls.push([name, value]), removeProperty() {} } };
     globalThis.document = { getElementById: (id) => (id === "vanity-out" ? out : id === "vanity-matches-heading" ? { textContent: "" } : null) };
     try {
       vanityRender.__set.hodlVanityMatches([{ passphrase, counter: 7n, address: "bc1qmatch", fingerprint: "73c5da0a", savedTo: "" }]);

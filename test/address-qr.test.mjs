@@ -40,6 +40,8 @@ test("a vanity match is saved only while its key keeps the saved derivation", as
     accountId: "bip84",
     fields: {
       script: "bip84",
+      network: "mainnet",
+      coinType: 0,
       derivationAccountPath: "m/84'/0'/0'",
       account: "0'",
       accountHarden: true,
@@ -50,16 +52,32 @@ test("a vanity match is saved only while its key keeps the saved derivation", as
     },
     result: { masterFingerprint: "fp-a" },
   };
-  const match = { savedTo: "" };
+  const match = { savedTo: "", address: ADDRESS };
   const other = { savedTo: "Key A", savedKeyId: 7, savedSignature: "stale" };
   const marker = await loadAppFunctions(["hodlVanityMarkSaved", "hodlVanityKeySignature"]);
   marker.hodlVanityMarkSaved([match, other], match, "Key A", key);
   assert.equal(match.savedKeyId, key.id, "the committed key's identity was not recorded");
 
-  const keys = [key];
-  const { hodlVanityMatchSaved } = await loadAppFunctions(["hodlVanityMatchSaved", "hodlVanityKeySignature"], {
-    stubs: { hodlKeys: keys },
+  const keys = [key], matches = [], listeners = new Map();
+  const vanityOut = {
+    innerHTML: "",
+    style: { removeProperty() {} },
+    addEventListener(type, listener) { listeners.set(type, listener); },
+  };
+  const vanityHeading = {};
+  const slice = await loadAppFunctions(["hodlVanityMatchSaved", "hodlVanityKeySignature", "hodlRenderVanityOut"], {
+    stubs: {
+      hodlKeys: keys,
+      hodlVanityMatches: matches,
+      hodlVanityRun: { method: "derivation", sourceKind: "key" },
+      hodlVanityMethod: () => "derivation",
+      hodlSyncWorkspaceCounts: () => {},
+      document: {
+        getElementById: (id) => id === "vanity-out" ? vanityOut : id === "vanity-matches-heading" ? vanityHeading : null,
+      },
+    },
   });
+  const { hodlVanityMatchSaved } = slice;
   assert.equal(hodlVanityMatchSaved(match), true, "the real key shape is not saved to its unchanged key");
   assert.ok(match.savedSignature, "the apply-time key signature was not recorded");
   assert.deepEqual(
@@ -68,13 +86,31 @@ test("a vanity match is saved only while its key keeps the saved derivation", as
     "saving one match must clear another match's complete saved state",
   );
 
+  // Render with no rows so the early-return path is covered too. The match is
+  // then added without another render, as happens when its key is edited.
+  slice.hodlRenderVanityOut();
+  matches.push(match);
+  const target = {
+    dataset: { addressQr: ADDRESS },
+    removeAttribute(name) { if (name === "data-address-qr-note") delete this.dataset.addressQrNote; },
+  };
+  const beforeOpen = listeners.get("address-qr:before-open");
+
   key.fields = { ...key.fields, account: "1'" };
   assert.equal(hodlVanityMatchSaved(match), false, "an account change left the match marked saved");
+  beforeOpen?.({ detail: { target } });
+  assert.ok(target.dataset.addressQrNote, "an edited key left the QR's data-address-qr-note missing or empty");
   key.fields = { ...key.fields, account: "0'" };
   assert.equal(hodlVanityMatchSaved(match), true);
+  beforeOpen?.({ detail: { target } });
+  assert.equal(target.dataset.addressQrNote, undefined, "a saved match kept its backup warning");
   key.fields = { ...key.fields, derivationAccountPath: "m/84'/0'/1'" };
   assert.equal(hodlVanityMatchSaved(match), false, "a derivation-path change left the match marked saved");
   key.fields = { ...key.fields, derivationAccountPath: "m/84'/0'/0'" };
+  assert.equal(hodlVanityMatchSaved(match), true);
+  key.fields = { ...key.fields, network: "testnet" };
+  assert.equal(hodlVanityMatchSaved(match), false, "a network change left the match marked saved");
+  key.fields = { ...key.fields, network: "mainnet" };
   assert.equal(hodlVanityMatchSaved(match), true);
   keys.length = 0;
   assert.equal(hodlVanityMatchSaved(match), false, "removing the key left the match marked saved");
@@ -325,7 +361,7 @@ async function withOverlay(run, { fallback = false, frames = null, renderQr = ()
   document.addEventListener = listen;
   document.execCommand = () => { writes.push(document.querySelector("textarea")?.value); return true; };
   const clipboard = { writeText: async (text) => { writes.push(text); } };
-  if (imageClipboard) clipboard.write = async () => {};
+  if (imageClipboard) clipboard.write = async (items) => { writes.push(items); };
   Object.defineProperty(globalThis, "document", { configurable: true, value: document });
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: fallback ? {} : { clipboard } });
   Object.defineProperty(globalThis, "ClipboardItem", { configurable: true, value: imageClipboard ? class {
@@ -346,7 +382,12 @@ async function withOverlay(run, { fallback = false, frames = null, renderQr = ()
     const host = document.createElement("div");
     host.innerHTML = addressQrButtonHtml(value, "Fixture", { animate, ...options });
     document.body.append(host);
-    await click(host.querySelector("button"));
+    const button = host.querySelector("button");
+    if (options.beforeOpen) {
+      button.addEventListener("address-qr:before-open", options.beforeOpen);
+      button.dispatchEvent = (event) => { fire(button, event.type, event); return true; };
+    }
+    await click(button);
   };
   try { await run({ document, writes, click, open }); }
   finally {
@@ -389,6 +430,21 @@ test("the QR copy button stays before Close in the actions row across reopenings
   }
 }));
 
+test("a target can refresh its note synchronously before the dialog opens", () => withOverlay(async ({ document, open }) => {
+  let eventSeen;
+  await open(ADDRESS, "", {
+    kind: "address",
+    note: "Stale note",
+    beforeOpen: (event) => {
+      eventSeen = event;
+      event.detail.target.dataset.addressQrNote = "Fresh backup warning";
+    },
+  });
+  assert.equal(document.getElementById("addr-qr-note").textContent, "Fresh backup warning");
+  assert.equal(eventSeen?.bubbles, true);
+  assert.equal(eventSeen?.cancelable, false);
+}));
+
 test("address image actions show their note and reset on close", () => withOverlay(async ({ document, click, open }) => {
   await open(ADDRESS, "", { kind: "address", note: "Not saved yet." });
   const copyImage = document.getElementById("addr-qr-copy-image"), save = document.getElementById("addr-qr-save");
@@ -417,9 +473,9 @@ test("image actions stay hidden without an explicit static address kind", () => 
   }
 }, { imageActions: true, imageClipboard: true }));
 
-const withPngHarness = async (run, { pngBlob = { marker: "PNG bytes" }, imageClipboard = false } = {}) => {
+const withPngHarness = async (run, { pngBlob = { marker: "PNG bytes" }, imageClipboard = false, deferPng = false } = {}) => {
   const saved = Object.fromEntries(["Image", "URL"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
-  const clicks = [], revoked = [];
+  const clicks = [], revoked = [], pendingPng = [];
   class FakeImage {
     set src(value) { this.onload?.(); }
   }
@@ -429,7 +485,7 @@ const withPngHarness = async (run, { pngBlob = { marker: "PNG bytes" }, imageCli
     revokeObjectURL: (url) => { revoked.push(url); },
   } });
   try {
-    await withOverlay(async ({ document, open, click }) => {
+    await withOverlay(async ({ document, open, click, writes }) => {
       const createElement = document.createElement.bind(document);
       document.createElement = (tagName) => {
         const element = createElement(tagName);
@@ -440,12 +496,18 @@ const withPngHarness = async (run, { pngBlob = { marker: "PNG bytes" }, imageCli
             measureText: () => ({ width: 0 }),
             fillText() {},
           });
-          element.toBlob = (callback) => callback(pngBlob);
+          element.toBlob = (callback) => {
+            if (deferPng) pendingPng.push(callback);
+            else callback(pngBlob);
+          };
         }
         if (tagName === "a") element.click = () => { clicks.push(element.href); };
         return element;
       };
-      await run({ document, open, click, clicks, revoked });
+      await run({
+        document, open, click, writes, clicks, revoked, pendingPng,
+        setPngBlob: (blob) => { pngBlob = blob; },
+      });
     }, { imageActions: true, imageClipboard });
   } finally {
     for (const [key, descriptor] of Object.entries(saved)) {
@@ -503,6 +565,45 @@ test("a failed image copy keeps an unsaved match's warning", () => withPngHarnes
   assert.ok(note.textContent.length > warning.length, "the copy failure was not added to the warning");
   assert.equal(note.getAttribute("data-address-qr-failure"), "copy");
 }, { pngBlob: null, imageClipboard: true }));
+
+test("a successful image copy clears an earlier copy failure", () => withPngHarness(async ({ document, open, click, writes, setPngBlob }) => {
+  const warning = "Write down this match before funding its address.";
+  await open(ADDRESS, "", { kind: "address", note: warning });
+  const note = document.getElementById("addr-qr-note");
+  setPngBlob(null);
+  await click(document.getElementById("addr-qr-copy-image"));
+  assert.equal(note.getAttribute("data-address-qr-failure"), "copy");
+  setPngBlob({ marker: "PNG bytes" });
+  await click(document.getElementById("addr-qr-copy-image"));
+  assert.equal(writes.length, 1, "the retry did not copy the image");
+  assert.equal(note.getAttribute("data-address-qr-failure"), null);
+  assert.equal(note.textContent, warning, "the successful copy did not restore the dialog's note");
+}, { imageClipboard: true }));
+
+test("a successful PNG save clears an earlier save failure", () => withPngHarness(async ({ document, open, click, clicks, setPngBlob }) => {
+  await open(ADDRESS, "", { kind: "address" });
+  const note = document.getElementById("addr-qr-note");
+  setPngBlob(null);
+  await click(document.getElementById("addr-qr-save"));
+  assert.equal(note.getAttribute("data-address-qr-failure"), "save");
+  setPngBlob({ marker: "PNG bytes" });
+  await click(document.getElementById("addr-qr-save"));
+  assert.deepEqual(clicks, ["blob:address-qr"], "the retry did not download the PNG");
+  assert.equal(note.getAttribute("data-address-qr-failure"), null);
+  assert.equal(note.textContent, "", "the successful save left the failure note behind");
+}));
+
+test("a PNG copy from an earlier opening cannot finish after the same address reopens", () => withPngHarness(async ({ document, open, click, writes, pendingPng }) => {
+  await open(ADDRESS, "", { kind: "address" });
+  await click(document.getElementById("addr-qr-copy-image"));
+  assert.equal(pendingPng.length, 1, "the PNG build did not remain pending");
+  await click(document.getElementById("addr-qr-close"));
+  await open(ADDRESS, "", { kind: "address", note: "Reopened dialog" });
+  pendingPng.shift()({ marker: "PNG bytes" });
+  await settle();
+  assert.deepEqual(writes, [], "the dismissed dialog's export reached the clipboard");
+  assert.equal(document.getElementById("addr-qr-note").textContent, "Reopened dialog");
+}, { imageClipboard: true, deferPng: true }));
 
 test("preview exports share one row and Close sits alone in the following row", () => withOverlay(async ({ document, open }) => {
   await open(ADDRESS, "", { kind: "address" });

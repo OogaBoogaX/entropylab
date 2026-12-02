@@ -133,6 +133,9 @@ export const initAddressQr = (renderQr, icons = {}, { frames = null, imageAction
     noteText = "", // the dialog's own note, retained when an export failure is added
     frameTimer = 0, // cycling a UR sequence, when the payload needs one
     copiedTimer = 0;
+  // Every open retires exports started by an earlier dialog, even one that
+  // showed the same address.
+  let openGeneration = 0;
 
   const resetCopied = () => {
     clearTimeout(copiedTimer);
@@ -216,39 +219,42 @@ export const initAddressQr = (renderQr, icons = {}, { frames = null, imageAction
       canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("ADDRESS_QR_PNG_RENDER")), "image/png");
     });
   };
-  const imageActionFailed = (value) => {
-    if (overlay.hidden || payload !== value) return;
+  const imageActionFailed = (value, generation) => {
+    if (generation !== openGeneration || overlay.hidden || payload !== value) return;
     const failure = t("The QR image could not be copied. Use Save PNG instead.");
     note.setAttribute("data-address-qr-failure", "copy");
     note.textContent = noteText ? `${noteText} ${failure}` : failure;
   };
-  const saveActionFailed = (value) => {
-    if (overlay.hidden || payload !== value) return;
+  const saveActionFailed = (value, generation) => {
+    if (generation !== openGeneration || overlay.hidden || payload !== value) return;
     const failure = t("The PNG could not be saved. You can still scan the QR on screen.");
     note.setAttribute("data-address-qr-failure", "save");
     note.textContent = noteText ? `${noteText} ${failure}` : failure;
   };
   const copyImage = async () => {
-    const value = payload;
+    const value = payload, generation = openGeneration;
     if (!value || !copyImageButton || copyImageButton.hidden) return;
     if (!canCopyImage()) {
-      imageActionFailed(value);
+      imageActionFailed(value, generation);
       return;
     }
     try {
       const blob = await buildPng(value);
-      if (overlay.hidden || payload !== value) return;
+      if (generation !== openGeneration || overlay.hidden || payload !== value) return;
       await copyImageToClipboard(blob);
+      if (generation !== openGeneration || overlay.hidden || payload !== value) return;
+      note.removeAttribute("data-address-qr-failure");
+      note.textContent = noteText;
     } catch {
-      imageActionFailed(value);
+      imageActionFailed(value, generation);
     }
   };
   const savePng = async () => {
-    const value = payload;
+    const value = payload, generation = openGeneration;
     if (!value || !saveButton || saveButton.hidden) return;
     try {
       const blob = await buildPng(value);
-      if (overlay.hidden || payload !== value) return;
+      if (generation !== openGeneration || overlay.hidden || payload !== value) return;
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       try {
@@ -257,12 +263,15 @@ export const initAddressQr = (renderQr, icons = {}, { frames = null, imageAction
         link.hidden = true;
         overlay.append(link);
         link.click();
+        if (generation !== openGeneration || overlay.hidden || payload !== value) return;
+        note.removeAttribute("data-address-qr-failure");
+        note.textContent = noteText;
       } finally {
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } catch {
-      saveActionFailed(value);
+      saveActionFailed(value, generation);
     }
   };
 
@@ -305,8 +314,11 @@ export const initAddressQr = (renderQr, icons = {}, { frames = null, imageAction
   // every view the wipe reaches.
   document.addEventListener("hodl:conceal", teardown);
   const open = (target) => {
+    // Row state may have changed since the button's HTML was rendered.
+    target.dispatchEvent(new CustomEvent("address-qr:before-open", { detail: { target }, bubbles: true }));
     const value = target.dataset.addressQr ?? "";
     if (!value) return;
+    openGeneration += 1;
     clearInterval(frameTimer);
     frameTimer = 0;
     noteText = target.dataset.addressQrNote || "";

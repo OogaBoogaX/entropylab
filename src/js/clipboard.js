@@ -43,6 +43,11 @@ const fallbackCopy = (text, host) => {
 // clipboard the page might have written.
 let wroteClipboard = false;
 
+// End session is one-way: no new copy may be submitted after it starts, and
+// a native write that rejects late must not resurrect its text through the
+// fallback. Writes already submitted still settle through the tracking below.
+let sessionEnding = false;
+
 // A native write cannot be retracted once submitted. Track it so End session
 // waits for its outcome; only a fulfilled write marks the clipboard as ours.
 const pendingWrites = new Set();
@@ -62,10 +67,23 @@ const clearClipboardNow = async (host) => {
   const writeText = navigator.clipboard?.writeText;
   let cleared = false;
   if (typeof writeText === "function") {
+    let timer;
+    const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve(false), 1000); });
     try {
-      await writeText.call(navigator.clipboard, "");
-      cleared = true;
-    } catch {}
+      // The clear can stall on the same permission prompt as the copy. Bound
+      // it so the fallback still runs and End session can finish.
+      cleared = await Promise.race([
+        (async () => {
+          await writeText.call(navigator.clipboard, "");
+          return true;
+        })(),
+        deadline,
+      ]);
+    } catch {
+      // A refused clear uses the fallback below.
+    } finally {
+      clearTimeout(timer);
+    }
   }
   if (!cleared) cleared = fallbackCopy(" ", host);
   return cleared;
@@ -90,7 +108,7 @@ const armLateClear = (host) => {
 };
 
 export const copyText = async (text, { host = document.body, isCurrent = () => true } = {}) => {
-  if (!text || !isCurrent()) return false;
+  if (!text || sessionEnding || !isCurrent()) return false;
   // Copying something else ends what is on EntropyLab's clipboard, but only
   // what was there when this copy began: a private copy made while the
   // browser decided this one is newer, and stays.
@@ -107,8 +125,9 @@ export const copyText = async (text, { host = document.body, isCurrent = () => t
     } catch {}
   }
   // A source can be cleared while the browser decides a native request.
-  // That request cannot be retracted, but it must not start a fresh fallback.
-  if (!isCurrent()) return false;
+  // That request cannot be retracted, but an invalidated source or End
+  // session must not start a fresh fallback.
+  if (sessionEnding || !isCurrent()) return false;
   const copied = fallbackCopy(text, host);
   if (copied) {
     wroteClipboard = true;
@@ -132,6 +151,7 @@ export const canCopyImage = () => {
 // the clipboard as ours; every failure rejects so the caller can show its own
 // failure note instead of claiming a copy or silently choosing another export.
 export const copyImage = async (blob) => {
+  if (sessionEnding) throw new Error("CLIPBOARD_SESSION_ENDING");
   if (!canCopyImage()) throw new Error("CLIPBOARD_IMAGE_UNSUPPORTED");
   const generation = appClipboardGeneration();
   await trackWrite(navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]));
@@ -141,10 +161,19 @@ export const copyImage = async (blob) => {
 // End session: replaces the clipboard's current item when this page wrote
 // it. The Clipboard API takes an empty string; the fallback needs a
 // selection, so it copies one space. Clipboard history and sync keep their
-// own copies of earlier items, which no page can reach. Resolves true when
-// the clipboard was cleared, false when there was nothing of ours on it or
-// the browser refused.
+// own copies of earlier items, which no page can reach. Resolves true only
+// when the clipboard was cleared and no earlier write is still pending;
+// false when there was nothing of ours on it, the browser refused, or a
+// pending write can still land after the clear.
 export const clearClipboard = async ({ host = document.body } = {}) => {
+  sessionEnding = true;
+  // If the page already owns the clipboard, submit the first clear in the
+  // confirm click's activation. Its result is remembered below; the pending
+  // write wait still decides whether another clear is needed.
+  const firstClear = wroteClipboard ? clearClipboardNow(host).then((cleared) => {
+    if (cleared) wroteClipboard = false;
+    return cleared;
+  }) : null;
   // A write submitted before End session can still land after an early clear.
   // Wait for every such write before deciding whether the clipboard is ours,
   // with one total deadline so an open permission prompt cannot hang the wait.
@@ -165,10 +194,13 @@ export const clearClipboard = async ({ host = document.body } = {}) => {
   // If everything settled by rejecting, the clipboard was never ours.
   const pendingAtDeadline = hadPendingWrites && pendingWrites.size > 0;
   if (pendingAtDeadline) armLateClear(host);
-  if (!wroteClipboard && !pendingAtDeadline) return false;
+  const firstCleared = firstClear ? await firstClear : false;
+  if (!wroteClipboard && !pendingAtDeadline) return firstCleared;
   const cleared = await clearClipboardNow(host);
   if (cleared) wroteClipboard = false;
-  return cleared;
+  // A pending write can still restore its text after this clear. The late
+  // clear remains armed, but the session-ended screen must not claim success.
+  return pendingAtDeadline ? false : firstCleared || cleared;
 };
 
 // A boxed copy control at rest: the clipboard icon and its label, with any
