@@ -297,7 +297,9 @@ jobs:
       - name: Run complete CI test suite
         run: |
           node scripts/ci-shard.mjs --check 3
-          node --test $(node scripts/ci-shard.mjs ${{ matrix.shard }} 3)
+          files="$(node scripts/ci-shard.mjs ${{ matrix.shard }} 3)"
+          test -n "$files"
+          node --test $files
 
   test-ci:
     name: Test · complete dependency-free suite (${{ matrix.os }})
@@ -323,7 +325,8 @@ jobs:
       - name: Require all three shards to pass
         env:
           SHARD_RESULT: ${{ needs.test-ci-shard.result }}
-        run: node -e "process.exit(process.env.SHARD_RESULT === 'success' ? 0 : 1)"
+        run: |
+          test "$SHARD_RESULT" = "success"
 
   test-browser:
     name: Test · Firefox integration suite (${{ matrix.os }})

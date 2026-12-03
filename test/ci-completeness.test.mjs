@@ -23,7 +23,8 @@ const testCiShardStep = [
   "      - name: Require all three shards to pass",
   "        env:",
   "          SHARD_RESULT: ${{ needs.test-ci-shard.result }}",
-  '        run: node -e "process.exit(process.env.SHARD_RESULT === \'success\' ? 0 : 1)"',
+  "        run: |",
+  '          test "$SHARD_RESULT" = "success"',
 ].join("\n");
 
 // Suites that launch a real browser have their own CI job and script: the
@@ -64,7 +65,7 @@ function ciCoverageProblems(testCiScript, testBrowserScript, workflowText, files
   const gate = workflowText.match(/^  test-ci:\n(?:.|\n)*?(?=^  [a-z-]+:|\Z)/m)?.[0] ?? "";
   const shardGate = workflowText.match(/^  test-ci-shard:\n(?:.|\n)*?(?=^  [a-z-]+:|\Z)/m)?.[0] ?? "";
   if (!gate) problems.push("the test-ci CI job is missing");
-  else if (!/npm run test:ci/.test(gate)) {
+  else {
     if (!/node scripts\/ci-shard\.mjs --check 3/.test(gate)) problems.push("the test-ci CI job does not run the shard completeness check");
     if (!shardGate) problems.push("the test-ci-shard CI job is missing");
     else {
@@ -73,10 +74,15 @@ function ciCoverageProblems(testCiScript, testBrowserScript, workflowText, files
       if (shards.join(", ") !== "1, 2, 3") problems.push("the test-ci-shard CI job matrix must be exactly shard: [1, 2, 3]");
       const shardCount = String(shards.length);
       const checkCount = shardGate.match(/node scripts\/ci-shard\.mjs --check (\d+)/)?.[1];
-      const runCount = shardGate.match(/node --test \$\(node scripts\/ci-shard\.mjs \$\{\{ matrix\.shard \}\} (\d+)\)/)?.[1];
+      const runCount = shardGate.match(
+        /^          files="\$\(node scripts\/ci-shard\.mjs \$\{\{ matrix\.shard \}\} (\d+)\)"\n          test -n "\$files"\n          node --test \$files$/m,
+      )?.[1];
       if (checkCount !== shardCount) problems.push("the test-ci-shard CI job does not check the shard split with its matrix size");
       if (runCount !== shardCount) {
         problems.push("the test-ci-shard CI job does not run the test:ci files through ci-shard.mjs with its matrix size");
+      }
+      if (!/^          test -n "\$files"$/m.test(shardGate)) {
+        problems.push("the test-ci-shard CI job must refuse an empty shard");
       }
       if (!shardGate.includes("      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false")) {
         problems.push("the test-ci-shard CI job must use the SHA-pinned checkout without persisted credentials");
@@ -100,7 +106,10 @@ function ciCoverageProblems(testCiScript, testBrowserScript, workflowText, files
     if (!/^    if: \$\{\{ !cancelled\(\) \}\}$/m.test(gate)) {
       problems.push("the test-ci CI job must use if: ${{ !cancelled() }}");
     }
-    if (!gate.includes(testCiShardStep)) {
+    if (
+      !gate.includes(testCiShardStep) ||
+      !/^          test "\$SHARD_RESULT" = "success"$/m.test(gate)
+    ) {
       problems.push("the test-ci CI job must fail unless needs.test-ci-shard.result is 'success'");
     }
   }
@@ -135,6 +144,32 @@ function needsReferenceProblems(workflowText) {
   }
   return problems;
 }
+
+function singleLineRunProblems(workflowText) {
+  const problems = [];
+  for (const [index, line] of workflowText.split("\n").entries()) {
+    if (/^\s+run: [^|>].*: /.test(line)) {
+      problems.push(`line ${index + 1}: a single-line run contains ': '; use a block scalar (${line.trim()})`);
+    }
+  }
+  return problems;
+}
+
+test("no single-line run value contains a YAML colon-space", () => {
+  assert.deepEqual(singleLineRunProblems(workflow), []);
+});
+
+test("the single-line run guard detects a YAML colon-space", () => {
+  const doctored = workflow.replace(
+    "        run: npm run test:network",
+    "        run: echo 'invalid: yaml' && npm run test:network",
+  );
+  assert.notEqual(doctored, workflow, "fixture: a single-line run must be doctored");
+  assert.ok(
+    singleLineRunProblems(doctored).some((problem) => problem.includes("echo 'invalid: yaml'")),
+    "a single-line run containing colon-space must be detected",
+  );
+});
 
 test("every needs reference names a job in that job's own needs", () => {
   assert.deepEqual(needsReferenceProblems(workflow), []);
@@ -201,11 +236,28 @@ test("the CI completeness guard detects its own failure modes", () => {
     ciCoverageProblems(script, browserScript, noBrowser, filesOnDisk).some((problem) => problem.includes("test-browser")),
     "a test-browser job that stops running the browser suites must be detected",
   );
-  const noGate = workflow.replace("node --test $(node scripts/ci-shard.mjs ${{ matrix.shard }} 3)", "npm run test:network");
+  const noGate = workflow.replace(/^          node --test .*$/m, "          npm run test:network");
   assert.notEqual(noGate, workflow, "fixture: the shard job must run the sharded test:ci files");
   assert.ok(
-    ciCoverageProblems(script, pkg.scripts["test:browser"], noGate, filesOnDisk).some((problem) => problem.includes("test-ci")),
+    ciCoverageProblems(script, browserScript, noGate, filesOnDisk).some((problem) => problem.includes("test-ci")),
     "a shard job that stops running the test:ci files must be detected",
+  );
+  const emptyShard = workflow
+    .replace(/^          test -n "\$files"\n/m, "")
+    .replace(/^          node --test .*$/m, "          node --test $files");
+  assert.notEqual(emptyShard, workflow, "fixture: the shard test step must lose its empty-list refusal");
+  assert.ok(
+    ciCoverageProblems(script, browserScript, emptyShard, filesOnDisk).some((problem) => problem.includes("empty shard")),
+    "removing the empty-shard refusal must be detected",
+  );
+  const strayTestCi = noGate.replace(
+    "        run: node scripts/ci-shard.mjs --check 3",
+    "        run: node scripts/ci-shard.mjs --check 3\n        # npm run test:ci",
+  );
+  assert.notEqual(strayTestCi, noGate, "fixture: the aggregator must gain a stray test:ci mention");
+  assert.ok(
+    ciCoverageProblems(script, browserScript, strayTestCi, filesOnDisk).some((problem) => problem.includes("does not run the test:ci files")),
+    "a stray npm run test:ci mention must not disable the shard-wiring checks",
   );
   const noShardRequirement = workflow.replace(`${testCiShardStep}\n`, "");
   assert.notEqual(noShardRequirement, workflow, "fixture: the test-ci aggregator must require shard success");
@@ -214,12 +266,21 @@ test("the CI completeness guard detects its own failure modes", () => {
     "deleting the shard-success requirement must be detected",
   );
   const wrongShardResult = workflow.replace(
-    "process.env.SHARD_RESULT === 'success'",
-    "process.env.SHARD_RESULT === 'failure'",
+    'test "$SHARD_RESULT" = "success"',
+    'test "$SHARD_RESULT" = "failure"',
   );
   assert.notEqual(wrongShardResult, workflow, "fixture: the shard result comparison must be doctored");
   assert.ok(
     ciCoverageProblems(script, browserScript, wrongShardResult, filesOnDisk).some((problem) => problem.includes("needs.test-ci-shard.result")),
     "accepting a shard result other than success must be detected",
+  );
+  const ignoredShardResult = workflow.replace(
+    'test "$SHARD_RESULT" = "success"',
+    'test "$SHARD_RESULT" = "success" || true',
+  );
+  assert.notEqual(ignoredShardResult, workflow, "fixture: the shard result check must be doctored");
+  assert.ok(
+    ciCoverageProblems(script, browserScript, ignoredShardResult, filesOnDisk).some((problem) => problem.includes("needs.test-ci-shard.result")),
+    "appending a shell fallback to the shard-success requirement must be detected",
   );
 });

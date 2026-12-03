@@ -754,7 +754,7 @@ const workflowSteps = (job) => job.match(/^      - [\s\S]*?(?=^      - |(?![\s\S
 const jobNeeds = (job) => (job.match(/^    needs: \[([^\]\n]*)\]/m)?.[1] ?? "").split(",").map(value => value.trim());
 const wasmModulePaths = ["src/js/entropylab-wasm-b64.js", "src/js/psbt-wasm-b64.js", "src/js/vanity-wasm-b64.js", "src/js/qr-wasm-b64.js"];
 const candidateConsumers = {
-  "test-ci-shard": "node scripts/ci-shard.mjs",
+  "test-ci-shard": "node --test $files",
   "test-browser": "npm run test:browser",
   "test-browser-check": "npm run test:browser-check",
   "test-invariants": "npm run test:invariants",
@@ -857,6 +857,9 @@ test("the WASM artifact flow guard detects broken handoffs", () => {
     reject(name, job => moveStepBefore(job, "          name: entropylab-candidate\n", "uses: actions/checkout@"), `${name} must checkout`);
     reject(name, job => moveStepBefore(job, command, "          name: entropylab-candidate\n"), `${name} must checkout`);
   }
+  // The plan-only --check also names ci-shard.mjs; deleting the actual test
+  // command must not leave the candidate looking consumed.
+  reject("test-ci-shard", job => job.replace(/^          node --test .*$/m, ""), "test-ci-shard must checkout, download candidate, then consume it");
   reject("artifact", job => job + "      - run: npm run build:wasm\n", "artifact must not recompile WASM");
   assert.equal(workflowJob("  first:\n    needs: []\n  last:\n    needs: [build]", "first"), "  first:\n    needs: []\n");
   assert.deepEqual(jobNeeds(workflowJob("  last:\n    needs: [build]", "last")), ["build"], "last job works without a trailing newline");
