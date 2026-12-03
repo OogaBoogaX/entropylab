@@ -1827,7 +1827,7 @@ function hodlBindAddressMatch() {
     if (network?.bech32 === "bcrt") return "regtest";
     if (network?.bech32 === "tb") return "testnet or signet";
     if (network?.bech32 === "bc") return "mainnet";
-    if (network?.pubKeyHash === 111 || network?.scriptHash === 196) return "testnet or signet";
+    if (network?.pubKeyHash === 111 || network?.scriptHash === 196) return "testnet, signet or regtest";
     if (name === "regtest") return "regtest";
     if (name === "testnet" || name === "signet") return "testnet or signet";
     return "mainnet";
@@ -1846,8 +1846,9 @@ function hodlBindAddressMatch() {
     for (let [name, network] of others) {
       if (name === previewNetworkName()) continue;
       try {
-        hodlBtcAddress(network).decode(address);
-        return { mismatch: name };
+        let decoded = hodlBtcAddress(network).decode(address),
+          testBase58 = (decoded.type === "pkh" && network.pubKeyHash === 111) || (decoded.type === "sh" && network.scriptHash === 196);
+        return { mismatch: testBase58 ? "testnet, signet or regtest" : name };
       } catch (error) {}
     }
     return {};
@@ -1870,7 +1871,7 @@ function hodlBindAddressMatch() {
     let msig = hodlWalletResult?.kind === "msig",
       activeName = msig ? hodlMsigs[hodlActiveMsig]?.name : hodlKeys[hodlActiveKey]?.name,
       name = activeName || hodlTText("Unnamed key"),
-      fingerprint = msig ? null : (account?.masterFingerprint || hodlWalletResult?.masterFingerprint),
+      fingerprint = msig ? null : (account?.originKnown === true ? (account?.masterFingerprint || hodlWalletResult?.masterFingerprint) : account?.masterFingerprint) || null,
       originKnown = msig ? Boolean(hodlWalletResult?.accountPath) : account?.originKnown === true,
       fullPath = hodlDisplayDerivationPath(hit.path),
       path = msig || originKnown ? fullPath : fullPath.split("/").slice(-2).join("/"),
@@ -1893,7 +1894,7 @@ function hodlBindAddressMatch() {
       if (roles.size === 2 && roles.has("receive") && roles.has("change")) range = hodlTText("{type}, receive and change, indexes {from}–{to}.", { type, from, to });
       else if (roles.size === 1 && roles.has("change")) range = hodlTText("{type}, change, indexes {from}–{to}.", { type, from, to });
       else if (roles.size === 1 && roles.has("receive")) range = hodlTText("{type}, receive, indexes {from}–{to}.", { type, from, to });
-      else range = `No match in ${hodlAddressBranchSummary(branches.map((branch) => branch.branch)).toLowerCase()} indices ${from}\u2013${to} of this derivation.`;
+      else range = hodlTText("No match in {branches} indices {from}–{to} of this derivation.", { branches: hodlAddressBranchSummary(branches.map((branch) => branch.branch)).toLowerCase(), from, to });
       lines.push(
         { kind: "none", text: hodlTText("No match in the address ranges checked.") },
         { kind: "range", text: range }

@@ -312,7 +312,10 @@ test("an imported account match uses its relative path and states that the origi
   const app = setup({ value: BIP84_RECEIVE_0, imported: true, keyedTranslations: true });
   assert.ok(!app.text().includes("Imported account key"), "the display label was presented as a derivation path");
   assert.deepEqual(lineKinds(app), ["type", "match", "relative-path"]);
-  assert.equal(matchValues(app).path, "0/0");
+  const match = matchValues(app, false);
+  assert.equal(match.path, "0/0");
+  assert.ok(!Object.hasOwn(match, "fingerprint"));
+  assert.ok(!app.text().includes("73c5da0a"), "an imported account borrowed the seed wallet's fingerprint");
   const values = translatedLine(app, "relative-path", "Path under the loaded account key: {path}. The full path is not known.");
   assert.equal(values.path, "0/0");
 });
@@ -320,7 +323,9 @@ test("an imported account match uses its relative path and states that the origi
 test("a seed-derived account keeps its full path and has no relative-path line", () => {
   const app = setup({ value: BIP84_RECEIVE_0, keyedTranslations: true });
   assert.deepEqual(lineKinds(app), ["type", "match"]);
-  assert.equal(matchValues(app).path, "m/84'/0'/0'/0/0");
+  const values = matchValues(app);
+  assert.equal(values.path, "m/84'/0'/0'/0/0");
+  assert.equal(values.fingerprint, "73c5da0a");
 });
 
 test("a change-address match adds the change line after the match", () => {
@@ -367,6 +372,18 @@ test("preview refuses another network's address without searching", () => {
   assert.equal(nestedKey(values.network), "testnet or signet");
   assert.equal(nestedKey(values.other), "mainnet");
   assert.ok(previewLine(app, "network").text.includes("Nothing was searched"));
+  assert.equal(app.qr.innerHTML, "");
+  assert.equal(app.calls.length, 0);
+  assert.equal(app.msigCalls.length, 0);
+});
+
+test("preview labels a Base58 test-version address as testnet, signet or regtest", () => {
+  const address = Address(TEST_NETWORK).encode(Address(NETWORK).decode(BIP49_RECEIVE_0));
+  const app = setup({ value: address, keyedTranslations: true });
+  assert.deepEqual(lineKinds(app), ["network"]);
+  const values = translatedLine(app, "network", "This is a {network} address. This wallet is on {other}. Nothing was searched.");
+  assert.equal(nestedKey(values.network), "testnet, signet or regtest");
+  assert.equal(nestedKey(values.other), "mainnet");
   assert.equal(app.qr.innerHTML, "");
   assert.equal(app.calls.length, 0);
   assert.equal(app.msigCalls.length, 0);
@@ -578,12 +595,12 @@ test("a shown window ending at the maximum index completes without searching fur
 
 test("a custom-only branch window is not reported as a receive search", () => {
   const branches = [{ role: "custom", branch: 2, rows: [] }];
-  const app = setup({ value: BIP84_RECEIVE_1, checkRows: { receive: [], change: [], branches } });
+  const app = setup({ value: BIP84_RECEIVE_1, checkRows: { receive: [], change: [], branches }, keyedTranslations: true });
   assert.deepEqual(app.summaryCalls, [[2]]);
-  const range = previewLine(app, "range").text;
-  assert.ok(!range.includes("receive"));
-  assert.ok(range.includes("custom branch 2"));
-  assert.match(range, /indices 0–999/);
+  const values = translatedLine(app, "range", "No match in {branches} indices {from}–{to} of this derivation.");
+  assert.equal(values.branches, "custom branch 2");
+  assert.equal(values.from, 0);
+  assert.equal(values.to, 999);
 });
 
 test("a custom branch window names every searched branch", () => {
