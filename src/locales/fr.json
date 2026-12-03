@@ -3110,5 +3110,9 @@
   "K": "K",
   "Jack": "Valet",
   "Queen": "Dame",
-  "King": "Roi"
+  "King": "Roi",
+  "This QR is not a bitcoin: URI. Nothing was loaded.": "Ce QR n'est pas un URI bitcoin :. Rien n'a été chargé.",
+  "Read a Payjoin request": "Lire une demande Payjoin",
+  "Paste or scan a bitcoin: URI with a Payjoin part to see what it points to before a wallet uses it. This page only reads the text. It never contacts the directory or the receiver.": "Collez ou scannez un URI bitcoin : avec une partie Payjoin pour voir à quoi il pointe avant qu'un portefeuille ne l'utilise. Cette page lit uniquement le texte. Elle ne contacte jamais l'annuaire ni le destinataire.",
+  "Payjoin URI": "URI Payjoin"
 }
