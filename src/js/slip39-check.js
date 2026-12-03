@@ -20,7 +20,7 @@
 // clear() (the panel's Clear, Clear Fields, End Session and pagehide)
 // empties every field and the result.
 
-import { combineSlip39, parseSlip39Share, slip39DiceRollsNeeded, slip39ResplitFromDice, slip39SharesFromDice, testSlip39Randomness, wipeSlip39 } from "./slip39.js";
+import { combineSlip39, parseSlip39Share, slip39DiceRollsNeeded, slip39ResplitFromDice, slip39ShareDigest, slip39SharesFromDice, testSlip39Randomness, wipeSlip39 } from "./slip39.js";
 import { HDKey } from "./hdkey.js";
 import { addressFor } from "./addresses.js";
 import { PassphraseVault, bindVaultField } from "./passphrase-vault.js";
@@ -147,6 +147,8 @@ export function mountSlip39Check(host, {
   doc = document,
   // Checks every share of a backup and picks the ones to combine.
   checkAllShares = checkAllSlip39Shares,
+  // A share as a digest, to match shares typed back against the ones made.
+  shareDigest = slip39ShareDigest,
 } = {}) {
   const say = sayWith(translate);
   // Text set once is kept as a function, so retranslate() can set it again
@@ -272,7 +274,7 @@ export function mountSlip39Check(host, {
   const madeActions = make("div", { class: "row tool-actions" });
   const madeReveal = make("button", { type: "button", class: "btn secondary", id: "slip39-check-made-reveal", "aria-pressed": "false" });
   const madeList = make("div", { id: "slip39-check-made-list" });
-  const madeNote = make("p", { class: "edge-note is-info", id: "slip39-check-made-note", text: T("Write each share on its own card, word for word, and keep the cards apart. Then type the cards back in Check a backup: every share you type is checked against the wallet made here, and a share you leave out is not checked. On your hardware wallet, restore from SLIP-39 (Shamir) shares.") });
+  const madeNote = make("p", { class: "edge-note is-info", id: "slip39-check-made-note", text: T("Write each share on its own card, word for word, and keep the cards apart. Then type the cards back with Check my written shares: every share you type must be one of the shares made here, and a share you leave out is not checked. On your hardware wallet, restore from SLIP-39 (Shamir) shares.") });
   const madeCheckRow = make("div", { class: "row tool-actions" });
   const madeCheck = make("button", { type: "button", class: "btn primary", id: "slip39-check-made-check", text: T("Check my written shares") });
   const restoredBlock = make("div", { id: "slip39-check-restored", hidden: true });
@@ -330,7 +332,19 @@ export function mountSlip39Check(host, {
   let made = null; // { shares: [words], threshold, count } while shares made from dice show
   // The made wallet's fingerprint while its written shares are checked:
   // set by Check my written shares, dropped by any other mode change or Clear.
+  // While the shares just made are checked: the wallet they restore and a
+  // digest of each of them. Kept in memory only, and wiped when dropped.
   let expected = null;
+  const dropExpected = () => {
+    for (const digest of expected?.digests ?? []) digest.fill(0);
+    expected = null;
+  };
+  const sameBytes = (a, b) => {
+    if (a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+    return diff === 0;
+  };
   let madeShown = false;
   let size = 16;
   let concealed = false;
@@ -447,7 +461,9 @@ export function mountSlip39Check(host, {
 
   // The builders' markup carries the readouts' copy and QR controls; it is
   // drawn again, in the page's language, on a network or language change.
-  const resplitOffered = () => !concealed && Boolean(restored) && current === "backup" && !made;
+  // Not while the shares just made are being checked: re-splitting what was
+  // typed there would replace the result of that check.
+  const resplitOffered = () => !concealed && Boolean(restored) && current === "backup" && !made && !expected;
   const renderRestored = () => {
     restoredBlock.hidden = !restored;
     // Offered only under a backup combined in this mode, until it is re-split.
@@ -576,12 +592,19 @@ export function mountSlip39Check(host, {
       if (read.failed) return fail(T("A share could not be read. Check the marked fields. No wallet is shown."));
       if (!read.shares.length) return fail(refusalText({ reason: "no-shares" }));
       let passphrase = null, combined = null;
+      // The places of typed shares that are not among the shares just made.
+      const notMade = [];
       try {
         const checked = checkAllShares(read.shares);
         if (!checked.ok) {
           markStray(checked, read);
           return fail(refusalText(checked, read.numbers));
         }
+        if (expected) read.shares.forEach((share, at) => {
+          const digest = shareDigest(share);
+          if (!expected.digests.some((made) => sameBytes(made, digest))) notMade.push(at);
+          digest.fill(0);
+        });
         passphrase = passVault.bytes();
         combined = combineSlip39(checked.shares, passphrase, { maxIterationExponent });
         if (!combined.ok) return fail(refusalText(combined, read.numbers));
@@ -596,12 +619,23 @@ export function mountSlip39Check(host, {
       }
       setState("restored");
       if (expected) {
-        const same = restored.fingerprint === expected;
-        result.setAttribute("data-slip39-expected", same ? "match" : "mismatch");
-        if (!same) {
-          setStatus("edge-note is-private", T("These shares restore a different wallet from the one just made: master fingerprint {got}, not {want}. A share or the passphrase differs from what was made. Destroy nothing until they match.", { got: restored.fingerprint, want: expected }));
+        // Every share typed must be one of the shares just made: an older
+        // backup of the same wallet restores it too, but proves nothing about
+        // the new copies.
+        const want = expected.fingerprint, got = restored.fingerprint, same = got === want;
+        if (notMade.length) {
+          const text = T("Not one of the shares just made.");
+          for (const at of notMade) setNote(lists.backup.entries[read.numbers[at] - 1], "error", text);
+          result.setAttribute("data-slip39-expected", "not-made");
+          setStatus("edge-note is-private", same
+            ? T("These are not the shares just made, though they restore the same wallet: the marked shares are not among them. Type back the new copies. Destroy nothing until they pass.")
+            : T("These are not the shares just made: the marked shares are not among them, and they restore a different wallet, master fingerprint {got}, not {want}. Type back the new copies. Destroy nothing until they pass.", { got, want }));
+        } else if (!same) {
+          result.setAttribute("data-slip39-expected", "mismatch");
+          setStatus("edge-note is-private", T("These are the shares just made, but they restore a different wallet: master fingerprint {got}, not {want}. The passphrase differs from the one they were made with. Destroy nothing until they match.", { got, want }));
         } else {
-          setStatus("edge-note is-public", T("These shares restore the wallet just made, master fingerprint {want}. Every checksum and digest is correct.", { want: expected }));
+          result.setAttribute("data-slip39-expected", "match");
+          setStatus("edge-note is-public", T("Every share typed is one of the shares just made, and they restore the wallet just made, master fingerprint {want}. Every checksum and digest is correct.", { want }));
         }
       } else setStatus("edge-note is-public", restored.checked > restored.combined
         ? T("All {checked} shares belong to this backup: {combined} combine, and every other one is on the same split. Every checksum and digest is correct. This is the wallet they restore.", { checked: restored.checked, combined: restored.combined })
@@ -638,7 +672,7 @@ export function mountSlip39Check(host, {
   }
 
   function runResplit() {
-    if (destroyed || concealed || current !== "backup" || !restored || made) return;
+    if (destroyed || concealed || current !== "backup" || !restored || made || expected) return;
     setResplitStatus(null);
     const threshold = Number(resplitThresholdChoice.select.value), count = Number(resplitSharesChoice.select.value);
     const read = readList("backup");
@@ -782,7 +816,7 @@ export function mountSlip39Check(host, {
 
   const setMode = (next) => {
     if (destroyed || concealed) return;
-    expected = null;
+    dropExpected();
     current = next;
     resetResult();
     clearNotes();
@@ -820,12 +854,15 @@ export function mountSlip39Check(host, {
     delete held.dice;
     resplitDice.value = held.resplit ?? "";
     delete held.resplit;
+    // A language switch while hidden counted the empty boxes.
+    countRolls();
+    countResplit();
     layout();
   };
 
   const clear = () => {
     concealed = false;
-    expected = null;
+    dropExpected();
     for (const set of Object.keys(held)) delete held[set];
     for (const set of Object.keys(lists)) resetList(set);
     passField.clear();
@@ -872,13 +909,34 @@ export function mountSlip39Check(host, {
     madeShown = !madeShown;
     renderMade();
   };
-  // The written copies are checked from paper: the backup check opens empty.
+  // The written copies are checked from paper: the backup check opens with
+  // no share, no passphrase and no rolls, and passes only for the shares just
+  // made. Clearing the rolls means a failed check cannot show these shares
+  // again without typing the rolls again.
   madeCheck.onclick = () => {
-    if (destroyed || concealed) return;
-    const fingerprint = restored?.fingerprint ?? null;
+    if (destroyed || concealed || !made || !restored) return;
+    const fingerprint = restored.fingerprint, digests = [];
+    try {
+      for (const text of made.shares) {
+        const parsed = parseSlip39Share(text);
+        if (!parsed.ok) throw new Error("A share just made could not be read.");
+        digests.push(shareDigest(parsed.share));
+        wipeSlip39(parsed.share);
+      }
+    } catch {
+      for (const digest of digests) digest.fill(0);
+      return;
+    }
     resetList("backup");
     setMode("backup");
-    expected = fingerprint;
+    passField.clear();
+    makeField.clear();
+    diceInput.value = "";
+    resplitDice.value = "";
+    countRolls();
+    countResplit();
+    expected = { fingerprint, digests };
+    layout();
   };
   unconcealButton.onclick = unconceal;
   clearButton.onclick = clear;

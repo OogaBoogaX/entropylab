@@ -17,6 +17,7 @@
 // Run with: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +26,7 @@ import { TEST_NETWORK, p2wpkh } from "@scure/btc-signer";
 import { MiniDocument } from "./mini-dom.mjs";
 import { VAULT_MASK } from "../src/js/passphrase-vault.js";
 import { mountSlip39Check } from "../src/js/slip39-check.js";
+import { slip39SharesFromDice } from "../src/js/slip39.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const vectors = JSON.parse(readFileSync(join(root, "test/fixtures/slip39/vectors.json"), "utf8"));
@@ -861,12 +863,13 @@ test("Check my written shares compares the shares typed back with the wallet jus
   assert.equal(ui.state(), "restored");
   assert.equal(ui.fingerprint(), made);
   assert.equal(expectation(), "match");
-  // A different backup restores a wallet too, and the page says it is not that one.
+  // A different backup restores a wallet too, and the page says its shares
+  // are not the ones just made.
   ui.fill("backup", vector(4).mnemonics);
   ui.typePassphrase(VECTOR_PASSPHRASE);
   ui.$("slip39-check-run").click();
   assert.equal(ui.state(), "restored");
-  assert.equal(expectation(), "mismatch");
+  assert.equal(expectation(), "not-made");
   // Switching modes or Clear ends the comparison.
   ui.panel.clear();
   ui.fill("backup", vector(4).mnemonics);
@@ -952,4 +955,152 @@ test("re-splitting a one-share backup as one share is refused: it would be the s
   assert.equal(ui.$("slip39-check-resplit-status").hidden, false);
   assert.equal(madeShares(ui).length, 0);
   assert.equal(ui.fingerprint(), fingerprint);
+});
+
+// ── Second review round: checking the shares just made ────────────────────
+const expectationOf = (ui) => ui.$("slip39-check-result").getAttribute("data-slip39-expected");
+const shareStates = (ui, n) => Array.from({ length: n }, (_, i) => ui.statusOf("backup", String(i + 1)).getAttribute("data-slip39-share-state"));
+const checkTyped = (ui, mnemonics, passphrase = "") => {
+  ui.fill("backup", mnemonics);
+  ui.typePassphrase(passphrase);
+  ui.$("slip39-check-run").click();
+};
+
+test("after Replace, the old shares restore the same wallet but are not the shares just made", () => {
+  const entry = resplitSet("re-split 2 of 3 groups (original format, passphrase)");
+  const ui = mount();
+  const base = combineOld(ui, entry);
+  const fingerprint = ui.fingerprint();
+  resplit(ui, entry);
+  ui.$("slip39-check-made-check").click();
+  // The old cards: the same wallet, and every one of them marked.
+  checkTyped(ui, entry.old, base.passphrase);
+  assert.equal(ui.state(), "restored");
+  assert.equal(ui.fingerprint(), fingerprint);
+  assert.equal(expectationOf(ui), "not-made");
+  assert.deepEqual(shareStates(ui, entry.old.length), entry.old.map(() => "error"));
+  // The new cards pass; without their passphrase they are the shares just
+  // made, but not the wallet.
+  checkTyped(ui, entry.mnemonics, base.passphrase);
+  assert.equal(expectationOf(ui), "match");
+  assert.deepEqual(shareStates(ui, entry.mnemonics.length), entry.mnemonics.map(() => "ok"));
+  checkTyped(ui, entry.mnemonics);
+  assert.equal(expectationOf(ui), "mismatch");
+  assert.notEqual(ui.fingerprint(), fingerprint);
+});
+
+test("after Make, an older backup of the same wallet is not the shares just made", () => {
+  const entry = diceSet("dice 2-of-3, 128-bit");
+  // The same rolls split 3-of-5 earlier: the same wallet, other shares.
+  const older = slip39SharesFromDice(entry.rolls, { bytes: 16, threshold: 3, count: 5 });
+  older.masterSecret.fill(0);
+  const ui = mount();
+  makeShares(ui, entry);
+  const fingerprint = ui.fingerprint();
+  ui.$("slip39-check-made-check").click();
+  checkTyped(ui, older.shares.slice(0, 3));
+  assert.equal(ui.fingerprint(), fingerprint);
+  assert.equal(expectationOf(ui), "not-made");
+  // One made share and one older one: only the older one is marked.
+  checkTyped(ui, [entry.mnemonics[0][0], ...older.shares.slice(0, 3)]);
+  assert.equal(ui.state(), "failed", "two splits of one wallet do not combine together");
+  checkTyped(ui, entry.mnemonics[0].slice(1, 3));
+  assert.equal(expectationOf(ui), "match");
+});
+
+test("Replace is not offered while the shares just made are being checked", () => {
+  const entry = resplitSet("re-split 2 of 3 groups (original format, passphrase)");
+  const ui = mount();
+  const base = combineOld(ui, entry);
+  resplit(ui, entry);
+  ui.$("slip39-check-made-check").click();
+  for (const [mnemonics, passphrase] of [[entry.mnemonics, base.passphrase], [entry.mnemonics, ""], [entry.old, base.passphrase]]) {
+    checkTyped(ui, mnemonics, passphrase);
+    assert.equal(ui.state(), "restored");
+    assert.equal(ui.$("slip39-check-resplit").hidden, true, expectationOf(ui));
+    // Its button does nothing either.
+    resplit(ui, { groups: [[2, 3]], rolls: entry.rolls });
+    assert.equal(ui.state(), "restored");
+    assert.equal(madeShares(ui).length, 0);
+  }
+  // Back to an ordinary backup check, it is offered again.
+  ui.choose("randomness");
+  ui.choose("backup");
+  checkTyped(ui, entry.old, base.passphrase);
+  assert.equal(ui.$("slip39-check-resplit").hidden, false);
+});
+
+test("Check my written shares starts from paper: no passphrase and no rolls are kept", () => {
+  // The backup was combined with its passphrase, then replaced.
+  const entry = resplitSet("re-split 2 of 3 groups (original format, passphrase)");
+  const ui = mount();
+  const base = combineOld(ui, entry);
+  resplit(ui, entry);
+  ui.$("slip39-check-made-check").click();
+  assert.equal(ui.$("slip39-check-pass").value, "");
+  assert.equal(ui.$("slip39-check-resplit-dice").value, "");
+  assert.equal(ui.$("slip39-check-resplit-count").getAttribute("data-slip39-rolls"), "0");
+  // Typed without the passphrase, the new shares are not the wallet.
+  ui.fill("backup", entry.mnemonics);
+  ui.$("slip39-check-run").click();
+  assert.equal(expectationOf(ui), "mismatch");
+  checkTyped(ui, entry.mnemonics, base.passphrase);
+  assert.equal(expectationOf(ui), "match");
+  // After Make: its rolls and its passphrase are gone as well.
+  const made = diceSet("dice 3-of-5, 256-bit, passphrase");
+  const other = mount();
+  makeShares(other, made);
+  other.$("slip39-check-made-check").click();
+  assert.equal(other.$("slip39-check-make-dice").value, "");
+  assert.equal(other.$("slip39-check-make-count").getAttribute("data-slip39-rolls"), "0");
+  assert.equal(other.$("slip39-check-make-pass").value, "");
+  assert.equal(other.$("slip39-check-pass").value, "");
+});
+
+test("a language switch while the panel is hidden keeps the re-split roll count", () => {
+  const entry = resplitSet("re-split 5-of-8");
+  let language = "en";
+  const ui = mount({ translate: (text) => (language === "en" ? text : `[${language}] ${text}`) });
+  combineOld(ui, entry);
+  const dice = ui.$("slip39-check-resplit-dice"), count = ui.$("slip39-check-resplit-count");
+  dice.value = entry.rolls;
+  dice.dispatchEvent({ type: "input" });
+  const rolls = count.getAttribute("data-slip39-rolls");
+  assert.notEqual(rolls, "0");
+  ui.panel.conceal();
+  language = "xx";
+  ui.panel.retranslate();
+  ui.$("slip39-check-unconceal").click();
+  assert.equal(count.getAttribute("data-slip39-rolls"), rolls);
+});
+
+test("what the check keeps of the shares just made is wiped by Clear, a mode switch and End session", () => {
+  // Every digest the panel takes, of a made share or a typed one, is caught,
+  // with the share value it was taken from.
+  const taken = [], values = [];
+  const shareDigest = (share) => {
+    const digest = new Uint8Array(createHash("sha256").update(JSON.stringify({ ...share, value: [...share.value] })).digest());
+    taken.push(digest);
+    values.push(share.value);
+    return digest;
+  };
+  const entry = diceSet("dice 2-of-3, 128-bit");
+  const zero = (list) => list.length > 0 && list.every((bytes) => bytes.every((byte) => byte === 0));
+  const wiped = () => zero(taken);
+  // The made shares are read to take their digests, then wiped.
+  const reader = mount({ shareDigest });
+  makeShares(reader, entry);
+  reader.$("slip39-check-made-check").click();
+  assert.equal(values.length, entry.mnemonics[0].length);
+  assert.ok(zero(values), "a made share's value was left in memory");
+  for (const end of [(ui) => ui.panel.clear(), (ui) => ui.choose("randomness"), (ui) => ui.panel.destroy()]) {
+    taken.length = 0;
+    const ui = mount({ shareDigest });
+    makeShares(ui, entry);
+    ui.$("slip39-check-made-check").click();
+    checkTyped(ui, entry.mnemonics[0].slice(0, 2));
+    assert.equal(expectationOf(ui), "match");
+    end(ui);
+    assert.ok(wiped(), "a digest was left in memory");
+  }
 });

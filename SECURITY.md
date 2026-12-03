@@ -805,9 +805,18 @@ shares, go back to bullets on every conceal trigger, and are dropped when
 the rolls or a setting change, when the mode changes, and on Clear. The rolls
 are hidden like typed shares, and neither dice box lets them be copied, cut
 or dragged out, as the dice pad refuses. Check my written shares opens the
-backup check empty, so the written copies are checked from paper, and keeps
-the made wallet's master fingerprint: a typed set that restores another
-wallet (a wrong share or passphrase) is reported as not the wallet just made.
+backup check with no share, no passphrase and no rolls, so the written copies
+are checked from paper alone; the rolls are cleared too, so a failed check
+cannot show the made shares again without typing the rolls again. It keeps
+the made wallet's master fingerprint and a SHA-256 digest of each made share
+(every field it carries), in memory only, wiped on Clear, a mode change and
+End session. The check passes only when every share typed back is one of the
+shares just made and they restore that wallet: an older backup of the same
+wallet, such as the shares a replacement replaces, restores it too and is
+reported as not the shares just made, with those shares marked; the shares
+just made with another passphrase are reported as a different wallet. Replace
+these shares is not offered during this check. If making shares from dice
+fails or throws, the master secret derived from the rolls is wiped.
 
 Under a backup that combines, Replace these shares makes new shares for the
 same wallet (`slip39ResplitFromDice`). It splits the same encrypted master
