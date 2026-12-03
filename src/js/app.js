@@ -1958,8 +1958,8 @@ function hodlBindAddressMatch() {
         showPreviewMatch(result, type, account);
         return;
       }
-      let beyond = runPreviewBeyond(address, account, nextIndex, initialSearchedTo);
-      if (beyond.state === "match") {
+      let beyond = nextIndex > hodlMaxAddressIndex ? null : runPreviewBeyond(address, account, nextIndex, initialSearchedTo);
+      if (beyond?.state === "match") {
         showPreviewMatch(beyond, type, account);
         return;
       }
@@ -1967,6 +1967,11 @@ function hodlBindAddressMatch() {
         canSearchFurther = false,
         stoppedByFailure = false;
       let recordBeyondMiss = (miss, start) => {
+        if (start > hodlMaxAddressIndex) {
+          canSearchFurther = false;
+          stoppedByFailure = false;
+          return;
+        }
         let end = miss?.searchedTo;
         if (miss?.searched === false || !Number.isSafeInteger(end) || end < start) {
           canSearchFurther = false;

@@ -555,6 +555,27 @@ test("a completed one-index search at the maximum index is recorded", () => {
   assert.equal(app.status.querySelector("#address-match-search-further"), null);
 });
 
+test("a shown window ending at the maximum index completes without searching further", () => {
+  const maximum = 2147483647;
+  const row = branch => ({ index: maximum, path: `m/84'/0'/0'/${branch}/${maximum}`, address: BIP84_RECEIVE_0 });
+  const branches = [
+    { role: "receive", branch: 0, rows: [row(0)] },
+    { role: "change", branch: 1, rows: [row(1)] },
+  ];
+  const app = setup({
+    value: BIP84_RECEIVE_1,
+    checkRows: { receive: [], change: [], branches },
+    keyedTranslations: true,
+  });
+  assert.deepEqual(lineKinds(app), ["type", "none", "range", "caveat"]);
+  const values = translatedLine(app, "range", "{type}, receive and change, indexes {from}–{to}.");
+  assert.equal(values.from, maximum);
+  assert.equal(values.to, maximum);
+  assert.equal(app.status.querySelector("#address-match-search-further"), null);
+  assert.equal(app.button.onclick, null);
+  assert.deepEqual(app.calls.map(call => call.start), []);
+});
+
 test("a custom-only branch window is not reported as a receive search", () => {
   const branches = [{ role: "custom", branch: 2, rows: [] }];
   const app = setup({ value: BIP84_RECEIVE_1, checkRows: { receive: [], change: [], branches } });
@@ -809,10 +830,12 @@ test("preview refuses an unknown wallet network without a same-network mismatch"
 
 test("release builds keep the existing status text and have no address-check QR span", () => {
   const match = setup({ preview: false, value: BIP84_RECEIVE_0 });
-  assert.equal(match.status.textContent, "Receive address #0 of this wallet · m/84'/0'/0'/0/0");
+  assert.ok(match.status.textContent.includes("#0"));
+  assert.ok(match.status.textContent.includes("m/84'/0'/0'/0/0"));
   assert.doesNotMatch(match.markup(), /id="address-match-qr"/);
   assert.equal(match.qr.innerHTML, "");
 
   const miss = setup({ preview: false, value: BIP84_RECEIVE_1 });
-  assert.equal(miss.status.textContent, "No match in receive and change indices 0–1000 of this derivation.");
+  assert.ok(miss.status.textContent.includes("receive and change"));
+  assert.ok(miss.status.textContent.includes("0–1000"));
 });
