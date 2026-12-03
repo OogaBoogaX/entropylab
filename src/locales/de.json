@@ -3110,5 +3110,6 @@
   "Hide card": "Karte ausblenden",
   "Card position (1 to {count})": "Kartenposition (1 bis {count})",
   "Card {i}: {card}": "Karte {i}: {card}",
-  "This card was already dealt from this deck. It was not added. Check the card in your hand.": "Diese Karte wurde bereits aus diesem Stapel gezogen. Sie wurde nicht hinzugefügt. Überprüfen Sie die Karte in Ihrer Hand."
+  "This card was already dealt from this deck. It was not added. Check the card in your hand.": "Diese Karte wurde bereits aus diesem Stapel gezogen. Sie wurde nicht hinzugefügt. Überprüfen Sie die Karte in Ihrer Hand.",
+  "Ace": "Ass"
 }
