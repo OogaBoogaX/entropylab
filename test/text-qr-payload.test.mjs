@@ -224,6 +224,18 @@ test("bitcoin URI screening refuses undecodable nested escapes and keeps valid n
   assert.deepEqual(classify(label), { status: "ok", text: label });
 });
 
+test("bitcoin URI screening keeps ordinary hex ids in endpoint paths", () => {
+  const classify = (raw) => classifyText("bitcoin-uri", raw);
+  const hexIds = [
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "0123456789abcdef0123456789abcdef",
+  ];
+  for (const hexId of hexIds) {
+    const uri = `bitcoin:${ADDRESS}?pj=${encodeURIComponent("https://pay.example/pj/" + hexId)}`;
+    assert.deepEqual(classify(uri), { status: "ok", text: uri });
+  }
+});
+
 test("bitcoin URI screening finds seeds in paths and after stray percent breaks", () => {
   const classify = (raw) => classifyText("bitcoin-uri", raw);
   // BIP 39 word indexes: abandon is 0 and about is 3, making this the
@@ -232,6 +244,7 @@ test("bitcoin URI screening finds seeds in paths and after stray percent breaks"
   assert.equal(seedQr.length, 48);
   const pathSecrets = [
     `bitcoin:${ADDRESS}?pj=${encodeURIComponent("https://example.com/" + PHRASE)}`,
+    `bitcoin:${ADDRESS}?pj=${encodeURIComponent("https://example.com/" + WIF)}`,
     `bitcoin:${ADDRESS}?pj=${encodeURIComponent("https://example.com/" + seedQr)}`,
   ];
   for (const qr of pathSecrets) assertRefused(classify(qr), "private-key");

@@ -50,17 +50,37 @@ const isCompactSeedQr = (text) => {
 
 const hasScannedSecret = (text) => watchOnlyTextHasPrivateKey(text) || isSeedPhrase(text) || isStandardSeedQr(text) || isCompactSeedQr(text);
 
+// Whole-piece key scans can also see a bare hex key inside a URL. Hide only
+// pure 32/64-hex path segments there; the path screen below still checks
+// phrases, WIFs, extended private keys and standard SeedQRs.
+const maskUriPathHex = (text) => text.replace(/(\/|%2f)(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{32})(?=\/|%2f|[?&#]|%3f|%26|%23|$)/gi, "$1");
+const hasUriWholeSecret = (text) => hasScannedSecret(maskUriPathHex(text));
+
 const hasUriPieceSecret = (piece) => {
   const percentSpaced = piece.replace(/%(?![0-9A-Fa-f]{2})/g, " ");
-  return hasScannedSecret(piece)
-    || hasScannedSecret(piece.replace(/\+/g, " "))
-    || hasScannedSecret(percentSpaced)
-    || hasScannedSecret(percentSpaced.replace(/\+/g, " "));
+  return hasUriWholeSecret(piece)
+    || hasUriWholeSecret(piece.replace(/\+/g, " "))
+    || hasUriWholeSecret(percentSpaced)
+    || hasUriWholeSecret(percentSpaced.replace(/\+/g, " "));
+};
+
+const hasUriPathSecret = (piece) => {
+  const percentSpaced = piece.replace(/%(?![0-9A-Fa-f]{2})/g, " ");
+  const forms = [piece, piece.replace(/\+/g, " "), percentSpaced, percentSpaced.replace(/\+/g, " ")];
+  return forms.some((form) => {
+    const bareHex = /^[0-9a-fA-F]+$/.test(form) && (form.length === 32 || form.length === 64);
+    return isSeedPhrase(form)
+      || isStandardSeedQr(form)
+      || (!bareHex && watchOnlyTextHasPrivateKey(maskUriPathHex(form)));
+  });
 };
 
 const screenUriPieces = (text, depth = 0) => {
-  for (const piece of text.split(/[?&=#/]/)) {
+  for (const piece of text.split(/[?&=#]/)) {
     if (hasUriPieceSecret(piece)) return refuse("private-key");
+    for (const subPiece of piece.split("/")) {
+      if (hasUriPathSecret(subPiece)) return refuse("private-key");
+    }
     let decoded = piece;
     if (piece.includes("%")) {
       if (depth === 0) {
@@ -79,6 +99,9 @@ const screenUriPieces = (text, depth = 0) => {
       if (decoded !== piece && depth >= 4) return refuse("wrong-kind");
     }
     if (hasUriPieceSecret(decoded)) return refuse("private-key");
+    for (const subPiece of decoded.split("/")) {
+      if (hasUriPathSecret(subPiece)) return refuse("private-key");
+    }
     if (decoded !== piece) {
       const nested = screenUriPieces(decoded, depth + 1);
       if (nested) return nested;
@@ -102,9 +125,9 @@ const parenthesesBalance = (text) => {
 
 // Secret first, on every kind, so a scanned seed is never reported as merely
 // the wrong shape. Empty and over-long text are refused after that.
-const screened = (raw) => {
+const screened = (raw, hasSecret = hasScannedSecret) => {
   const text = String(raw ?? "").trim();
-  if (hasScannedSecret(text)) return refuse("private-key");
+  if (hasSecret(text)) return refuse("private-key");
   if (!text) return refuse("wrong-kind");
   if (text.length > TEXT_SCAN_MAX_CHARS) return refuse("too-large");
   return { status: "ok", text };
@@ -198,7 +221,7 @@ export function classifyXpubText(raw) {
 }
 
 export function classifyBitcoinUriText(raw) {
-  const gate = screened(raw);
+  const gate = screened(raw, hasUriWholeSecret);
   if (gate.status !== "ok") return gate;
   const text = gate.text;
   if (!/^bitcoin:/i.test(text) || /\s/.test(text)) return refuse("wrong-kind");
@@ -224,7 +247,7 @@ export function classifyBitcoinUriText(raw) {
       return refuse("wrong-kind");
     }
     for (const item of params) {
-      if (hasScannedSecret(item.key) || hasScannedSecret(item.value)) return refuse("private-key");
+      if (hasScannedSecret(item.key) || hasUriWholeSecret(item.value)) return refuse("private-key");
     }
   }
   if (fragmentAt !== -1) {
@@ -237,7 +260,7 @@ export function classifyBitcoinUriText(raw) {
         return refuse("wrong-kind");
       }
     }
-    if (hasScannedSecret(fragment) || hasScannedSecret(decodedFragment)) return refuse("private-key");
+    if (hasUriWholeSecret(fragment) || hasUriWholeSecret(decodedFragment)) return refuse("private-key");
     const fragmentRefusal = screenUriPieces(fragment);
     if (fragmentRefusal) return fragmentRefusal;
   }

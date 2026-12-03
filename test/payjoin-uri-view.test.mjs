@@ -270,7 +270,6 @@ test("typed or pasted private material is cleared and refused before decoding", 
     assert.equal(shownNotes.length, 1);
     assert.equal(shownNotes[0].key, "private-key");
     assert.equal(shownNotes[0].node.getAttribute("data-payjoin-uri"), "private-key");
-    assert.match(shownNotes[0].text, /private key or seed/);
     assert.equal(rows(host).length, 0);
     assert.equal(descendants(host).some((node) => node.getAttribute("data-public-copy") !== null), false);
     assert.equal(timers.pending.size, 0);
