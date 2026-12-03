@@ -530,6 +530,33 @@ test("release documents without Codex32 DOM do not throw or install listeners", 
   assert.deepEqual(listeners, []);
 });
 
+test("the browser suite drives only Codex32 controls the shell has, in the preview run", () => {
+  const suite = read("test/browser-suite.html");
+  const shell = read("src/shell.html");
+  const ids = new Set(
+    [...suite.matchAll(/getElementById\("([^"]+)"\)/g)]
+      .map((match) => match[1])
+      .filter((id) => id.startsWith("codex32-") || id === "seedtools-codex32-tab"),
+  );
+  if (/getElementById\(\s*(?:"codex32-mode-"\s*\+\s*name|`codex32-mode-\$\{name\}`)\s*\)/.test(suite)) {
+    for (const id of ["codex32-mode-checksum", "codex32-mode-recover", "codex32-mode-derive"]) ids.add(id);
+  }
+  assert.ok(ids.size > 0, "the browser suite must reference Codex32 controls");
+  for (const removed of ["codex32-checksum", "codex32-recover", "codex32-derive"]) {
+    assert.ok(!suite.includes(`${removed}"`), `the browser suite still drives ${removed}`);
+  }
+  for (const id of ids) {
+    assert.ok(shell.includes(`id="${id}"`), `the browser suite drives missing element ${id}`);
+  }
+  const lines = suite.split("\n");
+  const previewLine = lines.find((line) => line.includes("Codex32 station rejects mistyped complete seeds"));
+  assert.ok(previewLine, "the preview Codex32 station test is missing");
+  assert.match(previewLine, /^\s*if \(guidePreview\) await test\(/);
+  const releaseLine = lines.find((line) => line.includes("the released app carries no Codex32 station"));
+  assert.ok(releaseLine, "the release Codex32 absence test is missing");
+  assert.match(releaseLine, /^\s*if \(!guidePreview\) await test\(/);
+});
+
 test("Codex32 mode-only field ids sit on wrappers that honour hidden", () => {
   const shell = read("src/shell.html");
   for (const [id, initiallyHidden] of [
