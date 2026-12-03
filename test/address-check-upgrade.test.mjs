@@ -178,6 +178,23 @@ function addressRows(account) {
   };
 }
 
+function tenRowCheckRows(equalWindows = true) {
+  const rows = (branch, firstAddress) => Array.from({ length: 10 }, (_, index) => ({
+    index,
+    path: `m/84'/0'/0'/${branch}/${index}`,
+    address: index === 0 ? firstAddress : "",
+  }));
+  const receive = rows(0, BIP84_RECEIVE_0), change = equalWindows ? rows(1, BIP84_CHANGE_0) : [];
+  return {
+    receive,
+    change,
+    branches: [
+      { role: "receive", branch: 0, rows: receive },
+      { role: "change", branch: 1, rows: change },
+    ],
+  };
+}
+
 function setup({
   preview = true,
   value = "",
@@ -419,6 +436,104 @@ test("a miss marked searched false cannot raise the range or offer another searc
   assert.equal(values.to, 0);
 });
 
+test("a thrown further search reports the last checked index instead of a completed miss", () => {
+  const app = setup({
+    value: BIP84_RECEIVE_1,
+    checkRows: tenRowCheckRows(),
+    keyedTranslations: true,
+    beyond: () => {
+      throw new Error("derivation failed");
+    },
+  });
+  assert.deepEqual(app.calls.map(call => call.start), [10]);
+  assert.deepEqual(lineKinds(app), ["type", "none", "range", "stopped", "caveat"]);
+  const range = translatedLine(app, "range", "{type}, receive and change, indexes {from}–{to}.");
+  assert.equal(range.from, 0);
+  assert.equal(range.to, 9);
+  const stopped = translatedLine(app, "stopped", "The search could not continue past index {to}: the next addresses could not be derived.");
+  assert.equal(stopped.to, 9);
+  assert.equal(app.status.querySelector("#address-match-search-further"), null);
+  assert.equal(app.button.onclick, null);
+});
+
+test("a further search that cannot run reports the last checked index", () => {
+  const app = setup({
+    value: BIP84_RECEIVE_1,
+    checkRows: tenRowCheckRows(),
+    keyedTranslations: true,
+    earlyBeyond: true,
+  });
+  assert.deepEqual(app.calls.map(call => call.start), [10]);
+  assert.deepEqual(lineKinds(app), ["type", "none", "range", "stopped", "caveat"]);
+  const stopped = translatedLine(app, "stopped", "The search could not continue past index {to}: the next addresses could not be derived.");
+  assert.equal(stopped.to, 9);
+  assert.equal(app.status.querySelector("#address-match-search-further"), null);
+  assert.equal(app.button.onclick, null);
+});
+
+test("a failed search with unequal windows says that nothing was searched", () => {
+  const app = setup({
+    value: BIP84_RECEIVE_1,
+    checkRows: tenRowCheckRows(false),
+    keyedTranslations: true,
+    beyond: () => {
+      throw new Error("derivation failed");
+    },
+  });
+  assert.deepEqual(app.calls.map(call => call.start), [0]);
+  assert.deepEqual(lineKinds(app), ["type", "nothing-searched", "caveat"]);
+  translatedLine(app, "nothing-searched", "Nothing was searched, so this address may still belong to this wallet.");
+  assert.equal(app.status.querySelector("#address-match-search-further"), null);
+  assert.ok(!app.text().includes("0–-1"));
+});
+
+test("a failed further search after a successful one with no shown rows keeps the checked range", () => {
+  const app = setup({
+    value: BIP84_RECEIVE_1,
+    keyedTranslations: true,
+    checkRows: { receive: [], change: [], branches: [
+      { role: "receive", branch: 0, rows: [] },
+      { role: "change", branch: 1, rows: [] },
+    ] },
+    beyond: (address, account, start) => {
+      if (start === 0) return { state: "miss", searchedTo: 999 };
+      throw new Error("derivation failed");
+    },
+  });
+  // The initial render checked 0-999 and offers Search further.
+  assert.deepEqual(app.calls.map(call => call.start), [0]);
+  assert.equal(typeof app.button.onclick, "function");
+  app.button.onclick();
+  assert.deepEqual(app.calls.map(call => call.start), [0, 1000]);
+  assert.ok(!lineKinds(app).includes("nothing-searched"));
+  assert.deepEqual(lineKinds(app), ["type", "none", "range", "stopped", "caveat"]);
+  const range = translatedLine(app, "range", "{type}, receive and change, indexes {from}–{to}.");
+  assert.equal(range.from, 0);
+  assert.equal(range.to, 999);
+  const stopped = translatedLine(app, "stopped", "The search could not continue past index {to}: the next addresses could not be derived.");
+  assert.equal(stopped.to, 999);
+  assert.equal(app.status.querySelector("#address-match-search-further"), null);
+});
+
+test("a failed initial beyond search with no shown rows still says that nothing was searched", () => {
+  const app = setup({
+    value: BIP84_RECEIVE_1,
+    keyedTranslations: true,
+    checkRows: { receive: [], change: [], branches: [
+      { role: "receive", branch: 0, rows: [] },
+      { role: "change", branch: 1, rows: [] },
+    ] },
+    beyond: () => {
+      throw new Error("derivation failed");
+    },
+  });
+  assert.deepEqual(app.calls.map(call => call.start), [0]);
+  assert.deepEqual(lineKinds(app), ["type", "nothing-searched", "caveat"]);
+  translatedLine(app, "nothing-searched", "Nothing was searched, so this address may still belong to this wallet.");
+  assert.equal(app.status.querySelector("#address-match-search-further"), null);
+  assert.equal(app.button.onclick, null);
+});
+
 test("a completed one-index search at the maximum index is recorded", () => {
   const maximum = 2147483647, shown = maximum - 1;
   const row = branch => ({ index: shown, path: `m/84'/0'/0'/${branch}/${shown}`, address: BIP84_RECEIVE_0 });
@@ -491,6 +606,7 @@ test("a further search that reaches the last index focuses the status", () => {
   assert.equal(app.document.activeElement, app.status);
   assert.equal(app.status.tabIndex, -1);
   assert.equal(app.status.querySelector("#address-match-search-further"), null);
+  assert.ok(!lineKinds(app).includes("stopped"));
 });
 
 test("typing an address leaves keyboard focus in the input", () => {
@@ -628,6 +744,21 @@ test("preview matches a wrapped-SegWit multisig receive address", () => {
   assert.equal(values.path, "0/0");
   assert.equal(app.rowsCalls.at(-1), wallet);
   assert.equal(app.calls.length, 0);
+  assert.equal(app.msigCalls.length, 0);
+});
+
+test("a BIP-45 multisig match keeps the cosigner step when the account origin is unknown", () => {
+  const wallet = {
+    ...multisigWallet("p2sh"),
+    scriptStandard: "bip45",
+    change: [{ index: 10, path: "/0/1/10", address: BIP49_RECEIVE_0 }],
+  };
+  delete wallet.accountPath;
+  const app = setup({ wallet, value: BIP49_RECEIVE_0, keyedTranslations: true });
+  assert.deepEqual(lineKinds(app), ["type", "match", "change", "relative-path"]);
+  assert.equal(matchValues(app, false).path, "/0/1/10");
+  const values = translatedLine(app, "relative-path", "Path under the loaded account key: {path}. The full path is not known.");
+  assert.equal(values.path, "/0/1/10");
   assert.equal(app.msigCalls.length, 0);
 });
 
