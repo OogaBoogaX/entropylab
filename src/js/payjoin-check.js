@@ -2,12 +2,11 @@
 //
 // A receiver input's amount from witness_utxo alone is the receiver's claim;
 // a full previous transaction (non_witness_utxo) is checked by the inspector
-// against the outpoint and wins, and a disagreement is refused. An inflated
-// witness-only claim can still make up to maxAdditionalFeeContribution look
-// like fee (the sender's total loss stays capped by sender_overpays). Taproot
-// senders are safe because their signatures commit to every input amount.
-// Proving segwit v0 claims from the receiver's own signatures is follow-up
-// work, needed before any UI shows this result.
+// against the outpoint and wins, and a disagreement is refused. Unless every
+// sender input is Taproot (whose BIP-341 signature commits to every input
+// amount), a fee rule that passes on an unproven amount is unchecked and is
+// listed in claimedRules; a failing rule remains a problem. The sender's
+// total loss stays capped by sender_overpays.
 //
 // A sender runs this before signing a Payjoin Proposal. It decides from the
 // sender's own inputs and outputs whether the proposal can be signed, and it
@@ -51,14 +50,14 @@ const inputUtxo = (map) => {
   if (nonWitness && !np) {
     // The full previous transaction does not prove this outpoint, so the
     // witness claim (if any) is all there is, and it is not checked.
-    return { value: wValue, script: wScript, mismatch: true };
+    return { value: wValue, script: wScript, mismatch: true, proven: false };
   }
   if (np) {
     // A checked prevout wins over the receiver's witness claim.
     const mismatch = witness ? wValue !== npValue || wScript !== npScript : false;
-    return { value: npValue, script: npScript, mismatch };
+    return { value: npValue, script: npScript, mismatch, proven: true };
   }
-  return { value: wValue, script: wScript, mismatch: false };
+  return { value: wValue, script: wScript, mismatch: false, proven: false };
 };
 
 const scriptType = (script) => {
@@ -185,6 +184,7 @@ const badDoc = () => ({
   status: "problems",
   problems: [{ code: "bad_document" }],
   unchecked: [],
+  claimedRules: [],
   senderInputs: [],
   receiverInputs: [],
   senderSpendBefore: null,
@@ -224,9 +224,14 @@ const validDoc = (doc) => {
 const check = (original, proposal, options) => {
   const problems = [];
   const unchecked = [];
+  const claimedRules = [];
   const problem = (code, extra) => problems.push(extra ? { code, ...extra } : { code });
   const skip = (code) => {
     if (!unchecked.includes(code)) unchecked.push(code);
+  };
+  const skipClaimed = (code) => {
+    skip(code);
+    claimedRules.push(code);
   };
 
   // BIP-174: a map holds at most one pair per key. The accessors below read
@@ -367,6 +372,12 @@ const check = (original, proposal, options) => {
     else if (type === null) typeUnknown = true;
     else receiverTypes.add(type);
   }
+  const senderAllTaproot = senderInputs.length > 0 && senderInputs.every((i) => {
+    const originalMap = original.inputs[originalIndex.get(outpointKey(proposal.tx.inputs[i]))];
+    return spendType(inputUtxo(originalMap).script, finalsOf(originalMap)) === "p2tr";
+  });
+  const amountsClaimed =
+    !senderAllTaproot && receiverInputs.some((i) => !inputUtxo(proposal.inputs[i]).proven);
   if (typeUnknown) skip("mixed_input_type");
   else if (new Set([...senderTypes, ...receiverTypes]).size > 1) problem("mixed_input_type");
 
@@ -443,6 +454,7 @@ const check = (original, proposal, options) => {
   if (contribution !== null && contribution > 0n) {
     if (originalFee === null || proposalFee === null) skip("contribution_not_fee");
     else if (contribution > proposalFee - originalFee) problem("contribution_not_fee", { output: feeOutputIndex });
+    else if (amountsClaimed) skipClaimed("contribution_not_fee");
   }
 
   const addedInputs = Math.max(0, proposal.tx.inputs.length - original.tx.inputs.length);
@@ -486,10 +498,12 @@ const check = (original, proposal, options) => {
     if (typeof minFeeRate !== "number" || !Number.isFinite(minFeeRate) || minFeeRate < 0) skip("below_min_fee_rate");
     else if (proposalFee === null || proposalVsize === null) skip("below_min_fee_rate");
     else if (proposalVsize > 0 && Number(proposalFee) / proposalVsize < minFeeRate) problem("below_min_fee_rate");
+    else if (amountsClaimed) skipClaimed("below_min_fee_rate");
   }
 
   if (originalFee === null || proposalFee === null) skip("fee_decreased");
   else if (proposalFee < originalFee) problem("fee_decreased");
+  else if (amountsClaimed) skipClaimed("fee_decreased");
 
   let senderSpendBefore = null;
   let senderSpendAfter = null;
@@ -527,7 +541,7 @@ const check = (original, proposal, options) => {
   }
 
   const status = problems.length > 0 ? "problems" : unchecked.length > 0 ? "incomplete" : "ok";
-  return { status, problems, unchecked, senderInputs, receiverInputs, senderSpendBefore, senderSpendAfter };
+  return { status, problems, unchecked, claimedRules, senderInputs, receiverInputs, senderSpendBefore, senderSpendAfter };
 };
 
 export function checkPayjoinProposal(original, proposal, options = {}) {

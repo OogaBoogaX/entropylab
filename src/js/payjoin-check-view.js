@@ -11,9 +11,10 @@ import { Address, NETWORK, OutScript, TEST_NETWORK } from "@scure/btc-signer";
 import { psbtInspectDoc, psbtWasmReady } from "./psbt-wasm.js";
 import { checkPayjoinProposal } from "./payjoin-check.js";
 
-const RED_NOTE = "Experimental. This check is new and can be wrong. Do not rely on it alone. Known limit: the amounts of the receiver's inputs are the receiver's claim. If your inputs are SegWit v0, a false claim can hide extra fee, up to the maximum extra fee you allowed. This check cannot detect that yet.";
-const KNOWN_LIMIT = "Known limit: the amounts of the receiver's inputs are the receiver's claim. If your inputs are SegWit v0, a false claim can hide extra fee, up to the maximum extra fee you allowed.";
+const RED_NOTE = "Experimental. This check is new and can be wrong. Do not rely on it alone.";
 const CLOSING = "This does not prove the proposal is correct. Sign only if your signing device shows the same outputs and fee.";
+const CLAIM_NOTE = "The fee rules rest on the receiver's claim about its input amounts. The proposal does not include the previous transactions that would prove them, and your signature does not cover them.";
+const CLAIM_CLOSING = "This does not prove the proposal is correct. Sign only if your signing device shows the same outputs. The fee your device shows can rest on the same claim.";
 const INVALID_PSBT = "This is not a valid PSBT. Nothing was checked.";
 const IDENTICAL_PSBT = "Both fields contain the same PSBT. Nothing was checked.";
 const INVALID_ADDRESS = "This address is not valid for the selected network.";
@@ -38,7 +39,7 @@ const CODE_TEXT = {
   sender_overpays: "You would pay more in added fees than the maximum you allowed.",
   payment_output_substituted: "The payment output was replaced, which you did not allow.",
   payment_output_decreased: "The payment output pays less than before.",
-  fee_decreased: "The fee rate is lower than in your original.",
+  fee_decreased: "The fee is lower than in your original.",
   below_min_fee_rate: "The fee rate is below the minimum you set.",
   contribution_over_max: "The fee taken from your output is more than you allowed.",
   contribution_not_fee: "More was taken from your output than was added to the fee.",
@@ -217,7 +218,12 @@ export function mountPayjoinCheck(host, {
     result.setAttribute("data-state", "empty");
   };
 
-  const closing = () => make("p", { class: "edge-note is-info", id: "pjcheck-closing", text: say(CLOSING) });
+  const closing = (variant = "default") => make("p", {
+    class: "edge-note is-info",
+    id: "pjcheck-closing",
+    "data-variant": variant,
+    text: say(variant === "claim" ? CLAIM_CLOSING : CLOSING),
+  });
 
   function renderShown() {
     result.replaceChildren();
@@ -232,6 +238,7 @@ export function mountPayjoinCheck(host, {
     }
 
     const outcome = shown.outcome;
+    const hasClaim = Array.isArray(outcome.claimedRules) && outcome.claimedRules.length > 0;
     const state = outcome.status === "problems" || outcome.problems.length > 0
       ? "problems"
       : outcome.status !== "ok" || outcome.unchecked.length > 0
@@ -257,6 +264,9 @@ export function mountPayjoinCheck(host, {
     };
     addCodes("Problems", outcome.problems.map((problem) => problem.code), "pjcheck-problems");
     addCodes("Not checked", outcome.unchecked, "pjcheck-unchecked");
+    if (hasClaim) {
+      result.append(make("p", { class: "edge-note is-private", id: "pjcheck-claim", text: say(CLAIM_NOTE) }));
+    }
 
     let extra = null;
     if (outcome.senderSpendBefore !== null && outcome.senderSpendAfter !== null) {
@@ -270,8 +280,7 @@ export function mountPayjoinCheck(host, {
         make("p", { id: "pjcheck-extra", text: say("Extra you pay compared with the original: {n} sats", { n: extra.toString() }) }),
       );
     }
-    if (state === "ok") result.append(make("p", { class: "edge-note is-private", id: "pjcheck-known-limit", text: say(KNOWN_LIMIT) }));
-    result.append(closing());
+    result.append(closing(hasClaim ? "claim" : "default"));
   }
 
   const showError = (ticket, message) => {

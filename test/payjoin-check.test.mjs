@@ -123,6 +123,22 @@ const proposalBytes = psbt(
 
 const original = () => psbtInspectDoc(originalBytes);
 const proposal = () => psbtInspectDoc(proposalBytes);
+
+// Rules unrelated to receiver amount claims use a clean Taproot fixture:
+// BIP-341 signatures commit to every input amount.
+const taprootOriginalBytes = psbt(
+  tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+  [[witnessUtxo(100_000, p2trSpk(SENDER_SPK)), finalWitness()]],
+  [[], []],
+);
+const taprootProposalBytes = psbt(
+  tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))]),
+  [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
+  [[], []],
+);
+const taprootOriginal = () => psbtInspectDoc(taprootOriginalBytes);
+const taprootProposal = () => psbtInspectDoc(taprootProposalBytes);
+
 const options = (extra = {}) => ({
   paymentScript: hex(spk(PAYMENT)),
   feeOutputIndex: 1,
@@ -133,7 +149,7 @@ const options = (extra = {}) => ({
 // --- Accepted ---------------------------------------------------------------
 
 test("the clean BIP-78 proposal is accepted", () => {
-  const result = checkPayjoinProposal(original(), proposal(), options());
+  const result = checkPayjoinProposal(taprootOriginal(), taprootProposal(), options());
   assert.equal(result.status, "ok");
   assert.deepEqual(result.problems, []);
   assert.deepEqual(result.unchecked, []);
@@ -144,7 +160,7 @@ test("the clean BIP-78 proposal is accepted", () => {
 });
 
 test("a non-witness UTXO supplies the sender amount", () => {
-  const prev = prevTx(100_000, spk(SENDER_SPK));
+  const prev = prevTx(100_000, p2trSpk(SENDER_SPK));
   const orig = psbtInspectDoc(psbt(
     tx([txinRaw(prev.txid, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
     [[pair(Uint8Array.of(0x00), prev.bytes), finalWitness()]],
@@ -152,13 +168,132 @@ test("a non-witness UTXO supplies the sender amount", () => {
   ));
   const prop = psbtInspectDoc(psbt(
     tx([txinRaw(prev.txid, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))]),
-    [[], [witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
     [[], []],
   ));
   const result = checkPayjoinProposal(orig, prop, options());
   assert.equal(result.status, "ok");
   assert.equal(result.senderSpendBefore, "60000");
   assert.equal(result.senderSpendAfter, "61000");
+});
+
+// --- Receiver amount claims (round 8) ---------------------------------------
+
+test("fee rules passing on a witness-only receiver claim are unchecked", () => {
+  // Original fee: 100000 - 50000 - 40000 = 10000.
+  // Claimed proposal fee: 100000 + 100000 - 80000 - 39000 = 81000.
+  // The 1000 contribution is below the 71000 fee increase, and the claimed
+  // fee rate is 81000 / 157 > 1 sat/vB.
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))]),
+    [[], [witnessUtxo(100_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const result = checkPayjoinProposal(original(), prop, options({ minFeeRate: 1 }));
+  assert.equal(result.status, "incomplete");
+  assert.deepEqual(result.problems, []);
+  const expected = ["below_min_fee_rate", "contribution_not_fee", "fee_decreased"];
+  assert.deepEqual([...result.unchecked].sort(), expected);
+  assert.deepEqual([...result.claimedRules].sort(), expected);
+});
+
+test("without a minimum rate or contribution only fee_decreased rests on the claim", () => {
+  // The proposal fee on the claim is 200000 - 120000 = 80000, above the
+  // original fee of 10000. The change output is unchanged, so there is no
+  // contribution and no minimum-rate option.
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[], [witnessUtxo(100_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const result = checkPayjoinProposal(original(), prop, {
+    paymentScript: hex(spk(PAYMENT)),
+    maxAdditionalFeeContribution: 1000,
+  });
+  assert.equal(result.status, "incomplete");
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.unchecked, ["fee_decreased"]);
+  assert.deepEqual(result.claimedRules, ["fee_decreased"]);
+});
+
+test("a P2SH-P2WPKH sender does not prove the receiver's witness-only amount", () => {
+  const orig = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[witnessUtxo(100_000, p2shSpk(SENDER_SPK)), finalScriptSig(p2shP2wpkhScriptSig(SENDER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[], [witnessUtxo(30_000, p2shSpk(RECEIVER_SPK)), finalScriptSig(p2shP2wpkhScriptSig(RECEIVER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const result = checkPayjoinProposal(orig, prop, {
+    paymentScript: hex(spk(PAYMENT)),
+    maxAdditionalFeeContribution: 1000,
+  });
+  // Both fees are 10000 on the receiver's claim, so fee_decreased passes but
+  // has not been checked.
+  assert.equal(result.status, "incomplete");
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.unchecked, ["fee_decreased"]);
+  assert.deepEqual(result.claimedRules, ["fee_decreased"]);
+});
+
+test("a matching previous transaction proves the receiver amount", () => {
+  const prev = prevTx(30_000, spk(RECEIVER_SPK));
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txinRaw(prev.txid, 0)], [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))]),
+    [[], [pair(Uint8Array.of(0x00), prev.bytes), witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const result = checkPayjoinProposal(original(), prop, options());
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.unchecked, []);
+  assert.deepEqual(result.claimedRules, []);
+});
+
+test("an all-Taproot sender commits to a witness-only receiver amount", () => {
+  const result = checkPayjoinProposal(taprootOriginal(), taprootProposal(), options());
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.unchecked, []);
+  assert.deepEqual(result.claimedRules, []);
+});
+
+test("a fee decrease on the claimed amount remains a problem", () => {
+  // The claimed proposal fee is 130000 - 121000 = 9000, below the original
+  // fee of 10000, so the claim gate must not hide the failure.
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(41_000, spk(CHANGE))]),
+    [[], [witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const result = checkPayjoinProposal(original(), prop, options());
+  assert.equal(result.status, "problems");
+  assert.ok(result.problems.some((p) => p.code === "fee_decreased"));
+  assert.equal(result.unchecked.includes("fee_decreased"), false);
+  assert.deepEqual(result.claimedRules, []);
+});
+
+test("a previous transaction for another outpoint leaves the amount unproven", () => {
+  const prev = prevTx(30_000, spk(RECEIVER_SPK));
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[], [pair(Uint8Array.of(0x00), prev.bytes), witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const result = checkPayjoinProposal(original(), prop, {
+    paymentScript: hex(spk(PAYMENT)),
+    maxAdditionalFeeContribution: 1000,
+  });
+  const mismatch = result.problems.find((p) => p.code === "utxo_mismatch");
+  assert.ok(mismatch);
+  assert.equal(mismatch.input, 1);
+  assert.equal(mismatch.doc, "proposal");
+  // The witness claim still makes both fees 10000, but it is not proven.
+  assert.deepEqual(result.unchecked, ["fee_decreased"]);
+  assert.deepEqual(result.claimedRules, ["fee_decreased"]);
 });
 
 // --- Rejected ---------------------------------------------------------------
@@ -386,15 +521,15 @@ test("a contribution over the added inputs' fee is refused", () => {
 test("a substituted payment output is refused unless substitution is allowed", () => {
   const prop = psbtInspectDoc(psbt(
     tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(0xff)), txout(39_000, spk(CHANGE))]),
-    [[], [witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
     [[], []],
   ));
-  const refused = checkPayjoinProposal(original(), prop, options());
+  const refused = checkPayjoinProposal(taprootOriginal(), prop, options());
   const problem = refused.problems.find((p) => p.code === "payment_output_substituted");
   assert.ok(problem);
   assert.equal(problem.output, 0);
 
-  const allowed = checkPayjoinProposal(original(), prop, options({ allowOutputSubstitution: true }));
+  const allowed = checkPayjoinProposal(taprootOriginal(), prop, options({ allowOutputSubstitution: true }));
   assert.equal(allowed.status, "ok");
 });
 
@@ -541,7 +676,7 @@ test("a non-ALL sighash on both sides is refused (GLM)", () => {
 });
 
 test("SIGHASH_ALL is accepted on a sender input", () => {
-  const result = withSenderSighash(0x01);
+  const result = withSenderSighash(0x01, p2trSpk(SENDER_SPK), p2trSpk(RECEIVER_SPK));
   assert.equal(result.problems.some((p) => p.code === "sender_sighash_not_all"), false);
   assert.equal(result.status, "ok");
 });
@@ -561,7 +696,7 @@ test("SIGHASH_DEFAULT is accepted on a P2TR sender input (BIP-341)", () => {
 });
 
 test("a sender input with no sighash field is not refused", () => {
-  const result = checkPayjoinProposal(original(), proposal(), options());
+  const result = checkPayjoinProposal(taprootOriginal(), taprootProposal(), options());
   assert.equal(result.problems.some((p) => p.code === "sender_sighash_not_all"), false);
   assert.equal(result.status, "ok");
 });
@@ -657,10 +792,10 @@ test("a fee output split across two outputs is summed (GLM)", () => {
   // The change script C sums to 39000, so the contribution is 1000.
   const prop = psbtInspectDoc(psbt(
     tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(20_000, spk(CHANGE)), txout(19_000, spk(CHANGE))]),
-    [[], [witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
     [[], [], []],
   ));
-  const result = checkPayjoinProposal(original(), prop, options());
+  const result = checkPayjoinProposal(taprootOriginal(), prop, options());
   assert.equal(result.status, "ok");
   assert.deepEqual(result.problems, []);
 });
@@ -762,12 +897,12 @@ test("the minimum fee rate uses the proposal's real size (GLM)", () => {
   // weight = 185*3 + 191 = 746; vsize = ceil(746/4) = 187; +1 sender = 188.
   const prop = psbtInspectDoc(psbt(
     tx([txin(0x11, 0), txin(0x22, 1)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE)), txout(30_000, spk(RECEIVER_SPK))]),
-    [[], [witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
     [[], [], []],
   ));
-  const below = checkPayjoinProposal(original(), prop, { paymentScript: hex(spk(PAYMENT)), minFeeRate: 54 });
+  const below = checkPayjoinProposal(taprootOriginal(), prop, { paymentScript: hex(spk(PAYMENT)), minFeeRate: 54 });
   assert.ok(below.problems.some((p) => p.code === "below_min_fee_rate"));
-  const ok = checkPayjoinProposal(original(), prop, { paymentScript: hex(spk(PAYMENT)), minFeeRate: 53 });
+  const ok = checkPayjoinProposal(taprootOriginal(), prop, { paymentScript: hex(spk(PAYMENT)), minFeeRate: 53 });
   assert.equal(ok.problems.some((p) => p.code === "below_min_fee_rate"), false);
   assert.equal(ok.status, "ok");
 });
@@ -941,19 +1076,19 @@ test("a duplicate key in the proposal's global map is refused (GLM, r6)", () => 
 });
 
 test("a clean proposal has no duplicate keys", () => {
-  const result = checkPayjoinProposal(original(), proposal(), options());
+  const result = checkPayjoinProposal(taprootOriginal(), taprootProposal(), options());
   assert.equal(result.problems.some((p) => p.code === "duplicate_key"), false);
   assert.equal(result.status, "ok");
 });
 
 test("a P2PKH sender gets a two-vbyte re-sign allowance (K3.1)", () => {
   // Both proposals are 156 vB before the allowance:
-  //   P2PKH:  base = 4 + 1 + 2*(32+4+1+1+4) + 1 + 2*31 + 4 = 156, no witness.
-  //   P2WPKH: base = 4 + 1 + 2*(32+4+1+0+4) + 1 + 2*31 + 4 = 154,
-  //           witness = 2 + 2 + 2 = 6, weight = 154*3 + 160 = 622,
-  //           vsize = ceil(622/4) = 156.
+  //   P2PKH: base = 4 + 1 + 2*(32+4+1+1+4) + 1 + 2*31 + 4 = 156, no witness.
+  //   P2TR:  base = 4 + 1 + 2*(32+4+1+0+4) + 1 + 2*31 + 4 = 154,
+  //          witness = 2 + 2 + 2 = 6, weight = 154*3 + 160 = 622,
+  //          vsize = ceil(622/4) = 156.
   // A re-signed P2PKH signature can grow two bytes in the scriptSig, so the
-  // P2PKH estimate is 158 and 11000/158 < 70; the P2WPKH estimate is 157 and
+  // P2PKH estimate is 158 and 11000/158 < 70; the P2TR estimate is 157 and
   // 11000/157 >= 70.
   const p2pkh = (byte) => Uint8Array.of(0x76, 0xa9, 0x14, ...Array(20).fill(byte), 0x88, 0xac);
   const build = (senderSpk, senderFinal, receiverSpk, receiverFinal) => {
@@ -979,9 +1114,9 @@ test("a P2PKH sender gets a two-vbyte re-sign allowance (K3.1)", () => {
   const problem = legacy.problems.find((p) => p.code === "below_min_fee_rate");
   assert.ok(problem, "the two-vbyte allowance puts the P2PKH proposal below 70 sat/vB");
 
-  const segwit = build(spk(SENDER_SPK), finalWitness(), spk(RECEIVER_SPK), finalWitness());
-  assert.equal(segwit.problems.some((p) => p.code === "below_min_fee_rate"), false);
-  assert.equal(segwit.status, "ok");
+  const taproot = build(p2trSpk(SENDER_SPK), finalWitness(), p2trSpk(RECEIVER_SPK), finalWitness());
+  assert.equal(taproot.problems.some((p) => p.code === "below_min_fee_rate"), false);
+  assert.equal(taproot.status, "ok");
 });
 
 test("a non-witness UTXO for another txid is refused (K3)", () => {

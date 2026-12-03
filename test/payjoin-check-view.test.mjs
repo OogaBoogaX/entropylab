@@ -93,6 +93,7 @@ const varint = (n) => {
   return Uint8Array.of(n);
 };
 const spk = (byte) => Uint8Array.of(0x00, 0x14, ...Array(20).fill(byte));
+const p2trSpk = (byte) => Uint8Array.of(0x51, 0x20, ...Array(32).fill(byte));
 const PAYMENT_SPK = Uint8Array.of(
   0x00, 0x14,
   0x75, 0x1e, 0x76, 0xe8, 0x19, 0x91, 0x96, 0xd4, 0x54, 0x94,
@@ -136,8 +137,18 @@ const droppedOutputBytes = psbt(
   [[]],
 );
 
+const taprootOriginalBytes = psbt(
+  tx([txin(0x11, 0)], [txout(50_000, PAYMENT_SPK), txout(40_000, spk(CHANGE))]),
+  [[witnessUtxo(100_000, p2trSpk(SENDER_SPK)), finalWitness()]],
+  [[], []],
+);
+const taprootProposalBytes = psbt(
+  tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, PAYMENT_SPK), txout(39_000, spk(CHANGE))]),
+  [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
+  [[], []],
+);
+
 const base64 = (bytes) => Buffer.from(bytes).toString("base64");
-const KNOWN_LIMIT = "Known limit: the amounts of the receiver's inputs are the receiver's claim. If your inputs are SegWit v0, a false claim can hide extra fee, up to the maximum extra fee you allowed.";
 
 function setup({ mount = mountPayjoinCheck, ...options } = {}) {
   const doc = new FakeDocument();
@@ -154,8 +165,8 @@ function chooseSubstitution(context, choice = "no") {
   for (const name of ["yes", "no"]) context.field(`pjcheck-substitution-${name}`).checked = name === choice;
   context.field(`pjcheck-substitution-${choice}`).emit("change");
 }
-function fill(context, proposal = proposalBytes, feeOutput = "1") {
-  set(context, "pjcheck-original", base64(originalBytes));
+function fill(context, proposal = taprootProposalBytes, feeOutput = "1", original = taprootOriginalBytes) {
+  set(context, "pjcheck-original", base64(original));
   set(context, "pjcheck-proposal", base64(proposal));
   set(context, "pjcheck-address", PAYMENT_ADDRESS);
   set(context, "pjcheck-max-fee", "1000");
@@ -188,38 +199,104 @@ async function linkView(t, wasmSource, checkerSource = null) {
   return { mount, wasm, checker };
 }
 
-test("a good proposal reports only the checks that ran and repeats the known limit", async () => {
+test("a good proposal is ok without a claim or known-limit line", async () => {
   const context = setup();
   fill(context);
   assert.equal(context.field("pjcheck-run").disabled, false);
   await run(context);
   const result = context.field("pjcheck-result");
   assert.equal(result.getAttribute("data-state"), "ok");
-  assert.ok(result.textContent.includes("No problems found in the checks that ran."));
-  assert.ok(result.textContent.includes(KNOWN_LIMIT));
-  assert.ok(result.textContent.includes("Extra you pay compared with the original: 1000 sats"));
-  assert.ok(result.textContent.includes("This does not prove the proposal is correct. Sign only if your signing device shows the same outputs and fee."));
-  assert.doesNotMatch(result.textContent, /safe/i);
+  assert.ok(context.field("pjcheck-headline"));
+  assert.equal(context.field("pjcheck-problems"), undefined);
+  assert.equal(context.field("pjcheck-unchecked"), undefined);
+  assert.equal(context.field("pjcheck-claim"), undefined);
+  assert.equal(context.field("pjcheck-known-limit"), undefined);
+  assert.ok(context.field("pjcheck-experimental"));
+  assert.equal(context.field("pjcheck-closing").getAttribute("data-variant"), "default");
+  const expectedExtra = (100_000n - 39_000n) - (100_000n - 40_000n);
+  const extra = context.field("pjcheck-extra").textContent.match(/\d+/)?.[0];
+  assert.equal(extra, expectedExtra.toString());
 });
 
-test("a dropped sender output is listed with its sentence and code", async () => {
+test("a witness-only receiver amount is incomplete and uses the claim closing", async () => {
   const context = setup();
-  fill(context, droppedOutputBytes, "");
+  fill(context, proposalBytes, "1", originalBytes);
+  await run(context);
+  const result = context.field("pjcheck-result");
+  assert.equal(result.getAttribute("data-state"), "incomplete");
+  assert.ok((listedCodes(context, "pjcheck-unchecked") ?? []).includes("fee_decreased"));
+  assert.ok(context.field("pjcheck-headline"));
+  assert.ok(context.field("pjcheck-claim"));
+  assert.equal(context.field("pjcheck-known-limit"), undefined);
+  assert.ok(context.field("pjcheck-experimental"));
+  assert.equal(context.field("pjcheck-closing").getAttribute("data-variant"), "claim");
+});
+
+test("an older outcome without claimedRules renders without the claim line", async (t) => {
+  const linked = await linkView(
+    t,
+    `export { psbtInspectDoc, psbtWasmReady } from ${JSON.stringify(new URL("../src/js/psbt-wasm.js", import.meta.url).href)};\n`,
+    `export function checkPayjoinProposal() {
+  return {
+    status: "ok",
+    problems: [],
+    unchecked: [],
+    senderInputs: [0],
+    receiverInputs: [1],
+    senderSpendBefore: null,
+    senderSpendAfter: null,
+  };
+}
+`,
+  );
+  const context = setup({ mount: linked.mount });
+  fill(context);
+  await run(context);
+  assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "ok");
+  assert.equal(context.field("pjcheck-claim"), undefined);
+  assert.equal(context.field("pjcheck-closing").getAttribute("data-variant"), "default");
+});
+
+test("retranslate redraws the claim note and its closing", async () => {
+  let translated = false;
+  const context = setup({ translate: (text) => translated ? `translated:${text}` : text });
+  fill(context, proposalBytes, "1", originalBytes);
+  await run(context);
+  assert.ok(context.field("pjcheck-claim"));
+  const claimBefore = context.field("pjcheck-claim").textContent;
+  const closingBefore = context.field("pjcheck-closing").textContent;
+
+  translated = true;
+  context.view.retranslate();
+  const claimAfter = context.field("pjcheck-claim").textContent;
+  const closingAfter = context.field("pjcheck-closing").textContent;
+  assert.notEqual(claimAfter, claimBefore);
+  assert.notEqual(closingAfter, closingBefore);
+  assert.ok(claimAfter.startsWith("translated:"));
+  assert.ok(closingAfter.startsWith("translated:"));
+  assert.equal(context.field("pjcheck-closing").getAttribute("data-variant"), "claim");
+});
+
+test("a dropped sender output is listed with its code", async () => {
+  const context = setup();
+  fill(context, droppedOutputBytes, "", originalBytes);
   await run(context);
   const result = context.field("pjcheck-result");
   assert.equal(result.getAttribute("data-state"), "problems");
-  assert.ok(result.textContent.includes("Problems found. Do not sign this proposal."));
-  assert.ok(result.textContent.includes("One of your outputs is missing. [sender_output_missing]"));
+  assert.ok((listedCodes(context, "pjcheck-problems") ?? []).includes("sender_output_missing"));
+  assert.equal(context.field("pjcheck-known-limit"), undefined);
 });
 
 test("the same PSBT twice is refused without a headline", async () => {
   const context = setup();
-  fill(context, originalBytes);
+  fill(context, taprootOriginalBytes);
   await run(context);
   const result = context.field("pjcheck-result");
   assert.equal(result.getAttribute("data-state"), "error");
-  assert.ok(result.textContent.includes("Both fields contain the same PSBT. Nothing was checked."));
-  assert.doesNotMatch(result.textContent, /Problems found\.|Not fully checked\.|No problems found/);
+  assert.ok(context.field("pjcheck-error").textContent.includes("Nothing was checked"));
+  assert.equal(context.field("pjcheck-headline"), undefined);
+  assert.equal(context.field("pjcheck-known-limit"), undefined);
+  assert.equal(context.field("pjcheck-closing").getAttribute("data-variant"), "default");
 });
 
 test("an invalid original PSBT is refused before the checker", async (t) => {
@@ -285,16 +362,16 @@ test("a non-numeric fee output does not hide the sender output decrease", async 
 test("hex PSBTs wrapped at 64 columns decode like unwrapped hex", async () => {
   const unwrapped = setup();
   fill(unwrapped);
-  set(unwrapped, "pjcheck-original", hex(originalBytes));
-  set(unwrapped, "pjcheck-proposal", hex(proposalBytes));
+  set(unwrapped, "pjcheck-original", hex(taprootOriginalBytes));
+  set(unwrapped, "pjcheck-proposal", hex(taprootProposalBytes));
   await run(unwrapped);
   const unwrappedState = unwrapped.field("pjcheck-result").getAttribute("data-state");
   assert.equal(unwrappedState, "ok");
 
   const wrapped = setup();
   fill(wrapped);
-  set(wrapped, "pjcheck-original", wrap64(hex(originalBytes)));
-  set(wrapped, "pjcheck-proposal", wrap64(hex(proposalBytes)));
+  set(wrapped, "pjcheck-original", wrap64(hex(taprootOriginalBytes)));
+  set(wrapped, "pjcheck-proposal", wrap64(hex(taprootProposalBytes)));
   await run(wrapped);
   assert.equal(wrapped.field("pjcheck-result").getAttribute("data-state"), unwrappedState);
 });
