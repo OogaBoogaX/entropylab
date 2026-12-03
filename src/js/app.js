@@ -69,7 +69,7 @@ import { checkRbfReplacement as hodlCheckRbfReplacement } from "./psbt-rbf-check
 // The Lightning node key tool (its own workspace tab): aezeed deciphering
 // and the LND/LDK node identity derivations live in lightning.js/aezeed.js.
 import { hodlInitLn, hodlLnWipeMem } from "./lightning.js";
-import { hodlInitCodex32, hodlCodex32Wipe } from "./codex32.js";
+import { hodlInitCodex32, hodlCodex32Retranslate, hodlCodex32Wipe } from "./codex32.js";
 import { initSeedXor, seedXorWipeMem } from "./seed-xor.js";
 import { initPreviewGate } from "./preview-gate.js";
 import { hodlCompareSchnorrNonces, hodlParseSchnorr, hodlTapKeySigs, hodlTapScriptPathSigs, hodlTapScriptSigs, hodlTapSighashProblems, hodlTapWitnessShape } from "./psbt-schnorr.js";
@@ -7204,6 +7204,22 @@ function hodlBindSlip39Check() {
         // The Key Station's own readouts: a copyable field and the address table.
         fieldHtml: (label, value) => hodlPublicFieldHtml(label, value),
         addressTableHtml: (rows) => hodlAddressTable(rows, hodlTText("First receive addresses"), false, "slip39-receive"),
+      });
+    }).catch(() => {});
+  }
+}
+// Check a MuSig2 key list (MultiSig tab) is preview-only the same way: release
+// builds fold the flag, so the module is never imported and there is no host.
+var hodlMusig2Check = null;
+function hodlBindMusig2Check() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./musig2-view.js").then((module) => {
+      let host = document.getElementById("musig2-host");
+      if (!host || hodlMusig2Check) return;
+      hodlMusig2Check = module.mountMusig2Check(host, {
+        translate: hodlTText,
+        network: () => hodlNetworkChoice,
+        fieldHtml: (label, value) => hodlPublicFieldHtml(label, value),
       });
     }).catch(() => {});
   }
@@ -20589,6 +20605,7 @@ function hodlShowWorkspace(id) {
   // Leaving the Privacy workspace hides a revealed BIP-47 spending key.
   if (hodlWorkspace === "sp" && typeof hodlBip47Conceal === "function") hodlBip47Conceal();
   if (hodlWorkspace === "bip85" && typeof hodlSeedXorConceal === "function") hodlSeedXorConceal();
+  if (hodlWorkspace === "bip85" && typeof hodlCodex32Conceal === "function") hodlCodex32Conceal();
   // Leaving the Transactions workspace closes an open scan panel.
   if (hodlWorkspace === "psbt" && typeof hodlResetPsbtScans === "function") hodlResetPsbtScans();
   if (typeof hodlResetTextScans === "function") hodlResetTextScans();
@@ -20610,12 +20627,13 @@ function hodlShowWorkspace(id) {
   document.getElementById("sp-card").hidden = id !== "sp";
   document.getElementById("vanity-card").hidden = id !== "vanity";
   document.getElementById("ln-card").hidden = id !== "ln";
-  document.getElementById("codex32-card").hidden = id !== "codex32";
-  document.getElementById("codex32-tool-intro").hidden = id !== "codex32";
   document.getElementById("core-card").hidden = id !== "core";
   // Preview builds only: a release build strips the Verify card.
   const verifyCard = document.getElementById("verify-card");
   if (verifyCard) verifyCard.hidden = id !== "verify";
+  // Preview builds only: a release build strips the MuSig2 key check card.
+  const musig2Card = document.getElementById("musig2-card");
+  if (musig2Card) musig2Card.hidden = id !== "msig";
   // The context block sits outside its tool's card, so it is shown and hidden
   // with the card rather than by it.
   ["bip85", "sp", "msig", "calc", "vanity", "ln", "core"].forEach((tool) => {
@@ -20793,7 +20811,7 @@ var hodlPrivacyTools = [["sp", "sp-card"]];
 var hodlPrivacyTool = "sp";
 // Lightning joined after its key worker (#1203) and
 // polish (#1211), placed after Transactions (owner, 2026-10-26).
-// Codex32 remains outside release navigation; its MS1 calculator stays in source.
+// The Codex32 station is preview-only; its MS1 calculator stays in source.
 var hodlPsbtTool = "inspector";
 function hodlSyncPsbtTool() {
   let visible = hodlWorkspace === "psbt",
@@ -20909,7 +20927,7 @@ function hodlInitPrivacyToolTabs() {
   hodlInitTabDrag(strip);
   hodlSyncPrivacyTool();
 }
-var hodlSeedTools = [["bip85", "bip85-card", "bip85-tool-intro", "bip85-manager"], ["seedxor", "seedxor-card", "seedxor-tool-intro"]];
+var hodlSeedTools = [["bip85", "bip85-card", "bip85-tool-intro", "bip85-manager"], ["codex32", "codex32-card", "codex32-tool-intro"], ["seedxor", "seedxor-card", "seedxor-tool-intro"]];
 var hodlSeedTool = "bip85";
 
 function hodlSyncSeedTool() {
@@ -20945,12 +20963,21 @@ function hodlSeedXorConceal() {
   reveal.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+// A revealed Codex32 result never outlives its station either.
+function hodlCodex32Conceal() {
+  let reveal = document.getElementById("codex32-reveal");
+  if (!reveal || !reveal.checked) return;
+  reveal.checked = false;
+  reveal.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
 function hodlShowSeedTool(id, focus = false) {
   if (!document.getElementById("seedtools-tool-tabs")) return;
   let next = hodlSeedTools.some(([tool]) => tool === id) ? id : "bip85",
       changed = next !== hodlSeedTool;
   if (changed && typeof hodlResetTextScans === "function") hodlResetTextScans();
   if (hodlSeedTool === "seedxor" && next !== "seedxor" && typeof hodlSeedXorConceal === "function") hodlSeedXorConceal();
+  if (hodlSeedTool === "codex32" && next !== "codex32" && typeof hodlCodex32Conceal === "function") hodlCodex32Conceal();
   hodlSeedTool = next;
   hodlSyncSeedTool();
   if (changed) hodlJournalLog("tool-tab", hodlSeedTool, "bip85");
@@ -24349,7 +24376,7 @@ function hodlInitWorkspace() {
   hodlInitVanity();
   hodlInitSp();
   hodlInitLn({ journalLog: hodlJournalLog, copyIcon: hodlClipboardIconMarkup, qrSvg: hodlQrSvg, pageNetwork: () => hodlInspectorNetwork() });
-  hodlInitCodex32({ copyIcon: hodlClipboardIconMarkup });
+  hodlInitCodex32({ copyIcon: hodlClipboardIconMarkup, translate: hodlTText });
   if (__ENTROPYLAB_PREVIEW__) initSeedXor({ doc: document, copyIcon: hodlClipboardIconMarkup });
 }
 var hodlKeyClearSyncQueued = false, hodlMsigClearSyncQueued = false, hodlDeriveSyncQueued = false;
@@ -24928,6 +24955,7 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlPsbtScanModule?.retireQrDecoders(); } catch {}
       try { hodlTextScanModule?.retireQrDecoders(); } catch {}
       try { hodlSlip39Check?.clear(); } catch {}
+      try { hodlMusig2Check?.clear(); } catch {}
       try { hodlSeedQrCheck?.clear(); } catch {}
       // The form outlives the wipe: give it a fresh, closed panel.
       try { hodlBindKeyScan(); } catch {}
@@ -25037,8 +25065,11 @@ function hodlApplyLocale() {
   });
   // Check a SLIP-39 backup relabels in place: re-mounting would drop the shares.
   try { hodlSlip39Check?.retranslate(); } catch {}
+  try { hodlMusig2Check?.retranslate(); } catch {}
   // Check a SeedQR copy relabels in place: re-mounting would drop the copy.
   try { hodlSeedQrCheck?.retranslate(); } catch {}
+  // Relabel Codex32 in place: re-mounting would drop the shares.
+  try { hodlCodex32Retranslate(); } catch {}
   try { hodlDestroyTextScans(); } catch {}
   try { hodlBindTextScans(); } catch {}
   // These three hosts are static, so a language switch re-mounts the panels
@@ -25052,6 +25083,7 @@ async function hodlBoot() {
   hodlInitWorkspace();
   initOtsVerifier(document);
   hodlBindSlip39Check();
+  hodlBindMusig2Check();
   hodlBindSeedQrCheck();
   hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames, imageActions: PREVIEW });
   hodlLowEntropyConfirm = initLowEntropyConfirm();
