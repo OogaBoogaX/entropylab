@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
-import { createSecureSession, seedEntry, seedSet, seedIndices, keyEntry, sessionSet, sessionDeleteKey, sessionWipe, sessionGet, SUPPORTED_METHODS, rollsEntry, rollsPush, rollsUndo, rollAt, rollsCopy } from "../src/js/secure-entry.js";
+import { createSecureSession, seedEntry, seedSet, seedIndices, keyEntry, sessionSet, sessionDeleteKey, sessionWipe, sessionGet, SUPPORTED_METHODS, rollsEntry, rollsPush, rollsUndo, rollAt, rollsCopy, cardsEntry, cardsPush, cardsUndo, cardAt } from "../src/js/secure-entry.js";
 import { seedFromIndices, entropyFromWordIndices } from "../src/js/bip39.js";
 import { wordlist } from "../src/js/bip39-english.js";
 import { createBase58check, hex } from "@scure/base";
@@ -47,6 +47,10 @@ const realSecureEntryStubs = {
   rollsUndo,
   rollAt,
   rollsCopy,
+  cardsEntry,
+  cardsPush,
+  cardsUndo,
+  cardAt,
   hodlSecureSupported: {},
 };
 
@@ -619,6 +623,24 @@ test("hodlSecureEntryHasData sees any securely entered word", async () => {
   assert.equal(mod.hodlSecureEntryHasData(1), true);
 
   sessionDeleteKey(session, 1);
+  assert.equal(mod.hodlSecureEntryHasData(1), false);
+});
+
+test("hodlSecureEntryHasData sees securely dealt cards", async () => {
+  const session = createSecureSession();
+  const mod = await loadAppFunctions(["hodlSecureEntryHasData"], {
+    stubs: realSecureEntryStubs,
+    settable: ["hodlSecureSession"],
+  });
+  mod.__set.hodlSecureSession(session);
+  const entry = cardsEntry("hashed", 104);
+  sessionSet(session, 1, "cards", entry);
+  assert.equal(mod.hodlSecureEntryHasData(1), false, "an empty card entry holds no cards");
+
+  cardsPush(entry, 0);
+  assert.equal(mod.hodlSecureEntryHasData(1), true);
+
+  cardsUndo(entry);
   assert.equal(mod.hodlSecureEntryHasData(1), false);
 });
 
@@ -1234,6 +1256,46 @@ test("the length lock ignores key-vault data and holds for seed words (MiniMax)"
   sessionSet(session, owner, "seed", seed);
   mod.hodlSetSeedLength(24);
   assert.equal(captured, 1, "secure words lock the length");
+  assert.equal(state.targetWords, 12);
+});
+
+test("the length lock holds for secure cards and releases when they are dropped", async () => {
+  const session = createSecureSession();
+  const state = { id: 1, fields: {} };
+  let captured = 0;
+  const mod = await loadAppFunctions(["hodlSetSeedLength", "hodlSecureKeyOf", "hodlTargetWordCount"], {
+    stubs: {
+      ...realSecureEntryStubs,
+      hodlSeedLengths: { 12: { words: 12 }, 24: { words: 24 } },
+      hodlDiceMethod: "coldcard",
+      hodlUpdateSeedLengthControl: () => {},
+      hodlCaptureKey: () => { captured++; },
+      hodlInvalidateActiveKeyOutput: () => {},
+      hodlRenderKeyForm: () => {},
+      hodlRestoreFormFields: () => {},
+      hodlQueueMasterFingerprintPreview: () => {},
+    },
+    settable: ["hodlSecureEntryOn", "hodlKeys", "hodlActiveKey", "hodlSecureSession", "hodlTargetWordCount"],
+  });
+  mod.__set.hodlSecureSession(session);
+  mod.__set.hodlKeys([state]);
+  mod.__set.hodlActiveKey(0);
+  mod.__set.hodlSecureEntryOn(true);
+  mod.__set.hodlTargetWordCount(24);
+  const owner = mod.hodlSecureKeyOf(state, true);
+  const entry = cardsEntry("hashed", 104);
+  cardsPush(entry, 0);
+  sessionSet(session, owner, "cards", entry);
+
+  mod.hodlSetSeedLength(12);
+  assert.equal(mod.hodlTargetWordCount, 24);
+  assert.equal(captured, 0);
+  assert.equal(state.targetWords, undefined);
+
+  sessionDeleteKey(session, owner);
+  mod.hodlSetSeedLength(12);
+  assert.equal(mod.hodlTargetWordCount, 12);
+  assert.equal(captured, 1);
   assert.equal(state.targetWords, 12);
 });
 
