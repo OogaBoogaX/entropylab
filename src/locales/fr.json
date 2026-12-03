@@ -3116,5 +3116,16 @@
   "Paste or scan a bitcoin: URI with a Payjoin part to see what it points to before a wallet uses it. This page only reads the text. It never contacts the directory or the receiver.": "Collez ou scannez un URI bitcoin : avec une partie Payjoin pour voir à quoi il pointe avant qu'un portefeuille ne l'utilise. Cette page lit uniquement le texte. Elle ne contacte jamais l'annuaire ni le destinataire.",
   "Payjoin URI": "URI Payjoin",
   "Scan bitcoin: URI QR": "Scanner URI QR Bitcoin",
-  "Ace": "As"
+  "Ace": "As",
+  "testnet or signet": "testnet ou signet",
+  "testnet, signet or regtest": "testnet, signet ou regtest",
+  "regtest": "regtest",
+  "Unknown witness version {v}": "Version de témoin inconnue {v}",
+  "Do not send bitcoin to this address. This witness version has no spending rules yet, so anyone can take the coins.": "N'envoyez pas de bitcoin à cette adresse. Cette version de témoin n'a pas encore de règles de dépense, donc n'importe qui peut prendre les pièces.",
+  "This address has not been compared with any key or wallet.": "Cette adresse n'a été comparée à aucune clé ou portefeuille.",
+  "Find in this wallet": "Trouver dans ce portefeuille",
+  "See an address's type, network and QR. Nothing is compared with any key.": "Voir le type, le réseau et le QR d'une adresse. Rien n'est comparé à une clé.",
+  "Scan address QR": "Scanner le QR de l'adresse",
+  "This QR is not a Bitcoin address. Nothing was loaded.": "Ce QR n'est pas une adresse Bitcoin. Rien n'a été chargé.",
+  "Paste an address to see its type, network, and QR. Nothing here is compared with any key.": "Collez une adresse pour voir son type, son réseau et son QR. Rien ici n'est comparé à une clé."
 }
