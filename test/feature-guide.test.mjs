@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MiniDocument } from "./mini-dom.mjs";
 import { createFeatureGuideSession, initFeatureGuide } from "../src/js/feature-guide.js";
-import { featureGuideLessons, featureGuideEntries, featureGuideStations } from "../src/js/feature-guide-content.js";
+import { featureGuideLessons, featureGuideEntries, featureGuideStations, featureGuideRoutes } from "../src/js/feature-guide-content.js";
 import { collectSources } from "../scripts/i18n-sources.mjs";
 
 test("guide catalog omits held-back workspace lessons", () => {
@@ -21,7 +21,7 @@ test("guide catalog omits held-back workspace lessons", () => {
   const session = createFeatureGuideSession(lessons, tools);
   session.choose("keys");
   assert.equal(session.view().tool, "calc", "an available lesson must retain its navigation");
-  for (const id of ["lightning", "journal", "ln"]) {
+  for (const id of ["lightning"]) {
     assert.equal(lessons.some(lesson => lesson.id === id || lesson.tool === id), false);
     session.choose(id);
     assert.equal(session.view().lessonId, null);
@@ -94,7 +94,7 @@ function withPage(run, translate = (text, params) => text.replace(/\{(\w+)\}/g, 
   Math.random = () => { throw new Error("guide manufactured randomness"); };
   Object.defineProperty(globalThis, "crypto", { configurable: true, get() { throw new Error("guide accessed cryptography"); } });
   try {
-    const guide = initFeatureGuide({ win, t: translate, availableTools: ["calc", "msig", "psbt", "ln", "core", "bip85", "sp", "vanity", "journal", "verify"], onOpenTool: (tool, lesson) => opened.push([tool, lesson]) });
+    const guide = initFeatureGuide({ win, t: translate, availableTools: ["calc", "msig", "psbt", "ln", "core", "bip85", "sp", "vanity", "verify"], onOpenTool: (tool, lesson) => opened.push([tool, lesson]) });
     const click = (selector) => {
       const target = doc.querySelector(selector);
       assert.ok(target, `missing control ${selector}`);
@@ -181,25 +181,47 @@ const expectedLessonSteps = {
   results: 2,
   exports: 3,
   multisig: 2,
+  musig2: 2,
   inspect: 2,
   edit: 2,
   nonce: 2,
+  pjcheck: 2,
+  "ln-decode": 2,
+  "ln-nodekey": 2,
   core: 2,
   bip85: 2,
+  codex32: 2,
   seedxor: 2,
   silent: 2,
   bip47: 2,
   vanity: 2,
+  journal: 2,
+  notes: 2,
+  "journal-keys": 2,
+  "journal-session": 2,
   ots: 2,
   slip39: 2,
   seedqr: 2,
   session: 2,
 };
 
+test("the recovery route keeps the original session safety lesson", () => {
+  const lessons = featureGuideLessons();
+  const recovery = featureGuideRoutes().find((route) => route.id === "recovery");
+  assert.ok(recovery, "the recovery route exists");
+  assert.ok(recovery.lessons.includes("session"), "recovery keeps the session safety lesson");
+  for (const id of recovery.lessons) {
+    assert.ok(lessons.some((lesson) => lesson.id === id), `${id} is a real lesson`);
+  }
+  const session = lessons.find((lesson) => lesson.id === "session");
+  assert.equal(session.tool, undefined, "the original safety lesson has no Journal tool");
+  assert.deepEqual(session.steps.map((step) => step.id), ["session-controls", "session-end"]);
+});
+
 test("catalog covers released workspaces with complete steps, unique IDs, and extracted translations", async () => {
   const lessons = featureGuideLessons();
   assert.deepEqual(lessons.map((item) => item.id).sort(), Object.keys(expectedLessonSteps).sort());
-  assert.deepEqual([...new Set(lessons.map((item) => item.tool).filter(Boolean))].sort(), ["bip85", "calc", "core", "msig", "psbt", "sp", "vanity", "verify"]);
+  assert.deepEqual([...new Set(lessons.map((item) => item.tool).filter(Boolean))].sort(), ["bip85", "calc", "core", "journal", "ln", "msig", "psbt", "sp", "vanity", "verify"]);
   const sources = await collectSources(fileURLToPath(new URL("..", import.meta.url)));
   const strings = [];
   const stepIds = [];
@@ -259,6 +281,7 @@ test("guide entry and app lifecycle wiring belong to the source shell and boot",
   const entries = [...basics.parentElement.children];
   assert.ok(entries.indexOf(basics) < entries.indexOf(doc.getElementById("guide-open")), "the beginner entry precedes the general contents control");
   for (const [id] of featureGuideEntries) assert.ok(doc.getElementById(id), `missing context target ${id}`);
+  assert.ok(doc.getElementById("ln-nodekey-tool-intro"), "missing context target ln-nodekey-tool-intro");
   const app = readFileSync(new URL("src/js/app.js", root), "utf8");
   assert.match(app, /hodlFeatureGuide\s*=\s*initFeatureGuide\(/);
   assert.match(app, /hodlFeatureGuide\?\.refresh\(\)/);
@@ -277,20 +300,46 @@ test("Open tool from a workspace lesson selects that lesson's station before foc
     else if (app[i] === "}" && --depth === 0) { end = i + 1; break; }
   }
   const source = `return (tool, lesson) => ${app.slice(app.indexOf("{", head), end)}`;
-  const run = (tool, lesson, preview = false) => {
-    const state = { workspace: "sp", privacy: "bip47", psbt: "inspector", seedTool: "seedxor", calls: [] };
+  const run = (tool, lesson, preview = false, withMusig2Heading = false) => {
+    const state = { workspace: "sp", privacy: "bip47", psbt: "inspector", seedTool: "seedxor", calls: [], frames: [], activeElement: null };
+    const heading = {
+      tabindex: null,
+      hasAttribute(name) { return name === "tabindex" && this.tabindex !== null; },
+      setAttribute(name, value) { if (name === "tabindex") this.tabindex = value; },
+      scrollIntoView(options) { state.calls.push(["scroll", "#musig2-heading", options]); },
+      focus() { state.calls.push(["focus", "#musig2-heading"]); state.activeElement = heading; },
+    };
+    state.heading = heading;
+    const window = { scrollTo: (...args) => state.calls.push(["window.scrollTo", ...args]) };
+    const requestAnimationFrame = (callback) => {
+      state.frames.push(callback);
+      return state.frames.length;
+    };
     const doc = {
-      getElementById: (id) => preview && id === "seedtools-tool-tabs" ? {} : null,
+      getElementById: (id) => {
+        if (preview && id === "seedtools-tool-tabs") return {};
+        if (withMusig2Heading && id === "musig2-heading") return heading;
+        return null;
+      },
       querySelector: (selector) => ({ focus: () => state.calls.push(["focus", selector]) }),
     };
-    const onOpenTool = new Function("hodlShowWorkspace", "hodlShowPsbtTool", "hodlShowPrivacyTool", "hodlShowSeedTool", "document", source)(
-      (id) => { state.calls.push(["workspace", id]); state.workspace = id; },
+    const onOpenTool = new Function("hodlShowWorkspace", "hodlShowPsbtTool", "hodlShowPrivacyTool", "hodlShowSeedTool", "document", "requestAnimationFrame", source)(
+      (id) => {
+        state.calls.push(["workspace", id]);
+        state.workspace = id;
+        if (tool === "msig" && lesson === "musig2" && withMusig2Heading) {
+          window.scrollTo(0, 0);
+          requestAnimationFrame(() => window.scrollTo(0, 0));
+        }
+      },
       (id, focus) => { state.calls.push(["psbt", id, focus]); state.psbt = id; },
       (id, focus) => { state.calls.push(["privacy", id, focus]); state.privacy = id; },
       (id, focus) => { state.calls.push(["seed", id, focus]); state.seedTool = id; },
       doc,
+      requestAnimationFrame,
     );
     onOpenTool(tool, lesson);
+    while (state.frames.length) state.frames.shift()();
     return state;
   };
   const silent = run("sp", "silent");
@@ -304,11 +353,28 @@ test("Open tool from a workspace lesson selects that lesson's station before foc
   const seedxorPreview = run("bip85", "seedxor", true);
   assert.equal(seedxorPreview.seedTool, "seedxor", "the Seed XOR lesson selects its own station");
   assert.deepEqual(seedxorPreview.calls, [["workspace", "bip85"], ["seed", "seedxor", true]]);
+  const codex32Preview = run("bip85", "codex32", true);
+  assert.equal(codex32Preview.seedTool, "codex32", "the Codex32 lesson selects its own station");
+  assert.deepEqual(codex32Preview.calls, [["workspace", "bip85"], ["seed", "codex32", true]]);
+  assert.deepEqual(run("psbt", "pjcheck").calls, [["workspace", "psbt"], ["psbt", "pjcheck", true]], "the Payjoin check lesson selects its own station");
   const bip47 = run("sp", "bip47");
   assert.equal(bip47.privacy, "bip47", "the BIP-47 lesson selects its own station");
   assert.deepEqual(bip47.calls, [["workspace", "sp"], ["privacy", "bip47", true]]);
   assert.deepEqual(run("bip85", "bip85").calls, [["workspace", "bip85"], ["focus", '#workspace-tabs [data-workspace="bip85"]']]);
   assert.deepEqual(run("calc", "keys").calls, [["workspace", "calc"], ["focus", '#workspace-tabs [data-workspace="calc"]']]);
+  const musig2 = run("msig", "musig2", false, true);
+  assert.deepEqual(musig2.calls, [
+    ["workspace", "msig"],
+    ["window.scrollTo", 0, 0],
+    ["window.scrollTo", 0, 0],
+    ["scroll", "#musig2-heading", { block: "start" }],
+    ["focus", "#musig2-heading"],
+  ], "the heading scrolls and focuses after the workspace scroll restore");
+  assert.equal(musig2.activeElement, musig2.heading, "the MuSig2 heading has focus");
+  assert.equal(musig2.heading.tabindex, "-1", "the MuSig2 heading becomes programmatically focusable");
+  const msigTabFocus = [["workspace", "msig"], ["focus", '#workspace-tabs [data-workspace="msig"]']];
+  assert.deepEqual(run("msig", "multisig", false, true).calls, msigTabFocus, "other MultiSig lessons keep workspace-tab focus");
+  assert.deepEqual(run("msig", "musig2").calls, msigTabFocus, "a missing preview heading keeps workspace-tab focus");
 });
 
 // Built fresh from these sources, never read from the committed entropylab.html:
@@ -567,16 +633,79 @@ test("the final basics step keeps the tool overview optional without hiding the 
 
 const expectedStationTabs = [
   ["calc", ["keys"]],
-  ["msig", ["multisig"]],
-  ["psbt", ["inspect", "edit", "nonce"]],
-  ["ln", [null, null]],
+  ["msig", ["multisig", "musig2"]],
+  ["psbt", ["inspect", "edit", "nonce", "pjcheck"]],
+  ["ln", ["ln-decode", "ln-nodekey"]],
   ["core", ["core"]],
-  ["bip85", ["bip85", "seedxor"]],
+  ["bip85", ["bip85", "codex32", "seedxor"]],
   ["sp", ["silent", "bip47"]],
   ["vanity", ["vanity"]],
-  ["journal", [null, null, null, null]],
-  ["verify", ["ots", "slip39", "seedqr"]],
+  ["journal", ["journal", "notes", "journal-keys", "journal-session"]],
+  ["verify", ["ots", "slip39", "seedqr", null]],
 ];
+
+test("Codex32 shares have a lesson and an Explain this tool entry in Seed tools order", () => {
+  const seedStations = featureGuideStations().find((tab) => tab.id === "bip85")?.stations;
+  assert.equal(seedStations?.[1]?.lesson, "codex32");
+  const lesson = featureGuideLessons().find((item) => item.id === "codex32");
+  assert.ok(lesson, "the Codex32 lesson exists");
+  assert.equal(lesson.tool, "bip85");
+  assert.equal(lesson.steps.length, 2);
+  const bip85 = featureGuideEntries.findIndex(([id]) => id === "bip85-tool-intro");
+  const codex32 = featureGuideEntries.findIndex(([id]) => id === "codex32-tool-intro");
+  const seedxor = featureGuideEntries.findIndex(([id]) => id === "seedxor-tool-intro");
+  assert.ok(codex32 >= 0, "the Codex32 entry exists");
+  assert.deepEqual(featureGuideEntries[codex32], ["codex32-tool-intro", "codex32"]);
+  assert.ok(bip85 < codex32 && codex32 < seedxor, "the Codex32 entry is between BIP-85 and Seed XOR");
+});
+
+test("Lightning, MuSig2, and Payjoin stations name lessons with the right tool and two steps", () => {
+  const stations = featureGuideStations();
+  const lessons = featureGuideLessons();
+  const cases = [
+    ["ln", 0, "ln-decode", "ln"],
+    ["ln", 1, "ln-nodekey", "ln"],
+    ["msig", 1, "musig2", "msig"],
+    ["psbt", 3, "pjcheck", "psbt"],
+  ];
+  for (const [tabId, index, id, tool] of cases) {
+    assert.equal(stations.find((tab) => tab.id === tabId)?.stations[index]?.lesson, id, `${tabId} station ${index}`);
+    const lesson = lessons.find((item) => item.id === id);
+    assert.ok(lesson, `${id} lesson exists`);
+    assert.equal(lesson.tool, tool, id);
+    assert.equal(lesson.steps.length, 2, id);
+  }
+});
+
+test("Journal stations name lessons with the journal tool and two steps", () => {
+  const stations = featureGuideStations().find((tab) => tab.id === "journal")?.stations;
+  const lessons = featureGuideLessons();
+  const cases = [
+    [0, "journal"],
+    [1, "notes"],
+    [2, "journal-keys"],
+    [3, "journal-session"],
+  ];
+  for (const [index, id] of cases) {
+    assert.equal(stations?.[index]?.lesson, id, `Journal station ${index}`);
+    const lesson = lessons.find((item) => item.id === id);
+    assert.ok(lesson, `${id} lesson exists`);
+    assert.equal(lesson.tool, "journal", id);
+    assert.equal(lesson.steps.length, 2, id);
+  }
+  const journalSession = lessons.find((item) => item.id === "journal-session");
+  assert.deepEqual(journalSession.steps.map((step) => step.id), ["journal-session-controls", "journal-session-end"]);
+  const entries = [
+    ["journal-tool-intro", "journal"],
+    ["journal-notes-tool-intro", "notes"],
+    ["journal-keymanager-tool-intro", "journal-keys"],
+    ["journal-state-tool-intro", "journal-session"],
+    ["journal-log-tool-intro", "journal-session"],
+  ];
+  for (const [intro, id] of entries) {
+    assert.ok(featureGuideEntries.some((entry) => entry[0] === intro && entry[1] === id), `${intro} names ${id}`);
+  }
+});
 
 test("the station table drives every Basics tab and multi-station line", async () => {
   const stations = featureGuideStations();
@@ -601,12 +730,17 @@ test("the station table drives every Basics tab and multi-station line", async (
   assert.ok(sources.has("{label}: {line}"), "the joined overview sentence is extracted for translation");
 });
 
-test("each station lesson offers its tool and navigates only on the explicit action", () => withPage(({ guide, doc, click, opened, opener }) => {
+test("station lessons navigate only on an available tool's explicit action", () => withPage(({ guide, doc, click, opened, opener }) => {
   const lessons = featureGuideLessons();
   for (const id of expectedStationTabs.flatMap(([, stations]) => stations).filter(Boolean)) {
     const tool = lessons.find(lesson => lesson.id === id)?.tool;
     assert.ok(tool, `${id} has a workspace tool`);
     guide.open(id, opener);
+    if (tool === "journal") {
+      assert.equal(doc.querySelector('[data-guide-action="open-tool"]'), null, `${id} has no tool action`);
+      assert.deepEqual(opened, [], `${id} does not navigate when opened`);
+      continue;
+    }
     assert.ok(doc.querySelector('[data-guide-action="open-tool"]'), `${id} offers Open this tool`);
     assert.deepEqual(opened, [], `${id} does not navigate when opened`);
     click('[data-guide-action="open-tool"]');
@@ -617,9 +751,9 @@ test("each station lesson offers its tool and navigates only on the explicit act
 
 test("multi-station first steps list every neighbour and mark only the current station", () => withPage(({ guide, doc, click, opener }) => {
   const cases = [
-    ["inspect", "psbt", ["inspect", "edit", "nonce"]],
-    ["edit", "psbt", ["inspect", "edit", "nonce"]],
-    ["nonce", "psbt", ["inspect", "edit", "nonce"]],
+    ["inspect", "psbt", ["inspect", "edit", "nonce", "pjcheck"]],
+    ["edit", "psbt", ["inspect", "edit", "nonce", "pjcheck"]],
+    ["nonce", "psbt", ["inspect", "edit", "nonce", "pjcheck"]],
     ["silent", "sp", ["silent", "bip47"]],
     ["bip47", "sp", ["silent", "bip47"]],
   ];
@@ -642,10 +776,17 @@ test("multi-station first steps list every neighbour and mark only the current s
 test("existing and new Explain this tool entries open their own lessons", () => withPage(({ doc, click }) => {
   const expected = [
     ["calc-tool-intro", "keys"], ["msig-tool-intro", "multisig"],
+    ["musig2-tool-intro", "musig2"],
     ["psbt-tool-intro", "inspect"], ["psbted-tool-intro", "edit"],
-    ["nonce-tool-intro", "nonce"], ["bip85-tool-intro", "bip85"],
+    ["nonce-tool-intro", "nonce"], ["pjcheck-tool-intro", "pjcheck"],
+    ["ln-tool-intro", "ln-decode"], ["ln-nodekey-tool-intro", "ln-nodekey"],
+    ["bip85-tool-intro", "bip85"],
     ["sp-tool-intro", "silent"], ["vanity-tool-intro", "vanity"],
+    ["codex32-tool-intro", "codex32"],
     ["seedxor-tool-intro", "seedxor"], ["core-tool-intro", "core"],
+    ["journal-tool-intro", "journal"], ["journal-notes-tool-intro", "notes"],
+    ["journal-keymanager-tool-intro", "journal-keys"], ["journal-state-tool-intro", "journal-session"],
+    ["journal-log-tool-intro", "journal-session"],
   ];
   assert.deepEqual(featureGuideEntries, expected);
   const lessons = featureGuideLessons();
