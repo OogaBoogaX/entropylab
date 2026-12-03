@@ -71,7 +71,14 @@ const isShare = (value) => {
   return true;
 };
 
-const screenPiece = (value) => hasScannedSecret(value) || hasPrivateKeyToken(value) || isShare(value);
+const hasLongLetterPhrase = (value) => {
+  const words = value.trim().split(/[\s　]+/u);
+  if (words.length < 12) return false;
+  for (const word of words) if (!/^\p{L}+$/u.test(word)) return false;
+  return true;
+};
+
+const screenPiece = (value) => hasScannedSecret(value) || hasPrivateKeyToken(value) || isShare(value) || hasLongLetterPhrase(value);
 
 const screenUriPieces = (text) => {
   let malformed = false;
@@ -249,12 +256,6 @@ export function classifyAddressText(raw) {
 export function textHasPrivateMaterial(raw) {
   const text = String(raw ?? "").trim();
   const bitcoinScheme = /^bitcoin:(?:\/\/)?/i;
-  const hasLongLetterPhrase = (value) => {
-    const words = value.trim().split(/[\s　]+/u);
-    if (words.length < 12) return false;
-    for (const word of words) if (!/^\p{L}+$/u.test(word)) return false;
-    return true;
-  };
   const screen = (value) => hasScannedSecret(value) || hasPrivateKeyToken(value) || isShare(value) || hasLongLetterPhrase(value);
   const screenForms = (value, check = screen) => {
     if (check(value) || check(value.replace(/\+/g, " "))) return true;

@@ -186,15 +186,36 @@ test("private material screening covers whole text and URI pieces", () => {
   }
 });
 
-test("long public URI labels and messages are not private material", () => {
+test("twelve or more plain words in public URI labels and messages are refused by decision", () => {
   // Thirteen words exercise the long-phrase check without triggering the exact twelve-word seed check.
   const donate = "Please+donate+to+our+local+community+center+for+the+new+roof+repair+fund";
   for (const key of ["label", "message"]) {
     const uri = `bitcoin:${ADDRESS}?${key}=${donate}`;
-    assert.equal(textHasPrivateMaterial(uri), false);
-    assert.deepEqual(classifyText("address", uri), { status: "ok", text: ADDRESS });
+    assert.equal(textHasPrivateMaterial(uri), true);
+    assertRefused(classifyText("address", uri), "private-key");
   }
   assert.equal(textHasPrivateMaterial(`bitcoin:${ADDRESS}?note=${PHRASE.replace(/ /g, "+")}`), true);
+});
+
+test("a BIP-39 phrase plus one word is refused in plus and percent-encoded URI messages", () => {
+  const message = `${PHRASE} word`;
+  for (const separator of ["+", "%20"]) {
+    const uri = `bitcoin:${ADDRESS}?message=${message.replace(/ /g, separator)}`;
+    assertRefused(classifyText("address", uri), "private-key");
+    assert.equal(textHasPrivateMaterial(uri), true);
+  }
+});
+
+test("an eleven-word label is accepted but a twelve-word public message is refused by decision", () => {
+  const elevenWords = "Please donate to our local community center for the new roof";
+  const label = `bitcoin:${ADDRESS}?label=${elevenWords.replace(/ /g, "+")}`;
+  assert.equal(textHasPrivateMaterial(label), false);
+  assert.deepEqual(classifyText("address", label), { status: "ok", text: ADDRESS });
+
+  const twelveWords = `${elevenWords} repair`;
+  const message = `bitcoin:${ADDRESS}?message=${twelveWords.replace(/ /g, "+")}`;
+  assert.equal(textHasPrivateMaterial(message), true);
+  assertRefused(classifyText("address", message), "private-key");
 });
 
 test("private material screening continues past malformed URI escapes", () => {
