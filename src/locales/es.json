@@ -3209,5 +3209,6 @@
   "Copy uses EntropyLab's own clipboard": "Copiar usa el propio portapapeles de EntropyLab",
   "Copy puts text only on EntropyLab's own clipboard. A private snapshot is revealed only on request.": "Copiar coloca el texto solo en el propio portapapeles de EntropyLab. Una instantánea privada se revela solo bajo petición.",
   "Copy the text you need. Request a private snapshot only when you want it revealed.": "Copia el texto que necesitas. Solicita una instantánea privada solo cuando quieras que se revele.",
-  "The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.": "El portapapeles se borra al cambiar de aplicación, después de 5 minutos de inactividad o al finalizar la sesión."
+  "The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.": "El portapapeles se borra al cambiar de aplicación, después de 5 minutos de inactividad o al finalizar la sesión.",
+  "Read the live report and debug history.": "Lee el informe en vivo y el historial de depuración."
 }
