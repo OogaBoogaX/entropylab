@@ -252,6 +252,7 @@ test("typed or pasted private material is cleared and refused before decoding", 
   const wif = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
   const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
   const inputs = [
+    `bitcoin:${ADDRESS}?pj=https://example.com/pj?note=${phrase}`,
     `bitcoin:${ADDRESS}?pjos=0&pj=${encodeURIComponent("https://evil.com/pj?x=" + wif)}`,
     `bitcoin:${ADDRESS}?pjos=0&pj=${encodeURIComponent("https://evil.com/pj?x=" + phrase)}`,
     wif,

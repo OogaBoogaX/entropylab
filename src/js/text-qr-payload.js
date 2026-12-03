@@ -224,6 +224,8 @@ export function classifyBitcoinUriText(raw) {
   const gate = screened(raw, hasUriWholeSecret);
   if (gate.status !== "ok") return gate;
   const text = gate.text;
+  const early = screenUriPieces(text);
+  if (early && early.status === "private-key") return early;
   if (!/^bitcoin:/i.test(text) || /\s/.test(text)) return refuse("wrong-kind");
   const body = text.slice("bitcoin:".length);
   const fragmentAt = body.indexOf("#");

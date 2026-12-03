@@ -224,6 +224,24 @@ test("bitcoin URI screening refuses undecodable nested escapes and keeps valid n
   assert.deepEqual(classify(label), { status: "ok", text: label });
 });
 
+test("bitcoin URI screening refuses literal-space secrets before the shape check", () => {
+  const classify = (raw) => classifyText("bitcoin-uri", raw);
+  const address = "tb1q6q6de88mj8qkg0q5lupmpfexwnqjsr4d2gvx2p";
+  const secrets = [
+    `bitcoin:${address}?pj=https://example.com/pj?note=${PHRASE}`,
+    `bitcoin:${address}?pj=https://example.com/${PHRASE}`,
+    `bitcoin:${address}?pj=https://example.com/${SPANISH}`,
+    `bitcoin:${address}?label=note ${WIF}`,
+  ];
+  for (const uri of secrets) assertRefused(classify(uri), "private-key");
+
+  assertRefused(classify(`bitcoin:${address}?label=Coffee shop`), "wrong-kind");
+  assert.deepEqual(classify(BIP77_EXAMPLE), { status: "ok", text: BIP77_EXAMPLE });
+  const hexId = "0123456789abcdef0123456789abcdef";
+  const hexUri = `bitcoin:${address}?pj=${encodeURIComponent("https://pay.example/pj/" + hexId)}`;
+  assert.deepEqual(classify(hexUri), { status: "ok", text: hexUri });
+});
+
 test("bitcoin URI screening keeps ordinary hex ids in endpoint paths", () => {
   const classify = (raw) => classifyText("bitcoin-uri", raw);
   const hexIds = [
