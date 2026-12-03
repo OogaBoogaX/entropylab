@@ -3110,5 +3110,6 @@
   "Hide card": "b42716e6d86c23dd8e62210dc6da355f686849eefe24a2c0b7dfb3732ac26e83",
   "Card position (1 to {count})": "66eac3d0cadec51fcdd11234a1af5c02288761de0f6462a3d50aff0aada76f4c",
   "Card {i}: {card}": "d8267c67e9e35d9de976628fcf8e941f9da4e040dbde1dda8057e0de653541ba",
-  "This card was already dealt from this deck. It was not added. Check the card in your hand.": "5c579b42bc6ce4ca4acefd039f43f6fa29ca87b353971018552bbddfc7c86ba9"
+  "This card was already dealt from this deck. It was not added. Check the card in your hand.": "5c579b42bc6ce4ca4acefd039f43f6fa29ca87b353971018552bbddfc7c86ba9",
+  "Ace": "a467da82da540f56097b7224d81612bfa212e26efbf0709606144fee0b82a631"
 }
