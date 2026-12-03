@@ -8,6 +8,7 @@
 // typed. It does not search for a transcription error already in that payload.
 
 import { privateCopyButtonHtml } from "./private-data.js";
+import { t } from "./i18n.js";
 
 const CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const CHAR_AT = new Map([...CHARSET].map((character, index) => [character, index]));
@@ -263,12 +264,17 @@ function field(id) {
 
 let resultBytes = null;
 let codex32Mode = "checksum";
-let translate = (text) => text;
+let translate = t;
 let codex32CopyIcon = () => "";
+
+function translateLabel(source, translated) {
+  return translate === t ? translated : translate(source);
+}
+
 const CODEX32_MODE_LABELS = {
-  checksum: "Complete checksum",
-  recover: "Recover secret",
-  derive: "Derive share",
+  checksum: () => translateLabel("Complete checksum", t("Complete checksum")),
+  recover: () => translateLabel("Recover secret", t("Recover secret")),
+  derive: () => translateLabel("Derive share", t("Derive share")),
 };
 
 function syncMode() {
@@ -286,14 +292,18 @@ function syncMode() {
   const checksumNote = field("codex32-checksum-note");
   if (checksumNote) checksumNote.hidden = codex32Mode !== "checksum";
   const sharesLabel = field("codex32-shares-label");
-  if (sharesLabel) sharesLabel.textContent = codex32Mode === "checksum" ? translate("Header and payload") : translate("Shares, one per line");
+  if (sharesLabel) {
+    sharesLabel.textContent = codex32Mode === "checksum"
+      ? translateLabel("Header and payload", t("Header and payload"))
+      : translateLabel("Shares, one per line", t("Shares, one per line"));
+  }
   const run = field("codex32-run");
-  if (run) run.textContent = translate(CODEX32_MODE_LABELS[codex32Mode]);
+  if (run) run.textContent = CODEX32_MODE_LABELS[codex32Mode]();
 }
 
 function renderCopyButton() {
   const copy = field("codex32-copy");
-  if (copy) copy.innerHTML = privateCopyButtonHtml(codex32CopyIcon, { label: translate("Copy to EntropyLab's clipboard") });
+  if (copy) copy.innerHTML = privateCopyButtonHtml(codex32CopyIcon, { label: "Copy to EntropyLab's clipboard" });
 }
 
 export function hodlCodex32Retranslate() {
@@ -351,6 +361,8 @@ export function hodlCodex32Wipe() {
   if (index) index.value = "";
   clearResult();
   resetSeedSize();
+  codex32Mode = "checksum";
+  syncMode();
 }
 
 function show(text) {
@@ -365,7 +377,7 @@ function fail(error) {
   if (node) node.textContent = error?.message || String(error);
 }
 
-export function hodlInitCodex32({ copyIcon = () => "", translate: pageTranslate = (text) => text } = {}) {
+export function hodlInitCodex32({ copyIcon = () => "", translate: pageTranslate = t } = {}) {
   const shares = field("codex32-shares");
   if (!shares || shares.dataset.codex32Ready) return;
   shares.dataset.codex32Ready = "1";

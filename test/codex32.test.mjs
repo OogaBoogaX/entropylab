@@ -10,10 +10,12 @@ import {
   completeCodex32Checksum,
   deriveCodex32Share,
   hodlInitCodex32,
+  hodlCodex32Retranslate,
   hodlCodex32Wipe,
   parseCodex32,
   recoverCodex32Secret,
 } from "../src/js/codex32.js";
+import { collectSources, normalize } from "../scripts/i18n-sources.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -162,6 +164,25 @@ function codex32Dom(t, options) {
   return { field, click, reveal, sizeSyncs: () => sizeSyncs };
 }
 
+test("the translation collector finds every Codex32 label", async () => {
+  const sources = await collectSources(root);
+  for (const label of [
+    "Complete checksum",
+    "Recover secret",
+    "Derive share",
+    "Header and payload",
+    "Shares, one per line",
+  ]) assert.ok(sources.has(normalize(label)), label);
+});
+
+test("the copy button keeps the English source label with an injected translator", (t) => {
+  const copyText = "Copy to EntropyLab's clipboard";
+  const { field } = codex32Dom(t, { translate: (text) => "T:" + text });
+  assert.equal(field("run").textContent, "T:Complete checksum");
+  const label = field("copy").innerHTML.match(/data-copy-label="([^"]*)"/)?.[1];
+  assert.equal(label?.replace(/&(?:#39|#x27|apos);/g, "'"), copyText);
+});
+
 test("mode switching translates the run button and shares label", (t) => {
   const { field, click } = codex32Dom(t, { translate: (text) => "T:" + text });
   assert.equal(field("run").textContent, "T:Complete checksum");
@@ -194,8 +215,8 @@ test("a language switch retranslates the active mode and copy button in place", 
   retranslate?.();
   assert.equal(field("run").textContent, "fr:Recover secret");
   assert.equal(field("shares-label").textContent, "fr:Shares, one per line");
-  assert.equal(initialCopyLabel, "es:copy");
-  assert.equal(copyLabel(), "fr:copy");
+  assert.equal(initialCopyLabel?.replace(/&(?:#39|#x27|apos);/g, "'"), copyText);
+  assert.equal(copyLabel()?.replace(/&(?:#39|#x27|apos);/g, "'"), copyText);
 });
 
 test("mode switching keeps English labels when no translator is supplied", (t) => {
@@ -294,6 +315,17 @@ test("mode switching shows the active fields, clears the result and error, and k
   assert.equal(field("index-field").hidden, true);
   assert.equal(field("checksum-note").hidden, false);
   assert.equal(field("shares").value, v1.slice(0, -13));
+});
+
+test("wiping the station restores the fresh-load checksum mode", (t) => {
+  const { field, click } = codex32Dom(t);
+  click("mode-derive");
+  assert.equal(field("index-field").hidden, false);
+  hodlCodex32Wipe();
+  assert.equal(field("mode-checksum").getAttribute("aria-pressed"), "true");
+  assert.equal(field("mode-derive").getAttribute("aria-pressed"), "false");
+  assert.equal(field("index-field").hidden, true);
+  assert.equal(field("size-field").hidden, false);
 });
 
 test("the primary button runs all three BIP-93 calculations", (t) => {
@@ -450,6 +482,52 @@ test("the calculator does not generate entropy or accept other prefixes as tools
   assert.doesNotMatch(app, /getElementById\("codex32-card"\)\.hidden/);
   assert.match(app, /\["codex32", "codex32-card", "codex32-tool-intro"\]/);
   assert.match(app, /hodlCodex32Wipe\(\)/);
+});
+
+test("app.js scopes the Codex32 locale and End Session hooks to their owning functions", () => {
+  const app = read("src/js/app.js");
+  const body = (name) => {
+    const declaration = new RegExp(`^(?:async )?function ${name}\\b`, "m").exec(app);
+    assert.ok(declaration, `${name} must be a top-level function`);
+    const tail = app.slice(declaration.index);
+    const next = tail.slice(1).search(/\n(?:async )?function /);
+    return next === -1 ? tail : tail.slice(0, next + 1);
+  };
+  assert.match(body("hodlApplyLocale"), /\bhodlCodex32Retranslate\(\)/);
+
+  const autoClear = body("hodlInitSecretFieldAutoClear");
+  const closureStart = autoClear.indexOf("let clearSecretFields = () => {");
+  assert.notEqual(closureStart, -1, "End Session must define clearSecretFields");
+  const closureOpen = autoClear.indexOf("{", closureStart);
+  let depth = 0;
+  let closureEnd = -1;
+  for (let i = closureOpen; i < autoClear.length; i++) {
+    if (autoClear[i] === "{") depth++;
+    if (autoClear[i] === "}") {
+      depth--;
+      if (depth === 0) {
+        closureEnd = i + 1;
+        break;
+      }
+    }
+  }
+  assert.notEqual(closureEnd, -1, "clearSecretFields must have a complete body");
+  const clearSecretFields = autoClear.slice(closureStart, closureEnd);
+  assert.match(clearSecretFields, /\bhodlPsbtWipeMem\(\)/);
+  assert.match(clearSecretFields, /\bhodlCodex32Wipe\(\)/);
+});
+
+test("release documents without Codex32 DOM do not throw or install listeners", (t) => {
+  const previous = globalThis.document;
+  const releaseDocument = Object.assign(new EventTarget(), { getElementById: () => null });
+  const listeners = [];
+  releaseDocument.addEventListener = (type) => { listeners.push(type); };
+  globalThis.document = releaseDocument;
+  t.after(() => { globalThis.document = previous; });
+  assert.doesNotThrow(() => hodlCodex32Retranslate());
+  assert.doesNotThrow(() => hodlCodex32Wipe());
+  assert.doesNotThrow(() => hodlInitCodex32());
+  assert.deepEqual(listeners, []);
 });
 
 test("Codex32 mode-only field ids sit on wrappers that honour hidden", () => {
