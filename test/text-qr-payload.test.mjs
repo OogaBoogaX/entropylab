@@ -189,19 +189,38 @@ test("private material screening checks text after a bitcoin scheme", () => {
   const encodedPhrase = PHRASE.replace(/ /g, "%20");
   assert.equal(textHasPrivateMaterial(`bitcoin:${plusPhrase}`), true);
   assert.equal(textHasPrivateMaterial(`bitcoin:${encodedPhrase}`), true);
+  assert.equal(textHasPrivateMaterial(`bitcoin:${plusPhrase}?label=Coffee`), true);
+  assert.equal(textHasPrivateMaterial(`bitcoin:${encodedPhrase}?label=Coffee`), true);
 });
 
 test("private material screening recognizes mini and BIP38 key tokens", () => {
   // Bitcoin Wiki mini-key example and BIP38 no-EC-multiply test vector.
   const mini = "S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
   const encrypted = "6PRVWUbkzzsbcVac2qwfssoUJAN1Xhrg6bNk8J7Nzm5H7kxEbn2Nh2ZoGg";
-  for (const secret of [mini, encrypted, `bitcoin:${mini}`, `bitcoin:${ADDRESS}?note=${encrypted}`]) {
+  for (const secret of [
+    mini,
+    encrypted,
+    `bitcoin:${mini}`,
+    `bitcoin:${ADDRESS}?note=${encrypted}`,
+    `bitcoin:${mini}?label=Coffee`,
+    `bitcoin:${encrypted}?x=1`,
+    `BITCOIN:${mini}?label=Coffee`,
+    `bitcoin:${mini}#frag`,
+    `bitcoin://${mini}?label=Coffee`,
+    `bitcoin://${encrypted}?x=1`,
+    `BITCOIN://${mini}`,
+    `bitcoin://${WIF}?label=x`,
+  ]) {
     assert.equal(textHasPrivateMaterial(secret), true);
   }
   for (const publicText of [
     ADDRESS,
+    `bitcoin:${ADDRESS}?label=Coffee`,
+    `bitcoin:${ADDRESS}?label=%ZZ`,
     "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy",
     "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn",
+    `bitcoin://${ADDRESS}?label=Coffee`,
+    `bitcoin:${ADDRESS}`,
   ]) {
     assert.equal(textHasPrivateMaterial(publicText), false);
   }

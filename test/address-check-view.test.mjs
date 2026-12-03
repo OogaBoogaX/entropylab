@@ -184,15 +184,17 @@ test("checksum errors, mixed case and v0 Bech32m produce only the refusal", () =
 });
 
 test("a BIP21 scheme and query are excluded from decoding and the QR payload", () => {
-  const { doc, enter } = setup();
+  const { doc, input, enter } = setup();
   const cases = [
     P2WPKH,
     `bitcoin:${P2WPKH}?amount=1`,
+    `bitcoin:${P2WPKH}?label=Coffee`,
     `bitcoin:${P2WPKH}?label=Coffee+shop&amount=0.001`,
     `bitcoin:${P2WPKH}?label=C%2B%2B+book`,
   ];
   for (const text of cases) {
     enter(text);
+    assert.equal(input.value, text);
     assert.equal(doc.getElementById("address-check-summary").textContent, "wpkh|mainnet");
     assert.equal(doc.querySelector("[data-test-address-qr]")?.getAttribute("data-test-address-qr"), P2WPKH);
     assert.equal(doc.getElementById("address-check-result").getAttribute("data-state"), "valid");
@@ -213,6 +215,7 @@ test("typed private material clears the field and shows only the private-key ref
     `bitcoin:${P2PKH}?label=%ZZ&note=${WIF}`,
     `bitcoin:${PHRASE.replace(/ /g, "+")}`,
     `bitcoin:${PHRASE.replace(/ /g, "%20")}`,
+    `bitcoin:S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy?label=Coffee`,
     "S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy",
     "6PRVWUbkzzsbcVac2qwfssoUJAN1Xhrg6bNk8J7Nzm5H7kxEbn2Nh2ZoGg",
   ];

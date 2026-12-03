@@ -235,6 +235,7 @@ const hasPrivateKeyToken = (text) => {
 
 export function textHasPrivateMaterial(raw) {
   const text = String(raw ?? "").trim();
+  const bitcoinScheme = /^bitcoin:(?:\/\/)?/i;
   const screen = (value) => hasScannedSecret(value) || hasPrivateKeyToken(value);
   const screenForms = (value) => {
     if (screen(value) || screen(value.replace(/\+/g, " "))) return true;
@@ -246,8 +247,11 @@ export function textHasPrivateMaterial(raw) {
       return false;
     }
   };
-  if (screenForms(text) || screenForms(text.replace(/^bitcoin:/i, ""))) return true;
-  for (const piece of text.split(/[?&=#]/)) {
+  if (screenForms(text) || screenForms(text.replace(bitcoinScheme, ""))) return true;
+  for (const piece of [
+    ...text.split(/[?&=#]/),
+    ...text.replace(bitcoinScheme, "").split(/[?&=#]/),
+  ]) {
     if (screenForms(piece)) return true;
   }
   // Preserve the classifier's screen of a scheme-prefixed key or compact seed.
