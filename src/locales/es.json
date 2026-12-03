@@ -3167,7 +3167,6 @@
   "The station derives the node key and on-chain addresses.": "La estación deriva la clave del nodo y las direcciones en cadena.",
   "Check the derived node key and on-chain addresses.": "Verifica la clave del nodo derivada y las direcciones en cadena.",
   "Enough shares recover the secret": "Suficientes partes recuperan el secreto",
-  "A Codex32 string starts with MS1 and holds a BIP-32 master seed or one share of it. With a threshold of 2 to 9, any that many shares recover the secret; fewer reveal nothing about it. Threshold 0 means the string is the secret itself, not split.": "Una cadena Codex32 comienza con MS1 y contiene una semilla maestra BIP-32 o una parte de ella. Con un umbral de 2 a 9, cualquier cantidad de partes igual a ese número recupera el secreto; menos revelan nada sobre él. Umbral 0 significa que la cadena es el secreto en sí, no dividido.",
   "Complete the checksum of a share you wrote, recover the secret from enough shares, or derive another share from enough shares.": "Completa la suma de verificación de una parte que escribiste, recupera el secreto de suficientes partes o deriva otra parte de suficientes partes.",
   "The station uses no randomness and cannot split a new seed. Preview only: not approved for real use. Use a test seed.": "La estación no usa aleatoriedad y no puede dividir una nueva semilla. Vista previa solamente: no aprobado para uso real. Usa una semilla de prueba.",
   "A completed checksum does not find typing mistakes": "Un checksum completado no detecta errores de escritura",
@@ -3210,5 +3209,6 @@
   "Copy puts text only on EntropyLab's own clipboard. A private snapshot is revealed only on request.": "Copiar coloca el texto solo en el propio portapapeles de EntropyLab. Una instantánea privada se revela solo bajo petición.",
   "Copy the text you need. Request a private snapshot only when you want it revealed.": "Copia el texto que necesitas. Solicita una instantánea privada solo cuando quieras que se revele.",
   "The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.": "El portapapeles se borra al cambiar de aplicación, después de 5 minutos de inactividad o al finalizar la sesión.",
-  "Read the live report and debug history.": "Lee el informe en vivo y el historial de depuración."
+  "Read the live report and debug history.": "Lee el informe en vivo y el historial de depuración.",
+  "A Codex32 string starts with MS1 and holds a BIP-32 master seed or one share of it. The threshold, from 2 to 9, is how many shares recover the secret. Fewer shares reveal nothing about it. Threshold 0 means the string is the secret itself, not split.": "Una cadena Codex32 comienza con MS1 y contiene una semilla maestra BIP-32 o una de sus partes. El umbral, de 2 a 9, indica cuántas partes se necesitan para recuperar el secreto. Menos partes no revelan nada sobre él. Umbral 0 significa que la cadena es el secreto en sí mismo, no dividido."
 }
