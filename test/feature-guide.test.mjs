@@ -641,7 +641,7 @@ const expectedStationTabs = [
   ["sp", ["silent", "bip47"]],
   ["vanity", ["vanity"]],
   ["journal", [null, null, null, null]],
-  ["verify", ["ots", "slip39", "seedqr"]],
+  ["verify", ["ots", "slip39", "seedqr", null]],
 ];
 
 test("Codex32 shares have a lesson and an Explain this tool entry in Seed tools order", () => {

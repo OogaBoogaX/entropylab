@@ -59,6 +59,7 @@ export function featureGuideStations(hodlTText = (text) => text) {
       { name: hodlTText("OpenTimestamps proof"), lesson: "ots", line: hodlTText("Check that a file existed by a certain time, using its .ots proof and a block header you supply; the result is only as good as that header.") },
       { name: hodlTText("Check a SLIP-39 backup"), lesson: "slip39", line: hodlTText("Combine SLIP-39 shares to see the wallet they restore, and check a device's shares for obvious randomness flaws; passing does not prove the randomness is good.") },
       { name: hodlTText("Check a SeedQR copy"), lesson: "seedqr", line: hodlTText("Check a hand-copied SeedQR square by square and list every wrong square.") },
+      { name: hodlTText("Check an address"), lesson: null, line: hodlTText("See an address's type, network and QR. Nothing is compared with any key.") },
     ] },
   ];
 }
