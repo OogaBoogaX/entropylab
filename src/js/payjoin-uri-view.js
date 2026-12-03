@@ -171,17 +171,18 @@ export function mountPayjoinUri(host, { translate = (s) => s, now = () => Math.f
     addNote("decoded-only", say("Decoded only. The address was not compared with your loaded keys, and this page cannot tell who runs the directory or holds the receiver key."));
     if (v2 && !expired) {
       const delay = (decoded.expiresAt - current + 1) * 1000;
-      if (delay <= 24 * 60 * 60 * 1000) {
-        expiryTimer = timerHost.setTimeout(() => {
-          expiryTimer = null;
-          renderOutcome();
-        }, delay);
-      }
+      expiryTimer = timerHost.setTimeout(() => {
+        expiryTimer = null;
+        renderOutcome();
+      }, Math.min(delay, 24 * 60 * 60 * 1000));
     }
   };
 
   const renderOutcome = () => {
     cancelExpiryTimer();
+    for (const node of live.keys()) {
+      if (result.contains(node) && node !== result) live.delete(node);
+    }
     result.replaceChildren();
     if (!outcome) {
       result.setAttribute("data-state", "empty");

@@ -50,17 +50,33 @@ const isCompactSeedQr = (text) => {
 
 const hasScannedSecret = (text) => watchOnlyTextHasPrivateKey(text) || isSeedPhrase(text) || isStandardSeedQr(text) || isCompactSeedQr(text);
 
-const screenUriPieces = (text) => {
+const screenUriPieces = (text, depth = 0) => {
   for (const piece of text.split(/[?&=#]/)) {
+    if (hasScannedSecret(piece) || hasScannedSecret(piece.replace(/\+/g, " "))) return refuse("private-key");
     let decoded = piece;
     if (piece.includes("%")) {
-      try {
-        decoded = decodeURIComponent(piece);
-      } catch {
-        return refuse("wrong-kind");
+      if (depth === 0) {
+        try {
+          decoded = decodeURIComponent(piece);
+        } catch {
+          return refuse("wrong-kind");
+        }
+      } else {
+        decoded = piece.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+          try {
+            return decodeURIComponent(run);
+          } catch {
+            return run;
+          }
+        });
       }
+      if (decoded !== piece && depth >= 4) return refuse("wrong-kind");
     }
-    if (hasScannedSecret(piece) || hasScannedSecret(decoded)) return refuse("private-key");
+    if (hasScannedSecret(decoded) || hasScannedSecret(decoded.replace(/\+/g, " "))) return refuse("private-key");
+    if (decoded !== piece) {
+      const nested = screenUriPieces(decoded, depth + 1);
+      if (nested) return nested;
+    }
   }
   return null;
 };
