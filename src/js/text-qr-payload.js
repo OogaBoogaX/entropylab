@@ -50,18 +50,43 @@ const isCompactSeedQr = (text) => {
 
 const hasScannedSecret = (text) => watchOnlyTextHasPrivateKey(text) || isSeedPhrase(text) || isStandardSeedQr(text) || isCompactSeedQr(text);
 
+const MINI_PRIVATE_KEY = /^S[1-9A-HJ-NP-Za-km-z]{21}$|^S[1-9A-HJ-NP-Za-km-z]{29}$/;
+const BIP38_PRIVATE_KEY = /^6P[1-9A-HJ-NP-Za-km-z]{56}$/;
+
+// These key forms are not address payloads, so the address classifier alone
+// does not recognize them as private material.
+const hasPrivateKeyToken = (text) => {
+  for (const token of text.trim().split(/\s+/)) {
+    if (MINI_PRIVATE_KEY.test(token) || BIP38_PRIVATE_KEY.test(token)) return true;
+  }
+  return false;
+};
+
+const isShare = (value) => {
+  const trimmed = value.trim();
+  if (/^ms1[02-9ac-hj-np-z]{45,}$/i.test(trimmed)) return true;
+  const words = trimmed.split(/[\s　]+/u);
+  if (words.length !== 20 && words.length !== 33) return false;
+  for (const word of words) if (!/^\p{L}+$/u.test(word)) return false;
+  return true;
+};
+
+const screenPiece = (value) => hasScannedSecret(value) || hasPrivateKeyToken(value) || isShare(value);
+
 const screenUriPieces = (text) => {
+  let malformed = false;
   for (const piece of text.split(/[?&=#]/)) {
-    if (hasScannedSecret(piece) || hasScannedSecret(piece.replace(/\+/g, " "))) return refuse("private-key");
+    if (screenPiece(piece) || screenPiece(piece.replace(/\+/g, " "))) return refuse("private-key");
     let decoded;
     try {
       decoded = decodeURIComponent(piece);
     } catch {
-      return refuse("wrong-kind");
+      malformed = true;
+      continue;
     }
-    if (hasScannedSecret(decoded) || hasScannedSecret(decoded.replace(/\+/g, " "))) return refuse("private-key");
+    if (screenPiece(decoded) || screenPiece(decoded.replace(/\+/g, " "))) return refuse("private-key");
   }
-  return { status: "ok" };
+  return malformed ? refuse("wrong-kind") : { status: "ok" };
 };
 
 const parenthesesBalance = (text) => {
@@ -221,29 +246,9 @@ export function classifyAddressText(raw) {
   return { status: "ok", text: candidate };
 }
 
-const MINI_PRIVATE_KEY = /^S[1-9A-HJ-NP-Za-km-z]{21}$|^S[1-9A-HJ-NP-Za-km-z]{29}$/;
-const BIP38_PRIVATE_KEY = /^6P[1-9A-HJ-NP-Za-km-z]{56}$/;
-
-// These key forms are not address payloads, so the address classifier alone
-// does not recognize them as private material.
-const hasPrivateKeyToken = (text) => {
-  for (const token of text.trim().split(/\s+/)) {
-    if (MINI_PRIVATE_KEY.test(token) || BIP38_PRIVATE_KEY.test(token)) return true;
-  }
-  return false;
-};
-
 export function textHasPrivateMaterial(raw) {
   const text = String(raw ?? "").trim();
   const bitcoinScheme = /^bitcoin:(?:\/\/)?/i;
-  const isShare = (value) => {
-    const trimmed = value.trim();
-    if (/^ms1[02-9ac-hj-np-z]{45,}$/i.test(trimmed)) return true;
-    const words = trimmed.split(/[\s　]+/u);
-    if (words.length !== 20 && words.length !== 33) return false;
-    for (const word of words) if (!/^\p{L}+$/u.test(word)) return false;
-    return true;
-  };
   const hasLongLetterPhrase = (value) => {
     const words = value.trim().split(/[\s　]+/u);
     if (words.length < 12) return false;
@@ -251,7 +256,6 @@ export function textHasPrivateMaterial(raw) {
     return true;
   };
   const screen = (value) => hasScannedSecret(value) || hasPrivateKeyToken(value) || isShare(value) || hasLongLetterPhrase(value);
-  const screenPiece = (value) => hasScannedSecret(value) || hasPrivateKeyToken(value) || isShare(value);
   const screenForms = (value, check = screen) => {
     if (check(value) || check(value.replace(/\+/g, " "))) return true;
     try {

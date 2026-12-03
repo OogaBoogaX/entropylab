@@ -159,6 +159,17 @@ test("address URI query screening treats plus as a form-encoded space", () => {
   assert.deepEqual(classifyText("address", `bitcoin:${ADDRESS}?label=C%2B%2B+book`), { status: "ok", text: ADDRESS });
 });
 
+test("address URI queries refuse key and share pieces", () => {
+  // Bitcoin Wiki mini-key example and BIP38 no-EC-multiply test vector.
+  const mini = "S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
+  const encrypted = "6PRVWUbkzzsbcVac2qwfssoUJAN1Xhrg6bNk8J7Nzm5H7kxEbn2Nh2ZoGg";
+  const codex32 = "ms10testsxxxxxxxxxxxxxxxxxxxxxxxxxx4nzvca9cmczlw";
+  const share = "academic acid acne acquire acrobat activity actress adapt adequate adjust admit adorn adult advance advocate afraid again agency agree aide";
+  for (const note of [encrypted, mini, codex32, share.replace(/ /g, "+"), encodeURIComponent(share)]) {
+    assertRefused(classifyText("address", `bitcoin:${ADDRESS}?note=${note}`), "private-key");
+  }
+});
+
 test("private material screening covers whole text and URI pieces", () => {
   const literalSpaceUri = `bitcoin:${ADDRESS}?note=${PHRASE}`;
   const plusPhrase = PHRASE.replace(/ /g, "+");
@@ -179,7 +190,9 @@ test("long public URI labels and messages are not private material", () => {
   // Thirteen words exercise the long-phrase check without triggering the exact twelve-word seed check.
   const donate = "Please+donate+to+our+local+community+center+for+the+new+roof+repair+fund";
   for (const key of ["label", "message"]) {
-    assert.equal(textHasPrivateMaterial(`bitcoin:${ADDRESS}?${key}=${donate}`), false);
+    const uri = `bitcoin:${ADDRESS}?${key}=${donate}`;
+    assert.equal(textHasPrivateMaterial(uri), false);
+    assert.deepEqual(classifyText("address", uri), { status: "ok", text: ADDRESS });
   }
   assert.equal(textHasPrivateMaterial(`bitcoin:${ADDRESS}?note=${PHRASE.replace(/ /g, "+")}`), true);
 });
@@ -189,6 +202,7 @@ test("private material screening continues past malformed URI escapes", () => {
   const prefix = `bitcoin:${ADDRESS}?label=%ZZ&note=`;
   assert.equal(textHasPrivateMaterial(`${prefix}${plusPhrase}`), true);
   assert.equal(textHasPrivateMaterial(`${prefix}${WIF}`), true);
+  assertRefused(classifyText("address", `${prefix}${WIF}`), "private-key");
 
   const publicUri = `bitcoin:${ADDRESS}?label=%ZZ`;
   assert.equal(textHasPrivateMaterial(publicUri), false);
