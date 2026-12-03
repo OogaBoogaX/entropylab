@@ -71,6 +71,7 @@ const hasUriPathSecret = (piece) => {
     const bareHex = /^[0-9a-fA-F]+$/.test(form) && (form.length === 32 || form.length === 64);
     return isSeedPhrase(form)
       || isStandardSeedQr(form)
+      || (!/^[0-9a-fA-F]+$/.test(form) && isCompactSeedQr(form))
       || (!bareHex && watchOnlyTextHasPrivateKey(maskUriPathHex(form)));
   });
 };

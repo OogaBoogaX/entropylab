@@ -254,6 +254,18 @@ test("bitcoin URI screening keeps ordinary hex ids in endpoint paths", () => {
   }
 });
 
+test("bitcoin URI screening refuses raw compact SeedQR bytes in endpoint paths", () => {
+  const classify = (raw) => classifyText("bitcoin-uri", raw);
+  for (const length of [16, 32]) {
+    const bytes = Array.from({ length }, (_, index) => (index % 16) + 1);
+    const endpoint = "https://pay.example/pj/" + String.fromCharCode(...bytes);
+    const uri = `bitcoin:${ADDRESS}?pj=${encodeURIComponent(endpoint)}`;
+    assertRefused(classify(uri), "private-key");
+  }
+  const printable = `bitcoin:${ADDRESS}?pj=${encodeURIComponent("https://pay.example/pj/abcdefghijklmnop")}`;
+  assert.deepEqual(classify(printable), { status: "ok", text: printable });
+});
+
 test("bitcoin URI screening finds seeds in paths and after stray percent breaks", () => {
   const classify = (raw) => classifyText("bitcoin-uri", raw);
   // BIP 39 word indexes: abandon is 0 and about is 3, making this the
