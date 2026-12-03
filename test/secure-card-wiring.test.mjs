@@ -283,6 +283,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
+import { MiniDocument } from "./mini-dom.mjs";
 import {
   createSecureSession, sessionWipe, sessionSet,
   cardsEntry, cardsPush, cardsUndo, cardAt, cardsCopy,
@@ -415,6 +416,71 @@ test("the secure cards form renders and binds the Coleman switch", () => {
   assert.match(source, /hodlCardColemanSymbols = colemanToggle\.checked/);
   assert.match(source, /state\.cardColemanSymbols = hodlCardColemanSymbols/);
   assert.match(source, /hodlSecureCardsChanged\(\)/);
+});
+
+test("the secure cards form offers both methods and locks Direct only while cards are held", async () => {
+  const previous = globalThis.document;
+  const doc = new MiniDocument();
+  globalThis.document = doc;
+  try {
+    const host = doc.createElement("div");
+    doc.body.append(host);
+    const entry = cardsEntry("hashed", 104);
+    const state = { fields: { cards: "" }, cardMethod: "hashed" };
+    const mod = await loadAppFunctions([
+      "hodlRenderSecureCardsForm", "hodlSyncSecureCardsLock",
+      "hodlCardMethod", "hodlManualCalculationsOpen",
+    ], {
+      stubs: {
+        hodlFormEl: host,
+        hodlSecureCardsEntry: () => entry,
+        hodlSecureCardsRecommendation: () => ({ count: 25, bits: 128 }),
+        hodlCardNeeded: () => ({ first: 25 }),
+        hodlCardColemanSymbols: false,
+        hodlSeedMetaRowMarkup: () => "",
+        hodlKeys: [state],
+        hodlActiveKey: 0,
+        hodlSecureCardsChanged: () => {},
+        hodlRenderSecureCardsMeta: () => {},
+        hodlMountSecureCardsPad: () => {},
+        hodlBindKeyFields: () => {},
+        hodlRenderPassphraseKeyboard: () => {},
+        hodlInvalidateLiveKeyResult: () => {},
+        hodlRenderKeyForm: () => {},
+        hodlRestoreFormFields: () => {},
+        hodlQueueMasterFingerprintPreview: () => {},
+        hodlT: (text) => text,
+      },
+      settable: ["hodlCardMethod", "hodlManualCalculationsOpen"],
+    });
+    mod.__set.hodlCardMethod("hashed");
+    mod.__set.hodlManualCalculationsOpen(true);
+    const radios = () => [...host.querySelectorAll("input[name=card-method]")];
+    const radio = (value) => radios().find((input) => input.getAttribute("value") === value);
+
+    mod.hodlRenderSecureCardsForm({ words: 12 });
+    assert.equal(radios().length, 2);
+    assert.equal(radio("hashed").hasAttribute("checked"), true);
+    assert.equal(radio("direct").hasAttribute("checked"), false);
+    assert.equal(radio("direct").disabled, false);
+
+    cardsPush(entry, 0);
+    mod.hodlRenderSecureCardsForm({ words: 12 });
+    assert.equal(radio("direct").disabled, true);
+    assert.equal(radio("hashed").disabled, false);
+
+    cardsUndo(entry);
+    mod.hodlRenderSecureCardsForm({ words: 12 });
+    const direct = radio("direct");
+    assert.equal(direct.disabled, false);
+    assert.equal(typeof direct.onchange, "function");
+    direct.onchange();
+    assert.equal(mod.hodlCardMethod, "direct");
+    assert.equal(state.cardMethod, "direct");
+    assert.equal(mod.hodlManualCalculationsOpen, false);
+  } finally {
+    globalThis.document = previous;
+  }
 });
 
 test("the turn-off plan serializes cards and the commit restores the cards field", () => {
@@ -661,26 +727,77 @@ test("every secure-entry export used by app.js is imported under its local name"
   assert.deepEqual(missingSecureEntryImports(app), [], "used secure-entry exports must be imported");
 });
 
-const SEED_LENGTH_WORDS_LOCK = "To change the length, undo or clear the words entered so far.";
-const SEED_LENGTH_CARDS_LOCK = "To change the length, undo or clear the cards entered so far.";
+test("the real held-cards helper reads the session by key and fails closed", () => {
+  const session = {};
+  const entry = { method: "hashed", count: 1 };
+  const reads = [];
+  const validations = [];
+  let stored = null;
+  let valid = true;
+  let readError = null;
+  const context = {
+    hodlSecureSession: session,
+    sessionGet: (...args) => {
+      reads.push(args);
+      if (readError) throw readError;
+      return stored;
+    },
+    hodlSecureCardsValid: (...args) => {
+      validations.push(args);
+      return valid;
+    },
+  };
+  runInNewContext(`${fnSource("hodlSecureCardsHeldValid")}\nthis.heldValid = hodlSecureCardsHeldValid;`, context);
+  const heldValid = context.heldValid;
 
-const loadSeedLengthControl = async ({ mode = "cards", hasWords = () => false, hasCards = () => false } = {}) => {
+  assert.equal(heldValid(null, 12), false);
+  assert.equal(reads.length, 0);
+  for (const candidate of [null, { method: "hashed", count: 0 }, { method: "direct", count: 1 }]) {
+    stored = candidate;
+    assert.equal(heldValid("key-1", 24), false);
+  }
+  assert.equal(validations.length, 0);
+  assert.equal(reads.length, 3);
+  for (const args of reads) {
+    assert.equal(args[0], session);
+    assert.equal(args[1], "key-1");
+    assert.equal(args[2], "cards");
+  }
+
+  stored = entry;
+  assert.equal(heldValid("key-1", 24), true);
+  valid = false;
+  assert.equal(heldValid("key-1", 12), false);
+  assert.equal(validations.length, 2);
+  assert.ok(validations.every((args) => args[0] === entry));
+  assert.deepEqual(validations.map((args) => args[1]), [24, 12]);
+
+  readError = new Error("session read failed");
+  assert.equal(heldValid("key-1", 24), true);
+});
+
+const loadSeedLengthControl = async ({ mode = "cards", hasWords = () => false, hasCards = () => false, secureCardsEntry = () => null, secureCardsHeldEntry = secureCardsEntry, secureCardsValid = () => true } = {}) => {
   const options = ["12", "15", "18", "21", "24"].map((value) => ({ value, disabled: false }));
   const select = { value: "12", options, dispatchEvent() {} };
   const section = { hidden: false };
   const help = { textContent: "" };
-  const mod = await loadAppFunctions(["hodlUpdateSeedLengthControl"], {
+  const config = { words: 12, bits: 128, partialWords: 11 };
+  const mod = await loadAppFunctions(["hodlUpdateSeedLengthControl", "hodlSecureCardsHeldValid"], {
     stubs: {
       ...secureEntryStubs,
       document: {
         getElementById: (id) => id === "seed-length" ? section : id === "seed-length-help" ? help : null,
       },
-      hodlSeedConfig: () => ({ words: 12, bits: 128, partialWords: 11 }),
+      hodlSeedConfig: () => config,
       hodlKeyMode: mode,
       hodlSeedLengthSelectEl: select,
       hodlSecureEntryOn: true,
       hodlSecureSeedHasWords: hasWords,
       hodlSecureCardsHasCards: hasCards,
+      hodlSecureCardsEntry: secureCardsEntry,
+      hodlSecureCardsValid: secureCardsValid,
+      hodlSecureSession: {},
+      sessionGet: (_session, keyId) => hasCards(keyId) ? secureCardsHeldEntry() : null,
       hodlSecureKeyOf: () => "1",
       hodlKeys: [{ id: 1 }],
       hodlActiveKey: 0,
@@ -696,40 +813,125 @@ const loadSeedLengthControl = async ({ mode = "cards", hasWords = () => false, h
       Event: class { constructor(type) { this.type = type; } },
     },
   });
-  return { mod, options, help };
+  return { mod, options, help, config };
 };
 
 test("the length control locks for secure cards and releases after undo", async () => {
   const entry = cardsEntry("hashed", 104);
   cardsPush(entry, 0);
-  const { mod, options, help } = await loadSeedLengthControl({ hasCards: () => entry.count > 0 });
+  const { mod, options, help } = await loadSeedLengthControl({
+    hasCards: () => entry.count > 0,
+    secureCardsHeldEntry: () => entry,
+  });
 
   mod.hodlUpdateSeedLengthControl();
   assert.deepEqual(options.map((option) => option.disabled), [false, true, true, true, true]);
-  assert.ok(help.textContent.endsWith(SEED_LENGTH_CARDS_LOCK));
+  const lockedHelp = help.textContent;
 
   cardsUndo(entry);
   assert.equal(entry.count, 0);
   mod.hodlUpdateSeedLengthControl();
   assert.deepEqual(options.map((option) => option.disabled), [false, false, false, false, false]);
-  assert.equal(help.textContent.endsWith(SEED_LENGTH_CARDS_LOCK), false);
+  assert.ok(lockedHelp.startsWith(help.textContent) && lockedHelp.length > help.textContent.length);
 });
 
 test("the length control keeps the secure-words lock and gives it precedence", async () => {
   const held = { words: true, cards: false };
+  const heldCards = cardsEntry("hashed", 104);
+  cardsPush(heldCards, 0);
   const { mod, options, help } = await loadSeedLengthControl({
     mode: "seed",
     hasWords: () => held.words,
     hasCards: () => held.cards,
+    secureCardsHeldEntry: () => heldCards,
   });
 
   mod.hodlUpdateSeedLengthControl();
   assert.deepEqual(options.map((option) => option.disabled), [false, true, true, true, true]);
-  assert.ok(help.textContent.endsWith(SEED_LENGTH_WORDS_LOCK));
+  const wordsLockHelp = help.textContent;
 
+  held.words = false;
   held.cards = true;
   mod.hodlUpdateSeedLengthControl();
-  assert.ok(help.textContent.endsWith(SEED_LENGTH_WORDS_LOCK));
+  const cardsLockHelp = help.textContent;
+  assert.notEqual(cardsLockHelp, wordsLockHelp);
+
+  held.words = true;
+  mod.hodlUpdateSeedLengthControl();
+  assert.equal(help.textContent, wordsLockHelp);
+  assert.notEqual(help.textContent, cardsLockHelp);
+});
+
+test("the secure-cards length lock follows held-card validity at the current length in Seed mode", async () => {
+  const entry = cardsEntry("hashed", 104);
+  for (let value = 0; value < 52; value += 1) cardsPush(entry, value);
+  cardsPush(entry, 0);
+  let held = false;
+  const { mod, options, help, config } = await loadSeedLengthControl({
+    mode: "seed",
+    hasCards: () => held && entry.count > 0,
+    // The on-screen entry is null in Seed mode; the session still holds the cards.
+    secureCardsEntry: () => null,
+    secureCardsHeldEntry: () => entry,
+    // The deck-rule tests pin this 53-card entry as invalid at 12 and valid at 24.
+    secureCardsValid: (candidate, words) => candidate === entry && words === 24,
+  });
+
+  mod.hodlUpdateSeedLengthControl();
+  const plainTwelveHelp = help.textContent;
+  held = true;
+  mod.hodlUpdateSeedLengthControl();
+  assert.deepEqual(options.map((option) => option.disabled), [false, false, false, false, false]);
+  assert.equal(help.textContent, plainTwelveHelp);
+
+  config.words = 24;
+  held = false;
+  mod.hodlUpdateSeedLengthControl();
+  const plainTwentyFourHelp = help.textContent;
+  held = true;
+  mod.hodlUpdateSeedLengthControl();
+  assert.deepEqual(options.map((option) => option.disabled), [true, true, true, true, false]);
+  const lockedHelp = help.textContent;
+  assert.ok(lockedHelp.startsWith(plainTwentyFourHelp) && lockedHelp.length > plainTwentyFourHelp.length);
+});
+
+test("the length setter refuses only cards that are valid at the current length", async () => {
+  const entry = cardsEntry("hashed", 104);
+  for (let value = 0; value < 52; value += 1) cardsPush(entry, value);
+  cardsPush(entry, 0);
+  const state = { targetWords: 12 };
+  const mod = await loadAppFunctions(["hodlSetSeedLength", "hodlTargetWordCount", "hodlSecureCardsHeldValid"], {
+    stubs: {
+      hodlSeedLengths: { 12: { words: 12 }, 24: { words: 24 } },
+      hodlSecureEntryOn: true,
+      hodlSecureSeedHasWords: () => false,
+      hodlSecureCardsHasCards: () => entry.count > 0,
+      // Seed mode has no on-screen cards entry; the session still holds these cards.
+      hodlSecureCardsEntry: () => null,
+      hodlSecureCardsValid: (candidate, words) => candidate === entry && words === 24,
+      hodlSecureSession: {},
+      sessionGet: () => entry,
+      hodlSecureKeyOf: () => "1",
+      hodlKeys: [state],
+      hodlActiveKey: 0,
+      hodlUpdateSeedLengthControl: () => {},
+      hodlQueueMasterFingerprintPreview: () => {},
+      hodlStopDerivation: () => {},
+      hodlCaptureKey: () => {},
+      hodlInvalidateActiveKeyOutput: () => {},
+      hodlRenderKeyForm: () => {},
+      hodlRestoreFormFields: () => {},
+    },
+    settable: ["hodlTargetWordCount"],
+  });
+  mod.__set.hodlTargetWordCount(12);
+
+  mod.hodlSetSeedLength(24);
+  assert.equal(mod.hodlTargetWordCount, 24);
+  assert.equal(state.targetWords, 24);
+
+  mod.hodlSetSeedLength(12);
+  assert.equal(mod.hodlTargetWordCount, 24);
 });
 
 test("secure card changes refresh the seed-length control", () => {

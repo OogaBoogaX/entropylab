@@ -939,6 +939,56 @@ test("turning off with only secure cards opens the dialog and Cancel keeps them"
   }
 });
 
+test("turning off with Convert restores three secure cards as plain text", async () => {
+  const previous = globalThis.document;
+  globalThis.document = { getElementById: () => null, querySelector: () => null };
+  try {
+    const session = createSecureSession();
+    const key = { id: 1, name: "Cards", mode: "cards", fields: { cards: "" } };
+    const entry = cardsEntry("hashed", 104);
+    for (const value of [0, 40, 35]) cardsPush(entry, value);
+    const mod = await loadAppFunctions([
+      "hodlSecureEntryToggle", "hodlSecureKeyOf", "hodlSecureEntryOn", "hodlSecureEntryHasData",
+      "hodlSecureCardsPlainText", "hodlSecureCardsTokensOf", "hodlCardsHashInput", "hodlNormalizeCardToken",
+    ], {
+      stubs: {
+        ...realSecureEntryStubs,
+        // Independent rank A,2..10,J,Q,K and suit spades,hearts,diamonds,clubs order.
+        hodlSecureCardOrderToken: (value) => "A23456789TJQK"[value % 13] + "SHDC"[Math.floor(value / 13)],
+        hodlSecureEntryDialog: async () => ({ open: async () => "convert" }),
+        hodlCaptureKey: () => {},
+        hodlRenderSecureEntryControl: () => {},
+        hodlSetMode: () => {},
+        hodlSyncKeyClearButton: () => {},
+        hodlSyncDeriveButton: () => {},
+        hodlQueueMasterFingerprintPreview: () => {},
+        hodlNormalizeSeedMethod: (value) => value === "numbers" ? "numbers" : "words",
+        hodlBip39WordIndex: wordIndex,
+        hodlBip39Wordlist: wordlist,
+        hodlKeyMode: "cards",
+      },
+      settable: ["hodlSecureEntryOn", "hodlSecureSession", "hodlKeys", "hodlActiveKey", "hodlSecureEntryBusy", "hodlJournalKeyDerivation"],
+    });
+    mod.__set.hodlSecureSession(session);
+    mod.__set.hodlKeys([key]);
+    mod.__set.hodlActiveKey(0);
+    mod.__set.hodlSecureEntryOn(true);
+    mod.__set.hodlSecureEntryBusy(false);
+    mod.__set.hodlJournalKeyDerivation(null);
+    const owner = mod.hodlSecureKeyOf(key, true);
+    sessionSet(session, owner, "cards", entry);
+
+    await mod.hodlSecureEntryToggle(false);
+    assert.equal(key.fields.cards, "As 2c Td");
+    assert.equal(sessionGet(session, owner, "cards"), null);
+    assert.equal(session.entries.size, 0);
+    assert.equal(entry.wiped, true);
+    assert.equal(mod.hodlSecureEntryOn, false);
+  } finally {
+    globalThis.document = previous;
+  }
+});
+
 test("ending secure entry (pagehide, back/forward restore) marks a committed key whose words were only secure (GLM)", async () => {
   const words = "abandon ability able about above absent absorb abstract absurd abuse access accident".split(" ");
   const session = createSecureSession();

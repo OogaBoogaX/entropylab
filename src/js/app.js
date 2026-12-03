@@ -7099,7 +7099,7 @@ function hodlUpdateSeedLengthControl() {
   // under Word numbers, the card pad or another mode would no longer match
   // the entry.
   let wordsLocked = hodlSecureEntryOn && hodlSecureSeedHasWords(hodlSecureKeyOf(hodlKeys[hodlActiveKey]));
-  let cardsLocked = hodlSecureEntryOn && !wordsLocked && hodlSecureCardsHasCards(hodlSecureKeyOf(hodlKeys[hodlActiveKey]));
+  let cardsLocked = hodlSecureEntryOn && !wordsLocked && hodlSecureCardsHeldValid(hodlSecureKeyOf(hodlKeys[hodlActiveKey]), config.words);
   let locked = wordsLocked || cardsLocked;
   let lockNote = locked ? " " + hodlTText(wordsLocked ? "To change the length, undo or clear the words entered so far." : "To change the length, undo or clear the cards entered so far.") : "";
   for (const option of hodlSeedLengthSelectEl.options) {
@@ -7145,7 +7145,7 @@ function hodlSetSeedLength(words) {
   if (!config) return;
   // The lock is enforced here, not only in the dropdown: a key holding secure
   // seed words or cards keeps the length its entry was made for.
-  if (config.words !== hodlTargetWordCount && hodlSecureEntryOn && (hodlSecureSeedHasWords(hodlSecureKeyOf(hodlKeys[hodlActiveKey])) || hodlSecureCardsHasCards(hodlSecureKeyOf(hodlKeys[hodlActiveKey])))) {
+  if (config.words !== hodlTargetWordCount && hodlSecureEntryOn && (hodlSecureSeedHasWords(hodlSecureKeyOf(hodlKeys[hodlActiveKey])) || hodlSecureCardsHeldValid(hodlSecureKeyOf(hodlKeys[hodlActiveKey]), hodlTargetWordCount))) {
     hodlUpdateSeedLengthControl();
     return;
   }
@@ -14462,6 +14462,18 @@ function hodlSecureCardsHasCards(keyId) {
   }
 }
 
+// Cards held for this key that are valid at this length. Read from the session by key, so it does not depend
+// on the mode on screen. Fails closed (locked) if the session cannot be read.
+function hodlSecureCardsHeldValid(keyId, words) {
+  if (keyId == null) return false;
+  try {
+    let entry = sessionGet(hodlSecureSession, keyId, "cards");
+    return Boolean(entry && entry.method === "hashed" && entry.count > 0 && hodlSecureCardsValid(entry, words));
+  } catch {
+    return true;
+  }
+}
+
 function hodlSecureCardsEntry(create = false) {
   if (!hodlSecureCardsActive()) return null;
   let state = hodlKeys[hodlActiveKey];
@@ -14695,11 +14707,17 @@ function hodlMountSecureCardsPad() {
 function hodlRenderSecureCardsForm(config) {
   if (!hodlSecureCardsEntry(true)) return;
   let recommended = hodlSecureCardsRecommendation(config.words);
+  let state = hodlKeys[hodlActiveKey], needed = hodlCardNeeded(config.words), hashedRecommended = config.words === 24 ? hodlT("58 cards across two shuffles are recommended") : hodlT("{n} cards are recommended", { n: needed.first });
   let help = hodlT("Shuffle one deck. Deal cards in order and enter each one: choose its rank, then its suit.");
   let recommendation = hodlT("{n} cards are recommended for a {words}-word seed: about {bits} bits from a well-shuffled deck. Fewer cards make a weaker seed. The count cannot tell you whether your deck was shuffled well.", { n: recommended.count, words: config.words, bits: recommended.bits.toFixed(1) });
   let secondDeck = hodlT("One deck gives about 225 bits. After all 52 cards, shuffle the deck again and keep dealing.");
   let transcript = hodlT("Your cards are not listed on the page. They stay in memory for derivation, Undo and single-card review. Review one card shows one card you choose, with its position.");
   hodlFormEl.innerHTML = `
+      <p class="label">${hodlT("Card options")}</p>
+      <div class="choice-grid">
+        <label class="choice"><input type="radio" name="card-method" value="hashed" checked /><span><strong>${hodlT("Hashed card transcript")}</strong><span class="desc">${hodlT("Deal unique rank-and-suit cards without replacement. SHA-256 hashes the complete transcript; {recommended}.", { recommended: hashedRecommended })}</span></span></label>
+        <label class="choice"><input type="radio" name="card-method" value="direct" /><span><strong>${hodlT("Direct word selection")}</strong><span class="desc">${hodlT("Ignore suits. Reshuffle and draw A–8, A–8, A–8, then A–4 for each full word. Finish with the shorter rank sequence shown for the checksum-valid final word.")}</span></span></label>
+      </div>
       <p class="label" id="cards-input-label">${hodlT("Card transcript")}</p>
       <p class="label-description" id="secure-cards-help">${help}</p>
       <div class="switch-row"><label class="switch-toggle"><input type="checkbox" id="cards-ian-coleman" aria-describedby="cards-ian-coleman-note" ${hodlCardColemanSymbols ? "checked" : ""} /><span class="label">${hodlT("Match Ian Coleman method")}</span></label><p class="switch-note" id="cards-ian-coleman-note">${hodlT("Hash A\u2660 2\u2663 instead of As 2c. Changing this option changes the seed for the same cards.")}</p></div>
@@ -14708,6 +14726,17 @@ function hodlRenderSecureCardsForm(config) {
       <p class="field-note" id="secure-cards-recommendation">${recommendation}</p>
       ${config.words === 24 ? `<p class="field-note" id="secure-cards-second-deck">${secondDeck}</p>` : ""}
       <p class="field-note" id="secure-cards-transcript-note">${transcript}</p>`;
+  hodlFormEl.querySelectorAll('input[name="card-method"]').forEach((radio) => {
+    radio.onchange = () => {
+      if (state) state.cardMethod = radio.value;
+      hodlCardMethod = radio.value;
+      hodlManualCalculationsOpen = false;
+      hodlInvalidateLiveKeyResult();
+      hodlRenderKeyForm();
+      hodlRestoreFormFields(state);
+      hodlQueueMasterFingerprintPreview(0);
+    };
+  });
   let colemanToggle = document.getElementById("cards-ian-coleman");
   if (colemanToggle) colemanToggle.onchange = () => {
     hodlCardColemanSymbols = colemanToggle.checked;
