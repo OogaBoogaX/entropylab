@@ -1702,7 +1702,8 @@ function hodlAddressCheckRows(selectedAccount = null){
 }
 function hodlAddressMatchMarkup(){
   let preview = typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__;
-  return `<div class="address-match-field"><p class="label" id="address-match-label">${hodlT("Check an address")}</p>
+  const label = (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) ? hodlT("Find in this wallet") : hodlT("Check an address");
+  return `<div class="address-match-field"><p class="label" id="address-match-label">${label}</p>
     <p class="muted label-description address-match-note" id="address-match-note">${hodlT("Paste an address shown by another wallet. A match means that wallet computed the same selected branch and derivation, even if the index is beyond the table above.")}</p>
     <input id="address-match" aria-labelledby="address-match-label" aria-describedby="address-match-note" autocomplete="off" spellcheck="false" placeholder="${hodlTAttr("Paste bc1\u2026 or a 1\u2026 / 3\u2026 address")}">
     <span class="hint" id="address-match-status" role="status"></span>${preview ? `
@@ -25694,6 +25695,8 @@ function hodlApplyLocale() {
   try { hodlMusig2Check?.retranslate(); } catch {}
   // Check a SeedQR copy relabels in place: re-mounting would drop the copy.
   try { hodlSeedQrCheck?.retranslate(); } catch {}
+  // Check an address relabels in place: re-mounting would drop the address.
+  try { hodlAddressCheck?.retranslate(); } catch {}
   // Relabel Codex32 in place: re-mounting would drop the shares.
   try { hodlCodex32Retranslate(); } catch {}
   try { hodlDestroyTextScans(); } catch {}
