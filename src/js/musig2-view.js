@@ -55,6 +55,7 @@ const networkParameters = (name) => {
 };
 
 const comparisonState = (matches) => matches === null ? "not-checked" : matches ? "match" : "mismatch";
+const XONLY_ADDRESS_NOT_CHECKED = "Not checked. With an X-only tweak, the address depends on how the tweak was made.";
 
 export function mountMusig2Check(host, { translate = (s) => s, network = () => "mainnet", fieldHtml = defaultFieldHtml } = {}) {
   const doc = host.ownerDocument || document;
@@ -258,8 +259,28 @@ export function mountMusig2Check(host, { translate = (s) => s, network = () => "
       });
     }
 
-    appendPublicRow(result, { id: "musig2-aggregate", "data-musig2-value": "aggregate" }, say("Calculated aggregate key"), model.aggregateHex);
-    appendPublicRow(result, { id: "musig2-address", "data-musig2-value": "address" }, say("Calculated Taproot address"), model.address);
+    const aggregateLabel = model.tweakCount > 0
+      ? "Calculated aggregate key after tweaks"
+      : "Calculated aggregate key";
+    appendPublicRow(result, {
+      id: "musig2-aggregate",
+      "data-musig2-value": "aggregate",
+      "data-musig2-label": model.tweakCount > 0 ? "aggregate-tweaked" : "aggregate",
+    }, say(aggregateLabel), model.aggregateHex);
+    if (model.address === null) {
+      appendNote("edge-note is-muted", say(XONLY_ADDRESS_NOT_CHECKED), {
+        id: "musig2-address",
+        "data-musig2-value": "address",
+        "data-musig2-address": "not-checked",
+      });
+    } else {
+      appendPublicRow(
+        result,
+        { id: "musig2-address", "data-musig2-value": "address" },
+        say("Calculated Taproot address"),
+        model.address,
+      );
+    }
 
     const comparison = (name, state, matchText, mismatchText, uncheckedText, vars) => {
       const text = state === "match" ? say(matchText, vars)
@@ -285,7 +306,9 @@ export function mountMusig2Check(host, { translate = (s) => s, network = () => "
       model.addressState,
       "Address matches. The aggregate key leads to this Taproot address.",
       "Mismatch. The aggregate key does not lead to this address. Do not sign or fund.",
-      "Not checked. No Taproot address was given.",
+      model.address === null
+        ? XONLY_ADDRESS_NOT_CHECKED
+        : "Not checked. No Taproot address was given.",
     );
     appendNote(
       "edge-note is-info",
@@ -464,10 +487,15 @@ export function mountMusig2Check(host, { translate = (s) => s, network = () => "
         isXonlyFlags,
       );
       const aggregateXonly = aggregate.slice(1);
-      const outputKey = taprootOutputKey(aggregateXonly, null);
-      const calculatedAddress = Address(selected.current).encode({ type: "tr", pubkey: outputKey });
-      if (typeof calculatedAddress !== "string" || !calculatedAddress) {
-        throw refuse("encode-failed", "Could not encode the Taproot address. Nothing was checked.");
+      const xonlyUsed = isXonlyFlags.some(Boolean);
+      let outputKey = null;
+      let calculatedAddress = null;
+      if (!xonlyUsed) {
+        outputKey = taprootOutputKey(aggregateXonly, null);
+        calculatedAddress = Address(selected.current).encode({ type: "tr", pubkey: outputKey });
+        if (typeof calculatedAddress !== "string" || !calculatedAddress) {
+          throw refuse("encode-failed", "Could not encode the Taproot address. Nothing was checked.");
+        }
       }
 
       const duplicates = [];
@@ -482,7 +510,9 @@ export function mountMusig2Check(host, { translate = (s) => s, network = () => "
       const keyMatches = expectedKey === null ? null : expectedKey.length === 32
         ? equalBytes(expectedKey, aggregateXonly)
         : equalBytes(expectedKey, aggregate);
-      const addressMatches = expectedOutputKey === null ? null : equalBytes(expectedOutputKey, outputKey);
+      const addressMatches = xonlyUsed || expectedOutputKey === null
+        ? null
+        : equalBytes(expectedOutputKey, outputKey);
       model = {
         participants: ordered.map(({ hex, line }) => ({ hex, line })),
         duplicates,

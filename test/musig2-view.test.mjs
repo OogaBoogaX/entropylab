@@ -2,11 +2,13 @@
 // below keeps these view tests self-contained; assertions use ids and data-*.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Address, NETWORK, TEST_NETWORK } from "@scure/btc-signer";
 import { keyAggregate } from "@scure/btc-signer/musig2.js";
+import { secp256k1 } from "../src/js/secp256k1.js";
 import { keyAgg, keySort, plain, taprootOutputKey, xonly } from "../src/js/musig2-verify.js";
 import { mountMusig2Check } from "../src/js/musig2-view.js";
 
@@ -24,6 +26,37 @@ const taprootAddress = (keys, network = NETWORK) => {
   const pubkey = taprootOutputKey(xonly(aggregate), null);
   return Address(network).encode({ type: "tr", pubkey });
 };
+
+// Independent BIP-341/BIP-86 oracle: btc-signer supplies the aggregate and
+// node:crypto supplies the TapTweak, rather than the view's verification path.
+const taggedHash = (tag, bytes) => {
+  const tagHash = createHash("sha256").update(tag, "utf8").digest();
+  return new Uint8Array(createHash("sha256").update(tagHash).update(tagHash).update(bytes).digest());
+};
+const bytesToBig = (bytes) => {
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) | BigInt(byte);
+  return value;
+};
+const independentAggregate = (keys, tweaks = [], isXonly = []) => keyAggregate(
+  keys.map(hexToBytes),
+  tweaks.map((tweak) => hexToBytes(tweak)),
+  isXonly,
+).aggPublicKey.toBytes(true);
+const bip86Address = (keys, tweaks = [], isXonly = []) => {
+  const internal = independentAggregate(keys, tweaks, isXonly).slice(1);
+  const compressed = new Uint8Array(33);
+  compressed[0] = 0x02;
+  compressed.set(internal, 1);
+  const point = secp256k1.Point.fromBytes(compressed);
+  const tweak = bytesToBig(taggedHash("TapTweak", internal));
+  const output = tweak === 0n ? point : point.add(secp256k1.Point.BASE.multiply(tweak));
+  return Address(NETWORK).encode({ type: "tr", pubkey: output.toBytes(true).slice(1) });
+};
+const tapTweak = (keys) => bytesToHex(taggedHash(
+  "TapTweak",
+  independentAggregate(keys).slice(1),
+));
 
 class FakeNode {
   constructor(tag, ownerDocument) {
@@ -183,6 +216,15 @@ const setup = (options) => {
 };
 
 const selectedKeys = (testCase) => testCase.key_indices.map((index) => vectors.pubkeys[index]);
+
+const PLAIN_TWEAK = "00".repeat(31) + "01";
+const addViewTweak = (panel, serial, tweak, kind) => {
+  panel.get("musig2-add-tweak").click();
+  setValue(panel.get(`musig2-tweak-hex-${serial}`), tweak);
+  const choice = panel.get(`musig2-tweak-kind-${serial}`);
+  choice.value = kind;
+  choice.dispatchEvent({ type: "change", target: choice });
+};
 
 test("public rows use fieldHtml with translated labels and exact values", () => {
   const testCase = vectors.valid_test_cases[1];
@@ -424,6 +466,102 @@ test("plain and x-only tweaks reproduce the BIP-327 aggregate", () => {
   const aggregate = panel.get("musig2-aggregate").textContent.match(/0[23][0-9a-f]{64}/)?.[0];
   assert.ok(aggregate, "compressed aggregate hex");
   assert.equal(aggregate, expectedAggregate);
+});
+
+for (const [description, kinds] of [
+  ["one X-only tweak", ["xonly"]],
+  ["X-only followed by plain", ["xonly", "plain"]],
+  ["plain followed by X-only", ["plain", "xonly"]],
+]) {
+  test(`an X-only tweak suppresses the address check: ${description}`, () => {
+    const keys = selectedKeys(vectors.valid_test_cases[0]);
+    const expectedAddress = bip86Address(keys);
+    const xonlyTweak = tapTweak(keys);
+    const panel = setup();
+    setValue(panel.keys, keys.join("\n"));
+    panel.get("musig2-order-entered").click();
+    for (const [index, kind] of kinds.entries()) {
+      addViewTweak(panel, index + 1, kind === "xonly" ? xonlyTweak : PLAIN_TWEAK, kind);
+    }
+    setValue(panel.expectedAddress, expectedAddress);
+    panel.run.click();
+
+    assert.equal(panel.result.getAttribute("data-state"), "checked");
+    const addressStates = walk(panel.result)
+      .filter((node) => node.getAttribute("data-musig2-check") === "address")
+      .map((node) => node.getAttribute("data-musig2-state"));
+    assert.deepEqual(addressStates, ["not-checked"]);
+    const addressCheck = byCheck(panel.result, "address");
+    assert.ok(addressCheck.textContent.includes("Not checked"));
+
+    const addressRow = panel.get("musig2-address");
+    assert.equal(addressRow.tagName, "P");
+    assert.equal(addressRow.getAttribute("data-musig2-value"), "address");
+    assert.equal(addressRow.getAttribute("data-musig2-address"), "not-checked");
+    assert.ok(addressRow.textContent.includes("Not checked"));
+    assert.ok(!addressRow.innerHTML.includes("data-copy-group"));
+    assert.ok(!addressRow.innerHTML.includes("data-public-value"));
+    assert.ok(!panel.result.textContent.includes("bc1p"));
+    assert.equal(
+      panel.get("musig2-aggregate").getAttribute("data-musig2-label"),
+      "aggregate-tweaked",
+    );
+  });
+}
+
+test("plain tweaks keep the public address row and address match", () => {
+  const keys = selectedKeys(vectors.valid_test_cases[0]);
+  const expectedAddress = bip86Address(keys, [PLAIN_TWEAK], [false]);
+  const panel = setup();
+  setValue(panel.keys, keys.join("\n"));
+  panel.get("musig2-order-entered").click();
+  addViewTweak(panel, 1, PLAIN_TWEAK, "plain");
+  setValue(panel.expectedAddress, expectedAddress);
+  panel.run.click();
+
+  assert.equal(panel.result.getAttribute("data-state"), "checked");
+  const addressRow = panel.get("musig2-address");
+  assert.equal(addressRow.tagName, "DIV");
+  assert.equal(addressRow.getAttribute("data-musig2-value"), "address");
+  assert.equal(addressRow.getAttribute("data-musig2-address"), null);
+  assert.ok(addressRow.textContent.includes(expectedAddress));
+  assert.equal(byCheck(panel.result, "address").getAttribute("data-musig2-state"), "match");
+});
+
+test("an X-only tweak still refuses an expected address that does not decode", () => {
+  const keys = selectedKeys(vectors.valid_test_cases[0]);
+  const expectedAddress = bip86Address(keys);
+  const invalid = expectedAddress.slice(0, -1) + (expectedAddress.endsWith("q") ? "p" : "q");
+  const panel = setup();
+  setValue(panel.keys, keys.join("\n"));
+  panel.get("musig2-order-entered").click();
+  addViewTweak(panel, 1, tapTweak(keys), "xonly");
+  setValue(panel.expectedAddress, invalid);
+  panel.run.click();
+
+  assert.equal(panel.result.getAttribute("data-state"), "error");
+  assert.equal(panel.result.children.length, 1);
+  assert.equal(byError(panel.result).getAttribute("data-musig2-error-kind"), "address-invalid");
+});
+
+test("the aggregate label hook records whether tweaks were applied", () => {
+  const keys = selectedKeys(vectors.valid_test_cases[0]);
+  const panel = setup();
+  setValue(panel.keys, keys.join("\n"));
+  panel.get("musig2-order-entered").click();
+  panel.run.click();
+
+  assert.equal(panel.result.getAttribute("data-state"), "checked");
+  assert.equal(panel.get("musig2-aggregate").getAttribute("data-musig2-label"), "aggregate");
+
+  addViewTweak(panel, 1, PLAIN_TWEAK, "plain");
+  panel.run.click();
+
+  assert.equal(panel.result.getAttribute("data-state"), "checked");
+  assert.equal(
+    panel.get("musig2-aggregate").getAttribute("data-musig2-label"),
+    "aggregate-tweaked",
+  );
 });
 
 test("a testnet expected address is refused on mainnet", () => {
