@@ -17,7 +17,8 @@ const BOLT11 = "lnbc1pvjluezsp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3z
 const OFFER = "lno1pqps7sjqpgtyzm3qv4uxzmtsd3jjqer9wd3hy6tsw35k7msjzfpy7nz5yqcnygrfdej82um5wf5k2uckyypwa3eyt44h6txtxquqh7lz5djge4afgfjn7k4rgrkuag0jsd5xvxg";
 const SP = "sp1qqgste7k9hx0qftg6qmwlkqtwuy6cycyavzmzj85c6qdfhjdpdjtdgqjuexzk6murw56suy3e0rd2cgqvycxttddwsvgxe2usfpxumr70xc9pkqwv";
 const SP2 = "sp1qqgrz6j0lcqnc04vxccydl0kpsj4frfje0ktmgcl2t346hkw30226xqupawdf48k8882j0strrvcmgg2kdawz53a54dd376ngdhak364hzcmynqtn";
-const ADDRESS = "175tWpb8K1S7NmH4Zx6rewF9WQrcZv245W";
+const ADDRESS = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2";
+const BAD_CHECKSUM_ADDRESS = "175tWpb8K1S7NmH4Zx6rewF9WQrcZv245W";
 const ALICE = "PM8TJTLJbPRGxSbc8EJi42Wrr6QbNSaSSVJ5Y3E4pbCYiTHUskHg13935Ubb7q8tx9GVbh2UuRnBc3WSyJHhUrw8KhprKnn9eDznYGieTzFcwQRya4GA";
 const BOB = "PM8TJS2JxQ5ztXUpBBRnpTbcUXbUHy2T1abfrb3KkAAtMEGNbey4oumH7Hc578WgQJhPjBxteQ5GHHToTYHE3A1w6p7tU6KSoFmWBVbFGjKPisZDbP97";
 const XPUB = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
@@ -114,18 +115,33 @@ test("xpub text accepts one public key and refuses a private key or a second key
 test("address text accepts public addresses and returns the whole scan", () => {
   const segwit = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
   const legacy = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2";
+  const scriptHash = "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy";
   const uri = "BITCOIN:BC1QCR8TE4KR609GCAWUTMRZA0J4XV80JY8Z306FYU?amount=1";
-  for (const text of [segwit, legacy, uri]) {
+  for (const text of [segwit, legacy, scriptHash, uri]) {
     assert.deepEqual(classifyText("address", text), { status: "ok", text });
   }
 
   const withSpace = `${segwit.slice(0, 20)} ${segwit.slice(20)}`;
   const mixedCase = "bc1qCr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
-  for (const bad of [XPUB, BOLT11, withSpace, mixedCase, "hello"]) {
+  for (const bad of [XPUB, BOLT11, withSpace, mixedCase, "hello", BAD_CHECKSUM_ADDRESS]) {
     assertRefused(classifyText("address", bad), "wrong-kind");
   }
   assertRefused(classifyText("address", WIF), "private-key");
   assertRefused(classifyText("address", `bitcoin:${WIF}`), "private-key");
+});
+
+test("address text refuses encrypted and mini private keys", () => {
+  // BIP38 no-EC-multiply test vector and the Bitcoin Wiki mini-key example.
+  const encrypted = "6PRVWUbkzzsbcVac2qwfssoUJAN1Xhrg6bNk8J7Nzm5H7kxEbn2Nh2ZoGg";
+  const mini = "S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
+  for (const secret of [encrypted, mini]) {
+    const result = classifyText("address", secret);
+    assert.ok(
+      result.status === "private-key" || result.status === "wrong-kind",
+      `unexpected status: ${result.status}`,
+    );
+    assertRefused(result, result.status);
+  }
 });
 
 test("the text QR reader knows the address kind", () => {

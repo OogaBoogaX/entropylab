@@ -6,6 +6,7 @@
 // testnet/signet or regtest; every other input gets the refusal line and no QR.
 import { bech32m } from "@scure/base";
 import { Address, NETWORK, TEST_NETWORK } from "@scure/btc-signer";
+import { t } from "./i18n.js";
 
 const REGTEST_NETWORK = { ...TEST_NETWORK, bech32: "bcrt" };
 const DECODERS = [
@@ -14,11 +15,16 @@ const DECODERS = [
   [Address(REGTEST_NETWORK), "regtest", REGTEST_NETWORK.bech32],
 ];
 const ADDRESS_TYPES = {
-  pkh: "Legacy (P2PKH)",
-  sh: "Script hash (P2SH)",
-  wpkh: "Native SegWit (P2WPKH)",
-  wsh: "Native SegWit script (P2WSH)",
-  tr: "Taproot (P2TR)",
+  pkh: (say) => say("Legacy (P2PKH)", t("Legacy (P2PKH)")),
+  sh: (say) => say("Script hash (P2SH)", t("Script hash (P2SH)")),
+  wpkh: (say) => say("Native SegWit (P2WPKH)", t("Native SegWit (P2WPKH)")),
+  wsh: (say) => say("Native SegWit script (P2WSH)", t("Native SegWit script (P2WSH)")),
+  tr: (say) => say("Taproot (P2TR)", t("Taproot (P2TR)")),
+};
+const NETWORK_LABELS = {
+  mainnet: (say) => say("mainnet", t("mainnet")),
+  "testnet or signet": (say) => say("testnet or signet", t("testnet or signet")),
+  regtest: (say) => say("regtest", t("regtest")),
 };
 
 function bareAddress(text) {
@@ -51,9 +57,11 @@ function decodeAddress(value) {
   // Base58 addresses never start with one of these HRPs, so their ordinary
   // mixture of upper- and lower-case letters is unaffected.
   if (segwit && value !== lower && value !== value.toUpperCase()) return null;
+  // Uppercase SegWit QR text decodes in lowercase; Base58 stays as typed.
+  const encoded = segwit ? lower : value;
   for (const [decoder, network, hrp] of DECODERS) {
     try {
-      const decoded = decoder.decode(value);
+      const decoded = decoder.decode(encoded);
       if (decoded.type === "unknown") {
         // Future witness versions remain identifiable, but still obey the
         // BIP350 version and 2..40-byte program limits.
@@ -64,17 +72,17 @@ function decodeAddress(value) {
       if (!Object.prototype.hasOwnProperty.call(ADDRESS_TYPES, decoded.type)) return null;
       return { kind: decoded.type, network };
     } catch {
-      const decoded = decodeUnknownWitness(value, hrp);
+      const decoded = decodeUnknownWitness(encoded, hrp);
       if (decoded) return { kind: "unknown", version: decoded.version, network };
     }
   }
   return null;
 }
 
-export function mountAddressCheck(host, { translate = (s) => s, qrButtonHtml = () => "", doc = document } = {}) {
+export function mountAddressCheck(host, { translate = t, qrButtonHtml = () => "", doc = document, onClear = () => {} } = {}) {
   // A translation may or may not fill {placeholders}; fill any it leaves.
-  const say = (text, vars) => {
-    const translated = String(translate(text, vars) ?? "");
+  const say = (text, localized, vars) => {
+    const translated = String((translate === t ? localized : translate(text, vars)) ?? "");
     if (!vars) return translated;
     return translated.replace(/\{(\w+)\}/g, (token, name) =>
       Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : token);
@@ -142,22 +150,25 @@ export function mountAddressCheck(host, { translate = (s) => s, qrButtonHtml = (
     const decoded = decodeAddress(value);
     if (!decoded) {
       result.setAttribute("data-state", "invalid");
-      summary.textContent = say("This is not a valid Bitcoin address.");
+      summary.textContent = say("This is not a valid Bitcoin address.", t("This is not a valid Bitcoin address."));
       return;
     }
     const type = decoded.kind === "unknown"
-      ? say("Unknown witness version {v}", { v: decoded.version })
-      : say(ADDRESS_TYPES[decoded.kind]);
-    summary.textContent = say("{type}, {network}.", { type, network: say(decoded.network) });
+      ? say("Unknown witness version {v}", t("Unknown witness version {v}"), { v: decoded.version })
+      : ADDRESS_TYPES[decoded.kind](say);
+    summary.textContent = say("{type}, {network}.", t("{type}, {network}."), {
+      type,
+      network: NETWORK_LABELS[decoded.network](say),
+    });
     if (decoded.kind === "unknown") {
-      unknownWarning.textContent = say("Do not send bitcoin to this address. This witness version has no spending rules yet, so anyone can take the coins.");
+      unknownWarning.textContent = say("Do not send bitcoin to this address. This witness version has no spending rules yet, so anyone can take the coins.", t("Do not send bitcoin to this address. This witness version has no spending rules yet, so anyone can take the coins."));
       result.setAttribute("data-state", "unknown");
       return;
     }
     // The app's trusted QR helper is the sole source of HTML in this view.
     qr.innerHTML = String(qrButtonHtml(value) ?? "");
-    caption.textContent = say("QR of the address above. Compare the characters before you use it.");
-    note.textContent = say("This address has not been compared with any key or wallet.");
+    caption.textContent = say("QR of the address above. Compare the characters before you use it.", t("QR of the address above. Compare the characters before you use it."));
+    note.textContent = say("This address has not been compared with any key or wallet.", t("This address has not been compared with any key or wallet."));
     result.setAttribute("data-state", "valid");
   };
   const clear = () => {
@@ -165,13 +176,20 @@ export function mountAddressCheck(host, { translate = (s) => s, qrButtonHtml = (
     render();
   };
   const retranslate = () => {
-    labelText.textContent = say("Address");
-    clearButton.textContent = say("Clear");
+    labelText.textContent = say("Address", t("Address"));
+    clearButton.textContent = say("Clear", t("Clear"));
     render();
   };
 
   input.addEventListener("input", render);
-  clearButton.addEventListener("click", clear);
+  clearButton.addEventListener("click", () => {
+    clear();
+    try {
+      onClear();
+    } catch {
+      // A scan-panel failure must not interrupt clearing the public address.
+    }
+  });
   retranslate();
   return { clear, retranslate };
 }

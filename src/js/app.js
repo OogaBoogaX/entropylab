@@ -7235,6 +7235,7 @@ function hodlBindAddressCheck() {
       let host = document.getElementById("address-check-host");
       if (!host || hodlAddressCheck) return;
       hodlAddressCheck = module.mountAddressCheck(host, {
+      onClear: () => hodlResetTextScans("address-check"),
         translate: hodlTText,
         qrButtonHtml: (address) => hodlAddressQrButton(address, hodlTText("Address QR")),
       });

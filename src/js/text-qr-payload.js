@@ -178,10 +178,23 @@ export function classifyAddressText(raw) {
   const bech32 = /^(?:bc|tb|bcrt)1[02-9ac-hj-np-z]+$/.test(lower);
   if (bech32) {
     if (candidate !== lower && candidate !== candidate.toUpperCase()) return refuse("wrong-kind");
-  } else if (!/^[1-9A-HJ-NP-Za-km-z]+$/.test(candidate)) {
-    return refuse("wrong-kind");
+  } else {
+    if (!/^[1-9A-HJ-NP-Za-km-z]+$/.test(candidate)) return refuse("wrong-kind");
+    let decoded = null;
+    let address = false;
+    try {
+      decoded = base58checkDecode(candidate);
+      address = decoded.length === 21 && (
+        decoded[0] === 0x00 || decoded[0] === 0x05 || decoded[0] === 0x6f || decoded[0] === 0xc4
+      );
+    } catch {
+      address = false;
+    } finally {
+      try { decoded?.fill?.(0); } catch {}
+    }
+    if (!address) return refuse("wrong-kind");
   }
-  // The address view owns URI removal, checksum decoding and validity.
+  // The address view still decodes and validates the accepted result.
   return { status: "ok", text };
 }
 

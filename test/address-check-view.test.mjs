@@ -13,11 +13,12 @@ const NOT_COMPARED = "This address has not been compared with any key or wallet.
 const INVALID = "This is not a valid Bitcoin address.";
 const UNKNOWN_WARNING = "Do not send bitcoin to this address. This witness version has no spending rules yet, so anyone can take the coins.";
 
-function setup() {
+function setup(onClear) {
   const doc = new MiniDocument();
   doc.body.innerHTML = `<div id="address-check-host"></div>`;
   const view = mountAddressCheck(doc.getElementById("address-check-host"), {
     doc,
+    onClear,
     qrButtonHtml: (address) => `<button type="button" data-test-address-qr="${address}">QR</button>`,
   });
   const input = doc.getElementById("address-check-input");
@@ -56,6 +57,22 @@ test("BIP test vectors identify testnet P2WPKH, mainnet P2TR and mainnet P2PKH",
   }
 });
 
+test("uppercase BIP173 and BIP350 SegWit vectors decode with a QR", () => {
+  const { doc, enter } = setup();
+  const cases = [
+    // BIP173 all-uppercase P2WPKH vector.
+    ["BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4", "Native SegWit (P2WPKH), mainnet."],
+    // The BIP350 P2TR vector in all-uppercase Bech32m.
+    ["BC1P0XLXVLHEMJA6C4DQV22UAPCTQUPFHLXM9H8Z3K2E72Q4K9HCZ7VQZK5JJ0", "Taproot (P2TR), mainnet."],
+  ];
+  for (const [address, expected] of cases) {
+    enter(address);
+    assert.equal(doc.getElementById("address-check-summary").textContent, expected);
+    assert.equal(doc.getElementById("address-check-result").getAttribute("data-state"), "valid");
+    assert.equal(doc.querySelector("[data-test-address-qr]")?.getAttribute("data-test-address-qr"), address);
+  }
+});
+
 test("regtest P2WPKH is identified with a QR", () => {
   const { doc, enter } = setup();
   // The BIP173 P2WPKH witness program with the BIP173 regtest HRP.
@@ -86,18 +103,13 @@ test("BIP350 witness v2 shows a warning and no QR", () => {
   assert.equal(doc.querySelector("[data-test-address-qr]")?.getAttribute("data-test-address-qr"), P2WPKH);
 });
 
-test("witness v1 with a 2-byte program is not Taproot and has no QR", () => {
+test("witness v1 with a 2-byte program is invalid and has no QR", () => {
   const { doc, enter } = setup();
   enter("bc1pfeessrawgf");
   const state = doc.getElementById("address-check-result").getAttribute("data-state");
-  assert.ok(state === "invalid" || state === "unknown", `unexpected data-state: ${state}`);
+  assert.equal(state, "invalid");
   const summary = doc.getElementById("address-check-summary").textContent;
-  assert.doesNotMatch(summary, /Taproot/);
-  if (state === "unknown") {
-    assert.equal(doc.getElementById("address-check-unknown-warning").textContent, UNKNOWN_WARNING);
-  } else {
-    assert.equal(summary, INVALID);
-  }
+  assert.equal(summary, INVALID);
   assert.equal(doc.querySelector("[data-test-address-qr]"), null);
   assert.equal(doc.getElementById("address-check-qr").children.length, 0);
 });
@@ -149,12 +161,47 @@ test("hodlBindAddressCheck binds text scans after mounting the scan host", () =>
   const bind = match[0].indexOf("hodlBindTextScans()");
   assert.ok(mount !== -1, "the address-check panel is mounted");
   assert.ok(bind > mount, "text scans are bound after the panel and its scan host are mounted");
+  assert.match(match[0], /onClear: \(\) => hodlResetTextScans\("address-check"\)/);
 });
 
 test("the view source contains no comparison or verification claims outside comments", () => {
   const source = readFileSync(new URL("../src/js/address-check-view.js", import.meta.url), "utf8");
   const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
   assert.doesNotMatch(code, /match|verified/i);
+});
+
+test("the Clear button calls onClear once, but clear() does not", () => {
+  let calls = 0;
+  const { doc, view, input, enter } = setup(() => {
+    calls += 1;
+  });
+  enter(P2WPKH);
+  const clearButton = doc.getElementById("address-check-clear");
+  clearButton.dispatchEvent({ type: "click", target: clearButton });
+  assert.equal(calls, 1);
+  assert.equal(input.value, "");
+
+  enter(P2WPKH);
+  view.clear();
+  assert.equal(calls, 1);
+  assert.equal(input.value, "");
+});
+
+test("a throwing onClear does not interrupt the Clear button", () => {
+  let calls = 0;
+  const { doc, input, enter } = setup(() => {
+    calls += 1;
+    throw new Error("scan reset failed");
+  });
+  enter(P2WPKH);
+  const clearButton = doc.getElementById("address-check-clear");
+  assert.doesNotThrow(() => {
+    clearButton.dispatchEvent({ type: "click", target: clearButton });
+  });
+  assert.equal(calls, 1);
+  assert.equal(input.value, "");
+  assert.equal(doc.getElementById("address-check-result").textContent, "");
+  assert.equal(doc.getElementById("address-check-result").getAttribute("data-state"), "empty");
 });
 
 test("clear() empties the input and every part of the result", () => {
