@@ -3103,5 +3103,12 @@
   "Hide card": "b42716e6d86c23dd8e62210dc6da355f686849eefe24a2c0b7dfb3732ac26e83",
   "Card position (1 to {count})": "66eac3d0cadec51fcdd11234a1af5c02288761de0f6462a3d50aff0aada76f4c",
   "Card {i}: {card}": "d8267c67e9e35d9de976628fcf8e941f9da4e040dbde1dda8057e0de653541ba",
-  "This card was already dealt from this deck. It was not added. Check the card in your hand.": "5c579b42bc6ce4ca4acefd039f43f6fa29ca87b353971018552bbddfc7c86ba9"
+  "This card was already dealt from this deck. It was not added. Check the card in your hand.": "5c579b42bc6ce4ca4acefd039f43f6fa29ca87b353971018552bbddfc7c86ba9",
+  "A": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+  "J": "6da43b944e494e885e69af021f93c6d9331c78aa228084711429160a5bbd15b5",
+  "Q": "4ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260",
+  "K": "86be9a55762d316a3026c2836d044f5fc76e34da10e1b45feee5f18be7edb177",
+  "Jack": "b5fd03dd91df1cfbd2f19c115d24d58bbda01a23fb01924bb78b2cc14f7ff1cb",
+  "Queen": "153f6e435589b1c8e8d9d55a901ea79d7d9810208107516b1993cc1b01a57b84",
+  "King": "13166b63aaa73022433839e2a56117c9d04bc638877b53f945c06c4f665e159d"
 }

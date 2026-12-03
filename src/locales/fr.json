@@ -3103,5 +3103,12 @@
   "Hide card": "Masquer la carte",
   "Card position (1 to {count})": "Position de la carte (1 à {count})",
   "Card {i}: {card}": "Carte {i} : {card}",
-  "This card was already dealt from this deck. It was not added. Check the card in your hand.": "Cette carte a déjà été distribuée de ce paquet. Elle n'a pas été ajoutée. Vérifiez la carte dans votre main."
+  "This card was already dealt from this deck. It was not added. Check the card in your hand.": "Cette carte a déjà été distribuée de ce paquet. Elle n'a pas été ajoutée. Vérifiez la carte dans votre main.",
+  "A": "A",
+  "J": "J",
+  "Q": "Q",
+  "K": "K",
+  "Jack": "Valet",
+  "Queen": "Dame",
+  "King": "Roi"
 }
