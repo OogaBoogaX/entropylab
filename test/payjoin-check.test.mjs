@@ -1135,6 +1135,78 @@ test("a non-witness UTXO for another txid is refused (K3)", () => {
   assert.notEqual(result.status, "ok");
 });
 
+// --- Round 10 fixes (#1596) -------------------------------------------------
+
+const ecdsaSignature71 = () =>
+  Uint8Array.of(
+    0x30, 0x44,
+    0x02, 0x20, ...Array(32).fill(0x01),
+    0x02, 0x20, ...Array(32).fill(0x02),
+    0x01,
+  );
+
+test("a legacy P2SH 2-of-2 sender gets a two-vbyte re-sign allowance", () => {
+  const signature = ecdsaSignature71();
+  const redeemScript = Uint8Array.of(
+    0x52, 0x21, ...Array(33).fill(0x02),
+    0x21, ...Array(33).fill(0x03),
+    0x52, 0xae,
+  );
+  // OP_0, two signature pushes and the redeem-script push: 217 bytes.
+  const scriptSig = Uint8Array.of(
+    0x00,
+    0x47, ...signature,
+    0x47, ...signature,
+    0x47, ...redeemScript,
+  );
+  const prev = prevTx(30_000, p2shSpk(RECEIVER_SPK));
+  const orig = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[witnessUtxo(95_890, p2shSpk(SENDER_SPK)), finalScriptSig(scriptSig)]],
+    [[], []],
+  ));
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txinRaw(prev.txid, 0)], [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[], [pair(Uint8Array.of(0x00), prev.bytes), finalScriptSig(scriptSig)]],
+    [[], []],
+  ));
+  // Proposal base = 4 + 1 + 2*(32+4+1+217+4) + 1 + 2*31 + 4 = 588 vB.
+  // Both fees are 5890 sats. A one-vbyte allowance gives exactly 10 sat/vB
+  // and passes; two growing scriptSig signatures require 590 vB, below 10.
+  const result = checkPayjoinProposal(orig, prop, {
+    paymentScript: hex(spk(PAYMENT)),
+    maxAdditionalFeeContribution: 1000,
+    minFeeRate: 10,
+  });
+  assert.deepEqual(result.problems, [{ code: "below_min_fee_rate" }]);
+});
+
+test("a P2WPKH sender keeps the one-vbyte re-sign allowance", () => {
+  const signature = ecdsaSignature71();
+  const witness = Uint8Array.of(
+    0x02,
+    0x47, ...signature,
+    0x21, ...Array(33).fill(0x03),
+  );
+  const prev = prevTx(30_000, spk(RECEIVER_SPK));
+  const orig = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[witnessUtxo(100_000, spk(SENDER_SPK)), finalWitness(witness)]],
+    [[], []],
+  ));
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txinRaw(prev.txid, 0)], [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))]),
+    [[], [pair(Uint8Array.of(0x00), prev.bytes), finalWitness(witness)]],
+    [[], []],
+  ));
+  // Each witness is 107 bytes. Proposal base = 154, total = 370 and weight =
+  // 832, so it is 208 vB. The existing allowance gives 209 vB; the 11000-sat
+  // fee passes 52.5 sat/vB at 209 vB but would fail with an extra vbyte.
+  const result = checkPayjoinProposal(orig, prop, options({ minFeeRate: 52.5 }));
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.problems, []);
+});
+
 // --- Source check -----------------------------------------------------------
 
 test("payjoin-check.js has no randomness, network or DOM", () => {

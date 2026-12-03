@@ -376,8 +376,14 @@ export function mountPayjoinCheck(host, {
       allowOutputSubstitution: allowSubstitution,
     };
     if (feeOutputText !== "") {
+      const outputs = originalDoc?.tx?.outputs;
+      if (
+        !Array.isArray(outputs) ||
+        outputs.some((output) => typeof output?.scriptPubKey !== "string")
+      ) {
+        return showError(ticket, INVALID_PSBT);
+      }
       const feeOutputIndex = /^\d+$/.test(feeOutputText) ? Number(feeOutputText) : Number.NaN;
-      const outputs = originalDoc.tx.outputs;
       if (
         !Number.isInteger(feeOutputIndex) ||
         feeOutputIndex > 9_007_199_254_740_991 ||

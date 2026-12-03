@@ -320,6 +320,27 @@ export function checkPayjoinProposal() {
   assert.ok(context.field("pjcheck-error").textContent.includes("Nothing was checked"));
 });
 
+test("an unreadable original document with a fee output is refused without a rejection", async (t) => {
+  for (const inspected of [
+    `{}`,
+    `{ tx: { outputs: [{ scriptPubKey: "00" }, { scriptPubKey: 1 }] } }`,
+  ]) {
+    const linked = await linkView(t, `
+export const psbtWasmReady = Promise.resolve();
+export function psbtInspectDoc() {
+  return ${inspected};
+}
+`);
+    const context = setup({ mount: linked.mount });
+    fill(context);
+    await assert.doesNotReject(() => run(context));
+    assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "error", inspected);
+    const error = context.field("pjcheck-error");
+    assert.ok(error, inspected);
+    assert.ok(error.textContent.includes("Nothing was checked"), inspected);
+  }
+});
+
 test("an address for another network is refused and regtest accepts bcrt1", async () => {
   for (const [network, paymentAddress] of [
     ["mainnet", TESTNET_PAYMENT_ADDRESS],

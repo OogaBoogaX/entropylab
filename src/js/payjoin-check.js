@@ -126,6 +126,66 @@ const finalsOf = (map) => {
   return scriptSig || witnessStack ? { scriptSig, witnessStack } : null;
 };
 
+// Count DER-looking ECDSA pushes, including their sighash byte. A malformed
+// script or witness serialization returns null so the caller keeps its old
+// fallback instead of guessing an allowance.
+const signatureCount = (hex, witness) => {
+  const length = hexBytes(hex);
+  if (length === null) return null;
+  const bytes = new Uint8Array(length);
+  for (let i = 0; i < length; i++) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  let offset = 0;
+  const take = (size) => {
+    if (!Number.isSafeInteger(size) || size < 0 || offset + size > length) return null;
+    const value = bytes.slice(offset, offset + size);
+    offset += size;
+    return value;
+  };
+  const byte = () => {
+    const value = take(1);
+    return value === null ? null : value[0];
+  };
+  const littleEndian = (data) => {
+    let value = 0;
+    for (let i = data.length - 1; i >= 0; i--) value = value * 256 + data[i];
+    return Number.isSafeInteger(value) ? value : null;
+  };
+  const compactSize = () => {
+    const first = byte();
+    if (first === null || first < 0xfd) return first;
+    const data = take(first === 0xfd ? 2 : first === 0xfe ? 4 : 8);
+    return data === null ? null : littleEndian(data);
+  };
+  const isSignature = (item) => item.length >= 9 && item.length <= 73 && item[0] === 0x30;
+  let count = 0;
+  const readItem = (size) => {
+    const item = take(size);
+    if (item !== null && isSignature(item)) count++;
+    return item;
+  };
+  if (witness) {
+    const items = compactSize();
+    if (items === null) return null;
+    for (let i = 0; i < items; i++) {
+      const size = compactSize();
+      if (size === null || readItem(size) === null) return null;
+    }
+  } else {
+    while (offset < length) {
+      const opcode = byte();
+      if (opcode === null) return null;
+      let size = opcode;
+      if (opcode === 0x4c) size = byte();
+      else if (opcode === 0x4d || opcode === 0x4e) {
+        const data = take(opcode === 0x4d ? 2 : 4);
+        size = data === null ? null : littleEndian(data);
+      } else if (opcode > 0x4b) return null;
+      if (size === null || readItem(size) === null) return null;
+    }
+  }
+  return offset === length ? count : null;
+};
+
 const txVsize = (txInputs, txOutputs, finalsFor) => {
   let base = 4 + varintLen(txInputs.length);
   let witness = 0;
@@ -470,16 +530,25 @@ const check = (original, proposal, options) => {
     };
     const size = txVsize(proposal.tx.inputs, proposal.tx.outputs, finalsFor);
     if (size === null) return null;
-    // A re-signed ECDSA signature can be longer than the original's: one byte
-    // in a witness, two in a P2PKH scriptSig (4 weight units per byte). An
-    // unknown type gets the larger allowance.
+    // Each re-signed ECDSA signature can grow by one byte: a scriptSig byte
+    // is one vB and a witness byte a quarter vB (BIP-141 weight units). Keep
+    // the old per-type minimum and round once after summing all sender inputs.
+    // Fixed-size Taproot signatures keep the old allowance.
     let allowance = 0;
     for (const i of senderInputs) {
       const originalMap = original.inputs[originalIndex.get(outpointKey(proposal.tx.inputs[i]))];
-      const spend = spendType(inputUtxo(originalMap).script, finalsOf(originalMap));
-      allowance += spend === "p2pkh" || spend === null ? 2 : 1;
+      const finals = finalsOf(originalMap);
+      const spend = spendType(inputUtxo(originalMap).script, finals);
+      const fallback = spend === "p2pkh" || spend === null ? 2 : 1;
+      let counted = null;
+      if (spend !== "p2tr" && finals !== null) {
+        const scriptSig = finals.scriptSig ? signatureCount(finals.scriptSig.value, false) : 0;
+        const witness = finals.witnessStack ? signatureCount(finals.witnessStack.value, true) : 0;
+        if (scriptSig !== null && witness !== null) counted = scriptSig + witness / 4;
+      }
+      allowance += counted === null ? fallback : Math.max(fallback, counted);
     }
-    return size + allowance;
+    return size + Math.ceil(allowance);
   })();
   const type = senderType(original);
   const inputVsize = type ? INPUT_VSIZE[type] : null;
