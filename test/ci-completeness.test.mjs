@@ -21,7 +21,7 @@ const pkg = JSON.parse(read("package.json"));
 const workflow = read(".github/workflows/ci-cd.yml");
 
 // Suites that launch a real browser have their own CI job and script: the
-// test-browser job prepares the runner for headless Chromium (sandbox opt-out,
+// test-browser-engine job prepares the runner for headless Chromium (sandbox opt-out,
 // the runner's broken Edge removed) and the dependency-free test:ci gate does
 // neither. Every other suite must ride the test:ci gate.
 const BROWSER_SUITES = Object.freeze(["test/browser.test.mjs", "test/residue-browser.test.mjs"]);
@@ -51,9 +51,19 @@ function ciCoverageProblems(testCiScript, testBrowserScript, workflowText, files
     if (!suitesIn(testBrowserScript).includes(suite)) problems.push(`the test:browser script must run ${suite}`);
   }
   if (browserSuites.length) {
-    const job = workflowText.match(/^  test-browser:\n(?:.|\n)*?(?=^  [a-z-]+:|\Z)/m)?.[0] ?? "";
-    if (!job) problems.push("the test-browser CI job is missing");
-    else if (!/npm run test:browser/.test(job)) problems.push("the test-browser CI job does not run the browser suites");
+    const job = workflowText.match(/^  test-browser-engine:\n(?:.|\n)*?(?=^  [a-z-]+:|\Z)/m)?.[0] ?? "";
+    if (!job) problems.push("the test-browser-engine CI job is missing");
+    else {
+      if (!/npm run test:browser/.test(job)) problems.push("the test-browser-engine CI job does not run the browser suites");
+      if (!/engine:\s*\[firefox,\s*chrome\]/.test(job)) problems.push("the test-browser-engine CI job must list both firefox and chrome in its engine matrix");
+      if (!/BROWSER_TEST_ENGINES:\s*\$\{\{\s*matrix\.engine\s*\}\}/.test(job)) problems.push("the test-browser-engine CI job must set BROWSER_TEST_ENGINES from matrix.engine");
+    }
+    const aggregate = workflowText.match(/^  test-browser:\n(?:.|\n)*?(?=^  [a-z-]+:|\Z)/m)?.[0] ?? "";
+    if (!aggregate) problems.push("the test-browser CI job is missing");
+    else {
+      if (!/needs:\s*\[test-browser-engine,\s*setup\]/.test(aggregate)) problems.push("the test-browser CI job must need test-browser-engine and setup");
+      if (!/run:\s*test\s+"\$\{\{\s*needs\.test-browser-engine\.result\s*\}\}"\s*=\s*"success"/.test(aggregate)) problems.push("the test-browser CI job must require needs.test-browser-engine.result to be success");
+    }
   }
   const gate = workflowText.match(/^  test-ci:\n(?:.|\n)*?(?=^  [a-z-]+:|\Z)/m)?.[0] ?? "";
   if (!gate) problems.push("the test-ci CI job is missing");
@@ -113,10 +123,28 @@ test("the CI completeness guard detects its own failure modes", () => {
     );
   }
   const noBrowser = workflow.replace("npm run test:browser", "npm run test:network");
-  assert.notEqual(noBrowser, workflow, "fixture: the test-browser job must run the browser suites");
+  assert.notEqual(noBrowser, workflow, "fixture: the test-browser-engine job must run the browser suites");
   assert.ok(
-    ciCoverageProblems(script, browserScript, noBrowser, filesOnDisk).some((problem) => problem.includes("test-browser")),
-    "a test-browser job that stops running the browser suites must be detected",
+    ciCoverageProblems(script, browserScript, noBrowser, filesOnDisk).some((problem) => problem.includes("test-browser-engine")),
+    "a test-browser-engine job that stops running the browser suites must be detected",
+  );
+  const noEngineSelection = workflow.replace("          BROWSER_TEST_ENGINES: ${{ matrix.engine }}\n", "");
+  assert.notEqual(noEngineSelection, workflow, "fixture: the engine job must select the matrix engine");
+  assert.ok(
+    ciCoverageProblems(script, browserScript, noEngineSelection, filesOnDisk).some((problem) => problem.includes("BROWSER_TEST_ENGINES")),
+    "deleting the engine selection must be detected",
+  );
+  const noAggregateResult = workflow.replace('        run: test "${{ needs.test-browser-engine.result }}" = "success"\n', "");
+  assert.notEqual(noAggregateResult, workflow, "fixture: the aggregate must inspect the engine result");
+  assert.ok(
+    ciCoverageProblems(script, browserScript, noAggregateResult, filesOnDisk).some((problem) => problem.includes("needs.test-browser-engine.result")),
+    "deleting the aggregate result comparison must be detected",
+  );
+  const noAggregateNeeds = workflow.replace(/^    needs: \[test-browser-engine(?:, setup)?\]\n/m, "");
+  assert.notEqual(noAggregateNeeds, workflow, "fixture: the aggregate must declare its needs");
+  assert.ok(
+    ciCoverageProblems(script, browserScript, noAggregateNeeds, filesOnDisk).some((problem) => problem.includes("must need test-browser-engine and setup")),
+    "deleting the aggregate needs line must be detected",
   );
   const noGate = workflow.replace("npm run test:ci", "npm run test:network");
   assert.notEqual(noGate, workflow, "fixture: the test-ci job must run test:ci");

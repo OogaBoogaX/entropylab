@@ -8,13 +8,37 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as audit from "../scripts/residue-audit.mjs";
 
+// Match browser.test.mjs: an explicit selection is a requirement, not a
+// hint. This suite drives Chromium, so a selection without Chromium belongs
+// to the other CI leg; with no selection, retain the local auto-detection.
+const selectedEngineIds = process.env.BROWSER_TEST_ENGINES === undefined
+  ? null
+  : new Set(process.env.BROWSER_TEST_ENGINES.split(",").map(id => id.trim()));
+if (selectedEngineIds) {
+  const known = new Set(["firefox", "chrome", "edge"]);
+  if ([...selectedEngineIds].some(id => !known.has(id))) {
+    throw new Error(`BROWSER_TEST_ENGINES must be a comma-separated list of: ${[...known].join(", ")}`);
+  }
+}
+
 // Contract: trusted native beforeinput must reach the passphrase vault and
 // derive the independently pinned wallet; a blocked edit must fail closed.
 test("residue driver uses native input and rejects missed input or copy", { timeout: 180000 }, async t => {
+  const selectedBrowser = selectedEngineIds
+    ? ["chrome", "edge"].find(id => selectedEngineIds.has(id))
+    : null;
+  if (selectedEngineIds && !selectedBrowser) {
+    t.skip("runs in the other CI leg");
+    return;
+  }
   let engine;
-  try { engine = audit.resolveBrowser({ browser: "chrome", browserExplicit: false }); }
-  catch (error) {
-    if (!/no browser found/.test(error.message)) throw error;
+  try {
+    engine = audit.resolveBrowser({
+      browser: selectedBrowser ?? "chrome",
+      browserExplicit: selectedEngineIds !== null,
+    });
+  } catch (error) {
+    if (selectedEngineIds || !/no browser found/.test(error.message)) throw error;
     t.skip("Chrome/Chromium or Edge is required for the live residue input checks");
     return;
   }
