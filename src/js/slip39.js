@@ -602,22 +602,23 @@ export function slip39SharesFromDice(text, { bytes = 16, threshold, count, passp
   const pool = sha256(dice.digits);
   dice.all.fill(0);
   const masterSecret = pool.slice(0, bytes);
-  const passphraseDigest = sha256(passphrase);
-  const info = boundInfo(DICE_INFO, bytes, threshold, count, passphraseDigest);
-  passphraseDigest.fill(0);
-  const randomBytes = hkdfSource(pool, info, () => 2 + splitDraws(threshold, bytes));
+  // The master secret leaves only in a result; every other way out wipes it.
+  let kept = false, info = null, randomBytes = null;
   try {
+    const passphraseDigest = sha256(passphrase);
+    info = boundInfo(DICE_INFO, bytes, threshold, count, passphraseDigest);
+    passphraseDigest.fill(0);
+    randomBytes = hkdfSource(pool, info, () => 2 + splitDraws(threshold, bytes));
     const result = splitSlip39(masterSecret, { groups: [[threshold, count]], passphrase, iterationExponent: 1, extendable: false, randomBytes });
-    if (!result.ok) {
-      masterSecret.fill(0);
-      return result;
-    }
+    if (!result.ok) return result;
     if (randomBytes.used() !== 2 + splitDraws(threshold, bytes)) throw new Error("The split drew an unexpected number of bytes.");
+    kept = true;
     return { ok: true, masterSecret, identifier: result.identifier, shares: result.groups[0], rolls: dice.rolls };
   } finally {
+    if (!kept) masterSecret.fill(0);
     pool.fill(0);
-    info.fill(0);
-    randomBytes.wipe();
+    info?.fill(0);
+    randomBytes?.wipe();
   }
 }
 
@@ -850,6 +851,19 @@ export function testSlip39Randomness(sharesA, sharesB) {
 }
 
 // Zeroes what a result or a share holds.
+// One share as a 32-byte digest of every field it carries, so a share typed
+// back can be matched against a set just made without keeping its words.
+export function slip39ShareDigest({ identifier, extendable, iterationExponent, groupIndex, groupThreshold, groupCount, memberIndex, memberThreshold, value }) {
+  const all = new Uint8Array(9 + value.length);
+  all.set([identifier >>> 8, identifier & 0xff, extendable ? 1 : 0, iterationExponent, groupIndex, groupThreshold, groupCount, memberIndex, memberThreshold]);
+  all.set(value, 9);
+  try {
+    return sha256(all);
+  } finally {
+    all.fill(0);
+  }
+}
+
 export function wipeSlip39(result) {
   if (!result) return;
   result.masterSecret?.fill(0);

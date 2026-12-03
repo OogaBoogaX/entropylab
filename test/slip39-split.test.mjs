@@ -365,3 +365,28 @@ test("a byte source that fails part way: every draw already taken is zeroed", ()
   for (const copy of copies) assert.ok(copy.every((byte) => byte === 0), "a taken draw left in memory");
 });
 
+
+test("Make: when the split throws, the master secret is wiped", () => {
+  // A passphrase whose check throws inside the split. The module's copy of
+  // the master secret is caught as it is sliced from the roll digest.
+  const entry = fixture.dice.find((set) => set.name === "dice 2-of-3, 128-bit");
+  const slices = [];
+  const slice = Uint8Array.prototype.slice;
+  Uint8Array.prototype.slice = function (...args) {
+    const out = slice.apply(this, args);
+    slices.push({ out, was: hex(out) });
+    return out;
+  };
+  const passphrase = new Uint8Array(0);
+  passphrase.every = () => {
+    throw new Error("split failed");
+  };
+  try {
+    assert.throws(() => slip39SharesFromDice(entry.rolls, { bytes: 16, threshold: 2, count: 3, passphrase }), /split failed/);
+  } finally {
+    Uint8Array.prototype.slice = slice;
+  }
+  const secrets = slices.filter((caught) => caught.was === entry.masterSecret);
+  assert.equal(secrets.length, 1, "the master secret is sliced once");
+  assert.ok(secrets[0].out.every((byte) => byte === 0), "the master secret was left in memory");
+});
