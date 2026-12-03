@@ -7207,24 +7207,6 @@ function hodlBindSlip39Check() {
     }).catch(() => {});
   }
 }
-// Read a Payjoin URI (Transactions tab) is preview-only the same way: release
-// builds fold the flag, so the module is never imported and there is no host.
-var hodlPayjoinUri = null;
-function hodlBindPayjoinUri() {
-  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
-    import("./payjoin-uri-view.js").then((module) => {
-      let host = document.getElementById("payjoin-uri-host");
-      if (!host || hodlPayjoinUri) return;
-      hodlPayjoinUri = module.mountPayjoinUri(host, {
-        translate: hodlTText,
-        fieldHtml: (label, value) => hodlPublicFieldHtml(label, value),
-        onClear: () => hodlResetTextScans("payjoin-card"),
-      });
-      // The view's scan host exists only after this dynamic mount.
-      hodlBindTextScans();
-    }).catch(() => {});
-  }
-}
 // Check a SeedQR copy (Verify tab) is preview-only the same way: release
 // builds fold the flag, so the module is never imported and there is no host.
 var hodlSeedQrCheck = null, hodlSeedQrModule = null;
@@ -20827,22 +20809,20 @@ function hodlSyncPsbtTool() {
       button.tabIndex = active ? 0 : -1;
     });
   }
-  for (let [tool, intro, card] of [["inspector", "psbt-tool-intro", "psbt-card"], ["editor", "psbted-tool-intro", "psbted-card"], ["nonce", "nonce-tool-intro", "nonce-card"], ["payjoin", "payjoin-tool-intro", "payjoin-card"]]) {
-    let shown = visible && hodlPsbtTool === tool, introNode = document.getElementById(intro), cardNode = document.getElementById(card);
-    if (!introNode || !cardNode) continue;
+  for (let [tool, intro, card] of [["inspector", "psbt-tool-intro", "psbt-card"], ["editor", "psbted-tool-intro", "psbted-card"], ["nonce", "nonce-tool-intro", "nonce-card"]]) {
+    let shown = visible && hodlPsbtTool === tool, introNode = document.getElementById(intro);
     introNode.classList.toggle("active", shown);
     introNode.setAttribute("aria-hidden", String(!shown));
-    cardNode.hidden = !shown;
+    document.getElementById(card).hidden = !shown;
   }
   if (visible) hodlSyncPsbtControls();
 }
 function hodlShowPsbtTool(id, focus = false) {
-  let next = id === "editor" || id === "nonce" || id === "payjoin" ? id : "inspector", changed = next !== hodlPsbtTool;
+  let next = id === "editor" || id === "nonce" ? id : "inspector", changed = next !== hodlPsbtTool;
   // Switching tools hides the card an open scan panel sits in: close it
   // first, so its camera stops (Kimi, GLM, MiniMax on #1358).
   if (changed && typeof hodlResetPsbtScans === "function") hodlResetPsbtScans();
   if (changed && typeof hodlResetTextScans === "function") hodlResetTextScans("psbt-card");
-  if (changed && typeof hodlResetTextScans === "function") hodlResetTextScans("payjoin-card");
   hodlPsbtTool = next;
   hodlSyncPsbtTool();
   if (changed) hodlJournalLog("tool-tab", hodlPsbtTool, "psbt");
@@ -24945,7 +24925,6 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlPsbtScanModule?.retireQrDecoders(); } catch {}
       try { hodlTextScanModule?.retireQrDecoders(); } catch {}
       try { hodlSlip39Check?.clear(); } catch {}
-      try { hodlPayjoinUri?.clear(); } catch {}
       try { hodlSeedQrCheck?.clear(); } catch {}
       // The form outlives the wipe: give it a fresh, closed panel.
       try { hodlBindKeyScan(); } catch {}
@@ -25055,8 +25034,6 @@ function hodlApplyLocale() {
   });
   // Check a SLIP-39 backup relabels in place: re-mounting would drop the shares.
   try { hodlSlip39Check?.retranslate(); } catch {}
-  // Read a Payjoin URI relabels in place: re-mounting would drop the URI.
-  try { hodlPayjoinUri?.retranslate(); } catch {}
   // Check a SeedQR copy relabels in place: re-mounting would drop the copy.
   try { hodlSeedQrCheck?.retranslate(); } catch {}
   try { hodlDestroyTextScans(); } catch {}
@@ -25072,7 +25049,6 @@ async function hodlBoot() {
   hodlInitWorkspace();
   initOtsVerifier(document);
   hodlBindSlip39Check();
-  hodlBindPayjoinUri();
   hodlBindSeedQrCheck();
   hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames, imageActions: PREVIEW });
   hodlLowEntropyConfirm = initLowEntropyConfirm();
