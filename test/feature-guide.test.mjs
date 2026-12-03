@@ -575,7 +575,7 @@ const expectedStationTabs = [
   ["sp", ["silent", "bip47"]],
   ["vanity", ["vanity"]],
   ["journal", [null, null, null, null]],
-  ["verify", ["ots", "slip39", "seedqr", null]],
+  ["verify", ["ots", "slip39", "seedqr"]],
 ];
 
 test("the station table drives every Basics tab and multi-station line", async () => {
