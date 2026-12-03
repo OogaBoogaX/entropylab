@@ -55,7 +55,7 @@ function ciCoverageProblems(testCiScript, testBrowserScript, workflowText, files
     if (!job) problems.push("the test-browser-engine CI job is missing");
     else {
       if (!/npm run test:browser/.test(job)) problems.push("the test-browser-engine CI job does not run the browser suites");
-      if (!/engine:\s*\[firefox,\s*chrome\]/.test(job)) problems.push("the test-browser-engine CI job must list both firefox and chrome in its engine matrix");
+      if (!/engine:\s*\[firefox,\s*chrome,\s*edge\]\s*\n\s*exclude:\s*\[\{\s*os:\s*ubuntu-latest,\s*engine:\s*edge\s*\}\]/.test(job)) problems.push("the test-browser-engine CI job must list exactly firefox, chrome and edge in its engine matrix and exclude only edge on ubuntu-latest");
       if (!/BROWSER_TEST_ENGINES:\s*\$\{\{\s*matrix\.engine\s*\}\}/.test(job)) problems.push("the test-browser-engine CI job must set BROWSER_TEST_ENGINES from matrix.engine");
     }
     const aggregate = workflowText.match(/^  test-browser:\n(?:.|\n)*?(?=^  [a-z-]+:|\Z)/m)?.[0] ?? "";
@@ -127,6 +127,18 @@ test("the CI completeness guard detects its own failure modes", () => {
   assert.ok(
     ciCoverageProblems(script, browserScript, noBrowser, filesOnDisk).some((problem) => problem.includes("test-browser-engine")),
     "a test-browser-engine job that stops running the browser suites must be detected",
+  );
+  const noEdge = workflow.replace("engine: [firefox, chrome, edge]", "engine: [firefox, chrome]");
+  assert.notEqual(noEdge, workflow, "fixture: the engine matrix must include edge");
+  assert.ok(
+    ciCoverageProblems(script, browserScript, noEdge, filesOnDisk).some((problem) => problem.includes("exactly firefox, chrome and edge")),
+    "dropping edge from the engine matrix must be detected",
+  );
+  const noEdgeExclude = workflow.replace("        exclude: [{ os: ubuntu-latest, engine: edge }]\n", "");
+  assert.notEqual(noEdgeExclude, workflow, "fixture: the engine matrix must exclude edge on Ubuntu");
+  assert.ok(
+    ciCoverageProblems(script, browserScript, noEdgeExclude, filesOnDisk).some((problem) => problem.includes("exclude only edge on ubuntu-latest")),
+    "dropping the Ubuntu edge exclusion must be detected",
   );
   const noEngineSelection = workflow.replace("          BROWSER_TEST_ENGINES: ${{ matrix.engine }}\n", "");
   assert.notEqual(noEngineSelection, workflow, "fixture: the engine job must select the matrix engine");

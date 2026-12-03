@@ -302,7 +302,8 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.setup.outputs.os-matrix) }}
-        engine: [firefox, chrome]
+        engine: [firefox, chrome, edge]
+        exclude: [{ os: ubuntu-latest, engine: edge }]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
