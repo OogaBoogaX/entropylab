@@ -759,6 +759,7 @@ export function compareRecoveryArtifacts(artifacts, opts) {
     for (const node of privateNodes) node.wipePrivateData();
     if (mnemonicSeedBytes) mnemonicSeedBytes.fill(0);
     result.descriptorBranch = descriptorBranch;
+    result.descriptorUsed = descriptorClaims !== null;
     return withChecksum(result, checksumStatus);
   };
   // A supplied artifact that could not be checked is never a pass.

@@ -341,6 +341,39 @@ test("descriptorBranch reports the parsed key path, or null without a parsed des
   ).descriptorBranch, null);
 });
 
+test("descriptorUsed is true only when the descriptor parsed and derived", () => {
+  const opts = { network: "mainnet", receiveIndex: 0 };
+  assert.equal(compareRecoveryArtifacts(
+    { mnemonic: BIP84_MNEMONIC, descriptor: BIP84_DESC },
+    opts,
+  ).descriptorUsed, true);
+  assert.equal(compareRecoveryArtifacts(
+    { mnemonic: BIP84_MNEMONIC, slip132: BIP84_ZPUB },
+    opts,
+  ).descriptorUsed, false);
+
+  const badChecksum = BIP84_DESC.slice(0, BIP84_DESC.lastIndexOf("#")) + "#deadbeef";
+  assert.equal(compareRecoveryArtifacts(
+    { mnemonic: BIP84_MNEMONIC, descriptor: badChecksum },
+    opts,
+  ).descriptorUsed, false);
+
+  // A 0x04 public-key prefix leaves valid base58check and a parseable
+  // descriptor, but the compressed-key derivation cannot succeed.
+  const keyBytes = base58checkDecode(BIP84_XPUB);
+  keyBytes[45] = 0x04;
+  const underivableXpub = base58checkEncode(keyBytes);
+  keyBytes.fill(0);
+  const underivable = compareRecoveryArtifacts(
+    { slip132: BIP84_ZPUB, descriptor: `wpkh(${underivableXpub}/1/*)` },
+    opts,
+  );
+  assert.equal(underivable.descriptorBranch, 1);
+  assert.ok(underivable.steps.some((step) => step.name === "Support" && step.ok === false
+    && step.detail.includes("does not derive")));
+  assert.equal(underivable.descriptorUsed, false);
+});
+
 test("descriptor key path /0/5/* → inconsistent at Support", () => {
   const bad = desc(`wpkh([${BIP84_FPR}/84'/0'/0']${BIP84_XPUB}/0/5/*)`);
   const out = compareRecoveryArtifacts(

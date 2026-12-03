@@ -172,14 +172,18 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       return;
     }
 
-    const stepLabel = (name) => outcome.unsupported === false && outcome.descriptorBranch === 1 && name === "Receive address"
+    const stepLabel = (name) => outcome.descriptorUsed === true && outcome.descriptorBranch === 1 && name === "Receive address"
       ? "Change address" : name;
     const supportFailed = outcome.mismatchAt === "Support"
       || outcome.steps.some((step) => step.name === "Support" && step.ok === false);
     const firstFailedComparison = outcome.steps.find((step) => step.name !== "Support" && step.ok === false);
+    const failedSteps = outcome.steps.filter((step) => step.ok === false);
     const refused = supportFailed && !firstFailedComparison;
-    const verdict = refused ? "insufficient"
+    let verdict = refused ? "insufficient"
       : supportFailed && firstFailedComparison ? "inconsistent" : outcome.verdict;
+    const notFound = verdict === "inconsistent" && failedSteps.length === 1
+      && failedSteps[0].name === "Receive address" && outcome.descriptorUsed !== true;
+    if (notFound) verdict = "not-found";
     result.setAttribute("data-state", verdict);
     const tone = verdict === "consistent" ? "edge-note is-public"
       : verdict === "inconsistent" ? "edge-note is-private" : "edge-note is-muted";
@@ -188,6 +192,9 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       appendText(note, "p", say("Match. These records describe the same wallet."));
       const items = outcome.items.map((item) => say(RECORD_KINDS[item])).join(", ");
       appendText(note, "p", say("Compared: {items}.", { items }));
+    } else if (verdict === "not-found") {
+      appendText(note, "p", say("Not found. The address is not among the first 20 receive and 20 change addresses."));
+      appendText(note, "p", say("This does not show the address is not yours. It may be at a higher index, in another account, behind another passphrase, or in another wallet."));
     } else if (verdict === "inconsistent") {
       appendText(note, "p", say("Mismatch. These records do not describe the same wallet."));
       const failedStep = supportFailed
@@ -218,12 +225,12 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       }
       note.append(list);
     }
-    if (verdict === "inconsistent" && outcome.phraseGiven) {
+    if ((verdict === "inconsistent" || verdict === "not-found") && outcome.phraseGiven) {
       appendText(note, "p", say("A wrong passphrase gives a different wallet. Check it first."));
     }
     result.append(note);
     const notChecked = verdict === "insufficient";
-    if (!notChecked && outcome.unsupported === false && outcome.addressGiven && outcome.descriptorGiven && Number.isFinite(outcome.receiveIndex)
+    if (!notChecked && outcome.descriptorUsed === true && outcome.addressGiven && outcome.descriptorGiven && Number.isFinite(outcome.receiveIndex)
       && outcome.steps.some((step) => step.name === "Receive address" && (step.ok === true || step.ok === false))) {
       const change = outcome.descriptorBranch === 1;
       const scopeText = change ? "Address compared at change index {n} only."
@@ -349,6 +356,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       addressGiven: addressValue !== "",
       descriptorGiven: descriptorValue !== "",
       addressScanMatched,
+      descriptorUsed: valid && compared.descriptorUsed === true,
       descriptorBranch: valid && (compared.descriptorBranch === 0 || compared.descriptorBranch === 1)
         ? compared.descriptorBranch : null,
       receiveIndex,

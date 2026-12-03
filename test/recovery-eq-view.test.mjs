@@ -7,6 +7,9 @@ import { readFileSync } from "node:fs";
 import { MiniDocument } from "./mini-dom.mjs";
 import { compareRecoveryArtifacts } from "../src/js/recovery-equivalence.js";
 import { base58checkDecode, base58checkEncode } from "../src/js/base58.js";
+import { HDKey } from "../src/js/hdkey.js";
+import { mnemonicToSeedSync } from "../src/js/bip39.js";
+import { addressFor } from "../src/js/addresses.js";
 import { mountRecoveryEq } from "../src/js/recovery-eq-view.js";
 
 const BIP84_MNEMONIC = "abandon ".repeat(11) + "about";
@@ -24,6 +27,14 @@ const BIP32_XPUB =
   "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
 // BIP-39's 256-bit zero-entropy vector is public test data too.
 const BIP39_24_MNEMONIC = "abandon ".repeat(23) + "art";
+// The BIP-84 wallet's receive address at index 25 is derived with the
+// repo's already-pinned HD/address primitives, not the code under test.
+const BIP84_ADDR25 = addressFor(
+  "p2wpkh",
+  HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC))
+    .derive("m/84'/0'/0'/0/25").publicKey,
+  "mainnet",
+);
 const PRIVATE_REFUSAL =
   "This holds a private key or seed. This field takes public records only. The field was cleared.";
 
@@ -107,19 +118,49 @@ test("BIP-84 phrase + zpub + first receive address renders a match and its steps
   assert.ok(text.endsWith("A match does not prove the backup is complete or that coins are there."));
 });
 
-test("a wrong address renders a mismatch at Receive address and the passphrase hint", () => {
+test("an address outside the 20-address scan renders Not found with its limits", () => {
   const panel = mountPanel();
-  fill(panel, { ...consistentRecords(), "recovery-eq-address": OTHER_ADDRESS });
+  fill(panel, { ...consistentRecords(), "recovery-eq-address": BIP84_ADDR25 });
   compare(panel);
   const result = panel.byId("recovery-eq-result");
   const text = result.textContent;
-  assert.equal(result.getAttribute("data-state"), "inconsistent");
-  assert.ok(text.includes("Mismatch. These records do not describe the same wallet."));
-  assert.ok(text.includes("First failed step: Receive address."));
-  assert.ok(stepItem(panel, "Receive address"));
+  assert.equal(result.getAttribute("data-state"), "not-found");
+  const note = findByData(result, "data-recovery-eq-verdict", "not-found");
+  assert.ok(note);
+  assert.ok(note.textContent.includes("Not found. The address is not among the first 20 receive and 20 change addresses."));
+  assert.ok(note.textContent.includes("This does not show the address is not yours. It may be at a higher index, in another account, behind another passphrase, or in another wallet."));
+  assert.ok(!text.includes("Mismatch."));
+  assert.ok(!text.includes("First failed step"));
+  assert.equal(stepItem(panel, "Receive address").textContent, "Receive address: Mismatch");
+  assert.ok(text.includes("A wrong passphrase gives a different wallet. Check it first."));
   assert.equal(scopeLine(panel, "receive-index"), null);
   assert.equal(scopeLine(panel, "first-20"), null);
-  assert.ok(text.includes("A wrong passphrase gives a different wallet. Check it first."));
+});
+
+test("another failed comparison step keeps a scan miss as Mismatch", () => {
+  let moduleOutcome = null;
+  const panel = mountPanel({
+    compare: (artifacts, options) => {
+      moduleOutcome = compareRecoveryArtifacts(artifacts, options);
+      return moduleOutcome;
+    },
+  });
+  fill(panel, {
+    "recovery-eq-phrase": BIP39_24_MNEMONIC,
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": BIP84_ADDR25,
+  });
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  const text = result.textContent;
+  assert.equal(result.getAttribute("data-state"), "inconsistent");
+  assert.ok(findByData(result, "data-recovery-eq-verdict", "inconsistent"));
+  assert.ok(text.includes("Mismatch. These records do not describe the same wallet."));
+  assert.ok(text.includes("First failed step: Account key."));
+  assert.ok(!text.includes("Not found."));
+  assert.equal(stepItem(panel, "Receive address").textContent, "Receive address: Mismatch");
+  assert.equal(moduleOutcome.descriptorUsed, false);
 });
 
 test("one address is refused before any module verdict is rendered", () => {
@@ -611,7 +652,7 @@ test("a descriptor match at index 3 renders only its index line", () => {
   const panel = mountPanel({
     compare: (_artifacts, options) => {
       seenIndex = options.receiveIndex;
-      return { verdict: "consistent", steps: [{ name: "Receive address", ok: true }] };
+      return { verdict: "consistent", descriptorUsed: true, steps: [{ name: "Receive address", ok: true }] };
     },
   });
   fill(panel, {
@@ -632,6 +673,7 @@ test("a descriptor address mismatch at index 3 still renders its index line", ()
     compare: () => ({
       verdict: "inconsistent",
       mismatchAt: "Receive address",
+      descriptorUsed: true,
       steps: [{ name: "Receive address", ok: false }],
     }),
   });
@@ -817,6 +859,42 @@ test("a tr() descriptor with a 64-hex x-only key is not refused or cleared", () 
   assert.equal(panel.byId("recovery-eq-descriptor").value, descriptor);
 });
 
+test("an unrelated refused key does not hide a used change descriptor", () => {
+  const panel = mountPanel({
+    compare: () => ({
+      verdict: "inconsistent",
+      mismatchAt: "Support",
+      descriptorUsed: true,
+      descriptorBranch: 1,
+      steps: [
+        { name: "Support", ok: false },
+        { name: "Receive address", ok: false },
+      ],
+    }),
+  });
+  fill(panel, {
+    "recovery-eq-extended": "not-an-xpub",
+    "recovery-eq-descriptor": `wpkh(${BIP84_ZPUB}/1/*)`,
+    "recovery-eq-address": OTHER_ADDRESS,
+  });
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  const text = result.textContent;
+  assert.equal(result.getAttribute("data-state"), "inconsistent");
+  assert.ok(text.includes("Mismatch. These records do not describe the same wallet."));
+  assert.ok(!text.includes("Not found."));
+  const step = stepItem(panel, "Receive address");
+  assert.ok(step);
+  assert.equal(step.textContent, "Change address: Mismatch");
+  assert.equal(step.getAttribute("data-recovery-eq-branch"), "change");
+  assert.ok(text.includes("First failed step: Change address."));
+  const scope = scopeLine(panel, "change-index");
+  assert.ok(scope);
+  assert.equal(scope.textContent, "Address compared at change index 0 only.");
+  assert.equal(scopeLine(panel, "receive-index"), null);
+});
+
 test("a usable change-branch mismatch uses the change label in both places", () => {
   const translate = (text) => text === "Change address" ? "translated change label" : text;
   const changeLabel = translate("Change address");
@@ -825,6 +903,7 @@ test("a usable change-branch mismatch uses the change label in both places", () 
     compare: () => ({
       verdict: "inconsistent",
       mismatchAt: "Receive address",
+      descriptorUsed: true,
       descriptorBranch: 1,
       steps: [{ name: "Receive address", ok: false }],
     }),
@@ -906,6 +985,7 @@ test("descriptorBranch 1 renders the change step and change-index scope", () => 
   const panel = mountPanel({
     compare: () => ({
       verdict: "consistent",
+      descriptorUsed: true,
       descriptorBranch: 1,
       steps: [{ name: "Receive address", ok: true }],
     }),
@@ -933,6 +1013,7 @@ test("only an exact descriptorBranch 1 changes the receive rendering", () => {
     const panel = mountPanel({
       compare: () => ({
         verdict: "consistent",
+        descriptorUsed: true,
         descriptorBranch,
         steps: [{ name: "Receive address", ok: true }],
       }),
