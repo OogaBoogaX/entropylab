@@ -1719,7 +1719,8 @@ function hodlMatchHdAddressBeyond(address, account, start) {
     node?.wipePrivateData();
     return {
       state: "miss",
-      searchedTo: start
+      searchedTo: start,
+      searched: false
     };
   }
   node = node || hodlHDKey.fromExtendedKey(extendedKey);
@@ -1758,7 +1759,8 @@ function hodlMatchMsigAddressBeyond(address, start) {
   let nodes = hodlWalletResult?.nodes;
   if (!nodes?.length) return {
     state: "miss",
-    searchedTo: start
+    searchedTo: start,
+    searched: false
   };
   let bip45 = hodlWalletResult.script === "p2sh" && hodlWalletResult.scriptStandard === "bip45";
   let searchEnd = Math.min(hodlMaxAddressIndex + 1, start + hodlAddressSearchLimit);
@@ -1796,13 +1798,18 @@ function hodlBindAddressMatch() {
     let button = hodlAddressQrButton(address, hodlTText("Address QR"));
     qr.innerHTML = `${button}${button ? ` <span class="address-match-qr-caption">${hodlT("QR of the address above. Compare the characters before you use it.")}</span>` : ""}`;
   };
-  let renderPreviewLines = (lines, className, searchFurther = null) => {
-    let html = lines.map(line => escapeHtml(line)).join("<br>");
+  let renderPreviewLines = (lines, className, searchFurther = null, focusTarget = null) => {
+    let html = lines.map(line => `<span data-address-match-line="${line.kind}">${escapeHtml(line.text)}</span>`).join("<br>");
     if (searchFurther) html += `<br><button type="button" class="btn secondary" id="address-match-search-further">${hodlT("Search further")}</button><br>${hodlT("Each search checks the next 1000 indexes.")}`;
     status.className = className;
     status.innerHTML = html;
     let button = searchFurther ? status.querySelector("#address-match-search-further") : null;
     if (button) button.onclick = searchFurther;
+    if (focusTarget === "button" && button) button.focus();
+    if (focusTarget === "status") {
+      status.tabIndex = -1;
+      status.focus();
+    }
   };
   let previewNetworkObject = value => {
     if (value && typeof value === "object" && "bech32" in value) return value;
@@ -1857,34 +1864,37 @@ function hodlBindAddressMatch() {
   };
   let previewTypeLine = type => hodlTText("{type}, {network}.", { type, network: hodlTText(previewNetworkName()) });
   let showPreviewNoAccount = type => {
-    renderPreviewLines([hodlTText("This is a {type} address. This wallet has no {type} account loaded. Nothing was searched, so this address may still belong to this wallet.", { type })], "hint bad");
+    renderPreviewLines([{ kind: "no-account", text: hodlTText("This is a {type} address. This wallet has no {type} account loaded. Nothing was searched, so this address may still belong to this wallet.", { type }) }], "hint bad");
   };
-  let showPreviewMatch = (hit, type, account) => {
+  let showPreviewMatch = (hit, type, account, focusTarget = null) => {
     let msig = hodlWalletResult?.kind === "msig",
       activeName = msig ? hodlMsigs[hodlActiveMsig]?.name : hodlKeys[hodlActiveKey]?.name,
       name = activeName || hodlTText("Unnamed key"),
       fingerprint = msig ? null : (account?.masterFingerprint || hodlWalletResult?.masterFingerprint),
-      path = hodlDisplayDerivationPath(hit.path),
+      originKnown = msig ? Boolean(hodlWalletResult?.accountPath) : account?.originKnown === true,
+      fullPath = hodlDisplayDerivationPath(hit.path),
+      path = originKnown ? fullPath : fullPath.split("/").slice(-2).join("/"),
       match = fingerprint ? hodlTText("Match: {name} [{fingerprint}], {type}, {path}.", { name, fingerprint, type, path }) : hodlTText("Match: {name}, {type}, {path}.", { name, type, path }),
-      lines = [previewTypeLine(type), match];
-    if (hit.chain === "change") lines.push(hodlTText("This is a change address. Wallets do not normally give these out for payments."));
-    if (!(msig ? hodlWalletResult?.accountPath : account?.accountPath)) lines.push(hodlTText("Path under the loaded account key: {path}. The full path is not known.", { path }));
-    renderPreviewLines(lines, "hint ok");
+      lines = [{ kind: "type", text: previewTypeLine(type) }, { kind: "match", text: match }];
+    if (hit.chain === "change") lines.push({ kind: "change", text: hodlTText("This is a change address. Wallets do not normally give these out for payments.") });
+    if (!originKnown) lines.push({ kind: "relative-path", text: hodlTText("Path under the loaded account key: {path}. The full path is not known.", { path }) });
+    renderPreviewLines(lines, "hint ok", null, focusTarget);
   };
-  let renderPreviewMiss = (type, branches, firstShown, searchedTo, searchFurther) => {
+  let renderPreviewMiss = (type, branches, firstShown, searchedTo, searchFurther, focusTarget = null) => {
     let roles = new Set(branches.map(branch => branch.role)),
       from = Number.isFinite(firstShown) ? firstShown : 0,
       to = searchedTo ?? from,
       range;
-    if (roles.has("receive") && roles.has("change")) range = hodlTText("{type}, receive and change, indexes {from}–{to}.", { type, from, to });
-    else if (roles.has("change")) range = hodlTText("{type}, change, indexes {from}–{to}.", { type, from, to });
-    else range = hodlTText("{type}, receive, indexes {from}–{to}.", { type, from, to });
+    if (roles.size === 2 && roles.has("receive") && roles.has("change")) range = hodlTText("{type}, receive and change, indexes {from}–{to}.", { type, from, to });
+    else if (roles.size === 1 && roles.has("change")) range = hodlTText("{type}, change, indexes {from}–{to}.", { type, from, to });
+    else if (roles.size === 1 && roles.has("receive")) range = hodlTText("{type}, receive, indexes {from}–{to}.", { type, from, to });
+    else range = `No match in ${hodlAddressBranchSummary(branches.map((branch) => branch.branch)).toLowerCase()} indices ${from}\u2013${to} of this derivation.`;
     renderPreviewLines([
-      previewTypeLine(type),
-      hodlTText("No match in the address ranges checked."),
-      range,
-      hodlTText("This does not show the address is not yours. It may be at a higher index, in another account, behind another passphrase, or in another wallet.")
-    ], "hint bad", searchFurther);
+      { kind: "type", text: previewTypeLine(type) },
+      { kind: "none", text: hodlTText("No match in the address ranges checked.") },
+      { kind: "range", text: range },
+      { kind: "caveat", text: hodlTText("This does not show the address is not yours. It may be at a higher index, in another account, behind another passphrase, or in another wallet.") }
+    ], "hint bad", searchFurther, focusTarget);
   };
   let runPreviewBeyond = (address, account, start, fallback) => {
     try {
@@ -1906,13 +1916,13 @@ function hodlBindAddressMatch() {
       let checked = decodePreviewAddress(address);
       if (checked.mismatch) {
         clearQr();
-        renderPreviewLines([hodlTText("This is a {network} address. This wallet is on {other}. Nothing was searched.", { network: hodlTText(checked.mismatch), other: hodlTText(previewNetworkName()) })], "hint bad");
+        renderPreviewLines([{ kind: "network", text: hodlTText("This is a {network} address. This wallet is on {other}. Nothing was searched.", { network: hodlTText(checked.mismatch), other: hodlTText(previewNetworkName()) }) }], "hint bad");
         return;
       }
       let type = previewType(checked.decoded);
       if (!checked.decoded || !type) {
         clearQr();
-        renderPreviewLines([hodlTText("This is not a valid Bitcoin address.")], "hint bad");
+        renderPreviewLines([{ kind: "invalid", text: hodlTText("This is not a valid Bitcoin address.") }], "hint bad");
         return;
       }
       showQr(address);
@@ -1930,24 +1940,27 @@ function hodlBindAddressMatch() {
         }
       }
       let rows = hodlAddressCheckRows(account);
-      let firstShown = rows.branches.reduce((min, branch) => Math.min(min, branch.rows[0]?.index ?? Infinity), Infinity),
+      let windows = rows.branches.map(branch => ({ first: branch.rows[0]?.index, last: branch.rows.at(-1)?.index })),
+        equalWindows = windows.every(window => window.first === windows[0]?.first && window.last === windows[0]?.last),
+        firstShown = rows.branches.reduce((min, branch) => Math.min(min, branch.rows[0]?.index ?? Infinity), Infinity),
         lastShown = rows.branches.reduce((max, branch) => Math.max(max, branch.rows.at(-1)?.index ?? -1), -1),
-        nextIndex = lastShown + 1,
+        nextIndex = equalWindows ? lastShown + 1 : (Number.isFinite(firstShown) ? firstShown : 0),
+        initialSearchedTo = equalWindows ? lastShown : nextIndex - 1,
         result = hodlMatchAddressBranches(address, rows.branches);
       if (result.state === "match") {
         showPreviewMatch(result, type, account);
         return;
       }
-      let beyond = runPreviewBeyond(address, account, nextIndex, lastShown);
+      let beyond = runPreviewBeyond(address, account, nextIndex, initialSearchedTo);
       if (beyond.state === "match") {
         showPreviewMatch(beyond, type, account);
         return;
       }
-      let searchedTo = lastShown,
+      let searchedTo = initialSearchedTo,
         canSearchFurther = false;
       let recordBeyondMiss = (miss, start) => {
         let end = miss?.searchedTo;
-        if (!Number.isSafeInteger(end) || end <= start) {
+        if (miss?.searched === false || !Number.isSafeInteger(end) || end < start) {
           canSearchFurther = false;
           return;
         }
@@ -1955,21 +1968,21 @@ function hodlBindAddressMatch() {
         canSearchFurther = searchedTo < hodlMaxAddressIndex;
       };
       recordBeyondMiss(beyond, nextIndex);
-      let renderMiss = () => {
+      let renderMiss = (focusTarget = null) => {
         let searchFurther = null;
         if (canSearchFurther) {
           let start = searchedTo + 1;
           searchFurther = () => {
             let further = runPreviewBeyond(address, account, start, searchedTo);
             if (further.state === "match") {
-              showPreviewMatch(further, type, account);
+              showPreviewMatch(further, type, account, "status");
               return;
             }
             recordBeyondMiss(further, start);
-            renderMiss();
+            renderMiss(canSearchFurther ? "button" : "status");
           };
         }
-        renderPreviewMiss(type, rows.branches, firstShown, searchedTo, searchFurther);
+        renderPreviewMiss(type, rows.branches, firstShown, searchedTo, searchFurther, focusTarget);
       };
       renderMiss();
       return;
