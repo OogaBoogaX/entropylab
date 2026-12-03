@@ -3111,5 +3111,10 @@
   "Card position (1 to {count})": "Kartenposition (1 bis {count})",
   "Card {i}: {card}": "Karte {i}: {card}",
   "This card was already dealt from this deck. It was not added. Check the card in your hand.": "Diese Karte wurde bereits aus diesem Stapel gezogen. Sie wurde nicht hinzugefügt. Überprüfen Sie die Karte in Ihrer Hand.",
-  "Ace": "Ass"
+  "Ace": "Ass",
+  "Scan bitcoin: URI QR": "Bitcoin: URI QR scannen",
+  "This QR is not a bitcoin: URI. Nothing was loaded.": "Diese QR ist keine bitcoin: URI. Nichts wurde geladen.",
+  "Read a Payjoin request": "Payjoin-Anfrage lesen",
+  "Paste or scan a bitcoin: URI with a Payjoin part to see what it points to before a wallet uses it. This page only reads the text. It never contacts the directory or the receiver.": "Fügen Sie eine bitcoin: URI mit einem Payjoin-Teil ein oder scannen Sie sie, um zu sehen, worauf sie verweist, bevor eine Wallet sie verwendet. Diese Seite liest nur den Text. Sie kontaktiert niemals das Verzeichnis oder den Empfänger.",
+  "Payjoin URI": "Payjoin URI"
 }
