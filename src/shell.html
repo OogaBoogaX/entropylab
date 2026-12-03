@@ -344,12 +344,13 @@ words, pick one of the checksum words.</span></span>
       <!-- preview -->
       <div class="tool-intro edge-note is-info" id="seedtools-tool-intro" hidden>
         <h2>Seed tools</h2>
-        <p class="muted tool-intro-note">Derive a BIP-85 child seed, or restore or split a seed with Seed XOR. Makes no new entropy. Nothing leaves this page.</p>
+        <p class="muted tool-intro-note">Derive a BIP-85 child seed, work with Codex32 shares (complete a checksum, recover the secret, or derive another share), or restore or split a seed with Seed XOR. Nothing leaves this page.</p>
       </div>
       <div class="key-manager no-print" id="seedtools-manager" hidden>
         <div class="key-tab-strip">
           <div class="key-tabs" id="seedtools-tool-tabs" role="tablist" aria-label="Seed tools stations">
             <button class="tab key-tab active" id="seedtools-bip85-tab" type="button" role="tab" aria-selected="true" aria-controls="bip85-card" data-seedtools-tool="bip85"><span class="key-tab-label">BIP-85 child seeds</span></button>
+            <button class="tab key-tab" id="seedtools-codex32-tab" type="button" role="tab" aria-selected="false" aria-controls="codex32-card" data-seedtools-tool="codex32"><span class="key-tab-label">Codex32 shares</span></button>
             <button class="tab key-tab" id="seedtools-seedxor-tab" type="button" role="tab" aria-selected="false" aria-controls="seedxor-card" data-seedtools-tool="seedxor"><span class="key-tab-label">Seed XOR</span></button>
           </div>
         </div>
@@ -1084,15 +1085,27 @@ words, pick one of the checksum words.</span></span>
         <div id="ln-out" aria-live="polite"></div>
         <p class="muted">Seeds and derived keys remain in this page only and are never stored or sent. Memory clearing is best-effort because browsers may retain internal copies; close the page before reconnecting the computer.</p>
       </div>
+    <!-- preview -->
     <div class="tool-intro edge-note is-info" id="codex32-tool-intro" hidden>
-        <h2>Codex32 MS1</h2>
-        <p class="muted tool-intro-note">BIP-93 master-seed strings only. You supply the shares. Checksum, recover, and derive are deterministic. This does not generate a wallet or split a seed. Nothing leaves this page.</p>
+      <h2>Codex32 shares</h2>
+      <p class="muted tool-intro-note">Works with BIP-93 Codex32 strings that start with MS1. Every result is calculated from what you type. This tool uses no randomness and cannot split a new seed.</p>
+    </div>
+    <section class="card no-print tool-card" id="codex32-card" role="tabpanel" hidden>
+      <p class="edge-note is-private preview-station-note">Preview only: not approved for real use. Use a test seed, and do not fund anything made here.</p>
+      <p class="edge-note is-private">Shares are private. Anyone with enough shares to meet the threshold can rebuild the secret.</p>
+      <p class="edge-note is-private" id="codex32-checksum-note">This does not find typing mistakes. A wrong character still gets a valid checksum, and that share then recovers a wrong secret. Compare every character with your source.</p>
+      <p class="edge-note is-muted">MS1 only. CW1 and CX1 strings are not supported.</p>
+      <p class="label" id="codex32-mode-label">Action</p>
+      <div class="row segmented-control is-wide is-half" id="codex32-modes" role="group" aria-labelledby="codex32-mode-label">
+        <button type="button" class="tab active" id="codex32-mode-checksum" data-codex32-mode="checksum" aria-pressed="true" aria-controls="codex32-size-field">Complete checksum</button>
+        <button type="button" class="tab" id="codex32-mode-recover" data-codex32-mode="recover" aria-pressed="false">Recover secret</button>
+        <button type="button" class="tab" id="codex32-mode-derive" data-codex32-mode="derive" aria-pressed="false" aria-controls="codex32-index-field">Derive share</button>
       </div>
-      <section class="card no-print tool-card" id="codex32-card" role="tabpanel" hidden>
-        <label class="field">MS1 strings
-          <textarea id="codex32-shares" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="One MS1 string per line" aria-describedby="codex32-shares-help"></textarea>
-          <span class="field-note" id="codex32-shares-help">Calculate Checksum takes one header and payload, without a checksum. Choose its expected seed size below; the input length cannot establish whether a checksum is missing. Recover and Derive take exactly the threshold number of valid MS1 strings. Other prefixes are rejected. Only 16-, 32-, and 64-byte seeds (128, 256, and 512 bits) are supported. A complete supported string with a failed checksum is rejected; characters are never substituted to repair it.</span>
-        </label>
+      <label class="field"><span id="codex32-shares-label">Header and payload</span>
+        <textarea id="codex32-shares" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="One MS1 string per line" aria-describedby="codex32-shares-help"></textarea>
+        <span class="field-note" id="codex32-shares-help">Complete checksum takes one header and payload, without a checksum. Choose its expected seed size below; the input length cannot establish whether a checksum is missing. Recover secret and Derive share take exactly the threshold number of valid MS1 strings. Other prefixes are rejected. Only 16-, 32-, and 64-byte seeds (128, 256, and 512 bits) are supported. A complete supported string with a failed checksum is rejected; characters are never substituted to repair it.</span>
+      </label>
+      <div id="codex32-size-field">
         <label class="field">Expected seed size for checksum completion
           <select id="codex32-size" aria-describedby="codex32-size-help">
             <option value="" selected>Choose the expected seed size</option>
@@ -1102,27 +1115,29 @@ words, pick one of the checksum words.</span></span>
           </select>
           <span class="field-note" id="codex32-size-help">Use the size recorded with your source material. Do not infer it from this string or guess: a mistyped 24-byte complete string has the same length as a 32-byte header and payload. This choice is not used for recovery or share derivation.</span>
         </label>
+      </div>
+      <div id="codex32-index-field" hidden>
         <label class="field">New share index
           <input id="codex32-index" spellcheck="false" autocomplete="off" autocapitalize="off" maxlength="1" aria-describedby="codex32-index-help">
           <span class="field-note" id="codex32-index-help">One bech32 character, used only by Derive share. Not used for checksum or recovery. Index s is refused: deriving to it would reveal the secret.</span>
         </label>
-        <div class="row tool-actions">
-          <button class="btn primary" id="codex32-checksum" type="button">Calculate Checksum</button>
-          <button class="btn secondary" id="codex32-recover" type="button">Recover secret</button>
-          <button class="btn secondary" id="codex32-derive" type="button">Derive share</button>
-          <button class="btn red" id="codex32-clear" type="button">Clear</button>
+      </div>
+      <div class="row tool-actions">
+        <button class="btn primary" id="codex32-run" type="button">Complete checksum</button>
+        <button class="btn red" id="codex32-clear" type="button">Clear</button>
+      </div>
+      <p class="err" id="codex32-error" role="alert"></p>
+      <div id="codex32-result" hidden>
+        <label class="choice"><input type="checkbox" id="codex32-reveal" data-private-reveal aria-controls="codex32-readout">
+          <span class="private-heading">Reveal private result</span>
+        </label>
+        <div class="private-field is-revealed" id="codex32-readout" data-private-field hidden>
+          <p class="label copy-field-label">Codex32 result<span id="codex32-copy"></span></p>
+          <pre class="mono" id="codex32-out" data-i18n-skip translate="no"></pre>
         </div>
-        <p class="err" id="codex32-error" role="alert"></p>
-        <div id="codex32-result" hidden>
-          <label class="choice"><input type="checkbox" id="codex32-reveal" data-private-reveal aria-controls="codex32-readout">
-            <span class="private-heading">Reveal private result</span>
-          </label>
-          <div class="private-field is-revealed" id="codex32-readout" data-private-field hidden>
-            <p class="label copy-field-label">Codex32 result<span id="codex32-copy"></span></p>
-            <pre class="mono" id="codex32-out" data-i18n-skip translate="no"></pre>
-          </div>
-        </div>
-      </section>
+      </div>
+    </section>
+    <!-- /preview -->
     <!-- preview -->
     <div class="tool-intro edge-note is-info" id="seedxor-tool-intro" hidden>
       <h2>Restore or split a seed with Seed XOR</h2>
