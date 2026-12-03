@@ -35,6 +35,9 @@ const BIP84_ADDR25 = addressFor(
     .derive("m/84'/0'/0'/0/25").publicKey,
   "mainnet",
 );
+// The same account as a Core xpub, for a descriptor the real module can use.
+const BIP84_XPUB = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC))
+  .derive("m/84'/0'/0'").neutered().publicExtendedKey;
 const PRIVATE_REFUSAL =
   "This holds a private key or seed. This field takes public records only. The field was cleared.";
 
@@ -161,6 +164,43 @@ test("another failed comparison step keeps a scan miss as Mismatch", () => {
   assert.ok(!text.includes("Not found."));
   assert.equal(stepItem(panel, "Receive address").textContent, "Receive address: Mismatch");
   assert.equal(moduleOutcome.descriptorUsed, false);
+});
+
+test("a refused record does not turn a bounded scan miss into Mismatch", () => {
+  const panel = mountPanel();
+  fill(panel, {
+    ...consistentRecords(),
+    "recovery-eq-descriptor": `wpkh(${BIP84_ZPUB}/0/*)#deadbeef`,
+    "recovery-eq-address": BIP84_ADDR25,
+  });
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  const text = result.textContent;
+  assert.equal(result.getAttribute("data-state"), "not-found");
+  const note = findByData(result, "data-recovery-eq-verdict", "not-found");
+  assert.ok(note);
+  assert.ok(note.textContent.includes("Not found. The address is not among the first 20 receive and 20 change addresses."));
+  assert.ok(!text.includes("Mismatch."));
+});
+
+test("a refused record does not hide another wallet's Mismatch", () => {
+  const panel = mountPanel();
+  fill(panel, {
+    "recovery-eq-phrase": BIP39_24_MNEMONIC,
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-descriptor": `wpkh(${BIP84_ZPUB}/0/*)#deadbeef`,
+    "recovery-eq-address": BIP84_ADDR25,
+  });
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  const text = result.textContent;
+  assert.equal(result.getAttribute("data-state"), "inconsistent");
+  assert.ok(findByData(result, "data-recovery-eq-verdict", "inconsistent"));
+  assert.ok(text.includes("Mismatch. These records do not describe the same wallet."));
+  assert.ok(text.includes("First failed step: Account key."));
+  assert.ok(!text.includes("Not found."));
 });
 
 test("one address is refused before any module verdict is rendered", () => {
@@ -635,6 +675,9 @@ test("a Support refusal does not hide a real comparison mismatch", () => {
     ...consistentRecords(),
     // The final word is not in the BIP-39 word list, so Support fails.
     "recovery-eq-phrase": BIP84_MNEMONIC.replace(/about$/, "abou"),
+    // A usable descriptor keeps this an index-0 address comparison, not a
+    // bounded fallback scan miss.
+    "recovery-eq-descriptor": `wpkh(${BIP84_XPUB}/0/*)`,
     "recovery-eq-address": OTHER_ADDRESS,
   });
   compare(panel);
@@ -943,6 +986,9 @@ test("an underivable change-branch descriptor keeps the fallback scan's receive 
     },
   });
   fill(panel, {
+    // Another wallet's phrase adds an Account key mismatch, keeping this
+    // fallback scan a real mismatch while its receive label is checked.
+    "recovery-eq-phrase": BIP39_24_MNEMONIC,
     "recovery-eq-extended": BIP84_ZPUB,
     "recovery-eq-descriptor": `wpkh(${underivableXpub}/1/*)`,
     "recovery-eq-address": OTHER_ADDRESS,
@@ -959,7 +1005,7 @@ test("an underivable change-branch descriptor keeps the fallback scan's receive 
   assert.equal(step.textContent, "Receive address: Mismatch");
   assert.equal(step.getAttribute("data-recovery-eq-branch"), null);
   assert.equal(findByData(result, "data-recovery-eq-branch", "change"), null);
-  assert.ok(result.textContent.includes("First failed step: Receive address."));
+  assert.ok(result.textContent.includes("First failed step: Account key."));
   assert.ok(!result.textContent.includes("Change address"));
 });
 

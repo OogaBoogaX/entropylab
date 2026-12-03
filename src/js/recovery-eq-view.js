@@ -177,7 +177,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const supportFailed = outcome.mismatchAt === "Support"
       || outcome.steps.some((step) => step.name === "Support" && step.ok === false);
     const firstFailedComparison = outcome.steps.find((step) => step.name !== "Support" && step.ok === false);
-    const failedSteps = outcome.steps.filter((step) => step.ok === false);
+    const failedSteps = outcome.steps.filter((step) => step.name !== "Support" && step.ok === false);
     const refused = supportFailed && !firstFailedComparison;
     let verdict = refused ? "insufficient"
       : supportFailed && firstFailedComparison ? "inconsistent" : outcome.verdict;
