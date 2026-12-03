@@ -1,6 +1,7 @@
 // Secure entry 12-02: hashed-card buffer semantics and session cleanup.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { runInNewContext } from "node:vm";
 import { readFileSync as readFileSyncR8 } from "node:fs";
 import testR8 from "node:test";
 
@@ -737,4 +738,100 @@ test("secure card changes refresh the seed-length control", () => {
 
 test("the unused secure-card text entry helper is removed", () => {
   assert.doesNotMatch(app, /hodlSecureCardsEntryFromText/);
+});
+
+const typedCardsInputHandlerSource = () => {
+  const start = app.indexOf('    input.oninput = () => {\n      if (!direct) hodlCardSuit = hodlCardRank = "";');
+  assert.ok(start >= 0, "typed cards input handler");
+  const end = app.indexOf("\n    };", start);
+  assert.ok(end > start, "typed cards input handler end");
+  return app.slice(start, end + "\n    };".length);
+};
+
+const runTypedCardsInput = ({ direct = false, secure = true, hasCards = false } = {}) => {
+  const input = { value: "", oninput: null };
+  const state = { fields: { cards: "As" } };
+  const modeCalls = [];
+  const context = {
+    input,
+    direct,
+    state,
+    hodlCardSuit: "A",
+    hodlCardRank: "S",
+    hodlApplyFilteredInput: () => {},
+    hodlFilterDirectCards: (value) => value,
+    hodlFilterCards: (value) => value,
+    hodlCardColemanSymbols: false,
+    hodlUpdateDirectCards: () => {},
+    hodlUpdateCards: () => {},
+    hodlKeys: [state],
+    hodlActiveKey: 0,
+    hodlSecureCardsActive: () => secure && !direct,
+    hodlSecureCardsHasCards: () => hasCards,
+    hodlSecureKeyOf: () => "1",
+    hodlSetMode: (mode) => modeCalls.push(mode),
+    hodlKeyMode: "cards",
+  };
+  runInNewContext(`${typedCardsInputHandlerSource()}\ninput.oninput();`, context);
+  return { modeCalls, state };
+};
+
+test("emptying typed hashed cards redraws the secure pad only when allowed", () => {
+  const cleared = runTypedCardsInput();
+  assert.deepEqual(cleared.modeCalls, ["cards"]);
+  assert.equal(cleared.state.fields.cards, "");
+
+  for (const options of [{ hasCards: true }, { secure: false }, { direct: true }]) {
+    assert.deepEqual(runTypedCardsInput(options).modeCalls, []);
+  }
+});
+
+test("secure card meta requires a valid transcript for green indicators", async () => {
+  const entry = cardsEntry("hashed", 104);
+  for (let value = 0; value < 52; value += 1) cardsPush(entry, value);
+  cardsPush(entry, 0);
+
+  let words = 12, rows = null;
+  const mod = await loadAppFunctions([
+    "hodlRenderSecureCardsMeta", "hodlSecureCardsTokensOf", "hodlSecureCardsValid",
+    "hodlSecureCardsDeckRule", "hodlSecureCardsBits", "hodlCardNeeded",
+    "hodlCardWithoutReplacementBits",
+  ], {
+    stubs: {
+      ...secureEntryStubs,
+      document: { getElementById: (id) => id === "cards-meta" ? {} : null },
+      hodlSecureCardsEntry: () => entry,
+      hodlSeedConfig: () => ({ words, bits: words === 12 ? 128 : 256 }),
+      hodlSecureCardsRecommendation: () => ({ count: words === 12 ? 25 : 60 }),
+      hodlRenderMeta: (id, rendered) => {
+        assert.equal(id, "cards-meta");
+        rows = rendered;
+      },
+      hodlMetaValue: (text, green) => ({ text, green }),
+      hodlMetaToken: "",
+      hodlTText: (text) => text,
+    },
+  });
+
+  const render = (target) => {
+    words = target;
+    rows = null;
+    mod.hodlRenderSecureCardsMeta();
+    assert.ok(rows);
+    return {
+      valid: mod.hodlSecureCardsValid(entry, target),
+      count: rows[0][1].text,
+      green: [rows[0][1].green, rows[1][1].green],
+    };
+  };
+
+  const twelve = render(12);
+  assert.equal(twelve.valid, false, "a second deck is invalid for 12 words");
+  assert.equal(twelve.count, "53");
+  assert.deepEqual(twelve.green, [false, false]);
+
+  const twentyFour = render(24);
+  assert.equal(twentyFour.valid, true);
+  assert.equal(twentyFour.count, "53");
+  assert.deepEqual(twentyFour.green, [false, false]);
 });

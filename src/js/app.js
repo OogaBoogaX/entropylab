@@ -7395,6 +7395,11 @@ function hodlRenderKeyForm() {
       if (!direct) hodlCardSuit = hodlCardRank = "";
       hodlApplyFilteredInput(input, direct ? hodlFilterDirectCards : (value) => hodlFilterCards(value, hodlCardColemanSymbols));
       direct ? hodlUpdateDirectCards() : hodlUpdateCards();
+      let state = hodlKeys[hodlActiveKey];
+      if (hodlSecureCardsActive() && !input.value.trim() && !hodlSecureCardsHasCards(hodlSecureKeyOf(state))) {
+        if (state) state.fields.cards = "";
+        hodlSetMode(hodlKeyMode);
+      }
     };
     input.onscroll = () => hodlSyncDiceHighlight(input);
     hodlFormEl.querySelectorAll('input[name="card-method"]').forEach((radio) => {
@@ -14633,9 +14638,10 @@ function hodlRenderSecureCardsMeta() {
   let meta = document.getElementById("cards-meta");
   if (!meta) return;
   let count = hodlSecureCardsEntry()?.count ?? 0, config = hodlSeedConfig(), recommended = hodlSecureCardsRecommendation(config.words), missing = Math.max(0, recommended.count - count), metaBitsValue = hodlSecureCardsBits(count, config.words);
+  let valid = hodlSecureCardsValid(hodlSecureCardsEntry(), config.words);
   hodlRenderMeta("cards-meta", [
-    [missing ? hodlTText("{have} of {n} recommended cards", { have: hodlMetaToken, n: recommended.count }) : hodlTText("{have} cards", { have: hodlMetaToken }), hodlMetaValue(String(count), !missing)],
-    [hodlTText("{bits} bits estimated", { bits: hodlMetaToken }), hodlMetaValue(metaBitsValue.toFixed(1), metaBitsValue >= config.bits)],
+    [missing ? hodlTText("{have} of {n} recommended cards", { have: hodlMetaToken, n: recommended.count }) : hodlTText("{have} cards", { have: hodlMetaToken }), hodlMetaValue(String(count), !missing && valid)],
+    [hodlTText("{bits} bits estimated", { bits: hodlMetaToken }), hodlMetaValue(metaBitsValue.toFixed(1), metaBitsValue >= config.bits && valid)],
   ]);
 }
 
