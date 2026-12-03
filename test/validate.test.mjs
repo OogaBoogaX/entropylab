@@ -808,6 +808,16 @@ function wasmArtifactFlowProblems(workflow) {
     if (errorAt < 0 || exitAt <= errorAt) problems.push("WASM equality check must exit 1 after reporting a mismatch");
   }
   for (const name of ["verify", "attest", "artifact", "preview", "reproduce"]) requireNeeds(name, ["build-wasm"]);
+  const verify = workflowJob(workflow, "verify");
+  if (!/^    if: \$\{\{ !cancelled\(\) \}\}$/m.test(verify)) problems.push("verify must run unless cancelled");
+  const requireBuilds = [
+    "      - name: Require the build and the matching WASM rebuild",
+    "        run: |",
+    '          test "${{ needs.build.result }}" = "success"',
+    '          test "${{ needs.build-wasm.result }}" = "success"',
+    "",
+  ].join("\n");
+  if (workflowSteps(verify)[0] !== requireBuilds) problems.push("verify must first require the build and the matching WASM rebuild");
   const build = workflowSteps(buildJob);
   const downloaded = artifactStep(build, "download-artifact", "entropylab-wasm");
   const compiled = build.findIndex(step => /^        run: npm run build$/m.test(step));
@@ -877,6 +887,17 @@ test("the WASM artifact flow guard detects broken handoffs", () => {
   for (const name of ["verify", "attest", "artifact", "preview", "reproduce"]) {
     reject(name, job => job.replace(/build-wasm, |, build-wasm|build-wasm/, ""), `${name} needs build-wasm`);
   }
+  reject("verify", job => job.replace("    if: ${{ !cancelled() }}\n", ""), "verify must run unless cancelled");
+  for (const line of [
+    '          test "${{ needs.build.result }}" = "success"\n',
+    '          test "${{ needs.build-wasm.result }}" = "success"\n',
+  ]) {
+    reject("verify", job => job.replace(line, ""), "verify must first require the build and the matching WASM rebuild");
+  }
+  reject("verify", job => {
+    const step = workflowSteps(job).find(step => step.includes("name: Require the build and the matching WASM rebuild"));
+    return job.replace(step, "");
+  }, "verify must first require the build and the matching WASM rebuild");
   reject("build", job => moveStepBefore(job, "run: npm run build\n", "uses: actions/checkout@"), "build must checkout, then compile");
   reject("build", job => moveStepBefore(job, "          name: entropylab-candidate\n", "run: npm run build\n"), "candidate upload must follow compilation");
   for (const [name, command] of Object.entries(candidateConsumers)) {

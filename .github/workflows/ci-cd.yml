@@ -946,9 +946,14 @@ jobs:
   verify:
     name: Verify · site artifact (snapshot, manifest, assets)
     needs: [build, build-wasm]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Require the build and the matching WASM rebuild
+        run: |
+          test "${{ needs.build.result }}" = "success"
+          test "${{ needs.build-wasm.result }}" = "success"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false

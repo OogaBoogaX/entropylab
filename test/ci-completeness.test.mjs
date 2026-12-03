@@ -125,5 +125,3 @@ test("the CI completeness guard detects its own failure modes", () => {
     "a test-ci job that stops running test:ci must be detected",
   );
 });
-
-
