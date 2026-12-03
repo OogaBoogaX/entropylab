@@ -3111,5 +3111,10 @@
   "Card position (1 to {count})": "66eac3d0cadec51fcdd11234a1af5c02288761de0f6462a3d50aff0aada76f4c",
   "Card {i}: {card}": "d8267c67e9e35d9de976628fcf8e941f9da4e040dbde1dda8057e0de653541ba",
   "This card was already dealt from this deck. It was not added. Check the card in your hand.": "5c579b42bc6ce4ca4acefd039f43f6fa29ca87b353971018552bbddfc7c86ba9",
-  "{n} cards are recommended for a {words}-word seed: about {bits} bits from a well-shuffled deck. Fewer cards make a weaker seed. The count cannot tell you whether your deck was shuffled well.": "dc4e96e0a3ac7f200fdfef8481ead55ac444ccc948f560addde04a68624b4a02"
+  "{n} cards are recommended for a {words}-word seed: about {bits} bits from a well-shuffled deck. Fewer cards make a weaker seed. The count cannot tell you whether your deck was shuffled well.": "dc4e96e0a3ac7f200fdfef8481ead55ac444ccc948f560addde04a68624b4a02",
+  "Scan bitcoin: URI QR": "2f8446424ebc81949bc9bb579bd33c0253c203872d5b4e0b3687eb6ab7530248",
+  "This QR is not a bitcoin: URI. Nothing was loaded.": "4bdb01d9293368c53ad12185c7376e52fc53e3a4878d6a30c917de3a3a6f7967",
+  "Read a Payjoin request": "a063b1425f0c975a7e5abb7a9274a4720caa63c9ae39f9a494c8e9768bdb7b4e",
+  "Paste or scan a bitcoin: URI with a Payjoin part to see what it points to before a wallet uses it. This page only reads the text. It never contacts the directory or the receiver.": "945e0d7538901ba4abe5f3ba8b7f53f5b22cef92ab727bcf2e7eba5ef3870e3f",
+  "Payjoin URI": "cf9987474a9a7174291152eb868db222b97973434746d20ac40298ba0093a8ff"
 }
