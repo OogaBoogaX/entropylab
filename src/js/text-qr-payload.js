@@ -236,7 +236,15 @@ const hasPrivateKeyToken = (text) => {
 export function textHasPrivateMaterial(raw) {
   const text = String(raw ?? "").trim();
   const bitcoinScheme = /^bitcoin:(?:\/\/)?/i;
-  const screen = (value) => hasScannedSecret(value) || hasPrivateKeyToken(value);
+  const isShare = (value) => {
+    const trimmed = value.trim();
+    if (/^ms1[02-9ac-hj-np-z]{45,}$/i.test(trimmed)) return true;
+    const words = trimmed.split(/[\s　]+/u);
+    if (words.length !== 20 && words.length !== 33) return false;
+    for (const word of words) if (!/^\p{L}+$/u.test(word)) return false;
+    return true;
+  };
+  const screen = (value) => hasScannedSecret(value) || hasPrivateKeyToken(value) || isShare(value);
   const screenForms = (value) => {
     if (screen(value) || screen(value.replace(/\+/g, " "))) return true;
     try {

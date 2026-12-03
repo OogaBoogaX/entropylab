@@ -193,6 +193,29 @@ test("private material screening checks text after a bitcoin scheme", () => {
   assert.equal(textHasPrivateMaterial(`bitcoin:${encodedPhrase}?label=Coffee`), true);
 });
 
+test("private material screening recognizes SLIP-39 and Codex32 share shapes", () => {
+  const twentyWords = "academic acid acne acquire acrobat activity actress adapt adequate adjust admit adorn adult advance advocate afraid again agency agree aide";
+  const thirtyThreeWords = `${twentyWords} aircraft airline airport album alcohol alien alpha already alto always amateur amazing ambition`;
+  const codex32 = "ms10testsxxxxxxxxxxxxxxxxxxxxxxxxxx4nzvca9cmczlw";
+  for (const secret of [
+    twentyWords,
+    thirtyThreeWords,
+    `bitcoin:${ADDRESS}?note=${twentyWords.replace(/ /g, "+")}`,
+    codex32,
+  ]) {
+    assert.equal(textHasPrivateMaterial(secret), true);
+  }
+  for (const publicText of [
+    ADDRESS,
+    `bitcoin:${ADDRESS}?label=Coffee`,
+    twentyWords.split(" ").slice(0, 19).join(" "),
+    "123456789012345678901",
+    `ms1${"0".repeat(10)}`,
+  ]) {
+    assert.equal(textHasPrivateMaterial(publicText), false);
+  }
+});
+
 test("private material screening recognizes mini and BIP38 key tokens", () => {
   // Bitcoin Wiki mini-key example and BIP38 no-EC-multiply test vector.
   const mini = "S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";

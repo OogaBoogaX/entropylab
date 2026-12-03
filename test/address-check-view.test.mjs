@@ -187,6 +187,7 @@ test("a BIP21 scheme and query are excluded from decoding and the QR payload", (
   const { doc, input, enter } = setup();
   const cases = [
     P2WPKH,
+    `bitcoin://${P2WPKH}`,
     `bitcoin:${P2WPKH}?amount=1`,
     `bitcoin:${P2WPKH}?label=Coffee`,
     `bitcoin:${P2WPKH}?label=Coffee+shop&amount=0.001`,
@@ -208,6 +209,7 @@ test("typed private material clears the field and shows only the private-key ref
     `bitcoin:${WIF}`,
     WIF,
     PHRASE,
+    "academic acid acne acquire acrobat activity actress adapt adequate adjust admit adorn adult advance advocate afraid again agency agree aide",
     `bitcoin:${P2PKH}?note=${PHRASE}`,
     PHRASE.replace(/ /g, "+"),
     PHRASE.replace(/ /g, "%20"),

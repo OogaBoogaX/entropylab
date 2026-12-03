@@ -32,7 +32,7 @@ const NETWORK_LABELS = {
 
 function bareAddress(text) {
   let value = text.trim();
-  if (value.slice(0, 8).toLowerCase() === "bitcoin:") value = value.slice(8);
+  value = value.replace(/^bitcoin:(?:\/\/)?/i, "");
   const query = value.indexOf("?");
   if (query !== -1) value = value.slice(0, query);
   return value.trim();
