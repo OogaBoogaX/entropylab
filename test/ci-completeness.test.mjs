@@ -125,3 +125,25 @@ test("the CI completeness guard detects its own failure modes", () => {
     "a test-ci job that stops running test:ci must be detected",
   );
 });
+
+test("CI cancels superseded pull request runs but never preview runs", () => {
+  const workflowConcurrency = workflow.match(/^concurrency:\n(?:^[ ]+.*(?:\n|$))*/m)?.[0] ?? "";
+  assert.ok(workflowConcurrency, "the workflow must define a top-level concurrency block");
+  assert.ok(
+    workflowConcurrency.split("\n").includes("  group: pages-${{ github.ref }}"),
+    "the workflow must use a per-ref concurrency group so superseded runs can be cancelled",
+  );
+  assert.ok(
+    workflowConcurrency.split("\n").includes("  cancel-in-progress: ${{ github.event_name == 'pull_request' }}"),
+    "the workflow must cancel superseded pull request runs only",
+  );
+
+  const previewJob = workflow.match(/^  preview:\n[\s\S]*?(?=^  [\w-]+:|(?![\s\S]))/m)?.[0] ?? "";
+  assert.ok(previewJob, "the preview CI job is missing");
+  const previewConcurrency = previewJob.match(/^    concurrency:\n(?:^      .*(?:\n|$))*/m)?.[0] ?? "";
+  assert.ok(previewConcurrency, "the preview job must define its own concurrency block");
+  assert.ok(
+    previewConcurrency.split("\n").includes("      cancel-in-progress: false"),
+    "the preview job must never cancel an in-progress run",
+  );
+});
