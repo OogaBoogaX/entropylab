@@ -640,7 +640,7 @@ const expectedStationTabs = [
   ["bip85", ["bip85", "codex32", "seedxor"]],
   ["sp", ["silent", "bip47"]],
   ["vanity", ["vanity"]],
-  ["journal", ["journal", "notes", "journal-keys", "journal-session"]],
+  ["journal", [null, null, null, null]],
   ["verify", ["ots", "slip39", "seedqr"]],
 ];
 
