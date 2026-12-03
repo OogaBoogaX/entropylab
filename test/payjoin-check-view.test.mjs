@@ -1,0 +1,350 @@
+// The fixtures are the ones pinned by test/payjoin-check.test.mjs. The
+// payment address and script are the mainnet P2WPKH example from BIP-173.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { mountPayjoinCheck } from "../src/js/payjoin-check-view.js";
+
+class FakeElement {
+  constructor(doc, tag) {
+    this.doc = doc;
+    this.tag = tag;
+    this.children = [];
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this._text = "";
+    this.value = "";
+    this.checked = false;
+    this.disabled = false;
+    this.hidden = false;
+  }
+  setAttribute(name, value) {
+    const text = String(value);
+    this.attributes.set(name, text);
+    if (name === "id") this.doc.nodes.set(text, this);
+  }
+  getAttribute(name) {
+    return this.attributes.has(name) ? this.attributes.get(name) : null;
+  }
+  append(...nodes) {
+    this.children.push(...nodes);
+  }
+  replaceChildren(...nodes) {
+    this._text = "";
+    this.children = [...nodes];
+  }
+  addEventListener(type, listener) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(listener);
+  }
+  emit(type) {
+    for (const listener of this.listeners.get(type) ?? []) listener.call(this, { target: this });
+  }
+  click() {
+    if (!this.disabled) return this.onclick?.();
+  }
+  set textContent(value) {
+    this._text = String(value);
+    this.children = [];
+  }
+  get textContent() {
+    return this._text + this.children.map((child) => child.textContent).join("");
+  }
+}
+
+class FakeDocument {
+  constructor() {
+    this.nodes = new Map();
+  }
+  createElement(tag) {
+    return new FakeElement(this, tag);
+  }
+  getElementById(id) {
+    return this.nodes.get(id);
+  }
+  addEventListener() {}
+  removeEventListener() {}
+}
+
+const concat = (parts) => {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+};
+const le32 = (n) => {
+  const b = new Uint8Array(4);
+  new DataView(b.buffer).setUint32(0, n, true);
+  return b;
+};
+const le64 = (n) => {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigUint64(0, BigInt(n), true);
+  return b;
+};
+const varint = (n) => {
+  assert.ok(n < 0xfd, "fixtures stay below the compact-size marker");
+  return Uint8Array.of(n);
+};
+const spk = (byte) => Uint8Array.of(0x00, 0x14, ...Array(20).fill(byte));
+const PAYMENT_SPK = Uint8Array.of(
+  0x00, 0x14,
+  0x75, 0x1e, 0x76, 0xe8, 0x19, 0x91, 0x96, 0xd4, 0x54, 0x94,
+  0x1c, 0x45, 0xd1, 0xb3, 0xa3, 0x23, 0xf1, 0x43, 0x3b, 0xd6,
+);
+const PAYMENT_ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+const SENDER_SPK = 0xbb, CHANGE = 0xcc, RECEIVER_SPK = 0xee;
+
+const txin = (txidByte, vout, sequence = 0xfffffffd) =>
+  concat([Uint8Array.from(Array(32).fill(txidByte)), le32(vout), varint(0), le32(sequence)]);
+const txout = (sats, script) => concat([le64(sats), varint(script.length), script]);
+const tx = (inputs, outputs) =>
+  concat([le32(2), varint(inputs.length), ...inputs, varint(outputs.length), ...outputs, le32(0)]);
+const pair = (key, value) => concat([varint(key.length), key, varint(value.length), value]);
+const witnessUtxo = (sats, script) => pair(Uint8Array.of(0x01), concat([le64(sats), varint(script.length), script]));
+const finalWitness = () => pair(Uint8Array.of(0x08), Uint8Array.of(0x01, 0x00));
+const psbt = (txBytes, inputMaps, outputMaps) =>
+  concat([
+    Uint8Array.from([0x70, 0x73, 0x62, 0x74, 0xff]),
+    pair(Uint8Array.of(0x00), txBytes),
+    Uint8Array.of(0x00),
+    ...inputMaps.map((map) => concat([...map, Uint8Array.of(0x00)])),
+    ...outputMaps.map((map) => concat([...map, Uint8Array.of(0x00)])),
+  ]);
+
+const originalBytes = psbt(
+  tx([txin(0x11, 0)], [txout(50_000, PAYMENT_SPK), txout(40_000, spk(CHANGE))]),
+  [[witnessUtxo(100_000, spk(SENDER_SPK)), finalWitness()]],
+  [[], []],
+);
+const proposalBytes = psbt(
+  tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, PAYMENT_SPK), txout(39_000, spk(CHANGE))]),
+  [[], [witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+  [[], []],
+);
+const droppedOutputBytes = psbt(
+  tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, PAYMENT_SPK)]),
+  [[], [witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+  [[]],
+);
+
+const base64 = (bytes) => Buffer.from(bytes).toString("base64");
+const KNOWN_LIMIT = "Known limit: the amounts of the receiver's inputs are the receiver's claim. If your inputs are SegWit v0, a false claim can hide extra fee, up to the maximum extra fee you allowed.";
+
+function setup(options = {}) {
+  const doc = new FakeDocument();
+  const host = doc.createElement("div");
+  const view = mountPayjoinCheck(host, { doc, network: () => "mainnet", ...options });
+  return { doc, host, view, field: (id) => doc.getElementById(id) };
+}
+function set(context, id, value) {
+  const field = context.field(id);
+  field.value = value;
+  field.emit("input");
+}
+function chooseSubstitution(context, choice = "no") {
+  for (const name of ["yes", "no"]) context.field(`pjcheck-substitution-${name}`).checked = name === choice;
+  context.field(`pjcheck-substitution-${choice}`).emit("change");
+}
+function fill(context, proposal = proposalBytes, feeOutput = "1") {
+  set(context, "pjcheck-original", base64(originalBytes));
+  set(context, "pjcheck-proposal", base64(proposal));
+  set(context, "pjcheck-address", PAYMENT_ADDRESS);
+  set(context, "pjcheck-max-fee", "1000");
+  set(context, "pjcheck-fee-output", feeOutput);
+  chooseSubstitution(context);
+}
+const run = (context) => context.field("pjcheck-run").click();
+
+test("a good proposal reports only the checks that ran and repeats the known limit", async () => {
+  const context = setup();
+  fill(context);
+  assert.equal(context.field("pjcheck-run").disabled, false);
+  await run(context);
+  const result = context.field("pjcheck-result");
+  assert.equal(result.getAttribute("data-state"), "ok");
+  assert.ok(result.textContent.includes("No problems found in the checks that ran."));
+  assert.ok(result.textContent.includes(KNOWN_LIMIT));
+  assert.ok(result.textContent.includes("Extra you pay compared with the original: 1000 sats"));
+  assert.ok(result.textContent.includes("This does not prove the proposal is correct. Sign only if your signing device shows the same outputs and fee."));
+  assert.doesNotMatch(result.textContent, /safe/i);
+});
+
+test("a dropped sender output is listed with its sentence and code", async () => {
+  const context = setup();
+  fill(context, droppedOutputBytes, "");
+  await run(context);
+  const result = context.field("pjcheck-result");
+  assert.equal(result.getAttribute("data-state"), "problems");
+  assert.ok(result.textContent.includes("Problems found. Do not sign this proposal."));
+  assert.ok(result.textContent.includes("One of your outputs is missing. [sender_output_missing]"));
+});
+
+test("the same PSBT twice is refused without a headline", async () => {
+  const context = setup();
+  fill(context, originalBytes);
+  await run(context);
+  const result = context.field("pjcheck-result");
+  assert.equal(result.getAttribute("data-state"), "error");
+  assert.ok(result.textContent.includes("Both fields contain the same PSBT. Nothing was checked."));
+  assert.doesNotMatch(result.textContent, /Problems found\.|Not fully checked\.|No problems found/);
+});
+
+test("Check proposal stays disabled until every required input is present", () => {
+  const context = setup();
+  const button = context.field("pjcheck-run");
+  assert.equal(button.disabled, true);
+  set(context, "pjcheck-original", base64(originalBytes));
+  set(context, "pjcheck-proposal", base64(proposalBytes));
+  set(context, "pjcheck-address", PAYMENT_ADDRESS);
+  set(context, "pjcheck-max-fee", "1.5");
+  assert.equal(button.disabled, true);
+  set(context, "pjcheck-max-fee", "0");
+  assert.equal(button.disabled, true, "an unchosen substitution setting keeps it disabled");
+  chooseSubstitution(context);
+  assert.equal(button.disabled, false);
+});
+
+test("an edit clears the result and clear() empties every field", async () => {
+  const context = setup();
+  fill(context);
+  await run(context);
+  assert.notEqual(context.field("pjcheck-result").getAttribute("data-state"), "empty");
+  set(context, "pjcheck-min-fee-rate", "2");
+  assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "empty");
+  assert.equal(context.field("pjcheck-result").textContent, "");
+
+  context.view.clear();
+  for (const id of ["pjcheck-original", "pjcheck-proposal", "pjcheck-address", "pjcheck-max-fee", "pjcheck-fee-output", "pjcheck-min-fee-rate"]) {
+    assert.equal(context.field(id).value, "", id);
+  }
+  assert.equal(context.field("pjcheck-substitution-yes").checked, false);
+  assert.equal(context.field("pjcheck-substitution-no").checked, false);
+  assert.equal(context.field("pjcheck-run").disabled, true);
+  assert.equal(context.field("pjcheck-missing").hidden, false);
+});
+
+test("the Clear button calls onClear once after emptying; clear() does not call it", () => {
+  let calls = 0;
+  let originalWhenCleared = null;
+  const context = setup({
+    onClear: () => {
+      calls++;
+      originalWhenCleared = context.field("pjcheck-original").value;
+    },
+  });
+  fill(context);
+  context.view.clear();
+  assert.equal(calls, 0);
+
+  fill(context);
+  context.field("pjcheck-clear").click();
+  assert.equal(calls, 1);
+  assert.equal(originalWhenCleared, "");
+});
+
+test("the missing-fields note has a hidden rule that overrides its field-note display", () => {
+  const styles = readFileSync(new URL("../src/css/styles.css", import.meta.url), "utf8");
+  // .field-note sets display: block, which otherwise beats the hidden attribute.
+  assert.match(styles, /#pjcheck-missing\[hidden\]\s*\{\s*display\s*:\s*none\s*;?\s*\}/);
+});
+
+test("the view exposes PSBT scan hosts without text-scan fields", () => {
+  const context = setup();
+  const stack = [context.host];
+  while (stack.length) {
+    const node = stack.pop();
+    assert.equal(node.getAttribute("data-scan-field"), null, node.getAttribute("id") ?? node.tag);
+    stack.push(...node.children);
+  }
+  assert.ok(context.field("pjcheck-original-scan-host"));
+  assert.ok(context.field("pjcheck-proposal-scan-host"));
+});
+
+test("the Payjoin check shell station is removed with the preview blocks", () => {
+  const shell = readFileSync(new URL("../src/shell.html", import.meta.url), "utf8");
+  const preview = /<!-- preview -->[\s\S]*?<!-- \/preview -->/g;
+  const blocks = [...shell.matchAll(preview)].map(([block]) => block);
+  const ids = ["pjcheck-tool-intro", "psbt-pjcheck-tab", "pjcheck-card"];
+  for (const id of ids) {
+    assert.ok(blocks.some((block) => block.includes(`id="${id}"`)), `${id} is inside a preview block`);
+  }
+
+  const release = shell.replace(preview, "");
+  for (const id of ids) assert.ok(!release.includes(`id="${id}"`), `${id} is stripped from a release build`);
+  assert.match(release, /id="psbt-inspector-tab"/);
+  assert.match(release, /id="psbt-card"/);
+});
+
+test("the Payjoin check fields are registered with the PSBT scanner", () => {
+  const app = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+  const declaration = app.match(/const hodlPsbtScanHosts = \[([\s\S]*?)\];/);
+  assert.ok(declaration);
+  assert.match(declaration[1], /\["pjcheck-original-scan-host",\s*"pjcheck-original"\]/);
+  assert.match(declaration[1], /\["pjcheck-proposal-scan-host",\s*"pjcheck-proposal"\]/);
+});
+
+test("output substitution uses the shared choice boxes without fieldset markup", () => {
+  const context = setup();
+  const group = context.field("pjcheck-substitution");
+  assert.equal(group.tag, "div");
+  assert.equal(group.className, "choice-grid");
+  assert.equal(group.getAttribute("role"), "radiogroup");
+  assert.equal(group.getAttribute("aria-labelledby"), "pjcheck-substitution-label");
+
+  const groupLabel = context.field("pjcheck-substitution-label");
+  assert.ok(groupLabel);
+  assert.equal(groupLabel.tag, "p");
+  assert.equal(groupLabel.className, "label");
+  assert.equal(context.host.children[context.host.children.indexOf(groupLabel) + 1], group);
+
+  assert.equal(group.children.length, 2);
+  for (const [index, choice] of ["yes", "no"].entries()) {
+    const item = group.children[index];
+    const radio = context.field(`pjcheck-substitution-${choice}`);
+    assert.equal(item.tag, "label");
+    assert.equal(item.className, "choice");
+    assert.equal(item.children.length, 2);
+    assert.equal(item.children[0], radio);
+    assert.equal(radio.tag, "input");
+    assert.equal(radio.getAttribute("type"), "radio");
+    assert.equal(radio.getAttribute("name"), "pjcheck-substitution");
+    assert.equal(radio.getAttribute("value"), choice);
+    const text = item.children[1];
+    assert.equal(text.tag, "span");
+    assert.equal(text.children.length, 1);
+    assert.equal(text.children[0].tag, "strong");
+    assert.notEqual(text.children[0].textContent, "");
+  }
+
+  const source = readFileSync(new URL("../src/js/payjoin-check-view.js", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /<(?:fieldset|legend)\b/);
+  assert.doesNotMatch(source, /make\(\s*["'](?:fieldset|legend)["']/);
+});
+
+test("every problem and unchecked code emitted by the checker has view text", () => {
+  const viewSource = readFileSync(new URL("../src/js/payjoin-check-view.js", import.meta.url), "utf8");
+  const checkerSource = readFileSync(new URL("../src/js/payjoin-check.js", import.meta.url), "utf8");
+  const codeText = viewSource.match(/const CODE_TEXT = \{([\s\S]*?)\n\};/);
+  assert.ok(codeText, "CODE_TEXT can be read");
+  const textCodes = new Set(
+    [...codeText[1].matchAll(/^  ([a-z_]+):/gm)].map((match) => match[1]),
+  );
+  // The checker names its unchecked-code helper skip().
+  const emittedCodes = new Set(
+    [...checkerSource.matchAll(/\b(?:problem|unchecked|skip)\(\s*"([a-z_]+)"/g)].map((match) => match[1]),
+  );
+  assert.ok(emittedCodes.size > 0, "checker codes can be read");
+  assert.deepEqual([...emittedCodes].filter((code) => !textCodes.has(code)), []);
+});
+
+test("the view source contains no prohibited assurance wording", () => {
+  const source = readFileSync(new URL("../src/js/payjoin-check-view.js", import.meta.url), "utf8");
+  const withoutComments = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  for (const forbidden of [/safe/i, /verified/i, /OK to sign/i, /Taproot/i]) {
+    assert.doesNotMatch(withoutComments, forbidden);
+  }
+});

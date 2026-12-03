@@ -1676,6 +1676,7 @@ input.bad, textarea.bad { border-color: var(--danger) !important; }
 .station-key-source > .label { margin: 0 0 var(--space-control); }
 .station-key-source > .field-note { display: block; margin: var(--space-control) 0 0; }
 .station-key-source > .field-note[hidden] { display: none; }
+#pjcheck-missing[hidden] { display: none; }
 .msig-key-reuse-toggle { margin-top: var(--space-section); }
 .session-key-picker {
   display: flex; flex-wrap: nowrap; gap: var(--space-control); max-width: 100%;

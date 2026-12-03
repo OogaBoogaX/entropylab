@@ -31,10 +31,14 @@ function appSlice(name) {
 
 // The three fields the owner asked for: PSBT Inspector, Nonce Inspector and
 // PSBT Editor.
-const HOSTS = [
+const SHELL_HOSTS = [
   ["psbt-scan-host", "psbt-text"], ["nonce-scan-host", "nonce-text"], ["psbted-scan-host", "psbted-text"],
   ["rbf-scan-host", "psbt-rbf-original"], ["audit-scan-host", "psbt-audit-before"], ["psbted-compare-scan-host", "psbted-compare-text"],
 ];
+const VIEW_HOSTS = [
+  ["pjcheck-original-scan-host", "pjcheck-original"], ["pjcheck-proposal-scan-host", "pjcheck-proposal"],
+];
+const HOSTS = [...SHELL_HOSTS, ...VIEW_HOSTS];
 const hostsDeclaration = app.match(/const hodlPsbtScanHosts = \[[\s\S]*?\];/)?.[0] ?? "";
 const bindSource = appSlice("hodlBindPsbtScans");
 const destroySource = appSlice("hodlDestroyPsbtScans");
@@ -166,7 +170,7 @@ test("End Session and the language switch tear the panels down", () => {
 
 test("the shell holds one host after each PSBT field, in every build", () => {
   const lines = shell.split("\n");
-  for (const [hostId, fieldId] of HOSTS) {
+  for (const [hostId, fieldId] of SHELL_HOSTS) {
     const index = lines.findIndex((line) => line.includes(`id="${hostId}"`));
     assert.ok(index > 0, `#${hostId} is missing from the shell`);
     // The host is one empty div alone on its line; its class is styling, not
@@ -186,9 +190,20 @@ test("the shell holds one host after each PSBT field, in every build", () => {
   // the preview build.
   const release = applyPreviewBlocks(shell, false);
   const preview = applyPreviewBlocks(shell, true);
-  for (const [hostId] of HOSTS) {
+  for (const [hostId] of SHELL_HOSTS) {
     assert.ok(release.includes(`id="${hostId}"`), `the release build must ship #${hostId}`);
     assert.ok(preview.includes(`id="${hostId}"`), `the preview build must keep #${hostId}`);
+  }
+});
+
+test("the Payjoin check view creates its own scan hosts after their fields", () => {
+  const view = readFileSync(join(root, "src/js/payjoin-check-view.js"), "utf8");
+  for (const [hostId, fieldId] of VIEW_HOSTS) {
+    const fieldAt = view.indexOf(`id: "${fieldId}"`);
+    const hostAt = view.indexOf(`id: "${hostId}"`);
+    assert.ok(fieldAt >= 0, `#${fieldId} is missing from payjoin-check-view.js`);
+    assert.ok(hostAt >= 0, `#${hostId} is missing from payjoin-check-view.js`);
+    assert.ok(hostAt > fieldAt, `#${hostId} must be created after #${fieldId} in payjoin-check-view.js`);
   }
 });
 
