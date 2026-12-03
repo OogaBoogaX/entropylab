@@ -7508,6 +7508,21 @@ function hodlBindSeedQrCheck() {
     }).catch(() => {});
   }
 }
+// Compare recovery details (Verify tab) is preview-only the same way: release
+// builds fold the flag, so the module is never imported and there is no host.
+var hodlRecoveryEq = null;
+function hodlBindRecoveryEq() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./recovery-eq-view.js").then((module) => {
+      let host = document.getElementById("recovery-eq-host");
+      if (!host || hodlRecoveryEq) return;
+      hodlRecoveryEq = module.mountRecoveryEq(host, {
+        translate: hodlTText,
+        network: () => hodlNetworkChoice,
+      });
+    }).catch(() => {});
+  }
+}
 // Check an address (Verify tab) is preview-only the same way: release
 // builds fold the flag, so the module is never imported and there is no host.
 var hodlAddressCheck = null;
@@ -25579,6 +25594,7 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlPayjoinCheck?.clear(); } catch {}
       try { hodlMusig2Check?.clear(); } catch {}
       try { hodlSeedQrCheck?.clear(); } catch {}
+      try { hodlRecoveryEq?.clear(); } catch {}
       try { hodlAddressCheck?.clear(); } catch {}
       // The form outlives the wipe: give it a fresh, closed panel.
       try { hodlBindKeyScan(); } catch {}
@@ -25696,6 +25712,8 @@ function hodlApplyLocale() {
   try { hodlMusig2Check?.retranslate(); } catch {}
   // Check a SeedQR copy relabels in place: re-mounting would drop the copy.
   try { hodlSeedQrCheck?.retranslate(); } catch {}
+  // Compare recovery details relabels in place: re-mounting would drop the records.
+  try { hodlRecoveryEq?.retranslate(); } catch {}
   // Check an address relabels in place: re-mounting would drop the address.
   try { hodlAddressCheck?.retranslate(); } catch {}
   // Relabel Codex32 in place: re-mounting would drop the shares.
@@ -25717,6 +25735,7 @@ async function hodlBoot() {
   hodlBindPayjoinCheck();
   hodlBindMusig2Check();
   hodlBindSeedQrCheck();
+  hodlBindRecoveryEq();
   hodlBindAddressCheck();
   hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames, imageActions: PREVIEW });
   hodlLowEntropyConfirm = initLowEntropyConfirm();
