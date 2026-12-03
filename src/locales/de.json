@@ -3116,5 +3116,17 @@
   "This QR is not a bitcoin: URI. Nothing was loaded.": "Diese QR ist keine bitcoin: URI. Nichts wurde geladen.",
   "Read a Payjoin request": "Payjoin-Anfrage lesen",
   "Paste or scan a bitcoin: URI with a Payjoin part to see what it points to before a wallet uses it. This page only reads the text. It never contacts the directory or the receiver.": "Fügen Sie eine bitcoin: URI mit einem Payjoin-Teil ein oder scannen Sie sie, um zu sehen, worauf sie verweist, bevor eine Wallet sie verwendet. Diese Seite liest nur den Text. Sie kontaktiert niemals das Verzeichnis oder den Empfänger.",
-  "Payjoin URI": "Payjoin URI"
+  "Payjoin URI": "Payjoin URI",
+  "testnet or signet": "testnet oder signet",
+  "testnet, signet or regtest": "testnet, signet oder regtest",
+  "regtest": "regtest",
+  "This holds a private key or seed. This field takes public addresses only. The field was cleared.": "Dies enthält einen privaten Schlüssel oder Seed. Dieses Feld nimmt nur öffentliche Adressen entgegen. Das Feld wurde geleert.",
+  "Unknown witness version {v}": "Unbekannte Witness-Version {v}",
+  "Do not send bitcoin to this address. This witness version has no spending rules yet, so anyone can take the coins.": "Senden Sie kein Bitcoin an diese Adresse. Diese Witness-Version hat noch keine Ausgaberegeln, sodass jeder die Coins nehmen kann.",
+  "This address has not been compared with any key or wallet.": "Diese Adresse wurde mit keinem Schlüssel oder Wallet verglichen.",
+  "Find in this wallet": "In diesem Wallet finden",
+  "See an address's type, network and QR. Nothing is compared with any key.": "Sehen Sie den Typ, das Netzwerk und die QR-Code einer Adresse. Nichts wird mit einem Schlüssel verglichen.",
+  "Scan address QR": "Adresse QR scannen",
+  "This QR is not a Bitcoin address. Nothing was loaded.": "Dieser QR-Code ist keine Bitcoin-Adresse. Nichts wurde geladen.",
+  "Paste an address to see its type, network, and QR. Nothing here is compared with any key.": "Fügen Sie eine Adresse ein, um ihren Typ, ihr Netzwerk und ihren QR-Code zu sehen. Nichts hier wird mit einem Schlüssel verglichen."
 }
