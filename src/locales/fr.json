@@ -3207,5 +3207,7 @@
   "Copy uses EntropyLab's own clipboard": "La copie utilise le propre presse-papiers d'EntropyLab",
   "Copy puts text only on EntropyLab's own clipboard. A private snapshot is revealed only on request.": "Copier ne place le texte que dans le propre presse-papiers d'EntropyLab. Un instantané privé n'est révélé que sur demande.",
   "Copy the text you need. Request a private snapshot only when you want it revealed.": "Copiez le texte dont vous avez besoin. Demandez un instantané privé uniquement lorsque vous souhaitez qu'il soit révélé.",
-  "The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.": "Le presse-papiers est vidé lors du changement, après 5 minutes d'inactivité, ou à la fin de la session."
+  "The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.": "Le presse-papiers est vidé lors du changement, après 5 minutes d'inactivité, ou à la fin de la session.",
+  "The station shows what you would pay extra.": "La station indique ce que vous paieriez en supplément.",
+  "Check that amount before you sign.": "Vérifiez ce montant avant de signer."
 }

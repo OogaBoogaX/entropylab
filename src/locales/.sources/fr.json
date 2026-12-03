@@ -3207,5 +3207,7 @@
   "Copy uses EntropyLab's own clipboard": "b8b864937d8af76459330d25483177ebb4abf2e0fcf3bdd113db0d7499758a00",
   "Copy puts text only on EntropyLab's own clipboard. A private snapshot is revealed only on request.": "32240d942690eb4b06cf37624cb38f145aa2a2d7672458ba07b1703de3b56f41",
   "Copy the text you need. Request a private snapshot only when you want it revealed.": "f7795d1e7205168b1b0a2d51b81f830993561abff19e438808886cf2f29b6414",
-  "The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.": "08cf6a50d086b6daf0732223e47f2de0a8a8906ba4b5bb3be05f70c63cc6f903"
+  "The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.": "08cf6a50d086b6daf0732223e47f2de0a8a8906ba4b5bb3be05f70c63cc6f903",
+  "The station shows what you would pay extra.": "5233d86203680371692fb847c36c69a0d46cc8b7d7c78dbcdc66ecf5f1c02603",
+  "Check that amount before you sign.": "aac9c616ea2e1b44b1fccfb3d8e0d344b45f5e62cdbd4c7499b1ce28c43bcee9"
 }
