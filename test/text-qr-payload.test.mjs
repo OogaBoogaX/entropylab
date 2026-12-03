@@ -207,6 +207,23 @@ test("bitcoin URI text keeps public URIs unchanged and refuses secrets or other 
   assertRefused(classify(`bitcoin:${ADDRESS}?amount=%`), "wrong-kind");
 });
 
+test("bitcoin URI screening refuses undecodable nested escapes and keeps valid nested escapes", () => {
+  const classify = (raw) => classifyText("bitcoin-uri", raw);
+  const hiddenSeeds = [
+    `bitcoin:${ADDRESS}#${encodeURIComponent("%FF%3D" + encodeURIComponent(PHRASE))}`,
+    `bitcoin:${ADDRESS}#${encodeURIComponent("%FF" + PHRASE.replace(/ /g, "%20"))}`,
+  ];
+  for (const qr of hiddenSeeds) {
+    const result = classify(qr);
+    assert.notEqual(result.status, "ok");
+    assert.ok(result.status === "wrong-kind" || result.status === "private-key");
+    assert.equal(Object.hasOwn(result, "text"), false);
+  }
+  assert.deepEqual(classify(BIP77_EXAMPLE), { status: "ok", text: BIP77_EXAMPLE });
+  const label = `bitcoin:${ADDRESS}?label=caf%25C3%25A9`;
+  assert.deepEqual(classify(label), { status: "ok", text: label });
+});
+
 test("the shared reader accepts bitcoin URIs", () => {
   const reader = createTextQrReader({ accept: "bitcoin-uri" });
   assert.deepEqual(reader.receive(BIP77_EXAMPLE), { status: "complete", text: BIP77_EXAMPLE });

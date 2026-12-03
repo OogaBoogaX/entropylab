@@ -62,13 +62,11 @@ const screenUriPieces = (text, depth = 0) => {
           return refuse("wrong-kind");
         }
       } else {
-        decoded = piece.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
-          try {
-            return decodeURIComponent(run);
-          } catch {
-            return run;
-          }
-        });
+        try {
+          decoded = piece.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => decodeURIComponent(run));
+        } catch {
+          return refuse("wrong-kind");
+        }
       }
       if (decoded !== piece && depth >= 4) return refuse("wrong-kind");
     }

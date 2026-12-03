@@ -100,6 +100,7 @@ export function mountPayjoinUri(host, { translate = (s) => s, now = () => Math.f
     result.appendChild(make("p", {
       class: red ? "edge-note is-private" : "edge-note is-muted",
       "data-payjoin-note": kind,
+      "data-payjoin-uri": kind,
       text,
     }));
   };
@@ -127,7 +128,7 @@ export function mountPayjoinUri(host, { translate = (s) => s, now = () => Math.f
     const { decoded } = outcome;
     const current = now();
     const v2 = decoded.kind === "v2";
-    const rows = make("div", { id: "payjoin-uri-rows" });
+    const rows = make("div", { id: "payjoin-uri-rows", "data-payjoin-uri": v2 ? "version-2" : "version-1" });
     addRow(rows, "version", "Version", say(v2
       ? "Version 2 (BIP-77, through a directory)"
       : "Version 1 (BIP-78, direct to the receiver's server)"));

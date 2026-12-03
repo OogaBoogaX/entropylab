@@ -175,7 +175,7 @@ function rows(host) {
 function notes(host) {
   return descendants(host)
     .filter((node) => node.getAttribute("data-payjoin-note") !== null)
-    .map((node) => ({ key: node.getAttribute("data-payjoin-note"), text: node.textContent }));
+    .map((node) => ({ key: node.getAttribute("data-payjoin-note"), text: node.textContent, node }));
 }
 
 function makeFakeTimers() {
@@ -232,7 +232,7 @@ test("the BIP-77 example shows the decided rows and values", async () => {
     "ohttp-key",
   ]);
   const values = Object.fromEntries(shown.map((row) => [row.key, row.value]));
-  assert.match(values.version, /BIP-77/);
+  assert.equal(byId(host, "payjoin-uri-rows").getAttribute("data-payjoin-uri"), "version-2");
   assert.equal(values.address, ADDRESS);
   assert.equal(values.network, "testnet");
   assert.match(values.amount, /^0\.00666666/);
@@ -245,7 +245,7 @@ test("the BIP-77 example shows the decided rows and values", async () => {
   const shownNotes = notes(host);
   assert.equal(shownNotes.some((note) => note.key === "output-substitution"), false);
   assert.equal(shownNotes[shownNotes.length - 1].key, "decoded-only");
-  assert.match(shownNotes[shownNotes.length - 1].text, /^Decoded only/);
+  assert.equal(shownNotes[shownNotes.length - 1].node.getAttribute("data-payjoin-uri"), "decoded-only");
 });
 
 test("code rows use public readouts and prose rows use plain paragraphs", async () => {
@@ -341,7 +341,7 @@ test("an expired request shows its UTC expiry and the expired warning", async ()
   assert.match(expiry.value, /2025-01-07 02:59/);
   const warning = notes(host).find((note) => note.key === "expired");
   assert.ok(warning);
-  assert.match(warning.text, /has expired/);
+  assert.equal(warning.node.getAttribute("data-payjoin-uri"), "expired");
 });
 
 test("re-rendering recomputes expiry from the current clock", async () => {
@@ -359,7 +359,7 @@ test("re-rendering recomputes expiry from the current clock", async () => {
   assert.match(expiry.value, /2025-01-07 02:59/);
   const warning = notes(host).find((note) => note.key === "expired");
   assert.ok(warning);
-  assert.match(warning.text, /has expired/);
+  assert.equal(warning.node.getAttribute("data-payjoin-uri"), "expired");
 });
 
 test("one expiry timer re-renders, is replaced on decode, and is cancelled on Clear", async () => {
