@@ -301,15 +301,20 @@ test("Open tool from a workspace lesson selects that lesson's station before foc
   }
   const source = `return (tool, lesson) => ${app.slice(app.indexOf("{", head), end)}`;
   const run = (tool, lesson, preview = false, withMusig2Heading = false) => {
-    const state = { workspace: "sp", privacy: "bip47", psbt: "inspector", seedTool: "seedxor", calls: [] };
+    const state = { workspace: "sp", privacy: "bip47", psbt: "inspector", seedTool: "seedxor", calls: [], frames: [], activeElement: null };
     const heading = {
       tabindex: null,
       hasAttribute(name) { return name === "tabindex" && this.tabindex !== null; },
       setAttribute(name, value) { if (name === "tabindex") this.tabindex = value; },
       scrollIntoView(options) { state.calls.push(["scroll", "#musig2-heading", options]); },
-      focus() { state.calls.push(["focus", "#musig2-heading"]); },
+      focus() { state.calls.push(["focus", "#musig2-heading"]); state.activeElement = heading; },
     };
     state.heading = heading;
+    const window = { scrollTo: (...args) => state.calls.push(["window.scrollTo", ...args]) };
+    const requestAnimationFrame = (callback) => {
+      state.frames.push(callback);
+      return state.frames.length;
+    };
     const doc = {
       getElementById: (id) => {
         if (preview && id === "seedtools-tool-tabs") return {};
@@ -318,14 +323,23 @@ test("Open tool from a workspace lesson selects that lesson's station before foc
       },
       querySelector: (selector) => ({ focus: () => state.calls.push(["focus", selector]) }),
     };
-    const onOpenTool = new Function("hodlShowWorkspace", "hodlShowPsbtTool", "hodlShowPrivacyTool", "hodlShowSeedTool", "document", source)(
-      (id) => { state.calls.push(["workspace", id]); state.workspace = id; },
+    const onOpenTool = new Function("hodlShowWorkspace", "hodlShowPsbtTool", "hodlShowPrivacyTool", "hodlShowSeedTool", "document", "requestAnimationFrame", source)(
+      (id) => {
+        state.calls.push(["workspace", id]);
+        state.workspace = id;
+        if (tool === "msig" && lesson === "musig2" && withMusig2Heading) {
+          window.scrollTo(0, 0);
+          requestAnimationFrame(() => window.scrollTo(0, 0));
+        }
+      },
       (id, focus) => { state.calls.push(["psbt", id, focus]); state.psbt = id; },
       (id, focus) => { state.calls.push(["privacy", id, focus]); state.privacy = id; },
       (id, focus) => { state.calls.push(["seed", id, focus]); state.seedTool = id; },
       doc,
+      requestAnimationFrame,
     );
     onOpenTool(tool, lesson);
+    while (state.frames.length) state.frames.shift()();
     return state;
   };
   const silent = run("sp", "silent");
@@ -351,9 +365,12 @@ test("Open tool from a workspace lesson selects that lesson's station before foc
   const musig2 = run("msig", "musig2", false, true);
   assert.deepEqual(musig2.calls, [
     ["workspace", "msig"],
+    ["window.scrollTo", 0, 0],
+    ["window.scrollTo", 0, 0],
     ["scroll", "#musig2-heading", { block: "start" }],
     ["focus", "#musig2-heading"],
-  ]);
+  ], "the heading scrolls and focuses after the workspace scroll restore");
+  assert.equal(musig2.activeElement, musig2.heading, "the MuSig2 heading has focus");
   assert.equal(musig2.heading.tabindex, "-1", "the MuSig2 heading becomes programmatically focusable");
   const msigTabFocus = [["workspace", "msig"], ["focus", '#workspace-tabs [data-workspace="msig"]']];
   assert.deepEqual(run("msig", "multisig", false, true).calls, msigTabFocus, "other MultiSig lessons keep workspace-tab focus");

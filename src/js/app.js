@@ -25712,8 +25712,10 @@ async function hodlBoot() {
           const heading = document.getElementById("musig2-heading");
           if (heading) {
             if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
-            try { heading.scrollIntoView({ block: "start" }); } catch {}
-            try { heading.focus(); } catch {}
+            requestAnimationFrame(() => {
+              try { heading.scrollIntoView({ block: "start" }); } catch {}
+              try { heading.focus(); } catch {}
+            });
           } else document.querySelector(`#workspace-tabs [data-workspace="${tool}"]`)?.focus();
         }
         else document.querySelector(`#workspace-tabs [data-workspace="${tool}"]`)?.focus();
