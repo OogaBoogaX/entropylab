@@ -3209,5 +3209,6 @@
   "Copy the text you need. Request a private snapshot only when you want it revealed.": "Copiez le texte dont vous avez besoin. Demandez un instantané privé uniquement lorsque vous souhaitez qu'il soit révélé.",
   "The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.": "Le presse-papiers est vidé lors du changement, après 5 minutes d'inactivité, ou à la fin de la session.",
   "The station shows what you would pay extra.": "La station indique ce que vous paieriez en supplément.",
-  "Check that amount before you sign.": "Vérifiez ce montant avant de signer."
+  "Check that amount before you sign.": "Vérifiez ce montant avant de signer.",
+  "A Codex32 string starts with MS1 and holds a BIP-32 master seed or one share of it. With a threshold of 2 to 9, any that many shares recover the secret; fewer reveal nothing about it. Threshold 0 means the string is the secret itself, not split.": "Une chaîne Codex32 commence par MS1 et contient une graine maître BIP-32 ou une part de celle-ci. Avec un seuil de 2 à 9, n'importe quelle quantité de parts de ce nombre permet de récupérer le secret ; moins, ne révèle rien à son sujet. Le seuil 0 signifie que la chaîne est le secret lui-même, non divisé."
 }
