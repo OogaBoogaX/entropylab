@@ -236,6 +236,7 @@ export function mountPayjoinCheck(host, {
       result.setAttribute("data-state", "error");
       const error = make("p", { class: "edge-note is-private", id: "pjcheck-error", text: say(shown.message) });
       if (shown.dataError) error.setAttribute("data-error", shown.dataError);
+      error.setAttribute("data-pjcheck-error", shown.dataError ?? "invalid-psbt");
       result.append(error, closing());
       return;
     }
@@ -360,14 +361,14 @@ export function mountPayjoinCheck(host, {
     }
     if (ticket !== revision) return;
     if (parseFailed) return showError(ticket, INVALID_PSBT);
-    if (identical) return showError(ticket, IDENTICAL_PSBT);
+    if (identical) return showError(ticket, IDENTICAL_PSBT, "identical");
 
     let paymentScript;
     try {
       const decoded = Address(networkParams(network())).decode(addressText);
       paymentScript = toHex(OutScript.encode(decoded));
     } catch {
-      return showError(ticket, INVALID_ADDRESS);
+      return showError(ticket, INVALID_ADDRESS, "invalid-address");
     }
 
     const options = {

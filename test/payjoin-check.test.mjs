@@ -1145,7 +1145,7 @@ const ecdsaSignature71 = () =>
     0x01,
   );
 
-test("a legacy P2SH 2-of-2 sender gets a two-vbyte re-sign allowance", () => {
+test("a legacy P2SH 2-of-2 sender gets a four-vbyte re-sign allowance", () => {
   const signature = ecdsaSignature71();
   const redeemScript = Uint8Array.of(
     0x52, 0x21, ...Array(33).fill(0x02),
@@ -1162,7 +1162,7 @@ test("a legacy P2SH 2-of-2 sender gets a two-vbyte re-sign allowance", () => {
   const prev = prevTx(30_000, p2shSpk(RECEIVER_SPK));
   const orig = psbtInspectDoc(psbt(
     tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
-    [[witnessUtxo(95_890, p2shSpk(SENDER_SPK)), finalScriptSig(scriptSig)]],
+    [[witnessUtxo(95_900, p2shSpk(SENDER_SPK)), finalScriptSig(scriptSig)]],
     [[], []],
   ));
   const prop = psbtInspectDoc(psbt(
@@ -1171,8 +1171,98 @@ test("a legacy P2SH 2-of-2 sender gets a two-vbyte re-sign allowance", () => {
     [[], []],
   ));
   // Proposal base = 4 + 1 + 2*(32+4+1+217+4) + 1 + 2*31 + 4 = 588 vB.
-  // Both fees are 5890 sats. A one-vbyte allowance gives exactly 10 sat/vB
-  // and passes; two growing scriptSig signatures require 590 vB, below 10.
+  // Both fees are 5900 sats. The old two-byte allowance gives 590 vB and
+  // exactly 10 sat/vB. Each 71-byte signature can grow by two bytes, so the
+  // exact allowance is 4 vB (217 + 4 keeps a one-byte prefix): 592 vB and
+  // 5900 / 592 < 10.
+  const result = checkPayjoinProposal(orig, prop, {
+    paymentScript: hex(spk(PAYMENT)),
+    maxAdditionalFeeContribution: 1000,
+    minFeeRate: 10,
+  });
+  assert.deepEqual(result.problems, [{ code: "below_min_fee_rate" }]);
+});
+
+test("a P2SH 2-of-3 sender also allows for scriptSig-prefix growth", () => {
+  const signature = ecdsaSignature71();
+  const redeemScript = Uint8Array.of(
+    0x52, 0x21, ...Array(33).fill(0x02),
+    0x21, ...Array(33).fill(0x03),
+    0x21, ...Array(33).fill(0x04),
+    0x52, 0xae,
+  );
+  // OP_0, two signature pushes and OP_PUSHDATA1 with the 105-byte redeem
+  // script: 1 + 2*72 + 2 + 105 = 252 bytes.
+  const scriptSig = Uint8Array.of(
+    0x00,
+    0x47, ...signature,
+    0x47, ...signature,
+    0x4c, 0x69, ...redeemScript,
+  );
+  const prev = prevTx(30_000, p2shSpk(RECEIVER_SPK));
+  const orig = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[witnessUtxo(96_600, p2shSpk(SENDER_SPK)), finalScriptSig(scriptSig)]],
+    [[], []],
+  ));
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txinRaw(prev.txid, 0)], [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[], [pair(Uint8Array.of(0x00), prev.bytes), finalScriptSig(scriptSig)]],
+    [[], []],
+  ));
+  // Proposal base = 4 + 1 + 2*(32+4+1+252+4) + 1 + 2*31 + 4 = 658 vB.
+  // Both fees are 6600 sats. The old two-signature allowance gives 660 vB
+  // and exactly 10 sat/vB. The signatures grow by 2 + 2 bytes; 252 + 4 also
+  // crosses the CompactSize boundary, adding two prefix bytes. The estimate
+  // is therefore 658 + 4 + 2 = 664 vB, and 6600 / 664 < 10.
+  const result = checkPayjoinProposal(orig, prop, {
+    paymentScript: hex(spk(PAYMENT)),
+    maxAdditionalFeeContribution: 1000,
+    minFeeRate: 10,
+  });
+  assert.deepEqual(result.problems, [{ code: "below_min_fee_rate" }]);
+});
+
+test("witness re-sign growth is summed before the final rounding", () => {
+  const signature = ecdsaSignature71();
+  const witnessScript = Uint8Array.of(
+    0x53, 0x21, ...Array(33).fill(0x02),
+    0x21, ...Array(33).fill(0x03),
+    0x21, ...Array(33).fill(0x04),
+    0x53, 0xae,
+  );
+  const script = Uint8Array.of(
+    0x00, 0x20, ...createHash("sha256").update(witnessScript).digest(),
+  );
+  // A P2WSH 3-of-3 witness: dummy, three signatures and the witness script.
+  const witness = Uint8Array.of(
+    0x05,
+    0x00,
+    0x47, ...signature,
+    0x47, ...signature,
+    0x47, ...signature,
+    0x69, ...witnessScript,
+  );
+  // The 324-byte PSBT value needs a three-byte CompactSize length.
+  const finalizedWitness = concat([
+    Uint8Array.of(0x01, 0x08, 0xfd, 0x44, 0x01),
+    witness,
+  ]);
+  const prev = prevTx(30_000, script);
+  const orig = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[witnessUtxo(93_180, script), finalizedWitness]],
+    [[], []],
+  ));
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txinRaw(prev.txid, 0)], [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[], [pair(Uint8Array.of(0x00), prev.bytes), finalizedWitness]],
+    [[], []],
+  ));
+  // Each witness is 324 bytes. Proposal base = 154, total = 804 and weight =
+  // 1266, so it is 317 vB. Three signatures grow by 6 witness bytes = 1.5 vB.
+  // The old 0.75-vbyte count fell back to 1 vB: 318 vB and exactly 10 sat/vB.
+  // The exact allowance rounds to 2 vB: 319 vB and 3180 / 319 < 10.
   const result = checkPayjoinProposal(orig, prop, {
     paymentScript: hex(spk(PAYMENT)),
     maxAdditionalFeeContribution: 1000,
@@ -1200,8 +1290,9 @@ test("a P2WPKH sender keeps the one-vbyte re-sign allowance", () => {
     [[], []],
   ));
   // Each witness is 107 bytes. Proposal base = 154, total = 370 and weight =
-  // 832, so it is 208 vB. The existing allowance gives 209 vB; the 11000-sat
-  // fee passes 52.5 sat/vB at 209 vB but would fail with an extra vbyte.
+  // 832, so it is 208 vB. The 71-byte signature grows by 2 witness bytes,
+  // or 0.5 vB, which remains below the one-vbyte per-input fallback. The
+  // estimate stays 209 vB and the 11000-sat fee passes 52.5 sat/vB.
   const result = checkPayjoinProposal(orig, prop, options({ minFeeRate: 52.5 }));
   assert.equal(result.status, "ok");
   assert.deepEqual(result.problems, []);

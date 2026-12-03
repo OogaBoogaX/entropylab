@@ -293,7 +293,7 @@ test("the same PSBT twice is refused without a headline", async () => {
   await run(context);
   const result = context.field("pjcheck-result");
   assert.equal(result.getAttribute("data-state"), "error");
-  assert.ok(context.field("pjcheck-error").textContent.includes("Nothing was checked"));
+  assert.equal(context.field("pjcheck-error").getAttribute("data-pjcheck-error"), "identical");
   assert.equal(context.field("pjcheck-headline"), undefined);
   assert.equal(context.field("pjcheck-known-limit"), undefined);
   assert.equal(context.field("pjcheck-closing").getAttribute("data-variant"), "default");
@@ -317,7 +317,7 @@ export function checkPayjoinProposal() {
   assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "error");
   assert.equal(linked.checker.calls, 0);
   assert.equal(context.field("pjcheck-headline"), undefined);
-  assert.ok(context.field("pjcheck-error").textContent.includes("Nothing was checked"));
+  assert.equal(context.field("pjcheck-error").getAttribute("data-pjcheck-error"), "invalid-psbt");
 });
 
 test("an unreadable original document with a fee output is refused without a rejection", async (t) => {
@@ -337,7 +337,7 @@ export function psbtInspectDoc() {
     assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "error", inspected);
     const error = context.field("pjcheck-error");
     assert.ok(error, inspected);
-    assert.ok(error.textContent.includes("Nothing was checked"), inspected);
+    assert.equal(error.getAttribute("data-pjcheck-error"), "invalid-psbt", inspected);
   }
 });
 
@@ -351,7 +351,7 @@ test("an address for another network is refused and regtest accepts bcrt1", asyn
     set(context, "pjcheck-address", paymentAddress);
     await run(context);
     assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "error", network);
-    assert.ok(context.field("pjcheck-error").textContent.includes("not valid for the selected network"), network);
+    assert.equal(context.field("pjcheck-error").getAttribute("data-pjcheck-error"), "invalid-address", network);
   }
 
   const context = setup({ network: () => "regtest" });
@@ -379,8 +379,7 @@ const assertFeeOutputRefused = async (value) => {
   assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "error", value);
   const error = context.field("pjcheck-error");
   assert.ok(error, value);
-  assert.equal(error.getAttribute("data-error"), "fee-output", value);
-  assert.ok(error.textContent.includes("Nothing was checked"), value);
+  assert.equal(error.getAttribute("data-pjcheck-error"), "fee-output", value);
   assert.equal(context.field("pjcheck-headline"), undefined, value);
 };
 
@@ -604,11 +603,17 @@ test("every problem and unchecked code emitted by the checker has view text", ()
   const textCodes = new Set(
     [...codeText[1].matchAll(/^  ([a-z_]+):/gm)].map((match) => match[1]),
   );
-  // The checker names its unchecked-code helper skip().
-  const emittedCodes = new Set(
-    [...checkerSource.matchAll(/\b(?:problem|unchecked|skip)\(\s*"([a-z_]+)"/g)].map((match) => match[1]),
-  );
+  // The checker names its unchecked-code helpers skip() and skipClaimed().
+  const emitted = [
+    ...checkerSource.matchAll(/\b(?:problem|unchecked|skip|skipClaimed)\(\s*"([a-z_]+)"/g),
+  ];
+  const emittedCodes = new Set(emitted.map((match) => match[1]));
   assert.ok(emittedCodes.size > 0, "checker codes can be read");
+  assert.ok(emittedCodes.has("fee_decreased"), "fee_decreased can be read");
+  assert.ok(
+    emitted.some((match) => match[1] === "fee_decreased" && match[0].startsWith("skipClaimed(")),
+    "skipClaimed codes can be read",
+  );
   assert.deepEqual([...emittedCodes].filter((code) => !textCodes.has(code)), []);
 });
 

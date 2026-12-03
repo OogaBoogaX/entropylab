@@ -126,10 +126,11 @@ const finalsOf = (map) => {
   return scriptSig || witnessStack ? { scriptSig, witnessStack } : null;
 };
 
-// Count DER-looking ECDSA pushes, including their sighash byte. A malformed
-// script or witness serialization returns null so the caller keeps its old
-// fallback instead of guessing an allowance.
-const signatureCount = (hex, witness) => {
+// Sum the re-sign growth of DER-looking ECDSA pushes, including their
+// sighash byte: every accepted item can grow to 73 bytes. A malformed script
+// or witness serialization returns null so the caller keeps its old fallback
+// instead of guessing an allowance.
+const signatureGrowth = (hex, witness) => {
   const length = hexBytes(hex);
   if (length === null) return null;
   const bytes = new Uint8Array(length);
@@ -157,10 +158,10 @@ const signatureCount = (hex, witness) => {
     return data === null ? null : littleEndian(data);
   };
   const isSignature = (item) => item.length >= 9 && item.length <= 73 && item[0] === 0x30;
-  let count = 0;
+  let growth = 0;
   const readItem = (size) => {
     const item = take(size);
-    if (item !== null && isSignature(item)) count++;
+    if (item !== null && isSignature(item)) growth += Math.max(0, 73 - item.length);
     return item;
   };
   if (witness) {
@@ -183,7 +184,7 @@ const signatureCount = (hex, witness) => {
       if (size === null || readItem(size) === null) return null;
     }
   }
-  return offset === length ? count : null;
+  return offset === length ? growth : null;
 };
 
 const txVsize = (txInputs, txOutputs, finalsFor) => {
@@ -530,8 +531,9 @@ const check = (original, proposal, options) => {
     };
     const size = txVsize(proposal.tx.inputs, proposal.tx.outputs, finalsFor);
     if (size === null) return null;
-    // Each re-signed ECDSA signature can grow by one byte: a scriptSig byte
-    // is one vB and a witness byte a quarter vB (BIP-141 weight units). Keep
+    // A re-signed ECDSA signature item can grow to 73 bytes. ScriptSig growth
+    // is one vB per byte and can also grow its CompactSize prefix; witness
+    // growth is a quarter vB per byte and cannot change an item prefix. Keep
     // the old per-type minimum and round once after summing all sender inputs.
     // Fixed-size Taproot signatures keep the old allowance.
     let allowance = 0;
@@ -542,9 +544,13 @@ const check = (original, proposal, options) => {
       const fallback = spend === "p2pkh" || spend === null ? 2 : 1;
       let counted = null;
       if (spend !== "p2tr" && finals !== null) {
-        const scriptSig = finals.scriptSig ? signatureCount(finals.scriptSig.value, false) : 0;
-        const witness = finals.witnessStack ? signatureCount(finals.witnessStack.value, true) : 0;
-        if (scriptSig !== null && witness !== null) counted = scriptSig + witness / 4;
+        const scriptSigLength = finals.scriptSig ? hexBytes(finals.scriptSig.value) : 0;
+        const scriptSigGrowth = finals.scriptSig ? signatureGrowth(finals.scriptSig.value, false) : 0;
+        const witnessGrowth = finals.witnessStack ? signatureGrowth(finals.witnessStack.value, true) : 0;
+        if (scriptSigLength !== null && scriptSigGrowth !== null && witnessGrowth !== null) {
+          const prefixGrowth = varintLen(scriptSigLength + scriptSigGrowth) - varintLen(scriptSigLength);
+          counted = scriptSigGrowth + prefixGrowth + witnessGrowth / 4;
+        }
       }
       allowance += counted === null ? fallback : Math.max(fallback, counted);
     }
