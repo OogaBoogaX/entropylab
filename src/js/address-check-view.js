@@ -3,10 +3,12 @@
 //
 // Security contract: a result is shown only for an address decoded by
 // @scure/btc-signer or the strict BIP350 fallback below for mainnet,
-// testnet/signet or regtest; every other input gets the refusal line and no QR.
+// testnet/signet or regtest; private key or seed text is cleared and refused,
+// and every other input gets a refusal with no QR.
 import { bech32m } from "@scure/base";
 import { Address, NETWORK, TEST_NETWORK } from "@scure/btc-signer";
 import { t } from "./i18n.js";
+import { textHasPrivateMaterial } from "./text-qr-payload.js";
 
 const REGTEST_NETWORK = { ...TEST_NETWORK, bech32: "bcrt" };
 const DECODERS = [
@@ -125,6 +127,7 @@ export function mountAddressCheck(host, { translate = t, qrButtonHtml = () => ""
   result.setAttribute("data-state", "empty");
   const summary = doc.createElement("p");
   summary.id = "address-check-summary";
+  summary.setAttribute("data-address-check", "summary");
   const qr = doc.createElement("div");
   qr.id = "address-check-qr";
   const caption = doc.createElement("p");
@@ -133,19 +136,36 @@ export function mountAddressCheck(host, { translate = t, qrButtonHtml = () => ""
   const note = doc.createElement("p");
   note.id = "address-check-note";
   note.className = "muted";
+  note.setAttribute("data-address-check", "not-compared");
   const unknownWarning = doc.createElement("p");
   unknownWarning.id = "address-check-unknown-warning";
   unknownWarning.className = "edge-note is-private";
-  result.append(summary, qr, caption, note, unknownWarning);
+  unknownWarning.setAttribute("data-address-check", "unknown-witness");
+  const refusal = doc.createElement("p");
+  refusal.id = "address-check-refusal";
+  refusal.className = "edge-note is-private";
+  refusal.setAttribute("data-address-check", "private-key");
+  result.append(summary, qr, caption, note, unknownWarning, refusal);
   host.replaceChildren(field, scan, actions, result);
 
+  let privateRefusal = false;
   const render = () => {
-    const value = bareAddress(input.value);
+    const raw = input.value;
     summary.textContent = "";
     caption.textContent = "";
     note.textContent = "";
     unknownWarning.textContent = "";
+    refusal.textContent = "";
     qr.replaceChildren();
+    summary.setAttribute("data-address-check", "summary");
+    if (privateRefusal || textHasPrivateMaterial(raw)) {
+      privateRefusal = true;
+      input.value = "";
+      refusal.textContent = say("This holds a private key or seed. This field takes public addresses only. The field was cleared.", t("This holds a private key or seed. This field takes public addresses only. The field was cleared."));
+      result.setAttribute("data-state", "private-key");
+      return;
+    }
+    const value = bareAddress(raw);
     if (!value) {
       result.setAttribute("data-state", "empty");
       return;
@@ -153,6 +173,7 @@ export function mountAddressCheck(host, { translate = t, qrButtonHtml = () => ""
     const decoded = decodeAddress(value);
     if (!decoded) {
       result.setAttribute("data-state", "invalid");
+      summary.setAttribute("data-address-check", "invalid");
       summary.textContent = say("This is not a valid Bitcoin address.", t("This is not a valid Bitcoin address."));
       return;
     }
@@ -175,6 +196,7 @@ export function mountAddressCheck(host, { translate = t, qrButtonHtml = () => ""
     result.setAttribute("data-state", "valid");
   };
   const clear = () => {
+    privateRefusal = false;
     input.value = "";
     render();
   };
@@ -184,7 +206,10 @@ export function mountAddressCheck(host, { translate = t, qrButtonHtml = () => ""
     render();
   };
 
-  input.addEventListener("input", render);
+  input.addEventListener("input", () => {
+    privateRefusal = false;
+    render();
+  });
   clearButton.addEventListener("click", () => {
     clear();
     try {

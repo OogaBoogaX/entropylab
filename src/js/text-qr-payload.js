@@ -50,6 +50,20 @@ const isCompactSeedQr = (text) => {
 
 const hasScannedSecret = (text) => watchOnlyTextHasPrivateKey(text) || isSeedPhrase(text) || isStandardSeedQr(text) || isCompactSeedQr(text);
 
+const screenUriPieces = (text) => {
+  for (const piece of text.split(/[?&=#]/)) {
+    if (hasScannedSecret(piece) || hasScannedSecret(piece.replace(/\+/g, " "))) return refuse("private-key");
+    let decoded;
+    try {
+      decoded = decodeURIComponent(piece);
+    } catch {
+      return refuse("wrong-kind");
+    }
+    if (hasScannedSecret(decoded) || hasScannedSecret(decoded.replace(/\+/g, " "))) return refuse("private-key");
+  }
+  return { status: "ok" };
+};
+
 const parenthesesBalance = (text) => {
   let depth = 0;
   for (let i = 0; i < text.length; i++) {
@@ -179,16 +193,8 @@ export function classifyAddressText(raw) {
   if (hasScannedSecret(candidate)) return refuse("private-key");
   // The query is discarded, but its raw and decoded pieces still need screening.
   if (query) {
-    for (const piece of query.split(/[?&=#]/)) {
-      if (hasScannedSecret(piece)) return refuse("private-key");
-      let decoded;
-      try {
-        decoded = decodeURIComponent(piece);
-      } catch {
-        return refuse("wrong-kind");
-      }
-      if (hasScannedSecret(decoded)) return refuse("private-key");
-    }
+    const screenedQuery = screenUriPieces(query);
+    if (screenedQuery.status !== "ok") return screenedQuery;
   }
   if (candidate.length < 14 || candidate.length > 90) return refuse("wrong-kind");
   const lower = candidate.toLowerCase();
@@ -213,6 +219,20 @@ export function classifyAddressText(raw) {
   }
   // The address view still decodes and validates the accepted result.
   return { status: "ok", text: candidate };
+}
+
+export function textHasPrivateMaterial(raw) {
+  const text = String(raw ?? "").trim();
+  if (hasScannedSecret(text) || hasScannedSecret(text.replace(/\+/g, " "))) return true;
+  try {
+    const decoded = decodeURIComponent(text);
+    if (hasScannedSecret(decoded) || hasScannedSecret(decoded.replace(/\+/g, " "))) return true;
+  } catch {
+    // A malformed escape only skips the decoded whole-text form.
+  }
+  if (screenUriPieces(text).status === "private-key") return true;
+  // Preserve the classifier's screen of a scheme-prefixed key or compact seed.
+  return classifyAddressText(text).status === "private-key";
 }
 
 const CLASSIFIERS = {

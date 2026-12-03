@@ -8,6 +8,7 @@ import {
   classifyDescriptorText,
   classifyXpubText,
   classifyText,
+  textHasPrivateMaterial,
   appendRecipient,
   createTextQrReader,
 } from "../src/js/text-qr-payload.js";
@@ -148,6 +149,28 @@ test("address URI queries are screened and never copied to the address", () => {
   assertRefused(classifyText("address", `bitcoin:${ADDRESS}?note=%`), "wrong-kind");
 
   assert.deepEqual(classifyText("address", ADDRESS), { status: "ok", text: ADDRESS });
+});
+
+test("address URI query screening treats plus as a form-encoded space", () => {
+  const formPhrase = PHRASE.replace(/ /g, "+");
+  assertRefused(classifyText("address", `bitcoin:${ADDRESS}?note=${formPhrase}`), "private-key");
+  assert.deepEqual(classifyText("address", `bitcoin:${ADDRESS}?label=C%2B%2B+book`), { status: "ok", text: ADDRESS });
+});
+
+test("private material screening covers whole text and URI pieces", () => {
+  const literalSpaceUri = `bitcoin:${ADDRESS}?note=${PHRASE}`;
+  const plusPhrase = PHRASE.replace(/ /g, "+");
+  const encodedPhrase = PHRASE.replace(/ /g, "%20");
+  for (const secret of [literalSpaceUri, plusPhrase, encodedPhrase, `bitcoin:${WIF}`]) {
+    assert.equal(textHasPrivateMaterial(secret), true);
+  }
+  for (const publicText of [
+    ADDRESS,
+    `bitcoin:${ADDRESS}?label=Coffee+shop&amount=0.001`,
+    `bitcoin:${ADDRESS}?label=C%2B%2B+book`,
+  ]) {
+    assert.equal(textHasPrivateMaterial(publicText), false);
+  }
 });
 
 test("address text refuses encrypted and mini private keys", () => {

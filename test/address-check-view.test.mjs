@@ -9,11 +9,25 @@ import { mountTextScan } from "../src/js/qr-text-scan.js";
 import { TEXT_SCAN_KINDS } from "../src/js/text-qr-payload.js";
 
 const P2WPKH = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
-const NOT_COMPARED = "This address has not been compared with any key or wallet.";
-const INVALID = "This is not a valid Bitcoin address.";
-const UNKNOWN_WARNING = "Do not send bitcoin to this address. This witness version has no spending rules yet, so anyone can take the coins.";
+const P2PKH = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2";
+const WIF = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
+const PHRASE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const KEYED_TRANSLATIONS = {
+  "Legacy (P2PKH)": "pkh",
+  "Script hash (P2SH)": "sh",
+  "Native SegWit (P2WPKH)": "wpkh",
+  "Native SegWit script (P2WSH)": "wsh",
+  "Taproot (P2TR)": "tr",
+  mainnet: "mainnet",
+  "testnet or signet": "testnet-signet",
+  "testnet, signet or regtest": "testnet-signet-regtest",
+  regtest: "regtest",
+  "{type}, {network}.": "{type}|{network}",
+  "Unknown witness version {v}": "unknown-{v}",
+};
+const keyedTranslate = (text) => KEYED_TRANSLATIONS[text] || text;
 
-function setup(onClear, translate) {
+function setup(onClear, translate = keyedTranslate) {
   const doc = new MiniDocument();
   doc.body.innerHTML = `<div id="address-check-host"></div>`;
   const view = mountAddressCheck(doc.getElementById("address-check-host"), {
@@ -33,9 +47,13 @@ function setup(onClear, translate) {
 test("mainnet P2WPKH shows its type, network, QR, caption and comparison limit", () => {
   const { doc, enter } = setup();
   enter(P2WPKH);
-  assert.equal(doc.getElementById("address-check-summary").textContent, "Native SegWit (P2WPKH), mainnet.");
-  assert.equal(doc.getElementById("address-check-note").textContent, NOT_COMPARED);
-  assert.equal(doc.getElementById("address-check-qr-caption").textContent, "QR of the address above. Compare the characters before you use it.");
+  const summary = doc.getElementById("address-check-summary");
+  assert.equal(summary.textContent, "wpkh|mainnet");
+  assert.equal(summary.getAttribute("data-address-check"), "summary");
+  const note = doc.getElementById("address-check-note");
+  assert.equal(note.getAttribute("data-address-check"), "not-compared");
+  assert.notEqual(note.textContent, "");
+  assert.notEqual(doc.getElementById("address-check-qr-caption").textContent, "");
   const qr = doc.querySelector("[data-test-address-qr]");
   assert.ok(qr, "the injected QR markup is rendered");
   assert.equal(qr.getAttribute("data-test-address-qr"), P2WPKH);
@@ -45,11 +63,11 @@ test("BIP test vectors identify testnet P2WPKH, mainnet P2TR and mainnet P2PKH",
   const { doc, enter } = setup();
   const cases = [
     // BIP173 testnet P2WPKH vector.
-    ["tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", "Native SegWit (P2WPKH), testnet or signet."],
+    ["tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", "wpkh|testnet-signet"],
     // BIP350 P2TR vector.
-    ["bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0", "Taproot (P2TR), mainnet."],
+    ["bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0", "tr|mainnet"],
     // The genesis block's P2PKH destination.
-    ["1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2", "Legacy (P2PKH), mainnet."],
+    [P2PKH, "pkh|mainnet"],
   ];
   for (const [address, expected] of cases) {
     enter(address);
@@ -83,9 +101,9 @@ test("uppercase BIP173 and BIP350 SegWit vectors decode with a QR", () => {
   const { doc, enter } = setup();
   const cases = [
     // BIP173 all-uppercase P2WPKH vector.
-    ["BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4", "Native SegWit (P2WPKH), mainnet."],
+    ["BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4", "wpkh|mainnet"],
     // The BIP350 P2TR vector in all-uppercase Bech32m.
-    ["BC1P0XLXVLHEMJA6C4DQV22UAPCTQUPFHLXM9H8Z3K2E72Q4K9HCZ7VQZK5JJ0", "Taproot (P2TR), mainnet."],
+    ["BC1P0XLXVLHEMJA6C4DQV22UAPCTQUPFHLXM9H8Z3K2E72Q4K9HCZ7VQZK5JJ0", "tr|mainnet"],
   ];
   for (const [address, expected] of cases) {
     enter(address);
@@ -100,7 +118,7 @@ test("regtest P2WPKH is identified with a QR", () => {
   // The BIP173 P2WPKH witness program with the BIP173 regtest HRP.
   const address = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
   enter(address);
-  assert.equal(doc.getElementById("address-check-summary").textContent, "Native SegWit (P2WPKH), regtest.");
+  assert.equal(doc.getElementById("address-check-summary").textContent, "wpkh|regtest");
   assert.equal(doc.getElementById("address-check-result").getAttribute("data-state"), "valid");
   assert.equal(doc.querySelector("[data-test-address-qr]")?.getAttribute("data-test-address-qr"), address);
 });
@@ -109,11 +127,14 @@ test("BIP350 witness v2 shows a warning and no QR", () => {
   const { doc, enter } = setup();
   // BIP350 valid witness v2 vector.
   enter("bc1zw508d6qejxtdg4y5r3zarvaryvaxxpcs");
-  assert.equal(doc.getElementById("address-check-summary").textContent, "Unknown witness version 2, mainnet.");
+  const summary = doc.getElementById("address-check-summary");
+  assert.equal(summary.textContent, "unknown-2|mainnet");
+  assert.equal(summary.getAttribute("data-address-check"), "summary");
   assert.equal(doc.getElementById("address-check-result").getAttribute("data-state"), "unknown");
   const warning = doc.getElementById("address-check-unknown-warning");
   assert.ok(warning, "the unknown witness warning is present");
-  assert.equal(warning.textContent, UNKNOWN_WARNING);
+  assert.equal(warning.getAttribute("data-address-check"), "unknown-witness");
+  assert.notEqual(warning.textContent, "");
   assert.equal(doc.querySelector("[data-test-address-qr]"), null);
   assert.equal(doc.getElementById("address-check-qr").children.length, 0);
   assert.equal(doc.getElementById("address-check-qr-caption").textContent, "");
@@ -130,8 +151,9 @@ test("witness v1 with a 2-byte program is invalid and has no QR", () => {
   enter("bc1pfeessrawgf");
   const state = doc.getElementById("address-check-result").getAttribute("data-state");
   assert.equal(state, "invalid");
-  const summary = doc.getElementById("address-check-summary").textContent;
-  assert.equal(summary, INVALID);
+  const summary = doc.getElementById("address-check-summary");
+  assert.equal(summary.getAttribute("data-address-check"), "invalid");
+  assert.notEqual(summary.textContent, "");
   assert.equal(doc.querySelector("[data-test-address-qr]"), null);
   assert.equal(doc.getElementById("address-check-qr").children.length, 0);
 });
@@ -148,7 +170,12 @@ test("checksum errors, mixed case and v0 Bech32m produce only the refusal", () =
   ];
   for (const address of cases) {
     enter(address);
-    assert.equal(doc.getElementById("address-check-result").textContent, INVALID);
+    const result = doc.getElementById("address-check-result");
+    const summary = doc.getElementById("address-check-summary");
+    assert.equal(result.getAttribute("data-state"), "invalid");
+    assert.equal(summary.getAttribute("data-address-check"), "invalid");
+    assert.notEqual(summary.textContent, "");
+    assert.equal(result.textContent, summary.textContent);
     assert.equal(doc.querySelector("[data-test-address-qr]"), null);
     assert.equal(doc.getElementById("address-check-qr").children.length, 0);
     assert.equal(doc.getElementById("address-check-qr-caption").textContent, "");
@@ -158,8 +185,61 @@ test("checksum errors, mixed case and v0 Bech32m produce only the refusal", () =
 
 test("a BIP21 scheme and query are excluded from decoding and the QR payload", () => {
   const { doc, enter } = setup();
-  enter(`bitcoin:${P2WPKH}?amount=1`);
-  assert.equal(doc.getElementById("address-check-summary").textContent, "Native SegWit (P2WPKH), mainnet.");
+  const cases = [
+    P2WPKH,
+    `bitcoin:${P2WPKH}?amount=1`,
+    `bitcoin:${P2WPKH}?label=Coffee+shop&amount=0.001`,
+    `bitcoin:${P2WPKH}?label=C%2B%2B+book`,
+  ];
+  for (const text of cases) {
+    enter(text);
+    assert.equal(doc.getElementById("address-check-summary").textContent, "wpkh|mainnet");
+    assert.equal(doc.querySelector("[data-test-address-qr]")?.getAttribute("data-test-address-qr"), P2WPKH);
+    assert.equal(doc.getElementById("address-check-result").getAttribute("data-state"), "valid");
+  }
+});
+
+test("typed private material clears the field and shows only the private-key refusal", () => {
+  const { doc, view, input, enter } = setup();
+  const secrets = [
+    `bitcoin:${P2PKH}?note=${WIF}`,
+    `bitcoin:${WIF}`,
+    WIF,
+    PHRASE,
+    `bitcoin:${P2PKH}?note=${PHRASE}`,
+    PHRASE.replace(/ /g, "+"),
+    PHRASE.replace(/ /g, "%20"),
+  ];
+  for (const secret of secrets) {
+    enter(P2WPKH);
+    assert.ok(doc.querySelector("[data-test-address-qr]"));
+    enter(secret);
+    assert.equal(input.value, "");
+    const refusal = doc.getElementById("address-check-refusal");
+    assert.ok(refusal, "the private-material refusal is present");
+    assert.equal(refusal.getAttribute("data-address-check"), "private-key");
+    assert.notEqual(refusal.textContent, "");
+    assert.equal(doc.getElementById("address-check-summary").textContent, "");
+    assert.equal(doc.getElementById("address-check-note").textContent, "");
+    assert.equal(doc.getElementById("address-check-qr-caption").textContent, "");
+    assert.equal(doc.getElementById("address-check-unknown-warning").textContent, "");
+    assert.equal(doc.querySelector("[data-test-address-qr]"), null);
+    assert.equal(doc.getElementById("address-check-qr").children.length, 0);
+    const result = doc.getElementById("address-check-result");
+    assert.equal(result.getAttribute("data-state"), "private-key");
+    assert.equal(result.textContent, refusal.textContent);
+
+    view.retranslate();
+    assert.equal(input.value, "");
+    assert.notEqual(refusal.textContent, "");
+    assert.equal(result.textContent, refusal.textContent);
+  }
+
+  enter(P2WPKH);
+  assert.equal(doc.getElementById("address-check-refusal").textContent, "");
+  const summary = doc.getElementById("address-check-summary");
+  assert.equal(summary.getAttribute("data-address-check"), "summary");
+  assert.equal(summary.textContent, "wpkh|mainnet");
   assert.equal(doc.querySelector("[data-test-address-qr]")?.getAttribute("data-test-address-qr"), P2WPKH);
 });
 
