@@ -3111,5 +3111,10 @@
   "Card position (1 to {count})": "Posição da carta (1 a {count})",
   "Card {i}: {card}": "Carta {i}: {card}",
   "This card was already dealt from this deck. It was not added. Check the card in your hand.": "Esta carta já foi distribuída deste baralho. Ela não foi adicionada. Verifique a carta em sua mão.",
-  "{n} cards are recommended for a {words}-word seed: about {bits} bits from a well-shuffled deck. Fewer cards make a weaker seed. The count cannot tell you whether your deck was shuffled well.": "{n} cartas são recomendadas para uma semente de {words} palavras: cerca de {bits} bits de um baralho bem embaralhado. Menos cartas tornam a semente mais fraca. A contagem não pode dizer se o seu baralho foi bem embaralhado."
+  "{n} cards are recommended for a {words}-word seed: about {bits} bits from a well-shuffled deck. Fewer cards make a weaker seed. The count cannot tell you whether your deck was shuffled well.": "{n} cartas são recomendadas para uma semente de {words} palavras: cerca de {bits} bits de um baralho bem embaralhado. Menos cartas tornam a semente mais fraca. A contagem não pode dizer se o seu baralho foi bem embaralhado.",
+  "Scan bitcoin: URI QR": "Escanear QR de bitcoin: URI",
+  "This QR is not a bitcoin: URI. Nothing was loaded.": "Este QR não é um bitcoin: URI. Nada foi carregado.",
+  "Read a Payjoin request": "Ler uma solicitação Payjoin",
+  "Paste or scan a bitcoin: URI with a Payjoin part to see what it points to before a wallet uses it. This page only reads the text. It never contacts the directory or the receiver.": "Cole ou escaneie um bitcoin: URI com uma parte Payjoin para ver a que ele aponta antes que uma carteira o utilize. Esta página apenas lê o texto. Ela nunca entra em contato com o diretório ou o destinatário.",
+  "Payjoin URI": "URI Payjoin"
 }
