@@ -35,7 +35,7 @@ function sayWith(translate) {
   };
 }
 
-export function mountRecoveryEq(host, { translate = (s) => s, network = () => "mainnet" } = {}) {
+export function mountRecoveryEq(host, { translate = (s) => s, network = () => "mainnet", compare = compareRecoveryArtifacts } = {}) {
   const say = sayWith(translate);
   const doc = host.ownerDocument ?? globalThis.document;
   const live = [];
@@ -84,7 +84,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
   const address = labelledField("input", "recovery-eq-address", "Address");
   const index = labelledField("input", "recovery-eq-index", "Receive index", { type: "number", min: "0", step: "1" });
   index.input.value = "0";
-  const indexHint = putText(make("span", { class: "field-note" }), "The address is compared at this receive index only.");
+  const indexHint = putText(make("span", { class: "field-note" }), "Used only with an output descriptor. Without one, the first 20 receive and 20 change addresses are checked.");
   index.wrapper.append(indexHint);
   const publicGroup = make("div", { id: "recovery-eq-public-records" });
   publicGroup.append(publicHeading, publicNote, extended.wrapper, descriptor.wrapper, address.wrapper, index.wrapper);
@@ -129,6 +129,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     result.replaceChildren();
     result.setAttribute("data-state", "empty");
   };
+  doc.addEventListener?.("hodl:network-default", clearResult);
   const appendText = (parent, tag, text, props = {}) => {
     const node = make(tag, props);
     node.textContent = text;
@@ -150,7 +151,20 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       return;
     }
 
-    const { verdict } = outcome;
+    if (outcome.kind === "regtest") {
+      result.setAttribute("data-state", "insufficient");
+      const note = make("div", { class: "edge-note is-muted", "data-recovery-eq-verdict": "insufficient" });
+      appendText(note, "p", say("Not checked. Regtest is not supported here."));
+      result.append(note);
+      return;
+    }
+
+    const supportFailed = outcome.mismatchAt === "Support"
+      || outcome.steps.some((step) => step.name === "Support" && step.ok === false);
+    const firstFailedComparison = outcome.steps.find((step) => step.name !== "Support" && step.ok === false);
+    const refused = supportFailed && !firstFailedComparison;
+    const verdict = refused ? "insufficient"
+      : supportFailed && firstFailedComparison ? "inconsistent" : outcome.verdict;
     result.setAttribute("data-state", verdict);
     const tone = verdict === "consistent" ? "edge-note is-public"
       : verdict === "inconsistent" ? "edge-note is-private" : "edge-note is-muted";
@@ -161,12 +175,16 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       appendText(note, "p", say("Compared: {items}.", { items }));
     } else if (verdict === "inconsistent") {
       appendText(note, "p", say("Mismatch. These records do not describe the same wallet."));
-      const failedStep = outcome.mismatchAt ?? outcome.steps.find((step) => step.ok === false)?.name;
+      const failedStep = supportFailed
+        ? firstFailedComparison?.name
+        : outcome.mismatchAt ?? outcome.steps.find((step) => step.ok === false)?.name;
       if (failedStep) appendText(note, "p", say("First failed step: {step}.", { step: say(failedStep) }));
     } else {
-      appendText(note, "p", say(outcome.unsupported
-        ? "Not checked. This wallet type is not supported."
-        : "Not checked. These records have nothing in common to compare."));
+      appendText(note, "p", say(outcome.failed || refused
+        ? "Not checked. The comparison could not be completed."
+        : outcome.unsupported
+          ? "Not checked. This wallet type is not supported."
+          : "Not checked. These records have nothing in common to compare."));
       appendText(note, "p", say("This is not a pass and not a fail."));
     }
 
@@ -185,8 +203,13 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       appendText(note, "p", say("A wrong passphrase gives a different wallet. Check it first."));
     }
     result.append(note);
-    if (outcome.addressGiven) {
+    const notChecked = verdict === "insufficient";
+    if (!notChecked && outcome.addressGiven && outcome.descriptorGiven && Number.isFinite(outcome.receiveIndex)
+      && outcome.steps.some((step) => step.name === "Receive address" && (step.ok === true || step.ok === false))) {
       appendText(result, "p", say("Address compared at receive index {n} only.", { n: outcome.receiveIndex }), { class: "muted" });
+    } else if (!notChecked && outcome.addressGiven && !outcome.descriptorGiven
+      && outcome.steps.some((step) => step.name === "Receive address" && step.ok === true)) {
+      appendText(result, "p", say("Address found among the first 20 receive and 20 change addresses."), { class: "muted" });
     }
     appendText(result, "p", say("A match does not prove the backup is complete or that coins are there."), { class: "edge-note is-muted" });
   };
@@ -195,13 +218,14 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     outcome = { kind: "error", text };
     renderOutcome();
   };
-  const refusePrivate = (field) => {
-    field.value = "";
+  const refusePrivate = (fieldsToClear) => {
+    for (const field of fieldsToClear) field.value = "";
     showError("This is a private key. This field takes public records only. The field was cleared.");
   };
   const currentNetwork = () => {
     let choice;
     try { choice = network(); } catch {}
+    if (choice === "regtest") return "regtest";
     return choice === "mainnet" ? "mainnet" : "testnet";
   };
 
@@ -216,14 +240,23 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const addressValue = value(fields.address).trim();
     const phraseGiven = phraseValue.trim() !== "";
 
+    // These refusals precede every other check and the module call, so every
+    // public field holding private material is cleared before the error is shown.
+    const privateFields = [];
+    if (PRIVATE_EXTENDED.test(extendedValue) || WIF.test(extendedValue)) privateFields.push(fields.extended);
+    if (PRIVATE_EXTENDED.test(addressValue) || WIF.test(addressValue)) privateFields.push(fields.address);
+    if (DESCRIPTOR_PRIVATE.test(descriptorValue) || DESCRIPTOR_WIF.test(descriptorValue)) privateFields.push(fields.descriptor);
+    if (privateFields.length) return refusePrivate(privateFields);
     if (passphraseValue !== "" && !phraseGiven) {
       return showError("A passphrase needs a recovery phrase.");
     }
-    // These refusals precede both the record count and the module call, so a
-    // lone private key is cleared rather than merely reported as one record.
-    if (PRIVATE_EXTENDED.test(extendedValue) || WIF.test(extendedValue)) return refusePrivate(fields.extended);
-    if (PRIVATE_EXTENDED.test(addressValue) || WIF.test(addressValue)) return refusePrivate(fields.address);
-    if (DESCRIPTOR_PRIVATE.test(descriptorValue) || DESCRIPTOR_WIF.test(descriptorValue)) return refusePrivate(fields.descriptor);
+
+    const appNetwork = currentNetwork();
+    if (appNetwork === "regtest") {
+      outcome = { kind: "regtest" };
+      renderOutcome();
+      return;
+    }
 
     const items = [];
     if (phraseGiven) items.push("phrase");
@@ -242,12 +275,15 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     if (descriptorValue) artifacts.descriptor = descriptorValue;
     if (addressValue) artifacts.address = addressValue;
     const indexText = value(fields.index).trim();
-    const receiveIndex = indexText === "" ? 0 : Number(indexText);
+    // A half-typed number reports badInput with an empty value; NaN follows
+    // the same rejected-index path as "1.5" instead of defaulting to zero.
+    const receiveIndex = fields.index.validity?.badInput ? NaN
+      : indexText === "" ? 0 : Number(indexText);
 
     let compared = null;
     let failed = false;
     try {
-      compared = compareRecoveryArtifacts(artifacts, { network: currentNetwork(), receiveIndex });
+      compared = compare(artifacts, { network: appNetwork, receiveIndex });
     } catch {
       failed = true;
     }
@@ -262,9 +298,11 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       mismatchAt: valid && typeof compared.mismatchAt === "string" ? compared.mismatchAt : null,
       items,
       phraseGiven,
+      failed,
       addressGiven: addressValue !== "",
+      descriptorGiven: descriptorValue !== "",
       receiveIndex,
-      unsupported: !valid || steps.some((step) => step.name === "Support" && step.ok === false),
+      unsupported: !failed && (!valid || steps.some((step) => step.name === "Support" && step.ok === false)),
     };
     renderOutcome();
   };
