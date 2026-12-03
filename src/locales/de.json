@@ -3209,5 +3209,6 @@
   "Copy uses EntropyLab's own clipboard": "Kopieren verwendet die eigene Zwischenablage von EntropyLab",
   "Copy puts text only on EntropyLab's own clipboard. A private snapshot is revealed only on request.": "Kopieren legt Text nur in die eigene Zwischenablage von EntropyLab. Ein privater Schnappschuss wird nur auf Anfrage angezeigt.",
   "Copy the text you need. Request a private snapshot only when you want it revealed.": "Kopieren Sie den benötigten Text. Fordern Sie einen privaten Snapshot nur an, wenn Sie ihn anzeigen lassen möchten.",
-  "The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.": "Die Zwischenablage wird geleert, wenn Sie zu einer anderen Anwendung wechseln, nach 5 Minuten Inaktivität oder beim Beenden der Sitzung."
+  "The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.": "Die Zwischenablage wird geleert, wenn Sie zu einer anderen Anwendung wechseln, nach 5 Minuten Inaktivität oder beim Beenden der Sitzung.",
+  "Read the live report and debug history.": "Lesen Sie den Live-Bericht und die Debug-Historie."
 }
