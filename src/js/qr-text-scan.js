@@ -47,6 +47,7 @@ const OPEN_TEXT = {
   "payment-code": () => t("Scan payment code QR"),
   descriptor: () => t("Scan descriptor QR"),
   xpub: () => t("Scan xpub QR"),
+  address: () => t("Scan address QR"),
 };
 
 const WRONG_KIND_TEXT = {
@@ -55,6 +56,7 @@ const WRONG_KIND_TEXT = {
   "payment-code": () => t("This QR is not a BIP-47 payment code. Nothing was loaded."),
   descriptor: () => t("This QR is not an output descriptor. Nothing was loaded."),
   xpub: () => t("This QR is not an xpub. Nothing was loaded."),
+  address: () => t("This QR is not a Bitcoin address. Nothing was loaded."),
 };
 
 const NAMED_STATES = new Set(["wrong-kind", "private-key", "unsupported-format", "mismatch", "too-large"]);

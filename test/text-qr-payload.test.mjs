@@ -111,6 +111,29 @@ test("xpub text accepts one public key and refuses a private key or a second key
   }
 });
 
+test("address text accepts public addresses and returns the whole scan", () => {
+  const segwit = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
+  const legacy = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2";
+  const uri = "BITCOIN:BC1QCR8TE4KR609GCAWUTMRZA0J4XV80JY8Z306FYU?amount=1";
+  for (const text of [segwit, legacy, uri]) {
+    assert.deepEqual(classifyText("address", text), { status: "ok", text });
+  }
+
+  const withSpace = `${segwit.slice(0, 20)} ${segwit.slice(20)}`;
+  const mixedCase = "bc1qCr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
+  for (const bad of [XPUB, BOLT11, withSpace, mixedCase, "hello"]) {
+    assertRefused(classifyText("address", bad), "wrong-kind");
+  }
+  assertRefused(classifyText("address", WIF), "private-key");
+  assertRefused(classifyText("address", `bitcoin:${WIF}`), "private-key");
+});
+
+test("the text QR reader knows the address kind", () => {
+  assert.doesNotThrow(() => createTextQrReader({ accept: "address" }));
+  const reader = createTextQrReader({ accept: "address" });
+  assert.deepEqual(reader.receive(ADDRESS), { status: "complete", text: ADDRESS });
+});
+
 test("the reader completes one descriptor and then stays done", () => {
   assert.throws(() => classifyText("nope", PUB));
   assert.throws(() => createTextQrReader({ accept: "nope" }));

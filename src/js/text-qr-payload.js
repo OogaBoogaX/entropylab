@@ -6,7 +6,7 @@ import { hodlCborBstrRead, watchOnlyTextHasPrivateKey } from "./psbt-ur.js";
 import { parseQuery, parseRecipientLine } from "./bip321.js";
 import { base58checkDecode } from "./base58.js";
 
-export const TEXT_SCAN_KINDS = Object.freeze(["lightning", "sp", "payment-code", "descriptor", "xpub"]);
+export const TEXT_SCAN_KINDS = Object.freeze(["lightning", "sp", "payment-code", "descriptor", "xpub", "address"]);
 export const TEXT_SCAN_MAX_CHARS = 16384;
 
 const NUMS_POINT = "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
@@ -160,12 +160,38 @@ export function classifyXpubText(raw) {
   return { status: "ok", text: gate.text };
 }
 
+export function classifyAddressText(raw) {
+  const gate = screened(raw);
+  if (gate.status !== "ok") return gate;
+  const text = gate.text;
+  if (/\s/.test(text) || !/^[\x21-\x7e]+$/.test(text)) return refuse("wrong-kind");
+  let candidate = text;
+  if (/^bitcoin:/i.test(candidate)) {
+    candidate = candidate.slice(8);
+    const query = candidate.indexOf("?");
+    if (query !== -1) candidate = candidate.slice(0, query);
+  }
+  // A scheme must not allow a WIF or compact seed to bypass the first screen.
+  if (hasScannedSecret(candidate)) return refuse("private-key");
+  if (candidate.length < 14 || candidate.length > 90) return refuse("wrong-kind");
+  const lower = candidate.toLowerCase();
+  const bech32 = /^(?:bc|tb|bcrt)1[02-9ac-hj-np-z]+$/.test(lower);
+  if (bech32) {
+    if (candidate !== lower && candidate !== candidate.toUpperCase()) return refuse("wrong-kind");
+  } else if (!/^[1-9A-HJ-NP-Za-km-z]+$/.test(candidate)) {
+    return refuse("wrong-kind");
+  }
+  // The address view owns URI removal, checksum decoding and validity.
+  return { status: "ok", text };
+}
+
 const CLASSIFIERS = {
   lightning: classifyLightningText,
   sp: classifySpText,
   "payment-code": classifyPaymentCodeText,
   descriptor: classifyDescriptorText,
   xpub: classifyXpubText,
+  address: classifyAddressText,
 };
 
 export function classifyText(kind, raw) {

@@ -922,7 +922,8 @@ test("derived wallets offer an address match check", () => {
   assert.match(app, /function hodlAddressMatchMarkup\(\)/);
   assert.match(app, /id="address-match"/);
   assert.match(app, /id="address-match-status"/);
-  assert.match(appSource, /<div class="address-match-field"><p class="label" id="address-match-label">\$\{hodlT\("Check an address"\)\}<\/p>/);
+  assert.match(appSource, /const label = \(typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__\) \? hodlT\("Find in this wallet"\) : hodlT\("Check an address"\);/);
+  assert.match(appSource, /<div class="address-match-field"><p class="label" id="address-match-label">\$\{label\}<\/p>/);
   assert.match(app, /id="address-match" aria-labelledby="address-match-label" aria-describedby="address-match-note"/);
   assert.match(app, /Paste an address shown by another wallet/);
   assert.match(app, /even if the index is beyond the table above/);

@@ -1700,7 +1700,8 @@ function hodlAddressCheckRows(){
   return{receive:[],change:[],branches:[]}
 }
 function hodlAddressMatchMarkup(){
-  return `<div class="address-match-field"><p class="label" id="address-match-label">${hodlT("Check an address")}</p>
+  const label = (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) ? hodlT("Find in this wallet") : hodlT("Check an address");
+  return `<div class="address-match-field"><p class="label" id="address-match-label">${label}</p>
     <p class="muted label-description address-match-note" id="address-match-note">${hodlT("Paste an address shown by another wallet. A match means that wallet computed the same selected branch and derivation, even if the index is beyond the table above.")}</p>
     <input id="address-match" aria-labelledby="address-match-label" aria-describedby="address-match-note" autocomplete="off" spellcheck="false" placeholder="${hodlTAttr("Paste bc1\u2026 or a 1\u2026 / 3\u2026 address")}">
     <span class="hint" id="address-match-status" role="status"></span>
@@ -7222,6 +7223,22 @@ function hodlBindSeedQrCheck() {
         network: () => hodlNetworkChoice,
         addressTableHtml: (rows) => hodlAddressTable(rows, hodlTText("First receive addresses"), false, "seedqr-receive"),
       });
+    }).catch(() => {});
+  }
+}
+// Check an address (Verify tab) is preview-only the same way: release
+// builds fold the flag, so the module is never imported and there is no host.
+var hodlAddressCheck = null;
+function hodlBindAddressCheck() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./address-check-view.js").then((module) => {
+      let host = document.getElementById("address-check-host");
+      if (!host || hodlAddressCheck) return;
+      hodlAddressCheck = module.mountAddressCheck(host, {
+        translate: hodlTText,
+        qrButtonHtml: (address) => hodlAddressQrButton(address, hodlTText("Address QR")),
+      });
+      try { if (typeof hodlBindTextScans === "function") hodlBindTextScans(); } catch {}
     }).catch(() => {});
   }
 }
@@ -24926,6 +24943,7 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlTextScanModule?.retireQrDecoders(); } catch {}
       try { hodlSlip39Check?.clear(); } catch {}
       try { hodlSeedQrCheck?.clear(); } catch {}
+      try { hodlAddressCheck?.clear(); } catch {}
       // The form outlives the wipe: give it a fresh, closed panel.
       try { hodlBindKeyScan(); } catch {}
       try { hodlBindSeedScan(); } catch {}
@@ -25036,6 +25054,8 @@ function hodlApplyLocale() {
   try { hodlSlip39Check?.retranslate(); } catch {}
   // Check a SeedQR copy relabels in place: re-mounting would drop the copy.
   try { hodlSeedQrCheck?.retranslate(); } catch {}
+  // Check an address relabels in place: re-mounting would drop the address.
+  try { hodlAddressCheck?.retranslate(); } catch {}
   try { hodlDestroyTextScans(); } catch {}
   try { hodlBindTextScans(); } catch {}
   // These three hosts are static, so a language switch re-mounts the panels
@@ -25050,6 +25070,7 @@ async function hodlBoot() {
   initOtsVerifier(document);
   hodlBindSlip39Check();
   hodlBindSeedQrCheck();
+  hodlBindAddressCheck();
   hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames, imageActions: PREVIEW });
   hodlLowEntropyConfirm = initLowEntropyConfirm();
   hodlFingerprintCollisionConfirm = initFingerprintCollisionConfirm();
