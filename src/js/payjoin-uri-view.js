@@ -204,6 +204,10 @@ export function mountPayjoinUri(host, { translate = (s) => s, now = () => Math.f
       addNote("too-long", say("This is too long for a Payjoin request. The field was cleared."), true);
       return;
     }
+    if (outcome.type === "wrong-kind") {
+      addNote("wrong-kind", say("This is not a bitcoin: request. The field was cleared."), true);
+      return;
+    }
     const reason = outcome.type === "none"
       ? say("this URI has no Payjoin (pj) part.")
       : outcome.reason;
@@ -222,6 +226,12 @@ export function mountPayjoinUri(host, { translate = (s) => s, now = () => Math.f
     if (classification.status === "too-large") {
       field.value = "";
       outcome = { type: "too-long" };
+      renderOutcome();
+      return;
+    }
+    if (field.value.trim() !== "" && classification.status !== "ok") {
+      field.value = "";
+      outcome = { type: "wrong-kind" };
       renderOutcome();
       return;
     }

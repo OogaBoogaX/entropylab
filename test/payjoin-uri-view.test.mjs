@@ -277,6 +277,29 @@ test("typed or pasted private material is cleared and refused before decoding", 
   }
 });
 
+test("wrong-kind text carrying a near-seed is cleared before decoding", async () => {
+  const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+  const input = `bitcoin:${ADDRESS}?pj=https://example.com/pj?note=${phrase}.`;
+  const { host, timers } = mountView();
+  await decode(host, BIP77_EXAMPLE);
+  assert.equal(timers.pending.size, 1);
+  await decode(host, input);
+
+  assert.equal(byId(host, "payjoin-uri-text").value, "");
+  const result = byId(host, "payjoin-uri-result");
+  assert.equal(result.getAttribute("data-state"), "error");
+  assert.equal(result.children.length, 1);
+  const shownNotes = notes(host);
+  assert.equal(shownNotes.length, 1);
+  assert.equal(shownNotes[0].key, "wrong-kind");
+  assert.equal(shownNotes[0].node.getAttribute("data-payjoin-uri"), "wrong-kind");
+  assert.equal(rows(host).length, 0);
+  assert.equal(descendants(host).some((node) => node.getAttribute("data-public-copy") !== null), false);
+  assert.equal(result.textContent.includes(phrase), false);
+  assert.equal(result.textContent.includes(input), false);
+  assert.equal(timers.pending.size, 0);
+});
+
 test("over-long text is cleared and refused before decoding, even with a seed in pj", async () => {
   const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
   const padding = `&x=${"a".repeat(16400)}`;
@@ -391,15 +414,33 @@ test("a missing code value renders its translated placeholder as plain text", as
   assert.equal(descendants(address.node).some((node) => node.tagName === "IMG"), false);
 });
 
-test("a malformed URI shows one refusal note and no rows", async () => {
+test("text that is not a bitcoin request is cleared and refused before decoding", async () => {
   const { host } = mountView();
-  await decode(host, "not a bitcoin URI");
-  assert.equal(byId(host, "payjoin-uri-result").children.length, 1);
+  const input = "https://example.com/pj";
+  await decode(host, input);
+  assert.equal(byId(host, "payjoin-uri-text").value, "");
+  const result = byId(host, "payjoin-uri-result");
+  assert.equal(result.children.length, 1);
+  assert.equal(rows(host).length, 0);
+  const shownNotes = notes(host);
+  assert.equal(shownNotes.length, 1);
+  assert.equal(shownNotes[0].key, "wrong-kind");
+  assert.equal(shownNotes[0].node.getAttribute("data-payjoin-uri"), "wrong-kind");
+  assert.equal(result.getAttribute("data-state"), "error");
+  assert.equal(result.textContent.includes(input), false);
+});
+
+test("decoding an empty field keeps the existing decode error", async () => {
+  const { host } = mountView();
+  await decode(host, "");
+  assert.equal(byId(host, "payjoin-uri-text").value, "");
+  const result = byId(host, "payjoin-uri-result");
+  assert.equal(result.getAttribute("data-state"), "error");
+  assert.equal(result.children.length, 1);
   assert.equal(rows(host).length, 0);
   const shownNotes = notes(host);
   assert.equal(shownNotes.length, 1);
   assert.equal(shownNotes[0].key, "decode-error");
-  assert.equal(byId(host, "payjoin-uri-result").getAttribute("data-state"), "error");
 });
 
 test("an expired request shows its UTC expiry and the expired warning", async () => {
