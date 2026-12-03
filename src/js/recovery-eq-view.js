@@ -16,7 +16,9 @@ import { compareRecoveryArtifacts } from "./recovery-equivalence.js";
 const PRIVATE_EXTENDED = /^(?:[xtyzuv]prv|[YZUV]prv)/;
 const DESCRIPTOR_PRIVATE = /\b(?:[xtyzuv]prv|[YZUV]prv)/;
 const WIF = /^[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}$/;
-const DESCRIPTOR_WIF = /(?:^|[^1-9A-HJ-NP-Za-km-z])[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}(?![1-9A-HJ-NP-Za-km-z])/;
+// A WIF-shaped run made only of hex is part of a public hex key, not a WIF.
+// K and L cannot start an all-hex run; only 5, 9 and c need this exclusion.
+const DESCRIPTOR_WIF = /(?:^|[^1-9A-HJ-NP-Za-km-z])(?![59c][0-9a-fA-F]{50,51}(?![1-9A-HJ-NP-Za-km-z]))[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}(?![1-9A-HJ-NP-Za-km-z])/;
 // Raw hex is refused only as a whole value: a tr() descriptor can
 // legitimately contain a 64-hex x-only public key.
 const RAW_HEX_PRIVATE = /^(?:[0-9a-fA-F]{2}){16,64}$/;
@@ -191,6 +193,15 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const refused = supportFailed && !firstFailedComparison;
     let verdict = refused ? "insufficient"
       : supportFailed && firstFailedComparison ? "inconsistent" : outcome.verdict;
+    const keyPathsTried = Array.isArray(outcome.keyPathsTried) ? outcome.keyPathsTried : null;
+    const standardKeyPaths = keyPathsTried !== null && keyPathsTried.length > 0
+      && Array.from(keyPathsTried).every((purpose) => purpose === 44 || purpose === 49
+        || purpose === 84 || purpose === 86);
+    const keyNotFound = verdict === "inconsistent" && outcome.keyPathMiss === true
+      && standardKeyPaths
+      && failedSteps.some((step) => step.name === "Account key")
+      && failedSteps.every((step) => step.name === "Account key" || step.name === "Receive address");
+    if (keyNotFound) verdict = "key-not-found";
     const notFound = verdict === "inconsistent" && failedSteps.length === 1
       && failedSteps[0].name === "Receive address" && outcome.descriptorUsed !== true;
     if (notFound) verdict = "not-found";
@@ -202,6 +213,11 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       appendText(note, "p", say("Match. These records describe the same wallet."));
       const items = outcome.items.map((item) => say(RECORD_KINDS[item])).join(", ");
       appendText(note, "p", say("Compared: {items}.", { items }));
+    } else if (verdict === "key-not-found") {
+      const paths = keyPathsTried.map((purpose) => `BIP-${purpose}`).join(", ");
+      note.setAttribute("data-recovery-eq-paths", keyPathsTried.join(","));
+      appendText(note, "p", say("Not found. This phrase does not derive the extended public key at the paths checked: {paths}.", { paths }));
+      appendText(note, "p", say("This does not show the key is not yours. Multisig keys and custom paths are not checked here, and a different passphrase gives different keys."));
     } else if (verdict === "not-found") {
       appendText(note, "p", say("Not found. The address is not among the first 20 receive and 20 change addresses."));
       appendText(note, "p", say("This does not show the address is not yours. It may be at a higher index, in another account, behind another passphrase, or in another wallet."));
@@ -235,7 +251,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       }
       note.append(list);
     }
-    if ((verdict === "inconsistent" || verdict === "not-found") && outcome.phraseGiven) {
+    if ((verdict === "inconsistent" || verdict === "not-found" || verdict === "key-not-found") && outcome.phraseGiven) {
       appendText(note, "p", say("A wrong passphrase gives a different wallet. Check it first."));
     }
     result.append(note);
@@ -274,9 +290,11 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const addressValue = String(fields.address.value ?? "").trim();
     const privateFields = [];
     if (PRIVATE_EXTENDED.test(extendedValue) || WIF.test(extendedValue)
+      || DESCRIPTOR_PRIVATE.test(extendedValue) || DESCRIPTOR_WIF.test(extendedValue)
       || RAW_HEX_PRIVATE.test(extendedValue) || MINI_PRIVATE.test(extendedValue)
       || isSeedPhrase(extendedValue) || isLongWordListOrCodex32(extendedValue)) privateFields.push(fields.extended);
     if (PRIVATE_EXTENDED.test(addressValue) || WIF.test(addressValue)
+      || DESCRIPTOR_PRIVATE.test(addressValue) || DESCRIPTOR_WIF.test(addressValue)
       || RAW_HEX_PRIVATE.test(addressValue) || MINI_PRIVATE.test(addressValue)
       || isSeedPhrase(addressValue) || isLongWordListOrCodex32(addressValue)) privateFields.push(fields.address);
     if (DESCRIPTOR_PRIVATE.test(descriptorValue) || DESCRIPTOR_WIF.test(descriptorValue)
@@ -292,7 +310,11 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
   };
 
   const runCompare = () => {
-    if (concealed) return;
+    if (concealed) {
+      const privateFields = privateMaterialFields();
+      if (privateFields.length) refusePrivate(privateFields);
+      return;
+    }
     clearResult();
     const value = (field) => String(field.value ?? "");
     const phraseValue = value(fields.phrase);
@@ -367,6 +389,9 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       descriptorGiven: descriptorValue !== "",
       addressScanMatched,
       descriptorUsed: valid && compared.descriptorUsed === true,
+      keyPathMiss: valid && compared.keyPathMiss === true,
+      keyPathsTried: valid && Array.isArray(compared.keyPathsTried)
+        ? compared.keyPathsTried.slice() : null,
       descriptorBranch: valid && (compared.descriptorBranch === 0 || compared.descriptorBranch === 1)
         ? compared.descriptorBranch : null,
       receiveIndex,

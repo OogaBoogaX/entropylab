@@ -140,7 +140,61 @@ test("an address outside the 20-address scan renders Not found with its limits",
   assert.equal(scopeLine(panel, "first-20"), null);
 });
 
-test("another failed comparison step keeps a scan miss as Mismatch", () => {
+test("key-not-found is limited to guessed-path seed-vs-key misses", () => {
+  const nonstandardXpub = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC))
+    .derive("m/48'/0'/0'").neutered().publicExtendedKey;
+  const otherXpub = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP39_24_MNEMONIC))
+    .derive("m/84'/0'/0'").neutered().publicExtendedKey;
+
+  const nonstandard = mountPanel();
+  fill(nonstandard, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-extended": nonstandardXpub,
+  });
+  compare(nonstandard);
+
+  // These two account keys come from different phrases, with no seed claim.
+  const differentKeys = mountPanel();
+  fill(differentKeys, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-descriptor": `wpkh(${otherXpub}/0/*)`,
+  });
+  compare(differentKeys);
+
+  // The phrase derives its own zpub, but the descriptor holds another key.
+  const keyConflict = mountPanel();
+  fill(keyConflict, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-descriptor": `wpkh(${otherXpub}/0/*)`,
+  });
+  compare(keyConflict);
+
+  // The fingerprint matches the phrase, but its key is not at this fixed path.
+  const fixedOrigin = mountPanel();
+  fill(fixedOrigin, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-descriptor": `wpkh([73c5da0a/84'/0'/0']${otherXpub}/0/*)`,
+  });
+  compare(fixedOrigin);
+
+  for (const [panel, expected] of [
+    [nonstandard, "key-not-found"],
+    [differentKeys, "inconsistent"],
+    [keyConflict, "inconsistent"],
+    [fixedOrigin, "inconsistent"],
+  ]) {
+    const result = panel.byId("recovery-eq-result");
+    assert.equal(result.getAttribute("data-state"), expected);
+    assert.ok(findByData(result, "data-recovery-eq-verdict", expected));
+  }
+
+  const note = findByData(nonstandard.byId("recovery-eq-result"), "data-recovery-eq-verdict", "key-not-found");
+  assert.ok(note);
+  assert.equal(note.getAttribute("data-recovery-eq-paths"), "44,49,84,86");
+});
+
+test("a guessed-path account miss with a scan miss renders key-not-found", () => {
   let moduleOutcome = null;
   const panel = mountPanel({
     compare: (artifacts, options) => {
@@ -155,15 +209,40 @@ test("another failed comparison step keeps a scan miss as Mismatch", () => {
   });
   compare(panel);
 
-  const result = panel.byId("recovery-eq-result");
-  const text = result.textContent;
-  assert.equal(result.getAttribute("data-state"), "inconsistent");
-  assert.ok(findByData(result, "data-recovery-eq-verdict", "inconsistent"));
-  assert.ok(text.includes("Mismatch. These records do not describe the same wallet."));
-  assert.ok(text.includes("First failed step: Account key."));
-  assert.ok(!text.includes("Not found."));
-  assert.equal(stepItem(panel, "Receive address").textContent, "Receive address: Mismatch");
+  assert.equal(moduleOutcome.keyPathMiss, true);
+  assert.deepEqual(moduleOutcome.keyPathsTried, [84]);
   assert.equal(moduleOutcome.descriptorUsed, false);
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "key-not-found");
+  const note = findByData(result, "data-recovery-eq-verdict", "key-not-found");
+  assert.ok(note);
+  assert.equal(note.getAttribute("data-recovery-eq-paths"), "84");
+  assert.ok(stepItem(panel, "Account key"));
+  assert.ok(stepItem(panel, "Receive address"));
+});
+
+test("invalid or missing tried-path metadata cannot render key-not-found", () => {
+  for (const keyPathsTried of [undefined, null, "84", [], [84, 48], ["84"], [84, NaN]]) {
+    const panel = mountPanel({
+      compare: () => ({
+        verdict: "inconsistent",
+        mismatchAt: "Account key",
+        keyPathMiss: true,
+        keyPathsTried,
+        steps: [{ name: "Account key", ok: false }],
+      }),
+    });
+    fill(panel, {
+      "recovery-eq-phrase": BIP84_MNEMONIC,
+      "recovery-eq-extended": BIP84_ZPUB,
+    });
+    compare(panel);
+
+    const label = JSON.stringify(keyPathsTried) ?? String(keyPathsTried);
+    const result = panel.byId("recovery-eq-result");
+    assert.equal(result.getAttribute("data-state"), "inconsistent", label);
+    assert.equal(findByData(result, "data-recovery-eq-verdict", "key-not-found"), null, label);
+  }
 });
 
 test("a refused record does not turn a bounded scan miss into Mismatch", () => {
@@ -184,7 +263,7 @@ test("a refused record does not turn a bounded scan miss into Mismatch", () => {
   assert.ok(!text.includes("Mismatch."));
 });
 
-test("a refused record does not hide another wallet's Mismatch", () => {
+test("a refused record does not hide a guessed-path account miss", () => {
   const panel = mountPanel();
   fill(panel, {
     "recovery-eq-phrase": BIP39_24_MNEMONIC,
@@ -195,12 +274,10 @@ test("a refused record does not hide another wallet's Mismatch", () => {
   compare(panel);
 
   const result = panel.byId("recovery-eq-result");
-  const text = result.textContent;
-  assert.equal(result.getAttribute("data-state"), "inconsistent");
-  assert.ok(findByData(result, "data-recovery-eq-verdict", "inconsistent"));
-  assert.ok(text.includes("Mismatch. These records do not describe the same wallet."));
-  assert.ok(text.includes("First failed step: Account key."));
-  assert.ok(!text.includes("Not found."));
+  assert.equal(result.getAttribute("data-state"), "key-not-found");
+  assert.ok(findByData(result, "data-recovery-eq-verdict", "key-not-found"));
+  assert.ok(stepItem(panel, "Account key"));
+  assert.ok(stepItem(panel, "Receive address"));
 });
 
 test("one address is refused before any module verdict is rendered", () => {
@@ -227,6 +304,35 @@ test("an xprv in the extended-key field clears that field and is not compared", 
   const text = panel.byId("recovery-eq-result").textContent;
   assert.equal(text, PRIVATE_REFUSAL);
   assert.ok(!text.includes(BIP32_XPRV));
+});
+
+test("embedded extended private keys and WIF are refused in public fields", () => {
+  // WIF-shaped synthetic public test data; the view refuses it without decoding.
+  const wifShaped = "K" + "1".repeat(50);
+  const cases = [
+    ["recovery-eq-extended", `[73c5da0a/84'/0'/0']${BIP32_XPRV}`],
+    ["recovery-eq-extended", `wpkh(${BIP32_XPRV}/0/*)`],
+    ["recovery-eq-address", `p2wpkh:${wifShaped}`],
+  ];
+  for (const [id, value] of cases) {
+    let calls = 0;
+    const panel = mountPanel({
+      compare: () => {
+        calls += 1;
+        return { verdict: "insufficient", steps: [] };
+      },
+    });
+    fill(panel, {
+      "recovery-eq-phrase": BIP84_MNEMONIC,
+      [id]: value,
+    });
+    compare(panel);
+
+    assert.equal(panel.byId(id).value, "", id);
+    assert.equal(calls, 0, id);
+    assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", id);
+    assert.ok(refusalNote(panel), id);
+  }
 });
 
 test("private material is refused before a passphrase without a phrase", () => {
@@ -541,7 +647,7 @@ test("neither matching nor mismatching results echo the phrase or passphrase", (
   panel.byId("recovery-eq-passphrase").value = passphrase;
   compare(panel);
   const text = panel.byId("recovery-eq-result").textContent;
-  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "inconsistent");
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "key-not-found");
   assert.ok(!text.includes(BIP84_MNEMONIC));
   assert.ok(!text.includes(passphrase));
 });
@@ -831,6 +937,26 @@ test("a Support failure is Not checked even when a module says insufficient", ()
   assert.ok(!text.includes("Mismatch"));
 });
 
+test("Compare while concealed still sweeps private material from public fields", () => {
+  let calls = 0;
+  const panel = mountPanel({
+    compare: () => {
+      calls += 1;
+      return { verdict: "insufficient", steps: [] };
+    },
+  });
+  fill(panel, { "recovery-eq-phrase": BIP84_MNEMONIC });
+  panel.view.conceal();
+  panel.byId("recovery-eq-address").value = "K" + "1".repeat(50);
+
+  compare(panel);
+
+  assert.equal(panel.byId("recovery-eq-address").value, "");
+  assert.equal(calls, 0);
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error");
+  assert.ok(refusalNote(panel));
+});
+
 test("conceal() clears private material from public fields without a Compare", () => {
   const wifShaped = "K" + "1".repeat(50);
   const cases = [
@@ -937,6 +1063,34 @@ test("a tr() descriptor with a 64-hex x-only key is not refused or cleared", () 
   assert.equal(panel.byId("recovery-eq-descriptor").value, descriptor);
 });
 
+test("all-hex WIF-shaped runs in a tr() x-only key are not refused", () => {
+  for (const start of ["5", "9", "c"]) {
+    for (const length of [51, 52]) {
+      // A zero supplies the token boundary; the remaining run is all hex.
+      const xOnly = "0".repeat(64 - length) + start + "a".repeat(length - 1);
+      const descriptor = `tr(${xOnly})`;
+      let calls = 0;
+      const panel = mountPanel({
+        compare: () => {
+          calls += 1;
+          return { verdict: "insufficient", steps: [] };
+        },
+      });
+      fill(panel, {
+        "recovery-eq-descriptor": descriptor,
+        "recovery-eq-address": BIP84_ADDR0,
+      });
+      compare(panel);
+
+      const label = `${start} ${length}`;
+      assert.equal(calls, 1, label);
+      assert.equal(panel.byId("recovery-eq-descriptor").value, descriptor, label);
+      assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "insufficient", label);
+      assert.equal(refusalNote(panel), null, label);
+    }
+  }
+});
+
 test("an unrelated refused key does not hide a used change descriptor", () => {
   const panel = mountPanel({
     compare: () => ({
@@ -1034,14 +1188,13 @@ test("an underivable change-branch descriptor keeps the fallback scan's receive 
   assert.ok(moduleOutcome.steps.some((step) => step.name === "Support" && step.ok === false));
   assert.ok(moduleOutcome.steps.some((step) => step.name === "Receive address" && step.ok === false));
   const result = panel.byId("recovery-eq-result");
-  assert.equal(result.getAttribute("data-state"), "inconsistent");
+  assert.equal(result.getAttribute("data-state"), "key-not-found");
+  assert.ok(findByData(result, "data-recovery-eq-verdict", "key-not-found"));
   const step = stepItem(panel, "Receive address");
   assert.ok(step);
-  assert.equal(step.textContent, "Receive address: Mismatch");
+  assert.equal(step.getAttribute("data-recovery-eq-step"), "Receive address");
   assert.equal(step.getAttribute("data-recovery-eq-branch"), null);
   assert.equal(findByData(result, "data-recovery-eq-branch", "change"), null);
-  assert.ok(result.textContent.includes("First failed step: Account key."));
-  assert.ok(!result.textContent.includes("Change address"));
 });
 
 test("an unusable descriptor keeps the fallback scan's first-20 scope", () => {

@@ -424,6 +424,51 @@ test("BIP-86 xpub of the seed (no descriptor) → consistent at Account key", ()
   assert.ok(acct && acct.ok === true);
 });
 
+test("keyPathMiss and keyPathsTried mark guessed-path seed misses only", () => {
+  const opts = { network: "mainnet", receiveIndex: 0 };
+  const nonstandardXpub = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC))
+    .derive("m/48'/0'/0'").neutered().publicExtendedKey;
+  const missed = compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, xpub: nonstandardXpub }, opts);
+  assert.equal(missed.mismatchAt, "Account key");
+  assert.equal(missed.keyPathMiss, true);
+  assert.deepEqual(missed.keyPathsTried, [44, 49, 84, 86]);
+
+  const slip132Miss = compareRecoveryArtifacts({ mnemonic: OTHER_MNEMONIC, slip132: BIP84_ZPUB }, opts);
+  assert.equal(slip132Miss.mismatchAt, "Account key");
+  assert.equal(slip132Miss.keyPathMiss, true);
+  assert.deepEqual(slip132Miss.keyPathsTried, [84]);
+
+  const otherXpub = HDKey.fromMasterSeed(mnemonicToSeedSync(OTHER_MNEMONIC))
+    .derive("m/84'/0'/0'").neutered().publicExtendedKey;
+  const differentKeys = compareRecoveryArtifacts({ xpub: otherXpub, slip132: BIP84_ZPUB }, opts);
+  assert.equal(differentKeys.mismatchAt, "Account key");
+  assert.equal(differentKeys.keyPathMiss, false);
+  assert.deepEqual(differentKeys.keyPathsTried, []);
+
+  // The phrase derives its own zpub, but not the descriptor's other key.
+  // The real two-key mismatch must suppress the key-not-found conclusion.
+  const keyConflict = compareRecoveryArtifacts(
+    { mnemonic: BIP84_MNEMONIC, slip132: BIP84_ZPUB, descriptor: `wpkh(${otherXpub}/0/*)` },
+    opts,
+  );
+  assert.equal(keyConflict.mismatchAt, "Account key");
+  assert.ok(keyConflict.steps.some((step) => step.name === "Account key" && step.ok === false
+    && step.detail === "slip132 and descriptor derive different account keys"));
+  assert.equal(keyConflict.keyPathMiss, false);
+  assert.deepEqual(keyConflict.keyPathsTried, [44, 49, 84, 86]);
+
+  const fixedOrigin = desc(`wpkh([${BIP84_FPR}/84'/0'/0']${otherXpub}/0/*)`);
+  const fixedPath = compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, descriptor: fixedOrigin }, opts);
+  assert.equal(fixedPath.mismatchAt, "Account key");
+  assert.equal(fixedPath.keyPathMiss, false);
+  assert.deepEqual(fixedPath.keyPathsTried, []);
+
+  const matched = compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, xpub: BIP84_XPUB }, opts);
+  assert.equal(matched.verdict, "consistent");
+  assert.equal(matched.keyPathMiss, false);
+  assert.deepEqual(matched.keyPathsTried, []);
+});
+
 // ---- Checksum wording (RE-5) -------------------------------------------
 
 test("descriptor without a checksum is accepted and flagged checksum: 'absent'", () => {

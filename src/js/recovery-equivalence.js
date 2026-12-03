@@ -557,6 +557,7 @@ export function compareRecoveryArtifacts(artifacts, opts) {
   }
 
   // ---- Pairwise key comparisons: every supplied key against every other.
+  let accountKeysDiffer = false;
   for (let i = 0; i < keyClaims.length; i++) {
     for (let j = i + 1; j < keyClaims.length; j++) {
       const a = keyClaims[i];
@@ -564,6 +565,7 @@ export function compareRecoveryArtifacts(artifacts, opts) {
       if (a.network !== b.network) {
         steps.push(stepFail("Network", `${a.source} is ${a.network}, ${b.source} is ${b.network}`));
       } else if (a.coreXpub !== b.coreXpub) {
+        accountKeysDiffer = true;
         steps.push(stepFail("Account key", `${a.source} and ${b.source} derive different account keys`));
       } else {
         steps.push(stepOk("Account key"));
@@ -577,6 +579,8 @@ export function compareRecoveryArtifacts(artifacts, opts) {
   // standard purposes on its own network. The matched path is the detail.
   const descriptorKeyClaim = keyClaims.find((c) => c.source === "descriptor") ?? null;
   const seedAccounts = new Map();
+  let keyPathMiss = false;
+  const keyPathsTried = [];
   for (const seedClaim of seedClaimsList) {
     const perKey = new Map();
     seedAccounts.set(seedClaim, perKey);
@@ -603,6 +607,13 @@ export function compareRecoveryArtifacts(artifacts, opts) {
         perKey.set(keyClaim, matched);
         steps.push({ name: "Account key", ok: true, detail: `matched m${matched.path}` });
       } else {
+        if (!descriptorClaims?.originPath) {
+          keyPathMiss = true;
+          for (const path of candidates) {
+            const purpose = Number(/^\/(\d+)'/.exec(path)?.[1]);
+            if (!keyPathsTried.includes(purpose)) keyPathsTried.push(purpose);
+          }
+        }
         steps.push(stepFail("Account key", `${seedClaim.source} does not derive ${keyClaim.source} at ${candidates.join(" or ")}`));
       }
     }
@@ -760,6 +771,8 @@ export function compareRecoveryArtifacts(artifacts, opts) {
     if (mnemonicSeedBytes) mnemonicSeedBytes.fill(0);
     result.descriptorBranch = descriptorBranch;
     result.descriptorUsed = descriptorClaims !== null;
+    result.keyPathMiss = keyPathMiss && !accountKeysDiffer;
+    result.keyPathsTried = keyPathsTried;
     return withChecksum(result, checksumStatus);
   };
   // A supplied artifact that could not be checked is never a pass.
