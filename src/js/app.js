@@ -7208,6 +7208,23 @@ function hodlBindSlip39Check() {
     }).catch(() => {});
   }
 }
+// Check a Payjoin proposal (Transactions tab) is preview-only the same way:
+// release builds fold the flag, so the module is never imported and there is no host.
+var hodlPayjoinCheck = null;
+function hodlBindPayjoinCheck() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./payjoin-check-view.js").then((module) => {
+      let host = document.getElementById("pjcheck-host");
+      if (!host || hodlPayjoinCheck) return;
+      hodlPayjoinCheck = module.mountPayjoinCheck(host, {
+        translate: hodlTText,
+        network: () => hodlNetworkChoice,
+        onClear: () => { try { hodlResetPsbtScans(); } catch {} },
+      });
+      try { hodlBindPsbtScans(); } catch {}
+    }).catch(() => {});
+  }
+}
 // Check a MuSig2 key list (MultiSig tab) is preview-only the same way: release
 // builds fold the flag, so the module is never imported and there is no host.
 var hodlMusig2Check = null;
@@ -24955,6 +24972,7 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlPsbtScanModule?.retireQrDecoders(); } catch {}
       try { hodlTextScanModule?.retireQrDecoders(); } catch {}
       try { hodlSlip39Check?.clear(); } catch {}
+      try { hodlPayjoinCheck?.clear(); } catch {}
       try { hodlMusig2Check?.clear(); } catch {}
       try { hodlSeedQrCheck?.clear(); } catch {}
       // The form outlives the wipe: give it a fresh, closed panel.
@@ -25065,6 +25083,8 @@ function hodlApplyLocale() {
   });
   // Check a SLIP-39 backup relabels in place: re-mounting would drop the shares.
   try { hodlSlip39Check?.retranslate(); } catch {}
+  // Check a Payjoin proposal relabels in place: re-mounting would drop the PSBTs.
+  try { hodlPayjoinCheck?.retranslate(); } catch {}
   try { hodlMusig2Check?.retranslate(); } catch {}
   // Check a SeedQR copy relabels in place: re-mounting would drop the copy.
   try { hodlSeedQrCheck?.retranslate(); } catch {}
@@ -25083,6 +25103,7 @@ async function hodlBoot() {
   hodlInitWorkspace();
   initOtsVerifier(document);
   hodlBindSlip39Check();
+  hodlBindPayjoinCheck();
   hodlBindMusig2Check();
   hodlBindSeedQrCheck();
   hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames, imageActions: PREVIEW });
