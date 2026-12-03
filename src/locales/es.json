@@ -3111,5 +3111,10 @@
   "Hide card": "Ocultar carta",
   "Card position (1 to {count})": "Posición de la carta (1 a {count})",
   "Card {i}: {card}": "Carta {i}: {card}",
-  "This card was already dealt from this deck. It was not added. Check the card in your hand.": "Esta carta ya fue repartida de esta baraja. No se añadió. Revisa la carta en tu mano."
+  "This card was already dealt from this deck. It was not added. Check the card in your hand.": "Esta carta ya fue repartida de esta baraja. No se añadió. Revisa la carta en tu mano.",
+  "Scan bitcoin: URI QR": "Escanear QR de URI bitcoin:",
+  "This QR is not a bitcoin: URI. Nothing was loaded.": "Este QR no es una URI bitcoin. No se cargó nada.",
+  "Read a Payjoin request": "Leer una solicitud de Payjoin",
+  "Paste or scan a bitcoin: URI with a Payjoin part to see what it points to before a wallet uses it. This page only reads the text. It never contacts the directory or the receiver.": "Pega o escanea una URI bitcoin con una parte de Payjoin para ver a qué apunta antes de que una billetera la use. Esta página solo lee el texto. Nunca contacta al directorio ni al receptor.",
+  "Payjoin URI": "URI de Payjoin"
 }
