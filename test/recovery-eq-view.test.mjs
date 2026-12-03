@@ -408,11 +408,43 @@ test("hex seeds are refused in public fields without catching public records", (
   }
 });
 
+test("long word lists and Codex32 shares are refused on Compare and conceal", () => {
+  // BIP-93's published 128-bit test vector is public test data, not a secret.
+  const codex32 = "ms10testsxxxxxxxxxxxxxxxxxxxxxxxxxx4nzvca9cmczlw";
+  const cases = [
+    ["recovery-eq-extended", "abandon ".repeat(19) + "about"],
+    ["recovery-eq-address", "abandon ".repeat(12) + "about"],
+    ["recovery-eq-descriptor", codex32],
+  ];
+  for (const [id, value] of cases) {
+    for (const action of ["compare", "conceal"]) {
+      let calls = 0;
+      const panel = mountPanel({
+        compare: () => {
+          calls += 1;
+          return { verdict: "insufficient", steps: [] };
+        },
+      });
+      fill(panel, {
+        "recovery-eq-phrase": BIP84_MNEMONIC,
+        [id]: value,
+      });
+      if (action === "compare") compare(panel);
+      else panel.view.conceal();
+
+      const label = `${id} ${action}`;
+      assert.equal(panel.byId(id).value, "", label);
+      assert.equal(calls, 0, label);
+      assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+      assert.ok(refusalNote(panel), label);
+    }
+  }
+});
+
 test("public records and 11-word lists are not refused as private material", () => {
   // X coordinate of the secp256k1 generator point: a public x-only key.
   const xOnly = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
   const elevenWords = "abandon ".repeat(10) + "about";
-  const thirteenWords = "abandon ".repeat(12) + "about";
   const twelveWithDigit = "abandon ".repeat(11) + "abou7";
   const cases = [
     ["recovery-eq-extended", BIP32_XPUB],
@@ -421,7 +453,7 @@ test("public records and 11-word lists are not refused as private material", () 
     ["recovery-eq-descriptor", `wpkh(${BIP84_ZPUB}/0/*)`],
   ];
   for (const id of ["recovery-eq-extended", "recovery-eq-descriptor", "recovery-eq-address"]) {
-    for (const value of [elevenWords, thirteenWords, twelveWithDigit]) cases.push([id, value]);
+    for (const value of [elevenWords, twelveWithDigit]) cases.push([id, value]);
   }
   for (const [id, value] of cases) {
     for (const action of ["compare", "conceal"]) {

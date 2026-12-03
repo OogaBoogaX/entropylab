@@ -30,6 +30,16 @@ const isSeedPhrase = (text) => {
   for (const word of words) if (!/^\p{L}[\p{L}\p{M}]*$/u.test(word)) return false;
   return true;
 };
+// Twelve or more letter-only words include backup shares and phrases with an
+// extra word. Refuse Codex32 shares by shape too, without decoding them.
+const isLongWordListOrCodex32 = (text) => {
+  const value = text.trim();
+  if (/^ms1[02-9ac-hj-np-z]{45,}$/i.test(value)) return true;
+  const words = value.split(/[\s\u3000]+/u);
+  if (words.length < 12) return false;
+  for (const word of words) if (!/^\p{L}+$/u.test(word)) return false;
+  return true;
+};
 const RECORD_KINDS = {
   phrase: "recovery phrase",
   extended: "extended public key",
@@ -265,13 +275,13 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const privateFields = [];
     if (PRIVATE_EXTENDED.test(extendedValue) || WIF.test(extendedValue)
       || RAW_HEX_PRIVATE.test(extendedValue) || MINI_PRIVATE.test(extendedValue)
-      || isSeedPhrase(extendedValue)) privateFields.push(fields.extended);
+      || isSeedPhrase(extendedValue) || isLongWordListOrCodex32(extendedValue)) privateFields.push(fields.extended);
     if (PRIVATE_EXTENDED.test(addressValue) || WIF.test(addressValue)
       || RAW_HEX_PRIVATE.test(addressValue) || MINI_PRIVATE.test(addressValue)
-      || isSeedPhrase(addressValue)) privateFields.push(fields.address);
+      || isSeedPhrase(addressValue) || isLongWordListOrCodex32(addressValue)) privateFields.push(fields.address);
     if (DESCRIPTOR_PRIVATE.test(descriptorValue) || DESCRIPTOR_WIF.test(descriptorValue)
       || RAW_HEX_PRIVATE.test(descriptorValue) || MINI_PRIVATE.test(descriptorValue)
-      || isSeedPhrase(descriptorValue)) privateFields.push(fields.descriptor);
+      || isSeedPhrase(descriptorValue) || isLongWordListOrCodex32(descriptorValue)) privateFields.push(fields.descriptor);
     return privateFields;
   };
   const currentNetwork = () => {
