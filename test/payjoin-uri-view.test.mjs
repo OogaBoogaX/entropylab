@@ -277,6 +277,34 @@ test("typed or pasted private material is cleared and refused before decoding", 
   }
 });
 
+test("over-long text is cleared and refused before decoding, even with a seed in pj", async () => {
+  const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+  const padding = `&x=${"a".repeat(16400)}`;
+  const inputs = [
+    `${BIP77_EXAMPLE}${padding}`,
+    `bitcoin:${ADDRESS}?pjos=0&pj=${encodeURIComponent("https://evil.com/pj?x=" + phrase)}${padding}`,
+  ];
+  for (const input of inputs) {
+    const { host } = mountView();
+    await decode(host, input);
+
+    assert.equal(byId(host, "payjoin-uri-text").value, "");
+    const result = byId(host, "payjoin-uri-result");
+    assert.equal(result.getAttribute("data-state"), "error");
+    assert.equal(result.children.length, 1);
+    const shownNotes = notes(host);
+    assert.equal(shownNotes.length, 1);
+    assert.equal(shownNotes[0].key, "too-long");
+    assert.equal(shownNotes[0].node.getAttribute("data-payjoin-uri"), "too-long");
+    assert.equal(rows(host).length, 0);
+    assert.equal(descendants(host).some((node) => node.getAttribute("data-public-copy") !== null), false);
+  }
+
+  const { host } = mountView();
+  await decode(host, BIP77_EXAMPLE);
+  assert.equal(byId(host, "payjoin-uri-result").getAttribute("data-state"), "decoded");
+});
+
 test("public v1 and v2 URIs still decode with private material screening", async () => {
   const v1 = mountView();
   await decode(v1.host, `bitcoin:${ADDRESS}?pjos=0&pj=${encodeURIComponent("https://example.com/pj")}`);
