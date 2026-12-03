@@ -17,9 +17,9 @@ const PRIVATE_EXTENDED = /^(?:[xtyzuv]prv|[YZUV]prv)/;
 const DESCRIPTOR_PRIVATE = /\b(?:[xtyzuv]prv|[YZUV]prv)/;
 const WIF = /^[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}$/;
 const DESCRIPTOR_WIF = /(?:^|[^1-9A-HJ-NP-Za-km-z])[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}(?![1-9A-HJ-NP-Za-km-z])/;
-// These shapes apply only to the single-value fields: a tr() descriptor can
+// Raw hex is refused only as a whole value: a tr() descriptor can
 // legitimately contain a 64-hex x-only public key.
-const RAW_HEX_PRIVATE = /^[0-9a-fA-F]{64}$/;
+const RAW_HEX_PRIVATE = /^(?:[0-9a-fA-F]{2}){16,64}$/;
 const MINI_PRIVATE = /^S[1-9A-HJ-NP-Za-km-z]{21}$|^S[1-9A-HJ-NP-Za-km-z]{25}$|^S[1-9A-HJ-NP-Za-km-z]{29}$/;
 const PHRASE_COUNTS = new Set([12, 15, 18, 21, 24]);
 // 12, 15, 18, 21 or 24 letter-words, in any script, are a seed phrase.
@@ -27,7 +27,7 @@ const PHRASE_COUNTS = new Set([12, 15, 18, 21, 24]);
 const isSeedPhrase = (text) => {
   const words = text.trim().split(/[\s\u3000]+/u);
   if (!PHRASE_COUNTS.has(words.length)) return false;
-  for (const word of words) if (!/^\p{L}+$/u.test(word)) return false;
+  for (const word of words) if (!/^\p{L}[\p{L}\p{M}]*$/u.test(word)) return false;
   return true;
 };
 const RECORD_KINDS = {
@@ -260,7 +260,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       || RAW_HEX_PRIVATE.test(addressValue) || MINI_PRIVATE.test(addressValue)
       || isSeedPhrase(addressValue)) privateFields.push(fields.address);
     if (DESCRIPTOR_PRIVATE.test(descriptorValue) || DESCRIPTOR_WIF.test(descriptorValue)
-      || isSeedPhrase(descriptorValue)) privateFields.push(fields.descriptor);
+      || RAW_HEX_PRIVATE.test(descriptorValue) || isSeedPhrase(descriptorValue)) privateFields.push(fields.descriptor);
     return privateFields;
   };
   const currentNetwork = () => {

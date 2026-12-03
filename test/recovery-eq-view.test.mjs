@@ -238,6 +238,94 @@ test("non-English and mistyped seed phrases are refused in every public field", 
   }
 });
 
+test("NFKD accented seed phrases are refused on Compare and conceal", () => {
+  const spanish = "ábaco ".repeat(11) + "abierto";
+  for (const [kind, mnemonic] of [
+    ["NFC", spanish.normalize("NFC")],
+    ["NFKD", spanish.normalize("NFKD")],
+  ]) {
+    for (const action of ["compare", "conceal"]) {
+      let calls = 0;
+      const panel = mountPanel({
+        compare: () => {
+          calls += 1;
+          return { verdict: "insufficient", steps: [] };
+        },
+      });
+      fill(panel, {
+        "recovery-eq-phrase": BIP84_MNEMONIC,
+        "recovery-eq-address": mnemonic,
+      });
+      if (action === "compare") compare(panel);
+      else panel.view.conceal();
+
+      const label = `${kind} ${action}`;
+      assert.equal(panel.byId("recovery-eq-address").value, "", label);
+      assert.equal(calls, 0, label);
+      assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+      assert.ok(refusalNote(panel), label);
+    }
+  }
+});
+
+test("hex seeds are refused in public fields without catching public records", () => {
+  const hex32 = "ab".repeat(16);
+  const hex128 = "cd".repeat(64);
+  const ids = ["recovery-eq-extended", "recovery-eq-address", "recovery-eq-descriptor"];
+  for (const id of ids) {
+    for (const value of [hex32, hex128]) {
+      for (const action of ["compare", "conceal"]) {
+        let calls = 0;
+        const panel = mountPanel({
+          compare: () => {
+            calls += 1;
+            return { verdict: "insufficient", steps: [] };
+          },
+        });
+        fill(panel, {
+          "recovery-eq-phrase": BIP84_MNEMONIC,
+          [id]: value,
+        });
+        if (action === "compare") compare(panel);
+        else panel.view.conceal();
+
+        const label = `${id} ${value.length} ${action}`;
+        assert.equal(panel.byId(id).value, "", label);
+        assert.equal(calls, 0, label);
+        assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+        assert.ok(refusalNote(panel), label);
+      }
+    }
+  }
+
+  const accepted = [
+    ["recovery-eq-extended", BIP32_XPUB],
+    ["recovery-eq-address", BIP84_ADDR0],
+    ["recovery-eq-descriptor", `wpkh(${BIP84_ZPUB}/0/*)`],
+    ["recovery-eq-extended", "ab".repeat(15)],
+    ["recovery-eq-extended", "a".repeat(31)],
+  ];
+  for (const [id, value] of accepted) {
+    let calls = 0;
+    const panel = mountPanel({
+      compare: () => {
+        calls += 1;
+        return { verdict: "insufficient", steps: [] };
+      },
+    });
+    fill(panel, {
+      "recovery-eq-phrase": BIP84_MNEMONIC,
+      [id]: value,
+    });
+    compare(panel);
+
+    const label = `${id} ${value.length}`;
+    assert.equal(calls, 1, label);
+    assert.equal(panel.byId(id).value, value, label);
+    assert.equal(refusalNote(panel), null, label);
+  }
+});
+
 test("public records and 11-word lists are not refused as private material", () => {
   // X coordinate of the secp256k1 generator point: a public x-only key.
   const xOnly = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
