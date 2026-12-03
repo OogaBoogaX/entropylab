@@ -166,13 +166,30 @@ export function classifyAddressText(raw) {
   const text = gate.text;
   if (/\s/.test(text) || !/^[\x21-\x7e]+$/.test(text)) return refuse("wrong-kind");
   let candidate = text;
+  let query = "";
   if (/^bitcoin:/i.test(candidate)) {
     candidate = candidate.slice(8);
-    const query = candidate.indexOf("?");
-    if (query !== -1) candidate = candidate.slice(0, query);
+    const queryStart = candidate.indexOf("?");
+    if (queryStart !== -1) {
+      query = candidate.slice(queryStart + 1);
+      candidate = candidate.slice(0, queryStart);
+    }
   }
   // A scheme must not allow a WIF or compact seed to bypass the first screen.
   if (hasScannedSecret(candidate)) return refuse("private-key");
+  // The query is discarded, but its raw and decoded pieces still need screening.
+  if (query) {
+    for (const piece of query.split(/[?&=#]/)) {
+      if (hasScannedSecret(piece)) return refuse("private-key");
+      let decoded;
+      try {
+        decoded = decodeURIComponent(piece);
+      } catch {
+        return refuse("wrong-kind");
+      }
+      if (hasScannedSecret(decoded)) return refuse("private-key");
+    }
+  }
   if (candidate.length < 14 || candidate.length > 90) return refuse("wrong-kind");
   const lower = candidate.toLowerCase();
   const bech32 = /^(?:bc|tb|bcrt)1[02-9ac-hj-np-z]+$/.test(lower);
@@ -195,7 +212,7 @@ export function classifyAddressText(raw) {
     if (!address) return refuse("wrong-kind");
   }
   // The address view still decodes and validates the accepted result.
-  return { status: "ok", text };
+  return { status: "ok", text: candidate };
 }
 
 const CLASSIFIERS = {

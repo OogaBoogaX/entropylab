@@ -112,13 +112,19 @@ test("xpub text accepts one public key and refuses a private key or a second key
   }
 });
 
-test("address text accepts public addresses and returns the whole scan", () => {
+test("address text accepts public addresses and returns only the address", () => {
   const segwit = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
   const legacy = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2";
   const scriptHash = "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy";
   const uri = "BITCOIN:BC1QCR8TE4KR609GCAWUTMRZA0J4XV80JY8Z306FYU?amount=1";
-  for (const text of [segwit, legacy, scriptHash, uri]) {
-    assert.deepEqual(classifyText("address", text), { status: "ok", text });
+  const cases = [
+    [segwit, segwit],
+    [legacy, legacy],
+    [scriptHash, scriptHash],
+    [uri, "BC1QCR8TE4KR609GCAWUTMRZA0J4XV80JY8Z306FYU"],
+  ];
+  for (const [text, expected] of cases) {
+    assert.deepEqual(classifyText("address", text), { status: "ok", text: expected });
   }
 
   const withSpace = `${segwit.slice(0, 20)} ${segwit.slice(20)}`;
@@ -130,17 +136,32 @@ test("address text accepts public addresses and returns the whole scan", () => {
   assertRefused(classifyText("address", `bitcoin:${WIF}`), "private-key");
 });
 
+test("address URI queries are screened and never copied to the address", () => {
+  assert.deepEqual(classifyText("address", `bitcoin:${ADDRESS}?amount=1&message=hi`), { status: "ok", text: ADDRESS });
+
+  // Sixteen bytes of entropy as hex are a compact SeedQR, not address data.
+  const compact = "000102030405060708090a0b0c0d0e0f";
+  assertRefused(classifyText("address", `bitcoin:${ADDRESS}?note=${compact}`), "private-key");
+  assertRefused(classifyText("address", `bitcoin:${ADDRESS}?note=${WIF}`), "private-key");
+  const encodedPhrase = encodeURIComponent(PHRASE);
+  assertRefused(classifyText("address", `bitcoin:${ADDRESS}?note=${encodedPhrase}`), "private-key");
+  assertRefused(classifyText("address", `bitcoin:${ADDRESS}?note=%`), "wrong-kind");
+
+  assert.deepEqual(classifyText("address", ADDRESS), { status: "ok", text: ADDRESS });
+});
+
 test("address text refuses encrypted and mini private keys", () => {
   // BIP38 no-EC-multiply test vector and the Bitcoin Wiki mini-key example.
   const encrypted = "6PRVWUbkzzsbcVac2qwfssoUJAN1Xhrg6bNk8J7Nzm5H7kxEbn2Nh2ZoGg";
   const mini = "S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
-  for (const secret of [encrypted, mini]) {
-    const result = classifyText("address", secret);
-    assert.ok(
-      result.status === "private-key" || result.status === "wrong-kind",
-      `unexpected status: ${result.status}`,
-    );
-    assertRefused(result, result.status);
+  const cases = [
+    // BIP38 is Base58Check, but its payload is not a 21-byte address payload.
+    [encrypted, "wrong-kind"],
+    // The mini-key form is not a 21-byte Base58Check address payload.
+    [mini, "wrong-kind"],
+  ];
+  for (const [secret, status] of cases) {
+    assertRefused(classifyText("address", secret), status);
   }
 });
 

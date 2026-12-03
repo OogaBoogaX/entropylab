@@ -24,6 +24,7 @@ const ADDRESS_TYPES = {
 const NETWORK_LABELS = {
   mainnet: (say) => say("mainnet", t("mainnet")),
   "testnet or signet": (say) => say("testnet or signet", t("testnet or signet")),
+  "testnet, signet or regtest": (say) => say("testnet, signet or regtest", t("testnet, signet or regtest")),
   regtest: (say) => say("regtest", t("regtest")),
 };
 
@@ -70,7 +71,9 @@ function decodeAddress(value) {
         return { kind: "unknown", version: decoded.version, network };
       }
       if (!Object.prototype.hasOwnProperty.call(ADDRESS_TYPES, decoded.type)) return null;
-      return { kind: decoded.type, network };
+      const base58 = decoded.type === "pkh" || decoded.type === "sh";
+      const label = base58 && network === "testnet or signet" ? "testnet, signet or regtest" : network;
+      return { kind: decoded.type, network: label };
     } catch {
       const decoded = decodeUnknownWitness(encoded, hrp);
       if (decoded) return { kind: "unknown", version: decoded.version, network };

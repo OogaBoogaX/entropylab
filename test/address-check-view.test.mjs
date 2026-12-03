@@ -13,12 +13,13 @@ const NOT_COMPARED = "This address has not been compared with any key or wallet.
 const INVALID = "This is not a valid Bitcoin address.";
 const UNKNOWN_WARNING = "Do not send bitcoin to this address. This witness version has no spending rules yet, so anyone can take the coins.";
 
-function setup(onClear) {
+function setup(onClear, translate) {
   const doc = new MiniDocument();
   doc.body.innerHTML = `<div id="address-check-host"></div>`;
   const view = mountAddressCheck(doc.getElementById("address-check-host"), {
     doc,
     onClear,
+    translate,
     qrButtonHtml: (address) => `<button type="button" data-test-address-qr="${address}">QR</button>`,
   });
   const input = doc.getElementById("address-check-input");
@@ -55,6 +56,27 @@ test("BIP test vectors identify testnet P2WPKH, mainnet P2TR and mainnet P2PKH",
     assert.equal(doc.getElementById("address-check-summary").textContent, expected);
     assert.equal(doc.querySelector("[data-test-address-qr]")?.getAttribute("data-test-address-qr"), address);
   }
+});
+
+test("Base58 testnet version bytes include regtest without changing SegWit labels", () => {
+  const networkKeys = {
+    "testnet, signet or regtest": "testnet-signet-regtest",
+    "testnet or signet": "testnet-signet",
+    regtest: "regtest",
+  };
+  const { doc, enter } = setup(undefined, (text) => networkKeys[text] || text);
+  const summary = doc.getElementById("address-check-summary");
+
+  enter("mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn");
+  assert.ok(summary.textContent.includes("testnet-signet-regtest"));
+
+  enter("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx");
+  assert.ok(summary.textContent.includes("testnet-signet"));
+  assert.ok(!summary.textContent.includes("testnet-signet-regtest"));
+
+  enter("bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080");
+  assert.ok(summary.textContent.includes("regtest"));
+  assert.ok(!summary.textContent.includes("testnet-signet"));
 });
 
 test("uppercase BIP173 and BIP350 SegWit vectors decode with a QR", () => {
