@@ -325,7 +325,8 @@ function purposesForPrefix(prefix) {
  * @param {object} [opts] - { network = "mainnet", receiveIndex = 0 }
  * @returns {{ steps: Array<{name: string, ok: boolean, detail?: string}>,
  *             verdict: "consistent" | "inconsistent" | "insufficient",
- *             mismatchAt?: string }}
+ *             mismatchAt?: string,
+ *             descriptorBranch: 0 | 1 | null }}
  */
 export function compareRecoveryArtifacts(artifacts, opts) {
   const { network = "mainnet", receiveIndex = 0 } = opts ?? {};
@@ -336,7 +337,7 @@ export function compareRecoveryArtifacts(artifacts, opts) {
   if (!Number.isSafeInteger(receiveIndex) || receiveIndex < 0 || receiveIndex > 2147483647) {
     steps.push(stepFail("Support", "receiveIndex must be a whole number from 0 to 2,147,483,647"));
   }
-  if (steps.length) return { steps, verdict: "inconsistent", mismatchAt: "Support" };
+  if (steps.length) return { steps, verdict: "inconsistent", mismatchAt: "Support", descriptorBranch: null };
 
   const supplied = {};
   for (const key of ["seed", "mnemonic", "xpub", "slip132", "descriptor", "address"]) {
@@ -369,12 +370,13 @@ export function compareRecoveryArtifacts(artifacts, opts) {
   // Too little to compare is "insufficient", unless something the user
   // supplied was refused: that is never softened to insufficient.
   if (Object.keys(supplied).length < 2) {
-    if (steps.length) return { steps, verdict: "inconsistent", mismatchAt: "Support" };
-    return { steps, verdict: "insufficient" };
+    if (steps.length) return { steps, verdict: "inconsistent", mismatchAt: "Support", descriptorBranch: null };
+    return { steps, verdict: "insufficient", descriptorBranch: null };
   }
 
   // ---- Descriptor claims (parse once; several comparisons reuse them).
   let descriptorClaims = null;
+  let descriptorBranch = null;
   let descriptorAddress = null;
   let checksumStatus = null;
   if (supplied.descriptor) {
@@ -388,6 +390,9 @@ export function compareRecoveryArtifacts(artifacts, opts) {
       steps.push(stepFail("Support", parsed.error));
     } else {
       descriptorClaims = parsed;
+      // Keep the parsed branch even if a later derivation failure clears the
+      // usable claims; parsing and derivation are separate outcomes.
+      descriptorBranch = parsed.branch;
       checksumStatus = parsed.checksumAbsent ? "absent" : "verified";
       // descriptorDerive refuses BIP-389 multipath (one call derives one
       // branch), so a /<0;1>/* descriptor is evaluated on its receive branch,
@@ -753,6 +758,7 @@ export function compareRecoveryArtifacts(artifacts, opts) {
   const finish = (result) => {
     for (const node of privateNodes) node.wipePrivateData();
     if (mnemonicSeedBytes) mnemonicSeedBytes.fill(0);
+    result.descriptorBranch = descriptorBranch;
     return withChecksum(result, checksumStatus);
   };
   // A supplied artifact that could not be checked is never a pass.

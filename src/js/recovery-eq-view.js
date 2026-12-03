@@ -17,6 +17,10 @@ const PRIVATE_EXTENDED = /^(?:[xtyzuv]prv|[YZUV]prv)/;
 const DESCRIPTOR_PRIVATE = /\b(?:[xtyzuv]prv|[YZUV]prv)/;
 const WIF = /^[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}$/;
 const DESCRIPTOR_WIF = /(?:^|[^1-9A-HJ-NP-Za-km-z])[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}(?![1-9A-HJ-NP-Za-km-z])/;
+// These shapes apply only to the single-value fields: a tr() descriptor can
+// legitimately contain a 64-hex x-only public key.
+const RAW_HEX_PRIVATE = /^[0-9a-fA-F]{64}$/;
+const MINI_PRIVATE = /^S[1-9A-HJ-NP-Za-km-z]{21}$|^S[1-9A-HJ-NP-Za-km-z]{29}$/;
 const RECORD_KINDS = {
   phrase: "recovery phrase",
   extended: "extended public key",
@@ -193,9 +197,12 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     if (verdict !== "insufficient" && outcome.steps.length) {
       const list = make("ul", { id: "recovery-eq-steps" });
       for (const step of outcome.steps) {
+        const changeStep = outcome.descriptorBranch === 1 && step.name === "Receive address";
         const template = step.ok === true ? "{step}: Match"
           : step.ok === false ? "{step}: Mismatch" : "{step}: Not checked";
-        appendText(list, "li", say(template, { step: say(step.name) }), { "data-recovery-eq-step": step.name });
+        const props = { "data-recovery-eq-step": step.name };
+        if (changeStep) props["data-recovery-eq-branch"] = "change";
+        appendText(list, "li", say(template, { step: say(changeStep ? "Change address" : step.name) }), props);
       }
       note.append(list);
     }
@@ -206,10 +213,19 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const notChecked = verdict === "insufficient";
     if (!notChecked && outcome.addressGiven && outcome.descriptorGiven && Number.isFinite(outcome.receiveIndex)
       && outcome.steps.some((step) => step.name === "Receive address" && (step.ok === true || step.ok === false))) {
-      appendText(result, "p", say("Address compared at receive index {n} only.", { n: outcome.receiveIndex }), { class: "muted" });
+      const change = outcome.descriptorBranch === 1;
+      const scopeText = change ? "Address compared at change index {n} only."
+        : "Address compared at receive index {n} only.";
+      appendText(result, "p", say(scopeText, { n: outcome.receiveIndex }), {
+        class: "muted",
+        "data-recovery-eq-scope": change ? "change-index" : "receive-index",
+      });
     } else if (!notChecked && outcome.addressGiven && !outcome.descriptorGiven
       && outcome.steps.some((step) => step.name === "Receive address" && step.ok === true)) {
-      appendText(result, "p", say("Address found among the first 20 receive and 20 change addresses."), { class: "muted" });
+      appendText(result, "p", say("Address found among the first 20 receive and 20 change addresses."), {
+        class: "muted",
+        "data-recovery-eq-scope": "first-20",
+      });
     }
     appendText(result, "p", say("A match does not prove the backup is complete or that coins are there."), { class: "edge-note is-muted" });
   };
@@ -221,6 +237,18 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
   const refusePrivate = (fieldsToClear) => {
     for (const field of fieldsToClear) field.value = "";
     showError("This is a private key. This field takes public records only. The field was cleared.");
+  };
+  const privateMaterialFields = () => {
+    const extendedValue = String(fields.extended.value ?? "").trim();
+    const descriptorValue = String(fields.descriptor.value ?? "").trim();
+    const addressValue = String(fields.address.value ?? "").trim();
+    const privateFields = [];
+    if (PRIVATE_EXTENDED.test(extendedValue) || WIF.test(extendedValue)
+      || RAW_HEX_PRIVATE.test(extendedValue) || MINI_PRIVATE.test(extendedValue)) privateFields.push(fields.extended);
+    if (PRIVATE_EXTENDED.test(addressValue) || WIF.test(addressValue)
+      || RAW_HEX_PRIVATE.test(addressValue) || MINI_PRIVATE.test(addressValue)) privateFields.push(fields.address);
+    if (DESCRIPTOR_PRIVATE.test(descriptorValue) || DESCRIPTOR_WIF.test(descriptorValue)) privateFields.push(fields.descriptor);
+    return privateFields;
   };
   const currentNetwork = () => {
     let choice;
@@ -242,10 +270,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
 
     // These refusals precede every other check and the module call, so every
     // public field holding private material is cleared before the error is shown.
-    const privateFields = [];
-    if (PRIVATE_EXTENDED.test(extendedValue) || WIF.test(extendedValue)) privateFields.push(fields.extended);
-    if (PRIVATE_EXTENDED.test(addressValue) || WIF.test(addressValue)) privateFields.push(fields.address);
-    if (DESCRIPTOR_PRIVATE.test(descriptorValue) || DESCRIPTOR_WIF.test(descriptorValue)) privateFields.push(fields.descriptor);
+    const privateFields = privateMaterialFields();
     if (privateFields.length) return refusePrivate(privateFields);
     if (passphraseValue !== "" && !phraseGiven) {
       return showError("A passphrase needs a recovery phrase.");
@@ -301,6 +326,8 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       failed,
       addressGiven: addressValue !== "",
       descriptorGiven: descriptorValue !== "",
+      descriptorBranch: valid && (compared.descriptorBranch === 0 || compared.descriptorBranch === 1)
+        ? compared.descriptorBranch : null,
       receiveIndex,
       unsupported: !failed && (!valid || steps.some((step) => step.name === "Support" && step.ok === false)),
     };
@@ -308,6 +335,8 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
   };
 
   const conceal = () => {
+    const privateFields = privateMaterialFields();
+    if (privateFields.length) refusePrivate(privateFields);
     if (concealed) return;
     const phraseValue = String(fields.phrase.value ?? "");
     const passphraseValue = String(fields.passphrase.value ?? "");

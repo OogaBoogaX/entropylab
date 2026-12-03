@@ -321,6 +321,26 @@ test("change-branch descriptor (/1/*) of the same wallet → consistent", () => 
   assert.ok(receive && receive.ok === true, "seed-side change-branch cross-check ran and matched");
 });
 
+test("descriptorBranch reports the parsed key path, or null without a parsed descriptor", () => {
+  const opts = { network: "mainnet", receiveIndex: 0 };
+  const changeDesc = desc(`wpkh([${BIP84_FPR}/84'/0'/0']${BIP84_XPUB}/1/*)`);
+  const multipathDesc = desc(`wpkh([${BIP84_FPR}/84'/0'/0']${BIP84_XPUB}/<0;1>/*)`);
+  assert.equal(compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, descriptor: changeDesc }, opts).descriptorBranch, 1);
+  assert.equal(compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, descriptor: BIP84_DESC }, opts).descriptorBranch, 0);
+  assert.equal(compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, descriptor: multipathDesc }, opts).descriptorBranch, 0);
+  assert.equal(compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, xpub: BIP84_XPUB }, opts).descriptorBranch, null);
+
+  const badChecksum = BIP84_DESC.slice(0, BIP84_DESC.lastIndexOf("#")) + "#deadbeef";
+  assert.equal(compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, descriptor: badChecksum }, opts).descriptorBranch, null);
+  // Early returns also carry the explicit null value: these descriptors were
+  // not parsed before the artifact-count and option refusals.
+  assert.equal(compareRecoveryArtifacts({ descriptor: BIP84_DESC }, opts).descriptorBranch, null);
+  assert.equal(compareRecoveryArtifacts(
+    { mnemonic: BIP84_MNEMONIC, descriptor: BIP84_DESC },
+    { network: "regtest" },
+  ).descriptorBranch, null);
+});
+
 test("descriptor key path /0/5/* → inconsistent at Support", () => {
   const bad = desc(`wpkh([${BIP84_FPR}/84'/0'/0']${BIP84_XPUB}/0/5/*)`);
   const out = compareRecoveryArtifacts(

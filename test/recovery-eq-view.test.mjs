@@ -18,6 +18,10 @@ const OTHER_ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
 const BIP32_XPRV =
   "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
 
+// BIP-32 test vector 1's master xpub is public test data too.
+const BIP32_XPUB =
+  "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
+
 function mountPanel(options = {}) {
   const doc = new MiniDocument();
   const events = new EventTarget();
@@ -51,6 +55,24 @@ function compare(panel) {
   panel.byId("recovery-eq-compare").onclick();
 }
 
+function findByData(root, attribute, value) {
+  if (!root || typeof root !== "object") return null;
+  if (root.getAttribute?.(attribute) === value) return root;
+  for (const child of Array.from(root.children ?? root.childNodes ?? [])) {
+    const found = findByData(child, attribute, value);
+    if (found) return found;
+  }
+  return null;
+}
+
+function stepItem(panel, name) {
+  return findByData(panel.byId("recovery-eq-result"), "data-recovery-eq-step", name);
+}
+
+function scopeLine(panel, scope) {
+  return findByData(panel.byId("recovery-eq-result"), "data-recovery-eq-scope", scope);
+}
+
 function consistentRecords() {
   return {
     "recovery-eq-phrase": BIP84_MNEMONIC,
@@ -70,9 +92,9 @@ test("BIP-84 phrase + zpub + first receive address renders a match and its steps
   assert.ok(text.includes("Match. These records describe the same wallet."));
   assert.ok(text.includes("Compared: recovery phrase, extended public key, address."));
   assert.ok(text.includes("Account key: Match"));
-  assert.ok(text.includes("Receive address: Match"));
-  assert.ok(text.includes("Address found among the first 20 receive and 20 change addresses."));
-  assert.ok(!text.includes("Address compared at receive index"));
+  assert.ok(stepItem(panel, "Receive address"));
+  assert.ok(scopeLine(panel, "first-20"));
+  assert.equal(scopeLine(panel, "receive-index"), null);
   assert.ok(text.endsWith("A match does not prove the backup is complete or that coins are there."));
 });
 
@@ -85,9 +107,9 @@ test("a wrong address renders a mismatch at Receive address and the passphrase h
   assert.equal(result.getAttribute("data-state"), "inconsistent");
   assert.ok(text.includes("Mismatch. These records do not describe the same wallet."));
   assert.ok(text.includes("First failed step: Receive address."));
-  assert.ok(text.includes("Receive address: Mismatch"));
-  assert.ok(!text.includes("Address compared at receive index"));
-  assert.ok(!text.includes("Address found among the first 20 receive and 20 change addresses."));
+  assert.ok(stepItem(panel, "Receive address"));
+  assert.equal(scopeLine(panel, "receive-index"), null);
+  assert.equal(scopeLine(panel, "first-20"), null);
   assert.ok(text.includes("A wrong passphrase gives a different wallet. Check it first."));
 });
 
@@ -159,7 +181,7 @@ test("badInput on the index never falls back to a comparison at index 0", () => 
   // the half-typed index did not take the deliberately-empty default.
   assert.notEqual(result.getAttribute("data-state"), "consistent");
   assert.ok(!result.textContent.includes("Match. These records"));
-  assert.ok(!result.textContent.includes("Address compared at receive index 0 only."));
+  assert.equal(scopeLine(panel, "receive-index"), null);
   assert.ok(!result.textContent.includes("NaN"));
 });
 
@@ -170,7 +192,7 @@ test("an empty index without badInput still compares at index 0", () => {
   compare(panel);
   const result = panel.byId("recovery-eq-result");
   assert.equal(result.getAttribute("data-state"), "consistent");
-  assert.ok(result.textContent.includes("Address found among the first 20 receive and 20 change addresses."));
+  assert.ok(scopeLine(panel, "first-20"));
 });
 
 test("hodl:network-default clears the verdict and keeps the typed records", () => {
@@ -337,8 +359,8 @@ test("a refused descriptor index renders Not checked, not Mismatch, and no index
   assert.ok(!text.includes("Mismatch"));
   assert.ok(!text.includes("Not checked. This wallet type is not supported."));
   assert.ok(!text.includes("Support:"));
-  assert.ok(!text.includes("Address compared at receive index"));
-  assert.ok(!text.includes("Address found among the first 20 receive and 20 change addresses."));
+  assert.equal(scopeLine(panel, "receive-index"), null);
+  assert.equal(scopeLine(panel, "first-20"), null);
 });
 
 test("the real module's passphrase refusal renders the same Not checked result", () => {
@@ -359,8 +381,8 @@ test("the real module's passphrase refusal renders the same Not checked result",
   assert.ok(text.includes("This is not a pass and not a fail."));
   assert.ok(!text.includes("Mismatch"));
   assert.ok(!text.includes("Support:"));
-  assert.ok(!text.includes("Receive address: Match"));
-  assert.ok(!text.includes("Address found among the first 20 receive and 20 change addresses."));
+  assert.equal(stepItem(panel, "Receive address"), null);
+  assert.equal(scopeLine(panel, "first-20"), null);
 });
 
 test("a Support refusal does not hide a real comparison mismatch", () => {
@@ -378,7 +400,7 @@ test("a Support refusal does not hide a real comparison mismatch", () => {
   assert.ok(text.includes("Mismatch. These records do not describe the same wallet."));
   assert.ok(text.includes("First failed step: Receive address."));
   assert.ok(!text.includes("First failed step: Support."));
-  assert.ok(text.includes("Receive address: Mismatch"));
+  assert.ok(stepItem(panel, "Receive address"));
 });
 
 test("a descriptor match at index 3 renders only its index line", () => {
@@ -398,8 +420,8 @@ test("a descriptor match at index 3 renders only its index line", () => {
   const result = panel.byId("recovery-eq-result");
   assert.equal(seenIndex, 3);
   assert.equal(result.getAttribute("data-state"), "consistent");
-  assert.ok(result.textContent.includes("Address compared at receive index 3 only."));
-  assert.ok(!result.textContent.includes("Address found among the first 20 receive and 20 change addresses."));
+  assert.ok(scopeLine(panel, "receive-index"));
+  assert.equal(scopeLine(panel, "first-20"), null);
 });
 
 test("a descriptor address mismatch at index 3 still renders its index line", () => {
@@ -420,9 +442,9 @@ test("a descriptor address mismatch at index 3 still renders its index line", ()
   const text = result.textContent;
   assert.equal(result.getAttribute("data-state"), "inconsistent");
   assert.ok(text.includes("Mismatch. These records do not describe the same wallet."));
-  assert.ok(text.includes("Receive address: Mismatch"));
-  assert.ok(text.includes("Address compared at receive index 3 only."));
-  assert.ok(!text.includes("Address found among the first 20 receive and 20 change addresses."));
+  assert.ok(stepItem(panel, "Receive address"));
+  assert.ok(scopeLine(panel, "receive-index"));
+  assert.equal(scopeLine(panel, "first-20"), null);
 });
 
 test("regtest is not checked without calling the module", () => {
@@ -484,6 +506,158 @@ test("a Support failure is Not checked even when a module says insufficient", ()
   assert.ok(text.includes("This is not a pass and not a fail."));
   assert.ok(!text.includes("Not checked. This wallet type is not supported."));
   assert.ok(!text.includes("Mismatch"));
+});
+
+test("conceal() clears private material from public fields without a Compare", () => {
+  const wifShaped = "K" + "1".repeat(50);
+  const cases = [
+    ["recovery-eq-extended", BIP32_XPRV],
+    ["recovery-eq-address", wifShaped],
+    ["recovery-eq-descriptor", `wpkh(${BIP32_XPRV}/0/*)`],
+  ];
+  for (const [id, value] of cases) {
+    const panel = mountPanel();
+    fill(panel, { [id]: value });
+    panel.view.conceal();
+    assert.equal(panel.byId(id).value, "", id);
+    const result = panel.byId("recovery-eq-result");
+    assert.equal(result.getAttribute("data-state"), "error", id);
+    assert.ok(result.textContent.includes("This is a private key."), id);
+  }
+});
+
+test("conceal() restores the phrase but never restores a cleared xprv", () => {
+  const panel = mountPanel();
+  fill(panel, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-extended": BIP32_XPRV,
+  });
+
+  panel.view.conceal();
+
+  assert.equal(panel.byId("recovery-eq-extended").value, "");
+  assert.equal(panel.byId("recovery-eq-phrase").value, "");
+  assert.equal(panel.byId("recovery-eq-concealed").hidden, false);
+
+  panel.byId("recovery-eq-unconceal").onclick();
+
+  assert.equal(panel.byId("recovery-eq-phrase").value, BIP84_MNEMONIC);
+  assert.equal(panel.byId("recovery-eq-extended").value, "");
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error");
+});
+
+test("conceal() leaves an xpub in the extended-key field untouched", () => {
+  const panel = mountPanel();
+  fill(panel, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-extended": BIP32_XPUB,
+  });
+
+  panel.view.conceal();
+  assert.equal(panel.byId("recovery-eq-extended").value, BIP32_XPUB);
+
+  panel.byId("recovery-eq-unconceal").onclick();
+  assert.equal(panel.byId("recovery-eq-extended").value, BIP32_XPUB);
+  assert.equal(panel.byId("recovery-eq-phrase").value, BIP84_MNEMONIC);
+});
+
+test("raw hex and mini private keys are refused on Compare and cleared by conceal()", () => {
+  // Private key 1 and a mini-key-shaped string are synthetic public test data;
+  // the view refuses these shapes without decoding them.
+  const rawHex = "00".repeat(31) + "01";
+  const miniKey = "S" + "1".repeat(29);
+  const cases = [
+    ["recovery-eq-address", rawHex],
+    ["recovery-eq-address", miniKey],
+    ["recovery-eq-extended", rawHex],
+  ];
+  for (const [id, value] of cases) {
+    for (const action of ["compare", "conceal"]) {
+      const panel = mountPanel();
+      fill(panel, { [id]: value });
+      if (action === "compare") compare(panel);
+      else panel.view.conceal();
+
+      assert.equal(panel.byId(id).value, "", `${id} ${action}`);
+      const result = panel.byId("recovery-eq-result");
+      assert.equal(result.getAttribute("data-state"), "error", `${id} ${action}`);
+      assert.ok(result.textContent.includes("This is a private key."), `${id} ${action}`);
+    }
+  }
+});
+
+test("a tr() descriptor with a 64-hex x-only key is not refused or cleared", () => {
+  // X coordinate of the secp256k1 generator point: a public x-only key.
+  const xOnly = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+  const descriptor = `tr(${xOnly})`;
+  let calls = 0;
+  const panel = mountPanel({
+    compare: () => {
+      calls += 1;
+      return { verdict: "insufficient", steps: [] };
+    },
+  });
+  fill(panel, {
+    "recovery-eq-descriptor": descriptor,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
+
+  compare(panel);
+  assert.equal(calls, 1);
+  assert.equal(panel.byId("recovery-eq-descriptor").value, descriptor);
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "insufficient");
+
+  panel.view.conceal();
+  assert.equal(panel.byId("recovery-eq-descriptor").value, descriptor);
+});
+
+test("descriptorBranch 1 renders the change step and change-index scope", () => {
+  const panel = mountPanel({
+    compare: () => ({
+      verdict: "consistent",
+      descriptorBranch: 1,
+      steps: [{ name: "Receive address", ok: true }],
+    }),
+  });
+  fill(panel, {
+    "recovery-eq-descriptor": `wpkh(${BIP84_ZPUB}/1/*)`,
+    "recovery-eq-address": BIP84_ADDR0,
+    "recovery-eq-index": "3",
+  });
+  compare(panel);
+
+  const step = stepItem(panel, "Receive address");
+  assert.ok(step);
+  assert.equal(step.getAttribute("data-recovery-eq-step"), "Receive address");
+  assert.equal(step.getAttribute("data-recovery-eq-branch"), "change");
+  assert.ok(step.textContent.includes("Change address"));
+  assert.ok(!step.textContent.includes("Receive address"));
+  assert.ok(scopeLine(panel, "change-index"));
+  assert.equal(scopeLine(panel, "receive-index"), null);
+  assert.equal(scopeLine(panel, "first-20"), null);
+});
+
+test("only an exact descriptorBranch 1 changes the receive rendering", () => {
+  for (const descriptorBranch of [0, null, "1", 2]) {
+    const panel = mountPanel({
+      compare: () => ({
+        verdict: "consistent",
+        descriptorBranch,
+        steps: [{ name: "Receive address", ok: true }],
+      }),
+    });
+    fill(panel, {
+      "recovery-eq-descriptor": `wpkh(${BIP84_ZPUB}/0/*)`,
+      "recovery-eq-address": BIP84_ADDR0,
+    });
+    compare(panel);
+
+    const step = stepItem(panel, "Receive address");
+    assert.ok(step);
+    assert.equal(step.getAttribute("data-recovery-eq-branch"), null, String(descriptorBranch));
+    assert.ok(scopeLine(panel, "receive-index"), String(descriptorBranch));
+    assert.equal(scopeLine(panel, "change-index"), null, String(descriptorBranch));
+  }
 });
 
 test("app.js's private-value conceal block also conceals recovery details", () => {
