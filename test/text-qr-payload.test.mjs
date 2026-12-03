@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   TEXT_SCAN_MAX_CHARS,
   classifyLightningText,
@@ -31,6 +32,8 @@ const PUB = `pkh([420c9ea3/44h/1h/0h]${TPUB}/0/*)#789zdhaw`;
 const SH = "sh(wpkh([420c9ea3/49h/1h/0h]tpubDDTTbFgNrTB1UiUHbejR8qpxwxtvwyK4xndVC96RTCfp8jxUT2af1j5QkrTECzV65YRSs5MG3nLu6VvbebxFhaaagieAwTeSmAoMpdjvRUX/0/*))#m7wuf0tf";
 const PRIV = "pkh([420c9ea3/44h/1h/0h]tprv8fbX277cjiUgKNVTS9Td414wCmu9Vud623K3YmnnraMm2ZoT1PZreQm3sYtEsmzaz5KifqfkKEm2Q5e7e4wPpWYsbmEKXNzksR8RiJkmM8U/0/*)#jwsdcell";
 const NUMS = "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
+// BIP 77's example, independently pinned by test/payjoin-uri-view.test.mjs.
+const BIP77_EXAMPLE = "bitcoin:tb1q6q6de88mj8qkg0q5lupmpfexwnqjsr4d2gvx2p?amount=0.00666666&pjos=0&pj=HTTPS://PAYJO.IN/TXJCGKTKXLUUZ%23EX1WKV8CEC-OH1QYPM59NK2LXXS4890SUAXXYT25Z2VAPHP0X7YEYCJXGWAG6UG9ZU6NQ-RK1Q0DJS3VVDXWQQTLQ8022QGXSX7ML9PHZ6EDSF6AKEWQG758JPS2EV";
 const utf8 = (text) => new TextEncoder().encode(text);
 
 const assertRefused = (result, status) => {
@@ -157,4 +160,41 @@ test("a ur:bytes payload round-trips the descriptor and refuses everything else"
   const mixed = createTextQrReader({ accept: "descriptor" });
   assert.equal(mixed.receive(partsA[0]).status, "partial");
   assertRefused(mixed.receive(partsB[0]), "mismatch");
+});
+
+test("bitcoin URI text keeps public URIs unchanged and refuses secrets or other kinds", () => {
+  const classify = (raw) => classifyText("bitcoin-uri", raw);
+  assert.deepEqual(classify(BIP77_EXAMPLE), { status: "ok", text: BIP77_EXAMPLE });
+  const noPayjoin = `bitcoin:${ADDRESS}?amount=0.001`;
+  assert.deepEqual(classify(noPayjoin), { status: "ok", text: noPayjoin });
+  const upper = noPayjoin.replace(/^bitcoin:/, "BITCOIN:");
+  assert.deepEqual(classify(upper), { status: "ok", text: upper });
+  assertRefused(classify(`bitcoin:${WIF}`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}?pj=${encodeURIComponent(PHRASE)}`), "private-key");
+  assertRefused(classify(`bitcoin:${encodeURIComponent(PHRASE)}`), "private-key");
+  assertRefused(classify(`bitcoin:%4B${WIF.slice(1)}`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}?${encodeURIComponent(PHRASE)}=1`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}#${encodeURIComponent(PHRASE)}`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}#x?seed=${encodeURIComponent(PHRASE)}`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}#note=${WIF}`), "private-key");
+  const harmlessFragment = `bitcoin:${ADDRESS}?label=a#b`;
+  assert.deepEqual(classify(harmlessFragment), { status: "ok", text: harmlessFragment });
+  assertRefused(classify(`bitcoin:${ADDRESS}%ZZ`), "wrong-kind");
+  assertRefused(classify(`lightning:${BOLT11}`), "wrong-kind");
+  assertRefused(classify(ADDRESS), "wrong-kind");
+  assertRefused(classify(`bitcoin:${ADDRESS} ?amount=0.001`), "wrong-kind");
+  assertRefused(classify(`bitcoin:${ADDRESS}?amount=%`), "wrong-kind");
+});
+
+test("the shared reader accepts bitcoin URIs", () => {
+  const reader = createTextQrReader({ accept: "bitcoin-uri" });
+  assert.deepEqual(reader.receive(BIP77_EXAMPLE), { status: "complete", text: BIP77_EXAMPLE });
+  assert.deepEqual(reader.receive(BIP77_EXAMPLE), { status: "done" });
+});
+
+test("text QR payload classification opens and contacts nothing", () => {
+  const source = readFileSync(new URL("../src/js/text-qr-payload.js", import.meta.url), "utf8");
+  for (const forbidden of ["fetch(", "XMLHttpRequest", "window.open", "location."]) {
+    assert.equal(source.includes(forbidden), false, forbidden);
+  }
 });

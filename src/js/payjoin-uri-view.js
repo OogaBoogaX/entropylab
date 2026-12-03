@@ -41,6 +41,7 @@ function durationText(seconds, say) {
 export function mountPayjoinUri(host, { translate = (s) => s, now = () => Math.floor(Date.now() / 1000), onClear, fieldHtml = defaultFieldHtml } = {}) {
   const say = sayWith(translate);
   const doc = host.ownerDocument ?? document;
+  const timerHost = host.ownerDocument?.defaultView ?? globalThis;
   const live = new Map();
   const T = (text, vars) => () => say(text, vars);
   const apply = (node, name, value) => {
@@ -76,7 +77,7 @@ export function mountPayjoinUri(host, { translate = (s) => s, now = () => Math.f
     placeholder: T("bitcoin:…?pj=…"),
   });
   label.append(labelText, field);
-  const scanHost = make("div", { id: "payjoin-uri-scan-host", "data-scan-field": "payjoin-uri-text" });
+  const scanHost = make("div", { id: "payjoin-uri-scan-host", class: "text-scan-host", "data-scan-field": "payjoin-uri-text", "data-scan-accept": "bitcoin-uri" });
   const actions = make("div", { class: "row tool-actions" });
   const decodeButton = make("button", { type: "button", class: "btn primary", id: "payjoin-uri-decode", text: T("Decode") });
   const clearButton = make("button", { type: "button", class: "btn red", id: "payjoin-uri-clear", text: T("Clear") });
@@ -86,6 +87,14 @@ export function mountPayjoinUri(host, { translate = (s) => s, now = () => Math.f
 
   let epoch = 0;
   let outcome = null;
+  let expiryTimer = null;
+
+  const cancelExpiryTimer = () => {
+    if (expiryTimer !== null) {
+      timerHost.clearTimeout(expiryTimer);
+      expiryTimer = null;
+    }
+  };
 
   const addNote = (kind, text, red = false) => {
     result.appendChild(make("p", {
@@ -115,7 +124,8 @@ export function mountPayjoinUri(host, { translate = (s) => s, now = () => Math.f
   };
 
   const renderDecoded = () => {
-    const { decoded, at } = outcome;
+    const { decoded } = outcome;
+    const current = now();
     const v2 = decoded.kind === "v2";
     const rows = make("div", { id: "payjoin-uri-rows" });
     addRow(rows, "version", "Version", say(v2
@@ -135,12 +145,12 @@ export function mountPayjoinUri(host, { translate = (s) => s, now = () => Math.f
 
     let expired = false;
     if (v2) {
-      expired = decoded.warnings.includes("expired");
+      expired = decoded.expiresAt < current;
       const utc = utcMinute(decoded.expiresAt);
       addRow(rows, "expiry", "Expiry", expired
         ? say("Expired at {utc} UTC by this device's clock.", { utc })
         : say("{duration} left. Ends {utc} UTC by this device's clock.", {
-          duration: durationText(decoded.expiresAt - at, say),
+          duration: durationText(decoded.expiresAt - current, say),
           utc,
         }));
     }
@@ -159,9 +169,19 @@ export function mountPayjoinUri(host, { translate = (s) => s, now = () => Math.f
     }
     if (!v2) addNote("v1-direct", say("Version 1: your wallet contacts this server directly, and the server sees your network address."));
     addNote("decoded-only", say("Decoded only. The address was not compared with your loaded keys, and this page cannot tell who runs the directory or holds the receiver key."));
+    if (v2 && !expired) {
+      const delay = (decoded.expiresAt - current + 1) * 1000;
+      if (delay <= 24 * 60 * 60 * 1000) {
+        expiryTimer = timerHost.setTimeout(() => {
+          expiryTimer = null;
+          renderOutcome();
+        }, delay);
+      }
+    }
   };
 
   const renderOutcome = () => {
+    cancelExpiryTimer();
     result.replaceChildren();
     if (!outcome) {
       result.setAttribute("data-state", "empty");
@@ -189,7 +209,7 @@ export function mountPayjoinUri(host, { translate = (s) => s, now = () => Math.f
       const at = now();
       const decoded = decodePayjoinUri(field.value.trim(), at);
       if (ticket !== epoch) return;
-      outcome = decoded.kind === "none" ? { type: "none" } : { type: "decoded", decoded, at };
+      outcome = decoded.kind === "none" ? { type: "none" } : { type: "decoded", decoded };
     } catch (error) {
       if (ticket !== epoch) return;
       outcome = { type: "error", reason: String(error && error.message ? error.message : error) };

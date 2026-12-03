@@ -175,11 +175,36 @@ function notes(host) {
     .map((node) => ({ key: node.getAttribute("data-payjoin-note"), text: node.textContent }));
 }
 
+function makeFakeTimers() {
+  let nextId = 0;
+  const pending = new Map();
+  return {
+    pending,
+    setTimeout(callback, delay) {
+      const id = ++nextId;
+      pending.set(id, { callback, delay });
+      return id;
+    },
+    clearTimeout(id) {
+      pending.delete(id);
+    },
+    fire(id) {
+      const timer = pending.get(id);
+      assert.ok(timer, "timer is still pending");
+      pending.delete(id);
+      timer.callback();
+    },
+  };
+}
+
 function mountView(at = 1736218740) {
   const document = new FakeDocument();
   const host = document.createElement("div");
-  const view = mountPayjoinUri(host, { now: () => at });
-  return { host, view };
+  const clock = { now: at };
+  const timers = makeFakeTimers();
+  document.defaultView = timers;
+  const view = mountPayjoinUri(host, { now: () => clock.now });
+  return { host, view, clock, timers };
 }
 
 async function decode(host, text) {
@@ -315,6 +340,59 @@ test("an expired request shows its UTC expiry and the expired warning", async ()
   assert.equal(warning.text, "This request has expired by this device's clock. Ask the receiver for a new one.");
 });
 
+test("re-rendering recomputes expiry from the current clock", async () => {
+  const { host, view, clock } = mountView();
+  await decode(host, BIP77_EXAMPLE);
+  let expiry = rows(host).find((row) => row.key === "expiry");
+  assert.equal(expiry.value, "1 second left. Ends 2025-01-07 02:59 UTC by this device's clock.");
+  assert.equal(notes(host).some((note) => note.key === "expired"), false);
+
+  clock.now = 1736218742;
+  view.retranslate();
+
+  expiry = rows(host).find((row) => row.key === "expiry");
+  assert.equal(expiry.value, "Expired at 2025-01-07 02:59 UTC by this device's clock.");
+  const warning = notes(host).find((note) => note.key === "expired");
+  assert.ok(warning);
+  assert.equal(warning.text, "This request has expired by this device's clock. Ask the receiver for a new one.");
+});
+
+test("one expiry timer re-renders, is replaced on decode, and is cancelled on Clear", async () => {
+  const { host, view, clock, timers } = mountView();
+  await decode(host, BIP77_EXAMPLE);
+  assert.equal(timers.pending.size, 1);
+  const [first] = timers.pending.keys();
+
+  await decode(host, BIP77_EXAMPLE);
+  assert.equal(timers.pending.size, 1);
+  assert.equal(timers.pending.has(first), false);
+  const [second] = timers.pending.keys();
+  assert.equal(timers.pending.get(second).delay, 2000);
+
+  clock.now = 1736218742;
+  timers.fire(second);
+  assert.equal(timers.pending.size, 0);
+  const expiry = rows(host).find((row) => row.key === "expiry");
+  assert.ok(expiry);
+  assert.equal(expiry.value, "Expired at 2025-01-07 02:59 UTC by this device's clock.");
+  assert.ok(notes(host).some((note) => note.key === "expired"));
+
+  clock.now = 1736218740;
+  await decode(host, BIP77_EXAMPLE);
+  assert.equal(timers.pending.size, 1);
+  view.clear();
+  assert.equal(timers.pending.size, 0);
+});
+
+test("an expiry more than 24 hours away schedules no timer", async () => {
+  // EX is 1736218741, independently 2025-01-07 02:59:01 UTC.
+  const { host, timers } = mountView(1736218741 - 86401);
+  await decode(host, BIP77_EXAMPLE);
+  assert.ok(rows(host).some((row) => row.key === "expiry"));
+  assert.equal(notes(host).some((note) => note.key === "expired"), false);
+  assert.equal(timers.pending.size, 0);
+});
+
 test("time left uses the app's existing units and always rounds down", async () => {
   const cases = [
     [59, "59 seconds"],
@@ -376,6 +454,13 @@ test("the Clear button calls onClear once after emptying the view, but clear() d
   assert.equal(valueAtCallback, "");
   view.clear();
   assert.equal(calls, 1);
+});
+
+test("the scan host accepts public bitcoin URIs", () => {
+  const { host } = mountView();
+  const scanHost = byId(host, "payjoin-uri-scan-host");
+  assert.equal(scanHost.getAttribute("data-scan-field"), "payjoin-uri-text");
+  assert.equal(scanHost.getAttribute("data-scan-accept"), "bitcoin-uri");
 });
 
 test("tool switches close the Payjoin card's text scan panel", () => {

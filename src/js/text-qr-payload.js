@@ -6,7 +6,7 @@ import { hodlCborBstrRead, watchOnlyTextHasPrivateKey } from "./psbt-ur.js";
 import { parseQuery, parseRecipientLine } from "./bip321.js";
 import { base58checkDecode } from "./base58.js";
 
-export const TEXT_SCAN_KINDS = Object.freeze(["lightning", "sp", "payment-code", "descriptor", "xpub"]);
+export const TEXT_SCAN_KINDS = Object.freeze(["lightning", "sp", "payment-code", "descriptor", "xpub", "bitcoin-uri"]);
 export const TEXT_SCAN_MAX_CHARS = 16384;
 
 const NUMS_POINT = "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
@@ -49,6 +49,21 @@ const isCompactSeedQr = (text) => {
 };
 
 const hasScannedSecret = (text) => watchOnlyTextHasPrivateKey(text) || isSeedPhrase(text) || isStandardSeedQr(text) || isCompactSeedQr(text);
+
+const screenUriPieces = (text) => {
+  for (const piece of text.split(/[?&=#]/)) {
+    let decoded = piece;
+    if (piece.includes("%")) {
+      try {
+        decoded = decodeURIComponent(piece);
+      } catch {
+        return refuse("wrong-kind");
+      }
+    }
+    if (hasScannedSecret(piece) || hasScannedSecret(decoded)) return refuse("private-key");
+  }
+  return null;
+};
 
 const parenthesesBalance = (text) => {
   let depth = 0;
@@ -160,12 +175,62 @@ export function classifyXpubText(raw) {
   return { status: "ok", text: gate.text };
 }
 
+export function classifyBitcoinUriText(raw) {
+  const gate = screened(raw);
+  if (gate.status !== "ok") return gate;
+  const text = gate.text;
+  if (!/^bitcoin:/i.test(text) || /\s/.test(text)) return refuse("wrong-kind");
+  const body = text.slice("bitcoin:".length);
+  const fragmentAt = body.indexOf("#");
+  const beforeFragment = fragmentAt === -1 ? body : body.slice(0, fragmentAt);
+  const queryAt = beforeFragment.indexOf("?");
+  const recipient = queryAt === -1 ? beforeFragment : beforeFragment.slice(0, queryAt);
+  let decodedRecipient = recipient;
+  if (recipient.includes("%")) {
+    try {
+      decodedRecipient = decodeURIComponent(recipient);
+    } catch {
+      return refuse("wrong-kind");
+    }
+  }
+  if (hasScannedSecret(recipient) || hasScannedSecret(decodedRecipient)) return refuse("private-key");
+  if (queryAt !== -1) {
+    let params;
+    try {
+      params = parseQuery(beforeFragment.slice(queryAt + 1));
+    } catch {
+      return refuse("wrong-kind");
+    }
+    for (const item of params) {
+      if (hasScannedSecret(item.key) || hasScannedSecret(item.value)) return refuse("private-key");
+    }
+  }
+  if (fragmentAt !== -1) {
+    const fragment = body.slice(fragmentAt + 1);
+    let decodedFragment = fragment;
+    if (fragment.includes("%")) {
+      try {
+        decodedFragment = decodeURIComponent(fragment);
+      } catch {
+        return refuse("wrong-kind");
+      }
+    }
+    if (hasScannedSecret(fragment) || hasScannedSecret(decodedFragment)) return refuse("private-key");
+    const fragmentRefusal = screenUriPieces(fragment);
+    if (fragmentRefusal) return fragmentRefusal;
+  }
+  const bodyRefusal = screenUriPieces(body);
+  if (bodyRefusal) return bodyRefusal;
+  return { status: "ok", text };
+}
+
 const CLASSIFIERS = {
   lightning: classifyLightningText,
   sp: classifySpText,
   "payment-code": classifyPaymentCodeText,
   descriptor: classifyDescriptorText,
   xpub: classifyXpubText,
+  "bitcoin-uri": classifyBitcoinUriText,
 };
 
 export function classifyText(kind, raw) {
