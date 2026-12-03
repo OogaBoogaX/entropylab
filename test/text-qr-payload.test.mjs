@@ -9,6 +9,7 @@ import {
   classifyDescriptorText,
   classifyXpubText,
   classifyText,
+  textHasPrivateMaterial,
   appendRecipient,
   createTextQrReader,
 } from "../src/js/text-qr-payload.js";
@@ -18,7 +19,8 @@ const BOLT11 = "lnbc1pvjluezsp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3z
 const OFFER = "lno1pqps7sjqpgtyzm3qv4uxzmtsd3jjqer9wd3hy6tsw35k7msjzfpy7nz5yqcnygrfdej82um5wf5k2uckyypwa3eyt44h6txtxquqh7lz5djge4afgfjn7k4rgrkuag0jsd5xvxg";
 const SP = "sp1qqgste7k9hx0qftg6qmwlkqtwuy6cycyavzmzj85c6qdfhjdpdjtdgqjuexzk6murw56suy3e0rd2cgqvycxttddwsvgxe2usfpxumr70xc9pkqwv";
 const SP2 = "sp1qqgrz6j0lcqnc04vxccydl0kpsj4frfje0ktmgcl2t346hkw30226xqupawdf48k8882j0strrvcmgg2kdawz53a54dd376ngdhak364hzcmynqtn";
-const ADDRESS = "175tWpb8K1S7NmH4Zx6rewF9WQrcZv245W";
+const ADDRESS = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2";
+const BAD_CHECKSUM_ADDRESS = "175tWpb8K1S7NmH4Zx6rewF9WQrcZv245W";
 const ALICE = "PM8TJTLJbPRGxSbc8EJi42Wrr6QbNSaSSVJ5Y3E4pbCYiTHUskHg13935Ubb7q8tx9GVbh2UuRnBc3WSyJHhUrw8KhprKnn9eDznYGieTzFcwQRya4GA";
 const BOB = "PM8TJS2JxQ5ztXUpBBRnpTbcUXbUHy2T1abfrb3KkAAtMEGNbey4oumH7Hc578WgQJhPjBxteQ5GHHToTYHE3A1w6p7tU6KSoFmWBVbFGjKPisZDbP97";
 const XPUB = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
@@ -112,6 +114,225 @@ test("xpub text accepts one public key and refuses a private key or a second key
   for (const bad of [`multi(1,${XPUB},${XPUB})`, `{"xpub":"${XPUB}"}`, ALICE, ADDRESS, `wpkh([d34db33f/84h/0h/0h]${XPUB}/0/*)`, broken]) {
     assertRefused(classifyXpubText(bad), "wrong-kind");
   }
+});
+
+test("address text accepts public addresses and returns only the address", () => {
+  const segwit = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
+  const legacy = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2";
+  const scriptHash = "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy";
+  const uri = "BITCOIN:BC1QCR8TE4KR609GCAWUTMRZA0J4XV80JY8Z306FYU?amount=1";
+  const cases = [
+    [segwit, segwit],
+    [legacy, legacy],
+    [`bitcoin://${legacy}`, legacy],
+    [`BITCOIN://${segwit}`, segwit],
+    [scriptHash, scriptHash],
+    [uri, "BC1QCR8TE4KR609GCAWUTMRZA0J4XV80JY8Z306FYU"],
+  ];
+  for (const [text, expected] of cases) {
+    assert.deepEqual(classifyText("address", text), { status: "ok", text: expected });
+  }
+
+  const withSpace = `${segwit.slice(0, 20)} ${segwit.slice(20)}`;
+  const mixedCase = "bc1qCr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
+  for (const bad of [XPUB, BOLT11, withSpace, mixedCase, "hello", BAD_CHECKSUM_ADDRESS]) {
+    assertRefused(classifyText("address", bad), "wrong-kind");
+  }
+  assertRefused(classifyText("address", WIF), "private-key");
+  assertRefused(classifyText("address", `bitcoin:${WIF}`), "private-key");
+});
+
+test("address URI queries are screened and never copied to the address", () => {
+  assert.deepEqual(classifyText("address", `bitcoin:${ADDRESS}?amount=1&message=hi`), { status: "ok", text: ADDRESS });
+
+  // Sixteen bytes of entropy as hex are a compact SeedQR, not address data.
+  const compact = "000102030405060708090a0b0c0d0e0f";
+  assertRefused(classifyText("address", `bitcoin:${ADDRESS}?note=${compact}`), "private-key");
+  assertRefused(classifyText("address", `bitcoin:${ADDRESS}?note=${WIF}`), "private-key");
+  const encodedPhrase = encodeURIComponent(PHRASE);
+  assertRefused(classifyText("address", `bitcoin:${ADDRESS}?note=${encodedPhrase}`), "private-key");
+  assertRefused(classifyText("address", `bitcoin:${ADDRESS}?note=%`), "wrong-kind");
+
+  assert.deepEqual(classifyText("address", ADDRESS), { status: "ok", text: ADDRESS });
+});
+
+test("address URI query screening treats plus as a form-encoded space", () => {
+  const formPhrase = PHRASE.replace(/ /g, "+");
+  assertRefused(classifyText("address", `bitcoin:${ADDRESS}?note=${formPhrase}`), "private-key");
+  assert.deepEqual(classifyText("address", `bitcoin:${ADDRESS}?label=C%2B%2B+book`), { status: "ok", text: ADDRESS });
+});
+
+test("address URI queries refuse key and share pieces", () => {
+  // Bitcoin Wiki mini-key example and BIP38 no-EC-multiply test vector.
+  const mini = "S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
+  const encrypted = "6PRVWUbkzzsbcVac2qwfssoUJAN1Xhrg6bNk8J7Nzm5H7kxEbn2Nh2ZoGg";
+  const codex32 = "ms10testsxxxxxxxxxxxxxxxxxxxxxxxxxx4nzvca9cmczlw";
+  const share = "academic acid acne acquire acrobat activity actress adapt adequate adjust admit adorn adult advance advocate afraid again agency agree aide";
+  for (const note of [encrypted, mini, codex32, share.replace(/ /g, "+"), encodeURIComponent(share)]) {
+    assertRefused(classifyText("address", `bitcoin:${ADDRESS}?note=${note}`), "private-key");
+  }
+});
+
+test("private material screening covers whole text and URI pieces", () => {
+  const literalSpaceUri = `bitcoin:${ADDRESS}?note=${PHRASE}`;
+  const plusPhrase = PHRASE.replace(/ /g, "+");
+  const encodedPhrase = PHRASE.replace(/ /g, "%20");
+  for (const secret of [literalSpaceUri, plusPhrase, encodedPhrase, `bitcoin:${WIF}`]) {
+    assert.equal(textHasPrivateMaterial(secret), true);
+  }
+  for (const publicText of [
+    ADDRESS,
+    `bitcoin:${ADDRESS}?label=Coffee+shop&amount=0.001`,
+    `bitcoin:${ADDRESS}?label=C%2B%2B+book`,
+  ]) {
+    assert.equal(textHasPrivateMaterial(publicText), false);
+  }
+});
+
+test("twelve or more plain words in public URI labels and messages are refused by decision", () => {
+  // Thirteen words exercise the long-phrase check without triggering the exact twelve-word seed check.
+  const donate = "Please+donate+to+our+local+community+center+for+the+new+roof+repair+fund";
+  for (const key of ["label", "message"]) {
+    const uri = `bitcoin:${ADDRESS}?${key}=${donate}`;
+    assert.equal(textHasPrivateMaterial(uri), true);
+    assertRefused(classifyText("address", uri), "private-key");
+  }
+  assert.equal(textHasPrivateMaterial(`bitcoin:${ADDRESS}?note=${PHRASE.replace(/ /g, "+")}`), true);
+});
+
+test("a BIP-39 phrase plus one word is refused in plus and percent-encoded URI messages", () => {
+  const message = `${PHRASE} word`;
+  for (const separator of ["+", "%20"]) {
+    const uri = `bitcoin:${ADDRESS}?message=${message.replace(/ /g, separator)}`;
+    assertRefused(classifyText("address", uri), "private-key");
+    assert.equal(textHasPrivateMaterial(uri), true);
+  }
+});
+
+test("an eleven-word label is accepted but a twelve-word public message is refused by decision", () => {
+  const elevenWords = "Please donate to our local community center for the new roof";
+  const label = `bitcoin:${ADDRESS}?label=${elevenWords.replace(/ /g, "+")}`;
+  assert.equal(textHasPrivateMaterial(label), false);
+  assert.deepEqual(classifyText("address", label), { status: "ok", text: ADDRESS });
+
+  const twelveWords = `${elevenWords} repair`;
+  const message = `bitcoin:${ADDRESS}?message=${twelveWords.replace(/ /g, "+")}`;
+  assert.equal(textHasPrivateMaterial(message), true);
+  assertRefused(classifyText("address", message), "private-key");
+});
+
+test("private material screening continues past malformed URI escapes", () => {
+  const plusPhrase = PHRASE.replace(/ /g, "+");
+  const prefix = `bitcoin:${ADDRESS}?label=%ZZ&note=`;
+  assert.equal(textHasPrivateMaterial(`${prefix}${plusPhrase}`), true);
+  assert.equal(textHasPrivateMaterial(`${prefix}${WIF}`), true);
+  assertRefused(classifyText("address", `${prefix}${WIF}`), "private-key");
+
+  const publicUri = `bitcoin:${ADDRESS}?label=%ZZ`;
+  assert.equal(textHasPrivateMaterial(publicUri), false);
+  assertRefused(classifyText("address", publicUri), "wrong-kind");
+});
+
+test("private material screening checks text after a bitcoin scheme", () => {
+  const plusPhrase = PHRASE.replace(/ /g, "+");
+  const encodedPhrase = PHRASE.replace(/ /g, "%20");
+  assert.equal(textHasPrivateMaterial(`bitcoin:${plusPhrase}`), true);
+  assert.equal(textHasPrivateMaterial(`bitcoin:${encodedPhrase}`), true);
+  assert.equal(textHasPrivateMaterial(`bitcoin:${plusPhrase}?label=Coffee`), true);
+  assert.equal(textHasPrivateMaterial(`bitcoin:${encodedPhrase}?label=Coffee`), true);
+});
+
+test("private material screening recognizes SLIP-39 and Codex32 share shapes", () => {
+  const twentyWords = "academic acid acne acquire acrobat activity actress adapt adequate adjust admit adorn adult advance advocate afraid again agency agree aide";
+  const thirtyThreeWords = `${twentyWords} aircraft airline airport album alcohol alien alpha already alto always amateur amazing ambition`;
+  const codex32 = "ms10testsxxxxxxxxxxxxxxxxxxxxxxxxxx4nzvca9cmczlw";
+  const codex32Shares = [codex32, codex32.toUpperCase()];
+  const otherTwentyWords = twentyWords.split(" ").reverse().join(" ");
+  const joinedShares = `${twentyWords} ${otherTwentyWords}`;
+  for (const secret of [
+    twentyWords,
+    thirtyThreeWords,
+    // Two 20-word shares have 40 words, or 39 when their junction words merge.
+    joinedShares,
+    joinedShares.replace("aide aide", "aideaide"),
+    // A 20-word and a 33-word share have 53 words when joined.
+    `${twentyWords} ${thirtyThreeWords}`,
+    // A 12-word phrase with one extra letter-word has 13 words.
+    `${PHRASE} extra`,
+    `bitcoin:${ADDRESS}?note=${twentyWords.replace(/ /g, "+")}`,
+    codex32,
+    codex32Shares.join(" "),
+    codex32Shares.join("\n"),
+    `${twentyWords}\n${otherTwentyWords}`,
+  ]) {
+    assert.equal(textHasPrivateMaterial(secret), true);
+  }
+  for (const publicText of [
+    ADDRESS,
+    `bitcoin:${ADDRESS}?label=Coffee`,
+    `bitcoin:${ADDRESS}?label=Coffee+shop`,
+    `${ADDRESS}\n3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy`,
+    PHRASE.split(" ").slice(0, 11).join(" "),
+    PHRASE.replace("about", "about1"),
+    "123456789012345678901",
+    `ms1${"0".repeat(10)}`,
+  ]) {
+    assert.equal(textHasPrivateMaterial(publicText), false);
+  }
+});
+
+test("private material screening recognizes mini and BIP38 key tokens", () => {
+  // Bitcoin Wiki mini-key example and BIP38 no-EC-multiply test vector.
+  const mini = "S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
+  const encrypted = "6PRVWUbkzzsbcVac2qwfssoUJAN1Xhrg6bNk8J7Nzm5H7kxEbn2Nh2ZoGg";
+  for (const secret of [
+    mini,
+    encrypted,
+    `bitcoin:${mini}`,
+    `bitcoin:${ADDRESS}?note=${encrypted}`,
+    `bitcoin:${mini}?label=Coffee`,
+    `bitcoin:${encrypted}?x=1`,
+    `BITCOIN:${mini}?label=Coffee`,
+    `bitcoin:${mini}#frag`,
+    `bitcoin://${mini}?label=Coffee`,
+    `bitcoin://${encrypted}?x=1`,
+    `BITCOIN://${mini}`,
+    `bitcoin://${WIF}?label=x`,
+  ]) {
+    assert.equal(textHasPrivateMaterial(secret), true);
+  }
+  for (const publicText of [
+    ADDRESS,
+    `bitcoin:${ADDRESS}?label=Coffee`,
+    `bitcoin:${ADDRESS}?label=%ZZ`,
+    "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy",
+    "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn",
+    `bitcoin://${ADDRESS}?label=Coffee`,
+    `bitcoin:${ADDRESS}`,
+  ]) {
+    assert.equal(textHasPrivateMaterial(publicText), false);
+  }
+});
+
+test("address text refuses encrypted and mini private keys", () => {
+  // BIP38 no-EC-multiply test vector and the Bitcoin Wiki mini-key example.
+  const encrypted = "6PRVWUbkzzsbcVac2qwfssoUJAN1Xhrg6bNk8J7Nzm5H7kxEbn2Nh2ZoGg";
+  const mini = "S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
+  const cases = [
+    // BIP38 is Base58Check, but its payload is not a 21-byte address payload.
+    [encrypted, "wrong-kind"],
+    // The mini-key form is not a 21-byte Base58Check address payload.
+    [mini, "wrong-kind"],
+  ];
+  for (const [secret, status] of cases) {
+    assertRefused(classifyText("address", secret), status);
+  }
+});
+
+test("the text QR reader knows the address kind", () => {
+  assert.doesNotThrow(() => createTextQrReader({ accept: "address" }));
+  const reader = createTextQrReader({ accept: "address" });
+  assert.deepEqual(reader.receive(ADDRESS), { status: "complete", text: ADDRESS });
 });
 
 test("the reader completes one descriptor and then stays done", () => {
