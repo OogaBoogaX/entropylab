@@ -18,6 +18,7 @@ const CLAIM_CLOSING = "This does not prove the proposal is correct. Sign only if
 const INVALID_PSBT = "This is not a valid PSBT. Nothing was checked.";
 const IDENTICAL_PSBT = "Both fields contain the same PSBT. Nothing was checked.";
 const INVALID_ADDRESS = "This address is not valid for the selected network.";
+const INVALID_FEE_OUTPUT = "Output that may pay the extra fee must be the number of one of your own outputs in the original, counted from 0. Nothing was checked.";
 const MISSING = "Paste both PSBTs, enter the address and the maximum extra fee, and choose the output substitution setting.";
 const HEADLINES = {
   problems: "Problems found. Do not sign this proposal.",
@@ -233,7 +234,9 @@ export function mountPayjoinCheck(host, {
     }
     if (shown.kind === "error") {
       result.setAttribute("data-state", "error");
-      result.append(make("p", { class: "edge-note is-private", id: "pjcheck-error", text: say(shown.message) }), closing());
+      const error = make("p", { class: "edge-note is-private", id: "pjcheck-error", text: say(shown.message) });
+      if (shown.dataError) error.setAttribute("data-error", shown.dataError);
+      result.append(error, closing());
       return;
     }
 
@@ -283,9 +286,9 @@ export function mountPayjoinCheck(host, {
     result.append(closing(hasClaim ? "claim" : "default"));
   }
 
-  const showError = (ticket, message) => {
+  const showError = (ticket, message, dataError = null) => {
     if (ticket !== revision) return;
-    shown = { kind: "error", message };
+    shown = { kind: "error", message, dataError };
     renderShown();
   };
 
@@ -372,7 +375,21 @@ export function mountPayjoinCheck(host, {
       maxAdditionalFeeContribution: maxContribution,
       allowOutputSubstitution: allowSubstitution,
     };
-    if (feeOutputText !== "") options.feeOutputIndex = /^\d+$/.test(feeOutputText) ? Number(feeOutputText) : Number.NaN;
+    if (feeOutputText !== "") {
+      const feeOutputIndex = /^\d+$/.test(feeOutputText) ? Number(feeOutputText) : Number.NaN;
+      const outputs = originalDoc.tx.outputs;
+      if (
+        !Number.isInteger(feeOutputIndex) ||
+        feeOutputIndex > 9_007_199_254_740_991 ||
+        feeOutputIndex >= outputs.length ||
+        outputs.some(
+          (output, index) => index === feeOutputIndex && output.scriptPubKey.toLowerCase() === paymentScript,
+        )
+      ) {
+        return showError(ticket, INVALID_FEE_OUTPUT, "fee-output");
+      }
+      options.feeOutputIndex = feeOutputIndex;
+    }
     if (minFeeRateText !== "") {
       options.minFeeRate = /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(minFeeRateText) ? Number(minFeeRateText) : Number.NaN;
     }

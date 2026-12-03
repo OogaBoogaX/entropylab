@@ -350,13 +350,45 @@ test("a non-numeric minimum fee rate is unchecked, never ok", async () => {
   assert.deepEqual(listedCodes(context, "pjcheck-unchecked"), ["below_min_fee_rate"]);
 });
 
-test("a non-numeric fee output does not hide the sender output decrease", async () => {
+const assertFeeOutputRefused = async (value) => {
   const context = setup();
   fill(context);
-  set(context, "pjcheck-fee-output", "x");
+  set(context, "pjcheck-fee-output", value);
   await run(context);
-  assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "problems");
-  assert.deepEqual(listedCodes(context, "pjcheck-problems"), ["sender_output_decreased"]);
+  assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "error", value);
+  const error = context.field("pjcheck-error");
+  assert.ok(error, value);
+  assert.equal(error.getAttribute("data-error"), "fee-output", value);
+  assert.ok(error.textContent.includes("Nothing was checked"), value);
+  assert.equal(context.field("pjcheck-headline"), undefined, value);
+};
+
+test("a malformed or inexact fee-output index is refused before the checker", async () => {
+  for (const value of ["abc", "1l", "-1", "1.0", "9007199254740992"]) {
+    await assertFeeOutputRefused(value);
+  }
+});
+
+test("a fee-output index equal to the original output count is refused", async () => {
+  await assertFeeOutputRefused("2");
+});
+
+test("the payment output index is refused as the fee output", async () => {
+  await assertFeeOutputRefused("0");
+});
+
+test("an empty fee-output field and a valid change index keep their results", async () => {
+  const empty = setup();
+  fill(empty);
+  set(empty, "pjcheck-fee-output", "");
+  await run(empty);
+  assert.equal(empty.field("pjcheck-result").getAttribute("data-state"), "problems");
+  assert.deepEqual(listedCodes(empty, "pjcheck-problems"), ["sender_output_decreased"]);
+
+  const change = setup();
+  fill(change);
+  await run(change);
+  assert.equal(change.field("pjcheck-result").getAttribute("data-state"), "ok");
 });
 
 test("hex PSBTs wrapped at 64 columns decode like unwrapped hex", async () => {
