@@ -471,11 +471,12 @@ export function mountMusig2Check(host, { translate = (s) => s, network = () => "
       }
 
       const duplicates = [];
-      for (let i = 0; i < records.length; i++) {
-        for (let j = i + 1; j < records.length; j++) {
-          if (equalBytes(records[i].bytes, records[j].bytes)) {
-            duplicates.push({ a: records[i].line, b: records[j].line });
-          }
+      const firstLines = new Map();
+      for (const record of records) {
+        if (firstLines.has(record.hex)) {
+          duplicates.push({ a: firstLines.get(record.hex), b: record.line });
+        } else {
+          firstLines.set(record.hex, record.line);
         }
       }
       const keyMatches = expectedKey === null ? null : expectedKey.length === 32

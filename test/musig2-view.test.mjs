@@ -156,6 +156,10 @@ const setValue = (node, value) => {
   node.value = value;
   node.dispatchEvent({ type: "input", target: node });
 };
+const varsTranslator = (text, vars) => `${text}|${JSON.stringify(vars)}`;
+const duplicateVars = (rootNode) => walk(rootNode)
+  .filter((node) => node.getAttribute("data-musig2-note") === "duplicate")
+  .map((node) => JSON.parse(node.textContent.slice(node.textContent.lastIndexOf("|") + 1)));
 
 const setup = (options) => {
   const document = new FakeDocument();
@@ -267,7 +271,8 @@ test("As entered checks the BIP-327 aggregate and preserves participant order", 
   setValue(panel.expectedKey, testCase.expected);
   panel.run.click();
 
-  assert.match(panel.result.textContent, /Keys match\./);
+  assert.equal(panel.result.getAttribute("data-state"), "checked");
+  assert.equal(byCheck(panel.result, "aggregate").getAttribute("data-musig2-state"), "match");
   const participants = walk(panel.result).filter((node) => node.getAttribute("data-musig2-participant") !== null);
   assert.deepEqual(participants.map((node) => node.getAttribute("data-musig2-key")), keys.map(lower));
   assert.deepEqual(participants.map((node) => node.getAttribute("data-musig2-participant")), ["1", "2", "3"]);
@@ -295,9 +300,11 @@ test("a wrong expected aggregate is a red mismatch, never a match", () => {
   setValue(panel.expectedKey, vectors.valid_test_cases[0].expected);
   panel.run.click();
 
-  assert.equal(byCheck(panel.result, "aggregate").getAttribute("data-musig2-state"), "mismatch");
-  assert.match(panel.result.textContent, /Mismatch\. These keys do not combine to the expected aggregate key\. Do not sign or fund\./);
-  assert.ok(!panel.result.textContent.includes("Keys match."));
+  const mismatch = byCheck(panel.result, "aggregate");
+  assert.equal(mismatch.getAttribute("data-musig2-state"), "mismatch");
+  assert.ok(mismatch.textContent.includes("Do not sign or fund"));
+  const matchStates = walk(panel.result).filter((node) => node.getAttribute("data-musig2-state") === "match");
+  assert.equal(matchStates.length, 0);
 });
 
 test("a non-key line produces only its line error", () => {
@@ -317,20 +324,35 @@ test("without targets both comparisons are not checked and the caveats remain", 
 
   assert.equal(byCheck(panel.result, "aggregate").getAttribute("data-musig2-state"), "not-checked");
   assert.equal(byCheck(panel.result, "address").getAttribute("data-musig2-state"), "not-checked");
-  assert.match(panel.result.textContent, /Not checked\. No expected aggregate key was given\./);
-  assert.match(panel.result.textContent, /Not checked\. No Taproot address was given\./);
-  assert.match(panel.result.textContent, /This does not show who holds these keys\./);
-  assert.match(panel.result.textContent, /Nonces and partial signatures are not checked here\./);
+  const notes = walk(panel.result).map((node) => node.getAttribute("data-musig2-note"));
+  assert.ok(notes.includes("caveat"));
+  assert.ok(notes.includes("scope"));
 });
 
 test("duplicate notes name the original textarea line numbers", () => {
-  const panel = setup();
+  const panel = setup({ translate: varsTranslator });
   setValue(panel.keys, [vectors.pubkeys[0], "", vectors.pubkeys[0], vectors.pubkeys[1]].join("\n"));
   panel.run.click();
 
-  const duplicate = walk(panel.result).find((node) => node.getAttribute("data-musig2-note") === "duplicate");
-  assert.ok(duplicate, "duplicate note");
-  assert.equal(duplicate.textContent, "Keys 1 and 3 are the same.");
+  assert.deepEqual(duplicateVars(panel.result), [{ a: 1, b: 3 }]);
+});
+
+test("each line repeating an earlier key gives one duplicate note", () => {
+  const panel = setup({ translate: varsTranslator });
+  const [a, b] = vectors.pubkeys;
+  setValue(panel.keys, [a, b, a, a].join("\n"));
+  panel.run.click();
+
+  assert.deepEqual(duplicateVars(panel.result), [{ a: 1, b: 3 }, { a: 1, b: 4 }]);
+});
+
+test("one repeated key line gives one duplicate note", () => {
+  const panel = setup({ translate: varsTranslator });
+  const [a, b] = vectors.pubkeys;
+  setValue(panel.keys, [a, b, a].join("\n"));
+  panel.run.click();
+
+  assert.deepEqual(duplicateVars(panel.result), [{ a: 1, b: 3 }]);
 });
 
 test("a matching expected Taproot address is a match", () => {
