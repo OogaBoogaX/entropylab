@@ -37,7 +37,7 @@ const isLongWordListOrCodex32 = (text) => {
   if (/^ms1[02-9ac-hj-np-z]{45,}$/i.test(value)) return true;
   const words = value.split(/[\s\u3000]+/u);
   if (words.length < 12) return false;
-  for (const word of words) if (!/^\p{L}+$/u.test(word)) return false;
+  for (const word of words) if (!/^[\p{L}\p{M}]+$/u.test(word)) return false;
   return true;
 };
 const RECORD_KINDS = {

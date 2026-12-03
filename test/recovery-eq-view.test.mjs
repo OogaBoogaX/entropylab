@@ -414,6 +414,8 @@ test("long word lists and Codex32 shares are refused on Compare and conceal", ()
   const cases = [
     ["recovery-eq-extended", "abandon ".repeat(19) + "about"],
     ["recovery-eq-address", "abandon ".repeat(12) + "about"],
+    // Decomposed accents still make this 13-word list secret material.
+    ["recovery-eq-address", "a\u0301baco ".repeat(12) + "abierto"],
     ["recovery-eq-descriptor", codex32],
   ];
   for (const [id, value] of cases) {
@@ -448,6 +450,7 @@ test("public records and 11-word lists are not refused as private material", () 
   const twelveWithDigit = "abandon ".repeat(11) + "abou7";
   const cases = [
     ["recovery-eq-extended", BIP32_XPUB],
+    ["recovery-eq-extended", BIP84_ZPUB],
     ["recovery-eq-address", BIP84_ADDR0],
     ["recovery-eq-descriptor", `tr(${xOnly})`],
     ["recovery-eq-descriptor", `wpkh(${BIP84_ZPUB}/0/*)`],
