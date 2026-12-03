@@ -3110,5 +3110,6 @@
   "Hide card": "Esconder carta",
   "Card position (1 to {count})": "Posição da carta (1 a {count})",
   "Card {i}: {card}": "Carta {i}: {card}",
-  "This card was already dealt from this deck. It was not added. Check the card in your hand.": "Esta carta já foi distribuída deste baralho. Ela não foi adicionada. Verifique a carta em sua mão."
+  "This card was already dealt from this deck. It was not added. Check the card in your hand.": "Esta carta já foi distribuída deste baralho. Ela não foi adicionada. Verifique a carta em sua mão.",
+  "{n} cards are recommended for a {words}-word seed: about {bits} bits from a well-shuffled deck. Fewer cards make a weaker seed. The count cannot tell you whether your deck was shuffled well.": "{n} cartas são recomendadas para uma semente de {words} palavras: cerca de {bits} bits de um baralho bem embaralhado. Menos cartas tornam a semente mais fraca. A contagem não pode dizer se o seu baralho foi bem embaralhado."
 }
