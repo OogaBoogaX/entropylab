@@ -3110,5 +3110,9 @@
   "K": "86be9a55762d316a3026c2836d044f5fc76e34da10e1b45feee5f18be7edb177",
   "Jack": "b5fd03dd91df1cfbd2f19c115d24d58bbda01a23fb01924bb78b2cc14f7ff1cb",
   "Queen": "153f6e435589b1c8e8d9d55a901ea79d7d9810208107516b1993cc1b01a57b84",
-  "King": "13166b63aaa73022433839e2a56117c9d04bc638877b53f945c06c4f665e159d"
+  "King": "13166b63aaa73022433839e2a56117c9d04bc638877b53f945c06c4f665e159d",
+  "This QR is not a bitcoin: URI. Nothing was loaded.": "4bdb01d9293368c53ad12185c7376e52fc53e3a4878d6a30c917de3a3a6f7967",
+  "Read a Payjoin request": "a063b1425f0c975a7e5abb7a9274a4720caa63c9ae39f9a494c8e9768bdb7b4e",
+  "Paste or scan a bitcoin: URI with a Payjoin part to see what it points to before a wallet uses it. This page only reads the text. It never contacts the directory or the receiver.": "945e0d7538901ba4abe5f3ba8b7f53f5b22cef92ab727bcf2e7eba5ef3870e3f",
+  "Payjoin URI": "cf9987474a9a7174291152eb868db222b97973434746d20ac40298ba0093a8ff"
 }
