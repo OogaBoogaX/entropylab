@@ -6,7 +6,7 @@ import { hodlCborBstrRead, watchOnlyTextHasPrivateKey } from "./psbt-ur.js";
 import { parseQuery, parseRecipientLine } from "./bip321.js";
 import { base58checkDecode } from "./base58.js";
 
-export const TEXT_SCAN_KINDS = Object.freeze(["lightning", "sp", "payment-code", "descriptor", "xpub", "address"]);
+export const TEXT_SCAN_KINDS = Object.freeze(["lightning", "sp", "payment-code", "descriptor", "xpub"]);
 export const TEXT_SCAN_MAX_CHARS = 16384;
 
 const NUMS_POINT = "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
@@ -49,52 +49,6 @@ const isCompactSeedQr = (text) => {
 };
 
 const hasScannedSecret = (text) => watchOnlyTextHasPrivateKey(text) || isSeedPhrase(text) || isStandardSeedQr(text) || isCompactSeedQr(text);
-
-const MINI_PRIVATE_KEY = /^S[1-9A-HJ-NP-Za-km-z]{21}$|^S[1-9A-HJ-NP-Za-km-z]{29}$/;
-const BIP38_PRIVATE_KEY = /^6P[1-9A-HJ-NP-Za-km-z]{56}$/;
-
-// These key forms are not address payloads, so the address classifier alone
-// does not recognize them as private material.
-const hasPrivateKeyToken = (text) => {
-  for (const token of text.trim().split(/\s+/)) {
-    if (MINI_PRIVATE_KEY.test(token) || BIP38_PRIVATE_KEY.test(token)) return true;
-  }
-  return false;
-};
-
-const isShare = (value) => {
-  const trimmed = value.trim();
-  if (/^ms1[02-9ac-hj-np-z]{45,}$/i.test(trimmed)) return true;
-  const words = trimmed.split(/[\s　]+/u);
-  if (words.length !== 20 && words.length !== 33) return false;
-  for (const word of words) if (!/^\p{L}+$/u.test(word)) return false;
-  return true;
-};
-
-const hasLongLetterPhrase = (value) => {
-  const words = value.trim().split(/[\s　]+/u);
-  if (words.length < 12) return false;
-  for (const word of words) if (!/^\p{L}+$/u.test(word)) return false;
-  return true;
-};
-
-const screenPiece = (value) => hasScannedSecret(value) || hasPrivateKeyToken(value) || isShare(value) || hasLongLetterPhrase(value);
-
-const screenUriPieces = (text) => {
-  let malformed = false;
-  for (const piece of text.split(/[?&=#]/)) {
-    if (screenPiece(piece) || screenPiece(piece.replace(/\+/g, " "))) return refuse("private-key");
-    let decoded;
-    try {
-      decoded = decodeURIComponent(piece);
-    } catch {
-      malformed = true;
-      continue;
-    }
-    if (screenPiece(decoded) || screenPiece(decoded.replace(/\+/g, " "))) return refuse("private-key");
-  }
-  return malformed ? refuse("wrong-kind") : { status: "ok" };
-};
 
 const parenthesesBalance = (text) => {
   let depth = 0;
@@ -206,92 +160,12 @@ export function classifyXpubText(raw) {
   return { status: "ok", text: gate.text };
 }
 
-export function classifyAddressText(raw) {
-  const gate = screened(raw);
-  if (gate.status !== "ok") return gate;
-  const text = gate.text;
-  if (/\s/.test(text) || !/^[\x21-\x7e]+$/.test(text)) return refuse("wrong-kind");
-  let candidate = text;
-  let query = "";
-  if (/^bitcoin:/i.test(candidate)) {
-    candidate = candidate.replace(/^bitcoin:(?:\/\/)?/i, "");
-    const queryStart = candidate.indexOf("?");
-    if (queryStart !== -1) {
-      query = candidate.slice(queryStart + 1);
-      candidate = candidate.slice(0, queryStart);
-    }
-  }
-  // A scheme must not allow a WIF or compact seed to bypass the first screen.
-  if (hasScannedSecret(candidate)) return refuse("private-key");
-  // The query is discarded, but its raw and decoded pieces still need screening.
-  if (query) {
-    const screenedQuery = screenUriPieces(query);
-    if (screenedQuery.status !== "ok") return screenedQuery;
-  }
-  if (candidate.length < 14 || candidate.length > 90) return refuse("wrong-kind");
-  const lower = candidate.toLowerCase();
-  const bech32 = /^(?:bc|tb|bcrt)1[02-9ac-hj-np-z]+$/.test(lower);
-  if (bech32) {
-    if (candidate !== lower && candidate !== candidate.toUpperCase()) return refuse("wrong-kind");
-  } else {
-    if (!/^[1-9A-HJ-NP-Za-km-z]+$/.test(candidate)) return refuse("wrong-kind");
-    let decoded = null;
-    let address = false;
-    try {
-      decoded = base58checkDecode(candidate);
-      address = decoded.length === 21 && (
-        decoded[0] === 0x00 || decoded[0] === 0x05 || decoded[0] === 0x6f || decoded[0] === 0xc4
-      );
-    } catch {
-      address = false;
-    } finally {
-      try { decoded?.fill?.(0); } catch {}
-    }
-    if (!address) return refuse("wrong-kind");
-  }
-  // The address view still decodes and validates the accepted result.
-  return { status: "ok", text: candidate };
-}
-
-export function textHasPrivateMaterial(raw) {
-  const text = String(raw ?? "").trim();
-  const bitcoinScheme = /^bitcoin:(?:\/\/)?/i;
-  const screen = (value) => hasScannedSecret(value) || hasPrivateKeyToken(value) || isShare(value) || hasLongLetterPhrase(value);
-  const screenForms = (value, check = screen) => {
-    if (check(value) || check(value.replace(/\+/g, " "))) return true;
-    try {
-      const decoded = decodeURIComponent(value);
-      return check(decoded) || check(decoded.replace(/\+/g, " "));
-    } catch {
-      // A malformed escape only skips this value's decoded forms.
-      return false;
-    }
-  };
-  for (const line of text.split(/[\r\n]+/)) {
-    const trimmed = line.trim();
-    if (trimmed && screen(trimmed)) return true;
-  }
-  for (const token of text.split(/\s+/)) {
-    if (/^ms1[02-9ac-hj-np-z]{45,}$/i.test(token)) return true;
-  }
-  if (screenForms(text) || screenForms(text.replace(bitcoinScheme, ""))) return true;
-  for (const piece of [
-    ...text.split(/[?&=#]/),
-    ...text.replace(bitcoinScheme, "").split(/[?&=#]/),
-  ]) {
-    if (screenForms(piece, screenPiece)) return true;
-  }
-  // Preserve the classifier's screen of a scheme-prefixed key or compact seed.
-  return classifyAddressText(text).status === "private-key";
-}
-
 const CLASSIFIERS = {
   lightning: classifyLightningText,
   sp: classifySpText,
   "payment-code": classifyPaymentCodeText,
   descriptor: classifyDescriptorText,
   xpub: classifyXpubText,
-  address: classifyAddressText,
 };
 
 export function classifyText(kind, raw) {
