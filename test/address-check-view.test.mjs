@@ -123,6 +123,21 @@ test("regtest P2WPKH is identified with a QR", () => {
   assert.equal(doc.querySelector("[data-test-address-qr]")?.getAttribute("data-test-address-qr"), address);
 });
 
+test("BIP350 witness v2 with a Bech32 checksum is invalid and has no QR", () => {
+  const { doc, enter } = setup();
+  // BIP350 invalid vector: witness v2 is encoded with Bech32 instead of Bech32m.
+  enter("bc1zw508d6qejxtdg4y5r3zarvaryvg6kdaj");
+  const result = doc.getElementById("address-check-result");
+  const summary = doc.getElementById("address-check-summary");
+  assert.equal(result.getAttribute("data-state"), "invalid");
+  assert.equal(summary.getAttribute("data-address-check"), "invalid");
+  assert.notEqual(summary.textContent, "");
+  assert.equal(result.textContent, summary.textContent);
+  assert.equal(doc.querySelector("[data-test-address-qr]"), null);
+  assert.equal(doc.getElementById("address-check-qr").children.length, 0);
+  assert.equal(doc.getElementById("address-check-unknown-warning").textContent, "");
+});
+
 test("BIP350 witness v2 shows a warning and no QR", () => {
   const { doc, enter } = setup();
   // BIP350 valid witness v2 vector.

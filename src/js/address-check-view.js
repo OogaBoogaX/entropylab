@@ -70,6 +70,7 @@ function decodeAddress(value) {
         // BIP350 version and 2..40-byte program limits.
         if (!Number.isInteger(decoded.version) || decoded.version < 2 || decoded.version > 16) return null;
         if (!decoded.program || decoded.program.length < 2 || decoded.program.length > 40) return null;
+        if (!decodeUnknownWitness(encoded, hrp)) return null;
         return { kind: "unknown", version: decoded.version, network };
       }
       if (!Object.prototype.hasOwnProperty.call(ADDRESS_TYPES, decoded.type)) return null;
