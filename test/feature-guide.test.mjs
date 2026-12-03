@@ -571,7 +571,7 @@ const expectedStationTabs = [
   ["psbt", ["inspect", "edit", "nonce"]],
   ["ln", [null, null]],
   ["core", ["core"]],
-  ["bip85", ["bip85", "seedxor"]],
+  ["bip85", ["bip85", null, "seedxor"]],
   ["sp", ["silent", "bip47"]],
   ["vanity", ["vanity"]],
   ["journal", [null, null, null, null]],

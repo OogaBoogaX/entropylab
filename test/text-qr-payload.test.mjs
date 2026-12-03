@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   TEXT_SCAN_MAX_CHARS,
   classifyLightningText,
@@ -33,6 +34,8 @@ const PUB = `pkh([420c9ea3/44h/1h/0h]${TPUB}/0/*)#789zdhaw`;
 const SH = "sh(wpkh([420c9ea3/49h/1h/0h]tpubDDTTbFgNrTB1UiUHbejR8qpxwxtvwyK4xndVC96RTCfp8jxUT2af1j5QkrTECzV65YRSs5MG3nLu6VvbebxFhaaagieAwTeSmAoMpdjvRUX/0/*))#m7wuf0tf";
 const PRIV = "pkh([420c9ea3/44h/1h/0h]tprv8fbX277cjiUgKNVTS9Td414wCmu9Vud623K3YmnnraMm2ZoT1PZreQm3sYtEsmzaz5KifqfkKEm2Q5e7e4wPpWYsbmEKXNzksR8RiJkmM8U/0/*)#jwsdcell";
 const NUMS = "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
+// BIP 77's example, independently pinned by test/payjoin-uri-view.test.mjs.
+const BIP77_EXAMPLE = "bitcoin:tb1q6q6de88mj8qkg0q5lupmpfexwnqjsr4d2gvx2p?amount=0.00666666&pjos=0&pj=HTTPS://PAYJO.IN/TXJCGKTKXLUUZ%23EX1WKV8CEC-OH1QYPM59NK2LXXS4890SUAXXYT25Z2VAPHP0X7YEYCJXGWAG6UG9ZU6NQ-RK1Q0DJS3VVDXWQQTLQ8022QGXSX7ML9PHZ6EDSF6AKEWQG758JPS2EV";
 const utf8 = (text) => new TextEncoder().encode(text);
 
 const assertRefused = (result, status) => {
@@ -378,4 +381,146 @@ test("a ur:bytes payload round-trips the descriptor and refuses everything else"
   const mixed = createTextQrReader({ accept: "descriptor" });
   assert.equal(mixed.receive(partsA[0]).status, "partial");
   assertRefused(mixed.receive(partsB[0]), "mismatch");
+});
+
+test("bitcoin URI text keeps public URIs unchanged and refuses secrets or other kinds", () => {
+  const classify = (raw) => classifyText("bitcoin-uri", raw);
+  assert.deepEqual(classify(BIP77_EXAMPLE), { status: "ok", text: BIP77_EXAMPLE });
+  const noPayjoin = `bitcoin:${ADDRESS}?amount=0.001`;
+  assert.deepEqual(classify(noPayjoin), { status: "ok", text: noPayjoin });
+  const upper = noPayjoin.replace(/^bitcoin:/, "BITCOIN:");
+  assert.deepEqual(classify(upper), { status: "ok", text: upper });
+  assertRefused(classify(`bitcoin:${WIF}`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}?pj=${encodeURIComponent(PHRASE)}`), "private-key");
+  assertRefused(classify(`bitcoin:${encodeURIComponent(PHRASE)}`), "private-key");
+  assertRefused(classify(`bitcoin:%4B${WIF.slice(1)}`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}?${encodeURIComponent(PHRASE)}=1`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}#${encodeURIComponent(PHRASE)}`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}#x?seed=${encodeURIComponent(PHRASE)}`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}#note=${WIF}`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}#note%3D${encodeURIComponent(PHRASE)}`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}%3Fseed%3D${encodeURIComponent(PHRASE)}`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}#note%3D${WIF}`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}#seed=${PHRASE.replace(/ /g, "+")}`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}#x=${encodeURIComponent(encodeURIComponent(PHRASE))}`), "private-key");
+  const lunch = `bitcoin:${ADDRESS}?label=Lunch%20with%20Bob&amount=0.001`;
+  assert.deepEqual(classify(lunch), { status: "ok", text: lunch });
+  const percentLabel = `bitcoin:${ADDRESS}?label=50%25%20off`;
+  assert.deepEqual(classify(percentLabel), { status: "ok", text: percentLabel });
+  const wholePercent = `bitcoin:${ADDRESS}?label=100%25`;
+  assert.deepEqual(classify(wholePercent), { status: "ok", text: wholePercent });
+  const mixedPhrase = encodeURIComponent("x% y%3D" + encodeURIComponent(PHRASE));
+  assertRefused(classify(`bitcoin:${ADDRESS}#${mixedPhrase}`), "private-key");
+  const mixedWif = encodeURIComponent("x% y%3D" + encodeURIComponent(WIF));
+  assertRefused(classify(`bitcoin:${ADDRESS}#${mixedWif}`), "private-key");
+  assertRefused(classify(`bitcoin:${ADDRESS}?label=50%`), "wrong-kind");
+  let nestedSecret = `note=${PHRASE}`;
+  for (let level = 0; level < 5; level += 1) nestedSecret = encodeURIComponent(nestedSecret);
+  const nestedResult = classify(`bitcoin:${ADDRESS}#${nestedSecret}`);
+  assert.notEqual(nestedResult.status, "ok");
+  assert.equal(Object.hasOwn(nestedResult, "text"), false);
+  const harmlessFragment = `bitcoin:${ADDRESS}?label=a#b`;
+  assert.deepEqual(classify(harmlessFragment), { status: "ok", text: harmlessFragment });
+  assertRefused(classify(`bitcoin:${ADDRESS}%ZZ`), "wrong-kind");
+  assertRefused(classify(`lightning:${BOLT11}`), "wrong-kind");
+  assertRefused(classify(ADDRESS), "wrong-kind");
+  assertRefused(classify(`bitcoin:${ADDRESS} ?amount=0.001`), "wrong-kind");
+  assertRefused(classify(`bitcoin:${ADDRESS}?amount=%`), "wrong-kind");
+});
+
+test("bitcoin URI screening refuses undecodable nested escapes and keeps valid nested escapes", () => {
+  const classify = (raw) => classifyText("bitcoin-uri", raw);
+  const hiddenSeeds = [
+    `bitcoin:${ADDRESS}#${encodeURIComponent("%FF%3D" + encodeURIComponent(PHRASE))}`,
+    `bitcoin:${ADDRESS}#${encodeURIComponent("%FF" + PHRASE.replace(/ /g, "%20"))}`,
+  ];
+  for (const qr of hiddenSeeds) {
+    const result = classify(qr);
+    assert.notEqual(result.status, "ok");
+    assert.ok(result.status === "wrong-kind" || result.status === "private-key");
+    assert.equal(Object.hasOwn(result, "text"), false);
+  }
+  assert.deepEqual(classify(BIP77_EXAMPLE), { status: "ok", text: BIP77_EXAMPLE });
+  const label = `bitcoin:${ADDRESS}?label=caf%25C3%25A9`;
+  assert.deepEqual(classify(label), { status: "ok", text: label });
+});
+
+test("bitcoin URI screening refuses literal-space secrets before the shape check", () => {
+  const classify = (raw) => classifyText("bitcoin-uri", raw);
+  const address = "tb1q6q6de88mj8qkg0q5lupmpfexwnqjsr4d2gvx2p";
+  const secrets = [
+    `bitcoin:${address}?pj=https://example.com/pj?note=${PHRASE}`,
+    `bitcoin:${address}?pj=https://example.com/${PHRASE}`,
+    `bitcoin:${address}?pj=https://example.com/${SPANISH}`,
+    `bitcoin:${address}?label=note ${WIF}`,
+  ];
+  for (const uri of secrets) assertRefused(classify(uri), "private-key");
+
+  assertRefused(classify(`bitcoin:${address}?label=Coffee shop`), "wrong-kind");
+  assert.deepEqual(classify(BIP77_EXAMPLE), { status: "ok", text: BIP77_EXAMPLE });
+  const hexId = "0123456789abcdef0123456789abcdef";
+  const hexUri = `bitcoin:${address}?pj=${encodeURIComponent("https://pay.example/pj/" + hexId)}`;
+  assert.deepEqual(classify(hexUri), { status: "ok", text: hexUri });
+});
+
+test("bitcoin URI screening keeps ordinary hex ids in endpoint paths", () => {
+  const classify = (raw) => classifyText("bitcoin-uri", raw);
+  const hexIds = [
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "0123456789abcdef0123456789abcdef",
+  ];
+  for (const hexId of hexIds) {
+    const uri = `bitcoin:${ADDRESS}?pj=${encodeURIComponent("https://pay.example/pj/" + hexId)}`;
+    assert.deepEqual(classify(uri), { status: "ok", text: uri });
+  }
+});
+
+test("bitcoin URI screening refuses raw compact SeedQR bytes in endpoint paths", () => {
+  const classify = (raw) => classifyText("bitcoin-uri", raw);
+  for (const length of [16, 32]) {
+    const bytes = Array.from({ length }, (_, index) => (index % 16) + 1);
+    const endpoint = "https://pay.example/pj/" + String.fromCharCode(...bytes);
+    const uri = `bitcoin:${ADDRESS}?pj=${encodeURIComponent(endpoint)}`;
+    assertRefused(classify(uri), "private-key");
+  }
+  const printable = `bitcoin:${ADDRESS}?pj=${encodeURIComponent("https://pay.example/pj/abcdefghijklmnop")}`;
+  assert.deepEqual(classify(printable), { status: "ok", text: printable });
+});
+
+test("bitcoin URI screening finds seeds in paths and after stray percent breaks", () => {
+  const classify = (raw) => classifyText("bitcoin-uri", raw);
+  // BIP 39 word indexes: abandon is 0 and about is 3, making this the
+  // 48-digit standard SeedQR for PHRASE.
+  const seedQr = "0000".repeat(11) + "0003";
+  assert.equal(seedQr.length, 48);
+  const pathSecrets = [
+    `bitcoin:${ADDRESS}?pj=${encodeURIComponent("https://example.com/" + PHRASE)}`,
+    `bitcoin:${ADDRESS}?pj=${encodeURIComponent("https://example.com/" + WIF)}`,
+    `bitcoin:${ADDRESS}?pj=${encodeURIComponent("https://example.com/" + seedQr)}`,
+  ];
+  for (const qr of pathSecrets) assertRefused(classify(qr), "private-key");
+
+  const strayPercent = encodeURIComponent("%G" + encodeURIComponent(PHRASE));
+  const strayResult = classify(`bitcoin:${ADDRESS}#${strayPercent}`);
+  assert.notEqual(strayResult.status, "ok");
+  assert.equal(Object.hasOwn(strayResult, "text"), false);
+
+  assert.deepEqual(classify(BIP77_EXAMPLE), { status: "ok", text: BIP77_EXAMPLE });
+  for (const label of ["100%25", "caf%25C3%25A9"]) {
+    const uri = `bitcoin:${ADDRESS}?label=${label}`;
+    assert.deepEqual(classify(uri), { status: "ok", text: uri });
+  }
+});
+
+test("the shared reader accepts bitcoin URIs", () => {
+  const reader = createTextQrReader({ accept: "bitcoin-uri" });
+  assert.deepEqual(reader.receive(BIP77_EXAMPLE), { status: "complete", text: BIP77_EXAMPLE });
+  assert.deepEqual(reader.receive(BIP77_EXAMPLE), { status: "done" });
+});
+
+test("text QR payload classification opens and contacts nothing", () => {
+  const source = readFileSync(new URL("../src/js/text-qr-payload.js", import.meta.url), "utf8");
+  for (const forbidden of ["fetch(", "XMLHttpRequest", "window.open", "location."]) {
+    assert.equal(source.includes(forbidden), false, forbidden);
+  }
 });

@@ -30,6 +30,7 @@ export function featureGuideStations(hodlTText = (text) => text) {
     ] },
     { id: "bip85", label: hodlTText("Seed tools"), stations: [
       { name: hodlTText("BIP-85 child seeds"), lesson: "bip85", line: hodlTText("Derive repeatable child seeds and keys from one parent, so one backup can restore many.") },
+      { name: hodlTText("Codex32 shares"), lesson: null, line: hodlTText("Complete a Codex32 checksum, recover the secret from shares, or derive another share.") },
       { name: hodlTText("Seed XOR"), lesson: "seedxor", line: hodlTText("Split a seed phrase into XOR parts, all needed to restore it, or combine parts, including ones made on a Coldcard.") },
     ] },
     { id: "sp", label: hodlTText("Privacy"), stations: [
