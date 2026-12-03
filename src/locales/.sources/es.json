@@ -3116,5 +3116,17 @@
   "This QR is not a bitcoin: URI. Nothing was loaded.": "4bdb01d9293368c53ad12185c7376e52fc53e3a4878d6a30c917de3a3a6f7967",
   "Read a Payjoin request": "a063b1425f0c975a7e5abb7a9274a4720caa63c9ae39f9a494c8e9768bdb7b4e",
   "Paste or scan a bitcoin: URI with a Payjoin part to see what it points to before a wallet uses it. This page only reads the text. It never contacts the directory or the receiver.": "945e0d7538901ba4abe5f3ba8b7f53f5b22cef92ab727bcf2e7eba5ef3870e3f",
-  "Payjoin URI": "cf9987474a9a7174291152eb868db222b97973434746d20ac40298ba0093a8ff"
+  "Payjoin URI": "cf9987474a9a7174291152eb868db222b97973434746d20ac40298ba0093a8ff",
+  "testnet or signet": "18a240d778324876bb08604d9cb280b1db527d4fd9d8672b04a4a94ed293e025",
+  "testnet, signet or regtest": "11b6ba5485b57f26f5fc5d8f27bd7e778985bd9b69f16227319a919557735f47",
+  "regtest": "ebdade6916636afed81f8cfc8e3485a7fe9a7137089980a638903bdf72825d66",
+  "This holds a private key or seed. This field takes public addresses only. The field was cleared.": "0fc90fc31ec46662c20a83aa3c500d4dd5824d7b97bd9794165d923da3d69640",
+  "Unknown witness version {v}": "aea5efb6741b5391adb1107bdec9d8dae8ea8d4c495fa97bb73ded3db503e2e1",
+  "Do not send bitcoin to this address. This witness version has no spending rules yet, so anyone can take the coins.": "9426b53eea39f9b4575a24b704f85b7034ea64007487550d0d6d2e2837c81c95",
+  "This address has not been compared with any key or wallet.": "a0a32706c0a58e48845aeec57eb564a8dfcb50ffb4169dc17c587e0134aeada5",
+  "Find in this wallet": "878f1532e8a46f1dee695ce4fbe3c15164ecd36458aa8012373e4f4254cc7476",
+  "See an address's type, network and QR. Nothing is compared with any key.": "49da5885b8502036f2e68be8a7ec902b7764f1adc429510fb7ecf455cc6b4ff5",
+  "Scan address QR": "a8c78cb0f86ca96c3031c414da32099d577cbb590f6fd6100b1ed084300a347a",
+  "This QR is not a Bitcoin address. Nothing was loaded.": "6054bdb069525a1fba9c31ac4694a2a704931e43068906186b075f2daad2e535",
+  "Paste an address to see its type, network, and QR. Nothing here is compared with any key.": "1cacfee524d4891e11b11a984557460fa337e932e7f31a0098936801e282b4af"
 }
