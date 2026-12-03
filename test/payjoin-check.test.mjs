@@ -1202,7 +1202,7 @@ test("a P2SH 2-of-3 sender also allows for scriptSig-prefix growth", () => {
   const prev = prevTx(30_000, p2shSpk(RECEIVER_SPK));
   const orig = psbtInspectDoc(psbt(
     tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
-    [[witnessUtxo(96_600, p2shSpk(SENDER_SPK)), finalScriptSig(scriptSig)]],
+    [[witnessUtxo(96_630, p2shSpk(SENDER_SPK)), finalScriptSig(scriptSig)]],
     [[], []],
   ));
   const prop = psbtInspectDoc(psbt(
@@ -1211,16 +1211,28 @@ test("a P2SH 2-of-3 sender also allows for scriptSig-prefix growth", () => {
     [[], []],
   ));
   // Proposal base = 4 + 1 + 2*(32+4+1+252+4) + 1 + 2*31 + 4 = 658 vB.
-  // Both fees are 6600 sats. The old two-signature allowance gives 660 vB
-  // and exactly 10 sat/vB. The signatures grow by 2 + 2 bytes; 252 + 4 also
-  // crosses the CompactSize boundary, adding two prefix bytes. The estimate
-  // is therefore 658 + 4 + 2 = 664 vB, and 6600 / 664 < 10.
+  // Original fee: 96630 - 50000 - 40000 = 6630 sats.
+  // Proposal fee: 96630 + 30000 - 80000 - 40000 = 6630 sats.
+  // Without the prefix term the estimate is 658 + 4 = 662 vB, and
+  // 6630 / 662 = 10.015... passes 10 sat/vB. The signatures grow by 2 + 2
+  // bytes; 252 + 4 also crosses the CompactSize boundary, adding two prefix
+  // bytes. The correct estimate is 658 + 4 + 2 = 664 vB, and
+  // 6630 / 664 = 9.984... fails.
   const result = checkPayjoinProposal(orig, prop, {
     paymentScript: hex(spk(PAYMENT)),
     maxAdditionalFeeContribution: 1000,
     minFeeRate: 10,
   });
   assert.deepEqual(result.problems, [{ code: "below_min_fee_rate" }]);
+
+  // At 9.98 sat/vB the same proposal passes (6630 / 664 = 9.984...).
+  const passing = checkPayjoinProposal(orig, prop, {
+    paymentScript: hex(spk(PAYMENT)),
+    maxAdditionalFeeContribution: 1000,
+    minFeeRate: 9.98,
+  });
+  assert.equal(passing.status, "ok");
+  assert.deepEqual(passing.problems, []);
 });
 
 test("witness re-sign growth is summed before the final rounding", () => {

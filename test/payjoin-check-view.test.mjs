@@ -199,7 +199,7 @@ async function linkView(t, wasmSource, checkerSource = null) {
   return { mount, wasm, checker };
 }
 
-test("a good proposal is ok without a claim or known-limit line", async () => {
+test("a good proposal is ok without a claim line", async () => {
   const context = setup();
   fill(context);
   assert.equal(context.field("pjcheck-run").disabled, false);
@@ -210,7 +210,6 @@ test("a good proposal is ok without a claim or known-limit line", async () => {
   assert.equal(context.field("pjcheck-problems"), undefined);
   assert.equal(context.field("pjcheck-unchecked"), undefined);
   assert.equal(context.field("pjcheck-claim"), undefined);
-  assert.equal(context.field("pjcheck-known-limit"), undefined);
   assert.ok(context.field("pjcheck-experimental"));
   assert.equal(context.field("pjcheck-closing").getAttribute("data-variant"), "default");
   const expectedExtra = (100_000n - 39_000n) - (100_000n - 40_000n);
@@ -227,7 +226,6 @@ test("a witness-only receiver amount is incomplete and uses the claim closing", 
   assert.ok((listedCodes(context, "pjcheck-unchecked") ?? []).includes("fee_decreased"));
   assert.ok(context.field("pjcheck-headline"));
   assert.ok(context.field("pjcheck-claim"));
-  assert.equal(context.field("pjcheck-known-limit"), undefined);
   assert.ok(context.field("pjcheck-experimental"));
   assert.equal(context.field("pjcheck-closing").getAttribute("data-variant"), "claim");
 });
@@ -284,7 +282,6 @@ test("a dropped sender output is listed with its code", async () => {
   const result = context.field("pjcheck-result");
   assert.equal(result.getAttribute("data-state"), "problems");
   assert.ok((listedCodes(context, "pjcheck-problems") ?? []).includes("sender_output_missing"));
-  assert.equal(context.field("pjcheck-known-limit"), undefined);
 });
 
 test("the same PSBT twice is refused without a headline", async () => {
@@ -295,7 +292,6 @@ test("the same PSBT twice is refused without a headline", async () => {
   assert.equal(result.getAttribute("data-state"), "error");
   assert.equal(context.field("pjcheck-error").getAttribute("data-pjcheck-error"), "identical");
   assert.equal(context.field("pjcheck-headline"), undefined);
-  assert.equal(context.field("pjcheck-known-limit"), undefined);
   assert.equal(context.field("pjcheck-closing").getAttribute("data-variant"), "default");
 });
 
