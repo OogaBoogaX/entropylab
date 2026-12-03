@@ -3105,5 +3105,11 @@
   "Rank {rank} chosen. Choose a suit.": "2757c66d740aaccbd6b3b385e79c203930c2e0f1edeaf9be74665b3259be9bbc",
   "{count} cards recorded · Next: card {next}": "0dd6be36b606feed247b4920fd95876055b92aad4e27fe385a5c3563a4c48244",
   "{count} card recorded · Next: card {next}": "57d0950c07f595483a0c99b3d6ba25189e793b9392d6e80b31b4cf2cfdc2dd0a",
-  "Last card removed. {count} cards recorded.": "b483e5332c62a2f0eeb1bbfe869fb87e97a09d57c299b6f1c646294c32d626b6"
+  "Last card removed. {count} cards recorded.": "b483e5332c62a2f0eeb1bbfe869fb87e97a09d57c299b6f1c646294c32d626b6",
+  "A": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+  "Review one card": "487aa15fb6cceba81665ccf9d26b8719311d72dae8405825e0458e2bdc4bc6a3",
+  "Hide card": "b42716e6d86c23dd8e62210dc6da355f686849eefe24a2c0b7dfb3732ac26e83",
+  "Card position (1 to {count})": "66eac3d0cadec51fcdd11234a1af5c02288761de0f6462a3d50aff0aada76f4c",
+  "Card {i}: {card}": "d8267c67e9e35d9de976628fcf8e941f9da4e040dbde1dda8057e0de653541ba",
+  "This card was already dealt from this deck. It was not added. Check the card in your hand.": "5c579b42bc6ce4ca4acefd039f43f6fa29ca87b353971018552bbddfc7c86ba9"
 }

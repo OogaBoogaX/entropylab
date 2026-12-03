@@ -3105,5 +3105,11 @@
   "Rank {rank} chosen. Choose a suit.": "Rango {rank} elegido. Elige un palo.",
   "{count} cards recorded · Next: card {next}": "{count} cartas registradas · Siguiente: carta {next}",
   "{count} card recorded · Next: card {next}": "{count} carta registrada · Siguiente: carta {next}",
-  "Last card removed. {count} cards recorded.": "Última carta eliminada. {count} cartas registradas."
+  "Last card removed. {count} cards recorded.": "Última carta eliminada. {count} cartas registradas.",
+  "A": "A",
+  "Review one card": "Revisar una carta",
+  "Hide card": "Ocultar carta",
+  "Card position (1 to {count})": "Posición de la carta (1 a {count})",
+  "Card {i}: {card}": "Carta {i}: {card}",
+  "This card was already dealt from this deck. It was not added. Check the card in your hand.": "Esta carta ya fue repartida de esta baraja. No se añadió. Revisa la carta en tu mano."
 }
