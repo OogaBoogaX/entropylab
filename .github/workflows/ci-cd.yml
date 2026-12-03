@@ -32,7 +32,9 @@ permissions:
 
 concurrency:
   group: pages-${{ github.ref }}
-  cancel-in-progress: false
+  # A newer run for the same PR ref supersedes the old one, so cancel only that stale work.
+  # Keep push and workflow_dispatch runs uninterrupted; the preview job has its own policy.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # One version for every job so setup stays in a single place. Pinned exactly
 # (not "22") so the CI toolchain is a fixed input to the reproducible build;
