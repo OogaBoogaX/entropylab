@@ -7095,10 +7095,13 @@ function hodlUpdateSeedLengthControl() {
     hodlSeedLengthSelectEl.value = String(config.words);
     changed = true;
   }
-  // Locked while the key holds secure seed words: a length changed under Word
-  // numbers or another mode would no longer match the entry.
-  let locked = hodlSecureEntryOn && hodlSecureSeedHasWords(hodlSecureKeyOf(hodlKeys[hodlActiveKey]));
-  let lockNote = locked ? " " + hodlTText("To change the length, undo or clear the words entered so far.") : "";
+  // Locked while the key holds secure seed words or cards: a length changed
+  // under Word numbers, the card pad or another mode would no longer match
+  // the entry.
+  let wordsLocked = hodlSecureEntryOn && hodlSecureSeedHasWords(hodlSecureKeyOf(hodlKeys[hodlActiveKey]));
+  let cardsLocked = hodlSecureEntryOn && !wordsLocked && hodlSecureCardsHasCards(hodlSecureKeyOf(hodlKeys[hodlActiveKey]));
+  let locked = wordsLocked || cardsLocked;
+  let lockNote = locked ? " " + hodlTText(wordsLocked ? "To change the length, undo or clear the words entered so far." : "To change the length, undo or clear the cards entered so far.") : "";
   for (const option of hodlSeedLengthSelectEl.options) {
     let disabled = locked && option.value !== String(config.words);
     if (option.disabled !== disabled) {
@@ -14481,27 +14484,7 @@ function hodlSecureCardsApplies() {
   return !String(typed ?? "").trim();
 }
 
-function hodlSecureCardsEntryFromText(text, targetWords = hodlTargetWordCount) {
-  let parsed = hodlParseCards(text, targetWords), entry = null;
-  try {
-    if (!parsed.cards.length || parsed.invalid.length || parsed.duplicates.length || parsed.cards.length > hodlSecureCardsCapacity) throw new Error("bad cards");
-    if (typeof hodlSecureCardOrderValue !== "function") throw new Error("card order unavailable");
-    entry = cardsEntry("hashed", hodlSecureCardsCapacity);
-    for (let card of parsed.cards) {
-      let value = hodlSecureCardOrderValue(card);
-      if (!Number.isInteger(value) || value < 0 || value > 51) throw new Error("bad card");
-      cardsPush(entry, value);
-    }
-    return entry;
-  } catch (error) {
-    try { entry?.cards.fill(0); } catch {}
-    throw error;
-  } finally {
-    parsed.hashInput = "";
-    parsed.cards.length = 0;
-    parsed.entries.length = 0;
-  }
-}
+
 
 function hodlSecureCardsDeckRule(entry, value, targetWords = hodlTargetWordCount) {
   if (!entry || entry.kind !== "cards" || entry.wiped || !Number.isInteger(value) || value < 0 || value > 51) return false;
@@ -14661,6 +14644,7 @@ function hodlSecureCardsChanged() {
   hodlSetWorkspaceError("key", null);
   hodlRenderSecureCardsMeta();
   hodlSyncSecureCardsLock();
+  hodlUpdateSeedLengthControl();
   hodlSyncKeyClearButton();
   hodlSyncDeriveButton();
   hodlQueueMasterFingerprintPreview();
