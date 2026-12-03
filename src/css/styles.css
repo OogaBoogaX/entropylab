@@ -816,6 +816,10 @@ label.field > output { display: block; margin-top: var(--space-control); font-we
   background: var(--selection-accent); color: var(--selection-fg); border-color: var(--selection-accent);
 }
 .card-suit-pad button:disabled { cursor: not-allowed; opacity: 0.38; }
+/* The secure card pad names each suit ("♠ Spades"): two columns until the four names fit on one row. */
+@media (max-width: 639px) {
+  #secure-card-pad .card-suit-pad { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .card-rank-pad { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .card-rank-pad.direct-card-rank-pad { grid-template-columns: repeat(8, minmax(0, 1fr)); }
 @media (min-width: 640px) {
