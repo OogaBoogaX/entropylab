@@ -297,12 +297,15 @@ jobs:
       - name: Run complete CI test suite
         run: npm run test:ci
 
-  test-browser:
-    name: Test · Firefox integration suite (${{ matrix.os }})
+  test-browser-engine:
+    name: Test · browser suite, ${{ matrix.engine }} (${{ matrix.os }})
     needs: [build, setup]
     strategy:
+      fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.setup.outputs.os-matrix) }}
+        engine: [firefox, chrome, edge]
+        exclude: [{ os: ubuntu-latest, engine: edge }]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
@@ -354,7 +357,25 @@ jobs:
       - name: Run headless browser tests
         env:
           BROWSER_TEST_NO_SANDBOX: "1"
+          BROWSER_TEST_ENGINES: ${{ matrix.engine }}
         run: npm run test:browser
+
+  # Keep the historical required check as an aggregate of both engine legs.
+  # !cancelled() turns a failed or skipped leg into an explicit gate failure;
+  # a cancelled superseded run does not paint the required check red.
+  test-browser:
+    name: Test · Firefox integration suite (${{ matrix.os }})
+    needs: [test-browser-engine, setup]
+    if: ${{ !cancelled() }}
+    strategy:
+      matrix:
+        os: ${{ fromJSON(needs.setup.outputs.os-matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 1
+    steps:
+      - name: Require both browser engine legs
+        shell: bash
+        run: test "${{ needs.test-browser-engine.result }}" = "success"
 
   # ── Per-section tests: each runs in its own isolated runner, in parallel ──
 
