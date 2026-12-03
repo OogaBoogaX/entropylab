@@ -3116,5 +3116,17 @@
   "This QR is not a bitcoin: URI. Nothing was loaded.": "Este QR não é um bitcoin: URI. Nada foi carregado.",
   "Read a Payjoin request": "Ler uma solicitação Payjoin",
   "Paste or scan a bitcoin: URI with a Payjoin part to see what it points to before a wallet uses it. This page only reads the text. It never contacts the directory or the receiver.": "Cole ou escaneie um bitcoin: URI com uma parte Payjoin para ver a que ele aponta antes que uma carteira o utilize. Esta página apenas lê o texto. Ela nunca entra em contato com o diretório ou o destinatário.",
-  "Payjoin URI": "URI Payjoin"
+  "Payjoin URI": "URI Payjoin",
+  "testnet or signet": "testnet ou signet",
+  "testnet, signet or regtest": "testnet, signet ou regtest",
+  "regtest": "regtest",
+  "This holds a private key or seed. This field takes public addresses only. The field was cleared.": "Isto contém uma chave privada ou semente. Este campo aceita apenas endereços públicos. O campo foi limpo.",
+  "Unknown witness version {v}": "Versão de testemunha desconhecida {v}",
+  "Do not send bitcoin to this address. This witness version has no spending rules yet, so anyone can take the coins.": "Não envie bitcoin para este endereço. Esta versão de testemunha ainda não tem regras de gastos, então qualquer um pode pegar as moedas.",
+  "This address has not been compared with any key or wallet.": "Este endereço não foi comparado com nenhuma chave ou carteira.",
+  "Find in this wallet": "Encontrar nesta carteira",
+  "See an address's type, network and QR. Nothing is compared with any key.": "Veja o tipo, rede e QR de um endereço. Nada é comparado com nenhuma chave.",
+  "Scan address QR": "Escanear QR do endereço",
+  "This QR is not a Bitcoin address. Nothing was loaded.": "Este QR não é um endereço Bitcoin. Nada foi carregado.",
+  "Paste an address to see its type, network, and QR. Nothing here is compared with any key.": "Cole um endereço para ver seu tipo, rede e QR. Nada aqui é comparado com nenhuma chave."
 }
