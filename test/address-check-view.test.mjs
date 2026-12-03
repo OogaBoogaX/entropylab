@@ -209,6 +209,12 @@ test("typed private material clears the field and shows only the private-key ref
     `bitcoin:${P2PKH}?note=${PHRASE}`,
     PHRASE.replace(/ /g, "+"),
     PHRASE.replace(/ /g, "%20"),
+    `bitcoin:${P2PKH}?label=%ZZ&note=${PHRASE.replace(/ /g, "+")}`,
+    `bitcoin:${P2PKH}?label=%ZZ&note=${WIF}`,
+    `bitcoin:${PHRASE.replace(/ /g, "+")}`,
+    `bitcoin:${PHRASE.replace(/ /g, "%20")}`,
+    "S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy",
+    "6PRVWUbkzzsbcVac2qwfssoUJAN1Xhrg6bNk8J7Nzm5H7kxEbn2Nh2ZoGg",
   ];
   for (const secret of secrets) {
     enter(P2WPKH);
@@ -241,6 +247,15 @@ test("typed private material clears the field and shows only the private-key ref
   assert.equal(summary.getAttribute("data-address-check"), "summary");
   assert.equal(summary.textContent, "wpkh|mainnet");
   assert.equal(doc.querySelector("[data-test-address-qr]")?.getAttribute("data-test-address-qr"), P2WPKH);
+});
+
+test("a malformed escape without a secret keeps the public address result", () => {
+  const { doc, enter } = setup();
+  enter(`bitcoin:${P2PKH}?label=%ZZ`);
+  assert.equal(doc.getElementById("address-check-result").getAttribute("data-state"), "valid");
+  assert.equal(doc.getElementById("address-check-summary").textContent, "pkh|mainnet");
+  assert.equal(doc.getElementById("address-check-refusal").textContent, "");
+  assert.equal(doc.querySelector("[data-test-address-qr]")?.getAttribute("data-test-address-qr"), P2PKH);
 });
 
 test("the scan host mounts an address text scan control", () => {

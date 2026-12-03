@@ -221,16 +221,35 @@ export function classifyAddressText(raw) {
   return { status: "ok", text: candidate };
 }
 
+const MINI_PRIVATE_KEY = /^S[1-9A-HJ-NP-Za-km-z]{21}$|^S[1-9A-HJ-NP-Za-km-z]{29}$/;
+const BIP38_PRIVATE_KEY = /^6P[1-9A-HJ-NP-Za-km-z]{56}$/;
+
+// These key forms are not address payloads, so the address classifier alone
+// does not recognize them as private material.
+const hasPrivateKeyToken = (text) => {
+  for (const token of text.trim().split(/\s+/)) {
+    if (MINI_PRIVATE_KEY.test(token) || BIP38_PRIVATE_KEY.test(token)) return true;
+  }
+  return false;
+};
+
 export function textHasPrivateMaterial(raw) {
   const text = String(raw ?? "").trim();
-  if (hasScannedSecret(text) || hasScannedSecret(text.replace(/\+/g, " "))) return true;
-  try {
-    const decoded = decodeURIComponent(text);
-    if (hasScannedSecret(decoded) || hasScannedSecret(decoded.replace(/\+/g, " "))) return true;
-  } catch {
-    // A malformed escape only skips the decoded whole-text form.
+  const screen = (value) => hasScannedSecret(value) || hasPrivateKeyToken(value);
+  const screenForms = (value) => {
+    if (screen(value) || screen(value.replace(/\+/g, " "))) return true;
+    try {
+      const decoded = decodeURIComponent(value);
+      return screen(decoded) || screen(decoded.replace(/\+/g, " "));
+    } catch {
+      // A malformed escape only skips this value's decoded forms.
+      return false;
+    }
+  };
+  if (screenForms(text) || screenForms(text.replace(/^bitcoin:/i, ""))) return true;
+  for (const piece of text.split(/[?&=#]/)) {
+    if (screenForms(piece)) return true;
   }
-  if (screenUriPieces(text).status === "private-key") return true;
   // Preserve the classifier's screen of a scheme-prefixed key or compact seed.
   return classifyAddressText(text).status === "private-key";
 }
