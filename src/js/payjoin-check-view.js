@@ -76,7 +76,7 @@ const toHex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(
 const sameBytes = (a, b) => a.length === b.length && a.every((byte, index) => byte === b[index]);
 
 const decodePsbt = (text) => {
-  const value = text.trim();
+  const value = text.replace(/\s+/g, "");
   if (/^[0-9a-f]+$/i.test(value) && value.length % 2 === 0) {
     const bytes = new Uint8Array(value.length / 2);
     for (let i = 0; i < bytes.length; i++) bytes[i] = Number.parseInt(value.slice(i * 2, i * 2 + 2), 16);
@@ -316,6 +316,13 @@ export function mountPayjoinCheck(host, {
     if (runButton.disabled) return;
     const ticket = ++revision;
     clearResult();
+    try {
+      await psbtWasmReady;
+    } catch {
+      return showError(ticket, INVALID_PSBT);
+    }
+    if (ticket !== revision) return;
+
     const originalText = original.value;
     const proposalText = proposal.value;
     const addressText = address.value.trim();
@@ -328,7 +335,6 @@ export function mountPayjoinCheck(host, {
     let originalDoc = null, proposalDoc = null;
     let parseFailed = false, identical = false;
     try {
-      await psbtWasmReady;
       originalBytes = decodePsbt(originalText);
       originalDoc = psbtInspectDoc(originalBytes);
       proposalBytes = decodePsbt(proposalText);

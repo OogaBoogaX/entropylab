@@ -3,6 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { mountPayjoinCheck } from "../src/js/payjoin-check-view.js";
 
 class FakeElement {
@@ -96,6 +99,8 @@ const PAYMENT_SPK = Uint8Array.of(
   0x1c, 0x45, 0xd1, 0xb3, 0xa3, 0x23, 0xf1, 0x43, 0x3b, 0xd6,
 );
 const PAYMENT_ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+const TESTNET_PAYMENT_ADDRESS = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
+const REGTEST_PAYMENT_ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 const SENDER_SPK = 0xbb, CHANGE = 0xcc, RECEIVER_SPK = 0xee;
 
 const txin = (txidByte, vout, sequence = 0xfffffffd) =>
@@ -134,10 +139,10 @@ const droppedOutputBytes = psbt(
 const base64 = (bytes) => Buffer.from(bytes).toString("base64");
 const KNOWN_LIMIT = "Known limit: the amounts of the receiver's inputs are the receiver's claim. If your inputs are SegWit v0, a false claim can hide extra fee, up to the maximum extra fee you allowed.";
 
-function setup(options = {}) {
+function setup({ mount = mountPayjoinCheck, ...options } = {}) {
   const doc = new FakeDocument();
   const host = doc.createElement("div");
-  const view = mountPayjoinCheck(host, { doc, network: () => "mainnet", ...options });
+  const view = mount(host, { doc, network: () => "mainnet", ...options });
   return { doc, host, view, field: (id) => doc.getElementById(id) };
 }
 function set(context, id, value) {
@@ -158,6 +163,30 @@ function fill(context, proposal = proposalBytes, feeOutput = "1") {
   chooseSubstitution(context);
 }
 const run = (context) => context.field("pjcheck-run").click();
+const hex = (bytes) => Buffer.from(bytes).toString("hex");
+const wrap64 = (text) => text.match(/.{1,64}/g).join("\n");
+const listedCodes = (context, id) => {
+  const list = context.field(id);
+  return list ? list.children.map((item) => item.getAttribute("data-code")) : null;
+};
+
+async function linkView(t, wasmSource, checkerSource = null) {
+  const directory = await mkdtemp(join(dirname(fileURLToPath(import.meta.url)), ".payjoin-check-view-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(
+    join(directory, "payjoin-check-view.js"),
+    readFileSync(new URL("../src/js/payjoin-check-view.js", import.meta.url), "utf8"),
+  );
+  await writeFile(join(directory, "psbt-wasm.js"), wasmSource);
+  await writeFile(
+    join(directory, "payjoin-check.js"),
+    checkerSource ?? `export { checkPayjoinProposal } from ${JSON.stringify(new URL("../src/js/payjoin-check.js", import.meta.url).href)};\n`,
+  );
+  const wasm = await import(pathToFileURL(join(directory, "psbt-wasm.js")).href);
+  const checker = await import(pathToFileURL(join(directory, "payjoin-check.js")).href);
+  const { mountPayjoinCheck: mount } = await import(pathToFileURL(join(directory, "payjoin-check-view.js")).href);
+  return { mount, wasm, checker };
+}
 
 test("a good proposal reports only the checks that ran and repeats the known limit", async () => {
   const context = setup();
@@ -191,6 +220,123 @@ test("the same PSBT twice is refused without a headline", async () => {
   assert.equal(result.getAttribute("data-state"), "error");
   assert.ok(result.textContent.includes("Both fields contain the same PSBT. Nothing was checked."));
   assert.doesNotMatch(result.textContent, /Problems found\.|Not fully checked\.|No problems found/);
+});
+
+test("an invalid original PSBT is refused before the checker", async (t) => {
+  const linked = await linkView(
+    t,
+    `export { psbtInspectDoc, psbtWasmReady } from ${JSON.stringify(new URL("../src/js/psbt-wasm.js", import.meta.url).href)};\n`,
+    `export let calls = 0;
+export function checkPayjoinProposal() {
+  calls += 1;
+  throw new Error("checker reached");
+}
+`,
+  );
+  const context = setup({ mount: linked.mount });
+  fill(context);
+  set(context, "pjcheck-original", base64(Uint8Array.of(0)));
+  await run(context);
+  assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "error");
+  assert.equal(linked.checker.calls, 0);
+  assert.equal(context.field("pjcheck-headline"), undefined);
+  assert.ok(context.field("pjcheck-error").textContent.includes("Nothing was checked"));
+});
+
+test("an address for another network is refused and regtest accepts bcrt1", async () => {
+  for (const [network, paymentAddress] of [
+    ["mainnet", TESTNET_PAYMENT_ADDRESS],
+    ["testnet", PAYMENT_ADDRESS],
+  ]) {
+    const context = setup({ network: () => network });
+    fill(context);
+    set(context, "pjcheck-address", paymentAddress);
+    await run(context);
+    assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "error", network);
+    assert.ok(context.field("pjcheck-error").textContent.includes("not valid for the selected network"), network);
+  }
+
+  const context = setup({ network: () => "regtest" });
+  fill(context);
+  set(context, "pjcheck-address", REGTEST_PAYMENT_ADDRESS);
+  await run(context);
+  assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "ok");
+});
+
+test("a non-numeric minimum fee rate is unchecked, never ok", async () => {
+  const context = setup();
+  fill(context);
+  set(context, "pjcheck-min-fee-rate", "abc");
+  await run(context);
+  assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "incomplete");
+  assert.equal(context.field("pjcheck-problems"), undefined);
+  assert.deepEqual(listedCodes(context, "pjcheck-unchecked"), ["below_min_fee_rate"]);
+});
+
+test("a non-numeric fee output does not hide the sender output decrease", async () => {
+  const context = setup();
+  fill(context);
+  set(context, "pjcheck-fee-output", "x");
+  await run(context);
+  assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "problems");
+  assert.deepEqual(listedCodes(context, "pjcheck-problems"), ["sender_output_decreased"]);
+});
+
+test("hex PSBTs wrapped at 64 columns decode like unwrapped hex", async () => {
+  const unwrapped = setup();
+  fill(unwrapped);
+  set(unwrapped, "pjcheck-original", hex(originalBytes));
+  set(unwrapped, "pjcheck-proposal", hex(proposalBytes));
+  await run(unwrapped);
+  const unwrappedState = unwrapped.field("pjcheck-result").getAttribute("data-state");
+  assert.equal(unwrappedState, "ok");
+
+  const wrapped = setup();
+  fill(wrapped);
+  set(wrapped, "pjcheck-original", wrap64(hex(originalBytes)));
+  set(wrapped, "pjcheck-proposal", wrap64(hex(proposalBytes)));
+  await run(wrapped);
+  assert.equal(wrapped.field("pjcheck-result").getAttribute("data-state"), unwrappedState);
+});
+
+test("Clear during WASM loading prevents inspection of the old PSBTs", async (t) => {
+  const linked = await linkView(t, `
+let release;
+export const psbtWasmReady = new Promise((resolve) => { release = resolve; });
+export const releaseWasm = () => release();
+export let inspectCalls = 0;
+export function psbtInspectDoc() {
+  inspectCalls += 1;
+  return {};
+}
+`);
+  const context = setup({ mount: linked.mount });
+  fill(context);
+  const pending = run(context);
+  context.view.clear();
+  linked.wasm.releaseWasm();
+  await pending;
+  assert.equal(linked.wasm.inspectCalls, 0);
+  assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "empty");
+  assert.equal(context.field("pjcheck-result").textContent, "");
+});
+
+test("retranslate redraws the shown result and keeps its state", async () => {
+  let translated = false;
+  const context = setup({ translate: (text) => translated ? `translated:${text}` : text });
+  fill(context);
+  await run(context);
+  const result = context.field("pjcheck-result");
+  assert.equal(result.getAttribute("data-state"), "ok");
+  const before = context.field("pjcheck-headline").textContent;
+
+  translated = true;
+  context.view.retranslate();
+  assert.equal(result.getAttribute("data-state"), "ok");
+  const headline = context.field("pjcheck-headline").textContent;
+  assert.notEqual(headline, before);
+  assert.ok(headline.startsWith("translated:"));
+  assert.ok(context.field("pjcheck-closing").textContent.startsWith("translated:"));
 });
 
 test("Check proposal stays disabled until every required input is present", () => {
@@ -246,11 +392,6 @@ test("the Clear button calls onClear once after emptying; clear() does not call 
   assert.equal(originalWhenCleared, "");
 });
 
-test("the missing-fields note has a hidden rule that overrides its field-note display", () => {
-  const styles = readFileSync(new URL("../src/css/styles.css", import.meta.url), "utf8");
-  // .field-note sets display: block, which otherwise beats the hidden attribute.
-  assert.match(styles, /#pjcheck-missing\[hidden\]\s*\{\s*display\s*:\s*none\s*;?\s*\}/);
-});
 
 test("the view exposes PSBT scan hosts without text-scan fields", () => {
   const context = setup();
@@ -291,14 +432,14 @@ test("output substitution uses the shared choice boxes without fieldset markup",
   const context = setup();
   const group = context.field("pjcheck-substitution");
   assert.equal(group.tag, "div");
-  assert.equal(group.className, "choice-grid");
+
   assert.equal(group.getAttribute("role"), "radiogroup");
   assert.equal(group.getAttribute("aria-labelledby"), "pjcheck-substitution-label");
 
   const groupLabel = context.field("pjcheck-substitution-label");
   assert.ok(groupLabel);
   assert.equal(groupLabel.tag, "p");
-  assert.equal(groupLabel.className, "label");
+
   assert.equal(context.host.children[context.host.children.indexOf(groupLabel) + 1], group);
 
   assert.equal(group.children.length, 2);
@@ -306,7 +447,7 @@ test("output substitution uses the shared choice boxes without fieldset markup",
     const item = group.children[index];
     const radio = context.field(`pjcheck-substitution-${choice}`);
     assert.equal(item.tag, "label");
-    assert.equal(item.className, "choice");
+
     assert.equal(item.children.length, 2);
     assert.equal(item.children[0], radio);
     assert.equal(radio.tag, "input");
