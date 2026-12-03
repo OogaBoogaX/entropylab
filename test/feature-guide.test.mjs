@@ -281,6 +281,7 @@ test("guide entry and app lifecycle wiring belong to the source shell and boot",
   const entries = [...basics.parentElement.children];
   assert.ok(entries.indexOf(basics) < entries.indexOf(doc.getElementById("guide-open")), "the beginner entry precedes the general contents control");
   for (const [id] of featureGuideEntries) assert.ok(doc.getElementById(id), `missing context target ${id}`);
+  assert.ok(doc.getElementById("ln-nodekey-tool-intro"), "missing context target ln-nodekey-tool-intro");
   const app = readFileSync(new URL("src/js/app.js", root), "utf8");
   assert.match(app, /hodlFeatureGuide\s*=\s*initFeatureGuide\(/);
   assert.match(app, /hodlFeatureGuide\?\.refresh\(\)/);
@@ -299,10 +300,22 @@ test("Open tool from a workspace lesson selects that lesson's station before foc
     else if (app[i] === "}" && --depth === 0) { end = i + 1; break; }
   }
   const source = `return (tool, lesson) => ${app.slice(app.indexOf("{", head), end)}`;
-  const run = (tool, lesson, preview = false) => {
+  const run = (tool, lesson, preview = false, withMusig2Heading = false) => {
     const state = { workspace: "sp", privacy: "bip47", psbt: "inspector", seedTool: "seedxor", calls: [] };
+    const heading = {
+      tabindex: null,
+      hasAttribute(name) { return name === "tabindex" && this.tabindex !== null; },
+      setAttribute(name, value) { if (name === "tabindex") this.tabindex = value; },
+      scrollIntoView(options) { state.calls.push(["scroll", "#musig2-heading", options]); },
+      focus() { state.calls.push(["focus", "#musig2-heading"]); },
+    };
+    state.heading = heading;
     const doc = {
-      getElementById: (id) => preview && id === "seedtools-tool-tabs" ? {} : null,
+      getElementById: (id) => {
+        if (preview && id === "seedtools-tool-tabs") return {};
+        if (withMusig2Heading && id === "musig2-heading") return heading;
+        return null;
+      },
       querySelector: (selector) => ({ focus: () => state.calls.push(["focus", selector]) }),
     };
     const onOpenTool = new Function("hodlShowWorkspace", "hodlShowPsbtTool", "hodlShowPrivacyTool", "hodlShowSeedTool", "document", source)(
@@ -335,6 +348,16 @@ test("Open tool from a workspace lesson selects that lesson's station before foc
   assert.deepEqual(bip47.calls, [["workspace", "sp"], ["privacy", "bip47", true]]);
   assert.deepEqual(run("bip85", "bip85").calls, [["workspace", "bip85"], ["focus", '#workspace-tabs [data-workspace="bip85"]']]);
   assert.deepEqual(run("calc", "keys").calls, [["workspace", "calc"], ["focus", '#workspace-tabs [data-workspace="calc"]']]);
+  const musig2 = run("msig", "musig2", false, true);
+  assert.deepEqual(musig2.calls, [
+    ["workspace", "msig"],
+    ["scroll", "#musig2-heading", { block: "start" }],
+    ["focus", "#musig2-heading"],
+  ]);
+  assert.equal(musig2.heading.tabindex, "-1", "the MuSig2 heading becomes programmatically focusable");
+  const msigTabFocus = [["workspace", "msig"], ["focus", '#workspace-tabs [data-workspace="msig"]']];
+  assert.deepEqual(run("msig", "multisig", false, true).calls, msigTabFocus, "other MultiSig lessons keep workspace-tab focus");
+  assert.deepEqual(run("msig", "musig2").calls, msigTabFocus, "a missing preview heading keeps workspace-tab focus");
 });
 
 // Built fresh from these sources, never read from the committed entropylab.html:
@@ -739,7 +762,8 @@ test("existing and new Explain this tool entries open their own lessons", () => 
     ["musig2-tool-intro", "musig2"],
     ["psbt-tool-intro", "inspect"], ["psbted-tool-intro", "edit"],
     ["nonce-tool-intro", "nonce"], ["pjcheck-tool-intro", "pjcheck"],
-    ["ln-tool-intro", "ln-decode"], ["bip85-tool-intro", "bip85"],
+    ["ln-tool-intro", "ln-decode"], ["ln-nodekey-tool-intro", "ln-nodekey"],
+    ["bip85-tool-intro", "bip85"],
     ["sp-tool-intro", "silent"], ["vanity-tool-intro", "vanity"],
     ["codex32-tool-intro", "codex32"],
     ["seedxor-tool-intro", "seedxor"], ["core-tool-intro", "core"],
