@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { MiniDocument } from "./mini-dom.mjs";
 import { compareRecoveryArtifacts } from "../src/js/recovery-equivalence.js";
+import { base58checkDecode, base58checkEncode } from "../src/js/base58.js";
 import { mountRecoveryEq } from "../src/js/recovery-eq-view.js";
 
 const BIP84_MNEMONIC = "abandon ".repeat(11) + "about";
@@ -774,6 +775,7 @@ test("raw hex and mini private keys are refused on Compare and cleared by concea
     ["recovery-eq-address", miniKey],
     ["recovery-eq-address", miniKey26],
     ["recovery-eq-extended", rawHex],
+    ["recovery-eq-descriptor", miniKey],
   ];
   for (const [id, value] of cases) {
     for (const action of ["compare", "conceal"]) {
@@ -815,36 +817,89 @@ test("a tr() descriptor with a 64-hex x-only key is not refused or cleared", () 
   assert.equal(panel.byId("recovery-eq-descriptor").value, descriptor);
 });
 
-test("a failed descriptor derivation has no single-index scope or change label", () => {
+test("a usable change-branch mismatch uses the change label in both places", () => {
+  const translate = (text) => text === "Change address" ? "translated change label" : text;
+  const changeLabel = translate("Change address");
   const panel = mountPanel({
-    // Module shape when a parsed descriptor cannot derive: its branch is
-    // retained and the fallback address scan still adds its step.
+    translate,
     compare: () => ({
       verdict: "inconsistent",
       mismatchAt: "Receive address",
       descriptorBranch: 1,
-      steps: [
-        { name: "Support", ok: false },
-        { name: "Receive address", ok: false },
-      ],
+      steps: [{ name: "Receive address", ok: false }],
     }),
   });
   fill(panel, {
     "recovery-eq-phrase": BIP84_MNEMONIC,
-    "recovery-eq-descriptor": `wpkh(${BIP32_XPUB}/1'/0/*)`,
+    "recovery-eq-descriptor": `wpkh(${BIP84_ZPUB}/1/*)`,
     "recovery-eq-address": OTHER_ADDRESS,
   });
   compare(panel);
 
-  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "inconsistent");
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "inconsistent");
   assert.equal(scopeLine(panel, "receive-index"), null);
-  assert.equal(scopeLine(panel, "change-index"), null);
+  assert.ok(scopeLine(panel, "change-index"));
   assert.equal(scopeLine(panel, "first-20"), null);
   const step = stepItem(panel, "Receive address");
   assert.ok(step);
+  assert.equal(step.textContent, `${changeLabel}: Mismatch`);
+  assert.ok(result.textContent.includes(`First failed step: ${changeLabel}.`));
+  assert.equal(step.getAttribute("data-recovery-eq-branch"), "change");
+});
+
+test("an underivable change-branch descriptor keeps the fallback scan's receive label", () => {
+  // BIP-32 extended public keys carry a compressed public key. Changing its
+  // prefix to 0x04 leaves valid base58check and a parseable descriptor claim,
+  // but the key cannot derive /1/0.
+  const keyBytes = base58checkDecode(BIP32_XPUB);
+  keyBytes[45] = 0x04;
+  const underivableXpub = base58checkEncode(keyBytes);
+  keyBytes.fill(0);
+  let moduleOutcome = null;
+  const panel = mountPanel({
+    compare: (artifacts, options) => {
+      moduleOutcome = compareRecoveryArtifacts(artifacts, options);
+      return moduleOutcome;
+    },
+  });
+  fill(panel, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-descriptor": `wpkh(${underivableXpub}/1/*)`,
+    "recovery-eq-address": OTHER_ADDRESS,
+  });
+  compare(panel);
+
+  assert.equal(moduleOutcome.descriptorBranch, 1);
+  assert.ok(moduleOutcome.steps.some((step) => step.name === "Support" && step.ok === false));
+  assert.ok(moduleOutcome.steps.some((step) => step.name === "Receive address" && step.ok === false));
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "inconsistent");
+  const step = stepItem(panel, "Receive address");
+  assert.ok(step);
+  assert.equal(step.textContent, "Receive address: Mismatch");
   assert.equal(step.getAttribute("data-recovery-eq-branch"), null);
-  assert.ok(step.textContent.includes("Receive address"));
-  assert.ok(!step.textContent.includes("Change address"));
+  assert.equal(findByData(result, "data-recovery-eq-branch", "change"), null);
+  assert.ok(result.textContent.includes("First failed step: Receive address."));
+  assert.ok(!result.textContent.includes("Change address"));
+});
+
+test("an unusable descriptor keeps the fallback scan's first-20 scope", () => {
+  const panel = mountPanel();
+  fill(panel, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    // This key path is outside the module's descriptor scope, so the real
+    // module falls back to the zpub's 20 receive + 20 change scan.
+    "recovery-eq-descriptor": `wpkh(${BIP32_XPUB}/1'/0/*)`,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "insufficient");
+  assert.ok(scopeLine(panel, "first-20"));
+  assert.equal(scopeLine(panel, "receive-index"), null);
+  assert.equal(scopeLine(panel, "change-index"), null);
 });
 
 test("descriptorBranch 1 renders the change step and change-index scope", () => {

@@ -172,6 +172,8 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       return;
     }
 
+    const stepLabel = (name) => outcome.unsupported === false && outcome.descriptorBranch === 1 && name === "Receive address"
+      ? "Change address" : name;
     const supportFailed = outcome.mismatchAt === "Support"
       || outcome.steps.some((step) => step.name === "Support" && step.ok === false);
     const firstFailedComparison = outcome.steps.find((step) => step.name !== "Support" && step.ok === false);
@@ -191,7 +193,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       const failedStep = supportFailed
         ? firstFailedComparison?.name
         : outcome.mismatchAt ?? outcome.steps.find((step) => step.ok === false)?.name;
-      if (failedStep) appendText(note, "p", say("First failed step: {step}.", { step: say(failedStep) }));
+      if (failedStep) appendText(note, "p", say("First failed step: {step}.", { step: say(stepLabel(failedStep)) }));
     } else {
       appendText(note, "p", say(outcome.failed || refused
         ? "Not checked. The comparison could not be completed."
@@ -206,13 +208,13 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     if (verdict !== "insufficient" && outcome.steps.length) {
       const list = make("ul", { id: "recovery-eq-steps" });
       for (const step of outcome.steps) {
-        const changeStep = outcome.unsupported === false
-          && outcome.descriptorBranch === 1 && step.name === "Receive address";
+        const label = stepLabel(step.name);
+        const changeStep = label !== step.name;
         const template = step.ok === true ? "{step}: Match"
           : step.ok === false ? "{step}: Mismatch" : "{step}: Not checked";
         const props = { "data-recovery-eq-step": step.name };
         if (changeStep) props["data-recovery-eq-branch"] = "change";
-        appendText(list, "li", say(template, { step: say(changeStep ? "Change address" : step.name) }), props);
+        appendText(list, "li", say(template, { step: say(label) }), props);
       }
       note.append(list);
     }
@@ -230,7 +232,8 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
         class: "muted",
         "data-recovery-eq-scope": change ? "change-index" : "receive-index",
       });
-    } else if (!notChecked && outcome.addressGiven && !outcome.descriptorGiven
+    } else if ((!notChecked || (outcome.descriptorGiven && outcome.addressScanMatched))
+      && outcome.addressGiven && (!outcome.descriptorGiven || outcome.addressScanMatched)
       && outcome.steps.some((step) => step.name === "Receive address" && step.ok === true)) {
       appendText(result, "p", say("Address found among the first 20 receive and 20 change addresses."), {
         class: "muted",
@@ -260,7 +263,8 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       || RAW_HEX_PRIVATE.test(addressValue) || MINI_PRIVATE.test(addressValue)
       || isSeedPhrase(addressValue)) privateFields.push(fields.address);
     if (DESCRIPTOR_PRIVATE.test(descriptorValue) || DESCRIPTOR_WIF.test(descriptorValue)
-      || RAW_HEX_PRIVATE.test(descriptorValue) || isSeedPhrase(descriptorValue)) privateFields.push(fields.descriptor);
+      || RAW_HEX_PRIVATE.test(descriptorValue) || MINI_PRIVATE.test(descriptorValue)
+      || isSeedPhrase(descriptorValue)) privateFields.push(fields.descriptor);
     return privateFields;
   };
   const currentNetwork = () => {
@@ -329,6 +333,11 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const steps = valid && Array.isArray(compared.steps)
       ? compared.steps.map((step) => ({ name: String(step?.name ?? ""), ok: step?.ok }))
       : [];
+    // A successful fallback scan is the only address comparison the module
+    // annotates. Retain its scope, never the detail string.
+    const addressScanMatched = Boolean(valid && Array.isArray(compared.steps)
+      && compared.steps.some((step) => step?.name === "Receive address" && step?.ok === true
+        && typeof step?.detail === "string"));
     outcome = {
       kind: "verdict",
       verdict: valid ? compared.verdict : "insufficient",
@@ -339,6 +348,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       failed,
       addressGiven: addressValue !== "",
       descriptorGiven: descriptorValue !== "",
+      addressScanMatched,
       descriptorBranch: valid && (compared.descriptorBranch === 0 || compared.descriptorBranch === 1)
         ? compared.descriptorBranch : null,
       receiveIndex,
