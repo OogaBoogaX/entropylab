@@ -121,6 +121,8 @@ test("address text accepts public addresses and returns only the address", () =>
   const cases = [
     [segwit, segwit],
     [legacy, legacy],
+    [`bitcoin://${legacy}`, legacy],
+    [`BITCOIN://${segwit}`, segwit],
     [scriptHash, scriptHash],
     [uri, "BC1QCR8TE4KR609GCAWUTMRZA0J4XV80JY8Z306FYU"],
   ];
@@ -173,6 +175,15 @@ test("private material screening covers whole text and URI pieces", () => {
   }
 });
 
+test("long public URI labels and messages are not private material", () => {
+  // Thirteen words exercise the long-phrase check without triggering the exact twelve-word seed check.
+  const donate = "Please+donate+to+our+local+community+center+for+the+new+roof+repair+fund";
+  for (const key of ["label", "message"]) {
+    assert.equal(textHasPrivateMaterial(`bitcoin:${ADDRESS}?${key}=${donate}`), false);
+  }
+  assert.equal(textHasPrivateMaterial(`bitcoin:${ADDRESS}?note=${PHRASE.replace(/ /g, "+")}`), true);
+});
+
 test("private material screening continues past malformed URI escapes", () => {
   const plusPhrase = PHRASE.replace(/ /g, "+");
   const prefix = `bitcoin:${ADDRESS}?label=%ZZ&note=`;
@@ -197,18 +208,34 @@ test("private material screening recognizes SLIP-39 and Codex32 share shapes", (
   const twentyWords = "academic acid acne acquire acrobat activity actress adapt adequate adjust admit adorn adult advance advocate afraid again agency agree aide";
   const thirtyThreeWords = `${twentyWords} aircraft airline airport album alcohol alien alpha already alto always amateur amazing ambition`;
   const codex32 = "ms10testsxxxxxxxxxxxxxxxxxxxxxxxxxx4nzvca9cmczlw";
+  const codex32Shares = [codex32, codex32.toUpperCase()];
+  const otherTwentyWords = twentyWords.split(" ").reverse().join(" ");
+  const joinedShares = `${twentyWords} ${otherTwentyWords}`;
   for (const secret of [
     twentyWords,
     thirtyThreeWords,
+    // Two 20-word shares have 40 words, or 39 when their junction words merge.
+    joinedShares,
+    joinedShares.replace("aide aide", "aideaide"),
+    // A 20-word and a 33-word share have 53 words when joined.
+    `${twentyWords} ${thirtyThreeWords}`,
+    // A 12-word phrase with one extra letter-word has 13 words.
+    `${PHRASE} extra`,
     `bitcoin:${ADDRESS}?note=${twentyWords.replace(/ /g, "+")}`,
     codex32,
+    codex32Shares.join(" "),
+    codex32Shares.join("\n"),
+    `${twentyWords}\n${otherTwentyWords}`,
   ]) {
     assert.equal(textHasPrivateMaterial(secret), true);
   }
   for (const publicText of [
     ADDRESS,
     `bitcoin:${ADDRESS}?label=Coffee`,
-    twentyWords.split(" ").slice(0, 19).join(" "),
+    `bitcoin:${ADDRESS}?label=Coffee+shop`,
+    `${ADDRESS}\n3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy`,
+    PHRASE.split(" ").slice(0, 11).join(" "),
+    PHRASE.replace("about", "about1"),
     "123456789012345678901",
     `ms1${"0".repeat(10)}`,
   ]) {

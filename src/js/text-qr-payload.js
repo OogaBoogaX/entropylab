@@ -182,7 +182,7 @@ export function classifyAddressText(raw) {
   let candidate = text;
   let query = "";
   if (/^bitcoin:/i.test(candidate)) {
-    candidate = candidate.slice(8);
+    candidate = candidate.replace(/^bitcoin:(?:\/\/)?/i, "");
     const queryStart = candidate.indexOf("?");
     if (queryStart !== -1) {
       query = candidate.slice(queryStart + 1);
@@ -244,23 +244,37 @@ export function textHasPrivateMaterial(raw) {
     for (const word of words) if (!/^\p{L}+$/u.test(word)) return false;
     return true;
   };
-  const screen = (value) => hasScannedSecret(value) || hasPrivateKeyToken(value) || isShare(value);
-  const screenForms = (value) => {
-    if (screen(value) || screen(value.replace(/\+/g, " "))) return true;
+  const hasLongLetterPhrase = (value) => {
+    const words = value.trim().split(/[\s　]+/u);
+    if (words.length < 12) return false;
+    for (const word of words) if (!/^\p{L}+$/u.test(word)) return false;
+    return true;
+  };
+  const screen = (value) => hasScannedSecret(value) || hasPrivateKeyToken(value) || isShare(value) || hasLongLetterPhrase(value);
+  const screenPiece = (value) => hasScannedSecret(value) || hasPrivateKeyToken(value) || isShare(value);
+  const screenForms = (value, check = screen) => {
+    if (check(value) || check(value.replace(/\+/g, " "))) return true;
     try {
       const decoded = decodeURIComponent(value);
-      return screen(decoded) || screen(decoded.replace(/\+/g, " "));
+      return check(decoded) || check(decoded.replace(/\+/g, " "));
     } catch {
       // A malformed escape only skips this value's decoded forms.
       return false;
     }
   };
+  for (const line of text.split(/[\r\n]+/)) {
+    const trimmed = line.trim();
+    if (trimmed && screen(trimmed)) return true;
+  }
+  for (const token of text.split(/\s+/)) {
+    if (/^ms1[02-9ac-hj-np-z]{45,}$/i.test(token)) return true;
+  }
   if (screenForms(text) || screenForms(text.replace(bitcoinScheme, ""))) return true;
   for (const piece of [
     ...text.split(/[?&=#]/),
     ...text.replace(bitcoinScheme, "").split(/[?&=#]/),
   ]) {
-    if (screenForms(piece)) return true;
+    if (screenForms(piece, screenPiece)) return true;
   }
   // Preserve the classifier's screen of a scheme-prefixed key or compact seed.
   return classifyAddressText(text).status === "private-key";
