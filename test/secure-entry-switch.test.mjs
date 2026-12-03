@@ -8,6 +8,7 @@ import {
   seedEntry, seedSet, seedIndices, seedUndo, keyEntry, planTurnOn, commitTurnOn,
   planTurnOff, commitTurnOff, discardPlan, SUPPORTED_METHODS,
   rollsEntry, rollsPush, rollsUndo, rollAt, rollsCopy,
+  cardsEntry, cardsPush, cardsUndo, cardAt,
 } from "../src/js/secure-entry.js";
 import { wordlist } from "../src/js/bip39-english.js";
 
@@ -35,6 +36,10 @@ const realSecureEntryStubs = {
   rollsUndo,
   rollAt,
   rollsCopy,
+  cardsEntry,
+  cardsPush,
+  cardsUndo,
+  cardAt,
   hodlSecureSupported: SUPPORTED_METHODS,
 };
 
@@ -77,8 +82,11 @@ test("hodlRenderSecureEntryControl shows the switch only when available", async 
         hodlSecureKeyFormApplies: () => true,
         hodlSecureDiceActive: () => diceActive,
         hodlSecureDicePadShown: () => true,
+        hodlSecureCardsActive: () => false,
+        hodlSecureCardsPadShown: () => true,
         hodlSecureEntryToggle: () => {},
         hodlT: (text) => text,
+        hodlTText: (text) => text,
       },
       settable: ["hodlSecureEntryOn"],
     });
@@ -1313,10 +1321,13 @@ test("the switch is disabled while a Journal batch runs", async () => {
         hodlSecureKeyFormApplies: () => true,
         hodlSecureDiceActive: () => false,
         hodlSecureDicePadShown: () => true,
+        hodlSecureCardsActive: () => false,
+        hodlSecureCardsPadShown: () => true,
         hodlSecureEntryToggle: () => {},
         hodlSecureEntryHasData: () => false,
         hodlSecureKeyOf: () => null,
         hodlT: (text) => text,
+        hodlTText: (text) => text,
       },
       settable: ["hodlSecureEntryOn", "hodlJournalKeyDerivation", "hodlKeys", "hodlActiveKey"],
     });
@@ -1357,8 +1368,11 @@ test("the switch notes a seed held as text and shows the picker once it is empti
         hodlSecureKeyFormApplies: () => true,
         hodlSecureDiceActive: () => false,
         hodlSecureDicePadShown: () => true,
+        hodlSecureCardsActive: () => false,
+        hodlSecureCardsPadShown: () => true,
         hodlSecureEntryToggle: () => {},
         hodlT: (text) => text,
+        hodlTText: (text) => text,
       },
       settable: ["hodlSecureEntryOn", "hodlJournalKeyDerivation", "hodlKeys", "hodlActiveKey", "hodlSecureSession", "hodlSecureKeys"],
     });

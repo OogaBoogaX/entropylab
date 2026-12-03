@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
-import { createSecureSession, seedEntry, seedSet, seedIndices, keyEntry, sessionSet, sessionDeleteKey, sessionWipe, sessionGet, SUPPORTED_METHODS, rollsEntry, rollsPush, rollsUndo, rollAt, rollsCopy } from "../src/js/secure-entry.js";
+import { createSecureSession, seedEntry, seedSet, seedIndices, keyEntry, sessionSet, sessionDeleteKey, sessionWipe, sessionGet, SUPPORTED_METHODS, rollsEntry, rollsPush, rollsUndo, rollAt, rollsCopy, cardsEntry, cardsPush, cardsUndo, cardAt } from "../src/js/secure-entry.js";
 import { seedFromIndices, entropyFromWordIndices } from "../src/js/bip39.js";
 import { wordlist } from "../src/js/bip39-english.js";
 import { createBase58check, hex } from "@scure/base";
@@ -47,6 +47,10 @@ const realSecureEntryStubs = {
   rollsUndo,
   rollAt,
   rollsCopy,
+  cardsEntry,
+  cardsPush,
+  cardsUndo,
+  cardAt,
   hodlSecureSupported: {},
 };
 

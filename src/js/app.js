@@ -163,7 +163,7 @@ import { bip47OwnHtml as hodlBip47OwnHtml, bip47ContactHtml as hodlBip47ContactH
 import { PassphraseVault, bindVaultField, singleLineText as hodlSingleLineText } from "./passphrase-vault.js";
 import { parsePrivateKeyBytes, KeyBytesError } from "./key-bytes.js";
 import { endSession as hodlEndSession, initEndSessionConfirm } from "./end-session.js";
-import { createSecureSession, sessionWipe, sessionDeleteKey, sessionGet, sessionSet, seedEntry, seedSet, seedIndices, seedUndo, keyEntry, planTurnOn, commitTurnOn, planTurnOff, commitTurnOff, discardPlan, SUPPORTED_METHODS as hodlSecureSupported, rollsEntry, rollsPush, rollsUndo, rollAt, rollsCopy } from "./secure-entry.js";
+import { createSecureSession, sessionWipe, sessionDeleteKey, sessionGet, sessionSet, seedEntry, seedSet, seedIndices, seedUndo, keyEntry, planTurnOn, commitTurnOn, planTurnOff, commitTurnOff, discardPlan, SUPPORTED_METHODS as hodlSecureSupported, rollsEntry, rollsPush, rollsUndo, rollAt, rollsCopy, cardsEntry, cardsPush, cardsUndo, cardAt } from "./secure-entry.js";
 import { initTextServiceOptOuts, initTranslationWarning } from "./text-services.js";
 import { initSecurityLog } from "./security-log.js";
 import { initConcealOnLeave } from "./conceal-on-leave.js";
@@ -6748,6 +6748,8 @@ function hodlRenderSecureEntryControl() {
       if (!hodlSecureSeedPickerShown(hodlKeys[hodlActiveKey])) methodNote = `<p class="field-note edge-note is-muted" id="secure-entry-text-backed">${hodlT("These words came in as text, so this key uses standard text entry. Clear the field to enter words securely.")}</p>`;
     } else if (hodlSecureDiceActive()) {
       if (!hodlSecureDicePadShown(hodlKeys[hodlActiveKey])) methodNote = `<p class="field-note edge-note is-muted" id="secure-entry-dice-text-backed">${hodlT("These rolls came in as text, so this key uses standard text entry. Clear the field to enter rolls securely.")}</p>`;
+    } else if (hodlSecureCardsActive()) {
+      if (!hodlSecureCardsPadShown(hodlKeys[hodlActiveKey])) methodNote = `<p class="field-note edge-note is-muted" id="secure-entry-cards-text-backed">${hodlT("These cards came in as text, so this key uses standard text entry. Clear the field to enter cards securely.")}</p>`;
     } else methodNote = `<p class="field-note edge-note is-muted" id="secure-entry-unsupported">${hodlT("Secure entry is not available for this method yet. This method uses standard text entry.")}</p>`;
   }
   let convertNote = on && hodlSecureEntryConvertFailed ? `<p class="field-note edge-note is-private" id="secure-entry-convert-failed" role="alert">${hodlT("Secure entry is still on: some entries could not be converted to text. Try again, or choose Clear entries and turn off.")}</p>` : "";
@@ -7179,6 +7181,8 @@ var hodlKeyScan = null, hodlKeyScanModule = null, hodlKeyScanImport = null, hodl
 var hodlSeedScan = null, hodlSeedScanOpenAfterMount = false;
 var hodlSeedPicker = null, hodlSeedPickerImport = null, hodlSeedPickerFocusOnMount = false;
 var hodlSecureDicePad = null, hodlSecureDicePadImport = null;
+var hodlSecureCardsPad = null, hodlSecureCardsPadImport = null;
+var hodlSecureCardOrderToken = null, hodlSecureCardOrderValue = null;
 // The three PSBT scan panels are the same preview-only extra: release builds
 // strip their hosts and never import the module.
 var hodlPsbtScans = [], hodlPsbtScanModule = null, hodlPsbtScanImport = null;
@@ -7257,6 +7261,8 @@ function hodlRenderKeyForm() {
   hodlSeedPickerFocusOnMount = false;
   try { hodlSecureDicePad?.destroy(); } catch {}
   hodlSecureDicePad = null;
+  try { hodlSecureCardsPad?.destroy(); } catch {}
+  hodlSecureCardsPad = null;
   let config = hodlSeedConfig(), keyboardHost = document.getElementById("passphrase-keyboard-host"), toggleHost = document.getElementById("passphrase-keyboard-toggle-host");
   if (keyboardHost) {
     keyboardHost.hidden = true;
@@ -7350,6 +7356,7 @@ function hodlRenderKeyForm() {
     return;
   }
   if (hodlKeyMode === "cards") {
+    if (hodlSecureCardsActive() && hodlSecureCardsPadShown(hodlKeys[hodlActiveKey])) { hodlRenderSecureCardsForm(config); return; }
     let state = hodlKeys[hodlActiveKey], needed = hodlCardNeeded(config.words), showCards = Boolean(state?.showCards), direct = hodlCardMethod === "direct";
     let hashedRecommended = config.words === 24 ? hodlT("58 cards across two shuffles are recommended") : hodlT("{n} cards are recommended", { n: needed.first });
     if (!direct) hodlCardSuit = hodlCardRank = "";
@@ -8526,6 +8533,7 @@ function hodlCanDeriveCurrentKey() {
       return hodlDiceEntropy(input.value, hodlDiceMethod, hodlTargetWordCount).ok;
     }
     if (hodlKeyMode === "cards") {
+      if (hodlSecureCardsApplies()) return hodlSecureCardsReady();
       return hodlSelectedCardsEntropy(hodlTargetWordCount).ok;
     }
     if (hodlKeyMode === "hex") return hodlSelectedEntropy().ok;
@@ -8582,7 +8590,10 @@ function hodlLowEntropyWarningFor(mode, method, value, targetWords) {
 function hodlLowEntropyWarning() {
   try {
     if (hodlKeyMode === "dice") return hodlSecureDiceApplies() ? hodlSecureDiceLowEntropyWarning(hodlSecureDiceEntry()?.count ?? 0, hodlTargetWordCount) : hodlLowEntropyWarningFor("dice", hodlDiceMethod, document.getElementById("dice")?.value ?? "", hodlTargetWordCount);
-    if (hodlKeyMode === "cards") return hodlLowEntropyWarningFor("cards", hodlCardMethod, document.getElementById(hodlCardMethod === "direct" ? "direct-cards" : "cards")?.value ?? "", hodlTargetWordCount);
+    if (hodlKeyMode === "cards") {
+      if (hodlSecureCardsApplies()) return hodlSecureCardsLowEntropyWarning(hodlSecureCardsEntry()?.count ?? 0, hodlTargetWordCount);
+      return hodlLowEntropyWarningFor("cards", hodlCardMethod, document.getElementById(hodlCardMethod === "direct" ? "direct-cards" : "cards")?.value ?? "", hodlTargetWordCount);
+    }
 
   } catch {
   }
@@ -8675,6 +8686,10 @@ function hodlFingerprintSource() {
       return entropy.ok ? { entropy: entropy.bytes } : null;
     }
     if (hodlKeyMode === "cards") {
+      if (hodlSecureCardsApplies()) {
+        let entropy = hodlSecureCardsEntropy(hodlTargetWordCount);
+        return entropy.ok ? { entropy: entropy.bytes } : null;
+      }
       let entropy = hodlSelectedCardsEntropy(hodlTargetWordCount);
       return entropy.ok ? { entropy: entropy.bytes } : null;
     }
@@ -8970,7 +8985,13 @@ async function hodlCalculateKey(progress, action = "derive", options = {}) {
         result = await hodlEntropyWalletWithProgress(entropy, passphrase, chain, count, account, addressStart, progress, purpose, coinType, hardening, branchStart, branchRange, derivationPlan);
       }
     } else if (hodlKeyMode === "cards") {
-      let entropy = hodlSelectedCardsEntropy(hodlTargetWordCount);
+      let entropy;
+      if (hodlSecureCardsApplies()) {
+        // Secure entry: the cards are values in the session, never text.
+        entropy = hodlSecureCardsEntropy(hodlTargetWordCount);
+      } else {
+        entropy = hodlSelectedCardsEntropy(hodlTargetWordCount);
+      }
       hodlThrowIfFailed(entropy);
       result = await hodlEntropyWalletWithProgress(entropy, passphrase, chain, count, account, addressStart, progress, purpose, coinType, hardening, branchStart, branchRange, derivationPlan);
     } else if (hodlKeyMode === "hex") {
@@ -14167,7 +14188,7 @@ async function hodlSecureEntryToggle(wanted) {
             let keyId = hodlSecureKeyOf(state);
             if (keyId != null) rollsMethodByKey.set(keyId, sessionGet(hodlSecureSession, keyId, "rolls")?.method);
           }
-          plan = planTurnOff(hodlSecureSession, { seed: serializer, key: keySerializer, rolls: hodlSecureDiceRollsText });
+          plan = planTurnOff(hodlSecureSession, { seed: serializer, key: keySerializer, rolls: hodlSecureDiceRollsText, cards: hodlSecureCardsPlainText });
         }
         if (choice === "convert" && plan.ok) {
           let texts = [];
@@ -14197,6 +14218,9 @@ async function hodlSecureEntryToggle(wanted) {
               // kept as text in that field, as for keys above (Gemini, #1395).
               if (!text) continue;
               state.fields[hodlDiceFieldName(rollsMethodByKey.get(keyId) ?? state.diceMethod ?? "coldcard")] = text;
+            } else if (method === "cards") {
+              if (!text) continue;
+              state.fields.cards = text;
             }
           }
         } else if (choice === "clear") {
@@ -14411,6 +14435,301 @@ function hodlSecureKeyFormApplies(state) {
   if (hodlSecureKeyHasData(hodlSecureKeyOf(state))) return true;
   let typed = state?.fields ? hodlPrivateKeyValues(state.fields)[kind] : "";
   return !String(typed ?? "").trim();
+}
+
+// Secure cards preview (12-02): on in preview builds only. SUPPORTED_METHODS.cards stays
+// false, so release builds keep the typed transcript.
+var hodlSecureCardsCapacity = 104;
+
+function hodlSecureCardsActive() {
+  return hodlSecureEntryOn && (hodlSecureSupported.cards === true || (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__)) && hodlKeyMode === "cards" && hodlCardMethod === "hashed";
+}
+
+function hodlSecureCardsHasCards(keyId) {
+  if (keyId == null) return false;
+  try {
+    return (sessionGet(hodlSecureSession, keyId, "cards")?.count ?? 0) > 0;
+  } catch {
+    return true;
+  }
+}
+
+function hodlSecureCardsEntry(create = false) {
+  if (!hodlSecureCardsActive()) return null;
+  let state = hodlKeys[hodlActiveKey];
+  let key = hodlSecureKeyOf(state, create);
+  if (key == null) return null;
+  let entry = sessionGet(hodlSecureSession, key, "cards");
+  if (entry && entry.method !== "hashed" && entry.count > 0) return null;
+  if (create && (!entry || entry.count === 0 && entry.method !== "hashed")) {
+    entry = cardsEntry("hashed", hodlSecureCardsCapacity);
+    sessionSet(hodlSecureSession, key, "cards", entry);
+  }
+  return entry;
+}
+
+function hodlSecureCardsPadShown(state) {
+  return hodlSecureCardsHasCards(hodlSecureKeyOf(state)) || !String(state?.fields?.cards ?? "").trim();
+}
+
+function hodlSecureCardsApplies() {
+  if (!hodlSecureCardsActive()) return false;
+  let state = hodlKeys[hodlActiveKey];
+  if (hodlSecureCardsHasCards(hodlSecureKeyOf(state))) return true;
+  if (document.getElementById("secure-cards-host")) return true;
+  let typed = document.getElementById("cards")?.value ?? state?.fields?.cards;
+  return !String(typed ?? "").trim();
+}
+
+function hodlSecureCardsEntryFromText(text, targetWords = hodlTargetWordCount) {
+  let parsed = hodlParseCards(text, targetWords), entry = null;
+  try {
+    if (!parsed.cards.length || parsed.invalid.length || parsed.duplicates.length || parsed.cards.length > hodlSecureCardsCapacity) throw new Error("bad cards");
+    if (typeof hodlSecureCardOrderValue !== "function") throw new Error("card order unavailable");
+    entry = cardsEntry("hashed", hodlSecureCardsCapacity);
+    for (let card of parsed.cards) {
+      let value = hodlSecureCardOrderValue(card);
+      if (!Number.isInteger(value) || value < 0 || value > 51) throw new Error("bad card");
+      cardsPush(entry, value);
+    }
+    return entry;
+  } catch (error) {
+    try { entry?.cards.fill(0); } catch {}
+    throw error;
+  } finally {
+    parsed.hashInput = "";
+    parsed.cards.length = 0;
+    parsed.entries.length = 0;
+  }
+}
+
+function hodlSecureCardsDeckRule(entry, value, targetWords = hodlTargetWordCount) {
+  if (!entry || entry.kind !== "cards" || entry.wiped || !Number.isInteger(value) || value < 0 || value > 51) return false;
+  let needed = hodlCardNeeded(targetWords);
+  let start = needed.extra > 0 && entry.count >= needed.first ? needed.first : 0;
+  try {
+    for (let i = start; i < entry.count; i += 1) if (cardAt(entry, i) === value) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function hodlSecureCardsValid(entry, targetWords = hodlTargetWordCount) {
+  if (!entry || entry.kind !== "cards" || entry.method !== "hashed" || entry.wiped || !(entry.cards instanceof Uint8Array) || !Number.isInteger(entry.count) || entry.count < 0 || entry.count > hodlSecureCardsCapacity) return false;
+  let check = cardsEntry("hashed", hodlSecureCardsCapacity);
+  try {
+    for (let i = 0; i < entry.count; i += 1) {
+      let value = cardAt(entry, i);
+      if (!hodlSecureCardsDeckRule(check, value, targetWords)) return false;
+      cardsPush(check, value);
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    check.cards.fill(0);
+  }
+}
+
+function hodlSecureCardsTokensOf(entry) {
+  if (typeof hodlSecureCardOrderToken !== "function") return null;
+  let values;
+  try {
+    if (!entry || typeof entry !== "object" || entry.kind !== "cards") return null;
+    values = entry.cards.slice(0, entry.count);
+  } catch {
+    return null;
+  }
+  let cards = [];
+  try {
+    for (let i = 0; i < values.length; i += 1) {
+      let token = hodlSecureCardOrderToken(values[i]);
+      if (!token) return null;
+      cards.push(token);
+    }
+    return cards;
+  } catch {
+    return null;
+  } finally {
+    values.fill(0);
+  }
+}
+
+function hodlSecureCardsText(entry, targetWords = hodlTargetWordCount) {
+  if (!hodlSecureCardsValid(entry, targetWords)) throw new Error("bad cards");
+  let cards = hodlSecureCardsTokensOf(entry);
+  if (!cards) throw new Error("card order unavailable");
+  try {
+    return hodlCardsHashInput(cards, typeof hodlCardColemanSymbols !== "undefined" && hodlCardColemanSymbols === true);
+  } finally {
+    cards.length = 0;
+  }
+}
+
+// Turn-off conversion always restores the plain typed transcript. It does
+// not depend on the key's target word count or on the Coleman hash switch.
+function hodlSecureCardsPlainText(entry) {
+  if (entry.count === 0) return "";
+  let tokens = hodlSecureCardsTokensOf(entry);
+  if (!tokens) throw new Error("card order unavailable");
+  try {
+    return hodlCardsHashInput(tokens, false);
+  } finally {
+    tokens.length = 0;
+  }
+}
+
+function hodlSecureCardsBits(count, targetWords = hodlTargetWordCount) {
+  let needed = hodlCardNeeded(targetWords), n = Math.min(Math.max(0, Number(count) || 0), hodlSecureCardsCapacity);
+  if (!needed.extra) return hodlCardWithoutReplacementBits(n);
+  let firstCount = Math.min(n, needed.first), extraCount = Math.max(0, n - needed.first);
+  let bits = hodlCardWithoutReplacementBits(firstCount);
+  for (let i = 0; i < extraCount; i += 1) bits += Math.log2(52 - i);
+  return bits;
+}
+
+function hodlSecureCardsRecommendation(targetWords = hodlTargetWordCount) {
+  let needed = hodlCardNeeded(targetWords), count = needed.first + needed.extra;
+  return { count, bits: hodlSecureCardsBits(count, targetWords) };
+}
+
+function hodlSecureCardsEntropyOf(entry, targetWords = hodlTargetWordCount) {
+  let config = hodlSeedConfig(targetWords), notes = [], warnings = [];
+  if (!entry || entry.method !== "hashed" || !entry.count) return { ok: false, error: hodlNote("Enter at least one card."), notes, warnings };
+  if (!hodlSecureCardsValid(entry, targetWords)) return { ok: false, error: hodlNote("The secure card entry is not valid."), notes, warnings };
+  let sourceBits = hodlSecureCardsBits(entry.count, targetWords), cards = hodlSecureCardsTokensOf(entry);
+  if (!cards) return { ok: false, error: hodlNote("The secure card entry is not valid."), notes, warnings };
+  let transcript = "", input = null, digest = null, bytes;
+  let coleman = typeof hodlCardColemanSymbols !== "undefined" && hodlCardColemanSymbols === true;
+  try {
+    // The transcript is built once, hashed once and never stored on the entry
+    // or in key state. The returned bytes are an independent digest slice.
+    transcript = hodlCardsHashInput(cards, coleman);
+    input = new TextEncoder().encode(transcript);
+    digest = hodlSha256(input);
+    bytes = digest.slice(0, config.bytes);
+  } catch {
+    return { ok: false, error: hodlNote("The secure card entry is not valid."), notes, warnings };
+  } finally {
+    transcript = "";
+    cards.length = 0;
+    if (input) input.fill(0);
+    if (digest) digest.fill(0);
+  }
+  let recommended = hodlSecureCardsRecommendation(targetWords);
+  if (entry.count < recommended.count) warnings.push(hodlNote("{n} cards are recommended for a {words}-word seed: about {bits} bits from a well-shuffled deck. Fewer cards make a weaker seed. The count cannot tell you whether your deck was shuffled well.", { n: recommended.count, words: config.words, bits: recommended.bits.toFixed(1) }));
+  return { ok: true, bytes, bits: config.bits, sourceBits, method: coleman ? "ian-coleman-cards-sha256" : "cards-sha256", notes, warnings };
+}
+
+function hodlSecureCardsEntropy(targetWords = hodlTargetWordCount) {
+  return hodlSecureCardsEntropyOf(hodlSecureCardsEntry(), targetWords);
+}
+
+function hodlSecureCardsReady() {
+  let entropy = hodlSecureCardsEntropy();
+  let ok = Boolean(entropy?.ok);
+  try { entropy?.bytes?.fill(0); } catch {}
+  return ok;
+}
+
+function hodlSecureCardsLowEntropyWarning(count, targetWords = hodlTargetWordCount) {
+  let config = hodlSeedConfig(targetWords), recommended = hodlSecureCardsRecommendation(targetWords);
+  if (count && count < recommended.count) return { bits: hodlSecureCardsBits(count, targetWords).toFixed(1), recommended: config.bits, words: config.words, detail: hodlNote("{have} of {n} recommended cards", { have: count, n: recommended.count }) };
+  return null;
+}
+
+function hodlSyncSecureCardsLock() {
+  let entry = hodlSecureCardsEntry(), locked = Boolean(entry && entry.count > 0);
+  document.querySelectorAll("input[name=card-method]").forEach((radio) => {
+    radio.disabled = locked ? radio.value !== "hashed" : false;
+  });
+}
+
+function hodlRenderSecureCardsMeta() {
+  let meta = document.getElementById("cards-meta");
+  if (!meta) return;
+  let count = hodlSecureCardsEntry()?.count ?? 0, config = hodlSeedConfig(), recommended = hodlSecureCardsRecommendation(config.words), missing = Math.max(0, recommended.count - count), metaBitsValue = hodlSecureCardsBits(count, config.words);
+  hodlRenderMeta("cards-meta", [
+    [missing ? hodlTText("{have} of {n} recommended cards", { have: hodlMetaToken, n: recommended.count }) : hodlTText("{have} cards", { have: hodlMetaToken }), hodlMetaValue(String(count), !missing)],
+    [hodlTText("{bits} bits estimated", { bits: hodlMetaToken }), hodlMetaValue(metaBitsValue.toFixed(1), metaBitsValue >= config.bits)],
+  ]);
+}
+
+function hodlSecureCardsChanged() {
+  hodlInvalidateLiveKeyResult();
+  hodlSetWorkspaceError("key", null);
+  hodlRenderSecureCardsMeta();
+  hodlSyncSecureCardsLock();
+  hodlSyncKeyClearButton();
+  hodlSyncDeriveButton();
+  hodlQueueMasterFingerprintPreview();
+}
+
+function hodlMountSecureCardsPad() {
+  let host = document.getElementById("secure-cards-host");
+  if (!host || !hodlSecureCardsActive()) return;
+  let loadError = () => {
+    if (host.isConnected && host.childNodes.length === 0 && hodlSecureCardsActive()) {
+      host.innerHTML = `<p class="field-note edge-note is-private" id="secure-cards-load-error" role="alert">${hodlT("The card pad could not load. Turn Secure entry off to use standard text entry.")}</p>`;
+    }
+  };
+  if (!hodlSecureCardsPadImport) hodlSecureCardsPadImport = import("./secure-card-pad.js").catch(() => null);
+  hodlSecureCardsPadImport.then((module) => {
+    if (!module || typeof module.mountSecureCardPad !== "function" || typeof module.secureCardToken !== "function" || typeof module.secureCardValue !== "function") {
+      hodlSecureCardsPadImport = null;
+      loadError();
+      return;
+    }
+    hodlSecureCardOrderToken = module.secureCardToken;
+    hodlSecureCardOrderValue = module.secureCardValue;
+    if (hodlSecureCardsPad || !host.isConnected || host.childNodes.length || !hodlSecureCardsActive()) return;
+    let entry = hodlSecureCardsEntry(true);
+    if (!entry) return;
+    try {
+      hodlSecureCardsPad = module.mountSecureCardPad(host, {
+        entry, cardsPush, cardsUndo, cardAt,
+        deckRule: (target, value) => hodlSecureCardsDeckRule(target, value, hodlSeedConfig().words),
+        labelledBy: "cards-input-label",
+        onChange: hodlSecureCardsChanged,
+      });
+    } catch {
+      if (host.isConnected && hodlSecureCardsActive()) {
+        host.innerHTML = "";
+        loadError();
+      }
+    }
+  }).catch(() => {});
+}
+
+function hodlRenderSecureCardsForm(config) {
+  if (!hodlSecureCardsEntry(true)) return;
+  let recommended = hodlSecureCardsRecommendation(config.words);
+  let help = hodlT("Shuffle one deck. Deal cards in order and enter each one: choose its rank, then its suit.");
+  let recommendation = hodlT("{n} cards are recommended for a {words}-word seed: about {bits} bits from a well-shuffled deck. Fewer cards make a weaker seed. The count cannot tell you whether your deck was shuffled well.", { n: recommended.count, words: config.words, bits: recommended.bits.toFixed(1) });
+  let secondDeck = hodlT("One deck gives about 225 bits. After all 52 cards, shuffle the deck again and keep dealing.");
+  let transcript = hodlT("Your cards are not listed on the page. They stay in memory for derivation, Undo and single-card review. Review one card shows one card you choose, with its position.");
+  hodlFormEl.innerHTML = `
+      <p class="label" id="cards-input-label">${hodlT("Card transcript")}</p>
+      <p class="label-description" id="secure-cards-help">${help}</p>
+      <div class="switch-row"><label class="switch-toggle"><input type="checkbox" id="cards-ian-coleman" aria-describedby="cards-ian-coleman-note" ${hodlCardColemanSymbols ? "checked" : ""} /><span class="label">${hodlT("Match Ian Coleman method")}</span></label><p class="switch-note" id="cards-ian-coleman-note">${hodlT("Hash A\u2660 2\u2663 instead of As 2c. Changing this option changes the seed for the same cards.")}</p></div>
+      ${hodlSeedMetaRowMarkup("cards-meta")}
+      <div id="secure-cards-host" data-secure-cards></div>
+      <p class="field-note" id="secure-cards-recommendation">${recommendation}</p>
+      ${config.words === 24 ? `<p class="field-note" id="secure-cards-second-deck">${secondDeck}</p>` : ""}
+      <p class="field-note" id="secure-cards-transcript-note">${transcript}</p>`;
+  let colemanToggle = document.getElementById("cards-ian-coleman");
+  if (colemanToggle) colemanToggle.onchange = () => {
+    hodlCardColemanSymbols = colemanToggle.checked;
+    let state = hodlKeys[hodlActiveKey];
+    if (state) state.cardColemanSymbols = hodlCardColemanSymbols;
+    hodlSecureCardsChanged();
+  };
+  hodlSyncSecureCardsLock();
+  hodlRenderSecureCardsMeta();
+  hodlMountSecureCardsPad();
+  hodlBindKeyFields();
+  hodlRenderPassphraseKeyboard();
 }
 
 var hodlSecureDiceCapacity = 400;
@@ -24918,6 +25237,10 @@ function hodlInitSecretFieldAutoClear() {
       // before they are retired too.
       try { hodlSeedScan?.destroy(); } catch {}
       hodlSeedScan = null;
+      try { hodlSecureCardsPad?.destroy(); } catch {}
+      hodlSecureCardsPad = null;
+      let secureCardsHost = document.getElementById("secure-cards-host");
+      if (secureCardsHost) secureCardsHost.innerHTML = "";
       hodlSeedScanOpenAfterMount = false;
       hodlKeyScanOpenAfterMount = false;
       try { hodlDestroyTextScans(); } catch {}
@@ -24940,6 +25263,7 @@ function hodlInitSecretFieldAutoClear() {
       // The masked key field showed the vault: redraw it as the standard field.
       try { if (document.querySelector("[data-secure-key]")) hodlSetMode(hodlKeyMode); } catch {}
       try { if (document.getElementById("secure-dice-host")) hodlSetMode(hodlKeyMode); } catch {}
+      try { if (document.getElementById("secure-cards-host")) hodlSetMode(hodlKeyMode); } catch {}
       try { hodlSyncWorkspaceCounts(); } catch {}
     } catch {}
   };
