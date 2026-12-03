@@ -20,7 +20,16 @@ const DESCRIPTOR_WIF = /(?:^|[^1-9A-HJ-NP-Za-km-z])[5KLc9][1-9A-HJ-NP-Za-km-z]{5
 // These shapes apply only to the single-value fields: a tr() descriptor can
 // legitimately contain a 64-hex x-only public key.
 const RAW_HEX_PRIVATE = /^[0-9a-fA-F]{64}$/;
-const MINI_PRIVATE = /^S[1-9A-HJ-NP-Za-km-z]{21}$|^S[1-9A-HJ-NP-Za-km-z]{29}$/;
+const MINI_PRIVATE = /^S[1-9A-HJ-NP-Za-km-z]{21}$|^S[1-9A-HJ-NP-Za-km-z]{25}$|^S[1-9A-HJ-NP-Za-km-z]{29}$/;
+const PHRASE_COUNTS = new Set([12, 15, 18, 21, 24]);
+// 12, 15, 18, 21 or 24 letter-words, in any script, are a seed phrase.
+// Japanese BIP39 separates words with an ideographic space (U+3000).
+const isSeedPhrase = (text) => {
+  const words = text.trim().split(/[\s\u3000]+/u);
+  if (!PHRASE_COUNTS.has(words.length)) return false;
+  for (const word of words) if (!/^\p{L}+$/u.test(word)) return false;
+  return true;
+};
 const RECORD_KINDS = {
   phrase: "recovery phrase",
   extended: "extended public key",
@@ -197,7 +206,8 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     if (verdict !== "insufficient" && outcome.steps.length) {
       const list = make("ul", { id: "recovery-eq-steps" });
       for (const step of outcome.steps) {
-        const changeStep = outcome.descriptorBranch === 1 && step.name === "Receive address";
+        const changeStep = outcome.unsupported === false
+          && outcome.descriptorBranch === 1 && step.name === "Receive address";
         const template = step.ok === true ? "{step}: Match"
           : step.ok === false ? "{step}: Mismatch" : "{step}: Not checked";
         const props = { "data-recovery-eq-step": step.name };
@@ -211,7 +221,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     }
     result.append(note);
     const notChecked = verdict === "insufficient";
-    if (!notChecked && outcome.addressGiven && outcome.descriptorGiven && Number.isFinite(outcome.receiveIndex)
+    if (!notChecked && outcome.unsupported === false && outcome.addressGiven && outcome.descriptorGiven && Number.isFinite(outcome.receiveIndex)
       && outcome.steps.some((step) => step.name === "Receive address" && (step.ok === true || step.ok === false))) {
       const change = outcome.descriptorBranch === 1;
       const scopeText = change ? "Address compared at change index {n} only."
@@ -236,7 +246,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
   };
   const refusePrivate = (fieldsToClear) => {
     for (const field of fieldsToClear) field.value = "";
-    showError("This is a private key. This field takes public records only. The field was cleared.");
+    showError("This holds a private key or seed. This field takes public records only. The field was cleared.");
   };
   const privateMaterialFields = () => {
     const extendedValue = String(fields.extended.value ?? "").trim();
@@ -244,10 +254,13 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const addressValue = String(fields.address.value ?? "").trim();
     const privateFields = [];
     if (PRIVATE_EXTENDED.test(extendedValue) || WIF.test(extendedValue)
-      || RAW_HEX_PRIVATE.test(extendedValue) || MINI_PRIVATE.test(extendedValue)) privateFields.push(fields.extended);
+      || RAW_HEX_PRIVATE.test(extendedValue) || MINI_PRIVATE.test(extendedValue)
+      || isSeedPhrase(extendedValue)) privateFields.push(fields.extended);
     if (PRIVATE_EXTENDED.test(addressValue) || WIF.test(addressValue)
-      || RAW_HEX_PRIVATE.test(addressValue) || MINI_PRIVATE.test(addressValue)) privateFields.push(fields.address);
-    if (DESCRIPTOR_PRIVATE.test(descriptorValue) || DESCRIPTOR_WIF.test(descriptorValue)) privateFields.push(fields.descriptor);
+      || RAW_HEX_PRIVATE.test(addressValue) || MINI_PRIVATE.test(addressValue)
+      || isSeedPhrase(addressValue)) privateFields.push(fields.address);
+    if (DESCRIPTOR_PRIVATE.test(descriptorValue) || DESCRIPTOR_WIF.test(descriptorValue)
+      || isSeedPhrase(descriptorValue)) privateFields.push(fields.descriptor);
     return privateFields;
   };
   const currentNetwork = () => {

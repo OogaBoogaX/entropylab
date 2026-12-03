@@ -1,5 +1,5 @@
 // Compare recovery details (Verify tab, preview only) — view contract tests.
-// Concrete wallet fixtures are published BIP-84/BIP-173/BIP-32 vectors, not
+// Concrete wallet fixtures are published BIP-84/BIP-173/BIP-32/BIP-39 vectors, not
 // values calculated by the view or by recovery-equivalence.js.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -21,6 +21,10 @@ const BIP32_XPRV =
 // BIP-32 test vector 1's master xpub is public test data too.
 const BIP32_XPUB =
   "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
+// BIP-39's 256-bit zero-entropy vector is public test data too.
+const BIP39_24_MNEMONIC = "abandon ".repeat(23) + "art";
+const PRIVATE_REFUSAL =
+  "This holds a private key or seed. This field takes public records only. The field was cleared.";
 
 function mountPanel(options = {}) {
   const doc = new MiniDocument();
@@ -71,6 +75,10 @@ function stepItem(panel, name) {
 
 function scopeLine(panel, scope) {
   return findByData(panel.byId("recovery-eq-result"), "data-recovery-eq-scope", scope);
+}
+
+function refusalNote(panel) {
+  return findByData(panel.byId("recovery-eq-result"), "data-recovery-eq-error", "");
 }
 
 function consistentRecords() {
@@ -135,7 +143,7 @@ test("an xprv in the extended-key field clears that field and is not compared", 
   compare(panel);
   assert.equal(panel.byId("recovery-eq-extended").value, "");
   const text = panel.byId("recovery-eq-result").textContent;
-  assert.equal(text, "This is a private key. This field takes public records only. The field was cleared.");
+  assert.equal(text, PRIVATE_REFUSAL);
   assert.ok(!text.includes(BIP32_XPRV));
 });
 
@@ -149,7 +157,7 @@ test("private material is refused before a passphrase without a phrase", () => {
   assert.equal(panel.byId("recovery-eq-extended").value, "");
   const result = panel.byId("recovery-eq-result");
   assert.equal(result.getAttribute("data-state"), "error");
-  assert.ok(result.textContent.includes("This is a private key."));
+  assert.ok(result.textContent.includes(PRIVATE_REFUSAL));
 });
 
 test("private material is cleared from every affected public field before returning", () => {
@@ -163,7 +171,113 @@ test("private material is cleared from every affected public field before return
   compare(panel);
   assert.equal(panel.byId("recovery-eq-extended").value, "");
   assert.equal(panel.byId("recovery-eq-address").value, "");
-  assert.ok(panel.byId("recovery-eq-result").textContent.includes("This is a private key."));
+  assert.ok(panel.byId("recovery-eq-result").textContent.includes(PRIVATE_REFUSAL));
+});
+
+test("English BIP-39 phrases in public fields are cleared on Compare and conceal", () => {
+  const ids = ["recovery-eq-extended", "recovery-eq-descriptor", "recovery-eq-address"];
+  for (const id of ids) {
+    for (const mnemonic of [BIP84_MNEMONIC, BIP39_24_MNEMONIC]) {
+      for (const action of ["compare", "conceal"]) {
+        let calls = 0;
+        const panel = mountPanel({
+          compare: () => {
+            calls += 1;
+            return { verdict: "insufficient", steps: [] };
+          },
+        });
+        fill(panel, {
+          "recovery-eq-phrase": BIP84_MNEMONIC,
+          [id]: ` \n${mnemonic.toUpperCase()}\t `,
+        });
+        if (action === "compare") compare(panel);
+        else panel.view.conceal();
+
+        const label = `${id} ${mnemonic.split(" ").length} words ${action}`;
+        assert.equal(panel.byId(id).value, "", label);
+        assert.equal(calls, 0, label);
+        const refusal = refusalNote(panel);
+        assert.ok(refusal, label);
+        assert.equal(refusal.textContent, PRIVATE_REFUSAL, label);
+      }
+    }
+  }
+});
+
+test("non-English and mistyped seed phrases are refused in every public field", () => {
+  const ids = ["recovery-eq-extended", "recovery-eq-descriptor", "recovery-eq-address"];
+  const phrases = [
+    // BIP-39's Japanese zero-entropy vector, separated by U+3000.
+    ["Japanese BIP-39", "あいこくしん\u3000".repeat(11) + "あおぞら"],
+    // BIP-39's Spanish zero-entropy vector.
+    ["Spanish BIP-39", "ábaco ".repeat(11) + "abierto"],
+    // A mistyped word is still exact secret material.
+    ["mistyped English", "abandon ".repeat(11) + "abouz"],
+  ];
+  for (const id of ids) {
+    for (const [kind, mnemonic] of phrases) {
+      let calls = 0;
+      const panel = mountPanel({
+        compare: () => {
+          calls += 1;
+          return { verdict: "insufficient", steps: [] };
+        },
+      });
+      fill(panel, {
+        "recovery-eq-phrase": BIP84_MNEMONIC,
+        [id]: mnemonic,
+      });
+      compare(panel);
+
+      const label = `${id} ${kind}`;
+      assert.equal(panel.byId(id).value, "", label);
+      assert.equal(calls, 0, label);
+      assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+      assert.ok(refusalNote(panel), label);
+    }
+  }
+});
+
+test("public records and 11-word lists are not refused as private material", () => {
+  // X coordinate of the secp256k1 generator point: a public x-only key.
+  const xOnly = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+  const elevenWords = "abandon ".repeat(10) + "about";
+  const thirteenWords = "abandon ".repeat(12) + "about";
+  const twelveWithDigit = "abandon ".repeat(11) + "abou7";
+  const cases = [
+    ["recovery-eq-extended", BIP32_XPUB],
+    ["recovery-eq-address", BIP84_ADDR0],
+    ["recovery-eq-descriptor", `tr(${xOnly})`],
+    ["recovery-eq-descriptor", `wpkh(${BIP84_ZPUB}/0/*)`],
+  ];
+  for (const id of ["recovery-eq-extended", "recovery-eq-descriptor", "recovery-eq-address"]) {
+    for (const value of [elevenWords, thirteenWords, twelveWithDigit]) cases.push([id, value]);
+  }
+  for (const [id, value] of cases) {
+    for (const action of ["compare", "conceal"]) {
+      let calls = 0;
+      const panel = mountPanel({
+        compare: () => {
+          calls += 1;
+          return { verdict: "insufficient", steps: [] };
+        },
+      });
+      fill(panel, {
+        "recovery-eq-phrase": BIP84_MNEMONIC,
+        [id]: value,
+      });
+      const label = `${id} ${action} ${value.length}`;
+      if (action === "compare") {
+        compare(panel);
+        assert.equal(calls, 1, label);
+      } else {
+        panel.view.conceal();
+      }
+
+      assert.equal(panel.byId(id).value, value, label);
+      assert.equal(refusalNote(panel), null, label);
+    }
+  }
 });
 
 test("badInput on the index never falls back to a comparison at index 0", () => {
@@ -522,7 +636,7 @@ test("conceal() clears private material from public fields without a Compare", (
     assert.equal(panel.byId(id).value, "", id);
     const result = panel.byId("recovery-eq-result");
     assert.equal(result.getAttribute("data-state"), "error", id);
-    assert.ok(result.textContent.includes("This is a private key."), id);
+    assert.ok(result.textContent.includes(PRIVATE_REFUSAL), id);
   }
 });
 
@@ -566,9 +680,11 @@ test("raw hex and mini private keys are refused on Compare and cleared by concea
   // the view refuses these shapes without decoding them.
   const rawHex = "00".repeat(31) + "01";
   const miniKey = "S" + "1".repeat(29);
+  const miniKey26 = "S" + "1".repeat(25);
   const cases = [
     ["recovery-eq-address", rawHex],
     ["recovery-eq-address", miniKey],
+    ["recovery-eq-address", miniKey26],
     ["recovery-eq-extended", rawHex],
   ];
   for (const [id, value] of cases) {
@@ -581,7 +697,7 @@ test("raw hex and mini private keys are refused on Compare and cleared by concea
       assert.equal(panel.byId(id).value, "", `${id} ${action}`);
       const result = panel.byId("recovery-eq-result");
       assert.equal(result.getAttribute("data-state"), "error", `${id} ${action}`);
-      assert.ok(result.textContent.includes("This is a private key."), `${id} ${action}`);
+      assert.ok(result.textContent.includes(PRIVATE_REFUSAL), `${id} ${action}`);
     }
   }
 });
@@ -609,6 +725,38 @@ test("a tr() descriptor with a 64-hex x-only key is not refused or cleared", () 
 
   panel.view.conceal();
   assert.equal(panel.byId("recovery-eq-descriptor").value, descriptor);
+});
+
+test("a failed descriptor derivation has no single-index scope or change label", () => {
+  const panel = mountPanel({
+    // Module shape when a parsed descriptor cannot derive: its branch is
+    // retained and the fallback address scan still adds its step.
+    compare: () => ({
+      verdict: "inconsistent",
+      mismatchAt: "Receive address",
+      descriptorBranch: 1,
+      steps: [
+        { name: "Support", ok: false },
+        { name: "Receive address", ok: false },
+      ],
+    }),
+  });
+  fill(panel, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-descriptor": `wpkh(${BIP32_XPUB}/1'/0/*)`,
+    "recovery-eq-address": OTHER_ADDRESS,
+  });
+  compare(panel);
+
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "inconsistent");
+  assert.equal(scopeLine(panel, "receive-index"), null);
+  assert.equal(scopeLine(panel, "change-index"), null);
+  assert.equal(scopeLine(panel, "first-20"), null);
+  const step = stepItem(panel, "Receive address");
+  assert.ok(step);
+  assert.equal(step.getAttribute("data-recovery-eq-branch"), null);
+  assert.ok(step.textContent.includes("Receive address"));
+  assert.ok(!step.textContent.includes("Change address"));
 });
 
 test("descriptorBranch 1 renders the change step and change-index scope", () => {
