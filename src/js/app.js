@@ -7188,6 +7188,7 @@ var hodlPsbtScans = [], hodlPsbtScanModule = null, hodlPsbtScanImport = null;
 const hodlPsbtScanHosts = [
   ["psbt-scan-host", "psbt-text"], ["nonce-scan-host", "nonce-text"], ["psbted-scan-host", "psbted-text"],
   ["rbf-scan-host", "psbt-rbf-original"], ["audit-scan-host", "psbt-audit-before"], ["psbted-compare-scan-host", "psbted-compare-text"],
+  ["pjcheck-original-scan-host", "pjcheck-original"], ["pjcheck-proposal-scan-host", "pjcheck-proposal"],
 ];
 // Check a SLIP-39 backup (Verify tab) is preview-only the same way: release
 // builds fold the flag, so the module is never imported and there is no host.
@@ -7204,6 +7205,23 @@ function hodlBindSlip39Check() {
         fieldHtml: (label, value) => hodlPublicFieldHtml(label, value),
         addressTableHtml: (rows) => hodlAddressTable(rows, hodlTText("First receive addresses"), false, "slip39-receive"),
       });
+    }).catch(() => {});
+  }
+}
+// Check a Payjoin proposal (Transactions tab) is preview-only the same way:
+// release builds fold the flag, so the module is never imported and there is no host.
+var hodlPayjoinCheck = null;
+function hodlBindPayjoinCheck() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./payjoin-check-view.js").then((module) => {
+      let host = document.getElementById("pjcheck-host");
+      if (!host || hodlPayjoinCheck) return;
+      hodlPayjoinCheck = module.mountPayjoinCheck(host, {
+        translate: hodlTText,
+        network: () => hodlNetworkChoice,
+        onClear: () => { try { hodlResetPsbtScans(); } catch {} },
+      });
+      try { hodlBindPsbtScans(); } catch {}
     }).catch(() => {});
   }
 }
@@ -20827,20 +20845,22 @@ function hodlSyncPsbtTool() {
       button.tabIndex = active ? 0 : -1;
     });
   }
-  for (let [tool, intro, card] of [["inspector", "psbt-tool-intro", "psbt-card"], ["editor", "psbted-tool-intro", "psbted-card"], ["nonce", "nonce-tool-intro", "nonce-card"]]) {
-    let shown = visible && hodlPsbtTool === tool, introNode = document.getElementById(intro);
+  for (let [tool, intro, card] of [["inspector", "psbt-tool-intro", "psbt-card"], ["editor", "psbted-tool-intro", "psbted-card"], ["nonce", "nonce-tool-intro", "nonce-card"], ["pjcheck", "pjcheck-tool-intro", "pjcheck-card"]]) {
+    let shown = visible && hodlPsbtTool === tool, introNode = document.getElementById(intro), cardNode = document.getElementById(card);
+    if (!introNode || !cardNode) continue;
     introNode.classList.toggle("active", shown);
     introNode.setAttribute("aria-hidden", String(!shown));
-    document.getElementById(card).hidden = !shown;
+    cardNode.hidden = !shown;
   }
   if (visible) hodlSyncPsbtControls();
 }
 function hodlShowPsbtTool(id, focus = false) {
-  let next = id === "editor" || id === "nonce" ? id : "inspector", changed = next !== hodlPsbtTool;
+  let next = id === "editor" || id === "nonce" || id === "pjcheck" ? id : "inspector", changed = next !== hodlPsbtTool;
   // Switching tools hides the card an open scan panel sits in: close it
   // first, so its camera stops (Kimi, GLM, MiniMax on #1358).
   if (changed && typeof hodlResetPsbtScans === "function") hodlResetPsbtScans();
   if (changed && typeof hodlResetTextScans === "function") hodlResetTextScans("psbt-card");
+  if (changed && typeof hodlResetTextScans === "function") hodlResetTextScans("pjcheck-card");
   hodlPsbtTool = next;
   hodlSyncPsbtTool();
   if (changed) hodlJournalLog("tool-tab", hodlPsbtTool, "psbt");
@@ -24952,6 +24972,7 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlPsbtScanModule?.retireQrDecoders(); } catch {}
       try { hodlTextScanModule?.retireQrDecoders(); } catch {}
       try { hodlSlip39Check?.clear(); } catch {}
+      try { hodlPayjoinCheck?.clear(); } catch {}
       try { hodlMusig2Check?.clear(); } catch {}
       try { hodlSeedQrCheck?.clear(); } catch {}
       // The form outlives the wipe: give it a fresh, closed panel.
@@ -25062,6 +25083,8 @@ function hodlApplyLocale() {
   });
   // Check a SLIP-39 backup relabels in place: re-mounting would drop the shares.
   try { hodlSlip39Check?.retranslate(); } catch {}
+  // Check a Payjoin proposal relabels in place: re-mounting would drop the PSBTs.
+  try { hodlPayjoinCheck?.retranslate(); } catch {}
   try { hodlMusig2Check?.retranslate(); } catch {}
   // Check a SeedQR copy relabels in place: re-mounting would drop the copy.
   try { hodlSeedQrCheck?.retranslate(); } catch {}
@@ -25080,6 +25103,7 @@ async function hodlBoot() {
   hodlInitWorkspace();
   initOtsVerifier(document);
   hodlBindSlip39Check();
+  hodlBindPayjoinCheck();
   hodlBindMusig2Check();
   hodlBindSeedQrCheck();
   hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames, imageActions: PREVIEW });

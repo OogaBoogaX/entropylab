@@ -756,6 +756,12 @@ words, pick one of the checksum words.</span></span>
         <h2>Check signatures for nonce reuse</h2>
         <p class="muted tool-intro-note">Paste a PSBT or a signed transaction. Every ECDSA signature’s nonce is compared for reuse — the sign of a bad or leaking hardware wallet. Add a key to check RFC 6979, or a Jade transcript to verify anti-exfil.</p>
       </div>
+    <!-- preview -->
+    <div class="tool-intro edge-note is-info" id="pjcheck-tool-intro" aria-hidden="true">
+        <h2>Check a Payjoin proposal</h2>
+        <p class="muted tool-intro-note">Compare the PSBT you sent with the proposal the receiver returned, before you sign. The checks follow the BIP-78 sender rules. This does not sign or send anything.</p>
+      </div>
+    <!-- /preview -->
     </div>
     <div class="key-manager no-print" id="psbt-manager" hidden>
       <div class="key-tab-strip">
@@ -763,9 +769,18 @@ words, pick one of the checksum words.</span></span>
           <button class="tab key-tab active" id="psbt-inspector-tab" type="button" role="tab" aria-selected="true" aria-controls="psbt-card" data-psbt-tool="inspector"><span class="key-tab-label">PSBT Inspector</span></button>
           <button class="tab key-tab" id="psbt-editor-tab" type="button" role="tab" aria-selected="false" aria-controls="psbted-card" data-psbt-tool="editor"><span class="key-tab-label">PSBT Editor</span></button>
           <button class="tab key-tab" id="psbt-nonce-tab" type="button" role="tab" aria-selected="false" aria-controls="nonce-card" data-psbt-tool="nonce"><span class="key-tab-label">Nonce Inspector</span></button>
+          <!-- preview -->
+          <button class="tab key-tab" id="psbt-pjcheck-tab" type="button" role="tab" aria-selected="false" aria-controls="pjcheck-card" data-psbt-tool="pjcheck"><span class="key-tab-label">Payjoin check</span></button>
+          <!-- /preview -->
         </div>
       </div>
     </div>
+      <!-- preview -->
+      <div class="card no-print tool-card" id="pjcheck-card" role="tabpanel" hidden>
+      <p class="edge-note is-private preview-station-note">Preview only: not approved for real use. Use a test seed, and do not fund anything made here.</p>
+      <div id="pjcheck-host"></div>
+      </div>
+      <!-- /preview -->
       <div class="card no-print tool-card" id="psbt-card" role="tabpanel" hidden>
       <p class="edge-note is-public">A “PSBT” is a Partially Signed Bitcoin Transaction.</p>
       <label class="field">PSBT v0 or raw transaction (base64 or hex)
