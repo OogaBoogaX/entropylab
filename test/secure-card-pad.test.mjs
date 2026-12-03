@@ -211,6 +211,26 @@ test("the shown review node has no dealt-card rank or suit data attributes", () 
   assert.equal(shown[0].getAttribute("data-i18n-skip"), "");
 });
 
+test("conceal clears a chosen rank and its status but keeps the dealt cards", () => {
+  const ctx = setup();
+  deal(ctx, 0, 0);
+  const ranks = ctx.host.querySelectorAll("[data-secure-card-rank]");
+  const status = find(ctx, "secure-card-status");
+  click(ranks[12]);
+  const rankName = ranks[12].getAttribute("aria-label");
+  const chosenStatus = status.textContent;
+  assert.equal(ranks[12].getAttribute("aria-pressed"), "true");
+  assert.ok(chosenStatus.includes(rankName), "fixture: the status names the chosen rank");
+
+  ctx.doc.dispatchEvent({ type: "hodl:conceal" });
+
+  for (const button of ranks) assert.equal(button.getAttribute("aria-pressed"), "false");
+  assert.notEqual(status.textContent, chosenStatus);
+  assert.equal(status.textContent.includes(rankName), false);
+  assert.equal(ctx.entry.count, 1);
+  assert.equal(ctx.entry.cards[0], 0);
+});
+
 test("a position change after conceal does not reveal the card again", () => {
   const ctx = setup();
   deal(ctx, 0, 0);

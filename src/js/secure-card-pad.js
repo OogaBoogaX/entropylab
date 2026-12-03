@@ -363,6 +363,8 @@ export function mountSecureCardPad(host, {
 
   const onConceal = () => {
     showing = false;
+    clearSelection();
+    renderStatus();
     renderCard();
   };
   const onVisibility = () => {

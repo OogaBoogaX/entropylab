@@ -7141,8 +7141,8 @@ function hodlSetSeedLength(words) {
   let config = hodlSeedLengths[Number(words)];
   if (!config) return;
   // The lock is enforced here, not only in the dropdown: a key holding secure
-  // seed words keeps the length its entry was made for.
-  if (config.words !== hodlTargetWordCount && hodlSecureEntryOn && hodlSecureSeedHasWords(hodlSecureKeyOf(hodlKeys[hodlActiveKey]))) {
+  // seed words or cards keeps the length its entry was made for.
+  if (config.words !== hodlTargetWordCount && hodlSecureEntryOn && (hodlSecureSeedHasWords(hodlSecureKeyOf(hodlKeys[hodlActiveKey])) || hodlSecureCardsHasCards(hodlSecureKeyOf(hodlKeys[hodlActiveKey])))) {
     hodlUpdateSeedLengthControl();
     return;
   }
@@ -14373,8 +14373,8 @@ function hodlSecureKeyHasData(keyId) {
 function hodlSecureEntryHasData(keyId) {
   if (keyId == null) return false;
   // Any method: the protective callers (backup, detach, turn-off, Review,
-  // secureSource) must see secure data of either kind.
-  return hodlSecureSeedHasWords(keyId) || hodlSecureKeyHasData(keyId) || hodlSecureDiceHasRolls(keyId);
+  // secureSource) must see secure data of every kind.
+  return hodlSecureSeedHasWords(keyId) || hodlSecureKeyHasData(keyId) || hodlSecureDiceHasRolls(keyId) || hodlSecureCardsHasCards(keyId);
 }
 // Secure entry decides a seed key's words only when they were entered with it:
 // a key holding secure words, or one with nothing typed yet. A seed that came

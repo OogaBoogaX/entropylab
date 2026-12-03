@@ -887,6 +887,58 @@ test("turning off converts, clears or cancels, and makes texts only for Convert"
   }
 });
 
+test("turning off with only secure cards opens the dialog and Cancel keeps them", async () => {
+  const previous = globalThis.document;
+  globalThis.document = { getElementById: () => null };
+  try {
+    const session = createSecureSession();
+    const key = { id: 1, name: "Cards", mode: "cards", fields: { cards: "" } };
+    const entry = cardsEntry("hashed", 104);
+    cardsPush(entry, 0);
+    let dialogCalls = 0;
+    const mod = await loadAppFunctions(["hodlSecureEntryToggle", "hodlSecureKeyOf", "hodlSecureEntryOn", "hodlSecureEntryHasData"], {
+      stubs: {
+        ...realSecureEntryStubs,
+        hodlSecureEntryDialog: async () => ({
+          open: async () => {
+            dialogCalls += 1;
+            return null;
+          },
+        }),
+        hodlCaptureKey: () => {},
+        hodlRenderSecureEntryControl: () => {},
+        hodlSetMode: () => {},
+        hodlSyncKeyClearButton: () => {},
+        hodlSyncDeriveButton: () => {},
+        hodlQueueMasterFingerprintPreview: () => {},
+        hodlNormalizeSeedMethod: (value) => value === "numbers" ? "numbers" : "words",
+        hodlBip39WordIndex: wordIndex,
+        hodlBip39Wordlist: wordlist,
+        hodlKeyMode: "cards",
+      },
+      settable: ["hodlSecureEntryOn", "hodlSecureSession", "hodlKeys", "hodlActiveKey", "hodlSecureEntryBusy", "hodlJournalKeyDerivation"],
+    });
+    mod.__set.hodlSecureSession(session);
+    mod.__set.hodlKeys([key]);
+    mod.__set.hodlActiveKey(0);
+    mod.__set.hodlSecureEntryOn(true);
+    mod.__set.hodlSecureEntryBusy(false);
+    mod.__set.hodlJournalKeyDerivation(null);
+    const owner = mod.hodlSecureKeyOf(key, true);
+    sessionSet(session, owner, "cards", entry);
+
+    await mod.hodlSecureEntryToggle(false);
+    assert.equal(dialogCalls, 1);
+    assert.equal(mod.hodlSecureEntryOn, true);
+    assert.equal(sessionGet(session, owner, "cards"), entry);
+    assert.equal(entry.count, 1);
+    assert.equal(entry.cards[0], 0);
+    assert.equal(entry.wiped, false);
+  } finally {
+    globalThis.document = previous;
+  }
+});
+
 test("ending secure entry (pagehide, back/forward restore) marks a committed key whose words were only secure (GLM)", async () => {
   const words = "abandon ability able about above absent absorb abstract absurd abuse access accident".split(" ");
   const session = createSecureSession();
