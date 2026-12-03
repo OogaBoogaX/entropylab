@@ -7207,6 +7207,22 @@ function hodlBindSlip39Check() {
     }).catch(() => {});
   }
 }
+// Check a MuSig2 key list (MultiSig tab) is preview-only the same way: release
+// builds fold the flag, so the module is never imported and there is no host.
+var hodlMusig2Check = null;
+function hodlBindMusig2Check() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./musig2-view.js").then((module) => {
+      let host = document.getElementById("musig2-host");
+      if (!host || hodlMusig2Check) return;
+      hodlMusig2Check = module.mountMusig2Check(host, {
+        translate: hodlTText,
+        network: () => hodlNetworkChoice,
+        fieldHtml: (label, value) => hodlPublicFieldHtml(label, value),
+      });
+    }).catch(() => {});
+  }
+}
 // Check a SeedQR copy (Verify tab) is preview-only the same way: release
 // builds fold the flag, so the module is never imported and there is no host.
 var hodlSeedQrCheck = null, hodlSeedQrModule = null;
@@ -20615,6 +20631,9 @@ function hodlShowWorkspace(id) {
   // Preview builds only: a release build strips the Verify card.
   const verifyCard = document.getElementById("verify-card");
   if (verifyCard) verifyCard.hidden = id !== "verify";
+  // Preview builds only: a release build strips the MuSig2 key check card.
+  const musig2Card = document.getElementById("musig2-card");
+  if (musig2Card) musig2Card.hidden = id !== "msig";
   // The context block sits outside its tool's card, so it is shown and hidden
   // with the card rather than by it.
   ["bip85", "sp", "msig", "calc", "vanity", "ln", "core"].forEach((tool) => {
@@ -24925,6 +24944,7 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlPsbtScanModule?.retireQrDecoders(); } catch {}
       try { hodlTextScanModule?.retireQrDecoders(); } catch {}
       try { hodlSlip39Check?.clear(); } catch {}
+      try { hodlMusig2Check?.clear(); } catch {}
       try { hodlSeedQrCheck?.clear(); } catch {}
       // The form outlives the wipe: give it a fresh, closed panel.
       try { hodlBindKeyScan(); } catch {}
@@ -25034,6 +25054,7 @@ function hodlApplyLocale() {
   });
   // Check a SLIP-39 backup relabels in place: re-mounting would drop the shares.
   try { hodlSlip39Check?.retranslate(); } catch {}
+  try { hodlMusig2Check?.retranslate(); } catch {}
   // Check a SeedQR copy relabels in place: re-mounting would drop the copy.
   try { hodlSeedQrCheck?.retranslate(); } catch {}
   try { hodlDestroyTextScans(); } catch {}
@@ -25049,6 +25070,7 @@ async function hodlBoot() {
   hodlInitWorkspace();
   initOtsVerifier(document);
   hodlBindSlip39Check();
+  hodlBindMusig2Check();
   hodlBindSeedQrCheck();
   hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames, imageActions: PREVIEW });
   hodlLowEntropyConfirm = initLowEntropyConfirm();
