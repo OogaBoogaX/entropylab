@@ -248,6 +248,47 @@ test("the BIP-77 example shows the decided rows and values", async () => {
   assert.equal(shownNotes[shownNotes.length - 1].node.getAttribute("data-payjoin-uri"), "decoded-only");
 });
 
+test("typed or pasted private material is cleared and refused before decoding", async () => {
+  const wif = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
+  const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+  const inputs = [
+    `bitcoin:${ADDRESS}?pjos=0&pj=${encodeURIComponent("https://evil.com/pj?x=" + wif)}`,
+    `bitcoin:${ADDRESS}?pjos=0&pj=${encodeURIComponent("https://evil.com/pj?x=" + phrase)}`,
+    wif,
+  ];
+  for (const input of inputs) {
+    const { host, timers } = mountView();
+    await decode(host, BIP77_EXAMPLE);
+    assert.equal(timers.pending.size, 1);
+    await decode(host, input);
+
+    assert.equal(byId(host, "payjoin-uri-text").value, "");
+    const result = byId(host, "payjoin-uri-result");
+    assert.equal(result.getAttribute("data-state"), "error");
+    assert.equal(result.children.length, 1);
+    const shownNotes = notes(host);
+    assert.equal(shownNotes.length, 1);
+    assert.equal(shownNotes[0].key, "private-key");
+    assert.equal(shownNotes[0].node.getAttribute("data-payjoin-uri"), "private-key");
+    assert.match(shownNotes[0].text, /private key or seed/);
+    assert.equal(rows(host).length, 0);
+    assert.equal(descendants(host).some((node) => node.getAttribute("data-public-copy") !== null), false);
+    assert.equal(timers.pending.size, 0);
+  }
+});
+
+test("public v1 and v2 URIs still decode with private material screening", async () => {
+  const v1 = mountView();
+  await decode(v1.host, `bitcoin:${ADDRESS}?pjos=0&pj=${encodeURIComponent("https://example.com/pj")}`);
+  assert.equal(byId(v1.host, "payjoin-uri-result").getAttribute("data-state"), "decoded");
+  assert.equal(byId(v1.host, "payjoin-uri-rows").getAttribute("data-payjoin-uri"), "version-1");
+
+  const v2 = mountView();
+  await decode(v2.host, BIP77_EXAMPLE);
+  assert.equal(byId(v2.host, "payjoin-uri-result").getAttribute("data-state"), "decoded");
+  assert.equal(byId(v2.host, "payjoin-uri-rows").getAttribute("data-payjoin-uri"), "version-2");
+});
+
 test("code rows use public readouts and prose rows use plain paragraphs", async () => {
   const { host } = mountView();
   await decode(host, BIP77_EXAMPLE);

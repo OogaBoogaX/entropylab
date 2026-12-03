@@ -224,6 +224,30 @@ test("bitcoin URI screening refuses undecodable nested escapes and keeps valid n
   assert.deepEqual(classify(label), { status: "ok", text: label });
 });
 
+test("bitcoin URI screening finds seeds in paths and after stray percent breaks", () => {
+  const classify = (raw) => classifyText("bitcoin-uri", raw);
+  // BIP 39 word indexes: abandon is 0 and about is 3, making this the
+  // 48-digit standard SeedQR for PHRASE.
+  const seedQr = "0000".repeat(11) + "0003";
+  assert.equal(seedQr.length, 48);
+  const pathSecrets = [
+    `bitcoin:${ADDRESS}?pj=${encodeURIComponent("https://example.com/" + PHRASE)}`,
+    `bitcoin:${ADDRESS}?pj=${encodeURIComponent("https://example.com/" + seedQr)}`,
+  ];
+  for (const qr of pathSecrets) assertRefused(classify(qr), "private-key");
+
+  const strayPercent = encodeURIComponent("%G" + encodeURIComponent(PHRASE));
+  const strayResult = classify(`bitcoin:${ADDRESS}#${strayPercent}`);
+  assert.notEqual(strayResult.status, "ok");
+  assert.equal(Object.hasOwn(strayResult, "text"), false);
+
+  assert.deepEqual(classify(BIP77_EXAMPLE), { status: "ok", text: BIP77_EXAMPLE });
+  for (const label of ["100%25", "caf%25C3%25A9"]) {
+    const uri = `bitcoin:${ADDRESS}?label=${label}`;
+    assert.deepEqual(classify(uri), { status: "ok", text: uri });
+  }
+});
+
 test("the shared reader accepts bitcoin URIs", () => {
   const reader = createTextQrReader({ accept: "bitcoin-uri" });
   assert.deepEqual(reader.receive(BIP77_EXAMPLE), { status: "complete", text: BIP77_EXAMPLE });

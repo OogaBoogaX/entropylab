@@ -4,6 +4,7 @@
 // inserted as text, never markup.
 
 import { decodePayjoinUri } from "./payjoin-uri.js";
+import { classifyBitcoinUriText } from "./text-qr-payload.js";
 import { secp256k1Ready } from "./secp256k1.js";
 import { publicFieldHtml } from "./public-data.js";
 import { hodlEscapeHtmlText } from "./i18n-sanitize.js";
@@ -195,6 +196,10 @@ export function mountPayjoinUri(host, { translate = (s) => s, now = () => Math.f
       return;
     }
     result.setAttribute("data-state", "error");
+    if (outcome.type === "private-key") {
+      addNote("private-key", say("This holds a private key or seed. This field takes public Payjoin requests only. The field was cleared."), true);
+      return;
+    }
     const reason = outcome.type === "none"
       ? say("this URI has no Payjoin (pj) part.")
       : outcome.reason;
@@ -202,7 +207,14 @@ export function mountPayjoinUri(host, { translate = (s) => s, now = () => Math.f
   };
 
   async function decode() {
+    const classification = classifyBitcoinUriText(field.value);
     const ticket = ++epoch;
+    if (classification.status === "private-key") {
+      field.value = "";
+      outcome = { type: "private-key" };
+      renderOutcome();
+      return;
+    }
     outcome = null;
     renderOutcome();
     try {

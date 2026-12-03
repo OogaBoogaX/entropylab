@@ -50,9 +50,17 @@ const isCompactSeedQr = (text) => {
 
 const hasScannedSecret = (text) => watchOnlyTextHasPrivateKey(text) || isSeedPhrase(text) || isStandardSeedQr(text) || isCompactSeedQr(text);
 
+const hasUriPieceSecret = (piece) => {
+  const percentSpaced = piece.replace(/%(?![0-9A-Fa-f]{2})/g, " ");
+  return hasScannedSecret(piece)
+    || hasScannedSecret(piece.replace(/\+/g, " "))
+    || hasScannedSecret(percentSpaced)
+    || hasScannedSecret(percentSpaced.replace(/\+/g, " "));
+};
+
 const screenUriPieces = (text, depth = 0) => {
-  for (const piece of text.split(/[?&=#]/)) {
-    if (hasScannedSecret(piece) || hasScannedSecret(piece.replace(/\+/g, " "))) return refuse("private-key");
+  for (const piece of text.split(/[?&=#/]/)) {
+    if (hasUriPieceSecret(piece)) return refuse("private-key");
     let decoded = piece;
     if (piece.includes("%")) {
       if (depth === 0) {
@@ -70,7 +78,7 @@ const screenUriPieces = (text, depth = 0) => {
       }
       if (decoded !== piece && depth >= 4) return refuse("wrong-kind");
     }
-    if (hasScannedSecret(decoded) || hasScannedSecret(decoded.replace(/\+/g, " "))) return refuse("private-key");
+    if (hasUriPieceSecret(decoded)) return refuse("private-key");
     if (decoded !== piece) {
       const nested = screenUriPieces(decoded, depth + 1);
       if (nested) return nested;
