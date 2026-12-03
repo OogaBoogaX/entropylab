@@ -25705,9 +25705,9 @@ async function hodlBoot() {
       t: hodlTText, availableTools: ["calc", "msig", "psbt", "bip85", "sp", "vanity"],
       onOpenTool: (tool, lesson) => {
         hodlShowWorkspace(tool);
-        if (tool === "psbt") hodlShowPsbtTool({ inspect: "inspector", edit: "editor", nonce: "nonce" }[lesson] || "inspector", true);
+        if (tool === "psbt") hodlShowPsbtTool({ inspect: "inspector", edit: "editor", nonce: "nonce", pjcheck: "pjcheck" }[lesson] || "inspector", true);
         else if (tool === "sp") hodlShowPrivacyTool(lesson === "bip47" ? "bip47" : "sp", true);
-        else if (tool === "bip85" && document.getElementById("seedtools-tool-tabs")) hodlShowSeedTool(lesson === "seedxor" ? "seedxor" : "bip85", true);
+        else if (tool === "bip85" && document.getElementById("seedtools-tool-tabs")) hodlShowSeedTool({ seedxor: "seedxor", codex32: "codex32" }[lesson] || "bip85", true);
         else document.querySelector(`#workspace-tabs [data-workspace="${tool}"]`)?.focus();
       },
     });
