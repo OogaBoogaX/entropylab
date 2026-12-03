@@ -123,6 +123,22 @@ const proposalBytes = psbt(
 
 const original = () => psbtInspectDoc(originalBytes);
 const proposal = () => psbtInspectDoc(proposalBytes);
+
+// Rules unrelated to receiver amount claims use a clean Taproot fixture:
+// BIP-341 signatures commit to every input amount.
+const taprootOriginalBytes = psbt(
+  tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+  [[witnessUtxo(100_000, p2trSpk(SENDER_SPK)), finalWitness()]],
+  [[], []],
+);
+const taprootProposalBytes = psbt(
+  tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))]),
+  [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
+  [[], []],
+);
+const taprootOriginal = () => psbtInspectDoc(taprootOriginalBytes);
+const taprootProposal = () => psbtInspectDoc(taprootProposalBytes);
+
 const options = (extra = {}) => ({
   paymentScript: hex(spk(PAYMENT)),
   feeOutputIndex: 1,
@@ -133,7 +149,7 @@ const options = (extra = {}) => ({
 // --- Accepted ---------------------------------------------------------------
 
 test("the clean BIP-78 proposal is accepted", () => {
-  const result = checkPayjoinProposal(original(), proposal(), options());
+  const result = checkPayjoinProposal(taprootOriginal(), taprootProposal(), options());
   assert.equal(result.status, "ok");
   assert.deepEqual(result.problems, []);
   assert.deepEqual(result.unchecked, []);
@@ -144,7 +160,7 @@ test("the clean BIP-78 proposal is accepted", () => {
 });
 
 test("a non-witness UTXO supplies the sender amount", () => {
-  const prev = prevTx(100_000, spk(SENDER_SPK));
+  const prev = prevTx(100_000, p2trSpk(SENDER_SPK));
   const orig = psbtInspectDoc(psbt(
     tx([txinRaw(prev.txid, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
     [[pair(Uint8Array.of(0x00), prev.bytes), finalWitness()]],
@@ -152,13 +168,132 @@ test("a non-witness UTXO supplies the sender amount", () => {
   ));
   const prop = psbtInspectDoc(psbt(
     tx([txinRaw(prev.txid, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))]),
-    [[], [witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
     [[], []],
   ));
   const result = checkPayjoinProposal(orig, prop, options());
   assert.equal(result.status, "ok");
   assert.equal(result.senderSpendBefore, "60000");
   assert.equal(result.senderSpendAfter, "61000");
+});
+
+// --- Receiver amount claims (round 8) ---------------------------------------
+
+test("fee rules passing on a witness-only receiver claim are unchecked", () => {
+  // Original fee: 100000 - 50000 - 40000 = 10000.
+  // Claimed proposal fee: 100000 + 100000 - 80000 - 39000 = 81000.
+  // The 1000 contribution is below the 71000 fee increase, and the claimed
+  // fee rate is 81000 / 157 > 1 sat/vB.
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))]),
+    [[], [witnessUtxo(100_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const result = checkPayjoinProposal(original(), prop, options({ minFeeRate: 1 }));
+  assert.equal(result.status, "incomplete");
+  assert.deepEqual(result.problems, []);
+  const expected = ["below_min_fee_rate", "contribution_not_fee", "fee_decreased"];
+  assert.deepEqual([...result.unchecked].sort(), expected);
+  assert.deepEqual([...result.claimedRules].sort(), expected);
+});
+
+test("without a minimum rate or contribution only fee_decreased rests on the claim", () => {
+  // The proposal fee on the claim is 200000 - 120000 = 80000, above the
+  // original fee of 10000. The change output is unchanged, so there is no
+  // contribution and no minimum-rate option.
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[], [witnessUtxo(100_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const result = checkPayjoinProposal(original(), prop, {
+    paymentScript: hex(spk(PAYMENT)),
+    maxAdditionalFeeContribution: 1000,
+  });
+  assert.equal(result.status, "incomplete");
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.unchecked, ["fee_decreased"]);
+  assert.deepEqual(result.claimedRules, ["fee_decreased"]);
+});
+
+test("a P2SH-P2WPKH sender does not prove the receiver's witness-only amount", () => {
+  const orig = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[witnessUtxo(100_000, p2shSpk(SENDER_SPK)), finalScriptSig(p2shP2wpkhScriptSig(SENDER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[], [witnessUtxo(30_000, p2shSpk(RECEIVER_SPK)), finalScriptSig(p2shP2wpkhScriptSig(RECEIVER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const result = checkPayjoinProposal(orig, prop, {
+    paymentScript: hex(spk(PAYMENT)),
+    maxAdditionalFeeContribution: 1000,
+  });
+  // Both fees are 10000 on the receiver's claim, so fee_decreased passes but
+  // has not been checked.
+  assert.equal(result.status, "incomplete");
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.unchecked, ["fee_decreased"]);
+  assert.deepEqual(result.claimedRules, ["fee_decreased"]);
+});
+
+test("a matching previous transaction proves the receiver amount", () => {
+  const prev = prevTx(30_000, spk(RECEIVER_SPK));
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txinRaw(prev.txid, 0)], [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))]),
+    [[], [pair(Uint8Array.of(0x00), prev.bytes), witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const result = checkPayjoinProposal(original(), prop, options());
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.unchecked, []);
+  assert.deepEqual(result.claimedRules, []);
+});
+
+test("an all-Taproot sender commits to a witness-only receiver amount", () => {
+  const result = checkPayjoinProposal(taprootOriginal(), taprootProposal(), options());
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.unchecked, []);
+  assert.deepEqual(result.claimedRules, []);
+});
+
+test("a fee decrease on the claimed amount remains a problem", () => {
+  // The claimed proposal fee is 130000 - 121000 = 9000, below the original
+  // fee of 10000, so the claim gate must not hide the failure.
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(41_000, spk(CHANGE))]),
+    [[], [witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const result = checkPayjoinProposal(original(), prop, options());
+  assert.equal(result.status, "problems");
+  assert.ok(result.problems.some((p) => p.code === "fee_decreased"));
+  assert.equal(result.unchecked.includes("fee_decreased"), false);
+  assert.deepEqual(result.claimedRules, []);
+});
+
+test("a previous transaction for another outpoint leaves the amount unproven", () => {
+  const prev = prevTx(30_000, spk(RECEIVER_SPK));
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[], [pair(Uint8Array.of(0x00), prev.bytes), witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const result = checkPayjoinProposal(original(), prop, {
+    paymentScript: hex(spk(PAYMENT)),
+    maxAdditionalFeeContribution: 1000,
+  });
+  const mismatch = result.problems.find((p) => p.code === "utxo_mismatch");
+  assert.ok(mismatch);
+  assert.equal(mismatch.input, 1);
+  assert.equal(mismatch.doc, "proposal");
+  // The witness claim still makes both fees 10000, but it is not proven.
+  assert.deepEqual(result.unchecked, ["fee_decreased"]);
+  assert.deepEqual(result.claimedRules, ["fee_decreased"]);
 });
 
 // --- Rejected ---------------------------------------------------------------
@@ -386,15 +521,15 @@ test("a contribution over the added inputs' fee is refused", () => {
 test("a substituted payment output is refused unless substitution is allowed", () => {
   const prop = psbtInspectDoc(psbt(
     tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(0xff)), txout(39_000, spk(CHANGE))]),
-    [[], [witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
     [[], []],
   ));
-  const refused = checkPayjoinProposal(original(), prop, options());
+  const refused = checkPayjoinProposal(taprootOriginal(), prop, options());
   const problem = refused.problems.find((p) => p.code === "payment_output_substituted");
   assert.ok(problem);
   assert.equal(problem.output, 0);
 
-  const allowed = checkPayjoinProposal(original(), prop, options({ allowOutputSubstitution: true }));
+  const allowed = checkPayjoinProposal(taprootOriginal(), prop, options({ allowOutputSubstitution: true }));
   assert.equal(allowed.status, "ok");
 });
 
@@ -541,7 +676,7 @@ test("a non-ALL sighash on both sides is refused (GLM)", () => {
 });
 
 test("SIGHASH_ALL is accepted on a sender input", () => {
-  const result = withSenderSighash(0x01);
+  const result = withSenderSighash(0x01, p2trSpk(SENDER_SPK), p2trSpk(RECEIVER_SPK));
   assert.equal(result.problems.some((p) => p.code === "sender_sighash_not_all"), false);
   assert.equal(result.status, "ok");
 });
@@ -561,7 +696,7 @@ test("SIGHASH_DEFAULT is accepted on a P2TR sender input (BIP-341)", () => {
 });
 
 test("a sender input with no sighash field is not refused", () => {
-  const result = checkPayjoinProposal(original(), proposal(), options());
+  const result = checkPayjoinProposal(taprootOriginal(), taprootProposal(), options());
   assert.equal(result.problems.some((p) => p.code === "sender_sighash_not_all"), false);
   assert.equal(result.status, "ok");
 });
@@ -657,10 +792,10 @@ test("a fee output split across two outputs is summed (GLM)", () => {
   // The change script C sums to 39000, so the contribution is 1000.
   const prop = psbtInspectDoc(psbt(
     tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(20_000, spk(CHANGE)), txout(19_000, spk(CHANGE))]),
-    [[], [witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
     [[], [], []],
   ));
-  const result = checkPayjoinProposal(original(), prop, options());
+  const result = checkPayjoinProposal(taprootOriginal(), prop, options());
   assert.equal(result.status, "ok");
   assert.deepEqual(result.problems, []);
 });
@@ -762,12 +897,12 @@ test("the minimum fee rate uses the proposal's real size (GLM)", () => {
   // weight = 185*3 + 191 = 746; vsize = ceil(746/4) = 187; +1 sender = 188.
   const prop = psbtInspectDoc(psbt(
     tx([txin(0x11, 0), txin(0x22, 1)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE)), txout(30_000, spk(RECEIVER_SPK))]),
-    [[], [witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()]],
+    [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
     [[], [], []],
   ));
-  const below = checkPayjoinProposal(original(), prop, { paymentScript: hex(spk(PAYMENT)), minFeeRate: 54 });
+  const below = checkPayjoinProposal(taprootOriginal(), prop, { paymentScript: hex(spk(PAYMENT)), minFeeRate: 54 });
   assert.ok(below.problems.some((p) => p.code === "below_min_fee_rate"));
-  const ok = checkPayjoinProposal(original(), prop, { paymentScript: hex(spk(PAYMENT)), minFeeRate: 53 });
+  const ok = checkPayjoinProposal(taprootOriginal(), prop, { paymentScript: hex(spk(PAYMENT)), minFeeRate: 53 });
   assert.equal(ok.problems.some((p) => p.code === "below_min_fee_rate"), false);
   assert.equal(ok.status, "ok");
 });
@@ -941,19 +1076,19 @@ test("a duplicate key in the proposal's global map is refused (GLM, r6)", () => 
 });
 
 test("a clean proposal has no duplicate keys", () => {
-  const result = checkPayjoinProposal(original(), proposal(), options());
+  const result = checkPayjoinProposal(taprootOriginal(), taprootProposal(), options());
   assert.equal(result.problems.some((p) => p.code === "duplicate_key"), false);
   assert.equal(result.status, "ok");
 });
 
 test("a P2PKH sender gets a two-vbyte re-sign allowance (K3.1)", () => {
   // Both proposals are 156 vB before the allowance:
-  //   P2PKH:  base = 4 + 1 + 2*(32+4+1+1+4) + 1 + 2*31 + 4 = 156, no witness.
-  //   P2WPKH: base = 4 + 1 + 2*(32+4+1+0+4) + 1 + 2*31 + 4 = 154,
-  //           witness = 2 + 2 + 2 = 6, weight = 154*3 + 160 = 622,
-  //           vsize = ceil(622/4) = 156.
+  //   P2PKH: base = 4 + 1 + 2*(32+4+1+1+4) + 1 + 2*31 + 4 = 156, no witness.
+  //   P2TR:  base = 4 + 1 + 2*(32+4+1+0+4) + 1 + 2*31 + 4 = 154,
+  //          witness = 2 + 2 + 2 = 6, weight = 154*3 + 160 = 622,
+  //          vsize = ceil(622/4) = 156.
   // A re-signed P2PKH signature can grow two bytes in the scriptSig, so the
-  // P2PKH estimate is 158 and 11000/158 < 70; the P2WPKH estimate is 157 and
+  // P2PKH estimate is 158 and 11000/158 < 70; the P2TR estimate is 157 and
   // 11000/157 >= 70.
   const p2pkh = (byte) => Uint8Array.of(0x76, 0xa9, 0x14, ...Array(20).fill(byte), 0x88, 0xac);
   const build = (senderSpk, senderFinal, receiverSpk, receiverFinal) => {
@@ -979,9 +1114,9 @@ test("a P2PKH sender gets a two-vbyte re-sign allowance (K3.1)", () => {
   const problem = legacy.problems.find((p) => p.code === "below_min_fee_rate");
   assert.ok(problem, "the two-vbyte allowance puts the P2PKH proposal below 70 sat/vB");
 
-  const segwit = build(spk(SENDER_SPK), finalWitness(), spk(RECEIVER_SPK), finalWitness());
-  assert.equal(segwit.problems.some((p) => p.code === "below_min_fee_rate"), false);
-  assert.equal(segwit.status, "ok");
+  const taproot = build(p2trSpk(SENDER_SPK), finalWitness(), p2trSpk(RECEIVER_SPK), finalWitness());
+  assert.equal(taproot.problems.some((p) => p.code === "below_min_fee_rate"), false);
+  assert.equal(taproot.status, "ok");
 });
 
 test("a non-witness UTXO for another txid is refused (K3)", () => {
@@ -998,6 +1133,181 @@ test("a non-witness UTXO for another txid is refused (K3)", () => {
   assert.equal(problem.input, 1);
   assert.equal(problem.doc, "proposal");
   assert.notEqual(result.status, "ok");
+});
+
+// --- Round 10 fixes (#1596) -------------------------------------------------
+
+const ecdsaSignature71 = () =>
+  Uint8Array.of(
+    0x30, 0x44,
+    0x02, 0x20, ...Array(32).fill(0x01),
+    0x02, 0x20, ...Array(32).fill(0x02),
+    0x01,
+  );
+
+test("a legacy P2SH 2-of-2 sender gets a four-vbyte re-sign allowance", () => {
+  const signature = ecdsaSignature71();
+  const redeemScript = Uint8Array.of(
+    0x52, 0x21, ...Array(33).fill(0x02),
+    0x21, ...Array(33).fill(0x03),
+    0x52, 0xae,
+  );
+  // OP_0, two signature pushes and the redeem-script push: 217 bytes.
+  const scriptSig = Uint8Array.of(
+    0x00,
+    0x47, ...signature,
+    0x47, ...signature,
+    0x47, ...redeemScript,
+  );
+  const prev = prevTx(30_000, p2shSpk(RECEIVER_SPK));
+  const orig = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[witnessUtxo(95_900, p2shSpk(SENDER_SPK)), finalScriptSig(scriptSig)]],
+    [[], []],
+  ));
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txinRaw(prev.txid, 0)], [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[], [pair(Uint8Array.of(0x00), prev.bytes), finalScriptSig(scriptSig)]],
+    [[], []],
+  ));
+  // Proposal base = 4 + 1 + 2*(32+4+1+217+4) + 1 + 2*31 + 4 = 588 vB.
+  // Both fees are 5900 sats. The old two-byte allowance gives 590 vB and
+  // exactly 10 sat/vB. Each 71-byte signature can grow by two bytes, so the
+  // exact allowance is 4 vB (217 + 4 keeps a one-byte prefix): 592 vB and
+  // 5900 / 592 < 10.
+  const result = checkPayjoinProposal(orig, prop, {
+    paymentScript: hex(spk(PAYMENT)),
+    maxAdditionalFeeContribution: 1000,
+    minFeeRate: 10,
+  });
+  assert.deepEqual(result.problems, [{ code: "below_min_fee_rate" }]);
+});
+
+test("a P2SH 2-of-3 sender also allows for scriptSig-prefix growth", () => {
+  const signature = ecdsaSignature71();
+  const redeemScript = Uint8Array.of(
+    0x52, 0x21, ...Array(33).fill(0x02),
+    0x21, ...Array(33).fill(0x03),
+    0x21, ...Array(33).fill(0x04),
+    0x52, 0xae,
+  );
+  // OP_0, two signature pushes and OP_PUSHDATA1 with the 105-byte redeem
+  // script: 1 + 2*72 + 2 + 105 = 252 bytes.
+  const scriptSig = Uint8Array.of(
+    0x00,
+    0x47, ...signature,
+    0x47, ...signature,
+    0x4c, 0x69, ...redeemScript,
+  );
+  const prev = prevTx(30_000, p2shSpk(RECEIVER_SPK));
+  const orig = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[witnessUtxo(96_630, p2shSpk(SENDER_SPK)), finalScriptSig(scriptSig)]],
+    [[], []],
+  ));
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txinRaw(prev.txid, 0)], [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[], [pair(Uint8Array.of(0x00), prev.bytes), finalScriptSig(scriptSig)]],
+    [[], []],
+  ));
+  // Proposal base = 4 + 1 + 2*(32+4+1+252+4) + 1 + 2*31 + 4 = 658 vB.
+  // Original fee: 96630 - 50000 - 40000 = 6630 sats.
+  // Proposal fee: 96630 + 30000 - 80000 - 40000 = 6630 sats.
+  // Without the prefix term the estimate is 658 + 4 = 662 vB, and
+  // 6630 / 662 = 10.015... passes 10 sat/vB. The signatures grow by 2 + 2
+  // bytes; 252 + 4 also crosses the CompactSize boundary, adding two prefix
+  // bytes. The correct estimate is 658 + 4 + 2 = 664 vB, and
+  // 6630 / 664 = 9.984... fails.
+  const result = checkPayjoinProposal(orig, prop, {
+    paymentScript: hex(spk(PAYMENT)),
+    maxAdditionalFeeContribution: 1000,
+    minFeeRate: 10,
+  });
+  assert.deepEqual(result.problems, [{ code: "below_min_fee_rate" }]);
+
+  // At 9.98 sat/vB the same proposal passes (6630 / 664 = 9.984...).
+  const passing = checkPayjoinProposal(orig, prop, {
+    paymentScript: hex(spk(PAYMENT)),
+    maxAdditionalFeeContribution: 1000,
+    minFeeRate: 9.98,
+  });
+  assert.equal(passing.status, "ok");
+  assert.deepEqual(passing.problems, []);
+});
+
+test("witness re-sign growth is summed before the final rounding", () => {
+  const signature = ecdsaSignature71();
+  const witnessScript = Uint8Array.of(
+    0x53, 0x21, ...Array(33).fill(0x02),
+    0x21, ...Array(33).fill(0x03),
+    0x21, ...Array(33).fill(0x04),
+    0x53, 0xae,
+  );
+  const script = Uint8Array.of(
+    0x00, 0x20, ...createHash("sha256").update(witnessScript).digest(),
+  );
+  // A P2WSH 3-of-3 witness: dummy, three signatures and the witness script.
+  const witness = Uint8Array.of(
+    0x05,
+    0x00,
+    0x47, ...signature,
+    0x47, ...signature,
+    0x47, ...signature,
+    0x69, ...witnessScript,
+  );
+  // The 324-byte PSBT value needs a three-byte CompactSize length.
+  const finalizedWitness = concat([
+    Uint8Array.of(0x01, 0x08, 0xfd, 0x44, 0x01),
+    witness,
+  ]);
+  const prev = prevTx(30_000, script);
+  const orig = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[witnessUtxo(93_180, script), finalizedWitness]],
+    [[], []],
+  ));
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txinRaw(prev.txid, 0)], [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[], [pair(Uint8Array.of(0x00), prev.bytes), finalizedWitness]],
+    [[], []],
+  ));
+  // Each witness is 324 bytes. Proposal base = 154, total = 804 and weight =
+  // 1266, so it is 317 vB. Three signatures grow by 6 witness bytes = 1.5 vB.
+  // The old 0.75-vbyte count fell back to 1 vB: 318 vB and exactly 10 sat/vB.
+  // The exact allowance rounds to 2 vB: 319 vB and 3180 / 319 < 10.
+  const result = checkPayjoinProposal(orig, prop, {
+    paymentScript: hex(spk(PAYMENT)),
+    maxAdditionalFeeContribution: 1000,
+    minFeeRate: 10,
+  });
+  assert.deepEqual(result.problems, [{ code: "below_min_fee_rate" }]);
+});
+
+test("a P2WPKH sender keeps the one-vbyte re-sign allowance", () => {
+  const signature = ecdsaSignature71();
+  const witness = Uint8Array.of(
+    0x02,
+    0x47, ...signature,
+    0x21, ...Array(33).fill(0x03),
+  );
+  const prev = prevTx(30_000, spk(RECEIVER_SPK));
+  const orig = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[witnessUtxo(100_000, spk(SENDER_SPK)), finalWitness(witness)]],
+    [[], []],
+  ));
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txinRaw(prev.txid, 0)], [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))]),
+    [[], [pair(Uint8Array.of(0x00), prev.bytes), finalWitness(witness)]],
+    [[], []],
+  ));
+  // Each witness is 107 bytes. Proposal base = 154, total = 370 and weight =
+  // 832, so it is 208 vB. The 71-byte signature grows by 2 witness bytes,
+  // or 0.5 vB, which remains below the one-vbyte per-input fallback. The
+  // estimate stays 209 vB and the 11000-sat fee passes 52.5 sat/vB.
+  const result = checkPayjoinProposal(orig, prop, options({ minFeeRate: 52.5 }));
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.problems, []);
 });
 
 // --- Source check -----------------------------------------------------------

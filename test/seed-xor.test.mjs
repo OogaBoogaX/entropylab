@@ -137,7 +137,7 @@ test("preview blocks hide every Seed XOR control from release markup", () => {
   assert.equal(preview.includes('aria-controls="seedxor-card"'), true);
   const app = read("src/js/app.js");
   assert.doesNotMatch(app, /\["seedxor", "Seed XOR"/, "Seed XOR is a Seed tools station, not a workspace tab");
-  assert.match(app, /var hodlSeedTools = \[\["bip85", "bip85-card", "bip85-tool-intro", "bip85-manager"\], \["seedxor", "seedxor-card", "seedxor-tool-intro"\]\];/, "the Seed XOR station is the second Seed tools station");
+  assert.match(app, /var hodlSeedTools = \[\["bip85", "bip85-card", "bip85-tool-intro", "bip85-manager"\], \["codex32", "codex32-card", "codex32-tool-intro"\], \["seedxor", "seedxor-card", "seedxor-tool-intro"\]\];/, "the Seed XOR station is the last Seed tools station, after Codex32");
 });
 
 const withSeedXorDocument = (body) => {
