@@ -264,12 +264,14 @@ jobs:
 
   # Required aggregate gates. The deployment cannot start until both pass, so
   # it can never race ahead of a failing unit or browser test.
-  test-ci:
-    name: Test · complete dependency-free suite (${{ matrix.os }})
+  test-ci-shard:
+    name: Test · dependency-free suite, part ${{ matrix.shard }} of 3 (${{ matrix.os }})
     needs: [build, setup]
     strategy:
+      fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.setup.outputs.os-matrix) }}
+        shard: [1, 2, 3]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     defaults:
@@ -293,7 +295,35 @@ jobs:
       - name: Verify the candidate digest
         run: echo "${{ needs.build.outputs.sha256 }}  entropylab.html" | sha256sum -c -
       - name: Run complete CI test suite
-        run: npm run test:ci
+        run: |
+          node scripts/ci-shard.mjs --check 3
+          node --test $(node scripts/ci-shard.mjs ${{ matrix.shard }} 3)
+
+  test-ci:
+    name: Test · complete dependency-free suite (${{ matrix.os }})
+    needs: [test-ci-shard, setup]
+    if: ${{ !cancelled() }}
+    strategy:
+      matrix:
+        os: ${{ fromJSON(needs.setup.outputs.os-matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Run complete CI test suite
+        run: node scripts/ci-shard.mjs --check 3
+      - name: Require all three shards to pass
+        env:
+          SHARD_RESULT: ${{ needs.test-ci-shard.result }}
+        run: node -e "process.exit(process.env.SHARD_RESULT === 'success' ? 0 : 1)"
 
   test-browser:
     name: Test · Firefox integration suite (${{ matrix.os }})

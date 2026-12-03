@@ -19,6 +19,12 @@ const read = (path) => readFileSync(join(root, path), "utf8");
 
 const pkg = JSON.parse(read("package.json"));
 const workflow = read(".github/workflows/ci-cd.yml");
+const testCiShardStep = [
+  "      - name: Require all three shards to pass",
+  "        env:",
+  "          SHARD_RESULT: ${{ needs.test-ci-shard.result }}",
+  '        run: node -e "process.exit(process.env.SHARD_RESULT === \'success\' ? 0 : 1)"',
+].join("\n");
 
 // Suites that launch a real browser have their own CI job and script: the
 // test-browser job prepares the runner for headless Chromium (sandbox opt-out,
@@ -56,8 +62,48 @@ function ciCoverageProblems(testCiScript, testBrowserScript, workflowText, files
     else if (!/npm run test:browser/.test(job)) problems.push("the test-browser CI job does not run the browser suites");
   }
   const gate = workflowText.match(/^  test-ci:\n(?:.|\n)*?(?=^  [a-z-]+:|\Z)/m)?.[0] ?? "";
+  const shardGate = workflowText.match(/^  test-ci-shard:\n(?:.|\n)*?(?=^  [a-z-]+:|\Z)/m)?.[0] ?? "";
   if (!gate) problems.push("the test-ci CI job is missing");
-  else if (!/npm run test:ci/.test(gate)) problems.push("the test-ci CI job does not run npm run test:ci");
+  else if (!/npm run test:ci/.test(gate)) {
+    if (!/node scripts\/ci-shard\.mjs --check 3/.test(gate)) problems.push("the test-ci CI job does not run the shard completeness check");
+    if (!shardGate) problems.push("the test-ci-shard CI job is missing");
+    else {
+      const shardMatrix = shardGate.match(/^        shard: \[([^\]]*)\]$/m)?.[1];
+      const shards = shardMatrix ? shardMatrix.split(",").map((shard) => shard.trim()) : [];
+      if (shards.join(", ") !== "1, 2, 3") problems.push("the test-ci-shard CI job matrix must be exactly shard: [1, 2, 3]");
+      const shardCount = String(shards.length);
+      const checkCount = shardGate.match(/node scripts\/ci-shard\.mjs --check (\d+)/)?.[1];
+      const runCount = shardGate.match(/node --test \$\(node scripts\/ci-shard\.mjs \$\{\{ matrix\.shard \}\} (\d+)\)/)?.[1];
+      if (checkCount !== shardCount) problems.push("the test-ci-shard CI job does not check the shard split with its matrix size");
+      if (runCount !== shardCount) {
+        problems.push("the test-ci-shard CI job does not run the test:ci files through ci-shard.mjs with its matrix size");
+      }
+      if (!shardGate.includes("      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false")) {
+        problems.push("the test-ci-shard CI job must use the SHA-pinned checkout without persisted credentials");
+      }
+      if (!/^        run: npm ci --ignore-scripts --no-audit --no-fund$/m.test(shardGate)) {
+        problems.push("the test-ci-shard CI job must install locked dependencies with npm ci");
+      }
+      if (
+        !/^        uses: actions\/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8\.0\.2$/m.test(shardGate) ||
+        !/^          name: entropylab-candidate$/m.test(shardGate)
+      ) {
+        problems.push("the test-ci-shard CI job must download the tested entropylab-candidate artifact");
+      }
+      if (!shardGate.includes('run: echo "${{ needs.build.outputs.sha256 }}  entropylab.html" | sha256sum -c -')) {
+        problems.push("the test-ci-shard CI job must verify the candidate digest");
+      }
+      if (!/^    timeout-minutes: 10$/m.test(shardGate)) problems.push("the test-ci-shard CI job must have a 10-minute timeout");
+    }
+  }
+  if (gate) {
+    if (!/^    if: \$\{\{ !cancelled\(\) \}\}$/m.test(gate)) {
+      problems.push("the test-ci CI job must use if: ${{ !cancelled() }}");
+    }
+    if (!gate.includes(testCiShardStep)) {
+      problems.push("the test-ci CI job must fail unless needs.test-ci-shard.result is 'success'");
+    }
+  }
   return problems;
 }
 
@@ -68,6 +114,43 @@ const filesOnDisk = execFileSync("git", ["ls-files", "test/*.test.mjs"], { cwd: 
   .split("\n")
   .filter(Boolean)
   .sort();
+
+// A needs.<id>. reference is valid only in a job that directly needs id.
+// Otherwise Actions evaluates the missing output as an empty string.
+function needsReferenceProblems(workflowText) {
+  const problems = [];
+  const jobStarts = [...workflowText.matchAll(/^  ([\w-]+):$/gm)];
+  for (const [index, start] of jobStarts.entries()) {
+    const id = start[1];
+    const job = workflowText.slice(start.index, jobStarts[index + 1]?.index ?? workflowText.length);
+    const needs = new Set(
+      (job.match(/^    needs: \[([^\]]*)\]$/m)?.[1] ?? "")
+        .split(",")
+        .map((need) => need.trim())
+        .filter(Boolean),
+    );
+    for (const reference of job.matchAll(/\bneeds\.([\w-]+)\./g)) {
+      if (!needs.has(reference[1])) problems.push(`${id} references needs.${reference[1]} but does not list it in needs`);
+    }
+  }
+  return problems;
+}
+
+test("every needs reference names a job in that job's own needs", () => {
+  assert.deepEqual(needsReferenceProblems(workflow), []);
+});
+
+test("the needs graph guard detects an undeclared job reference", () => {
+  const doctored = workflow.replace(
+    "        run: npm run test:network",
+    '        run: echo "${{ needs.build.outputs.sha256 }}" && npm run test:network',
+  );
+  assert.notEqual(doctored, workflow, "fixture: the test-network job must be doctored");
+  assert.ok(
+    needsReferenceProblems(doctored).some((problem) => problem.includes("test-network") && problem.includes("needs.build")),
+    "a needs.build reference without build in the job's needs must be detected",
+  );
+});
 
 test("every test suite is wired into CI", () => {
   assert.ok(filesOnDisk.length > 30, `expected the test suite barrage, found ${filesOnDisk.length} suites`);
@@ -118,10 +201,25 @@ test("the CI completeness guard detects its own failure modes", () => {
     ciCoverageProblems(script, browserScript, noBrowser, filesOnDisk).some((problem) => problem.includes("test-browser")),
     "a test-browser job that stops running the browser suites must be detected",
   );
-  const noGate = workflow.replace("npm run test:ci", "npm run test:network");
-  assert.notEqual(noGate, workflow, "fixture: the test-ci job must run test:ci");
+  const noGate = workflow.replace("node --test $(node scripts/ci-shard.mjs ${{ matrix.shard }} 3)", "npm run test:network");
+  assert.notEqual(noGate, workflow, "fixture: the shard job must run the sharded test:ci files");
   assert.ok(
     ciCoverageProblems(script, pkg.scripts["test:browser"], noGate, filesOnDisk).some((problem) => problem.includes("test-ci")),
-    "a test-ci job that stops running test:ci must be detected",
+    "a shard job that stops running the test:ci files must be detected",
+  );
+  const noShardRequirement = workflow.replace(`${testCiShardStep}\n`, "");
+  assert.notEqual(noShardRequirement, workflow, "fixture: the test-ci aggregator must require shard success");
+  assert.ok(
+    ciCoverageProblems(script, browserScript, noShardRequirement, filesOnDisk).some((problem) => problem.includes("needs.test-ci-shard.result")),
+    "deleting the shard-success requirement must be detected",
+  );
+  const wrongShardResult = workflow.replace(
+    "process.env.SHARD_RESULT === 'success'",
+    "process.env.SHARD_RESULT === 'failure'",
+  );
+  assert.notEqual(wrongShardResult, workflow, "fixture: the shard result comparison must be doctored");
+  assert.ok(
+    ciCoverageProblems(script, browserScript, wrongShardResult, filesOnDisk).some((problem) => problem.includes("needs.test-ci-shard.result")),
+    "accepting a shard result other than success must be detected",
   );
 });

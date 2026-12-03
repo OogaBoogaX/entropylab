@@ -270,7 +270,7 @@ const downloaders = (artifact) => {
 test("only the preview job reads the preview build, and every candidate consumer still reads the candidate", () => {
   // Named one by one: the consumers the WASM-flow guard in validate.test.mjs
   // already requires to download the tested candidate.
-  for (const name of ["artifact", "attest", "test-browser", "test-browser-check", "test-ci", "test-invariants", "timestamp", "verify"]) {
+  for (const name of ["artifact", "attest", "test-browser", "test-browser-check", "test-ci-shard", "test-invariants", "timestamp", "verify"]) {
     assert.ok(downloaders("entropylab-candidate").includes(name), `${name} still downloads the tested candidate`);
   }
   assert.deepEqual(downloaders("entropylab-preview"), ["preview"], "only the preview job downloads the preview build");
