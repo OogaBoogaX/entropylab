@@ -3001,5 +3001,8 @@
   "Complete checksum takes one header and payload, without a checksum. Choose its expected seed size below; the input length cannot establish whether a checksum is missing. Recover secret and Derive share take exactly the threshold number of valid MS1 strings. Other prefixes are rejected. Only 16-, 32-, and 64-byte seeds (128, 256, and 512 bits) are supported. A complete supported string with a failed checksum is rejected; characters are never substituted to repair it.": "9a4a7fb07ba579e75ad79f879e747f528d4f1f96b0bf7bc73cffb9847dcc7325",
   "Works with BIP-93 Codex32 strings that start with MS1. Every result is calculated from what you type. This tool uses no randomness and cannot split a new seed.": "4d048cb31a8dc967312e54ad84b245993058d1d966d2c9cef2000fc8a52e0be9",
   "MuSig2 key check": "b861518ec430c962898a66571ee4e6e11eb68c0b2bc44539fe90eed46428f31a",
-  "Check that a list of public keys combines to one MuSig2 key, and that the key leads to a Taproot address. Public keys only: never paste a private key or seed here.": "acf3400b7bf7118e1d78d0756f8352b5dace2aa5af6dd92572f24961b9152efa"
+  "Check that a list of public keys combines to one MuSig2 key, and that the key leads to a Taproot address. Public keys only: never paste a private key or seed here.": "acf3400b7bf7118e1d78d0756f8352b5dace2aa5af6dd92572f24961b9152efa",
+  "Check a Payjoin proposal": "37606969efae41a66146657f1c77362cdbe84f03d3af9d5a26ad0955140397c8",
+  "Compare the PSBT you sent with the proposal the receiver returned, before you sign. The checks follow the BIP-78 sender rules. This does not sign or send anything.": "3f1c042eb98298629e868e9eca2c491ac89132132e71161c847f9556ea1e774a",
+  "Payjoin check": "21ed48f668f39247119c20339ada2f59e15287c893111a41bd28203df61a12ad"
 }
