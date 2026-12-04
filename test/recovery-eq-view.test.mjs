@@ -364,6 +364,9 @@ test("a refused record does not turn a bounded scan miss into Mismatch", () => {
   const note = findByData(result, "data-recovery-eq-verdict", "not-found");
   assert.ok(note);
   assert.equal(findByData(result, "data-recovery-eq-verdict", "inconsistent"), null);
+  const support = stepItem(panel, "Support");
+  assert.ok(support);
+  assert.equal(support.getAttribute("data-recovery-eq-step-state"), "not-checked");
 });
 
 test("a refused record does not hide a guessed-path account miss", () => {
@@ -944,6 +947,98 @@ test("badInput on the index never falls back to a comparison at index 0", () => 
   assert.equal(scopeLine(panel, "receive-index"), null);
 });
 
+test("concealment preserves a half-typed index until the index is edited", () => {
+  const panel = mountPanel();
+  fill(panel, consistentRecords());
+  const index = panel.byId("recovery-eq-index");
+  let badInput = true;
+  index.value = "";
+  Object.defineProperty(index, "validity", {
+    configurable: true,
+    get: () => ({ badInput }),
+  });
+  const result = panel.byId("recovery-eq-result");
+
+  compare(panel);
+  assert.equal(result.getAttribute("data-state"), "insufficient");
+
+  panel.view.conceal();
+  assert.equal(panel.byId("recovery-eq-concealed").hidden, false);
+  panel.byId("recovery-eq-unconceal").onclick();
+  // Assigning the held empty value ends the input's own badInput state.
+  badInput = false;
+  compare(panel);
+
+  assert.equal(result.getAttribute("data-state"), "insufficient");
+  assert.ok(findByData(result, "data-recovery-eq-verdict", "insufficient"));
+  assert.equal(findByData(result, "data-recovery-eq-verdict", "consistent"), null);
+
+  index.value = "0";
+  index.oninput();
+  compare(panel);
+  assert.equal(result.getAttribute("data-state"), "consistent");
+});
+
+test("the Clear button drops a remembered half-typed index", () => {
+  const panel = mountPanel();
+  const index = panel.byId("recovery-eq-index");
+  let badInput = true;
+  index.value = "";
+  Object.defineProperty(index, "validity", {
+    configurable: true,
+    get: () => ({ badInput }),
+  });
+
+  panel.view.conceal();
+  assert.equal(panel.byId("recovery-eq-concealed").hidden, false);
+  panel.byId("recovery-eq-unconceal").onclick();
+  // Restoring the held empty value ends the input's own badInput state.
+  badInput = false;
+  panel.byId("recovery-eq-clear").onclick();
+
+  fill(panel, consistentRecords());
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "consistent");
+  assert.ok(findByData(result, "data-recovery-eq-verdict", "consistent"));
+});
+
+test("destroy() and a fresh mount on the same host drop a half-typed index", () => {
+  const panel = mountPanel();
+  const index = panel.byId("recovery-eq-index");
+  let badInput = true;
+  index.value = "";
+  Object.defineProperty(index, "validity", {
+    configurable: true,
+    get: () => ({ badInput }),
+  });
+
+  panel.view.conceal();
+  assert.equal(panel.byId("recovery-eq-concealed").hidden, false);
+  panel.byId("recovery-eq-unconceal").onclick();
+  // Restoring the held empty value ends the input's own badInput state.
+  badInput = false;
+  panel.view.destroy();
+
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: panel.doc });
+  try {
+    panel.view = mountRecoveryEq(panel.host);
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "document", saved);
+    else delete globalThis.document;
+  }
+
+  assert.equal(panel.byId("recovery-eq-index").value, "0");
+  fill(panel, consistentRecords());
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "consistent");
+  assert.ok(findByData(result, "data-recovery-eq-verdict", "consistent"));
+});
+
 test("an empty index without badInput still compares at index 0", () => {
   const panel = mountPanel();
   fill(panel, consistentRecords());
@@ -1100,6 +1195,28 @@ test("conceal() removes an unrecognised decorated key shape from every field val
   assert.equal(panel.byId("recovery-eq-phrase").value, BIP84_MNEMONIC);
   assert.equal(panel.byId("recovery-eq-extended").value, decorated);
   assert.equal(panel.byId("recovery-eq-address").value, BIP84_ADDR0);
+});
+
+test("conceal() ignores the default index but holds an explicitly typed index", () => {
+  const panel = mountPanel();
+  const index = panel.byId("recovery-eq-index");
+  const concealed = panel.byId("recovery-eq-concealed");
+  const publicRecords = panel.byId("recovery-eq-public-records");
+
+  panel.view.conceal();
+  assert.equal(concealed.hidden, true);
+  assert.equal(publicRecords.hidden, false);
+  assert.equal(index.value, "0");
+
+  index.value = "5";
+  panel.view.conceal();
+  assert.equal(concealed.hidden, false);
+  assert.equal(publicRecords.hidden, true);
+  assert.equal(index.value, "");
+
+  panel.byId("recovery-eq-unconceal").onclick();
+  assert.equal(index.value, "5");
+  assert.equal(publicRecords.hidden, false);
 });
 
 test("conceal() with all six fields empty is a no-op", () => {

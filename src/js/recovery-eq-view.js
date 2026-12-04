@@ -180,6 +180,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
   let outcome = null;
   let concealed = false;
   let heldSecrets = null;
+  let indexBadInput = false;
   let destroyed = false;
 
   const layoutConcealment = () => {
@@ -289,11 +290,13 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       for (const step of outcome.steps) {
         const label = stepLabel(step.name);
         const changeStep = label !== step.name;
-        const template = step.ok === true ? "{step}: Match"
-          : step.ok === false ? "{step}: Mismatch" : "{step}: Not checked";
+        const stepState = step.name === "Support" && step.ok === false ? "not-checked"
+          : step.ok === true ? "match" : step.ok === false ? "mismatch" : "not-checked";
+        const template = stepState === "match" ? "{step}: Match"
+          : stepState === "mismatch" ? "{step}: Mismatch" : "{step}: Not checked";
         const props = {
           "data-recovery-eq-step": step.name,
-          "data-recovery-eq-step-state": step.ok === true ? "match" : step.ok === false ? "mismatch" : "not-checked",
+          "data-recovery-eq-step-state": stepState,
         };
         if (changeStep) props["data-recovery-eq-branch"] = "change";
         appendText(list, "li", say(template, { step: say(label) }), props);
@@ -422,9 +425,10 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     if (descriptorValue) artifacts.descriptor = descriptorValue;
     if (addressValue) artifacts.address = addressValue;
     const indexText = value(fields.index).trim();
-    // A half-typed number reports badInput with an empty value; NaN follows
-    // the same rejected-index path as "1.5" instead of defaulting to zero.
-    const receiveIndex = fields.index.validity?.badInput ? NaN
+    // A half-typed number reports badInput with an empty value; concealment
+    // remembers that state. NaN follows the same rejected-index path as
+    // "1.5" instead of defaulting to zero.
+    const receiveIndex = (indexBadInput || fields.index.validity?.badInput) ? NaN
       : indexText === "" ? 0 : Number(indexText);
 
     let compared = null;
@@ -476,9 +480,12 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const privateFields = privateMaterialFields();
     if (privateFields.length) refusePrivate(privateFields);
     if (concealed) return;
+    if (fields.index.validity?.badInput) indexBadInput = true;
     const values = {};
     for (const [name, field] of Object.entries(fields)) values[name] = String(field.value ?? "");
-    if (Object.values(values).every((value) => value === "")) return;
+    const typed = Object.entries(values).some(([name, value]) => value !== ""
+      && (name !== "index" || value !== "0"));
+    if (!typed && !indexBadInput) return;
     heldSecrets = values;
     for (const field of Object.values(fields)) field.value = "";
     concealed = true;
@@ -496,6 +503,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     if (destroyed) return;
     concealed = false;
     heldSecrets = null;
+    indexBadInput = false;
     for (const field of Object.values(fields)) field.value = "";
     clearResult();
     layoutConcealment();
@@ -512,6 +520,10 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     host.replaceChildren();
   };
   for (const field of Object.values(fields)) field.oninput = clearResult;
+  fields.index.oninput = () => {
+    indexBadInput = false;
+    clearResult();
+  };
   compareButton.onclick = runCompare;
   clearButton.onclick = clear;
   unconcealButton.onclick = unconceal;
