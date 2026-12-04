@@ -1,5 +1,102 @@
 // Accept only the explicit test:ci list, positive shard coordinates and finite timings; refuse malformed input or incomplete or duplicate coverage.
 import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync as readRanDirectory, readFileSync as readRanFile, writeFileSync as writeRanStderr } from "node:fs";
+import { join as joinRanPath, resolve as resolveRanPath } from "node:path";
+import { fileURLToPath as ranFileURLToPath } from "node:url";
+
+// The audit reads the suite list independently of the shard plan: a freshly
+// computed, complete plan is not evidence that any particular shard ran.
+const ranTestCiFiles = () => {
+  const pkg = JSON.parse(readRanFile(new URL("../package.json", import.meta.url), "utf8"));
+  const args = pkg.scripts["test:ci"].trim().split(/\s+/);
+  if (args[0] !== "node" || args[1] !== "--test") throw new Error("test:ci must start with node --test");
+  return args.slice(2);
+};
+
+export function fileTimeProblems(times) {
+  if (!times || typeof times !== "object" || Array.isArray(times)) {
+    return ["test/ci-file-times.json must contain an object of durations"];
+  }
+  const problems = [];
+  for (const [file, duration] of Object.entries(times)) {
+    if (typeof duration !== "number" || !Number.isFinite(duration) || duration <= 0) {
+      problems.push(`${file} must have a duration that is a finite number > 0`);
+    }
+  }
+  return problems;
+}
+
+export function parseFileTimes(text) {
+  const times = JSON.parse(text);
+  const problems = fileTimeProblems(times);
+  if (problems.length) throw new Error(`invalid test/ci-file-times.json: ${problems.join("; ")}`);
+  return times;
+}
+
+// Refuse bad weights before the planner below loads the same file. In
+// particular, zero weights would leave every greedy assignment in shard 1.
+parseFileTimes(readRanFile(new URL("../test/ci-file-times.json", import.meta.url), "utf8"));
+
+export function verifyRanProblems(count, directory, expectedFiles = ranTestCiFiles()) {
+  if (!Number.isInteger(count) || count < 1) return ["the shard count must be a positive integer"];
+  const problems = [];
+  const names = Array.from({ length: count }, (_, index) => `ci-shard-ran-${index + 1}.txt`);
+  const expectedNames = new Set(names);
+  let entries;
+  try {
+    entries = readRanDirectory(directory);
+  } catch (error) {
+    return [`cannot read shard run directory ${directory}: ${error.message}`];
+  }
+  for (const entry of entries.sort()) {
+    if (!expectedNames.has(entry)) problems.push(`unknown shard file ${entry}`);
+  }
+
+  const expected = new Set(expectedFiles);
+  const seen = new Map();
+  for (const name of names) {
+    let text;
+    try {
+      text = readRanFile(joinRanPath(directory, name), "utf8");
+    } catch {
+      problems.push(`missing shard file ${name}`);
+      continue;
+    }
+    const rawLines = text.split(/\r?\n/);
+    if (rawLines.at(-1) === "") rawLines.pop();
+    const lines = rawLines.filter(Boolean);
+    if (lines.length === 0) {
+      problems.push(`empty shard file ${name}`);
+      continue;
+    }
+    if (lines.length !== rawLines.length) problems.push(`empty line in shard file ${name}`);
+    for (const file of lines) {
+      if (!expected.has(file)) problems.push(`unknown file ${file} in ${name}`);
+      if (seen.has(file)) problems.push(`duplicated file ${file} in ${seen.get(file)} and ${name}`);
+      else seen.set(file, name);
+    }
+  }
+  for (const file of expectedFiles) {
+    if (!seen.has(file)) problems.push(`missing file ${file}`);
+  }
+  return problems;
+}
+
+// Handle the audit before the planner's existing CLI. Other arguments continue
+// through the original shard and --check paths below unchanged.
+const ranInvokedDirectly = process.argv[1] && resolveRanPath(process.argv[1]) === ranFileURLToPath(import.meta.url);
+if (ranInvokedDirectly && process.argv[2] === "--verify-ran") {
+  const args = process.argv.slice(3);
+  const count = Number(args[0]);
+  const problems = args.length === 2 && args[1] && Number.isInteger(count) && count > 0
+    ? verifyRanProblems(count, args[1])
+    : ["usage: node scripts/ci-shard.mjs --verify-ran <count> <dir>"];
+  if (problems.length) {
+    writeRanStderr(2, `shard run-list verification failed:\n${problems.map((problem) => `- ${problem}`).join("\n")}\n`);
+    process.exit(1);
+  }
+  process.exit(0);
+}
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 

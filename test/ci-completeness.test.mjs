@@ -26,6 +26,41 @@ const testCiShardStep = [
   "        run: |",
   '          test "$SHARD_RESULT" = "success"',
 ].join("\n");
+const shardRanPrintf = "          printf '%s\\n' $files > \"ci-shard-ran-${{ matrix.shard }}.txt\"";
+const shardRanUploadStep = [
+  "      - name: Upload the list of tests this shard ran",
+  "        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
+  "        with:",
+  "          name: ci-shard-ran-${{ matrix.os }}-${{ matrix.shard }}",
+  "          path: ci-shard-ran-${{ matrix.shard }}.txt",
+  "          if-no-files-found: error",
+  "          retention-days: 1",
+].join("\n");
+const shardRanDownloadStep = [
+  "      - name: Download the lists of tests the shards ran",
+  "        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2",
+  "        with:",
+  "          pattern: ci-shard-ran-${{ matrix.os }}-*",
+  "          merge-multiple: true",
+  "          path: ci-shard-ran",
+].join("\n");
+const shardRanVerifyStep = [
+  "      - name: Verify every test file actually ran",
+  "        run: node scripts/ci-shard.mjs --verify-ran 3 ci-shard-ran",
+].join("\n");
+
+// Pinned lines must match in full apart from trailing whitespace, and pinned
+// blocks must stay contiguous, so an appended shell fallback cannot satisfy a guard.
+function indexOfWholeLines(text, pinned) {
+  const lines = text.split("\n");
+  const expected = pinned.split("\n").map((line) => line.trimEnd());
+  let offset = 0;
+  for (let start = 0; start + expected.length <= lines.length; start++) {
+    if (expected.every((line, index) => lines[start + index].trimEnd() === line)) return offset;
+    offset += lines[start].length + 1;
+  }
+  return -1;
+}
 
 // Suites that launch a real browser have their own CI job and script: the
 // test-browser-engine job prepares the runner for headless Chromium (sandbox opt-out,
@@ -94,7 +129,7 @@ function ciCoverageProblems(testCiScript, testBrowserScript, workflowText, files
       if (!/^          test -n "\$files"$/m.test(shardGate)) {
         problems.push("the test-ci-shard CI job must refuse an empty shard");
       }
-      if (!shardGate.includes("      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false")) {
+      if (indexOfWholeLines(shardGate, "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false") < 0) {
         problems.push("the test-ci-shard CI job must use the SHA-pinned checkout without persisted credentials");
       }
       if (!/^        run: npm ci --ignore-scripts --no-audit --no-fund$/m.test(shardGate)) {
@@ -106,18 +141,45 @@ function ciCoverageProblems(testCiScript, testBrowserScript, workflowText, files
       ) {
         problems.push("the test-ci-shard CI job must download the tested entropylab-candidate artifact");
       }
-      if (!shardGate.includes('run: echo "${{ needs.build.outputs.sha256 }}  entropylab.html" | sha256sum -c -')) {
+      if (indexOfWholeLines(shardGate, '        run: echo "${{ needs.build.outputs.sha256 }}  entropylab.html" | sha256sum -c -') < 0) {
         problems.push("the test-ci-shard CI job must verify the candidate digest");
+      }
+      if (/^ +(?:exclude|include):/m.test(shardGate)) problems.push("the test-ci-shard CI job may not use exclude: or include:");
+      if (/^ +continue-on-error:/m.test(shardGate)) problems.push("the test-ci-shard CI job may not use continue-on-error");
+      if (/^    if:/m.test(shardGate)) problems.push("the test-ci-shard CI job may not use a job-level if:");
+      if (indexOfWholeLines(shardGate, `          node --test $files\n${shardRanPrintf}`) < 0) {
+        problems.push("the test-ci-shard CI job must record the exact file list after its tests pass");
+      }
+      const ranUpload = shardGate.match(/^      - name: Upload the list of tests this shard ran\n[\s\S]*?(?=^      - |(?![\s\S]))/m)?.[0] ?? "";
+      if (
+        indexOfWholeLines(ranUpload, shardRanUploadStep) < 0 ||
+        indexOfWholeLines(shardGate, `${shardRanPrintf}\n${shardRanUploadStep}`) < 0
+      ) {
+        problems.push("the test-ci-shard CI job must upload its run list with the pinned artifact action and if-no-files-found: error");
+      }
+      if (!ranUpload || /^        if:/m.test(ranUpload)) {
+        problems.push("the shard run-list upload must keep the default success() condition");
       }
       if (!/^    timeout-minutes: 10$/m.test(shardGate)) problems.push("the test-ci-shard CI job must have a 10-minute timeout");
     }
   }
   if (gate) {
+    const ranDownloadAt = indexOfWholeLines(gate, shardRanDownloadStep);
+    const ranVerifyAt = indexOfWholeLines(gate, shardRanVerifyStep);
+    if (ranDownloadAt < 0) {
+      problems.push("the test-ci CI job must use the pinned download for the shard run lists");
+    }
+    if (ranVerifyAt < 0) {
+      problems.push("the test-ci CI job must run --verify-ran 3 ci-shard-ran");
+    }
+    if (ranDownloadAt >= 0 && ranVerifyAt >= 0 && ranDownloadAt > ranVerifyAt) {
+      problems.push("the test-ci CI job must download the shard run lists before verifying them");
+    }
     if (!/^    if: \$\{\{ !cancelled\(\) \}\}$/m.test(gate)) {
       problems.push("the test-ci CI job must use if: ${{ !cancelled() }}");
     }
     if (
-      !gate.includes(testCiShardStep) ||
+      indexOfWholeLines(gate, testCiShardStep) < 0 ||
       !/^          test "\$SHARD_RESULT" = "success"$/m.test(gate)
     ) {
       problems.push("the test-ci CI job must fail unless needs.test-ci-shard.result is 'success'");
@@ -322,6 +384,91 @@ test("the CI completeness guard detects its own failure modes", () => {
   assert.ok(
     ciCoverageProblems(script, browserScript, ignoredShardResult, filesOnDisk).some((problem) => problem.includes("needs.test-ci-shard.result")),
     "appending a shell fallback to the shard-success requirement must be detected",
+  );
+});
+
+test("the shard execution guard detects dropped shards and broken run-list auditing", () => {
+  const script = pkg.scripts["test:ci"];
+  const browserScript = pkg.scripts["test:browser"];
+  assert.deepEqual(
+    ciCoverageProblems(script, browserScript, workflow, filesOnDisk),
+    [],
+    "the mutation baseline must satisfy the shard execution contract",
+  );
+  const expectProblem = (doctored, expected) => {
+    assert.notEqual(doctored, workflow, `fixture: ${expected}`);
+    const problems = ciCoverageProblems(script, browserScript, doctored, filesOnDisk);
+    assert.ok(problems.some((problem) => problem.includes(expected)), `expected ${expected}; got ${problems.join("; ")}`);
+  };
+
+  expectProblem(
+    workflow.replace(
+      "        run: node scripts/ci-shard.mjs --verify-ran 3 ci-shard-ran",
+      "        run: node scripts/ci-shard.mjs --verify-ran 3 ci-shard-ran || true",
+    ),
+    "--verify-ran 3 ci-shard-ran",
+  );
+  expectProblem(
+    workflow.replace(
+      "          node --test $files\n",
+      "          node --test $files || true\n",
+    ),
+    "does not run the test:ci files",
+  );
+  expectProblem(
+    workflow.replace(
+      '          test -n "$files"\n',
+      '          test -n "$files" || true\n',
+    ),
+    "empty shard",
+  );
+  expectProblem(
+    workflow.replace("        shard: [1, 2, 3]\n", "        shard: [1, 2, 3]\n        exclude: [{ os: ubuntu-latest, shard: 3 }]\n"),
+    "exclude: or include:",
+  );
+  expectProblem(
+    workflow.replace("        shard: [1, 2, 3]\n", "        shard: [1, 2, 3]\n        include: [{ os: ubuntu-latest, shard: 4 }]\n"),
+    "exclude: or include:",
+  );
+  expectProblem(
+    workflow.replace(
+      "      - name: Run complete CI test suite\n        run: |\n          node scripts/ci-shard.mjs --check 3",
+      "      - name: Run complete CI test suite\n        continue-on-error: true\n        run: |\n          node scripts/ci-shard.mjs --check 3",
+    ),
+    "continue-on-error",
+  );
+  expectProblem(
+    workflow.replace("        shard: [1, 2, 3]\n    runs-on:", "        shard: [1, 2, 3]\n    if: github.event_name == 'push'\n    runs-on:"),
+    "job-level if:",
+  );
+  expectProblem(workflow.replace(`${shardRanPrintf}\n`, ""), "exact file list");
+  expectProblem(
+    workflow.replace(
+      shardRanUploadStep,
+      shardRanUploadStep.replace("name: ci-shard-ran-${{ matrix.os }}-${{ matrix.shard }}", "name: ci-shard-ran"),
+    ),
+    "pinned artifact action",
+  );
+  expectProblem(
+    workflow.replace(shardRanUploadStep, shardRanUploadStep.replace("if-no-files-found: error", "if-no-files-found: warn")),
+    "pinned artifact action",
+  );
+  expectProblem(workflow.replace(shardRanUploadStep, `${shardRanUploadStep}\n        if: always()`), "default success()");
+  expectProblem(
+    workflow.replace(shardRanDownloadStep, shardRanDownloadStep.replace("ci-shard-ran-${{ matrix.os }}-*", "ci-shard-ran-*")),
+    "pinned download",
+  );
+  expectProblem(
+    workflow.replace(shardRanDownloadStep, shardRanDownloadStep.replace("merge-multiple: true", "merge-multiple: false")),
+    "pinned download",
+  );
+  expectProblem(workflow.replace(`${shardRanVerifyStep}\n`, ""), "--verify-ran 3 ci-shard-ran");
+  expectProblem(
+    workflow.replace(
+      `${shardRanDownloadStep}\n${shardRanVerifyStep}`,
+      `${shardRanVerifyStep}\n${shardRanDownloadStep}`,
+    ),
+    "before verifying",
   );
 });
 
