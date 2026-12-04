@@ -22,8 +22,9 @@ const WIF = /^[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}$/;
 // K and L cannot start an all-hex run; only 5, 9 and c need this exclusion.
 const DESCRIPTOR_WIF = /(?:^|[^1-9A-HJ-NP-Za-km-z])(?![59c][0-9a-fA-F]{50,51}(?![1-9A-HJ-NP-Za-km-z]))[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}(?![1-9A-HJ-NP-Za-km-z])/;
 // Raw hex is refused only as a whole value: a tr() descriptor can
-// legitimately contain a 64-hex x-only public key.
-const RAW_HEX_PRIVATE = /^(?:[0-9a-fA-F]{2}){16,64}$/;
+// legitimately contain a 64-hex x-only public key. Odd lengths include a
+// 32-byte key whose leading zero was omitted.
+const RAW_HEX_PRIVATE = /^[0-9a-fA-F]{32,128}$/;
 const MINI_PRIVATE = /^S[1-9A-HJ-NP-Za-km-z]{21}$|^S[1-9A-HJ-NP-Za-km-z]{25}$|^S[1-9A-HJ-NP-Za-km-z]{29}$/;
 // Decimal and binary private keys need not be hex. A binary key can be
 // decorated with whitespace, which is removed before checking its digit run.
@@ -47,6 +48,14 @@ const isLongWordListOrCodex32 = (text) => {
   if (words.length < 12) return false;
   for (const word of words) if (!/^[\p{L}\p{M}]+$/u.test(word)) return false;
   return true;
+};
+// A digit typo defeats both letter-only checks and exact wordlist matching.
+// Twelve or more tokens with at least eleven containing a letter are still
+// seed material; public records are single whitespace-free tokens.
+const hasMostlyLetterWords = (text) => {
+  const words = text.trim().split(/[\s\u3000]+/u);
+  if (words.length < 12) return false;
+  return words.filter((word) => /\p{L}/u.test(word)).length >= 11;
 };
 const SEED_WORDS = new Set([...bip39English, ...slip39Wordlist]);
 // Numbering, quotes, punctuation and a trailing word count must not hide seed
@@ -130,7 +139,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
   const address = labelledField("input", "recovery-eq-address", "Address");
   const index = labelledField("input", "recovery-eq-index", "Receive index", { type: "number", min: "0", step: "1" });
   index.input.value = "0";
-  const indexHint = putText(make("span", { class: "field-note" }), "Used only with an output descriptor. Without one, the first 20 receive and 20 change addresses are checked.");
+  const indexHint = putText(make("span", { class: "field-note", id: "recovery-eq-index-hint" }), "Used only with an output descriptor. Without one, the first 20 receive and 20 change addresses are checked.");
   index.wrapper.append(indexHint);
   const publicGroup = make("div", { id: "recovery-eq-public-records" });
   publicGroup.append(publicHeading, publicNote, extended.wrapper, descriptor.wrapper, address.wrapper, index.wrapper);
@@ -192,7 +201,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     }
     if (outcome.kind === "error") {
       result.setAttribute("data-state", "error");
-      const note = make("div", { class: "edge-note is-private", "data-recovery-eq-error": "" });
+      const note = make("div", { class: "edge-note is-private", "data-recovery-eq-error": outcome.error });
       appendText(note, "p", say(outcome.text));
       result.append(note);
       return;
@@ -271,7 +280,10 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
         const changeStep = label !== step.name;
         const template = step.ok === true ? "{step}: Match"
           : step.ok === false ? "{step}: Mismatch" : "{step}: Not checked";
-        const props = { "data-recovery-eq-step": step.name };
+        const props = {
+          "data-recovery-eq-step": step.name,
+          "data-recovery-eq-step-state": step.ok === true ? "match" : step.ok === false ? "mismatch" : "not-checked",
+        };
         if (changeStep) props["data-recovery-eq-branch"] = "change";
         appendText(list, "li", say(template, { step: say(label) }), props);
       }
@@ -308,13 +320,13 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     }
   };
 
-  const showError = (text) => {
-    outcome = { kind: "error", text };
+  const showError = (error, text) => {
+    outcome = { kind: "error", error, text };
     renderOutcome();
   };
   const refusePrivate = (fieldsToClear) => {
     for (const field of fieldsToClear) field.value = "";
-    showError("This holds a private key or seed. This field takes public records only. The field was cleared.");
+    showError("private", "This holds a private key or seed. This field takes public records only. The field was cleared.");
   };
   const privateMaterialFields = () => {
     const extendedValue = String(fields.extended.value ?? "").trim();
@@ -327,18 +339,18 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       || RAW_HEX_PRIVATE.test(extendedValue) || MINI_PRIVATE.test(extendedValue)
       || hasLongDigitRun(extendedValue)
       || isSeedPhrase(extendedValue) || isLongWordListOrCodex32(extendedValue)
-      || hasDecoratedSeedWords(extendedValue)) privateFields.push(fields.extended);
+      || hasMostlyLetterWords(extendedValue) || hasDecoratedSeedWords(extendedValue)) privateFields.push(fields.extended);
     if (PRIVATE_EXTENDED.test(addressValue) || WIF.test(addressValue)
       || DESCRIPTOR_PRIVATE.test(addressValue) || DESCRIPTOR_WIF.test(addressValue)
       || RAW_HEX_PRIVATE.test(addressValue) || MINI_PRIVATE.test(addressValue)
       || hasLongDigitRun(addressValue)
       || isSeedPhrase(addressValue) || isLongWordListOrCodex32(addressValue)
-      || hasDecoratedSeedWords(addressValue)) privateFields.push(fields.address);
+      || hasMostlyLetterWords(addressValue) || hasDecoratedSeedWords(addressValue)) privateFields.push(fields.address);
     if (DESCRIPTOR_PRIVATE.test(descriptorValue) || DESCRIPTOR_WIF.test(descriptorValue)
       || RAW_HEX_PRIVATE.test(descriptorValue) || MINI_PRIVATE.test(descriptorValue)
       || hasLongDigitRun(descriptorValue)
       || isSeedPhrase(descriptorValue) || isLongWordListOrCodex32(descriptorValue)
-      || hasDecoratedSeedWords(descriptorValue)) privateFields.push(fields.descriptor);
+      || hasMostlyLetterWords(descriptorValue) || hasDecoratedSeedWords(descriptorValue)) privateFields.push(fields.descriptor);
     // A receive index is at most 2^31 - 1, whose decimal text has 10 digits.
     if (indexValue.length > 10) privateFields.push(fields.index);
     return privateFields;
@@ -372,7 +384,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const privateFields = privateMaterialFields();
     if (privateFields.length) return refusePrivate(privateFields);
     if (passphraseValue !== "" && !phraseGiven) {
-      return showError("A passphrase needs a recovery phrase.");
+      return showError("passphrase-alone", "A passphrase needs a recovery phrase.");
     }
 
     const appNetwork = currentNetwork();
@@ -387,7 +399,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     if (extendedValue) items.push("extended");
     if (descriptorValue) items.push("descriptor");
     if (addressValue) items.push("address");
-    if (items.length < 2) return showError("Enter at least two records.");
+    if (items.length < 2) return showError("too-few", "Enter at least two records.");
 
     const artifacts = {};
     if (phraseGiven) {
