@@ -9305,7 +9305,8 @@
     await until(() => document.querySelector("[data-session-ended]"), "the ended screen");
     assert(countBadges.every((badge) => badge.hidden && badge.textContent === ""), "session clearing left generated-item counts behind");
     window.close = close;
-    assert(leaves.length === 1 && leaves[0] === false, "End session did not run the page's leave-wipes");
+    // End session wipes at confirmation and again after its clipboard wait (end-session.js).
+    assert(leaves.length === 2 && leaves.every((persisted) => persisted === false), "End session did not run the page's leave-wipes");
     equal(written.at(-1), "");
     equal(closed, 1);
     assert(!document.getElementById("btc-calc"), "the app's page survived End session");
