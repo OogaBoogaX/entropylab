@@ -24,7 +24,7 @@ const DESCRIPTOR_WIF = /(?:^|[^1-9A-HJ-NP-Za-km-z])(?![59c][0-9a-fA-F]{50,51}(?!
 // Raw hex is refused only as a whole value: a tr() descriptor can
 // legitimately contain a 64-hex x-only public key. Odd lengths include a
 // 32-byte key whose leading zero was omitted.
-const RAW_HEX_PRIVATE = /^[0-9a-fA-F]{32,128}$/;
+const RAW_HEX_PRIVATE = /^(?:0[xX])?[0-9a-fA-F]{32,128}$/;
 const MINI_PRIVATE = /^S[1-9A-HJ-NP-Za-km-z]{21}$|^S[1-9A-HJ-NP-Za-km-z]{25}$|^S[1-9A-HJ-NP-Za-km-z]{29}$/;
 // Decimal and binary private keys need not be hex. A binary key can be
 // decorated with whitespace, which is removed before checking its digit run.

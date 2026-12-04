@@ -1,6 +1,11 @@
 // Compare recovery details (Verify tab, preview only) — view contract tests.
-// Concrete wallet fixtures are published BIP-84/BIP-173/BIP-32/BIP-39 vectors, not
-// values calculated by the view or by recovery-equivalence.js.
+// BIP84_MNEMONIC, BIP84_ZPUB, BIP84_ADDR0, OTHER_ADDRESS, BIP32_XPRV,
+// BIP32_XPUB and BIP39_24_MNEMONIC are published BIP-84/BIP-173/BIP-32/BIP-39
+// vectors. BIP84_XPUB and BIP84_ADDR25 are derived from the published BIP-84
+// mnemonic with the repo's HDKey, mnemonicToSeedSync and addressFor primitives;
+// test/recovery-equivalence.test.mjs and the derivation suites pin those
+// primitives to published vectors. No fixture is calculated by the view or by
+// recovery-equivalence.js.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -548,6 +553,63 @@ test("hex seeds are refused in public fields without catching public records", (
     assert.equal(panel.byId(id).value, value, label);
     assert.equal(refusalNote(panel), null, label);
   }
+});
+
+test("0x-prefixed hex keys are refused without catching public records", () => {
+  const hex63 = "0" + "ab".repeat(31);
+  const values = ["0x" + "ab".repeat(32), `0X${hex63}`];
+  const ids = ["recovery-eq-extended", "recovery-eq-descriptor", "recovery-eq-address"];
+  for (const id of ids) {
+    for (const value of values) {
+      for (const action of ["compare", "conceal"]) {
+        let calls = 0;
+        const panel = mountPanel({
+          compare: () => {
+            calls += 1;
+            return { verdict: "insufficient", steps: [] };
+          },
+        });
+        fill(panel, { [id]: value });
+        if (action === "compare") compare(panel);
+        else panel.view.conceal();
+
+        const label = `${id} ${value.length} ${action}`;
+        assert.equal(panel.byId(id).value, "", label);
+        assert.equal(calls, 0, label);
+        assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+        assert.ok(refusalNote(panel), label);
+        assert.equal(panel.byId("recovery-eq-phrase").value, "", label);
+        assert.equal(panel.byId("recovery-eq-passphrase").value, "", label);
+      }
+    }
+  }
+
+  // X coordinate of the secp256k1 generator point: a public x-only key.
+  const xOnly = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+  const descriptor = `tr(${xOnly})`;
+  let acceptedCalls = 0;
+  const accepted = mountPanel({
+    compare: () => {
+      acceptedCalls += 1;
+      return { verdict: "insufficient", steps: [] };
+    },
+  });
+  fill(accepted, {
+    "recovery-eq-descriptor": descriptor,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
+  compare(accepted);
+
+  assert.equal(acceptedCalls, 1);
+  assert.equal(accepted.byId("recovery-eq-descriptor").value, descriptor);
+  assert.equal(accepted.byId("recovery-eq-address").value, BIP84_ADDR0);
+  assert.equal(accepted.byId("recovery-eq-result").getAttribute("data-state"), "insufficient");
+  assert.equal(refusalNote(accepted), null);
+
+  accepted.view.conceal();
+  assert.equal(accepted.byId("recovery-eq-descriptor").value, descriptor);
+  assert.equal(accepted.byId("recovery-eq-address").value, BIP84_ADDR0);
+  assert.equal(refusalNote(accepted), null);
 });
 
 test("long word lists and Codex32 shares are refused on Compare and conceal", () => {
