@@ -160,8 +160,8 @@ test("the uploaded WASM modules land where every downstream job reads them", () 
   const entries = artifactEntries(uploaded);
   assert.deepEqual(entries, ["entropylab-wasm-b64.js", "psbt-wasm-b64.js", "vanity-wasm-b64.js", "qr-wasm-b64.js"], "the artifact is rooted at src/js");
   const downloadDir = (name) => artifactStep(workflowJob(workflow, name), "download-artifact").match(/^\s+path: (\S+)$/m)?.[1];
-  // The site build consumes the fresh modules in place of the committed ones.
-  assert.deepEqual(entries.map((entry) => `${downloadDir("build")}/${entry}`), uploaded);
+  // The site build compiles from the committed modules and must not download this artifact.
+  assert.equal(artifactStep(workflowJob(workflow, "build"), "download-artifact"), "", "build must not download entropylab-wasm");
   // reproduce hashes them inside the container, through the /workspace mount.
   const reproduce = workflowJob(workflow, "reproduce");
   for (const entry of entries) {

@@ -283,7 +283,7 @@ export function featureGuideLessons(hodlTText = (text, params) => text.replace(/
     ] },
     { id: "codex32", tool: "bip85", title: hodlTText("Codex32 shares"), summary: hodlTText("Complete a Codex32 checksum, recover the secret from shares, or derive another share."), steps: [
       step("codex32-shares", hodlTText("Enough shares recover the secret"),
-        hodlTText("A Codex32 string starts with MS1 and holds a BIP-32 master seed or one share of it. With a threshold of 2 to 9, any that many shares recover the secret; fewer reveal nothing about it. Threshold 0 means the string is the secret itself, not split."),
+        hodlTText("A Codex32 string starts with MS1 and holds a BIP-32 master seed or one share of it. The threshold, from 2 to 9, is how many shares recover the secret. Fewer shares reveal nothing about it. Threshold 0 means the string is the secret itself, not split."),
         hodlTText("Complete the checksum of a share you wrote, recover the secret from enough shares, or derive another share from enough shares."),
         hodlTText("The station uses no randomness and cannot split a new seed. Preview only: not approved for real use. Use a test seed.")),
       step("codex32-checks", hodlTText("A completed checksum does not find typing mistakes"),

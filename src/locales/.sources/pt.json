@@ -3167,7 +3167,6 @@
   "The station derives the node key and on-chain addresses.": "cb555688e7cd86cb05a031423b3ab947f1d31cdf974fe2c4730f01ca52f09664",
   "Check the derived node key and on-chain addresses.": "80ae073510aaca15a2e22dec1abade4abc1978f7d2c8e8839e22ec57562a5f23",
   "Enough shares recover the secret": "5b9d7b4128c699a2e14620f2671c83744e4629762c48ecad324b2beae0b2200d",
-  "A Codex32 string starts with MS1 and holds a BIP-32 master seed or one share of it. With a threshold of 2 to 9, any that many shares recover the secret; fewer reveal nothing about it. Threshold 0 means the string is the secret itself, not split.": "eef40bf711086440fb90346bf5a0d3a6d24e7fe6120b9126f33be97e0dca0d3e",
   "Complete the checksum of a share you wrote, recover the secret from enough shares, or derive another share from enough shares.": "8b33589d43618a4d8ebe3793268271d05bd85e6f4eda498cc5e88a7176bda3ba",
   "The station uses no randomness and cannot split a new seed. Preview only: not approved for real use. Use a test seed.": "5a46be4fab3ffccd65d3b0e02f98ba86a7865c9e88530bb0ac6ce6021ebadee3",
   "A completed checksum does not find typing mistakes": "a435ff7a5a253522c828abea6607e384c6dc6766aa1d96d485e5e00ade168124",
@@ -3209,5 +3208,7 @@
   "Copy uses EntropyLab's own clipboard": "b8b864937d8af76459330d25483177ebb4abf2e0fcf3bdd113db0d7499758a00",
   "Copy puts text only on EntropyLab's own clipboard. A private snapshot is revealed only on request.": "32240d942690eb4b06cf37624cb38f145aa2a2d7672458ba07b1703de3b56f41",
   "Copy the text you need. Request a private snapshot only when you want it revealed.": "f7795d1e7205168b1b0a2d51b81f830993561abff19e438808886cf2f29b6414",
-  "The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.": "08cf6a50d086b6daf0732223e47f2de0a8a8906ba4b5bb3be05f70c63cc6f903"
+  "The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.": "08cf6a50d086b6daf0732223e47f2de0a8a8906ba4b5bb3be05f70c63cc6f903",
+  "A Codex32 string starts with MS1 and holds a BIP-32 master seed or one share of it. The threshold, from 2 to 9, is how many shares recover the secret. Fewer shares reveal nothing about it. Threshold 0 means the string is the secret itself, not split.": "3076a671494c2a75e2da4d50ba524c89dbdc66837bf2b1651f8c32133d456a66",
+  "Read the live report and debug history.": "c1dc83067a5015c9f6a5082a78626f81e3556bb91493c21fcaa469513541d0e1"
 }

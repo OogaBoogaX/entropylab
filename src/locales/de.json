@@ -3167,7 +3167,6 @@
   "The station derives the node key and on-chain addresses.": "Die Station leitet den Node-Schlüssel und die On-Chain-Adressen ab.",
   "Check the derived node key and on-chain addresses.": "Überprüfen Sie den abgeleiteten Node-Schlüssel und die On-Chain-Adressen.",
   "Enough shares recover the secret": "Genügend Anteile stellen das Geheimnis wieder her",
-  "A Codex32 string starts with MS1 and holds a BIP-32 master seed or one share of it. With a threshold of 2 to 9, any that many shares recover the secret; fewer reveal nothing about it. Threshold 0 means the string is the secret itself, not split.": "Ein Codex32-String beginnt mit MS1 und enthält einen BIP-32-Master-Seed oder einen Anteil davon. Mit einem Schwellenwert von 2 bis 9 stellen beliebig viele Anteile das Geheimnis wieder her; weniger verraten nichts darüber. Schwellenwert 0 bedeutet, dass der String das Geheimnis selbst ist, nicht aufgeteilt.",
   "Complete the checksum of a share you wrote, recover the secret from enough shares, or derive another share from enough shares.": "Vervollständigen Sie die Prüfsumme eines von Ihnen geschriebenen Anteils, stellen Sie das Geheimnis aus genügend Anteilen wieder her oder leiten Sie einen weiteren Anteil aus genügend Anteilen ab.",
   "The station uses no randomness and cannot split a new seed. Preview only: not approved for real use. Use a test seed.": "Die Station verwendet keine Zufälligkeit und kann keinen neuen Seed aufteilen. Nur Vorschau: nicht für den realen Gebrauch zugelassen. Verwenden Sie einen Test-Seed.",
   "A completed checksum does not find typing mistakes": "Eine abgeschlossene Prüfsumme findet keine Tippfehler",
@@ -3210,5 +3209,6 @@
   "Copy puts text only on EntropyLab's own clipboard. A private snapshot is revealed only on request.": "Kopieren legt Text nur in die eigene Zwischenablage von EntropyLab. Ein privater Schnappschuss wird nur auf Anfrage angezeigt.",
   "Copy the text you need. Request a private snapshot only when you want it revealed.": "Kopieren Sie den benötigten Text. Fordern Sie einen privaten Snapshot nur an, wenn Sie ihn anzeigen lassen möchten.",
   "The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.": "Die Zwischenablage wird geleert, wenn Sie zu einer anderen Anwendung wechseln, nach 5 Minuten Inaktivität oder beim Beenden der Sitzung.",
-  "Read the live report and debug history.": "Lesen Sie den Live-Bericht und die Debug-Historie."
+  "Read the live report and debug history.": "Lesen Sie den Live-Bericht und die Debug-Historie.",
+  "A Codex32 string starts with MS1 and holds a BIP-32 master seed or one share of it. The threshold, from 2 to 9, is how many shares recover the secret. Fewer shares reveal nothing about it. Threshold 0 means the string is the secret itself, not split.": "Ein Codex32-String beginnt mit MS1 und enthält einen BIP-32-Master-Seed oder einen Anteil davon. Der Schwellenwert von 2 bis 9 gibt an, wie viele Anteile das Geheimnis wiederherstellen. Weniger Anteile verraten nichts darüber. Schwellenwert 0 bedeutet, dass der String das Geheimnis selbst ist, nicht aufgeteilt."
 }
