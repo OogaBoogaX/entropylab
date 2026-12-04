@@ -34,7 +34,7 @@ const shardRanUploadStep = [
   "          name: ci-shard-ran-${{ matrix.os }}-${{ matrix.shard }}",
   "          path: ci-shard-ran-${{ matrix.shard }}.txt",
   "          if-no-files-found: error",
-  "          retention-days: 1",
+  "          retention-days: 7",
 ].join("\n");
 const shardRanDownloadStep = [
   "      - name: Download the lists of tests the shards ran",
@@ -177,6 +177,12 @@ function ciCoverageProblems(testCiScript, testBrowserScript, workflowText, files
     }
     if (!/^    if: \$\{\{ !cancelled\(\) \}\}$/m.test(gate)) {
       problems.push("the test-ci CI job must use if: ${{ !cancelled() }}");
+    }
+    if (/^ +continue-on-error:/m.test(gate)) {
+      problems.push("the test-ci CI job may not use continue-on-error");
+    }
+    if (/^        if:/m.test(gate)) {
+      problems.push("no step in the test-ci CI job may carry its own if:");
     }
     if (
       indexOfWholeLines(gate, testCiShardStep) < 0 ||
@@ -469,6 +475,27 @@ test("the shard execution guard detects dropped shards and broken run-list audit
       `${shardRanVerifyStep}\n${shardRanDownloadStep}`,
     ),
     "before verifying",
+  );
+  expectProblem(
+    workflow.replace(
+      "        run: node scripts/ci-shard.mjs --verify-ran 3 ci-shard-ran",
+      "        run: node scripts/ci-shard.mjs --verify-ran 3 ci-shard-ran\n        continue-on-error: true",
+    ),
+    "continue-on-error",
+  );
+  expectProblem(
+    workflow.replace(
+      '          test "$SHARD_RESULT" = "success"',
+      '          test "$SHARD_RESULT" = "success"\n        continue-on-error: true',
+    ),
+    "continue-on-error",
+  );
+  expectProblem(
+    workflow.replace(
+      "        run: node scripts/ci-shard.mjs --verify-ran 3 ci-shard-ran",
+      "        run: node scripts/ci-shard.mjs --verify-ran 3 ci-shard-ran\n        if: ${{ false }}",
+    ),
+    "own if:",
   );
 });
 

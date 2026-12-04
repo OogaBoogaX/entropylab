@@ -309,7 +309,7 @@ jobs:
           name: ci-shard-ran-${{ matrix.os }}-${{ matrix.shard }}
           path: ci-shard-ran-${{ matrix.shard }}.txt
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   test-ci:
     name: Test · complete dependency-free suite (${{ matrix.os }})
