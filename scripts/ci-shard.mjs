@@ -186,7 +186,11 @@ export function tapDurations(tap, files) {
   const durations = new Map();
   let current = null;
   const add = (file, seconds) => {
-    if (!Number.isFinite(seconds) || seconds < 0) throw new Error(`invalid TAP duration for ${file}`);
+    // Share the loader's rule (fileTimeProblems): anything that is not a
+    // finite number > 0 is skipped, never recorded, so a 0 ms measurement
+    // cannot poison test/ci-file-times.json for every later invocation.
+    // The planner weighs unrecorded files at the median.
+    if (!Number.isFinite(seconds) || seconds <= 0) return;
     if (durations.has(file)) throw new Error(`duplicate TAP duration for ${file}`);
     durations.set(file, seconds);
   };
@@ -229,6 +233,8 @@ function record(tapPath) {
   for (const file of files) {
     if (durations.has(file)) output[file] = durations.get(file);
   }
+  const problems = fileTimeProblems(output);
+  if (problems.length) throw new Error(`invalid test/ci-file-times.json: ${problems.join("; ")}`);
   writeFileSync(timesPath, `${JSON.stringify(output, null, 2)}\n`);
 }
 

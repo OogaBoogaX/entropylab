@@ -101,6 +101,58 @@ test("the timing loader rejects a zero weight and every non-positive or non-fini
   assert.throws(() => parseFileTimes('{"test/a.test.mjs":1e400}'), /finite number > 0/);
 });
 
+test("tapDurations records only durations that are finite numbers > 0", async () => {
+  const { tapDurations } = await import("../scripts/ci-shard.mjs");
+  const suites = ["test/a.test.mjs", "test/b.test.mjs", "test/c.test.mjs"];
+  const tap = [
+    "TAP version 13",
+    "ok 1 - test/a.test.mjs",
+    "  duration_ms: 0",
+    "ok 2 - test/b.test.mjs",
+    "  duration_ms: 1500",
+    "ok 3 - test/c.test.mjs # time=0ms",
+    "1..3",
+    "",
+  ].join("\n");
+  // A 0 ms file must be skipped, not recorded: the loader refuses 0, so
+  // recording it would break every later invocation.
+  assert.deepEqual([...tapDurations(tap, suites).entries()], [["test/b.test.mjs", 1.5]]);
+  // A duration that overflows to Infinity is skipped by the same rule.
+  const overflow = `ok 1 - test/a.test.mjs # time=${"1" + "0".repeat(400)}s\n`;
+  assert.deepEqual([...tapDurations(overflow, suites).entries()], []);
+});
+
+test("--record skips a 0 ms file and refuses a record output that would hold 0", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "ci-shard-record-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, "scripts"), { recursive: true });
+  mkdirSync(join(home, "test"));
+  const suites = ["test/a.test.mjs", "test/b.test.mjs", "test/c.test.mjs"];
+  writeFileSync(join(home, "package.json"), JSON.stringify({ scripts: { "test:ci": `node --test ${suites.join(" ")}` } }));
+  const times = join(home, "test/ci-file-times.json");
+  writeFileSync(times, "{}");
+  const script = join(home, "scripts/ci-shard.mjs");
+  writeFileSync(script, readFileSync(shardScript, "utf8"));
+  const tapPath = join(home, "tap.txt");
+  writeFileSync(tapPath, "ok 1 - test/a.test.mjs\n  duration_ms: 0\nok 2 - test/b.test.mjs\n  duration_ms: 1500\n");
+
+  const recorded = spawnSync(process.execPath, [script, "--record", tapPath], { cwd: home, encoding: "utf8" });
+  assert.equal(recorded.status, 0, recorded.stderr || recorded.stdout);
+  assert.deepEqual(JSON.parse(readFileSync(times, "utf8")), { "test/b.test.mjs": 1.5 });
+
+  // The recorded file must keep every later invocation working: the planner
+  // weighs the unrecorded 0 ms file at the median instead of failing closed.
+  const planned = spawnSync(process.execPath, [script, "1", "2"], { cwd: home, encoding: "utf8" });
+  assert.equal(planned.status, 0, planned.stderr || planned.stdout);
+
+  // A record output doctored to hold 0 (what the old recorder wrote) is
+  // refused by the shared rule before anything else runs.
+  writeFileSync(times, JSON.stringify({ "test/a.test.mjs": 0, "test/b.test.mjs": 1.5 }));
+  const refused = spawnSync(process.execPath, [script, "1", "2"], { cwd: home, encoding: "utf8" });
+  assert.equal(refused.status, 1, "a zero duration must be refused");
+  assert.match(`${refused.stdout}${refused.stderr}`, /finite number > 0/);
+});
+
 test("--verify-ran accepts exactly the suite and reports every run-list defect", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "ci-shard-ran-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
