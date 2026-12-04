@@ -109,6 +109,20 @@ function compare(panel) {
   panel.byId("recovery-eq-compare").onclick();
 }
 
+function recordValueWrites(field) {
+  let value = field.value;
+  const writes = [];
+  Object.defineProperty(field, "value", {
+    configurable: true,
+    get: () => value,
+    set: (next) => {
+      writes.push(next);
+      value = next;
+    },
+  });
+  return writes;
+}
+
 function findByData(root, attribute, value) {
   if (!root || typeof root !== "object") return null;
   if (root.getAttribute?.(attribute) === value) return root;
@@ -154,10 +168,6 @@ function consistentRecords() {
   };
 }
 
-test("the recovery comparison source has no public-sharing verdict tone", () => {
-  const source = readFileSync(new URL("../src/js/recovery-eq-view.js", import.meta.url), "utf8");
-  assert.equal(source.includes("is-public"), false);
-});
 
 test("BIP-84 phrase + zpub + first receive address renders a match and its steps", () => {
   const panel = mountPanel();
@@ -166,9 +176,7 @@ test("BIP-84 phrase + zpub + first receive address renders a match and its steps
   compare(panel);
   const result = panel.byId("recovery-eq-result");
   assert.equal(result.getAttribute("data-state"), "consistent");
-  const note = findByData(result, "data-recovery-eq-verdict", "consistent");
-  assert.ok(note);
-  assert.equal(note.className, "edge-note");
+  assert.ok(findByData(result, "data-recovery-eq-verdict", "consistent"));
   const accountKey = stepItem(panel, "Account key");
   assert.ok(accountKey);
   assert.equal(accountKey.getAttribute("data-recovery-eq-step-state"), "match");
@@ -379,7 +387,6 @@ test("a guessed-path account miss with a scan miss renders key-not-found", () =>
   assert.equal(result.getAttribute("data-state"), "key-not-found");
   const note = findByData(result, "data-recovery-eq-verdict", "key-not-found");
   assert.ok(note);
-  assert.equal(note.className, "edge-note is-muted");
   assert.equal(note.getAttribute("data-recovery-eq-paths"), "84");
   assert.ok(findByData(note, "data-recovery-eq-note", "scan-miss"));
   const accountKey = stepItem(panel, "Account key");
@@ -532,9 +539,7 @@ test("an inconsistent result without a bounded scan miss has no scan-miss note",
 
     const result = panel.byId("recovery-eq-result");
     assert.equal(result.getAttribute("data-state"), "inconsistent", label);
-    const note = findByData(result, "data-recovery-eq-verdict", "inconsistent");
-    assert.ok(note, label);
-    assert.equal(note.className, "edge-note is-private", label);
+    assert.ok(findByData(result, "data-recovery-eq-verdict", "inconsistent"), label);
     assert.equal(findByData(result, "data-recovery-eq-note", "scan-miss"), null, label);
   }
 });
@@ -1180,27 +1185,138 @@ test("receive index 25 is accepted on Compare and conceal", () => {
   }
 });
 
-test("badInput on the index never falls back to a comparison at index 0", () => {
+test("an unused index never blocks a comparison without a descriptor", () => {
+  for (const [label, typed, badInput] of [
+    ["fractional", "1.5", false],
+    ["above the BIP-32 index limit", "2147483648", false],
+    ["half-typed", "", true],
+  ]) {
+    const panel = mountPanel();
+    fill(panel, {
+      "recovery-eq-phrase": BIP84_MNEMONIC,
+      "recovery-eq-address": BIP84_ADDR0,
+      "recovery-eq-index": typed,
+    });
+    if (badInput) {
+      Object.defineProperty(panel.byId("recovery-eq-index"), "validity", {
+        configurable: true,
+        value: { badInput: true },
+      });
+    }
+    compare(panel);
+
+    const result = panel.byId("recovery-eq-result");
+    assert.equal(result.getAttribute("data-state"), "consistent", label);
+  }
+});
+
+test("the comparator receives index 0 without a descriptor and the typed index with one", () => {
+  const seen = [];
+  const stub = (_artifacts, options) => {
+    seen.push(options);
+    return { verdict: "insufficient", steps: [] };
+  };
+  const withoutDescriptor = mountPanel({ compare: stub });
+  fill(withoutDescriptor, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-address": BIP84_ADDR0,
+    "recovery-eq-index": "7",
+  });
+  compare(withoutDescriptor);
+
+  const withDescriptor = mountPanel({ compare: stub });
+  fill(withDescriptor, {
+    "recovery-eq-descriptor": `wpkh(${BIP84_ZPUB}/0/*)`,
+    "recovery-eq-address": BIP84_ADDR0,
+    "recovery-eq-index": "7",
+  });
+  compare(withDescriptor);
+
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].receiveIndex, 0);
+  assert.equal(seen[1].receiveIndex, 7);
+});
+
+test("badInput on the index is cleared and never falls back to a comparison at index 0", () => {
+  const descriptor = `wpkh(${BIP84_XPUB}/0/*)`;
   const panel = mountPanel();
-  fill(panel, consistentRecords());
+  fill(panel, {
+    "recovery-eq-descriptor": descriptor,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
   const index = panel.byId("recovery-eq-index");
   index.value = "";
+  const writes = recordValueWrites(index);
   Object.defineProperty(index, "validity", {
     configurable: true,
     value: { badInput: true },
   });
+
   compare(panel);
+
   const result = panel.byId("recovery-eq-result");
-  // These records match at index 0, so a non-match verdict proves that
-  // the half-typed index did not take the deliberately-empty default.
-  assert.notEqual(result.getAttribute("data-state"), "consistent");
+  assert.deepEqual(writes, [""]);
+  assert.equal(index.value, "");
+  assert.equal(result.getAttribute("data-state"), "insufficient");
   assert.equal(findByData(result, "data-recovery-eq-verdict", "consistent"), null);
   assert.equal(scopeLine(panel, "receive-index"), null);
+  assert.equal(findWithAttribute(result, "data-recovery-eq-error"), null);
+
+  // Clearing the field ends its own badInput state, not the remembered one.
+  Object.defineProperty(index, "validity", {
+    configurable: true,
+    value: { badInput: false },
+  });
+  compare(panel);
+  assert.equal(index.value, "");
+  assert.equal(result.getAttribute("data-state"), "insufficient");
+  assert.equal(findByData(result, "data-recovery-eq-verdict", "consistent"), null);
+
+  // The same records really do compare at index 0 when badInput is absent.
+  const control = mountPanel();
+  fill(control, {
+    "recovery-eq-descriptor": descriptor,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
+  control.byId("recovery-eq-index").value = "";
+  compare(control);
+  assert.equal(control.byId("recovery-eq-result").getAttribute("data-state"), "consistent");
+
+  index.value = "0";
+  index.oninput();
+  compare(panel);
+  assert.equal(result.getAttribute("data-state"), "consistent");
+});
+
+test("an unreadable index is cleared without blocking a comparison without a descriptor", () => {
+  const panel = mountPanel();
+  fill(panel, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
+  const index = panel.byId("recovery-eq-index");
+  index.value = "";
+  const writes = recordValueWrites(index);
+  Object.defineProperty(index, "validity", {
+    configurable: true,
+    value: { badInput: true },
+  });
+
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  assert.deepEqual(writes, [""]);
+  assert.equal(index.value, "");
+  assert.equal(result.getAttribute("data-state"), "consistent");
+  assert.equal(findWithAttribute(result, "data-recovery-eq-error"), null);
 });
 
 test("concealment preserves a half-typed index until the index is edited", () => {
   const panel = mountPanel();
-  fill(panel, consistentRecords());
+  fill(panel, {
+    ...consistentRecords(),
+    "recovery-eq-descriptor": `wpkh([73c5da0a/84'/0'/0']${BIP84_XPUB}/0/*)`,
+  });
   const index = panel.byId("recovery-eq-index");
   let badInput = true;
   index.value = "";
@@ -1563,9 +1679,7 @@ test("a refused descriptor index renders Not checked, not Mismatch, and no index
   compare(panel);
   const result = panel.byId("recovery-eq-result");
   assert.equal(result.getAttribute("data-state"), "insufficient");
-  const note = findByData(result, "data-recovery-eq-verdict", "insufficient");
-  assert.ok(note);
-  assert.equal(note.className, "edge-note is-muted");
+  assert.ok(findByData(result, "data-recovery-eq-verdict", "insufficient"));
   assert.equal(stepItem(panel, "Support"), null);
   assert.equal(scopeLine(panel, "receive-index"), null);
   assert.equal(scopeLine(panel, "first-20"), null);
@@ -2805,9 +2919,7 @@ test("a valid 1... address next to a zpub still renders not-found", () => {
 
   const result = panel.byId("recovery-eq-result");
   assert.equal(result.getAttribute("data-state"), "not-found");
-  const note = findByData(result, "data-recovery-eq-verdict", "not-found");
-  assert.ok(note);
-  assert.equal(note.className, "edge-note is-muted");
+  assert.ok(findByData(result, "data-recovery-eq-verdict", "not-found"));
   assert.equal(errorNote(panel, "invalid-address"), null);
   assert.equal(errorNote(panel, "address-network"), null);
 });

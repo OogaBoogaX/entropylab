@@ -507,6 +507,12 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
 
   const runCompare = () => {
     if (destroyed) return;
+    // A badInput number field can hide text from value. Remember the rejected
+    // index before clearing that unreadable text, which may be private.
+    if (fields.index.validity?.badInput) {
+      indexBadInput = true;
+      fields.index.value = "";
+    }
     if (concealed) {
       const privateFields = privateMaterialFields();
       if (privateFields.length) refusePrivate(privateFields);
@@ -566,12 +572,17 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     if (extendedValue) artifacts[/^(?:xpub|tpub)/.test(extendedValue) ? "xpub" : "slip132"] = extendedValue;
     if (descriptorValue) artifacts.descriptor = descriptorValue;
     if (addressValue) artifacts.address = addressValue;
-    const indexText = value(fields.index).trim();
-    // A half-typed number reports badInput with an empty value; concealment
-    // remembers that state. NaN follows the same rejected-index path as
-    // "1.5" instead of defaulting to zero.
-    const receiveIndex = (indexBadInput || fields.index.validity?.badInput) ? NaN
-      : indexText === "" ? 0 : Number(indexText);
+    // The index is meaningful only to a descriptor comparison. Without one,
+    // the bounded address scan must not be blocked by an unused index field.
+    let receiveIndex = 0;
+    if (artifacts.descriptor !== undefined) {
+      const indexText = value(fields.index).trim();
+      // A half-typed number reports badInput with an empty value; concealment
+      // remembers that state. NaN follows the same rejected-index path as
+      // "1.5" instead of defaulting to zero.
+      receiveIndex = (indexBadInput || fields.index.validity?.badInput) ? NaN
+        : indexText === "" ? 0 : Number(indexText);
+    }
 
     let compared = null;
     let failed = appNetwork === null;
