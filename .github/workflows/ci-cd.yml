@@ -268,12 +268,14 @@ jobs:
 
   # Required aggregate gates. The deployment cannot start until both pass, so
   # it can never race ahead of a failing unit or browser test.
-  test-ci:
-    name: Test · complete dependency-free suite (${{ matrix.os }})
+  test-ci-shard:
+    name: Test · dependency-free suite, part ${{ matrix.shard }} of 3 (${{ matrix.os }})
     needs: [build, setup]
     strategy:
+      fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.setup.outputs.os-matrix) }}
+        shard: [1, 2, 3]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     defaults:
@@ -297,7 +299,54 @@ jobs:
       - name: Verify the candidate digest
         run: echo "${{ needs.build.outputs.sha256 }}  entropylab.html" | sha256sum -c -
       - name: Run complete CI test suite
-        run: npm run test:ci
+        run: |
+          node scripts/ci-shard.mjs --check 3
+          files="$(node scripts/ci-shard.mjs ${{ matrix.shard }} 3)"
+          test -n "$files"
+          node --test $files
+          printf '%s\n' $files > "ci-shard-ran-${{ matrix.shard }}.txt"
+      - name: Upload the list of tests this shard ran
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-shard-ran-${{ matrix.os }}-${{ matrix.shard }}
+          path: ci-shard-ran-${{ matrix.shard }}.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  test-ci:
+    name: Test · complete dependency-free suite (${{ matrix.os }})
+    needs: [test-ci-shard, setup]
+    if: ${{ !cancelled() }}
+    strategy:
+      matrix:
+        os: ${{ fromJSON(needs.setup.outputs.os-matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Run complete CI test suite
+        run: node scripts/ci-shard.mjs --check 3
+      - name: Download the lists of tests the shards ran
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ci-shard-ran-${{ matrix.os }}-*
+          merge-multiple: true
+          path: ci-shard-ran
+      - name: Verify every test file actually ran
+        run: node scripts/ci-shard.mjs --verify-ran 3 ci-shard-ran
+      - name: Require all three shards to pass
+        env:
+          SHARD_RESULT: ${{ needs.test-ci-shard.result }}
+        run: |
+          test "$SHARD_RESULT" = "success"
 
   test-browser-engine:
     name: Test · browser suite, ${{ matrix.engine }} (${{ matrix.os }})

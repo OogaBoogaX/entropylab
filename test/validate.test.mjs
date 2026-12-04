@@ -754,7 +754,7 @@ const workflowSteps = (job) => job.match(/^      - [\s\S]*?(?=^      - |(?![\s\S
 const jobNeeds = (job) => (job.match(/^    needs: \[([^\]\n]*)\]/m)?.[1] ?? "").split(",").map(value => value.trim());
 const wasmModulePaths = ["src/js/entropylab-wasm-b64.js", "src/js/psbt-wasm-b64.js", "src/js/vanity-wasm-b64.js", "src/js/qr-wasm-b64.js"];
 const candidateConsumers = {
-  "test-ci": "npm run test:ci",
+  "test-ci-shard": "node --test $files",
   "test-browser-engine": "npm run test:browser",
   "test-browser-check": "npm run test:browser-check",
   "test-invariants": "npm run test:invariants",
@@ -908,6 +908,9 @@ test("the WASM artifact flow guard detects broken handoffs", () => {
     reject(name, job => moveStepBefore(job, "          name: entropylab-candidate\n", "uses: actions/checkout@"), `${name} must checkout`);
     reject(name, job => moveStepBefore(job, command, "          name: entropylab-candidate\n"), `${name} must checkout`);
   }
+  // The plan-only --check also names ci-shard.mjs; deleting the actual test
+  // command must not leave the candidate looking consumed.
+  reject("test-ci-shard", job => job.replace(/^          node --test .*$/m, ""), "test-ci-shard must checkout, download candidate, then consume it");
   reject("artifact", job => job + "      - run: npm run build:wasm\n", "artifact must not recompile WASM");
   assert.equal(workflowJob("  first:\n    needs: []\n  last:\n    needs: [build]", "first"), "  first:\n    needs: []\n");
   assert.deepEqual(jobNeeds(workflowJob("  last:\n    needs: [build]", "last")), ["build"], "last job works without a trailing newline");
@@ -920,7 +923,7 @@ test("every gate and publication path consumes the single tested candidate (issu
   assert.match(workflow, /actions\/upload-artifact@[0-9a-f]{40}/);
   // Each job that reads the compiled artifact downloads that object and
   // verifies its digest instead of rebuilding it.
-  for (const job of ["test-ci", "test-browser-engine", "test-browser-check", "test-invariants", "verify", "artifact", "timestamp"]) {
+  for (const job of ["test-ci-shard", "test-browser-engine", "test-browser-check", "test-invariants", "verify", "artifact", "timestamp"]) {
     const section = workflowJob(workflow, job);
     assert.ok(section, `${job} job is missing`);
     assert.match(section, /actions\/download-artifact@[0-9a-f]{40}/, `${job} must download the tested candidate`);
@@ -937,9 +940,10 @@ test("every gate and publication path consumes the single tested candidate (issu
 test("third-party actions are immutable and deployment is test-gated", () => {
   const workflow = read(".github/workflows/ci-cd.yml");
   assert.doesNotMatch(workflow, /^\s*uses:\s*[^\s]+@(?![0-9a-f]{40}(?:\s|$))/m);
-  for (const job of ["test-ci", "test-browser-engine"]) {
+  for (const job of ["test-ci-shard", "test-browser-engine"]) {
     for (const dependency of ["build", "setup"]) assert.ok(jobNeeds(workflowJob(workflow, job)).includes(dependency), `${job} needs ${dependency}`);
   }
+  assert.ok(jobNeeds(workflowJob(workflow, "test-ci")).includes("test-ci-shard"), "test-ci needs test-ci-shard");
   assert.ok(jobNeeds(workflowJob(workflow, "test-browser")).includes("test-browser-engine"), "test-browser needs test-browser-engine");
   // The WASM gate must rebuild the bindings from the Rust sources inside the
   // pinned dev image, test the fresh build, and block both the artifact commit
