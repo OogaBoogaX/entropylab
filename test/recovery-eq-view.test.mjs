@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { MiniDocument } from "./mini-dom.mjs";
 import { compareRecoveryArtifacts } from "../src/js/recovery-equivalence.js";
 import { base58checkDecode, base58checkEncode } from "../src/js/base58.js";
@@ -639,6 +640,8 @@ test("public records are not refused as private material", () => {
     ["recovery-eq-address", BIP84_ADDR0],
     ["recovery-eq-address", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"],
     ["recovery-eq-descriptor", `tr(${xOnly})`],
+    // "ab" + 60 decimal digits + "cd" is still one 64-hex public key.
+    ["recovery-eq-descriptor", `tr(ab${"7".repeat(60)}cd)`],
     ["recovery-eq-descriptor", `wpkh(${BIP84_ZPUB}/0/*)`],
     ["recovery-eq-descriptor", `wpkh([73c5da0a/84'/0'/0']${BIP84_XPUB}/0/*)`],
     ["recovery-eq-descriptor", `sh(wsh(multi(2,${BIP84_XPUB}/0/*,${BIP32_XPUB}/1/*)))`],
@@ -669,6 +672,96 @@ test("public records are not refused as private material", () => {
       assert.equal(panel.byId(id).value, value, label);
       assert.equal(refusalNote(panel), null, label);
     }
+  }
+});
+
+test("long decimal and binary private keys are refused in every public field", () => {
+  const ids = ["recovery-eq-extended", "recovery-eq-descriptor", "recovery-eq-address"];
+  // Synthetic public test data; these shapes are refused without decoding.
+  const binary256 = "1".repeat(256);
+  const decimal77 = "7".repeat(77);
+  const cases = [
+    ["77-digit decimal", decimal77],
+    ["78-digit decimal", "7".repeat(78)],
+    ["quoted 77-digit decimal", `"${decimal77}"`],
+    ["labelled 77-digit decimal", `key: ${decimal77}`],
+    ["256-digit binary", binary256],
+    // Eight-digit groups do not independently trip the decimal-run check.
+    ["whitespace-grouped 256-digit binary", binary256.match(/.{1,8}/g).join(" \n")],
+  ];
+  for (const id of ids) {
+    for (const [kind, value] of cases) {
+      for (const action of ["compare", "conceal"]) {
+        let calls = 0;
+        const panel = mountPanel({
+          compare: () => {
+            calls += 1;
+            return { verdict: "insufficient", steps: [] };
+          },
+        });
+        fill(panel, {
+          "recovery-eq-phrase": BIP84_MNEMONIC,
+          [id]: value,
+        });
+        if (action === "compare") compare(panel);
+        else panel.view.conceal();
+
+        const label = `${id} ${kind} ${action}`;
+        assert.equal(panel.byId(id).value, "", label);
+        assert.equal(calls, 0, label);
+        assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+        assert.ok(refusalNote(panel), label);
+      }
+    }
+  }
+});
+
+test("an overlong receive index is refused and cleared on Compare and conceal", () => {
+  const typed = "1".repeat(30);
+  for (const action of ["compare", "conceal"]) {
+    let calls = 0;
+    const panel = mountPanel({
+      compare: () => {
+        calls += 1;
+        return { verdict: "insufficient", steps: [] };
+      },
+    });
+    fill(panel, { ...consistentRecords(), "recovery-eq-index": typed });
+    if (action === "compare") compare(panel);
+    else panel.view.conceal();
+
+    const label = `30-digit index ${action}`;
+    assert.equal(panel.byId("recovery-eq-index").value, "", label);
+    assert.equal(calls, 0, label);
+    assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+    assert.ok(refusalNote(panel), label);
+  }
+});
+
+test("receive index 25 is accepted on Compare and conceal", () => {
+  for (const action of ["compare", "conceal"]) {
+    let calls = 0;
+    const panel = mountPanel({
+      compare: () => {
+        calls += 1;
+        return { verdict: "insufficient", steps: [] };
+      },
+    });
+    fill(panel, {
+      "recovery-eq-descriptor": `wpkh(${BIP84_ZPUB}/0/*)`,
+      "recovery-eq-address": BIP84_ADDR0,
+      "recovery-eq-index": "25",
+    });
+    if (action === "compare") {
+      compare(panel);
+      assert.equal(calls, 1, action);
+    } else {
+      panel.view.conceal();
+      assert.equal(calls, 0, action);
+    }
+
+    assert.equal(panel.byId("recovery-eq-index").value, "25", action);
+    assert.equal(refusalNote(panel), null, action);
   }
 });
 
@@ -972,20 +1065,32 @@ test("regtest is not checked without calling the module", () => {
   assert.equal(calls, 0);
   assert.equal(result.getAttribute("data-state"), "insufficient");
   assert.equal(result.textContent, "Not checked. Regtest is not supported here.");
+  assert.equal(findByData(result, "data-recovery-eq-network-note", "signet"), null);
 });
 
-test("signet is compared as testnet", () => {
+test("signet is compared as testnet and adds a network note", () => {
   let seenNetwork = null;
+  const match = () => ({ verdict: "consistent", steps: [] });
   const panel = mountPanel({
     network: () => "signet",
     compare: (_artifacts, options) => {
       seenNetwork = options.network;
-      return { verdict: "insufficient", steps: [] };
+      return match();
     },
   });
   fill(panel, consistentRecords());
   compare(panel);
+  const result = panel.byId("recovery-eq-result");
   assert.equal(seenNetwork, "testnet");
+  assert.equal(result.getAttribute("data-state"), "consistent");
+  assert.ok(findByData(result, "data-recovery-eq-network-note", "signet"));
+
+  const testnet = mountPanel({ network: () => "testnet", compare: match });
+  fill(testnet, consistentRecords());
+  compare(testnet);
+  const testnetResult = testnet.byId("recovery-eq-result");
+  assert.equal(testnetResult.getAttribute("data-state"), "consistent");
+  assert.equal(findByData(testnetResult, "data-recovery-eq-network-note", "signet"), null);
 });
 
 test("a thrown module call reports an incomplete comparison", () => {
@@ -1401,6 +1506,24 @@ test("destroy() wipes and empties the panel, detaches handlers and makes later c
   result.setAttribute("data-state", "detached");
   panel.doc.dispatchEvent(new Event("hodl:network-default"));
   assert.equal(result.getAttribute("data-state"), "detached");
+});
+
+test("the Journal logs a recovery receive-index change without its typed value", () => {
+  const source = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+  const block = source.match(/function hodlJournalSettingDetail\(control\) \{[\s\S]*?\n\}/);
+  assert.ok(block, "missing hodlJournalSettingDetail");
+  const settingDetail = runInNewContext(`${block[0]}; hodlJournalSettingDetail`);
+  const typed = "7".repeat(77);
+  const detail = settingDetail({
+    id: "recovery-eq-index",
+    type: "number",
+    value: typed,
+    dataset: {},
+    hasAttribute: () => false,
+  });
+
+  assert.equal(detail, "recovery-eq-index=changed");
+  assert.ok(!detail.includes(typed));
 });
 
 test("app.js End Session drops the recovery panel and persisted pageshow rebinds it", () => {

@@ -22103,8 +22103,8 @@ function hodlJournalSettingDetail(control) {
   let name = control.id || control.name || control.dataset.buildMode || control.dataset.addType || (control.hasAttribute("data-wallet-dat-birthday") ? "wallet-birthday" : "");
   if (!name) return "";
   if (control.type === "radio" && !control.checked) return "";
-  // This freeform field can contain a private value pasted into the wrong input.
-  if (control.id === "derivation-path") return `${name}=changed`;
+  // These fields can contain a private value pasted into the wrong input.
+  if (control.id === "derivation-path" || control.id === "recovery-eq-index") return `${name}=changed`;
   let value = control.type === "checkbox" ? control.checked ? "on" : "off" : String(control.value ?? "").slice(0, 80);
   return `${name}=${value}`;
 }

@@ -25,6 +25,10 @@ const DESCRIPTOR_WIF = /(?:^|[^1-9A-HJ-NP-Za-km-z])(?![59c][0-9a-fA-F]{50,51}(?!
 // legitimately contain a 64-hex x-only public key.
 const RAW_HEX_PRIVATE = /^(?:[0-9a-fA-F]{2}){16,64}$/;
 const MINI_PRIVATE = /^S[1-9A-HJ-NP-Za-km-z]{21}$|^S[1-9A-HJ-NP-Za-km-z]{25}$|^S[1-9A-HJ-NP-Za-km-z]{29}$/;
+// Decimal and binary private keys need not be hex. A binary key can be
+// decorated with whitespace, which is removed before checking its digit run.
+const hasLongDigitRun = (text) => /(?:^|[^0-9A-Fa-f])\d{20,}(?![0-9A-Fa-f])/.test(text)
+  || /[01]{64,}/.test(text.replace(/\s/g, ""));
 const PHRASE_COUNTS = new Set([12, 15, 18, 21, 24]);
 // 12, 15, 18, 21 or 24 letter-words, in any script, are a seed phrase.
 // Japanese BIP39 separates words with an ideographic space (U+3000).
@@ -296,6 +300,12 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       });
     }
     appendText(result, "p", say("A match does not prove the backup is complete or that coins are there."), { class: "edge-note is-muted" });
+    if (outcome.signet === true) {
+      appendText(result, "p", say("Signet and Testnet use the same formats, so this does not show which of the two networks these records are for."), {
+        class: "edge-note is-muted",
+        "data-recovery-eq-network-note": "signet",
+      });
+    }
   };
 
   const showError = (text) => {
@@ -310,27 +320,34 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const extendedValue = String(fields.extended.value ?? "").trim();
     const descriptorValue = String(fields.descriptor.value ?? "").trim();
     const addressValue = String(fields.address.value ?? "").trim();
+    const indexValue = String(fields.index.value ?? "");
     const privateFields = [];
     if (PRIVATE_EXTENDED.test(extendedValue) || WIF.test(extendedValue)
       || DESCRIPTOR_PRIVATE.test(extendedValue) || DESCRIPTOR_WIF.test(extendedValue)
       || RAW_HEX_PRIVATE.test(extendedValue) || MINI_PRIVATE.test(extendedValue)
+      || hasLongDigitRun(extendedValue)
       || isSeedPhrase(extendedValue) || isLongWordListOrCodex32(extendedValue)
       || hasDecoratedSeedWords(extendedValue)) privateFields.push(fields.extended);
     if (PRIVATE_EXTENDED.test(addressValue) || WIF.test(addressValue)
       || DESCRIPTOR_PRIVATE.test(addressValue) || DESCRIPTOR_WIF.test(addressValue)
       || RAW_HEX_PRIVATE.test(addressValue) || MINI_PRIVATE.test(addressValue)
+      || hasLongDigitRun(addressValue)
       || isSeedPhrase(addressValue) || isLongWordListOrCodex32(addressValue)
       || hasDecoratedSeedWords(addressValue)) privateFields.push(fields.address);
     if (DESCRIPTOR_PRIVATE.test(descriptorValue) || DESCRIPTOR_WIF.test(descriptorValue)
       || RAW_HEX_PRIVATE.test(descriptorValue) || MINI_PRIVATE.test(descriptorValue)
+      || hasLongDigitRun(descriptorValue)
       || isSeedPhrase(descriptorValue) || isLongWordListOrCodex32(descriptorValue)
       || hasDecoratedSeedWords(descriptorValue)) privateFields.push(fields.descriptor);
+    // A receive index is at most 2^31 - 1, whose decimal text has 10 digits.
+    if (indexValue.length > 10) privateFields.push(fields.index);
     return privateFields;
   };
   const currentNetwork = () => {
     let choice;
     try { choice = network(); } catch {}
     if (choice === "regtest") return "regtest";
+    if (choice === "signet") return "signet";
     return choice === "mainnet" ? "mainnet" : "testnet";
   };
 
@@ -390,7 +407,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     let compared = null;
     let failed = false;
     try {
-      compared = compare(artifacts, { network: appNetwork, receiveIndex });
+      compared = compare(artifacts, { network: appNetwork === "signet" ? "testnet" : appNetwork, receiveIndex });
     } catch {
       failed = true;
     }
@@ -405,6 +422,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
         && typeof step?.detail === "string"));
     outcome = {
       kind: "verdict",
+      signet: appNetwork === "signet",
       verdict: valid ? compared.verdict : "insufficient",
       steps,
       mismatchAt: valid && typeof compared.mismatchAt === "string" ? compared.mismatchAt : null,
