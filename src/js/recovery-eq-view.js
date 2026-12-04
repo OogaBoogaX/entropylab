@@ -257,6 +257,14 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const tone = verdict === "consistent" ? "edge-note is-public"
       : verdict === "inconsistent" ? "edge-note is-private" : "edge-note is-muted";
     const note = make("div", { class: tone, "data-recovery-eq-verdict": verdict });
+    const appendScanMiss = () => {
+      if (outcome.addressGiven && outcome.descriptorUsed !== true
+        && failedSteps.some((step) => step.name === "Receive address")) {
+        appendText(note, "p", say("Not found. The address is not among the first 20 receive and 20 change addresses."), {
+          "data-recovery-eq-note": "scan-miss",
+        });
+      }
+    };
     if (verdict === "consistent") {
       appendText(note, "p", say("Match. These records describe the same wallet."));
       const items = outcome.items.map((item) => say(RECORD_KINDS[item])).join(", ");
@@ -266,12 +274,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       note.setAttribute("data-recovery-eq-paths", keyPathsTried.join(","));
       appendText(note, "p", say("Not found. This phrase does not derive the extended public key at the paths checked: {paths}.", { paths }));
       appendText(note, "p", say("This does not show the key is not yours. Multisig keys and custom paths are not checked here, and a different passphrase gives different keys."));
-      if (outcome.addressGiven && outcome.descriptorUsed !== true
-        && failedSteps.some((step) => step.name === "Receive address")) {
-        appendText(note, "p", say("Not found. The address is not among the first 20 receive and 20 change addresses."), {
-          "data-recovery-eq-note": "scan-miss",
-        });
-      }
+      appendScanMiss();
     } else if (verdict === "not-found") {
       appendText(note, "p", say("Not found. The address is not among the first 20 receive and 20 change addresses."), {
         "data-recovery-eq-note": "scan-miss",
@@ -283,6 +286,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
         ? firstFailedComparison?.name
         : outcome.mismatchAt ?? outcome.steps.find((step) => step.ok === false)?.name;
       if (failedStep) appendText(note, "p", say("First failed step: {step}.", { step: say(stepLabel(failedStep)) }));
+      appendScanMiss();
     } else {
       const reason = outcome.failed || refused ? "failed"
         : outcome.unsupported ? "unsupported" : "nothing-to-compare";

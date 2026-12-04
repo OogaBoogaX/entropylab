@@ -310,6 +310,7 @@ test("a descriptor address failure is a definite mismatch, not a softened miss",
   assert.equal(result.getAttribute("data-state"), "inconsistent");
   assert.equal(findByData(result, "data-recovery-eq-verdict", "key-not-found"), null);
   assert.equal(findByData(result, "data-recovery-eq-verdict", "not-found"), null);
+  assert.equal(findByData(result, "data-recovery-eq-note", "scan-miss"), null);
 });
 
 test("a guessed-path account miss with a scan miss renders key-not-found", () => {
@@ -383,6 +384,60 @@ test("a refused record does not turn a bounded scan miss into Mismatch", () => {
   const support = stepItem(panel, "Support");
   assert.ok(support);
   assert.equal(support.getAttribute("data-recovery-eq-step-state"), "not-checked");
+});
+
+test("a bounded scan miss under another failed step keeps its note", () => {
+  const panel = mountPanel({ network: () => "testnet" });
+  fill(panel, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-descriptor": `wpkh(${BIP84_ZPUB}/0/*)#deadbeef`,
+    "recovery-eq-address": BIP84_ADDR25,
+  });
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "inconsistent");
+  const note = findByData(result, "data-recovery-eq-verdict", "inconsistent");
+  assert.ok(note);
+  assert.ok(findByData(note, "data-recovery-eq-note", "scan-miss"));
+  const receiveAddress = stepItem(panel, "Receive address");
+  assert.ok(receiveAddress);
+  assert.equal(receiveAddress.getAttribute("data-recovery-eq-step-state"), "mismatch");
+});
+
+test("an inconsistent result without a bounded scan miss has no scan-miss note", () => {
+  const cases = [
+    ["matched address", {
+      "recovery-eq-extended": BIP84_ZPUB,
+      "recovery-eq-address": BIP84_ADDR0,
+    }, [
+      { name: "Network", ok: false },
+      { name: "Receive address", ok: true },
+    ]],
+    ["no address given", {
+      "recovery-eq-phrase": BIP84_MNEMONIC,
+      "recovery-eq-extended": BIP84_ZPUB,
+    }, [
+      { name: "Network", ok: false },
+      { name: "Receive address", ok: false },
+    ]],
+  ];
+  for (const [label, records, steps] of cases) {
+    const panel = mountPanel({
+      compare: () => ({
+        verdict: "inconsistent",
+        mismatchAt: "Network",
+        steps,
+      }),
+    });
+    fill(panel, records);
+    compare(panel);
+
+    const result = panel.byId("recovery-eq-result");
+    assert.equal(result.getAttribute("data-state"), "inconsistent", label);
+    assert.equal(findByData(result, "data-recovery-eq-note", "scan-miss"), null, label);
+  }
 });
 
 test("a refused record does not hide a guessed-path account miss", () => {
