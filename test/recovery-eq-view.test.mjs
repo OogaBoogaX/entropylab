@@ -245,9 +245,13 @@ test("an address outside the 20-address scan renders Not found with its limits",
   const note = findByData(result, "data-recovery-eq-verdict", "not-found");
   assert.ok(note);
   assert.equal(findByData(result, "data-recovery-eq-verdict", "inconsistent"), null);
+  const accountKey = stepItem(panel, "Account key");
+  assert.ok(accountKey);
+  assert.equal(accountKey.getAttribute("data-recovery-eq-step-state"), "match");
   const receiveAddress = stepItem(panel, "Receive address");
   assert.ok(receiveAddress);
-  assert.equal(receiveAddress.getAttribute("data-recovery-eq-step-state"), "mismatch");
+  assert.equal(receiveAddress.getAttribute("data-recovery-eq-step-state"), "not-found");
+  assert.equal(findByData(result, "data-recovery-eq-step-state", "mismatch"), null);
   assert.equal(scopeLine(panel, "receive-index"), null);
   assert.equal(scopeLine(panel, "first-20"), null);
 });
@@ -301,6 +305,11 @@ test("key-not-found is limited to guessed-path seed-vs-key misses", () => {
     assert.ok(findByData(result, "data-recovery-eq-verdict", expected));
   }
 
+  const directKeyConflict = stepItem(differentKeys, "Account key");
+  assert.ok(directKeyConflict);
+  assert.equal(directKeyConflict.getAttribute("data-recovery-eq-step-state"), "mismatch");
+  assert.equal(findByData(differentKeys.byId("recovery-eq-result"), "data-recovery-eq-step-state", "not-found"), null);
+
   const note = findByData(nonstandard.byId("recovery-eq-result"), "data-recovery-eq-verdict", "key-not-found");
   assert.ok(note);
   assert.equal(note.getAttribute("data-recovery-eq-paths"), "44,49,84,86");
@@ -331,6 +340,10 @@ test("a descriptor address failure is a definite mismatch, not a softened miss",
   assert.equal(findByData(result, "data-recovery-eq-verdict", "key-not-found"), null);
   assert.equal(findByData(result, "data-recovery-eq-verdict", "not-found"), null);
   assert.equal(findByData(result, "data-recovery-eq-note", "scan-miss"), null);
+  const receiveAddress = stepItem(panel, "Receive address");
+  assert.ok(receiveAddress);
+  assert.equal(receiveAddress.getAttribute("data-recovery-eq-step-state"), "mismatch");
+  assert.equal(findByData(result, "data-recovery-eq-step-state", "not-found"), null);
 });
 
 test("a guessed-path account miss with a scan miss renders key-not-found", () => {
@@ -357,10 +370,13 @@ test("a guessed-path account miss with a scan miss renders key-not-found", () =>
   assert.ok(note);
   assert.equal(note.getAttribute("data-recovery-eq-paths"), "84");
   assert.ok(findByData(note, "data-recovery-eq-note", "scan-miss"));
-  assert.ok(stepItem(panel, "Account key"));
+  const accountKey = stepItem(panel, "Account key");
+  assert.ok(accountKey);
+  assert.equal(accountKey.getAttribute("data-recovery-eq-step-state"), "not-found");
   const receiveAddress = stepItem(panel, "Receive address");
   assert.ok(receiveAddress);
-  assert.equal(receiveAddress.getAttribute("data-recovery-eq-step-state"), "mismatch");
+  assert.equal(receiveAddress.getAttribute("data-recovery-eq-step-state"), "not-found");
+  assert.equal(findByData(result, "data-recovery-eq-step-state", "mismatch"), null);
 });
 
 test("invalid or missing tried-path metadata cannot render key-not-found", () => {
@@ -939,7 +955,9 @@ test("public records are not refused as private material", () => {
     ["recovery-eq-descriptor", `tr(ab${"7".repeat(60)}cd)`],
     ["recovery-eq-descriptor", `wpkh(${BIP84_ZPUB}/0/*)`],
     ["recovery-eq-descriptor", `wpkh([73c5da0a/84'/0'/0']${BIP84_XPUB}/0/*)`],
+    ["recovery-eq-descriptor", `wpkh([d34db33f/84'/0'/0']${BIP84_XPUB}/0/*)`],
     ["recovery-eq-descriptor", `sh(wsh(multi(2,${BIP84_XPUB}/0/*,${BIP32_XPUB}/1/*)))`],
+    ["recovery-eq-descriptor", `sh(wsh(multi(2,${BIP84_XPUB}/0/*, ${BIP32_XPUB}/1/*)))`],
     ["recovery-eq-descriptor", `sh(wsh(sortedmulti(2,${BIP84_XPUB}/0/*,${BIP32_XPUB}/1/*)))`],
     ["recovery-eq-descriptor", `tr(${xOnly},{${eightPkLeaves}})`],
   ];
@@ -1011,6 +1029,85 @@ test("long decimal and binary private keys are refused in every public field", (
         assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
         assert.ok(refusalNote(panel), label);
       }
+    }
+  }
+});
+
+test("digit-grouped decimal private keys are refused in public fields", () => {
+  // Synthetic public test data; these shapes are refused without decoding.
+  const groups = ["77", ...Array(25).fill("777")];
+  assert.equal(groups.join("").length, 77);
+  const separators = [
+    [",", "recovery-eq-extended"],
+    [" ", "recovery-eq-descriptor"],
+    [".", "recovery-eq-extended"],
+    ["_", "recovery-eq-extended"],
+    ["'", "recovery-eq-extended"],
+    ["\u2019", "recovery-eq-extended"],
+    ["\u00A0", "recovery-eq-extended"],
+    ["\u202F", "recovery-eq-extended"],
+    ["\u2009", "recovery-eq-extended"],
+    [", ", "recovery-eq-extended"],
+    [". ", "recovery-eq-descriptor"],
+    ["  ", "recovery-eq-descriptor"],
+    [" \n", "recovery-eq-descriptor"],
+    ["    ", "recovery-eq-extended"],
+    [",   ", "recovery-eq-extended"],
+    [" \n \n ", "recovery-eq-extended"],
+    [" ".repeat(40), "recovery-eq-extended"],
+  ];
+  for (const [separator, id] of separators) {
+    let calls = 0;
+    const panel = mountPanel({
+      compare: () => {
+        calls += 1;
+        return { verdict: "insufficient", steps: [] };
+      },
+    });
+    const value = groups.join(separator);
+    fill(panel, {
+      "recovery-eq-phrase": BIP84_MNEMONIC,
+      [id]: value,
+    });
+    compare(panel);
+
+    const label = `${id} U+${separator.codePointAt(0).toString(16)}`;
+    assert.equal(panel.byId(id).value, "", label);
+    assert.equal(calls, 0, label);
+    assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+    assert.ok(refusalNote(panel), label);
+  }
+});
+
+test("digit-grouped decimal screening is linear on long separator runs", () => {
+  const commaGrouped = "1, 2, 3, 4, 5, 6, 7,".repeat(5000);
+  // Sevens keep the binary-key screen from deciding this decimal case.
+  const longRuns = ("7" + ",".repeat(49)).repeat(2000);
+  const separatorRun = ",".repeat(100000) + "7";
+  assert.equal(commaGrouped.length, 100000);
+  assert.equal(longRuns.length, 100000);
+  assert.equal(separatorRun.length, 100001);
+
+  for (const [label, value, refused] of [
+    ["comma-grouped digits", commaGrouped, true],
+    ["long runs between digits", longRuns, true],
+    ["separator run before a digit", separatorRun, false],
+  ]) {
+    const panel = mountPanel();
+    fill(panel, { "recovery-eq-descriptor": value });
+
+    const started = performance.now();
+    compare(panel);
+    const elapsed = performance.now() - started;
+
+    assert.ok(elapsed < 1000, `${label}: grouped screening took ${elapsed}ms`);
+    if (refused) {
+      assert.equal(panel.byId("recovery-eq-descriptor").value, "", label);
+      assert.ok(refusalNote(panel), label);
+    } else {
+      assert.equal(panel.byId("recovery-eq-descriptor").value, value, label);
+      assert.equal(refusalNote(panel), null, label);
+      assert.ok(errorNote(panel, "too-few"), label);
     }
   }
 });
@@ -2375,6 +2472,59 @@ test("a BIP-350 v2 witness address is accepted on mainnet", () => {
   assert.equal(errorNote(panel, "invalid-address"), null);
   assert.equal(errorNote(panel, "address-network"), null);
   assert.equal(panel.byId("recovery-eq-address").value, address);
+});
+
+test("a BIP-350 v1 non-Taproot witness address is accepted on mainnet", () => {
+  // BIP-350 uses Bech32m for v1 and allows 2..40-byte programs; only the
+  // 32-byte v1 form is Taproot.
+  const address = bech32m.encode("bc", [1, ...bech32m.toWords(new Uint8Array(20))]);
+  let calls = 0;
+  const panel = mountPanel({
+    compare: () => {
+      calls += 1;
+      return { verdict: "insufficient", steps: [] };
+    },
+  });
+  fill(panel, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": address,
+  });
+  compare(panel);
+
+  assert.equal(calls, 1);
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "insufficient");
+  assert.equal(errorNote(panel, "invalid-address"), null);
+  assert.equal(errorNote(panel, "address-network"), null);
+  assert.equal(panel.byId("recovery-eq-address").value, address);
+});
+
+test("v1 non-Taproot witness addresses keep their network and length refusals", () => {
+  const testnet = bech32m.encode("tb", [1, ...bech32m.toWords(new Uint8Array(20))]);
+  const overlong = bech32m.encode("bc", [1, ...bech32m.toWords(new Uint8Array(41))]);
+  for (const [label, value, expected, other] of [
+    ["testnet on mainnet", testnet, "address-network", "invalid-address"],
+    ["41-byte program", overlong, "invalid-address", "address-network"],
+  ]) {
+    let calls = 0;
+    const panel = mountPanel({
+      compare: () => {
+        calls += 1;
+        return { verdict: "insufficient", steps: [] };
+      },
+    });
+    fill(panel, {
+      "recovery-eq-extended": BIP84_ZPUB,
+      "recovery-eq-address": value,
+    });
+    compare(panel);
+
+    assert.equal(calls, 0, label);
+    assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+    assert.ok(errorNote(panel, expected), label);
+    assert.equal(errorNote(panel, other), null, label);
+    assert.equal(refusalNote(panel), null, label);
+    assert.equal(panel.byId("recovery-eq-address").value, value, label);
+  }
 });
 
 test("a valid v2 address with a long digit run is not refused as private", () => {

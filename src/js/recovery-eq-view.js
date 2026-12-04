@@ -30,9 +30,13 @@ const DESCRIPTOR_WIF = /(?:^|[^1-9A-HJ-NP-Za-km-z])(?![59c][0-9a-fA-F]{50,51}(?!
 // 32-byte key whose leading zero was omitted.
 const RAW_HEX_PRIVATE = /^(?:0[xX])?[0-9a-fA-F]{32,128}$/;
 const MINI_PRIVATE = /^S[1-9A-HJ-NP-Za-km-z]{21}$|^S[1-9A-HJ-NP-Za-km-z]{25}$|^S[1-9A-HJ-NP-Za-km-z]{29}$/;
-// Decimal and binary private keys need not be hex. A binary key can be
-// decorated with whitespace, which is removed before checking its digit run.
-const hasLongDigitRun = (text) => /(?:^|[^0-9A-Fa-f])\d{20,}(?![0-9A-Fa-f])/.test(text)
+// Decimal and binary private keys need not be hex. A run of grouping separators
+// between two digits gets one removal pass for a second decimal test, with the
+// same hex boundary. A binary key can be decorated with whitespace, which is
+// removed before checking its digit run.
+const DECIMAL_RUN = /(?:^|[^0-9A-Fa-f])\d{20,}(?![0-9A-Fa-f])/;
+const hasLongDigitRun = (text) => DECIMAL_RUN.test(text)
+  || DECIMAL_RUN.test(text.replace(/(\d)[\s,._'\u2019]+(?=\d)/g, "$1"))
   || /[01]{64,}/.test(text.replace(/\s/g, ""));
 const PHRASE_COUNTS = new Set([12, 15, 18, 21, 24]);
 // 12, 15, 18, 21 or 24 letter-words, in any script, are a seed phrase.
@@ -97,14 +101,15 @@ const APP_NETWORK_LABELS = {
   regtest: "regtest",
 };
 
-// btc-signer rejects future versions it cannot classify. Decode only that
-// case, with BIP350's Bech32m checksum and strict 5-to-8-bit conversion.
+// btc-signer handles v1 only as Taproot and rejects other witness forms it
+// cannot classify. Decode versions 1..16 only in that case, with BIP350's
+// Bech32m checksum and strict 5-to-8-bit conversion; v0 stays with btc-signer.
 function decodeUnknownWitness(value, hrp) {
   try {
     const { prefix, words } = bech32m.decode(value, 90);
     if (prefix !== hrp || words.length === 0) return null;
     const version = words[0];
-    if (!Number.isInteger(version) || version < 2 || version > 16) return null;
+    if (!Number.isInteger(version) || version < 1 || version > 16) return null;
     const program = bech32m.fromWords(words.slice(1));
     if (program.length < 2 || program.length > 40) return null;
     return { version };
@@ -144,9 +149,11 @@ function decodeAddressNetwork(value) {
 // other tokens keeps repeated short public tokens cheap to screen.
 const ADDRESS_TOKEN_START = /^(?:[123mn]|bc1|tb1|bcrt1)/i;
 // Replace valid address tokens in one pass, with each decode bounded by the
-// 90-character address limit. hasEmbeddedWif still scans the original text.
+// 90-character address limit. Addresses accepted here are at least 14
+// characters, so grouped one-digit tokens never reach a decoder.
+// hasEmbeddedWif still scans the original text.
 const stripAddressTokens = (value) => value.replace(/[0-9A-Za-z]+/g, (token) => (
-  token.length <= 90 && ADDRESS_TOKEN_START.test(token)
+  token.length >= 14 && token.length <= 90 && ADDRESS_TOKEN_START.test(token)
     && decodeAddressNetwork(token) !== null ? " " : token
 ));
 
@@ -403,9 +410,13 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       for (const step of outcome.steps) {
         const label = stepLabel(step.name);
         const changeStep = label !== step.name;
+        const notFoundStep = step.ok === false && ((verdict === "not-found" && step.name === "Receive address")
+          || (verdict === "key-not-found" && (step.name === "Account key" || step.name === "Receive address")));
         const stepState = step.name === "Support" && step.ok === false ? "not-checked"
+          : notFoundStep ? "not-found"
           : step.ok === true ? "match" : step.ok === false ? "mismatch" : "not-checked";
         const template = stepState === "match" ? "{step}: Match"
+          : stepState === "not-found" ? "{step}: Not found"
           : stepState === "mismatch" ? "{step}: Mismatch" : "{step}: Not checked";
         const props = {
           "data-recovery-eq-step": step.name,
