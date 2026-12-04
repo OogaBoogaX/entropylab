@@ -44,6 +44,18 @@ const BIP84_ADDR25 = addressFor(
 // The same account as a Core xpub, for a descriptor the real module can use.
 const BIP84_XPUB = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC))
   .derive("m/84'/0'/0'").neutered().publicExtendedKey;
+// The same wallet's BIP-84 testnet account and first receive address, derived
+// with the pinned HD/address primitives at m/84'/1'/0' and m/84'/1'/0'/0/0.
+const TESTNET_VERSIONS = { private: 0x04358394, public: 0x043587cf };
+const BIP84_TESTNET_TPUB = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC), TESTNET_VERSIONS)
+  .derive("m/84'/1'/0'").neutered().publicExtendedKey;
+const BIP84_TESTNET_ADDR0 = addressFor(
+  "p2wpkh",
+  HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC))
+    .derive("m/84'/1'/0'/0/0").publicKey,
+  "testnet",
+);
+
 // BIP-86's published account xpub and its m/86'/0'/0'/0/0 receive and
 // m/86'/0'/0'/1/0 change addresses.
 const BIP86_XPUB =
@@ -272,6 +284,7 @@ test("key-not-found is limited to guessed-path seed-vs-key misses", () => {
   const note = findByData(nonstandard.byId("recovery-eq-result"), "data-recovery-eq-verdict", "key-not-found");
   assert.ok(note);
   assert.equal(note.getAttribute("data-recovery-eq-paths"), "44,49,84,86");
+  assert.equal(findByData(note, "data-recovery-eq-note", "scan-miss"), null);
 });
 
 test("a descriptor address failure is a definite mismatch, not a softened miss", () => {
@@ -322,8 +335,11 @@ test("a guessed-path account miss with a scan miss renders key-not-found", () =>
   const note = findByData(result, "data-recovery-eq-verdict", "key-not-found");
   assert.ok(note);
   assert.equal(note.getAttribute("data-recovery-eq-paths"), "84");
+  assert.ok(findByData(note, "data-recovery-eq-note", "scan-miss"));
   assert.ok(stepItem(panel, "Account key"));
-  assert.ok(stepItem(panel, "Receive address"));
+  const receiveAddress = stepItem(panel, "Receive address");
+  assert.ok(receiveAddress);
+  assert.equal(receiveAddress.getAttribute("data-recovery-eq-step-state"), "mismatch");
 });
 
 test("invalid or missing tried-path metadata cannot render key-not-found", () => {
@@ -1077,6 +1093,7 @@ test("neither matching nor mismatching results echo the phrase or passphrase", (
   compare(panel);
   const text = panel.byId("recovery-eq-result").textContent;
   assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "key-not-found");
+  assert.equal(findByData(panel.byId("recovery-eq-result"), "data-recovery-eq-note", "scan-miss"), null);
   assert.ok(!text.includes(BIP84_MNEMONIC));
   assert.ok(!text.includes(passphrase));
 });
@@ -1106,6 +1123,28 @@ test("an input edit clears the result and clear() empties every field and the re
   for (const id of ids) assert.equal(panel.byId(id).value, "", id);
   assert.equal(result.textContent, "");
   assert.equal(result.getAttribute("data-state"), "empty");
+});
+
+test("concealment hides Compare but leaves Clear all available", () => {
+  const panel = mountPanel();
+  fill(panel, consistentRecords());
+
+  panel.view.conceal();
+
+  assert.equal(panel.byId("recovery-eq-compare").hidden, true);
+  assert.equal(panel.byId("recovery-eq-clear").hidden, false);
+
+  panel.byId("recovery-eq-unconceal").onclick();
+  assert.equal(panel.byId("recovery-eq-compare").hidden, false);
+  compare(panel);
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "consistent");
+
+  panel.view.conceal();
+  panel.byId("recovery-eq-clear").onclick();
+  assert.equal(panel.byId("recovery-eq-concealed").hidden, true);
+  assert.equal(panel.byId("recovery-eq-compare").hidden, false);
+  assert.equal(panel.byId("recovery-eq-phrase").value, "");
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "empty");
 });
 
 test("conceal() hides every field and unconceal restores their exact values", () => {
@@ -1377,6 +1416,43 @@ test("a descriptor address mismatch at index 3 still renders its index line", ()
   assert.equal(receiveAddress.getAttribute("data-recovery-eq-step-state"), "mismatch");
   assert.ok(scopeLine(panel, "receive-index"));
   assert.equal(scopeLine(panel, "first-20"), null);
+});
+
+test("an undetermined app network fails closed without calling the comparator", () => {
+  const records = {
+    "recovery-eq-extended": BIP84_TESTNET_TPUB,
+    "recovery-eq-address": BIP84_TESTNET_ADDR0,
+  };
+  const control = mountPanel({ network: () => "testnet" });
+  fill(control, records);
+  compare(control);
+  assert.equal(control.byId("recovery-eq-result").getAttribute("data-state"), "consistent");
+
+  for (const [label, network] of [
+    ["throwing", () => { throw new Error("network unavailable"); }],
+    ["unrecognised", () => "bogus"],
+  ]) {
+    let calls = 0;
+    const panel = mountPanel({
+      network,
+      compare: (artifacts, options) => {
+        calls += 1;
+        return compareRecoveryArtifacts(artifacts, options);
+      },
+    });
+    fill(panel, records);
+    compare(panel);
+
+    const result = panel.byId("recovery-eq-result");
+    assert.equal(result.getAttribute("data-state"), "insufficient", label);
+    assert.equal(calls, 0, label);
+    const note = findByData(result, "data-recovery-eq-verdict", "insufficient");
+    assert.ok(note, label);
+    assert.ok(findByData(note, "data-recovery-eq-reason", "failed"), label);
+    assert.equal(findByData(note, "data-recovery-eq-reason", "unsupported"), null, label);
+    assert.equal(findByData(note, "data-recovery-eq-reason", "nothing-to-compare"), null, label);
+    assert.notEqual(result.getAttribute("data-state"), "consistent", label);
+  }
 });
 
 test("regtest is not checked without calling the module", () => {

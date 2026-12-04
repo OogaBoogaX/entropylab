@@ -187,6 +187,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     secretGroup.hidden = concealed;
     publicGroup.hidden = concealed;
     result.hidden = concealed;
+    compareButton.hidden = concealed;
     concealedBlock.hidden = !concealed;
   };
 
@@ -265,8 +266,16 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       note.setAttribute("data-recovery-eq-paths", keyPathsTried.join(","));
       appendText(note, "p", say("Not found. This phrase does not derive the extended public key at the paths checked: {paths}.", { paths }));
       appendText(note, "p", say("This does not show the key is not yours. Multisig keys and custom paths are not checked here, and a different passphrase gives different keys."));
+      if (outcome.addressGiven && outcome.descriptorUsed !== true
+        && failedSteps.some((step) => step.name === "Receive address")) {
+        appendText(note, "p", say("Not found. The address is not among the first 20 receive and 20 change addresses."), {
+          "data-recovery-eq-note": "scan-miss",
+        });
+      }
     } else if (verdict === "not-found") {
-      appendText(note, "p", say("Not found. The address is not among the first 20 receive and 20 change addresses."));
+      appendText(note, "p", say("Not found. The address is not among the first 20 receive and 20 change addresses."), {
+        "data-recovery-eq-note": "scan-miss",
+      });
       appendText(note, "p", say("This does not show the address is not yours. It may be at a higher index, in another account, behind another passphrase, or in another wallet."));
     } else if (verdict === "inconsistent") {
       appendText(note, "p", say("Mismatch. These records do not describe the same wallet."));
@@ -275,11 +284,15 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
         : outcome.mismatchAt ?? outcome.steps.find((step) => step.ok === false)?.name;
       if (failedStep) appendText(note, "p", say("First failed step: {step}.", { step: say(stepLabel(failedStep)) }));
     } else {
+      const reason = outcome.failed || refused ? "failed"
+        : outcome.unsupported ? "unsupported" : "nothing-to-compare";
       appendText(note, "p", say(outcome.failed || refused
         ? "Not checked. The comparison could not be completed."
         : outcome.unsupported
           ? "Not checked. This wallet type is not supported."
-          : "Not checked. These records have nothing in common to compare."));
+          : "Not checked. These records have nothing in common to compare."), {
+        "data-recovery-eq-reason": reason,
+      });
       appendText(note, "p", say("This is not a pass and not a fail."));
     }
 
@@ -371,10 +384,11 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
   };
   const currentNetwork = () => {
     let choice;
-    try { choice = network(); } catch {}
+    try { choice = network(); } catch { return null; }
     if (choice === "regtest") return "regtest";
     if (choice === "signet") return "signet";
-    return choice === "mainnet" ? "mainnet" : "testnet";
+    if (choice === "mainnet" || choice === "testnet") return choice;
+    return null;
   };
 
   const runCompare = () => {
@@ -432,9 +446,9 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       : indexText === "" ? 0 : Number(indexText);
 
     let compared = null;
-    let failed = false;
+    let failed = appNetwork === null;
     try {
-      compared = compare(artifacts, { network: appNetwork === "signet" ? "testnet" : appNetwork, receiveIndex });
+      if (!failed) compared = compare(artifacts, { network: appNetwork === "signet" ? "testnet" : appNetwork, receiveIndex });
     } catch {
       failed = true;
     }
