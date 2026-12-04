@@ -2292,6 +2292,11 @@ test("embedded-WIF screening covers excluded runs, address tokens and the final 
   assert.equal(refused.byId("recovery-eq-result").getAttribute("data-state"), "error");
   assert.ok(refusalNote(refused));
   assert.equal(refused.byId("recovery-eq-descriptor").value, "");
+
+  const besideAddress = compareDescriptor(`addr(${BIP86_ADDR0}),${compressedWif}`, "WIF beside a valid address");
+  assert.equal(besideAddress.byId("recovery-eq-result").getAttribute("data-state"), "error");
+  assert.ok(refusalNote(besideAddress));
+  assert.equal(besideAddress.byId("recovery-eq-descriptor").value, "");
 });
 
 test("invalid and other-network addresses are kept and refused before Compare", () => {
@@ -2370,6 +2375,96 @@ test("a BIP-350 v2 witness address is accepted on mainnet", () => {
   assert.equal(errorNote(panel, "invalid-address"), null);
   assert.equal(errorNote(panel, "address-network"), null);
   assert.equal(panel.byId("recovery-eq-address").value, address);
+});
+
+test("a valid v2 address with a long digit run is not refused as private", () => {
+  // BIP-350: version 2 with a 40-byte program uses 64 5-bit program words.
+  // Word value 10 encodes as "2" and value 0 as "q" in the Bech32 charset.
+  const programWords = [
+    ...Array.from({ length: 20 }, () => 10),
+    ...Array.from({ length: 44 }, () => 0),
+  ];
+  assert.equal(bech32m.fromWords(programWords).length, 40);
+  const address = bech32m.encode("bc", [2, ...programWords]);
+  assert.ok(address.includes(`z${"2".repeat(20)}q`), "fixture contains the bounded digit run");
+
+  let calls = 0;
+  const panel = mountPanel({
+    compare: () => {
+      calls += 1;
+      return { verdict: "insufficient", steps: [] };
+    },
+  });
+  fill(panel, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": address,
+  });
+  compare(panel);
+
+  assert.equal(refusalNote(panel), null);
+  assert.equal(panel.byId("recovery-eq-address").value, address);
+  assert.equal(calls, 1);
+  assert.equal(errorNote(panel, "invalid-address"), null);
+});
+
+test("a valid address token inside a descriptor is not refused as private", () => {
+  // BIP-350: version 2 with a 40-byte program uses 64 5-bit program words.
+  // Word value 10 encodes as "2" and value 0 as "q" in the Bech32 charset.
+  const programWords = [
+    ...Array.from({ length: 20 }, () => 10),
+    ...Array.from({ length: 44 }, () => 0),
+  ];
+  assert.equal(bech32m.fromWords(programWords).length, 40);
+  const address = bech32m.encode("bc", [2, ...programWords]);
+  assert.ok(address.includes(`z${"2".repeat(20)}q`));
+  const descriptor = `addr(${address})`;
+  let calls = 0;
+  let compared = null;
+  const panel = mountPanel({
+    compare: (artifacts) => {
+      calls += 1;
+      compared = artifacts;
+      return { verdict: "insufficient", steps: [] };
+    },
+  });
+  fill(panel, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-descriptor": descriptor,
+  });
+  compare(panel);
+
+  assert.equal(calls, 1);
+  assert.equal(refusalNote(panel), null);
+  assert.equal(panel.byId("recovery-eq-descriptor").value, descriptor);
+  assert.equal(compared.descriptor, descriptor);
+  assert.equal(compared.slip132, BIP84_ZPUB);
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "insufficient");
+});
+
+test("an overlong Base58 value is refused as invalid without decoding it", () => {
+  const value = "z".repeat(100000);
+  let calls = 0;
+  const panel = mountPanel({
+    compare: () => {
+      calls += 1;
+      return { verdict: "insufficient", steps: [] };
+    },
+  });
+  fill(panel, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": value,
+  });
+
+  const started = performance.now();
+  compare(panel);
+  const elapsed = performance.now() - started;
+
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error");
+  assert.ok(errorNote(panel, "invalid-address"));
+  assert.equal(refusalNote(panel), null);
+  assert.equal(calls, 0);
+  assert.equal(panel.byId("recovery-eq-address").value, value);
+  assert.ok(elapsed < 1000, `address screening took ${elapsed}ms`);
 });
 
 test("a BIP-350 v2 testnet address is refused on a mainnet panel", () => {

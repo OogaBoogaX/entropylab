@@ -114,6 +114,8 @@ function decodeUnknownWitness(value, hrp) {
 }
 
 function decodeAddressNetwork(value) {
+  // BIP-173 limits SegWit addresses to 90 characters; Base58 is shorter.
+  if (value.length > 90) return null;
   const lower = value.toLowerCase();
   const segwit = lower.startsWith("bc1") || lower.startsWith("tb1") || lower.startsWith("bcrt1");
   // Base58 addresses never start with one of these HRPs, so their ordinary
@@ -137,6 +139,16 @@ function decodeAddressNetwork(value) {
   }
   return null;
 }
+
+// Only these prefixes can decode through ADDRESS_DECODERS above. Skipping
+// other tokens keeps repeated short public tokens cheap to screen.
+const ADDRESS_TOKEN_START = /^(?:[123mn]|bc1|tb1|bcrt1)/i;
+// Replace valid address tokens in one pass, with each decode bounded by the
+// 90-character address limit. hasEmbeddedWif still scans the original text.
+const stripAddressTokens = (value) => value.replace(/[0-9A-Za-z]+/g, (token) => (
+  token.length <= 90 && ADDRESS_TOKEN_START.test(token)
+    && decodeAddressNetwork(token) !== null ? " " : token
+));
 
 // A valid address is public even when its text contains a WIF-shaped run.
 // Decode only candidates; the 90-character address limit bounds each decode,
@@ -448,24 +460,28 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const descriptorValue = String(fields.descriptor.value ?? "").trim();
     const addressValue = String(fields.address.value ?? "").trim();
     const indexValue = String(fields.index.value ?? "");
+    const extendedScreen = stripAddressTokens(extendedValue);
+    const descriptorScreen = stripAddressTokens(descriptorValue);
     const privateFields = [];
     if (PRIVATE_EXTENDED.test(extendedValue) || WIF.test(extendedValue)
       || DESCRIPTOR_PRIVATE.test(extendedValue) || hasEmbeddedWif(extendedValue)
-      || RAW_HEX_PRIVATE.test(extendedValue) || MINI_PRIVATE.test(extendedValue)
-      || hasLongDigitRun(extendedValue)
-      || isSeedPhrase(extendedValue) || isLongWordListOrCodex32(extendedValue)
-      || hasMostlyLetterWords(extendedValue) || hasDecoratedSeedWords(extendedValue)) privateFields.push(fields.extended);
-    if (PRIVATE_EXTENDED.test(addressValue) || WIF.test(addressValue)
+      || RAW_HEX_PRIVATE.test(extendedScreen) || MINI_PRIVATE.test(extendedScreen)
+      || hasLongDigitRun(extendedScreen)
+      || isSeedPhrase(extendedScreen) || isLongWordListOrCodex32(extendedScreen)
+      || hasMostlyLetterWords(extendedScreen) || hasDecoratedSeedWords(extendedScreen)) privateFields.push(fields.extended);
+    // A whole valid address is public even when its text matches a private shape.
+    const addressIsPublic = addressValue !== "" && decodeAddressNetwork(addressValue) !== null;
+    if (!addressIsPublic && (PRIVATE_EXTENDED.test(addressValue) || WIF.test(addressValue)
       || DESCRIPTOR_PRIVATE.test(addressValue) || hasEmbeddedWif(addressValue)
       || RAW_HEX_PRIVATE.test(addressValue) || MINI_PRIVATE.test(addressValue)
       || hasLongDigitRun(addressValue)
       || isSeedPhrase(addressValue) || isLongWordListOrCodex32(addressValue)
-      || hasMostlyLetterWords(addressValue) || hasDecoratedSeedWords(addressValue)) privateFields.push(fields.address);
+      || hasMostlyLetterWords(addressValue) || hasDecoratedSeedWords(addressValue))) privateFields.push(fields.address);
     if (DESCRIPTOR_PRIVATE.test(descriptorValue) || hasEmbeddedWif(descriptorValue)
-      || RAW_HEX_PRIVATE.test(descriptorValue) || MINI_PRIVATE.test(descriptorValue)
-      || hasLongDigitRun(descriptorValue)
-      || isSeedPhrase(descriptorValue) || isLongWordListOrCodex32(descriptorValue)
-      || hasMostlyLetterWords(descriptorValue) || hasDecoratedSeedWords(descriptorValue)) privateFields.push(fields.descriptor);
+      || RAW_HEX_PRIVATE.test(descriptorScreen) || MINI_PRIVATE.test(descriptorScreen)
+      || hasLongDigitRun(descriptorScreen)
+      || isSeedPhrase(descriptorScreen) || isLongWordListOrCodex32(descriptorScreen)
+      || hasMostlyLetterWords(descriptorScreen) || hasDecoratedSeedWords(descriptorScreen)) privateFields.push(fields.descriptor);
     // A receive index is at most 2^31 - 1, whose decimal text has 10 digits.
     if (indexValue.length > 10) privateFields.push(fields.index);
     return privateFields;
