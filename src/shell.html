@@ -555,7 +555,7 @@ words, pick one of the checksum words.</span></span>
     <!-- preview -->
     <section class="card no-print tool-card" id="musig2-card" aria-labelledby="musig2-heading" hidden>
       <h2 id="musig2-heading">MuSig2 key check</h2>
-      <p class="edge-note is-info">Check that a list of public keys combines to one MuSig2 key, and that the key leads to a Taproot address. Public keys only: never paste a private key or seed here.</p>
+      <p class="edge-note is-info" id="musig2-tool-intro">Check that a list of public keys combines to one MuSig2 key, and that the key leads to a Taproot address. Public keys only: never paste a private key or seed here.</p>
       <p class="edge-note is-private preview-station-note">Preview only: not approved for real use. Use a test seed, and do not fund anything made here.</p>
       <div id="musig2-host"></div>
     </section>
@@ -1092,6 +1092,7 @@ words, pick one of the checksum words.</span></span>
     <div id="ln-inv-out" aria-live="polite"></div>
   </section>
   <h2 id="ln-key-heading">Derive a Lightning node key</h2>
+  <div class="row" id="ln-nodekey-tool-intro"></div>
           <button class="btn secondary" id="ln-hsm-upload" type="button">Choose hsm_secret</button>
           <input type="file" id="ln-hsm-file" hidden>
         <div class="ln-grid tool-section">

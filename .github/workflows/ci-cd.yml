@@ -32,7 +32,9 @@ permissions:
 
 concurrency:
   group: pages-${{ github.ref }}
-  cancel-in-progress: false
+  # A newer run for the same PR ref supersedes the old one, so cancel only that stale work.
+  # Keep push and workflow_dispatch runs uninterrupted; the preview job has its own policy.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # One version for every job so setup stays in a single place. Pinned exactly
 # (not "22") so the CI toolchain is a fixed input to the reproducible build;
@@ -328,12 +330,15 @@ jobs:
         run: |
           test "$SHARD_RESULT" = "success"
 
-  test-browser:
-    name: Test · Firefox integration suite (${{ matrix.os }})
+  test-browser-engine:
+    name: Test · browser suite, ${{ matrix.engine }} (${{ matrix.os }})
     needs: [build, setup]
     strategy:
+      fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.setup.outputs.os-matrix) }}
+        engine: [firefox, chrome, edge]
+        exclude: [{ os: ubuntu-latest, engine: edge }]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
@@ -385,7 +390,25 @@ jobs:
       - name: Run headless browser tests
         env:
           BROWSER_TEST_NO_SANDBOX: "1"
+          BROWSER_TEST_ENGINES: ${{ matrix.engine }}
         run: npm run test:browser
+
+  # Keep the historical required check as an aggregate of both engine legs.
+  # !cancelled() turns a failed or skipped leg into an explicit gate failure;
+  # a cancelled superseded run does not paint the required check red.
+  test-browser:
+    name: Test · Firefox integration suite (${{ matrix.os }})
+    needs: [test-browser-engine, setup]
+    if: ${{ !cancelled() }}
+    strategy:
+      matrix:
+        os: ${{ fromJSON(needs.setup.outputs.os-matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 1
+    steps:
+      - name: Require both browser engine legs
+        shell: bash
+        run: test "${{ needs.test-browser-engine.result }}" = "success"
 
   # ── Per-section tests: each runs in its own isolated runner, in parallel ──
 

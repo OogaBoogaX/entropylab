@@ -512,8 +512,8 @@
       document.getElementById("guide-contents").click();
       // Every catalog route finishes and can be read again, including availability notes.
       const ids = [...document.querySelectorAll('[data-guide-action="choose"]')].map((node) => node.dataset.guideLesson);
-      for (const held of ["journal", "lightning"]) {
-        assert(!ids.includes(held), `${held} unexpectedly appears as a guide lesson`);
+      for (const id of ["journal", "ln-decode"]) {
+        assert(ids.includes(id), `${id} is required by the 12-03 decision that every station gets a lesson`);
       }
       for (const id of ids) {
         document.getElementById(`guide-lesson-${id}`).click();
