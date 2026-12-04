@@ -582,7 +582,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       // remembers that state. NaN follows the same rejected-index path as
       // "1.5" instead of defaulting to zero.
       receiveIndex = (indexBadInput || fields.index.validity?.badInput) ? NaN
-        : indexText === "" ? 0 : Number(indexText);
+        : indexText === "" ? 0 : /^\d+$/.test(indexText) ? Number(indexText) : NaN;
     }
 
     let compared = null;

@@ -1327,6 +1327,76 @@ test("the comparator receives index 0 without a descriptor and the typed index w
   assert.equal(seen[1].receiveIndex, 7);
 });
 
+test("a descriptor receive index accepts plain decimal digits only", () => {
+  const descriptor = `wpkh(${BIP84_XPUB}/0/*)`;
+  for (const typed of ["1e-999", "0e5", "1e0", "1.0", "+0", "-0", ".0e1"]) {
+    const panel = mountPanel();
+    fill(panel, {
+      "recovery-eq-descriptor": descriptor,
+      "recovery-eq-address": BIP84_ADDR0,
+      "recovery-eq-index": typed,
+    });
+    compare(panel);
+
+    const result = panel.byId("recovery-eq-result");
+    assert.equal(result.getAttribute("data-state"), "insufficient", typed);
+    assert.equal(findByData(result, "data-recovery-eq-verdict", "consistent"), null, typed);
+    assert.equal(scopeLine(panel, "receive-index"), null, typed);
+  }
+
+  for (const typed of ["0", ""]) {
+    const panel = mountPanel();
+    fill(panel, {
+      "recovery-eq-descriptor": descriptor,
+      "recovery-eq-address": BIP84_ADDR0,
+      "recovery-eq-index": typed,
+    });
+    compare(panel);
+
+    const label = JSON.stringify(typed);
+    const result = panel.byId("recovery-eq-result");
+    assert.equal(result.getAttribute("data-state"), "consistent", label);
+    assert.ok(findByData(result, "data-recovery-eq-verdict", "consistent"), label);
+  }
+});
+
+test("the comparator receives NaN for non-decimal descriptor indices", () => {
+  const seen = [];
+  const stub = (_artifacts, options) => {
+    seen.push(options.receiveIndex);
+    return { verdict: "insufficient", steps: [] };
+  };
+  for (const typed of ["1e-999", "1.0", "7", "007"]) {
+    const panel = mountPanel({ compare: stub });
+    fill(panel, {
+      "recovery-eq-descriptor": `wpkh(${BIP84_XPUB}/0/*)`,
+      "recovery-eq-address": BIP84_ADDR0,
+      "recovery-eq-index": typed,
+    });
+    compare(panel);
+  }
+
+  assert.equal(seen.length, 4);
+  assert.ok(Number.isNaN(seen[0]), "1e-999");
+  assert.ok(Number.isNaN(seen[1]), "1.0");
+  assert.equal(seen[2], 7, "7");
+  assert.equal(seen[3], 7, "007");
+});
+
+test("a non-decimal index remains unused without a descriptor", () => {
+  const panel = mountPanel();
+  fill(panel, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-address": BIP84_ADDR0,
+    "recovery-eq-index": "1e-999",
+  });
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "consistent");
+  assert.ok(findByData(result, "data-recovery-eq-verdict", "consistent"));
+});
+
 test("badInput on the index is cleared and never falls back to a comparison at index 0", () => {
   const descriptor = `wpkh(${BIP84_XPUB}/0/*)`;
   const panel = mountPanel();
