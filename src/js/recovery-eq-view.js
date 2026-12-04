@@ -8,6 +8,8 @@
 // conceal() empties and hides every field until its value is restored, and
 // clear() empties every field and drops anything held.
 
+import { bech32m } from "@scure/base";
+import { Address, NETWORK, TEST_NETWORK } from "@scure/btc-signer";
 import { compareRecoveryArtifacts } from "./recovery-equivalence.js";
 import { bip39English } from "./bip39.js";
 import { slip39Wordlist } from "./slip39-wordlist.js";
@@ -20,7 +22,7 @@ const DESCRIPTOR_PRIVATE = /\b(?:[xtyzuv]prv|[YZUV]prv)/;
 const WIF = /^[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}$/;
 // A WIF-shaped run made only of hex is part of a public hex key, not a WIF.
 // K and L cannot start an all-hex run; only 5, 9 and c need this exclusion.
-const DESCRIPTOR_WIF = /(?:^|[^1-9A-HJ-NP-Za-km-z])(?![59c][0-9a-fA-F]{50,51}(?![1-9A-HJ-NP-Za-km-z]))[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}(?![1-9A-HJ-NP-Za-km-z])/;
+const DESCRIPTOR_WIF = /(?:^|[^0-9A-Za-z])(?![59c][0-9a-fA-F]{50,51}(?![0-9A-Za-z]))[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}(?![0-9A-Za-z])/;
 // Raw hex is refused only as a whole value: a tr() descriptor can
 // legitimately contain a 64-hex x-only public key. Odd lengths include a
 // 32-byte key whose leading zero was omitted.
@@ -77,6 +79,71 @@ const RECORD_KINDS = {
   extended: "extended public key",
   descriptor: "output descriptor",
   address: "address",
+};
+
+const REGTEST_NETWORK = { ...TEST_NETWORK, bech32: "bcrt" };
+const ADDRESS_DECODERS = [
+  [Address(NETWORK), "mainnet", NETWORK.bech32],
+  [Address(TEST_NETWORK), "testnet or signet", TEST_NETWORK.bech32],
+  [Address(REGTEST_NETWORK), "regtest", REGTEST_NETWORK.bech32],
+];
+const ADDRESS_TYPES = new Set(["pkh", "sh", "wpkh", "wsh", "tr"]);
+const APP_NETWORK_LABELS = {
+  mainnet: "mainnet",
+  testnet: "testnet or signet",
+  signet: "testnet or signet",
+  regtest: "regtest",
+};
+
+// btc-signer rejects future versions it cannot classify. Decode only that
+// case, with BIP350's Bech32m checksum and strict 5-to-8-bit conversion.
+function decodeUnknownWitness(value, hrp) {
+  try {
+    const { prefix, words } = bech32m.decode(value, 90);
+    if (prefix !== hrp || words.length === 0) return null;
+    const version = words[0];
+    if (!Number.isInteger(version) || version < 2 || version > 16) return null;
+    const program = bech32m.fromWords(words.slice(1));
+    if (program.length < 2 || program.length > 40) return null;
+    return { version };
+  } catch {
+    return null;
+  }
+}
+
+function decodeAddressNetwork(value) {
+  const lower = value.toLowerCase();
+  const segwit = lower.startsWith("bc1") || lower.startsWith("tb1") || lower.startsWith("bcrt1");
+  // Base58 addresses never start with one of these HRPs, so their ordinary
+  // mixture of upper- and lower-case letters is unaffected.
+  if (segwit && value !== lower && value !== value.toUpperCase()) return null;
+  // Uppercase SegWit QR text decodes in lowercase; Base58 stays as typed.
+  const encoded = segwit ? lower : value;
+  for (const [decoder, network, hrp] of ADDRESS_DECODERS) {
+    try {
+      const decoded = decoder.decode(encoded);
+      if (decoded.type === "unknown") {
+        if (decodeUnknownWitness(encoded, hrp)) return network;
+        continue;
+      }
+      if (!ADDRESS_TYPES.has(decoded.type)) continue;
+      const base58 = decoded.type === "pkh" || decoded.type === "sh";
+      return base58 && network === "testnet or signet" ? "testnet, signet or regtest" : network;
+    } catch {
+      if (decodeUnknownWitness(encoded, hrp)) return network;
+    }
+  }
+  return null;
+}
+
+const addressNetworkMatches = (addressNetwork, appNetwork) => {
+  if (appNetwork === "mainnet") return addressNetwork === "mainnet";
+  if (appNetwork === "testnet" || appNetwork === "signet") {
+    return addressNetwork === "testnet or signet"
+      || addressNetwork === "testnet, signet or regtest";
+  }
+  return appNetwork === "regtest"
+    && (addressNetwork === "regtest" || addressNetwork === "testnet, signet or regtest");
 };
 
 // The fallback scan's success detail is `matched ${label}/${branch}/${i}`.
@@ -213,7 +280,10 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     if (outcome.kind === "error") {
       result.setAttribute("data-state", "error");
       const note = make("div", { class: "edge-note is-private", "data-recovery-eq-error": outcome.error });
-      appendText(note, "p", say(outcome.text));
+      const vars = outcome.vars
+        ? Object.fromEntries(Object.entries(outcome.vars).map(([name, value]) => [name, say(value)]))
+        : undefined;
+      appendText(note, "p", say(outcome.text, vars));
       result.append(note);
       return;
     }
@@ -334,7 +404,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
         class: "muted",
         "data-recovery-eq-scope": change ? "change-index" : "receive-index",
       });
-    } else if ((!notChecked || (outcome.descriptorGiven && outcome.addressScanMatched))
+    } else if (!notChecked
       && outcome.addressGiven && (!outcome.descriptorGiven || outcome.addressScanMatched)
       && outcome.steps.some((step) => step.name === "Receive address" && step.ok === true)) {
       appendText(result, "p", say("Address found among the first 20 receive and 20 change addresses."), {
@@ -351,8 +421,8 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     }
   };
 
-  const showError = (error, text) => {
-    outcome = { kind: "error", error, text };
+  const showError = (error, text, vars) => {
+    outcome = { kind: "error", error, text, vars };
     renderOutcome();
   };
   const refusePrivate = (fieldsToClear) => {
@@ -432,6 +502,20 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     if (descriptorValue) items.push("descriptor");
     if (addressValue) items.push("address");
     if (items.length < 2) return showError("too-few", "Enter at least two records.");
+
+    // A null network keeps the fail-closed outcome below; regtest returned above.
+    if (appNetwork !== null && addressValue) {
+      const addressNetwork = decodeAddressNetwork(addressValue);
+      if (!addressNetwork) {
+        return showError("invalid-address", "This is not a valid Bitcoin address.");
+      }
+      if (!addressNetworkMatches(addressNetwork, appNetwork)) {
+        return showError("address-network", "This is a {network} address. This wallet is on {other}. Nothing was searched.", {
+          network: addressNetwork,
+          other: APP_NETWORK_LABELS[appNetwork],
+        });
+      }
+    }
 
     const artifacts = {};
     if (phraseGiven) {

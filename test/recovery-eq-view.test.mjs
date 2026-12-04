@@ -10,12 +10,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { bech32, bech32m } from "@scure/base";
 import { MiniDocument } from "./mini-dom.mjs";
 import { compareRecoveryArtifacts } from "../src/js/recovery-equivalence.js";
 import { base58checkDecode, base58checkEncode } from "../src/js/base58.js";
 import { HDKey } from "../src/js/hdkey.js";
 import { mnemonicToSeedSync } from "../src/js/bip39.js";
-import { addressFor } from "../src/js/addresses.js";
+import { addressFor, addressFromScript } from "../src/js/addresses.js";
 import { mountRecoveryEq } from "../src/js/recovery-eq-view.js";
 
 const BIP84_MNEMONIC = "abandon ".repeat(11) + "about";
@@ -53,6 +54,13 @@ const BIP84_TESTNET_ADDR0 = addressFor(
   "p2wpkh",
   HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC))
     .derive("m/84'/1'/0'/0/0").publicKey,
+  "testnet",
+);
+// The testnet receive address at index 25 is outside the bounded scan.
+const BIP84_TESTNET_ADDR25 = addressFor(
+  "p2wpkh",
+  HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC))
+    .derive("m/84'/1'/0'/0/25").publicKey,
   "testnet",
 );
 
@@ -101,6 +109,17 @@ function findByData(root, attribute, value) {
   if (root.getAttribute?.(attribute) === value) return root;
   for (const child of Array.from(root.children ?? root.childNodes ?? [])) {
     const found = findByData(child, attribute, value);
+    if (found) return found;
+  }
+  return null;
+}
+
+function findWithAttribute(root, attribute) {
+  if (!root || typeof root !== "object") return null;
+  const value = root.getAttribute?.(attribute);
+  if (value !== null && value !== undefined) return root;
+  for (const child of Array.from(root.children ?? root.childNodes ?? [])) {
+    const found = findWithAttribute(child, attribute);
     if (found) return found;
   }
   return null;
@@ -387,15 +406,63 @@ test("a refused record does not turn a bounded scan miss into Mismatch", () => {
 });
 
 test("a bounded scan miss under another failed step keeps its note", () => {
-  const panel = mountPanel({ network: () => "testnet" });
+  const panel = mountPanel({
+    network: () => "testnet",
+    compare: () => ({
+      verdict: "inconsistent",
+      mismatchAt: "Network",
+      steps: [
+        { name: "Network", ok: false },
+        { name: "Receive address", ok: false },
+      ],
+    }),
+  });
   fill(panel, {
-    "recovery-eq-phrase": BIP84_MNEMONIC,
-    "recovery-eq-extended": BIP84_ZPUB,
-    "recovery-eq-descriptor": `wpkh(${BIP84_ZPUB}/0/*)#deadbeef`,
-    "recovery-eq-address": BIP84_ADDR25,
+    "recovery-eq-extended": BIP84_TESTNET_TPUB,
+    "recovery-eq-address": BIP84_TESTNET_ADDR0,
   });
   compare(panel);
 
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "inconsistent");
+  const note = findByData(result, "data-recovery-eq-verdict", "inconsistent");
+  assert.ok(note);
+  assert.ok(findByData(note, "data-recovery-eq-note", "scan-miss"));
+  const receiveAddress = stepItem(panel, "Receive address");
+  assert.ok(receiveAddress);
+  assert.equal(receiveAddress.getAttribute("data-recovery-eq-step-state"), "mismatch");
+});
+
+test("the real module keeps a same-network scan-miss note under Mismatch", () => {
+  // The requested public records alone render not-found: the checksum
+  // refusal leaves the bounded scan miss as the only failed comparison.
+  // Keep those records on testnet and add another wallet's seed at the real
+  // module boundary (the panel has no seed field). Its independent Seed
+  // failure keeps the render at Mismatch without removing the scan miss.
+  const otherSeed = Array.from(
+    mnemonicToSeedSync(BIP39_24_MNEMONIC),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
+  let moduleOutcome = null;
+  const panel = mountPanel({
+    network: () => "testnet",
+    compare: (artifacts, options) => {
+      moduleOutcome = compareRecoveryArtifacts({ ...artifacts, seed: otherSeed }, options);
+      return moduleOutcome;
+    },
+  });
+  fill(panel, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-extended": BIP84_TESTNET_TPUB,
+    "recovery-eq-descriptor": `wpkh(${BIP84_TESTNET_TPUB}/0/*)#deadbeef`,
+    "recovery-eq-address": BIP84_TESTNET_ADDR25,
+  });
+  compare(panel);
+
+  assert.equal(moduleOutcome.verdict, "inconsistent");
+  assert.equal(moduleOutcome.descriptorUsed, false);
+  assert.ok(moduleOutcome.steps.some((step) => step.name === "Seed" && step.ok === false));
+  assert.ok(moduleOutcome.steps.some((step) => step.name === "Receive address" && step.ok === false));
   const result = panel.byId("recovery-eq-result");
   assert.equal(result.getAttribute("data-state"), "inconsistent");
   const note = findByData(result, "data-recovery-eq-verdict", "inconsistent");
@@ -1531,6 +1598,10 @@ test("regtest is not checked without calling the module", () => {
 test("signet is compared as testnet and adds a network note", () => {
   let seenNetwork = null;
   const match = () => ({ verdict: "consistent", steps: [] });
+  const records = {
+    "recovery-eq-extended": BIP84_TESTNET_TPUB,
+    "recovery-eq-address": BIP84_TESTNET_ADDR0,
+  };
   const panel = mountPanel({
     network: () => "signet",
     compare: (_artifacts, options) => {
@@ -1538,7 +1609,7 @@ test("signet is compared as testnet and adds a network note", () => {
       return match();
     },
   });
-  fill(panel, consistentRecords());
+  fill(panel, records);
   compare(panel);
   const result = panel.byId("recovery-eq-result");
   assert.equal(seenNetwork, "testnet");
@@ -1546,7 +1617,7 @@ test("signet is compared as testnet and adds a network note", () => {
   assert.ok(findByData(result, "data-recovery-eq-network-note", "signet"));
 
   const testnet = mountPanel({ network: () => "testnet", compare: match });
-  fill(testnet, consistentRecords());
+  fill(testnet, records);
   compare(testnet);
   const testnetResult = testnet.byId("recovery-eq-result");
   assert.equal(testnetResult.getAttribute("data-state"), "consistent");
@@ -1841,7 +1912,7 @@ test("an underivable change-branch descriptor keeps the fallback scan's receive 
   assert.equal(findByData(result, "data-recovery-eq-branch", "change"), null);
 });
 
-test("an unusable descriptor keeps the fallback scan's first-20 scope", () => {
+test("an unusable descriptor adds no first-20 scope under Not checked", () => {
   const panel = mountPanel();
   fill(panel, {
     "recovery-eq-extended": BIP84_ZPUB,
@@ -1854,7 +1925,7 @@ test("an unusable descriptor keeps the fallback scan's first-20 scope", () => {
 
   const result = panel.byId("recovery-eq-result");
   assert.equal(result.getAttribute("data-state"), "insufficient");
-  assert.ok(scopeLine(panel, "first-20"));
+  assert.equal(scopeLine(panel, "first-20"), null);
   assert.equal(scopeLine(panel, "receive-index"), null);
   assert.equal(scopeLine(panel, "change-index"), null);
 });
@@ -1968,6 +2039,305 @@ test("destroy() wipes and empties the panel, detaches handlers and makes later c
   result.setAttribute("data-state", "detached");
   panel.doc.dispatchEvent(new Event("hodl:network-default"));
   assert.equal(result.getAttribute("data-state"), "detached");
+});
+
+test("valid addresses are not swept as embedded WIF on conceal or Compare", () => {
+  let state = 0x6d2b79f5;
+  const nextByte = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state >>> 24;
+  };
+  const addresses = [];
+  for (let i = 0; i < 40; i += 1) {
+    let derived = null;
+    for (let attempt = 0; !derived && attempt < 100; attempt += 1) {
+      const key = Uint8Array.from({ length: 33 }, nextByte);
+      key[0] = 2 + (key[0] & 1);
+      try {
+        derived = [
+          addressFor("p2tr", key.slice(1), "mainnet"),
+          addressFor("p2tr", key.slice(1), "testnet"),
+          addressFor("p2wpkh", key, "mainnet"),
+          addressFor("p2wpkh", key, "testnet"),
+        ];
+      } catch {
+        // Not every pseudo-random x coordinate is a secp256k1 point.
+      }
+    }
+    assert.ok(derived, "deterministic public-key fixture");
+    for (const address of derived) addresses.push(address, address.toUpperCase());
+  }
+
+  // addressFor("p2tr") applies the BIP-86 tweak, so an internal key's bytes
+  // do not occupy fixed positions in its address. Validate this x-only key
+  // with that pinned primitive, then render an OP_1 push of the same output
+  // key directly. Bytes 3 and 4 encode as "05" at positions 9 and 10; the
+  // zero tail leaves only the checksum to sweep for a Base58-compatible run.
+  const craftedKey = new Uint8Array(32);
+  craftedKey[3] = 0x3e;
+  craftedKey[4] = 0x80;
+  let crafted = null;
+  for (let first = 0; first < 256 && !crafted; first += 1) {
+    craftedKey[0] = first;
+    let candidate;
+    try {
+      addressFor("p2tr", craftedKey, "mainnet");
+      candidate = addressFromScript(Uint8Array.from([0x51, 0x20, ...craftedKey]), "mainnet");
+    } catch {
+      continue;
+    }
+    if (!candidate) continue;
+    const run = candidate.slice(10);
+    if (candidate.slice(9, 11) === "05" && /^5[1-9A-HJ-NP-Za-km-z]{51}$/.test(run)) {
+      crafted = candidate;
+    }
+  }
+  assert.ok(crafted, "a valid P2TR address with a WIF-shaped suffix");
+  addresses.push(crafted, crafted.toUpperCase());
+  assert.ok(addresses.length >= 300);
+
+  const panel = mountPanel();
+  for (const value of addresses) {
+    panel.view.clear();
+    fill(panel, { "recovery-eq-address": value });
+    panel.view.conceal();
+    panel.byId("recovery-eq-unconceal").onclick();
+    assert.equal(panel.byId("recovery-eq-address").value, value, value);
+    assert.equal(refusalNote(panel), null, value);
+  }
+
+  for (const value of [crafted, ...addresses.slice(0, 10)]) {
+    const testnet = value.toLowerCase().startsWith("tb1");
+    let calls = 0;
+    const compared = mountPanel({
+      network: () => (testnet ? "testnet" : "mainnet"),
+      compare: () => {
+        calls += 1;
+        return { verdict: "insufficient", steps: [] };
+      },
+    });
+    fill(compared, {
+      "recovery-eq-extended": testnet ? BIP84_TESTNET_TPUB : BIP84_ZPUB,
+      "recovery-eq-address": value,
+    });
+    compare(compared);
+
+    assert.equal(errorNote(compared, "private"), null, value);
+    assert.equal(compared.byId("recovery-eq-address").value, value, value);
+    assert.equal(calls, 1, value);
+  }
+});
+
+test("embedded WIF token boundaries still refuse and clear private material", () => {
+  // WIF-shaped synthetic public test data; the view refuses it without decoding.
+  const wifShaped = "K" + "1".repeat(50);
+  const cases = [
+    ["wpkh()", "recovery-eq-descriptor", `wpkh(${wifShaped})`],
+    ["key origin", "recovery-eq-descriptor", `[73c5da0a/84'/0'/0']${wifShaped}`],
+    ["comma", "recovery-eq-descriptor", `wpkh(${BIP84_XPUB}/0/*),${wifShaped}`],
+    ["whole value", "recovery-eq-address", wifShaped],
+  ];
+  for (const [kind, id, value] of cases) {
+    for (const action of ["compare", "conceal"]) {
+      let calls = 0;
+      const panel = mountPanel({
+        compare: () => {
+          calls += 1;
+          return { verdict: "insufficient", steps: [] };
+        },
+      });
+      fill(panel, { [id]: value });
+      if (action === "compare") compare(panel);
+      else panel.view.conceal();
+
+      const label = `${kind} ${action}`;
+      assert.equal(panel.byId(id).value, "", label);
+      assert.equal(calls, 0, label);
+      assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+      assert.ok(refusalNote(panel), label);
+    }
+  }
+});
+
+test("invalid and other-network addresses are kept and refused before Compare", () => {
+  const publicKey = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC))
+    .derive("m/84'/0'/0'/0/0").publicKey;
+  const regtestAddress = addressFor("p2wpkh", publicKey, "regtest");
+  const testnetBase58 = addressFor("p2pkh", publicKey, "testnet");
+  assert.ok(regtestAddress.startsWith("bcrt1"));
+  assert.match(testnetBase58, /^[mn]/);
+  // BIP-173's checksum detects every one-character substitution.
+  const checksumTypo = BIP84_ADDR0.slice(0, -1) + "l";
+  const cases = [
+    ["checksum typo", "mainnet", checksumTypo, "invalid-address"],
+    ["testnet bech32 on mainnet", "mainnet", BIP84_TESTNET_ADDR0, "address-network"],
+    ["mainnet bech32 on testnet", "testnet", BIP84_ADDR0, "address-network"],
+    ["regtest bech32 on mainnet", "mainnet", regtestAddress, "address-network"],
+    ["testnet Base58 on mainnet", "mainnet", testnetBase58, "address-network"],
+  ];
+  for (const [label, network, value, kind] of cases) {
+    let calls = 0;
+    const panel = mountPanel({
+      network: () => network,
+      compare: () => {
+        calls += 1;
+        return { verdict: "insufficient", steps: [] };
+      },
+    });
+    fill(panel, {
+      "recovery-eq-extended": network === "testnet" ? BIP84_TESTNET_TPUB : BIP84_ZPUB,
+      "recovery-eq-address": value,
+    });
+    compare(panel);
+
+    assert.equal(calls, 0, label);
+    assert.equal(panel.byId("recovery-eq-address").value, value, label);
+    assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+    assert.ok(errorNote(panel, kind), label);
+    assert.equal(refusalNote(panel), null, label);
+  }
+
+  let calls = 0;
+  const valid = mountPanel({
+    compare: () => {
+      calls += 1;
+      return { verdict: "insufficient", steps: [] };
+    },
+  });
+  fill(valid, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
+  compare(valid);
+  assert.equal(calls, 1);
+  assert.equal(errorNote(valid, "invalid-address"), null);
+  assert.equal(errorNote(valid, "address-network"), null);
+  assert.equal(valid.byId("recovery-eq-address").value, BIP84_ADDR0);
+});
+
+test("a BIP-350 v2 witness address is accepted on mainnet", () => {
+  const address = bech32m.encode("bc", [2, ...bech32m.toWords(new Uint8Array(32))]);
+  let calls = 0;
+  const panel = mountPanel({
+    compare: () => {
+      calls += 1;
+      return { verdict: "insufficient", steps: [] };
+    },
+  });
+  fill(panel, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": address,
+  });
+  compare(panel);
+
+  assert.equal(calls, 1);
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "insufficient");
+  assert.equal(errorNote(panel, "invalid-address"), null);
+  assert.equal(errorNote(panel, "address-network"), null);
+  assert.equal(panel.byId("recovery-eq-address").value, address);
+});
+
+test("a BIP-350 v2 testnet address is refused on a mainnet panel", () => {
+  const address = bech32m.encode("tb", [2, ...bech32m.toWords(new Uint8Array(32))]);
+  let calls = 0;
+  const panel = mountPanel({
+    compare: () => {
+      calls += 1;
+      return { verdict: "insufficient", steps: [] };
+    },
+  });
+  fill(panel, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": address,
+  });
+  compare(panel);
+
+  assert.equal(calls, 0);
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error");
+  assert.ok(errorNote(panel, "address-network"));
+  assert.equal(errorNote(panel, "invalid-address"), null);
+  assert.equal(panel.byId("recovery-eq-address").value, address);
+});
+
+test("future witness programs outside BIP-350's length limits are invalid", () => {
+  for (const length of [1, 41]) {
+    const address = bech32m.encode("bc", [2, ...bech32m.toWords(new Uint8Array(length))]);
+    let calls = 0;
+    const panel = mountPanel({
+      compare: () => {
+        calls += 1;
+        return { verdict: "insufficient", steps: [] };
+      },
+    });
+    fill(panel, {
+      "recovery-eq-extended": BIP84_ZPUB,
+      "recovery-eq-address": address,
+    });
+    compare(panel);
+
+    const label = `${length}-byte program`;
+    assert.equal(calls, 0, label);
+    assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+    assert.ok(errorNote(panel, "invalid-address"), label);
+    assert.equal(errorNote(panel, "address-network"), null, label);
+    assert.equal(panel.byId("recovery-eq-address").value, address, label);
+  }
+});
+
+test("a v1 witness address with a BIP-173 checksum is invalid", () => {
+  const address = bech32.encode("bc", [1, ...bech32.toWords(new Uint8Array(32))]);
+  let calls = 0;
+  const panel = mountPanel({
+    compare: () => {
+      calls += 1;
+      return { verdict: "insufficient", steps: [] };
+    },
+  });
+  fill(panel, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": address,
+  });
+  compare(panel);
+
+  assert.equal(calls, 0);
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error");
+  assert.ok(errorNote(panel, "invalid-address"));
+  assert.equal(errorNote(panel, "address-network"), null);
+  assert.equal(panel.byId("recovery-eq-address").value, address);
+});
+
+test("a valid 1... address next to a zpub still renders not-found", () => {
+  const panel = mountPanel();
+  fill(panel, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    // The published genesis P2PKH address is valid but is not a BIP-84
+    // receive or change address of this zpub.
+    "recovery-eq-address": "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
+  });
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "not-found");
+  assert.ok(findByData(result, "data-recovery-eq-verdict", "not-found"));
+  assert.equal(errorNote(panel, "invalid-address"), null);
+  assert.equal(errorNote(panel, "address-network"), null);
+});
+
+test("Not checked never includes an address scope line after a scan match", () => {
+  const otherXpub = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP39_24_MNEMONIC))
+    .derive("m/84'/0'/0'").neutered().publicExtendedKey;
+  const panel = mountPanel();
+  fill(panel, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-descriptor": `wpkh(${otherXpub}/0/*)#deadbeef`,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "insufficient");
+  assert.ok(findByData(result, "data-recovery-eq-verdict", "insufficient"));
+  assert.equal(findWithAttribute(result, "data-recovery-eq-scope"), null);
 });
 
 test("the Journal logs a recovery receive-index change without its typed value", () => {
