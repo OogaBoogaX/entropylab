@@ -66,10 +66,13 @@ browser test that asserts this must stay green.
   regenerate it with `npm run build:wasm`, never edit it by hand.
 - CI rebuilds from `src/`, proves the output is byte-for-byte reproducible, and
   publishes it to the `pages` branch and GitHub Pages. CI likewise rebuilds
-  the WASM artifact from the pinned Rust crate (`Cargo.lock`,
-  `rust-toolchain.toml`), runs its test suite against the fresh build, and
-  commits the artifact back to `rock` after each merge (same flow as
-  `entropylab.html`).
+  the WASM modules from the pinned Rust crates (`Cargo.lock`,
+  `rust-toolchain.toml`), runs their test suites against the fresh build, and
+  fails unless the rebuilt modules equal the committed modules byte for byte.
+  It commits the artifact back to `rock` after each merge (same flow as
+  `entropylab.html`). A PR that changes Rust must therefore commit the
+  CI-built WASM: download the `entropylab-wasm` artifact from the PR's
+  `build-wasm` job.
 - Reproducibility is enforced, not assumed: `npm run reproduce` builds the
   working tree twice from different staging paths and requires identical
   digests, and the `reproduce` CI job requires the same commit to build to
