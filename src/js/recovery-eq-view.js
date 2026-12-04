@@ -9,6 +9,8 @@
 // clear() empties every field and drops anything held.
 
 import { compareRecoveryArtifacts } from "./recovery-equivalence.js";
+import { bip39English } from "./bip39.js";
+import { slip39Wordlist } from "./slip39-wordlist.js";
 
 // Shape checks intentionally fail closed before the comparison module sees a
 // public field. Uppercase SLIP-132 private prefixes are multisig private keys
@@ -42,12 +44,19 @@ const isLongWordListOrCodex32 = (text) => {
   for (const word of words) if (!/^[\p{L}\p{M}]+$/u.test(word)) return false;
   return true;
 };
+const SEED_WORDS = new Set([...bip39English, ...slip39Wordlist]);
 // Numbering, quotes, punctuation and a trailing word count must not hide seed
 // material. A public record never legitimately holds eight or more letter-words.
+// Counting exact wordlist tokens also catches a phrase with a digit typo.
 const hasDecoratedSeedWords = (text) => {
   const tokens = text.split(/[^\p{L}\p{M}\p{Nd}]+/u)
     .filter((token) => token !== "" && !/^[\p{Nd}]+$/u.test(token));
-  return (tokens.length >= 8 && tokens.every((token) => /^[\p{L}\p{M}]+$/u.test(token)))
+  let wordlistWords = 0;
+  for (const token of tokens) {
+    if (SEED_WORDS.has(token.toLowerCase().normalize("NFKD"))) wordlistWords += 1;
+  }
+  return wordlistWords >= 8
+    || (tokens.length >= 8 && tokens.every((token) => /^[\p{L}\p{M}]+$/u.test(token)))
     || isSeedPhrase(tokens.join(" "));
 };
 const RECORD_KINDS = {

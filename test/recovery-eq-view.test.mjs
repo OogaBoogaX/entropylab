@@ -574,9 +574,14 @@ test("long word lists and Codex32 shares are refused on Compare and conceal", ()
   }
 });
 
-test("decorated seed phrases and word fragments are refused in every public field", () => {
+test("decorated seed phrases, word fragments and digit typos are refused in every public field", () => {
   const ids = ["recovery-eq-extended", "recovery-eq-descriptor", "recovery-eq-address"];
+  const digitTypo = "abandon ".repeat(11) + "abou7";
   const cases = [
+    ["digit typo", digitTypo],
+    ["digit typo with trailing period", `${digitTypo}.`],
+    ["eight wordlist words", "abandon ".repeat(7) + "about"],
+    ["SLIP-39 digit typo", "academic acid acne acquire acrobat activity actress adapt adequate adjust admit acade7ic"],
     ["trailing period", `${BIP84_MNEMONIC}.`],
     ["surrounding quotes", `\u201c${BIP84_MNEMONIC}\u201d`],
     ["comma joined", BIP84_MNEMONIC.split(" ").join(",")],
@@ -623,10 +628,10 @@ test("decorated seed phrases and word fragments are refused in every public fiel
   }
 });
 
-test("public records and digit-containing word lists are not refused as private material", () => {
+test("public records are not refused as private material", () => {
   // X coordinate of the secp256k1 generator point: a public x-only key.
   const xOnly = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
-  const twelveWithDigit = "abandon ".repeat(11) + "abou7";
+  const eightPkLeaves = Array.from({ length: 8 }, () => `pk(${xOnly})`).join(",");
   const cases = [
     ["recovery-eq-extended", BIP32_XPUB],
     ["recovery-eq-extended", BIP84_ZPUB],
@@ -637,10 +642,9 @@ test("public records and digit-containing word lists are not refused as private 
     ["recovery-eq-descriptor", `wpkh(${BIP84_ZPUB}/0/*)`],
     ["recovery-eq-descriptor", `wpkh([73c5da0a/84'/0'/0']${BIP84_XPUB}/0/*)`],
     ["recovery-eq-descriptor", `sh(wsh(multi(2,${BIP84_XPUB}/0/*,${BIP32_XPUB}/1/*)))`],
+    ["recovery-eq-descriptor", `sh(wsh(sortedmulti(2,${BIP84_XPUB}/0/*,${BIP32_XPUB}/1/*)))`],
+    ["recovery-eq-descriptor", `tr(${xOnly},{${eightPkLeaves}})`],
   ];
-  for (const id of ["recovery-eq-extended", "recovery-eq-descriptor", "recovery-eq-address"]) {
-    for (const value of [twelveWithDigit]) cases.push([id, value]);
-  }
   for (const [id, value] of cases) {
     for (const action of ["compare", "conceal"]) {
       let calls = 0;
@@ -1399,12 +1403,17 @@ test("destroy() wipes and empties the panel, detaches handlers and makes later c
   assert.equal(result.getAttribute("data-state"), "detached");
 });
 
-test("app.js End Session destroys, drops and rebinds the recovery panel controller", () => {
+test("app.js End Session drops the recovery panel and persisted pageshow rebinds it", () => {
   const source = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
   const block = source.match(/try \{ hodlSeedQrCheck\?\.clear\(\); \} catch \{\}[\s\S]*?try \{ hodlAddressCheck\?\.clear\(\); \} catch \{\}/);
   assert.ok(block, "missing End Session recovery cleanup");
   assert.match(block[0], /try \{ hodlRecoveryEq\?\.destroy\(\); \} catch \{\}\n\s*hodlRecoveryEq = null;/);
-  assert.match(block[0], /hodlRecoveryEq = null;\n\s*try \{ hodlBindRecoveryEq\(\); \} catch \{\}/);
+  assert.doesNotMatch(block[0], /hodlBindRecoveryEq\(\)/);
+  const psbtPageshow = source.slice(0, block.index).match(/addEventListener\("pagehide", clearSecretFields\);\n  addEventListener\("pageshow", \(event\) => \{\n    if \(event\.persisted\) clearSecretFields\(\);\n  \}\);/g);
+  assert.equal(psbtPageshow?.length, 1, "PSBT pageshow handler changed");
+  const pageshow = source.slice(block.index + block[0].length).match(/addEventListener\("pagehide", clearSecretFields\);\n  addEventListener\("pageshow", \(event\) => \{[\s\S]*?\n  \}\);/);
+  assert.ok(pageshow, "missing End Session pageshow handler");
+  assert.match(pageshow[0], /addEventListener\("pageshow", \(event\) => \{\n    if \(event\.persisted\) clearSecretFields\(\);\n    if \(event\.persisted\) \{ try \{ hodlBindRecoveryEq\(\); \} catch \{\} \}\n  \}\);/);
 });
 
 test("app.js's private-value conceal block also conceals recovery details", () => {

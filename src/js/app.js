@@ -25596,7 +25596,6 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlSeedQrCheck?.clear(); } catch {}
       try { hodlRecoveryEq?.destroy(); } catch {}
       hodlRecoveryEq = null;
-      try { hodlBindRecoveryEq(); } catch {}
       try { hodlAddressCheck?.clear(); } catch {}
       // The form outlives the wipe: give it a fresh, closed panel.
       try { hodlBindKeyScan(); } catch {}
@@ -25619,6 +25618,7 @@ function hodlInitSecretFieldAutoClear() {
   addEventListener("pagehide", clearSecretFields);
   addEventListener("pageshow", (event) => {
     if (event.persisted) clearSecretFields();
+    if (event.persisted) { try { hodlBindRecoveryEq(); } catch {} }
   });
 }
 // The footer stamps the build — version, commit, and a LifeHash of the
