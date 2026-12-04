@@ -20,9 +20,11 @@ import { slip39Wordlist } from "./slip39-wordlist.js";
 const PRIVATE_EXTENDED = /^(?:[xtyzuv]prv|[YZUV]prv)/;
 const DESCRIPTOR_PRIVATE = /\b(?:[xtyzuv]prv|[YZUV]prv)/;
 const WIF = /^[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}$/;
+// Within one alphanumeric token, only non-Base58 characters bound a WIF.
+// Valid address tokens are exempted by hasEmbeddedWif below.
 // A WIF-shaped run made only of hex is part of a public hex key, not a WIF.
 // K and L cannot start an all-hex run; only 5, 9 and c need this exclusion.
-const DESCRIPTOR_WIF = /(?:^|[^0-9A-Za-z])(?![59c][0-9a-fA-F]{50,51}(?![0-9A-Za-z]))[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}(?![0-9A-Za-z])/;
+const DESCRIPTOR_WIF = /(?:^|[^1-9A-HJ-NP-Za-km-z])(?![59c][0-9a-fA-F]{50,51}(?![1-9A-HJ-NP-Za-km-z]))[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}(?![1-9A-HJ-NP-Za-km-z])/;
 // Raw hex is refused only as a whole value: a tr() descriptor can
 // legitimately contain a 64-hex x-only public key. Odd lengths include a
 // 32-byte key whose leading zero was omitted.
@@ -135,6 +137,18 @@ function decodeAddressNetwork(value) {
   }
   return null;
 }
+
+// A valid address is public even when its text contains a WIF-shaped run.
+// Decode only candidates; the 90-character address limit bounds each decode,
+// so tokenization and the bounded WIF expression keep the whole scan linear.
+const hasEmbeddedWif = (value) => {
+  for (const token of value.match(/[0-9A-Za-z]+/g) ?? []) {
+    if (!DESCRIPTOR_WIF.test(token)) continue;
+    if (token.length <= 90 && decodeAddressNetwork(token) !== null) continue;
+    return true;
+  }
+  return false;
+};
 
 const addressNetworkMatches = (addressNetwork, appNetwork) => {
   if (appNetwork === "mainnet") return addressNetwork === "mainnet";
@@ -436,18 +450,18 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const indexValue = String(fields.index.value ?? "");
     const privateFields = [];
     if (PRIVATE_EXTENDED.test(extendedValue) || WIF.test(extendedValue)
-      || DESCRIPTOR_PRIVATE.test(extendedValue) || DESCRIPTOR_WIF.test(extendedValue)
+      || DESCRIPTOR_PRIVATE.test(extendedValue) || hasEmbeddedWif(extendedValue)
       || RAW_HEX_PRIVATE.test(extendedValue) || MINI_PRIVATE.test(extendedValue)
       || hasLongDigitRun(extendedValue)
       || isSeedPhrase(extendedValue) || isLongWordListOrCodex32(extendedValue)
       || hasMostlyLetterWords(extendedValue) || hasDecoratedSeedWords(extendedValue)) privateFields.push(fields.extended);
     if (PRIVATE_EXTENDED.test(addressValue) || WIF.test(addressValue)
-      || DESCRIPTOR_PRIVATE.test(addressValue) || DESCRIPTOR_WIF.test(addressValue)
+      || DESCRIPTOR_PRIVATE.test(addressValue) || hasEmbeddedWif(addressValue)
       || RAW_HEX_PRIVATE.test(addressValue) || MINI_PRIVATE.test(addressValue)
       || hasLongDigitRun(addressValue)
       || isSeedPhrase(addressValue) || isLongWordListOrCodex32(addressValue)
       || hasMostlyLetterWords(addressValue) || hasDecoratedSeedWords(addressValue)) privateFields.push(fields.address);
-    if (DESCRIPTOR_PRIVATE.test(descriptorValue) || DESCRIPTOR_WIF.test(descriptorValue)
+    if (DESCRIPTOR_PRIVATE.test(descriptorValue) || hasEmbeddedWif(descriptorValue)
       || RAW_HEX_PRIVATE.test(descriptorValue) || MINI_PRIVATE.test(descriptorValue)
       || hasLongDigitRun(descriptorValue)
       || isSeedPhrase(descriptorValue) || isLongWordListOrCodex32(descriptorValue)

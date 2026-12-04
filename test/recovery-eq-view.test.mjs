@@ -8,6 +8,7 @@
 // recovery-equivalence.js.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { bech32, bech32m } from "@scure/base";
@@ -2099,10 +2100,14 @@ test("valid addresses are not swept as embedded WIF on conceal or Compare", () =
   const panel = mountPanel();
   for (const value of addresses) {
     panel.view.clear();
-    fill(panel, { "recovery-eq-address": value });
+    fill(panel, {
+      "recovery-eq-address": value,
+      "recovery-eq-descriptor": `addr(${value})`,
+    });
     panel.view.conceal();
     panel.byId("recovery-eq-unconceal").onclick();
     assert.equal(panel.byId("recovery-eq-address").value, value, value);
+    assert.equal(panel.byId("recovery-eq-descriptor").value, `addr(${value})`, value);
     assert.equal(refusalNote(panel), null, value);
   }
 
@@ -2119,11 +2124,13 @@ test("valid addresses are not swept as embedded WIF on conceal or Compare", () =
     fill(compared, {
       "recovery-eq-extended": testnet ? BIP84_TESTNET_TPUB : BIP84_ZPUB,
       "recovery-eq-address": value,
+      "recovery-eq-descriptor": `addr(${value})`,
     });
     compare(compared);
 
     assert.equal(errorNote(compared, "private"), null, value);
     assert.equal(compared.byId("recovery-eq-address").value, value, value);
+    assert.equal(compared.byId("recovery-eq-descriptor").value, `addr(${value})`, value);
     assert.equal(calls, 1, value);
   }
 });
@@ -2157,6 +2164,134 @@ test("embedded WIF token boundaries still refuse and clear private material", ()
       assert.ok(refusalNote(panel), label);
     }
   }
+});
+
+test("a stray non-Base58 alphanumeric neighbour does not hide embedded WIF", () => {
+  // Synthetic public test data with no long digit run; the view refuses this
+  // 52-character compressed-WIF shape without decoding it.
+  const wifShaped = "K" + "a1".repeat(25) + "a";
+  assert.equal(wifShaped.length, 52);
+  const cases = [
+    ["trailing O in wpkh", "recovery-eq-descriptor", `wpkh(${wifShaped}O)`],
+    ["leading O in wpkh", "recovery-eq-descriptor", `wpkh(O${wifShaped})`],
+    ["trailing 0", "recovery-eq-descriptor", `${wifShaped}0`],
+    ["trailing l", "recovery-eq-descriptor", `${wifShaped}l`],
+    ["leading I", "recovery-eq-descriptor", `I${wifShaped}`],
+    ["address field", "recovery-eq-address", `${wifShaped}O`],
+    ["extended field", "recovery-eq-extended", `${wifShaped}O`],
+  ];
+  for (const [kind, id, value] of cases) {
+    for (const action of ["compare", "conceal"]) {
+      let calls = 0;
+      const panel = mountPanel({
+        compare: () => {
+          calls += 1;
+          return { verdict: "insufficient", steps: [] };
+        },
+      });
+      fill(panel, {
+        "recovery-eq-phrase": BIP84_MNEMONIC,
+        [id]: value,
+      });
+      if (action === "compare") compare(panel);
+      else panel.view.conceal();
+
+      const label = `${kind} ${action}`;
+      assert.equal(panel.byId(id).value, "", label);
+      assert.equal(calls, 0, label);
+      assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+      assert.ok(refusalNote(panel), label);
+
+      if (action === "conceal") {
+        assert.equal(panel.byId("recovery-eq-concealed").hidden, false, label);
+        panel.byId("recovery-eq-unconceal").onclick();
+        assert.equal(panel.byId(id).value, "", label);
+        assert.equal(panel.byId("recovery-eq-phrase").value, BIP84_MNEMONIC, label);
+      }
+    }
+  }
+});
+
+test("embedded-WIF screening is linear-time on a 100,000-character descriptor", () => {
+  const value = "K1a!".repeat(25000);
+  assert.equal(value.length, 100000);
+  const panel = mountPanel();
+  fill(panel, { "recovery-eq-descriptor": value });
+
+  const started = performance.now();
+  compare(panel);
+  const elapsed = performance.now() - started;
+
+  assert.equal(refusalNote(panel), null);
+  assert.ok(errorNote(panel, "too-few"));
+  assert.equal(panel.byId("recovery-eq-descriptor").value, value);
+  assert.ok(elapsed < 1000, `screening took ${elapsed}ms`);
+});
+
+test("embedded-WIF screening covers excluded runs, address tokens and the final token", () => {
+  const allHexRun = "5" + "a".repeat(51);
+  const longAllHexToken = "0" + allHexRun + "0" + "b".repeat(99000);
+  const allHexTokens = ("0" + allHexRun + "0!").repeat(1250);
+
+  // Recreate the round-40 valid P2TR address with a WIF-shaped suffix.
+  const craftedKey = new Uint8Array(32);
+  craftedKey[3] = 0x3e;
+  craftedKey[4] = 0x80;
+  let crafted = null;
+  for (let first = 0; first < 256 && !crafted; first += 1) {
+    craftedKey[0] = first;
+    let candidate;
+    try {
+      addressFor("p2tr", craftedKey, "mainnet");
+      candidate = addressFromScript(Uint8Array.from([0x51, 0x20, ...craftedKey]), "mainnet");
+    } catch {
+      continue;
+    }
+    if (!candidate) continue;
+    const run = candidate.slice(10);
+    if (candidate.slice(9, 11) === "05" && /^5[1-9A-HJ-NP-Za-km-z]{51}$/.test(run)) {
+      crafted = candidate;
+    }
+  }
+  assert.ok(crafted, "a valid P2TR address with a WIF-shaped suffix");
+
+  // Private key 1 is public test data. Encode its compressed mainnet WIF
+  // with the repo's pinned Base58Check primitive, not the view.
+  const wifPayload = new Uint8Array(34);
+  wifPayload[0] = 0x80;
+  wifPayload[32] = 1;
+  wifPayload[33] = 1;
+  const compressedWif = base58checkEncode(wifPayload);
+  wifPayload.fill(0);
+  assert.match(compressedWif, /^[KL][1-9A-HJ-NP-Za-km-z]{51}$/);
+
+  const compareDescriptor = (value, label) => {
+    const panel = mountPanel();
+    fill(panel, { "recovery-eq-descriptor": value });
+    const started = performance.now();
+    compare(panel);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 1000, `${label}: screening took ${elapsed}ms`);
+    return panel;
+  };
+
+  for (const [label, value] of [
+    ["one long all-hex token", longAllHexToken],
+    ["1,250 excluded all-hex tokens", allHexTokens],
+    ["1,000 valid address tokens", Array.from({ length: 1000 }, () => crafted).join(",")],
+  ]) {
+    const panel = compareDescriptor(value, label);
+    assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+    assert.equal(refusalNote(panel), null, label);
+    assert.ok(errorNote(panel, "too-few"), label);
+    assert.equal(panel.byId("recovery-eq-descriptor").value, value, label);
+  }
+
+  // The repeated string ends in "!", so the WIF is the final token.
+  const refused = compareDescriptor(allHexTokens + compressedWif, "final compressed WIF");
+  assert.equal(refused.byId("recovery-eq-result").getAttribute("data-state"), "error");
+  assert.ok(refusalNote(refused));
+  assert.equal(refused.byId("recovery-eq-descriptor").value, "");
 });
 
 test("invalid and other-network addresses are kept and refused before Compare", () => {
