@@ -1154,6 +1154,96 @@ test("an overlong receive index is refused and cleared on Compare and conceal", 
   }
 });
 
+test("a refused overlong descriptor index stays refused until it is edited or cleared", () => {
+  const descriptor = `wpkh(${BIP84_XPUB}/0/*)`;
+  const records = {
+    "recovery-eq-descriptor": descriptor,
+    "recovery-eq-address": BIP84_ADDR0,
+    "recovery-eq-index": "10000000000",
+  };
+  const panel = mountPanel();
+  fill(panel, records);
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  const index = panel.byId("recovery-eq-index");
+  assert.equal(result.getAttribute("data-state"), "error");
+  assert.ok(refusalNote(panel));
+  assert.equal(index.value, "");
+
+  compare(panel);
+  assert.equal(result.getAttribute("data-state"), "insufficient");
+  assert.equal(findByData(result, "data-recovery-eq-verdict", "consistent"), null);
+  assert.equal(scopeLine(panel, "receive-index"), null);
+
+  const control = mountPanel();
+  fill(control, { ...records, "recovery-eq-index": "0" });
+  compare(control);
+  assert.equal(control.byId("recovery-eq-result").getAttribute("data-state"), "consistent");
+
+  index.value = "0";
+  index.oninput();
+  compare(panel);
+  assert.equal(result.getAttribute("data-state"), "consistent");
+
+  const cleared = mountPanel();
+  fill(cleared, records);
+  compare(cleared);
+  assert.ok(refusalNote(cleared));
+  compare(cleared);
+  assert.equal(cleared.byId("recovery-eq-result").getAttribute("data-state"), "insufficient");
+
+  // Clear all drops the remembered refusal as well as every field.
+  cleared.byId("recovery-eq-clear").onclick();
+  fill(cleared, {
+    "recovery-eq-descriptor": descriptor,
+    "recovery-eq-address": BIP84_ADDR0,
+    "recovery-eq-index": "",
+  });
+  compare(cleared);
+  assert.equal(cleared.byId("recovery-eq-result").getAttribute("data-state"), "consistent");
+});
+
+test("conceal() remembers a refused overlong descriptor index", () => {
+  const panel = mountPanel();
+  fill(panel, {
+    "recovery-eq-descriptor": `wpkh(${BIP84_XPUB}/0/*)`,
+    "recovery-eq-address": BIP84_ADDR0,
+    "recovery-eq-index": "10000000000",
+  });
+
+  panel.view.conceal();
+
+  assert.equal(panel.byId("recovery-eq-index").value, "");
+  assert.ok(refusalNote(panel));
+  assert.equal(panel.byId("recovery-eq-concealed").hidden, false);
+
+  panel.byId("recovery-eq-unconceal").onclick();
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "insufficient");
+  assert.equal(findByData(result, "data-recovery-eq-verdict", "consistent"), null);
+  assert.equal(scopeLine(panel, "receive-index"), null);
+});
+
+test("a refused overlong index does not block a comparison without a descriptor", () => {
+  const panel = mountPanel();
+  fill(panel, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-address": BIP84_ADDR0,
+    "recovery-eq-index": "10000000000",
+  });
+
+  compare(panel);
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error");
+  assert.ok(refusalNote(panel));
+  assert.equal(panel.byId("recovery-eq-index").value, "");
+
+  compare(panel);
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "consistent");
+});
+
 test("receive index 25 is accepted on Compare and conceal", () => {
   for (const action of ["compare", "conceal"]) {
     let calls = 0;

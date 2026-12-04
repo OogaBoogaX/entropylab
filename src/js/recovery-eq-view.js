@@ -462,6 +462,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     renderOutcome();
   };
   const refusePrivate = (fieldsToClear) => {
+    if (fieldsToClear.includes(fields.index)) indexBadInput = true;
     for (const field of fieldsToClear) field.value = "";
     showError("private", "This holds a private key or seed. This field takes public records only. The field was cleared.");
   };
