@@ -131,11 +131,10 @@ function decodeAddressNetwork(value) {
   for (const [decoder, network, hrp] of ADDRESS_DECODERS) {
     try {
       const decoded = decoder.decode(encoded);
-      if (decoded.type === "unknown") {
+      if (!ADDRESS_TYPES.has(decoded.type)) {
         if (decodeUnknownWitness(encoded, hrp)) return network;
         continue;
       }
-      if (!ADDRESS_TYPES.has(decoded.type)) continue;
       const base58 = decoded.type === "pkh" || decoded.type === "sh";
       return base58 && network === "testnet or signet" ? "testnet, signet or regtest" : network;
     } catch {
@@ -357,7 +356,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       && failedSteps[0].name === "Receive address" && outcome.descriptorUsed !== true;
     if (notFound) verdict = "not-found";
     result.setAttribute("data-state", verdict);
-    const tone = verdict === "consistent" ? "edge-note is-public"
+    const tone = verdict === "consistent" ? "edge-note"
       : verdict === "inconsistent" ? "edge-note is-private" : "edge-note is-muted";
     const note = make("div", { class: tone, "data-recovery-eq-verdict": verdict });
     const appendScanMiss = () => {

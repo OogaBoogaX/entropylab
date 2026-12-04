@@ -72,6 +72,10 @@ const BIP86_XPUB =
 const BIP86_ADDR0 = "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr";
 const BIP86_CHANGE0 = "bc1p3qkhfews2uk44qtvauqyr2ttdsw7svhkl9nkm9s9c3x4ax5h60wqwruhk7";
 
+// Pay-to-anchor is BIP-350 witness v1 with the 2-byte program 0x4e73.
+const P2A_ADDRESS = bech32m.encode("bc", [1, ...bech32m.toWords(Uint8Array.of(0x4e, 0x73))]);
+const P2A_TESTNET_ADDRESS = bech32m.encode("tb", [1, ...bech32m.toWords(Uint8Array.of(0x4e, 0x73))]);
+
 function mountPanel(options = {}) {
   const doc = new MiniDocument();
   const events = new EventTarget();
@@ -150,6 +154,11 @@ function consistentRecords() {
   };
 }
 
+test("the recovery comparison source has no public-sharing verdict tone", () => {
+  const source = readFileSync(new URL("../src/js/recovery-eq-view.js", import.meta.url), "utf8");
+  assert.equal(source.includes("is-public"), false);
+});
+
 test("BIP-84 phrase + zpub + first receive address renders a match and its steps", () => {
   const panel = mountPanel();
   fill(panel, consistentRecords());
@@ -157,7 +166,9 @@ test("BIP-84 phrase + zpub + first receive address renders a match and its steps
   compare(panel);
   const result = panel.byId("recovery-eq-result");
   assert.equal(result.getAttribute("data-state"), "consistent");
-  assert.ok(findByData(result, "data-recovery-eq-verdict", "consistent"));
+  const note = findByData(result, "data-recovery-eq-verdict", "consistent");
+  assert.ok(note);
+  assert.equal(note.className, "edge-note");
   const accountKey = stepItem(panel, "Account key");
   assert.ok(accountKey);
   assert.equal(accountKey.getAttribute("data-recovery-eq-step-state"), "match");
@@ -368,6 +379,7 @@ test("a guessed-path account miss with a scan miss renders key-not-found", () =>
   assert.equal(result.getAttribute("data-state"), "key-not-found");
   const note = findByData(result, "data-recovery-eq-verdict", "key-not-found");
   assert.ok(note);
+  assert.equal(note.className, "edge-note is-muted");
   assert.equal(note.getAttribute("data-recovery-eq-paths"), "84");
   assert.ok(findByData(note, "data-recovery-eq-note", "scan-miss"));
   const accountKey = stepItem(panel, "Account key");
@@ -520,6 +532,9 @@ test("an inconsistent result without a bounded scan miss has no scan-miss note",
 
     const result = panel.byId("recovery-eq-result");
     assert.equal(result.getAttribute("data-state"), "inconsistent", label);
+    const note = findByData(result, "data-recovery-eq-verdict", "inconsistent");
+    assert.ok(note, label);
+    assert.equal(note.className, "edge-note is-private", label);
     assert.equal(findByData(result, "data-recovery-eq-note", "scan-miss"), null, label);
   }
 });
@@ -1548,7 +1563,9 @@ test("a refused descriptor index renders Not checked, not Mismatch, and no index
   compare(panel);
   const result = panel.byId("recovery-eq-result");
   assert.equal(result.getAttribute("data-state"), "insufficient");
-  assert.ok(findByData(result, "data-recovery-eq-verdict", "insufficient"));
+  const note = findByData(result, "data-recovery-eq-verdict", "insufficient");
+  assert.ok(note);
+  assert.equal(note.className, "edge-note is-muted");
   assert.equal(stepItem(panel, "Support"), null);
   assert.equal(scopeLine(panel, "receive-index"), null);
   assert.equal(scopeLine(panel, "first-20"), null);
@@ -2452,6 +2469,96 @@ test("invalid and other-network addresses are kept and refused before Compare", 
   assert.equal(valid.byId("recovery-eq-address").value, BIP84_ADDR0);
 });
 
+test("pay-to-anchor is a valid mainnet address, including uppercase QR text", () => {
+  assert.equal(P2A_ADDRESS, "bc1pfeessrawgf");
+  for (const address of [P2A_ADDRESS, P2A_ADDRESS.toUpperCase()]) {
+    let calls = 0;
+    const panel = mountPanel({
+      compare: () => {
+        calls += 1;
+        return { verdict: "insufficient", steps: [] };
+      },
+    });
+    fill(panel, {
+      "recovery-eq-extended": BIP84_ZPUB,
+      "recovery-eq-address": address,
+    });
+    compare(panel);
+
+    assert.equal(calls, 1, address);
+    assert.equal(errorNote(panel, "invalid-address"), null, address);
+    assert.equal(errorNote(panel, "address-network"), null, address);
+    assert.equal(panel.byId("recovery-eq-address").value, address, address);
+  }
+});
+
+test("a pay-to-anchor address next to a zpub renders not-found with the real comparator", () => {
+  const panel = mountPanel();
+  fill(panel, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": P2A_ADDRESS,
+  });
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "not-found");
+  assert.ok(findByData(result, "data-recovery-eq-verdict", "not-found"));
+  assert.equal(findWithAttribute(result, "data-recovery-eq-error"), null);
+});
+
+test("a testnet pay-to-anchor address on a mainnet panel is a network error", () => {
+  let calls = 0;
+  const panel = mountPanel({
+    compare: () => {
+      calls += 1;
+      return { verdict: "insufficient", steps: [] };
+    },
+  });
+  fill(panel, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": P2A_TESTNET_ADDRESS,
+  });
+  compare(panel);
+
+  assert.equal(calls, 0);
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error");
+  assert.ok(errorNote(panel, "address-network"));
+  assert.equal(errorNote(panel, "invalid-address"), null);
+  assert.equal(panel.byId("recovery-eq-address").value, P2A_TESTNET_ADDRESS);
+});
+
+test("unknown-witness acceptance keeps every witness address refusal", () => {
+  const mixedCase = BIP84_ADDR0.slice(0, 6) + BIP84_ADDR0.slice(6).toUpperCase();
+  const cases = [
+    ["1-byte program", bech32m.encode("bc", [1, ...bech32m.toWords(new Uint8Array(1))])],
+    ["41-byte program", bech32m.encode("bc", [1, ...bech32m.toWords(new Uint8Array(41))])],
+    ["v1 BIP-173 checksum", bech32.encode("bc", [1, ...bech32.toWords(Uint8Array.of(0x4e, 0x73))])],
+    ["mixed-case bech32", mixedCase],
+    ["v0 bad program length", bech32.encode("bc", [0, ...bech32.toWords(new Uint8Array(2))])],
+  ];
+  for (const [label, address] of cases) {
+    let calls = 0;
+    const panel = mountPanel({
+      compare: () => {
+        calls += 1;
+        return { verdict: "insufficient", steps: [] };
+      },
+    });
+    fill(panel, {
+      "recovery-eq-extended": BIP84_ZPUB,
+      "recovery-eq-address": address,
+    });
+    compare(panel);
+
+    assert.equal(calls, 0, label);
+    assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+    assert.ok(errorNote(panel, "invalid-address"), label);
+    assert.equal(errorNote(panel, "address-network"), null, label);
+    assert.equal(refusalNote(panel), null, label);
+    assert.equal(panel.byId("recovery-eq-address").value, address, label);
+  }
+});
+
 test("a BIP-350 v2 witness address is accepted on mainnet", () => {
   const address = bech32m.encode("bc", [2, ...bech32m.toWords(new Uint8Array(32))]);
   let calls = 0;
@@ -2698,7 +2805,9 @@ test("a valid 1... address next to a zpub still renders not-found", () => {
 
   const result = panel.byId("recovery-eq-result");
   assert.equal(result.getAttribute("data-state"), "not-found");
-  assert.ok(findByData(result, "data-recovery-eq-verdict", "not-found"));
+  const note = findByData(result, "data-recovery-eq-verdict", "not-found");
+  assert.ok(note);
+  assert.equal(note.className, "edge-note is-muted");
   assert.equal(errorNote(panel, "invalid-address"), null);
   assert.equal(errorNote(panel, "address-network"), null);
 });
