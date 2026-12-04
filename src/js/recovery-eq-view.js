@@ -5,7 +5,7 @@
 // scope and the conceal closure: no result, translation binding, storage,
 // clipboard, log or network operation receives them. Step details are never
 // rendered, so none can echo secret input. Any edit clears the result;
-// conceal() empties and hides the secret fields until they are restored, and
+// conceal() empties and hides every field until its value is restored, and
 // clear() empties every field and drops anything held.
 
 import { compareRecoveryArtifacts } from "./recovery-equivalence.js";
@@ -77,6 +77,14 @@ const RECORD_KINDS = {
   extended: "extended public key",
   descriptor: "output descriptor",
   address: "address",
+};
+
+// The fallback scan's success detail is `matched ${label}/${branch}/${i}`.
+// Nothing else is branch evidence.
+const scanStepBranch = (step) => {
+  if (typeof step?.detail !== "string") return null;
+  const match = /^matched .+\/([01])\/(?:0|[1-9][0-9]*)$/.exec(step.detail);
+  return match ? Number(match[1]) : null;
 };
 
 function sayWith(translate) {
@@ -168,7 +176,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
   };
   // Only public rendering state is retained for retranslation. The artifacts
   // object and comparison details are never retained; while concealed, the
-  // exact secret field values are held only in heldSecrets.
+  // exact field values are held only in heldSecrets.
   let outcome = null;
   let concealed = false;
   let heldSecrets = null;
@@ -176,6 +184,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
 
   const layoutConcealment = () => {
     secretGroup.hidden = concealed;
+    publicGroup.hidden = concealed;
     result.hidden = concealed;
     concealedBlock.hidden = !concealed;
   };
@@ -215,7 +224,9 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       return;
     }
 
-    const stepLabel = (name) => outcome.descriptorUsed === true && outcome.descriptorBranch === 1 && name === "Receive address"
+    const stepLabel = (name) => name === "Receive address"
+      && ((outcome.descriptorUsed === true && outcome.descriptorBranch === 1)
+        || outcome.addressScanChange === true)
       ? "Change address" : name;
     const supportFailed = outcome.mismatchAt === "Support"
       || outcome.steps.some((step) => step.name === "Support" && step.ok === false);
@@ -428,10 +439,13 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       ? compared.steps.map((step) => ({ name: String(step?.name ?? ""), ok: step?.ok }))
       : [];
     // A successful fallback scan is the only address comparison the module
-    // annotates. Retain its scope, never the detail string.
+    // annotates. Retain its scope and any stated branch, never the detail string.
     const addressScanMatched = Boolean(valid && Array.isArray(compared.steps)
       && compared.steps.some((step) => step?.name === "Receive address" && step?.ok === true
         && typeof step?.detail === "string"));
+    const addressScanChange = Boolean(valid && compared.descriptorUsed !== true && Array.isArray(compared.steps)
+      && compared.steps.some((step) => step?.name === "Receive address" && step?.ok === true
+        && scanStepBranch(step) === 1));
     outcome = {
       kind: "verdict",
       signet: appNetwork === "signet",
@@ -444,6 +458,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       addressGiven: addressValue !== "",
       descriptorGiven: descriptorValue !== "",
       addressScanMatched,
+      addressScanChange,
       descriptorUsed: valid && compared.descriptorUsed === true,
       keyPathMiss: valid && compared.keyPathMiss === true,
       keyPathsTried: valid && Array.isArray(compared.keyPathsTried)
@@ -461,19 +476,17 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const privateFields = privateMaterialFields();
     if (privateFields.length) refusePrivate(privateFields);
     if (concealed) return;
-    const phraseValue = String(fields.phrase.value ?? "");
-    const passphraseValue = String(fields.passphrase.value ?? "");
-    if (phraseValue === "" && passphraseValue === "") return;
-    heldSecrets = { phrase: phraseValue, passphrase: passphraseValue };
-    fields.phrase.value = "";
-    fields.passphrase.value = "";
+    const values = {};
+    for (const [name, field] of Object.entries(fields)) values[name] = String(field.value ?? "");
+    if (Object.values(values).every((value) => value === "")) return;
+    heldSecrets = values;
+    for (const field of Object.values(fields)) field.value = "";
     concealed = true;
     layoutConcealment();
   };
   const unconceal = () => {
     if (destroyed || !concealed) return;
-    fields.phrase.value = heldSecrets?.phrase ?? "";
-    fields.passphrase.value = heldSecrets?.passphrase ?? "";
+    for (const [name, field] of Object.entries(fields)) field.value = heldSecrets?.[name] ?? "";
     heldSecrets = null;
     concealed = false;
     layoutConcealment();

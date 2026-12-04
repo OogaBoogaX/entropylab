@@ -44,6 +44,12 @@ const BIP84_ADDR25 = addressFor(
 // The same account as a Core xpub, for a descriptor the real module can use.
 const BIP84_XPUB = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC))
   .derive("m/84'/0'/0'").neutered().publicExtendedKey;
+// BIP-86's published account xpub and its m/86'/0'/0'/0/0 receive and
+// m/86'/0'/0'/1/0 change addresses.
+const BIP86_XPUB =
+  "xpub6BgBgsespWvERF3LHQu6CnqdvfEvtMcQjYrcRzx53QJjSxarj2afYWcLteoGVky7D3UKDP9QyrLprQ3VCECoY49yfdDEHGCtMMj92pReUsQ";
+const BIP86_ADDR0 = "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr";
+const BIP86_CHANGE0 = "bc1p3qkhfews2uk44qtvauqyr2ttdsw7svhkl9nkm9s9c3x4ax5h60wqwruhk7";
 
 function mountPanel(options = {}) {
   const doc = new MiniDocument();
@@ -126,8 +132,76 @@ test("BIP-84 phrase + zpub + first receive address renders a match and its steps
   const receiveAddress = stepItem(panel, "Receive address");
   assert.ok(receiveAddress);
   assert.equal(receiveAddress.getAttribute("data-recovery-eq-step-state"), "match");
+  assert.equal(receiveAddress.getAttribute("data-recovery-eq-branch"), null);
   assert.ok(scopeLine(panel, "first-20"));
   assert.equal(scopeLine(panel, "receive-index"), null);
+});
+
+test("a fallback scan match on the change branch renders the change step", () => {
+  let moduleOutcome = null;
+  const panel = mountPanel({
+    compare: (artifacts, options) => {
+      moduleOutcome = compareRecoveryArtifacts(artifacts, options);
+      return moduleOutcome;
+    },
+  });
+  fill(panel, {
+    "recovery-eq-extended": BIP86_XPUB,
+    "recovery-eq-address": BIP86_CHANGE0,
+  });
+  compare(panel);
+
+  assert.equal(moduleOutcome.descriptorUsed, false);
+  assert.ok(moduleOutcome.steps.some((step) => step.name === "Receive address" && step.ok === true));
+  assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "consistent");
+  const step = stepItem(panel, "Receive address");
+  assert.ok(step);
+  assert.equal(step.getAttribute("data-recovery-eq-step"), "Receive address");
+  assert.equal(step.getAttribute("data-recovery-eq-step-state"), "match");
+  assert.equal(step.getAttribute("data-recovery-eq-branch"), "change");
+});
+
+test("a fallback scan match on the receive branch keeps the receive step", () => {
+  const panel = mountPanel();
+  fill(panel, {
+    "recovery-eq-extended": BIP86_XPUB,
+    "recovery-eq-address": BIP86_ADDR0,
+  });
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "consistent");
+  const step = stepItem(panel, "Receive address");
+  assert.ok(step);
+  assert.equal(step.getAttribute("data-recovery-eq-step"), "Receive address");
+  assert.equal(step.getAttribute("data-recovery-eq-step-state"), "match");
+  assert.equal(step.getAttribute("data-recovery-eq-branch"), null);
+  assert.equal(findByData(result, "data-recovery-eq-branch", "change"), null);
+  assert.ok(scopeLine(panel, "first-20"));
+});
+
+test("ambiguous scan detail without a path keeps the receive label", () => {
+  const panel = mountPanel({
+    compare: () => ({
+      verdict: "consistent",
+      steps: [{ name: "Receive address", ok: true, detail: "matched change somewhere" }],
+    }),
+  });
+  fill(panel, {
+    "recovery-eq-extended": BIP86_XPUB,
+    "recovery-eq-address": BIP86_ADDR0,
+  });
+  compare(panel);
+
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "consistent");
+  const step = stepItem(panel, "Receive address");
+  assert.ok(step);
+  assert.equal(step.getAttribute("data-recovery-eq-step"), "Receive address");
+  assert.equal(step.getAttribute("data-recovery-eq-step-state"), "match");
+  assert.equal(step.getAttribute("data-recovery-eq-branch"), null);
+  assert.equal(findByData(result, "data-recovery-eq-branch", "change"), null);
+  assert.ok(scopeLine(panel, "first-20"));
 });
 
 test("an address outside the 20-address scan renders Not found with its limits", () => {
@@ -607,8 +681,15 @@ test("0x-prefixed hex keys are refused without catching public records", () => {
   assert.equal(refusalNote(accepted), null);
 
   accepted.view.conceal();
+  assert.equal(accepted.byId("recovery-eq-descriptor").value, "");
+  assert.equal(accepted.byId("recovery-eq-address").value, "");
+  assert.equal(accepted.byId("recovery-eq-public-records").hidden, true);
+  assert.equal(refusalNote(accepted), null);
+
+  accepted.byId("recovery-eq-unconceal").onclick();
   assert.equal(accepted.byId("recovery-eq-descriptor").value, descriptor);
   assert.equal(accepted.byId("recovery-eq-address").value, BIP84_ADDR0);
+  assert.equal(accepted.byId("recovery-eq-public-records").hidden, false);
   assert.equal(refusalNote(accepted), null);
 });
 
@@ -741,6 +822,10 @@ test("public records are not refused as private material", () => {
         panel.view.conceal();
       }
 
+      if (action === "conceal") {
+        assert.equal(panel.byId(id).value, "", label);
+        panel.byId("recovery-eq-unconceal").onclick();
+      }
       assert.equal(panel.byId(id).value, value, label);
       assert.equal(refusalNote(panel), null, label);
     }
@@ -832,6 +917,10 @@ test("receive index 25 is accepted on Compare and conceal", () => {
       assert.equal(calls, 0, action);
     }
 
+    if (action === "conceal") {
+      assert.equal(panel.byId("recovery-eq-index").value, "", action);
+      panel.byId("recovery-eq-unconceal").onclick();
+    }
     assert.equal(panel.byId("recovery-eq-index").value, "25", action);
     assert.equal(refusalNote(panel), null, action);
   }
@@ -924,10 +1013,16 @@ test("an input edit clears the result and clear() empties every field and the re
   assert.equal(result.getAttribute("data-state"), "empty");
 });
 
-test("conceal() hides secret records and unconceal restores their exact values", () => {
+test("conceal() hides every field and unconceal restores their exact values", () => {
   const panel = mountPanel();
   const passphrase = "  TREZOR — exact passphrase  ";
-  fill(panel, { ...consistentRecords(), "recovery-eq-passphrase": passphrase });
+  const records = {
+    ...consistentRecords(),
+    "recovery-eq-passphrase": passphrase,
+    "recovery-eq-descriptor": `wpkh(${BIP84_ZPUB}/0/*)`,
+    "recovery-eq-index": "25",
+  };
+  fill(panel, records);
   compare(panel);
   const result = panel.byId("recovery-eq-result");
   assert.notEqual(result.getAttribute("data-state"), "empty");
@@ -935,36 +1030,88 @@ test("conceal() hides secret records and unconceal restores their exact values",
 
   panel.view.conceal();
 
-  assert.equal(panel.byId("recovery-eq-phrase").value, "");
-  assert.equal(panel.byId("recovery-eq-passphrase").value, "");
+  for (const id of Object.keys(records)) assert.equal(panel.byId(id).value, "", id);
   assert.equal(panel.byId("recovery-eq-secret-records").hidden, true);
+  assert.equal(panel.byId("recovery-eq-public-records").hidden, true);
   assert.equal(result.hidden, true);
   assert.equal(panel.byId("recovery-eq-concealed").hidden, false);
-  assert.equal(panel.byId("recovery-eq-extended").value, BIP84_ZPUB);
 
   panel.byId("recovery-eq-unconceal").onclick();
 
-  assert.equal(panel.byId("recovery-eq-phrase").value, BIP84_MNEMONIC);
-  assert.equal(panel.byId("recovery-eq-passphrase").value, passphrase);
+  for (const [id, value] of Object.entries(records)) assert.equal(panel.byId(id).value, value, id);
   assert.equal(panel.byId("recovery-eq-secret-records").hidden, false);
+  assert.equal(panel.byId("recovery-eq-public-records").hidden, false);
   assert.equal(result.hidden, false);
   assert.equal(panel.byId("recovery-eq-concealed").hidden, true);
 });
 
-test("conceal() with empty secret fields is a no-op", () => {
+test("conceal() with only public fields filled empties and hides every field", () => {
   const panel = mountPanel();
-  fill(panel, { "recovery-eq-address": BIP84_ADDR0 });
-  compare(panel);
+  const records = {
+    "recovery-eq-extended": BIP84_XPUB,
+    "recovery-eq-descriptor": `wpkh(${BIP84_ZPUB}/0/*)`,
+    "recovery-eq-address": BIP84_ADDR0,
+    "recovery-eq-index": "25",
+  };
+  fill(panel, records);
   const result = panel.byId("recovery-eq-result");
-  assert.equal(result.getAttribute("data-state"), "error");
 
   panel.view.conceal();
 
-  assert.ok(!panel.byId("recovery-eq-secret-records").hidden);
-  assert.ok(!result.hidden);
+  for (const id of Object.keys(records)) assert.equal(panel.byId(id).value, "", id);
+  assert.equal(panel.byId("recovery-eq-phrase").value, "");
+  assert.equal(panel.byId("recovery-eq-passphrase").value, "");
+  assert.equal(panel.byId("recovery-eq-secret-records").hidden, true);
+  assert.equal(panel.byId("recovery-eq-public-records").hidden, true);
+  assert.equal(result.hidden, true);
+  assert.equal(panel.byId("recovery-eq-concealed").hidden, false);
+
+  panel.byId("recovery-eq-unconceal").onclick();
+
+  for (const [id, value] of Object.entries(records)) assert.equal(panel.byId(id).value, value, id);
+  assert.equal(panel.byId("recovery-eq-phrase").value, "");
+  assert.equal(panel.byId("recovery-eq-passphrase").value, "");
+  assert.equal(panel.byId("recovery-eq-secret-records").hidden, false);
+  assert.equal(panel.byId("recovery-eq-public-records").hidden, false);
+  assert.equal(result.hidden, false);
   assert.equal(panel.byId("recovery-eq-concealed").hidden, true);
+});
+
+test("conceal() removes an unrecognised decorated key shape from every field value", () => {
+  const panel = mountPanel();
+  // Synthetic public test data whose decorated shape is not a known refusal.
+  const decorated = "key: " + "ab".repeat(32) + ".";
+  fill(panel, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-extended": decorated,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
+
+  panel.view.conceal();
+
+  const ids = [
+    "recovery-eq-phrase", "recovery-eq-passphrase", "recovery-eq-extended",
+    "recovery-eq-descriptor", "recovery-eq-address", "recovery-eq-index",
+  ];
+  for (const id of ids) assert.equal(panel.byId(id).value, "", id);
+  assert.equal(refusalNote(panel), null);
+
+  panel.byId("recovery-eq-unconceal").onclick();
+  assert.equal(panel.byId("recovery-eq-phrase").value, BIP84_MNEMONIC);
+  assert.equal(panel.byId("recovery-eq-extended").value, decorated);
   assert.equal(panel.byId("recovery-eq-address").value, BIP84_ADDR0);
-  assert.equal(result.getAttribute("data-state"), "error");
+});
+
+test("conceal() with all six fields empty is a no-op", () => {
+  const panel = mountPanel();
+  panel.view.clear();
+
+  panel.view.conceal();
+
+  assert.equal(panel.byId("recovery-eq-secret-records").hidden, false);
+  assert.equal(panel.byId("recovery-eq-public-records").hidden, false);
+  assert.equal(panel.byId("recovery-eq-result").hidden, false);
+  assert.equal(panel.byId("recovery-eq-concealed").hidden, true);
 });
 
 test("a passphrase alone is enough to conceal and restore the secret group", () => {
@@ -982,12 +1129,17 @@ test("a passphrase alone is enough to conceal and restore the secret group", () 
   assert.equal(panel.byId("recovery-eq-passphrase").value, "TREZOR");
 });
 
-test("clear() while concealed drops held values and the concealed block", () => {
+test("clear() while concealed drops every held value and the concealed block", () => {
   const panel = mountPanel();
-  fill(panel, {
+  const records = {
     "recovery-eq-phrase": BIP84_MNEMONIC,
     "recovery-eq-passphrase": "TREZOR",
-  });
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-descriptor": `wpkh(${BIP84_ZPUB}/0/*)`,
+    "recovery-eq-address": BIP84_ADDR0,
+    "recovery-eq-index": "25",
+  };
+  fill(panel, records);
   panel.view.conceal();
   assert.equal(panel.byId("recovery-eq-concealed").hidden, false);
 
@@ -995,14 +1147,13 @@ test("clear() while concealed drops held values and the concealed block", () => 
 
   assert.equal(panel.byId("recovery-eq-concealed").hidden, true);
   assert.equal(panel.byId("recovery-eq-secret-records").hidden, false);
+  assert.equal(panel.byId("recovery-eq-public-records").hidden, false);
   assert.equal(panel.byId("recovery-eq-result").hidden, false);
   assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "empty");
-  assert.equal(panel.byId("recovery-eq-phrase").value, "");
-  assert.equal(panel.byId("recovery-eq-passphrase").value, "");
+  for (const id of Object.keys(records)) assert.equal(panel.byId(id).value, "", id);
 
   panel.byId("recovery-eq-unconceal").onclick();
-  assert.equal(panel.byId("recovery-eq-phrase").value, "");
-  assert.equal(panel.byId("recovery-eq-passphrase").value, "");
+  for (const id of Object.keys(records)) assert.equal(panel.byId(id).value, "", id);
   assert.equal(panel.byId("recovery-eq-concealed").hidden, true);
 });
 
@@ -1240,7 +1391,7 @@ test("conceal() restores the phrase but never restores a cleared xprv", () => {
   assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error");
 });
 
-test("conceal() leaves an xpub in the extended-key field untouched", () => {
+test("conceal() hides and restores an xpub in the extended-key field", () => {
   const panel = mountPanel();
   fill(panel, {
     "recovery-eq-phrase": BIP84_MNEMONIC,
@@ -1248,11 +1399,13 @@ test("conceal() leaves an xpub in the extended-key field untouched", () => {
   });
 
   panel.view.conceal();
-  assert.equal(panel.byId("recovery-eq-extended").value, BIP32_XPUB);
+  assert.equal(panel.byId("recovery-eq-extended").value, "");
+  assert.equal(panel.byId("recovery-eq-public-records").hidden, true);
 
   panel.byId("recovery-eq-unconceal").onclick();
   assert.equal(panel.byId("recovery-eq-extended").value, BIP32_XPUB);
   assert.equal(panel.byId("recovery-eq-phrase").value, BIP84_MNEMONIC);
+  assert.equal(panel.byId("recovery-eq-public-records").hidden, false);
 });
 
 test("raw hex and mini private keys are refused on Compare and cleared by conceal()", () => {
@@ -1283,7 +1436,7 @@ test("raw hex and mini private keys are refused on Compare and cleared by concea
   }
 });
 
-test("a tr() descriptor with a 64-hex x-only key is not refused or cleared", () => {
+test("a tr() descriptor with a 64-hex x-only key is not refused and survives concealment", () => {
   // X coordinate of the secp256k1 generator point: a public x-only key.
   const xOnly = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
   const descriptor = `tr(${xOnly})`;
@@ -1305,7 +1458,12 @@ test("a tr() descriptor with a 64-hex x-only key is not refused or cleared", () 
   assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "insufficient");
 
   panel.view.conceal();
+  assert.equal(panel.byId("recovery-eq-descriptor").value, "");
+  assert.equal(panel.byId("recovery-eq-address").value, "");
+
+  panel.byId("recovery-eq-unconceal").onclick();
   assert.equal(panel.byId("recovery-eq-descriptor").value, descriptor);
+  assert.equal(panel.byId("recovery-eq-address").value, BIP84_ADDR0);
 });
 
 test("all-hex WIF-shaped runs in a tr() x-only key are not refused", () => {
@@ -1516,7 +1674,12 @@ test("destroy() wipes and empties the panel, detaches handlers and makes later c
       return { verdict: "consistent", steps: [] };
     },
   });
-  fill(panel, { ...consistentRecords(), "recovery-eq-passphrase": "TREZOR" });
+  fill(panel, {
+    ...consistentRecords(),
+    "recovery-eq-passphrase": "TREZOR",
+    "recovery-eq-descriptor": `wpkh(${BIP84_ZPUB}/0/*)`,
+    "recovery-eq-index": "25",
+  });
   compare(panel);
   assert.equal(comparisons, 1);
 
