@@ -63,7 +63,7 @@ function mountPanel(options = {}) {
     assert.ok(node, `missing #${id}`);
     return node;
   };
-  return { view, byId, doc };
+  return { view, byId, doc, host };
 }
 
 function fill(panel, values) {
@@ -192,6 +192,31 @@ test("key-not-found is limited to guessed-path seed-vs-key misses", () => {
   const note = findByData(nonstandard.byId("recovery-eq-result"), "data-recovery-eq-verdict", "key-not-found");
   assert.ok(note);
   assert.equal(note.getAttribute("data-recovery-eq-paths"), "44,49,84,86");
+});
+
+test("a descriptor address failure is a definite mismatch, not a softened miss", () => {
+  const otherXpub = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP39_24_MNEMONIC))
+    .derive("m/84'/0'/0'").neutered().publicExtendedKey;
+  let moduleOutcome = null;
+  const panel = mountPanel({
+    compare: (artifacts, options) => {
+      moduleOutcome = compareRecoveryArtifacts(artifacts, options);
+      return moduleOutcome;
+    },
+  });
+  fill(panel, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-descriptor": `wpkh(${otherXpub}/0/*)`,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
+  compare(panel);
+
+  assert.equal(moduleOutcome.descriptorUsed, true);
+  assert.ok(moduleOutcome.steps.some((step) => step.name === "Receive address" && step.ok === false));
+  const result = panel.byId("recovery-eq-result");
+  assert.equal(result.getAttribute("data-state"), "inconsistent");
+  assert.equal(findByData(result, "data-recovery-eq-verdict", "key-not-found"), null);
+  assert.equal(findByData(result, "data-recovery-eq-verdict", "not-found"), null);
 });
 
 test("a guessed-path account miss with a scan miss renders key-not-found", () => {
@@ -549,20 +574,72 @@ test("long word lists and Codex32 shares are refused on Compare and conceal", ()
   }
 });
 
-test("public records and 11-word lists are not refused as private material", () => {
+test("decorated seed phrases and word fragments are refused in every public field", () => {
+  const ids = ["recovery-eq-extended", "recovery-eq-descriptor", "recovery-eq-address"];
+  const cases = [
+    ["trailing period", `${BIP84_MNEMONIC}.`],
+    ["surrounding quotes", `\u201c${BIP84_MNEMONIC}\u201d`],
+    ["comma joined", BIP84_MNEMONIC.split(" ").join(",")],
+    ["semicolon joined", BIP84_MNEMONIC.split(" ").join(";")],
+    ["slash joined", BIP84_MNEMONIC.split(" ").join("/")],
+    ["vertical bar joined", BIP84_MNEMONIC.split(" ").join("|")],
+    ["hyphen joined", BIP84_MNEMONIC.split(" ").join("-")],
+    ["period joined", BIP84_MNEMONIC.split(" ").join(".")],
+    ["underscore joined", BIP84_MNEMONIC.split(" ").join("_")],
+    ["zero-width space joined", BIP84_MNEMONIC.split(" ").join("\u200B")],
+    ["soft hyphen joined", BIP84_MNEMONIC.split(" ").join("\u00AD")],
+    ["word joiner joined", BIP84_MNEMONIC.split(" ").join("\u2060")],
+    ["control character joined", BIP84_MNEMONIC.split(" ").join("\u0001")],
+    ["ideographic comma joined", BIP84_MNEMONIC.split(" ").join("\u3001")],
+    ["fullwidth comma joined", BIP84_MNEMONIC.split(" ").join("\uFF0C")],
+    ["list numbering", BIP84_MNEMONIC.split(" ").map((word, i) => `${i + 1}. ${word}`).join(" ")],
+    ["trailing count", `${BIP84_MNEMONIC} 1`],
+    ["first 11 words", BIP84_MNEMONIC.split(" ").slice(0, 11).join(" ")],
+  ];
+  for (const id of ids) {
+    for (const [kind, value] of cases) {
+      for (const action of ["compare", "conceal"]) {
+        let calls = 0;
+        const panel = mountPanel({
+          compare: () => {
+            calls += 1;
+            return { verdict: "insufficient", steps: [] };
+          },
+        });
+        fill(panel, {
+          "recovery-eq-phrase": BIP84_MNEMONIC,
+          [id]: value,
+        });
+        if (action === "compare") compare(panel);
+        else panel.view.conceal();
+
+        const label = `${id} ${kind} ${action}`;
+        assert.equal(panel.byId(id).value, "", label);
+        assert.equal(calls, 0, label);
+        assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "error", label);
+        assert.ok(refusalNote(panel), label);
+      }
+    }
+  }
+});
+
+test("public records and digit-containing word lists are not refused as private material", () => {
   // X coordinate of the secp256k1 generator point: a public x-only key.
   const xOnly = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
-  const elevenWords = "abandon ".repeat(10) + "about";
   const twelveWithDigit = "abandon ".repeat(11) + "abou7";
   const cases = [
     ["recovery-eq-extended", BIP32_XPUB],
     ["recovery-eq-extended", BIP84_ZPUB],
+    ["recovery-eq-extended", BIP84_XPUB],
     ["recovery-eq-address", BIP84_ADDR0],
+    ["recovery-eq-address", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"],
     ["recovery-eq-descriptor", `tr(${xOnly})`],
     ["recovery-eq-descriptor", `wpkh(${BIP84_ZPUB}/0/*)`],
+    ["recovery-eq-descriptor", `wpkh([73c5da0a/84'/0'/0']${BIP84_XPUB}/0/*)`],
+    ["recovery-eq-descriptor", `sh(wsh(multi(2,${BIP84_XPUB}/0/*,${BIP32_XPUB}/1/*)))`],
   ];
   for (const id of ["recovery-eq-extended", "recovery-eq-descriptor", "recovery-eq-address"]) {
-    for (const value of [elevenWords, twelveWithDigit]) cases.push([id, value]);
+    for (const value of [twelveWithDigit]) cases.push([id, value]);
   }
   for (const [id, value] of cases) {
     for (const action of ["compare", "conceal"]) {
@@ -1264,6 +1341,70 @@ test("only an exact descriptorBranch 1 changes the receive rendering", () => {
     assert.ok(scopeLine(panel, "receive-index"), String(descriptorBranch));
     assert.equal(scopeLine(panel, "change-index"), null, String(descriptorBranch));
   }
+});
+
+test("destroy() wipes and empties the panel, detaches handlers and makes later calls no-ops", () => {
+  let comparisons = 0;
+  let translations = 0;
+  const panel = mountPanel({
+    translate: (text) => {
+      translations += 1;
+      return text;
+    },
+    compare: () => {
+      comparisons += 1;
+      return { verdict: "consistent", steps: [] };
+    },
+  });
+  fill(panel, { ...consistentRecords(), "recovery-eq-passphrase": "TREZOR" });
+  compare(panel);
+  assert.equal(comparisons, 1);
+
+  const inputs = [
+    "recovery-eq-phrase", "recovery-eq-passphrase", "recovery-eq-extended",
+    "recovery-eq-descriptor", "recovery-eq-address", "recovery-eq-index",
+  ].map((id) => panel.byId(id));
+  const result = panel.byId("recovery-eq-result");
+  const compareButton = panel.byId("recovery-eq-compare");
+  const unconcealButton = panel.byId("recovery-eq-unconceal");
+  const compareNow = compareButton.onclick;
+  const unconcealNow = unconcealButton.onclick;
+  panel.view.conceal();
+  assert.equal(panel.byId("recovery-eq-concealed").hidden, false);
+  assert.equal(typeof panel.view.destroy, "function");
+
+  panel.view.destroy();
+
+  assert.equal(panel.host.textContent, "");
+  assert.equal(Array.from(panel.host.children ?? panel.host.childNodes ?? []).length, 0);
+  for (const input of inputs) assert.equal(input.value, "");
+  assert.equal(result.getAttribute("data-state"), "empty");
+  assert.equal(compareButton.onclick, null);
+  assert.equal(unconcealButton.onclick, null);
+
+  const translationsAfterDestroy = translations;
+  panel.view.conceal();
+  panel.view.retranslate();
+  panel.view.clear();
+  compareNow();
+  unconcealNow();
+  panel.view.destroy();
+  assert.equal(comparisons, 1);
+  assert.equal(translations, translationsAfterDestroy);
+  assert.equal(result.getAttribute("data-state"), "empty");
+  for (const input of inputs) assert.equal(input.value, "");
+
+  result.setAttribute("data-state", "detached");
+  panel.doc.dispatchEvent(new Event("hodl:network-default"));
+  assert.equal(result.getAttribute("data-state"), "detached");
+});
+
+test("app.js End Session destroys, drops and rebinds the recovery panel controller", () => {
+  const source = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+  const block = source.match(/try \{ hodlSeedQrCheck\?\.clear\(\); \} catch \{\}[\s\S]*?try \{ hodlAddressCheck\?\.clear\(\); \} catch \{\}/);
+  assert.ok(block, "missing End Session recovery cleanup");
+  assert.match(block[0], /try \{ hodlRecoveryEq\?\.destroy\(\); \} catch \{\}\n\s*hodlRecoveryEq = null;/);
+  assert.match(block[0], /hodlRecoveryEq = null;\n\s*try \{ hodlBindRecoveryEq\(\); \} catch \{\}/);
 });
 
 test("app.js's private-value conceal block also conceals recovery details", () => {

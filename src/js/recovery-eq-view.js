@@ -42,6 +42,14 @@ const isLongWordListOrCodex32 = (text) => {
   for (const word of words) if (!/^[\p{L}\p{M}]+$/u.test(word)) return false;
   return true;
 };
+// Numbering, quotes, punctuation and a trailing word count must not hide seed
+// material. A public record never legitimately holds eight or more letter-words.
+const hasDecoratedSeedWords = (text) => {
+  const tokens = text.split(/[^\p{L}\p{M}\p{Nd}]+/u)
+    .filter((token) => token !== "" && !/^[\p{Nd}]+$/u.test(token));
+  return (tokens.length >= 8 && tokens.every((token) => /^[\p{L}\p{M}]+$/u.test(token)))
+    || isSeedPhrase(tokens.join(" "));
+};
 const RECORD_KINDS = {
   phrase: "recovery phrase",
   extended: "extended public key",
@@ -142,6 +150,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
   let outcome = null;
   let concealed = false;
   let heldSecrets = null;
+  let destroyed = false;
 
   const layoutConcealment = () => {
     secretGroup.hidden = concealed;
@@ -197,12 +206,16 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const standardKeyPaths = keyPathsTried !== null && keyPathsTried.length > 0
       && Array.from(keyPathsTried).every((purpose) => purpose === 44 || purpose === 49
         || purpose === 84 || purpose === 86);
+    // A used descriptor compared the address at its own stated index. That
+    // failure is definite, not a bounded-scan or guessed-path miss.
+    const definiteAddressMismatch = outcome.descriptorUsed === true
+      && failedSteps.some((step) => step.name === "Receive address");
     const keyNotFound = verdict === "inconsistent" && outcome.keyPathMiss === true
-      && standardKeyPaths
+      && standardKeyPaths && !definiteAddressMismatch
       && failedSteps.some((step) => step.name === "Account key")
       && failedSteps.every((step) => step.name === "Account key" || step.name === "Receive address");
     if (keyNotFound) verdict = "key-not-found";
-    const notFound = verdict === "inconsistent" && failedSteps.length === 1
+    const notFound = verdict === "inconsistent" && !definiteAddressMismatch && failedSteps.length === 1
       && failedSteps[0].name === "Receive address" && outcome.descriptorUsed !== true;
     if (notFound) verdict = "not-found";
     result.setAttribute("data-state", verdict);
@@ -292,14 +305,17 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     if (PRIVATE_EXTENDED.test(extendedValue) || WIF.test(extendedValue)
       || DESCRIPTOR_PRIVATE.test(extendedValue) || DESCRIPTOR_WIF.test(extendedValue)
       || RAW_HEX_PRIVATE.test(extendedValue) || MINI_PRIVATE.test(extendedValue)
-      || isSeedPhrase(extendedValue) || isLongWordListOrCodex32(extendedValue)) privateFields.push(fields.extended);
+      || isSeedPhrase(extendedValue) || isLongWordListOrCodex32(extendedValue)
+      || hasDecoratedSeedWords(extendedValue)) privateFields.push(fields.extended);
     if (PRIVATE_EXTENDED.test(addressValue) || WIF.test(addressValue)
       || DESCRIPTOR_PRIVATE.test(addressValue) || DESCRIPTOR_WIF.test(addressValue)
       || RAW_HEX_PRIVATE.test(addressValue) || MINI_PRIVATE.test(addressValue)
-      || isSeedPhrase(addressValue) || isLongWordListOrCodex32(addressValue)) privateFields.push(fields.address);
+      || isSeedPhrase(addressValue) || isLongWordListOrCodex32(addressValue)
+      || hasDecoratedSeedWords(addressValue)) privateFields.push(fields.address);
     if (DESCRIPTOR_PRIVATE.test(descriptorValue) || DESCRIPTOR_WIF.test(descriptorValue)
       || RAW_HEX_PRIVATE.test(descriptorValue) || MINI_PRIVATE.test(descriptorValue)
-      || isSeedPhrase(descriptorValue) || isLongWordListOrCodex32(descriptorValue)) privateFields.push(fields.descriptor);
+      || isSeedPhrase(descriptorValue) || isLongWordListOrCodex32(descriptorValue)
+      || hasDecoratedSeedWords(descriptorValue)) privateFields.push(fields.descriptor);
     return privateFields;
   };
   const currentNetwork = () => {
@@ -310,6 +326,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
   };
 
   const runCompare = () => {
+    if (destroyed) return;
     if (concealed) {
       const privateFields = privateMaterialFields();
       if (privateFields.length) refusePrivate(privateFields);
@@ -401,6 +418,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
   };
 
   const conceal = () => {
+    if (destroyed) return;
     const privateFields = privateMaterialFields();
     if (privateFields.length) refusePrivate(privateFields);
     if (concealed) return;
@@ -414,7 +432,7 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     layoutConcealment();
   };
   const unconceal = () => {
-    if (!concealed) return;
+    if (destroyed || !concealed) return;
     fields.phrase.value = heldSecrets?.phrase ?? "";
     fields.passphrase.value = heldSecrets?.passphrase ?? "";
     heldSecrets = null;
@@ -423,11 +441,23 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
   };
 
   const clear = () => {
+    if (destroyed) return;
     concealed = false;
     heldSecrets = null;
     for (const field of Object.values(fields)) field.value = "";
     clearResult();
     layoutConcealment();
+  };
+  const destroy = () => {
+    if (destroyed) return;
+    clear();
+    destroyed = true;
+    doc.removeEventListener?.("hodl:network-default", clearResult);
+    for (const field of Object.values(fields)) field.oninput = null;
+    compareButton.onclick = null;
+    clearButton.onclick = null;
+    unconcealButton.onclick = null;
+    host.replaceChildren();
   };
   for (const field of Object.values(fields)) field.oninput = clearResult;
   compareButton.onclick = runCompare;
@@ -437,9 +467,11 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
   return {
     clear,
     conceal,
+    destroy,
     // Relabel without remounting: typed records and the public result state
     // survive a language switch, while no secret enters the live bindings.
     retranslate() {
+      if (destroyed) return;
       for (const update of live) update();
       renderOutcome();
     },

@@ -25594,7 +25594,9 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlPayjoinCheck?.clear(); } catch {}
       try { hodlMusig2Check?.clear(); } catch {}
       try { hodlSeedQrCheck?.clear(); } catch {}
-      try { hodlRecoveryEq?.clear(); } catch {}
+      try { hodlRecoveryEq?.destroy(); } catch {}
+      hodlRecoveryEq = null;
+      try { hodlBindRecoveryEq(); } catch {}
       try { hodlAddressCheck?.clear(); } catch {}
       // The form outlives the wipe: give it a fresh, closed panel.
       try { hodlBindKeyScan(); } catch {}
