@@ -138,6 +138,11 @@ export const endSession = async ({ win = window, doc = document, retireModules =
   // Started inside the confirm click, while the browser still counts it as
   // the user's action; some browsers refuse a clipboard write without one.
   const clipboardCleared = await clearClipboard().catch(() => false);
+  // A bfcache pageshow during that await can rebind panels. Wipe those
+  // bindings again before replacing the DOM.
+  win.dispatchEvent(new win.PageTransitionEvent("pagehide", { persisted: false }));
+  // A pagehide listener can save a preference again while wiping.
+  clearSavedPreferences(win);
   renderSessionEnded(doc, { clipboardCleared });
   win.close();
 };

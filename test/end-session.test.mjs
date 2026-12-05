@@ -60,11 +60,77 @@ test("End session wipes, retires, clears, replaces the page and closes, in that 
     retireModules: [() => log.push("retire crypto"), () => log.push("retire psbt")],
     clearClipboard: async () => { log.push("clear clipboard"); return true; },
   });
-  assert.deepEqual(log, ["pagehide:left", "retire crypto", "retire psbt", "clear clipboard", "close:after the ended screen"]);
+  assert.deepEqual(log, ["pagehide:left", "retire crypto", "retire psbt", "clear clipboard", "pagehide:left", "close:after the ended screen"]);
   assert.equal(doc.getElementById("btc-calc"), null, "the app's DOM must be gone");
   assert.equal(doc.getElementById("seed"), null);
   assert.ok(!doc.body.textContent.includes("legal winner"), "the ended screen must hold nothing of the session");
   assert.ok(doc.querySelector("[data-session-ended]"), "the ended screen is missing");
+});
+
+test("End session wipes again after the clipboard await and before the ended screen", async () => {
+  const { doc } = fakePage();
+  const win = new EventTarget();
+  win.PageTransitionEvent = class extends Event {
+    constructor(type, init) { super(type); this.persisted = init?.persisted; }
+  };
+  const log = [];
+  win.addEventListener("pagehide", (event) => {
+    const screen = doc.querySelector("[data-session-ended]") ? "after" : "before";
+    log.push(`pagehide:${event.persisted}:${screen}`);
+  });
+  win.close = () => {};
+  let resolveClipboard;
+  const clipboard = new Promise((resolve) => { resolveClipboard = resolve; });
+  const ending = endSession({
+    win,
+    doc,
+    clearClipboard: () => clipboard.then(() => {
+      log.push("clipboard resolved");
+      return true;
+    }),
+  });
+
+  assert.deepEqual(log, ["pagehide:false:before"]);
+  resolveClipboard();
+  await ending;
+
+  assert.deepEqual(log, [
+    "pagehide:false:before",
+    "clipboard resolved",
+    "pagehide:false:before",
+  ]);
+  assert.ok(doc.querySelector("[data-session-ended]"));
+});
+
+test("End session clears a preference rewritten by its second pagehide", async () => {
+  const { doc } = fakePage();
+  const win = new EventTarget();
+  win.PageTransitionEvent = class extends Event {
+    constructor(type, init) { super(type); this.persisted = init?.persisted; }
+  };
+  win.close = () => {};
+  win.localStorage = fakeStorage({
+    "entropylab-theme": "dark",
+    "entropylab-locale": "fr",
+    "other-site-key": "keep me",
+  });
+  win.sessionStorage = fakeStorage({
+    "entropylab-sources-open": "1",
+    "entropylab-locale": "fr",
+  });
+  let pagehides = 0;
+  win.addEventListener("pagehide", () => {
+    pagehides += 1;
+    win.localStorage.setItem("entropylab-test-open", "1");
+  });
+
+  await endSession({ win, doc });
+
+  assert.equal(pagehides, 2);
+  assert.deepEqual(win.localStorage.keys.sort(), ["entropylab-locale", "other-site-key"]);
+  assert.deepEqual(win.sessionStorage.keys.sort(), ["entropylab-locale"]);
+  assert.equal(win.localStorage.getItem("entropylab-locale"), "fr");
+  assert.equal(win.localStorage.getItem("other-site-key"), "keep me");
 });
 
 // End session's pagehide goes to the window EntropyLab's clipboard listens on,
@@ -96,7 +162,7 @@ test("a clipboard the browser refuses to clear does not stop the session ending"
     retireModules: [() => log.push("retire")],
     clearClipboard: async () => { throw new Error("NotAllowedError"); },
   });
-  assert.deepEqual(log, ["pagehide:left", "retire", "close:after the ended screen"]);
+  assert.deepEqual(log, ["pagehide:left", "retire", "pagehide:left", "close:after the ended screen"]);
   assert.ok(doc.querySelector("[data-session-ended]"));
 });
 
