@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -309,14 +309,45 @@ test("client: the Node fallback verifies in process when there is no source and 
 
 // ---- release build --------------------------------------------------------
 
+// The temporary baseline belongs only to this throwaway release repository.
+const buildRelease = (out) => {
+  const tree = mkdtempSync(join(tmpdir(), "entropylab-ots-release-tree-"));
+  try {
+    for (const path of ["src", "scripts", "assets", "manifest.webmanifest", "package.json"]) {
+      cpSync(join(root, path), join(tree, path), { recursive: true });
+    }
+    writeFileSync(join(tree, ".gitignore"), "node_modules\n");
+    symlinkSync(join(root, "node_modules"), join(tree, "node_modules"), "junction");
+    const packagePath = join(tree, "package.json");
+    const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, version: "1.1.0" }, null, 2)}\n`);
+    const git = (...args) => execFileSync("git", [
+      "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+      "-c", "core.autocrlf=false", ...args,
+    ], { cwd: tree, encoding: "utf8" }).trim();
+    git("init", "--quiet");
+    git("commit", "--allow-empty", "--quiet", "-m", "v1.1.0 baseline");
+    const baseline = git("rev-parse", "HEAD");
+    const versionPath = join(tree, "scripts/version.mjs");
+    const source = readFileSync(versionPath, "utf8");
+    const injected = source.replace(
+      /const BASELINE = \{ line: "1\.1", commit: "[0-9a-f]{40}" \};/,
+      `const BASELINE = { line: "1.1", commit: "${baseline}" };`,
+    );
+    assert.notEqual(injected, source, "the copied build must use the temporary repository's baseline");
+    writeFileSync(versionPath, injected);
+    git("add", "-A");
+    git("commit", "--quiet", "-m", "sources");
+    execFileSync(process.execPath, [join(tree, "scripts/build.mjs"), "--out", out], { cwd: tree, stdio: "pipe" });
+  } finally {
+    rmSync(tree, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+};
+
 test("a release build ships the OTS worker bundle for the Verify workspace", () => {
   const out = mkdtempSync(join(tmpdir(), "entropylab-release-"));
   try {
-    // CI checks the repository out shallow, where build-commit.mjs refuses to
-    // name a commit. The footer stamp is not under test: pointing GIT_DIR at
-    // a missing directory makes the build stamp "unknown" instead.
-    const env = { ...process.env, GIT_DIR: join(out, "no-git") };
-    execFileSync(process.execPath, [join(root, "scripts/build.mjs"), "--out", out], { cwd: root, env, stdio: "pipe" });
+    buildRelease(out);
     const page = readFileSync(join(out, "entropylab.html"), "utf8");
     assert.ok(workerSource.includes("OtsParseError"), "the worker bundle carries the parser");
     // The Verify workspace ships in every build since its unhide (owner,

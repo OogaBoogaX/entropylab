@@ -18,6 +18,27 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const COPIED = ["src", "scripts", "assets", "manifest.webmanifest", "package.json"];
 const remove = (path) => rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
+// These cases exercise build inputs, not the checkout's release history. Give
+// each copy a temporary zero-merge repository and inject its own baseline, so
+// the release package builds on development and release checkouts alike, and
+// a package with the wrong patch is refused rather than accepted as a snapshot.
+const releaseRepository = (dir) => {
+  const path = join(dir, "package.json");
+  const pkg = JSON.parse(readFileSync(path, "utf8"));
+  writeFileSync(path, `${JSON.stringify({ ...pkg, version: "1.1.0" }, null, 2)}\n`);
+  git(dir, "init", "--quiet");
+  git(dir, "commit", "--allow-empty", "--quiet", "-m", "v1.1.0 baseline");
+  const commit = git(dir, "rev-parse", "HEAD");
+  const versionPath = join(dir, "scripts/version.mjs");
+  const source = readFileSync(versionPath, "utf8");
+  const injected = source.replace(
+    /const BASELINE = \{ line: "1\.1", commit: "[0-9a-f]{40}" \};/,
+    `const BASELINE = { line: "1.1", commit: "${commit}" };`,
+  );
+  assert.notEqual(injected, source, "the copied build must use the temporary repository's baseline");
+  writeFileSync(versionPath, injected);
+};
+
 // Builds a copy of the sources after `edit(dir)` has changed it. Returns the
 // build's exit status, its log, and whether it wrote a page.
 const buildWith = (edit) => {
@@ -25,6 +46,7 @@ const buildWith = (edit) => {
   try {
     for (const path of COPIED) cpSync(join(root, path), join(dir, path), { recursive: true });
     symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "junction");
+    releaseRepository(dir);
     edit(dir);
     const out = join(dir, "out");
     const result = spawnSync(process.execPath, [join(dir, "scripts/build.mjs"), "--out", out], { cwd: dir, encoding: "utf8" });
@@ -42,6 +64,16 @@ test("an unchanged copy of the sources builds, so the refusals below are not vac
   const { status, log, wrote } = buildWith(() => {});
   assert.equal(status, 0, log);
   assert.equal(wrote, true);
+});
+
+test("a release package ahead of its own merge count fails the build", { timeout: 300000 }, () => {
+  const result = buildWith((dir) => {
+    const path = join(dir, "package.json");
+    const pkg = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, `${JSON.stringify({ ...pkg, version: "1.1.1" }, null, 2)}\n`);
+  });
+  refused(result, "a release package ahead of its zero-merge history");
+  assert.match(result.log, /release version does not match the merge count/);
 });
 
 test("a license banner that would end its comment or its script fails the build", { timeout: 600000 }, () => {
@@ -156,6 +188,7 @@ test("a clean still removes the generated files from a tree with a linked input"
   try {
     for (const path of COPIED) cpSync(join(root, path), join(dir, path), { recursive: true });
     symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "junction");
+    releaseRepository(dir);
     cpSync(join(dir, "src/licenses"), join(outside, "licenses"), { recursive: true });
     remove(join(dir, "src/licenses"));
     symlinkSync(join(outside, "licenses"), join(dir, "src/licenses"), "junction");
@@ -175,6 +208,7 @@ const siteFixture = () => {
   const dir = mkdtempSync(join(tmpdir(), "entropylab-verify-site-"));
   mkdirSync(join(dir, "scripts"));
   cpSync(join(root, "scripts/verify-site.mjs"), join(dir, "scripts/verify-site.mjs"));
+  cpSync(join(root, "scripts/version.mjs"), join(dir, "scripts/version.mjs"));
   writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "1.1.0" }));
   writeFileSync(join(dir, "entropylab.html"), '<script src="service-worker.js?v=0123456789abcdef"></script>');
   writeFileSync(join(dir, "service-worker.js"), 'const VERSION = "0123456789abcdef";');

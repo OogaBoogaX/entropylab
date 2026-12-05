@@ -1,0 +1,171 @@
+// Version resolution from first-parent PR merge history (#494). The expected
+// patch numbers come from the histories constructed here, not from the
+// implementation under test. Uses only local temporary repositories.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { resolveVersion } from "../scripts/version.mjs";
+import { BUILD_INPUTS } from "../scripts/build-commit.mjs";
+
+const git = (cwd, ...args) => execFileSync("git", [
+  "-c", "user.name=EntropyLab tests",
+  "-c", "user.email=tests@example.invalid",
+  "-c", "commit.gpgsign=false",
+  ...args,
+], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+const temporary = (t) => {
+  const root = mkdtempSync(join(tmpdir(), "entropylab-version-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  return root;
+};
+
+const writePackage = (root, version) => {
+  writeFileSync(join(root, "package.json"), `${JSON.stringify({ version }, null, 2)}\n`);
+};
+
+const commit = (root, subject) => {
+  git(root, "add", "-A");
+  git(root, "commit", "--allow-empty", "--quiet", "-m", subject);
+  return git(root, "rev-parse", "HEAD");
+};
+
+const repository = (t) => {
+  const root = temporary(t);
+  git(root, "init", "--quiet", "--initial-branch=main");
+  writePackage(root, "1.1-dev");
+  const baselineCommit = commit(root, "v1.1.0 baseline");
+  return { root, baseline: { line: "1.1", commit: baselineCommit } };
+};
+
+// A PR merge on main. The side branch's own commit is single-parent and must
+// not count; --no-ff gives the mainline commit two parents even when main has
+// not diverged.
+const merge = (root, name) => {
+  git(root, "checkout", "--quiet", "-b", name);
+  commit(root, `${name} work`);
+  git(root, "checkout", "--quiet", "main");
+  git(root, "merge", "--quiet", "--no-ff", "-m", `Merge ${name}`, name);
+  return git(root, "rev-parse", "HEAD");
+};
+
+const merges = (root, count) => {
+  for (let index = 1; index <= count; index++) merge(root, `pr-${index}`);
+};
+
+test("the baseline with zero merges resolves to 1.1.0-dev", (t) => {
+  const { root, baseline } = repository(t);
+  assert.deepEqual(resolveVersion(root, baseline), {
+    version: "1.1.0-dev",
+    line: "1.1",
+    patch: 0,
+    dev: true,
+    commit: git(root, "rev-parse", "HEAD"),
+  });
+});
+
+test("three merges count and two direct mainline commits do not", (t) => {
+  const { root, baseline } = repository(t);
+  commit(root, "direct mainline change one");
+  merges(root, 3);
+  commit(root, "direct mainline change two");
+  const resolved = resolveVersion(root, baseline);
+  assert.equal(resolved.version, "1.1.3-dev");
+  assert.equal(resolved.patch, 3);
+  assert.equal(resolved.dev, true);
+});
+
+test("a merge reachable only through a side branch is not first-parent and does not count", (t) => {
+  const { root, baseline } = repository(t);
+  git(root, "checkout", "--quiet", "-b", "side");
+  commit(root, "side work");
+  git(root, "checkout", "--quiet", "-b", "nested");
+  commit(root, "nested work");
+  git(root, "checkout", "--quiet", "side");
+  git(root, "merge", "--quiet", "--no-ff", "-m", "Merge nested on side", "nested");
+  git(root, "checkout", "--quiet", "main");
+  commit(root, "mainline divergence");
+  git(root, "merge", "--quiet", "--no-ff", "-m", "Merge side", "side");
+
+  // Only "Merge side" is on HEAD's first-parent chain. "Merge nested on side"
+  // is reachable from HEAD but must not increment the patch.
+  const resolved = resolveVersion(root, baseline);
+  assert.equal(resolved.version, "1.1.1-dev");
+  assert.equal(resolved.patch, 1);
+});
+
+test("a shallow clone is refused before its truncated history can be trusted", (t) => {
+  const { root, baseline } = repository(t);
+  merge(root, "pr-1");
+  const cloneParent = temporary(t);
+  const clone = join(cloneParent, "clone");
+  git(cloneParent, "clone", "--quiet", "--depth", "1", "--no-local", pathToFileURL(root).href, clone);
+  writePackage(clone, "1.1-dev");
+  assert.throws(() => resolveVersion(clone, baseline), /shallow/);
+});
+
+test("a baseline reachable only through a second parent is refused", (t) => {
+  const { root } = repository(t);
+  git(root, "checkout", "--quiet", "-b", "side");
+  const sideBaseline = commit(root, "side baseline");
+  git(root, "checkout", "--quiet", "main");
+  commit(root, "mainline divergence");
+  git(root, "merge", "--quiet", "--no-ff", "-m", "Merge side", "side");
+
+  // sideBaseline is an ancestor of HEAD, but not on its first-parent chain.
+  assert.throws(
+    () => resolveVersion(root, { line: "1.1", commit: sideBaseline }),
+    /first-parent/,
+  );
+});
+
+test("a release version matching three merges is accepted", (t) => {
+  const { root, baseline } = repository(t);
+  merges(root, 3);
+  writePackage(root, "1.1.3");
+  assert.deepEqual(resolveVersion(root, baseline), {
+    version: "1.1.3",
+    line: "1.1",
+    patch: 3,
+    dev: false,
+    commit: git(root, "rev-parse", "HEAD"),
+  });
+});
+
+test("a release version ahead of the merge count is refused", (t) => {
+  const { root, baseline } = repository(t);
+  merges(root, 2);
+  writePackage(root, "1.1.3");
+  assert.throws(
+    () => resolveVersion(root, baseline),
+    /release version does not match the merge count/,
+  );
+});
+
+test("a snapshot accepts a plain release but cannot derive a development version", (t) => {
+  const root = temporary(t);
+  writePackage(root, "1.1.3");
+  assert.deepEqual(resolveVersion(root), {
+    version: "1.1.3",
+    line: "1.1",
+    patch: 3,
+    dev: false,
+    commit: "unknown",
+  });
+  writePackage(root, "1.1-dev");
+  assert.throws(() => resolveVersion(root), /cannot derive/i);
+});
+
+test("a development package on another release line is refused", (t) => {
+  const { root, baseline } = repository(t);
+  writePackage(root, "1.2-dev");
+  assert.throws(() => resolveVersion(root, baseline), /release line/);
+});
+
+test("the version resolver is a build input", () => {
+  assert.ok(BUILD_INPUTS.includes("scripts/version.mjs"), "a resolver change must move the footer's build commit");
+});

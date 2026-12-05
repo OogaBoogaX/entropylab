@@ -6,7 +6,7 @@ private keys into wallet recovery information without intentionally sending
 sensitive data to a server. The whole application is one HTML file, and its
 markup passes the W3C HTML validator with zero errors.
 
-Current version: **v1.1.1-dev**
+Current version: **v1.1 development line** (the build shows the exact number: 1.1.N, N = pull requests merged since v1.1.0)
 
 That is the development line on `rock`, which the website follows. The latest
 signed release is [v1.1.0](https://github.com/OogaBoogaX/entropylab/releases/tag/v1.1.0).

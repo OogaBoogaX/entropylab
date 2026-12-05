@@ -13,7 +13,6 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const read = (path) => readFileSync(join(root, path), "utf8");
 
 const pkg = JSON.parse(read("package.json"));
-const appVersion = pkg.version;
 const appFile = "entropylab.html";
 
 // entropylab.html is a CI-generated artifact, not a committed source. Tests
@@ -87,7 +86,7 @@ for (const file of requiredFiles) {
 }
 
 test("package.json declares a valid version and the expected scripts", () => {
-  assert.match(appVersion, /^\d+(\.\d+)*(-dev)?$/, `invalid version: ${appVersion}`);
+  assert.match(pkg.version, /^\d+(\.\d+)*(-dev)?$/, `invalid package version: ${pkg.version}`);
   for (const script of ["build", "clean", "test", "verify", "ci"]) {
     assert.equal(typeof pkg.scripts?.[script], "string", `package.json is missing the "${script}" script`);
   }
@@ -140,10 +139,12 @@ test("Node scripts and test files parse", () => {
   }
 });
 
-const readmeVersion = read("README.md").match(/^Current version: \*\*v([^*]*)\*\*$/m)?.[1] ?? "";
+const readmeVersion = read("README.md").match(/^Current version: \*\*v([^*]*)\*\*/m)?.[1] ?? "";
 
-test("README version agrees with package.json", () => {
-  assert.equal(readmeVersion, appVersion, `package.json: ${appVersion}; README: ${readmeVersion}`);
+test("README names the package.json release line, never a patch", () => {
+  const line = pkg.version.match(/^(\d+\.\d+)(?:-dev|\.\d+)$/)?.[1];
+  assert.ok(line, `invalid package version: ${pkg.version}`);
+  assert.equal(readmeVersion, `${line} development line`, `README must name the ${line} release line, not a patch`);
 });
 
 test("no versioned snapshots linger at the repository root", () => {
@@ -752,6 +753,93 @@ function workflowJob(workflow, name) {
 }
 const workflowSteps = (job) => job.match(/^      - [\s\S]*?(?=^      - |(?![\s\S]))/gm) ?? [];
 const jobNeeds = (job) => (job.match(/^    needs: \[([^\]\n]*)\]/m)?.[1] ?? "").split(",").map(value => value.trim());
+
+const versionHistorySuite = /test\/(?:validate|dev-build|build-hardening|browser|version)\.test\.mjs\b/;
+
+// Version resolution can sit behind an npm script, and the shard job expands
+// test:ci into $files. Follow both so a new job cannot silently return to the
+// default shallow checkout.
+const resolvesVersion = (command, seen = new Set()) => {
+  for (const raw of command.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const shell = line.replace(/^(?:[A-Za-z_]\w*=\S+\s+)+/, "");
+    if (/^node scripts\/(?:build|verify-site)\.mjs(?:\s|$)/.test(shell)) return true;
+    if (/(?:^|\s)node --test(?:\s|$)/.test(shell) && versionHistorySuite.test(shell)) return true;
+    if (/^node --test \$files$/.test(shell)) {
+      const shardSuites = pkg.scripts["test:ci"] ?? "";
+      if (/\bnode --test\b/.test(shardSuites) && versionHistorySuite.test(shardSuites)) return true;
+    }
+    for (const match of shell.matchAll(/\bnpm run ([\w:-]+)/g)) {
+      const name = match[1];
+      if (seen.has(name)) continue;
+      const script = pkg.scripts?.[name];
+      if (script && resolvesVersion(script, new Set([...seen, name]))) return true;
+    }
+  }
+  return false;
+};
+
+const jobResolvesVersion = (job) => workflowSteps(job).some((step) => {
+  const single = step.match(/^        run: ([^\n]+)$/m)?.[1];
+  if (single && resolvesVersion(single)) return true;
+  const block = step.split(/\n +run: \|\n/)[1];
+  return Boolean(block && resolvesVersion(block));
+});
+
+function versionHistoryProblems(workflowText) {
+  const problems = [];
+  for (const match of workflowText.matchAll(/^  ([\w-]+):\n[\s\S]*?(?=^  [\w-]+:|(?![\s\S]))/gm)) {
+    if (!jobResolvesVersion(match[0])) continue;
+    const checkout = workflowSteps(match[0]).find((step) => step.includes("uses: actions/checkout@")) ?? "";
+    if (!/^          fetch-depth: 0$/m.test(checkout)) {
+      problems.push(`${match[1]} resolves the version but its checkout lacks fetch-depth: 0`);
+    }
+  }
+  return problems;
+}
+
+test("every CI job that resolves the version checks out full git history", () => {
+  const workflow = read(".github/workflows/ci-cd.yml");
+  for (const name of [
+    "build", "test-ci-shard", "test-browser-engine", "test-invariants", "verify", "reproduce",
+  ]) {
+    assert.ok(jobResolvesVersion(workflowJob(workflow, name)), `${name} must be covered by the full-history guard`);
+  }
+  for (const name of ["build-wasm", "test-bitcoind"]) {
+    assert.equal(jobResolvesVersion(workflowJob(workflow, name)), false, `${name} does not run a version-resolving command`);
+  }
+  assert.deepEqual(versionHistoryProblems(workflow), []);
+});
+
+test("the full-history checkout guard detects a shallow or newly added version-resolving job", () => {
+  const workflow = read(".github/workflows/ci-cd.yml");
+  const build = workflowJob(workflow, "build");
+  const shallow = build.replace("          fetch-depth: 0\n", "");
+  assert.notEqual(shallow, build, "fixture: the build checkout must lose full history");
+  assert.ok(
+    versionHistoryProblems(workflow.replace(build, shallow)).some((problem) => problem.startsWith("build ")),
+    "a shallow checkout in a version-resolving job must be detected",
+  );
+  const future = [
+    "  test-version-future:",
+    "    runs-on: ubuntu-latest",
+    "    steps:",
+    "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7",
+    "        with:",
+    "          persist-credentials: false",
+    "      - name: Run version tests",
+    "        run: node --test test/version.test.mjs",
+    "",
+  ].join("\n");
+  const doctored = workflow.replace("  verify:\n", `${future}  verify:\n`);
+  assert.notEqual(doctored, workflow, "fixture: a future version-test job must be inserted");
+  assert.ok(
+    versionHistoryProblems(doctored).some((problem) => problem.startsWith("test-version-future ")),
+    "a new shallow job running a listed suite must be detected",
+  );
+});
+
 const wasmModulePaths = ["src/js/entropylab-wasm-b64.js", "src/js/psbt-wasm-b64.js", "src/js/vanity-wasm-b64.js", "src/js/qr-wasm-b64.js"];
 const candidateConsumers = {
   "test-ci-shard": "node --test $files",

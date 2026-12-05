@@ -6,8 +6,8 @@
 // to rock after each merge so the file stays downloadable. The Pages workflow
 // copies it to a deployment-only index.html so both / and /entropylab.html
 // serve the same application. The output is byte-for-byte reproducible from
-// the sources, the version declared in package.json, and the last commit
-// that changed a build input (stamped into the footer; see build-commit.mjs).
+// the sources, the version resolved by scripts/version.mjs, and the last
+// commit that changed a build input (stamped into the footer; see build-commit.mjs).
 //
 // The browser test harness builds a staging variant with
 // `--test-hooks --out <dir>`: it compiles in the suite's test bridge (see
@@ -19,6 +19,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { buildCommit } from "./build-commit.mjs";
+import { resolveVersion } from "./version.mjs";
 import { applyPreviewBlocks, previewHtmlPlugin } from "./preview-blocks.mjs";
 import { checkPreviewWarning } from "./preview-warning-check.mjs";
 
@@ -62,7 +63,9 @@ if (!process.argv.includes("--clean")) {
 }
 
 const read = (path) => readFileSync(join(SRC, path), "utf8");
-const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+// Rock declares only the release line; its patch comes from first-parent PR
+// merges since the pinned baseline. Releases must declare that exact patch.
+const { version } = resolveVersion(root);
 
 // Rock builds carry "-dev" (#1406); a release tag never does.
 if (!/^\d+(?:\.\d+)*(?:-dev)?$/.test(version)) {
