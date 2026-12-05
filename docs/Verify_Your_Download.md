@@ -178,6 +178,8 @@ With the [GitHub CLI](https://cli.github.com/), version 2.68.0 or later:
 gh attestation verify entropylab.html -R OogaBoogaX/entropylab --signer-workflow OogaBoogaX/entropylab/.github/workflows/ci-cd.yml --source-ref refs/heads/rock
 ```
 
+A release number is set by the signed release commit and checked in the ceremony by `scripts/release-version-check.mjs`. `-dev` numbers count PR merges up to the footer commit.
+
 A good result says the verification succeeded. It shows that this
 repository's CI workflow, running on the `rock` branch, built exactly these
 bytes, but not which source it built them from. Rebuilding the file yourself

@@ -10,7 +10,8 @@
 // modules embedded in the page are compiled from them, even though the
 // generated modules are committed separately by the artifact job.
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 
 export const BUILD_INPUTS = [
   "src",
@@ -47,19 +48,34 @@ export const GENERATED_WASM = [
   "src/js/qr-wasm-b64.js",
 ];
 
+export function dirtyBuildInputs(git) {
+  return git("status", "--porcelain", "--", ...BUILD_INPUTS)
+    .split("\n")
+    .some((line) => line && !GENERATED_WASM.some((path) => line.endsWith(path)));
+}
+
 // Returns the commit id, or "unknown" for a snapshot without git metadata.
+// Development mode follows HEAD's first-parent chain; release mode uses the
+// plain log so a release merge stamps the signed release commit instead.
 // Throws in a shallow clone: its oldest commit appears to add every file, so
 // the lookup would name that commit instead of the real one.
-export function buildCommit(root) {
+export function buildCommit(root, { mode = "development" } = {}) {
+  if (mode !== "development" && mode !== "release") throw new Error(`Unknown build-commit mode: ${mode}`);
   const git = (...args) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  // lstat also sees a dangling symlink, which existsSync would miss.
+  const ownGit = lstatSync(join(root, ".git"), { throwIfNoEntry: false }) !== undefined;
   let shallow;
   try {
     shallow = git("rev-parse", "--is-shallow-repository");
     // A snapshot can live inside another checkout; only its own metadata counts.
     const topLevel = git("rev-parse", "--show-toplevel");
-    if (realpathSync.native(topLevel) !== realpathSync.native(root)) return "unknown";
-  } catch {
+    if (realpathSync.native(topLevel) !== realpathSync.native(root)) {
+      if (ownGit) throw new Error("The root's own .git entry does not resolve to the root's git metadata");
+      return "unknown";
+    }
+  } catch (error) {
+    if (ownGit) throw error;
     return "unknown";
   }
   if (shallow === "true") {
@@ -73,16 +89,17 @@ export function buildCommit(root) {
   // ignore the stray file and the stamp returns.
   let dirty;
   try {
-    dirty = git("status", "--porcelain", "--", ...BUILD_INPUTS)
-      .split("\n")
-      .some((line) => line && !GENERATED_WASM.some((path) => line.endsWith(path)));
-  } catch {
+    dirty = dirtyBuildInputs(git);
+  } catch (error) {
+    if (ownGit) throw error;
     return "unknown";
   }
   if (dirty) return "unknown";
   try {
-    return git("log", "--first-parent", "-1", "--format=%H", "--", ...BUILD_INPUTS, ...GENERATED_WASM.map((path) => `:(exclude)${path}`)) || "unknown";
-  } catch {
+    const firstParent = mode === "development" ? ["--first-parent"] : [];
+    return git("log", ...firstParent, "-1", "--format=%H", "--", ...BUILD_INPUTS, ...GENERATED_WASM.map((path) => `:(exclude)${path}`)) || "unknown";
+  } catch (error) {
+    if (ownGit) throw error;
     return "unknown";
   }
 }

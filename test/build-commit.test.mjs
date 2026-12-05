@@ -117,6 +117,13 @@ test("a commit that touches no build input leaves the artifact byte-identical", 
 
 test("a commit to any build input moves the stamp to that commit", { timeout: 300000 }, () => {
   withRepo(({ dir, repo }) => {
+    // Input development after a release uses a development declaration; a
+    // clean release quite correctly refuses content newer than its release commit.
+    const packagePath = join(repo, "package.json");
+    const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, version: "1.1-dev" }, null, 2)}\n`);
+    commit(repo, "development declaration");
+
     // one file from each kind of input the build reads: the bundled sources,
     // the root assets it inlines, the dependency pins, and the build itself
     const touches = {

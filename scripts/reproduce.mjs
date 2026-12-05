@@ -19,7 +19,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync,
+  cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
@@ -50,16 +50,18 @@ delete gitEnv.GIT_WORK_TREE;
 
 let gitDir;
 // A snapshot can live inside another checkout; only its own metadata counts.
-// Once .git exists, any git failure is fatal rather than a snapshot fallback.
-if (existsSync(join(root, ".git"))) {
+// lstat sees even a dangling .git symlink. Once any such entry exists, its own
+// metadata must work and name this root, never a parent checkout or a fallback.
+if (lstatSync(join(root, ".git"), { throwIfNoEntry: false }) !== undefined) {
   const topLevel = execFileSync("git", ["rev-parse", "--show-toplevel"], {
     cwd: root, encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"],
   }).trim();
-  if (realpathSync.native(topLevel) === realpathSync.native(root)) {
-    gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], {
-      cwd: root, encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
+  if (realpathSync.native(topLevel) !== realpathSync.native(root)) {
+    throw new Error("The root's own .git entry does not resolve to the root's git metadata");
   }
+  gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], {
+    cwd: root, encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
 }
 
 const stage = (dir) => {

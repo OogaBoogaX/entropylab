@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -142,6 +142,7 @@ test("an input merge advances the version, but a later docs-only merge leaves it
   const resolved = resolveVersion(root, baseline);
   assert.equal(resolved.version, "1.1.1-dev");
   assert.equal(resolved.patch, 1);
+  assert.equal(resolved.commit, input, "the resolver and footer name the same input revision");
 
   // The footer remains on the input-changing merge. Resolving from that
   // revision must reproduce the same development version.
@@ -172,6 +173,20 @@ test("a baseline reachable only through a second parent is refused", (t) => {
     () => resolveVersion(root, { line: "1.1", commit: sideBaseline }),
     /first-parent/,
   );
+});
+
+test("a clean release uses its declared patch and package.json revision without recounting merges", (t) => {
+  const { root, baseline } = repository(t);
+  merges(root, 2);
+  writePackage(root, "1.1.5");
+  const release = commit(root, "signed release declaration");
+  assert.deepEqual(resolveVersion(root, baseline), {
+    version: "1.1.5",
+    line: "1.1",
+    patch: 5,
+    dev: false,
+    commit: release,
+  });
 });
 
 test("a release version matching three merges is accepted", (t) => {
@@ -228,6 +243,25 @@ test("a snapshot nested in another repository uses no parent metadata", (t) => {
   });
   writePackage(root, "1.1-dev");
   assert.throws(() => resolveVersion(root), /cannot derive/i);
+});
+
+test("a dangling .git symlink cannot turn a root into a snapshot", (t) => {
+  const parent = temporary(t);
+  git(parent, "init", "--quiet", "--initial-branch=main");
+  writeFileSync(join(parent, "parent.txt"), "parent\n");
+  commit(parent, "unrelated parent history");
+  const root = join(parent, "snapshot");
+  mkdirSync(root);
+  writePackage(root, "1.1.3");
+  try {
+    symlinkSync(join(parent, "missing-git-metadata"), join(root, ".git"), "dir");
+  } catch {
+    t.skip("requires permission to create a symbolic link");
+    return;
+  }
+
+  assert.throws(() => resolveVersion(root), undefined, "version resolution must not use the parent or snapshot path");
+  assert.throws(() => buildCommit(root), undefined, "the footer must not stamp unknown for a present but broken .git entry");
 });
 
 test("GIT_DIR and GIT_WORK_TREE keep staged metadata rooted at the stage", (t) => {

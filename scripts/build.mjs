@@ -76,9 +76,10 @@ if (process.argv.includes("--clean")) {
   process.exit(0);
 }
 
-// Rock declares only the release line; its patch comes from first-parent PR
-// merges since the pinned baseline. Releases must declare that exact patch.
-const { version } = resolveVersion(root);
+// Development declarations derive their patch from first-parent PR merges.
+// A clean release uses its declared patch and the signed release revision.
+const resolved = resolveVersion(root);
+const { version } = resolved;
 
 // Rock builds carry "-dev" (#1406); a release tag never does.
 if (!/^\d+(?:\.\d+)*(?:-dev)?$/.test(version)) {
@@ -88,9 +89,13 @@ if (!/^\d+(?:\.\d+)*(?:-dev)?$/.test(version)) {
 // The footer identifies the exact source revision the build was cut from: the
 // last commit that changed a build input. A build from a snapshot without git
 // metadata stamps "unknown"; a shallow clone is refused.
-const commit = buildCommit(root);
+const commit = buildCommit(root, { mode: resolved.dev ? "development" : "release" });
 if (!/^(?:[0-9a-f]{40}|unknown)$/.test(commit)) {
   throw new Error(`Unexpected git commit id: ${commit}`);
+}
+if (commit !== "unknown" && commit !== resolved.commit) {
+  if (resolved.dev) throw new Error("The development version and footer commit disagree");
+  throw new Error("rock's content is not the release commit; the dev bump must land before building the release");
 }
 
 // Both templates that reach the artifact take the same preview-block pass.

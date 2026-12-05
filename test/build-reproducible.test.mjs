@@ -10,7 +10,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +39,41 @@ test("corrupt git metadata fails reproduce instead of taking the snapshot path",
     assert.doesNotMatch(log, /Reproducible:/);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("a dangling .git symlink inside a parent checkout fails reproduce", { timeout: 120000 }, (t) => {
+  const parent = mkdtempSync(join(tmpdir(), "entropylab-repro-dangling-git-"));
+  const dir = join(parent, "snapshot");
+  try {
+    mkdirSync(dir, { recursive: true });
+    const git = (cwd, ...args) => execFileSync("git", [
+      "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+      "-c", "core.autocrlf=false", ...args,
+    ], { cwd, encoding: "utf8" }).trim();
+    git(parent, "init", "--quiet");
+    writeFileSync(join(parent, "unrelated.txt"), "unrelated\n");
+    git(parent, "add", "unrelated.txt");
+    git(parent, "commit", "--quiet", "-m", "unrelated history");
+
+    for (const path of COPIED) cpSync(join(root, path), join(dir, path), { recursive: true });
+    symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "junction");
+    const packagePath = join(dir, "package.json");
+    const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, version: "1.1.0" }, null, 2)}\n`);
+    try {
+      symlinkSync(join(parent, "missing-git-metadata"), join(dir, ".git"), "dir");
+    } catch {
+      t.skip("requires permission to create a symbolic link");
+      return;
+    }
+
+    const result = spawnSync(process.execPath, [join(dir, "scripts", "reproduce.mjs")], { cwd: dir, encoding: "utf8" });
+    const log = `${result.stdout}${result.stderr}`;
+    assert.notEqual(result.status, 0, log);
+    assert.doesNotMatch(log, /Reproducible:/);
+  } finally {
+    rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
