@@ -50,7 +50,9 @@ const buildWith = (edit) => {
     edit(dir);
     const out = join(dir, "out");
     const result = spawnSync(process.execPath, [join(dir, "scripts/build.mjs"), "--out", out], { cwd: dir, encoding: "utf8" });
-    return { status: result.status, log: `${result.stdout}${result.stderr}`, wrote: existsSync(join(out, "entropylab.html")) };
+    const page = join(out, "entropylab.html");
+    const wrote = existsSync(page);
+    return { status: result.status, log: `${result.stdout}${result.stderr}`, wrote, html: wrote ? readFileSync(page, "utf8") : "" };
   } finally {
     remove(dir);
   }
@@ -66,14 +68,16 @@ test("an unchanged copy of the sources builds, so the refusals below are not vac
   assert.equal(wrote, true);
 });
 
-test("a release package ahead of its own merge count fails the build", { timeout: 300000 }, () => {
+test("a release declaration with uncommitted build inputs builds with an unknown footer", { timeout: 300000 }, () => {
   const result = buildWith((dir) => {
     const path = join(dir, "package.json");
     const pkg = JSON.parse(readFileSync(path, "utf8"));
     writeFileSync(path, `${JSON.stringify({ ...pkg, version: "1.1.1" }, null, 2)}\n`);
   });
-  refused(result, "a release package ahead of its zero-merge history");
-  assert.match(result.log, /release version does not match the merge count/);
+  assert.equal(result.status, 0, result.log);
+  assert.equal(result.wrote, true);
+  assert.match(result.log, /v1\.1\.1/);
+  assert.match(result.html, /data-commit="unknown"/);
 });
 
 test("a license banner that would end its comment or its script fails the build", { timeout: 600000 }, () => {

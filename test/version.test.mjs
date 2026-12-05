@@ -189,7 +189,7 @@ test("a clean release uses its declared patch and package.json revision without 
   });
 });
 
-test("a release version matching three merges is accepted", (t) => {
+test("a dirty release matching the merge count uses its declaration with an unknown commit", (t) => {
   const { root, baseline } = repository(t);
   merges(root, 3);
   writePackage(root, "1.1.3");
@@ -198,18 +198,23 @@ test("a release version matching three merges is accepted", (t) => {
     line: "1.1",
     patch: 3,
     dev: false,
-    commit: git(root, "rev-parse", "HEAD"),
+    commit: "unknown",
   });
 });
 
-test("a release version ahead of the merge count is refused", (t) => {
+test("a release with an untracked build input uses its declaration without recounting merges", (t) => {
   const { root, baseline } = repository(t);
   merges(root, 2);
   writePackage(root, "1.1.3");
-  assert.throws(
-    () => resolveVersion(root, baseline),
-    /release version does not match the merge count/,
-  );
+  commit(root, "release declaration");
+  writeFileSync(join(root, "src", "untracked.txt"), "untracked\n");
+  assert.deepEqual(resolveVersion(root, baseline), {
+    version: "1.1.3",
+    line: "1.1",
+    patch: 3,
+    dev: false,
+    commit: "unknown",
+  });
 });
 
 test("a clean release commit that does not descend from the baseline is refused even at a mainline merge", (t) => {
@@ -314,6 +319,32 @@ test("GIT_DIR and GIT_WORK_TREE keep staged metadata rooted at the stage", (t) =
     if (previousWorkTree === undefined) delete process.env.GIT_WORK_TREE;
     else process.env.GIT_WORK_TREE = previousWorkTree;
   }
+});
+
+test("a missing explicit GIT_DIR is fatal instead of selecting the snapshot path", (t) => {
+  const root = temporary(t);
+  writePackage(root, "1.1.3");
+  const previousGitDir = process.env.GIT_DIR;
+  const previousWorkTree = process.env.GIT_WORK_TREE;
+  try {
+    process.env.GIT_DIR = join(root, "missing-git-directory");
+    process.env.GIT_WORK_TREE = root;
+    assert.throws(() => resolveVersion(root));
+  } finally {
+    if (previousGitDir === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = previousGitDir;
+    if (previousWorkTree === undefined) delete process.env.GIT_WORK_TREE;
+    else process.env.GIT_WORK_TREE = previousWorkTree;
+  }
+});
+
+test("a dirty release on another release line is refused", (t) => {
+  const { root, baseline } = repository(t);
+  writePackage(root, "1.2.0");
+  assert.throws(
+    () => resolveVersion(root, baseline),
+    /package\.json must declare the 1\.1 release line/,
+  );
 });
 
 test("a development package on another release line is refused", (t) => {

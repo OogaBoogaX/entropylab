@@ -258,6 +258,23 @@ test("a snapshot nested in another repository does not inherit its build commit"
   }
 });
 
+test("a missing explicit GIT_DIR is fatal instead of stamping unknown", () => {
+  const dir = mkdtempSync(join(tmpdir(), "entropylab-build-commit-git-dir-"));
+  const previousGitDir = process.env.GIT_DIR;
+  const previousWorkTree = process.env.GIT_WORK_TREE;
+  try {
+    process.env.GIT_DIR = join(dir, "missing-git-directory");
+    process.env.GIT_WORK_TREE = dir;
+    assert.throws(() => buildCommit(dir));
+  } finally {
+    if (previousGitDir === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = previousGitDir;
+    if (previousWorkTree === undefined) delete process.env.GIT_WORK_TREE;
+    else process.env.GIT_WORK_TREE = previousWorkTree;
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
 test("a snapshot builds without a git executable, but a .git entry keeps git required", { timeout: 120000 }, (t) => {
   if (process.platform === "win32") {
     t.skip("requires POSIX PATH lookup and symbolic links");

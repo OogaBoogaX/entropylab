@@ -136,11 +136,11 @@ test("a release build carries no banner and no robots meta", { timeout: 120000 }
   assert.doesNotMatch(html, /<meta name="robots"/, "a release can be indexed");
 });
 
-test("a release version ahead of the build's own merge count is refused", { timeout: 120000 }, () => {
+test("a release with untracked build inputs uses its declaration instead of a merge count", { timeout: 120000 }, () => {
   const { status, log, html } = buildAs("1.1.1");
-  assert.notEqual(status, 0, "a release package ahead of its zero-merge history must fail");
-  assert.match(log, /release version does not match the merge count/);
-  assert.equal(html, null, "no page is written");
+  assert.equal(status, 0, log);
+  assert.match(log, /Built EntropyLab v1\.1\.1/);
+  assert.doesNotMatch(html, /dev-build/, "the declared release carries no development banner");
 });
 
 test("a dev-build marker the build cannot pair fails the build", { timeout: 120000 }, () => {

@@ -65,7 +65,8 @@ export function buildCommit(root, { mode = "development" } = {}) {
     execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   // lstat also sees a dangling symlink, which existsSync would miss.
   const ownGit = lstatSync(join(root, ".git"), { throwIfNoEntry: false }) !== undefined;
-  // An explicit GIT_DIR is how reproduce lends metadata to a staged tree.
+  // An explicit GIT_DIR is how reproduce lends metadata to a staged tree;
+  // once metadata is explicit, every git failure is fatal.
   if (!ownGit && process.env.GIT_DIR === undefined) return "unknown";
   let shallow;
   try {
@@ -74,10 +75,13 @@ export function buildCommit(root, { mode = "development" } = {}) {
     const topLevel = git("rev-parse", "--show-toplevel");
     if (realpathSync.native(topLevel) !== realpathSync.native(root)) {
       if (ownGit) throw new Error("The root's own .git entry does not resolve to the root's git metadata");
+      if (process.env.GIT_DIR !== undefined) {
+        throw new Error("The explicit GIT_DIR does not resolve to the root's git metadata");
+      }
       return "unknown";
     }
   } catch (error) {
-    if (ownGit) throw error;
+    if (ownGit || process.env.GIT_DIR !== undefined) throw error;
     return "unknown";
   }
   if (shallow === "true") {
@@ -93,7 +97,7 @@ export function buildCommit(root, { mode = "development" } = {}) {
   try {
     dirty = dirtyBuildInputs(git);
   } catch (error) {
-    if (ownGit) throw error;
+    if (ownGit || process.env.GIT_DIR !== undefined) throw error;
     return "unknown";
   }
   if (dirty) return "unknown";
@@ -101,7 +105,7 @@ export function buildCommit(root, { mode = "development" } = {}) {
     const firstParent = mode === "development" ? ["--first-parent"] : [];
     return git("log", ...firstParent, "-1", "--format=%H", "--", ...BUILD_INPUTS, ...GENERATED_WASM.map((path) => `:(exclude)${path}`)) || "unknown";
   } catch (error) {
-    if (ownGit) throw error;
+    if (ownGit || process.env.GIT_DIR !== undefined) throw error;
     return "unknown";
   }
 }

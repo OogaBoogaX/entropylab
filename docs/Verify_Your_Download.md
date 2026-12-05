@@ -31,8 +31,8 @@ itself.
 `rock` builds show `1.1.N-dev`. They are unsigned; `N` is the number of pull
 requests merged since v1.1.0 up to the commit named in the footer, counted
 from git history as first-parent merge commits only. A signed release shows a
-plain `1.1.N` and counts every merged PR; its release commit's `package.json`
-must declare exactly that version, with `N` equal to the merge count.
+plain `1.1.N` set by its release commit; the signers check `N` against the
+merged pull requests with `scripts/release-version-check.mjs` before signing.
 
 A version number alone never means a build is signed. Only the release
 signatures over `SHA256SUMS.txt` prove that (step 2).

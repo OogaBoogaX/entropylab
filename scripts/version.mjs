@@ -49,15 +49,18 @@ const openRepository = (root, baseline) => {
   try {
     workTree = git("rev-parse", "--is-inside-work-tree");
   } catch (error) {
-    // Exit 128 with no .git entry is the ordinary source-snapshot case. Git
-    // being missing, corrupt metadata, and every other failure remain fatal.
-    if (error?.status !== 128 || ownGit) throw error;
+    // A plain snapshot returned above. Own metadata and metadata explicitly
+    // lent through GIT_DIR must work; none of their git failures is a snapshot.
+    if (error?.status !== 128 || ownGit || process.env.GIT_DIR !== undefined) throw error;
     return { snapshot: true, declared };
   }
   if (workTree !== "true") throw new Error("Version resolution requires a git work tree");
   const topLevel = git("rev-parse", "--show-toplevel");
   if (realpathSync.native(topLevel) !== realpathSync.native(root)) {
     if (ownGit) throw new Error("The root's own .git entry does not resolve to the root's git metadata");
+    if (process.env.GIT_DIR !== undefined) {
+      throw new Error("The explicit GIT_DIR does not resolve to the root's git metadata");
+    }
     return { snapshot: true, declared };
   }
 
@@ -111,17 +114,22 @@ export function resolveVersion(root, baseline = BASELINE) {
     };
   }
 
-  const { git, head } = context;
+  const { git } = context;
   const { line } = baseline;
   const development = declared.endsWith("-dev");
   const release = development ? null : releaseParts(declared);
 
-  // A clean release uses its signed declaration, not a merge count derived
-  // again at the merge or tag. Its revision is the commit that set package.json;
-  // build.mjs requires the plain-log input footer to name the same commit.
-  if (!development && !dirtyBuildInputs(git)) {
+  // A release uses its declaration, not a merge count derived again at the
+  // merge or tag. A release with dirty build inputs has no commit provenance,
+  // so it keeps the declaration with an unknown commit. A clean release's
+  // revision is the commit that set package.json; build.mjs requires the
+  // plain-log input footer to name the same commit.
+  if (!development) {
     if (!release) throw new Error("A release build requires a plain X.Y.Z version in package.json");
     if (release.line !== line) throw new Error(`package.json must declare the ${line} release line`);
+    if (dirtyBuildInputs(git)) {
+      return { version: declared, line, patch: release.patch, dev: false, commit: "unknown" };
+    }
     const revision = git("log", "-1", "--format=%H", "--", "package.json");
     if (!revision) throw new Error("Cannot resolve the release commit from package.json");
     requireReleaseBaseline(git, baseline, revision);
@@ -152,19 +160,10 @@ export function resolveVersion(root, baseline = BASELINE) {
   );
   const patch = mergeList ? mergeList.split(/\r?\n/).filter(Boolean).length : 0;
 
-  if (development) {
-    if (declared !== `${line}-dev`) {
-      throw new Error(`package.json must declare the ${line}-dev release line`);
-    }
-    return { version: `${line}.${patch}-dev`, line, patch, dev: true, commit: inputCommit };
+  if (declared !== `${line}-dev`) {
+    throw new Error(`package.json must declare the ${line}-dev release line`);
   }
-
-  // Dirty release trees retain the previous development-candidate rule; their
-  // footer is "unknown", so they cannot authenticate a signed release anyway.
-  if (!release || release.line !== line || release.patch !== patch) {
-    throw new Error("release version does not match the merge count");
-  }
-  return { version: declared, line, patch, dev: false, commit: head };
+  return { version: `${line}.${patch}-dev`, line, patch, dev: true, commit: inputCommit };
 }
 
 // The ceremony check counts on the release commit's own first-parent chain,
