@@ -3210,5 +3210,8 @@
   "Copy the text you need. Request a private snapshot only when you want it revealed.": "Copie o texto que você precisa. Solicite um snapshot privado apenas quando quiser que ele seja revelado.",
   "The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.": "A área de transferência é limpa ao mudar de tela, após 5 minutos de inatividade ou ao encerrar a sessão.",
   "A Codex32 string starts with MS1 and holds a BIP-32 master seed or one share of it. The threshold, from 2 to 9, is how many shares recover the secret. Fewer shares reveal nothing about it. Threshold 0 means the string is the secret itself, not split.": "Uma string Codex32 começa com MS1 e contém uma semente mestre BIP-32 ou uma parte dela. O limite, de 2 a 9, é quantas partes recuperam o segredo. Menos partes não revelam nada sobre ele. Limite 0 significa que a string é o próprio segredo, não dividido.",
-  "Read the live report and debug history.": "Leia o relatório ao vivo e o histórico de depuração."
+  "Read the live report and debug history.": "Leia o relatório ao vivo e o histórico de depuração.",
+  "Compare recovery details": "Compare os detalhes de recuperação",
+  "Check that a recovery phrase, an extended public key, a descriptor and an address describe the same wallet.": "Verifique se uma frase de recuperação, uma chave pública estendida, um descritor e um endereço descrevem a mesma carteira.",
+  "Enter two or more records of one wallet. This checks that they describe the same keys and addresses. It does not check balances, and it signs nothing.": "Insira dois ou mais registros de uma carteira. Isso verifica se eles descrevem as mesmas chaves e endereços. Não verifica saldos e não assina nada."
 }
