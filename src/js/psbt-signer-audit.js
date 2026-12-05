@@ -62,6 +62,7 @@ export const SIGNER_AUDIT_CODES = Object.freeze([
   "METADATA_ADDED",
   "SIGHASH_DECLARATION_INVALID",
   "CHANGE_UNVERIFIED",
+  "CHANGE_UNUSUAL_PATH",
   "NONCE_REUSE_POSSIBLE",
   "NONCE_COVERAGE_INCOMPLETE",
   "ORIGIN_INCONSISTENT",
@@ -230,22 +231,74 @@ const walletFacts = (wallet) => {
   };
 };
 
-const computeChangeFindings = (afterDoc, wallet) => {
+// Without a script list, an own-fingerprint path is only a warning when it
+// parses as BIP-32, uses an unhardened receive/change branch and a bounded
+// unhardened last index, and shares its prefix and depth with an input
+// derivation under the same fingerprint. Anything else fails closed.
+const parseChangePath = (path) => {
+  if (typeof path !== "string" || !path.startsWith("m/")) return null;
+  const steps = [];
+  for (const part of path.slice(2).split("/")) {
+    const match = /^(\d+)(['hH])?$/.exec(part);
+    if (!match) return null;
+    const index = Number(match[1]);
+    if (!Number.isSafeInteger(index) || index >= 0x80000000) return null;
+    steps.push({ index, hardened: match[2] !== undefined });
+  }
+  return steps;
+};
+
+const changePathPrefix = (steps) => JSON.stringify([
+  steps.length,
+  steps.slice(0, -2).map((step) => [step.index, step.hardened]),
+]);
+
+const inputChangePathPrefixes = (beforeDoc) => {
+  const prefixes = new Map();
+  if (!Array.isArray(beforeDoc?.inputs)) return prefixes;
+  for (const pairs of beforeDoc.inputs) {
+    for (const pair of pairs) {
+      if ((pair.name !== "PSBT_IN_BIP32_DERIVATION" && pair.name !== "PSBT_IN_TAP_BIP32_DERIVATION")
+        || !pair.decoded || pair.decodeError || typeof pair.decoded.fingerprint !== "string") continue;
+      const steps = parseChangePath(pair.decoded.path);
+      if (!steps) continue;
+      const fingerprint = lower(pair.decoded.fingerprint);
+      if (!prefixes.has(fingerprint)) prefixes.set(fingerprint, new Set());
+      prefixes.get(fingerprint).add(changePathPrefix(steps));
+    }
+  }
+  return prefixes;
+};
+
+const unusualChangePath = (pair, inputPrefixes) => {
+  const steps = parseChangePath(pair.decoded.path);
+  if (!steps || steps.length < 2) return true;
+  const branch = steps[steps.length - 2];
+  const last = steps[steps.length - 1];
+  if (branch.hardened || (branch.index !== 0 && branch.index !== 1)) return true;
+  if (last.hardened || last.index >= 1000000) return true;
+  const prefixes = inputPrefixes.get(lower(pair.decoded.fingerprint));
+  return !prefixes || !prefixes.has(changePathPrefix(steps));
+};
+
+const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
   const findings = [];
   const verified = new Set();
   const facts = walletFacts(wallet);
   if (!facts) return { findings, verified };
   const { fingerprints, scripts } = facts;
   const scriptSet = new Set(scripts);
+  const inputPrefixes = scripts.length === 0 && fingerprints.length > 0 ? inputChangePathPrefixes(beforeDoc) : new Map();
   const outputs = afterDoc.tx?.outputs ?? [];
   for (let index = 0; index < outputs.length; index++) {
     const pairs = afterDoc.outputs?.[index] ?? [];
     const derivations = pairs.filter((pair) => (pair.name === "PSBT_OUT_BIP32_DERIVATION" || pair.name === "PSBT_OUT_TAP_BIP32_DERIVATION")
       && pair.decoded && !pair.decodeError
       && typeof pair.decoded.fingerprint === "string");
-    const derivation = fingerprints.length > 0
-      ? derivations.find((pair) => fingerprints.includes(lower(pair.decoded.fingerprint)))
-      : null;
+    const ownDerivations = fingerprints.length > 0
+      ? derivations.filter((pair) => fingerprints.includes(lower(pair.decoded.fingerprint)))
+      : [];
+    const derivation = ownDerivations[0] ?? null;
     // A foreign fingerprint is only meaningful against a non-empty wallet
     // list, and is reported whichever branch verified the output (SA-2).
     const foreign = fingerprints.length > 0
@@ -264,7 +317,17 @@ const computeChangeFindings = (afterDoc, wallet) => {
           findings.push(finding("CHANGE_NOT_FROM_WALLET", "critical", "output", index, null, { index, scriptPubKey, fingerprint }));
         }
       } else {
-        findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, { index, scriptPubKey, fingerprint }));
+        const unusual = ownDerivations.find((pair) => unusualChangePath(pair, inputPrefixes));
+        if (unusual) {
+          findings.push(finding("CHANGE_UNUSUAL_PATH", "critical", "output", index, null, {
+            index,
+            scriptPubKey,
+            fingerprint: lower(unusual.decoded.fingerprint),
+            path: typeof unusual.decoded.path === "string" ? unusual.decoded.path : null,
+          }));
+        } else {
+          findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, { index, scriptPubKey, fingerprint }));
+        }
       }
     } else if (scriptMatches) {
       // The script match is the authority, but a derivation from a fingerprint
@@ -433,7 +496,7 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
     return true;
   });
 
-  const changeResult = computeChangeFindings(afterDoc, options.wallet);
+  const changeResult = computeChangeFindings(afterDoc, options.wallet, beforeDoc);
   const verifiedChangeOutputs = changeResult.verified;
 
   // Pre-pass: pubkeys of every new signature, so the enrichment allowlist can
@@ -963,6 +1026,7 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
 
   let changeOutputs = "not_checked";
   if (has("CHANGE_NOT_FROM_WALLET")) changeOutputs = "not_from_wallet";
+  else if (has("CHANGE_UNUSUAL_PATH")) changeOutputs = "unverified";
   else if (has("CHANGE_UNVERIFIED")) changeOutputs = "unverified";
   else if (has("CHANGE_VERIFIED")) changeOutputs = "verified";
   else if (walletFacts(options.wallet)) changeOutputs = "none_presented";

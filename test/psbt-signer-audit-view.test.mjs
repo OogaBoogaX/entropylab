@@ -55,6 +55,7 @@ const findingFor = (code) => {
     METADATA_ADDED: { scope: "input-map", index: 0, key: "0451", name: "PSBT_IN_REDEEM_SCRIPT" },
     METADATA_ENRICHMENT: { scope: "input-map", index: 0, key: "06" + P1, name: "PSBT_IN_BIP32_DERIVATION" },
     CHANGE_NOT_FROM_WALLET: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678" },
+    CHANGE_UNUSUAL_PATH: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/2/7" },
     CHANGE_UNVERIFIED: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678" },
     CHANGE_VERIFIED: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678" },
     NONCE_REUSE: {},
@@ -102,13 +103,32 @@ const versionBumpDocs = () => {
 // be pinned, and only as a short stable substring); the fail headline's
 // "Do not broadcast" is the one substring kept, in the tier tests below.
 test("every signer-audit code renders a non-empty finding row", () => {
-  assert.equal(SIGNER_AUDIT_CODES.length, 39, "fixture: the engine freezes 39 codes");
+  assert.equal(SIGNER_AUDIT_CODES.length, 40, "fixture: the engine freezes 40 codes");
   for (const code of SIGNER_AUDIT_CODES) {
     const html = psbtSignerAuditHtml(reportFor([findingFor(code)]), null, null, "mainnet");
     const row = html.match(new RegExp(`<li[^>]*data-audit-code="${code}"[^>]*>([\\s\\S]*?)</li>`));
     assert.ok(row, `${code}: the row hook is missing`);
     assert.ok(row[1].replace(/<[^>]*>/g, "").trim().length > 0, `${code}: the finding line is empty`);
   }
+});
+
+test("CHANGE_UNUSUAL_PATH renders in the change group with its path and a failing verdict", () => {
+  const unusual = findingFor("CHANGE_UNUSUAL_PATH");
+  unusual.evidence.path = "m/84'/0'/0'/2/7\u202e<img>";
+  const html = psbtSignerAuditHtml(reportFor([findingFor("CHANGE_VERIFIED"), unusual, findingFor("NONCE_REUSE")]), null, null, "mainnet");
+  assert.ok(html.includes('data-audit-tier="fail"'), "the critical finding fails the report");
+  const at = (code) => html.indexOf(`data-audit-code="${code}"`);
+  assert.ok(at("CHANGE_UNUSUAL_PATH") !== -1, "the finding row renders");
+  assert.ok(at("CHANGE_UNUSUAL_PATH") < at("CHANGE_VERIFIED"), "the critical finding sorts first in the change group");
+  assert.ok(at("CHANGE_VERIFIED") < at("NONCE_REUSE"), "the change group precedes the nonce group");
+  assert.ok(html.includes("m/84&#39;/0&#39;/0&#39;/2/7"), "the evidence path renders in the detail line");
+  assert.ok(!html.includes("\u202e"), "path controls are neutralized");
+  assert.ok(!html.includes("<img>") && html.includes("&lt;img&gt;"), "the path is escaped");
+});
+
+test("a missing change path fallback is translated", () => {
+  const source = readFileSync(new URL("../src/js/psbt-signer-audit-view.js", import.meta.url), "utf8");
+  assert.ok(/ev\.path\s*\?\?\s*T\("unknown"\)/.test(source), "the missing-path fallback must go through T(), not remain a literal English word");
 });
 
 test("SIGHASH_DECLARATION_ADDED renders a row at every severity", () => {
