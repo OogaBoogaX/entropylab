@@ -92,6 +92,29 @@ const requireReleaseBaseline = (git, baseline, revision) => {
   }
 };
 
+const packageVersionAt = (git, revision) => {
+  if (!git("ls-tree", revision, "--", "package.json")) return undefined;
+  return JSON.parse(git("show", `${revision}:package.json`)).version;
+};
+
+// The release revision introduced its declaration: no parent already declares
+// it. A later package.json edit that keeps the same version, or a merge that
+// carries the declaration in any parent, is not a new release commit.
+const releaseRevision = (git, declared) => {
+  const candidates = git("log", "--format=%H", "--", "package.json")
+    .split(/\r?\n/)
+    .filter(Boolean);
+  for (const candidate of candidates) {
+    if (packageVersionAt(git, candidate) !== declared) continue;
+    const commitAndParents = git("rev-list", "--parents", "-n", "1", candidate)
+      .split(/\s+/)
+      .filter(Boolean);
+    const parents = commitAndParents.slice(1);
+    if (parents.every((parent) => packageVersionAt(git, parent) !== declared)) return candidate;
+  }
+  throw new Error("Cannot resolve the release commit from package.json");
+};
+
 // The optional baseline lets tests construct independent repositories without
 // weakening the pinned production baseline. No anomaly falls back to a default.
 export function resolveVersion(root, baseline = BASELINE) {
@@ -122,16 +145,15 @@ export function resolveVersion(root, baseline = BASELINE) {
   // A release uses its declaration, not a merge count derived again at the
   // merge or tag. A release with dirty build inputs has no commit provenance,
   // so it keeps the declaration with an unknown commit. A clean release's
-  // revision is the commit that set package.json; build.mjs requires the
-  // plain-log input footer to name the same commit.
+  // revision is the commit that set the declared version; build.mjs requires
+  // the plain-log input footer to name the same commit.
   if (!development) {
     if (!release) throw new Error("A release build requires a plain X.Y.Z version in package.json");
     if (release.line !== line) throw new Error(`package.json must declare the ${line} release line`);
     if (dirtyBuildInputs(git)) {
       return { version: declared, line, patch: release.patch, dev: false, commit: "unknown" };
     }
-    const revision = git("log", "-1", "--format=%H", "--", "package.json");
-    if (!revision) throw new Error("Cannot resolve the release commit from package.json");
+    const revision = releaseRevision(git, declared);
     requireReleaseBaseline(git, baseline, revision);
     return { version: declared, line, patch: release.patch, dev: false, commit: revision };
   }
@@ -171,14 +193,17 @@ export function resolveVersion(root, baseline = BASELINE) {
 export function releaseVersionExpectation(root, baseline = BASELINE) {
   const context = openRepository(root, baseline);
   if (context.snapshot) throw new Error("The release version check requires git metadata");
-  const { declared, git } = context;
+  const { git } = context;
+  if (dirtyBuildInputs(git)) {
+    throw new Error("The release version check requires clean build inputs");
+  }
+  const commit = releaseRevision(git, context.declared);
+  const declared = packageVersionAt(git, commit);
   if (declared.endsWith("-dev")) throw new Error("The release version check requires a release declaration");
   const release = releaseParts(declared);
   if (!release || release.line !== baseline.line) {
     throw new Error(`package.json must declare a plain ${baseline.line}.Z release`);
   }
-  const commit = git("log", "-1", "--format=%H", "--", "package.json");
-  if (!commit) throw new Error("Cannot resolve the release commit from package.json");
   requireReleaseBaseline(git, baseline, commit);
   const mergeList = git(
     "rev-list",

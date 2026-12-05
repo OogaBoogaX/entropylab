@@ -115,6 +115,66 @@ test("a commit that touches no build input leaves the artifact byte-identical", 
   });
 });
 
+test("a package.json-only edit after a release cannot replace its release commit", { timeout: 300000 }, () => {
+  withRepo(({ dir, repo, sources }) => {
+    const atRelease = buildStamp(repo, join(dir, "out-release"));
+    assert.equal(atRelease.stamp, sources);
+
+    const packagePath = join(repo, "package.json");
+    const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, description: "Changed after the release" }, null, 2)}\n`);
+    const later = commit(repo, "package.json-only change after the release");
+    assert.notEqual(later, sources);
+
+    const refused = build(repo, join(dir, "out-later-package"));
+    assert.notEqual(refused.status, 0, "a later package.json edit must not authenticate newer content as the release");
+    assert.match(refused.stderr, /rock's content is not the release commit/);
+    assert.match(refused.stderr, /dev bump must land/);
+
+    git(repo, "checkout", "--quiet", "--detach", sources);
+    const rebuilt = buildStamp(repo, join(dir, "out-release-rebuilt"));
+    assert.equal(rebuilt.stamp, sources);
+    assert.equal(rebuilt.html, atRelease.html, "the commit that set the version still builds the same release");
+  });
+});
+
+test("a release merge carrying a mainline package.json edit cannot become the release commit", { timeout: 300000 }, () => {
+  withRepo(({ dir, repo }) => {
+    const main = git(repo, "branch", "--show-current");
+    const packagePath = join(repo, "package.json");
+    const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, version: "1.1-dev" }, null, 2)}\n`);
+    commit(repo, "development declaration");
+
+    git(repo, "checkout", "--quiet", "-b", "release-1.1.1");
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, version: "1.1.1" }, null, 2)}\n`);
+    const release = commit(repo, "release 1.1.1");
+
+    git(repo, "checkout", "--quiet", main);
+    const mainlinePackage = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...mainlinePackage, keywords: [...mainlinePackage.keywords, "mainline-edit"] }, null, 2)}\n`);
+    const mainline = commit(repo, "mainline package.json edit while the release PR is open");
+    git(repo, "merge", "--quiet", "--no-ff", "-m", "Merge release-1.1.1", "release-1.1.1");
+    const releaseMerge = git(repo, "rev-parse", "HEAD");
+    assert.deepEqual(
+      git(repo, "rev-list", "--parents", "-n", "1", releaseMerge).split(/\s+/),
+      [releaseMerge, mainline, release],
+      "fixture: the mainline edit is the first parent and the signed release is the second",
+    );
+    const mergedPackage = JSON.parse(git(repo, "show", `${releaseMerge}:package.json`));
+    assert.equal(mergedPackage.version, "1.1.1");
+    assert.ok(mergedPackage.keywords.includes("mainline-edit"), "fixture: the merge carries the mainline package.json edit");
+
+    const refused = build(repo, join(dir, "out-mainline-package-edit"));
+    assert.notEqual(refused.status, 0, "the merge must not authenticate content the signed release commit never had");
+    assert.match(refused.stderr, /rock's content is not the release commit/);
+    assert.match(refused.stderr, /dev bump must land/);
+
+    git(repo, "checkout", "--quiet", "--detach", release);
+    assert.equal(buildStamp(repo, join(dir, "out-signed-release")).stamp, release);
+  });
+});
+
 test("a commit to any build input moves the stamp to that commit", { timeout: 300000 }, () => {
   withRepo(({ dir, repo }) => {
     // Input development after a release uses a development declaration; a

@@ -104,6 +104,12 @@ test("a release commit and signatures-only HEAD build the same release bytes and
 
     git(repo, "checkout", "--quiet", "main");
     git(repo, "merge", "--quiet", "--no-ff", "-m", "Merge release-1.1.2", "release-1.1.2");
+    const atMerge = buildStamp(repo, join(dir, "out-release-merge"));
+    assert.equal(atMerge.stamp, release);
+    assert.match(atMerge.stdout, /Built EntropyLab v1\.1\.2/);
+    assert.equal(atMerge.html, atRelease.html);
+    assert.equal(atMerge.worker, atRelease.worker);
+
     writeFileSync(join(repo, "SHA256SUMS.asc"), "signatures only\n");
     commit(repo, "release signatures");
 
@@ -123,6 +129,36 @@ test("a release commit and signatures-only HEAD build the same release bytes and
     commit(repo, "development declaration after the release");
     assert.equal(resolveVersion(repo, baseline).version, "1.1.3-dev", "the release merge counts in the later development declaration");
     assert.equal(check(repo).status, 2, "the ceremony check refuses a development declaration");
+  });
+});
+
+test("the ceremony check counts on the release commit when its merge carries a mainline package.json edit", { timeout: 120000 }, () => {
+  withRepo(({ repo }) => {
+    merge(repo, "pr-1");
+    merge(repo, "pr-2");
+    git(repo, "checkout", "--quiet", "-b", "release-1.1.2");
+    setVersion(repo, "1.1.2");
+    const release = commit(repo, "release 1.1.2");
+
+    git(repo, "checkout", "--quiet", "main");
+    const packagePath = join(repo, "package.json");
+    const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, keywords: [...pkg.keywords, "mainline-edit"] }, null, 2)}\n`);
+    const mainline = commit(repo, "mainline package.json edit while the release PR is open");
+    git(repo, "merge", "--quiet", "--no-ff", "-m", "Merge release-1.1.2", "release-1.1.2");
+    const releaseMerge = git(repo, "rev-parse", "HEAD");
+    assert.deepEqual(
+      git(repo, "rev-list", "--parents", "-n", "1", releaseMerge).split(/\s+/),
+      [releaseMerge, mainline, release],
+      "fixture: the mainline edit is the first parent and the signed release is the second",
+    );
+    const mergedPackage = JSON.parse(git(repo, "show", `${releaseMerge}:package.json`));
+    assert.equal(mergedPackage.version, "1.1.2");
+    assert.ok(mergedPackage.keywords.includes("mainline-edit"), "fixture: the merge carries the mainline package.json edit");
+
+    const checked = check(repo);
+    assert.equal(checked.status, 0, `${checked.stdout}${checked.stderr}`);
+    assert.equal(checked.stdout.trim(), "2", "only the two PR merges on the release commit's own chain count");
   });
 });
 
@@ -185,6 +221,62 @@ test("build and check agree on accepting a first-parent baseline and refusing a 
     const refusedCheck = check(repo);
     assert.equal(refusedCheck.status, 2, refusedCheck.stderr);
     assert.match(refusedCheck.stderr, /the release commit's first-parent history does not contain the version baseline/);
+  });
+});
+
+test("the ceremony check keeps the release revision after a package.json-only edit", { timeout: 120000 }, () => {
+  withRepo(({ repo }) => {
+    merge(repo, "pr-1");
+    merge(repo, "pr-2");
+    git(repo, "checkout", "--quiet", "-b", "release-1.1.2");
+    setVersion(repo, "1.1.2");
+    const release = commit(repo, "release 1.1.2");
+    git(repo, "checkout", "--quiet", "main");
+    git(repo, "merge", "--quiet", "--no-ff", "-m", "Merge release-1.1.2", "release-1.1.2");
+
+    const packagePath = join(repo, "package.json");
+    const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, description: "Changed after the release" }, null, 2)}\n`);
+    const later = commit(repo, "package.json-only change after the release");
+    assert.notEqual(later, release);
+
+    const checked = check(repo);
+    assert.equal(checked.status, 0, checked.stderr);
+    assert.equal(checked.stdout.trim(), "2", "the later edit must not move the count to the release merge");
+  });
+});
+
+test("the ceremony check refuses an uncommitted package.json declaration", { timeout: 120000 }, () => {
+  withRepo(({ repo }) => {
+    merge(repo, "pr-1");
+    merge(repo, "pr-2");
+    git(repo, "checkout", "--quiet", "-b", "release-1.1.5");
+    setVersion(repo, "1.1.5");
+    commit(repo, "release declaration with the wrong patch");
+
+    // Two merges make this uncommitted declaration agree with the count even
+    // though the committed release declaration does not.
+    setVersion(repo, "1.1.2");
+    const checked = check(repo);
+    assert.equal(checked.status, 2, `${checked.stdout}${checked.stderr}`);
+    assert.match(checked.stderr, /clean build inputs/);
+  });
+});
+
+test("the ceremony check refuses an untracked build input", { timeout: 120000 }, () => {
+  withRepo(({ repo }) => {
+    merge(repo, "pr-1");
+    merge(repo, "pr-2");
+    git(repo, "checkout", "--quiet", "-b", "release-1.1.2");
+    setVersion(repo, "1.1.2");
+    commit(repo, "release 1.1.2");
+    const clean = check(repo);
+    assert.equal(clean.status, 0, clean.stderr);
+
+    writeFileSync(join(repo, "src", "untracked.txt"), "untracked\n");
+    const checked = check(repo);
+    assert.equal(checked.status, 2, `${checked.stdout}${checked.stderr}`);
+    assert.match(checked.stderr, /clean build inputs/);
   });
 });
 

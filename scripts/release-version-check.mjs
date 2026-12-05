@@ -1,6 +1,7 @@
 // Check a signed release declaration against the PR merges visible from the
 // release commit itself. Exit 0 means the patch agrees, 1 means it does not,
-// and 2 means this is not a release declaration or git cannot prove the count.
+// and 2 means the inputs are dirty, this is not a release declaration, or git
+// cannot prove the count.
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { releaseVersionExpectation } from "./version.mjs";
