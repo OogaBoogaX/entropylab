@@ -12664,12 +12664,18 @@ function hodlSignerInventoryStamp() {
       serial = ++hodlSignerInventoryResultSerial.value;
       hodlSignerInventoryResultSerials.set(state.result, serial);
     }
-    let bytes = new TextEncoder().encode(String(state.fields?.pass ?? ""));
-    try {
-      return [String(state.id), serial, bytes.length ? hodlHex.encode(hodlSha256(bytes)) : ""];
-    } finally {
-      bytes.fill(0);
+    const pass = state.fields?.pass;
+    let passStamp = "";
+    if (ArrayBuffer.isView(pass)) {
+      passStamp = hodlSignerInventoryResultSerials.get(pass);
+      if (passStamp === undefined) {
+        passStamp = ++hodlSignerInventoryResultSerial.value;
+        hodlSignerInventoryResultSerials.set(pass, passStamp);
+      }
+    } else if (pass !== "" && pass !== undefined && pass !== null) {
+      passStamp = typeof pass === "string" ? "s" + pass.length : "s";
     }
+    return [String(state.id), serial, passStamp];
   }));
 }
 function hodlSignerReportSources(sources) {

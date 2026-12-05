@@ -241,6 +241,49 @@ test("PREVIEW run stamps follow the signer inventory without serializing its sec
   assert.notEqual(app.hodlPsbtRunStamp(card), passChanged, "removing the key changes the stamp");
 });
 
+test("PREVIEW inventory stamps use passphrase identity, never its contents", async () => {
+  const passphrase = Uint8Array.from([104, 117, 110, 116, 101, 114, 50]);
+  const keys = [{ id: 1, fields: { pass: passphrase }, result: { kind: "single" } }];
+  const { app } = await loadInventoryHarness(true, keys);
+  const initial = app.hodlSignerInventoryStamp();
+  assert.equal(app.hodlSignerInventoryStamp(), initial, "an unchanged passphrase object has a stable stamp");
+  const digest = hex.encode(sha256(passphrase));
+  for (const secret of ["hunter2", "104,117", digest]) {
+    assert.ok(!initial.includes(secret), "the stamp carries neither the passphrase nor a digest of it");
+  }
+  keys[0].fields.pass = Uint8Array.from(passphrase);
+  const replaced = app.hodlSignerInventoryStamp();
+  assert.notEqual(replaced, initial, "a new array with the same bytes still changes the stamp");
+  keys[0].fields.pass = "";
+  assert.notEqual(app.hodlSignerInventoryStamp(), replaced, "clearing the passphrase changes the stamp");
+});
+
+test("hodlSignerInventoryStamp never encodes or hashes a passphrase", async () => {
+  const keys = [{ id: 1, fields: { pass: Uint8Array.from([1, 2, 3]) }, result: { kind: "single" } }];
+  let hashCalls = 0;
+  const { app } = await loadInventoryHarness(true, keys, {
+    hodlSha256: () => {
+      hashCalls += 1;
+      throw new Error("the inventory stamp must not hash a passphrase");
+    },
+  });
+  const RealTextEncoder = globalThis.TextEncoder;
+  let textEncoderCalls = 0;
+  globalThis.TextEncoder = class extends RealTextEncoder {
+    constructor(...args) {
+      super(...args);
+      textEncoderCalls += 1;
+    }
+  };
+  try {
+    assert.doesNotThrow(() => app.hodlSignerInventoryStamp());
+    assert.equal(hashCalls, 0);
+    assert.equal(textEncoderCalls, 0);
+  } finally {
+    globalThis.TextEncoder = RealTextEncoder;
+  }
+});
+
 test("release run stamps are identical across signer inventory changes", async () => {
   const keys = [{ id: 1, fields: { pass: "" }, result: { kind: "single" } }];
   const { app, card } = await loadInventoryHarness(false, keys);
