@@ -3238,5 +3238,8 @@
   "Watch-only match, no private key loaded: {keys}.": "Correspondência somente para visualização, nenhuma chave privada carregada: {keys}.",
   "Signatures in the file: {invalid} not valid, {unchecked} not checked, {valid} valid.": "Assinaturas no arquivo: {invalid} inválidas, {unchecked} não verificadas, {valid} válidas.",
   "{count} more inputs are counted above but not listed.": "{count} entradas adicionais são contadas acima, mas não listadas.",
-  "When the file's key paths do not match, these were also searched: {paths}, receive and change addresses, indexes 0 to {last}.": "Quando os caminhos de chave do arquivo não correspondem, estes também foram pesquisados: {paths}, endereços de recebimento e de troco, índices de 0 a {last}."
+  "When the file's key paths do not match, these were also searched: {paths}, receive and change addresses, indexes 0 to {last}.": "Quando os caminhos de chave do arquivo não correspondem, estes também foram pesquisados: {paths}, endereços de recebimento e de troco, índices de 0 a {last}.",
+  "An output claims to be your change but uses an unusual derivation path and could not be verified.": "Uma saída afirma ser seu troco, mas usa um caminho de derivação incomum e não pôde ser verificada.",
+  "Output {n} claims to be your change but uses an unusual derivation path and could not be verified.": "A saída {n} afirma ser seu troco, mas usa um caminho de derivação incomum e não pôde ser verificada.",
+  "Path: {path}. Wallets usually only watch the receive and change branches of one account, so coins sent here may not show up in your wallet. Do not sign unless you chose this path yourself.": "Caminho: {path}. As carteiras geralmente observam apenas os ramos de recebimento e troco de uma conta, portanto, as moedas enviadas para cá podem não aparecer em sua carteira. Não assine, a menos que você mesmo tenha escolhido este caminho."
 }
