@@ -18,6 +18,18 @@ const bodyOf = (name) => {
 };
 const fixture = (name) => Uint8Array.from(Buffer.from(readFileSync(new URL(`./fixtures/psbt/${name}.b64`, import.meta.url), "utf8").trim(), "base64"));
 
+const inventorySectionOptions = (stubs) => ({
+  stubs: {
+    hodlKeys: [],
+    hodlBip85Children: [],
+    hodlBip85SessionKeyState: () => null,
+    hodlSignerInventoryResultSerials: new WeakMap(),
+    hodlSignerInventoryResultSerial: { value: 0 },
+    ...stubs,
+  },
+  settable: source.includes("var hodlPsbtSignerInventoryShown;") ? ["hodlPsbtSignerInventoryShown"] : [],
+});
+
 test("app.js imports the pure report module exactly once", () => {
   const imports = source.match(/^import .* from "\.\/psbt-signer-report\.js";$/gm) ?? [];
   assert.equal(imports.length, 1);
@@ -47,12 +59,12 @@ test("hodlRenderRawTx does not mention the report", () => {
 });
 
 test("a release build computes nothing", async () => {
-  const app = await loadAppFunctions(["hodlSignerReportSection"], { stubs: { PREVIEW: false, hodlSignerReportSources: () => { throw new Error("must not run"); } } });
+  const app = await loadAppFunctions(["hodlSignerReportSection"], inventorySectionOptions({ PREVIEW: false, hodlSignerReportSources: () => { throw new Error("must not run"); } }));
   assert.equal(app.hodlSignerReportSection({ inputs: [] }, "mainnet"), "");
 });
 
 test("a preview build with no sources renders nothing", async () => {
-  const app = await loadAppFunctions(["hodlSignerReportSection"], { stubs: { PREVIEW: true, hodlSignerReportSources: () => [] } });
+  const app = await loadAppFunctions(["hodlSignerReportSection"], inventorySectionOptions({ PREVIEW: true, hodlSignerReportSources: () => [] }));
   assert.equal(app.hodlSignerReportSection({ inputs: [] }, "mainnet"), "");
 });
 
@@ -68,12 +80,10 @@ test("a preview build renders one row per input and wipes the source node once",
     deriveChild: (index) => root.deriveChild(index),
     wipePrivateData() { wipes += 1; },
   };
-  const app = await loadAppFunctions(["hodlSignerReportSection"], {
-    stubs: {
-      PREVIEW: true,
-      hodlSignerReportSources: (sources) => { sources.push({ id: "1", label: "Key 1", private: true, node }); return sources; },
-    },
-  });
+  const app = await loadAppFunctions(["hodlSignerReportSection"], inventorySectionOptions({
+    PREVIEW: true,
+    hodlSignerReportSources: (sources) => { sources.push({ id: "1", label: "Key 1", private: true, node }); return sources; },
+  }));
   const psbt = app.hodlSignerReportSection === undefined ? null : null;
   const parsed = await loadAppFunctions(["hodlParsePsbt"]);
   const html = app.hodlSignerReportSection(parsed.hodlParsePsbt(fixture("multisig-2of3-p2wsh")), "mainnet");
@@ -186,6 +196,8 @@ test("prevoutVerified follows the non-witness UTXO", () => {
 // Slice the new inventory helper only when the source has it. Before the
 // fix, the PREVIEW assertions therefore fail because inventory edits leave
 // the stamp unchanged, not because a function is missing from the harness.
+// The retirement helper is conditional for the same reason: the tool-switch
+// assertions must fail on the old clearing behaviour, not on a missing slice.
 async function loadInventoryHarness(preview, keys, extraStubs = {}, options = {}) {
   const card = { go: "psbt-go", text: "psbt-text", fields: [] };
   const stubs = {
@@ -204,13 +216,41 @@ async function loadInventoryHarness(preview, keys, extraStubs = {}, options = {}
     hodlPsbtCards: [card],
     hodlPsbtClearSignerAudit: () => {},
     hodlSyncPsbtControls: () => {},
+    hodlWorkspace: "psbt",
+    hodlPsbtTool: "inspector",
     document: { getElementById: () => null },
     ...extraStubs,
   };
-  const names = ["hodlPsbtRunStamp", "hodlPsbtCardEdited"];
+  const names = ["hodlPsbtRunStamp", "hodlPsbtCardEdited", "hodlSyncPsbtTool"];
   if (source.includes("function hodlSignerInventoryStamp(")) names.push("hodlSignerInventoryStamp");
-  const app = await loadAppFunctions(names, { stubs, ...options });
+  if (source.includes("function hodlPsbtRetireResult(")) names.push("hodlPsbtRetireResult");
+  const settable = new Set(["hodlPsbtLast", ...(options.settable ?? [])]);
+  if (source.includes("var hodlPsbtSignerInventoryShown;")) settable.add("hodlPsbtSignerInventoryShown");
+  const app = await loadAppFunctions(names, { stubs, ...options, settable: [...settable] });
   return { app, card };
+}
+
+async function loadToolSwitchHarness(preview, keys, { stamped = false } = {}) {
+  const output = {
+    childElementCount: 1,
+    replacements: 0,
+    replaceChildren() {
+      this.childElementCount = 0;
+      this.replacements += 1;
+    },
+  };
+  const inspected = {};
+  const calls = { cleared: 0, synced: 0 };
+  const { app, card } = await loadInventoryHarness(preview, keys, {
+    document: { getElementById: (id) => (id === "psbt-out" ? output : null) },
+    hodlPsbtInspected: inspected,
+    hodlPsbtClearSignerAudit: () => { calls.cleared += 1; },
+    hodlSyncPsbtControls: () => { calls.synced += 1; },
+  });
+  app.__set.hodlPsbtLast({ uploaded: true });
+  if (stamped) inspected["psbt-go"] = app.hodlPsbtRunStamp(card);
+  if (app.__set.hodlPsbtSignerInventoryShown) app.__set.hodlPsbtSignerInventoryShown(app.hodlSignerInventoryStamp());
+  return { app, output, inspected, calls };
 }
 
 test("PREVIEW run stamps follow the signer inventory without serializing its secrets", async () => {
@@ -227,7 +267,8 @@ test("PREVIEW run stamps follow the signer inventory without serializing its sec
   const { app, card } = await loadInventoryHarness(true, keys);
   const initial = app.hodlPsbtRunStamp(card);
   assert.equal(app.hodlPsbtRunStamp(card), initial, "an unchanged inventory has a stable stamp");
-  for (const secret of [name, fingerprint, passphrase]) assert.ok(!initial.includes(secret));
+  for (const secret of [name, passphrase]) assert.ok(!initial.includes(secret));
+  assert.ok(app.hodlSignerInventoryStamp().includes(fingerprint), "the report's public fingerprint label is part of the inventory stamp");
 
   keys[0].result = { kind: "single", masterFingerprint: fingerprint };
   const replaced = app.hodlPsbtRunStamp(card);
@@ -374,4 +415,132 @@ test("an unchanged passphrase capture keeps the signer inventory stamp", async (
   next = Uint8Array.from([19, 29]);
   store.hodlStorePassphrase(keys[0]);
   assert.notEqual(app.hodlSignerInventoryStamp(), initial, "a real passphrase edit still changes the stamp");
+});
+
+test("release tool switches keep an upload-style result with no run stamp", async () => {
+  const keys = [{ id: 1, number: 1, name: "Key 1", fields: { pass: "" }, result: { kind: "single" } }];
+  const { app, output, calls } = await loadToolSwitchHarness(false, keys);
+  app.hodlSyncPsbtTool();
+  assert.equal(output.replacements, 0, "an upload is not an edit of the Inspector card");
+  assert.equal(output.childElementCount, 1, "the uploaded result stays on screen");
+  assert.equal(calls.cleared, 0);
+  assert.equal(calls.synced, 1, "only the ordinary control sync runs");
+});
+
+test("release tool switches keep a stamped result after the inventory changes", async () => {
+  const keys = [{ id: 1, number: 1, name: "Key 1", fields: { pass: "" }, result: { kind: "single" } }];
+  const { app, output, inspected, calls } = await loadToolSwitchHarness(false, keys, { stamped: true });
+  const stamp = inspected["psbt-go"];
+  keys[0].result = { kind: "single" };
+  app.hodlSyncPsbtTool();
+  assert.equal(output.replacements, 0);
+  assert.equal(output.childElementCount, 1);
+  assert.equal(inspected["psbt-go"], stamp, "the run stamp is left alone");
+  assert.equal(calls.cleared, 0);
+});
+
+test("preview tool switches keep an upload-style result while the inventory is unchanged", async () => {
+  const keys = [{ id: 1, number: 1, name: "Key 1", fields: { pass: "" }, result: { kind: "single" } }];
+  const { app, output, calls } = await loadToolSwitchHarness(true, keys);
+  app.hodlSyncPsbtTool();
+  assert.equal(output.replacements, 0);
+  assert.equal(output.childElementCount, 1, "the upload survives with the inventory it was rendered with");
+  assert.equal(calls.cleared, 0);
+  assert.equal(calls.synced, 1);
+});
+
+for (const [label, change] of [
+  ["a key is removed", (keys) => { keys.length = 0; }],
+  ["a key's result is replaced", (keys) => { keys[0].result = { kind: "single" }; }],
+]) {
+  test(`preview tool switches retire an upload-style result after ${label}`, async () => {
+    const keys = [{ id: 1, number: 1, name: "Key 1", fields: { pass: "" }, result: { kind: "single" } }];
+    const { app, output, calls } = await loadToolSwitchHarness(true, keys);
+    change(keys);
+    app.hodlSyncPsbtTool();
+    assert.equal(output.replacements, 1);
+    assert.equal(output.childElementCount, 0, "the result from the previous inventory is gone");
+    assert.equal(calls.cleared, 1);
+  });
+}
+
+test("renaming a fingerprintless single key changes the inventory stamp", async () => {
+  const keys = [{ id: 1, number: 1, name: "Alpha", fields: { pass: "" }, result: { kind: "single" } }];
+  const { app } = await loadInventoryHarness(true, keys);
+  const initial = app.hodlSignerInventoryStamp();
+  keys[0].name = "Bravo"; // Same length: the label itself, not its length, is inventoried.
+  assert.notEqual(app.hodlSignerInventoryStamp(), initial);
+});
+
+test("renaming a key with a master fingerprint keeps the inventory stamp", async () => {
+  const keys = [{ id: 1, number: 1, name: "Alpha", fields: { pass: "" }, result: { kind: "single", masterFingerprint: "aabbccdd" } }];
+  const { app } = await loadInventoryHarness(true, keys);
+  const initial = app.hodlSignerInventoryStamp();
+  keys[0].name = "Bravo";
+  assert.equal(app.hodlSignerInventoryStamp(), initial, "the report label is still the fingerprint");
+});
+
+test("a report-less preview render records the empty inventory for a later tool switch", async () => {
+  const keys = [];
+  const output = {
+    childElementCount: 1,
+    replacements: 0,
+    replaceChildren() {
+      this.childElementCount = 0;
+      this.replacements += 1;
+    },
+  };
+  let cleared = 0;
+  const names = ["hodlSignerReportSection", "hodlSignerInventoryStamp", "hodlSyncPsbtTool"];
+  if (source.includes("function hodlPsbtRetireResult(")) names.push("hodlPsbtRetireResult");
+  const app = await loadAppFunctions(names, {
+    stubs: {
+      PREVIEW: true,
+      hodlSignerReportSources: () => [],
+      // Isolate the shown-inventory provenance from the old unconditional
+      // card-edit call, which is covered by the tool-switch tests above.
+      hodlPsbtCardEdited: () => {},
+      hodlSignerInventoryPreview: true,
+      hodlKeys: keys,
+      hodlBip85Children: [],
+      hodlBip85SessionKeyState: () => null,
+      hodlSignerInventoryResultSerials: new WeakMap(),
+      hodlSignerInventoryResultSerial: { value: 0 },
+      hodlWorkspace: "psbt",
+      hodlPsbtTool: "inspector",
+      hodlPsbtInspected: {},
+      hodlPsbtClearSignerAudit: () => { cleared += 1; },
+      hodlSyncPsbtControls: () => {},
+      document: { getElementById: (id) => (id === "psbt-out" ? output : null) },
+    },
+    settable: ["hodlPsbtLast", ...(source.includes("var hodlPsbtSignerInventoryShown;") ? ["hodlPsbtSignerInventoryShown"] : [])],
+  });
+  app.__set.hodlPsbtLast({});
+  assert.equal(app.hodlSignerReportSection({ inputs: [] }, "mainnet"), "");
+  keys.push({ id: 1, number: 1, name: "Key 1", fields: { pass: "" }, result: { kind: "single" } });
+  app.hodlSyncPsbtTool();
+  assert.equal(output.replacements, 1, "a key added after a report-less render retires its result");
+  assert.equal(cleared, 1);
+});
+
+test("hodlRunPsbt resets the shown signer inventory before rendering", () => {
+  // A full hodlRunPsbt slice would require the whole Inspector run stack, so
+  // this structural check pins its opening wiring before the render try block.
+  const body = bodyOf("hodlRunPsbt");
+  const opening = body.slice(0, body.indexOf("  try {"));
+  assert.match(opening, /hodlPsbtLast = null;\n  hodlPsbtSignerInventoryShown = undefined;\n  output\.innerHTML = "";/);
+});
+
+test("preview tool switches leave #psbt-out alone when the run has no shown inventory", async () => {
+  const keys = [{ id: 1, number: 1, name: "Key 1", fields: { pass: "" }, result: { kind: "single" } }];
+  const { app, output, calls } = await loadToolSwitchHarness(true, keys);
+  // Undefined is the state a raw-transaction run must leave: its result was
+  // never stamped by the signer report.
+  app.__set.hodlPsbtSignerInventoryShown(undefined);
+  keys[0].result = { kind: "single" };
+  app.hodlSyncPsbtTool();
+  assert.equal(output.replacements, 0, "#psbt-out is not cleared");
+  assert.equal(output.childElementCount, 1, "the raw-transaction result stays on screen");
+  assert.equal(calls.cleared, 0);
+  assert.equal(calls.synced, 1, "only the ordinary control sync runs");
 });

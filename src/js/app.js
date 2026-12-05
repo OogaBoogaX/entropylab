@@ -13297,6 +13297,7 @@ function hodlSignerReportVerifier(psbt, inputs) {
 // an xprv: every node is the report's own copy (or public).
 var hodlSignerInventoryResultSerials = new WeakMap();
 var hodlSignerInventoryResultSerial = { value: 0 };
+var hodlPsbtSignerInventoryShown;
 var hodlSignerInventoryPreview = typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__;
 function hodlSignerInventoryStamp() {
   const keys = [...hodlKeys.filter((state) => !state.isLab && state.result), ...hodlBip85Children.map(hodlBip85SessionKeyState).filter(Boolean)];
@@ -13317,7 +13318,7 @@ function hodlSignerInventoryStamp() {
     } else if (pass !== "" && pass !== undefined && pass !== null) {
       passStamp = typeof pass === "string" ? "s" + pass.length : "s";
     }
-    return [String(state.id), serial, passStamp];
+    return [String(state.id), serial, passStamp, state.result.masterFingerprint || state.name || "Key " + state.number];
   }));
 }
 function hodlSignerReportSources(sources) {
@@ -13417,6 +13418,7 @@ function hodlSignerReportHtml(report) {
 // Preview builds only: a release build returns before reading any key.
 function hodlSignerReportSection(psbt, network) {
   if (!PREVIEW) return "";
+  hodlPsbtSignerInventoryShown = hodlSignerInventoryStamp();
   let sources = [];
   try {
     hodlSignerReportSources(sources);
@@ -16917,6 +16919,15 @@ function hodlPsbtClearSignerAudit() {
   hodlSyncPsbtControls();
 }
 
+function hodlPsbtRetireResult() {
+  let output = document.getElementById("psbt-out");
+  hodlPsbtClearSignerAudit();
+  output?.replaceChildren?.();
+  hodlPsbtLast = null;
+  delete hodlPsbtInspected["psbt-go"];
+  hodlPsbtSignerInventoryShown = undefined;
+  hodlSyncPsbtControls();
+}
 // An input event in the Inspector card either changes nothing the run read
 // or it changes the result. While the fields still match the stamp the run
 // was made with, every verdict stays on screen. Once they differ the whole
@@ -16925,6 +16936,8 @@ function hodlPsbtCardEdited() {
   let output = document.getElementById("psbt-out"), stamp = hodlPsbtInspected["psbt-go"];
   if (stamp === undefined && !hodlPsbtLast && !output?.childElementCount) return;
   if (stamp !== undefined && stamp === hodlPsbtRunStamp(hodlPsbtCards.find((entry) => entry.go === "psbt-go"))) return;
+  if (typeof hodlPsbtRetireResult === "function") return hodlPsbtRetireResult();
+  // Existing direct function slices evaluate this function without its sibling.
   hodlPsbtClearSignerAudit();
   output?.replaceChildren?.();
   hodlPsbtLast = null;
@@ -16935,6 +16948,7 @@ function hodlRunPsbt() {
   let output = document.getElementById("psbt-out"), manual = document.getElementById("psbt-key").value;
   hodlSetPsbtError(null);
   hodlPsbtLast = null;
+  hodlPsbtSignerInventoryShown = undefined;
   output.innerHTML = "";
   try {
     if (manual.trim()) {
@@ -21649,7 +21663,7 @@ function hodlSyncPsbtTool() {
     introNode.setAttribute("aria-hidden", String(!shown));
     cardNode.hidden = !shown;
   }
-  if (visible) { hodlPsbtCardEdited(); hodlSyncPsbtControls(); }
+  if (visible) { if (hodlSignerInventoryPreview && hodlPsbtSignerInventoryShown !== undefined && hodlPsbtSignerInventoryShown !== hodlSignerInventoryStamp()) hodlPsbtRetireResult(); hodlSyncPsbtControls(); }
 }
 function hodlShowPsbtTool(id, focus = false) {
   let next = id === "editor" || id === "nonce" || id === "pjcheck" || id === "payjoin" ? id : "inspector", changed = next !== hodlPsbtTool;
