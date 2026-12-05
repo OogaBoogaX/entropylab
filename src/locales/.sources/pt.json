@@ -3210,5 +3210,8 @@
   "Copy the text you need. Request a private snapshot only when you want it revealed.": "f7795d1e7205168b1b0a2d51b81f830993561abff19e438808886cf2f29b6414",
   "The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.": "08cf6a50d086b6daf0732223e47f2de0a8a8906ba4b5bb3be05f70c63cc6f903",
   "A Codex32 string starts with MS1 and holds a BIP-32 master seed or one share of it. The threshold, from 2 to 9, is how many shares recover the secret. Fewer shares reveal nothing about it. Threshold 0 means the string is the secret itself, not split.": "3076a671494c2a75e2da4d50ba524c89dbdc66837bf2b1651f8c32133d456a66",
-  "Read the live report and debug history.": "c1dc83067a5015c9f6a5082a78626f81e3556bb91493c21fcaa469513541d0e1"
+  "Read the live report and debug history.": "c1dc83067a5015c9f6a5082a78626f81e3556bb91493c21fcaa469513541d0e1",
+  "Compare recovery details": "7f8641a42e0f0da60ad0b5d74140ce9f72e15553f12878537aef0f988f39af2f",
+  "Check that a recovery phrase, an extended public key, a descriptor and an address describe the same wallet.": "f8d2491fe429fa6af66aed91c8615ab17a72e07f3a1bf6f3e6f44ad34fc6038b",
+  "Enter two or more records of one wallet. This checks that they describe the same keys and addresses. It does not check balances, and it signs nothing.": "9785dd1cfd32cabe93d2944743456c381e125e62a04723b312230aae28d4ad92"
 }

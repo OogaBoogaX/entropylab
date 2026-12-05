@@ -321,6 +321,59 @@ test("change-branch descriptor (/1/*) of the same wallet → consistent", () => 
   assert.ok(receive && receive.ok === true, "seed-side change-branch cross-check ran and matched");
 });
 
+test("descriptorBranch reports the parsed key path, or null without a parsed descriptor", () => {
+  const opts = { network: "mainnet", receiveIndex: 0 };
+  const changeDesc = desc(`wpkh([${BIP84_FPR}/84'/0'/0']${BIP84_XPUB}/1/*)`);
+  const multipathDesc = desc(`wpkh([${BIP84_FPR}/84'/0'/0']${BIP84_XPUB}/<0;1>/*)`);
+  assert.equal(compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, descriptor: changeDesc }, opts).descriptorBranch, 1);
+  assert.equal(compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, descriptor: BIP84_DESC }, opts).descriptorBranch, 0);
+  assert.equal(compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, descriptor: multipathDesc }, opts).descriptorBranch, 0);
+  assert.equal(compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, xpub: BIP84_XPUB }, opts).descriptorBranch, null);
+
+  const badChecksum = BIP84_DESC.slice(0, BIP84_DESC.lastIndexOf("#")) + "#deadbeef";
+  assert.equal(compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, descriptor: badChecksum }, opts).descriptorBranch, null);
+  // Early returns also carry the explicit null value: these descriptors were
+  // not parsed before the artifact-count and option refusals.
+  assert.equal(compareRecoveryArtifacts({ descriptor: BIP84_DESC }, opts).descriptorBranch, null);
+  assert.equal(compareRecoveryArtifacts(
+    { mnemonic: BIP84_MNEMONIC, descriptor: BIP84_DESC },
+    { network: "regtest" },
+  ).descriptorBranch, null);
+});
+
+test("descriptorUsed is true only when the descriptor parsed and derived", () => {
+  const opts = { network: "mainnet", receiveIndex: 0 };
+  assert.equal(compareRecoveryArtifacts(
+    { mnemonic: BIP84_MNEMONIC, descriptor: BIP84_DESC },
+    opts,
+  ).descriptorUsed, true);
+  assert.equal(compareRecoveryArtifacts(
+    { mnemonic: BIP84_MNEMONIC, slip132: BIP84_ZPUB },
+    opts,
+  ).descriptorUsed, false);
+
+  const badChecksum = BIP84_DESC.slice(0, BIP84_DESC.lastIndexOf("#")) + "#deadbeef";
+  assert.equal(compareRecoveryArtifacts(
+    { mnemonic: BIP84_MNEMONIC, descriptor: badChecksum },
+    opts,
+  ).descriptorUsed, false);
+
+  // A 0x04 public-key prefix leaves valid base58check and a parseable
+  // descriptor, but the compressed-key derivation cannot succeed.
+  const keyBytes = base58checkDecode(BIP84_XPUB);
+  keyBytes[45] = 0x04;
+  const underivableXpub = base58checkEncode(keyBytes);
+  keyBytes.fill(0);
+  const underivable = compareRecoveryArtifacts(
+    { slip132: BIP84_ZPUB, descriptor: `wpkh(${underivableXpub}/1/*)` },
+    opts,
+  );
+  assert.equal(underivable.descriptorBranch, 1);
+  assert.ok(underivable.steps.some((step) => step.name === "Support" && step.ok === false
+    && step.detail.includes("does not derive")));
+  assert.equal(underivable.descriptorUsed, false);
+});
+
 test("descriptor key path /0/5/* → inconsistent at Support", () => {
   const bad = desc(`wpkh([${BIP84_FPR}/84'/0'/0']${BIP84_XPUB}/0/5/*)`);
   const out = compareRecoveryArtifacts(
@@ -369,6 +422,51 @@ test("BIP-86 xpub of the seed (no descriptor) → consistent at Account key", ()
   assert.equal(out.verdict, "consistent");
   const acct = out.steps.find((s) => s.name === "Account key");
   assert.ok(acct && acct.ok === true);
+});
+
+test("keyPathMiss and keyPathsTried mark guessed-path seed misses only", () => {
+  const opts = { network: "mainnet", receiveIndex: 0 };
+  const nonstandardXpub = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC))
+    .derive("m/48'/0'/0'").neutered().publicExtendedKey;
+  const missed = compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, xpub: nonstandardXpub }, opts);
+  assert.equal(missed.mismatchAt, "Account key");
+  assert.equal(missed.keyPathMiss, true);
+  assert.deepEqual(missed.keyPathsTried, [44, 49, 84, 86]);
+
+  const slip132Miss = compareRecoveryArtifacts({ mnemonic: OTHER_MNEMONIC, slip132: BIP84_ZPUB }, opts);
+  assert.equal(slip132Miss.mismatchAt, "Account key");
+  assert.equal(slip132Miss.keyPathMiss, true);
+  assert.deepEqual(slip132Miss.keyPathsTried, [84]);
+
+  const otherXpub = HDKey.fromMasterSeed(mnemonicToSeedSync(OTHER_MNEMONIC))
+    .derive("m/84'/0'/0'").neutered().publicExtendedKey;
+  const differentKeys = compareRecoveryArtifacts({ xpub: otherXpub, slip132: BIP84_ZPUB }, opts);
+  assert.equal(differentKeys.mismatchAt, "Account key");
+  assert.equal(differentKeys.keyPathMiss, false);
+  assert.deepEqual(differentKeys.keyPathsTried, []);
+
+  // The phrase derives its own zpub, but not the descriptor's other key.
+  // The real two-key mismatch must suppress the key-not-found conclusion.
+  const keyConflict = compareRecoveryArtifacts(
+    { mnemonic: BIP84_MNEMONIC, slip132: BIP84_ZPUB, descriptor: `wpkh(${otherXpub}/0/*)` },
+    opts,
+  );
+  assert.equal(keyConflict.mismatchAt, "Account key");
+  assert.ok(keyConflict.steps.some((step) => step.name === "Account key" && step.ok === false
+    && step.detail === "slip132 and descriptor derive different account keys"));
+  assert.equal(keyConflict.keyPathMiss, false);
+  assert.deepEqual(keyConflict.keyPathsTried, [44, 49, 84, 86]);
+
+  const fixedOrigin = desc(`wpkh([${BIP84_FPR}/84'/0'/0']${otherXpub}/0/*)`);
+  const fixedPath = compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, descriptor: fixedOrigin }, opts);
+  assert.equal(fixedPath.mismatchAt, "Account key");
+  assert.equal(fixedPath.keyPathMiss, false);
+  assert.deepEqual(fixedPath.keyPathsTried, []);
+
+  const matched = compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, xpub: BIP84_XPUB }, opts);
+  assert.equal(matched.verdict, "consistent");
+  assert.equal(matched.keyPathMiss, false);
+  assert.deepEqual(matched.keyPathsTried, []);
 });
 
 // ---- Checksum wording (RE-5) -------------------------------------------

@@ -7519,6 +7519,21 @@ function hodlBindSeedQrCheck() {
     }).catch(() => {});
   }
 }
+// Compare recovery details (Verify tab) is preview-only the same way: release
+// builds fold the flag, so the module is never imported and there is no host.
+var hodlRecoveryEq = null;
+function hodlBindRecoveryEq() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./recovery-eq-view.js").then((module) => {
+      let host = document.getElementById("recovery-eq-host");
+      if (!host || hodlRecoveryEq) return;
+      hodlRecoveryEq = module.mountRecoveryEq(host, {
+        translate: hodlTText,
+        network: () => hodlNetworkChoice,
+      });
+    }).catch(() => {});
+  }
+}
 // Check an address (Verify tab) is preview-only the same way: release
 // builds fold the flag, so the module is never imported and there is no host.
 var hodlAddressCheck = null;
@@ -22302,8 +22317,8 @@ function hodlJournalSettingDetail(control) {
   let name = control.id || control.name || control.dataset.buildMode || control.dataset.addType || (control.hasAttribute("data-wallet-dat-birthday") ? "wallet-birthday" : "");
   if (!name) return "";
   if (control.type === "radio" && !control.checked) return "";
-  // This freeform field can contain a private value pasted into the wrong input.
-  if (control.id === "derivation-path") return `${name}=changed`;
+  // These fields can contain a private value pasted into the wrong input.
+  if (control.id === "derivation-path" || control.id === "recovery-eq-index") return `${name}=changed`;
   let value = control.type === "checkbox" ? control.checked ? "on" : "off" : String(control.value ?? "").slice(0, 80);
   return `${name}=${value}`;
 }
@@ -25529,6 +25544,7 @@ function hodlConcealPrivateValues(options) {
   if (typeof hodlBip47Conceal === "function") hodlBip47Conceal();
   try { hodlSlip39Check?.conceal(); } catch {}
   try { hodlSeedQrCheck?.conceal(); } catch {}
+  try { hodlRecoveryEq?.conceal(); } catch {}
   // Plain blur permits copying the opening/PSBT from another window. Other
   // conceal triggers retire the pasted host reveal, which remains sensitive.
   if (options?.reason !== "blur") {
@@ -25792,6 +25808,8 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlPayjoinCheck?.clear(); } catch {}
       try { hodlMusig2Check?.clear(); } catch {}
       try { hodlSeedQrCheck?.clear(); } catch {}
+      try { hodlRecoveryEq?.destroy(); } catch {}
+      hodlRecoveryEq = null;
       try { hodlAddressCheck?.clear(); } catch {}
       // The form outlives the wipe: give it a fresh, closed panel.
       try { hodlBindKeyScan(); } catch {}
@@ -25814,6 +25832,7 @@ function hodlInitSecretFieldAutoClear() {
   addEventListener("pagehide", clearSecretFields);
   addEventListener("pageshow", (event) => {
     if (event.persisted) clearSecretFields();
+    if (event.persisted) { try { hodlBindRecoveryEq(); } catch {} }
   });
 }
 // The footer stamps the build — version, commit, and a LifeHash of the
@@ -25909,6 +25928,8 @@ function hodlApplyLocale() {
   try { hodlMusig2Check?.retranslate(); } catch {}
   // Check a SeedQR copy relabels in place: re-mounting would drop the copy.
   try { hodlSeedQrCheck?.retranslate(); } catch {}
+  // Compare recovery details relabels in place: re-mounting would drop the records.
+  try { hodlRecoveryEq?.retranslate(); } catch {}
   // Check an address relabels in place: re-mounting would drop the address.
   try { hodlAddressCheck?.retranslate(); } catch {}
   // Relabel Codex32 in place: re-mounting would drop the shares.
@@ -25930,6 +25951,7 @@ async function hodlBoot() {
   hodlBindPayjoinCheck();
   hodlBindMusig2Check();
   hodlBindSeedQrCheck();
+  hodlBindRecoveryEq();
   hodlBindAddressCheck();
   hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames, imageActions: PREVIEW });
   hodlLowEntropyConfirm = initLowEntropyConfirm();
