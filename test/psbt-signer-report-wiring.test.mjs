@@ -223,6 +223,7 @@ async function loadInventoryHarness(preview, keys, extraStubs = {}, options = {}
   };
   const names = ["hodlPsbtRunStamp", "hodlPsbtCardEdited", "hodlSyncPsbtTool"];
   if (source.includes("function hodlSignerInventoryStamp(")) names.push("hodlSignerInventoryStamp");
+  if (source.includes("function hodlSignerInventoryCheck(")) names.push("hodlSignerInventoryCheck");
   if (source.includes("function hodlPsbtRetireResult(")) names.push("hodlPsbtRetireResult");
   const settable = new Set(["hodlPsbtLast", ...(options.settable ?? [])]);
   if (source.includes("var hodlPsbtSignerInventoryShown;")) settable.add("hodlPsbtSignerInventoryShown");
@@ -280,6 +281,18 @@ test("PREVIEW run stamps follow the signer inventory without serializing its sec
 
   keys.length = 0;
   assert.notEqual(app.hodlPsbtRunStamp(card), passChanged, "removing the key changes the stamp");
+});
+
+test("PREVIEW inventory changes stamp only the PSBT card, not the nonce card", async () => {
+  const keys = [{ id: 1, fields: { pass: "" }, result: { kind: "single" } }];
+  const psbtCard = { go: "psbt-go", text: "psbt-text", fields: [] };
+  const nonceCard = { go: "nonce-go", text: "nonce-text", fields: [] };
+  const { app } = await loadInventoryHarness(true, keys, { hodlPsbtCards: [psbtCard, nonceCard] });
+  const psbtBefore = app.hodlPsbtRunStamp(psbtCard);
+  const nonceBefore = app.hodlPsbtRunStamp(nonceCard);
+  keys.push({ id: 2, fields: { pass: "" }, result: { kind: "single" } });
+  assert.equal(app.hodlPsbtRunStamp(nonceCard), nonceBefore, "an unrelated key does not re-enable Inspect Nonces");
+  assert.notEqual(app.hodlPsbtRunStamp(psbtCard), psbtBefore);
 });
 
 test("PREVIEW inventory stamps use passphrase identity, never its contents", async () => {
@@ -492,6 +505,7 @@ test("a report-less preview render records the empty inventory for a later tool 
   };
   let cleared = 0;
   const names = ["hodlSignerReportSection", "hodlSignerInventoryStamp", "hodlSyncPsbtTool"];
+  if (source.includes("function hodlSignerInventoryCheck(")) names.push("hodlSignerInventoryCheck");
   if (source.includes("function hodlPsbtRetireResult(")) names.push("hodlPsbtRetireResult");
   const app = await loadAppFunctions(names, {
     stubs: {
@@ -529,6 +543,44 @@ test("hodlRunPsbt resets the shown signer inventory before rendering", () => {
   const body = bodyOf("hodlRunPsbt");
   const opening = body.slice(0, body.indexOf("  try {"));
   assert.match(opening, /hodlPsbtLast = null;\n  hodlPsbtSignerInventoryShown = undefined;\n  output\.innerHTML = "";/);
+});
+
+test("preview signer inventory checks retire a shown result after the inventory changes", async () => {
+  const keys = [{ id: 1, number: 1, name: "Key 1", fields: { pass: "" }, result: { kind: "single" } }];
+  const { app, output, calls } = await loadToolSwitchHarness(true, keys);
+  keys[0].result = { kind: "single" };
+  // Before the helper exists this optional call does nothing, just like a key
+  // commit on the old source: the assertion fails on the stale shown result.
+  app.hodlSignerInventoryCheck?.();
+  assert.equal(output.replacements, 1);
+  assert.equal(output.childElementCount, 0);
+  assert.equal(calls.cleared, 1);
+});
+
+test("preview signer inventory checks keep a shown result while the inventory is unchanged", async () => {
+  const keys = [{ id: 1, number: 1, name: "Key 1", fields: { pass: "" }, result: { kind: "single" } }];
+  const { app, output, calls } = await loadToolSwitchHarness(true, keys);
+  app.hodlSignerInventoryCheck?.();
+  assert.equal(output.replacements, 0);
+  assert.equal(output.childElementCount, 1);
+  assert.equal(calls.cleared, 0);
+});
+
+test("release signer inventory checks never retire a shown result", async () => {
+  const keys = [{ id: 1, number: 1, name: "Key 1", fields: { pass: "" }, result: { kind: "single" } }];
+  const { app, output, calls } = await loadToolSwitchHarness(false, keys);
+  keys[0].result = { kind: "single" };
+  app.hodlSignerInventoryCheck?.();
+  assert.equal(output.replacements, 0);
+  assert.equal(output.childElementCount, 1);
+  assert.equal(calls.cleared, 0);
+});
+
+test("key tab rendering ends with the shared signer inventory check", () => {
+  // Structural check permitted by #1413: commit, delete and rename all end in
+  // hodlRenderKeyTabs; the behavioral cases above exercise the helper itself.
+  assert.match(bodyOf("hodlRenderKeyTabs"), /hodlRefreshJournalKeyPicker\(\);\n  hodlSignerInventoryCheck\(\);\n\}$/);
+  assert.match(bodyOf("hodlSyncPsbtTool"), /if \(visible\) \{ hodlSignerInventoryCheck\(\); hodlSyncPsbtControls\(\); \}/);
 });
 
 test("preview tool switches leave #psbt-out alone when the run has no shown inventory", async () => {

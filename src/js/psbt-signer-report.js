@@ -99,6 +99,7 @@ export function signerReportPolicy(input) {
   const entries = Array.isArray(input?.entries) ? input.entries : [];
   if (input?.prevoutConflict) return { kind: "unknown", reason: "prevout-conflict" };
   if (entries.some((entry) => entry && (entry.type === 7 || entry.type === 8) && isBytes(entry.keydata) && entry.keydata.length === 0 && isBytes(entry.val) && entry.val.length > 0)) {
+    if (input.finalUnreadable === true) return { kind: "unsupported", reason: "final-unreadable" };
     return { kind: "finalized" };
   }
   const prevout = input?.prevout;

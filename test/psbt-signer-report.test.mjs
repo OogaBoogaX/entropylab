@@ -294,6 +294,44 @@ test("final entries require a value and never hide a prevout conflict", () => {
   assert.equal(conflict.summary.done, 0);
   const empty = signerReportPolicy({ entries: [entry(8)], prevout, prevoutConflict: false });
   assert.equal(empty.kind, "single");
+  const unreadable = { ...finalized, finalUnreadable: true };
+  assert.deepEqual(signerReportPolicy(unreadable), { kind: "unsupported", reason: "final-unreadable" });
+  assert.deepEqual(signerReportPolicy({ ...unreadable, prevoutConflict: true }), { kind: "unknown", reason: "prevout-conflict" });
+});
+
+test("unreadable final data is unsupported and never counts as already signed", async () => {
+  const { loadAppFunctions } = await import("./app-slice-harness.mjs");
+  const { hodlParsePsbt, hodlSignerReportInputs } = await loadAppFunctions(["hodlParsePsbt", "hodlSignerReportInputs", "hodlWitnessStackItems", "hodlScriptPushes"]);
+  const fixture = Uint8Array.from(Buffer.from(readFileSync(new URL("./fixtures/psbt/mixed-many-inputs.b64", import.meta.url), "utf8").trim(), "base64"));
+  const collect = (change) => {
+    const psbt = hodlParsePsbt(fixture);
+    const entries = psbt.inputs[4];
+    const at = entries.findIndex((item) => item.type === 8 && item.keydata.length === 0);
+    assert.ok(at >= 0, "fixture: input 4 has a final witness");
+    change(entries, at);
+    const input = hodlSignerReportInputs(psbt)[4];
+    const report = psbtSignerReport({ inputs: [input], sources: [], network: "mainnet" });
+    return { input, row: report.inputs[0], summary: report.summary };
+  };
+  const valid = collect(() => {});
+  assert.equal(valid.row.state, "finalized");
+  assert.equal(valid.summary.done, 1);
+  // The valid fixture is already pinned as finalized. BIP-144 witness items
+  // and Bitcoin script pushes have explicit lengths, so trailing or truncated
+  // bytes are not decodable final data.
+  for (const [label, change] of [
+    ["trailing witness bytes", (entries, at) => { entries[at].val = concat(entries[at].val, bytes(0x00)); }],
+    ["a truncated witness item", (entries, at) => { entries[at].val = entries[at].val.slice(0, -1); }],
+    ["a truncated final scriptSig push", (entries, at) => { entries[at] = entry(7, new Uint8Array(), bytes(0x01)); }],
+  ]) {
+    const result = collect(change);
+    assert.equal(result.row.state, "unsupported", label);
+    assert.equal(result.row.reason, "final-unreadable", label);
+    assert.equal(result.summary.done, 0, label);
+    assert.equal(result.summary.unknown, 1, label);
+    assert.equal(result.input.finalUnreadable, true, label);
+  }
+  assert.equal(valid.input.finalUnreadable, false);
 });
 
 test("HD public points also match their uncompressed legacy encoding", () => {

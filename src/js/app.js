@@ -13264,18 +13264,29 @@ function hodlFinalized(entries) {
 // disagreeing or unreadable claim is a conflict, never a guess.
 function hodlSignerReportInputs(psbt) {
   return psbt.inputs.map((entries, index) => {
+    let finalUnreadable = false;
+    for (const entry of entries) {
+      if (!entry || (entry.type !== 7 && entry.type !== 8) || entry.keydata?.length !== 0) continue;
+      try {
+        if (entry.type === 8) hodlWitnessStackItems(entry.val);
+        else hodlScriptPushes(entry.val);
+      } catch {
+        finalUnreadable = true;
+        break;
+      }
+    }
     let witnessUtxo = null, nonWitnessUtxo = null, failed = false;
     try { witnessUtxo = hodlWitUtxo(entries); } catch { failed = true; }
     try { nonWitnessUtxo = hodlNonWitUtxo(entries, psbt.tx.inputs[index]); } catch { failed = true; }
-    if (failed) return { entries, prevout: null, prevoutConflict: true, prevoutVerified: false };
+    if (failed) return { entries, prevout: null, prevoutConflict: true, prevoutVerified: false, finalUnreadable };
     if (witnessUtxo && nonWitnessUtxo) {
       if (witnessUtxo.amount === nonWitnessUtxo.amount && hodlEq(witnessUtxo.script, nonWitnessUtxo.script)) {
-        return { entries, prevout: nonWitnessUtxo, prevoutConflict: false, prevoutVerified: true };
+        return { entries, prevout: nonWitnessUtxo, prevoutConflict: false, prevoutVerified: true, finalUnreadable };
       }
-      return { entries, prevout: null, prevoutConflict: true, prevoutVerified: false };
+      return { entries, prevout: null, prevoutConflict: true, prevoutVerified: false, finalUnreadable };
     }
-    if (nonWitnessUtxo) return { entries, prevout: nonWitnessUtxo, prevoutConflict: false, prevoutVerified: true };
-    return { entries, prevout: witnessUtxo, prevoutConflict: false, prevoutVerified: false };
+    if (nonWitnessUtxo) return { entries, prevout: nonWitnessUtxo, prevoutConflict: false, prevoutVerified: true, finalUnreadable };
+    return { entries, prevout: witnessUtxo, prevoutConflict: false, prevoutVerified: false, finalUnreadable };
   });
 }
 
@@ -14219,7 +14230,7 @@ function hodlPsbtRunStamp(card) {
     return hodlPsbtKeyFields.has(id) && text ? hodlHex.encode(hodlSha256(new TextEncoder().encode(text))) : text;
   };
   let stamped = [value(card.text), ...card.fields.map(value), hodlPsbtSessionSpec];
-  if (hodlSignerInventoryPreview) stamped.push(hodlSignerInventoryStamp());
+  if (hodlSignerInventoryPreview && card.go === "psbt-go") stamped.push(hodlSignerInventoryStamp());
   return JSON.stringify(stamped);
 }
 function hodlMarkPsbtInspected(go) {
@@ -20754,6 +20765,7 @@ function hodlRenderKeyTabs() {
   hodlRefreshMsigSessionPickers();
   hodlRefreshStationKeyPickers();
   hodlRefreshJournalKeyPicker();
+  hodlSignerInventoryCheck();
 }
 function hodlSelectKey(index) {
   if (index === hodlActiveKey || !hodlKeys[index]) return;
@@ -21678,7 +21690,10 @@ function hodlSyncPsbtTool() {
     introNode.setAttribute("aria-hidden", String(!shown));
     cardNode.hidden = !shown;
   }
-  if (visible) { if (hodlSignerInventoryPreview && hodlPsbtSignerInventoryShown !== undefined && hodlPsbtSignerInventoryShown !== hodlSignerInventoryStamp()) hodlPsbtRetireResult(); hodlSyncPsbtControls(); }
+  if (visible) { hodlSignerInventoryCheck(); hodlSyncPsbtControls(); }
+}
+function hodlSignerInventoryCheck() {
+  if (hodlSignerInventoryPreview && hodlPsbtSignerInventoryShown !== undefined && hodlPsbtSignerInventoryShown !== hodlSignerInventoryStamp()) hodlPsbtRetireResult();
 }
 function hodlShowPsbtTool(id, focus = false) {
   let next = id === "editor" || id === "nonce" || id === "pjcheck" || id === "payjoin" ? id : "inspector", changed = next !== hodlPsbtTool;
