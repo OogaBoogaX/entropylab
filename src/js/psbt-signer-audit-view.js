@@ -48,7 +48,7 @@ const FINDING_GROUPS = [
   ["DOC_UNDECODABLE"],
   ["TX_REORDERED", "TX_INPUT_CHANGED", "TX_OUTPUT_CHANGED", "TX_VERSION_CHANGED", "TX_LOCKTIME_CHANGED", "UTXO_DECLARATION_CHANGED"],
   ["UNEXPECTED_SIGNER", "SIGNATURE_CHANGED", "SIGNATURE_REMOVED", "SIGNATURE_MALFORMED", "SIGNATURE_INVALID", "SIGNATURE_UNVERIFIED", "SIGHASH_WEAK", "SIGHASH_MISMATCH", "SIGHASH_UNDEFINED", "SIGHASH_DECLARATION_CHANGED", "SIGHASH_DECLARATION_ADDED", "SIGHASH_DECLARATION_INVALID", "FINALIZATION_INVALID", "FIELD_REMOVED", "FINGERPRINT_MISMATCH", "SIGNER_UNKNOWN", "MUSIG2_MATERIAL_ADDED", "SIGNATURE_ADDED", "FINALIZED"],
-  ["CHANGE_NOT_FROM_WALLET", "CHANGE_UNVERIFIED", "CHANGE_VERIFIED"],
+  ["CHANGE_NOT_FROM_WALLET", "CHANGE_UNUSUAL_PATH", "CHANGE_UNVERIFIED", "CHANGE_VERIFIED"],
   ["NONCE_REUSE", "NONCE_CROSS_KEY", "NONCE_REUSE_POSSIBLE", "NONCE_COVERAGE_INCOMPLETE", "ANTIEXFIL_FAILED"],
   ["METADATA_REMOVED", "METADATA_CHANGED", "METADATA_ADDED", "METADATA_ENRICHMENT", "ORIGIN_INCONSISTENT"],
 ];
@@ -313,6 +313,11 @@ const findingText = (f, network) => {
       return [T("The signer added expected PSBT field {field}.", { field: fieldName(ev) }), whereDetail(ev)];
     case "CHANGE_NOT_FROM_WALLET":
       return [T(none ? "An output claims to be your change but does not belong to the loaded key." : "Output {n} claims to be your change but does not belong to the loaded key.", n), changeTargetDetail(ev, network)];
+    case "CHANGE_UNUSUAL_PATH":
+      return [
+        T(none ? "An output claims to be your change but uses an unusual derivation path and could not be verified." : "Output {n} claims to be your change but uses an unusual derivation path and could not be verified.", n),
+        T("Path: {path}. Wallets usually only watch the receive and change branches of one account, so coins sent here may not show up in your wallet. Do not sign unless you chose this path yourself.", { path: hodlNeutralizeControls(String(ev.path ?? T("unknown"))) }),
+      ];
     case "CHANGE_UNVERIFIED":
       return [T(none ? "An output looks like change but could not be verified." : "Output {n} looks like change but could not be verified.", n), T("The fingerprint matches the loaded key, but no wallet script set was available to compare.")];
     case "CHANGE_VERIFIED":

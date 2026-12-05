@@ -1290,3 +1290,118 @@ test("F53 a DER-shaped partial signature is accepted and its last byte is the si
   assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [["SIGNATURE_ADDED", "info"]]);
   assert.equal(report.findings[0].evidence.sighashAppended, 1);
 });
+
+// #1501: without a script list, an own-fingerprint output stays an
+// unverified warning only on a normal receive/change path whose account
+// prefix and depth occur on a same-fingerprint input. Every other path is
+// critical. On current source the unusual cases below are only warnings.
+const auditChangePath = (outputPath, inputPath = "m/84'/0'/0'/0/0") => {
+  const doc = changeDoc();
+  doc.inputs[0][1].decoded.path = inputPath;
+  doc.outputs[1][0].decoded.path = outputPath;
+  return auditSigner(doc, doc, { wallet: { fingerprints: ["12345678"] } });
+};
+
+test("#1501 round 2 only the sent PSBT can corroborate a change path prefix", () => {
+  const before = changeDoc();
+  const outputPath = "m/84'/0'/1'/1/7";
+  before.outputs[1][0].decoded.path = outputPath;
+  const after = structuredClone(before);
+  after.inputs[0].push(pair("06" + P2_HEX, DERIV_VALUE, "PSBT_IN_BIP32_DERIVATION", {
+    pubkey: P2_HEX,
+    fingerprint: "12345678",
+    path: "m/84'/0'/1'/0/0",
+  }));
+  const wallet = { fingerprints: ["12345678"] };
+
+  // The account-1 prefix exists only in the returned PSBT. It must not
+  // downgrade the output's unusual path to an unverified warning.
+  const attack = auditSigner(before, after, { wallet });
+  assert.equal(attack.verdict, "fail");
+  assert.deepEqual(attack.findings.filter((f) => f.code.startsWith("CHANGE_")).map((f) => [f.code, f.severity]), [
+    ["CHANGE_UNUSUAL_PATH", "critical"],
+  ]);
+  assert.equal(attack.findings.find((f) => f.code === "CHANGE_UNUSUAL_PATH").evidence.path, outputPath);
+
+  // The same derivation in the PSBT the user sent is valid corroboration.
+  const sent = structuredClone(after);
+  const corroborated = auditSigner(sent, sent, { wallet });
+  assert.equal(corroborated.verdict, "pass");
+  assert.deepEqual(corroborated.findings.map((f) => [f.code, f.severity]), [["CHANGE_UNVERIFIED", "warning"]]);
+});
+
+const assertUnusualChange = (report, path) => {
+  assert.equal(report.verdict, "fail");
+  assert.equal(report.checks.changeOutputs, "unverified");
+  assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [["CHANGE_UNUSUAL_PATH", "critical"]]);
+  assert.deepEqual(report.findings[0].evidence, { index: 1, scriptPubKey: SCRIPT2, fingerprint: "12345678", path });
+};
+
+test("#1501 receive and change branches with a matching input prefix remain unverified warnings", () => {
+  for (const path of [
+    "m/84'/0'/0'/0/7",
+    "m/84'/0'/0'/1/7",
+    "m/84h/0H/0h/1/7",
+    "m/84'/0'/0'/1/999999",
+  ]) {
+    const report = auditChangePath(path);
+    assert.equal(report.verdict, "pass", path);
+    assert.equal(report.checks.changeOutputs, "unverified", path);
+    assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [["CHANGE_UNVERIFIED", "warning"]], path);
+    assert.deepEqual(report.findings[0].evidence, { index: 1, scriptPubKey: SCRIPT2, fingerprint: "12345678" }, path);
+  }
+});
+
+test("#1501 unusual change paths are critical and fail the audit", () => {
+  for (const path of [
+    "m/84'/0'/0'/2/7",
+    "m/84'/0'/0'/5000/7",
+    "m/84'/0'/0'/1'/7",
+    "m/84'/0'/0'/1/7'",
+    "m/84'/0'/0'/1/1000000",
+    "m/84'/0'/1'/1/7",
+    "m/84'/0'/1/7",
+    "m/84'/0'/0'/1/not-an-index",
+    "m/0",
+  ]) {
+    assertUnusualChange(auditChangePath(path), path);
+  }
+
+  // A normal-looking output path still cannot be corroborated when no input
+  // derivation carries its fingerprint.
+  const noMatchingInput = changeDoc();
+  const path = "m/84'/0'/0'/1/7";
+  noMatchingInput.inputs[0][1].decoded.fingerprint = "87654321";
+  noMatchingInput.outputs[1][0].decoded.path = path;
+  assertUnusualChange(auditSigner(noMatchingInput, noMatchingInput, { wallet: { fingerprints: ["12345678"] } }), path);
+
+  // A missing path is unusual too, and its evidence has no path to display.
+  assertUnusualChange(auditChangePath(undefined), null);
+});
+
+test("#1501 any unusual own-fingerprint derivation flags the output", () => {
+  const doc = changeDoc();
+  const unusualPath = "m/84'/0'/0'/2/7";
+  doc.outputs[1][0].decoded.path = "m/84'/0'/0'/0/7";
+  doc.outputs[1].push(pair("06" + P2_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+    pubkey: P2_HEX,
+    fingerprint: "12345678",
+    path: unusualPath,
+  }));
+  assertUnusualChange(auditSigner(doc, doc, { wallet: { fingerprints: ["12345678"] } }), unusualPath);
+});
+
+test("#1501 a loaded script list leaves both script-list change branches unchanged", () => {
+  const doc = changeDoc();
+  doc.outputs[1][0].decoded.path = "m/84'/0'/0'/2/7";
+
+  const verified = auditSigner(doc, doc, { wallet: { fingerprints: ["12345678"], scriptPubKeys: [SCRIPT2] } });
+  assert.deepEqual(verified.findings.map((f) => [f.code, f.severity]), [["CHANGE_VERIFIED", "info"]]);
+  assert.equal(verified.checks.changeOutputs, "verified");
+  assert.equal(verified.verdict, "pass");
+
+  const foreign = auditSigner(doc, doc, { wallet: { fingerprints: ["12345678"], scriptPubKeys: [SCRIPT3] } });
+  assert.deepEqual(foreign.findings.map((f) => [f.code, f.severity]), [["CHANGE_NOT_FROM_WALLET", "critical"]]);
+  assert.equal(foreign.checks.changeOutputs, "not_from_wallet");
+  assert.equal(foreign.verdict, "fail");
+});
