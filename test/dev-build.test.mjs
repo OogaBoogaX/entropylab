@@ -6,11 +6,12 @@
 // cannot pair fails the build instead of shipping the banner in a release.
 //
 // Each case builds a throwaway copy of the sources with the version under
-// test, so the suite holds whatever package.json says today. Run with
+// test. Development cases use a temporary repository with its own baseline,
+// so the suite does not depend on the checkout's release history. Run with
 // `npm test` (part of the default suite).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -24,6 +25,30 @@ const ROBOTS = '<meta name="robots" content="noindex, nofollow">';
 const OPEN = "    <!-- dev-build -->\n";
 const CLOSE = "    <!-- /dev-build -->\n";
 
+const git = (cwd, ...args) => execFileSync("git", [
+  "-c", "user.name=EntropyLab tests",
+  "-c", "user.email=tests@example.invalid",
+  "-c", "commit.gpgsign=false",
+  ...args,
+], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+// This suite tests the banner, not the checkout's release history. Give every
+// copy its own zero-merge baseline, so a release package is checked against
+// that history too and the suite also passes on a release commit.
+const versionHistory = (dir) => {
+  git(dir, "init", "--quiet");
+  git(dir, "commit", "--allow-empty", "--quiet", "-m", "v1.1.0 baseline");
+  const commit = git(dir, "rev-parse", "HEAD");
+  const path = join(dir, "scripts/version.mjs");
+  const source = readFileSync(path, "utf8");
+  const injected = source.replace(
+    /const BASELINE = \{ line: "1\.1", commit: "[0-9a-f]{40}" \};/,
+    `const BASELINE = { line: "1.1", commit: "${commit}" };`,
+  );
+  assert.notEqual(injected, source, "the copied build must use the temporary repository's baseline");
+  writeFileSync(path, injected);
+};
+
 // Builds a copy of the sources stamped with `version`, with the shell passed
 // through `editShell` first. Returns the build's exit status, its log and the
 // page it wrote (null when it wrote none).
@@ -36,6 +61,7 @@ const buildAs = (version, editShell = (shell) => shell) => {
     writeFileSync(join(dir, "package.json"), `${JSON.stringify({ ...pkg, version }, null, 2)}\n`);
     const shellPath = join(dir, "src/shell.html");
     writeFileSync(shellPath, editShell(readFileSync(shellPath, "utf8")));
+    versionHistory(dir);
     const out = join(dir, "out");
     const result = spawnSync(process.execPath, [join(dir, "scripts/build.mjs"), "--out", out], { cwd: dir, encoding: "utf8" });
     const page = join(out, "entropylab.html");
@@ -75,7 +101,7 @@ test("the shell's dev-build block holds the banner, at the top of the page", () 
 });
 
 test("a -dev build shows the banner in both shell copies and asks search engines not to index it", { timeout: 120000 }, async () => {
-  const { status, log, html } = buildAs("1.1.0-dev");
+  const { status, log, html } = buildAs("1.1-dev");
   assert.equal(status, 0, log);
   assert.doesNotMatch(html, /<!-- \/?dev-build -->/, "the markers do not ship");
   const banners = divsWithId(html, "dev-build-warning");
@@ -108,6 +134,13 @@ test("a release build carries no banner and no robots meta", { timeout: 120000 }
   assert.equal(status, 0, log);
   assert.doesNotMatch(html, /dev-build/, "no banner and no marker reach a release");
   assert.doesNotMatch(html, /<meta name="robots"/, "a release can be indexed");
+});
+
+test("a release version ahead of the build's own merge count is refused", { timeout: 120000 }, () => {
+  const { status, log, html } = buildAs("1.1.1");
+  assert.notEqual(status, 0, "a release package ahead of its zero-merge history must fail");
+  assert.match(log, /release version does not match the merge count/);
+  assert.equal(html, null, "no page is written");
 });
 
 test("a dev-build marker the build cannot pair fails the build", { timeout: 120000 }, () => {

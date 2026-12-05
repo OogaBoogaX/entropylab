@@ -26,6 +26,17 @@ itself.
   each update replaces all three, so download them at the same time as the
   page.
 
+## Version numbers
+
+`rock` builds show `1.1.N-dev`. They are unsigned; `N` is the number of pull
+requests merged since v1.1.0, counted from git history as first-parent merge
+commits only. A signed release shows a plain `1.1.N`, and its release commit's
+`package.json` must declare exactly that version, with `N` equal to the merge
+count.
+
+A version number alone never means a build is signed. Only the release
+signatures over `SHA256SUMS.txt` prove that (step 2).
+
 ## Step 1: check the checksum
 
 The checksum is a fingerprint of the file. If one byte changed, it would be

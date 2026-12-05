@@ -28,6 +28,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolveVersion } from "../scripts/version.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -210,7 +211,7 @@ const chromiumSandboxArgs = () => {
   return [];
 };
 
-const appVersion = JSON.parse(read("package.json")).version;
+const appVersion = resolveVersion(root).version;
 const appFile = "entropylab.html";
 const appSource = join(root, appFile);
 

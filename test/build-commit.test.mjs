@@ -60,12 +60,28 @@ const withRepo = (fn) => {
   try {
     const repo = join(dir, "repo");
     for (const path of COPIED) cpSync(join(root, path), join(repo, path), { recursive: true });
+    const packagePath = join(repo, "package.json");
+    const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, version: "1.1.0" }, null, 2)}\n`);
     git(repo, "init", "-q");
     git(repo, "config", "gc.auto", "0");
     git(repo, "config", "maintenance.auto", "false");
     // node_modules is linked, not committed, so commits record the sources alone
     writeFileSync(join(repo, ".gitignore"), "node_modules\n");
     linkModules(repo);
+    // Give the throwaway repository its own zero-merge release history. Only
+    // its copied resolver receives the temporary baseline; the production
+    // resolver and its pinned baseline remain unchanged.
+    git(repo, "commit", "--allow-empty", "-q", "-m", "v1.1.0 baseline");
+    const baseline = git(repo, "rev-parse", "HEAD");
+    const versionPath = join(repo, "scripts/version.mjs");
+    const source = readFileSync(versionPath, "utf8");
+    const injected = source.replace(
+      /const BASELINE = \{ line: "1\.1", commit: "[0-9a-f]{40}" \};/,
+      `const BASELINE = { line: "1.1", commit: "${baseline}" };`,
+    );
+    assert.notEqual(injected, source, "the copied build must use the temporary repository's baseline");
+    writeFileSync(versionPath, injected);
     return fn({ dir, repo, sources: commit(repo, "sources") });
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

@@ -6,10 +6,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MiniDocument } from "./mini-dom.mjs";
+import { resolveVersion } from "../scripts/version.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -20,6 +22,52 @@ const src = read("src/js/browser-check.js");
 const ensureBuild = () => {
   if (!existsSync(join(root, "entropylab.html"))) {
     execFileSync(process.execPath, [join(root, "scripts/build.mjs")], { stdio: "inherit" });
+  }
+};
+
+// Build a known two-merge development tree without depending on the checkout's
+// history. The temporary baseline is injected only into the copied resolver.
+const buildDevelopment = () => {
+  const dir = mkdtempSync(join(tmpdir(), "entropylab-browser-development-"));
+  const tree = join(dir, "tree");
+  const out = join(dir, "out");
+  try {
+    for (const path of ["src", "scripts", "assets", "manifest.webmanifest", "package.json"]) {
+      cpSync(join(root, path), join(tree, path), { recursive: true });
+    }
+    writeFileSync(join(tree, ".gitignore"), "node_modules\n");
+    symlinkSync(join(root, "node_modules"), join(tree, "node_modules"), "junction");
+    const packagePath = join(tree, "package.json");
+    const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, version: "1.1-dev" }, null, 2)}\n`);
+    const git = (...args) => execFileSync("git", [
+      "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+      "-c", "core.autocrlf=false", ...args,
+    ], { cwd: tree, encoding: "utf8" }).trim();
+    git("init", "--quiet", "--initial-branch=main");
+    git("commit", "--allow-empty", "--quiet", "-m", "v1.1.0 baseline");
+    const baseline = git("rev-parse", "HEAD");
+    const versionPath = join(tree, "scripts/version.mjs");
+    const source = readFileSync(versionPath, "utf8");
+    const injected = source.replace(
+      /const BASELINE = \{ line: "1\.1", commit: "[0-9a-f]{40}" \};/,
+      `const BASELINE = { line: "1.1", commit: "${baseline}" };`,
+    );
+    assert.notEqual(injected, source, "the copied build must use the temporary repository's baseline");
+    writeFileSync(versionPath, injected);
+    git("add", "-A");
+    git("commit", "--quiet", "-m", "sources");
+    for (const name of ["pr-1", "pr-2"]) {
+      git("checkout", "--quiet", "-b", name);
+      git("commit", "--allow-empty", "--quiet", "-m", `${name} work`);
+      git("checkout", "--quiet", "main");
+      git("merge", "--quiet", "--no-ff", "-m", `Merge ${name}`, name);
+    }
+    const { version } = resolveVersion(tree, { line: "1.1", commit: baseline });
+    execFileSync(process.execPath, [join(tree, "scripts/build.mjs"), "--out", out], { cwd: tree, stdio: "pipe" });
+    return { compiled: readFileSync(join(out, "entropylab.html"), "utf8"), version };
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 };
 
@@ -407,7 +455,7 @@ test("the compiled application ships the inlined barrage", () => {
 });
 
 // The source token {{VERSION}} stands in for the running release here; the
-// build substitutes the package version into the compiled artifact (asserted
+// build substitutes the resolved version into the compiled artifact (asserted
 // below), so acceptance recorded under one release never silences the next.
 // Security contract: the page is entered only after both acknowledgements.
 // The first "I Understand" must not store acceptance or dismiss the gate: it
@@ -529,14 +577,21 @@ test("unavailable storage fails open: the disclaimer still shows and dismissal s
   assert.equal(calls.removed, 1, "the overlay was not removed after the fade");
 });
 
-test("the compiled disclaimer acceptance is keyed to the package version", () => {
-  ensureBuild();
-  const compiled = read("entropylab.html");
-  const { version } = JSON.parse(read("package.json"));
+test("the compiled disclaimer acceptance is keyed to the resolved version", () => {
+  const { compiled, version } = buildDevelopment();
+  assert.equal(version, "1.1.2-dev");
   assert.match(compiled, /const KEY = "entropylab-disclaimer-accepted";/);
   assert.ok(
     compiled.includes(`const VERSION = "${version}";`),
-    "the compiled gate does not embed the package version",
+    "the compiled gate does not embed the resolved version",
+  );
+  assert.ok(
+    compiled.includes('const VERSION = "1.1.2-dev";'),
+    "the compiled gate does not embed the two-merge development version",
+  );
+  assert.ok(
+    !compiled.includes('const VERSION = "1.1-dev";'),
+    "the compiled gate embeds package.json's raw version",
   );
 });
 

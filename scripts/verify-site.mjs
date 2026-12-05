@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveVersion } from "./version.mjs";
 
 const fail = (message) => {
   console.error(message);
@@ -20,8 +21,7 @@ const fail = (message) => {
 };
 
 const repoDir = dirname(dirname(fileURLToPath(import.meta.url)));
-const pkg = JSON.parse(readFileSync(join(repoDir, "package.json"), "utf8"));
-const version = pkg.version;
+const { version } = resolveVersion(repoDir);
 
 // Rock builds carry "-dev" (#1406); a release tag never does.
 if (!/^\d+(?:\.\d+)*(?:-dev)?$/.test(version)) {

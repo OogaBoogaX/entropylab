@@ -28,6 +28,7 @@ export const BUILD_INPUTS = [
   "scripts/preview-blocks.mjs",
   "scripts/preview-warning-check.mjs",
   "scripts/qr-worker-source.mjs",
+  "scripts/version.mjs",
   "entropylab-wasm",
   "psbt-wasm",
   "vanity-wasm",
