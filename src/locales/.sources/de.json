@@ -3237,5 +3237,6 @@
   "Watch-only match, no private key loaded: {keys}.": "62e76c7f117a2f47cc076b0e82fcf418e233dc01e97a36824e9a18158468a570",
   "Signatures in the file: {invalid} not valid, {unchecked} not checked, {valid} valid.": "a22008ef5fb9597f281f641bbfb28b9ac89b81caf43cd239d2f63763035b3b2c",
   "{count} more inputs are counted above but not listed.": "e2821acae9016385d91585e3be9ae8ad1ec370613a300b54cf294d1f4a5ce524",
-  "When the file's key paths do not match, these were also searched: {paths}, receive and change addresses, indexes 0 to {last}.": "2f853a56dceb56eb9e20e49a8e0aa7406ff6a8ff40c82c06c5ec56ada5ac60cf"
+  "When the file's key paths do not match, these were also searched: {paths}, receive and change addresses, indexes 0 to {last}.": "2f853a56dceb56eb9e20e49a8e0aa7406ff6a8ff40c82c06c5ec56ada5ac60cf",
+  "Account-level key match. This version cannot sign with it: {keys}.": "833b743fa04e938d4440d365be6889591c277d1502b58e06dab940ece7d43654"
 }
