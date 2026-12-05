@@ -2,6 +2,7 @@
 // signs, and nothing it computes feeds a check, a verdict or a button.
 // Pure: no DOM, no network, no randomness.
 import { hash160, sha256 } from "./hashes.js";
+import { secp256k1 } from "./secp256k1.js";
 
 export const SIGNER_REPORT_GAP = 20;
 export const SIGNER_REPORT_STEP_BUDGET = 8192;
@@ -95,12 +96,18 @@ function parseMultisig(script, allowUncompressed) {
 
 export function signerReportPolicy(input) {
   const entries = Array.isArray(input?.entries) ? input.entries : [];
-  if (entries.some((entry) => entry && (entry.type === 7 || entry.type === 8) && isBytes(entry.keydata) && entry.keydata.length === 0)) {
+  if (input?.prevoutConflict) return { kind: "unknown", reason: "prevout-conflict" };
+  if (entries.some((entry) => entry && (entry.type === 7 || entry.type === 8) && isBytes(entry.keydata) && entry.keydata.length === 0 && isBytes(entry.val) && entry.val.length > 0)) {
     return { kind: "finalized" };
   }
-  if (input?.prevoutConflict) return { kind: "unknown", reason: "prevout-conflict" };
   const prevout = input?.prevout;
   if (!prevout || !isBytes(prevout.script)) return { kind: "unknown", reason: "no-prevout" };
+  for (const entry of entries) {
+    if (!entry || entry.type !== 3 || !isBytes(entry.keydata) || entry.keydata.length !== 0) continue;
+    if (!isBytes(entry.val) || entry.val.length !== 4 || readU32LE(entry.val, 0) !== 1) {
+      return { kind: "unsupported", reason: "sighash" };
+    }
+  }
   const script = prevout.script;
   const redeem = firstUnkeyed(entries, 4);
   const witness = firstUnkeyed(entries, 5);
@@ -197,6 +204,14 @@ function sourceCacheKey(source) {
   return toHex(digest) + (source.private === true ? ":p" : ":u");
 }
 
+function uncompressedPubkey(pubkey) {
+  try {
+    return secp256k1.Point.fromBytes(pubkey).toBytes(false);
+  } catch {
+    return null;
+  }
+}
+
 function buildFallbackIndex(state, source, network) {
   const node = source.node;
   if (!node) return null;
@@ -207,6 +222,11 @@ function buildFallbackIndex(state, source, network) {
       if (!isBytes(pubkey)) return;
       map.set(toHex(pubkey), { label, pubkey });
       map.set(toHex(hash160(pubkey)), { label, pubkey });
+      const uncompressed = uncompressedPubkey(pubkey);
+      if (uncompressed) {
+        map.set(toHex(uncompressed), { label, pubkey: uncompressed });
+        map.set(toHex(hash160(uncompressed)), { label, pubkey: uncompressed });
+      }
     } catch {}
   };
   const branches = [0, 1];
@@ -283,11 +303,13 @@ export function psbtSignerReport({ inputs, sources, network, verify = () => null
   });
   const singleKeySources = uniqueSources.filter((source) => Array.isArray(source.pubkeys));
 
+  let fallbackSearched = false;
   const fallbackCache = new Map();
   const getFallbackIndex = (source) => {
     const key = sourceCacheKey(source);
     if (!key) return null;
     if (fallbackCache.has(key)) return fallbackCache.get(key);
+    fallbackSearched = true;
     const index = buildFallbackIndex(state, source, network);
     fallbackCache.set(key, index);
     return index;
@@ -352,7 +374,8 @@ export function psbtSignerReport({ inputs, sources, network, verify = () => null
           if (!chain) continue;
           try {
             const derived = chain.node.publicKey;
-            if (derived && eq(derived, entry.keydata)) record(slot, source, null);
+            const uncompressed = derived && entry.keydata.length === 65 ? uncompressedPubkey(derived) : null;
+            if (derived && (eq(derived, entry.keydata) || eq(uncompressed, entry.keydata))) record(slot, source, null);
           } finally {
             for (const child of chain.owned) try { child.wipePrivateData(); } catch {}
           }
@@ -385,7 +408,7 @@ export function psbtSignerReport({ inputs, sources, network, verify = () => null
         const indexMap = getFallbackIndex(source);
         if (!indexMap) continue;
         const hit = policy.kind === "multi" ? indexMap.get(toHex(slot.key)) : indexMap.get(toHex(policy.hash));
-        if (hit) {
+        if (hit && (!policy.compressedOnly || hit.pubkey.length === 33)) {
           record(slot, source, hit.label);
           if (policy.kind === "single" && !slot.key) slot.key = hit.pubkey;
         }
@@ -474,7 +497,7 @@ export function psbtSignerReport({ inputs, sources, network, verify = () => null
   return {
     inputs: rows,
     summary,
-    searched: { paths: searchedRoots ? signerReportFallbackPaths(network).map((entry) => entry.label) : [], gap: SIGNER_REPORT_GAP },
+    searched: { paths: searchedRoots && fallbackSearched ? signerReportFallbackPaths(network).map((entry) => entry.label) : [], gap: SIGNER_REPORT_GAP },
     exhausted: state.exhausted,
   };
 }

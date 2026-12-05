@@ -145,7 +145,68 @@ test("policy errors are refused, never guessed", () => {
   assert.deepEqual(signerReportPolicy({ entries: [], prevout: { script: bytes(0x6a, 0x01, 0x00), amount: 1n } }), { kind: "unsupported", reason: "script-type" });
   assert.deepEqual(signerReportPolicy({ entries: [], prevout: null, prevoutConflict: false }), { kind: "unknown", reason: "no-prevout" });
   assert.deepEqual(signerReportPolicy({ entries: [], prevout: null, prevoutConflict: true }), { kind: "unknown", reason: "prevout-conflict" });
-  assert.deepEqual(signerReportPolicy({ entries: [entry(8)], prevout: p2wshPrevout, prevoutConflict: false }), { kind: "finalized" });
+  assert.deepEqual(signerReportPolicy({ entries: [entry(8, new Uint8Array(), bytes(0x00))], prevout: p2wshPrevout, prevoutConflict: false }), { kind: "finalized" });
+});
+
+test("only an undeclared sighash or SIGHASH_ALL can be ready", () => {
+  const node = rootA.derive("m/84'/0'/0'/0/0");
+  const pubkey = node.publicKey;
+  node.wipePrivateData();
+  const declaredKey = declared(pubkey, rootA.fingerprint, [84 + HARD, HARD, HARD, 0, 0]);
+  const prevout = { script: p2wpkh(pubkey), amount: 1000n };
+  const sighash = (value) => entry(3, new Uint8Array(), bytes(...value));
+  const makeReport = (entries) => psbtSignerReport({ inputs: [{ entries, prevout, prevoutConflict: false }], sources: [source("a", rootA)], network: "mainnet" });
+  for (const value of [[4, 0, 0, 0], [2, 0, 0, 0], [3, 0, 0, 0], [0x81, 0, 0, 0], [1, 0, 0]]) {
+    const row = makeReport([declaredKey, sighash(value)]).inputs[0];
+    assert.equal(row.state, "unsupported", value.join(","));
+    assert.equal(row.reason, "sighash", value.join(","));
+  }
+  assert.equal(makeReport([declaredKey, sighash([1, 0, 0, 0])]).inputs[0].state, "ready");
+  assert.equal(makeReport([declaredKey]).inputs[0].state, "ready");
+  const multi = psbtSignerReport({
+    inputs: [multiInput([declared(pkA, rootA.fingerprint, COSIGNER_PATH), declared(pkB, rootB.fingerprint, COSIGNER_PATH), sighash([2, 0, 0, 0])])],
+    sources: [source("a", rootA), source("b", rootB)],
+    network: "mainnet",
+  });
+  assert.equal(multi.inputs[0].state, "unsupported");
+  assert.equal(multi.inputs[0].reason, "sighash");
+});
+
+test("final entries require a value and never hide a prevout conflict", () => {
+  const pubkey = pkA;
+  const signature = bytes(0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x01);
+  const finalWitness = concat(bytes(0x02, signature.length), signature, bytes(pubkey.length), pubkey);
+  const prevout = { script: p2wpkh(pubkey), amount: 1000n };
+  const finalized = { entries: [entry(8, new Uint8Array(), finalWitness)], prevout, prevoutConflict: false };
+  assert.deepEqual(signerReportPolicy(finalized), { kind: "finalized" });
+  const conflict = psbtSignerReport({ inputs: [{ ...finalized, prevoutConflict: true }], sources: [], network: "mainnet" });
+  assert.equal(conflict.inputs[0].state, "unknown");
+  assert.equal(conflict.inputs[0].reason, "prevout-conflict");
+  assert.equal(conflict.summary.done, 0);
+  const empty = signerReportPolicy({ entries: [entry(8)], prevout, prevoutConflict: false });
+  assert.equal(empty.kind, "single");
+});
+
+test("HD public points also match their uncompressed legacy encoding", () => {
+  const node = rootA.derive("m/44'/0'/0'/0/0");
+  const uncompressed = secp256k1.Point.fromBytes(node.publicKey).toBytes(false);
+  node.wipePrivateData();
+  const path = [44 + HARD, HARD, HARD, 0, 0];
+  const prevout = { script: p2pkh(uncompressed), amount: 1000n };
+  const declaredReport = psbtSignerReport({
+    inputs: [{ entries: [declared(uncompressed, rootA.fingerprint, path)], prevout, prevoutConflict: false }],
+    sources: [source("a", rootA)],
+    network: "mainnet",
+  });
+  assert.equal(declaredReport.inputs[0].state, "ready");
+  const fallbackReport = psbtSignerReport({ inputs: [{ entries: [], prevout, prevoutConflict: false }], sources: [source("a", rootA)], network: "mainnet" });
+  assert.equal(fallbackReport.inputs[0].state, "ready");
+  assert.equal(fallbackReport.inputs[0].signers[0].path, "m/44h/0h/0h/0/0");
+  const witnessPrevout = { script: p2wpkh(uncompressed), amount: 1000n };
+  for (const entries of [[declared(uncompressed, rootA.fingerprint, path)], []]) {
+    const witnessReport = psbtSignerReport({ inputs: [{ entries, prevout: witnessPrevout, prevoutConflict: false }], sources: [source("a", rootA)], network: "mainnet" });
+    assert.equal(witnessReport.inputs[0].state, "short");
+  }
 });
 
 test("a bare P2SH redeem script over 520 bytes can never be spent", () => {
@@ -304,7 +365,7 @@ test("the derivation budget bounds the report and says so", () => {
 });
 
 test("the summary counts every input and adds up to the total", () => {
-  const finalized = { entries: [entry(8)], prevout: null, prevoutConflict: false };
+  const finalized = { entries: [entry(8, new Uint8Array(), bytes(0x00))], prevout: null, prevoutConflict: false };
   const taproot = { entries: [], prevout: { script: concat(bytes(0x51, 0x20), new Uint8Array(32)), amount: 1n }, prevoutConflict: false };
   const keys = Array.from({ length: 16 }, (_, i) => {
     const key = new Uint8Array(32);
@@ -382,7 +443,7 @@ test("a budget that runs out part-way through wipes every derived node", () => {
   }
 });
 
-test("the searched paths are listed only when a private root was scanned", () => {
+test("the searched paths are listed only after a fallback scan actually ran", () => {
   const unrelatedKey = new Uint8Array(32).fill(42);
   const unrelated = secp256k1.getPublicKey(unrelatedKey, true);
   unrelatedKey.fill(0);
@@ -393,6 +454,22 @@ test("the searched paths are listed only when a private root was scanned", () =>
   const privateReport = psbtSignerReport({ inputs: [input], sources: [source("a", rootA)], network: "mainnet" });
   assert.deepEqual(privateReport.searched.paths, signerReportFallbackPaths("mainnet").map((entry) => entry.label));
   assert.equal(privateReport.searched.paths.length, 7);
+  const taproot = psbtSignerReport({
+    inputs: [{ entries: [], prevout: { script: concat(bytes(0x51, 0x20), new Uint8Array(32)), amount: 1n }, prevoutConflict: false }],
+    sources: [source("a", rootA)],
+    network: "mainnet",
+  });
+  assert.deepEqual(taproot.searched.paths, []);
+  const matched = rootA.derive("m/84'/0'/0'/0/0");
+  const pubkey = matched.publicKey;
+  matched.wipePrivateData();
+  const declaredOnly = psbtSignerReport({
+    inputs: [{ entries: [declared(pubkey, rootA.fingerprint, [84 + HARD, HARD, HARD, 0, 0])], prevout: { script: p2wpkh(pubkey), amount: 1000n }, prevoutConflict: false }],
+    sources: [source("a", rootA)],
+    network: "mainnet",
+  });
+  assert.equal(declaredOnly.inputs[0].state, "ready");
+  assert.deepEqual(declaredOnly.searched.paths, []);
   const account = rootA.derive("m/84'/0'/0'");
   const accountReport = psbtSignerReport({ inputs: [input], sources: [{ id: "acc", label: "account", private: true, account: true, node: account }], network: "mainnet" });
   assert.deepEqual(accountReport.searched.paths, []);

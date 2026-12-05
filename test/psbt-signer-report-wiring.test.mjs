@@ -118,7 +118,7 @@ test("the signer report carries no DRAFT markers", () => {
   }
 });
 
-test("the signer report's reason text and safety wording", async () => {
+test("the signer report's reason text", async () => {
   const app = await loadAppFunctions(["hodlSignerReportReasonText"], { stubs: { hodlTText: (text) => text } });
   for (const reason of ["no-prevout", "prevout-conflict", "no-script", "script-mismatch", "unchecked-signatures", "budget", "redeem-too-large"]) {
     const text = app.hodlSignerReportReasonText(reason);
@@ -126,7 +126,24 @@ test("the signer report's reason text and safety wording", async () => {
     assert.ok(text.length > 0, reason);
   }
   assert.equal(app.hodlSignerReportReasonText("unknown-code"), "");
-  assert.ok(bodyOf("hodlSignerReportHtml").includes("Can never be spent"));
+});
+
+test("the unspendable row carries its state as a data hook", async () => {
+  const app = await loadAppFunctions(["hodlSignerReportHtml"], {
+    stubs: {
+      hodlT: (text) => text,
+      hodlSignerReportReasonText: () => "",
+    },
+  });
+  const html = app.hodlSignerReportHtml({
+    inputs: [{
+      index: 0, state: "unspendable", reason: "redeem-too-large", script: null, m: 0, n: 0, all: false,
+      signed: 0, invalid: 0, unchecked: 0, canAdd: 0, watchOnly: 0, signers: [], watchers: [], accounts: [], accountMatch: 0,
+    }],
+    summary: { total: 1, ready: 0, done: 0, short: 0, unknown: 0, never: 1 },
+    searched: { paths: [], gap: 20 },
+  });
+  assert.match(html, /data-signer-report-state=["']unspendable["']/);
 });
 
 test("the searched-paths line appears only when paths were searched", async () => {
