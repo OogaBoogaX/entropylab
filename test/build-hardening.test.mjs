@@ -180,6 +180,25 @@ test("a symbolic link among the build inputs fails the build", { timeout: 300000
   }
 });
 
+test("--clean removes generated files from a development snapshot without git metadata", { timeout: 120000 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "entropylab-clean-snapshot-"));
+  try {
+    for (const path of COPIED) cpSync(join(root, path), join(dir, path), { recursive: true });
+    symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "junction");
+    const packagePath = join(dir, "package.json");
+    const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, version: "1.1-dev" }, null, 2)}\n`);
+    const generated = ["entropylab.html", "service-worker.js", "entropylab-1.1.0.html"];
+    for (const name of generated) writeFileSync(join(dir, name), "generated");
+
+    const result = spawnSync(process.execPath, [join(dir, "scripts/build.mjs"), "--clean"], { cwd: dir, encoding: "utf8" });
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+    for (const name of generated) assert.equal(existsSync(join(dir, name)), false, `${name} was not removed`);
+  } finally {
+    remove(dir);
+  }
+});
+
 // --clean builds nothing, so a link among the inputs does not stop it
 // removing the generated files (#1477 r5 gate, DeepSeek).
 test("a clean still removes the generated files from a tree with a linked input", { timeout: 300000 }, () => {
@@ -209,6 +228,7 @@ const siteFixture = () => {
   mkdirSync(join(dir, "scripts"));
   cpSync(join(root, "scripts/verify-site.mjs"), join(dir, "scripts/verify-site.mjs"));
   cpSync(join(root, "scripts/version.mjs"), join(dir, "scripts/version.mjs"));
+  cpSync(join(root, "scripts/build-commit.mjs"), join(dir, "scripts/build-commit.mjs"));
   writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "1.1.0" }));
   writeFileSync(join(dir, "entropylab.html"), '<script src="service-worker.js?v=0123456789abcdef"></script>');
   writeFileSync(join(dir, "service-worker.js"), 'const VERSION = "0123456789abcdef";');

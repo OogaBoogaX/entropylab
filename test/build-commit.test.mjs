@@ -17,7 +17,8 @@ import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { BUILD_INPUTS } from "../scripts/build-commit.mjs";
+import { BUILD_INPUTS, buildCommit } from "../scripts/build-commit.mjs";
+import { resolveVersion } from "../scripts/version.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const COPIED = [
@@ -38,6 +39,16 @@ const commit = (repo, message) => {
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", message);
   return git(repo, "rev-parse", "HEAD");
+};
+
+const merge = (repo, name, change) => {
+  const main = git(repo, "branch", "--show-current");
+  git(repo, "checkout", "--quiet", "-b", name);
+  change();
+  const side = commit(repo, `${name} work`);
+  git(repo, "checkout", "--quiet", main);
+  git(repo, "merge", "--quiet", "--no-ff", "-m", `Merge ${name}`, name);
+  return { side, head: git(repo, "rev-parse", "HEAD") };
 };
 
 const build = (repo, out, ...flags) => spawnSync(process.execPath, [join(repo, "scripts/build.mjs"), "--out", out, ...flags], { cwd: repo, encoding: "utf8" });
@@ -82,7 +93,7 @@ const withRepo = (fn) => {
     );
     assert.notEqual(injected, source, "the copied build must use the temporary repository's baseline");
     writeFileSync(versionPath, injected);
-    return fn({ dir, repo, sources: commit(repo, "sources") });
+    return fn({ dir, repo, sources: commit(repo, "sources"), baseline });
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
@@ -156,6 +167,53 @@ test("an untracked file under a build input stamps unknown too", { timeout: 1200
   withRepo(({ dir, repo, sources }) => {
     writeFileSync(join(repo, "src/css/styles.css.bak"), "/* editor backup */\n");
     assert.equal(buildStamp(repo, join(dir, "out-untracked")).stamp, "unknown", "untracked input files are not any commit either");
+  });
+});
+
+test("an input merge advances version and footer, then a docs-only merge leaves both unchanged", { timeout: 300000 }, () => {
+  withRepo(({ dir, repo, baseline }) => {
+    const version = () => resolveVersion(repo, { line: "1.1", commit: baseline }).version;
+    const packagePath = join(repo, "package.json");
+    const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, version: "1.1-dev" }, null, 2)}\n`);
+    const development = commit(repo, "development declaration");
+
+    const before = buildStamp(repo, join(dir, "out-development"));
+    assert.equal(before.stamp, development);
+    assert.equal(version(), "1.1.0-dev");
+
+    const input = merge(repo, "pr-input", () => {
+      appendFileSync(join(repo, "src/css/styles.css"), "\n/* merged build input */\n");
+    });
+    assert.notEqual(input.head, input.side, "fixture: the input change lands through a merge");
+    const advanced = buildStamp(repo, join(dir, "out-input"));
+    assert.equal(advanced.stamp, input.head, "the mainline merge, not its side-branch tip, is stamped");
+    assert.equal(version(), "1.1.1-dev");
+    assert.notEqual(advanced.html, before.html, "an input-changing merge advances the artifact");
+
+    const docs = merge(repo, "pr-docs", () => {
+      writeFileSync(join(repo, "NOTES.md"), "docs only\n");
+    });
+    assert.notEqual(docs.head, input.head, "fixture: the docs-only merge advances HEAD");
+    const after = buildStamp(repo, join(dir, "out-docs"));
+    assert.equal(after.stamp, input.head, "the docs-only merge does not move the footer");
+    assert.equal(version(), "1.1.1-dev", "the docs-only merge does not move the version");
+    assert.equal(after.html, advanced.html, "the docs-only merge leaves the artifact byte-identical");
+
+    git(repo, "checkout", "--quiet", "--detach", input.head);
+    const rebuilt = buildStamp(repo, join(dir, "out-footer"));
+    assert.equal(rebuilt.stamp, input.head);
+    assert.equal(rebuilt.html, after.html, "rebuilding the footer commit reproduces the development page");
+  });
+});
+
+test("a build input reachable only through a merged side branch stamps the merge commit", () => {
+  withRepo(({ repo }) => {
+    const merged = merge(repo, "pr-side-input", () => {
+      appendFileSync(join(repo, "src/css/styles.css"), "\n/* side-branch build input */\n");
+    });
+    assert.notEqual(merged.head, merged.side, "fixture: the side branch has a distinct merge commit");
+    assert.equal(buildCommit(repo), merged.head);
   });
 });
 

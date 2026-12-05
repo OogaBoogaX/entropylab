@@ -63,6 +63,19 @@ if (!process.argv.includes("--clean")) {
 }
 
 const read = (path) => readFileSync(join(SRC, path), "utf8");
+const appFile = "entropylab.html";
+const workerFile = "service-worker.js";
+const generated = () =>
+  [appFile, workerFile, ...readdirSync(root).filter((name) =>
+    /^entropylab-\d+(?:\.\d+)*\.html$/.test(name)
+  )];
+
+if (process.argv.includes("--clean")) {
+  for (const name of generated()) rmSync(join(root, name), { force: true });
+  console.log("Removed generated files (entropylab.html, service-worker.js, entropylab-*.html)");
+  process.exit(0);
+}
+
 // Rock declares only the release line; its patch comes from first-parent PR
 // merges since the pinned baseline. Releases must declare that exact patch.
 const { version } = resolveVersion(root);
@@ -78,19 +91,6 @@ if (!/^\d+(?:\.\d+)*(?:-dev)?$/.test(version)) {
 const commit = buildCommit(root);
 if (!/^(?:[0-9a-f]{40}|unknown)$/.test(commit)) {
   throw new Error(`Unexpected git commit id: ${commit}`);
-}
-
-const appFile = "entropylab.html";
-const workerFile = "service-worker.js";
-const generated = () =>
-  [appFile, workerFile, ...readdirSync(root).filter((name) =>
-    /^entropylab-\d+(?:\.\d+)*\.html$/.test(name)
-  )];
-
-if (process.argv.includes("--clean")) {
-  for (const name of generated()) rmSync(join(root, name), { force: true });
-  console.log("Removed generated files (entropylab.html, service-worker.js, entropylab-*.html)");
-  process.exit(0);
 }
 
 // Both templates that reach the artifact take the same preview-block pass.

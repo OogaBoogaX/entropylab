@@ -59,7 +59,9 @@ const buildDevelopment = () => {
     git("commit", "--quiet", "-m", "sources");
     for (const name of ["pr-1", "pr-2"]) {
       git("checkout", "--quiet", "-b", name);
-      git("commit", "--allow-empty", "--quiet", "-m", `${name} work`);
+      writeFileSync(join(tree, "src", `${name}.txt`), `${name}\n`);
+      git("add", "-A");
+      git("commit", "--quiet", "-m", `${name} work`);
       git("checkout", "--quiet", "main");
       git("merge", "--quiet", "--no-ff", "-m", `Merge ${name}`, name);
     }

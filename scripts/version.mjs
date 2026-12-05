@@ -4,6 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { BUILD_INPUTS, GENERATED_WASM } from "./build-commit.mjs";
 
 const BASELINE = { line: "1.1", commit: "eb866ff9e1e0a4b280bb2deada679817c11d0894" };
 const VERSION = /^\d+(?:\.\d+)*(?:-dev)?$/;
@@ -75,11 +76,25 @@ export function resolveVersion(root, baseline = BASELINE) {
     throw new Error(`Version baseline ${baseline.commit} is not on HEAD's first-parent chain`);
   }
 
+  // C is the newest first-parent commit that changed a build input. Counting
+  // beyond it would let a docs-only merge change the version while the footer
+  // still names C. A release commit changes package.json, so it is C itself.
+  // Synthetic dirty trees with no committed build input have no merges to
+  // count; their provenance still makes buildCommit stamp "unknown".
+  const inputCommit = git(
+    "log",
+    "--first-parent",
+    "-1",
+    "--format=%H",
+    "--",
+    ...BUILD_INPUTS,
+    ...GENERATED_WASM.map((path) => `:(exclude)${path}`),
+  ) || baseline.commit;
   const mergeList = git(
     "rev-list",
     "--first-parent",
     "--min-parents=2",
-    `${baseline.commit}..HEAD`,
+    `${baseline.commit}..${inputCommit}`,
   );
   const patch = mergeList ? mergeList.split(/\r?\n/).filter(Boolean).length : 0;
   const { line } = baseline;

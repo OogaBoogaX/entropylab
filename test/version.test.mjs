@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -45,8 +45,14 @@ const repository = (t) => {
 // A PR merge on main. The side branch's own commit is single-parent and must
 // not count; --no-ff gives the mainline commit two parents even when main has
 // not diverged.
-const merge = (root, name) => {
+const merge = (root, name, { input = true } = {}) => {
   git(root, "checkout", "--quiet", "-b", name);
+  if (input) {
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src", `${name}.txt`), `${name}\n`);
+  } else {
+    writeFileSync(join(root, `${name}.md`), `# ${name}\n`);
+  }
   commit(root, `${name} work`);
   git(root, "checkout", "--quiet", "main");
   git(root, "merge", "--quiet", "--no-ff", "-m", `Merge ${name}`, name);
@@ -82,6 +88,8 @@ test("three merges count and two direct mainline commits do not", (t) => {
 test("a merge reachable only through a side branch is not first-parent and does not count", (t) => {
   const { root, baseline } = repository(t);
   git(root, "checkout", "--quiet", "-b", "side");
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src/side.txt"), "side\n");
   commit(root, "side work");
   git(root, "checkout", "--quiet", "-b", "nested");
   commit(root, "nested work");
@@ -96,6 +104,25 @@ test("a merge reachable only through a side branch is not first-parent and does 
   const resolved = resolveVersion(root, baseline);
   assert.equal(resolved.version, "1.1.1-dev");
   assert.equal(resolved.patch, 1);
+});
+
+test("an input merge advances the version, but a later docs-only merge leaves it at the footer commit", (t) => {
+  const { root, baseline } = repository(t);
+  assert.equal(resolveVersion(root, baseline).version, "1.1.0-dev");
+
+  const input = merge(root, "pr-input");
+  assert.equal(resolveVersion(root, baseline).version, "1.1.1-dev");
+
+  const docs = merge(root, "pr-docs", { input: false });
+  assert.notEqual(docs, input, "fixture: the docs-only merge advances HEAD");
+  const resolved = resolveVersion(root, baseline);
+  assert.equal(resolved.version, "1.1.1-dev");
+  assert.equal(resolved.patch, 1);
+
+  // The footer remains on the input-changing merge. Resolving from that
+  // revision must reproduce the same development version.
+  git(root, "checkout", "--quiet", "--detach", input);
+  assert.equal(resolveVersion(root, baseline).version, "1.1.1-dev");
 });
 
 test("a shallow clone is refused before its truncated history can be trusted", (t) => {

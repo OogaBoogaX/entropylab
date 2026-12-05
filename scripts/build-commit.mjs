@@ -1,5 +1,5 @@
-// The commit the footer stamps: the most recent commit that changed a build
-// input, not HEAD. A commit that touches none of them (docs, the changelog,
+// The commit the footer stamps: the most recent commit on HEAD's first-parent
+// chain that changed a build input, not HEAD. A commit that touches none of them (docs, the changelog,
 // release signatures) then leaves entropylab.html byte-identical, so the sums
 // signed for a release stay valid once they land on rock instead of being
 // invalidated by the very commit that adds the signatures.
@@ -77,7 +77,7 @@ export function buildCommit(root) {
   }
   if (dirty) return "unknown";
   try {
-    return git("log", "-1", "--format=%H", "--", ...BUILD_INPUTS, ...GENERATED_WASM.map((path) => `:(exclude)${path}`)) || "unknown";
+    return git("log", "--first-parent", "-1", "--format=%H", "--", ...BUILD_INPUTS, ...GENERATED_WASM.map((path) => `:(exclude)${path}`)) || "unknown";
   } catch {
     return "unknown";
   }
