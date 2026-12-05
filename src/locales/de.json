@@ -3237,5 +3237,6 @@
   "Watch-only match, no private key loaded: {keys}.": "Nur-Anzeige-Übereinstimmung, kein privater Schlüssel geladen: {keys}.",
   "Signatures in the file: {invalid} not valid, {unchecked} not checked, {valid} valid.": "Signaturen in der Datei: {invalid} ungültig, {unchecked} nicht geprüft, {valid} gültig.",
   "{count} more inputs are counted above but not listed.": "{count} weitere Eingaben werden oben gezählt, sind aber nicht aufgeführt.",
-  "When the file's key paths do not match, these were also searched: {paths}, receive and change addresses, indexes 0 to {last}.": "Wenn die Schlüsselpfade der Datei nicht übereinstimmen, wurden auch diese durchsucht: {paths}, Empfangs- und Wechseladressen, Indizes 0 bis {last}."
+  "When the file's key paths do not match, these were also searched: {paths}, receive and change addresses, indexes 0 to {last}.": "Wenn die Schlüsselpfade der Datei nicht übereinstimmen, wurden auch diese durchsucht: {paths}, Empfangs- und Wechseladressen, Indizes 0 bis {last}.",
+  "Account-level key match. This version cannot sign with it: {keys}.": "Kontenebene Schlüsselübereinstimmung. Diese Version kann damit nicht signieren: {keys}."
 }
