@@ -538,7 +538,7 @@ export function psbtSignerReport({ inputs, sources, network, verify = () => null
   return {
     inputs: rows,
     summary,
-    searched: { paths: searchedRoots && fallbackSearched ? [...signerReportFallbackPaths(network).map((entry) => entry.label), ...(bip45Searched ? [BIP45_FALLBACK.label] : [])] : [], gap: SIGNER_REPORT_GAP },
+    searched: { paths: searchedRoots && fallbackSearched && !state.exhausted ? [...signerReportFallbackPaths(network).map((entry) => entry.label), ...(bip45Searched ? [BIP45_FALLBACK.label] : [])] : [], gap: SIGNER_REPORT_GAP },
     exhausted: state.exhausted,
   };
 }

@@ -471,6 +471,7 @@ test("the derivation budget bounds the report and says so", () => {
   assert.equal(report.inputs[0].state, "unknown");
   assert.equal(report.inputs[0].reason, "budget");
   assert.equal(report.exhausted, true);
+  assert.deepEqual(report.searched.paths, []);
 });
 
 test("the summary counts every input and adds up to the total", () => {
