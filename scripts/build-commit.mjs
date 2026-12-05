@@ -65,6 +65,8 @@ export function buildCommit(root, { mode = "development" } = {}) {
     execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   // lstat also sees a dangling symlink, which existsSync would miss.
   const ownGit = lstatSync(join(root, ".git"), { throwIfNoEntry: false }) !== undefined;
+  // An explicit GIT_DIR is how reproduce lends metadata to a staged tree.
+  if (!ownGit && process.env.GIT_DIR === undefined) return "unknown";
   let shallow;
   try {
     shallow = git("rev-parse", "--is-shallow-repository");

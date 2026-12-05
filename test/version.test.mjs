@@ -212,6 +212,27 @@ test("a release version ahead of the merge count is refused", (t) => {
   );
 });
 
+test("a clean release commit that does not descend from the baseline is refused even at a mainline merge", (t) => {
+  const { root } = repository(t);
+  git(root, "checkout", "--quiet", "-b", "release");
+  git(root, "checkout", "--quiet", "main");
+  writeFileSync(join(root, "baseline.txt"), "later baseline\n");
+  const laterBaseline = commit(root, "later baseline");
+
+  // HEAD's mainline has the later baseline, but the independent release
+  // branch does not descend from it. HEAD ancestry must not authenticate it.
+  git(root, "checkout", "--quiet", "release");
+  writePackage(root, "1.1.3");
+  commit(root, "release declaration");
+  git(root, "checkout", "--quiet", "main");
+  git(root, "merge", "--quiet", "--no-ff", "-m", "Merge release", "release");
+
+  assert.throws(
+    () => resolveVersion(root, { line: "1.1", commit: laterBaseline }),
+    /the release commit does not descend from the version baseline/,
+  );
+});
+
 test("a snapshot accepts a plain release but cannot derive a development version", (t) => {
   const root = temporary(t);
   writePackage(root, "1.1.3");

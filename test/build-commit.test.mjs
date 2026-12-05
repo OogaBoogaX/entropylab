@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { BUILD_INPUTS, buildCommit } from "../scripts/build-commit.mjs";
 import { resolveVersion } from "../scripts/version.mjs";
@@ -256,6 +256,84 @@ test("a snapshot nested in another repository does not inherit its build commit"
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test("a snapshot builds without a git executable, but a .git entry keeps git required", { timeout: 120000 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "entropylab-no-git-"));
+  try {
+    const snapshot = join(dir, "snapshot");
+    mkdirSync(snapshot, { recursive: true });
+    for (const path of COPIED) cpSync(join(root, path), join(snapshot, path), { recursive: true });
+    linkModules(snapshot);
+    const packagePath = join(snapshot, "package.json");
+    const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, version: "1.1.3" }, null, 2)}\n`);
+
+    const emptyPath = join(dir, "empty-path");
+    mkdirSync(emptyPath);
+    const env = { ...process.env, PATH: [emptyPath, dirname(process.execPath)].join(delimiter) };
+    delete env.GIT_DIR;
+    delete env.GIT_WORK_TREE;
+    const run = (out) => spawnSync(process.execPath, [join(snapshot, "scripts/build.mjs"), "--out", out], {
+      cwd: snapshot, encoding: "utf8", env,
+    });
+
+    const out = join(dir, "out-snapshot");
+    const built = run(out);
+    assert.equal(built.status, 0, built.stderr);
+    assert.match(built.stdout, /Built EntropyLab v1\.1\.3/);
+    assert.equal(stampOf(readFileSync(join(out, "entropylab.html"), "utf8")), "unknown");
+
+    mkdirSync(join(snapshot, ".git"));
+    const withGitEntry = run(join(dir, "out-git-required"));
+    assert.notEqual(withGitEntry.status, 0, "a present .git entry must not take the snapshot path when git is missing");
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("a clean release builds at its commit and at its merge with the baseline off its first-parent chain", { timeout: 300000 }, () => {
+  withRepo(({ dir, repo, baseline }) => {
+    const main = git(repo, "branch", "--show-current");
+    git(repo, "checkout", "--quiet", "-b", "release-1.1.3");
+    git(repo, "checkout", "--quiet", main);
+
+    writeFileSync(join(repo, "BASELINE.md"), "later baseline\n");
+    const laterBaseline = commit(repo, "later version baseline");
+    const versionPath = join(repo, "scripts/version.mjs");
+    const source = readFileSync(versionPath, "utf8");
+    const injected = source.replace(
+      `const BASELINE = { line: "1.1", commit: "${baseline}" };`,
+      `const BASELINE = { line: "1.1", commit: "${laterBaseline}" };`,
+    );
+    assert.notEqual(injected, source, "fixture: the copied build moves to the later baseline");
+    writeFileSync(versionPath, injected);
+    commit(repo, "use the later baseline");
+
+    // The release receives the baseline through the second parent of this
+    // merge, so it descends from the baseline without having it first-parent.
+    git(repo, "checkout", "--quiet", "release-1.1.3");
+    git(repo, "merge", "--quiet", "--no-ff", "-m", "Bring in the later baseline", main);
+    const packagePath = join(repo, "package.json");
+    const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, version: "1.1.3" }, null, 2)}\n`);
+    const release = commit(repo, "release 1.1.3");
+    const firstParent = git(repo, "rev-list", "--first-parent", release).split(/\r?\n/);
+    assert.ok(!firstParent.includes(laterBaseline), "fixture: the release's own first-parent chain lacks the baseline");
+    git(repo, "merge-base", "--is-ancestor", laterBaseline, release);
+
+    const expected = { version: "1.1.3", line: "1.1", patch: 3, dev: false, commit: release };
+    const atRelease = buildStamp(repo, join(dir, "out-release-commit"));
+    assert.equal(atRelease.stamp, release);
+    assert.deepEqual(resolveVersion(repo, { line: "1.1", commit: laterBaseline }), expected);
+
+    git(repo, "checkout", "--quiet", main);
+    git(repo, "merge", "--quiet", "--no-ff", "-m", "Merge release-1.1.3", "release-1.1.3");
+    const atMerge = buildStamp(repo, join(dir, "out-release-merge"));
+    assert.equal(atMerge.stamp, release);
+    assert.deepEqual(resolveVersion(repo, { line: "1.1", commit: laterBaseline }), expected);
+    assert.equal(atMerge.html, atRelease.html);
+  });
 });
 
 // The hand-kept list drifts: an import added to the build and not to

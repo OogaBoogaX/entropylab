@@ -39,6 +39,11 @@ const openRepository = (root, baseline) => {
     maxBuffer: 64 * 1024 * 1024,
   }).trim();
   const ownGit = lstatSync(join(root, ".git"), { throwIfNoEntry: false }) !== undefined;
+  // With neither its own metadata nor explicit staged metadata, a snapshot
+  // must not require a git executable or discover a parent checkout.
+  if (!ownGit && process.env.GIT_DIR === undefined) {
+    return { snapshot: true, declared };
+  }
 
   let workTree;
   try {
@@ -63,13 +68,16 @@ const openRepository = (root, baseline) => {
   if (shallow !== "false") throw new Error(`Unexpected shallow-repository answer: ${shallow}`);
 
   const head = git("rev-parse", "--verify", "HEAD");
+  return { snapshot: false, declared, git, head };
+};
+
+const requireHeadBaseline = (git, baseline) => {
   const firstParent = git("rev-list", "--first-parent", "HEAD")
     .split(/\r?\n/)
     .filter(Boolean);
   if (!firstParent.includes(baseline.commit)) {
     throw new Error(`Version baseline ${baseline.commit} is not on HEAD's first-parent chain`);
   }
-  return { snapshot: false, declared, git, head };
 };
 
 // The optional baseline lets tests construct independent repositories without
@@ -107,8 +115,18 @@ export function resolveVersion(root, baseline = BASELINE) {
     if (release.line !== line) throw new Error(`package.json must declare the ${line} release line`);
     const revision = git("log", "-1", "--format=%H", "--", "package.json");
     if (!revision) throw new Error("Cannot resolve the release commit from package.json");
+    try {
+      git("merge-base", "--is-ancestor", baseline.commit, revision);
+    } catch (error) {
+      if (error?.status === 1) {
+        throw new Error("the release commit does not descend from the version baseline");
+      }
+      throw error;
+    }
     return { version: declared, line, patch: release.patch, dev: false, commit: revision };
   }
+
+  requireHeadBaseline(git, baseline);
 
   // C is the newest first-parent commit that changed a build input. Counting
   // beyond it would let a docs-only merge change the version while the footer
@@ -153,6 +171,7 @@ export function releaseVersionExpectation(root, baseline = BASELINE) {
   const context = openRepository(root, baseline);
   if (context.snapshot) throw new Error("The release version check requires git metadata");
   const { declared, git } = context;
+  requireHeadBaseline(git, baseline);
   if (declared.endsWith("-dev")) throw new Error("The release version check requires a release declaration");
   const release = releaseParts(declared);
   if (!release || release.line !== baseline.line) {
