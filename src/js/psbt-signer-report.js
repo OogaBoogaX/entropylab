@@ -51,9 +51,10 @@ export function signerReportFallbackPaths(network) {
     { label: `m/48h/${coin}h/0h/1h`, path: [h(48), h(coin), h(0), h(1)] },
     { label: `m/48h/${coin}h/0h/2h`, path: [h(48), h(coin), h(0), h(2)] },
     { label: `m/87h/${coin}h/0h`, path: [h(87), h(coin), h(0)] },
-    { label: `m/45h`, path: [h(45)] },
   ];
 }
+
+const BIP45_FALLBACK = { label: "m/45h/0-14", path: [45 + HARDENED], cosigners: 15 };
 
 function parseMultisig(script, allowUncompressed) {
   if (!isBytes(script) || script.length < 4) return null;
@@ -103,7 +104,11 @@ export function signerReportPolicy(input) {
   const prevout = input?.prevout;
   if (!prevout || !isBytes(prevout.script)) return { kind: "unknown", reason: "no-prevout" };
   for (const entry of entries) {
-    if (!entry || entry.type !== 3 || !isBytes(entry.keydata) || entry.keydata.length !== 0) continue;
+    if (!entry) continue;
+    if (entry.type === 2 && isBytes(entry.val) && entry.val.length > 0 && entry.val[entry.val.length - 1] !== 0x01) {
+      return { kind: "unsupported", reason: "sighash" };
+    }
+    if (entry.type !== 3 || !isBytes(entry.keydata) || entry.keydata.length !== 0) continue;
     if (!isBytes(entry.val) || entry.val.length !== 4 || readU32LE(entry.val, 0) !== 1) {
       return { kind: "unsupported", reason: "sighash" };
     }
@@ -212,7 +217,7 @@ function uncompressedPubkey(pubkey) {
   }
 }
 
-function buildFallbackIndex(state, source, network) {
+function buildFallbackIndex(state, source, network, bip45 = false) {
   const node = source.node;
   if (!node) return null;
   const map = new Map();
@@ -251,17 +256,30 @@ function buildFallbackIndex(state, source, network) {
     }
   };
   if (node.depth === 0) {
-    for (const entry of signerReportFallbackPaths(network)) {
+    const entries = bip45 ? [BIP45_FALLBACK] : signerReportFallbackPaths(network);
+    for (const entry of entries) {
       if (source.private !== true && entry.path.some((step) => step >= HARDENED)) continue;
       const account = deriveSteps(state, node, entry.path);
       if (!account) continue;
       try {
-        scan(account.node, (branch, index) => `${entry.label}/${branch}/${index}`);
+        if (entry.cosigners) {
+          for (let cosigner = 0; cosigner < entry.cosigners; cosigner++) {
+            const cosignerChain = deriveSteps(state, account.node, [cosigner]);
+            if (!cosignerChain) continue;
+            try {
+              scan(cosignerChain.node, (branch, index) => `m/45h/${cosigner}/${branch}/${index}`);
+            } finally {
+              for (const child of cosignerChain.owned) try { child.wipePrivateData(); } catch {}
+            }
+          }
+        } else {
+          scan(account.node, (branch, index) => `${entry.label}/${branch}/${index}`);
+        }
       } finally {
         for (const child of account.owned) try { child.wipePrivateData(); } catch {}
       }
     }
-  } else {
+  } else if (!bip45) {
     scan(node, (branch, index) => `…/${branch}/${index}`);
   }
   return map;
@@ -304,7 +322,9 @@ export function psbtSignerReport({ inputs, sources, network, verify = () => null
   const singleKeySources = uniqueSources.filter((source) => Array.isArray(source.pubkeys));
 
   let fallbackSearched = false;
+  let bip45Searched = false;
   const fallbackCache = new Map();
+  const bip45Cache = new Map();
   const getFallbackIndex = (source) => {
     const key = sourceCacheKey(source);
     if (!key) return null;
@@ -312,6 +332,20 @@ export function psbtSignerReport({ inputs, sources, network, verify = () => null
     fallbackSearched = true;
     const index = buildFallbackIndex(state, source, network);
     fallbackCache.set(key, index);
+    return index;
+  };
+  const getBip45Index = (source) => {
+    try {
+      if (source.private !== true || source.node.depth !== 0 || source.node.hasPrivateKey !== true) return null;
+    } catch {
+      return null;
+    }
+    const key = sourceCacheKey(source);
+    if (!key) return null;
+    if (bip45Cache.has(key)) return bip45Cache.get(key);
+    bip45Searched = true;
+    const index = buildFallbackIndex(state, source, network, true);
+    bip45Cache.set(key, index);
     return index;
   };
 
@@ -406,12 +440,19 @@ export function psbtSignerReport({ inputs, sources, network, verify = () => null
       for (const source of hdSources) {
         if (slot.private.has(source.id) || slot.public.has(source.id) || slot.account.has(source.id)) continue;
         const indexMap = getFallbackIndex(source);
-        if (!indexMap) continue;
-        const hit = policy.kind === "multi" ? indexMap.get(toHex(slot.key)) : indexMap.get(toHex(policy.hash));
+        const hit = indexMap
+          ? (policy.kind === "multi" ? indexMap.get(toHex(slot.key)) : indexMap.get(toHex(policy.hash)))
+          : null;
         if (hit && (!policy.compressedOnly || hit.pubkey.length === 33)) {
           record(slot, source, hit.label);
           if (policy.kind === "single" && !slot.key) slot.key = hit.pubkey;
+          continue;
         }
+        if (policy.kind !== "multi") continue;
+        const bip45Index = getBip45Index(source);
+        if (!bip45Index) continue;
+        const bip45Hit = bip45Index.get(toHex(slot.key));
+        if (bip45Hit) record(slot, source, bip45Hit.label);
       }
     }
 
@@ -497,7 +538,7 @@ export function psbtSignerReport({ inputs, sources, network, verify = () => null
   return {
     inputs: rows,
     summary,
-    searched: { paths: searchedRoots && fallbackSearched ? signerReportFallbackPaths(network).map((entry) => entry.label) : [], gap: SIGNER_REPORT_GAP },
+    searched: { paths: searchedRoots && fallbackSearched ? [...signerReportFallbackPaths(network).map((entry) => entry.label), ...(bip45Searched ? [BIP45_FALLBACK.label] : [])] : [], gap: SIGNER_REPORT_GAP },
     exhausted: state.exhausted,
   };
 }

@@ -12653,6 +12653,25 @@ function hodlSignerReportVerifier(psbt, inputs) {
 // Fills the caller's array in place, so its finally can wipe whatever was
 // added before a throw. A source never carries private bytes, a WIF, hex or
 // an xprv: every node is the report's own copy (or public).
+var hodlSignerInventoryResultSerials = new WeakMap();
+var hodlSignerInventoryResultSerial = { value: 0 };
+var hodlSignerInventoryPreview = typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__;
+function hodlSignerInventoryStamp() {
+  const keys = [...hodlKeys.filter((state) => !state.isLab && state.result), ...hodlBip85Children.map(hodlBip85SessionKeyState).filter(Boolean)];
+  return JSON.stringify(keys.map((state) => {
+    let serial = hodlSignerInventoryResultSerials.get(state.result);
+    if (serial === undefined) {
+      serial = ++hodlSignerInventoryResultSerial.value;
+      hodlSignerInventoryResultSerials.set(state.result, serial);
+    }
+    let bytes = new TextEncoder().encode(String(state.fields?.pass ?? ""));
+    try {
+      return [String(state.id), serial, bytes.length ? hodlHex.encode(hodlSha256(bytes)) : ""];
+    } finally {
+      bytes.fill(0);
+    }
+  }));
+}
 function hodlSignerReportSources(sources) {
   const keys = [...hodlKeys.filter((state) => !state.isLab && state.result), ...hodlBip85Children.map(hodlBip85SessionKeyState).filter(Boolean)];
   for (const state of keys) {
@@ -13534,7 +13553,9 @@ function hodlPsbtRunStamp(card) {
     let text = String(document.getElementById(id)?.value || "").trim();
     return hodlPsbtKeyFields.has(id) && text ? hodlHex.encode(hodlSha256(new TextEncoder().encode(text))) : text;
   };
-  return JSON.stringify([value(card.text), ...card.fields.map(value), hodlPsbtSessionSpec]);
+  let stamped = [value(card.text), ...card.fields.map(value), hodlPsbtSessionSpec];
+  if (hodlSignerInventoryPreview) stamped.push(hodlSignerInventoryStamp());
+  return JSON.stringify(stamped);
 }
 function hodlMarkPsbtInspected(go) {
   let card = hodlPsbtCards.find((entry) => entry.go === go);
@@ -20667,7 +20688,7 @@ function hodlSyncPsbtTool() {
     introNode.setAttribute("aria-hidden", String(!shown));
     document.getElementById(card).hidden = !shown;
   }
-  if (visible) hodlSyncPsbtControls();
+  if (visible) { hodlPsbtCardEdited(); hodlSyncPsbtControls(); }
 }
 function hodlShowPsbtTool(id, focus = false) {
   let next = id === "editor" || id === "nonce" ? id : "inspector", changed = next !== hodlPsbtTool;

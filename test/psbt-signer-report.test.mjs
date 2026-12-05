@@ -55,6 +55,81 @@ const witnessScript = multisig(2, [pkA, pkB, pkC]);
 const p2wshPrevout = { script: p2wsh(witnessScript), amount: 100000n };
 const declared = (pubkey, fingerprint, path) => entry(6, pubkey, bip32(fingerprint, path));
 const multiInput = (extra = []) => ({ entries: [entry(5, new Uint8Array(), witnessScript), ...extra], prevout: p2wshPrevout, prevoutConflict: false });
+const bip45Input = (root, path) => {
+  const node = root.derive(path);
+  const pubkey = node.publicKey;
+  node.wipePrivateData();
+  const unrelatedKey = new Uint8Array(32).fill(42);
+  const unrelated = secp256k1.getPublicKey(unrelatedKey, true);
+  unrelatedKey.fill(0);
+  const redeem = multisig(2, [pubkey, unrelated]);
+  return { entries: [entry(4, new Uint8Array(), redeem)], prevout: { script: p2sh(redeem), amount: 1000n }, prevoutConflict: false };
+};
+
+for (const [path, label] of [
+  ["m/45'/0/0/0", "m/45h/0/0/0"],
+  ["m/45'/1/1/3", "m/45h/1/1/3"],
+]) {
+  test(`BIP-45 fallback covers ${path} through the cosigner level`, () => {
+    const report = psbtSignerReport({ inputs: [bip45Input(rootA, path)], sources: [source("a", rootA)], network: "mainnet" });
+    const row = report.inputs[0];
+    assert.equal(row.state, "short", "the unrelated second key is still absent");
+    assert.equal(row.canAdd, 1);
+    assert.deepEqual(row.signers.map((signer) => ({ id: signer.id, path: signer.path })), [{ id: "a", path: label }]);
+    assert.equal(report.exhausted, false);
+    assert.ok(report.searched.paths.includes("m/45h/0-14"));
+  });
+}
+
+test("BIP-45 fallback does not cover cosigner 15", () => {
+  const report = psbtSignerReport({ inputs: [bip45Input(rootA, "m/45'/15/0/0")], sources: [source("a", rootA)], network: "mainnet" });
+  assert.equal(report.inputs[0].state, "short");
+  assert.equal(report.inputs[0].canAdd, 0);
+  assert.deepEqual(report.inputs[0].signers, []);
+  assert.equal(report.exhausted, false);
+});
+
+test("twelve private roots leave a single-sig fallback within the shared budget", () => {
+  const roots = Array.from({ length: 12 }, (_, i) => HDKey.fromMasterSeed(new Uint8Array(32).fill(i + 11)));
+  try {
+    const leaf = roots[11].derive("m/84'/0'/0'/0/0");
+    const pubkey = leaf.publicKey;
+    leaf.wipePrivateData();
+    const report = psbtSignerReport({
+      inputs: [{ entries: [], prevout: { script: p2wpkh(pubkey), amount: 1000n }, prevoutConflict: false }],
+      sources: roots.map((node, i) => source(`root-${i + 1}`, node)),
+      network: "mainnet",
+    });
+    assert.equal(report.inputs[0].state, "ready");
+    assert.equal(report.inputs[0].reason, null);
+    assert.deepEqual(report.inputs[0].signers.map((signer) => ({ id: signer.id, path: signer.path })), [{ id: "root-12", path: "m/84h/0h/0h/0/0" }]);
+    assert.equal(report.exhausted, false);
+    assert.ok(!report.searched.paths.includes("m/45h/0-14"));
+  } finally {
+    for (const root of roots) root.wipePrivateData();
+  }
+});
+
+test("a watch-only root skips every hardened fallback path, including BIP-45", () => {
+  const watch = rootA.neutered();
+  const deriveChild = watch.deriveChild;
+  let derivations = 0;
+  watch.deriveChild = function (index) {
+    derivations++;
+    return deriveChild.call(this, index);
+  };
+  const report = psbtSignerReport({
+    inputs: [bip45Input(rootA, "m/45'/0/0/0")],
+    sources: [{ id: "w", label: "watch", private: false, node: watch }],
+    network: "mainnet",
+  });
+  assert.equal(derivations, 0);
+  assert.equal(report.inputs[0].state, "short");
+  assert.deepEqual(report.inputs[0].signers, []);
+  assert.deepEqual(report.inputs[0].watchers, []);
+  assert.deepEqual(report.searched.paths, []);
+  assert.equal(report.exhausted, false);
+});
 
 test("2-of-3 P2WSH with declared paths: one, two and three signers", () => {
   const input = multiInput([declared(pkA, rootA.fingerprint, COSIGNER_PATH), declared(pkB, rootB.fingerprint, COSIGNER_PATH), declared(pkC, rootC.fingerprint, COSIGNER_PATH)]);
@@ -166,6 +241,40 @@ test("only an undeclared sighash or SIGHASH_ALL can be ready", () => {
   const multi = psbtSignerReport({
     inputs: [multiInput([declared(pkA, rootA.fingerprint, COSIGNER_PATH), declared(pkB, rootB.fingerprint, COSIGNER_PATH), sighash([2, 0, 0, 0])])],
     sources: [source("a", rootA), source("b", rootB)],
+    network: "mainnet",
+  });
+  assert.equal(multi.inputs[0].state, "unsupported");
+  assert.equal(multi.inputs[0].reason, "sighash");
+});
+
+test("a partial signature's own non-ALL sighash is unsupported without a declared sighash", () => {
+  const node = rootA.derive("m/84'/0'/0'/0/0");
+  const pubkey = node.publicKey;
+  node.wipePrivateData();
+  const declaredKey = declared(pubkey, rootA.fingerprint, [84 + HARD, HARD, HARD, 0, 0]);
+  const prevout = { script: p2wpkh(pubkey), amount: 1000n };
+  const makeReport = (sighash) => psbtSignerReport({
+    inputs: [{ entries: [declaredKey, entry(2, pkB, bytes(0x30, 0x00, sighash))], prevout, prevoutConflict: false }],
+    sources: [source("a", rootA)],
+    network: "mainnet",
+  });
+  for (const sighash of [0x02, 0x03, 0x81]) {
+    const row = makeReport(sighash).inputs[0];
+    assert.equal(row.state, "unsupported", sighash.toString(16));
+    assert.equal(row.reason, "sighash", sighash.toString(16));
+  }
+  const all = makeReport(0x01).inputs[0];
+  assert.equal(all.state, "ready");
+  assert.deepEqual(all.signers.map((signer) => signer.id), ["a"]);
+
+  const multi = psbtSignerReport({
+    inputs: [multiInput([
+      declared(pkA, rootA.fingerprint, COSIGNER_PATH),
+      declared(pkB, rootB.fingerprint, COSIGNER_PATH),
+      declared(pkC, rootC.fingerprint, COSIGNER_PATH),
+      entry(2, pkC, bytes(0x30, 0x00, 0x83)),
+    ])],
+    sources: [source("a", rootA), source("b", rootB), source("c", rootC)],
     network: "mainnet",
   });
   assert.equal(multi.inputs[0].state, "unsupported");
@@ -387,10 +496,10 @@ test("the summary counts every input and adds up to the total", () => {
 
 test("signerReportFallbackPaths names the accounts in order, with the coin type", () => {
   assert.deepEqual(signerReportFallbackPaths("mainnet").map((entry) => entry.label), [
-    "m/44h/0h/0h", "m/49h/0h/0h", "m/84h/0h/0h", "m/48h/0h/0h/1h", "m/48h/0h/0h/2h", "m/87h/0h/0h", "m/45h",
+    "m/44h/0h/0h", "m/49h/0h/0h", "m/84h/0h/0h", "m/48h/0h/0h/1h", "m/48h/0h/0h/2h", "m/87h/0h/0h",
   ]);
   assert.deepEqual(signerReportFallbackPaths("testnet").map((entry) => entry.label), [
-    "m/44h/1h/0h", "m/49h/1h/0h", "m/84h/1h/0h", "m/48h/1h/0h/1h", "m/48h/1h/0h/2h", "m/87h/1h/0h", "m/45h",
+    "m/44h/1h/0h", "m/49h/1h/0h", "m/84h/1h/0h", "m/48h/1h/0h/1h", "m/48h/1h/0h/2h", "m/87h/1h/0h",
   ]);
   assert.deepEqual(signerReportFallbackPaths("mainnet")[0].path, [44 + HARD, HARD, HARD]);
   assert.equal(SIGNER_REPORT_GAP, 20);
@@ -453,7 +562,9 @@ test("the searched paths are listed only after a fallback scan actually ran", ()
   assert.deepEqual(watchReport.searched.paths, []);
   const privateReport = psbtSignerReport({ inputs: [input], sources: [source("a", rootA)], network: "mainnet" });
   assert.deepEqual(privateReport.searched.paths, signerReportFallbackPaths("mainnet").map((entry) => entry.label));
-  assert.equal(privateReport.searched.paths.length, 7);
+  assert.equal(privateReport.searched.paths.length, 6);
+  assert.ok(!privateReport.searched.paths.includes("m/45h/0-14"));
+  assert.ok(!privateReport.searched.paths.includes("m/45h"));
   const taproot = psbtSignerReport({
     inputs: [{ entries: [], prevout: { script: concat(bytes(0x51, 0x20), new Uint8Array(32)), amount: 1n }, prevoutConflict: false }],
     sources: [source("a", rootA)],

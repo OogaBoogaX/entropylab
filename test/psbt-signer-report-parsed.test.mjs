@@ -52,13 +52,14 @@ test("mixed-many-inputs: every script shape through the app's own parser", () =>
   assert.equal(report.inputs[1].invalid, 1);
   assert.equal(report.inputs[2].state, "unsupported");
   assert.equal(report.inputs[2].reason, "taproot");
-  assert.equal(report.inputs[3].state, "ready");
-  assert.equal(report.inputs[3].all, true);
-  assert.equal(report.inputs[3].unchecked, 1);
+  // Input 3's existing partial signature is not SIGHASH_ALL: loaded keys
+  // cannot make that input ready, regardless of how many keys are present.
+  assert.equal(report.inputs[3].state, "unsupported");
+  assert.equal(report.inputs[3].reason, "sighash");
   assert.equal(report.inputs[4].state, "finalized");
   const onlyTwo = reportOf("mixed-many-inputs", [singleSource("2", 2)]);
-  assert.equal(onlyTwo.inputs[3].state, "unknown");
-  assert.equal(onlyTwo.inputs[3].reason, "unchecked-signatures");
+  assert.equal(onlyTwo.inputs[3].state, "unsupported");
+  assert.equal(onlyTwo.inputs[3].reason, "sighash");
 });
 
 test("p2tr-taproot: both inputs are unsupported", () => {

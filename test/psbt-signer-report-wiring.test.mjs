@@ -5,6 +5,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { HDKey } from "../src/js/hdkey.js";
+import { sha256 } from "../src/js/hashes.js";
+import { hex } from "../src/js/coders.js";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
 
 const source = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
@@ -179,4 +181,94 @@ test("prevoutVerified follows the non-witness UTXO", () => {
   assert.ok(trueLines.length > 0);
   for (const line of trueLines) assert.match(line, /nonWitnessUtxo/);
   assert.match(body, /prevoutVerified: false/);
+});
+
+// Slice the new inventory helper only when the source has it. Before the
+// fix, the PREVIEW assertions therefore fail because inventory edits leave
+// the stamp unchanged, not because a function is missing from the harness.
+async function loadInventoryHarness(preview, keys, extraStubs = {}, options = {}) {
+  const card = { go: "psbt-go", text: "psbt-text", fields: [] };
+  const stubs = {
+    hodlSignerInventoryPreview: preview,
+    hodlKeys: keys,
+    hodlBip85Children: [],
+    hodlBip85SessionKeyState: () => null,
+    hodlSignerInventoryResultSerials: new WeakMap(),
+    hodlSignerInventoryResultSerial: { value: 0 },
+    hodlStationPassphraseStamp: () => "",
+    hodlPsbtKeyFields: new Set(["psbt-key", "nonce-key"]),
+    hodlPsbtSessionSpec: null,
+    hodlHex: hex,
+    hodlSha256: sha256,
+    hodlPsbtInspected: {},
+    hodlPsbtCards: [card],
+    hodlPsbtClearSignerAudit: () => {},
+    hodlSyncPsbtControls: () => {},
+    document: { getElementById: () => null },
+    ...extraStubs,
+  };
+  const names = ["hodlPsbtRunStamp", "hodlPsbtCardEdited"];
+  if (source.includes("function hodlSignerInventoryStamp(")) names.push("hodlSignerInventoryStamp");
+  const app = await loadAppFunctions(names, { stubs, ...options });
+  return { app, card };
+}
+
+test("PREVIEW run stamps follow the signer inventory without serializing its secrets", async () => {
+  const name = "key-name-do-not-serialize-7f3a";
+  const fingerprint = "fingerprint-do-not-serialize-9b2c";
+  const passphrase = "passphrase-do-not-serialize-4d8e";
+  const keys = [{
+    id: 1,
+    name,
+    fingerprint,
+    fields: { pass: passphrase },
+    result: { kind: "single", masterFingerprint: fingerprint },
+  }];
+  const { app, card } = await loadInventoryHarness(true, keys);
+  const initial = app.hodlPsbtRunStamp(card);
+  assert.equal(app.hodlPsbtRunStamp(card), initial, "an unchanged inventory has a stable stamp");
+  for (const secret of [name, fingerprint, passphrase]) assert.ok(!initial.includes(secret));
+
+  keys[0].result = { kind: "single", masterFingerprint: fingerprint };
+  const replaced = app.hodlPsbtRunStamp(card);
+  assert.notEqual(replaced, initial, "replacing the result object changes the stamp");
+
+  keys[0].fields.pass = "a different passphrase";
+  const passChanged = app.hodlPsbtRunStamp(card);
+  assert.notEqual(passChanged, replaced, "changing the passphrase changes the stamp");
+
+  keys.length = 0;
+  assert.notEqual(app.hodlPsbtRunStamp(card), passChanged, "removing the key changes the stamp");
+});
+
+test("release run stamps are identical across signer inventory changes", async () => {
+  const keys = [{ id: 1, fields: { pass: "" }, result: { kind: "single" } }];
+  const { app, card } = await loadInventoryHarness(false, keys);
+  const initial = app.hodlPsbtRunStamp(card);
+  keys[0].fields.pass = "changed in a release build";
+  keys[0].result = { kind: "hd" };
+  keys.push({ id: 2, fields: { pass: "" }, result: { kind: "single" } });
+  assert.equal(app.hodlPsbtRunStamp(card), initial);
+  keys.length = 0;
+  assert.equal(app.hodlPsbtRunStamp(card), initial);
+});
+
+test("hodlPsbtCardEdited clears #psbt-out after a PREVIEW inventory change", async () => {
+  const keys = [{ id: 1, fields: { pass: "" }, result: { kind: "single" } }];
+  const output = {
+    childElementCount: 1,
+    replaceChildren() { this.childElementCount = 0; },
+  };
+  const inspected = {};
+  const { app, card } = await loadInventoryHarness(true, keys, {
+    document: { getElementById: (id) => id === "psbt-out" ? output : null },
+    hodlPsbtInspected: inspected,
+  }, { settable: ["hodlPsbtLast"] });
+  app.__set.hodlPsbtLast({});
+  inspected["psbt-go"] = app.hodlPsbtRunStamp(card);
+  app.hodlPsbtCardEdited();
+  assert.equal(output.childElementCount, 1, "an unchanged inventory keeps the result");
+  keys[0].result = { kind: "single" };
+  app.hodlPsbtCardEdited();
+  assert.equal(output.childElementCount, 0, "a result made with another inventory is cleared");
 });
