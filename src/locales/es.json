@@ -3238,5 +3238,8 @@
   "Watch-only match, no private key loaded: {keys}.": "Coincidencia solo de observación, no se cargó ninguna clave privada: {keys}.",
   "Signatures in the file: {invalid} not valid, {unchecked} not checked, {valid} valid.": "Firmas en el archivo: {invalid} no válidas, {unchecked} no verificadas, {valid} válidas.",
   "{count} more inputs are counted above but not listed.": "{count} entradas más se cuentan arriba pero no se enumeran.",
-  "When the file's key paths do not match, these were also searched: {paths}, receive and change addresses, indexes 0 to {last}.": "Cuando las rutas de clave del archivo no coinciden, también se buscaron estas: {paths}, direcciones de recepción y cambio, índices de 0 a {last}."
+  "When the file's key paths do not match, these were also searched: {paths}, receive and change addresses, indexes 0 to {last}.": "Cuando las rutas de clave del archivo no coinciden, también se buscaron estas: {paths}, direcciones de recepción y cambio, índices de 0 a {last}.",
+  "An output claims to be your change but uses an unusual derivation path and could not be verified.": "Una salida afirma ser tu cambio pero usa una ruta de derivación inusual y no pudo ser verificada.",
+  "Output {n} claims to be your change but uses an unusual derivation path and could not be verified.": "La salida {n} afirma ser tu cambio pero usa una ruta de derivación inusual y no pudo ser verificada.",
+  "Path: {path}. Wallets usually only watch the receive and change branches of one account, so coins sent here may not show up in your wallet. Do not sign unless you chose this path yourself.": "Ruta: {path}. Las billeteras usualmente solo observan las ramas de recepción y cambio de una cuenta, por lo que las monedas enviadas aquí podrían no aparecer en tu billetera. No firmes a menos que hayas elegido esta ruta tú mismo."
 }
