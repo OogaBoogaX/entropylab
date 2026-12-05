@@ -5009,8 +5009,18 @@ function hodlPassphraseText(value) {
 }
 function hodlStorePassphrase(state) {
   if (!state?.fields) return;
-  if (ArrayBuffer.isView(state.fields.pass)) state.fields.pass.fill(0);
-  state.fields.pass = hodlPassphraseFieldBytes();
+  const next = hodlPassphraseFieldBytes();
+  const current = state.fields.pass;
+  if (ArrayBuffer.isView(current) && ArrayBuffer.isView(next) && current.length === next.length) {
+    let index = 0;
+    while (index < current.length && current[index] === next[index]) index++;
+    if (index === current.length) {
+      next.fill(0);
+      return;
+    }
+  }
+  if (ArrayBuffer.isView(current)) current.fill(0);
+  state.fields.pass = next;
 }
 function hodlShowStoredPassphrase(value) {
   hodlPassphraseShown = false;

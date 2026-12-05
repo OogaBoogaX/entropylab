@@ -315,3 +315,63 @@ test("hodlPsbtCardEdited clears #psbt-out after a PREVIEW inventory change", asy
   app.hodlPsbtCardEdited();
   assert.equal(output.childElementCount, 0, "a result made with another inventory is cleared");
 });
+
+test("hodlStorePassphrase keeps an identical byte array and wipes every discarded copy", async () => {
+  let next;
+  const { hodlStorePassphrase } = await loadAppFunctions(["hodlStorePassphrase"], {
+    stubs: { hodlPassphraseFieldBytes: () => next },
+  });
+  const state = { fields: { pass: Uint8Array.from([19, 23, 29]) } };
+  const stored = state.fields.pass;
+
+  next = Uint8Array.from(stored);
+  hodlStorePassphrase(state);
+  assert.equal(state.fields.pass, stored, "identical bytes keep the stored array and its serial");
+  assert.deepEqual([...stored], [19, 23, 29], "the stored passphrase is unchanged");
+  assert.deepEqual([...next], [0, 0, 0], "the duplicate field copy is wiped");
+
+  for (const [replacement, expected] of [
+    [Uint8Array.from([19, 23, 31]), [19, 23, 31]],
+    [Uint8Array.from([19, 23, 29, 31]), [19, 23, 29, 31]],
+  ]) {
+    const previous = state.fields.pass;
+    next = replacement;
+    hodlStorePassphrase(state);
+    assert.equal(state.fields.pass, replacement, "changed bytes install the new array");
+    assert.deepEqual([...previous], new Array(previous.length).fill(0), "the replaced array is wiped");
+    assert.deepEqual([...state.fields.pass], expected, "the replacement passphrase is preserved");
+  }
+
+  const empty = { fields: { pass: "" } };
+  const fromEmpty = Uint8Array.from([37, 41]);
+  next = fromEmpty;
+  hodlStorePassphrase(empty);
+  assert.equal(empty.fields.pass, fromEmpty, "an empty stored value still accepts field bytes");
+  assert.deepEqual([...fromEmpty], [37, 41]);
+
+  const previous = empty.fields.pass;
+  next = "";
+  hodlStorePassphrase(empty);
+  assert.equal(empty.fields.pass, "", "an empty field still clears the stored value");
+  assert.deepEqual([...previous], [0, 0], "the cleared passphrase is wiped");
+});
+
+test("an unchanged passphrase capture keeps the signer inventory stamp", async () => {
+  const pass = Uint8Array.from([19, 23]);
+  const keys = [{ id: 1, fields: { pass }, result: { kind: "single" } }];
+  let next;
+  const { app } = await loadInventoryHarness(true, keys);
+  const store = await loadAppFunctions(["hodlStorePassphrase"], {
+    stubs: { hodlPassphraseFieldBytes: () => next },
+  });
+  const initial = app.hodlSignerInventoryStamp();
+
+  next = Uint8Array.from(pass);
+  store.hodlStorePassphrase(keys[0]);
+  assert.equal(app.hodlSignerInventoryStamp(), initial, "the same bytes keep the same stamp");
+  assert.equal(keys[0].fields.pass, pass, "the capture kept the original array");
+
+  next = Uint8Array.from([19, 29]);
+  store.hodlStorePassphrase(keys[0]);
+  assert.notEqual(app.hodlSignerInventoryStamp(), initial, "a real passphrase edit still changes the stamp");
+});
