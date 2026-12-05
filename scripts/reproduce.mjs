@@ -50,18 +50,15 @@ delete gitEnv.GIT_WORK_TREE;
 
 let gitDir;
 // A snapshot can live inside another checkout; only its own metadata counts.
+// Once .git exists, any git failure is fatal rather than a snapshot fallback.
 if (existsSync(join(root, ".git"))) {
-  try {
-    const topLevel = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+  const topLevel = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+    cwd: root, encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+  if (realpathSync.native(topLevel) === realpathSync.native(root)) {
+    gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], {
       cwd: root, encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"],
     }).trim();
-    if (realpathSync(topLevel) === realpathSync(root)) {
-      gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], {
-        cwd: root, encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"],
-      }).trim();
-    }
-  } catch (error) {
-    if (error.status !== 128) throw error;
   }
 }
 

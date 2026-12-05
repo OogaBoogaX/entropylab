@@ -4,12 +4,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveVersion } from "../scripts/version.mjs";
-import { BUILD_INPUTS } from "../scripts/build-commit.mjs";
+import { BUILD_INPUTS, buildCommit } from "../scripts/build-commit.mjs";
 
 const git = (cwd, ...args) => execFileSync("git", [
   "-c", "user.name=EntropyLab tests",
@@ -62,6 +62,30 @@ const merge = (root, name, { input = true } = {}) => {
 const merges = (root, count) => {
   for (let index = 1; index <= count; index++) merge(root, `pr-${index}`);
 };
+
+test("a checkout root spelled in another case still uses its own git metadata", (t) => {
+  const parent = temporary(t);
+  const root = join(parent, "MixedCaseCheckout");
+  mkdirSync(root);
+  const otherCase = join(parent, "mixedcasecheckout");
+  if (!existsSync(otherCase)) {
+    t.skip("requires a case-insensitive file system");
+    return;
+  }
+  git(root, "init", "--quiet", "--initial-branch=main");
+  writePackage(root, "1.1.0");
+  const head = commit(root, "v1.1.0 baseline");
+  const baseline = { line: "1.1", commit: head };
+
+  assert.deepEqual(resolveVersion(otherCase, baseline), {
+    version: "1.1.0",
+    line: "1.1",
+    patch: 0,
+    dev: false,
+    commit: head,
+  });
+  assert.equal(buildCommit(otherCase), head);
+});
 
 test("the baseline with zero merges resolves to 1.1.0-dev", (t) => {
   const { root, baseline } = repository(t);
@@ -185,6 +209,56 @@ test("a snapshot accepts a plain release but cannot derive a development version
   });
   writePackage(root, "1.1-dev");
   assert.throws(() => resolveVersion(root), /cannot derive/i);
+});
+
+test("a snapshot nested in another repository uses no parent metadata", (t) => {
+  const parent = temporary(t);
+  const root = join(parent, "snapshot");
+  mkdirSync(root, { recursive: true });
+  writePackage(root, "1.1.3");
+  git(parent, "init", "--quiet", "--initial-branch=main");
+  commit(parent, "unrelated parent history");
+
+  assert.deepEqual(resolveVersion(root), {
+    version: "1.1.3",
+    line: "1.1",
+    patch: 3,
+    dev: false,
+    commit: "unknown",
+  });
+  writePackage(root, "1.1-dev");
+  assert.throws(() => resolveVersion(root), /cannot derive/i);
+});
+
+test("GIT_DIR and GIT_WORK_TREE keep staged metadata rooted at the stage", (t) => {
+  const { root, baseline } = repository(t);
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src", "input.txt"), "input\n");
+  const head = commit(root, "source input");
+  const stage = temporary(t);
+  writePackage(stage, "1.1-dev");
+  mkdirSync(join(stage, "src"), { recursive: true });
+  writeFileSync(join(stage, "src", "input.txt"), "input\n");
+  const gitDir = git(root, "rev-parse", "--absolute-git-dir");
+  const previousGitDir = process.env.GIT_DIR;
+  const previousWorkTree = process.env.GIT_WORK_TREE;
+  process.env.GIT_DIR = gitDir;
+  process.env.GIT_WORK_TREE = stage;
+  try {
+    assert.deepEqual(resolveVersion(stage, baseline), {
+      version: "1.1.0-dev",
+      line: "1.1",
+      patch: 0,
+      dev: true,
+      commit: head,
+    });
+    assert.equal(buildCommit(stage), head);
+  } finally {
+    if (previousGitDir === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = previousGitDir;
+    if (previousWorkTree === undefined) delete process.env.GIT_WORK_TREE;
+    else process.env.GIT_WORK_TREE = previousWorkTree;
+  }
 });
 
 test("a development package on another release line is refused", (t) => {

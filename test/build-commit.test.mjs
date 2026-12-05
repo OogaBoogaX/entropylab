@@ -13,7 +13,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -231,6 +231,24 @@ test("a build refuses a shallow clone, release and test-hook staging alike", { t
       assert.match(result.stderr, /shallow/);
     }
   });
+});
+
+test("a snapshot nested in another repository does not inherit its build commit", () => {
+  const dir = mkdtempSync(join(tmpdir(), "entropylab-nested-snapshot-"));
+  try {
+    const snapshot = join(dir, "snapshot");
+    mkdirSync(join(snapshot, "src"), { recursive: true });
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), '{"version":"0.0.0"}\n');
+    writeFileSync(join(dir, "src", "parent.txt"), "parent\n");
+    writeFileSync(join(snapshot, "package.json"), '{"version":"1.1.3"}\n');
+    writeFileSync(join(snapshot, "src", "input.txt"), "input\n");
+    git(dir, "init", "--quiet");
+    commit(dir, "unrelated parent history");
+    assert.equal(buildCommit(snapshot), "unknown");
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 });
 
 // The hand-kept list drifts: an import added to the build and not to

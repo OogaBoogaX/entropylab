@@ -2,7 +2,7 @@
 // PR merges on HEAD's first-parent chain. Direct pushes and merges reachable
 // only through side branches never advance the patch number.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { BUILD_INPUTS, GENERATED_WASM } from "./build-commit.mjs";
 
@@ -38,13 +38,7 @@ export function resolveVersion(root, baseline = BASELINE) {
     maxBuffer: 64 * 1024 * 1024,
   }).trim();
 
-  let workTree;
-  try {
-    workTree = git("rev-parse", "--is-inside-work-tree");
-  } catch (error) {
-    // Exit 128 with no .git entry is the ordinary source-snapshot case. Git
-    // being missing, corrupt metadata, and every other failure remain fatal.
-    if (error?.status !== 128 || existsSync(join(root, ".git"))) throw error;
+  const snapshot = () => {
     const release = releaseParts(declared);
     if (!release) {
       if (declared.endsWith("-dev")) {
@@ -59,8 +53,21 @@ export function resolveVersion(root, baseline = BASELINE) {
       dev: false,
       commit: "unknown",
     };
+  };
+
+  let workTree;
+  try {
+    workTree = git("rev-parse", "--is-inside-work-tree");
+  } catch (error) {
+    // Exit 128 with no .git entry is the ordinary source-snapshot case. Git
+    // being missing, corrupt metadata, and every other failure remain fatal.
+    if (error?.status !== 128 || existsSync(join(root, ".git"))) throw error;
+    return snapshot();
   }
   if (workTree !== "true") throw new Error("Version resolution requires a git work tree");
+  // A snapshot can live inside another checkout; only its own metadata counts.
+  const topLevel = git("rev-parse", "--show-toplevel");
+  if (realpathSync.native(topLevel) !== realpathSync.native(root)) return snapshot();
 
   const shallow = git("rev-parse", "--is-shallow-repository");
   if (shallow === "true") {

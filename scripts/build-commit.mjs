@@ -10,6 +10,7 @@
 // modules embedded in the page are compiled from them, even though the
 // generated modules are committed separately by the artifact job.
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 
 export const BUILD_INPUTS = [
   "src",
@@ -55,6 +56,9 @@ export function buildCommit(root) {
   let shallow;
   try {
     shallow = git("rev-parse", "--is-shallow-repository");
+    // A snapshot can live inside another checkout; only its own metadata counts.
+    const topLevel = git("rev-parse", "--show-toplevel");
+    if (realpathSync.native(topLevel) !== realpathSync.native(root)) return "unknown";
   } catch {
     return "unknown";
   }

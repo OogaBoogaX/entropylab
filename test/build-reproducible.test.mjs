@@ -23,6 +23,25 @@ const COPIED = [
   "vanity-wasm/src", "vanity-wasm/Cargo.toml", "vanity-wasm/Cargo.lock", "vanity-wasm/rust-toolchain.toml",
 ];
 
+test("corrupt git metadata fails reproduce instead of taking the snapshot path", { timeout: 120000 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "entropylab-repro-corrupt-git-"));
+  try {
+    for (const path of COPIED) cpSync(join(root, path), join(dir, path), { recursive: true });
+    symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "junction");
+    const packagePath = join(dir, "package.json");
+    const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, version: "1.1.0" }, null, 2)}\n`);
+    writeFileSync(join(dir, ".git"), "gitdir: missing-git-directory\n");
+
+    const result = spawnSync(process.execPath, [join(dir, "scripts", "reproduce.mjs")], { cwd: dir, encoding: "utf8" });
+    const log = `${result.stdout}${result.stderr}`;
+    assert.notEqual(result.status, 0, log);
+    assert.doesNotMatch(log, /Reproducible:/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
 test("the site build is byte-reproducible from two different source paths", { timeout: 120000 }, () => {
   const dir = mkdtempSync(join(tmpdir(), "entropylab-repro-test-"));
   try {
