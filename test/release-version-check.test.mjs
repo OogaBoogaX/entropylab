@@ -146,6 +146,48 @@ test("a declared patch mismatch exits 1 and prints the expected patch but still 
   });
 });
 
+test("build and check agree on accepting a first-parent baseline and refusing a second-parent baseline", { timeout: 300000 }, () => {
+  withRepo(({ dir, repo, baseline }) => {
+    setVersion(repo, "1.1.0");
+    const accepted = commit(repo, "release 1.1.0");
+    assert.equal(buildStamp(repo, join(dir, "out-accepted")).stamp, accepted);
+    const acceptedCheck = check(repo);
+    assert.equal(acceptedCheck.status, 0, acceptedCheck.stderr);
+    assert.equal(acceptedCheck.stdout.trim(), "0");
+
+    git(repo, "checkout", "--quiet", "-b", "release-1.1.3");
+    git(repo, "checkout", "--quiet", "main");
+    writeFileSync(join(repo, "BASELINE.md"), "later baseline\n");
+    const laterBaseline = commit(repo, "later version baseline");
+    const versionPath = join(repo, "scripts/version.mjs");
+    const source = readFileSync(versionPath, "utf8");
+    const injected = source.replace(
+      `const BASELINE = { line: "1.1", commit: "${baseline.commit}" };`,
+      `const BASELINE = { line: "1.1", commit: "${laterBaseline}" };`,
+    );
+    assert.notEqual(injected, source, "fixture: the copied build moves to the later baseline");
+    writeFileSync(versionPath, injected);
+    commit(repo, "use the later baseline");
+
+    git(repo, "checkout", "--quiet", "release-1.1.3");
+    git(repo, "merge", "--quiet", "--no-ff", "-m", "Bring in the later baseline", "main");
+    setVersion(repo, "1.1.3");
+    const release = commit(repo, "release 1.1.3");
+    const firstParent = git(repo, "rev-list", "--first-parent", release).split(/\r?\n/);
+    assert.ok(!firstParent.includes(laterBaseline), "fixture: the baseline arrives through the second parent");
+    git(repo, "merge-base", "--is-ancestor", laterBaseline, release);
+
+    const refused = spawnSync(process.execPath, [join(repo, "scripts/build.mjs"), "--out", join(dir, "out-refused")], {
+      cwd: repo, encoding: "utf8",
+    });
+    assert.notEqual(refused.status, 0, "the build must refuse the second-parent baseline");
+    assert.match(refused.stderr, /the release commit's first-parent history does not contain the version baseline/);
+    const refusedCheck = check(repo);
+    assert.equal(refusedCheck.status, 2, refusedCheck.stderr);
+    assert.match(refusedCheck.stderr, /the release commit's first-parent history does not contain the version baseline/);
+  });
+});
+
 test("an input PR merged while the release PR is open trips the release-content guard", { timeout: 300000 }, () => {
   withRepo(({ dir, repo }) => {
     merge(repo, "pr-1");

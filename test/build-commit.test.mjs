@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { BUILD_INPUTS, buildCommit } from "../scripts/build-commit.mjs";
 import { resolveVersion } from "../scripts/version.mjs";
@@ -258,7 +258,11 @@ test("a snapshot nested in another repository does not inherit its build commit"
   }
 });
 
-test("a snapshot builds without a git executable, but a .git entry keeps git required", { timeout: 120000 }, () => {
+test("a snapshot builds without a git executable, but a .git entry keeps git required", { timeout: 120000 }, (t) => {
+  if (process.platform === "win32") {
+    t.skip("requires POSIX PATH lookup and symbolic links");
+    return;
+  }
   const dir = mkdtempSync(join(tmpdir(), "entropylab-no-git-"));
   try {
     const snapshot = join(dir, "snapshot");
@@ -269,11 +273,22 @@ test("a snapshot builds without a git executable, but a .git entry keeps git req
     const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
     writeFileSync(packagePath, `${JSON.stringify({ ...pkg, version: "1.1.3" }, null, 2)}\n`);
 
-    const emptyPath = join(dir, "empty-path");
-    mkdirSync(emptyPath);
-    const env = { ...process.env, PATH: [emptyPath, dirname(process.execPath)].join(delimiter) };
+    const isolatedPath = join(dir, "isolated-path");
+    mkdirSync(isolatedPath);
+    try {
+      symlinkSync(process.execPath, join(isolatedPath, "node"));
+    } catch {
+      t.skip("requires permission to create a symbolic link");
+      return;
+    }
+    const env = { ...process.env, PATH: isolatedPath };
+    for (const key of Object.keys(env)) {
+      if (key !== "PATH" && key.toUpperCase() === "PATH") delete env[key];
+    }
     delete env.GIT_DIR;
     delete env.GIT_WORK_TREE;
+    const missingGit = spawnSync("git", ["--version"], { env });
+    assert.equal(missingGit.error?.code, "ENOENT", "the isolated PATH must really hide git");
     const run = (out) => spawnSync(process.execPath, [join(snapshot, "scripts/build.mjs"), "--out", out], {
       cwd: snapshot, encoding: "utf8", env,
     });
@@ -292,7 +307,7 @@ test("a snapshot builds without a git executable, but a .git entry keeps git req
   }
 });
 
-test("a clean release builds at its commit and at its merge with the baseline off its first-parent chain", { timeout: 300000 }, () => {
+test("a clean release and the ceremony check refuse a baseline off the release commit's first-parent chain", { timeout: 300000 }, () => {
   withRepo(({ dir, repo, baseline }) => {
     const main = git(repo, "branch", "--show-current");
     git(repo, "checkout", "--quiet", "-b", "release-1.1.3");
@@ -322,17 +337,29 @@ test("a clean release builds at its commit and at its merge with the baseline of
     assert.ok(!firstParent.includes(laterBaseline), "fixture: the release's own first-parent chain lacks the baseline");
     git(repo, "merge-base", "--is-ancestor", laterBaseline, release);
 
-    const expected = { version: "1.1.3", line: "1.1", patch: 3, dev: false, commit: release };
-    const atRelease = buildStamp(repo, join(dir, "out-release-commit"));
-    assert.equal(atRelease.stamp, release);
-    assert.deepEqual(resolveVersion(repo, { line: "1.1", commit: laterBaseline }), expected);
+    const refusal = /the release commit's first-parent history does not contain the version baseline/;
+    const expectRefusal = (out) => {
+      assert.throws(
+        () => resolveVersion(repo, { line: "1.1", commit: laterBaseline }),
+        refusal,
+      );
+      const built = build(repo, out);
+      assert.notEqual(built.status, 0, "the build must refuse a baseline outside the release commit's first-parent history");
+      assert.match(built.stderr, refusal);
+      const checked = spawnSync(process.execPath, [join(repo, "scripts/release-version-check.mjs")], {
+        cwd: repo, encoding: "utf8",
+      });
+      assert.equal(checked.status, 2, checked.stderr);
+      assert.match(checked.stderr, refusal);
+    };
+
+    expectRefusal(join(dir, "out-release-commit"));
 
     git(repo, "checkout", "--quiet", main);
     git(repo, "merge", "--quiet", "--no-ff", "-m", "Merge release-1.1.3", "release-1.1.3");
-    const atMerge = buildStamp(repo, join(dir, "out-release-merge"));
-    assert.equal(atMerge.stamp, release);
-    assert.deepEqual(resolveVersion(repo, { line: "1.1", commit: laterBaseline }), expected);
-    assert.equal(atMerge.html, atRelease.html);
+    const headFirstParent = git(repo, "rev-list", "--first-parent", "HEAD").split(/\r?\n/);
+    assert.ok(headFirstParent.includes(laterBaseline), "fixture: HEAD's first-parent chain contains the baseline");
+    expectRefusal(join(dir, "out-release-merge"));
   });
 });
 

@@ -80,6 +80,15 @@ const requireHeadBaseline = (git, baseline) => {
   }
 };
 
+const requireReleaseBaseline = (git, baseline, revision) => {
+  const firstParent = git("rev-list", "--first-parent", revision)
+    .split(/\r?\n/)
+    .filter(Boolean);
+  if (!firstParent.includes(baseline.commit)) {
+    throw new Error("the release commit's first-parent history does not contain the version baseline");
+  }
+};
+
 // The optional baseline lets tests construct independent repositories without
 // weakening the pinned production baseline. No anomaly falls back to a default.
 export function resolveVersion(root, baseline = BASELINE) {
@@ -115,14 +124,7 @@ export function resolveVersion(root, baseline = BASELINE) {
     if (release.line !== line) throw new Error(`package.json must declare the ${line} release line`);
     const revision = git("log", "-1", "--format=%H", "--", "package.json");
     if (!revision) throw new Error("Cannot resolve the release commit from package.json");
-    try {
-      git("merge-base", "--is-ancestor", baseline.commit, revision);
-    } catch (error) {
-      if (error?.status === 1) {
-        throw new Error("the release commit does not descend from the version baseline");
-      }
-      throw error;
-    }
+    requireReleaseBaseline(git, baseline, revision);
     return { version: declared, line, patch: release.patch, dev: false, commit: revision };
   }
 
@@ -171,7 +173,6 @@ export function releaseVersionExpectation(root, baseline = BASELINE) {
   const context = openRepository(root, baseline);
   if (context.snapshot) throw new Error("The release version check requires git metadata");
   const { declared, git } = context;
-  requireHeadBaseline(git, baseline);
   if (declared.endsWith("-dev")) throw new Error("The release version check requires a release declaration");
   const release = releaseParts(declared);
   if (!release || release.line !== baseline.line) {
@@ -179,12 +180,7 @@ export function releaseVersionExpectation(root, baseline = BASELINE) {
   }
   const commit = git("log", "-1", "--format=%H", "--", "package.json");
   if (!commit) throw new Error("Cannot resolve the release commit from package.json");
-  const firstParent = git("rev-list", "--first-parent", commit)
-    .split(/\r?\n/)
-    .filter(Boolean);
-  if (!firstParent.includes(baseline.commit)) {
-    throw new Error(`Version baseline ${baseline.commit} is not on the release commit's first-parent chain`);
-  }
+  requireReleaseBaseline(git, baseline, commit);
   const mergeList = git(
     "rev-list",
     "--first-parent",

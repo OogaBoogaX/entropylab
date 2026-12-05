@@ -229,7 +229,7 @@ test("a clean release commit that does not descend from the baseline is refused 
 
   assert.throws(
     () => resolveVersion(root, { line: "1.1", commit: laterBaseline }),
-    /the release commit does not descend from the version baseline/,
+    /the release commit's first-parent history does not contain the version baseline/,
   );
 });
 
