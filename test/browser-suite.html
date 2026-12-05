@@ -286,7 +286,17 @@
     });
   }
 
-  if (!guidePreview) await test("MS1 calculator rejects mistyped complete seeds and clears stale results", async () => {
+  if (!guidePreview) await test("the released app carries no Codex32 station", () => {
+    assert(!document.getElementById("codex32-card"), "release includes the Codex32 card");
+    assert(!document.getElementById("codex32-tool-intro"), "release includes the Codex32 intro");
+    assert(!document.getElementById("seedtools-codex32-tab"), "release includes the Codex32 station tab");
+    assert(!document.getElementById("codex32-shares"), "release includes the Codex32 input");
+  });
+
+  if (guidePreview) await test("Codex32 station rejects mistyped complete seeds and clears stale results", async () => {
+    equal(document.getElementById("codex32-mode-checksum").getAttribute("aria-pressed"), "true");
+    equal(document.getElementById("codex32-size-field").hidden, false);
+    equal(document.getElementById("codex32-index-field").hidden, true);
     const input = document.getElementById("codex32-shares");
     const index = document.getElementById("codex32-index");
     const size = document.getElementById("codex32-size");
@@ -301,22 +311,28 @@
       reveal.click();
     };
     const error = document.getElementById("codex32-error");
+    const runMode = (name) => {
+      document.getElementById("codex32-mode-" + name).click();
+      document.getElementById("codex32-run").click();
+    };
     const valid = "ms10testsxxxxxxxxxxxxxxxxxxxxxxxxxx4nzvca9cmczlw";
     input.value = valid.slice(0, -13);
     size.value = "16";
-    document.getElementById("codex32-checksum").click();
+    runMode("checksum");
     showResult();
     equal(out.textContent, valid + "\n318c6318c6318c6318c6318c6318c631");
     input.value = "ms10testsxxxxxxxxxxxqxxxxxxxxxxxxxx4nzvca9cmczlw";
-    document.getElementById("codex32-checksum").click();
+    runMode("checksum");
     equal(out.textContent, "");
     assert(/Checksum/.test(error.textContent), "mistyped seed must report checksum failure");
     input.value = "MS12NAMEA320ZYXWVUTSRQPNMLKJHGFEDCAXRPP870HKKQRM\nMS12NAMECACDEFGHJKLMNPQRSTUVWXYZ023FTR2GDZMPY6PN";
-    document.getElementById("codex32-recover").click();
+    runMode("recover");
     showResult();
     equal(out.textContent, "ms12names6xqguzttxkeqnjsjzv4jv3nz5k3kwgsphuh6evw\nd1808e096b35b209ca12132b264662a5");
     index.value = "d";
-    document.getElementById("codex32-derive").click();
+    runMode("derive");
+    equal(document.getElementById("codex32-index-field").hidden, false);
+    equal(document.getElementById("codex32-size-field").hidden, true);
     showResult();
     const expectedShare = "ms12namedll4f8jlh4e5vdvuldlfxu2jhdnlsm97xvenrxeg";
     try {
@@ -347,26 +363,27 @@
     index.dispatchEvent(new Event("input", { bubbles: true }));
     assertInvalidated();
     index.value = "d";
-    document.getElementById("codex32-derive").click();
+    runMode("derive");
     showResult();
     equal(out.textContent, expectedShare);
     input.value += "\n";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     assertInvalidated();
-    document.getElementById("codex32-recover").click();
+    runMode("recover");
     showResult();
     equal(out.textContent, "ms12names6xqguzttxkeqnjsjzv4jv3nz5k3kwgsphuh6evw\nd1808e096b35b209ca12132b264662a5");
     size.value = "32";
     size.dispatchEvent(new Event("change", { bubbles: true }));
     assertInvalidated();
     index.value = "s";
-    document.getElementById("codex32-derive").click();
+    runMode("derive");
     equal(out.textContent, "");
     assert(error.textContent.length > 0, "derive-to-secret must fail");
     document.getElementById("codex32-clear").click();
     equal(input.value, ""); equal(index.value, "");
     equal(size.value, "");
     equal(out.textContent, ""); equal(error.textContent, "");
+    equal(document.getElementById("codex32-mode-checksum").getAttribute("aria-pressed"), "true");
   });
 
   if (!guidePreview) await test("workspace badges count fixtures, exclude benches, and preserve tab names", () => {
@@ -495,8 +512,8 @@
       document.getElementById("guide-contents").click();
       // Every catalog route finishes and can be read again, including availability notes.
       const ids = [...document.querySelectorAll('[data-guide-action="choose"]')].map((node) => node.dataset.guideLesson);
-      for (const held of ["journal", "lightning"]) {
-        assert(!ids.includes(held), `${held} unexpectedly appears as a guide lesson`);
+      for (const id of ["journal", "ln-decode"]) {
+        assert(ids.includes(id), `${id} is required by the 12-03 decision that every station gets a lesson`);
       }
       for (const id of ids) {
         document.getElementById(`guide-lesson-${id}`).click();
@@ -618,15 +635,6 @@
     }
   });
 
-  if (guidePreview) {
-    await test("offline Guide preview had no network connections or uncaught errors", () => {
-      equal(state.network.length, 0);
-      equal(JSON.stringify(state.uncaught), "[]");
-    });
-    report("guide-preview-results.txt");
-    return;
-  }
-
   if (new URLSearchParams(location.search).get("offline-test") === "1") {
     // This fresh file:// session exercises Edge independently of the hosted
     // Chrome case below: a latched Chrome warning cannot make this pass.
@@ -732,7 +740,7 @@
     },
   ];
 
-  for (const [index, vector] of vectors.entries()) {
+  if (!guidePreview) for (const [index, vector] of vectors.entries()) {
     const bits = vector.entropy.length * 4;
     await test(`BIP39 vector ${index + 1}: ${bits}-bit entropy produces the expected mnemonic`, () => {
       equal(crypto.entropyToMnemonic(vector.entropy), vector.mnemonic);
@@ -748,10 +756,10 @@
     });
   }
 
-  await test("BIP39 accepts a checksum-valid mnemonic", () => equal(crypto.validateMnemonic(vectors[0].mnemonic), true));
-  await test("BIP39 rejects a mnemonic with an invalid checksum", () => equal(crypto.validateMnemonic("abandon ".repeat(11) + "abandon"), false));
-  await test("BIP39 rejects a word outside the English list", () => equal(crypto.validateMnemonic("abandon ".repeat(11) + "entropy-lab"), false));
-  await test("BIP39 applies NFKD normalization to passphrases", () => {
+  if (!guidePreview) await test("BIP39 accepts a checksum-valid mnemonic", () => equal(crypto.validateMnemonic(vectors[0].mnemonic), true));
+  if (!guidePreview) await test("BIP39 rejects a mnemonic with an invalid checksum", () => equal(crypto.validateMnemonic("abandon ".repeat(11) + "abandon"), false));
+  if (!guidePreview) await test("BIP39 rejects a word outside the English list", () => equal(crypto.validateMnemonic("abandon ".repeat(11) + "entropy-lab"), false));
+  if (!guidePreview) await test("BIP39 applies NFKD normalization to passphrases", () => {
     equal(crypto.mnemonicToSeed(vectors[0].mnemonic, "caf\u00e9"), crypto.mnemonicToSeed(vectors[0].mnemonic, "cafe\u0301"));
   });
 
@@ -765,6 +773,170 @@
     element.value = value;
     element.dispatchEvent(new Event("input", { bubbles: true }));
   };
+
+  if (guidePreview) await test("vanity match QRs follow their rows and leave the active key unchanged", async () => {
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+    await until(() => !document.getElementById("key-manager").hidden, "key workspace");
+    await chooseMode("Seed phrase");
+    input(document.getElementById("seed"), Array(23).fill("abandon").join(" ") + " art");
+    input(document.getElementById("pass"), "correct horse battery staple");
+    await until(() => !document.getElementById("go").disabled, "Derive Key to enable");
+    document.getElementById("go").click();
+    await until(() => [...document.querySelectorAll("#key-tabs .key-tab")].some((tab) => tab.textContent.includes("ef94d090")), "the preview vanity key");
+    const activeFingerprint = document.getElementById("key-summary-fingerprint").textContent;
+    const derivedFirstAddress = () => document.querySelector('#out [data-address-qr^="bc1q"]')?.dataset.addressQr;
+    const originalFirstAddress = derivedFirstAddress();
+    assert(originalFirstAddress, "the derived key has a first receive address");
+
+    document.querySelector('#workspace [data-workspace="vanity"]').click();
+    await until(() => document.querySelector("#vanity-session-keys .session-key-option"), "the vanity Key Station chip");
+    document.querySelector("#vanity-session-keys .session-key-option").click();
+    await wait(0);
+    const selectedStationKey = document.getElementById("vanity-source-name").textContent;
+    equal(selectedStationKey, activeFingerprint, "the derived key is selected in Key Station");
+    input(document.getElementById("vanity-prefix"), "bc1qa");
+    input(document.getElementById("vanity-length"), "2");
+    input(document.getElementById("vanity-start"), "0");
+    input(document.getElementById("vanity-count"), "1000");
+    input(document.getElementById("vanity-workers"), "1");
+    const go = document.getElementById("vanity-go");
+    go.click();
+    await until(() => document.querySelectorAll("#vanity-out table tbody tr").length >= 2, "two vanity matches", 60000);
+    if (go.dataset.derivationState === "running") go.click();
+    await until(() => go.dataset.derivationState !== "running", "the two-match grind to stop", 60000);
+
+    const rows = [...document.querySelectorAll("#vanity-out table tbody tr")].slice(0, 2);
+    equal(rows.length, 2);
+    const addresses = rows.map((row) => {
+      const button = row.querySelector('[data-address-qr-kind="address"]');
+      assert(button, "a preview match row is missing its address QR button");
+      return button.dataset.addressQr;
+    });
+    equal(new Set(addresses).size, 2, "the two matches have distinct addresses");
+    assert(typeof globalThis.__entropyLabQrDecode === "function", "the preview QR decoder bridge is missing");
+    const decodeOpenQr = async () => {
+      const svg = document.querySelector("#addr-qr-image svg");
+      assert(svg, "the dialog did not render a QR");
+      const source = new XMLSerializer().serializeToString(svg);
+      const qrImage = new Image();
+      await new Promise((resolve, reject) => {
+        qrImage.onload = resolve;
+        qrImage.onerror = () => reject(new Error("the dialog QR could not be rasterized"));
+        qrImage.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`;
+      });
+      const canvas = document.createElement("canvas");
+      canvas.width = 512;
+      canvas.height = 512;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, 512, 512);
+      context.imageSmoothingEnabled = false;
+      context.drawImage(qrImage, 0, 0, 512, 512);
+      const rgba = context.getImageData(0, 0, 512, 512).data;
+      return globalThis.__entropyLabQrDecode(rgba, 512, 512);
+    };
+
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index], address = addresses[index];
+      const button = row.querySelector('[data-address-qr-kind="address"]');
+      assert(button.dataset.addressQrNote, "the unsaved-match note is missing before Update key");
+      button.click();
+      await until(() => !document.getElementById("addr-qr-overlay").hidden && document.querySelector("#addr-qr-image svg"), "the match QR dialog");
+      equal(await decodeOpenQr(), address, "the QR payload must be this row's full address");
+      equal(document.getElementById("addr-qr-address").textContent, address, "the dialog address text must be complete");
+      const save = document.getElementById("addr-qr-save");
+      assert(save && !save.hidden && !save.disabled, "Save PNG is not available for an address");
+      document.getElementById("addr-qr-close").click();
+      await until(() => document.getElementById("addr-qr-overlay").hidden, "the match QR dialog to close");
+      equal(document.getElementById("addr-qr-note").textContent, "", "closing retained the match note");
+      equal(await copiedBy(row.querySelector("[data-vanity-copy-address-value]")), address, "clicking the address did not copy this row's address");
+      equal(await copiedBy(row.querySelector("[data-vanity-copy-address]")), address, "the copy-address button did not copy this row's address");
+    }
+
+    const listed = [...document.querySelectorAll('#vanity-out [data-address-qr-kind="address"]')].map((button) => button.dataset.addressQr);
+    for (const address of addresses) assert(listed.includes(address), "opening a QR removed or changed a match");
+    equal(document.getElementById("vanity-source-name").textContent, selectedStationKey, "the Key Station selection changed");
+    document.getElementById("vanity-wipe").click();
+    await until(() => !document.querySelector("#vanity-out table"), "preview vanity results to clear");
+
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+    await until(() => !document.getElementById("key-manager").hidden, "key workspace");
+    equal(document.getElementById("key-summary-fingerprint").textContent, activeFingerprint, "the active key changed");
+    equal(derivedFirstAddress(), originalFirstAddress, "the active key's first address changed");
+    const tab = [...document.querySelectorAll("#key-tabs .key-tab")].find((candidate) => candidate.textContent.includes(activeFingerprint));
+
+    tab.click();
+    await until(() => !document.getElementById("delete-key").disabled, "Delete current key to enable");
+    document.getElementById("delete-key").click();
+    await until(() => [...document.querySelectorAll("#key-tabs .key-tab")].every((candidate) => !candidate.textContent.includes(activeFingerprint)), "the preview vanity key to be deleted");
+    input(document.getElementById("pass"), "");
+  });
+
+  if (guidePreview) await test("raw transaction output QRs carry the complete output addresses", async () => {
+    // BIP-143's native-P2WPKH example unsigned transaction. The expected
+    // addresses are independent base58check encodings of its output scripts;
+    // the page's copy controls are checked against them, not used as expectations.
+    const raw = "0100000002fff7f7881a8099afa6940d42d1e7f6362bec38171ea3edf433541db4e4ad969f0000000000eeffffffef51e1b804cc89d182d279655c3aa89e815b1b309fe287d9b2b55d57b90ec68a0100000000ffffffff02202cb206000000001976a9148280b37df378db99f66f85c95a783a76ac7a6d5988ac9093510d000000001976a9143bde42dbee7e4dbe6a21b2d50ce2f0167faa815988ac11000000";
+    document.querySelector('#workspace [data-workspace="psbt"]').click();
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
+    await until(() => !document.getElementById("psbt-card").hidden, "PSBT Inspector tab");
+    const box = await until(() => document.getElementById("psbt-text"), "PSBT input");
+    input(box, raw);
+    document.getElementById("psbt-go").click();
+    await until(() => document.querySelector("#psbt-out [data-address-qr]") || document.getElementById("psbt-error").textContent, "raw transaction report");
+    equal(document.getElementById("psbt-error").textContent, "", "the BIP-143 raw transaction was rejected");
+
+    const currentNetwork = document.getElementById("network-picker")?.dataset.network || "mainnet";
+    const expectedAddresses = currentNetwork === "mainnet"
+      ? ["1Cu32FVupVCgHkMMRJdYJugxwo2Aprgk7H", "16TZ8J6Q5iZKBWizWzFAYnrsaox5Z5aBRV"]
+      : ["msQzKJatdWdw4rpy8sbv8puHoncseekYCf", "mkyWRMBNtjzZxdCcEZDYNi5CSoYnRaKACc"];
+    const buttons = [...document.querySelectorAll('#psbt-out [data-address-qr-kind="address"]')];
+    equal(buttons.length, 2, "each raw-transaction output needs an address QR");
+    for (const [index, button] of buttons.entries()) {
+      const copy = button.closest("p")?.querySelector("[data-public-copy]");
+      assert(copy, "the output address copy control is missing");
+      const address = await copiedBy(copy);
+      assert(address, "the output copy control returned no address");
+      equal(address, expectedAddresses[index], "the copy control must carry the complete BIP-143 output address");
+      equal(button.dataset.addressQr, expectedAddresses[index], "the QR must carry the complete BIP-143 output address");
+    }
+
+    assert(typeof globalThis.__entropyLabQrDecode === "function", "the preview QR decoder bridge is missing");
+    for (const [index, button] of buttons.entries()) {
+      button.click();
+      await until(() => !document.getElementById("addr-qr-overlay").hidden && document.querySelector("#addr-qr-image svg"), "the output QR dialog");
+      const svg = document.querySelector("#addr-qr-image svg");
+      const source = new XMLSerializer().serializeToString(svg);
+      const qrImage = new Image();
+      await new Promise((resolve, reject) => {
+        qrImage.onload = resolve;
+        qrImage.onerror = () => reject(new Error("the output QR could not be rasterized"));
+        qrImage.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`;
+      });
+      const canvas = document.createElement("canvas");
+      canvas.width = 512;
+      canvas.height = 512;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, 512, 512);
+      context.imageSmoothingEnabled = false;
+      context.drawImage(qrImage, 0, 0, 512, 512);
+      const rgba = context.getImageData(0, 0, 512, 512).data;
+      equal(await globalThis.__entropyLabQrDecode(rgba, 512, 512), expectedAddresses[index], "the decoded QR payload must equal the BIP-143 output address");
+      document.getElementById("addr-qr-close").click();
+      await until(() => document.getElementById("addr-qr-overlay").hidden, "the output QR dialog to close");
+    }
+  });
+
+  if (guidePreview) {
+    await test("offline Guide preview had no network connections or uncaught errors", () => {
+      equal(state.network.length, 0);
+      equal(JSON.stringify(state.uncaught), "[]");
+    });
+    report("guide-preview-results.txt");
+    return;
+  }
+
   // A co-signer's key verdict sits in its card's status slot, above the field.
   const msigKeyStatus = (field) => field.closest(".msig-key-row").querySelector("[data-msig-key-status]");
   // The first address the key view derived: the top row of its first address
@@ -7665,6 +7837,173 @@
     await until(() => !document.getElementById("calc-card").hidden, "key workspace");
   });
 
+  const openMsigArrivedSpecLab = async (kind) => {
+    document.querySelector('#workspace [data-workspace="msig"]').click();
+    await until(() => !document.getElementById("msig-card").hidden, "multisig workspace");
+    [...document.querySelectorAll("#msig-tabs button")].find((button) => button.id === "msig-tab-lab").click();
+    const wipe = document.getElementById("msig-wipe");
+    if (!wipe.disabled) wipe.click();
+    const script = document.querySelector(`#msig-script-tabs [data-msig-script="${kind}"]`);
+    assert(script, `script type segment ${kind} is missing`);
+    script.click();
+    input(document.getElementById("msig-network"), "0");
+    input(document.getElementById("msig-n-number"), "1");
+  };
+  const setMsigArrivedSpec = (id) => {
+    const select = document.querySelector("#msig-keys [data-msig-spec]");
+    assert(select, "co-signer spec select is missing");
+    select.value = id;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const deriveMsigArrivedSpec = async () => {
+    const go = await until(() => !document.getElementById("msig-go").disabled && document.getElementById("msig-go"), "arrived-spec multisig derive button");
+    go.click();
+    await until(() => document.querySelector("#msig-out .account-result-card") || document.getElementById("msig-error").textContent, "arrived-spec multisig result");
+    assert(!document.getElementById("msig-error").textContent, `Arrived-spec multisig derivation failed: ${document.getElementById("msig-error").textContent}`);
+    assert(document.querySelector("#msig-out .account-result-card"), "Arrived-spec multisig derivation did not produce a result card");
+  };
+  const firstMsigArrivedSpecAddress = () => {
+    const button = document.querySelector('#msig-out [data-address-table="msig-receive"] [data-address-qr]');
+    const address = button ? button.parentElement.querySelector("[data-public-value]").textContent : "";
+    assert(address, "the first P2SH receive address is missing from the result");
+    return address;
+  };
+  const assertMsigArrivedSpecBip48Row = async () => {
+    const row = document.querySelector("#msig-keys .msig-key-row");
+    equal(row.querySelector("[data-msig-spec]").value, "bip48", "the BIP48 origin did not select BIP48");
+    equal(row.querySelector(".msig-master-fingerprint").value, "4ba43603", "the BIP48 origin did not fill the fingerprint");
+    equal(row.querySelector(".msig-full-path").value, "m/48'/0'/0'/2'", "the BIP48 origin did not fill its account path");
+    assert(document.getElementById("msig-x-0").value.endsWith("/<0;1>/*"), "the BIP48 branch tail was changed");
+    await until(() => !document.getElementById("msig-go").disabled, "BIP48 arrived-spec derive button");
+  };
+
+  await test("multisig paste reads a BIP45 key under the spec its origin selects", async () => {
+    // Fixed public test vector: seed 0x01…01, BIP45 purpose key. Nothing secret.
+    const decorated = "[4ba43603/45h]xpub68Sk9CE4iDfkycqLqvfH9fYkidbuzPzwnasaazMtJQeR3iNVFFqgtaiECtKbs29FXzordUi1ANqogtZQ9WbgLjer3RuEAWpYjCkGyKdo7Ft/0/<0;1>/*";
+    await openMsigArrivedSpecLab("p2wsh");
+    equal(document.querySelector("#msig-keys [data-msig-spec]").value, "bip48", "the fresh P2WSH card did not start on BIP48");
+    input(document.getElementById("msig-x-0"), decorated);
+    const row = document.querySelector("#msig-keys .msig-key-row");
+    equal(row.querySelector("[data-msig-spec]").value, "bip45", "the BIP45 origin did not select BIP45");
+    equal(row.querySelector(".msig-full-path").value, "m/45'", "the BIP45 purpose path acquired a fixed step");
+    assert(document.getElementById("msig-x-0").value.endsWith("/0/<0;1>/*"), "the BIP45 cosigner step or branch was changed");
+    equal(row.querySelector(".msig-master-fingerprint").value, "4ba43603", "the BIP45 origin did not fill the fingerprint");
+    await deriveMsigArrivedSpec();
+    const firstAddress = firstMsigArrivedSpecAddress();
+
+    await openMsigArrivedSpecLab("p2sh");
+    input(document.getElementById("msig-x-0"), decorated);
+    await deriveMsigArrivedSpec();
+    equal(firstMsigArrivedSpecAddress(), firstAddress, "the two paste orders derived different first receive addresses");
+  });
+
+  await test("multisig paste re-reads a BIP45 key after a Custom card selects BIP45", async () => {
+    const decorated = "[4ba43603/45h]xpub68Sk9CE4iDfkycqLqvfH9fYkidbuzPzwnasaazMtJQeR3iNVFFqgtaiECtKbs29FXzordUi1ANqogtZQ9WbgLjer3RuEAWpYjCkGyKdo7Ft/0/<0;1>/*";
+    await openMsigArrivedSpecLab("p2sh");
+    setMsigArrivedSpec("custom");
+    input(document.getElementById("msig-x-0"), decorated);
+    const row = document.querySelector("#msig-keys .msig-key-row");
+    equal(row.querySelector("[data-msig-spec]").value, "bip45", "the BIP45 origin did not leave Custom for BIP45");
+    equal(row.querySelector(".msig-full-path").value, "m/45'", "the Custom parse left a fixed step in the BIP45 path");
+    await until(() => !document.getElementById("msig-go").disabled, "Custom-card BIP45 paste derive button");
+  });
+
+  await test("multisig paste re-reads a tailed BIP48 key after the card spec changes", async () => {
+    const decorated = "[4ba43603/48h/0h/0h/2h]xpub6DknhdAsmeDQc7uaCcTBvPM5HJ2sN2gaBmNiJJtpczK3hMQWdKeodaBUSgi9qJrMKqPLqPuNFa7egPzCn8oJ7uU1zzhgAeHvzgYpxqchsQS/<0;1>/*";
+    await openMsigArrivedSpecLab("p2wsh");
+    setMsigArrivedSpec("custom");
+    input(document.getElementById("msig-x-0"), decorated);
+    await assertMsigArrivedSpecBip48Row();
+
+    // The reverse failing order is a BIP45 card receiving a non-BIP45 tail:
+    // its first parse throws before filling the origin fields.
+    await openMsigArrivedSpecLab("p2sh");
+    equal(document.querySelector("#msig-keys [data-msig-spec]").value, "bip45", "the fresh P2SH card did not start on BIP45");
+    input(document.getElementById("msig-x-0"), decorated);
+    await assertMsigArrivedSpecBip48Row();
+  });
+
+  await test("multisig BIP45 to Custom keeps a pasted tailed key's wallet", async () => {
+    const decorated = "[4ba43603/45h]xpub68Sk9CE4iDfkycqLqvfH9fYkidbuzPzwnasaazMtJQeR3iNVFFqgtaiECtKbs29FXzordUi1ANqogtZQ9WbgLjer3RuEAWpYjCkGyKdo7Ft/0/<0;1>/*";
+    const bareKey = decorated.match(/\]([^/]+)/)[1];
+    await openMsigArrivedSpecLab("p2sh");
+    input(document.getElementById("msig-x-0"), decorated);
+    await deriveMsigArrivedSpec();
+    const firstAddress = firstMsigArrivedSpecAddress();
+
+    setMsigArrivedSpec("custom");
+    const row = document.querySelector("#msig-keys .msig-key-row");
+    equal(row.querySelector(".msig-full-path").value, "m/45'/0", "the BIP45 cosigner step did not move into the Custom path");
+    equal(document.getElementById("msig-x-0").value, `${bareKey}/<0;1>/*`, "the Custom key text did not keep only the branch tail");
+    await until(() => !document.getElementById("msig-go").disabled, "BIP45-to-Custom derive button");
+    await deriveMsigArrivedSpec();
+    equal(firstMsigArrivedSpecAddress(), firstAddress, "the BIP45-to-Custom switch changed the first receive address");
+
+    setMsigArrivedSpec("bip45");
+    const backRow = document.querySelector("#msig-keys .msig-key-row");
+    equal(backRow.querySelector(".msig-full-path").value, "m/45'", "the Custom cosigner step did not leave the BIP45 path");
+    equal(document.getElementById("msig-x-0").value, `${bareKey}/0/<0;1>/*`, "the BIP45 key text did not regain its cosigner step");
+    await until(() => !document.getElementById("msig-go").disabled, "Custom-to-BIP45 derive button");
+    await deriveMsigArrivedSpec();
+    equal(firstMsigArrivedSpecAddress(), firstAddress, "the Custom-to-BIP45 switch changed the first receive address");
+  });
+
+  await test("multisig rebuild keeps a pasted origin while BIP45 refuses its tail", async () => {
+    const decorated = "[63969fb2/87h/0h/0h]xpub6CiYiNEkeCVkJJNmhDHaZrcDNY8bv4pnAepV4uBLPB7qFYsMDGP4QHLbRquL5LNPv3KyNXXdDE3XkAMc7xKRT8vGVF2bkWn8qZTi7LYF6s4/<0;1>/*";
+    const bareKey = decorated.match(/\]([^/]+)/)[1];
+    await openMsigArrivedSpecLab("p2sh");
+    input(document.getElementById("msig-x-0"), decorated);
+    let row = document.querySelector("#msig-keys .msig-key-row");
+    equal(row.querySelector("[data-msig-spec]").value, "bip87", "the BIP87 origin did not select BIP87");
+    equal(row.querySelector(".msig-master-fingerprint").value, "63969fb2", "the BIP87 origin did not fill the fingerprint");
+    equal(row.querySelector(".msig-full-path").value, "m/87'/0'/0'", "the BIP87 origin did not fill its account path");
+
+    setMsigArrivedSpec("bip45");
+    const order = document.getElementById("msig-key-order");
+    order.value = order.value === "listed" ? "sorted" : "listed";
+    order.dispatchEvent(new Event("change", { bubbles: true }));
+    setMsigArrivedSpec("bip87");
+
+    row = document.querySelector("#msig-keys .msig-key-row");
+    equal(row.querySelector(".msig-master-fingerprint").value, "63969fb2", "the rebuild dropped the pasted fingerprint");
+    equal(row.querySelector(".msig-full-path").value, "m/87'/0'/0'", "the rebuild dropped the pasted origin path");
+    equal(document.getElementById("msig-x-0").value, `${bareKey}/<0;1>/*`, "the rebuild changed the pasted branch tail");
+    await until(() => !document.getElementById("msig-go").disabled, "BIP87 derive button after the rebuild");
+  });
+
+  // Fixed public test vector from the arrived-spec scenario. Nothing secret.
+  const arrivedSpecBip87Key = "xpub6CiYiNEkeCVkJJNmhDHaZrcDNY8bv4pnAepV4uBLPB7qFYsMDGP4QHLbRquL5LNPv3KyNXXdDE3XkAMc7xKRT8vGVF2bkWn8qZTi7LYF6s4";
+
+  await test("multisig spec switch through BIP45 keeps a pasted key's public step", async () => {
+    const decorated = `[63969fb2/87h/0h/0h]${arrivedSpecBip87Key}/7/<0;1>/*`;
+    await openMsigArrivedSpecLab("p2sh");
+    input(document.getElementById("msig-x-0"), decorated);
+    await deriveMsigArrivedSpec();
+    const firstAddress = firstMsigArrivedSpecAddress();
+
+    setMsigArrivedSpec("bip45");
+    setMsigArrivedSpec("bip87");
+    const row = document.querySelector("#msig-keys .msig-key-row");
+    equal(row.querySelector(".msig-full-path").value, "m/87'/0'/0'/7", "the spec round-trip dropped the pasted public step");
+    equal(document.getElementById("msig-x-0").value, `${arrivedSpecBip87Key}/<0;1>/*`, "the spec round-trip changed the pasted key text");
+    await until(() => !document.getElementById("msig-go").disabled, "the restored BIP87 card did not become derivable");
+    await deriveMsigArrivedSpec();
+    equal(firstMsigArrivedSpecAddress(), firstAddress, "the spec round-trip changed the first receive address");
+  });
+
+  await test("multisig spec switch through BIP45 does not rewrite a pasted key's origin", async () => {
+    const decorated = `[63969fb2/87h/0h/0h]${arrivedSpecBip87Key}/<0;1>/*`;
+    await openMsigArrivedSpecLab("p2sh");
+    input(document.getElementById("msig-x-0"), decorated);
+    const row = document.querySelector("#msig-keys .msig-key-row");
+
+    setMsigArrivedSpec("bip45");
+    setMsigArrivedSpec("bip44");
+    equal(row.querySelector(".msig-full-path").value, "m/87'/0'/0'", "the destination spec rewrote the pasted key's origin");
+    equal(row.querySelector(".msig-master-fingerprint").value, "63969fb2", "the pasted fingerprint changed");
+    equal(document.getElementById("msig-go").disabled, true, "BIP44 accepted the pasted BIP87 origin");
+  });
+
   await test("multisig Edit input restores the wallet's pasted keys and settings in the lab", async () => {
     // Fixed public test vector: seed 0x01…01 at m/48'/0'/0'/2'. Nothing secret.
     const decorated = "[932f8b09/48h/0h/0h/2h]xpub6ESghgmLD5FuqvXEbeiDS5WDT7nrbkcQHVGCcatqeMSqgeH7MjExsH6wnbgo5DU8bUUGGhQf9D8DwjHRBaGTq2VzbzHsQZMWPdcETmmbLAr/0/*";
@@ -7681,6 +8020,8 @@
     setMsigScript("p2wsh");
     input(document.getElementById("msig-network"), "0");
     input(document.getElementById("msig-n-number"), "1");
+    // The key declares branch 0 only, so the window must be exactly branch 0 (#1518 panel rule).
+    input(document.getElementById("msig-branch-range"), "1");
     input(document.getElementById("msig-x-0"), decorated);
     const walletTabs = () => [...document.querySelectorAll("#msig-tabs button")].filter((button) => button.id !== "msig-tab-lab");
     const committedBefore = walletTabs().length;
@@ -7692,7 +8033,7 @@
     equal(walletTabs().length, committedBefore + 1, "Deriving did not commit exactly one new wallet tab");
     document.getElementById("msig-edit-inputs").click();
     await until(() => !document.getElementById("msig-lab").hidden && document.getElementById("msig-x-0")?.value, "lab restored with the wallet's inputs");
-    equal(document.getElementById("msig-x-0").value, decorated.match(/\]([^/]+)/)[1], "Edit input did not restore the co-signer's bare extended public key");
+    equal(document.getElementById("msig-x-0").value, decorated.match(/\]([^/]+)/)[1] + "/0/*", "Edit input did not restore the co-signer's key with its branch");
     equal(document.querySelector("#msig-keys .msig-master-fingerprint").value, "932f8b09", "Edit input did not restore the separate master fingerprint");
     equal(document.querySelector("#msig-keys .msig-full-path").value, "m/48'/0'/0'/2'", "Edit input did not restore the separate full derivation path");
     equal(document.getElementById("msig-n").value, "1", "Edit input did not restore the key count");
@@ -7725,7 +8066,7 @@
     const noteStyle = getComputedStyle(note);
     equal(parseFloat(noteStyle.marginTop), 0, "The edit note added space above the card's padding");
     equal(parseFloat(noteStyle.marginBottom), parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--space-component")), "The edit note did not leave the shared component gap below");
-    equal(document.getElementById("msig-x-0").value, decorated.match(/\]([^/]+)/)[1], "Editing changed the co-signer key");
+    equal(document.getElementById("msig-x-0").value, decorated.match(/\]([^/]+)/)[1] + "/0/*", "Editing changed the co-signer's key with its branch");
     equal(document.getElementById("msig-address-start").value, originalStart, "Editing changed the address window");
     equal(walletTabs().length, originalCount, "Editing committed a tab before derivation");
     input(document.getElementById("msig-x-0"), "invalid");
@@ -7769,7 +8110,7 @@
 
   await test("multisig honors deep trailing paths and decodes the BIP type from key origins", async () => {
     // Fixed public test vectors: seeds 0x01…01 and 0x07…07. Nothing secret.
-    const deepKey = "[932f8b09/48h/0h/0h/2h]xpub6ESghgmLD5FuqvXEbeiDS5WDT7nrbkcQHVGCcatqeMSqgeH7MjExsH6wnbgo5DU8bUUGGhQf9D8DwjHRBaGTq2VzbzHsQZMWPdcETmmbLAr/0/0/20/*";
+    const deepKey = "[932f8b09/48h/0h/0h/2h]xpub6ESghgmLD5FuqvXEbeiDS5WDT7nrbkcQHVGCcatqeMSqgeH7MjExsH6wnbgo5DU8bUUGGhQf9D8DwjHRBaGTq2VzbzHsQZMWPdcETmmbLAr/0/0/20";
     const bip84Key = "[63969fb2/84h/0h/0h]xpub6CiYiNEkeCVkJJNmhDHaZrcDNY8bv4pnAepV4uBLPB7qFYsMDGP4QHLbRquL5LNPv3KyNXXdDE3XkAMc7xKRT8vGVF2bkWn8qZTi7LYF6s4";
     document.querySelector('#workspace [data-workspace="msig"]').click();
     await until(() => !document.getElementById("msig-card").hidden, "multisig workspace");
@@ -7784,6 +8125,12 @@
     setMsigScript("p2wsh");
     input(document.getElementById("msig-network"), "0");
     input(document.getElementById("msig-n-number"), "1");
+    input(document.getElementById("msig-x-0"), `${deepKey}/*`);
+    await until(
+      () => (document.querySelector("[data-msig-key-status]")?.textContent || "").includes("branch 20, outside the form's branch window 0-1"),
+      "deep-path wildcard branch-window refusal",
+    );
+    assert(document.getElementById("msig-go").disabled, "a co-signer branch outside the form window must not enable Calculate");
     input(document.getElementById("msig-x-0"), deepKey);
     const go = await until(() => !document.getElementById("msig-go").disabled && document.getElementById("msig-go"), "deep-path multisig derive button");
     go.click();

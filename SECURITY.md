@@ -1009,7 +1009,9 @@ MrHodlX's interim key):
 | w-s-bitcoin | `542E CCA3 B5CB 74CE C957 29B3 92C2 1496 202E 3774` | |
 | timechainb | `63EF 760E E641 A585 16D5 4930 F0B7 D606 C6FD 9D52` | |
 | MrHodlX | `6443 4EE4 8A96 C38E 78B7 875F 4E7E 416E E17D 237C` | **revoked** (announced 2026-10-30) |
-| MrHodlX (interim) | `DB19 EF73 4874 43AA EAC2 6687 17AB DC5F 9867 B54F` | expires 2027-01-31 |
+| MrHodlX (YubiKey A) | `C36D 9A83 B04F 7932 3C6B 29B5 DC03 F375 9FF5 6A26` | expires 2028-11-18 |
+| MrHodlX (YubiKey B, spare) | `1354 C347 92FC 6C93 D5D1 B4A7 3C42 D062 7648 C3B5` | expires 2028-11-18 |
+| MrHodlX (interim) | `DB19 EF73 4874 43AA EAC2 6687 17AB DC5F 9867 B54F` | retiring: signed v1.1.0; retired after the next release |
 
 **MrHodlX's key 64434EE4… is revoked.** It was kept on a computer later found
 to be compromised. Treat any signature from it as untrusted, including its
@@ -1020,22 +1022,95 @@ together with the key, so GnuPG shows the revocation dated 2026-09-29 with no
 reason given; it is a full revocation all the same, and GnuPG flags every
 signature made by the key.
 
-MrHodlX signs with an interim key:
-`DB19 EF73 4874 43AA EAC2 6687 17AB DC5F 9867 B54F` (expires 2027-01-31;
-[`keys/MrHodlX-DB19EF73.asc`](keys/MrHodlX-DB19EF73.asc)). Before trusting any
-new key, confirm its fingerprint with the maintainers through more than one
-channel.
+MrHodlX now signs with keys generated on two YubiKeys, which never leave the
+hardware: YubiKey A `C36D 9A83 B04F 7932 3C6B 29B5 DC03 F375 9FF5 6A26`
+([`keys/MrHodlX-C36D9A83.asc`](keys/MrHodlX-C36D9A83.asc)) and the spare,
+YubiKey B `1354 C347 92FC 6C93 D5D1 B4A7 3C42 D062 7648 C3B5`
+([`keys/MrHodlX-1354C347.asc`](keys/MrHodlX-1354C347.asc)), both expiring
+2028-11-18. The interim key
+`DB19 EF73 4874 43AA EAC2 6687 17AB DC5F 9867 B54F`
+([`keys/MrHodlX-DB19EF73.asc`](keys/MrHodlX-DB19EF73.asc)) signed v1.1.0 and
+stays listed until the next release is signed with a YubiKey key; it is then
+revoked (reason: superseded), and this file and the key file are updated. A
+person counts once toward the required number of signers however many of
+their keys sign. Before trusting any new key, confirm its fingerprint with the
+maintainers through more than one channel.
 
 ## Reporting a Vulnerability
 
-Please report suspected security issues privately through
-[GitHub Security Advisories](https://github.com/OogaBoogaX/entropylab/security/advisories/new)
-rather than opening a public issue. If private reporting is unavailable, reach
-the maintainers through the [official website](https://entropylab.online).
+Report suspected security issues, including new red-team findings, through
+[GitHub's private vulnerability reporting form](https://github.com/OogaBoogaX/entropylab/security/advisories/new).
+Do not publish the details in an issue, PR, branch, comment, or audit report.
+If the form is unavailable, contact the project owner or a maintainer through
+an established private channel to arrange a private report. If private
+reporting is unavailable, reach the maintainers through the
+[official website](https://entropylab.online). Do not fall back to a public
+issue or include the reproduction in a public request for contact.
 
-Include the version, the affected input type and derivation path if relevant,
-and a description of the impact. A maintainer will acknowledge the report and
-coordinate a fix; scope it as narrowly as needed to reproduce responsibly.
+Include the affected version or commit, impact, relevant input type and
+derivation path, and a minimal reproduction using test-only material. Never
+include real seed phrases, private keys, passwords, or funded wallets.
+A maintainer will acknowledge the report and coordinate its review.
+
+### Private review and publication
+
+1. Keep any finding that is exploitable in a signed release (any severity),
+   is Medium or higher, or whose severity or exposure is uncertain, with its
+   reproduction and supporting red-team notes, in a private report or draft
+   security advisory while assessing validity, impact, and severity and until
+   the responsible maintainer approves disclosure. Lows and hardening
+   confined to unreleased code stay in ordinary public PRs. A defect that
+   exists only in a pull request's own unmerged changes is ordinary review
+   feedback: say it on that pull request. If the same defect also exists on
+   rock, the preview site, or any release, or you are unsure whether it does,
+   treat it as an unpublished finding. The owner or responsible maintainer
+   coordinates the response and invites only the people needed to
+   investigate, implement, or independently review the fix. Review GitHub's
+   existing advisory access as well as explicit invitations; ordinary
+   contribution history is not a reason to grant access.
+2. Develop sensitive fixes and regression tests in the advisory's temporary
+   private fork. Run the full test suite on a private fix before it merges; an
+   advisory's temporary private fork may not run CI. Do not push them to
+   public branches or draft PRs, or expose reproductions through public CI
+   logs or artifacts, before disclosure is approved. Use only tools and
+   workspaces approved for the private material; if an agent lacks private
+   access, arrange a private handoff.
+3. Record the affected commits/releases, reproduction, decision, fix, and
+   independent review in the private discussion. For a code fix, retain the
+   existing requirement for a regression that fails before the fix and passes
+   afterward. Agree on a disclosure date and revisit it if release is delayed.
+4. Coordinate any public fix with the release. Normally publish the advisory
+   and reviewed report after the patch is released, with affected and fixed
+   versions, user action or mitigations, and verification evidence. Consider
+   the time users need to update before releasing detailed exploit material.
+   If users need protection before a patch is ready, publish timely protective
+   guidance; private handling must not delay a necessary warning.
+5. Publish cleared reports in [the audit archive](docs/audits/README.md).
+   Refuted findings and accepted limitations may be published after review
+   with their rationale and honest status. A mixed report containing
+   undisclosed actionable findings stays private; publish only the cleared
+   portion, clearly identified as partial, until the remainder is cleared.
+
+Existing public reports, known limitations, and their correction history stay
+available. Moving or deleting them cannot recall copies already made.
+Newly discovered exploit details about a public limitation still go through
+private review. This process does not change repository visibility or make
+`docs/audits/` private; access controls come from GitHub's private advisory
+workspace.
+
+### Owner setup
+
+The repository owner or an administrator should confirm that **Private
+vulnerability reporting** is enabled under **Settings → Code security and analysis**.
+If it is disabled, enable it and confirm that **Report a vulnerability** is
+available on the repository's Advisories page. These documentation changes
+do not enable the setting or grant anyone access. Review the responders and
+existing advisory permissions when handling each report.
+
+GitHub documents
+[enabling private reports](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository),
+[creating draft advisories](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/fix-reported-vulnerabilities/create-repository-advisory),
+and [working on fixes privately](https://docs.github.com/code-security/security-advisories/collaborating-in-a-temporary-private-fork-to-resolve-a-security-vulnerability).
 
 ## Disclaimer
 

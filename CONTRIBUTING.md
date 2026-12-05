@@ -66,10 +66,13 @@ browser test that asserts this must stay green.
   regenerate it with `npm run build:wasm`, never edit it by hand.
 - CI rebuilds from `src/`, proves the output is byte-for-byte reproducible, and
   publishes it to the `pages` branch and GitHub Pages. CI likewise rebuilds
-  the WASM artifact from the pinned Rust crate (`Cargo.lock`,
-  `rust-toolchain.toml`), runs its test suite against the fresh build, and
-  commits the artifact back to `rock` after each merge (same flow as
-  `entropylab.html`).
+  the WASM modules from the pinned Rust crates (`Cargo.lock`,
+  `rust-toolchain.toml`), runs their test suites against the fresh build, and
+  fails unless the rebuilt modules equal the committed modules byte for byte.
+  It commits the artifact back to `rock` after each merge (same flow as
+  `entropylab.html`). A PR that changes Rust must therefore commit the
+  CI-built WASM: download the `entropylab-wasm` artifact from the PR's
+  `build-wasm` job.
 - Reproducibility is enforced, not assumed: `npm run reproduce` builds the
   working tree twice from different staging paths and requires identical
   digests, and the `reproduce` CI job requires the same commit to build to
@@ -198,8 +201,19 @@ for UI testing only and must never receive funds. The loader and its
 - **Not accepted:** anything violating sections 1 or 3; license/authorship
   changes (the software is public domain); changes that obscure what the
   compiled `entropylab.html` does.
-- **Security issues:** report privately via GitHub Security Advisories
-  ([SECURITY.md](SECURITY.md)), not as public issues.
+- **Security issues and red-team work:** keep any finding that is exploitable
+  in a signed release (any severity), is Medium or higher, or whose severity
+  or exposure is uncertain in a private report or draft GitHub Security
+  Advisory until the responsible maintainer approves disclosure. Follow
+  [private review and publication](SECURITY.md#private-review-and-publication)
+  before opening a public fix PR or adding a report to `docs/audits/`.
+  Lows and hardening confined to unreleased code stay in ordinary public PRs.
+  A defect that exists only in a pull request's own unmerged changes is
+  ordinary review feedback: say it on that pull request. If the same defect
+  also exists on rock, the preview site, or any release, or you are unsure
+  whether it does, treat it as an unpublished finding. Public branches, draft
+  PRs, comments, CI logs, and artifacts can disclose the issue too. Existing
+  public audit records remain available.
 - **License:** public domain ([LICENSE](LICENSE)). By opening a pull request
   you confirm your contribution can be public domain; if not, open an issue
   instead. Exceptions: `src/js/lifehash.js` is an adaptation of the LifeHash

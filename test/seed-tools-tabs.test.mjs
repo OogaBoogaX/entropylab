@@ -35,8 +35,8 @@ function fakeButton(tool) {
 }
 
 // Each station row is [tool, ...element ids]. The mock document answers for
-// every element the rows name, and for the Seed XOR reveal switch.
-const SEED_TOOLS = [["bip85", "bip85-card", "bip85-tool-intro", "bip85-manager"], ["seedxor", "seedxor-card", "seedxor-tool-intro"]];
+// every element the rows name, and for both private reveal switches.
+const SEED_TOOLS = [["bip85", "bip85-card", "bip85-tool-intro", "bip85-manager"], ["codex32", "codex32-card", "codex32-tool-intro"], ["seedxor", "seedxor-card", "seedxor-tool-intro"]];
 
 function fakeDocument(rows) {
   const buttons = rows.map(([tool]) => fakeButton(tool));
@@ -46,6 +46,7 @@ function fakeDocument(rows) {
     for (const id of ids) cards[id] = { hidden: true };
   }
   const reveal = { checked: false, events: [], dispatchEvent(event) { reveal.events.push(event); return true; } };
+  const codex32Reveal = { checked: false, events: [], dispatchEvent(event) { codex32Reveal.events.push(event); return true; } };
   const strip = { querySelectorAll: (selector) => (selector === "[data-seedtools-tool]" ? buttons : []) };
   const manager = { hidden: true };
   const intro = { hidden: true };
@@ -53,6 +54,7 @@ function fakeDocument(rows) {
     buttons,
     cards,
     reveal,
+    codex32Reveal,
     manager,
     intro,
     getElementById(id) {
@@ -60,6 +62,7 @@ function fakeDocument(rows) {
       if (id === "seedtools-manager") return manager;
       if (id === "seedtools-tool-intro") return intro;
       if (id === "seedxor-reveal") return reveal;
+      if (id === "codex32-reveal") return codex32Reveal;
       return cards[id] ?? null;
     },
     querySelector(selector) {
@@ -71,15 +74,16 @@ function fakeDocument(rows) {
 
 function loadSeedTools(document, { tools = SEED_TOOLS, workspace = "bip85" } = {}) {
   const journal = [];
-  // hodlSeedXorConceal is the fix under test: on the current source it is
-  // absent, so the conceal assertions must fail on behaviour, not on a
-  // missing harness piece.
+  // The conceal helpers are optional in this slice so a missing helper cannot
+  // make the behavioural conceal assertions pass vacuously.
   const conceal = appSource.includes("function hodlSeedXorConceal(") ? extractFunction("hodlSeedXorConceal") : "";
+  const codex32Conceal = appSource.includes("function hodlCodex32Conceal(") ? extractFunction("hodlCodex32Conceal") : "";
   const source = [
     `"use strict";`,
     `var hodlSeedTool = "bip85";`,
     `var hodlSeedTools = ${JSON.stringify(tools)};`,
     conceal,
+    codex32Conceal,
     extractFunction("hodlSyncSeedTool"),
     extractFunction("hodlShowSeedTool"),
     extractFunction("hodlInitSeedToolTabs"),
@@ -112,21 +116,26 @@ test("the Seed tools workspace is preview-only", () => {
   assert.match(release, /<span class="workspace-tab-short">BIP-85<\/span>/);
 });
 
-test("the preview station strip has two stations: BIP-85 child seeds, then Seed XOR", () => {
+test("the preview station strip puts Codex32 between BIP-85 and Seed XOR", () => {
   const preview = applyPreviewBlocks(shell, true);
   const strip = /<div class="key-tabs" id="seedtools-tool-tabs"[\s\S]*?<\/div>/.exec(preview);
   assert.ok(strip, "the preview build is missing the Seed tools station tab list");
   const buttons = [...strip[0].matchAll(/<button\b[\s\S]*?<\/button>/g)].map((match) => match[0]);
-  assert.equal(buttons.length, 2, "two stations ship in preview");
+  assert.equal(buttons.length, 3, "three stations ship in preview");
   assert.match(buttons[0], /data-seedtools-tool="bip85"/);
   assert.match(buttons[0], /aria-controls="bip85-card"/);
   assert.match(buttons[0], /role="tab"/);
   assert.match(buttons[0], /aria-selected="true"/);
   assert.match(buttons[0], /BIP-85 child seeds/);
-  assert.match(buttons[1], /data-seedtools-tool="seedxor"/);
-  assert.match(buttons[1], /aria-controls="seedxor-card"/);
+  assert.match(buttons[1], /id="seedtools-codex32-tab"/);
+  assert.match(buttons[1], /data-seedtools-tool="codex32"/);
+  assert.match(buttons[1], /aria-controls="codex32-card"/);
   assert.match(buttons[1], /role="tab"/);
   assert.match(buttons[1], /aria-selected="false"/);
+  assert.match(buttons[2], /data-seedtools-tool="seedxor"/);
+  assert.match(buttons[2], /aria-controls="seedxor-card"/);
+  assert.match(buttons[2], /role="tab"/);
+  assert.match(buttons[2], /aria-selected="false"/);
 });
 
 test("the Seed tools manager and intro show only on the Seed tools workspace", () => {
@@ -164,6 +173,19 @@ test("the two stations swap their card and their intro together", () => {
   assert.equal(document.cards["seedxor-tool-intro"].hidden, true);
 });
 
+test("showing Codex32 shows only its card and intro", () => {
+  const document = fakeDocument(SEED_TOOLS);
+  const api = loadSeedTools(document);
+  api.init();
+  api.show("codex32");
+  for (const id of ["bip85-card", "bip85-tool-intro", "bip85-manager", "seedxor-card", "seedxor-tool-intro"]) {
+    assert.equal(document.cards[id].hidden, true, `${id} leaves the Codex32 station`);
+  }
+  assert.equal(document.cards["codex32-card"].hidden, false);
+  assert.equal(document.cards["codex32-tool-intro"].hidden, false);
+  assert.equal(document.buttons[1].getAttribute("aria-selected"), "true");
+});
+
 test("the BIP-85 child strip belongs to the BIP-85 station", () => {
   const document = fakeDocument(SEED_TOOLS);
   const api = loadSeedTools(document);
@@ -190,16 +212,20 @@ test("the station tabs answer the arrow keys and keep focus inside the strip", (
   const document = fakeDocument(SEED_TOOLS);
   const api = loadSeedTools(document);
   api.init();
-  const [bip85, seedxor] = document.buttons;
+  const [bip85, codex32, seedxor] = document.buttons;
   let prevented = false;
   bip85.onkeydown({ key: "ArrowRight", preventDefault() { prevented = true; } });
   assert.equal(prevented, true);
+  assert.equal(api.tool, "codex32");
+  assert.equal(codex32.focused, true);
+  assert.equal(codex32.getAttribute("aria-selected"), "true");
+  assert.equal(bip85.getAttribute("aria-selected"), "false");
+  assert.equal(document.cards["codex32-card"].hidden, false);
+  assert.equal(document.cards["bip85-card"].hidden, true);
+  codex32.onkeydown({ key: "ArrowRight", preventDefault() {} });
   assert.equal(api.tool, "seedxor");
   assert.equal(seedxor.focused, true);
-  assert.equal(seedxor.getAttribute("aria-selected"), "true");
-  assert.equal(bip85.getAttribute("aria-selected"), "false");
   assert.equal(document.cards["seedxor-card"].hidden, false);
-  assert.equal(document.cards["bip85-card"].hidden, true);
   seedxor.onkeydown({ key: "Home", preventDefault() {} });
   assert.equal(api.tool, "bip85");
   assert.equal(document.cards["bip85-card"].hidden, false);
@@ -239,6 +265,26 @@ test("leaving the Seed XOR station with nothing revealed dispatches nothing", ()
   assert.equal(document.reveal.events.length, 0, "an unchecked reveal dispatches no change event");
 });
 
+test("leaving Codex32 conceals a revealed result; staying or arriving concealed dispatches nothing", () => {
+  const document = fakeDocument(SEED_TOOLS);
+  const api = loadSeedTools(document);
+  api.init();
+  api.show("codex32");
+  const reveal = document.codex32Reveal;
+  reveal.checked = true;
+  api.show("codex32");
+  assert.equal(reveal.checked, true, "re-selecting the shown station leaves the reveal alone");
+  assert.equal(reveal.events.length, 0);
+  api.show("seedxor");
+  assert.equal(reveal.checked, false, "leaving the station unchecks the reveal");
+  assert.equal(reveal.events.length, 1, "exactly one change event is dispatched");
+  assert.equal(reveal.events[0].type, "change");
+  assert.equal(reveal.events[0].bubbles, true, "codex32.js hears the change and re-renders masked");
+  api.show("codex32");
+  api.show("bip85");
+  assert.equal(reveal.events.length, 1, "an unchecked reveal dispatches no further event");
+});
+
 test("preview builds carry no Seed XOR workspace tab", () => {
   const preview = applyPreviewBlocks(shell, true);
   assert.equal((preview.match(/aria-controls="seedxor-card"/g) || []).length, 1, "only the Seed tools station controls the card");
@@ -250,6 +296,17 @@ test("release builds carry neither Seed tools nor a Seed XOR station", () => {
   assert.doesNotMatch(release, /id="seedtools-tool-tabs"/);
 });
 
+test("release builds strip the Codex32 station, intro, and card", () => {
+  const preview = applyPreviewBlocks(shell, true);
+  const release = applyPreviewBlocks(shell, false);
+  assert.doesNotMatch(release, /id="codex32-card"/);
+  assert.doesNotMatch(release, /id="codex32-tool-intro"/);
+  assert.doesNotMatch(release, /id="seedtools-codex32-tab"/);
+  assert.match(preview, /id="codex32-card"/);
+  assert.match(preview, /id="codex32-tool-intro"/);
+  assert.match(preview, /id="seedtools-codex32-tab"/);
+});
+
 test("the Seed XOR intro and card stay where they are, right under the strip", () => {
   const preview = applyPreviewBlocks(shell, true);
   const strip = preview.indexOf('id="seedtools-tool-tabs"');
@@ -258,9 +315,10 @@ test("the Seed XOR intro and card stay where they are, right under the strip", (
   assert.ok(preview.indexOf('id="seedxor-card"') > intro, "the Seed XOR card follows its intro");
 });
 
-test("hodlShowWorkspace conceals a revealed Seed XOR result when leaving Seed tools", () => {
+test("hodlShowWorkspace conceals revealed Seed tools results when leaving the workspace", () => {
   const show = extractFunction("hodlShowWorkspace");
   assert.match(show, /if \(hodlWorkspace === "bip85" && typeof hodlSeedXorConceal === "function"\) hodlSeedXorConceal\(\);/, "the conceal runs beside the BIP-47 one");
+  assert.match(show, /if \(hodlWorkspace === "bip85" && typeof hodlCodex32Conceal === "function"\) hodlCodex32Conceal\(\);/, "leaving the workspace also masks Codex32");
   assert.doesNotMatch(show, /\bhodlSeedTool\b/, "the slice harnesses run hodlShowWorkspace without the station state");
   assert.doesNotMatch(show, /seedxor-card|seedxor-tool-intro/, "the station sync owns the Seed XOR card and intro");
 });
@@ -276,7 +334,7 @@ test("the bip85 workspace tab is renamed in preview only", () => {
 // strict mode. A function declared inside a block is scoped to that block,
 // and the call sites outside it throw ReferenceError in a preview build.
 test("the seed station functions are top-level declarations", () => {
-  for (const name of ["hodlSeedXorConceal", "hodlSyncSeedTool", "hodlShowSeedTool", "hodlInitSeedToolTabs"]) {
+  for (const name of ["hodlSeedXorConceal", "hodlCodex32Conceal", "hodlSyncSeedTool", "hodlShowSeedTool", "hodlInitSeedToolTabs"]) {
     assert.match(appSource, new RegExp(`^function ${name}\\(`, "m"), `${name} must be declared at column 0, outside any block`);
   }
 });

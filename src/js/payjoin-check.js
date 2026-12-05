@@ -2,12 +2,11 @@
 //
 // A receiver input's amount from witness_utxo alone is the receiver's claim;
 // a full previous transaction (non_witness_utxo) is checked by the inspector
-// against the outpoint and wins, and a disagreement is refused. An inflated
-// witness-only claim can still make up to maxAdditionalFeeContribution look
-// like fee (the sender's total loss stays capped by sender_overpays). Taproot
-// senders are safe because their signatures commit to every input amount.
-// Proving segwit v0 claims from the receiver's own signatures is follow-up
-// work, needed before any UI shows this result.
+// against the outpoint and wins, and a disagreement is refused. Unless every
+// sender input is Taproot (whose BIP-341 signature commits to every input
+// amount), a fee rule that passes on an unproven amount is unchecked and is
+// listed in claimedRules; a failing rule remains a problem. The sender's
+// total loss stays capped by sender_overpays.
 //
 // A sender runs this before signing a Payjoin Proposal. It decides from the
 // sender's own inputs and outputs whether the proposal can be signed, and it
@@ -51,14 +50,14 @@ const inputUtxo = (map) => {
   if (nonWitness && !np) {
     // The full previous transaction does not prove this outpoint, so the
     // witness claim (if any) is all there is, and it is not checked.
-    return { value: wValue, script: wScript, mismatch: true };
+    return { value: wValue, script: wScript, mismatch: true, proven: false };
   }
   if (np) {
     // A checked prevout wins over the receiver's witness claim.
     const mismatch = witness ? wValue !== npValue || wScript !== npScript : false;
-    return { value: npValue, script: npScript, mismatch };
+    return { value: npValue, script: npScript, mismatch, proven: true };
   }
-  return { value: wValue, script: wScript, mismatch: false };
+  return { value: wValue, script: wScript, mismatch: false, proven: false };
 };
 
 const scriptType = (script) => {
@@ -127,6 +126,67 @@ const finalsOf = (map) => {
   return scriptSig || witnessStack ? { scriptSig, witnessStack } : null;
 };
 
+// Sum the re-sign growth of DER-looking ECDSA pushes, including their
+// sighash byte: every accepted item can grow to 73 bytes. A malformed script
+// or witness serialization returns null so the caller keeps its old fallback
+// instead of guessing an allowance.
+const signatureGrowth = (hex, witness) => {
+  const length = hexBytes(hex);
+  if (length === null) return null;
+  const bytes = new Uint8Array(length);
+  for (let i = 0; i < length; i++) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  let offset = 0;
+  const take = (size) => {
+    if (!Number.isSafeInteger(size) || size < 0 || offset + size > length) return null;
+    const value = bytes.slice(offset, offset + size);
+    offset += size;
+    return value;
+  };
+  const byte = () => {
+    const value = take(1);
+    return value === null ? null : value[0];
+  };
+  const littleEndian = (data) => {
+    let value = 0;
+    for (let i = data.length - 1; i >= 0; i--) value = value * 256 + data[i];
+    return Number.isSafeInteger(value) ? value : null;
+  };
+  const compactSize = () => {
+    const first = byte();
+    if (first === null || first < 0xfd) return first;
+    const data = take(first === 0xfd ? 2 : first === 0xfe ? 4 : 8);
+    return data === null ? null : littleEndian(data);
+  };
+  const isSignature = (item) => item.length >= 9 && item.length <= 73 && item[0] === 0x30;
+  let growth = 0;
+  const readItem = (size) => {
+    const item = take(size);
+    if (item !== null && isSignature(item)) growth += Math.max(0, 73 - item.length);
+    return item;
+  };
+  if (witness) {
+    const items = compactSize();
+    if (items === null) return null;
+    for (let i = 0; i < items; i++) {
+      const size = compactSize();
+      if (size === null || readItem(size) === null) return null;
+    }
+  } else {
+    while (offset < length) {
+      const opcode = byte();
+      if (opcode === null) return null;
+      let size = opcode;
+      if (opcode === 0x4c) size = byte();
+      else if (opcode === 0x4d || opcode === 0x4e) {
+        const data = take(opcode === 0x4d ? 2 : 4);
+        size = data === null ? null : littleEndian(data);
+      } else if (opcode > 0x4b) return null;
+      if (size === null || readItem(size) === null) return null;
+    }
+  }
+  return offset === length ? growth : null;
+};
+
 const txVsize = (txInputs, txOutputs, finalsFor) => {
   let base = 4 + varintLen(txInputs.length);
   let witness = 0;
@@ -185,6 +245,7 @@ const badDoc = () => ({
   status: "problems",
   problems: [{ code: "bad_document" }],
   unchecked: [],
+  claimedRules: [],
   senderInputs: [],
   receiverInputs: [],
   senderSpendBefore: null,
@@ -224,9 +285,14 @@ const validDoc = (doc) => {
 const check = (original, proposal, options) => {
   const problems = [];
   const unchecked = [];
+  const claimedRules = [];
   const problem = (code, extra) => problems.push(extra ? { code, ...extra } : { code });
   const skip = (code) => {
     if (!unchecked.includes(code)) unchecked.push(code);
+  };
+  const skipClaimed = (code) => {
+    skip(code);
+    claimedRules.push(code);
   };
 
   // BIP-174: a map holds at most one pair per key. The accessors below read
@@ -367,6 +433,12 @@ const check = (original, proposal, options) => {
     else if (type === null) typeUnknown = true;
     else receiverTypes.add(type);
   }
+  const senderAllTaproot = senderInputs.length > 0 && senderInputs.every((i) => {
+    const originalMap = original.inputs[originalIndex.get(outpointKey(proposal.tx.inputs[i]))];
+    return spendType(inputUtxo(originalMap).script, finalsOf(originalMap)) === "p2tr";
+  });
+  const amountsClaimed =
+    !senderAllTaproot && receiverInputs.some((i) => !inputUtxo(proposal.inputs[i]).proven);
   if (typeUnknown) skip("mixed_input_type");
   else if (new Set([...senderTypes, ...receiverTypes]).size > 1) problem("mixed_input_type");
 
@@ -443,6 +515,7 @@ const check = (original, proposal, options) => {
   if (contribution !== null && contribution > 0n) {
     if (originalFee === null || proposalFee === null) skip("contribution_not_fee");
     else if (contribution > proposalFee - originalFee) problem("contribution_not_fee", { output: feeOutputIndex });
+    else if (amountsClaimed) skipClaimed("contribution_not_fee");
   }
 
   const addedInputs = Math.max(0, proposal.tx.inputs.length - original.tx.inputs.length);
@@ -458,16 +531,30 @@ const check = (original, proposal, options) => {
     };
     const size = txVsize(proposal.tx.inputs, proposal.tx.outputs, finalsFor);
     if (size === null) return null;
-    // A re-signed ECDSA signature can be longer than the original's: one byte
-    // in a witness, two in a P2PKH scriptSig (4 weight units per byte). An
-    // unknown type gets the larger allowance.
+    // A re-signed ECDSA signature item can grow to 73 bytes. ScriptSig growth
+    // is one vB per byte and can also grow its CompactSize prefix; witness
+    // growth is a quarter vB per byte and cannot change an item prefix. Keep
+    // the old per-type minimum and round once after summing all sender inputs.
+    // Fixed-size Taproot signatures keep the old allowance.
     let allowance = 0;
     for (const i of senderInputs) {
       const originalMap = original.inputs[originalIndex.get(outpointKey(proposal.tx.inputs[i]))];
-      const spend = spendType(inputUtxo(originalMap).script, finalsOf(originalMap));
-      allowance += spend === "p2pkh" || spend === null ? 2 : 1;
+      const finals = finalsOf(originalMap);
+      const spend = spendType(inputUtxo(originalMap).script, finals);
+      const fallback = spend === "p2pkh" || spend === null ? 2 : 1;
+      let counted = null;
+      if (spend !== "p2tr" && finals !== null) {
+        const scriptSigLength = finals.scriptSig ? hexBytes(finals.scriptSig.value) : 0;
+        const scriptSigGrowth = finals.scriptSig ? signatureGrowth(finals.scriptSig.value, false) : 0;
+        const witnessGrowth = finals.witnessStack ? signatureGrowth(finals.witnessStack.value, true) : 0;
+        if (scriptSigLength !== null && scriptSigGrowth !== null && witnessGrowth !== null) {
+          const prefixGrowth = varintLen(scriptSigLength + scriptSigGrowth) - varintLen(scriptSigLength);
+          counted = scriptSigGrowth + prefixGrowth + witnessGrowth / 4;
+        }
+      }
+      allowance += counted === null ? fallback : Math.max(fallback, counted);
     }
-    return size + allowance;
+    return size + Math.ceil(allowance);
   })();
   const type = senderType(original);
   const inputVsize = type ? INPUT_VSIZE[type] : null;
@@ -486,10 +573,12 @@ const check = (original, proposal, options) => {
     if (typeof minFeeRate !== "number" || !Number.isFinite(minFeeRate) || minFeeRate < 0) skip("below_min_fee_rate");
     else if (proposalFee === null || proposalVsize === null) skip("below_min_fee_rate");
     else if (proposalVsize > 0 && Number(proposalFee) / proposalVsize < minFeeRate) problem("below_min_fee_rate");
+    else if (amountsClaimed) skipClaimed("below_min_fee_rate");
   }
 
   if (originalFee === null || proposalFee === null) skip("fee_decreased");
   else if (proposalFee < originalFee) problem("fee_decreased");
+  else if (amountsClaimed) skipClaimed("fee_decreased");
 
   let senderSpendBefore = null;
   let senderSpendAfter = null;
@@ -527,7 +616,7 @@ const check = (original, proposal, options) => {
   }
 
   const status = problems.length > 0 ? "problems" : unchecked.length > 0 ? "incomplete" : "ok";
-  return { status, problems, unchecked, senderInputs, receiverInputs, senderSpendBefore, senderSpendAfter };
+  return { status, problems, unchecked, claimedRules, senderInputs, receiverInputs, senderSpendBefore, senderSpendAfter };
 };
 
 export function checkPayjoinProposal(original, proposal, options = {}) {

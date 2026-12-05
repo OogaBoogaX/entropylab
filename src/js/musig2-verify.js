@@ -122,7 +122,12 @@ export function keySort(pubkeys) {
 export function keyAgg(pubkeys) {
   if (!Array.isArray(pubkeys) || !pubkeys.length) throw new Error("MuSig2 key aggregation needs at least one public key.");
   const points = pubkeys.map((pubkey, signer) => parsePubkey(pubkey, signer));
-  const list = taggedHash("KeyAgg list", ...pubkeys.map((pubkey) => pubkey.slice()));
+  // keyAgg is exported, so its caller does not necessarily enforce the PSBT
+  // participant budget. Join the same bytes in a loop instead of spreading an
+  // unbounded key list into taggedHash's argument list.
+  const listBytes = new Uint8Array(pubkeys.length * 33);
+  for (let i = 0; i < pubkeys.length; i++) listBytes.set(pubkeys[i], i * 33);
+  const list = taggedHash("KeyAgg list", listBytes);
   const second = secondKey(pubkeys);
   let Q = null;
   for (let i = 0; i < pubkeys.length; i++) {
@@ -241,7 +246,7 @@ const mapPairs = (map, depth = 0) => {
   if (Array.isArray(map)) {
     for (const item of map) {
       if (isPairRecord(item)) collect(item);
-      else pairs.push(...mapPairs(item, depth + 1));
+      else for (const pair of mapPairs(item, depth + 1)) pairs.push(pair);
     }
     return pairs;
   }
@@ -249,10 +254,10 @@ const mapPairs = (map, depth = 0) => {
     if (Array.isArray(value)) {
       for (const item of value) {
         if (isPairRecord(item)) collect(item);
-        else pairs.push(...mapPairs(item, depth + 1));
+        else for (const pair of mapPairs(item, depth + 1)) pairs.push(pair);
       }
     } else if (value && typeof value === "object") {
-      pairs.push(...mapPairs(value, depth + 1));
+      for (const pair of mapPairs(value, depth + 1)) pairs.push(pair);
     }
   }
   // The hex-keyed fallback applies only to the map itself (depth 0), and only
@@ -570,7 +575,14 @@ export function musig2PsbtEvidence(doc) {
   const budget = { aggregated: 0 };
   const inputs = Array.isArray(doc.inputs) ? doc.inputs : [];
   const outputs = Array.isArray(doc.outputs) ? doc.outputs : [];
-  for (const [index, input] of inputs.entries()) records.push(...inputEvidence(index, input, budget));
-  for (const [index, output] of outputs.entries()) records.push(...outputEvidence(index, output, doc, budget));
+  // One record per participant field: the aggregation budget bounds the work,
+  // not the number of records, so they are pushed one at a time rather than
+  // spread into a single argument list.
+  for (const [index, input] of inputs.entries()) {
+    for (const record of inputEvidence(index, input, budget)) records.push(record);
+  }
+  for (const [index, output] of outputs.entries()) {
+    for (const record of outputEvidence(index, output, doc, budget)) records.push(record);
+  }
   return records;
 }

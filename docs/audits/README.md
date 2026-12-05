@@ -1,9 +1,27 @@
 # Audit archive and remediation ledger
 
-Every red-team report is filed here, one file per pass, named
-`YYYY-MM-DD-<auditor-or-scope>.md`. Reports are immutable once merged: a
-correction, a refutation or a new reproduction is a new row in this ledger
-with its own evidence, not an edit to the report.
+This is the **public archive** of reports cleared for publication, not an
+inbox for new red-team findings. Keep any finding that is exploitable in a
+signed release (any severity), is Medium or higher, or whose severity or
+exposure is uncertain, with its supporting notes, in a private vulnerability
+report or draft security advisory until the responsible maintainer approves
+disclosure. Follow
+[private review and publication](../../SECURITY.md#private-review-and-publication).
+Lows and hardening confined to unreleased code stay in ordinary public PRs.
+A defect that exists only in a pull request's own unmerged changes is ordinary
+review feedback: say it on that pull request. If the same defect also exists
+on rock, the preview site, or any release, or you are unsure whether it does,
+treat it as an unpublished finding. A public branch or draft PR is not a
+private place to stage a report.
+
+After review and coordinated disclosure, file each cleared report as
+`YYYY-MM-DD-<auditor-or-scope>.md`. Identify any partial publication explicitly
+and keep undisclosed actionable findings in the private workspace. Existing
+public reports and known limitations remain available.
+
+Reports are immutable once merged: a correction, a refutation or a new
+reproduction cleared for disclosure is a new row in this ledger with its own
+evidence, not an edit to the report.
 
 The ledger is the record of what was fixed and what was not. A finding gets
 one of:
@@ -101,6 +119,11 @@ journal salt/IV, boot self-test floor, compatibility claims,
 
 ## Adding to the ledger
 
-New report: add the file, a row in **Reports**, and one row per finding.
+After the responsible maintainer approves publication, add the cleared report,
+a row in **Reports**, and one row per disclosed finding. Include the affected
+and fixed versions where applicable, the public advisory or review reference,
+and any user action. Do not link private reports or copy undisclosed details
+into this public ledger.
+
 Never delete a row; supersede it. A "Fixed" row needs a commit and a test or
 a probe that fails without the fix.

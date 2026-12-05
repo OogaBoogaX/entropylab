@@ -8,6 +8,7 @@
 // typed. It does not search for a transcription error already in that payload.
 
 import { privateCopyButtonHtml } from "./private-data.js";
+import { t } from "./i18n.js";
 
 const CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const CHAR_AT = new Map([...CHARSET].map((character, index) => [character, index]));
@@ -262,6 +263,60 @@ function field(id) {
 }
 
 let resultBytes = null;
+let codex32Mode = "checksum";
+let translate = t;
+let codex32CopyIcon = () => "";
+
+function translateLabel(source, translated) {
+  return translate === t ? translated : translate(source);
+}
+
+const CODEX32_MODE_LABELS = {
+  checksum: () => translateLabel("Complete checksum", t("Complete checksum")),
+  recover: () => translateLabel("Recover secret", t("Recover secret")),
+  derive: () => translateLabel("Derive share", t("Derive share")),
+};
+
+function syncMode() {
+  for (const name of Object.keys(CODEX32_MODE_LABELS)) {
+    const button = field(`codex32-mode-${name}`);
+    if (!button) continue;
+    const active = name === codex32Mode;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+  const sizeField = field("codex32-size-field");
+  if (sizeField) sizeField.hidden = codex32Mode !== "checksum";
+  const indexField = field("codex32-index-field");
+  if (indexField) indexField.hidden = codex32Mode !== "derive";
+  const checksumNote = field("codex32-checksum-note");
+  if (checksumNote) checksumNote.hidden = codex32Mode !== "checksum";
+  const sharesLabel = field("codex32-shares-label");
+  if (sharesLabel) {
+    sharesLabel.textContent = codex32Mode === "checksum"
+      ? translateLabel("Header and payload", t("Header and payload"))
+      : translateLabel("Shares, one per line", t("Shares, one per line"));
+  }
+  const run = field("codex32-run");
+  if (run) run.textContent = CODEX32_MODE_LABELS[codex32Mode]();
+}
+
+function renderCopyButton() {
+  const copy = field("codex32-copy");
+  if (copy) copy.innerHTML = privateCopyButtonHtml(codex32CopyIcon, { label: "Copy to EntropyLab's clipboard" });
+}
+
+export function hodlCodex32Retranslate() {
+  syncMode();
+  renderCopyButton();
+}
+
+function setMode(next) {
+  if (!Object.prototype.hasOwnProperty.call(CODEX32_MODE_LABELS, next) || next === codex32Mode) return;
+  codex32Mode = next;
+  clearResult();
+  syncMode();
+}
 
 function renderResult() {
   const reveal = field("codex32-reveal");
@@ -306,6 +361,8 @@ export function hodlCodex32Wipe() {
   if (index) index.value = "";
   clearResult();
   resetSeedSize();
+  codex32Mode = "checksum";
+  syncMode();
 }
 
 function show(text) {
@@ -320,12 +377,15 @@ function fail(error) {
   if (node) node.textContent = error?.message || String(error);
 }
 
-export function hodlInitCodex32({ copyIcon = () => "" } = {}) {
+export function hodlInitCodex32({ copyIcon = () => "", translate: pageTranslate = t } = {}) {
   const shares = field("codex32-shares");
   if (!shares || shares.dataset.codex32Ready) return;
   shares.dataset.codex32Ready = "1";
-  const copy = field("codex32-copy");
-  if (copy) copy.innerHTML = privateCopyButtonHtml(copyIcon, { label: "Copy to EntropyLab's clipboard" });
+  translate = pageTranslate;
+  codex32CopyIcon = copyIcon;
+  codex32Mode = "checksum";
+  syncMode();
+  renderCopyButton();
   field("codex32-reveal")?.addEventListener("change", renderResult);
   document.addEventListener("hodl:conceal", concealResult);
   renderResult();
@@ -335,29 +395,24 @@ export function hodlInitCodex32({ copyIcon = () => "" } = {}) {
   });
   field("codex32-index")?.addEventListener("input", clearResult);
   field("codex32-size")?.addEventListener("change", clearResult);
-  field("codex32-checksum")?.addEventListener("click", () => {
+  for (const name of Object.keys(CODEX32_MODE_LABELS)) {
+    field(`codex32-mode-${name}`)?.addEventListener("click", () => setMode(name));
+  }
+  field("codex32-run")?.addEventListener("click", () => {
     try {
-      const lines = shares.value.split(/\n/).map((line) => line.trim()).filter(Boolean);
-      if (lines.length !== 1) throw new Error("Calculate Checksum takes one header and payload.");
-      const completed = completeCodex32Checksum(lines[0], Number(field("codex32-size")?.value));
-      const parsed = parseCodex32(completed);
-      show(parsed.masterSeedHex ? completed + "\n" + parsed.masterSeedHex : completed);
-    } catch (error) {
-      fail(error);
-    }
-  });
-  field("codex32-recover")?.addEventListener("click", () => {
-    try {
-      const result = recoverCodex32Secret(shares.value);
-      show(result.codex32 + "\n" + result.masterSeedHex);
-    } catch (error) {
-      fail(error);
-    }
-  });
-  field("codex32-derive")?.addEventListener("click", () => {
-    try {
-      const result = deriveCodex32Share(shares.value, field("codex32-index")?.value ?? "");
-      show(result.masterSeedHex ? result.codex32 + "\n" + result.masterSeedHex : result.codex32);
+      if (codex32Mode === "checksum") {
+        const lines = shares.value.split(/\n/).map((line) => line.trim()).filter(Boolean);
+        if (lines.length !== 1) throw new Error("Complete checksum takes one header and payload.");
+        const completed = completeCodex32Checksum(lines[0], Number(field("codex32-size")?.value));
+        const parsed = parseCodex32(completed);
+        show(parsed.masterSeedHex ? completed + "\n" + parsed.masterSeedHex : completed);
+      } else if (codex32Mode === "recover") {
+        const result = recoverCodex32Secret(shares.value);
+        show(result.codex32 + "\n" + result.masterSeedHex);
+      } else if (codex32Mode === "derive") {
+        const result = deriveCodex32Share(shares.value, field("codex32-index")?.value ?? "");
+        show(result.masterSeedHex ? result.codex32 + "\n" + result.masterSeedHex : result.codex32);
+      }
     } catch (error) {
       fail(error);
     }

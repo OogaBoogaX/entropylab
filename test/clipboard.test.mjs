@@ -262,6 +262,369 @@ test("a clear the browser refuses reports false", async () => {
   assert.equal(await runWith(page, () => module.clearClipboard()), false);
 });
 
+test("End session waits for a pending native text write before clearing", async () => {
+  const module = await freshClipboard("pending-text");
+  let release, contents = "unrelated";
+  const gate = new Promise((resolve) => { release = resolve; });
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    if (text === "") {
+      contents = "";
+      return Promise.resolve();
+    }
+    return gate.then(() => { contents = text; });
+  } } });
+  await runWith(page, async () => {
+    const copying = module.copyText(PHRASE);
+    const clearing = module.clearClipboard();
+    release();
+    assert.equal(await copying, true);
+    assert.equal(await clearing, true);
+    assert.equal(contents, "");
+  });
+});
+
+test("End session waits for a pending image write before clearing", async () => {
+  const module = await freshClipboard("pending-image");
+  let release, contents = "unrelated";
+  const gate = new Promise((resolve) => { release = resolve; });
+  const page = fakePage({ clipboard: {
+    write: () => gate.then(() => { contents = "image"; }),
+    writeText: async (text) => { contents = text; },
+  } });
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "ClipboardItem");
+  Object.defineProperty(globalThis, "ClipboardItem", { configurable: true, value: class {
+    static supports(type) { return type === "image/png"; }
+  } });
+  try {
+    await runWith(page, async () => {
+      const copying = module.copyImage({ marker: "PNG bytes" });
+      const clearing = module.clearClipboard();
+      release();
+      await copying;
+      assert.equal(await clearing, true);
+      assert.equal(contents, "");
+    });
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "ClipboardItem", saved);
+    else delete globalThis.ClipboardItem;
+  }
+});
+
+test("End session bounds a never-settling write and still attempts the clear", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const module = await freshClipboard("pending-forever");
+  const written = [];
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    written.push(text);
+    return text === "" ? Promise.resolve() : new Promise(() => {});
+  } } });
+  await runWith(page, async () => {
+    void module.copyText(PHRASE);
+    let result;
+    const clearing = module.clearClipboard().then((value) => { result = value; });
+    assert.deepEqual(written, [PHRASE], "without an earlier write, something was cleared before the wait");
+    t.mock.timers.tick(1999);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(result, undefined);
+    assert.deepEqual(written, [PHRASE]);
+    t.mock.timers.tick(1);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(result, false, "a write still pending at the deadline was reported as cleared");
+    await clearing;
+    assert.deepEqual(written, [PHRASE, ""], "the pending write did not lead to a clear attempt");
+  });
+});
+
+test("End session submits an owned clear before waiting for a later pending write", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const module = await freshClipboard("early-clear");
+  const secondText = "second copy";
+  let releaseSecond;
+  const second = new Promise((resolve) => { releaseSecond = resolve; });
+  const written = [];
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    written.push(text);
+    return text === secondText ? second : Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    assert.equal(await module.copyText(PHRASE), true);
+    const copying = module.copyText(secondText);
+    let result;
+    const clearing = module.clearClipboard().then((value) => { result = value; });
+    assert.deepEqual(written, [PHRASE, secondText, ""], "the first clear was not submitted in the confirm click");
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(1999);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(result, undefined);
+    assert.deepEqual(written, [PHRASE, secondText, ""]);
+    t.mock.timers.tick(1);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(result, false, "a write still pending at the deadline must not report success");
+    assert.deepEqual(written, [PHRASE, secondText, "", ""], "the post-wait clear did not run");
+    releaseSecond();
+    assert.equal(await copying, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(written, [PHRASE, secondText, "", "", ""], "the late landing was not cleared");
+    await clearing;
+  });
+});
+
+test("End session re-clears a write that lands just after the early clear's write", async () => {
+  const module = await freshClipboard("early-clear-late-write");
+  const lateText = "second copy";
+  const written = [];
+  let landLateWrite, clears = 0;
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    if (text === lateText) return new Promise((resolve) => {
+      landLateWrite = () => { written.push(text); resolve(); };
+    });
+    if (text === "") {
+      clears += 1;
+      return Promise.resolve().then(() => {
+        written.push(text);
+        // Commit the pending copy after this clear's write but before the
+        // clear's ownership continuation can run.
+        if (clears === 1) landLateWrite();
+      });
+    }
+    written.push(text);
+    return Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    assert.equal(await module.copyText(PHRASE), true);
+    const copying = module.copyText(lateText);
+    const clearing = module.clearClipboard();
+    assert.equal(await copying, true);
+    assert.equal(await clearing, true);
+    assert.equal(clears, 2, "the write behind the early clear did not get a second clear");
+    assert.deepEqual(written, [PHRASE, "", lateText, ""], "the final clear must follow the late write");
+  });
+});
+
+test("End session reports a failed second clear after a write lands during the wait", async () => {
+  const module = await freshClipboard("failed-second-clear-after-late-write");
+  const lateText = "second copy";
+  const written = [];
+  let landLateWrite, clears = 0;
+  const page = fakePage({ execResult: false, clipboard: { writeText: (text) => {
+    if (text === lateText) return new Promise((resolve) => {
+      landLateWrite = () => { written.push(text); resolve(); };
+    });
+    if (text === "") {
+      clears += 1;
+      if (clears === 2) return Promise.reject(new Error("NotAllowedError"));
+    }
+    written.push(text);
+    return Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    assert.equal(await module.copyText(PHRASE), true);
+    const copying = module.copyText(lateText);
+    const clearing = module.clearClipboard();
+    // Let the successful early clear finish before the pending write lands.
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(clears, 1);
+    landLateWrite();
+    assert.equal(await copying, true);
+    const cleared = await clearing;
+    assert.equal(clears, 2, "the late write did not trigger the second clear");
+    assert.equal(cleared, false, "the early clear's success masked the second clear's failure");
+    assert.deepEqual(written, [PHRASE, "", lateText]);
+  });
+});
+
+test("End session keeps one successful early clear when no write is pending", async () => {
+  const module = await freshClipboard("single-early-clear");
+  const written = [];
+  let clears = 0;
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    if (text === "") clears += 1;
+    written.push(text);
+    return Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    assert.equal(await module.copyText(PHRASE), true);
+    assert.equal(await module.clearClipboard(), true);
+    assert.equal(clears, 1);
+    assert.deepEqual(written, [PHRASE, ""]);
+  });
+});
+
+test("a native write rejected after End session never starts an execCommand copy", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const module = await freshClipboard("late-reject-no-fallback");
+  let reject;
+  const native = new Promise((_resolve, no) => { reject = no; });
+  const written = [];
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    written.push(text);
+    return text === "" ? Promise.resolve() : native;
+  } } });
+  let execCalls = 0;
+  const execCommand = page.document.execCommand;
+  page.document.execCommand = (command) => {
+    execCalls += 1;
+    return execCommand(command);
+  };
+  await runWith(page, async () => {
+    const copying = module.copyText(PHRASE);
+    const clearing = module.clearClipboard();
+    t.mock.timers.tick(2000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(await clearing, false);
+    reject(new Error("NotAllowedError"));
+    const copied = await copying;
+    assert.equal(execCalls, 0, "the rejected native write resurrected its text through execCommand");
+    assert.equal(copied, false);
+    assert.equal(page.fields.length, 0, "a fallback field carried the secret after End session");
+    assert.deepEqual(written, [PHRASE, ""]);
+  });
+});
+
+test("End session bounds a stalled clear and uses the fallback", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const module = await freshClipboard("stalled-clear");
+  const written = [];
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    written.push(text);
+    return new Promise(() => {});
+  } } });
+  await runWith(page, async () => {
+    void module.copyText(PHRASE);
+    let result;
+    const clearing = module.clearClipboard().then((value) => { result = value; });
+    t.mock.timers.tick(2000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(result, undefined, "the clear finished before its own deadline");
+    t.mock.timers.tick(999);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(result, undefined);
+    t.mock.timers.tick(1);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(result, false, "a stalled clear was reported as cleared");
+    await clearing;
+    assert.deepEqual(written, [PHRASE, ""]);
+    assert.equal(page.selected(), " ", "the stalled native clear did not reach the fallback");
+    assert.equal(page.fields.length, 1);
+    assert.equal(page.fields[0].removed, true);
+    assert.equal(page.fields[0].valueAtRemoval, "");
+  });
+});
+
+test("End session re-clears a native write that lands after its deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const module = await freshClipboard("late-after-deadline");
+  let release, contents = "unrelated";
+  const gate = new Promise((resolve) => { release = resolve; });
+  const written = [];
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    written.push(text);
+    if (text === PHRASE) return gate.then(() => { contents = text; });
+    contents = text;
+    return Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    const copying = module.copyText(PHRASE);
+    const clearing = module.clearClipboard();
+    t.mock.timers.tick(2000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(await clearing, false, "a pending write was reported as cleared");
+    assert.equal(contents, "");
+    release();
+    assert.equal(await copying, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(written, [PHRASE, "", ""], "the late landing was not cleared again");
+    assert.equal(contents, "", "the secret landed after End session and stayed there");
+    assert.equal(await module.clearClipboard(), false, "the late clear left the page owning the clipboard");
+  });
+});
+
+test("a clear that finishes after a write landed keeps the clipboard ours", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const module = await freshClipboard("clear-after-landed-write");
+  let releaseWrite, resolveFinalClear;
+  const write = new Promise((resolve) => { releaseWrite = resolve; });
+  const finalClear = new Promise((resolve) => { resolveFinalClear = resolve; });
+  const written = [];
+  let clears = 0;
+  const page = fakePage({ execResult: false, clipboard: { writeText: (text) => {
+    written.push(text);
+    if (text === PHRASE) return write;
+    clears += 1;
+    if (clears === 1) return finalClear;
+    if (clears === 2) return Promise.reject(new Error("NotAllowedError"));
+    return Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    const copying = module.copyText(PHRASE);
+    let result;
+    const clearing = module.clearClipboard().then((value) => { result = value; });
+    t.mock.timers.tick(2000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(result, undefined);
+    assert.equal(clears, 1, "the final clear was not submitted");
+    releaseWrite();
+    assert.equal(await copying, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(clears, 2, "the landed write did not attempt its late clear");
+    resolveFinalClear();
+    await clearing;
+    assert.equal(result, false, "a write pending at the deadline must not report a clear");
+    const beforeRetry = clears;
+    const retrying = module.clearClipboard();
+    assert.equal(clears, beforeRetry + 1, "a clear that finished after the write landed dropped ownership");
+    assert.equal(await retrying, true);
+    assert.deepEqual(written, [PHRASE, "", "", ""]);
+  });
+});
+
+test("End session refuses a fresh copy without disarming the late clear", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const module = await freshClipboard("fresh-after-deadline");
+  const freshText = "fresh public text";
+  let releaseLate, contents = "unrelated";
+  const late = new Promise((resolve) => { releaseLate = resolve; });
+  const written = [];
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    written.push(text);
+    if (text === PHRASE) return late.then(() => { contents = text; });
+    contents = text;
+    return Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    const copying = module.copyText(PHRASE);
+    const clearing = module.clearClipboard();
+    t.mock.timers.tick(2000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(await clearing, false, "a pending write was reported as cleared");
+    assert.equal(await module.copyText(freshText), false, "End session allowed a new clipboard write");
+    releaseLate();
+    assert.equal(await copying, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(written, [PHRASE, "", ""], "the stalled write did not get exactly one late clear");
+    assert.equal(contents, "", "the stalled write landed after End session and survived its late clear");
+  });
+});
+
+test("a pending write that rejects before the deadline does not make the clipboard ours", async () => {
+  const module = await freshClipboard("rejected-before-deadline");
+  let reject;
+  const native = new Promise((_resolve, no) => { reject = no; });
+  const written = [];
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    written.push(text);
+    return text === "" ? Promise.resolve() : native;
+  } }, execResult: false });
+  await runWith(page, async () => {
+    const copying = module.copyText(PHRASE);
+    const clearing = module.clearClipboard();
+    reject(new Error("NotAllowedError"));
+    assert.equal(await copying, false);
+    assert.equal(await clearing, false, "a rejected write made an unrelated clipboard ours");
+    assert.deepEqual(written, [PHRASE], "End session called writeText after every write failed");
+  });
+});
+
 // A boxed copy control, as the confirmation sees it.
 const iconButton = () => {
   const attributes = {};
