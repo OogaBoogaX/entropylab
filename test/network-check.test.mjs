@@ -32,11 +32,17 @@ test("online-lock counts only an explicit false onLine value as offline", () => 
 });
 
 test("online-lock recognises only the specified mainnet private-key shapes", () => {
+  const diceRolls = ["5", ...Array(50).fill("3")].join(" ");
+  const spacedWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, 26)} ${ONLINE_LOCK_MAINNET_COMPRESSED.slice(26)}`;
+  assert.equal(diceRolls.split(" ").length, 51);
   for (const text of [
     ONLINE_LOCK_MAINNET_COMPRESSED,
     ONLINE_LOCK_MAINNET_UNCOMPRESSED,
+    `  ${ONLINE_LOCK_MAINNET_COMPRESSED}\n`,
     ONLINE_LOCK_XPRV,
     `  ${ONLINE_LOCK_XPRV}\n`,
+    `${ONLINE_LOCK_XPRV.slice(0, 47)}\n${ONLINE_LOCK_XPRV.slice(47)}`,
+    `${ONLINE_LOCK_XPRV.slice(0, 31)} ${ONLINE_LOCK_XPRV.slice(31, 79)} ${ONLINE_LOCK_XPRV.slice(79)}`,
   ]) assert.equal(isMainnetPrivateKeyText(text), true, text.slice(0, 12));
 
   const withZero = `K${"1".repeat(49)}0`;
@@ -44,6 +50,8 @@ test("online-lock recognises only the specified mainnet private-key shapes", () 
   assert.equal(withZero.length, 51);
   assert.equal(withO.length, 51);
   for (const text of [
+    diceRolls,
+    spacedWif,
     ONLINE_LOCK_TESTNET_WIF,
     ONLINE_LOCK_TPRV,
     ONLINE_LOCK_XPUB,

@@ -25597,12 +25597,12 @@ function hodlConcealPrivateValues(options) {
 function hodlInitOnlineLock() {
   if (typeof __ENTROPYLAB_PREVIEW__ === "undefined" || !__ENTROPYLAB_PREVIEW__) return;
   const registered = new Set([
-    "dice", "cards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "seed-numbers", "seed", "key", "pass",
-    "psbt-key", "psbt-pass", "nonce-key", "nonce-pass", "bip85-key", "sp-key", "sp-pass", "bip47-key", "bip47-pass", "ln-seed", "ln-pass", "journal-input", "journal-phrase",
+    "dice", "cards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "seed-numbers", "seed", "key", "secure-key", "pass",
+    "psbt-key", "psbt-pass", "nonce-key", "nonce-pass", "bip85-key", "sp-key", "sp-pass", "bip47-key", "bip47-pass", "ln-seed", "ln-pass", "journal-input", "journal-phrase", "journal-create-password", "journal-create-confirm", "journal-open-password",
     "codex32-shares", "seedxor-part-a", "seedxor-part-b", "seedxor-part-c", "seedxor-part-d", "seedxor-original", "slip39-check-pass", "seedqr-check-text", "seedqr-check-pass", "recovery-eq-phrase", "recovery-eq-passphrase",
   ]);
-  const keyStation = new Set(["dice", "cards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "seed-numbers", "seed", "key", "pass"]);
-  const versionedKeys = new Set(["key", "psbt-key", "nonce-key", "bip85-key"]);
+  const keyStation = new Set(["dice", "cards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "seed-numbers", "seed", "key", "secure-key", "pass"]);
+  const versionedKeys = new Set(["key", "secure-key", "psbt-key", "nonce-key", "bip85-key", "sp-key", "bip47-key"]);
   const state = hodlOnlineLockCreateState();
   const byId = (id) => document.getElementById(id);
   const online = () => hodlOnlineLockIsOnline(globalThis.navigator);
@@ -25613,6 +25613,7 @@ function hodlInitOnlineLock() {
   let lastActive = false;
   let firstEvaluation = true;
   let applying = false;
+  let redispatching = false;
   let ended = false;
   let modal = null;
   let allowButton = null;
@@ -25640,7 +25641,7 @@ function hodlInitOnlineLock() {
   };
   const selectedNetwork = (field) => {
     const id = field.id;
-    if (id === "journal-input" || id === "journal-phrase") return "mainnet";
+    if (["journal-input", "journal-phrase", "journal-create-password", "journal-create-confirm", "journal-open-password"].includes(id)) return "mainnet";
     if (keyStation.has(id)) {
       try { return hodlSelectedKeyNetwork() || "mainnet"; } catch { return "mainnet"; }
     }
@@ -25648,18 +25649,19 @@ function hodlInitOnlineLock() {
     if (id === "bip47-key" || id === "bip47-pass") return byId("bip47-network")?.value || "mainnet";
     return typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet";
   };
+  const isVersionedKeyField = (field) => versionedKeys.has(field.id);
   const fieldNetwork = (field, selected = selectedNetwork(field)) => {
     const value = valueOf(field);
-    if (versionedKeys.has(field.id) && hodlOnlineLockIsMainnetKey(value)) return "mainnet";
-    if ((field.id === "sp-key" || field.id === "bip47-key") && /^[xyzYZ]prv/.test(value.trim()) && hodlOnlineLockIsMainnetKey(value)) return "mainnet";
+    if (isVersionedKeyField(field) && hodlOnlineLockIsMainnetKey(value)) return "mainnet";
     return selected;
   };
   const decision = (field) => {
     const isOn = online(), optIn = state.getOptIn(), selected = selectedNetwork(field), value = valueOf(field);
+    const keyValue = isVersionedKeyField(field) ? value : "";
     // On a test network a complete mainnet key is removed rather than left in
-    // a read-only field. The key's own version still controls the other paths.
-    if (isOn && !optIn && selected !== "mainnet" && hodlOnlineLockIsMainnetKey(value)) return "clear-key";
-    return hodlOnlineLockDecision({ online: isOn, optIn, fieldNetwork: fieldNetwork(field, selected), value });
+    // a read-only field. The key's own version wins only in these key fields.
+    if (isOn && !optIn && selected !== "mainnet" && hodlOnlineLockIsMainnetKey(keyValue)) return "clear-key";
+    return hodlOnlineLockDecision({ online: isOn, optIn, fieldNetwork: fieldNetwork(field, selected), value: keyValue });
   };
   const setLocked = (field, locked) => {
     if (locked) {
@@ -25700,6 +25702,7 @@ function hodlInitOnlineLock() {
     wipeNotice = true;
     try {
       if (typeof hodlClearSecretFields === "function") hodlClearSecretFields();
+      try { hodlBindRecoveryEq(); } catch {}
     } catch {
       // The per-field clears below still fail closed if the shared wipe throws.
     }
@@ -25709,7 +25712,8 @@ function hodlInitOnlineLock() {
   };
   const hasDerivedResult = () => {
     if (typeof hodlWalletResult !== "undefined" && hodlWalletResult) return true;
-    return typeof hodlKeys !== "undefined" && Array.isArray(hodlKeys) && hodlKeys.some((key) => !!key?.result);
+    if (typeof hodlKeys !== "undefined" && Array.isArray(hodlKeys) && hodlKeys.some((key) => !!key?.result)) return true;
+    return typeof hodlKeyManagerPending !== "undefined" && Array.isArray(hodlKeyManagerPending) && hodlKeyManagerPending.some((key) => !!key?.result);
   };
   const hasAnything = () => fields().some((field) => valueOf(field) !== "") || hasDerivedResult();
   const mainnetRelevance = () => {
@@ -25717,11 +25721,26 @@ function hodlInitOnlineLock() {
     if (network === "mainnet") return true;
     for (const field of fields()) {
       const value = valueOf(field);
-      if (hodlOnlineLockIsMainnetKey(value)) return true;
+      if (isVersionedKeyField(field) && hodlOnlineLockIsMainnetKey(value)) return true;
       if (value !== "" && selectedNetwork(field) === "mainnet") return true;
     }
     if (hasDerivedResult()) {
       try {
+        const results = [];
+        if (typeof hodlWalletResult !== "undefined" && hodlWalletResult) results.push(hodlWalletResult);
+        if (typeof hodlKeys !== "undefined" && Array.isArray(hodlKeys)) {
+          for (const key of hodlKeys) if (key?.result) results.push(key.result);
+        }
+        if (typeof hodlKeyManagerPending !== "undefined" && Array.isArray(hodlKeyManagerPending)) {
+          for (const key of hodlKeyManagerPending) if (key?.result) results.push(key.result);
+        }
+        for (const result of results) {
+          const resultNetwork = result?.network;
+          // Missing and unknown result networks count as mainnet, fail closed.
+          if (resultNetwork == null || resultNetwork === "") return true;
+          if (!["mainnet", "testnet", "signet", "regtest"].includes(resultNetwork)) return true;
+          if (hodlNetworkFamily(result.network) !== "testnet") return true;
+        }
         const keyNetwork = hodlSelectedKeyNetwork();
         return keyNetwork == null || keyNetwork === "" || keyNetwork === "mainnet";
       } catch { return true; }
@@ -25754,8 +25773,9 @@ function hodlInitOnlineLock() {
     const network = isRegistered(field)
       ? fieldNetwork(field)
       : (typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet");
-    const kind = !isOn ? "offline" : network === "mainnet" ? (state.getOptIn() ? "opt-in" : "locked") : "test";
-    const signature = `${kind}:${wipeNotice}`;
+    const optedIn = isOn && state.getOptIn();
+    const kind = !isOn ? "offline" : network === "mainnet" ? (optedIn ? "opt-in" : "locked") : "test";
+    const signature = `${kind}:${optedIn}:${wipeNotice}`;
     note.hidden = !isOn;
     note.dataset.state = kind;
     note.dataset.network = network;
@@ -25773,12 +25793,13 @@ function hodlInitOnlineLock() {
       if (wipeNotice) line(hodlTText("You went online. Mainnet seeds and private keys on this page were cleared."), "edge-note is-private");
       if (kind === "locked") {
         line(hodlTText("Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe."), "edge-note is-private");
-      } else if (kind === "opt-in") {
+      } else if (optedIn) {
         line(hodlTText("Online: other software on this computer can read the secrets on this page."), "edge-note is-private");
-      } else if (kind === "test") {
+      }
+      if (kind === "test") {
         line(hodlTText("You're online: use test keys only. A real seed is exposed the same way on any network."), "edge-note is-info");
       }
-      if (kind === "locked" || kind === "opt-in") {
+      if (kind === "locked" || optedIn) {
         const row = document.createElement("div");
         row.className = "switch-row";
         const label = document.createElement("label");
@@ -25805,10 +25826,10 @@ function hodlInitOnlineLock() {
       const active = isOn && !state.getOptIn() && mainnetRelevance();
       if (wipe) {
         const entering = active && !lastActive;
-        // Boot wipes only when a registered field already holds text. Later
-        // entries always wipe because hasAnything() cannot see vaults, pasted
-        // PSBTs or Vanity matches.
-        const bootWipe = firstEvaluation && entering && fields().some((field) => valueOf(field) !== "");
+        // Boot wipes only when a field whose own decision is "lock" holds
+        // text. Later entries always wipe because hasAnything() cannot see
+        // vaults, pasted PSBTs or Vanity matches.
+        const bootWipe = firstEvaluation && entering && fields().some((field) => valueOf(field) !== "" && decision(field) === "lock");
         if (bootWipe || (!firstEvaluation && entering)) {
           const hadAnything = hasAnything();
           if (typeof hodlClearSecretFields === "function") {
@@ -25816,18 +25837,19 @@ function hodlInitOnlineLock() {
             // security log and clipboard listeners must not be stopped here.
             try {
               hodlClearSecretFields();
+              try { hodlBindRecoveryEq(); } catch {}
               wipeNotice = bootWipe || hadAnything;
             } catch {
               // The lock below still fails closed if an unexpected wipe throws.
             }
           }
         }
-        lastActive = active;
         if (!active) wipeNotice = false;
       }
       firstEvaluation = false;
       if (!isOn) wipeNotice = false;
       applyFields();
+      if (wipe) lastActive = isOn && !state.getOptIn() && mainnetRelevance();
       placeNote();
       renderNote();
     } finally {
@@ -25888,18 +25910,26 @@ function hodlInitOnlineLock() {
     if (["network", "sp-network", "bip47-network"].includes(target?.id)) reevaluate({ wipe: true });
   };
   const onBlockedInput = (event) => {
+    if (redispatching) return;
     const field = targetField(event.target);
     if (!field || decision(field) !== "lock") return;
     event.preventDefault();
     event.stopImmediatePropagation();
   };
   const onInput = (event) => {
+    if (redispatching) return;
     const field = targetField(event.target);
     if (!field) return;
     const result = decision(field);
     if (result !== "lock" && result !== "clear-key") return;
     clearField(field);
     event.stopImmediatePropagation();
+    redispatching = true;
+    try {
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    } finally {
+      redispatching = false;
+    }
     reevaluate();
   };
   const onFocusIn = (event) => {
@@ -25942,7 +25972,7 @@ function hodlInitOnlineLock() {
       reevaluatePending = true;
       queueMicrotask(() => {
         reevaluatePending = false;
-        reevaluate();
+        reevaluate({ wipe: true });
       });
     });
     observer.observe(document.body, { childList: true, subtree: true });

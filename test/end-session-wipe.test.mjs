@@ -314,7 +314,7 @@ test("the online lock wipes restored field text at boot, but not empty registere
     replaceChildren: noop,
     querySelector: () => null,
   });
-  const boot = (value) => {
+  const boot = (value, keyNetwork = "mainnet") => {
     const field = Object.assign(fakeElement(), {
       id: "seed",
       tagName: "TEXTAREA",
@@ -345,7 +345,7 @@ test("the online lock wipes restored field text at boot, but not empty registere
         hodlOnlineLockDecision: lockDecision,
         hodlOnlineLockCreateModal: noop,
         hodlNetworkChoice: "mainnet",
-        hodlSelectedKeyNetwork: () => "mainnet",
+        hodlSelectedKeyNetwork: () => keyNetwork,
         hodlWalletResult: null,
         hodlKeys: [],
         hodlTText: (text) => text,
@@ -363,6 +363,9 @@ test("the online lock wipes restored field text at boot, but not empty registere
   // form text: one wipe when text is present, none when every field is empty.
   assert.equal(boot("restored seed text"), 1, "text restored before the first active evaluation must be wiped once");
   assert.equal(boot(""), 0, "an active boot with an empty registered field must not wipe");
+  // The global picker remains mainnet; the Keys station's own test network
+  // makes this restored seed a field the lock allows.
+  assert.equal(boot("restored testnet seed", "testnet"), 0, "a restored testnet seed must not be boot-wiped behind the mainnet global picker");
 });
 
 test("a locked field is wiped after a silent form restore", () => {
@@ -446,6 +449,271 @@ test("a locked field is wiped after a silent form restore", () => {
     timeouts[0].callback();
     assert.equal(wipes, 4);
     assert.equal(field.value, "");
+  } finally {
+    if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+    else delete globalThis.navigator;
+  }
+});
+
+test("only versioned key fields clear mainnet key text on a test network", () => {
+  // BIP-32 test vector 1's master private key is public test data.
+  const xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
+  // Public compressed mainnet WIF fixture, also pinned in network-check.test.mjs.
+  const wif = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
+  const diceRolls = ["5", ...Array(50).fill("3")].join(" ");
+  const boot = (id, value) => {
+    const fakeElement = () => ({
+      dataset: {},
+      isConnected: true,
+      setAttribute: noop,
+      append: noop,
+      after: noop,
+      replaceChildren: noop,
+      querySelector: () => null,
+    });
+    const field = Object.assign(fakeElement(), {
+      id,
+      tagName: "TEXTAREA",
+      value,
+      readOnly: false,
+      getAttribute: () => null,
+    });
+    const document = {
+      body: fakeElement(),
+      getElementById: (elementId) => ["sp-network", "bip47-network"].includes(elementId) ? { value: "testnet" } : null,
+      querySelectorAll: () => [field],
+      createElement: fakeElement,
+      addEventListener: noop,
+    };
+    const window = { addEventListener: noop };
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine: true } });
+    try {
+      const init = loadOnlineLockInit({
+        __ENTROPYLAB_PREVIEW__: true,
+        document,
+        window,
+        MutationObserver: undefined,
+        hodlOnlineLockCreateState: createOnlineLockState,
+        hodlOnlineLockIsOnline: isOnline,
+        hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+        hodlOnlineLockDecision: lockDecision,
+        hodlOnlineLockCreateModal: noop,
+        hodlNetworkChoice: "testnet",
+        hodlSelectedKeyNetwork: () => "testnet",
+        hodlWalletResult: null,
+        hodlKeys: [],
+        hodlKeyManagerPending: [],
+        setTimeout: noop,
+        hodlTText: (text) => text,
+      });
+      init();
+    } finally {
+      if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+      else delete globalThis.navigator;
+    }
+    return field.value;
+  };
+  assert.equal(diceRolls.split(" ").length, 51);
+  assert.equal(boot("dice", diceRolls), diceRolls, "space-separated dice rolls are not a WIF");
+  assert.equal(boot("dice", xprv), xprv, "a dice field must not become clear-key because of its text");
+  assert.equal(boot("key", xprv), "", "a versioned key field still clears a mainnet xprv");
+  assert.equal(boot("sp-key", wif), "", "an SP key field clears a mainnet WIF on its test network");
+  assert.equal(boot("bip47-key", wif), "", "a BIP-47 key field clears a mainnet WIF on its test network");
+});
+
+test("unseparated dice rolls do not trigger the online wipe on a test network", () => {
+  const listeners = {};
+  const fakeElement = () => ({
+    dataset: {},
+    isConnected: true,
+    setAttribute: noop,
+    append: noop,
+    after: noop,
+    replaceChildren: noop,
+    querySelector: () => null,
+  });
+  const diceRolls = ["5", ...Array(50).fill("3")].join("");
+  assert.equal(diceRolls.length, 51);
+  assert.equal(isMainnetPrivateKeyText(diceRolls), true, "the fixture has the uncompressed-WIF shape");
+  const field = Object.assign(fakeElement(), {
+    id: "dice",
+    tagName: "TEXTAREA",
+    value: diceRolls,
+    readOnly: false,
+    getAttribute: () => null,
+  });
+  const document = {
+    body: fakeElement(),
+    getElementById: () => null,
+    querySelectorAll: () => [field],
+    createElement: fakeElement,
+    addEventListener: noop,
+  };
+  const window = {
+    addEventListener: (type, handler) => { listeners[type] = handler; },
+  };
+  const nav = { onLine: false };
+  let wipes = 0;
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: nav });
+  try {
+    const init = loadOnlineLockInit({
+      __ENTROPYLAB_PREVIEW__: true,
+      document,
+      window,
+      MutationObserver: undefined,
+      hodlOnlineLockCreateState: createOnlineLockState,
+      hodlOnlineLockIsOnline: isOnline,
+      hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+      hodlOnlineLockDecision: lockDecision,
+      hodlOnlineLockCreateModal: noop,
+      hodlNetworkChoice: "testnet",
+      hodlSelectedKeyNetwork: () => "testnet",
+      hodlWalletResult: null,
+      hodlKeys: [],
+      hodlKeyManagerPending: [],
+      setTimeout: noop,
+      hodlTText: (text) => text,
+      hodlClearSecretFields: () => { wipes += 1; field.value = ""; },
+    });
+    init();
+    assert.equal(wipes, 0, "an offline boot must not wipe");
+    nav.onLine = true;
+    listeners.online();
+    // Only versioned key fields' text can supply mainnet-key relevance. The
+    // other rules see a non-empty dice field whose selected network is testnet.
+    assert.equal(wipes, 0, "WIF-shaped dice rolls must not wipe a testnet page on reconnect");
+    assert.equal(field.value, diceRolls, "the dice rolls survive reconnecting");
+  } finally {
+    if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+    else delete globalThis.navigator;
+  }
+});
+
+test("pending Key Manager results use the derived-result network rule", () => {
+  const boot = (network) => {
+    const listeners = {};
+    const fakeElement = () => ({
+      dataset: {},
+      isConnected: true,
+      setAttribute: noop,
+      append: noop,
+      after: noop,
+      replaceChildren: noop,
+      querySelector: () => null,
+    });
+    const document = {
+      body: fakeElement(),
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      createElement: fakeElement,
+      addEventListener: noop,
+    };
+    const window = {
+      addEventListener: (type, handler) => { listeners[type] = handler; },
+    };
+    const nav = { onLine: true };
+    let wipes = 0;
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: nav });
+    try {
+      const init = loadOnlineLockInit({
+        __ENTROPYLAB_PREVIEW__: true,
+        document,
+        window,
+        MutationObserver: undefined,
+        hodlOnlineLockCreateState: createOnlineLockState,
+        hodlOnlineLockIsOnline: isOnline,
+        hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+        hodlOnlineLockDecision: lockDecision,
+        hodlOnlineLockCreateModal: noop,
+        hodlNetworkChoice: "testnet",
+        hodlSelectedKeyNetwork: () => "testnet",
+        hodlNetworkFamily: (value) => ["testnet", "signet", "regtest"].includes(value) ? "testnet" : "mainnet",
+        hodlWalletResult: null,
+        hodlKeys: [],
+        hodlKeyManagerPending: [{ result: { network } }],
+        setTimeout: noop,
+        hodlTText: (text) => text,
+        hodlClearSecretFields: () => { wipes += 1; },
+      });
+      init();
+      assert.equal(wipes, 0, "an empty boot must not wipe");
+      nav.onLine = false;
+      listeners.offline();
+      nav.onLine = true;
+      listeners.online();
+    } finally {
+      if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+      else delete globalThis.navigator;
+    }
+    return wipes;
+  };
+  for (const network of ["mainnet", undefined, "unknown"]) {
+    assert.equal(boot(network), 1, `${String(network)} must count as mainnet`);
+  }
+  assert.equal(boot("testnet"), 0, "a testnet-only pending result is not mainnet-relevant");
+});
+
+test("a retained mainnet result in a non-current key state makes the page mainnet-relevant", () => {
+  const listeners = {};
+  const fakeElement = () => ({
+    dataset: {},
+    isConnected: true,
+    setAttribute: noop,
+    append: noop,
+    after: noop,
+    replaceChildren: noop,
+    querySelector: () => null,
+  });
+  const document = {
+    body: fakeElement(),
+    getElementById: () => null,
+    querySelectorAll: () => [],
+    createElement: fakeElement,
+    addEventListener: noop,
+  };
+  const window = {
+    addEventListener: (type, handler) => { listeners[type] = handler; },
+  };
+  const nav = { onLine: true };
+  const wipes = [];
+  let phase = "boot";
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: nav });
+  try {
+    const init = loadOnlineLockInit({
+      __ENTROPYLAB_PREVIEW__: true,
+      document,
+      window,
+      MutationObserver: undefined,
+      hodlOnlineLockCreateState: createOnlineLockState,
+      hodlOnlineLockIsOnline: isOnline,
+      hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+      hodlOnlineLockDecision: lockDecision,
+      hodlOnlineLockCreateModal: noop,
+      hodlNetworkChoice: "testnet",
+      hodlSelectedKeyNetwork: () => "testnet",
+      hodlNetworkFamily: (network) => ["testnet", "signet", "regtest"].includes(network) ? "testnet" : "mainnet",
+      hodlWalletResult: null,
+      // The current tab is testnet; another tab retains the mainnet result.
+      hodlKeys: [{ result: { network: "testnet" } }, { result: { network: "mainnet" } }],
+      setTimeout: noop,
+      hodlTText: (text) => text,
+      hodlClearSecretFields: () => { wipes.push(phase); },
+    });
+    init();
+    assert.deepEqual(wipes, [], "an empty boot must not wipe");
+    phase = "offline";
+    nav.onLine = false;
+    listeners.offline();
+    phase = "online";
+    nav.onLine = true;
+    listeners.online();
+    // Only the non-current mainnet result can make this testnet page active;
+    // entering that state on the online event must run exactly one wipe.
+    assert.deepEqual(wipes, ["online"]);
   } finally {
     if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
     else delete globalThis.navigator;

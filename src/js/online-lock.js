@@ -10,7 +10,7 @@ export const isOnline = (nav) => nav?.onLine !== false;
 export const isMainnetPrivateKeyText = (text) => {
   if (typeof text !== "string") return false;
   const value = text.trim();
-  return MAINNET_WIF.test(value) || MAINNET_EXTENDED_PRIVATE.test(value);
+  return MAINNET_WIF.test(value) || MAINNET_EXTENDED_PRIVATE.test(value.replace(/\s/g, ""));
 };
 
 export const lockDecision = ({ online, optIn, fieldNetwork, value } = {}) => {
