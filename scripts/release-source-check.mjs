@@ -27,7 +27,7 @@ const git = (root, ...args) =>
 // cross-check covers honest build-input list changes, with the checkout's
 // reviewed rules as the anchor. A hostile tag module is out of scope: whoever
 // can push a tag also controls the tag's own workflow files.
-function parseBuildCommitLists(source) {
+export function parseBuildCommitLists(source) {
   const invalid = (name) => {
     throw new Error(
       `The tag's scripts/build-commit.mjs has an invalid ${name} array: ` +

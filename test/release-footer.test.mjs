@@ -11,7 +11,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { BUILD_INPUTS, GENERATED_WASM } from "../scripts/build-commit.mjs";
 import { releaseFooter } from "../scripts/release-footer.mjs";
+import { parseBuildCommitLists } from "../scripts/release-source-check.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -284,6 +286,12 @@ test("both workflows require the exact release build source, not an ancestor", {
       assert.match(wrongTreeVersion.log, /9\.9\.9-dev.*9\.9\.9/);
     }
   });
+});
+
+test("the static tag-rule parser accepts the repository's real build-commit module", () => {
+  const rules = parseBuildCommitLists(read("scripts/build-commit.mjs"));
+  assert.deepEqual(rules.buildInputs, BUILD_INPUTS, "the parsed BUILD_INPUTS list matches the module's export");
+  assert.deepEqual(rules.generatedWasm, GENERATED_WASM, "the parsed GENERATED_WASM list matches the module's export");
 });
 
 test("the static tag-rule parser accepts the v1.0.0 and v1.1.0 shapes", { skip: !shellTools && "needs bash and git" }, () => {
