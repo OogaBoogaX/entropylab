@@ -13592,7 +13592,7 @@ function hodlSignerReportSources(sources) {
 
 function hodlSignerReportReasonText(reason) {
   if (reason === "final-unreadable") return hodlTText("the finalized input data could not be decoded");
-  if (reason === "sighash") return hodlTText("a partial signature uses a sighash type other than SIGHASH_ALL, which this report does not check");
+  if (reason === "sighash") return hodlTText("a signature's sighash type is other than SIGHASH_ALL, or the input's declared sighash type is other than SIGHASH_ALL or malformed, which this report does not check");
   if (reason === "taproot") return hodlTText("this report does not check Taproot inputs yet");
   if (reason === "script-type" || reason === "repeated-keys") return hodlTText("the script is not a type this report checks, or a multisig key is repeated");
   if (reason === "final-invalid") return hodlTText("a final signature in the file is not valid");

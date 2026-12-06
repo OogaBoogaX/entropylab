@@ -144,7 +144,7 @@ test("the signer report's reason text", async () => {
   }
   const expected = {
     "final-unreadable": "the finalized input data could not be decoded",
-    "sighash": "a partial signature uses a sighash type other than SIGHASH_ALL, which this report does not check",
+    "sighash": "a signature's sighash type is other than SIGHASH_ALL, or the input's declared sighash type is other than SIGHASH_ALL or malformed, which this report does not check",
     "taproot": "this report does not check Taproot inputs yet",
     "script-type": "the script is not a type this report checks, or a multisig key is repeated",
     "repeated-keys": "the script is not a type this report checks, or a multisig key is repeated",
