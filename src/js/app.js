@@ -13262,7 +13262,207 @@ function hodlFinalized(entries) {
 // The signer availability report's inputs: each input's parsed entries and
 // the previous output it spends. Stricter than the render on purpose: a
 // disagreeing or unreadable claim is a conflict, never a guess.
+function hodlSignerReportFinalSetup(input) {
+  const entries = Array.isArray(input?.entries) ? input.entries : [];
+  const empty = new Uint8Array();
+  const finalEntry = (type) => entries.find((entry) => entry && entry.type === type && entry.keydata instanceof Uint8Array && entry.keydata.length === 0 && entry.val instanceof Uint8Array && entry.val.length > 0) ?? null;
+  const scriptSigEntry = finalEntry(7);
+  const witnessEntry = finalEntry(8);
+  if (!scriptSigEntry && !witnessEntry) return null;
+  const unchecked = () => ({ entries, check: () => "unchecked" });
+  const eq = (a, b) => {
+    if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || a.length !== b.length) return false;
+    let difference = 0;
+    for (let i = 0; i < a.length; i++) difference |= a[i] ^ b[i];
+    return difference === 0;
+  };
+  const readCompact = (bytes, offset) => {
+    if (!(bytes instanceof Uint8Array) || offset < 0 || offset >= bytes.length) return null;
+    const first = bytes[offset++];
+    if (first < 0xfd) return { value: first, offset };
+    const size = first === 0xfd ? 2 : first === 0xfe ? 4 : 8;
+    const minimum = first === 0xfd ? 0xfdn : first === 0xfe ? 0x10000n : 0x100000000n;
+    if (offset + size > bytes.length) return null;
+    let value = 0n;
+    for (let i = size - 1; i >= 0; i--) value = (value << 8n) | BigInt(bytes[offset + i]);
+    offset += size;
+    if (value < minimum || value > BigInt(bytes.length)) return null;
+    return { value: Number(value), offset };
+  };
+  const witnessItems = (bytes) => {
+    let part = readCompact(bytes, 0);
+    if (!part) return null;
+    let offset = part.offset;
+    if (part.value > bytes.length - offset) return null;
+    const count = part.value;
+    const items = [];
+    for (let i = 0; i < count; i++) {
+      part = readCompact(bytes, offset);
+      if (!part) return null;
+      offset = part.offset;
+      const end = offset + part.value;
+      if (end > bytes.length) return null;
+      items.push(bytes.slice(offset, end));
+      offset = end;
+    }
+    return offset === bytes.length ? items : null;
+  };
+  const scriptPushes = (bytes) => {
+    const pushes = [];
+    let offset = 0;
+    while (offset < bytes.length) {
+      const opcode = bytes[offset++];
+      let length;
+      if (opcode <= 75) length = opcode;
+      else if (opcode === 0x4c) {
+        if (offset + 1 > bytes.length) return null;
+        length = bytes[offset++];
+      } else if (opcode === 0x4d) {
+        if (offset + 2 > bytes.length) return null;
+        length = bytes[offset] | (bytes[offset + 1] << 8);
+        offset += 2;
+      } else if (opcode === 0x4e) {
+        if (offset + 4 > bytes.length) return null;
+        length = (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
+        offset += 4;
+      } else return null;
+      if (length > bytes.length - offset) return null;
+      pushes.push(bytes.slice(offset, offset + length));
+      offset += length;
+    }
+    return pushes;
+  };
+  const withScripts = (redeem, witnessScript) => {
+    if (!redeem && !witnessScript) return entries;
+    const enriched = entries.filter((entry) => !entry || (entry.type !== 4 && entry.type !== 5));
+    if (redeem) enriched.push({ type: 4, keydata: empty, val: redeem });
+    if (witnessScript) enriched.push({ type: 5, keydata: empty, val: witnessScript });
+    return enriched;
+  };
+  const derOk = (signature) => {
+    if (!(signature instanceof Uint8Array) || signature.length < 9 || signature.length > 73) return false;
+    const derLength = signature.length - 1;
+    if (signature[0] !== 0x30 || signature[1] !== derLength - 2 || signature[2] !== 0x02) return false;
+    const rLength = signature[3];
+    const sTag = 4 + rLength;
+    if (rLength === 0 || sTag + 2 > derLength || signature[sTag] !== 0x02) return false;
+    const sLength = signature[sTag + 1];
+    if (sLength === 0 || sTag + 2 + sLength !== derLength) return false;
+    const rStart = 4;
+    const sStart = sTag + 2;
+    if ((signature[rStart] & 0x80) || (signature[sStart] & 0x80)) return false;
+    if (rLength > 1 && signature[rStart] === 0 && !(signature[rStart + 1] & 0x80)) return false;
+    if (sLength > 1 && signature[sStart] === 0 && !(signature[sStart + 1] & 0x80)) return false;
+    return true;
+  };
+  const checkOne = (pubkey, signature, verify) => {
+    if (!(signature instanceof Uint8Array) || signature.length === 0) return "invalid";
+    if (signature[signature.length - 1] !== 0x01) return "unchecked";
+    if (!derOk(signature)) return "invalid";
+    let result = null;
+    try { result = verify(pubkey, signature); } catch {}
+    return result === true ? "valid" : result === false ? "invalid" : "unchecked";
+  };
+  const parseMultisig = (script) => {
+    if (!(script instanceof Uint8Array) || script.length < 4 || script[0] < 0x51 || script[0] > 0x60) return null;
+    const m = script[0] - 0x50;
+    const keys = [];
+    let offset = 1;
+    while (offset < script.length && script[offset] === 0x21) {
+      if (offset + 34 > script.length) return null;
+      const key = script.slice(offset + 1, offset + 34);
+      if (key[0] !== 2 && key[0] !== 3) return null;
+      keys.push(key);
+      offset += 34;
+    }
+    if (offset + 2 !== script.length || script[offset] < 0x51 || script[offset] > 0x60 || script[offset + 1] !== 0xae) return null;
+    const n = script[offset] - 0x50;
+    if (keys.length !== n || !(1 <= m && m <= n && n <= 16)) return null;
+    for (let i = 0; i < keys.length; i++) for (let j = 0; j < i; j++) if (eq(keys[i], keys[j])) return null;
+    return { m, keys };
+  };
+  const single = (items, program, redeem) => {
+    if (!items || items.length !== 2 || items[1].length !== 33) return unchecked();
+    if (!eq(hodlHash160(items[1]), program)) return unchecked();
+    return { entries: withScripts(redeem, null), check: (verify) => checkOne(items[1], items[0], verify) };
+  };
+  const multi = (items, program, redeem) => {
+    if (!items || items.length < 3) return unchecked();
+    const witnessScript = items[items.length - 1];
+    if (!eq(hodlSha256(witnessScript), program)) return unchecked();
+    const parsed = parseMultisig(witnessScript);
+    if (!parsed || items.length !== parsed.m + 2 || items[0].length !== 0) return unchecked();
+    const signatures = items.slice(1, -1);
+    return {
+      entries: withScripts(redeem, witnessScript),
+      check: (verify) => {
+        for (const signature of signatures) {
+          if (!(signature instanceof Uint8Array) || signature.length === 0) return "invalid";
+          if (signature[signature.length - 1] !== 0x01) return "unchecked";
+          if (!derOk(signature)) return "invalid";
+        }
+        let keyIndex = 0;
+        for (const signature of signatures) {
+          let matched = false;
+          while (keyIndex < parsed.keys.length) {
+            const key = parsed.keys[keyIndex++];
+            let result = null;
+            try { result = verify(key, signature); } catch {}
+            if (result === true) {
+              matched = true;
+              break;
+            }
+            if (result !== false) return "unchecked";
+          }
+          if (!matched) return "invalid";
+        }
+        return "valid";
+      },
+    };
+  };
+  if (input.finalUnreadable === true || input.prevoutConflict || !input.prevout || !(input.prevout.script instanceof Uint8Array)) return unchecked();
+  const items = witnessEntry ? witnessItems(witnessEntry.val) : null;
+  const pushes = scriptSigEntry ? scriptPushes(scriptSigEntry.val) : null;
+  if ((witnessEntry && !items) || (scriptSigEntry && !pushes)) return unchecked();
+  const script = input.prevout.script;
+  if (script.length === 22 && script[0] === 0x00 && script[1] === 0x14) return single(items, script.slice(2, 22), null);
+  if (script.length === 34 && script[0] === 0x00 && script[1] === 0x20) return multi(items, script.slice(2, 34), null);
+  if (script.length === 23 && script[0] === 0xa9 && script[1] === 0x14 && script[22] === 0x87) {
+    if (!scriptSigEntry || !pushes || pushes.length !== 1) return unchecked();
+    const redeem = pushes[0];
+    if (!eq(hodlHash160(redeem), script.slice(2, 22))) return unchecked();
+    if (redeem.length === 22 && redeem[0] === 0x00 && redeem[1] === 0x14) return single(items, redeem.slice(2, 22), redeem);
+    if (redeem.length === 34 && redeem[0] === 0x00 && redeem[1] === 0x20) return multi(items, redeem.slice(2, 34), redeem);
+  }
+  return unchecked();
+}
+
 function hodlSignerReportInputs(psbt) {
+  const inputs = hodlSignerReportInputsUnchecked(psbt);
+  const setups = inputs.map((input) => {
+    try { return hodlSignerReportFinalSetup(input); } catch { return { entries: input.entries, check: () => "unchecked" }; }
+  });
+  if (!setups.some(Boolean)) return inputs;
+  const verificationInputs = inputs.map((input, index) => setups[index] ? { ...input, entries: setups[index].entries } : input);
+  let verify = null;
+  try { verify = hodlSignerReportVerifier(psbt, verificationInputs); } catch {}
+  for (let index = 0; index < inputs.length; index++) {
+    const setup = setups[index];
+    if (!setup) continue;
+    if (!verify) {
+      inputs[index].finalCheck = "unchecked";
+      continue;
+    }
+    try {
+      inputs[index].finalCheck = setup.check((pubkey, signature) => verify(index, pubkey, signature));
+    } catch {
+      inputs[index].finalCheck = "unchecked";
+    }
+  }
+  return inputs;
+}
+
+function hodlSignerReportInputsUnchecked(psbt) {
   return psbt.inputs.map((entries, index) => {
     let finalUnreadable = false;
     for (const entry of entries) {
@@ -13380,6 +13580,15 @@ function hodlSignerReportSources(sources) {
 }
 
 function hodlSignerReportReasonText(reason) {
+  if (reason === "final-unreadable") return hodlTText("the finalized input data could not be decoded");
+  if (reason === "sighash") return hodlTText("a partial signature uses a sighash type other than SIGHASH_ALL, which this report does not check");
+  if (reason === "taproot") return hodlTText("this report does not check Taproot inputs yet");
+  if (reason === "script-type" || reason === "repeated-keys") return hodlTText("the script is not a type this report checks, or a multisig key is repeated");
+  if (reason === "final-invalid") return hodlTText("a final signature in the file is not valid");
+  if (reason === "final-unchecked") return hodlTText("the final signatures could not be checked");
+  if (!["no-prevout", "prevout-conflict", "no-script", "script-mismatch", "unchecked-signatures", "budget", "redeem-too-large"].includes(reason)) {
+    return hodlTText("this report could not evaluate this input");
+  }
   if (reason === "no-prevout" || reason === "prevout-conflict") return hodlTText("the details of the coin being spent are missing or do not match");
   if (reason === "no-script" || reason === "script-mismatch") return hodlTText("the redeem or witness script is missing or does not match");
   if (reason === "unchecked-signatures") return hodlTText("signatures in the file could not be checked");
@@ -13390,7 +13599,7 @@ function hodlSignerReportReasonText(reason) {
 
 function hodlSignerReportHtml(report) {
   if (!report) return "";
-  const keysText = (list) => list.map((entry) => (entry.path ? entry.label + " (" + entry.path + ")" : entry.label)).join(", ");
+  const keysText = (list) => list.map((entry) => entry.path ? entry.label + " (" + entry.path + ")" : entry.label).join(", ");
   let html = ["<div data-signer-report><p class='label psbt-section-label'>" + hodlT("Signer availability") + "</p>"];
   html.push("<p class='edge-note is-info' data-signer-report-intro>" + hodlT("Read only. Nothing is signed. Loaded Key Station keys are matched to each input by public key. This does not check amounts, recipients or fees.") + "</p>");
   let summary = hodlT("Inputs: {total}. Loaded keys can sign: {ready}. Already signed or finalized: {done}. Not enough usable keys: {short}. Cannot determine: {unknown}.", { total: report.summary.total, ready: report.summary.ready, done: report.summary.done, short: report.summary.short, unknown: report.summary.unknown });

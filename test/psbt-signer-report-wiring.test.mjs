@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { HDKey } from "../src/js/hdkey.js";
 import { sha256 } from "../src/js/hashes.js";
 import { hex } from "../src/js/coders.js";
+import { tHtml } from "../src/js/i18n.js";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
 
 const source = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
@@ -132,12 +133,31 @@ test("the signer report carries no DRAFT markers", () => {
 
 test("the signer report's reason text", async () => {
   const app = await loadAppFunctions(["hodlSignerReportReasonText"], { stubs: { hodlTText: (text) => text } });
-  for (const reason of ["no-prevout", "prevout-conflict", "no-script", "script-mismatch", "unchecked-signatures", "budget", "redeem-too-large"]) {
+  const moduleText = readFileSync(new URL("../src/js/psbt-signer-report.js", import.meta.url), "utf8");
+  const reasons = new Set([...moduleText.matchAll(/\b(?:reason|error): "([^"]+)"/g)].map((match) => match[1]));
+  reasons.add("final-invalid");
+  reasons.add("final-unchecked");
+  for (const reason of reasons) {
     const text = app.hodlSignerReportReasonText(reason);
     assert.equal(typeof text, "string");
     assert.ok(text.length > 0, reason);
   }
-  assert.equal(app.hodlSignerReportReasonText("unknown-code"), "");
+  const expected = {
+    "final-unreadable": "the finalized input data could not be decoded",
+    "sighash": "a partial signature uses a sighash type other than SIGHASH_ALL, which this report does not check",
+    "taproot": "this report does not check Taproot inputs yet",
+    "script-type": "the script is not a type this report checks, or a multisig key is repeated",
+    "repeated-keys": "the script is not a type this report checks, or a multisig key is repeated",
+    "final-invalid": "a final signature in the file is not valid",
+    "final-unchecked": "the final signatures could not be checked",
+  };
+  const { collectSources } = await import("../scripts/i18n-sources.mjs");
+  const extracted = await collectSources(process.cwd());
+  for (const [reason, text] of Object.entries(expected)) {
+    assert.equal(app.hodlSignerReportReasonText(reason), text);
+    assert.ok(extracted.has(text), `${reason} must be extracted as a literal translation source`);
+  }
+  assert.equal(app.hodlSignerReportReasonText("unknown-code"), "this report could not evaluate this input");
 });
 
 test("the unspendable row carries its state as a data hook", async () => {
@@ -156,6 +176,31 @@ test("the unspendable row carries its state as a data hook", async () => {
     searched: { paths: [], gap: 20 },
   });
   assert.match(html, /data-signer-report-state=["']unspendable["']/);
+});
+
+test("a loaded key label is escaped in the signer report HTML", async () => {
+  const app = await loadAppFunctions(["hodlSignerReportHtml"], {
+    stubs: {
+      hodlT: tHtml,
+      hodlSignerReportReasonText: () => "",
+    },
+  });
+  const render = (label) => app.hodlSignerReportHtml({
+    inputs: [{
+      index: 0, state: "ready", reason: null, script: "p2wpkh", m: 1, n: 1, all: true,
+      signed: 0, invalid: 0, unchecked: 0, canAdd: 1, watchOnly: 0,
+      signers: [{ id: "1", label, path: "m/84h/0h/0h/1/5" }], watchers: [], accounts: [], accountMatch: 0,
+    }],
+    summary: { total: 1, ready: 1, done: 0, short: 0, unknown: 0, never: 0 },
+    searched: { paths: [], gap: 20 },
+  });
+  const html = render("<img src=x onerror=alert(1)>");
+  assert.equal(html.includes("<img"), false);
+  assert.ok(html.includes("&lt;img"));
+
+  const ampersand = render("A&B");
+  assert.ok(ampersand.includes("A&amp;B"));
+  assert.equal(ampersand.includes("&amp;amp;"), false);
 });
 
 test("the searched-paths line appears only when paths were searched", async () => {
@@ -186,7 +231,7 @@ test("only the imported-private branch marks a source as account-level", () => {
 });
 
 test("prevoutVerified follows the non-witness UTXO", () => {
-  const body = bodyOf("hodlSignerReportInputs");
+  const body = bodyOf("hodlSignerReportInputs") + (source.includes("function hodlSignerReportInputsUnchecked(") ? bodyOf("hodlSignerReportInputsUnchecked") : "");
   const trueLines = body.split("\n").filter((line) => line.includes("prevoutVerified: true"));
   assert.ok(trueLines.length > 0);
   for (const line of trueLines) assert.match(line, /nonWitnessUtxo/);
