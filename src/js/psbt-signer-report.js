@@ -100,7 +100,14 @@ export function signerReportPolicy(input) {
   if (input?.prevoutConflict) return { kind: "unknown", reason: "prevout-conflict" };
   if (entries.some((entry) => entry && (entry.type === 7 || entry.type === 8) && isBytes(entry.keydata) && entry.keydata.length === 0 && isBytes(entry.val) && entry.val.length > 0)) {
     if (input.finalUnreadable === true) return { kind: "unsupported", reason: "final-unreadable" };
-    if (input.finalCheck === "valid") return { kind: "finalized" };
+    if (input.finalCheck === "valid") {
+      for (const entry of entries) {
+        if (entry && entry.type === 3 && isBytes(entry.keydata) && entry.keydata.length === 0 && (!isBytes(entry.val) || entry.val.length !== 4 || readU32LE(entry.val, 0) !== 1)) {
+          return { kind: "unknown", reason: "sighash" };
+        }
+      }
+      return { kind: "finalized" };
+    }
     if (input.finalCheck === "invalid") return { kind: "unknown", reason: "final-invalid" };
     return { kind: "unknown", reason: "final-unchecked" };
   }

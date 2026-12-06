@@ -5,6 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { Transaction } from "@scure/btc-signer";
 import { psbtSignerReport } from "../src/js/psbt-signer-report.js";
 import { secp256k1 } from "../src/js/secp256k1.js";
 import { hash160, sha256 } from "../src/js/hashes.js";
@@ -44,137 +45,34 @@ const finalCompact = (value) => {
   if (value <= 0xffff) return Uint8Array.of(0xfd, value & 0xff, value >>> 8);
   return Uint8Array.of(0xfe, value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff);
 };
-const finalReadCompact = (bytes, offset) => {
-  const first = bytes[offset];
-  assert.notEqual(first, undefined);
-  if (first < 0xfd) return [first, offset + 1];
-  const size = first === 0xfd ? 2 : first === 0xfe ? 4 : 8;
-  assert.ok(offset + 1 + size <= bytes.length);
-  let value = 0;
-  for (let i = size - 1; i >= 0; i--) value = value * 256 + bytes[offset + 1 + i];
-  return [value, offset + 1 + size];
+// The reference signer independently builds the BIP-143 digest and signatures.
+const finalScureRow = ({ script, witnessScript, privateKeys }, change = () => {}) => {
+  const tx = new Transaction();
+  tx.addInput({
+    txid: "11".repeat(32),
+    index: 0,
+    sequence: 0xffffffff,
+    witnessUtxo: { script, amount: 100000n },
+    ...(witnessScript ? { witnessScript } : {}),
+  });
+  tx.addOutput({ script, amount: 90000n });
+  for (const key of privateKeys) tx.signIdx(key, 0);
+  tx.finalizeIdx(0);
+  // Read the reference signer's serialized final witness through the app parser.
+  const psbt = hodlParsePsbt(tx.toPSBT());
+  const final = psbt.inputs[0].find((entry) => entry.type === 8 && entry.keydata.length === 0);
+  assert.ok(final);
+  assert.ok(final.val.length > 0);
+  change(psbt.inputs[0]);
+  const input = hodlSignerReportInputs(psbt)[0];
+  const row = psbtSignerReport({ inputs: [input], sources: [], network: "mainnet" }).inputs[0];
+  return { input, row };
 };
-const finalReadMap = (bytes, offset) => {
-  const pairs = [];
-  let at = offset;
-  while (true) {
-    let keyLength;
-    [keyLength, at] = finalReadCompact(bytes, at);
-    if (keyLength === 0) return { pairs, offset: at };
-    assert.ok(at + keyLength <= bytes.length);
-    const key = bytes.slice(at, at + keyLength);
-    at += keyLength;
-    let valueLength;
-    [valueLength, at] = finalReadCompact(bytes, at);
-    assert.ok(at + valueLength <= bytes.length);
-    const value = bytes.slice(at, at + valueLength);
-    at += valueLength;
-    pairs.push({ key, value });
-  }
+const finalP2wpkhRow = (change) => {
+  const pubkey = secp256k1.getPublicKey(priv(3), true);
+  const script = finalConcat(Uint8Array.of(0x00, 0x14), hash160(pubkey));
+  return finalScureRow({ script, privateKeys: [priv(3)] }, change);
 };
-const finalRawTransaction = (raw) => {
-  const version = raw.slice(0, 4);
-  let at = 4;
-  let inputCount;
-  [inputCount, at] = finalReadCompact(raw, at);
-  const inputs = [];
-  for (let i = 0; i < inputCount; i++) {
-    const outpoint = raw.slice(at, at + 36);
-    at += 36;
-    let scriptLength;
-    [scriptLength, at] = finalReadCompact(raw, at);
-    at += scriptLength;
-    const sequence = raw.slice(at, at + 4);
-    at += 4;
-    inputs.push({ outpoint, sequence });
-  }
-  let outputCount;
-  [outputCount, at] = finalReadCompact(raw, at);
-  const outputs = [];
-  for (let i = 0; i < outputCount; i++) {
-    const start = at;
-    at += 8;
-    let scriptLength;
-    [scriptLength, at] = finalReadCompact(raw, at);
-    at += scriptLength;
-    outputs.push(raw.slice(start, at));
-  }
-  const locktime = raw.slice(at, at + 4);
-  at += 4;
-  assert.equal(at, raw.length);
-  return { version, inputs, outputs, locktime };
-};
-const finalRawPsbt = (name) => {
-  const bytes = fixture(name);
-  assert.equal(Buffer.from(bytes.slice(0, 5)).toString("hex"), "70736274ff");
-  const globals = finalReadMap(bytes, 5);
-  const unsigned = globals.pairs.find((pair) => pair.key.length === 1 && pair.key[0] === 0);
-  assert.ok(unsigned);
-  const tx = finalRawTransaction(unsigned.value);
-  const inputs = [];
-  let at = globals.offset;
-  for (let i = 0; i < tx.inputs.length; i++) {
-    const map = finalReadMap(bytes, at);
-    inputs.push(map.pairs);
-    at = map.offset;
-  }
-  return { tx, inputs };
-};
-const finalMapValue = (map, type) => {
-  const pair = map.find((item) => item.key.length === 1 && item.key[0] === type);
-  assert.ok(pair, `fixture map contains type ${type}`);
-  return pair.value;
-};
-const finalDoubleSha = (bytes) => sha256(sha256(bytes));
-const finalDigest = (raw, index, scriptCode, amount) => {
-  const { tx } = raw;
-  const input = tx.inputs[index];
-  return finalDoubleSha(finalConcat(
-    tx.version,
-    finalDoubleSha(finalConcat(...tx.inputs.map((item) => item.outpoint))),
-    finalDoubleSha(finalConcat(...tx.inputs.map((item) => item.sequence))),
-    input.outpoint,
-    finalCompact(scriptCode.length),
-    scriptCode,
-    amount,
-    input.sequence,
-    finalDoubleSha(finalConcat(...tx.outputs)),
-    tx.locktime,
-    Uint8Array.of(1, 0, 0, 0),
-  ));
-};
-const finalInverse = (value, modulus) => {
-  let oldR = value, r = modulus, oldS = 1n, s = 0n;
-  while (r !== 0n) {
-    const quotient = oldR / r;
-    [oldR, r] = [r, oldR - quotient * r];
-    [oldS, s] = [s, oldS - quotient * s];
-  }
-  assert.equal(oldR, 1n);
-  return (oldS % modulus + modulus) % modulus;
-};
-const finalSign = (digest, privateNumber, nonceNumber) => {
-  // Test-only ECDSA over the published private keys 1, 2 and 3. The small
-  // nonces are never used for a real wallet; the expected validity follows
-  // directly from ECDSA and strict DER, not from the report implementation.
-  const order = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
-  const toBig = (bytes) => BigInt("0x" + Buffer.from(bytes).toString("hex"));
-  const noncePoint = secp256k1.getPublicKey(priv(nonceNumber), false);
-  const r = toBig(noncePoint.slice(1, 33)) % order;
-  let s = (finalInverse(BigInt(nonceNumber), order) * (toBig(digest) + r * BigInt(privateNumber))) % order;
-  assert.ok(r > 0n && s > 0n);
-  if (s > order / 2n) s = order - s;
-  const integer = (value) => {
-    let text = value.toString(16);
-    if (text.length % 2) text = "0" + text;
-    const bytes = Uint8Array.from(Buffer.from(text, "hex"));
-    return bytes[0] & 0x80 ? finalConcat(Uint8Array.of(0), bytes) : bytes;
-  };
-  const rBytes = integer(r), sBytes = integer(s);
-  const body = finalConcat(Uint8Array.of(0x02, rBytes.length), rBytes, Uint8Array.of(0x02, sBytes.length), sBytes);
-  return finalConcat(Uint8Array.of(0x30, body.length), body, Uint8Array.of(0x01));
-};
-const finalWitness = (items) => finalConcat(finalCompact(items.length), ...items.map((item) => finalConcat(finalCompact(item.length), item)));
 const finalRow = (name, index, change) => {
   const psbt = hodlParsePsbt(fixture(name));
   change(psbt.inputs[index]);
@@ -183,42 +81,62 @@ const finalRow = (name, index, change) => {
   return { input, row };
 };
 const finalP2wshRow = (badSignature) => {
-  const name = "multisig-2of3-p2wsh", index = 1;
-  const raw = finalRawPsbt(name);
-  const witnessScript = finalMapValue(raw.inputs[index], 5);
-  const witnessUtxo = finalMapValue(raw.inputs[index], 1);
-  assert.equal(witnessScript[0], 0x52);
-  assert.equal(witnessScript[witnessScript.length - 1], 0xae);
-  const m = witnessScript[0] - 0x50;
-  const keys = [];
-  let at = 1;
-  while (at < witnessScript.length - 2) {
-    assert.equal(witnessScript[at], 0x21);
-    keys.push(witnessScript.slice(at + 1, at + 34));
-    at += 34;
-  }
-  assert.equal(at, witnessScript.length - 2);
-  assert.equal(keys.length, witnessScript[witnessScript.length - 2] - 0x50);
-  const privateNumbers = keys.map((pubkey) => {
-    for (const number of [1, 2, 3]) {
-      if (Buffer.from(pubkey).equals(Buffer.from(secp256k1.getPublicKey(priv(number), true)))) return number;
-    }
-    throw new Error("fixture multisig key is not one of the published test keys");
+  const pubkeys = [1, 2, 3].map((number) => secp256k1.getPublicKey(priv(number), true));
+  const witnessScript = finalConcat(
+    Uint8Array.of(0x52),
+    ...pubkeys.map((pubkey) => finalConcat(Uint8Array.of(0x21), pubkey)),
+    Uint8Array.of(0x53, 0xae),
+  );
+  const script = finalConcat(Uint8Array.of(0x00, 0x20), sha256(witnessScript));
+  return finalScureRow({ script, witnessScript, privateKeys: [priv(1), priv(2)] }, (entries) => {
+    if (!badSignature) return;
+    const final = entries.find((entry) => entry.type === 8 && entry.keydata.length === 0).val;
+    assert.equal(final[0], 4);
+    assert.equal(final[1], 0);
+    const signatureLength = final[2];
+    final[3 + signatureLength - 2] ^= 1;
   });
-  const digest = finalDigest(raw, index, witnessScript, witnessUtxo.slice(0, 8));
-  const signatures = privateNumbers.slice(0, m).map((number, i) => finalSign(digest, number, i + 1));
-  if (badSignature) signatures[0][signatures[0].length - 2] ^= 1;
-  const psbt = hodlParsePsbt(fixture(name));
-  psbt.inputs[index] = psbt.inputs[index].filter((entry) => entry && (entry.type === 0 || entry.type === 1));
-  psbt.inputs[index].push({
-    type: 8,
-    keydata: new Uint8Array(),
-    val: finalWitness([new Uint8Array(), ...signatures, witnessScript]),
-  });
-  const input = hodlSignerReportInputs(psbt)[index];
-  const row = psbtSignerReport({ inputs: [input], sources: [], network: "mainnet" }).inputs[0];
-  return { input, row };
 };
+
+// Native and nested P2WPKH use the same BIP-143 scriptCode and amount, so
+// input 4's known-valid signature still verifies after wrapping its program
+// in P2SH. The nested fixtures below differ only in their scriptSig encoding.
+const finalNestedP2wpkhRow = (makeScriptSig) => finalRow("mixed-many-inputs", 4, (entries) => {
+  const utxo = entries.find((entry) => entry.type === 1 && entry.keydata.length === 0);
+  assert.ok(utxo, "fixture: input 4 has a witness UTXO");
+  assert.equal(utxo.val.length, 31);
+  assert.equal(utxo.val[8], 22);
+  const redeem = utxo.val.slice(9);
+  assert.equal(redeem[0], 0x00);
+  assert.equal(redeem[1], 0x14);
+  const prevoutScript = finalConcat(Uint8Array.of(0xa9, 0x14), hash160(redeem), Uint8Array.of(0x87));
+  utxo.val = finalConcat(utxo.val.slice(0, 8), finalCompact(prevoutScript.length), prevoutScript);
+  entries.push({ type: 7, keydata: new Uint8Array(), val: makeScriptSig(redeem) });
+});
+
+test("BIP-141: a native P2WPKH input rejects a non-empty final scriptSig", () => {
+  // The valid witness is unchanged. 01 01 is a readable one-byte push, but a
+  // native witness program requires an empty scriptSig.
+  const result = finalRow("mixed-many-inputs", 4, (entries) => {
+    entries.push({ type: 7, keydata: new Uint8Array(), val: Uint8Array.of(0x01, 0x01) });
+  });
+  assert.equal(result.input.finalCheck, "invalid");
+  assert.equal(result.row.state, "unknown");
+  assert.equal(result.row.reason, "final-invalid");
+});
+
+test("BIP-141: a nested P2WPKH scriptSig is exactly the canonical program push", () => {
+  const canonical = finalNestedP2wpkhRow((redeem) => finalConcat(Uint8Array.of(0x16), redeem));
+  assert.equal(canonical.input.finalCheck, "valid");
+  assert.equal(canonical.row.state, "finalized");
+
+  // OP_PUSHDATA1 pushes the same program but is not the exact 23-byte
+  // scriptSig required for nested P2WPKH.
+  const pushdata = finalNestedP2wpkhRow((redeem) => finalConcat(Uint8Array.of(0x4c, 0x16), redeem));
+  assert.equal(pushdata.input.finalCheck, "invalid");
+  assert.equal(pushdata.row.state, "unknown");
+  assert.equal(pushdata.row.reason, "final-invalid");
+});
 
 test("multisig-2of3-p2wsh: one, two and three keys, and a duplicate import", () => {
   const one = reportOf("multisig-2of3-p2wsh", [singleSource("1", 1)]);
@@ -256,11 +174,11 @@ test("mixed-many-inputs: every script shape through the app's own parser", () =>
 });
 
 test("a finalized P2WPKH input is finalized only while its final signature verifies", () => {
-  const valid = finalRow("mixed-many-inputs", 4, () => {});
+  const valid = finalP2wpkhRow();
   assert.equal(valid.input.finalCheck, "valid");
   assert.equal(valid.row.state, "finalized");
 
-  const invalid = finalRow("mixed-many-inputs", 4, (entries) => {
+  const invalid = finalP2wpkhRow((entries) => {
     const final = entries.find((entry) => entry.type === 8 && entry.keydata.length === 0).val;
     const signatureLength = final[1];
     final[2 + signatureLength - 2] ^= 1;
@@ -269,7 +187,7 @@ test("a finalized P2WPKH input is finalized only while its final signature verif
   assert.equal(invalid.row.state, "unknown");
   assert.equal(invalid.row.reason, "final-invalid");
 
-  const none = finalRow("mixed-many-inputs", 4, (entries) => {
+  const none = finalP2wpkhRow((entries) => {
     const final = entries.find((entry) => entry.type === 8 && entry.keydata.length === 0).val;
     const signatureLength = final[1];
     final[2 + signatureLength - 1] = 0x02;
@@ -278,7 +196,7 @@ test("a finalized P2WPKH input is finalized only while its final signature verif
   assert.equal(none.row.state, "unknown");
   assert.equal(none.row.reason, "final-unchecked");
 
-  const noPrevout = finalRow("mixed-many-inputs", 4, (entries) => {
+  const noPrevout = finalP2wpkhRow((entries) => {
     entries.splice(0, entries.length, ...entries.filter((entry) => entry.type !== 0 && entry.type !== 1));
   });
   assert.equal(noPrevout.input.finalCheck, "unchecked");

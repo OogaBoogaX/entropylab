@@ -13270,6 +13270,7 @@ function hodlSignerReportFinalSetup(input) {
   const witnessEntry = finalEntry(8);
   if (!scriptSigEntry && !witnessEntry) return null;
   const unchecked = () => ({ entries, check: () => "unchecked" });
+  const invalid = () => ({ entries, check: () => "invalid" });
   const eq = (a, b) => {
     if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || a.length !== b.length) return false;
     let difference = 0;
@@ -13425,12 +13426,22 @@ function hodlSignerReportFinalSetup(input) {
   const pushes = scriptSigEntry ? scriptPushes(scriptSigEntry.val) : null;
   if ((witnessEntry && !items) || (scriptSigEntry && !pushes)) return unchecked();
   const script = input.prevout.script;
-  if (script.length === 22 && script[0] === 0x00 && script[1] === 0x14) return single(items, script.slice(2, 22), null);
-  if (script.length === 34 && script[0] === 0x00 && script[1] === 0x20) return multi(items, script.slice(2, 34), null);
+  if (script.length === 22 && script[0] === 0x00 && script[1] === 0x14) {
+    if (scriptSigEntry) return invalid();
+    return single(items, script.slice(2, 22), null);
+  }
+  if (script.length === 34 && script[0] === 0x00 && script[1] === 0x20) {
+    if (scriptSigEntry) return invalid();
+    return multi(items, script.slice(2, 34), null);
+  }
   if (script.length === 23 && script[0] === 0xa9 && script[1] === 0x14 && script[22] === 0x87) {
-    if (!scriptSigEntry || !pushes || pushes.length !== 1) return unchecked();
-    const redeem = pushes[0];
-    if (!eq(hodlHash160(redeem), script.slice(2, 22))) return unchecked();
+    if (!scriptSigEntry || !pushes) return unchecked();
+    const redeem = pushes.find((push) => (
+      (push.length === 22 && push[0] === 0x00 && push[1] === 0x14) ||
+      (push.length === 34 && push[0] === 0x00 && push[1] === 0x20)
+    ) && eq(hodlHash160(push), script.slice(2, 22)));
+    if (!redeem) return unchecked();
+    if (scriptSigEntry.val.length !== redeem.length + 1 || scriptSigEntry.val[0] !== redeem.length || !eq(scriptSigEntry.val.slice(1), redeem)) return invalid();
     if (redeem.length === 22 && redeem[0] === 0x00 && redeem[1] === 0x14) return single(items, redeem.slice(2, 22), redeem);
     if (redeem.length === 34 && redeem[0] === 0x00 && redeem[1] === 0x20) return multi(items, redeem.slice(2, 34), redeem);
   }

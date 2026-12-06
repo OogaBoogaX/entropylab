@@ -302,6 +302,21 @@ test("final entries require a value and never hide a prevout conflict", () => {
   assert.deepEqual(signerReportPolicy({ ...unreadable, prevoutConflict: true }), { kind: "unknown", reason: "prevout-conflict" });
 });
 
+test("a verified final input rejects a conflicting sighash declaration", () => {
+  const prevout = { script: p2wpkh(pkA), amount: 1000n };
+  const final = entry(8, new Uint8Array(), bytes(0x00));
+  const withDeclaration = (value) => ({
+    entries: [final, entry(3, new Uint8Array(), bytes(...value))],
+    prevout,
+    prevoutConflict: false,
+    finalCheck: "valid",
+  });
+  assert.deepEqual(signerReportPolicy(withDeclaration([2, 0, 0])), { kind: "unknown", reason: "sighash" });
+  assert.deepEqual(signerReportPolicy(withDeclaration([2, 0, 0, 0])), { kind: "unknown", reason: "sighash" });
+  assert.deepEqual(signerReportPolicy(withDeclaration([1, 0, 0, 0])), { kind: "finalized" });
+  assert.deepEqual(signerReportPolicy({ entries: [final], prevout, prevoutConflict: false, finalCheck: "valid" }), { kind: "finalized" });
+});
+
 test("unreadable final data is unsupported and never counts as already signed", async () => {
   const { loadAppFunctions } = await import("./app-slice-harness.mjs");
   const { hodlParsePsbt, hodlSignerReportInputs } = await loadAppFunctions(["hodlParsePsbt", "hodlSignerReportInputs", "hodlSignerReportFinalSetup", "hodlSignerReportVerifier", "hodlWitnessStackItems", "hodlScriptPushes"], {
