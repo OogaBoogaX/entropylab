@@ -88,12 +88,15 @@ jobs:
             exit 1
           fi
           TAG_COMMIT=$(git -C "$GITHUB_WORKSPACE" rev-parse "$TAG^{commit}")
-          if ! FOOTER_COMMIT=$(git -C "$GITHUB_WORKSPACE" rev-parse --verify --quiet "${SHORT}^{commit}"); then
-            echo "::error title=Footer commit::the footer's commit $SHORT is not a commit in this repository."
-            exit 1
-          fi
-          if ! EXPECTED_COMMIT=$(node "$GITHUB_WORKSPACE/scripts/release-source-check.mjs" entropylab.html "$TAG_COMMIT"); then
-            echo "::error title=Footer commit::the released page's commit $SHORT ($FOOTER_COMMIT) is not the exact build source of $TAG."
+          if EXPECTED_COMMIT=$(node "$GITHUB_WORKSPACE/scripts/release-source-check.mjs" entropylab.html "$TAG_COMMIT" "${TAG#v}"); then
+            :
+          else
+            CHECK_STATUS=$?
+            if [ "$CHECK_STATUS" -eq 2 ]; then
+              echo "::error title=Footer history::the release source check needs the full history: actions/checkout fetch-depth: 0"
+            else
+              echo "::error title=Footer commit::the released page's commit $SHORT is not the exact build source of $TAG."
+            fi
             exit 1
           fi
           # Check the page in the tag's own tree too. Otherwise a tag cut
@@ -104,7 +107,7 @@ jobs:
             echo "::error title=Footer commit::$TAG's tree has no entropylab.html; tag after the \"Rebuild site artifact\" commit."
             exit 1
           fi
-          if ! node "$GITHUB_WORKSPACE/scripts/release-source-check.mjs" "$TAG_HTML" "$TAG_COMMIT"; then
+          if ! node "$GITHUB_WORKSPACE/scripts/release-source-check.mjs" "$TAG_HTML" "$TAG_COMMIT" "${TAG#v}"; then
             echo "::error title=Footer commit::the tag tree's entropylab.html does not name the exact build source; tag after the \"Rebuild site artifact\" commit."
             exit 1
           fi

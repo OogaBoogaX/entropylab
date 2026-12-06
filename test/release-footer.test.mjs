@@ -10,7 +10,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { releaseFooter } from "../scripts/release-footer.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -172,8 +172,11 @@ test("both workflows' footer steps accept the release's own footer and refuse an
       assert.notEqual(wrongVersion.status, 0, `${path}: another version must fail`);
       assert.match(wrongVersion.log, /title=Footer version::/);
       const offTag = run("history", footerHtml("9.9.9", elsewhere));
-      assert.notEqual(offTag.status, 0, `${path}: a commit outside the tag's history must fail`);
+      assert.notEqual(offTag.status, 0, `${path}: a seven-character prefix of a different commit must fail`);
       assert.match(offTag.log, /title=Footer commit::/);
+      assert.match(offTag.log, new RegExp(`${elsewhere}.*${sourceCommit}`), "the refusal names the footer prefix and the expected full source");
+      const tooShort = run("short", footerHtml("9.9.9", tagged.slice(0, 6)));
+      assert.notEqual(tooShort.status, 0, `${path}: a footer commit shorter than seven characters must fail`);
       const noFooter = run("none", "<html></html>");
       assert.notEqual(noFooter.status, 0, `${path}: a page without a footer must fail`);
       assert.match(noFooter.log, /title=Footer::/);
@@ -207,9 +210,11 @@ test("both workflows require the exact release build source, not an ancestor", {
 
     // Even a correct uploaded asset must not excuse the stale page in the
     // tag's own tree: this is the tag-before-rebuild release failure.
-    const staleTree = runFooterGate(temp, workspace, ".github/workflows/release-assets.yml", footerHtml("9.9.9", S));
-    assert.notEqual(staleTree.status, 0, "the tag tree's older page must fail even when the uploaded asset is current");
-    assert.match(staleTree.log, /tag after the "Rebuild site artifact" commit/);
+    for (const workflow of gates) {
+      const staleTree = runFooterGate(temp, workspace, workflow, footerHtml("9.9.9", S));
+      assert.notEqual(staleTree.status, 0, `${workflow}: the tag tree's older page must fail even when the uploaded asset is current`);
+      assert.match(staleTree.log, /tag after the "Rebuild site artifact" commit/);
+    }
   });
 
   // v1.1.0's shape: S changes src, R rewrites only generated files, and G
@@ -244,6 +249,47 @@ test("both workflows require the exact release build source, not an ancestor", {
       const future = runFooterGate(temp, workspace, workflow, footerHtml("9.9.9", after));
       assert.notEqual(future.status, 0, `${workflow}: a footer naming a commit after the tag must fail`);
       assert.match(future.log, /title=Footer commit::/);
+    }
+  });
+
+  // The source commit alone does not authenticate the tag-tree page: its
+  // version must also be exactly the release tag's version.
+  withFooterRepo(({ temp, workspace }) => {
+    writeFileSync(join(workspace, "src/input.txt"), "S source\n");
+    const S = commitAll(workspace, "S changes src");
+    writeFileSync(join(workspace, "entropylab.html"), footerHtml("9.9.9-dev", S));
+    commitAll(workspace, "Rebuild site artifact");
+    git(workspace, "tag", "v9.9.9");
+
+    for (const workflow of gates) {
+      const wrongTreeVersion = runFooterGate(temp, workspace, workflow, footerHtml("9.9.9", S));
+      assert.notEqual(wrongTreeVersion.status, 0, `${workflow}: the tag tree's -dev version must fail the v9.9.9 release`);
+      assert.match(wrongTreeVersion.log, /Release version mismatch/);
+      assert.match(wrongTreeVersion.log, /9\.9\.9-dev.*9\.9\.9/);
+    }
+  });
+});
+
+test("both workflows distinguish a shallow clone from a footer mismatch", { skip: !shellTools && "needs bash and git" }, () => {
+  withFooterRepo(({ temp, workspace }) => {
+    writeFileSync(join(workspace, "src/input.txt"), "S source\n");
+    const S = commitAll(workspace, "S changes src");
+    writeFileSync(join(workspace, "entropylab.html"), footerHtml("9.9.9", S));
+    commitAll(workspace, "Rebuild site artifact");
+    git(workspace, "tag", "v9.9.9");
+
+    const shallow = join(temp, "shallow");
+    git(temp, "clone", "-q", "--depth", "1", "--branch", "v9.9.9", pathToFileURL(workspace).href, shallow);
+    assert.equal(git(shallow, "rev-parse", "--is-shallow-repository"), "true", "fixture: the clone is shallow");
+
+    for (const workflow of [
+      ".github/workflows/pages-release.yml",
+      ".github/workflows/release-assets.yml",
+    ]) {
+      const refused = runFooterGate(temp, shallow, workflow, footerHtml("9.9.9", S));
+      assert.notEqual(refused.status, 0, `${workflow}: a shallow clone cannot establish the exact source`);
+      assert.match(refused.log, /::error title=Footer history::.*needs the full history: actions\/checkout fetch-depth: 0/);
+      assert.doesNotMatch(refused.log, /title=Footer commit::/, "the configuration failure is not reported as a footer mismatch");
     }
   });
 });
