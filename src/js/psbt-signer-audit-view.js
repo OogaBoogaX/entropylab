@@ -48,7 +48,7 @@ const FINDING_GROUPS = [
   ["DOC_UNDECODABLE"],
   ["TX_REORDERED", "TX_INPUT_CHANGED", "TX_OUTPUT_CHANGED", "TX_VERSION_CHANGED", "TX_LOCKTIME_CHANGED", "UTXO_DECLARATION_CHANGED"],
   ["UNEXPECTED_SIGNER", "SIGNATURE_CHANGED", "SIGNATURE_REMOVED", "SIGNATURE_MALFORMED", "SIGNATURE_INVALID", "SIGNATURE_UNVERIFIED", "SIGHASH_WEAK", "SIGHASH_MISMATCH", "SIGHASH_UNDEFINED", "SIGHASH_DECLARATION_CHANGED", "SIGHASH_DECLARATION_ADDED", "SIGHASH_DECLARATION_INVALID", "FINALIZATION_INVALID", "FIELD_REMOVED", "FINGERPRINT_MISMATCH", "SIGNER_UNKNOWN", "MUSIG2_MATERIAL_ADDED", "SIGNATURE_ADDED", "FINALIZED"],
-  ["CHANGE_NOT_FROM_WALLET", "CHANGE_UNUSUAL_PATH", "CHANGE_UNVERIFIED", "CHANGE_VERIFIED"],
+  ["CHANGE_NOT_FROM_WALLET", "CHANGE_TAPROOT_TREE", "CHANGE_UNCHECKED_SCRIPT", "CHANGE_SCRIPT_UNMATCHED", "CHANGE_SCRIPT_MISSING", "CHANGE_UNUSUAL_PATH", "CHANGE_UNVERIFIED", "CHANGE_VERIFIED"],
   ["NONCE_REUSE", "NONCE_CROSS_KEY", "NONCE_REUSE_POSSIBLE", "NONCE_COVERAGE_INCOMPLETE", "ANTIEXFIL_FAILED"],
   ["METADATA_REMOVED", "METADATA_CHANGED", "METADATA_ADDED", "METADATA_ENRICHMENT", "ORIGIN_INCONSISTENT"],
 ];
@@ -125,6 +125,7 @@ const checkRows = () => [
   ["changeOutputs", T("Change outputs"), {
     verified: [T("Verified"), "ok"],
     not_from_wallet: [T("Not from the loaded key"), "bad"],
+    others_may_spend: [T("Others may be able to spend"), "bad"],
     unverified: [T("Unverified"), "warn"],
     none_presented: [T("None presented"), "neutral"],
     not_checked: [T("Not checked"), "neutral"],
@@ -311,6 +312,14 @@ const findingText = (f, network) => {
       return [T("The signer added PSBT field {field}.", { field: fieldName(ev) }), whereDetail(ev)];
     case "METADATA_ENRICHMENT":
       return [T("The signer added expected PSBT field {field}.", { field: fieldName(ev) }), whereDetail(ev)];
+    case "CHANGE_TAPROOT_TREE":
+      return [T("Output {n} claims to be your change at a BIP-86 path, but it commits to a script tree this app cannot check. Someone else may be able to spend it. Do not broadcast.", n), changeTargetDetail(ev, network)];
+    case "CHANGE_UNCHECKED_SCRIPT":
+      return [T("Output {n} claims to be your change, but it pays a script this app cannot check. Someone else may be able to spend it. Do not broadcast.", n), changeTargetDetail(ev, network)];
+    case "CHANGE_SCRIPT_UNMATCHED":
+      return [T("Output {n} claims to be your change, but its declared witness/redeem script does not match it, so this app cannot tell whether it belongs to the loaded key. Someone else may be able to spend it. Do not broadcast.", n), changeTargetDetail(ev, network)];
+    case "CHANGE_SCRIPT_MISSING":
+      return [T("Output {n} claims to be your change, but this PSBT has no witness/redeem script for it, so this app cannot tell whether it belongs to the loaded key. Someone else may be able to spend it. Do not broadcast.", n), changeTargetDetail(ev, network)];
     case "CHANGE_NOT_FROM_WALLET":
       return [T(none ? "An output claims to be your change but does not belong to the loaded key." : "Output {n} claims to be your change but does not belong to the loaded key.", n), changeTargetDetail(ev, network)];
     case "CHANGE_UNUSUAL_PATH":
@@ -318,8 +327,16 @@ const findingText = (f, network) => {
         T(none ? "An output claims to be your change but uses an unusual derivation path and could not be verified." : "Output {n} claims to be your change but uses an unusual derivation path and could not be verified.", n),
         T("Path: {path}. Wallets usually only watch the receive and change branches of one account, so coins sent here may not show up in your wallet. Do not sign unless you chose this path yourself.", { path: hodlNeutralizeControls(String(ev.path ?? T("unknown"))) }),
       ];
-    case "CHANGE_UNVERIFIED":
-      return [T(none ? "An output looks like change but could not be verified." : "Output {n} looks like change but could not be verified.", n), T("The fingerprint matches the loaded key, but no wallet script set was available to compare.")];
+    case "CHANGE_UNVERIFIED": {
+      const detail = ev.reason === "derivation"
+        ? T("The derivation record names the loaded fingerprint, but the loaded key could not confirm this output.")
+        : ev.reason === "undecodable"
+          ? T("A derivation record on this output could not be read.")
+          : ev.reason === "exhausted"
+            ? T("The audit reached its work limit before this output could be checked.")
+            : T("No key was loaded for this fingerprint, so this output could not be confirmed.");
+      return [T(none ? "An output looks like change but could not be verified." : "Output {n} looks like change but could not be verified.", n), detail];
+    }
     case "CHANGE_VERIFIED":
       return [T(none ? "An output is change back to your wallet." : "Output {n} is change back to your wallet.", n), changeTargetDetail(ev, network)];
     case "NONCE_REUSE":
@@ -388,7 +405,7 @@ const heading = () => `<p class="label psbt-section-label">${T("PSBT signer audi
 // collapsed technical diff, and the closing limitation note, which always
 // renders. The section is prepended to the Inspector's output, so the live
 // region announces the heading and verdict first.
-export const psbtSignerAuditHtml = (report, beforeDoc, afterDoc, network, { copyIcon = () => "" } = {}) => {
+export const psbtSignerAuditHtml = (report, beforeDoc, afterDoc, network, { copyIcon = () => "", changeNote = false } = {}) => {
   const findings = Array.isArray(report?.findings) ? report.findings : [];
   // Defense in depth: a signature the engine could not check (or found
   // invalid) is never painted as a pass, whatever the verdict says.
@@ -445,8 +462,17 @@ export const psbtSignerAuditHtml = (report, beforeDoc, afterDoc, network, { copy
   findings.forEach((f, order) => buckets[groupOf(f?.code)].push({ f, order }));
   for (const bucket of buckets) bucket.sort((a, b) => (SEVERITY_RANK[a.f?.severity] ?? 1) - (SEVERITY_RANK[b.f?.severity] ?? 1) || a.order - b.order);
   const titles = groupTitles();
+  // Group 3 is "Your change". The preview-only caller opts in when it has
+  // no HD key; the default, used by release builds, renders no such note.
+  const noChangeNote = changeNote === true && buckets[3].length === 0
+    ? `<p class="muted" data-audit-change-note>${T("Change outputs were not checked. Only a seed or master private key in the Key Station can check them.")}</p>`
+    : "";
   const groups = buckets.map((items, groupIndex) => {
-    if (!items.length) return "";
+    if (!items.length) {
+      return groupIndex === 3 && noChangeNote
+        ? `<p class="label psbt-section-label">${titles[groupIndex]}</p>${noChangeNote}`
+        : "";
+    }
     const shown = items.slice(0, GROUP_LIMIT), more = items.length - shown.length;
     const list = shown.map(({ f }) => findingRow(f, network)).join("");
     return `<p class="label psbt-section-label">${titles[groupIndex]}</p><ul>${list}${more > 0 ? `<li class="muted">${T("…and {n} more.", { n: more })}</li>` : ""}</ul>`;

@@ -52,6 +52,10 @@ export const SIGNER_AUDIT_CODES = Object.freeze([
   "FINGERPRINT_MISMATCH",
   "METADATA_REMOVED",
   "CHANGE_NOT_FROM_WALLET",
+  "CHANGE_TAPROOT_TREE",
+  "CHANGE_UNCHECKED_SCRIPT",
+  "CHANGE_SCRIPT_UNMATCHED",
+  "CHANGE_SCRIPT_MISSING",
   "NONCE_REUSE",
   "NONCE_CROSS_KEY",
   "ANTIEXFIL_FAILED",
@@ -228,6 +232,7 @@ const walletFacts = (wallet) => {
   return {
     fingerprints: (wallet.fingerprints ?? []).map(lower),
     scripts: (wallet.scriptPubKeys ?? []).map(lower),
+    deriveScript: typeof wallet.deriveScript === "function" ? wallet.deriveScript : null,
   };
 };
 
@@ -281,20 +286,92 @@ const unusualChangePath = (pair, inputPrefixes) => {
   return !prefixes || !prefixes.has(changePathPrefix(steps));
 };
 
+// The callback receives only output facts, never a viewed-address list. An
+// absent redeem script or internal key stays null. A malformed or ambiguous
+// redeem script is marked with a value that never matches; a malformed or
+// ambiguous witness script is withheld so the unchecked-script check cannot
+// fire. A malformed record key is withheld. Tap leaf counts and any tap tree
+// are retained so the caller can refuse script-path outputs.
+const changeOutputSharedFacts = (pairs, scriptPubKey) => {
+  const redeem = pairs.find((pair) => pair.name === "PSBT_OUT_REDEEM_SCRIPT");
+  const redeemCount = redeem
+    ? pairs.filter((pair) => pair.name === "PSBT_OUT_REDEEM_SCRIPT").length
+    : 0;
+  const witness = pairs.filter((pair) => pair.name === "PSBT_OUT_WITNESS_SCRIPT");
+  const tapInternal = pairs.find((pair) => pair.name === "PSBT_OUT_TAP_INTERNAL_KEY");
+  const tapInternalCount = tapInternal
+    ? pairs.filter((pair) => pair.name === "PSBT_OUT_TAP_INTERNAL_KEY").length
+    : 0;
+  const xonly = tapInternal && tapInternalCount === 1 && !tapInternal.decodeError
+    && tapInternal.key === "05"
+    ? tapInternal.decoded?.xonly ?? tapInternal.value
+    : null;
+  const witnessValue = witness.length === 1 && !witness[0].decodeError
+    && witness[0].key === "01" && typeof witness[0].value === "string"
+    && /^(?:[0-9a-fA-F]{2})*$/.test(witness[0].value) ? witness[0].value : null;
+  let redeemScript = null;
+  if (redeem) {
+    if (redeemCount !== 1 || redeem.decodeError || redeem.key !== "00" || typeof redeem.value !== "string"
+      || !/^(?:[0-9a-fA-F]{2})*$/.test(redeem.value)) {
+      redeemScript = "";
+    } else if (redeem.value.length <= 520 * 2) {
+      redeemScript = lower(redeem.value);
+    }
+  }
+  // BIP-141's 10,000-byte witness-script limit and P2SH's 520-byte
+  // redeem-script push limit make larger declarations unspendable. Withhold
+  // them so no derivation record can make the wallet hash one.
+  return {
+    scriptPubKey,
+    redeemScript,
+    witnessScript: witnessValue !== null && witnessValue.length <= 10000 * 2 ? lower(witnessValue) : null,
+    // A withheld malformed or over-limit declaration is still declared;
+    // only an absent declaration can produce the script-missing sentinel.
+    redeemScriptDeclared: redeem !== undefined,
+    witnessScriptDeclared: witness.length > 0,
+    tapInternalKey: !tapInternal ? null
+      : typeof xonly === "string" && /^[0-9a-fA-F]{64}$/.test(xonly) ? lower(xonly) : "",
+    hasTapTree: pairs.some((pair) => pair.name === "PSBT_OUT_TAP_TREE"),
+  };
+};
+
+const changeOutputFacts = (derivation, shared) => {
+  const tap = derivation?.name === "PSBT_OUT_TAP_BIP32_DERIVATION";
+  const leafHashes = tap ? derivation?.decoded?.leafHashes : null;
+  const recordKey = derivation?.name === "PSBT_OUT_BIP32_DERIVATION" ? derivation.decoded?.pubkey
+    : tap ? derivation.decoded?.xonly : null;
+  const pubkey = typeof recordKey === "string" ? lower(recordKey) : null;
+  return {
+    scriptPubKey: shared.scriptPubKey,
+    pubkey: typeof pubkey === "string" && (tap ? /^[0-9a-f]{64}$/ : /^[0-9a-f]{66}$/).test(pubkey) ? pubkey : null,
+    redeemScript: shared.redeemScript,
+    witnessScript: shared.witnessScript,
+    redeemScriptDeclared: shared.redeemScriptDeclared,
+    witnessScriptDeclared: shared.witnessScriptDeclared,
+    tapInternalKey: shared.tapInternalKey,
+    leafHashCount: tap ? (Array.isArray(leafHashes) ? leafHashes.length : null) : null,
+    hasTapTree: shared.hasTapTree,
+  };
+};
+
 const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
   const findings = [];
   const verified = new Set();
+  const derivedVerified = new Set();
   const facts = walletFacts(wallet);
-  if (!facts) return { findings, verified };
+  if (!facts) return { findings, verified, derivedVerified };
   const { fingerprints, scripts } = facts;
   const scriptSet = new Set(scripts);
   const inputPrefixes = scripts.length === 0 && fingerprints.length > 0 ? inputChangePathPrefixes(beforeDoc) : new Map();
   const outputs = afterDoc.tx?.outputs ?? [];
   for (let index = 0; index < outputs.length; index++) {
     const pairs = afterDoc.outputs?.[index] ?? [];
-    const derivations = pairs.filter((pair) => (pair.name === "PSBT_OUT_BIP32_DERIVATION" || pair.name === "PSBT_OUT_TAP_BIP32_DERIVATION")
-      && pair.decoded && !pair.decodeError
+    const derivationPairs = pairs.filter((pair) => pair.name === "PSBT_OUT_BIP32_DERIVATION"
+      || pair.name === "PSBT_OUT_TAP_BIP32_DERIVATION");
+    const derivations = derivationPairs.filter((pair) => pair.decoded && !pair.decodeError
       && typeof pair.decoded.fingerprint === "string");
+    const undecodable = derivationPairs.some((pair) => pair.decodeError || !pair.decoded
+      || typeof pair.decoded.fingerprint !== "string");
     const ownDerivations = fingerprints.length > 0
       ? derivations.filter((pair) => fingerprints.includes(lower(pair.decoded.fingerprint)))
       : [];
@@ -305,14 +382,19 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
       ? derivations.find((pair) => !fingerprints.includes(lower(pair.decoded.fingerprint)))
       : null;
     const foreignEvidence = foreign ? { foreignFingerprint: lower(foreign.decoded.fingerprint) } : {};
+    const undecodableEvidence = undecodable ? { undecodable: true } : {};
     const scriptPubKey = lower(outputs[index].scriptPubKey);
     const scriptMatches = scripts.length > 0 && scriptSet.has(scriptPubKey);
     const fingerprint = derivation ? lower(derivation.decoded.fingerprint) : null;
     if (derivation) {
       if (scripts.length > 0) {
-        if (scriptMatches) {
+        if (scriptMatches && !undecodable) {
           findings.push(finding("CHANGE_VERIFIED", "info", "output", index, null, { index, scriptPubKey, fingerprint, ...foreignEvidence }));
           verified.add(index);
+        } else if (scriptMatches) {
+          findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, {
+            index, scriptPubKey, fingerprint, reason: "undecodable", ...undecodableEvidence,
+          }));
         } else {
           findings.push(finding("CHANGE_NOT_FROM_WALLET", "critical", "output", index, null, { index, scriptPubKey, fingerprint }));
         }
@@ -325,23 +407,184 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
             fingerprint: lower(unusual.decoded.fingerprint),
             path: typeof unusual.decoded.path === "string" ? unusual.decoded.path : null,
           }));
+        } else if (facts.deriveScript) {
+          let sharedFacts = null;
+          try {
+            sharedFacts = changeOutputSharedFacts(pairs, scriptPubKey);
+          } catch {
+            sharedFacts = null;
+          }
+          // Duplicate records share one result. An exhausted wallet cannot
+          // check any later record, so reuse its sentinel without more calls.
+          const derivedIsExhausted = (value) => {
+            if (!isObject(value) || Array.isArray(value)) return false;
+            try {
+              return value.exhausted === true && Object.keys(value).length === 1;
+            } catch {
+              return false;
+            }
+          };
+          const derived = [];
+          const derivedByRecord = new Map();
+          let exhausted = null;
+          for (const record of ownDerivations) {
+            if (!sharedFacts) {
+              derived.push(null);
+              continue;
+            }
+            if (exhausted) {
+              derived.push(exhausted);
+              continue;
+            }
+            try {
+              const outputFacts = changeOutputFacts(record, sharedFacts);
+              const recordKey = record.name === "PSBT_OUT_BIP32_DERIVATION"
+                ? record.decoded?.pubkey : record.decoded?.xonly;
+              const cacheKey = JSON.stringify([
+                lower(record.decoded.fingerprint),
+                record.decoded.path,
+                record.name,
+                recordKey,
+                outputFacts.leafHashCount,
+              ]);
+              if (!derivedByRecord.has(cacheKey)) {
+                let result;
+                try {
+                  result = facts.deriveScript(
+                    lower(record.decoded.fingerprint),
+                    record.decoded.path,
+                    outputFacts,
+                  );
+                } catch {
+                  result = null;
+                }
+                derivedByRecord.set(cacheKey, result);
+              }
+              const result = derivedByRecord.get(cacheKey);
+              derived.push(result);
+              if (derivedIsExhausted(result)) exhausted = result;
+            } catch {
+              derived.push(null);
+            }
+          }
+          // Every own-fingerprint record must derive the output script with
+          // its own path and record key. Only a non-empty, even-length hex
+          // string is a derivation result. A different script is critical;
+          // an unavailable derivation stays a warning and cannot verify the
+          // output or cancel another record's mismatch. Budget exhaustion is
+          // critical because the output was not checked.
+          const derivedIsHex = (value) => typeof value === "string" && /^(?:[0-9a-fA-F]{2})+$/.test(value);
+          const derivedIsTaprootTree = (value) => {
+            if (!isObject(value) || Array.isArray(value)) return false;
+            try {
+              return value.taprootTree === true && Object.keys(value).length === 1;
+            } catch {
+              return false;
+            }
+          };
+          const derivedIsUncheckedScript = (value) => {
+            if (!isObject(value) || Array.isArray(value)) return false;
+            try {
+              return value.uncheckedScript === true && Object.keys(value).length === 1;
+            } catch {
+              return false;
+            }
+          };
+          const derivedIsScriptUnmatched = (value) => {
+            if (!isObject(value) || Array.isArray(value)) return false;
+            try {
+              return value.scriptUnmatched === true && Object.keys(value).length === 1;
+            } catch {
+              return false;
+            }
+          };
+          const derivedIsScriptMissing = (value) => {
+            if (!isObject(value) || Array.isArray(value)) return false;
+            try {
+              return value.scriptMissing === true && Object.keys(value).length === 1;
+            } catch {
+              return false;
+            }
+          };
+          if (!undecodable && derived.every((value) => derivedIsHex(value) && lower(value) === scriptPubKey)) {
+            findings.push(finding("CHANGE_VERIFIED", "info", "output", index, null, { index, scriptPubKey, fingerprint, ...foreignEvidence }));
+            verified.add(index);
+            derivedVerified.add(index);
+          } else if (derived.some((value) => derivedIsHex(value) && lower(value) !== scriptPubKey)) {
+            findings.push(finding("CHANGE_NOT_FROM_WALLET", "critical", "output", index, null, { index, scriptPubKey, fingerprint }));
+          } else if (derived.some(derivedIsTaprootTree)) {
+            const record = ownDerivations[derived.findIndex(derivedIsTaprootTree)];
+            findings.push(finding("CHANGE_TAPROOT_TREE", "critical", "output", index, null, {
+              index,
+              scriptPubKey,
+              fingerprint: lower(record.decoded.fingerprint),
+              path: typeof record.decoded.path === "string" ? record.decoded.path : null,
+            }));
+          } else if (derived.some(derivedIsUncheckedScript)) {
+            const record = ownDerivations[derived.findIndex(derivedIsUncheckedScript)];
+            findings.push(finding("CHANGE_UNCHECKED_SCRIPT", "critical", "output", index, null, {
+              index,
+              scriptPubKey,
+              fingerprint: lower(record.decoded.fingerprint),
+              path: typeof record.decoded.path === "string" ? record.decoded.path : null,
+            }));
+          } else if (derived.some(derivedIsScriptUnmatched)) {
+            const record = ownDerivations[derived.findIndex(derivedIsScriptUnmatched)];
+            findings.push(finding("CHANGE_SCRIPT_UNMATCHED", "critical", "output", index, null, {
+              index,
+              scriptPubKey,
+              fingerprint: lower(record.decoded.fingerprint),
+              path: typeof record.decoded.path === "string" ? record.decoded.path : null,
+            }));
+          } else if (derived.some(derivedIsScriptMissing)) {
+            const record = ownDerivations[derived.findIndex(derivedIsScriptMissing)];
+            findings.push(finding("CHANGE_SCRIPT_MISSING", "critical", "output", index, null, {
+              index,
+              scriptPubKey,
+              fingerprint: lower(record.decoded.fingerprint),
+              path: typeof record.decoded.path === "string" ? record.decoded.path : null,
+            }));
+          } else if (derived.some(derivedIsExhausted)) {
+            findings.push(finding("CHANGE_UNVERIFIED", "critical", "output", index, null, {
+              index, scriptPubKey, fingerprint, reason: "exhausted", exhausted: true, ...undecodableEvidence,
+            }));
+          } else {
+            findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, {
+              index, scriptPubKey, fingerprint, reason: undecodable ? "undecodable" : "derivation", ...undecodableEvidence,
+            }));
+          }
         } else {
-          findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, { index, scriptPubKey, fingerprint }));
+          findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, {
+            index, scriptPubKey, fingerprint, reason: undecodable ? "undecodable" : "fingerprint-only", ...undecodableEvidence,
+          }));
         }
       }
     } else if (scriptMatches) {
-      // The script match is the authority, but a derivation from a fingerprint
-      // the wallet does not claim belongs in the evidence (SA-2).
-      findings.push(finding("CHANGE_VERIFIED", "info", "output", index, null, {
-        index,
-        scriptPubKey,
-        fingerprint: null,
-        ...foreignEvidence,
+      // The script match is the authority when every derivation record
+      // decoded; a foreign fingerprint still belongs in the evidence (SA-2).
+      if (undecodable) {
+        findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, {
+          index, scriptPubKey, fingerprint: null, reason: "undecodable", ...undecodableEvidence,
+        }));
+      } else {
+        findings.push(finding("CHANGE_VERIFIED", "info", "output", index, null, {
+          index,
+          scriptPubKey,
+          fingerprint: null,
+          ...foreignEvidence,
+        }));
+        verified.add(index);
+      }
+    } else if (undecodable && (fingerprints.length > 0 || scripts.length > 0)) {
+      // No readable own-fingerprint record means this output was never
+      // checked, even when a foreign record decoded; another output's
+      // verification cannot stand in for it.
+      findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, {
+        index, scriptPubKey, fingerprint: null, reason: "undecodable", undecodable: true,
       }));
-      verified.add(index);
     }
   }
-  return { findings, verified };
+  return { findings, verified, derivedVerified };
 };
 
 const expectedKeysFor = (doc, index) => {
@@ -498,6 +741,7 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
 
   const changeResult = computeChangeFindings(afterDoc, options.wallet, beforeDoc);
   const verifiedChangeOutputs = changeResult.verified;
+  const derivationVerifiedChangeOutputs = changeResult.derivedVerified;
 
   // Pre-pass: pubkeys of every new signature, so the enrichment allowlist can
   // be decided while the phase-C walk keeps its emission order.
@@ -598,7 +842,20 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
         return facts.scripts.length > 0 && facts.scripts.includes(scriptPubKey);
       }
       if (change.name === "PSBT_OUT_TAP_INTERNAL_KEY") {
-        return verifiedChangeOutputs.has(change.index);
+        if (!derivationVerifiedChangeOutputs.has(change.index) || afterPair?.decodeError) return false;
+        const scriptPubKey = lower(afterDoc.tx?.outputs?.[change.index]?.scriptPubKey);
+        if (!/^5120[0-9a-f]{64}$/.test(scriptPubKey)) return false;
+        const facts = walletFacts(options.wallet);
+        if (!facts) return false;
+        const xonly = lower(afterPair?.decoded?.xonly ?? afterPair?.value);
+        if (!/^[0-9a-f]{64}$/.test(xonly)) return false;
+        const derivation = (afterDoc.outputs?.[change.index] ?? []).find((pair) => (
+          pair.name === "PSBT_OUT_BIP32_DERIVATION" || pair.name === "PSBT_OUT_TAP_BIP32_DERIVATION"
+        ) && pair.decoded && !pair.decodeError
+          && typeof pair.decoded.fingerprint === "string"
+          && facts.fingerprints.includes(lower(pair.decoded.fingerprint)));
+        return derivation?.name === "PSBT_OUT_TAP_BIP32_DERIVATION"
+          && lower(derivation.decoded.xonly) === xonly;
       }
     }
     return false;
@@ -1026,6 +1283,7 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
 
   let changeOutputs = "not_checked";
   if (has("CHANGE_NOT_FROM_WALLET")) changeOutputs = "not_from_wallet";
+  else if (has("CHANGE_TAPROOT_TREE") || has("CHANGE_UNCHECKED_SCRIPT") || has("CHANGE_SCRIPT_UNMATCHED") || has("CHANGE_SCRIPT_MISSING")) changeOutputs = "others_may_spend";
   else if (has("CHANGE_UNUSUAL_PATH")) changeOutputs = "unverified";
   else if (has("CHANGE_UNVERIFIED")) changeOutputs = "unverified";
   else if (has("CHANGE_VERIFIED")) changeOutputs = "verified";

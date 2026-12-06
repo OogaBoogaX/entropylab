@@ -16786,7 +16786,7 @@ function hodlInitBip85() {
 // either. An error names the PSBT it is about: a raw transaction inspected
 // above is never blamed on the PSBT you sent (TC's review of #1118).
 function hodlPsbtSignerAuditMarkup(audit) {
-  return audit.error !== undefined ? hodlPsbtSignerAuditErrorHtml(audit.error) : hodlPsbtSignerAuditHtml(audit.report, audit.beforeDoc, audit.afterDoc, audit.network);
+  return audit.error !== undefined ? hodlPsbtSignerAuditErrorHtml(audit.error) : hodlPsbtSignerAuditHtml(audit.report, audit.beforeDoc, audit.afterDoc, audit.network, { changeNote: audit.changeNote === true });
 }
 // The one-line overall verdict above the signer audit. It reads the audit's
 // own tier from the rendered section and the analysis's overall state from
@@ -16813,6 +16813,296 @@ function hodlPsbtInsertOverall(output, rbfStored = "") {
 // order: the answer block first, the audit after it, then the combined
 // overall line. Every repaint (Show more, a language change) goes through
 // here, so the order and the overall line never drift apart.
+function hodlPsbtSignerAuditPath(path) {
+  if (typeof path !== "string" || !path.startsWith("m/")) return null;
+  const steps = [];
+  for (const part of path.slice(2).split("/")) {
+    const match = /^(\d+)(['hH])?$/.exec(part);
+    if (!match) return null;
+    const index = Number(match[1]);
+    if (!Number.isSafeInteger(index) || index >= 0x80000000) return null;
+    steps.push(index + (match[2] ? 0x80000000 : 0));
+  }
+  return steps;
+}
+
+// Derive one output script without ever serializing private key material.
+// The caller owns the root. Without a cache every derived node is wiped before
+// return; a wallet cache owns its nodes until the wallet is disposed.
+function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, leafCache, declaredCache) {
+  const scriptPubKey = typeof output?.scriptPubKey === "string" ? output.scriptPubKey.toLowerCase() : "";
+  const steps = hodlPsbtSignerAuditPath(path);
+  if (!steps || steps.length > 16) return null;
+  const purpose = steps[0];
+  const expectedKind = purpose === 0x8000002c ? "p2pkh"
+    : purpose === 0x80000031 ? "p2sh"
+      : purpose === 0x80000054 ? "p2wpkh"
+        : purpose === 0x80000056 ? "p2tr" : null;
+  if (!expectedKind) return null;
+  let node = root;
+  const owned = [];
+  const prefixes = [];
+  let prefix = "";
+  for (const step of steps) {
+    const part = step >= 0x80000000 ? String(step - 0x80000000) + "h" : String(step);
+    prefix = prefix ? prefix + "/" + part : part;
+    prefixes.push(prefix);
+  }
+  // Cache only public leaf facts, keyed by the full normalized path. Output
+  // facts stay per call so a cached path cannot bless a different record.
+  let leaf = leafCache?.get(prefix) ?? null;
+  let start = 0;
+  if (!leaf && cache) {
+    while (start < steps.length) {
+      const cached = cache.get(prefixes[start]);
+      if (!cached) break;
+      node = cached;
+      start += 1;
+    }
+  }
+  // A new leaf's candidate scripts cost one unit as well as its derivations.
+  // Refuse an over-budget call before deriving any part of its path.
+  const needed = leaf ? 0 : steps.length - start + 1;
+  if (budget && needed > budget.remaining) return { exhausted: true };
+  try {
+    if (!leaf) {
+      for (let index = start; index < steps.length; index++) {
+        const step = steps[index];
+        if (step >= 0x80000000 && !node.hasPrivateKey) return null;
+        if (budget) budget.remaining -= 1;
+        node = node.deriveChild(step);
+        owned.push(node);
+        if (cache) cache.set(prefixes[index], node);
+      }
+      const publicKey = node.publicKey;
+      if (!(publicKey instanceof Uint8Array) || publicKey.length !== 33 || (publicKey[0] !== 2 && publicKey[0] !== 3)) return null;
+      if (budget) budget.remaining -= 1;
+      const uncompressedKey = hodlSecp256k1.Point.fromBytes(publicKey).toBytes(false);
+      const redeemScript = "0014" + hodlHex.encode(hodlHash160(publicKey));
+      const internalKey = hodlHex.encode(publicKey.slice(1)).toLowerCase();
+      const candidates = {
+        p2pkh: hodlHex.encode(p2pkhScript(publicKey)).toLowerCase(),
+        p2wpkh: hodlHex.encode(p2wpkhScript(publicKey)).toLowerCase(),
+        p2sh: hodlHex.encode(p2shScript(hodlHex.decode(redeemScript))).toLowerCase(),
+        p2tr: hodlHex.encode(p2trKeyScript(publicKey.slice(1))).toLowerCase(),
+      };
+      // Only these exact single-key templates and wrappings are spendable by
+      // the leaf alone; a script that merely contains the key stays foreign.
+      const singleKeyScripts = [
+        "21" + hodlHex.encode(publicKey) + "ac",
+        "76a914" + hodlHex.encode(hodlHash160(publicKey)) + "88ac",
+        "41" + hodlHex.encode(uncompressedKey) + "ac",
+        "76a914" + hodlHex.encode(hodlHash160(uncompressedKey)) + "88ac",
+      ];
+      const otherScripts = [];
+      for (const script of singleKeyScripts) {
+        const bytes = hodlHex.decode(script);
+        const witnessProgram = "0020" + hodlHex.encode(hodlSha256(bytes));
+        otherScripts.push(
+          script,
+          witnessProgram,
+          "a914" + hodlHex.encode(hodlHash160(bytes)) + "87",
+          "a914" + hodlHex.encode(hodlHash160(hodlHex.decode(witnessProgram))) + "87",
+        );
+      }
+      leaf = {
+        candidates,
+        otherScripts: otherScripts.map((script) => script.toLowerCase()),
+        redeemScript,
+        internalKey,
+        compressedKey: hodlHex.encode(publicKey).toLowerCase(),
+        leafPubkey: expectedKind === "p2tr" ? internalKey : hodlHex.encode(publicKey).toLowerCase(),
+      };
+      leafCache?.set(prefix, leaf);
+    }
+    const { candidates, redeemScript, internalKey } = leaf;
+    const derivedScript = candidates[expectedKind];
+    // A foreign script stays critical even when the record key is forged.
+    if (derivedScript !== scriptPubKey) {
+      // A genuine BIP-86 internal key, a declared tree and a foreign output
+      // key identify a script-tree commitment this key-path check cannot verify.
+      if (expectedKind === "p2tr" && /^5120[0-9a-f]{64}$/.test(scriptPubKey) &&
+        output.hasTapTree === true && output.tapInternalKey === internalKey) {
+        return { taprootTree: true };
+      }
+      if (scriptPubKey === candidates.p2pkh || scriptPubKey === candidates.p2wpkh ||
+        scriptPubKey === candidates.p2sh || scriptPubKey === candidates.p2tr ||
+        leaf.otherScripts.includes(scriptPubKey)) return null;
+
+      // A declared foreign BIP-86 internal key with no tree identifies a
+      // different key-path spender. Every other mismatched P2TR output is
+      // unchecked: its output key alone cannot prove who can spend it.
+      if (/^5120[0-9a-f]{64}$/.test(scriptPubKey)) {
+        const declaredInternalKey = typeof output.tapInternalKey === "string"
+          ? output.tapInternalKey.toLowerCase() : "";
+        if (output.hasTapTree === false && /^[0-9a-f]{64}$/.test(declaredInternalKey) &&
+          declaredInternalKey !== internalKey) {
+          try {
+            const declaredScript = hodlHex.encode(p2trKeyScript(hodlHex.decode(declaredInternalKey))).toLowerCase();
+            if (declaredScript === scriptPubKey) return derivedScript;
+          } catch {
+            // An invalid x-only key cannot prove a different key-path spender.
+          }
+        }
+        return { uncheckedScript: true };
+      }
+
+      // At this point P2PKH, P2WPKH and bare P2PK expose a different key or
+      // key hash; the derived key's own scripts were caught above. Other
+      // output types stay unchecked. P2WSH/P2SH use declarations below.
+      if (!/^0020[0-9a-f]{64}$/.test(scriptPubKey) && !/^a914[0-9a-f]{40}87$/.test(scriptPubKey)) {
+        if (/^76a914[0-9a-f]{40}88ac$/.test(scriptPubKey) ||
+          /^0014[0-9a-f]{40}$/.test(scriptPubKey) ||
+          /^21[0-9a-f]{66}ac$/.test(scriptPubKey) ||
+          /^41[0-9a-f]{130}ac$/.test(scriptPubKey)) return derivedScript;
+        return { uncheckedScript: true };
+      }
+      try {
+        const witnessScript = typeof output.witnessScript === "string" ? output.witnessScript.toLowerCase() : "";
+        const declaredRedeemScript = typeof output.redeemScript === "string" ? output.redeemScript.toLowerCase() : "";
+        // Null also withholds a malformed or over-limit declaration. The
+        // presence flags keep that distinct from an absent declaration.
+        const witnessDeclared = output.witnessScriptDeclared === true ||
+          typeof output.witnessScript === "string";
+        const redeemDeclared = output.redeemScriptDeclared === true ||
+          typeof output.redeemScript === "string";
+        const p2wsh = /^0020[0-9a-f]{64}$/.test(scriptPubKey);
+        if ((p2wsh && !witnessDeclared) || (!p2wsh && !redeemDeclared)) return { scriptMissing: true };
+        const validScript = (script) => /^(?:[0-9a-f]{2})+$/.test(script);
+        const sha256Hex = (script) => hodlHex.encode(hodlSha256(hodlHex.decode(script))).toLowerCase();
+        const hash160Hex = (script) => hodlHex.encode(hodlHash160(hodlHex.decode(script))).toLowerCase();
+        let evaluatedScript = null;
+        let scriptMissing = false;
+        let scriptUnmatched = false;
+        const memoKey = declaredCache
+          ? JSON.stringify([scriptPubKey, witnessScript, declaredRedeemScript, witnessDeclared, redeemDeclared])
+          : null;
+        if (declaredCache?.has(memoKey)) {
+          const cached = declaredCache.get(memoKey);
+          evaluatedScript = cached?.evaluatedScript ?? null;
+          scriptMissing = cached?.scriptMissing === true;
+          scriptUnmatched = cached?.scriptUnmatched === true;
+        } else {
+          if (p2wsh) {
+            if (validScript(witnessScript) &&
+              sha256Hex(witnessScript) === scriptPubKey.slice(4)) {
+              evaluatedScript = witnessScript;
+            } else {
+              scriptUnmatched = true;
+            }
+          } else if (validScript(declaredRedeemScript) &&
+            hash160Hex(declaredRedeemScript) === scriptPubKey.slice(4, -2)) {
+            if (/^0020[0-9a-f]{64}$/.test(declaredRedeemScript)) {
+              if (validScript(witnessScript) && sha256Hex(witnessScript) === declaredRedeemScript.slice(4)) {
+                evaluatedScript = witnessScript;
+              } else if (!witnessDeclared) {
+                scriptMissing = true;
+              } else {
+                scriptUnmatched = true;
+              }
+            } else {
+              evaluatedScript = declaredRedeemScript;
+            }
+          } else {
+            scriptUnmatched = true;
+          }
+          // Cache every declaration outcome; it is independent of the leaf.
+          declaredCache?.set(memoKey, { evaluatedScript, scriptMissing, scriptUnmatched });
+        }
+        if (scriptUnmatched) return { scriptUnmatched: true };
+        if (scriptMissing) return { scriptMissing: true };
+        if (evaluatedScript === null) return { scriptUnmatched: true };
+        // A verified exact single-key template exposes a different key; the
+        // derived key's own commitments were caught by otherScripts above.
+        if (/^0014[0-9a-f]{40}$/.test(evaluatedScript) ||
+          /^21[0-9a-f]{66}ac$/.test(evaluatedScript) ||
+          /^76a914[0-9a-f]{40}88ac$/.test(evaluatedScript)) return derivedScript;
+        return { uncheckedScript: true };
+      } catch {
+        // A declared script that cannot be read is unmatched, never absent.
+        return { scriptUnmatched: true };
+      }
+    }
+    const leafPubkey = leaf.leafPubkey;
+    if (typeof output.pubkey !== "string" || output.pubkey.toLowerCase() !== leafPubkey) return null;
+    if (expectedKind === "p2sh" && output.redeemScript !== redeemScript) return null;
+    if (expectedKind === "p2tr" &&
+      (output.hasTapTree !== false || output.leafHashCount !== 0 ||
+        (output.tapInternalKey !== null && output.tapInternalKey !== internalKey))) return null;
+    return derivedScript;
+  } catch {
+    return null;
+  } finally {
+    if (!cache) {
+      for (let index = owned.length - 1; index >= 0; index--) {
+        try { owned[index].wipePrivateData(); } catch {}
+      }
+    }
+  }
+}
+
+// The caller owns and wipes every source. Only depth-0 HD roots can answer a
+// derivation; an account-level or single-key source is not a master root.
+function hodlPsbtSignerAuditWallet(sources) {
+  hodlSignerReportSources(sources);
+  const roots = new Map(), ambiguous = new Set();
+  const sameBytes = (left, right, length) => left instanceof Uint8Array && right instanceof Uint8Array &&
+    left.length === length && right.length === length && left.every((byte, index) => byte === right[index]);
+  for (const source of sources) {
+    const node = source?.node;
+    if (!node || node.depth !== 0) continue;
+    const value = node.fingerprint;
+    if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) continue;
+    const fingerprint = value.toString(16).padStart(8, "0");
+    if (roots.has(fingerprint)) {
+      const previous = roots.get(fingerprint);
+      // Loading one master twice is not a collision; prefer its private copy.
+      // Different or malformed roots sharing the fingerprint remain ambiguous.
+      if (!sameBytes(previous.publicKey, node.publicKey, 33) || !sameBytes(previous.chainCode, node.chainCode, 32)) ambiguous.add(fingerprint);
+      else if (!previous.hasPrivateKey && node.hasPrivateKey) roots.set(fingerprint, node);
+    } else roots.set(fingerprint, node);
+  }
+  if (!roots.size) return null;
+  // Caches are per root: equal paths on different roots never share a node
+  // or its leaf facts.
+  const caches = new Map();
+  // Only the hash verification is shared; each record still gets its own
+  // leaf-key containment and ownership checks.
+  const declaredScripts = new Map();
+  // One wallet belongs to one audit. Every call charges one unit, even a
+  // cache hit; a new leaf also charges its derivations and candidate scripts.
+  const budget = { remaining: 2000 };
+  return {
+    fingerprints: [...roots.keys()],
+    deriveScript: (fingerprint, path, output) => {
+      // Charge before any path work, derivation or declared-script hashing.
+      if (budget.remaining < 1) return { exhausted: true };
+      budget.remaining -= 1;
+      const key = String(fingerprint ?? "").toLowerCase();
+      const root = roots.get(key);
+      // A 32-bit fingerprint cannot safely choose between two loaded roots.
+      if (!root || ambiguous.has(key)) return null;
+      let cache = caches.get(key);
+      if (!cache) {
+        cache = { nodes: new Map(), leaves: new Map() };
+        caches.set(key, cache);
+      }
+      return hodlPsbtSignerAuditDerivedScript(root, path, output, cache.nodes, budget, cache.leaves, declaredScripts);
+    },
+    dispose: () => {
+      for (const cache of caches.values()) {
+        for (const node of cache.nodes.values()) {
+          try { node.wipePrivateData(); } catch {}
+        }
+        cache.nodes.clear();
+        cache.leaves.clear();
+      }
+      declaredScripts.clear();
+      caches.clear();
+    },
+  };
+}
+
 function hodlPsbtPaintSignerAudit(output, audit) {
   let markup = hodlPsbtSignerAuditMarkup(audit);
   let answer = output.querySelector?.("[data-psbt-answer]");
@@ -16842,7 +17132,15 @@ function hodlPsbtPrependSignerAudit(output, returnedBytes, kind, network) {
         } catch {
           verification = undefined;
         }
-        audit = { report: hodlAuditSigner(beforeDoc, afterDoc, { verification }), beforeDoc, afterDoc, network };
+        let sources = [], wallet;
+        try {
+          wallet = hodlSignerInventoryPreview ? hodlPsbtSignerAuditWallet(sources) : null;
+          const report = hodlAuditSigner(beforeDoc, afterDoc, { verification, ...(wallet ? { wallet } : {}) });
+          audit = { report, beforeDoc, afterDoc, network, changeNote: Boolean(hodlSignerInventoryPreview && !wallet) };
+        } finally {
+          try { wallet?.dispose(); } catch {}
+          for (let source of sources) try { source.node?.wipePrivateData(); } catch {}
+        }
       }
     }
   } catch (exception) {
