@@ -263,6 +263,8 @@ test("the online lock skips the boot wipe but wipes an empty page on a later onl
   const nav = { onLine: true };
   const derivedKeys = [{ result: {} }];
   const wipes = [];
+  const order = [];
+  let conceals = 0;
   let phase = "boot";
   const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: nav });
@@ -283,7 +285,8 @@ test("the online lock skips the boot wipe but wipes an empty page on a later onl
       hodlKeys: derivedKeys,
       setTimeout: noop,
       hodlTText: (text) => text,
-      hodlClearSecretFields: () => { wipes.push(phase); },
+      hodlConcealPrivateValues: () => { conceals += 1; order.push("conceal"); },
+      hodlClearSecretFields: () => { wipes.push(phase); order.push("clear"); },
     });
     init();
     // The expected calls come from the wipe rule: boot only records lastActive,
@@ -298,6 +301,8 @@ test("the online lock skips the boot wipe but wipes an empty page on a later onl
     nav.onLine = true;
     listeners.online();
     assert.deepEqual(wipes, ["online"], "boot must not wipe; the later empty-page online transition must wipe once");
+    assert.equal(conceals, 1, "the online entry wipe must conceal overlays and private reveals exactly once");
+    assert.deepEqual(order, ["conceal", "clear"], "the online entry wipe must conceal before running the shared wipe");
   } finally {
     if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
     else delete globalThis.navigator;

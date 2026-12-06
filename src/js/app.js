@@ -25701,6 +25701,7 @@ function hodlInitOnlineLock() {
     if (!lockedWithText.length) return;
     wipeNotice = true;
     try {
+      try { hodlConcealPrivateValues(); } catch {}
       if (typeof hodlClearSecretFields === "function") hodlClearSecretFields();
       try { hodlBindRecoveryEq(); } catch {}
     } catch {
@@ -25836,6 +25837,7 @@ function hodlInitOnlineLock() {
             // This is the page-leave wipe itself, not a synthetic pagehide: the
             // security log and clipboard listeners must not be stopped here.
             try {
+              try { hodlConcealPrivateValues(); } catch {}
               hodlClearSecretFields();
               try { hodlBindRecoveryEq(); } catch {}
               wipeNotice = bootWipe || hadAnything;
