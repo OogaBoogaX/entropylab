@@ -7,6 +7,11 @@ import assert from "node:assert/strict";
 import { createECDH, createHash } from "node:crypto";
 import { HDKey } from "../src/js/hdkey.js";
 import { auditSigner, SIGNER_AUDIT_CODES } from "../src/js/psbt-signer-audit.js";
+import { p2pkhScript, p2shScript, p2trKeyScript, p2wpkhScript } from "../src/js/addresses.js";
+import { hex } from "../src/js/coders.js";
+import { hash160, sha256 } from "../src/js/hashes.js";
+import { secp256k1, secp256k1Ready } from "../src/js/secp256k1.js";
+import { loadAppFunctions } from "./app-slice-harness.mjs";
 
 // --- follow-up hardening: SA-4, SA-2, wallet-list guard ---
 
@@ -2350,6 +2355,143 @@ test("#1670 every unverified change reason is explicit, with exhaustion first", 
   assert.equal(both.evidence.exhausted, true);
   assert.equal(both.evidence.undecodable, true);
   assert.equal(both.severity, "critical");
+});
+
+test("#1670 round 29 other output types follow the panel rule", async () => {
+  await secp256k1Ready;
+  const root = HDKey.fromMasterSeed(
+    Uint8Array.from(Buffer.from("000102030405060708090a0b0c0d0e0f", "hex")),
+  );
+  let wallet;
+  let changeNode;
+  try {
+    const fixtures = walletFactVectorFixtures();
+    const fixture = fixtures.find((item) => item.kind === "P2WPKH");
+    const tapFixture = fixtures.find((item) => item.kind === "P2TR");
+    const app = await loadAppFunctions(
+      ["hodlPsbtSignerAuditPath", "hodlPsbtSignerAuditDerivedScript", "hodlPsbtSignerAuditWallet"],
+      { stubs: {
+        hodlSignerReportSources: (sources) => {
+          sources.push({ node: root });
+          return sources;
+        },
+        hodlSecp256k1: secp256k1,
+        hodlHash160: hash160,
+        hodlHex: hex,
+        hodlSha256: sha256,
+        p2pkhScript,
+        p2shScript,
+        p2trKeyScript,
+        p2wpkhScript,
+        // Share the host constructor with the slice's public-key check.
+        Uint8Array,
+      } },
+    );
+    wallet = app.hodlPsbtSignerAuditWallet([]);
+    assert.ok(wallet);
+
+    changeNode = root.derive(fixture.path);
+    const publicKey = Buffer.from(changeNode.publicKey);
+    const publicKeyHex = publicKey.toString("hex");
+    assert.notEqual(publicKeyHex, P1_HEX, "fixture: the foreign P2PK key differs");
+    const docFor = (scriptPubKey) => {
+      const doc = walletFactDoc(fixture, scriptPubKey);
+      const record = doc.outputs[1][0];
+      record.key = "02" + publicKeyHex;
+      record.decoded.pubkey = publicKeyHex;
+      return doc;
+    };
+    const findingsFor = (doc) => auditSigner(doc, doc, { wallet }).findings
+      .map((finding) => [finding.code, finding.severity]);
+
+    // Controls: exact templates exposing another key or hash remain critical
+    // mismatches, and witness v1 with a 32-byte program remains P2TR.
+    assert.deepEqual(findingsFor(docFor("21" + P1_HEX + "ac")), [
+      ["CHANGE_NOT_FROM_WALLET", "critical"],
+    ], "bare P2PK exposes a foreign key");
+    assert.deepEqual(findingsFor(docFor("0014" + "00".repeat(20))), [
+      ["CHANGE_NOT_FROM_WALLET", "critical"],
+    ], "a forged P2WPKH exposes a different hash");
+    assert.match(tapFixture.scriptPubKey, /^5120[0-9a-f]{64}$/, "fixture: witness v1 with a 32-byte program is P2TR");
+    const tapDoc = walletFactDoc(tapFixture);
+    tapDoc.outputs[1][0].key = "07" + tapFixture.tapInternalKey;
+    assert.deepEqual(findingsFor(tapDoc), [
+      ["CHANGE_VERIFIED", "info"],
+    ], "P2TR key-path verification is unchanged");
+
+    // OP_1 <derived key> OP_1 OP_CHECKMULTISIG shows the wallet's own key,
+    // but is not one of the exact single-key templates caught earlier.
+    const oneOfOne = Buffer.concat([
+      Buffer.from([0x51, 0x21]),
+      publicKey,
+      Buffer.from([0x51, 0xae]),
+    ]).toString("hex");
+    assert.deepEqual(findingsFor(docFor(oneOfOne)), [
+      ["CHANGE_UNCHECKED_SCRIPT", "critical"],
+    ], "a bare 1-of-1 multisig does not expose a different key");
+    assert.deepEqual(findingsFor(docFor("5220" + "ab".repeat(32))), [
+      ["CHANGE_UNCHECKED_SCRIPT", "critical"],
+    ], "an unknown witness program stays unchecked");
+
+    // #1670 round 30b: uncompressed is another encoding of the same key.
+    // Node's EC, SHA-256 and RIPEMD-160 implementations build every script.
+    const uncompressedEcdh = createECDH("secp256k1");
+    uncompressedEcdh.setPrivateKey(Buffer.from(changeNode.privateKey));
+    assert.equal(
+      uncompressedEcdh.getPublicKey(null, "compressed").toString("hex"),
+      publicKeyHex,
+      "fixture: Node decodes the same secp256k1 private key",
+    );
+    const uncompressedKey = uncompressedEcdh.getPublicKey(null, "uncompressed");
+    assert.equal(uncompressedKey.length, 65);
+    assert.equal(uncompressedKey[0], 4);
+    const uncompressedScripts = [];
+    for (const [name, script] of [
+      ["<pk> OP_CHECKSIG", Buffer.concat([Buffer.from([0x41]), uncompressedKey, Buffer.from([0xac])])],
+      ["P2PKH", Buffer.concat([
+        Buffer.from([0x76, 0xa9, 0x14]),
+        walletFactHash160(uncompressedKey),
+        Buffer.from([0x88, 0xac]),
+      ])],
+    ]) {
+      const witnessProgram = Buffer.concat([
+        Buffer.from([0x00, 0x20]),
+        createHash("sha256").update(script).digest(),
+      ]);
+      uncompressedScripts.push(
+        [`bare ${name}`, script.toString("hex")],
+        [`P2WSH ${name}`, witnessProgram.toString("hex")],
+        [`P2SH ${name}`, "a914" + walletFactHash160(script).toString("hex") + "87"],
+        [`P2SH-P2WSH ${name}`, "a914" + walletFactHash160(witnessProgram).toString("hex") + "87"],
+      );
+    }
+    assert.equal(uncompressedScripts.length, 8, "fixture: both uncompressed scripts in all four forms");
+    for (const [label, scriptPubKey] of uncompressedScripts) {
+      assert.deepEqual(findingsFor(docFor(scriptPubKey)), [
+        ["CHANGE_UNVERIFIED", "warning"],
+      ], label);
+    }
+
+    const foreignEcdh = createECDH("secp256k1");
+    foreignEcdh.setPrivateKey(Buffer.from("00".repeat(31) + "01", "hex"));
+    assert.equal(foreignEcdh.getPublicKey(null, "compressed").toString("hex"), P1_HEX);
+    const foreignUncompressedKey = foreignEcdh.getPublicKey(null, "uncompressed");
+    assert.deepEqual(findingsFor(docFor("41" + foreignUncompressedKey.toString("hex") + "ac")), [
+      ["CHANGE_NOT_FROM_WALLET", "critical"],
+    ], "a bare uncompressed foreign key is not the wallet's key");
+
+    // Only the key data changes: the value and decoded x-only key are genuine.
+    const tapKeyDataDoc = walletFactDoc(tapFixture);
+    tapKeyDataDoc.outputs[1][0].key = "07" + tapFixture.tapInternalKey;
+    tapKeyDataDoc.outputs[1][1].key = "05aa";
+    assert.deepEqual(findingsFor(tapKeyDataDoc), [
+      ["CHANGE_UNVERIFIED", "warning"],
+    ], "BIP-371 forbids key data on PSBT_OUT_TAP_INTERNAL_KEY");
+  } finally {
+    wallet?.dispose();
+    changeNode?.wipePrivateData();
+    root.wipePrivateData();
+  }
 });
 
 test("#1670 an output with no readable derivation keeps the undecodable reason", () => {

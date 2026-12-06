@@ -16657,6 +16657,7 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, lea
       const publicKey = node.publicKey;
       if (!(publicKey instanceof Uint8Array) || publicKey.length !== 33 || (publicKey[0] !== 2 && publicKey[0] !== 3)) return null;
       if (budget) budget.remaining -= 1;
+      const uncompressedKey = hodlSecp256k1.Point.fromBytes(publicKey).toBytes(false);
       const redeemScript = "0014" + hodlHex.encode(hodlHash160(publicKey));
       const internalKey = hodlHex.encode(publicKey.slice(1)).toLowerCase();
       const candidates = {
@@ -16670,6 +16671,8 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, lea
       const singleKeyScripts = [
         "21" + hodlHex.encode(publicKey) + "ac",
         "76a914" + hodlHex.encode(hodlHash160(publicKey)) + "88ac",
+        "41" + hodlHex.encode(uncompressedKey) + "ac",
+        "76a914" + hodlHex.encode(hodlHash160(uncompressedKey)) + "88ac",
       ];
       const otherScripts = [];
       for (const script of singleKeyScripts) {
@@ -16724,10 +16727,15 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, lea
         return { uncheckedScript: true };
       }
 
-      // Other output types commit to neither declaration and must not hash
-      // them. P2WSH and P2SH are checked against their declarations below.
+      // At this point P2PKH, P2WPKH and bare P2PK expose a different key or
+      // key hash; the derived key's own scripts were caught above. Other
+      // output types stay unchecked. P2WSH/P2SH use declarations below.
       if (!/^0020[0-9a-f]{64}$/.test(scriptPubKey) && !/^a914[0-9a-f]{40}87$/.test(scriptPubKey)) {
-        return derivedScript;
+        if (/^76a914[0-9a-f]{40}88ac$/.test(scriptPubKey) ||
+          /^0014[0-9a-f]{40}$/.test(scriptPubKey) ||
+          /^21[0-9a-f]{66}ac$/.test(scriptPubKey) ||
+          /^41[0-9a-f]{130}ac$/.test(scriptPubKey)) return derivedScript;
+        return { uncheckedScript: true };
       }
       try {
         const witnessScript = typeof output.witnessScript === "string" ? output.witnessScript.toLowerCase() : "";

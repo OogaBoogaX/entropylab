@@ -303,6 +303,7 @@ const changeOutputSharedFacts = (pairs, scriptPubKey) => {
     ? pairs.filter((pair) => pair.name === "PSBT_OUT_TAP_INTERNAL_KEY").length
     : 0;
   const xonly = tapInternal && tapInternalCount === 1 && !tapInternal.decodeError
+    && tapInternal.key === "05"
     ? tapInternal.decoded?.xonly ?? tapInternal.value
     : null;
   const witnessValue = witness.length === 1 && !witness[0].decodeError
