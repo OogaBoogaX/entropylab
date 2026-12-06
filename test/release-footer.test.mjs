@@ -6,7 +6,7 @@
 // stopped at the first "<" would find no commit and fail every release.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -76,18 +76,69 @@ const stepScript = (workflowPath, stepName) => {
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { encoding: "utf8" }).trim();
 const shellTools = process.platform !== "win32" && ["bash", "git"].every((tool) => spawnSync(tool, ["--version"], { stdio: "ignore" }).status === 0);
 
+const installFooterGate = (workspace) => {
+  mkdirSync(join(workspace, "scripts"), { recursive: true });
+  for (const name of ["release-footer.mjs", "build-commit.mjs", "release-source-check.mjs"]) {
+    const source = join(root, "scripts", name);
+    // On the pre-fix checkout the new script is absent and the old workflows
+    // do not invoke it, so the regression still fails for stale ancestry,
+    // rather than for a missing fixture file.
+    if (existsSync(source)) copyFileSync(source, join(workspace, "scripts", name));
+  }
+};
+
+const commitAll = (workspace, message) => {
+  git(workspace, "add", "-A");
+  git(workspace, "commit", "-qm", message);
+  return git(workspace, "rev-parse", "HEAD");
+};
+
+const runFooterGate = (temp, workspace, workflow, html) => {
+  const runnerTemp = mkdtempSync(join(temp, "runner-"));
+  mkdirSync(join(runnerTemp, "release"), { recursive: true });
+  writeFileSync(join(runnerTemp, "release/entropylab.html"), html);
+  const githubEnv = join(runnerTemp, "github-env");
+  writeFileSync(githubEnv, "");
+  const tagCommit = git(workspace, "rev-parse", "v9.9.9^{commit}");
+  const script = stepScript(workflow, "Check the footer names this release");
+  const result = spawnSync("bash", ["-c", script], {
+    cwd: runnerTemp,
+    env: { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_WORKSPACE: workspace, TAG: "v9.9.9", TAG_COMMIT: tagCommit, GITHUB_ENV: githubEnv },
+    encoding: "utf8",
+  });
+  return { status: result.status, log: `${result.stdout}${result.stderr}`, env: readFileSync(githubEnv, "utf8") };
+};
+
+const withFooterRepo = (fn) => {
+  const temp = mkdtempSync(join(tmpdir(), "release-source-"));
+  try {
+    const workspace = join(temp, "workspace");
+    installFooterGate(workspace);
+    git(temp, "init", "-q", workspace);
+    mkdirSync(join(workspace, "src"), { recursive: true });
+    writeFileSync(join(workspace, "src/input.txt"), "P source\n");
+    const P = commitAll(workspace, "P changes src");
+    fn({ temp, workspace, P });
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+};
+
 test("both workflows' footer steps accept the release's own footer and refuse any other", { skip: !shellTools && "needs bash and git" }, () => {
   const temp = mkdtempSync(join(tmpdir(), "release-footer-"));
   try {
-    // A workspace with the parser, a tagged commit and a commit off the tag.
+    // A workspace with the gate scripts, a tagged source/rebuild pair and a
+    // commit off the tag.
     const workspace = join(temp, "workspace");
-    mkdirSync(join(workspace, "scripts"), { recursive: true });
-    copyFileSync(join(root, "scripts/release-footer.mjs"), join(workspace, "scripts/release-footer.mjs"));
+    installFooterGate(workspace);
     git(temp, "init", "-q", workspace);
-    git(workspace, "add", "-A");
-    git(workspace, "commit", "-qm", "release");
+    mkdirSync(join(workspace, "src"), { recursive: true });
+    writeFileSync(join(workspace, "src/input.txt"), "release source\n");
+    const sourceCommit = commitAll(workspace, "release");
+    const tagged = git(workspace, "rev-parse", "--short=7", sourceCommit);
+    writeFileSync(join(workspace, "entropylab.html"), footerHtml("9.9.9", tagged));
+    commitAll(workspace, "Rebuild site artifact");
     git(workspace, "tag", "v9.9.9");
-    const tagged = git(workspace, "rev-parse", "--short=7", "HEAD");
     // pages-release.yml's resolve step hands the footer step the tag's commit
     // through GITHUB_ENV; release-assets.yml resolves it in the step itself.
     const tagCommit = git(workspace, "rev-parse", "v9.9.9^{commit}");
@@ -115,7 +166,7 @@ test("both workflows' footer steps accept the release's own footer and refuse an
       const good = run("good", footerHtml("9.9.9", tagged));
       assert.equal(good.status, 0, `${path}: ${good.log}`);
       if (path.endsWith("pages-release.yml")) {
-        assert.match(good.env, new RegExp(`^FOOTER_COMMIT=${tagCommit}$`, "m"), "the footer's commit is handed to the build step");
+        assert.match(good.env, new RegExp(`^FOOTER_COMMIT=${sourceCommit}$`, "m"), "the footer's exact source commit is handed to the build step");
       }
       const wrongVersion = run("version", footerHtml("9.9.8", tagged));
       assert.notEqual(wrongVersion.status, 0, `${path}: another version must fail`);
@@ -130,4 +181,69 @@ test("both workflows' footer steps accept the release's own footer and refuse an
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
+});
+
+test("both workflows require the exact release build source, not an ancestor", { skip: !shellTools && "needs bash and git" }, () => {
+  const gates = [
+    ".github/workflows/pages-release.yml",
+    ".github/workflows/release-assets.yml",
+  ];
+
+  // v1.0.0's shape: P and S both change src, but the tag on S carries and/or
+  // publishes P's older page. P is an ancestor of S, so the old gates accept
+  // it; the exact release source is independently known from the graph to be S.
+  withFooterRepo(({ temp, workspace, P }) => {
+    writeFileSync(join(workspace, "src/input.txt"), "S source\n");
+    writeFileSync(join(workspace, "entropylab.html"), footerHtml("9.9.9", P));
+    const S = commitAll(workspace, "S changes src; the tree still has P's page");
+    git(workspace, "tag", "v9.9.9");
+    assert.equal(git(workspace, "rev-parse", "v9.9.9^{commit}"), S, "fixture: the tag is on S");
+
+    for (const workflow of gates) {
+      const stale = runFooterGate(temp, workspace, workflow, footerHtml("9.9.9", P));
+      assert.notEqual(stale.status, 0, `${workflow}: the older ancestor P must not authenticate the page at tag S`);
+      assert.match(stale.log, /title=Footer commit::/);
+    }
+
+    // Even a correct uploaded asset must not excuse the stale page in the
+    // tag's own tree: this is the tag-before-rebuild release failure.
+    const staleTree = runFooterGate(temp, workspace, ".github/workflows/release-assets.yml", footerHtml("9.9.9", S));
+    assert.notEqual(staleTree.status, 0, "the tag tree's older page must fail even when the uploaded asset is current");
+    assert.match(staleTree.log, /tag after the "Rebuild site artifact" commit/);
+  });
+
+  // v1.1.0's shape: S changes src, R rewrites only generated files, and G
+  // adds only release documentation/signatures. The tag on G must accept a
+  // page naming S; equality with the tag commit would wrongly reject it.
+  withFooterRepo(({ temp, workspace }) => {
+    writeFileSync(join(workspace, "src/input.txt"), "S source\n");
+    const S = commitAll(workspace, "S changes src");
+    writeFileSync(join(workspace, "entropylab.html"), footerHtml("9.9.9", S));
+    mkdirSync(join(workspace, "src/js"), { recursive: true });
+    writeFileSync(join(workspace, "src/js/psbt-wasm-b64.js"), "generated module\n");
+    const R = commitAll(workspace, "Rebuild site artifact");
+    writeFileSync(join(workspace, "SHA256SUMS.asc"), "release signatures\n");
+    const G = commitAll(workspace, "Add docs and signatures");
+    git(workspace, "tag", "v9.9.9");
+    assert.notEqual(R, S, "fixture: the generated rebuild is a separate commit");
+    assert.equal(git(workspace, "rev-parse", "v9.9.9^{commit}"), G, "fixture: the tag is on the signing commit");
+
+    for (const workflow of gates) {
+      const accepted = runFooterGate(temp, workspace, workflow, footerHtml("9.9.9", S));
+      assert.equal(accepted.status, 0, `${workflow}: ${accepted.log}`);
+      if (workflow.endsWith("pages-release.yml")) {
+        assert.match(accepted.env, new RegExp(`^FOOTER_COMMIT=${S}$`, "m"), "the site still comes from the signed page's source commit");
+      }
+    }
+
+    // A source commit created after the tag is not its build source, even
+    // though it descends from the tag and is resolvable in the repository.
+    writeFileSync(join(workspace, "src/input.txt"), "source after the tag\n");
+    const after = commitAll(workspace, "source change after the tag");
+    for (const workflow of gates) {
+      const future = runFooterGate(temp, workspace, workflow, footerHtml("9.9.9", after));
+      assert.notEqual(future.status, 0, `${workflow}: a footer naming a commit after the tag must fail`);
+      assert.match(future.log, /title=Footer commit::/);
+    }
+  });
 });
