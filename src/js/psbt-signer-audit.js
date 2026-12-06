@@ -54,6 +54,7 @@ export const SIGNER_AUDIT_CODES = Object.freeze([
   "CHANGE_NOT_FROM_WALLET",
   "CHANGE_TAPROOT_TREE",
   "CHANGE_UNCHECKED_SCRIPT",
+  "CHANGE_SCRIPT_MISSING",
   "NONCE_REUSE",
   "NONCE_CROSS_KEY",
   "ANTIEXFIL_FAILED",
@@ -322,6 +323,10 @@ const changeOutputSharedFacts = (pairs, scriptPubKey) => {
     scriptPubKey,
     redeemScript,
     witnessScript: witnessValue !== null && witnessValue.length <= 10000 * 2 ? lower(witnessValue) : null,
+    // A withheld malformed or over-limit declaration is still declared;
+    // only an absent declaration can produce the script-missing sentinel.
+    redeemScriptDeclared: redeem !== undefined,
+    witnessScriptDeclared: witness.length > 0,
     tapInternalKey: !tapInternal ? null
       : typeof xonly === "string" && /^[0-9a-fA-F]{64}$/.test(xonly) ? lower(xonly) : "",
     hasTapTree: pairs.some((pair) => pair.name === "PSBT_OUT_TAP_TREE"),
@@ -339,6 +344,8 @@ const changeOutputFacts = (derivation, shared) => {
     pubkey: typeof pubkey === "string" && (tap ? /^[0-9a-f]{64}$/ : /^[0-9a-f]{66}$/).test(pubkey) ? pubkey : null,
     redeemScript: shared.redeemScript,
     witnessScript: shared.witnessScript,
+    redeemScriptDeclared: shared.redeemScriptDeclared,
+    witnessScriptDeclared: shared.witnessScriptDeclared,
     tapInternalKey: shared.tapInternalKey,
     leafHashCount: tap ? (Array.isArray(leafHashes) ? leafHashes.length : null) : null,
     hasTapTree: shared.hasTapTree,
@@ -481,6 +488,14 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
               return false;
             }
           };
+          const derivedIsScriptMissing = (value) => {
+            if (!isObject(value) || Array.isArray(value)) return false;
+            try {
+              return value.scriptMissing === true && Object.keys(value).length === 1;
+            } catch {
+              return false;
+            }
+          };
           if (!undecodable && derived.every((value) => derivedIsHex(value) && lower(value) === scriptPubKey)) {
             findings.push(finding("CHANGE_VERIFIED", "info", "output", index, null, { index, scriptPubKey, fingerprint, ...foreignEvidence }));
             verified.add(index);
@@ -498,6 +513,14 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
           } else if (derived.some(derivedIsUncheckedScript)) {
             const record = ownDerivations[derived.findIndex(derivedIsUncheckedScript)];
             findings.push(finding("CHANGE_UNCHECKED_SCRIPT", "critical", "output", index, null, {
+              index,
+              scriptPubKey,
+              fingerprint: lower(record.decoded.fingerprint),
+              path: typeof record.decoded.path === "string" ? record.decoded.path : null,
+            }));
+          } else if (derived.some(derivedIsScriptMissing)) {
+            const record = ownDerivations[derived.findIndex(derivedIsScriptMissing)];
+            findings.push(finding("CHANGE_SCRIPT_MISSING", "critical", "output", index, null, {
               index,
               scriptPubKey,
               fingerprint: lower(record.decoded.fingerprint),
@@ -1242,7 +1265,7 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
 
   let changeOutputs = "not_checked";
   if (has("CHANGE_NOT_FROM_WALLET")) changeOutputs = "not_from_wallet";
-  else if (has("CHANGE_TAPROOT_TREE") || has("CHANGE_UNCHECKED_SCRIPT")) changeOutputs = "others_may_spend";
+  else if (has("CHANGE_TAPROOT_TREE") || has("CHANGE_UNCHECKED_SCRIPT") || has("CHANGE_SCRIPT_MISSING")) changeOutputs = "others_may_spend";
   else if (has("CHANGE_UNUSUAL_PATH")) changeOutputs = "unverified";
   else if (has("CHANGE_UNVERIFIED")) changeOutputs = "unverified";
   else if (has("CHANGE_VERIFIED")) changeOutputs = "verified";

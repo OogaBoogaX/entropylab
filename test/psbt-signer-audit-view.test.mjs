@@ -346,6 +346,7 @@ const findingFor = (code) => {
     CHANGE_NOT_FROM_WALLET: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678" },
     CHANGE_TAPROOT_TREE: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/86'/0'/0'/1/0" },
     CHANGE_UNCHECKED_SCRIPT: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/1/0" },
+    CHANGE_SCRIPT_MISSING: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/1/0" },
     CHANGE_UNUSUAL_PATH: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/2/7" },
     CHANGE_UNVERIFIED: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", reason: "derivation" },
     CHANGE_VERIFIED: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678" },
@@ -394,7 +395,7 @@ const versionBumpDocs = () => {
 // be pinned, and only as a short stable substring); the fail headline's
 // "Do not broadcast" is the one substring kept, in the tier tests below.
 test("every signer-audit code renders a non-empty finding row", () => {
-  assert.equal(SIGNER_AUDIT_CODES.length, 42, "fixture: the engine freezes 42 codes");
+  assert.equal(SIGNER_AUDIT_CODES.length, 43, "fixture: the engine freezes 43 codes");
   for (const code of SIGNER_AUDIT_CODES) {
     const html = psbtSignerAuditHtml(reportFor([findingFor(code)]), null, null, "mainnet");
     const row = html.match(new RegExp(`<li[^>]*data-audit-code="${code}"[^>]*>([\\s\\S]*?)</li>`));
@@ -804,6 +805,10 @@ test("the audit's sentences are translation sources, numbers as placeholders", a
     .match(/case "CHANGE_UNCHECKED_SCRIPT":\s*return \[\s*T\("([^"]+)", n\)/);
   assert.ok(uncheckedText, "the unchecked-script headline is a literal T() call");
   assert.ok(sources.has(uncheckedText[1]), "the unchecked-script headline is a collected translation key");
+  const missingText = viewSource
+    .match(/case "CHANGE_SCRIPT_MISSING":\s*return \[\s*T\("([^"]+)", n\)/);
+  assert.ok(missingText, "the script-missing headline is a literal T() call");
+  assert.ok(sources.has(missingText[1]), "the script-missing headline is a collected translation key");
 });
 
 test("the no-HD-key change note is opt-in, renders once, and never replaces a finding", () => {
@@ -1373,12 +1378,12 @@ test("the app's real wallet derivation matches independent BIP scripts and fails
       unsupportedNode.wipePrivateData();
     }
 
-    assert.equal(
+    assert.deepEqual(
       app.hodlPsbtSignerAuditDerivedScript(root, fixtures.p2wpkh.path, walletOutputFacts(fixtures.p2wpkh, {
         scriptPubKey: "0020" + "ab".repeat(32),
       })),
-      fixtures.p2wpkh.scriptPubKey,
-      "P2WSH is a wallet mismatch, not an unverified output",
+      { scriptMissing: true },
+      "P2WSH without its witness script reports the missing declaration",
     );
     for (const path of ["m/x", "84'/0'"]) {
       assert.equal(app.hodlPsbtSignerAuditPath(path), null, path);
@@ -1476,16 +1481,16 @@ test("the real BIP-84/BIP-86 wallet binds change verification to the record key"
 
     // A foreign script stays critical even when it has another script type
     // or is not a supported single-key output type.
-    for (const scriptPubKey of [
-      "76a914" + "00".repeat(20) + "88ac",
-      "0020" + "ab".repeat(32),
+    for (const [scriptPubKey, code, changeOutputs] of [
+      ["76a914" + "00".repeat(20) + "88ac", "CHANGE_NOT_FROM_WALLET", "not_from_wallet"],
+      ["0020" + "ab".repeat(32), "CHANGE_SCRIPT_MISSING", "others_may_spend"],
     ]) {
       const doc = walletChangeDoc(fixture, scriptPubKey);
       const report = hodlAuditSigner(doc, doc, { wallet });
       assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
-        ["CHANGE_NOT_FROM_WALLET", "critical"],
+        [code, "critical"],
       ], scriptPubKey);
-      assert.equal(report.checks.changeOutputs, "not_from_wallet", scriptPubKey);
+      assert.equal(report.checks.changeOutputs, changeOutputs, scriptPubKey);
       assert.equal(report.verdict, "fail", scriptPubKey);
     }
 
@@ -1716,9 +1721,9 @@ test("the real wallet treats only exact single-key wrapped scripts as unverified
       const doc = walletChangeDoc(fixture, scriptPubKey);
       const report = hodlAuditSigner(doc, doc, { wallet });
       assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
-        ["CHANGE_NOT_FROM_WALLET", "critical"],
+        ["CHANGE_SCRIPT_MISSING", "critical"],
       ], label);
-      assert.equal(report.checks.changeOutputs, "not_from_wallet", label);
+      assert.equal(report.checks.changeOutputs, "others_may_spend", label);
       assert.equal(report.verdict, "fail", label);
     }
   } finally {
@@ -1805,7 +1810,7 @@ test("#1670 a declared script containing the derived key is an unchecked critica
 
     for (const [label, scriptPubKey, scripts] of [
       ["P2WSH of a foreign key script", p2wsh(foreign), { witnessScript: foreign }],
-      ["the same P2WSH without its witness script", p2wsh(oneOfOne), {}],
+      ["P2WSH with a declaration that does not hash to it", p2wsh(oneOfOne), { witnessScript: foreign }],
     ]) {
       const doc = docFor(scriptPubKey, scripts);
       const report = hodlAuditSigner(doc, doc, { wallet });
@@ -1813,6 +1818,26 @@ test("#1670 a declared script containing the derived key is an unchecked critica
         ["CHANGE_NOT_FROM_WALLET", "critical"],
       ], label);
       assert.equal(report.checks.changeOutputs, "not_from_wallet", label);
+      assert.equal(report.verdict, "fail", label);
+    }
+
+    for (const [label, scriptPubKey, scripts] of [
+      ["P2WSH without its witness script", p2wsh(oneOfOne), {}],
+      ["P2SH without its redeem script", p2sh(oneOfTwo), {}],
+      ["P2SH-P2WSH without its witness script", p2sh(nestedProgram), { redeemScript: nestedProgram }],
+    ]) {
+      const doc = docFor(scriptPubKey, scripts);
+      const report = hodlAuditSigner(doc, doc, { wallet });
+      assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
+        ["CHANGE_SCRIPT_MISSING", "critical"],
+      ], label);
+      assert.deepEqual(report.findings[0].evidence, {
+        index: 1,
+        scriptPubKey,
+        fingerprint,
+        path: fixture.path,
+      }, label);
+      assert.equal(report.checks.changeOutputs, "others_may_spend", label);
       assert.equal(report.verdict, "fail", label);
     }
 

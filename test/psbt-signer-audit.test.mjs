@@ -1578,6 +1578,8 @@ test("deriveScript verifies each supported change kind and receives only the out
         pubkey: fixture.kind === "P2TR" ? fixture.tapInternalKey : P1_HEX,
         redeemScript: fixture.redeemScript,
         witnessScript: null,
+        redeemScriptDeclared: fixture.redeemScript !== null,
+        witnessScriptDeclared: false,
         tapInternalKey: fixture.tapInternalKey,
         leafHashCount: fixture.kind === "P2TR" ? 0 : null,
         hasTapTree: false,
@@ -2013,6 +2015,62 @@ test("#1670 the exact unchecked-script sentinel is critical and keeps precedence
     assert.deepEqual(withSecondResult(result).findings.map((f) => [f.code, f.severity]), [
       ["CHANGE_UNCHECKED_SCRIPT", "critical"],
     ], "the unchecked-script sentinel wins over exhaustion and unavailable derivation");
+  }
+});
+
+test("#1670 round 27 the exact script-missing sentinel is critical and keeps precedence", () => {
+  const fixture = walletFactVectorFixtures()[0];
+  const scriptPubKey = "0020" + "ab".repeat(32);
+  const missing = walletFactAudit(fixture, () => ({ scriptMissing: true }), scriptPubKey);
+  assert.deepEqual(missing.findings.map((f) => [f.code, f.severity]), [
+    ["CHANGE_SCRIPT_MISSING", "critical"],
+  ]);
+  assert.deepEqual(missing.findings[0].evidence, {
+    index: 1,
+    scriptPubKey,
+    fingerprint: fixture.fingerprint,
+    path: fixture.path,
+  });
+  assert.equal(missing.checks.changeOutputs, "others_may_spend");
+  assert.equal(missing.verdict, "fail");
+
+  for (const value of [
+    { scriptMissing: false },
+    { scriptMissing: 1 },
+    { scriptMissing: true, extra: true },
+    [{ scriptMissing: true }],
+  ]) {
+    const report = walletFactAudit(fixture, () => value, scriptPubKey);
+    assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [
+      ["CHANGE_UNVERIFIED", "warning"],
+    ]);
+  }
+
+  const doc = walletFactDoc(fixture, scriptPubKey);
+  doc.outputs[1].push(pair("06" + P2_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+    pubkey: P2_HEX,
+    fingerprint: fixture.fingerprint,
+    path: fixture.path,
+  }));
+  const withSecondResult = (result) => auditSigner(doc, doc, { wallet: {
+    fingerprints: [fixture.fingerprint],
+    deriveScript: (fingerprint, path, output) => output.pubkey === P2_HEX
+      ? result
+      : { scriptMissing: true },
+  } });
+  assert.deepEqual(withSecondResult(SCRIPT3).findings.map((f) => [f.code, f.severity]), [
+    ["CHANGE_NOT_FROM_WALLET", "critical"],
+  ], "a different hex script wins over the script-missing sentinel");
+  assert.deepEqual(withSecondResult({ taprootTree: true }).findings.map((f) => [f.code, f.severity]), [
+    ["CHANGE_TAPROOT_TREE", "critical"],
+  ], "the taproot-tree sentinel wins over the script-missing sentinel");
+  assert.deepEqual(withSecondResult({ uncheckedScript: true }).findings.map((f) => [f.code, f.severity]), [
+    ["CHANGE_UNCHECKED_SCRIPT", "critical"],
+  ], "the unchecked-script sentinel wins over the script-missing sentinel");
+  for (const result of [{ exhausted: true }, null]) {
+    assert.deepEqual(withSecondResult(result).findings.map((f) => [f.code, f.severity]), [
+      ["CHANGE_SCRIPT_MISSING", "critical"],
+    ], "the script-missing sentinel wins over exhaustion and unavailable derivation");
   }
 });
 

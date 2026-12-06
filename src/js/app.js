@@ -16715,17 +16715,28 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, lea
       try {
         const witnessScript = typeof output.witnessScript === "string" ? output.witnessScript.toLowerCase() : "";
         const declaredRedeemScript = typeof output.redeemScript === "string" ? output.redeemScript.toLowerCase() : "";
+        // Null also withholds a malformed or over-limit declaration. The
+        // presence flags keep that distinct from an absent declaration.
+        const witnessDeclared = output.witnessScriptDeclared === true ||
+          typeof output.witnessScript === "string";
+        const redeemDeclared = output.redeemScriptDeclared === true ||
+          typeof output.redeemScript === "string";
+        const p2wsh = /^0020[0-9a-f]{64}$/.test(scriptPubKey);
+        if ((p2wsh && !witnessDeclared) || (!p2wsh && !redeemDeclared)) return { scriptMissing: true };
         const validScript = (script) => /^(?:[0-9a-f]{2})+$/.test(script);
         const sha256Hex = (script) => hodlHex.encode(hodlSha256(hodlHex.decode(script))).toLowerCase();
         const hash160Hex = (script) => hodlHex.encode(hodlHash160(hodlHex.decode(script))).toLowerCase();
         let evaluatedScript = null;
+        let scriptMissing = false;
         const memoKey = declaredCache
-          ? JSON.stringify([scriptPubKey, witnessScript, declaredRedeemScript])
+          ? JSON.stringify([scriptPubKey, witnessScript, declaredRedeemScript, witnessDeclared, redeemDeclared])
           : null;
         if (declaredCache?.has(memoKey)) {
-          evaluatedScript = declaredCache.get(memoKey);
+          const cached = declaredCache.get(memoKey);
+          evaluatedScript = cached?.evaluatedScript ?? null;
+          scriptMissing = cached?.scriptMissing === true;
         } else {
-          if (/^0020[0-9a-f]{64}$/.test(scriptPubKey) && validScript(witnessScript) &&
+          if (p2wsh && validScript(witnessScript) &&
             sha256Hex(witnessScript) === scriptPubKey.slice(4)) {
             evaluatedScript = witnessScript;
           } else if (/^a914[0-9a-f]{40}87$/.test(scriptPubKey) && validScript(declaredRedeemScript) &&
@@ -16733,17 +16744,21 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, lea
             if (/^0020[0-9a-f]{64}$/.test(declaredRedeemScript)) {
               if (validScript(witnessScript) && sha256Hex(witnessScript) === declaredRedeemScript.slice(4)) {
                 evaluatedScript = witnessScript;
+              } else if (!witnessDeclared) {
+                scriptMissing = true;
               }
             } else {
               evaluatedScript = declaredRedeemScript;
             }
           }
-          // Cache a negative verification too; key containment stays per leaf.
-          declaredCache?.set(memoKey, evaluatedScript);
+          // Cache a negative verification and a missing nested declaration
+          // too; key containment stays per leaf.
+          declaredCache?.set(memoKey, { evaluatedScript, scriptMissing });
         }
         if (evaluatedScript !== null && evaluatedScript.includes("21" + leaf.compressedKey)) {
           return { uncheckedScript: true };
         }
+        if (scriptMissing) return { scriptMissing: true };
       } catch {
         // An unreadable declaration cannot downgrade the script mismatch below.
       }
