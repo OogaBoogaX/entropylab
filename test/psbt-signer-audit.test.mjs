@@ -1395,7 +1395,7 @@ test("#1501 receive and change branches with a matching input prefix remain unve
     assert.equal(report.verdict, "pass", path);
     assert.equal(report.checks.changeOutputs, "unverified", path);
     assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [["CHANGE_UNVERIFIED", "warning"]], path);
-    assert.deepEqual(report.findings[0].evidence, { index: 1, scriptPubKey: SCRIPT2, fingerprint: "12345678" }, path);
+    assert.deepEqual(report.findings[0].evidence, { index: 1, scriptPubKey: SCRIPT2, fingerprint: "12345678", reason: "fingerprint-only" }, path);
   }
 });
 
@@ -1743,6 +1743,7 @@ test("only the exact exhausted deriveScript sentinel is critical", () => {
     index: 1,
     scriptPubKey: fixture.scriptPubKey,
     fingerprint: fixture.fingerprint,
+    reason: "exhausted",
     exhausted: true,
   });
   assert.equal(exhausted.checks.changeOutputs, "unverified");
@@ -1887,6 +1888,7 @@ test("an undecodable output derivation blocks verification without hiding a mism
     index: 1,
     scriptPubKey: fixture.scriptPubKey,
     fingerprint: fixture.fingerprint,
+    reason: "undecodable",
     undecodable: true,
   };
 
@@ -1910,4 +1912,123 @@ test("an undecodable output derivation blocks verification without hiding a mism
   } });
   assert.deepEqual(mismatch.findings.map((f) => [f.code, f.severity]), [["CHANGE_NOT_FROM_WALLET", "critical"]]);
   assert.equal(mismatch.verdict, "fail");
+});
+
+test("a second tap internal key pair makes key-path change unverified", () => {
+  const fixture = walletFactVectorFixtures().find((item) => item.kind === "P2TR");
+  const doc = walletFactDoc(fixture);
+  // The valid pair comes first: reading only it would wrongly verify.
+  doc.outputs[1].push({
+    key: "05",
+    value: "00",
+    name: "PSBT_OUT_TAP_INTERNAL_KEY",
+    decodeError: "truncated internal key",
+  });
+  const report = auditSigner(doc, doc, { wallet: {
+    fingerprints: [fixture.fingerprint],
+    deriveScript: (fingerprint, path, output) => output.tapInternalKey === fixture.tapInternalKey
+      ? fixture.scriptPubKey
+      : null,
+  } });
+  assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [["CHANGE_UNVERIFIED", "warning"]]);
+  assert.equal(report.checks.changeOutputs, "unverified");
+  assert.equal(report.verdict, "pass");
+});
+
+test("an output with only an undecodable derivation is unverified beside verified change", () => {
+  const doc = changeDoc();
+  doc.outputs[1] = [{
+    key: "06" + P2_HEX,
+    value: "00",
+    name: "PSBT_OUT_BIP32_DERIVATION",
+    decodeError: "truncated derivation",
+  }];
+  const report = auditSigner(doc, doc, { wallet: {
+    fingerprints: ["12345678"],
+    scriptPubKeys: [SCRIPT1],
+  } });
+  assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [
+    ["CHANGE_VERIFIED", "info"],
+    ["CHANGE_UNVERIFIED", "warning"],
+  ]);
+  assert.deepEqual(report.findings[1].evidence, {
+    index: 1,
+    scriptPubKey: SCRIPT2,
+    fingerprint: null,
+    reason: "undecodable",
+    undecodable: true,
+  });
+  assert.equal(report.checks.changeOutputs, "unverified");
+  assert.equal(report.verdict, "pass");
+});
+
+test("#1670 every unverified change reason is explicit, with exhaustion first", () => {
+  const withUndecodableRecord = () => {
+    const doc = changeDoc();
+    doc.outputs[1].push({
+      key: "06" + P2_HEX,
+      value: "00",
+      name: "PSBT_OUT_BIP32_DERIVATION",
+      decodeError: "truncated derivation",
+    });
+    return doc;
+  };
+  const unverified = (doc, wallet) => {
+    const report = auditSigner(doc, doc, { wallet });
+    const findings = report.findings.filter((f) => f.code === "CHANGE_UNVERIFIED");
+    assert.equal(findings.length, 1);
+    return findings[0];
+  };
+  const fingerprints = ["12345678"];
+
+  const fingerprintOnly = unverified(changeDoc(), { fingerprints });
+  assert.equal(fingerprintOnly.evidence.reason, "fingerprint-only");
+  assert.equal(fingerprintOnly.severity, "warning");
+
+  let calls = 0;
+  const derivation = unverified(changeDoc(), { fingerprints, deriveScript: () => { calls += 1; return null; } });
+  assert.equal(calls, 1, "the wallet derivation was attempted");
+  assert.equal(derivation.evidence.reason, "derivation");
+  assert.equal(derivation.severity, "warning");
+
+  for (const wallet of [
+    { fingerprints, deriveScript: () => null },
+    { fingerprints },
+    { fingerprints, scriptPubKeys: [SCRIPT2] },
+  ]) {
+    const finding = unverified(withUndecodableRecord(), wallet);
+    assert.equal(finding.evidence.reason, "undecodable");
+    assert.equal(finding.evidence.undecodable, true);
+    assert.equal(finding.severity, "warning");
+  }
+
+  const exhausted = unverified(changeDoc(), { fingerprints, deriveScript: () => ({ exhausted: true }) });
+  assert.equal(exhausted.evidence.reason, "exhausted");
+  assert.equal(exhausted.evidence.exhausted, true);
+  assert.equal(exhausted.severity, "critical");
+
+  const both = unverified(withUndecodableRecord(), { fingerprints, deriveScript: () => ({ exhausted: true }) });
+  assert.equal(both.evidence.reason, "exhausted", "exhaustion takes precedence over an undecodable sibling");
+  assert.equal(both.evidence.exhausted, true);
+  assert.equal(both.evidence.undecodable, true);
+  assert.equal(both.severity, "critical");
+});
+
+test("#1670 an output with no readable derivation keeps the undecodable reason", () => {
+  for (const scriptPubKeys of [[SCRIPT2], [SCRIPT1]]) {
+    const doc = changeDoc();
+    doc.outputs[1] = [{
+      key: "06" + P2_HEX,
+      value: "00",
+      name: "PSBT_OUT_BIP32_DERIVATION",
+      decodeError: "truncated derivation",
+    }];
+    const report = auditSigner(doc, doc, { wallet: { fingerprints: ["12345678"], scriptPubKeys } });
+    const finding = report.findings.find((f) => f.code === "CHANGE_UNVERIFIED");
+    assert.ok(finding);
+    assert.equal(finding.evidence.reason, "undecodable");
+    assert.equal(finding.evidence.undecodable, true);
+    assert.equal(finding.evidence.fingerprint, null);
+    assert.equal(finding.severity, "warning");
+  }
 });

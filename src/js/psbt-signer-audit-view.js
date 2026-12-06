@@ -320,8 +320,16 @@ const findingText = (f, network) => {
         T(none ? "An output claims to be your change but uses an unusual derivation path and could not be verified." : "Output {n} claims to be your change but uses an unusual derivation path and could not be verified.", n),
         T("Path: {path}. Wallets usually only watch the receive and change branches of one account, so coins sent here may not show up in your wallet. Do not sign unless you chose this path yourself.", { path: hodlNeutralizeControls(String(ev.path ?? T("unknown"))) }),
       ];
-    case "CHANGE_UNVERIFIED":
-      return [T(none ? "An output looks like change but could not be verified." : "Output {n} looks like change but could not be verified.", n), T("The fingerprint matches the loaded key, but no wallet script set was available to compare.")];
+    case "CHANGE_UNVERIFIED": {
+      const detail = ev.reason === "derivation"
+        ? T("The derivation record names the loaded fingerprint, but the loaded key could not confirm this output.")
+        : ev.reason === "undecodable"
+          ? T("A derivation record on this output could not be read.")
+          : ev.reason === "exhausted"
+            ? T("The audit reached its work limit before this output could be checked.")
+            : T("No key was loaded for this fingerprint, so this output could not be confirmed.");
+      return [T(none ? "An output looks like change but could not be verified." : "Output {n} looks like change but could not be verified.", n), detail];
+    }
     case "CHANGE_VERIFIED":
       return [T(none ? "An output is change back to your wallet." : "Output {n} is change back to your wallet.", n), changeTargetDetail(ev, network)];
     case "NONCE_REUSE":
@@ -450,7 +458,7 @@ export const psbtSignerAuditHtml = (report, beforeDoc, afterDoc, network, { copy
   // Group 3 is "Your change". The preview-only caller opts in when it has
   // no HD key; the default, used by release builds, renders no such note.
   const noChangeNote = changeNote === true && buckets[3].length === 0
-    ? `<p class="muted" data-audit-change-note>${T("Change outputs were not checked. Load a key in the Key Station to check them.")}</p>`
+    ? `<p class="muted" data-audit-change-note>${T("Change outputs were not checked. Only a seed or master private key in the Key Station can check them.")}</p>`
     : "";
   const groups = buckets.map((items, groupIndex) => {
     if (!items.length) {

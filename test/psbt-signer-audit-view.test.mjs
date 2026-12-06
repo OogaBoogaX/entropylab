@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
 import { p2pkhScript, p2shScript, p2trKeyScript, p2wpkhScript } from "../src/js/addresses.js";
 import { hex } from "../src/js/coders.js";
-import { hash160 } from "../src/js/hashes.js";
+import { hash160, sha256 } from "../src/js/hashes.js";
 import { HDKey } from "../src/js/hdkey.js";
 import { auditSigner as hodlAuditSigner, SIGNER_AUDIT_CODES } from "../src/js/psbt-signer-audit.js";
 import { secp256k1Ready } from "../src/js/secp256k1.js";
@@ -228,6 +228,7 @@ const loadWalletFactSlice = (sources = [], stubOverrides = {}) => loadAppFunctio
     },
     hodlHash160: hash160,
     hodlHex: hex,
+    hodlSha256: sha256,
     p2pkhScript,
     p2shScript,
     p2trKeyScript,
@@ -345,7 +346,7 @@ const findingFor = (code) => {
     CHANGE_NOT_FROM_WALLET: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678" },
     CHANGE_TAPROOT_TREE: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/86'/0'/0'/1/0" },
     CHANGE_UNUSUAL_PATH: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/2/7" },
-    CHANGE_UNVERIFIED: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678" },
+    CHANGE_UNVERIFIED: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", reason: "derivation" },
     CHANGE_VERIFIED: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678" },
     NONCE_REUSE: {},
     NONCE_CROSS_KEY: {},
@@ -441,12 +442,39 @@ test("the three verdict tiers render their tier hook", () => {
 test("a critical CHANGE_UNVERIFIED finding renders the fail tier", () => {
   const finding = findingFor("CHANGE_UNVERIFIED");
   finding.severity = "critical";
+  finding.evidence.reason = "exhausted";
   finding.evidence.exhausted = true;
   const html = psbtSignerAuditHtml(reportFor([finding]), null, null, "mainnet");
   assert.ok(html.includes('data-audit-tier="fail"'));
   assert.ok(html.includes('data-audit-verdict="fail"'));
   assert.ok(html.includes('data-audit-code="CHANGE_UNVERIFIED"'));
   assert.ok(!html.includes('data-audit-tier="pass-warnings"'));
+});
+
+test("#1670 each unverified-change reason renders its own literal translation source", async () => {
+  const detailFor = (reason) => {
+    const finding = findingFor("CHANGE_UNVERIFIED");
+    if (reason === undefined) delete finding.evidence.reason;
+    else finding.evidence.reason = reason;
+    const html = psbtSignerAuditHtml(reportFor([finding]), null, null, "mainnet");
+    const row = html.match(/<li[^>]*data-audit-code="CHANGE_UNVERIFIED"[^>]*>([\s\S]*?)<\/li>/);
+    assert.ok(row, "the finding row renders");
+    const parts = row[1].split("<br>");
+    assert.equal(parts.length, 2, "the finding has one detail line");
+    const detail = parts[1].replace(/<[^>]*>/g, "").trim();
+    assert.ok(detail.length > 0, "the detail line is not empty");
+    return detail;
+  };
+  const reasons = ["derivation", "undecodable", "exhausted", "fingerprint-only"];
+  const details = reasons.map(detailFor);
+  assert.equal(new Set(details).size, reasons.length, "each reason has a distinct detail");
+  assert.equal(detailFor(undefined), details[3], "a missing reason uses the fingerprint-only detail");
+  assert.equal(detailFor("a-reason-this-view-predates"), details[3], "an unknown reason uses the fingerprint-only detail");
+
+  const { collectSources } = await import("../scripts/i18n-sources.mjs");
+  const { fileURLToPath } = await import("node:url");
+  const sources = await collectSources(fileURLToPath(new URL("..", import.meta.url)));
+  for (const detail of details) assert.ok(sources.has(detail), "every detail is a collected translation source");
 });
 
 test("a pass verdict with an unverified or invalid signature check renders the fail tier", () => {
@@ -761,10 +789,13 @@ test("the audit's sentences are translation sources, numbers as placeholders", a
     "The verification budget ran out before this signature could be checked.",
     "unknown pair (type 0x{type})",
     "The payload inspected above is a raw transaction, not a PSBT — the signer audit compares two PSBTs.",
-    "Change outputs were not checked. Load a key in the Key Station to check them.",
     "Upload sent .psbt",
   ]) assert.ok(sources.has(source), `not a source: ${source}`);
-  const treeText = readFileSync(new URL("../src/js/psbt-signer-audit-view.js", import.meta.url), "utf8")
+  const viewSource = readFileSync(new URL("../src/js/psbt-signer-audit-view.js", import.meta.url), "utf8");
+  const changeNoteText = viewSource.match(/data-audit-change-note>\$\{T\("([^"]+)"\)\}/);
+  assert.ok(changeNoteText, "the no-key change note is a literal T() call");
+  assert.ok(sources.has(changeNoteText[1]), "the no-key change note is a collected translation key");
+  const treeText = viewSource
     .match(/case "CHANGE_TAPROOT_TREE":\s*return \[\s*T\("([^"]+)", n\)/);
   assert.ok(treeText, "the taproot-tree headline is a literal T() call");
   assert.ok(sources.has(treeText[1]), "the taproot-tree headline is a collected translation key");
@@ -776,7 +807,9 @@ test("the no-HD-key change note is opt-in, renders once, and never replaces a fi
 
   const html = psbtSignerAuditHtml(reportFor([]), null, null, "mainnet", { changeNote: true });
   assert.equal((html.match(/data-audit-change-note/g) ?? []).length, 1);
-  assert.ok(html.includes("Change outputs were not checked. Load a key in the Key Station to check them."));
+  const noteElement = html.match(/<p[^>]*data-audit-change-note[^>]*>([\s\S]*?)<\/p>/);
+  assert.ok(noteElement, "the note element is present when changeNote is true");
+  assert.ok(noteElement[1].replace(/<[^>]*>/g, "").trim().length > 0, "the note has non-empty text");
   const note = html.indexOf("data-audit-change-note");
   assert.ok(note > html.indexOf("data-audit-checks"), "the note follows the checks");
   assert.ok(note < html.indexOf("data-audit-limitation"), "the note is in the change area, before the closing limitation");
@@ -1607,6 +1640,88 @@ test("the real BIP-84/BIP-86 wallet binds change verification to the record key"
   }
 });
 
+test("the real wallet treats only exact single-key wrapped scripts as unverified", async () => {
+  await secp256k1Ready;
+  const root = walletPublishedVectorRoot();
+  let wallet;
+  try {
+    const fingerprint = root.fingerprint.toString(16).padStart(8, "0");
+    const app = await loadWalletFactSlice([{ node: root }]);
+    wallet = app.hodlPsbtSignerAuditWallet([]);
+    assert.ok(wallet);
+    const fixture = walletPublishedFixture(
+      root,
+      "m/84'/0'/0'/1/0",
+      "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el",
+    );
+
+    // Build every expectation independently with Node's hashes: both exact
+    // single-key script bodies, bare and in each specified wrapping.
+    const publicKey = Buffer.from(fixture.publicKey, "hex");
+    const keyHash = walletNodeHash160(publicKey);
+    const witnessScripts = [
+      ["<pk> OP_CHECKSIG", Buffer.concat([Buffer.from([0x21]), publicKey, Buffer.from([0xac])])],
+      ["P2PKH", Buffer.concat([Buffer.from([0x76, 0xa9, 0x14]), keyHash, Buffer.from([0x88, 0xac])])],
+    ];
+    const ownScripts = [];
+    for (const [name, witnessScript] of witnessScripts) {
+      const witnessProgram = Buffer.concat([
+        Buffer.from([0x00, 0x20]),
+        createHash("sha256").update(witnessScript).digest(),
+      ]);
+      ownScripts.push(
+        [`P2WSH ${name}`, witnessProgram.toString("hex")],
+        [`P2SH ${name}`, "a914" + walletNodeHash160(witnessScript).toString("hex") + "87"],
+        [`P2SH-P2WSH ${name}`, "a914" + walletNodeHash160(witnessProgram).toString("hex") + "87"],
+        [`bare ${name}`, witnessScript.toString("hex")],
+      );
+    }
+    assert.equal(ownScripts.length, 8, "fixture: both scripts in all four forms");
+    for (const [label, scriptPubKey] of ownScripts) {
+      assert.notEqual(scriptPubKey, fixture.scriptPubKey, `fixture: ${label} differs from P2WPKH`);
+      const doc = walletChangeDoc(fixture, scriptPubKey);
+      const report = hodlAuditSigner(doc, doc, { wallet });
+      assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
+        ["CHANGE_UNVERIFIED", "warning"],
+      ], label);
+      assert.equal(report.checks.changeOutputs, "unverified", label);
+      assert.equal(report.verdict, "pass", label);
+    }
+
+    const p2wshScript = (witnessScript) =>
+      "0020" + createHash("sha256").update(witnessScript).digest("hex");
+    // OP_IF OP_1 OP_ENDIF: sharing the exact single-key prefix is not enough.
+    const conditional = Buffer.concat([
+      witnessScripts[0][1],
+      Buffer.from([0x63, 0x51, 0x68]),
+    ]);
+    assert.notEqual(P1, fixture.publicKey, "fixture: the second multisig key is foreign");
+    const multisig = Buffer.concat([
+      Buffer.from([0x51, 0x21]),
+      publicKey,
+      Buffer.from([0x21]),
+      Buffer.from(P1, "hex"),
+      Buffer.from([0x52, 0xae]),
+    ]);
+    for (const [label, scriptPubKey] of [
+      ["P2WSH of a conditional single-key script", p2wshScript(conditional)],
+      ["P2WSH of a 1-of-2 multisig with a foreign key", p2wshScript(multisig)],
+      ["an unrelated P2WSH", "0020" + "ab".repeat(32)],
+    ]) {
+      const doc = walletChangeDoc(fixture, scriptPubKey);
+      const report = hodlAuditSigner(doc, doc, { wallet });
+      assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
+        ["CHANGE_NOT_FROM_WALLET", "critical"],
+      ], label);
+      assert.equal(report.checks.changeOutputs, "not_from_wallet", label);
+      assert.equal(report.verdict, "fail", label);
+    }
+  } finally {
+    wallet?.dispose();
+    root.wipePrivateData();
+  }
+});
+
 test("a forged change script stays critical when its record key is forged too", async () => {
   await secp256k1Ready;
   const root = walletVectorRoot();
@@ -1876,6 +1991,7 @@ test("the real wallet cache enforces the 2000-unit budget across 4093 outputs", 
       index: 4093,
       scriptPubKey: forged.scriptPubKey,
       fingerprint: WALLET_VECTOR_FINGERPRINT,
+      reason: "exhausted",
       exhausted: true,
     });
 

@@ -290,7 +290,10 @@ const unusualChangePath = (pair, inputPrefixes) => {
 const changeOutputSharedFacts = (pairs, scriptPubKey) => {
   const redeem = pairs.find((pair) => pair.name === "PSBT_OUT_REDEEM_SCRIPT" && !pair.decodeError);
   const tapInternal = pairs.find((pair) => pair.name === "PSBT_OUT_TAP_INTERNAL_KEY");
-  const xonly = tapInternal && !tapInternal.decodeError
+  const tapInternalCount = tapInternal
+    ? pairs.filter((pair) => pair.name === "PSBT_OUT_TAP_INTERNAL_KEY").length
+    : 0;
+  const xonly = tapInternal && tapInternalCount === 1 && !tapInternal.decodeError
     ? tapInternal.decoded?.xonly ?? tapInternal.value
     : null;
   return {
@@ -357,7 +360,7 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
           verified.add(index);
         } else if (scriptMatches) {
           findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, {
-            index, scriptPubKey, fingerprint, ...undecodableEvidence,
+            index, scriptPubKey, fingerprint, reason: "undecodable", ...undecodableEvidence,
           }));
         } else {
           findings.push(finding("CHANGE_NOT_FROM_WALLET", "critical", "output", index, null, { index, scriptPubKey, fingerprint }));
@@ -432,15 +435,17 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
               path: typeof record.decoded.path === "string" ? record.decoded.path : null,
             }));
           } else if (derived.some(derivedIsExhausted)) {
-            findings.push(finding("CHANGE_UNVERIFIED", "critical", "output", index, null, { index, scriptPubKey, fingerprint, exhausted: true }));
+            findings.push(finding("CHANGE_UNVERIFIED", "critical", "output", index, null, {
+              index, scriptPubKey, fingerprint, reason: "exhausted", exhausted: true, ...undecodableEvidence,
+            }));
           } else {
             findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, {
-              index, scriptPubKey, fingerprint, ...undecodableEvidence,
+              index, scriptPubKey, fingerprint, reason: undecodable ? "undecodable" : "derivation", ...undecodableEvidence,
             }));
           }
         } else {
           findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, {
-            index, scriptPubKey, fingerprint, ...undecodableEvidence,
+            index, scriptPubKey, fingerprint, reason: undecodable ? "undecodable" : "fingerprint-only", ...undecodableEvidence,
           }));
         }
       }
@@ -449,7 +454,7 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
       // decoded; a foreign fingerprint still belongs in the evidence (SA-2).
       if (undecodable) {
         findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, {
-          index, scriptPubKey, fingerprint: null, ...undecodableEvidence,
+          index, scriptPubKey, fingerprint: null, reason: "undecodable", ...undecodableEvidence,
         }));
       } else {
         findings.push(finding("CHANGE_VERIFIED", "info", "output", index, null, {
@@ -460,6 +465,13 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
         }));
         verified.add(index);
       }
+    } else if (derivationPairs.length > 0 && derivations.length === 0
+      && (fingerprints.length > 0 || scripts.length > 0)) {
+      // No decoded record means this output was never checked; another
+      // output's verification cannot stand in for it.
+      findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, {
+        index, scriptPubKey, fingerprint: null, reason: "undecodable", undecodable: true,
+      }));
     }
   }
   return { findings, verified, derivedVerified };

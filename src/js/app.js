@@ -16665,8 +16665,26 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, lea
         p2sh: hodlHex.encode(p2shScript(hodlHex.decode(redeemScript))).toLowerCase(),
         p2tr: hodlHex.encode(p2trKeyScript(publicKey.slice(1))).toLowerCase(),
       };
+      // Only these exact single-key templates and wrappings are spendable by
+      // the leaf alone; a script that merely contains the key stays foreign.
+      const singleKeyScripts = [
+        "21" + hodlHex.encode(publicKey) + "ac",
+        "76a914" + hodlHex.encode(hodlHash160(publicKey)) + "88ac",
+      ];
+      const otherScripts = [];
+      for (const script of singleKeyScripts) {
+        const bytes = hodlHex.decode(script);
+        const witnessProgram = "0020" + hodlHex.encode(hodlSha256(bytes));
+        otherScripts.push(
+          script,
+          witnessProgram,
+          "a914" + hodlHex.encode(hodlHash160(bytes)) + "87",
+          "a914" + hodlHex.encode(hodlHash160(hodlHex.decode(witnessProgram))) + "87",
+        );
+      }
       leaf = {
         candidates,
+        otherScripts: otherScripts.map((script) => script.toLowerCase()),
         redeemScript,
         internalKey,
         leafPubkey: expectedKind === "p2tr" ? internalKey : hodlHex.encode(publicKey).toLowerCase(),
@@ -16684,7 +16702,8 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, lea
         return { taprootTree: true };
       }
       if (scriptPubKey === candidates.p2pkh || scriptPubKey === candidates.p2wpkh ||
-        scriptPubKey === candidates.p2sh || scriptPubKey === candidates.p2tr) return null;
+        scriptPubKey === candidates.p2sh || scriptPubKey === candidates.p2tr ||
+        leaf.otherScripts.includes(scriptPubKey)) return null;
 
       return derivedScript;
     }
