@@ -1803,11 +1803,19 @@ test("#1670 round 28 declared change scripts expose foreign keys or stay uncheck
     );
     const singleKey = Buffer.concat([Buffer.from([0x21]), publicKey, Buffer.from([0xac])]);
     const csvP2pkh = Buffer.concat([
-      Buffer.from([0x01, 0x01, 0xb2]),
+      Buffer.from([0x01, 0x01, 0xb2, 0x75]),
       Buffer.from([0x76, 0xa9, 0x14]),
       walletNodeHash160(publicKey),
       Buffer.from([0x88, 0xac]),
     ]);
+    // OP_CHECKSEQUENCEVERIFY leaves its operand on the stack. OP_DROP must
+    // remove it before OP_DUP, or OP_HASH160 hashes that operand instead of
+    // the witness public key and the derived key cannot spend the script.
+    assert.equal(
+      csvP2pkh.toString("hex"),
+      "0101b27576a914" + walletNodeHash160(publicKey).toString("hex") + "88ac",
+      "fixture: the CSV operand is dropped before the P2PKH check",
+    );
     const p2wsh = (script) => "0020" + createHash("sha256").update(script).digest("hex");
     const p2sh = (script) => "a914" + walletNodeHash160(script).toString("hex") + "87";
     const docFor = (scriptPubKey, { witnessScript = null, redeemScript = null } = {}) => {
