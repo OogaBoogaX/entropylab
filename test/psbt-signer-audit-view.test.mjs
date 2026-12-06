@@ -346,6 +346,7 @@ const findingFor = (code) => {
     CHANGE_NOT_FROM_WALLET: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678" },
     CHANGE_TAPROOT_TREE: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/86'/0'/0'/1/0" },
     CHANGE_UNCHECKED_SCRIPT: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/1/0" },
+    CHANGE_SCRIPT_UNMATCHED: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/1/0" },
     CHANGE_SCRIPT_MISSING: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/1/0" },
     CHANGE_UNUSUAL_PATH: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/2/7" },
     CHANGE_UNVERIFIED: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", reason: "derivation" },
@@ -395,7 +396,7 @@ const versionBumpDocs = () => {
 // be pinned, and only as a short stable substring); the fail headline's
 // "Do not broadcast" is the one substring kept, in the tier tests below.
 test("every signer-audit code renders a non-empty finding row", () => {
-  assert.equal(SIGNER_AUDIT_CODES.length, 43, "fixture: the engine freezes 43 codes");
+  assert.equal(SIGNER_AUDIT_CODES.length, 44, "fixture: the engine freezes 44 codes");
   for (const code of SIGNER_AUDIT_CODES) {
     const html = psbtSignerAuditHtml(reportFor([findingFor(code)]), null, null, "mainnet");
     const row = html.match(new RegExp(`<li[^>]*data-audit-code="${code}"[^>]*>([\\s\\S]*?)</li>`));
@@ -809,6 +810,10 @@ test("the audit's sentences are translation sources, numbers as placeholders", a
     .match(/case "CHANGE_SCRIPT_MISSING":\s*return \[\s*T\("([^"]+)", n\)/);
   assert.ok(missingText, "the script-missing headline is a literal T() call");
   assert.ok(sources.has(missingText[1]), "the script-missing headline is a collected translation key");
+  const unmatchedText = viewSource
+    .match(/case "CHANGE_SCRIPT_UNMATCHED":\s*return \[\s*T\("([^"]+)", n\)/);
+  assert.ok(unmatchedText, "the script-unmatched headline is a literal T() call");
+  assert.ok(sources.has(unmatchedText[1]), "the script-unmatched headline is a collected translation key");
 });
 
 test("the no-HD-key change note is opt-in, renders once, and never replaces a finding", () => {
@@ -1483,6 +1488,7 @@ test("the real BIP-84/BIP-86 wallet binds change verification to the record key"
     // or is not a supported single-key output type.
     for (const [scriptPubKey, code, changeOutputs] of [
       ["76a914" + "00".repeat(20) + "88ac", "CHANGE_NOT_FROM_WALLET", "not_from_wallet"],
+      ["0014" + "00".repeat(20), "CHANGE_NOT_FROM_WALLET", "not_from_wallet"],
       ["0020" + "ab".repeat(32), "CHANGE_SCRIPT_MISSING", "others_may_spend"],
     ]) {
       const doc = walletChangeDoc(fixture, scriptPubKey);
@@ -1593,8 +1599,8 @@ test("the real BIP-84/BIP-86 wallet binds change verification to the record key"
     tapLeavesForeignDoc.tx.outputs[1].scriptPubKey = "5120" + "00".repeat(32);
     const tapLeavesForeign = hodlAuditSigner(tapLeavesForeignDoc, tapLeavesForeignDoc, { wallet });
     assert.deepEqual(tapLeavesForeign.findings.map((finding) => [finding.code, finding.severity]), [
-      ["CHANGE_NOT_FROM_WALLET", "critical"],
-    ], "a leaf-hash list does not downgrade a script mismatch");
+      ["CHANGE_UNCHECKED_SCRIPT", "critical"],
+    ], "a leaf-hash list leaves a foreign key-path output unchecked");
 
     const tapTreeDoc = structuredClone(tapDoc);
     tapTreeDoc.outputs[1].push({
@@ -1631,7 +1637,7 @@ test("the real BIP-84/BIP-86 wallet binds change verification to the record key"
     const treeRow = treeHtml.match(/<li[^>]*data-audit-code="CHANGE_TAPROOT_TREE"[^>]*>([\s\S]*?)<\/li>/);
     assert.ok(treeRow && treeRow[1].replace(/<[^>]*>/g, "").trim().length > 0, "the tree finding shows its text");
 
-    // A foreign internal key must not downgrade a forged P2TR script either.
+    // A tree or an unproven internal key leaves a forged P2TR script unchecked.
     const foreignInternalKey = P1.slice(2);
     assert.notEqual(foreignInternalKey, tapFixture.tapInternalKey, "fixture: the foreign internal key differs");
     const forgedTapDoc = structuredClone(tapTreeDoc);
@@ -1640,10 +1646,42 @@ test("the real BIP-84/BIP-86 wallet binds change verification to the record key"
     forgedTapDoc.outputs[1][1].decoded.xonly = foreignInternalKey;
     const forgedTap = hodlAuditSigner(forgedTapDoc, forgedTapDoc, { wallet });
     assert.deepEqual(forgedTap.findings.map((finding) => [finding.code, finding.severity]), [
-      ["CHANGE_NOT_FROM_WALLET", "critical"],
+      ["CHANGE_UNCHECKED_SCRIPT", "critical"],
     ]);
-    assert.equal(forgedTap.checks.changeOutputs, "not_from_wallet");
+    assert.equal(forgedTap.checks.changeOutputs, "others_may_spend");
     assert.equal(forgedTap.verdict, "fail");
+
+    // Private key 1 is the published secp256k1 generator P1. Compute its
+    // BIP-86 output independently with Node's EC and SHA-256 implementations.
+    const foreignTap = walletNodeBip86({
+      publicKey: Uint8Array.from(Buffer.from(P1, "hex")),
+      privateKey: Uint8Array.from(Buffer.from("00".repeat(31) + "01", "hex")),
+    });
+    assert.equal(foreignTap.tapInternalKey, foreignInternalKey, "fixture: the declared key is P1");
+    assert.notEqual(foreignTap.scriptPubKey, tapFixture.scriptPubKey, "fixture: the foreign output key differs");
+    const foreignKeyPathDoc = structuredClone(tapWithoutInternalDoc);
+    foreignKeyPathDoc.tx.outputs[1].scriptPubKey = foreignTap.scriptPubKey;
+    foreignKeyPathDoc.outputs[1].push({
+      key: "05",
+      value: foreignTap.tapInternalKey,
+      name: "PSBT_OUT_TAP_INTERNAL_KEY",
+      decoded: { xonly: foreignTap.tapInternalKey },
+    });
+    const foreignKeyPath = hodlAuditSigner(foreignKeyPathDoc, foreignKeyPathDoc, { wallet });
+    assert.deepEqual(foreignKeyPath.findings.map((finding) => [finding.code, finding.severity]), [
+      ["CHANGE_NOT_FROM_WALLET", "critical"],
+    ], "a declared foreign BIP-86 key-path output with no tree exposes a different key");
+    assert.equal(foreignKeyPath.checks.changeOutputs, "not_from_wallet");
+    assert.equal(foreignKeyPath.verdict, "fail");
+
+    const undeclaredTapDoc = structuredClone(tapWithoutInternalDoc);
+    undeclaredTapDoc.tx.outputs[1].scriptPubKey = foreignTap.scriptPubKey;
+    const undeclaredTap = hodlAuditSigner(undeclaredTapDoc, undeclaredTapDoc, { wallet });
+    assert.deepEqual(undeclaredTap.findings.map((finding) => [finding.code, finding.severity]), [
+      ["CHANGE_UNCHECKED_SCRIPT", "critical"],
+    ], "a foreign P2TR output without a declared internal key stays unchecked");
+    assert.equal(undeclaredTap.checks.changeOutputs, "others_may_spend");
+    assert.equal(undeclaredTap.verdict, "fail");
   } finally {
     wallet?.dispose();
     root.wipePrivateData();
@@ -1732,7 +1770,7 @@ test("the real wallet treats only exact single-key wrapped scripts as unverified
   }
 });
 
-test("#1670 a declared script containing the derived key is an unchecked critical change", async () => {
+test("#1670 round 28 declared change scripts expose foreign keys or stay unchecked", async () => {
   await secp256k1Ready;
   const root = walletPublishedVectorRoot();
   let wallet;
@@ -1758,7 +1796,18 @@ test("#1670 a declared script containing the derived key is an unchecked critica
     const oneOfOne = multisig([publicKey]);
     const oneOfTwo = multisig([publicKey, Buffer.from(P1, "hex")]);
     const foreign = multisig([Buffer.from(P1, "hex")]);
+    const foreignSingleKey = Buffer.concat([Buffer.from([0x21]), Buffer.from(P1, "hex"), Buffer.from([0xac])]);
+    const foreignRedeemScript = Buffer.from(
+      "0014" + walletNodeHash160(Buffer.from(P1, "hex")).toString("hex"),
+      "hex",
+    );
     const singleKey = Buffer.concat([Buffer.from([0x21]), publicKey, Buffer.from([0xac])]);
+    const csvP2pkh = Buffer.concat([
+      Buffer.from([0x01, 0x01, 0xb2]),
+      Buffer.from([0x76, 0xa9, 0x14]),
+      walletNodeHash160(publicKey),
+      Buffer.from([0x88, 0xac]),
+    ]);
     const p2wsh = (script) => "0020" + createHash("sha256").update(script).digest("hex");
     const p2sh = (script) => "a914" + walletNodeHash160(script).toString("hex") + "87";
     const docFor = (scriptPubKey, { witnessScript = null, redeemScript = null } = {}) => {
@@ -1785,6 +1834,8 @@ test("#1670 a declared script containing the derived key is an unchecked critica
     for (const [label, scriptPubKey, scripts] of [
       ["P2WSH 1-of-1 multisig", p2wsh(oneOfOne), { witnessScript: oneOfOne }],
       ["P2WSH 1-of-2 multisig with a foreign key", p2wsh(oneOfTwo), { witnessScript: oneOfTwo }],
+      ["P2WSH CSV plus the derived key's P2PKH script", p2wsh(csvP2pkh), { witnessScript: csvP2pkh }],
+      ["P2WSH 1-of-1 multisig of a foreign key", p2wsh(foreign), { witnessScript: foreign }],
       ["P2SH 1-of-1 multisig", p2sh(oneOfOne), { redeemScript: oneOfOne }],
       ["P2SH-P2WSH 1-of-1 multisig", p2sh(nestedProgram), { redeemScript: nestedProgram, witnessScript: oneOfOne }],
     ]) {
@@ -1809,8 +1860,8 @@ test("#1670 a declared script containing the derived key is an unchecked critica
     assert.ok(html.includes('data-audit-tier="fail"'), "the new finding fails the report");
 
     for (const [label, scriptPubKey, scripts] of [
-      ["P2WSH of a foreign key script", p2wsh(foreign), { witnessScript: foreign }],
-      ["P2WSH with a declaration that does not hash to it", p2wsh(oneOfOne), { witnessScript: foreign }],
+      ["P2WSH of a foreign single-key script", p2wsh(foreignSingleKey), { witnessScript: foreignSingleKey }],
+      ["P2SH-P2WPKH of a foreign key", p2sh(foreignRedeemScript), { redeemScript: foreignRedeemScript }],
     ]) {
       const doc = docFor(scriptPubKey, scripts);
       const report = hodlAuditSigner(doc, doc, { wallet });
@@ -1818,6 +1869,26 @@ test("#1670 a declared script containing the derived key is an unchecked critica
         ["CHANGE_NOT_FROM_WALLET", "critical"],
       ], label);
       assert.equal(report.checks.changeOutputs, "not_from_wallet", label);
+      assert.equal(report.verdict, "fail", label);
+    }
+
+    for (const [label, scriptPubKey, scripts] of [
+      ["P2WSH with a declaration that does not hash to it", p2wsh(oneOfOne), { witnessScript: foreign }],
+      ["P2SH with a declaration that does not hash to it", p2sh(oneOfOne), { redeemScript: foreign }],
+      ["P2SH-P2WSH with a witness declaration that does not hash to it", p2sh(nestedProgram), { redeemScript: nestedProgram, witnessScript: foreign }],
+    ]) {
+      const doc = docFor(scriptPubKey, scripts);
+      const report = hodlAuditSigner(doc, doc, { wallet });
+      assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
+        ["CHANGE_SCRIPT_UNMATCHED", "critical"],
+      ], label);
+      assert.deepEqual(report.findings[0].evidence, {
+        index: 1,
+        scriptPubKey,
+        fingerprint,
+        path: fixture.path,
+      }, label);
+      assert.equal(report.checks.changeOutputs, "others_may_spend", label);
       assert.equal(report.verdict, "fail", label);
     }
 
@@ -2283,16 +2354,16 @@ test("#1670 round 22 non-P2WSH/P2SH mismatches skip declared-script hashing", as
     shaCalls = 0;
     hash160Calls = 0;
     const declared = "21" + fixture.publicKey + "ac" + "51".repeat(10000);
-    for (const scriptPubKey of [
-      "0014" + "00".repeat(20),
-      "76a914" + "00".repeat(20) + "88ac",
-      "5120" + "00".repeat(32),
+    for (const [scriptPubKey, expected] of [
+      ["0014" + "00".repeat(20), fixture.scriptPubKey],
+      ["76a914" + "00".repeat(20) + "88ac", fixture.scriptPubKey],
+      ["5120" + "00".repeat(32), { uncheckedScript: true }],
     ]) {
-      assert.equal(wallet.deriveScript(fixture.fingerprint, fixture.path, walletOutputFacts(fixture, {
+      assert.deepEqual(wallet.deriveScript(fixture.fingerprint, fixture.path, walletOutputFacts(fixture, {
         scriptPubKey,
         witnessScript: declared,
         redeemScript: declared,
-      })), fixture.scriptPubKey);
+      })), expected);
     }
     assert.equal(shaCalls, 0, "a non-P2WSH output never hashes the witness declaration");
     assert.equal(hash160Calls, 0, "a non-P2SH output never hashes the redeem declaration");
@@ -2302,7 +2373,7 @@ test("#1670 round 22 non-P2WSH/P2SH mismatches skip declared-script hashing", as
   }
 });
 
-test("#1670 round 23 over-limit declared scripts are never hashed or unchecked", async () => {
+test("#1670 round 23 over-limit declared scripts are never hashed; round 28 reports them unmatched", async () => {
   await secp256k1Ready;
   const root = walletVectorRoot();
   let wallet;
@@ -2355,9 +2426,9 @@ test("#1670 round 23 over-limit declared scripts are never hashed or unchecked",
       doc.outputs[1].push({ key, value: script.toString("hex"), name });
       const report = hodlAuditSigner(doc, doc, { wallet });
       assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
-        ["CHANGE_NOT_FROM_WALLET", "critical"],
+        ["CHANGE_SCRIPT_UNMATCHED", "critical"],
       ], label);
-      assert.equal(report.checks.changeOutputs, "not_from_wallet", label);
+      assert.equal(report.checks.changeOutputs, "others_may_spend", label);
       assert.equal(report.verdict, "fail", label);
     }
     assert.equal(witnessHashes, 0, "the oversized witness declaration is never hashed");

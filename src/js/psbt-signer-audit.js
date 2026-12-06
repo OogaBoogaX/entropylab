@@ -54,6 +54,7 @@ export const SIGNER_AUDIT_CODES = Object.freeze([
   "CHANGE_NOT_FROM_WALLET",
   "CHANGE_TAPROOT_TREE",
   "CHANGE_UNCHECKED_SCRIPT",
+  "CHANGE_SCRIPT_UNMATCHED",
   "CHANGE_SCRIPT_MISSING",
   "NONCE_REUSE",
   "NONCE_CROSS_KEY",
@@ -488,6 +489,14 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
               return false;
             }
           };
+          const derivedIsScriptUnmatched = (value) => {
+            if (!isObject(value) || Array.isArray(value)) return false;
+            try {
+              return value.scriptUnmatched === true && Object.keys(value).length === 1;
+            } catch {
+              return false;
+            }
+          };
           const derivedIsScriptMissing = (value) => {
             if (!isObject(value) || Array.isArray(value)) return false;
             try {
@@ -513,6 +522,14 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
           } else if (derived.some(derivedIsUncheckedScript)) {
             const record = ownDerivations[derived.findIndex(derivedIsUncheckedScript)];
             findings.push(finding("CHANGE_UNCHECKED_SCRIPT", "critical", "output", index, null, {
+              index,
+              scriptPubKey,
+              fingerprint: lower(record.decoded.fingerprint),
+              path: typeof record.decoded.path === "string" ? record.decoded.path : null,
+            }));
+          } else if (derived.some(derivedIsScriptUnmatched)) {
+            const record = ownDerivations[derived.findIndex(derivedIsScriptUnmatched)];
+            findings.push(finding("CHANGE_SCRIPT_UNMATCHED", "critical", "output", index, null, {
               index,
               scriptPubKey,
               fingerprint: lower(record.decoded.fingerprint),
@@ -1265,7 +1282,7 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
 
   let changeOutputs = "not_checked";
   if (has("CHANGE_NOT_FROM_WALLET")) changeOutputs = "not_from_wallet";
-  else if (has("CHANGE_TAPROOT_TREE") || has("CHANGE_UNCHECKED_SCRIPT") || has("CHANGE_SCRIPT_MISSING")) changeOutputs = "others_may_spend";
+  else if (has("CHANGE_TAPROOT_TREE") || has("CHANGE_UNCHECKED_SCRIPT") || has("CHANGE_SCRIPT_UNMATCHED") || has("CHANGE_SCRIPT_MISSING")) changeOutputs = "others_may_spend";
   else if (has("CHANGE_UNUSUAL_PATH")) changeOutputs = "unverified";
   else if (has("CHANGE_UNVERIFIED")) changeOutputs = "unverified";
   else if (has("CHANGE_VERIFIED")) changeOutputs = "verified";

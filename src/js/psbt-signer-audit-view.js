@@ -48,7 +48,7 @@ const FINDING_GROUPS = [
   ["DOC_UNDECODABLE"],
   ["TX_REORDERED", "TX_INPUT_CHANGED", "TX_OUTPUT_CHANGED", "TX_VERSION_CHANGED", "TX_LOCKTIME_CHANGED", "UTXO_DECLARATION_CHANGED"],
   ["UNEXPECTED_SIGNER", "SIGNATURE_CHANGED", "SIGNATURE_REMOVED", "SIGNATURE_MALFORMED", "SIGNATURE_INVALID", "SIGNATURE_UNVERIFIED", "SIGHASH_WEAK", "SIGHASH_MISMATCH", "SIGHASH_UNDEFINED", "SIGHASH_DECLARATION_CHANGED", "SIGHASH_DECLARATION_ADDED", "SIGHASH_DECLARATION_INVALID", "FINALIZATION_INVALID", "FIELD_REMOVED", "FINGERPRINT_MISMATCH", "SIGNER_UNKNOWN", "MUSIG2_MATERIAL_ADDED", "SIGNATURE_ADDED", "FINALIZED"],
-  ["CHANGE_NOT_FROM_WALLET", "CHANGE_TAPROOT_TREE", "CHANGE_UNCHECKED_SCRIPT", "CHANGE_SCRIPT_MISSING", "CHANGE_UNUSUAL_PATH", "CHANGE_UNVERIFIED", "CHANGE_VERIFIED"],
+  ["CHANGE_NOT_FROM_WALLET", "CHANGE_TAPROOT_TREE", "CHANGE_UNCHECKED_SCRIPT", "CHANGE_SCRIPT_UNMATCHED", "CHANGE_SCRIPT_MISSING", "CHANGE_UNUSUAL_PATH", "CHANGE_UNVERIFIED", "CHANGE_VERIFIED"],
   ["NONCE_REUSE", "NONCE_CROSS_KEY", "NONCE_REUSE_POSSIBLE", "NONCE_COVERAGE_INCOMPLETE", "ANTIEXFIL_FAILED"],
   ["METADATA_REMOVED", "METADATA_CHANGED", "METADATA_ADDED", "METADATA_ENRICHMENT", "ORIGIN_INCONSISTENT"],
 ];
@@ -316,6 +316,8 @@ const findingText = (f, network) => {
       return [T("Output {n} claims to be your change at a BIP-86 path, but it commits to a script tree this app cannot check. Someone else may be able to spend it. Do not broadcast.", n), changeTargetDetail(ev, network)];
     case "CHANGE_UNCHECKED_SCRIPT":
       return [T("Output {n} claims to be your change, but it pays a script this app cannot check. Someone else may be able to spend it. Do not broadcast.", n), changeTargetDetail(ev, network)];
+    case "CHANGE_SCRIPT_UNMATCHED":
+      return [T("Output {n} claims to be your change, but its declared witness/redeem script does not match it, so this app cannot tell whether it belongs to the loaded key. Someone else may be able to spend it. Do not broadcast.", n), changeTargetDetail(ev, network)];
     case "CHANGE_SCRIPT_MISSING":
       return [T("Output {n} claims to be your change, but this PSBT has no witness/redeem script for it, so this app cannot tell whether it belongs to the loaded key. Someone else may be able to spend it. Do not broadcast.", n), changeTargetDetail(ev, network)];
     case "CHANGE_NOT_FROM_WALLET":

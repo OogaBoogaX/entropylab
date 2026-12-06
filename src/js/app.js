@@ -16706,9 +16706,26 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, lea
         scriptPubKey === candidates.p2sh || scriptPubKey === candidates.p2tr ||
         leaf.otherScripts.includes(scriptPubKey)) return null;
 
-      // A hash-matching declared script that merely contains the leaf key has
-      // spending rules this single-key check cannot evaluate. Other output
-      // types commit to neither declaration and must not hash them.
+      // A declared foreign BIP-86 internal key with no tree identifies a
+      // different key-path spender. Every other mismatched P2TR output is
+      // unchecked: its output key alone cannot prove who can spend it.
+      if (/^5120[0-9a-f]{64}$/.test(scriptPubKey)) {
+        const declaredInternalKey = typeof output.tapInternalKey === "string"
+          ? output.tapInternalKey.toLowerCase() : "";
+        if (output.hasTapTree === false && /^[0-9a-f]{64}$/.test(declaredInternalKey) &&
+          declaredInternalKey !== internalKey) {
+          try {
+            const declaredScript = hodlHex.encode(p2trKeyScript(hodlHex.decode(declaredInternalKey))).toLowerCase();
+            if (declaredScript === scriptPubKey) return derivedScript;
+          } catch {
+            // An invalid x-only key cannot prove a different key-path spender.
+          }
+        }
+        return { uncheckedScript: true };
+      }
+
+      // Other output types commit to neither declaration and must not hash
+      // them. P2WSH and P2SH are checked against their declarations below.
       if (!/^0020[0-9a-f]{64}$/.test(scriptPubKey) && !/^a914[0-9a-f]{40}87$/.test(scriptPubKey)) {
         return derivedScript;
       }
@@ -16728,6 +16745,7 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, lea
         const hash160Hex = (script) => hodlHex.encode(hodlHash160(hodlHex.decode(script))).toLowerCase();
         let evaluatedScript = null;
         let scriptMissing = false;
+        let scriptUnmatched = false;
         const memoKey = declaredCache
           ? JSON.stringify([scriptPubKey, witnessScript, declaredRedeemScript, witnessDeclared, redeemDeclared])
           : null;
@@ -16735,35 +16753,47 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, lea
           const cached = declaredCache.get(memoKey);
           evaluatedScript = cached?.evaluatedScript ?? null;
           scriptMissing = cached?.scriptMissing === true;
+          scriptUnmatched = cached?.scriptUnmatched === true;
         } else {
-          if (p2wsh && validScript(witnessScript) &&
-            sha256Hex(witnessScript) === scriptPubKey.slice(4)) {
-            evaluatedScript = witnessScript;
-          } else if (/^a914[0-9a-f]{40}87$/.test(scriptPubKey) && validScript(declaredRedeemScript) &&
+          if (p2wsh) {
+            if (validScript(witnessScript) &&
+              sha256Hex(witnessScript) === scriptPubKey.slice(4)) {
+              evaluatedScript = witnessScript;
+            } else {
+              scriptUnmatched = true;
+            }
+          } else if (validScript(declaredRedeemScript) &&
             hash160Hex(declaredRedeemScript) === scriptPubKey.slice(4, -2)) {
             if (/^0020[0-9a-f]{64}$/.test(declaredRedeemScript)) {
               if (validScript(witnessScript) && sha256Hex(witnessScript) === declaredRedeemScript.slice(4)) {
                 evaluatedScript = witnessScript;
               } else if (!witnessDeclared) {
                 scriptMissing = true;
+              } else {
+                scriptUnmatched = true;
               }
             } else {
               evaluatedScript = declaredRedeemScript;
             }
+          } else {
+            scriptUnmatched = true;
           }
-          // Cache a negative verification and a missing nested declaration
-          // too; key containment stays per leaf.
-          declaredCache?.set(memoKey, { evaluatedScript, scriptMissing });
+          // Cache every declaration outcome; it is independent of the leaf.
+          declaredCache?.set(memoKey, { evaluatedScript, scriptMissing, scriptUnmatched });
         }
-        if (evaluatedScript !== null && evaluatedScript.includes("21" + leaf.compressedKey)) {
-          return { uncheckedScript: true };
-        }
+        if (scriptUnmatched) return { scriptUnmatched: true };
         if (scriptMissing) return { scriptMissing: true };
+        if (evaluatedScript === null) return { scriptUnmatched: true };
+        // A verified exact single-key template exposes a different key; the
+        // derived key's own commitments were caught by otherScripts above.
+        if (/^0014[0-9a-f]{40}$/.test(evaluatedScript) ||
+          /^21[0-9a-f]{66}ac$/.test(evaluatedScript) ||
+          /^76a914[0-9a-f]{40}88ac$/.test(evaluatedScript)) return derivedScript;
+        return { uncheckedScript: true };
       } catch {
-        // An unreadable declaration cannot downgrade the script mismatch below.
+        // A declared script that cannot be read is unmatched, never absent.
+        return { scriptUnmatched: true };
       }
-
-      return derivedScript;
     }
     const leafPubkey = leaf.leafPubkey;
     if (typeof output.pubkey !== "string" || output.pubkey.toLowerCase() !== leafPubkey) return null;
