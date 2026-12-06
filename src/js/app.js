@@ -16593,8 +16593,90 @@ function hodlPsbtInsertOverall(output, rbfStored = "") {
 // order: the answer block first, the audit after it, then the combined
 // overall line. Every repaint (Show more, a language change) goes through
 // here, so the order and the overall line never drift apart.
+function hodlPsbtSignerAuditPath(path) {
+  if (typeof path !== "string" || !path.startsWith("m/")) return null;
+  const steps = [];
+  for (const part of path.slice(2).split("/")) {
+    const match = /^(\d+)(['hH])?$/.exec(part);
+    if (!match) return null;
+    const index = Number(match[1]);
+    if (!Number.isSafeInteger(index) || index >= 0x80000000) return null;
+    steps.push(index + (match[2] ? 0x80000000 : 0));
+  }
+  return steps;
+}
+
+// Derive one output script without ever serializing private key material.
+// The caller owns the root; every node derived here is wiped before return.
+function hodlPsbtSignerAuditDerivedScript(root, path, output) {
+  const scriptPubKey = typeof output?.scriptPubKey === "string" ? output.scriptPubKey.toLowerCase() : "";
+  const kind = /^0014[0-9a-f]{40}$/.test(scriptPubKey) ? "p2wpkh"
+    : /^76a914[0-9a-f]{40}88ac$/.test(scriptPubKey) ? "p2pkh"
+      : /^a914[0-9a-f]{40}87$/.test(scriptPubKey) ? "p2sh"
+        : /^5120[0-9a-f]{64}$/.test(scriptPubKey) ? "p2tr" : null;
+  if (!kind) return null;
+  const steps = hodlPsbtSignerAuditPath(path);
+  if (!steps) return null;
+  let node = root;
+  const owned = [];
+  try {
+    for (const step of steps) {
+      if (step >= 0x80000000 && !node.hasPrivateKey) return null;
+      node = node.deriveChild(step);
+      owned.push(node);
+    }
+    const publicKey = node.publicKey;
+    if (!(publicKey instanceof Uint8Array) || publicKey.length !== 33 || (publicKey[0] !== 2 && publicKey[0] !== 3)) return null;
+    if (kind === "p2wpkh") return hodlHex.encode(p2wpkhScript(publicKey)).toLowerCase();
+    if (kind === "p2pkh") return hodlHex.encode(p2pkhScript(publicKey)).toLowerCase();
+    if (kind === "p2sh") {
+      const redeemScript = "0014" + hodlHex.encode(hodlHash160(publicKey));
+      if (output.redeemScript !== redeemScript) return null;
+      return hodlHex.encode(p2shScript(hodlHex.decode(redeemScript))).toLowerCase();
+    }
+    const internalKey = hodlHex.encode(publicKey.slice(1));
+    if (output.hasTapTree !== false || output.tapInternalKey !== internalKey) return null;
+    return hodlHex.encode(p2trKeyScript(publicKey.slice(1))).toLowerCase();
+  } catch {
+    return null;
+  } finally {
+    for (let index = owned.length - 1; index >= 0; index--) {
+      try { owned[index].wipePrivateData(); } catch {}
+    }
+  }
+}
+
+// The caller owns and wipes every source. Only depth-0 HD roots can answer a
+// derivation; an account-level or single-key source is not a master root.
+function hodlPsbtSignerAuditWallet(sources) {
+  hodlSignerReportSources(sources);
+  const roots = new Map(), ambiguous = new Set();
+  for (const source of sources) {
+    const node = source?.node;
+    if (!node || node.depth !== 0) continue;
+    const value = node.fingerprint;
+    if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) continue;
+    const fingerprint = value.toString(16).padStart(8, "0");
+    if (roots.has(fingerprint)) ambiguous.add(fingerprint);
+    else roots.set(fingerprint, node);
+  }
+  if (!roots.size) return null;
+  return {
+    fingerprints: [...roots.keys()],
+    deriveScript: (fingerprint, path, output) => {
+      const key = String(fingerprint ?? "").toLowerCase();
+      const root = roots.get(key);
+      // A 32-bit fingerprint cannot safely choose between two loaded roots.
+      if (!root || ambiguous.has(key)) return null;
+      return hodlPsbtSignerAuditDerivedScript(root, path, output);
+    },
+  };
+}
+
 function hodlPsbtPaintSignerAudit(output, audit) {
-  let markup = hodlPsbtSignerAuditMarkup(audit);
+  let markup = audit.changeNote === true && !audit.error
+    ? hodlPsbtSignerAuditHtml(audit.report, audit.beforeDoc, audit.afterDoc, audit.network, { changeNote: true })
+    : hodlPsbtSignerAuditMarkup(audit);
   let answer = output.querySelector?.("[data-psbt-answer]");
   if (answer) answer.insertAdjacentHTML("afterend", markup);
   else output.insertAdjacentHTML("afterbegin", markup);
@@ -16622,7 +16704,14 @@ function hodlPsbtPrependSignerAudit(output, returnedBytes, kind, network) {
         } catch {
           verification = undefined;
         }
-        audit = { report: hodlAuditSigner(beforeDoc, afterDoc, { verification }), beforeDoc, afterDoc, network };
+        let sources = [];
+        try {
+          const wallet = hodlSignerInventoryPreview ? hodlPsbtSignerAuditWallet(sources) : null;
+          const report = hodlAuditSigner(beforeDoc, afterDoc, { verification, ...(wallet ? { wallet } : {}) });
+          audit = { report, beforeDoc, afterDoc, network, changeNote: Boolean(hodlSignerInventoryPreview && !wallet) };
+        } finally {
+          for (let source of sources) try { source.node?.wipePrivateData(); } catch {}
+        }
       }
     }
   } catch (exception) {

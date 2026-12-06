@@ -4,6 +4,8 @@
 // Run with `npm test`.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createECDH, createHash } from "node:crypto";
+import { HDKey } from "../src/js/hdkey.js";
 import { auditSigner, SIGNER_AUDIT_CODES } from "../src/js/psbt-signer-audit.js";
 
 // --- follow-up hardening: SA-4, SA-2, wallet-list guard ---
@@ -1404,4 +1406,222 @@ test("#1501 a loaded script list leaves both script-list change branches unchang
   assert.deepEqual(foreign.findings.map((f) => [f.code, f.severity]), [["CHANGE_NOT_FROM_WALLET", "critical"]]);
   assert.equal(foreign.checks.changeOutputs, "not_from_wallet");
   assert.equal(foreign.verdict, "fail");
+});
+
+// Wallet-callback fixtures start at the official BIP-32 test-vector-1 seed.
+// Node's independent crypto implementation constructs the expected hash160
+// scripts and the BIP-86 tweak; none of the expected scripts comes from the
+// audit engine or an app-side derivation helper.
+const walletFactHash160 = (bytes) => createHash("ripemd160")
+  .update(createHash("sha256").update(bytes).digest())
+  .digest();
+
+const walletFactBigInt = (bytes) => {
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) | BigInt(byte);
+  return value;
+};
+
+const walletFactScalarBytes = (scalar) => {
+  const bytes = new Uint8Array(32);
+  let value = scalar;
+  for (let index = 31; index >= 0; index--) {
+    bytes[index] = Number(value & 0xffn);
+    value >>= 8n;
+  }
+  return bytes;
+};
+
+const WALLET_FACT_SECP256K1_N = BigInt("0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141");
+
+const walletFactBip86 = (node) => {
+  const publicKey = Buffer.from(node.publicKey);
+  const tapInternalKey = publicKey.subarray(1);
+  const tagHash = createHash("sha256").update("TapTweak").digest();
+  const tweakHash = createHash("sha256").update(Buffer.concat([tagHash, tagHash, tapInternalKey])).digest();
+  const tweak = walletFactBigInt(tweakHash);
+  assert.ok(tweak < WALLET_FACT_SECP256K1_N, "fixture: the BIP-341 tweak is in range");
+  let secret = walletFactBigInt(node.privateKey);
+  // BIP-341 lifts the x-only internal key to its even-Y point.
+  if (publicKey[0] === 0x03) secret = WALLET_FACT_SECP256K1_N - secret;
+  const tweaked = (secret + tweak) % WALLET_FACT_SECP256K1_N;
+  assert.notEqual(tweaked, 0n, "fixture: the tweaked key is valid");
+  const ecdh = createECDH("secp256k1");
+  ecdh.setPrivateKey(walletFactScalarBytes(tweaked));
+  const outputKey = ecdh.getPublicKey(null, "compressed").subarray(1).toString("hex");
+  return { scriptPubKey: "5120" + outputKey, tapInternalKey: tapInternalKey.toString("hex") };
+};
+
+const walletFactVectorFixtures = () => {
+  const root = HDKey.fromMasterSeed(Uint8Array.from(Buffer.from("000102030405060708090a0b0c0d0e0f", "hex")));
+  const fingerprint = root.fingerprint.toString(16).padStart(8, "0");
+  try {
+    return [
+      ["P2WPKH", "m/84'/0'/0'/0/1"],
+      ["P2SH-P2WPKH", "m/49'/0'/0'/0/1"],
+      ["P2PKH", "m/44'/0'/0'/0/1"],
+      ["P2TR", "m/86'/0'/0'/0/1"],
+    ].map(([kind, path]) => {
+      const node = root.derive(path);
+      try {
+        const fixture = {
+          kind,
+          fingerprint,
+          path,
+          inputPath: path.replace(/\/1$/, "/0"),
+          redeemScript: null,
+          tapInternalKey: null,
+        };
+        if (kind === "P2TR") return Object.assign(fixture, walletFactBip86(node));
+        const keyHash = walletFactHash160(node.publicKey).toString("hex");
+        if (kind === "P2WPKH") fixture.scriptPubKey = "0014" + keyHash;
+        if (kind === "P2PKH") fixture.scriptPubKey = "76a914" + keyHash + "88ac";
+        if (kind === "P2SH-P2WPKH") {
+          fixture.redeemScript = "0014" + keyHash;
+          const redeemHash = walletFactHash160(Buffer.from(fixture.redeemScript, "hex")).toString("hex");
+          fixture.scriptPubKey = "a914" + redeemHash + "87";
+        }
+        return fixture;
+      } finally {
+        node.wipePrivateData();
+      }
+    });
+  } finally {
+    root.wipePrivateData();
+  }
+};
+
+const walletFactDoc = (fixture, scriptPubKey = fixture.scriptPubKey) => {
+  const doc = changeDoc();
+  doc.tx.outputs[1].scriptPubKey = scriptPubKey;
+  doc.inputs[0][1].decoded.fingerprint = fixture.fingerprint;
+  doc.inputs[0][1].decoded.path = fixture.inputPath;
+  const derivation = doc.outputs[1][0];
+  derivation.decoded.fingerprint = fixture.fingerprint;
+  derivation.decoded.path = fixture.path;
+  if (fixture.kind === "P2TR") {
+    derivation.name = "PSBT_OUT_TAP_BIP32_DERIVATION";
+    derivation.decoded = { xonly: fixture.tapInternalKey, fingerprint: fixture.fingerprint, path: fixture.path };
+    doc.outputs[1].push(pair("05", fixture.tapInternalKey, "PSBT_OUT_TAP_INTERNAL_KEY", { xonly: fixture.tapInternalKey }));
+  }
+  if (fixture.redeemScript) {
+    doc.outputs[1].push(pair("00", fixture.redeemScript, "PSBT_OUT_REDEEM_SCRIPT", { script: fixture.redeemScript }));
+  }
+  return doc;
+};
+
+const walletFactAudit = (fixture, deriveScript, scriptPubKey = fixture.scriptPubKey) => {
+  const doc = walletFactDoc(fixture, scriptPubKey);
+  return auditSigner(doc, doc, { wallet: { fingerprints: [fixture.fingerprint], deriveScript } });
+};
+
+test("deriveScript verifies each supported change kind and receives only the output facts", () => {
+  for (const fixture of walletFactVectorFixtures()) {
+    let seen = null;
+    const report = walletFactAudit(fixture, (fingerprint, path, output) => {
+      seen = { fingerprint, path, output };
+      return fixture.scriptPubKey;
+    });
+    assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [["CHANGE_VERIFIED", "info"]], fixture.kind);
+    assert.equal(report.checks.changeOutputs, "verified", fixture.kind);
+    assert.equal(report.verdict, "pass", fixture.kind);
+    assert.deepEqual(seen, {
+      fingerprint: fixture.fingerprint,
+      path: fixture.path,
+      output: {
+        scriptPubKey: fixture.scriptPubKey,
+        redeemScript: fixture.redeemScript,
+        tapInternalKey: fixture.tapInternalKey,
+        hasTapTree: false,
+      },
+    }, fixture.kind);
+  }
+});
+
+test("a forged own-fingerprint change script is critical for every supported kind", () => {
+  const forged = {
+    P2WPKH: "0014" + "00".repeat(20),
+    "P2SH-P2WPKH": "a914" + "00".repeat(20) + "87",
+    P2PKH: "76a914" + "00".repeat(20) + "88ac",
+    P2TR: "5120" + "00".repeat(32),
+  };
+  for (const fixture of walletFactVectorFixtures()) {
+    const report = walletFactAudit(fixture, () => fixture.scriptPubKey, forged[fixture.kind]);
+    assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [["CHANGE_NOT_FROM_WALLET", "critical"]], fixture.kind);
+    assert.equal(report.checks.changeOutputs, "not_from_wallet", fixture.kind);
+    assert.equal(report.verdict, "fail", fixture.kind);
+  }
+});
+
+test("an unusual path is critical before deriveScript, even when its script would match", () => {
+  const fixture = walletFactVectorFixtures()[0];
+  const doc = walletFactDoc(fixture);
+  const path = fixture.path.replace(/\/0\/1$/, "/5000/7");
+  doc.outputs[1][0].decoded.path = path;
+  let calls = 0;
+  const report = auditSigner(doc, doc, { wallet: {
+    fingerprints: [fixture.fingerprint],
+    deriveScript: () => { calls += 1; return fixture.scriptPubKey; },
+  } });
+  assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [["CHANGE_UNUSUAL_PATH", "critical"]]);
+  assert.equal(report.findings[0].evidence.path, path);
+  assert.equal(calls, 0, "the wallet callback is never asked to bless an unusual path");
+  assert.equal(report.verdict, "fail");
+});
+
+test("watch-only hardened gaps, P2WSH and a throwing deriveScript remain unverified warnings", () => {
+  const fixture = walletFactVectorFixtures()[0];
+  for (const [label, deriveScript, scriptPubKey] of [
+    ["a watch-only root cannot cross the path's hardened steps", () => null, fixture.scriptPubKey],
+    ["P2WSH change is unsupported", () => null, "0020" + "ab".repeat(32)],
+    ["the callback throws", () => { throw new Error("derivation unavailable"); }, fixture.scriptPubKey],
+  ]) {
+    const report = walletFactAudit(fixture, deriveScript, scriptPubKey);
+    assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [["CHANGE_UNVERIFIED", "warning"]], label);
+    assert.equal(report.checks.changeOutputs, "unverified", label);
+    assert.equal(report.verdict, "pass", label);
+  }
+});
+
+test("every non-hex deriveScript result is unverified, never verified or critical", () => {
+  const fixture = walletFactVectorFixtures()[0];
+  for (const value of [null, undefined, {}, 7, "not-hex", "abc", ""]) {
+    const report = walletFactAudit(fixture, () => value);
+    assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [["CHANGE_UNVERIFIED", "warning"]], String(value));
+    assert.equal(report.findings.some((f) => f.code === "CHANGE_NOT_FROM_WALLET"), false);
+    assert.equal(report.verdict, "pass");
+  }
+});
+
+test("without deriveScript behaviour is unchanged, and a script list still takes precedence", () => {
+  const fixture = walletFactVectorFixtures()[0];
+  const legacy = walletFactAudit(fixture, undefined);
+  assert.deepEqual(legacy.findings.map((f) => [f.code, f.severity]), [["CHANGE_UNVERIFIED", "warning"]]);
+
+  let calls = 0;
+  const doc = walletFactDoc(fixture);
+  const listed = auditSigner(doc, doc, { wallet: {
+    fingerprints: [fixture.fingerprint],
+    scriptPubKeys: [fixture.scriptPubKey],
+    deriveScript: () => { calls += 1; return null; },
+  } });
+  assert.deepEqual(listed.findings.map((f) => [f.code, f.severity]), [["CHANGE_VERIFIED", "info"]]);
+  assert.equal(calls, 0, "the existing script-list branch does not call deriveScript");
+});
+
+test("deriveScript verification retains foreign-fingerprint evidence", () => {
+  const fixture = walletFactVectorFixtures()[0];
+  const doc = walletFactDoc(fixture);
+  doc.outputs[1].push(pair("06" + P2_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+    pubkey: P2_HEX,
+    fingerprint: "deadbeef",
+    path: fixture.path,
+  }));
+  const report = auditSigner(doc, doc, { wallet: {
+    fingerprints: [fixture.fingerprint],
+    deriveScript: () => fixture.scriptPubKey,
+  } });
+  const verified = report.findings.find((f) => f.code === "CHANGE_VERIFIED");
+  assert.equal(verified.evidence.fingerprint, fixture.fingerprint);
+  assert.equal(verified.evidence.foreignFingerprint, "deadbeef");
 });

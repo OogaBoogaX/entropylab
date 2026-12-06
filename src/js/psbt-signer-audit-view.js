@@ -388,7 +388,7 @@ const heading = () => `<p class="label psbt-section-label">${T("PSBT signer audi
 // collapsed technical diff, and the closing limitation note, which always
 // renders. The section is prepended to the Inspector's output, so the live
 // region announces the heading and verdict first.
-export const psbtSignerAuditHtml = (report, beforeDoc, afterDoc, network, { copyIcon = () => "" } = {}) => {
+export const psbtSignerAuditHtml = (report, beforeDoc, afterDoc, network, { copyIcon = () => "", changeNote = false } = {}) => {
   const findings = Array.isArray(report?.findings) ? report.findings : [];
   // Defense in depth: a signature the engine could not check (or found
   // invalid) is never painted as a pass, whatever the verdict says.
@@ -445,8 +445,17 @@ export const psbtSignerAuditHtml = (report, beforeDoc, afterDoc, network, { copy
   findings.forEach((f, order) => buckets[groupOf(f?.code)].push({ f, order }));
   for (const bucket of buckets) bucket.sort((a, b) => (SEVERITY_RANK[a.f?.severity] ?? 1) - (SEVERITY_RANK[b.f?.severity] ?? 1) || a.order - b.order);
   const titles = groupTitles();
+  // Group 3 is "Your change". The preview-only caller opts in when it has
+  // no HD key; the default, used by release builds, renders no such note.
+  const noChangeNote = changeNote === true && buckets[3].length === 0
+    ? `<p class="muted" data-audit-change-note>${T("Change outputs were not checked. Load a key in the Key Station to check them.")}</p>`
+    : "";
   const groups = buckets.map((items, groupIndex) => {
-    if (!items.length) return "";
+    if (!items.length) {
+      return groupIndex === 3 && noChangeNote
+        ? `<p class="label psbt-section-label">${titles[groupIndex]}</p>${noChangeNote}`
+        : "";
+    }
     const shown = items.slice(0, GROUP_LIMIT), more = items.length - shown.length;
     const list = shown.map(({ f }) => findingRow(f, network)).join("");
     return `<p class="label psbt-section-label">${titles[groupIndex]}</p><ul>${list}${more > 0 ? `<li class="muted">${T("…and {n} more.", { n: more })}</li>` : ""}</ul>`;
