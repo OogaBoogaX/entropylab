@@ -25628,6 +25628,7 @@ function hodlInitOnlineLock() {
     "codex32-shares", "seedxor-part-a", "seedxor-part-b", "seedxor-part-c", "seedxor-part-d", "seedxor-original", "slip39-check-pass", "seedqr-check-text", "seedqr-check-pass", "recovery-eq-phrase", "recovery-eq-passphrase",
   ]);
   const keyStation = new Set(["dice", "cards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "seed-numbers", "seed", "key", "secure-key", "pass"]);
+  const journalFields = new Set(["journal-input", "journal-phrase", "journal-create-password", "journal-create-confirm", "journal-open-password"]);
   const versionedKeys = new Set(["key", "secure-key", "seed", "psbt-key", "nonce-key", "bip85-key", "sp-key", "bip47-key"]);
   const state = hodlOnlineLockCreateState();
   const byId = (id) => document.getElementById(id);
@@ -25693,7 +25694,7 @@ function hodlInitOnlineLock() {
   };
   const selectedNetwork = (field) => {
     const id = field.id;
-    if (["journal-input", "journal-phrase", "journal-create-password", "journal-create-confirm", "journal-open-password"].includes(id)) return "mainnet";
+    if (journalFields.has(id)) return "mainnet";
     if (keyStation.has(id)) {
       try { return hodlSelectedKeyNetwork() || "mainnet"; } catch { return "mainnet"; }
     }
@@ -25790,8 +25791,8 @@ function hodlInitOnlineLock() {
     if (!hasSecret && saved.privateKeys && typeof saved.privateKeys === "object") {
       hasSecret = ["wif", "hex-key", "minikey", "brain"].some((name) => hasDraftValue(saved.privateKeys[name]));
     }
-    if (!hasSecret && typeof hodlSecureKeyHasData === "function" && typeof hodlSecureKeyOf === "function") {
-      return hodlSecureKeyHasData(hodlSecureKeyOf(state));
+    if (!hasSecret && typeof hodlSecureEntryHasData === "function" && typeof hodlSecureKeyOf === "function") {
+      return hodlSecureEntryHasData(hodlSecureKeyOf(state));
     }
     return hasSecret;
   };
@@ -25816,7 +25817,9 @@ function hodlInitOnlineLock() {
     if (network === "mainnet") return true;
     for (const field of fields()) {
       if (isVersionedKeyField(field) && isMainnetKey(field)) return true;
-      if (hasValue(field) && selectedNetwork(field) === "mainnet") return true;
+      // Empty fields count only through a picker the user set. Journal fields
+      // have no network of their own, so only their text can count here.
+      if (fieldNetwork(field) === "mainnet" && (!journalFields.has(field.id) || hasValue(field))) return true;
     }
     // Not every key state is rendered: inactive drafts have no inputs, and
     // the active key's mode can remove its inputs too. Saved names: seed,
