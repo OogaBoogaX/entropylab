@@ -11,8 +11,41 @@ export const isMainnetPrivateKeyText = (text) => {
   if (typeof text !== "string") return false;
   const value = text.trim();
   const compact = value.replace(/\s/g, "");
-  const whitespaceRuns = (value.match(/\s+/g) || []).length;
-  return (whitespaceRuns <= 2 && MAINNET_WIF.test(compact)) || MAINNET_EXTENDED_PRIVATE.test(compact);
+  const pieces = value.split(/\s+/);
+  const wordList = pieces.length >= 3 && pieces.every((piece) => /^[A-Za-z]{3,8}$/.test(piece));
+  return (!wordList && MAINNET_WIF.test(compact)) || MAINNET_EXTENDED_PRIVATE.test(compact);
+};
+
+const isBase58Byte = (byte) => (
+  byte >= 0x31 && byte <= 0x39 ||
+  byte >= 0x41 && byte <= 0x48 ||
+  byte >= 0x4a && byte <= 0x4e ||
+  byte >= 0x50 && byte <= 0x5a ||
+  byte >= 0x61 && byte <= 0x6b ||
+  byte >= 0x6d && byte <= 0x7a
+);
+const isAsciiWhitespaceByte = (byte) => byte === 0x20 || byte >= 0x09 && byte <= 0x0d;
+
+// Secure Entry holds one key, never a mnemonic, so there is no word-list
+// exception here. Classify its bytes without decoding them into a string.
+export const isMainnetPrivateKeyBytes = (bytes) => {
+  if (!ArrayBuffer.isView(bytes) || bytes.BYTES_PER_ELEMENT !== 1) return false;
+  let length = 0, first = 0, second = 0, third = 0, fourth = 0;
+  for (let index = 0; index < bytes.length; index++) {
+    const byte = bytes[index];
+    // Unicode spacing and other non-ASCII junk cannot hide a key's shape.
+    if (isAsciiWhitespaceByte(byte) || byte >= 0x80) continue;
+    if (!isBase58Byte(byte)) return false;
+    if (length === 0) first = byte;
+    else if (length === 1) second = byte;
+    else if (length === 2) third = byte;
+    else if (length === 3) fourth = byte;
+    length += 1;
+  }
+  if ((length === 51 || length === 52) && (first === 0x35 || first === 0x4b || first === 0x4c)) return true;
+  return length === 111 &&
+    (first === 0x78 || first === 0x79 || first === 0x7a || first === 0x59 || first === 0x5a) &&
+    second === 0x70 && third === 0x72 && fourth === 0x76;
 };
 
 export const lockDecision = ({ online, optIn, fieldNetwork, value } = {}) => {

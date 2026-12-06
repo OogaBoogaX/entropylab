@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createOnlineLockState, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
+import { createOnlineLockState, isMainnetPrivateKeyBytes, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
 import { PassphraseVault } from "../src/js/passphrase-vault.js";
 
 const app = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
@@ -569,7 +569,24 @@ test("a mainnet WIF in the Secure Entry vault is cleared on a test network", () 
   const wif = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
   const vault = new PassphraseVault();
   vault.setText(wif);
-  const entry = { vault };
+  const copies = [];
+  let textCalls = 0;
+  // Any attempt to rebuild the key as text throws. The real vault remains
+  // available to the fixture assertions below; the lock sees only this guard.
+  const guardedVault = {
+    get length() { return vault.length; },
+    bytes: () => {
+      const copy = vault.bytes();
+      copies.push(copy);
+      return copy;
+    },
+    clear: () => vault.clear(),
+    text: () => {
+      textCalls += 1;
+      throw new Error("the online lock called vault.text()");
+    },
+  };
+  const entry = { vault: guardedVault };
   const redraws = [];
   const fakeElement = () => ({
     dataset: {},
@@ -609,6 +626,7 @@ test("a mainnet WIF in the Secure Entry vault is cleared on a test network", () 
       hodlOnlineLockCreateState: createOnlineLockState,
       hodlOnlineLockIsOnline: isOnline,
       hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+      hodlOnlineLockIsMainnetKeyBytes: isMainnetPrivateKeyBytes,
       hodlOnlineLockDecision: lockDecision,
       hodlOnlineLockCreateModal: noop,
       hodlNetworkChoice: "testnet",
@@ -633,6 +651,9 @@ test("a mainnet WIF in the Secure Entry vault is cleared on a test network", () 
     assert.equal(vault.length, 0, "the vault was not cleared");
     assert.equal(field.value, "", "the masked DOM value was not cleared");
     assert.deepEqual(redraws, ["key"], "the key form was not redrawn after the vault clear");
+    assert.equal(textCalls, 0, "the online lock rebuilt the Secure Entry key as text");
+    assert.ok(copies.length > 0, "the mainnet-key check did not read the vault's bytes");
+    for (const copy of copies) assert.ok(copy.every((byte) => byte === 0), "a vault bytes copy was not zeroed");
   } finally {
     if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
     else delete globalThis.navigator;
@@ -776,6 +797,214 @@ test("pending and committed Key Manager results use the derived-result network r
     assert.equal(boot(network, true), 1, `committed ${String(network)} must count as mainnet`);
   }
   assert.equal(boot("testnet", true), 0, "a testnet-only committed result is not mainnet-relevant");
+});
+
+test("a Secure Entry vault read error fails closed, but a missing vault stays empty", () => {
+  const boot = (network, missing = false) => {
+    const fakeElement = () => ({
+      dataset: {},
+      isConnected: true,
+      setAttribute: noop,
+      append: noop,
+      after: noop,
+      replaceChildren: noop,
+      querySelector: () => null,
+    });
+    const field = Object.assign(fakeElement(), {
+      id: "secure-key",
+      tagName: "INPUT",
+      type: "text",
+      value: "\u2022\u2022\u2022",
+      readOnly: false,
+      getAttribute: () => null,
+    });
+    const document = {
+      body: fakeElement(),
+      getElementById: () => null,
+      querySelectorAll: () => [field],
+      createElement: fakeElement,
+      addEventListener: noop,
+    };
+    const window = { addEventListener: noop };
+    let empty = missing;
+    let byteReads = 0;
+    let clears = 0;
+    let wipes = 0;
+    const redraws = [];
+    const vault = {
+      bytes: () => {
+        byteReads += 1;
+        if (!empty) throw new Error("vault read failed");
+        return new Uint8Array(0);
+      },
+      clear: () => {
+        clears += 1;
+        empty = true;
+      },
+    };
+    const entry = missing ? null : { vault };
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine: true } });
+    try {
+      const init = loadOnlineLockInit({
+        __ENTROPYLAB_PREVIEW__: true,
+        document,
+        window,
+        MutationObserver: undefined,
+        hodlOnlineLockCreateState: createOnlineLockState,
+        hodlOnlineLockIsOnline: isOnline,
+        hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+        hodlOnlineLockIsMainnetKeyBytes: isMainnetPrivateKeyBytes,
+        hodlOnlineLockDecision: lockDecision,
+        hodlOnlineLockCreateModal: noop,
+        hodlNetworkChoice: network,
+        hodlSelectedKeyNetwork: () => network,
+        hodlNetworkFamily: (value) => ["testnet", "signet", "regtest"].includes(value) ? "testnet" : "mainnet",
+        hodlWalletResult: null,
+        hodlKeys: [],
+        hodlKeyManagerPending: [],
+        hodlCommittedResults: new Set(),
+        hodlSecureKeyEntry: (create) => {
+          assert.equal(create, false, "the lock must not create a vault while reading it");
+          return entry;
+        },
+        hodlSetMode: (mode) => { redraws.push(mode); },
+        hodlKeyMode: "key",
+        hodlConcealPrivateValues: noop,
+        hodlClearSecretFields: () => {
+          wipes += 1;
+          empty = true;
+          field.value = "";
+        },
+        hodlSyncKeyResultView: noop,
+        setTimeout: noop,
+        hodlTText: (text) => text,
+      });
+      init();
+    } finally {
+      if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+      else delete globalThis.navigator;
+    }
+    return { field, byteReads, clears, wipes, redraws };
+  };
+
+  const testnet = boot("testnet");
+  assert.equal(testnet.field.value, "", "a vault read error must take the clear-key decision on a test network");
+  assert.equal(testnet.clears, 1, "clear-key did not clear the unreadable vault");
+  assert.deepEqual(testnet.redraws, ["key"]);
+  assert.equal(testnet.wipes, 0, "clear-key is not the mainnet boot wipe");
+  assert.ok(testnet.byteReads > 0, "the fixture did not exercise the vault read");
+
+  const mainnet = boot("mainnet");
+  assert.equal(mainnet.wipes, 1, "the boot presence check must count a vault read error as a value");
+  assert.equal(mainnet.field.value, "");
+
+  const missing = boot("mainnet", true);
+  assert.equal(missing.wipes, 0, "a missing vault is the normal empty case, not a read error");
+  assert.equal(missing.clears, 0);
+  assert.equal(missing.byteReads, 0);
+});
+
+test("the online wipe notice survives reevaluation and mutations until an allowed input", async () => {
+  const listeners = {};
+  const documentListeners = {};
+  let mutationCallback = null;
+  let note = null;
+  const fakeElement = () => ({
+    dataset: {},
+    children: [],
+    isConnected: true,
+    setAttribute: noop,
+    append(...nodes) { this.children.push(...nodes); },
+    after: noop,
+    replaceChildren(...nodes) { this.children = [...nodes]; },
+    querySelector: () => null,
+  });
+  const field = Object.assign(fakeElement(), {
+    id: "seed",
+    tagName: "TEXTAREA",
+    value: "testnet-only text",
+    readOnly: false,
+    getAttribute: () => null,
+  });
+  const document = {
+    body: fakeElement(),
+    getElementById: (id) => id === "online-lock-note" ? note : null,
+    querySelectorAll: () => [field],
+    createElement: fakeElement,
+    addEventListener: (type, handler) => { documentListeners[type] = handler; },
+  };
+  document.body.append = (element) => {
+    if (element.id === "online-lock-note") note = element;
+  };
+  const window = {
+    addEventListener: (type, handler) => { listeners[type] = handler; },
+  };
+  const nav = { onLine: true };
+  const derivedKeys = [{ result: { network: "mainnet" } }];
+  let wipes = 0;
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: nav });
+  try {
+    const init = loadOnlineLockInit({
+      __ENTROPYLAB_PREVIEW__: true,
+      document,
+      window,
+      MutationObserver: class {
+        constructor(callback) { mutationCallback = callback; }
+        observe() {}
+      },
+      hodlOnlineLockCreateState: createOnlineLockState,
+      hodlOnlineLockIsOnline: isOnline,
+      hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+      hodlOnlineLockDecision: lockDecision,
+      hodlOnlineLockCreateModal: noop,
+      hodlNetworkChoice: "testnet",
+      hodlSelectedKeyNetwork: () => "testnet",
+      hodlNetworkFamily: (value) => ["testnet", "signet", "regtest"].includes(value) ? "testnet" : "mainnet",
+      hodlWalletResult: null,
+      hodlKeys: derivedKeys,
+      hodlKeyManagerPending: [],
+      hodlCommittedResults: new Set(),
+      hodlConcealPrivateValues: noop,
+      hodlClearSecretFields: () => {
+        wipes += 1;
+        field.value = "";
+        derivedKeys.length = 0;
+      },
+      hodlSyncKeyResultView: noop,
+      setTimeout: noop,
+      hodlTText: (text) => text,
+    });
+    init();
+    assert.equal(wipes, 0, "the test-network boot must not wipe");
+
+    nav.onLine = false;
+    listeners.offline();
+    nav.onLine = true;
+    listeners.online();
+    assert.equal(wipes, 1, "entering the mainnet-relevant online state must wipe once");
+    assert.ok(note, "the lock rendered its note");
+    const hasWipeNotice = () => note.children.some((child) => String(child.textContent).includes("You went online."));
+    assert.equal(hasWipeNotice(), true, "the online wipe did not render its notice");
+
+    listeners.load();
+    assert.equal(hasWipeNotice(), true, "reevaluate() alone cleared the wipe notice");
+
+    assert.equal(typeof mutationCallback, "function");
+    mutationCallback();
+    await Promise.resolve();
+    assert.equal(hasWipeNotice(), true, "a DOM mutation alone cleared the wipe notice");
+
+    field.value = "fresh testnet text";
+    documentListeners.input({ target: field });
+    assert.equal(hasWipeNotice(), false, "an allowed input event did not clear the wipe notice");
+    assert.equal(field.value, "fresh testnet text", "the allowed testnet input was cleared");
+    assert.equal(wipes, 1, "reevaluation and the allowed input caused another wipe");
+  } finally {
+    if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+    else delete globalThis.navigator;
+  }
 });
 
 test("a retained mainnet result in a non-current key state makes the page mainnet-relevant", () => {

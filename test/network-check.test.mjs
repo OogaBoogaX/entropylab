@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createOnlineLockState, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
+import { createOnlineLockState, isMainnetPrivateKeyBytes, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37,6 +37,7 @@ test("online-lock recognises only the specified mainnet private-key shapes", () 
   const lineWrappedWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, 26)}\n${ONLINE_LOCK_MAINNET_COMPRESSED.slice(26)}`;
   const twiceWrappedWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, 17)}\n${ONLINE_LOCK_MAINNET_COMPRESSED.slice(17, 34)}\n${ONLINE_LOCK_MAINNET_COMPRESSED.slice(34)}`;
   const fourPieceWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, 13)}\n${ONLINE_LOCK_MAINNET_COMPRESSED.slice(13, 26)}\n${ONLINE_LOCK_MAINNET_COMPRESSED.slice(26, 39)}\n${ONLINE_LOCK_MAINNET_COMPRESSED.slice(39)}`;
+  const fourPieceSpacedWif = fourPieceWif.split("\n").join(" ");
   const fourPieceXprv = `${ONLINE_LOCK_XPRV.slice(0, 28)}\n${ONLINE_LOCK_XPRV.slice(28, 56)}\n${ONLINE_LOCK_XPRV.slice(56, 84)}\n${ONLINE_LOCK_XPRV.slice(84)}`;
   const uppercasePhrase = "LEGAL THANK ABLE WAVE YEAR AUNT ARMY SAME SAND SEAT SEED GUESS";
   assert.equal(diceRolls.split(" ").length, 51);
@@ -51,6 +52,8 @@ test("online-lock recognises only the specified mainnet private-key shapes", () 
     spacedWif,
     lineWrappedWif,
     twiceWrappedWif,
+    fourPieceWif,
+    fourPieceSpacedWif,
     fourPieceXprv,
   ]) assert.equal(isMainnetPrivateKeyText(text), true, text.slice(0, 12));
 
@@ -66,13 +69,61 @@ test("online-lock recognises only the specified mainnet private-key shapes", () 
     withO,
     ONLINE_LOCK_MAINNET_UNCOMPRESSED.slice(0, -1),
     "legal winner thank year wave sausage worth useful legal winner thank yellow",
-    fourPieceWif,
     uppercasePhrase,
     uppercasePhrase.split(" ").join("\n"),
+    uppercasePhrase.toLowerCase(),
   ]) assert.equal(isMainnetPrivateKeyText(text), false, text.slice(0, 12));
-  // Compacting these digits would give them an uncompressed-WIF shape, but
-  // their 50 whitespace runs are too many for a wrapped WIF.
-  assert.equal(isMainnetPrivateKeyText(diceRolls), false);
+  // Compacting these digits gives them an uncompressed-WIF shape, and their
+  // digit pieces are not a word list. Dice are not a versioned key field, so
+  // the decision level never clears them.
+  assert.equal(isMainnetPrivateKeyText(diceRolls), true);
+});
+
+test("online-lock recognises mainnet private-key shapes in vault bytes", () => {
+  const encode = (text) => new TextEncoder().encode(text);
+  for (const text of [ONLINE_LOCK_MAINNET_COMPRESSED, ONLINE_LOCK_MAINNET_UNCOMPRESSED, ONLINE_LOCK_XPRV]) {
+    assert.equal(isMainnetPrivateKeyBytes(encode(text)), true, text.slice(0, 12));
+  }
+  const withZero = `K${"1".repeat(49)}0`;
+  assert.equal(withZero.length, 51);
+  for (const text of [ONLINE_LOCK_TESTNET_WIF, ONLINE_LOCK_TPRV, withZero]) {
+    assert.equal(isMainnetPrivateKeyBytes(encode(text)), false, text.slice(0, 12));
+  }
+  const spacedWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, 26)} \n${ONLINE_LOCK_MAINNET_COMPRESSED.slice(26)}`;
+  assert.equal(isMainnetPrivateKeyBytes(encode(spacedWif)), true, "ASCII whitespace is skipped");
+
+  for (const separator of ["\u00a0", "\u2003", "\u3000", "\ufeff"]) {
+    const separatedWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, 26)}${separator}${ONLINE_LOCK_MAINNET_COMPRESSED.slice(26)}`;
+    assert.equal(isMainnetPrivateKeyBytes(encode(separatedWif)), true, `U+${separator.codePointAt(0).toString(16)} is skipped`);
+  }
+  const wifShapedAscii = `K${"1".repeat(50)}`;
+  const nonAsciiSuffix = `${wifShapedAscii}\u00a2`;
+  assert.equal(wifShapedAscii.length, 51);
+  assert.equal(encode(nonAsciiSuffix).length, 53);
+  assert.equal(isMainnetPrivateKeyBytes(encode(nonAsciiSuffix)), true, "non-ASCII junk cannot hide 51 Base58 bytes");
+  const nbspTestnetWif = `${ONLINE_LOCK_TESTNET_WIF.slice(0, 26)}\u00a0${ONLINE_LOCK_TESTNET_WIF.slice(26)}`;
+  assert.equal(isMainnetPrivateKeyBytes(encode(nbspTestnetWif)), false, "skipping non-ASCII bytes does not make a testnet WIF mainnet");
+});
+
+test("app.js binds every online-lock alias it uses", () => {
+  const app = read("src/js/app.js");
+  const firstLine = app.split("\n", 1)[0];
+  assert.match(firstLine, /^import\s+\{[^}]*\}\s+from\s+"\.\/online-lock\.js";$/, "the online-lock import must stay on line 1");
+  const imported = new Set([...firstLine.matchAll(/\bas\s+(hodlOnlineLock[A-Za-z]+)\b/g)].map((match) => match[1]));
+  const separatelyImported = new Set();
+  // hodlOnlineLockCreateModal is imported from modal.js on line 2.
+  for (const statement of app.matchAll(/^import\s+\{([^}]*)\}\s+from\s+"([^"]+)";/gm)) {
+    if (statement[2] === "./online-lock.js") continue;
+    for (const alias of statement[1].matchAll(/\bas\s+(hodlOnlineLock[A-Za-z]+)\b/g)) {
+      separatelyImported.add(alias[1]);
+    }
+  }
+  const declared = new Set([...app.matchAll(/\b(?:const|let|function)\s+(hodlOnlineLock[A-Za-z]+)\b/g)].map((match) => match[1]));
+  const used = new Set(app.match(/\bhodlOnlineLock[A-Za-z]+\b/g) ?? []);
+  for (const name of used) {
+    if (separatelyImported.has(name)) continue;
+    assert.ok(imported.has(name) || declared.has(name), `${name} is neither an online-lock alias on line 1 nor declared in app.js`);
+  }
 });
 
 test("lockDecision implements every online/network/opt-in row", () => {

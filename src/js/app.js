@@ -1,4 +1,4 @@
-import { isOnline as hodlOnlineLockIsOnline, isMainnetPrivateKeyText as hodlOnlineLockIsMainnetKey, lockDecision as hodlOnlineLockDecision, createOnlineLockState as hodlOnlineLockCreateState } from "./online-lock.js";
+import { isOnline as hodlOnlineLockIsOnline, isMainnetPrivateKeyText as hodlOnlineLockIsMainnetKey, isMainnetPrivateKeyBytes as hodlOnlineLockIsMainnetKeyBytes, lockDecision as hodlOnlineLockDecision, createOnlineLockState as hodlOnlineLockCreateState } from "./online-lock.js";
 import { createModal as hodlOnlineLockCreateModal } from "./modal.js";
 import { sha256 as hodlSha256, hash160 as hodlHash160 } from "./hashes.js";
 import { workspaceItemCounts, syncWorkspaceCounts } from "./workspace-counts.js";
@@ -25607,11 +25607,32 @@ function hodlInitOnlineLock() {
   const state = hodlOnlineLockCreateState();
   const byId = (id) => document.getElementById(id);
   const online = () => hodlOnlineLockIsOnline(globalThis.navigator);
-  const valueOf = (field) => {
+  const valueOf = (field) => typeof field?.value === "string" ? field.value : "";
+  // Secure Entry's masked value is not the key. Presence comes from the
+  // vault's length, and its version from a zeroed byte copy: text() would
+  // leave the whole private key in an immutable string.
+  const hasValue = (field) => {
     if (field?.id === "secure-key") {
-      try { return hodlSecureKeyEntry(false)?.vault?.text?.() ?? ""; } catch { return ""; }
+      try {
+        const vault = hodlSecureKeyEntry(false)?.vault;
+        if (!vault) return false;
+        if (typeof vault.length === "number") return vault.length > 0;
+        const bytes = vault.bytes();
+        try { return bytes.length > 0; } finally { bytes.fill(0); }
+      } catch { return true; }
     }
-    return typeof field?.value === "string" ? field.value : "";
+    return valueOf(field) !== "";
+  };
+  const isMainnetKey = (field) => {
+    if (field?.id === "secure-key") {
+      try {
+        const vault = hodlSecureKeyEntry(false)?.vault;
+        if (!vault) return false;
+        const bytes = vault.bytes();
+        try { return hodlOnlineLockIsMainnetKeyBytes(bytes); } finally { bytes.fill(0); }
+      } catch { return true; }
+    }
+    return hodlOnlineLockIsMainnetKey(valueOf(field));
   };
   let lastFieldId = null;
   let noteSignature = null;
@@ -25657,16 +25678,18 @@ function hodlInitOnlineLock() {
   };
   const isVersionedKeyField = (field) => versionedKeys.has(field.id);
   const fieldNetwork = (field, selected = selectedNetwork(field)) => {
-    const value = valueOf(field);
-    if (isVersionedKeyField(field) && hodlOnlineLockIsMainnetKey(value)) return "mainnet";
+    if (isVersionedKeyField(field) && isMainnetKey(field)) return "mainnet";
     return selected;
   };
   const decision = (field) => {
-    const isOn = online(), optIn = state.getOptIn(), selected = selectedNetwork(field), value = valueOf(field);
-    const keyValue = isVersionedKeyField(field) ? value : "";
+    const isOn = online();
+    if (isOn === false) return "allow";
+    const optIn = state.getOptIn(), selected = selectedNetwork(field);
+    if (optIn === true && selected === "mainnet") return "allow";
+    const keyValue = isVersionedKeyField(field) && field.id !== "secure-key" ? valueOf(field) : "";
     // On a test network a complete mainnet key is removed rather than left in
     // a read-only field. The key's own version wins only in these key fields.
-    if (isOn && !optIn && selected !== "mainnet" && hodlOnlineLockIsMainnetKey(keyValue)) return "clear-key";
+    if (isOn && !optIn && selected !== "mainnet" && isVersionedKeyField(field) && isMainnetKey(field)) return "clear-key";
     return hodlOnlineLockDecision({ online: isOn, optIn, fieldNetwork: fieldNetwork(field, selected), value: keyValue });
   };
   const setLocked = (field, locked) => {
@@ -25710,7 +25733,7 @@ function hodlInitOnlineLock() {
     for (const field of fields()) {
       const result = decision(field);
       if (result === "clear-key") clearKeyField(field);
-      if (result === "lock" && valueOf(field) !== "") lockedWithText.push(field);
+      if (result === "lock" && hasValue(field)) lockedWithText.push(field);
       setLocked(field, result === "lock");
     }
     if (!lockedWithText.length) return;
@@ -25733,14 +25756,13 @@ function hodlInitOnlineLock() {
     if (typeof hodlCommittedResults !== "undefined" && hodlCommittedResults?.size > 0) return true;
     return typeof hodlKeyManagerPending !== "undefined" && Array.isArray(hodlKeyManagerPending) && hodlKeyManagerPending.some((key) => !!key?.result);
   };
-  const hasAnything = () => fields().some((field) => valueOf(field) !== "") || hasDerivedResult();
+  const hasAnything = () => fields().some((field) => hasValue(field)) || hasDerivedResult();
   const mainnetRelevance = () => {
     const network = typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet";
     if (network === "mainnet") return true;
     for (const field of fields()) {
-      const value = valueOf(field);
-      if (isVersionedKeyField(field) && hodlOnlineLockIsMainnetKey(value)) return true;
-      if (value !== "" && selectedNetwork(field) === "mainnet") return true;
+      if (isVersionedKeyField(field) && isMainnetKey(field)) return true;
+      if (hasValue(field) && selectedNetwork(field) === "mainnet") return true;
     }
     if (hasDerivedResult()) {
       try {
@@ -25850,7 +25872,7 @@ function hodlInitOnlineLock() {
         // Boot wipes only when a field whose own decision is "lock" holds
         // text. Later entries always wipe because hasAnything() cannot see
         // vaults, pasted PSBTs or Vanity matches.
-        const bootWipe = firstEvaluation && entering && fields().some((field) => valueOf(field) !== "" && decision(field) === "lock");
+        const bootWipe = firstEvaluation && entering && fields().some((field) => hasValue(field) && decision(field) === "lock");
         if (bootWipe || (!firstEvaluation && entering)) {
           const hadAnything = hasAnything();
           if (typeof hodlClearSecretFields === "function") {
@@ -25867,7 +25889,6 @@ function hodlInitOnlineLock() {
             }
           }
         }
-        if (!active) wipeNotice = false;
       }
       firstEvaluation = false;
       if (!isOn) wipeNotice = false;
@@ -25944,7 +25965,13 @@ function hodlInitOnlineLock() {
     const field = targetField(event.target);
     if (!field) return;
     const result = decision(field);
-    if (result !== "lock" && result !== "clear-key") return;
+    if (result !== "lock" && result !== "clear-key") {
+      if (wipeNotice) {
+        wipeNotice = false;
+        renderNote();
+      }
+      return;
+    }
     if (result === "clear-key") clearKeyField(field);
     else clearField(field);
     event.stopImmediatePropagation();
