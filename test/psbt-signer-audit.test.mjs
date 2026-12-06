@@ -1821,7 +1821,7 @@ test("the exact taproot-tree sentinel is critical and keeps mismatch precedence"
     fingerprint: fixture.fingerprint,
     path: fixture.path,
   });
-  assert.equal(tree.checks.changeOutputs, "not_from_wallet");
+  assert.equal(tree.checks.changeOutputs, "others_may_spend");
   assert.equal(tree.verdict, "fail");
 
   for (const value of [
@@ -1976,7 +1976,7 @@ test("#1670 the exact unchecked-script sentinel is critical and keeps precedence
     fingerprint: fixture.fingerprint,
     path: fixture.path,
   });
-  assert.equal(unchecked.checks.changeOutputs, "not_from_wallet");
+  assert.equal(unchecked.checks.changeOutputs, "others_may_spend");
   assert.equal(unchecked.verdict, "fail");
 
   for (const value of [
@@ -2014,6 +2014,31 @@ test("#1670 the exact unchecked-script sentinel is critical and keeps precedence
       ["CHANGE_UNCHECKED_SCRIPT", "critical"],
     ], "the unchecked-script sentinel wins over exhaustion and unavailable derivation");
   }
+});
+
+test("#1670 round 26 an unchecked script is distinct, but a forged output wins the change summary", () => {
+  const fixture = walletFactVectorFixtures()[0];
+  const forgedScript = "0014" + "00".repeat(20);
+  const uncheckedScript = "0020" + "ab".repeat(32);
+
+  const uncheckedOnly = walletFactAudit(fixture, () => ({ uncheckedScript: true }), uncheckedScript);
+  assert.equal(uncheckedOnly.checks.changeOutputs, "others_may_spend");
+
+  const doc = walletFactDoc(fixture, forgedScript);
+  doc.tx.outputs.push({ value: 40000, scriptPubKey: uncheckedScript });
+  doc.outputs.push(structuredClone(doc.outputs[1]));
+  const report = auditSigner(doc, doc, { wallet: {
+    fingerprints: [fixture.fingerprint],
+    deriveScript: (fingerprint, path, output) => output.scriptPubKey === forgedScript
+      ? fixture.scriptPubKey
+      : { uncheckedScript: true },
+  } });
+  assert.deepEqual(report.findings.map((f) => [f.code, f.severity, f.evidence.index]), [
+    ["CHANGE_NOT_FROM_WALLET", "critical", 1],
+    ["CHANGE_UNCHECKED_SCRIPT", "critical", 2],
+  ]);
+  assert.equal(report.checks.changeOutputs, "not_from_wallet");
+  assert.equal(report.verdict, "fail");
 });
 
 test("#1670 round 25 redeem-script ambiguity fails closed for wrapped change", () => {

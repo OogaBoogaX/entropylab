@@ -555,7 +555,7 @@ const CHECK_TONES = {
   metadata: { unchanged: "ok", additions: "warn", mutated: "bad", unknown: "warn" },
   nonceReuse: { none_found: "ok", reuse: "bad", cross_key: "bad", possible: "warn", incomplete: "warn", not_checked: "neutral", unknown: "warn" },
   antiExfil: { verified: "ok", failed: "bad", not_available: "neutral", unknown: "warn" },
-  changeOutputs: { verified: "ok", not_from_wallet: "bad", unverified: "warn", none_presented: "neutral", not_checked: "neutral", unknown: "warn" },
+  changeOutputs: { verified: "ok", not_from_wallet: "bad", others_may_spend: "bad", unverified: "warn", none_presented: "neutral", not_checked: "neutral", unknown: "warn" },
 };
 
 test("every check value maps to its tone, and an unrecognized value never renders green", () => {
@@ -1619,7 +1619,7 @@ test("the real BIP-84/BIP-86 wallet binds change verification to the record key"
       fingerprint,
       path: tapFixture.path,
     });
-    assert.equal(genuineInternalForged.checks.changeOutputs, "not_from_wallet");
+    assert.equal(genuineInternalForged.checks.changeOutputs, "others_may_spend");
     assert.equal(genuineInternalForged.verdict, "fail");
     const treeHtml = psbtSignerAuditHtml({ ...genuineInternalForged, diff: null }, null, null, "mainnet");
     assert.ok(treeHtml.includes('data-audit-code="CHANGE_TAPROOT_TREE"'), "the tree finding renders");
@@ -1795,7 +1795,7 @@ test("#1670 a declared script containing the derived key is an unchecked critica
         fingerprint,
         path: fixture.path,
       }, label);
-      assert.equal(report.checks.changeOutputs, "not_from_wallet", label);
+      assert.equal(report.checks.changeOutputs, "others_may_spend", label);
       assert.equal(report.verdict, "fail", label);
     }
 
@@ -2400,7 +2400,7 @@ test("#1670 round 23 distinct records share one declared-script hash", async () 
     assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
       ["CHANGE_UNCHECKED_SCRIPT", "critical"],
     ]);
-    assert.equal(report.checks.changeOutputs, "not_from_wallet");
+    assert.equal(report.checks.changeOutputs, "others_may_spend");
     assert.equal(report.verdict, "fail");
   } finally {
     wallet?.dispose();

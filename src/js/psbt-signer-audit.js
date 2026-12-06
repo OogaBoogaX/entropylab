@@ -1241,7 +1241,8 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
   else if (options.antiExfil?.status === "failed") antiExfil = "failed";
 
   let changeOutputs = "not_checked";
-  if (has("CHANGE_NOT_FROM_WALLET") || has("CHANGE_TAPROOT_TREE") || has("CHANGE_UNCHECKED_SCRIPT")) changeOutputs = "not_from_wallet";
+  if (has("CHANGE_NOT_FROM_WALLET")) changeOutputs = "not_from_wallet";
+  else if (has("CHANGE_TAPROOT_TREE") || has("CHANGE_UNCHECKED_SCRIPT")) changeOutputs = "others_may_spend";
   else if (has("CHANGE_UNUSUAL_PATH")) changeOutputs = "unverified";
   else if (has("CHANGE_UNVERIFIED")) changeOutputs = "unverified";
   else if (has("CHANGE_VERIFIED")) changeOutputs = "verified";

@@ -125,6 +125,7 @@ const checkRows = () => [
   ["changeOutputs", T("Change outputs"), {
     verified: [T("Verified"), "ok"],
     not_from_wallet: [T("Not from the loaded key"), "bad"],
+    others_may_spend: [T("Others may be able to spend"), "bad"],
     unverified: [T("Unverified"), "warn"],
     none_presented: [T("None presented"), "neutral"],
     not_checked: [T("Not checked"), "neutral"],
