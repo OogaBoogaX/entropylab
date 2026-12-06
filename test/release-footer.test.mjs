@@ -329,6 +329,70 @@ export const GENERATED_WASM = [
   }
 });
 
+test("the static tag-rule parser accepts the real allowlisted uses", { skip: !shellTools && "needs bash and git" }, () => {
+  withFooterRepo(({ temp, workspace }) => {
+    writeFileSync(join(workspace, "scripts/build-commit.mjs"), `export const BUILD_INPUTS = [
+  "src",
+  "scripts/build-commit.mjs",
+];
+
+export const GENERATED_WASM = [
+  "src/js/psbt-wasm-b64.js",
+];
+
+const status = (git) => git("status", "--porcelain", "--", ...BUILD_INPUTS)
+  .some((line) => line && !GENERATED_WASM.some((path) => line.endsWith(path)));
+const log = (git) => git("log", "--", ...BUILD_INPUTS, ...GENERATED_WASM.map((path) => path));
+`);
+    writeFileSync(join(workspace, "src/input.txt"), "allowlisted uses\n");
+    const S = commitAll(workspace, "allowlisted uses");
+    git(workspace, "tag", "v9.9.9");
+    restoreCheckoutRules(workspace);
+
+    // The fixture graph independently makes S the last build-input commit.
+    const checked = runSourceCheck(temp, workspace, footerHtml("9.9.9", S));
+    assert.equal(checked.status, 0, checked.log);
+    assert.equal(checked.stdout, S);
+  });
+});
+
+test("the static tag-rule parser refuses list uses outside its allowlist", { skip: !shellTools && "needs bash and git" }, () => {
+  const uses = [
+    ["a later push", 'BUILD_INPUTS.push("tag-only.txt");'],
+    ["an alias", 'const extra = BUILD_INPUTS; extra.push("x");'],
+    ["a generated-list write", "GENERATED_WASM.length = 0;"],
+  ];
+  for (const [label, use] of uses) {
+    withFooterRepo(({ temp, workspace }) => {
+      writeFileSync(join(workspace, "scripts/build-commit.mjs"), `export const BUILD_INPUTS = [
+  "src",
+  "scripts/build-commit.mjs",
+];
+
+export const GENERATED_WASM = [
+  "src/js/psbt-wasm-b64.js",
+];
+
+${use}
+`);
+      writeFileSync(join(workspace, "src/input.txt"), `${label} source\n`);
+      const S = commitAll(workspace, label);
+      git(workspace, "tag", "v9.9.9");
+      restoreCheckoutRules(workspace);
+
+      // The old parser reads the same lists and accepts S's footer, ignoring
+      // the mutation; this must instead be a configuration failure.
+      const checked = runSourceCheck(temp, workspace, footerHtml("9.9.9", S));
+      assert.equal(checked.status, 2, `${label}: ${checked.log}`);
+      assert.match(
+        checked.log,
+        /the tag's scripts\/build-commit\.mjs uses BUILD_INPUTS\/GENERATED_WASM in a way this check cannot verify; re-check this release by hand/,
+        label,
+      );
+    });
+  }
+});
+
 test("the static tag-rule parser refuses malformed or missing rules", { skip: !shellTools && "needs bash and git" }, () => {
   const malformed = [
     ["a spread", "export const BUILD_INPUTS = [\n  \"src\",\n  ...OTHER,\n];\n"],
@@ -356,6 +420,23 @@ test("the static tag-rule parser refuses malformed or missing rules", { skip: !s
       assert.match(checked.log, /build-commit\.mjs|BUILD_INPUTS/, label);
     });
   }
+});
+
+test("the static tag-rule parser refuses a block-commented decoy declaration", { skip: !shellTools && "needs bash and git" }, () => {
+  withFooterRepo(({ temp, workspace }) => {
+    writeFileSync(join(workspace, "scripts/build-commit.mjs"), `/* export const BUILD_INPUTS = ["src", "scripts/build-commit.mjs"]; */
+export const BUILD_INPUTS=["src","scripts/build-commit.mjs","tag-only.txt"];
+`);
+    writeFileSync(join(workspace, "tag-only.txt"), "tag-only input\n");
+    writeFileSync(join(workspace, "src/input.txt"), "decoy declaration source\n");
+    const S = commitAll(workspace, "block-commented decoy declaration");
+    git(workspace, "tag", "v9.9.9");
+    restoreCheckoutRules(workspace);
+
+    const checked = runSourceCheck(temp, workspace, footerHtml("9.9.9", S));
+    assert.equal(checked.status, 2, checked.log);
+    assert.match(checked.log, /invalid BUILD_INPUTS array/);
+  });
 });
 
 test("a tag module's top-level side effect is never executed", { skip: !shellTools && "needs bash and git" }, () => {
@@ -406,6 +487,34 @@ test("different tag and checkout rules refuse a footer naming either commit", { 
   });
 });
 
+test("both workflows print non-shallow configuration stderr without the history hint", { skip: !shellTools && "needs bash and git" }, () => {
+  withFooterRepo(({ temp, workspace }) => {
+    writeFileSync(join(workspace, "scripts/build-commit.mjs"), `export const BUILD_INPUTS = [
+  "src",
+  OTHER,
+];
+`);
+    const S = commitAll(workspace, "malformed tag rules");
+    git(workspace, "tag", "v9.9.9");
+    restoreCheckoutRules(workspace);
+
+    for (const workflow of [
+      ".github/workflows/pages-release.yml",
+      ".github/workflows/release-assets.yml",
+    ]) {
+      const refused = runFooterGate(temp, workspace, workflow, footerHtml("9.9.9", S));
+      assert.notEqual(refused.status, 0, `${workflow}: malformed tag rules must fail closed`);
+      assert.match(
+        refused.log,
+        /::error title=Footer history::release-source-check could not verify this release \(configuration\): The tag's scripts\/build-commit\.mjs has an invalid BUILD_INPUTS array:/,
+        workflow,
+      );
+      assert.doesNotMatch(refused.log, /fetch-depth: 0/, `${workflow}: a non-shallow configuration failure must not suggest checkout history`);
+      assert.doesNotMatch(refused.log, /title=Footer commit::/, workflow);
+    }
+  });
+});
+
 test("both workflows distinguish a shallow clone from a footer mismatch", { skip: !shellTools && "needs bash and git" }, () => {
   withFooterRepo(({ temp, workspace }) => {
     writeFileSync(join(workspace, "src/input.txt"), "S source\n");
@@ -424,7 +533,12 @@ test("both workflows distinguish a shallow clone from a footer mismatch", { skip
     ]) {
       const refused = runFooterGate(temp, shallow, workflow, footerHtml("9.9.9", S));
       assert.notEqual(refused.status, 0, `${workflow}: a shallow clone cannot establish the exact source`);
-      assert.match(refused.log, /::error title=Footer history::.*needs the full history: actions\/checkout fetch-depth: 0/);
+      assert.match(
+        refused.log,
+        /::error title=Footer history::release-source-check could not verify this release \(configuration\): Cannot resolve the build commit in a shallow clone/,
+        workflow,
+      );
+      assert.match(refused.log, /needs the full history: actions\/checkout fetch-depth: 0/, workflow);
       assert.doesNotMatch(refused.log, /title=Footer commit::/, "the configuration failure is not reported as a footer mismatch");
     }
   });

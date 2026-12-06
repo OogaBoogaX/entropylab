@@ -23,6 +23,10 @@ const git = (root, ...args) =>
 // Acceptance requires the tag's statically parsed lists and this checkout's
 // lists to name one commit and the footer to prefix it; missing or malformed
 // lists are refused, and tag-controlled module code is never executed.
+// The threat is an honest stale page from a tag cut before its rebuild. This
+// cross-check covers honest build-input list changes, with the checkout's
+// reviewed rules as the anchor. A hostile tag module is out of scope: whoever
+// can push a tag also controls the tag's own workflow files.
 function parseBuildCommitLists(source) {
   const invalid = (name) => {
     throw new Error(
@@ -40,6 +44,7 @@ function parseBuildCommitLists(source) {
       at = newline + 1;
     }
   };
+  const declarations = [];
   const readList = (name, required) => {
     const marker = `export const ${name} = [`;
     const declaration = new RegExp(`^export const ${name} = \\[`, "gm");
@@ -54,7 +59,10 @@ function parseBuildCommitLists(source) {
     const values = [];
     for (;;) {
       at = skipTrivia(at);
-      if (source.startsWith("];", at)) return values;
+      if (source.startsWith("];", at)) {
+        declarations.push([match.index, at + 2]);
+        return values;
+      }
       if (source[at] !== "\"") invalid(name);
       at += 1;
       let value = "";
@@ -70,7 +78,10 @@ function parseBuildCommitLists(source) {
         at += 1;
         continue;
       }
-      if (source.startsWith("];", at)) return values;
+      if (source.startsWith("];", at)) {
+        declarations.push([match.index, at + 2]);
+        return values;
+      }
       invalid(name);
     }
   };
@@ -78,7 +89,27 @@ function parseBuildCommitLists(source) {
   if (buildInputs.length === 0) {
     throw new Error("The tag's scripts/build-commit.mjs has an empty BUILD_INPUTS array");
   }
-  return { buildInputs, generatedWasm: readList("GENERATED_WASM", false) };
+  const generatedWasm = readList("GENERATED_WASM", false);
+  // Mask the declarations with non-whitespace so no allowed use can span one.
+  const outsideDeclarations = source.split("");
+  for (const [start, end] of declarations) {
+    for (let at = start; at < end; at += 1) outsideDeclarations[at] = ";";
+  }
+  const moduleText = outsideDeclarations.join("");
+  for (const match of moduleText.matchAll(/\b(?:BUILD_INPUTS|GENERATED_WASM)\b/g)) {
+    const name = match[0];
+    const at = match.index;
+    const spread = at >= 3 && moduleText.slice(at - 3, at) === "...";
+    const after = moduleText.slice(at + name.length);
+    if (name === "BUILD_INPUTS" && spread && /^\s*[,)]/.test(after)) continue;
+    if (name === "GENERATED_WASM" && spread && after.startsWith(".map(")) continue;
+    if (name === "GENERATED_WASM" && after.startsWith(".some(")) continue;
+    throw new Error(
+      "the tag's scripts/build-commit.mjs uses BUILD_INPUTS/GENERATED_WASM in a way this check cannot verify; " +
+      "re-check this release by hand",
+    );
+  }
+  return { buildInputs, generatedWasm };
 }
 
 export function expectedBuildCommit(root, ref, buildInputs = BUILD_INPUTS, generatedWasm = GENERATED_WASM) {
