@@ -16566,7 +16566,7 @@ function hodlInitBip85() {
 // either. An error names the PSBT it is about: a raw transaction inspected
 // above is never blamed on the PSBT you sent (TC's review of #1118).
 function hodlPsbtSignerAuditMarkup(audit) {
-  return audit.error !== undefined ? hodlPsbtSignerAuditErrorHtml(audit.error) : hodlPsbtSignerAuditHtml(audit.report, audit.beforeDoc, audit.afterDoc, audit.network);
+  return audit.error !== undefined ? hodlPsbtSignerAuditErrorHtml(audit.error) : hodlPsbtSignerAuditHtml(audit.report, audit.beforeDoc, audit.afterDoc, audit.network, { changeNote: audit.changeNote === true });
 }
 // The one-line overall verdict above the signer audit. It reads the audit's
 // own tier from the rendered section and the analysis's overall state from
@@ -16607,8 +16607,9 @@ function hodlPsbtSignerAuditPath(path) {
 }
 
 // Derive one output script without ever serializing private key material.
-// The caller owns the root; every node derived here is wiped before return.
-function hodlPsbtSignerAuditDerivedScript(root, path, output) {
+// The caller owns the root. Without a cache every derived node is wiped before
+// return; a wallet cache owns its nodes until the wallet is disposed.
+function hodlPsbtSignerAuditDerivedScript(root, path, output, cache) {
   const scriptPubKey = typeof output?.scriptPubKey === "string" ? output.scriptPubKey.toLowerCase() : "";
   const kind = /^0014[0-9a-f]{40}$/.test(scriptPubKey) ? "p2wpkh"
     : /^76a914[0-9a-f]{40}88ac$/.test(scriptPubKey) ? "p2pkh"
@@ -16616,14 +16617,38 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output) {
         : /^5120[0-9a-f]{64}$/.test(scriptPubKey) ? "p2tr" : null;
   if (!kind) return null;
   const steps = hodlPsbtSignerAuditPath(path);
-  if (!steps) return null;
+  if (!steps || steps.length > 16) return null;
+  const purpose = steps[0];
+  const expectedKind = purpose === 0x8000002c ? "p2pkh"
+    : purpose === 0x80000031 ? "p2sh"
+      : purpose === 0x80000054 ? "p2wpkh"
+        : purpose === 0x80000056 ? "p2tr" : null;
+  if (kind !== expectedKind) return null;
   let node = root;
   const owned = [];
+  const prefixes = [];
+  let prefix = "";
+  for (const step of steps) {
+    const part = step >= 0x80000000 ? String(step - 0x80000000) + "h" : String(step);
+    prefix = prefix ? prefix + "/" + part : part;
+    prefixes.push(prefix);
+  }
+  let start = 0;
+  if (cache) {
+    while (start < steps.length) {
+      const cached = cache.get(prefixes[start]);
+      if (!cached) break;
+      node = cached;
+      start += 1;
+    }
+  }
   try {
-    for (const step of steps) {
+    for (let index = start; index < steps.length; index++) {
+      const step = steps[index];
       if (step >= 0x80000000 && !node.hasPrivateKey) return null;
       node = node.deriveChild(step);
       owned.push(node);
+      if (cache) cache.set(prefixes[index], node);
     }
     const publicKey = node.publicKey;
     if (!(publicKey instanceof Uint8Array) || publicKey.length !== 33 || (publicKey[0] !== 2 && publicKey[0] !== 3)) return null;
@@ -16640,8 +16665,10 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output) {
   } catch {
     return null;
   } finally {
-    for (let index = owned.length - 1; index >= 0; index--) {
-      try { owned[index].wipePrivateData(); } catch {}
+    if (!cache) {
+      for (let index = owned.length - 1; index >= 0; index--) {
+        try { owned[index].wipePrivateData(); } catch {}
+      }
     }
   }
 }
@@ -16651,16 +16678,24 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output) {
 function hodlPsbtSignerAuditWallet(sources) {
   hodlSignerReportSources(sources);
   const roots = new Map(), ambiguous = new Set();
+  const sameBytes = (left, right, length) => left instanceof Uint8Array && right instanceof Uint8Array &&
+    left.length === length && right.length === length && left.every((byte, index) => byte === right[index]);
   for (const source of sources) {
     const node = source?.node;
     if (!node || node.depth !== 0) continue;
     const value = node.fingerprint;
     if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) continue;
     const fingerprint = value.toString(16).padStart(8, "0");
-    if (roots.has(fingerprint)) ambiguous.add(fingerprint);
-    else roots.set(fingerprint, node);
+    if (roots.has(fingerprint)) {
+      const previous = roots.get(fingerprint);
+      // Loading one master twice is not a collision. Different or malformed
+      // roots sharing the 32-bit fingerprint remain ambiguous.
+      if (!sameBytes(previous.publicKey, node.publicKey, 33) || !sameBytes(previous.chainCode, node.chainCode, 32)) ambiguous.add(fingerprint);
+    } else roots.set(fingerprint, node);
   }
   if (!roots.size) return null;
+  // Caches are per root: equal paths on different roots never share a node.
+  const caches = new Map();
   return {
     fingerprints: [...roots.keys()],
     deriveScript: (fingerprint, path, output) => {
@@ -16668,15 +16703,27 @@ function hodlPsbtSignerAuditWallet(sources) {
       const root = roots.get(key);
       // A 32-bit fingerprint cannot safely choose between two loaded roots.
       if (!root || ambiguous.has(key)) return null;
-      return hodlPsbtSignerAuditDerivedScript(root, path, output);
+      let cache = caches.get(key);
+      if (!cache) {
+        cache = new Map();
+        caches.set(key, cache);
+      }
+      return hodlPsbtSignerAuditDerivedScript(root, path, output, cache);
+    },
+    dispose: () => {
+      for (const cache of caches.values()) {
+        for (const node of cache.values()) {
+          try { node.wipePrivateData(); } catch {}
+        }
+        cache.clear();
+      }
+      caches.clear();
     },
   };
 }
 
 function hodlPsbtPaintSignerAudit(output, audit) {
-  let markup = audit.changeNote === true && !audit.error
-    ? hodlPsbtSignerAuditHtml(audit.report, audit.beforeDoc, audit.afterDoc, audit.network, { changeNote: true })
-    : hodlPsbtSignerAuditMarkup(audit);
+  let markup = hodlPsbtSignerAuditMarkup(audit);
   let answer = output.querySelector?.("[data-psbt-answer]");
   if (answer) answer.insertAdjacentHTML("afterend", markup);
   else output.insertAdjacentHTML("afterbegin", markup);
@@ -16704,12 +16751,13 @@ function hodlPsbtPrependSignerAudit(output, returnedBytes, kind, network) {
         } catch {
           verification = undefined;
         }
-        let sources = [];
+        let sources = [], wallet;
         try {
-          const wallet = hodlSignerInventoryPreview ? hodlPsbtSignerAuditWallet(sources) : null;
+          wallet = hodlSignerInventoryPreview ? hodlPsbtSignerAuditWallet(sources) : null;
           const report = hodlAuditSigner(beforeDoc, afterDoc, { verification, ...(wallet ? { wallet } : {}) });
           audit = { report, beforeDoc, afterDoc, network, changeNote: Boolean(hodlSignerInventoryPreview && !wallet) };
         } finally {
+          try { wallet?.dispose(); } catch {}
           for (let source of sources) try { source.node?.wipePrivateData(); } catch {}
         }
       }
