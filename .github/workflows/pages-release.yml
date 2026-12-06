@@ -235,15 +235,32 @@ jobs:
             echo "::error title=Footer version::the footer says v$VERSION, but the release tag is $TAG"
             exit 1
           fi
-          # The footer stamps the last commit that changed a build input, which
-          # is the tag's commit or an ancestor of it (the artifact commit only
-          # rewrites generated files). Require it to be in the tag's history.
-          if ! FOOTER_COMMIT=$(git -C "$GITHUB_WORKSPACE" rev-parse --verify --quiet "${SHORT}^{commit}"); then
-            echo "::error title=Footer commit::the footer's commit $SHORT is not a commit in this repository"
+          # The footer stamps the last commit that changed a build input.
+          # Rebuild and signing commits may follow it, but an arbitrary
+          # ancestor is not enough: require the exact source a release build
+          # of the tag stamps (#1483). The footer commit is compared as a
+          # prefix, not resolved through the local object database.
+          if EXPECTED_COMMIT=$(node "$GITHUB_WORKSPACE/scripts/release-source-check.mjs" entropylab.html "$TAG_COMMIT" "${TAG#v}"); then
+            FOOTER_COMMIT=$EXPECTED_COMMIT
+          else
+            CHECK_STATUS=$?
+            if [ "$CHECK_STATUS" -eq 2 ]; then
+              echo "::error title=Footer history::the release source check needs the full history: actions/checkout fetch-depth: 0"
+            else
+              echo "::error title=Footer commit::the footer's commit $SHORT is not the exact build source of $TAG"
+            fi
             exit 1
           fi
-          if ! git -C "$GITHUB_WORKSPACE" merge-base --is-ancestor "$FOOTER_COMMIT" "$TAG_COMMIT"; then
-            echo "::error title=Footer commit::the footer's commit $SHORT is not in the history of $TAG"
+          # Check the page in the tag's own tree too. Otherwise a tag cut
+          # before its artifact rebuild passes on the strength of a later
+          # uploaded asset while the tag still carries the previous page.
+          TAG_HTML="$RUNNER_TEMP/tag-entropylab.html"
+          if ! git -C "$GITHUB_WORKSPACE" show "$TAG_COMMIT:entropylab.html" > "$TAG_HTML"; then
+            echo "::error title=Footer commit::$TAG's tree has no entropylab.html; tag after the \"Rebuild site artifact\" commit."
+            exit 1
+          fi
+          if ! node "$GITHUB_WORKSPACE/scripts/release-source-check.mjs" "$TAG_HTML" "$TAG_COMMIT" "${TAG#v}"; then
+            echo "::error title=Footer commit::the tag tree's entropylab.html does not name the exact build source; tag after the \"Rebuild site artifact\" commit."
             exit 1
           fi
           # The signed HTML names this commit, so its tree is what the signers
