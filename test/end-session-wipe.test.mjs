@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createOnlineLockState, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
 
 const app = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
 
@@ -16,10 +17,26 @@ const loadInit = (stubs) => {
       const source = app.slice(start, index + 1);
       const names = Object.keys(stubs);
       const values = names.map((name) => stubs[name]);
-      return new Function(...names, `${source}; return hodlInitSecretFieldAutoClear;`)(...values);
+      return new Function(...names, `let hodlClearSecretFields = null;\n${source}; return Object.assign(hodlInitSecretFieldAutoClear, { assignedClear: () => hodlClearSecretFields });`)(...values);
     }
   }
   throw new Error("hodlInitSecretFieldAutoClear has no end");
+};
+
+const loadOnlineLockInit = (stubs) => {
+  const start = app.indexOf("function hodlInitOnlineLock(");
+  assert.ok(start >= 0, "hodlInitOnlineLock is missing");
+  let depth = 0;
+  for (let index = app.indexOf("{", start); index < app.length; index++) {
+    if (app[index] === "{") depth++;
+    else if (app[index] === "}" && --depth === 0) {
+      const source = app.slice(start, index + 1);
+      const names = Object.keys(stubs);
+      const values = names.map((name) => stubs[name]);
+      return new Function(...names, `${source}; return hodlInitOnlineLock;`)(...values);
+    }
+  }
+  throw new Error("hodlInitOnlineLock has no end");
 };
 
 const noop = () => {};
@@ -110,6 +127,15 @@ const makeStubs = (element, overrides = {}) => {
   };
   return Object.assign(stubs, overrides);
 };
+
+test("the shared wipe is the exact closure registered for pagehide", () => {
+  const stubs = makeStubs(() => null);
+  const init = loadInit(stubs);
+  init();
+  assert.ok(stubs.clear, "pagehide wipe was not registered");
+  assert.strictEqual(init.assignedClear(), stubs.clear);
+  assert.match(app, /let hodlClearSecretFields = null;/);
+});
 
 test("a throw in one End Session wipe step does not skip the later fields", () => {
   const elements = new Map();
@@ -211,4 +237,217 @@ test("a throw in the Silent Payments wipe does not leave revealed SP private key
   assert.doesNotThrow(() => stubs.clear());
   assert.equal(view.textContent, "", "End Session left revealed SP private keys in #sp-address-view");
   assert.equal(view.hidden, true, "End Session left #sp-address-view visible");
+});
+
+test("the online lock skips the boot wipe but wipes an empty page on a later online transition", () => {
+  const listeners = {};
+  const fakeElement = () => ({
+    dataset: {},
+    isConnected: true,
+    setAttribute: noop,
+    append: noop,
+    after: noop,
+    replaceChildren: noop,
+    querySelector: () => null,
+  });
+  const document = {
+    body: fakeElement(),
+    getElementById: () => null,
+    querySelectorAll: () => [],
+    createElement: fakeElement,
+    addEventListener: noop,
+  };
+  const window = {
+    addEventListener: (type, handler) => { listeners[type] = handler; },
+  };
+  const nav = { onLine: true };
+  const derivedKeys = [{ result: {} }];
+  const wipes = [];
+  let phase = "boot";
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: nav });
+  try {
+    const init = loadOnlineLockInit({
+      __ENTROPYLAB_PREVIEW__: true,
+      document,
+      window,
+      MutationObserver: undefined,
+      hodlOnlineLockCreateState: createOnlineLockState,
+      hodlOnlineLockIsOnline: isOnline,
+      hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+      hodlOnlineLockDecision: lockDecision,
+      hodlOnlineLockCreateModal: noop,
+      hodlNetworkChoice: "mainnet",
+      hodlSelectedKeyNetwork: () => "mainnet",
+      hodlWalletResult: null,
+      hodlKeys: derivedKeys,
+      setTimeout: noop,
+      hodlTText: (text) => text,
+      hodlClearSecretFields: () => { wipes.push(phase); },
+    });
+    init();
+    // The expected calls come from the wipe rule: boot only records lastActive,
+    // while a later entry into the active state always wipes. The derived result
+    // makes hasAnything() true at boot; removing it makes it false for the online
+    // transition, when every registered field is empty too.
+    derivedKeys.length = 0;
+    phase = "offline";
+    nav.onLine = false;
+    listeners.offline();
+    phase = "online";
+    nav.onLine = true;
+    listeners.online();
+    assert.deepEqual(wipes, ["online"], "boot must not wipe; the later empty-page online transition must wipe once");
+  } finally {
+    if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+    else delete globalThis.navigator;
+  }
+});
+
+test("the online lock wipes restored field text at boot, but not empty registered fields", () => {
+  const fakeElement = () => ({
+    dataset: {},
+    isConnected: true,
+    setAttribute: noop,
+    append: noop,
+    after: noop,
+    replaceChildren: noop,
+    querySelector: () => null,
+  });
+  const boot = (value) => {
+    const field = Object.assign(fakeElement(), {
+      id: "seed",
+      tagName: "TEXTAREA",
+      value,
+      readOnly: false,
+      getAttribute: () => null,
+    });
+    const document = {
+      body: fakeElement(),
+      getElementById: () => null,
+      querySelectorAll: () => [field],
+      createElement: fakeElement,
+      addEventListener: noop,
+    };
+    const window = { addEventListener: noop };
+    let wipes = 0;
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine: true } });
+    try {
+      const init = loadOnlineLockInit({
+        __ENTROPYLAB_PREVIEW__: true,
+        document,
+        window,
+        MutationObserver: undefined,
+        hodlOnlineLockCreateState: createOnlineLockState,
+        hodlOnlineLockIsOnline: isOnline,
+        hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+        hodlOnlineLockDecision: lockDecision,
+        hodlOnlineLockCreateModal: noop,
+        hodlNetworkChoice: "mainnet",
+        hodlSelectedKeyNetwork: () => "mainnet",
+        hodlWalletResult: null,
+        hodlKeys: [],
+        hodlTText: (text) => text,
+        setTimeout: noop,
+      hodlClearSecretFields: () => { wipes += 1; field.value = ""; },
+      });
+      init();
+    } finally {
+      if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+      else delete globalThis.navigator;
+    }
+    return wipes;
+  };
+  // The expected counts come directly from the boot rule for session-restored
+  // form text: one wipe when text is present, none when every field is empty.
+  assert.equal(boot("restored seed text"), 1, "text restored before the first active evaluation must be wiped once");
+  assert.equal(boot(""), 0, "an active boot with an empty registered field must not wipe");
+});
+
+test("a locked field is wiped after a silent form restore", () => {
+  const listeners = {};
+  const documentListeners = {};
+  const timeouts = [];
+  const fakeElement = () => ({
+    dataset: {},
+    isConnected: true,
+    setAttribute: noop,
+    append: noop,
+    after: noop,
+    replaceChildren: noop,
+    querySelector: () => null,
+  });
+  const field = Object.assign(fakeElement(), {
+    id: "seed",
+    tagName: "TEXTAREA",
+    value: "",
+    readOnly: false,
+    getAttribute: () => null,
+  });
+  const document = {
+    body: fakeElement(),
+    getElementById: () => null,
+    querySelectorAll: () => [field],
+    createElement: fakeElement,
+    addEventListener: (type, handler) => { documentListeners[type] = handler; },
+  };
+  const window = {
+    addEventListener: (type, handler) => { listeners[type] = handler; },
+  };
+  let wipes = 0;
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine: true } });
+  try {
+    const init = loadOnlineLockInit({
+      __ENTROPYLAB_PREVIEW__: true,
+      document,
+      window,
+      MutationObserver: undefined,
+      setTimeout: (callback, delay) => { timeouts.push({ callback, delay }); },
+      hodlOnlineLockCreateState: createOnlineLockState,
+      hodlOnlineLockIsOnline: isOnline,
+      hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+      hodlOnlineLockDecision: lockDecision,
+      hodlOnlineLockCreateModal: noop,
+      hodlNetworkChoice: "mainnet",
+      hodlSelectedKeyNetwork: () => "mainnet",
+      hodlWalletResult: null,
+      hodlKeys: [],
+      hodlTText: (text) => text,
+      hodlClearSecretFields: () => { wipes += 1; field.value = ""; },
+    });
+    init();
+    assert.equal(wipes, 0, "an empty boot must not wipe");
+    assert.equal(field.readOnly, true, "the mainnet field is locked at boot");
+
+    // A browser restore can assign .value without firing input. Use the
+    // already-existing focusin path first, so the round-3 failure is the
+    // retained text rather than a missing load listener.
+    field.value = "restored seed text";
+    documentListeners.focusin({ target: field });
+    assert.equal(wipes, 1, "a locked field holding text runs the shared wipe");
+    assert.equal(field.value, "", "the locked field is empty after the wipe");
+
+    assert.equal(timeouts.length, 1, "init schedules one late-restore check");
+    assert.equal(timeouts[0].delay, 1000);
+
+    field.value = "restored on load";
+    listeners.load();
+    assert.equal(wipes, 2);
+    assert.equal(field.value, "");
+
+    field.value = "restored on pageshow";
+    listeners.pageshow({ persisted: false });
+    assert.equal(wipes, 3);
+    assert.equal(field.value, "");
+
+    field.value = "restored before the late check";
+    timeouts[0].callback();
+    assert.equal(wipes, 4);
+    assert.equal(field.value, "");
+  } finally {
+    if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+    else delete globalThis.navigator;
+  }
 });
