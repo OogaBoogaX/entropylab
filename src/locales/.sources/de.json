@@ -2034,7 +2034,6 @@
   "Output {n} claims to be your change but does not belong to the loaded key.": "641b0e913199d996a54c47c4b4ffa081f2ba4063fba8fbd3d981638d13b5fe70",
   "An output looks like change but could not be verified.": "9f154c7507dd4286e37fdfc41c0d03a74875a78b97a05ec1be59bdc884586a40",
   "Output {n} looks like change but could not be verified.": "7bee255903b4e7fab21beaa9b01346cdc83213d394b0abc31f56e94e550ca680",
-  "The fingerprint matches the loaded key, but no wallet script set was available to compare.": "9c391513a8f4a6af4f01eaa3b602a1858b7d62ed6eebab470df6836c875f2b88",
   "An output is change back to your wallet.": "8b9bfdf73b75357a765270caae763dac7e13c935d1ade01fb921c8647b48f0fa",
   "Output {n} is change back to your wallet.": "7fbb60b07fbd14365e2ff110ddc16acd6ab90fca8fb8b2ea1741329ba0f92e7b",
   "A signature reuses a nonce seen before — this can leak the private key.": "802ae624cbf91214f43bc1e75b6ec31319098a3f7a2934d877d983449e5e3eb5",
@@ -3248,5 +3247,10 @@
   "the script is not a type this report checks, or a multisig key is repeated": "3942dda42725d7802ce4e8cb7535b518dfe1a8af0be3f6633639acde726f9eb6",
   "a final signature in the file is not valid": "ba20adf4cc5edf0dd6ae6865645afe0135e37a00dfb91cf434f0ad38d5d7fb73",
   "the final signatures could not be checked": "fd35be0d9dde7824792ebe06b96ec3f6ba56b75852cce1154c6d20f924249f8c",
-  "this report could not evaluate this input": "210bfb2b6fe565542fef8776802e3dd800dc25449c4f92df4cca628bbbb821e9"
+  "this report could not evaluate this input": "210bfb2b6fe565542fef8776802e3dd800dc25449c4f92df4cca628bbbb821e9",
+  "The derivation record names the loaded fingerprint, but the loaded key could not confirm this output.": "35406b541ddef79ca0fd5ab78c57a036d223a7d23b819575eb7814860ec1121a",
+  "A derivation record on this output could not be read.": "7e5316eeeac444bc106b71fab158789603bd9c095a259b24527f5c9f98d1fe6e",
+  "The audit reached its work limit before this output could be checked.": "6353137094bedc5f61b1b4a31381d769cf3bf0fb726185321ba8c3e76f312c09",
+  "No key was loaded for this fingerprint, so this output could not be confirmed.": "355a5ba45a4f6494ac86e80610043b2c9bdcf8b6334a8e324f9ed4569cf33093",
+  "Change outputs were not checked. Only a seed or master private key in the Key Station can check them.": "7a620fce6ebf5a4bf42f848ee4e05a38b463f5a89074de43a1197226dc651df9"
 }
