@@ -42,17 +42,21 @@ test("online-lock recognises only the specified mainnet private-key shapes", () 
   const uppercasePhrase = "LEGAL THANK ABLE WAVE YEAR AUNT ARMY SAME SAND SEAT SEED GUESS";
   const digitFreeWif = "KwDiBfQgGbjEhKnhXJuHLrciVrZiqYjgdMrFUsVHnoWnKwDiBfQg".slice(0, 52);
   const chunkedDigitFreeWif = digitFreeWif.match(/.{1,4}/g).join(" ");
-  // BIP-39's published 128-bit zero-entropy vector and its four-letter prefixes.
+  // BIP-39's published 128-bit zero-entropy vector.
   const bip39Phrase = `${"abandon ".repeat(11)}about`;
-  const abbreviatedPhrase = `${"aban ".repeat(11)}abou`;
+  // Thirteen real four-letter BIP-39 prefixes: 52 Base58 letters, no I or O.
+  const abbreviatedPhrase = "LEGA THAN ABLE WAVE YEAR AUNT ARMY SAME SAND SEAT SEED GUES KEEP";
+  const compactAbbreviatedPhrase = abbreviatedPhrase.replace(/\s/g, "");
   assert.equal(diceRolls.split(" ").length, 51);
   assert.equal(digitFreeWif.length, 52);
   assert.match(digitFreeWif, /^K[1-9A-HJ-NP-Za-km-z]{51}$/);
   assert.equal(/\d/.test(digitFreeWif), false);
   assert.equal(chunkedDigitFreeWif.split(" ").length, 13);
   assert.equal(bip39Phrase.split(" ").length, 12);
-  assert.equal(abbreviatedPhrase.split(" ").length, 12);
+  assert.equal(abbreviatedPhrase.split(" ").length, 13);
   assert.ok(abbreviatedPhrase.split(" ").every((piece) => piece.length === 4));
+  assert.equal(compactAbbreviatedPhrase.length, 52);
+  assert.match(compactAbbreviatedPhrase, /^L[1-9A-HJ-NP-Za-km-z]{51}$/);
   for (const text of [
     ONLINE_LOCK_MAINNET_COMPRESSED,
     ONLINE_LOCK_MAINNET_UNCOMPRESSED,
@@ -89,10 +93,29 @@ test("online-lock recognises only the specified mainnet private-key shapes", () 
     uppercasePhrase.split(" ").join("\n"),
     uppercasePhrase.toLowerCase(),
   ]) assert.equal(isMainnetPrivateKeyText(text), false, text.slice(0, 12));
+  assert.equal(isMainnetPrivateKeyText(compactAbbreviatedPhrase), true, "the same letters without spaces have the compressed-WIF shape");
   // Compacting these digits gives them an uncompressed-WIF shape, and their
   // digit pieces are not a word list. Dice are not a versioned key field, so
   // the decision level never clears them.
   assert.equal(isMainnetPrivateKeyText(diceRolls), true);
+});
+
+test("online-lock ignores non-ASCII characters in WIF and xprv text", () => {
+  for (const separator of ["\u200B", "\u200C", "\u200D", "\u2060", "\uFEFF", "\u00AD", "\u200E", "\uFE0F", "\u2063", "\u034F", "\u180B", "\u180C", "\u180D", "\u180F", "\u3000"]) {
+    const label = `U+${separator.codePointAt(0).toString(16).toUpperCase()}`;
+    const wif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, 26)}${separator}${ONLINE_LOCK_MAINNET_COMPRESSED.slice(26)}`;
+    const xprv = `${ONLINE_LOCK_XPRV.slice(0, 47)}${separator}${ONLINE_LOCK_XPRV.slice(47)}`;
+    assert.equal(isMainnetPrivateKeyText(wif), true, `${label} inside a mainnet WIF`);
+    assert.equal(isMainnetPrivateKeyText(xprv), true, `${label} inside a mainnet xprv`);
+  }
+  assert.equal(isMainnetPrivateKeyText(`\uFEFF${ONLINE_LOCK_MAINNET_COMPRESSED}`), true, "a byte-order mark before a mainnet WIF");
+  // The word-list exemption still splits on whitespace alone.
+  assert.equal(isMainnetPrivateKeyText(`${"abandon ".repeat(11)}about`), false);
+  // A kana phrase built from BIP-39 Japanese words, used only to show that
+  // non-ASCII text cannot form a WIF.
+  const japanesePhrase = `${"あいこくしん ".repeat(11)}あおぞら`;
+  assert.equal(japanesePhrase.split(" ").length, 12);
+  assert.equal(isMainnetPrivateKeyText(japanesePhrase), false);
 });
 
 test("online-lock recognises mainnet private-key shapes in vault bytes", () => {

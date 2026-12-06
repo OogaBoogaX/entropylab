@@ -14,7 +14,7 @@ export const isOnline = (nav) => nav?.onLine !== false;
 export const isMainnetPrivateKeyText = (text) => {
   if (typeof text !== "string") return false;
   const value = text.trim();
-  const compact = value.replace(/\s/g, "");
+  const compact = value.replace(/[^\x21-\x7E]/g, "");
   const pieces = value.split(/\s+/);
   // Only BIP-39 words and their unique four-letter prefixes exempt text from
   // the WIF check; arbitrary letter chunks can otherwise hide a key.

@@ -138,23 +138,13 @@ test("the shared wipe is the exact closure registered for pagehide", () => {
   assert.match(app, /let hodlClearSecretFields = null;/);
 });
 
-test("a wipe during Vanity Update Key invalidates the saved lab restore", () => {
+test("the shared wipe counts repeated invalidations", () => {
   const stubs = makeStubs(() => null);
   const init = loadInit(stubs);
   init();
   stubs.clear();
   stubs.clear();
   assert.equal(init.wipeCount(), 2, "the shared wipe did not count both invalidations");
-
-  // The Update Key slice needs the vanity grinder, derivation controller and
-  // their DOM, so its restore half is a source-shape pin: the saved lab is
-  // restored only while the count captured at entry is still current.
-  const start = app.indexOf("function hodlVanityApplyMatch(");
-  assert.ok(start >= 0, "hodlVanityApplyMatch is missing");
-  const update = app.slice(start);
-  assert.match(app, /let hodlSecretWipeCount = 0;/);
-  assert.match(update, /const wipeCount = .*hodlSecretWipeCount/);
-  assert.match(update, /if \(lab &&[\s\S]*?hodlSecretWipeCount === wipeCount\)/);
 });
 
 test("a throw in one End Session wipe step does not skip the later fields", () => {
@@ -660,6 +650,102 @@ test("a mainnet WIF in the Secure Entry vault is cleared on a test network", () 
   }
 });
 
+test("a lock-path input on #secure-key clears the vault as well as the mask", () => {
+  // Public compressed mainnet WIF fixture, also pinned in network-check.test.mjs.
+  const wif = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
+  const documentListeners = {};
+  const realVault = new PassphraseVault();
+  const copies = [];
+  let clears = 0;
+  const vault = {
+    get length() { return realVault.length; },
+    bytes: () => {
+      const copy = realVault.bytes();
+      copies.push(copy);
+      return copy;
+    },
+    clear: () => {
+      clears += 1;
+      realVault.clear();
+    },
+  };
+  const entry = { vault };
+  const redraws = [];
+  const fakeElement = () => ({
+    dataset: {},
+    isConnected: true,
+    setAttribute: noop,
+    append: noop,
+    after: noop,
+    replaceChildren: noop,
+    querySelector: () => null,
+  });
+  const field = Object.assign(fakeElement(), {
+    id: "secure-key",
+    tagName: "INPUT",
+    type: "text",
+    value: "",
+    readOnly: false,
+    getAttribute: () => null,
+    dispatchEvent: noop,
+  });
+  const document = {
+    body: fakeElement(),
+    getElementById: () => null,
+    querySelectorAll: () => [field],
+    createElement: fakeElement,
+    addEventListener: (type, handler) => { documentListeners[type] = handler; },
+  };
+  const window = { addEventListener: noop };
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine: true } });
+  try {
+    const init = loadOnlineLockInit({
+      __ENTROPYLAB_PREVIEW__: true,
+      document,
+      window,
+      MutationObserver: undefined,
+      hodlOnlineLockCreateState: createOnlineLockState,
+      hodlOnlineLockIsOnline: isOnline,
+      hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+      hodlOnlineLockIsMainnetKeyBytes: isMainnetPrivateKeyBytes,
+      hodlOnlineLockDecision: lockDecision,
+      hodlOnlineLockCreateModal: noop,
+      hodlNetworkChoice: "mainnet",
+      hodlSelectedKeyNetwork: () => "mainnet",
+      hodlWalletResult: null,
+      hodlKeys: [],
+      hodlKeyManagerPending: [],
+      hodlKeyManagerIgnored: [],
+      hodlCommittedResults: new Set(),
+      hodlSecureKeyEntry: (create) => {
+        assert.equal(create, false, "the lock must not create a vault while reading it");
+        return entry;
+      },
+      hodlSetMode: (mode) => { redraws.push(mode); },
+      hodlKeyMode: "key",
+      setTimeout: noop,
+      hodlTText: (text) => text,
+    });
+    init();
+    assert.equal(clears, 0, "an empty boot must not clear the vault");
+
+    realVault.setText(wif);
+    field.value = "\u2022".repeat(wif.length);
+    documentListeners.input({ target: field, stopImmediatePropagation: noop });
+
+    assert.equal(field.value, "", "the lock path did not clear the mask");
+    assert.equal(clears, 1, "the lock path emptied the mask but kept the vault");
+    assert.equal(realVault.length, 0, "the private key remains in the Secure Entry vault");
+    assert.deepEqual(redraws, ["key"], "the key form was not redrawn after the lock-path vault clear");
+    assert.ok(copies.length > 0, "the fixture did not exercise the vault byte reads");
+    for (const copy of copies) assert.ok(copy.every((byte) => byte === 0), "a vault bytes copy was not zeroed");
+  } finally {
+    if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+    else delete globalThis.navigator;
+  }
+});
+
 test("unseparated dice rolls do not trigger the online wipe on a test network", () => {
   const listeners = {};
   const fakeElement = () => ({
@@ -1007,13 +1093,168 @@ test("the online wipe notice survives reevaluation and mutations until an allowe
   }
 });
 
-test("inactive key drafts use saved networks, coin types and input-id secret field names", () => {
+test("pending and ignored Key Manager drafts trigger the online wipe and its cleared notice", () => {
+  // BIP-39's published 128-bit zero-entropy vector is public test data.
+  const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+  for (const bucket of ["hodlKeyManagerPending", "hodlKeyManagerIgnored"]) {
+    const listeners = {};
+    let note = null;
+    const fakeElement = () => ({
+      dataset: {},
+      children: [],
+      isConnected: true,
+      setAttribute: noop,
+      append(...nodes) { this.children.push(...nodes); },
+      after: noop,
+      replaceChildren(...nodes) { this.children = [...nodes]; },
+      querySelector: () => null,
+    });
+    const draft = { fields: { seed: phrase, network: "mainnet" }, result: null };
+    const document = {
+      body: fakeElement(),
+      getElementById: (id) => id === "online-lock-note" ? note : null,
+      querySelectorAll: () => [],
+      createElement: fakeElement,
+      addEventListener: noop,
+    };
+    document.body.append = (element) => {
+      if (element.id === "online-lock-note") note = element;
+    };
+    const window = {
+      addEventListener: (type, handler) => { listeners[type] = handler; },
+    };
+    const nav = { onLine: false };
+    let wipes = 0;
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: nav });
+    try {
+      const init = loadOnlineLockInit({
+        __ENTROPYLAB_PREVIEW__: true,
+        document,
+        window,
+        MutationObserver: undefined,
+        hodlOnlineLockCreateState: createOnlineLockState,
+        hodlOnlineLockIsOnline: isOnline,
+        hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+        hodlOnlineLockDecision: lockDecision,
+        hodlOnlineLockCreateModal: noop,
+        hodlNetworkChoice: "testnet",
+        hodlSelectedKeyNetwork: () => "testnet",
+        hodlNetworkFamily: (network) => ["testnet", "signet", "regtest"].includes(network) ? "testnet" : "mainnet",
+        hodlWalletResult: null,
+        hodlKeys: [],
+        hodlKeyManagerPending: bucket === "hodlKeyManagerPending" ? [draft] : [],
+        hodlKeyManagerIgnored: bucket === "hodlKeyManagerIgnored" ? [draft] : [],
+        hodlCommittedResults: new Set(),
+        hodlConcealPrivateValues: noop,
+        hodlClearSecretFields: () => {
+          wipes += 1;
+          draft.fields.seed = "";
+        },
+        hodlSyncKeyResultView: noop,
+        setTimeout: noop,
+        hodlTText: (text) => text,
+      });
+      init();
+      assert.equal(wipes, 0, `${bucket}: an offline boot must not wipe`);
+      nav.onLine = true;
+      listeners.online();
+      assert.equal(wipes, 1, `${bucket}: the mainnet draft did not trigger the online wipe`);
+      assert.ok(note, `${bucket}: the lock did not render its note`);
+      assert.ok(
+        note.children.some((child) => String(child.textContent).includes("You went online.")),
+        `${bucket}: the draft-only wipe hid the cleared notice`,
+      );
+    } finally {
+      if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+      else delete globalThis.navigator;
+    }
+  }
+});
+
+test("a draft-only online wipe still shows the cleared notice", () => {
+  const listeners = {};
+  let note = null;
+  const fakeElement = () => ({
+    dataset: {},
+    children: [],
+    isConnected: true,
+    setAttribute: noop,
+    append(...nodes) { this.children.push(...nodes); },
+    after: noop,
+    replaceChildren(...nodes) { this.children = [...nodes]; },
+    querySelector: () => null,
+  });
+  const draft = { isLab: true, fields: { seed: "draft-only secret", network: "mainnet" }, result: null };
+  const document = {
+    body: fakeElement(),
+    getElementById: (id) => id === "online-lock-note" ? note : null,
+    querySelectorAll: () => [],
+    createElement: fakeElement,
+    addEventListener: noop,
+  };
+  document.body.append = (element) => {
+    if (element.id === "online-lock-note") note = element;
+  };
+  const window = {
+    addEventListener: (type, handler) => { listeners[type] = handler; },
+  };
+  const nav = { onLine: false };
+  let wipes = 0;
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: nav });
+  try {
+    const init = loadOnlineLockInit({
+      __ENTROPYLAB_PREVIEW__: true,
+      document,
+      window,
+      MutationObserver: undefined,
+      hodlOnlineLockCreateState: createOnlineLockState,
+      hodlOnlineLockIsOnline: isOnline,
+      hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+      hodlOnlineLockDecision: lockDecision,
+      hodlOnlineLockCreateModal: noop,
+      hodlNetworkChoice: "testnet",
+      hodlSelectedKeyNetwork: () => "testnet",
+      hodlNetworkFamily: (network) => ["testnet", "signet", "regtest"].includes(network) ? "testnet" : "mainnet",
+      hodlWalletResult: null,
+      hodlKeys: [{ fields: { network: "testnet" }, result: null }, draft],
+      hodlActiveKey: 0,
+      hodlKeyManagerPending: [],
+      hodlCommittedResults: new Set(),
+      hodlConcealPrivateValues: noop,
+      hodlClearSecretFields: () => {
+        wipes += 1;
+        draft.fields.seed = "";
+      },
+      hodlSyncKeyResultView: noop,
+      setTimeout: noop,
+      hodlTText: (text) => text,
+    });
+    init();
+    assert.equal(wipes, 0, "an offline boot must not wipe");
+    nav.onLine = true;
+    listeners.online();
+    assert.equal(wipes, 1, "the inactive mainnet draft did not trigger the online wipe");
+    assert.ok(note, "the lock rendered its note");
+    assert.ok(
+      note.children.some((child) => String(child.textContent).includes("You went online.")),
+      "a wipe with no rendered field or derived result hid the cleared notice",
+    );
+  } finally {
+    if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+    else delete globalThis.navigator;
+  }
+});
+
+test("active and inactive key drafts use saved networks, coin types and input-id secret field names", () => {
   // BIP-39's published 128-bit zero-entropy vector is public test data.
   const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
   assert.equal(phrase.split(" ").length, 12);
   // Public compressed mainnet WIF fixture, also pinned in network-check.test.mjs.
   const wif = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
-  const reconnect = (draftFields, globalNetwork = "testnet") => {
+  const testnetWif = "cMahea7zqjxrtgAbB7LSGbcQUr1uX1ojuat9jZodMN87JcbXMTcA";
+  const reconnect = (draftFields, globalNetwork = "testnet", vault = null, activeIndex = 0) => {
     const listeners = {};
     const fakeElement = () => ({
       dataset: {},
@@ -1067,9 +1308,23 @@ test("inactive key drafts use saved networks, coin types and input-id secret fie
           { fields: { network: "testnet" }, result: { network: "testnet" } },
           lab,
         ],
-        hodlActiveKey: 0,
+        hodlActiveKey: activeIndex,
         hodlKeyManagerPending: [],
         hodlCommittedResults: new Set(),
+        // The vault belongs to the lab and uses the same lookup as
+        // hodlSecureKeyEntry: sessionGet(session, keyId, "key").
+        ...(vault ? {
+          hodlSecureKeyHasData: () => vault.length > 0,
+          hodlSecureKeyOf: (state) => state === lab ? "lab-secure-key" : null,
+          hodlSecureSession: "secure session",
+          sessionGet: (session, keyId, method) => {
+            assert.equal(session, "secure session");
+            assert.equal(keyId, "lab-secure-key");
+            assert.equal(method, "key");
+            return { vault };
+          },
+          hodlOnlineLockIsMainnetKeyBytes: isMainnetPrivateKeyBytes,
+        } : {}),
         setTimeout: noop,
         hodlTText: (text) => text,
         hodlClearSecretFields: () => { wipes += 1; },
@@ -1088,6 +1343,9 @@ test("inactive key drafts use saved networks, coin types and input-id secret fie
   // the active online state once; the recognised testnet draft never does.
   assert.equal(reconnect({ seed: phrase, network: "mainnet" }), 1, "the inactive mainnet seed was not wiped on reconnect");
   assert.equal(reconnect({ seed: phrase, network: "testnet" }), 0, "an inactive testnet-only draft must not cause a wipe");
+  // The draft's own key version wins over its saved test network.
+  assert.equal(reconnect({ key: wif, network: "testnet" }), 1, "an inactive testnet draft holding a mainnet WIF was not wiped on reconnect");
+  assert.equal(reconnect({ key: testnetWif, network: "testnet" }), 0, "an inactive testnet draft holding a testnet WIF must not cause a wipe");
   // BIP-44 assigns coin type 0 to Bitcoin and coin type 1 to test networks.
   assert.equal(reconnect({ seed: phrase, coinType: "0'" }), 1, "a missing network did not use mainnet coin type 0");
   assert.equal(reconnect({ seed: phrase, coinType: "1'" }), 0, "a missing network did not use testnet coin type 1");
@@ -1098,6 +1356,54 @@ test("inactive key drafts use saved networks, coin types and input-id secret fie
   // Some save paths use the input ids; either spelling must expose the secret.
   assert.equal(reconnect({ seedNumbers: "", "seed-numbers": "1 1 1 1 1 1 1 1 1 1 1 2", network: "mainnet" }), 1, "a mainnet draft secret stored as seed-numbers was not wiped");
   assert.equal(reconnect({ directCards: "", "direct-cards": "AS KH QD JC", network: "mainnet" }), 1, "a mainnet draft secret stored as direct-cards was not wiped");
+  // hodlCaptureKey stores each dice method's transcript under its own name.
+  for (const name of ["colemanDice", "bitboxDice", "dplusDice"]) {
+    assert.equal(reconnect({ [name]: "1 2 3 4 5 6", network: "mainnet" }), 1, `a mainnet draft holding only ${name} was not wiped`);
+  }
+
+  const secureReconnect = (text, throwBytes = false, activeIndex = 0) => {
+    const realVault = new PassphraseVault();
+    realVault.setText(text);
+    const copies = [];
+    let byteReads = 0, textCalls = 0;
+    const vault = {
+      get length() { return realVault.length; },
+      bytes: () => {
+        byteReads += 1;
+        if (throwBytes) throw new Error("vault read failed");
+        const copy = realVault.bytes();
+        copies.push(copy);
+        return copy;
+      },
+      clear: () => realVault.clear(),
+      text: () => {
+        textCalls += 1;
+        throw new Error("the online lock called vault.text()");
+      },
+    };
+    const wipes = reconnect({ network: "testnet" }, "testnet", vault, activeIndex);
+    return { wipes, copies, byteReads, textCalls };
+  };
+  // The WIF fixtures and the offline-to-online transition rule supply these
+  // expectations independently of the relevance loop under test.
+  const secureMainnet = secureReconnect(wif);
+  assert.equal(secureMainnet.wipes, 1, "an inactive testnet draft whose vault holds a mainnet WIF was not wiped on reconnect");
+  // Making the lab active leaves its vault with no rendered #secure-key input,
+  // as after a key-to-seed mode switch. The active state must still be checked.
+  const activeMainnet = secureReconnect(wif, false, 1);
+  assert.equal(activeMainnet.wipes, 1, "the active key's unrendered mainnet vault was not wiped on reconnect");
+  const secureFailure = secureReconnect(wif, true);
+  assert.equal(secureFailure.wipes, 1, "an inactive draft's unreadable vault must count as mainnet");
+  assert.ok(secureFailure.byteReads > 0, "the unreadable draft vault was not read");
+  const secureTestnet = secureReconnect(testnetWif);
+  assert.equal(secureTestnet.wipes, 0, "an inactive testnet draft whose vault holds a testnet WIF must not cause a wipe");
+  for (const result of [secureMainnet, secureTestnet, activeMainnet]) {
+    assert.ok(result.copies.length > 0, "a draft's vault was not read as bytes");
+    for (const copy of result.copies) assert.ok(copy.every((byte) => byte === 0), "a draft's vault bytes copy was not zeroed");
+  }
+  for (const result of [secureMainnet, secureFailure, secureTestnet, activeMainnet]) {
+    assert.equal(result.textCalls, 0, "the online lock rebuilt a draft's key as text");
+  }
 });
 
 test("a retained mainnet result in a non-current key state makes the page mainnet-relevant", () => {

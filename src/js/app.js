@@ -25030,7 +25030,32 @@ async function hodlVanityApplyMatch(index) {
     hodlRenderKeyTabs();
     hodlRestoreKey();
     document.getElementById("calc-card").hidden = hodlWorkspace !== "calc";
-    await hodlDeriveWithProgress("key", (progress) => hodlCalculateKey(progress, "update"));
+    try {
+      await hodlDeriveWithProgress("key", (progress) => hodlCalculateKey(progress, "update"));
+    } finally {
+      // This is the only await after the lab is parked. If a wipe ran, the
+      // restore below is skipped; scrub the detached lab before dropping it.
+      if (lab && typeof hodlSecretWipeCount !== "undefined" && hodlSecretWipeCount !== wipeCount) {
+        const fields = lab.fields && typeof lab.fields === "object" ? lab.fields : {};
+        for (const name of ["seed", "seedNumbers", "seed-numbers", "dice", "colemanDice", "bitboxDice", "dplusDice", "cards", "directCards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "key", "pass"]) {
+          if (ArrayBuffer.isView(fields[name])) fields[name].fill(0);
+          fields[name] = "";
+        }
+        if (fields.privateKeys && typeof fields.privateKeys === "object") {
+          for (const kind of Object.keys(fields.privateKeys)) {
+            const value = fields.privateKeys[kind];
+            if (ArrayBuffer.isView(value)) value.fill(0);
+            fields.privateKeys[kind] = "";
+          }
+        }
+        fields.privateKeys = {};
+        try {
+          const keyId = hodlSecureKeyOf(lab);
+          const entry = keyId == null ? null : sessionGet(hodlSecureSession, keyId, "key");
+          if (entry?.vault) entry.vault.clear();
+        } catch {}
+      }
+    }
     // Selecting another key cancels the derive but lets this await return
     // normally. A new result object or fingerprint on the source id proves
     // the commit; account-only updates can keep the same fingerprint.
@@ -25756,7 +25781,36 @@ function hodlInitOnlineLock() {
     if (typeof hodlCommittedResults !== "undefined" && hodlCommittedResults?.size > 0) return true;
     return typeof hodlKeyManagerPending !== "undefined" && Array.isArray(hodlKeyManagerPending) && hodlKeyManagerPending.some((key) => !!key?.result);
   };
-  const hasAnything = () => fields().some((field) => hasValue(field)) || hasDerivedResult();
+  const draftFields = ["seed", "seedNumbers", "seed-numbers", "dice", "colemanDice", "bitboxDice", "dplusDice", "cards", "directCards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "key", "pass"];
+  // A saved passphrase can already be UTF-8 bytes rather than text.
+  const hasDraftValue = (value) => typeof value === "string" ? value !== "" : ArrayBuffer.isView(value) && value.byteLength > 0;
+  const draftHasSecret = (state) => {
+    const saved = state?.fields && typeof state.fields === "object" ? state.fields : {};
+    let hasSecret = draftFields.some((name) => hasDraftValue(saved[name]));
+    if (!hasSecret && saved.privateKeys && typeof saved.privateKeys === "object") {
+      hasSecret = ["wif", "hex-key", "minikey", "brain"].some((name) => hasDraftValue(saved.privateKeys[name]));
+    }
+    if (!hasSecret && typeof hodlSecureKeyHasData === "function" && typeof hodlSecureKeyOf === "function") {
+      return hodlSecureKeyHasData(hodlSecureKeyOf(state));
+    }
+    return hasSecret;
+  };
+  const hasDraftSecrets = () => {
+    const draftGroups = [
+      typeof hodlKeys !== "undefined" ? hodlKeys : null,
+      typeof hodlKeyManagerPending !== "undefined" ? hodlKeyManagerPending : null,
+      typeof hodlKeyManagerIgnored !== "undefined" ? hodlKeyManagerIgnored : null,
+    ];
+    try {
+      for (const states of draftGroups) {
+        if (Array.isArray(states) && states.some((state) => draftHasSecret(state))) return true;
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  const hasAnything = () => fields().some((field) => hasValue(field)) || hasDerivedResult() || hasDraftSecrets();
   const mainnetRelevance = () => {
     const network = typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet";
     if (network === "mainnet") return true;
@@ -25764,32 +25818,53 @@ function hodlInitOnlineLock() {
       if (isVersionedKeyField(field) && isMainnetKey(field)) return true;
       if (hasValue(field) && selectedNetwork(field) === "mainnet") return true;
     }
-    // Inactive key states are not rendered, so fields() cannot see their
-    // drafts. Saved names: seed, seedNumbers/seed-numbers, dice, cards,
-    // directCards/direct-cards, hex, bin, base4, base8, base32, base64, key
-    // and pass; fields.privateKeys holds wif, hex-key, minikey and brain.
-    // Secure Entry uses its own vault.
-    if (typeof hodlKeys !== "undefined" && Array.isArray(hodlKeys)) {
-      const activeIndex = typeof hodlActiveKey === "number" ? hodlActiveKey : -1;
-      const draftFields = ["seed", "seedNumbers", "seed-numbers", "dice", "cards", "directCards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "key", "pass"];
-      // A saved passphrase can already be UTF-8 bytes rather than text.
-      const hasDraftValue = (value) => typeof value === "string" ? value !== "" : ArrayBuffer.isView(value) && value.byteLength > 0;
-      for (let index = 0; index < hodlKeys.length; index++) {
-        if (index === activeIndex) continue;
-        const state = hodlKeys[index];
+    // Not every key state is rendered: inactive drafts have no inputs, and
+    // the active key's mode can remove its inputs too. Saved names: seed,
+    // seedNumbers/seed-numbers, dice, colemanDice/bitboxDice/dplusDice,
+    // cards, directCards/direct-cards, hex, bin, base4, base8, base32,
+    // base64, key and pass; fields.privateKeys holds wif, hex-key, minikey
+    // and brain. Secure Entry uses its own vault.
+    const draftGroups = [
+      typeof hodlKeys !== "undefined" ? hodlKeys : null,
+      typeof hodlKeyManagerPending !== "undefined" ? hodlKeyManagerPending : null,
+      typeof hodlKeyManagerIgnored !== "undefined" ? hodlKeyManagerIgnored : null,
+    ];
+    for (const states of draftGroups) {
+      if (!Array.isArray(states)) continue;
+      for (let index = 0; index < states.length; index++) {
+        const state = states[index];
         const saved = state?.fields && typeof state.fields === "object" ? state.fields : {};
-        let hasSecret = draftFields.some((name) => hasDraftValue(saved[name]));
-        if (!hasSecret && saved.privateKeys && typeof saved.privateKeys === "object") {
-          hasSecret = ["wif", "hex-key", "minikey", "brain"].some((name) => hasDraftValue(saved.privateKeys[name]));
+        let hasSecret;
+        try {
+          hasSecret = draftHasSecret(state);
+        } catch {
+          return true;
         }
-        if (!hasSecret && typeof hodlSecureKeyHasData === "function" && typeof hodlSecureKeyOf === "function") {
+        // The vault's own key version wins over the draft's saved network too.
+        // Read a zeroed byte copy, never text(); any read failure is mainnet.
+        if (typeof sessionGet === "function" && typeof hodlSecureKeyOf === "function") {
           try {
-            hasSecret = hodlSecureKeyHasData(hodlSecureKeyOf(state));
+            const keyId = hodlSecureKeyOf(state);
+            const vault = keyId == null ? null : sessionGet(hodlSecureSession, keyId, "key")?.vault;
+            if (vault) {
+              const bytes = vault.bytes();
+              try {
+                if (hodlOnlineLockIsMainnetKeyBytes(bytes)) return true;
+              } finally {
+                bytes.fill(0);
+              }
+            }
           } catch {
             return true;
           }
         }
         if (!hasSecret) continue;
+        // A draft's own key version wins over its saved network.
+        const keyValues = [saved.key, saved.seed];
+        if (saved.privateKeys && typeof saved.privateKeys === "object") {
+          for (const name of ["wif", "hex-key", "minikey", "brain"]) keyValues.push(saved.privateKeys[name]);
+        }
+        if (keyValues.some((value) => hodlOnlineLockIsMainnetKey(value))) return true;
         let stateNetwork = saved.network;
         if (stateNetwork == null || stateNetwork === "") {
           if (saved.coinType != null && saved.coinType !== "") {
@@ -26016,7 +26091,7 @@ function hodlInitOnlineLock() {
       return;
     }
     if (result === "clear-key") clearKeyField(field);
-    else clearField(field);
+    else clearKeyField(field);
     event.stopImmediatePropagation();
     redispatching = true;
     try {
