@@ -52,6 +52,7 @@ export const SIGNER_AUDIT_CODES = Object.freeze([
   "FINGERPRINT_MISMATCH",
   "METADATA_REMOVED",
   "CHANGE_NOT_FROM_WALLET",
+  "CHANGE_TAPROOT_TREE",
   "NONCE_REUSE",
   "NONCE_CROSS_KEY",
   "ANTIEXFIL_FAILED",
@@ -283,40 +284,58 @@ const unusualChangePath = (pair, inputPrefixes) => {
 };
 
 // The callback receives only output facts, never a viewed-address list. A
-// malformed redeem script, internal key or record key is withheld, and the
-// presence of any tap tree is retained so the caller can refuse script-path
-// outputs.
-const changeOutputFacts = (pairs, scriptPubKey, derivation) => {
+// malformed redeem script or record key is withheld. An absent internal key
+// stays null and a malformed one is marked; tap leaf counts and any tap tree
+// are retained so the caller can refuse script-path outputs.
+const changeOutputSharedFacts = (pairs, scriptPubKey) => {
   const redeem = pairs.find((pair) => pair.name === "PSBT_OUT_REDEEM_SCRIPT" && !pair.decodeError);
-  const tapInternal = pairs.find((pair) => pair.name === "PSBT_OUT_TAP_INTERNAL_KEY" && !pair.decodeError);
-  const xonly = tapInternal?.decoded?.xonly ?? tapInternal?.value;
+  const tapInternal = pairs.find((pair) => pair.name === "PSBT_OUT_TAP_INTERNAL_KEY");
+  const xonly = tapInternal && !tapInternal.decodeError
+    ? tapInternal.decoded?.xonly ?? tapInternal.value
+    : null;
+  return {
+    scriptPubKey,
+    redeemScript: typeof redeem?.value === "string" && /^(?:[0-9a-fA-F]{2})*$/.test(redeem.value) ? lower(redeem.value) : null,
+    tapInternalKey: !tapInternal ? null
+      : typeof xonly === "string" && /^[0-9a-fA-F]{64}$/.test(xonly) ? lower(xonly) : "",
+    hasTapTree: pairs.some((pair) => pair.name === "PSBT_OUT_TAP_TREE"),
+  };
+};
+
+const changeOutputFacts = (derivation, shared) => {
   const tap = derivation?.name === "PSBT_OUT_TAP_BIP32_DERIVATION";
+  const leafHashes = tap ? derivation?.decoded?.leafHashes : null;
   const recordKey = derivation?.name === "PSBT_OUT_BIP32_DERIVATION" ? derivation.decoded?.pubkey
     : tap ? derivation.decoded?.xonly : null;
   const pubkey = typeof recordKey === "string" ? lower(recordKey) : null;
   return {
-    scriptPubKey,
+    scriptPubKey: shared.scriptPubKey,
     pubkey: typeof pubkey === "string" && (tap ? /^[0-9a-f]{64}$/ : /^[0-9a-f]{66}$/).test(pubkey) ? pubkey : null,
-    redeemScript: typeof redeem?.value === "string" && /^(?:[0-9a-fA-F]{2})*$/.test(redeem.value) ? lower(redeem.value) : null,
-    tapInternalKey: typeof xonly === "string" && /^[0-9a-fA-F]{64}$/.test(xonly) ? lower(xonly) : null,
-    hasTapTree: pairs.some((pair) => pair.name === "PSBT_OUT_TAP_TREE"),
+    redeemScript: shared.redeemScript,
+    tapInternalKey: shared.tapInternalKey,
+    leafHashCount: tap ? (Array.isArray(leafHashes) ? leafHashes.length : null) : null,
+    hasTapTree: shared.hasTapTree,
   };
 };
 
 const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
   const findings = [];
   const verified = new Set();
+  const derivedVerified = new Set();
   const facts = walletFacts(wallet);
-  if (!facts) return { findings, verified };
+  if (!facts) return { findings, verified, derivedVerified };
   const { fingerprints, scripts } = facts;
   const scriptSet = new Set(scripts);
   const inputPrefixes = scripts.length === 0 && fingerprints.length > 0 ? inputChangePathPrefixes(beforeDoc) : new Map();
   const outputs = afterDoc.tx?.outputs ?? [];
   for (let index = 0; index < outputs.length; index++) {
     const pairs = afterDoc.outputs?.[index] ?? [];
-    const derivations = pairs.filter((pair) => (pair.name === "PSBT_OUT_BIP32_DERIVATION" || pair.name === "PSBT_OUT_TAP_BIP32_DERIVATION")
-      && pair.decoded && !pair.decodeError
+    const derivationPairs = pairs.filter((pair) => pair.name === "PSBT_OUT_BIP32_DERIVATION"
+      || pair.name === "PSBT_OUT_TAP_BIP32_DERIVATION");
+    const derivations = derivationPairs.filter((pair) => pair.decoded && !pair.decodeError
       && typeof pair.decoded.fingerprint === "string");
+    const undecodable = derivationPairs.some((pair) => pair.decodeError || !pair.decoded
+      || typeof pair.decoded.fingerprint !== "string");
     const ownDerivations = fingerprints.length > 0
       ? derivations.filter((pair) => fingerprints.includes(lower(pair.decoded.fingerprint)))
       : [];
@@ -327,14 +346,19 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
       ? derivations.find((pair) => !fingerprints.includes(lower(pair.decoded.fingerprint)))
       : null;
     const foreignEvidence = foreign ? { foreignFingerprint: lower(foreign.decoded.fingerprint) } : {};
+    const undecodableEvidence = undecodable ? { undecodable: true } : {};
     const scriptPubKey = lower(outputs[index].scriptPubKey);
     const scriptMatches = scripts.length > 0 && scriptSet.has(scriptPubKey);
     const fingerprint = derivation ? lower(derivation.decoded.fingerprint) : null;
     if (derivation) {
       if (scripts.length > 0) {
-        if (scriptMatches) {
+        if (scriptMatches && !undecodable) {
           findings.push(finding("CHANGE_VERIFIED", "info", "output", index, null, { index, scriptPubKey, fingerprint, ...foreignEvidence }));
           verified.add(index);
+        } else if (scriptMatches) {
+          findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, {
+            index, scriptPubKey, fingerprint, ...undecodableEvidence,
+          }));
         } else {
           findings.push(finding("CHANGE_NOT_FROM_WALLET", "critical", "output", index, null, { index, scriptPubKey, fingerprint }));
         }
@@ -348,13 +372,23 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
             path: typeof unusual.decoded.path === "string" ? unusual.decoded.path : null,
           }));
         } else if (facts.deriveScript) {
+          let sharedFacts = null;
+          try {
+            sharedFacts = changeOutputSharedFacts(pairs, scriptPubKey);
+          } catch {
+            sharedFacts = null;
+          }
           const derived = [];
           for (const record of ownDerivations) {
+            if (!sharedFacts) {
+              derived.push(null);
+              continue;
+            }
             try {
               derived.push(facts.deriveScript(
                 lower(record.decoded.fingerprint),
                 record.decoded.path,
-                changeOutputFacts(pairs, scriptPubKey, record),
+                changeOutputFacts(record, sharedFacts),
               ));
             } catch {
               derived.push(null);
@@ -375,33 +409,60 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
               return false;
             }
           };
-          if (derived.every((value) => derivedIsHex(value) && lower(value) === scriptPubKey)) {
+          const derivedIsTaprootTree = (value) => {
+            if (!isObject(value) || Array.isArray(value)) return false;
+            try {
+              return value.taprootTree === true && Object.keys(value).length === 1;
+            } catch {
+              return false;
+            }
+          };
+          if (!undecodable && derived.every((value) => derivedIsHex(value) && lower(value) === scriptPubKey)) {
             findings.push(finding("CHANGE_VERIFIED", "info", "output", index, null, { index, scriptPubKey, fingerprint, ...foreignEvidence }));
             verified.add(index);
+            derivedVerified.add(index);
           } else if (derived.some((value) => derivedIsHex(value) && lower(value) !== scriptPubKey)) {
             findings.push(finding("CHANGE_NOT_FROM_WALLET", "critical", "output", index, null, { index, scriptPubKey, fingerprint }));
+          } else if (derived.some(derivedIsTaprootTree)) {
+            const record = ownDerivations[derived.findIndex(derivedIsTaprootTree)];
+            findings.push(finding("CHANGE_TAPROOT_TREE", "critical", "output", index, null, {
+              index,
+              scriptPubKey,
+              fingerprint: lower(record.decoded.fingerprint),
+              path: typeof record.decoded.path === "string" ? record.decoded.path : null,
+            }));
           } else if (derived.some(derivedIsExhausted)) {
             findings.push(finding("CHANGE_UNVERIFIED", "critical", "output", index, null, { index, scriptPubKey, fingerprint, exhausted: true }));
           } else {
-            findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, { index, scriptPubKey, fingerprint }));
+            findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, {
+              index, scriptPubKey, fingerprint, ...undecodableEvidence,
+            }));
           }
         } else {
-          findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, { index, scriptPubKey, fingerprint }));
+          findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, {
+            index, scriptPubKey, fingerprint, ...undecodableEvidence,
+          }));
         }
       }
     } else if (scriptMatches) {
-      // The script match is the authority, but a derivation from a fingerprint
-      // the wallet does not claim belongs in the evidence (SA-2).
-      findings.push(finding("CHANGE_VERIFIED", "info", "output", index, null, {
-        index,
-        scriptPubKey,
-        fingerprint: null,
-        ...foreignEvidence,
-      }));
-      verified.add(index);
+      // The script match is the authority when every derivation record
+      // decoded; a foreign fingerprint still belongs in the evidence (SA-2).
+      if (undecodable) {
+        findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, {
+          index, scriptPubKey, fingerprint: null, ...undecodableEvidence,
+        }));
+      } else {
+        findings.push(finding("CHANGE_VERIFIED", "info", "output", index, null, {
+          index,
+          scriptPubKey,
+          fingerprint: null,
+          ...foreignEvidence,
+        }));
+        verified.add(index);
+      }
     }
   }
-  return { findings, verified };
+  return { findings, verified, derivedVerified };
 };
 
 const expectedKeysFor = (doc, index) => {
@@ -558,6 +619,7 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
 
   const changeResult = computeChangeFindings(afterDoc, options.wallet, beforeDoc);
   const verifiedChangeOutputs = changeResult.verified;
+  const derivationVerifiedChangeOutputs = changeResult.derivedVerified;
 
   // Pre-pass: pubkeys of every new signature, so the enrichment allowlist can
   // be decided while the phase-C walk keeps its emission order.
@@ -658,7 +720,20 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
         return facts.scripts.length > 0 && facts.scripts.includes(scriptPubKey);
       }
       if (change.name === "PSBT_OUT_TAP_INTERNAL_KEY") {
-        return verifiedChangeOutputs.has(change.index);
+        if (!derivationVerifiedChangeOutputs.has(change.index) || afterPair?.decodeError) return false;
+        const scriptPubKey = lower(afterDoc.tx?.outputs?.[change.index]?.scriptPubKey);
+        if (!/^5120[0-9a-f]{64}$/.test(scriptPubKey)) return false;
+        const facts = walletFacts(options.wallet);
+        if (!facts) return false;
+        const xonly = lower(afterPair?.decoded?.xonly ?? afterPair?.value);
+        if (!/^[0-9a-f]{64}$/.test(xonly)) return false;
+        const derivation = (afterDoc.outputs?.[change.index] ?? []).find((pair) => (
+          pair.name === "PSBT_OUT_BIP32_DERIVATION" || pair.name === "PSBT_OUT_TAP_BIP32_DERIVATION"
+        ) && pair.decoded && !pair.decodeError
+          && typeof pair.decoded.fingerprint === "string"
+          && facts.fingerprints.includes(lower(pair.decoded.fingerprint)));
+        return derivation?.name === "PSBT_OUT_TAP_BIP32_DERIVATION"
+          && lower(derivation.decoded.xonly) === xonly;
       }
     }
     return false;
@@ -1085,7 +1160,7 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
   else if (options.antiExfil?.status === "failed") antiExfil = "failed";
 
   let changeOutputs = "not_checked";
-  if (has("CHANGE_NOT_FROM_WALLET")) changeOutputs = "not_from_wallet";
+  if (has("CHANGE_NOT_FROM_WALLET") || has("CHANGE_TAPROOT_TREE")) changeOutputs = "not_from_wallet";
   else if (has("CHANGE_UNUSUAL_PATH")) changeOutputs = "unverified";
   else if (has("CHANGE_UNVERIFIED")) changeOutputs = "unverified";
   else if (has("CHANGE_VERIFIED")) changeOutputs = "verified";

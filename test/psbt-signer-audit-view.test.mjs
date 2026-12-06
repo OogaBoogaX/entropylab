@@ -195,6 +195,7 @@ const walletOutputFacts = (fixture, overrides = {}) => ({
   pubkey: fixture.kind === "p2tr" ? fixture.tapInternalKey : fixture.publicKey,
   redeemScript: fixture.redeemScript,
   tapInternalKey: fixture.tapInternalKey,
+  leafHashCount: fixture.kind === "p2tr" ? 0 : null,
   hasTapTree: false,
   ...overrides,
 });
@@ -218,7 +219,7 @@ const walletPublishedFixture = (root, path, address) => {
   }
 };
 
-const loadWalletFactSlice = (sources = []) => loadAppFunctions(
+const loadWalletFactSlice = (sources = [], stubOverrides = {}) => loadAppFunctions(
   ["hodlPsbtSignerAuditPath", "hodlPsbtSignerAuditDerivedScript", "hodlPsbtSignerAuditWallet"],
   { stubs: {
     hodlSignerReportSources: (target) => {
@@ -234,6 +235,7 @@ const loadWalletFactSlice = (sources = []) => loadAppFunctions(
     // HDKey's bytes come from the host realm. Share their constructor so the
     // slice's instanceof check sees those same bytes inside the vm realm.
     Uint8Array,
+    ...stubOverrides,
   } },
 );
 
@@ -341,6 +343,7 @@ const findingFor = (code) => {
     METADATA_ADDED: { scope: "input-map", index: 0, key: "0451", name: "PSBT_IN_REDEEM_SCRIPT" },
     METADATA_ENRICHMENT: { scope: "input-map", index: 0, key: "06" + P1, name: "PSBT_IN_BIP32_DERIVATION" },
     CHANGE_NOT_FROM_WALLET: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678" },
+    CHANGE_TAPROOT_TREE: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/86'/0'/0'/1/0" },
     CHANGE_UNUSUAL_PATH: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/2/7" },
     CHANGE_UNVERIFIED: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678" },
     CHANGE_VERIFIED: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678" },
@@ -389,7 +392,7 @@ const versionBumpDocs = () => {
 // be pinned, and only as a short stable substring); the fail headline's
 // "Do not broadcast" is the one substring kept, in the tier tests below.
 test("every signer-audit code renders a non-empty finding row", () => {
-  assert.equal(SIGNER_AUDIT_CODES.length, 40, "fixture: the engine freezes 40 codes");
+  assert.equal(SIGNER_AUDIT_CODES.length, 41, "fixture: the engine freezes 41 codes");
   for (const code of SIGNER_AUDIT_CODES) {
     const html = psbtSignerAuditHtml(reportFor([findingFor(code)]), null, null, "mainnet");
     const row = html.match(new RegExp(`<li[^>]*data-audit-code="${code}"[^>]*>([\\s\\S]*?)</li>`));
@@ -761,6 +764,10 @@ test("the audit's sentences are translation sources, numbers as placeholders", a
     "Change outputs were not checked. Load a key in the Key Station to check them.",
     "Upload sent .psbt",
   ]) assert.ok(sources.has(source), `not a source: ${source}`);
+  const treeText = readFileSync(new URL("../src/js/psbt-signer-audit-view.js", import.meta.url), "utf8")
+    .match(/case "CHANGE_TAPROOT_TREE":\s*return \[\s*T\("([^"]+)", n\)/);
+  assert.ok(treeText, "the taproot-tree headline is a literal T() call");
+  assert.ok(sources.has(treeText[1]), "the taproot-tree headline is a collected translation key");
 });
 
 test("the no-HD-key change note is opt-in, renders once, and never replaces a finding", () => {
@@ -1487,6 +1494,7 @@ test("the real BIP-84/BIP-86 wallet binds change verification to the record key"
     tapRecord.name = "PSBT_OUT_TAP_BIP32_DERIVATION";
     tapRecord.decoded = {
       xonly: tapFixture.tapInternalKey,
+      leafHashes: [],
       fingerprint,
       path: tapFixture.path,
     };
@@ -1502,6 +1510,49 @@ test("the real BIP-84/BIP-86 wallet binds change verification to the record key"
     ]);
     assert.equal(tap.checks.changeOutputs, "verified");
 
+    // BIP-174 makes the internal key optional. Absence is acceptable for this
+    // independently matched BIP-86 key-path script; a present but unreadable
+    // or different key is not.
+    const tapWithoutInternalDoc = structuredClone(tapDoc);
+    tapWithoutInternalDoc.outputs[1] = tapWithoutInternalDoc.outputs[1]
+      .filter((pair) => pair.name !== "PSBT_OUT_TAP_INTERNAL_KEY");
+    const tapWithoutInternal = hodlAuditSigner(tapWithoutInternalDoc, tapWithoutInternalDoc, { wallet });
+    assert.deepEqual(tapWithoutInternal.findings.map((finding) => [finding.code, finding.severity]), [
+      ["CHANGE_VERIFIED", "info"],
+    ], "an absent optional internal key verifies");
+
+    assert.notEqual(P1.slice(2), tapFixture.tapInternalKey, "fixture: the different internal key is unrelated");
+    for (const internal of [
+      { key: "05", value: "00", name: "PSBT_OUT_TAP_INTERNAL_KEY", decodeError: "truncated" },
+      { key: "05", value: "00", name: "PSBT_OUT_TAP_INTERNAL_KEY", decoded: { xonly: "00" } },
+      { key: "05", value: P1.slice(2), name: "PSBT_OUT_TAP_INTERNAL_KEY", decoded: { xonly: P1.slice(2) } },
+    ]) {
+      const doc = structuredClone(tapWithoutInternalDoc);
+      doc.outputs[1].push(internal);
+      const report = hodlAuditSigner(doc, doc, { wallet });
+      assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
+        ["CHANGE_UNVERIFIED", "warning"],
+      ]);
+    }
+
+    // BIP-371's non-empty leaf-hash list claims script leaves, which this
+    // key-path-only check cannot verify. An unreadable list also fails closed.
+    for (const leafHashes of [["aa".repeat(32)], null]) {
+      const doc = structuredClone(tapDoc);
+      doc.outputs[1][0].decoded.leafHashes = leafHashes;
+      const report = hodlAuditSigner(doc, doc, { wallet });
+      assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
+        ["CHANGE_UNVERIFIED", "warning"],
+      ], String(leafHashes));
+    }
+    const tapLeavesForeignDoc = structuredClone(tapDoc);
+    tapLeavesForeignDoc.outputs[1][0].decoded.leafHashes = ["aa".repeat(32)];
+    tapLeavesForeignDoc.tx.outputs[1].scriptPubKey = "5120" + "00".repeat(32);
+    const tapLeavesForeign = hodlAuditSigner(tapLeavesForeignDoc, tapLeavesForeignDoc, { wallet });
+    assert.deepEqual(tapLeavesForeign.findings.map((finding) => [finding.code, finding.severity]), [
+      ["CHANGE_NOT_FROM_WALLET", "critical"],
+    ], "a leaf-hash list does not downgrade a script mismatch");
+
     const tapTreeDoc = structuredClone(tapDoc);
     tapTreeDoc.outputs[1].push({
       key: "06",
@@ -1516,15 +1567,26 @@ test("the real BIP-84/BIP-86 wallet binds change verification to the record key"
     assert.equal(tapTree.verdict, "pass");
 
     // A tree with the genuine internal key is uncheckable when the script is
-    // genuine, but it must not excuse a forged script-path output.
+    // genuine. A foreign output key makes that unchecked tree commitment a
+    // distinct critical finding.
     const genuineInternalForgedDoc = structuredClone(tapTreeDoc);
     genuineInternalForgedDoc.tx.outputs[1].scriptPubKey = "5120" + "00".repeat(32);
     const genuineInternalForged = hodlAuditSigner(genuineInternalForgedDoc, genuineInternalForgedDoc, { wallet });
     assert.deepEqual(genuineInternalForged.findings.map((finding) => [finding.code, finding.severity]), [
-      ["CHANGE_NOT_FROM_WALLET", "critical"],
+      ["CHANGE_TAPROOT_TREE", "critical"],
     ]);
+    assert.deepEqual(genuineInternalForged.findings[0].evidence, {
+      index: 1,
+      scriptPubKey: "5120" + "00".repeat(32),
+      fingerprint,
+      path: tapFixture.path,
+    });
     assert.equal(genuineInternalForged.checks.changeOutputs, "not_from_wallet");
     assert.equal(genuineInternalForged.verdict, "fail");
+    const treeHtml = psbtSignerAuditHtml({ ...genuineInternalForged, diff: null }, null, null, "mainnet");
+    assert.ok(treeHtml.includes('data-audit-code="CHANGE_TAPROOT_TREE"'), "the tree finding renders");
+    const treeRow = treeHtml.match(/<li[^>]*data-audit-code="CHANGE_TAPROOT_TREE"[^>]*>([\s\S]*?)<\/li>/);
+    assert.ok(treeRow && treeRow[1].replace(/<[^>]*>/g, "").trim().length > 0, "the tree finding shows its text");
 
     // A foreign internal key must not downgrade a forged P2TR script either.
     const foreignInternalKey = P1.slice(2);
@@ -1713,7 +1775,41 @@ test("the real wallet and signer engine verify vector change and reject a forged
   }
 });
 
-test("the real wallet cache enforces the 2000-call budget across 4093 outputs", async () => {
+test("5000 outputs repeating one genuine path do one leaf's EC work without exhaustion", async () => {
+  await secp256k1Ready;
+  const root = walletVectorRoot();
+  const spy = walletWipeSpy(root);
+  let wallet;
+  try {
+    let candidateScripts = 0;
+    const app = await loadWalletFactSlice([{ node: spy.root }], {
+      p2trKeyScript: (key) => {
+        candidateScripts += 1;
+        return p2trKeyScript(key);
+      },
+    });
+    wallet = app.hodlPsbtSignerAuditWallet([]);
+    assert.ok(wallet);
+    const fixture = WALLET_FIXTURES.p2wpkh;
+    const doc = walletChangeDoc(fixture);
+    const record = doc.outputs[1][0];
+    doc.tx.outputs = Array.from({ length: 5000 }, () => ({ value: 40000, scriptPubKey: fixture.scriptPubKey }));
+    doc.outputs = Array.from({ length: 5000 }, () => [structuredClone(record)]);
+
+    const report = hodlAuditSigner(doc, doc, { wallet });
+    assert.equal(report.findings.length, 5000);
+    assert.ok(report.findings.every((finding) => finding.code === "CHANGE_VERIFIED" && finding.severity === "info"));
+    assert.equal(report.checks.changeOutputs, "verified");
+    assert.equal(report.verdict, "pass");
+    assert.equal(candidateScripts, 1, "only the first record builds the leaf's candidate scripts");
+    assert.equal(spy.children.length, 5, "the path itself is derived once");
+  } finally {
+    wallet?.dispose();
+    root.wipePrivateData();
+  }
+});
+
+test("the real wallet cache enforces the 2000-unit budget across 4093 outputs", async () => {
   await secp256k1Ready;
   const root = walletVectorRoot();
   const spy = walletWipeSpy(root);
@@ -1783,23 +1879,23 @@ test("the real wallet cache enforces the 2000-call budget across 4093 outputs", 
       exhausted: true,
     });
 
-    // Five calls for the first path, then one per leaf: 1996 genuine
-    // outputs consume the budget; every later output fails closed.
+    // The first leaf costs five derivations plus one candidate-build unit;
+    // each later leaf costs two, so 998 outputs consume the 2000 units.
     const verified = report.findings.filter((finding) => finding.code === "CHANGE_VERIFIED");
-    assert.equal(verified.length, 1996, "only the outputs covered by the budget verify");
+    assert.equal(verified.length, 998, "only the outputs covered by the budget verify");
     assert.ok(verified.every((finding) => finding.severity === "info"));
     assert.deepEqual(
       verified.map((finding) => finding.evidence.index).sort((a, b) => a - b),
-      Array.from({ length: 1996 }, (_, index) => index + 1),
+      Array.from({ length: 998 }, (_, index) => index + 1),
     );
     const unverified = report.findings.filter((finding) => finding.code === "CHANGE_UNVERIFIED");
-    assert.equal(unverified.length, 2097, "every later output is unverified");
+    assert.equal(unverified.length, 3095, "every later output is unverified");
     assert.ok(unverified.every((finding) => finding.severity === "critical" && finding.evidence?.exhausted === true));
     assert.equal(unverified.filter((finding) => finding.severity === "warning").length, 0);
     assert.equal(report.checks.changeOutputs, "unverified");
     assert.equal(report.verdict, "fail");
     assert.ok(spy.children.length > 0, "fixture: the wallet derived its change nodes");
-    assert.equal(spy.children.length, 2000, "the budget stops every later derivation");
+    assert.equal(spy.children.length, 1002, "the budget stops every later derivation");
 
     assert.ok(spy.children.every((child) => child.wipes === 0), "cached nodes live until dispose");
     wallet.dispose();
@@ -1865,14 +1961,14 @@ test("a normal one-account PSBT stays within the derivation budget", async () =>
   }
 });
 
-test("genuine outputs at distinct accounts exhaust the budget without partial derivations", async () => {
+test("genuine outputs at distinct accounts refuse over-budget paths without partial derivations", async () => {
   await secp256k1Ready;
   const root = walletVectorRoot();
   const spy = walletWipeSpy(root);
   let wallet;
   try {
     const genuine = [];
-    for (let account = 0; account < 668; account++) {
+    for (let account = 0; account < 665; account++) {
       const path = `m/84'/0'/${account}'/1/0`;
       const node = root.derive(path);
       try {
@@ -1923,35 +2019,33 @@ test("genuine outputs at distinct accounts exhaust the budget without partial de
     assert.ok(wallet);
     const report = hodlAuditSigner(doc, doc, { wallet });
 
-    // The first path costs five calls; each later account costs three, so
-    // 666 outputs exactly consume the 2000-call budget.
+    // The first leaf costs six units and each later account four, so 499
+    // outputs leave two units. Every later account is refused up front.
     const verified = report.findings.filter((finding) => finding.code === "CHANGE_VERIFIED");
-    assert.equal(verified.length, 666);
+    assert.equal(verified.length, 499);
     assert.ok(verified.every((finding) => finding.severity === "info"));
     assert.deepEqual(
       verified.map((finding) => finding.evidence.index).sort((a, b) => a - b),
-      Array.from({ length: 666 }, (_, index) => index + 1),
+      Array.from({ length: 499 }, (_, index) => index + 1),
     );
     assert.equal(report.findings.filter((finding) => finding.code === "CHANGE_UNUSUAL_PATH").length, 0);
-
-    for (const index of [667, 668]) {
-      const later = report.findings.filter((finding) => finding.evidence?.index === index);
-      assert.deepEqual(later.map((finding) => [finding.code, finding.severity]), [
-        ["CHANGE_UNVERIFIED", "critical"],
-      ]);
-      assert.deepEqual(later[0].evidence, {
-        index,
-        scriptPubKey: genuine[index - 1].scriptPubKey,
-        fingerprint: WALLET_VECTOR_FINGERPRINT,
-        exhausted: true,
-      });
-    }
-    assert.equal(report.findings.filter((finding) => finding.code === "CHANGE_UNVERIFIED" && finding.severity === "warning").length, 0);
+    const unverified = report.findings.filter((finding) => finding.code === "CHANGE_UNVERIFIED");
+    assert.equal(unverified.length, 166);
+    assert.ok(unverified.every((finding) => finding.severity === "critical" && finding.evidence?.exhausted === true));
     assert.equal(report.checks.changeOutputs, "unverified");
     assert.equal(report.verdict, "fail");
-    assert.equal(spy.children.length, 2000, "an exhausted call derives nothing, including on later outputs");
+    assert.equal(spy.children.length, 1499);
 
-    // Cache hits remain free even after the budget is exhausted.
+    // This uncached five-step path plus its leaf work costs six units, more
+    // than the remaining two. It must be refused before its first derivation.
+    const overBudget = WALLET_FIXTURES.p2pkh;
+    assert.deepEqual(
+      wallet.deriveScript(WALLET_VECTOR_FINGERPRINT, overBudget.path, walletOutputFacts(overBudget)),
+      { exhausted: true },
+    );
+    assert.equal(spy.children.length, 1499, "an over-budget call derives no part of its path");
+
+    // Cache hits remain free with the positive remainder.
     const first = genuine[0];
     assert.equal(wallet.deriveScript(WALLET_VECTOR_FINGERPRINT, first.path, {
       scriptPubKey: first.scriptPubKey,
@@ -1960,7 +2054,7 @@ test("genuine outputs at distinct accounts exhaust the budget without partial de
       tapInternalKey: null,
       hasTapTree: false,
     }), first.scriptPubKey);
-    assert.equal(spy.children.length, 2000);
+    assert.equal(spy.children.length, 1499);
   } finally {
     wallet?.dispose();
     root.wipePrivateData();

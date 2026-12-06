@@ -16609,7 +16609,7 @@ function hodlPsbtSignerAuditPath(path) {
 // Derive one output script without ever serializing private key material.
 // The caller owns the root. Without a cache every derived node is wiped before
 // return; a wallet cache owns its nodes until the wallet is disposed.
-function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget) {
+function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, leafCache) {
   const scriptPubKey = typeof output?.scriptPubKey === "string" ? output.scriptPubKey.toLowerCase() : "";
   const steps = hodlPsbtSignerAuditPath(path);
   if (!steps || steps.length > 16) return null;
@@ -16628,8 +16628,11 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget) {
     prefix = prefix ? prefix + "/" + part : part;
     prefixes.push(prefix);
   }
+  // Cache only public leaf facts, keyed by the full normalized path. Output
+  // facts stay per call so a cached path cannot bless a different record.
+  let leaf = leafCache?.get(prefix) ?? null;
   let start = 0;
-  if (cache) {
+  if (!leaf && cache) {
     while (start < steps.length) {
       const cached = cache.get(prefixes[start]);
       if (!cached) break;
@@ -16637,41 +16640,60 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget) {
       start += 1;
     }
   }
+  // A new leaf's candidate scripts cost one unit as well as its derivations.
   // Refuse an over-budget call before deriving any part of its path.
-  const needed = steps.length - start;
+  const needed = leaf ? 0 : steps.length - start + 1;
   if (budget && needed > budget.remaining) return { exhausted: true };
   try {
-    for (let index = start; index < steps.length; index++) {
-      const step = steps[index];
-      if (step >= 0x80000000 && !node.hasPrivateKey) return null;
+    if (!leaf) {
+      for (let index = start; index < steps.length; index++) {
+        const step = steps[index];
+        if (step >= 0x80000000 && !node.hasPrivateKey) return null;
+        if (budget) budget.remaining -= 1;
+        node = node.deriveChild(step);
+        owned.push(node);
+        if (cache) cache.set(prefixes[index], node);
+      }
+      const publicKey = node.publicKey;
+      if (!(publicKey instanceof Uint8Array) || publicKey.length !== 33 || (publicKey[0] !== 2 && publicKey[0] !== 3)) return null;
       if (budget) budget.remaining -= 1;
-      node = node.deriveChild(step);
-      owned.push(node);
-      if (cache) cache.set(prefixes[index], node);
+      const redeemScript = "0014" + hodlHex.encode(hodlHash160(publicKey));
+      const internalKey = hodlHex.encode(publicKey.slice(1)).toLowerCase();
+      const candidates = {
+        p2pkh: hodlHex.encode(p2pkhScript(publicKey)).toLowerCase(),
+        p2wpkh: hodlHex.encode(p2wpkhScript(publicKey)).toLowerCase(),
+        p2sh: hodlHex.encode(p2shScript(hodlHex.decode(redeemScript))).toLowerCase(),
+        p2tr: hodlHex.encode(p2trKeyScript(publicKey.slice(1))).toLowerCase(),
+      };
+      leaf = {
+        candidates,
+        redeemScript,
+        internalKey,
+        leafPubkey: expectedKind === "p2tr" ? internalKey : hodlHex.encode(publicKey).toLowerCase(),
+      };
+      leafCache?.set(prefix, leaf);
     }
-    const publicKey = node.publicKey;
-    if (!(publicKey instanceof Uint8Array) || publicKey.length !== 33 || (publicKey[0] !== 2 && publicKey[0] !== 3)) return null;
-    const redeemScript = "0014" + hodlHex.encode(hodlHash160(publicKey));
-    const internalKey = hodlHex.encode(publicKey.slice(1)).toLowerCase();
-    const candidates = {
-      p2pkh: hodlHex.encode(p2pkhScript(publicKey)).toLowerCase(),
-      p2wpkh: hodlHex.encode(p2wpkhScript(publicKey)).toLowerCase(),
-      p2sh: hodlHex.encode(p2shScript(hodlHex.decode(redeemScript))).toLowerCase(),
-      p2tr: hodlHex.encode(p2trKeyScript(publicKey.slice(1))).toLowerCase(),
-    };
+    const { candidates, redeemScript, internalKey } = leaf;
     const derivedScript = candidates[expectedKind];
     // A foreign script stays critical even when the record key is forged.
     if (derivedScript !== scriptPubKey) {
+      // A genuine BIP-86 internal key, a declared tree and a foreign output
+      // key identify a script-tree commitment this key-path check cannot verify.
+      if (expectedKind === "p2tr" && /^5120[0-9a-f]{64}$/.test(scriptPubKey) &&
+        output.hasTapTree === true && output.tapInternalKey === internalKey) {
+        return { taprootTree: true };
+      }
       if (scriptPubKey === candidates.p2pkh || scriptPubKey === candidates.p2wpkh ||
         scriptPubKey === candidates.p2sh || scriptPubKey === candidates.p2tr) return null;
 
       return derivedScript;
     }
-    const leafPubkey = expectedKind === "p2tr" ? internalKey : hodlHex.encode(publicKey).toLowerCase();
+    const leafPubkey = leaf.leafPubkey;
     if (typeof output.pubkey !== "string" || output.pubkey.toLowerCase() !== leafPubkey) return null;
     if (expectedKind === "p2sh" && output.redeemScript !== redeemScript) return null;
     if (expectedKind === "p2tr" &&
-      (output.hasTapTree !== false || output.tapInternalKey !== internalKey)) return null;
+      (output.hasTapTree !== false || output.leafHashCount !== 0 ||
+        (output.tapInternalKey !== null && output.tapInternalKey !== internalKey))) return null;
     return derivedScript;
   } catch {
     return null;
@@ -16706,9 +16728,11 @@ function hodlPsbtSignerAuditWallet(sources) {
     } else roots.set(fingerprint, node);
   }
   if (!roots.size) return null;
-  // Caches are per root: equal paths on different roots never share a node.
+  // Caches are per root: equal paths on different roots never share a node
+  // or its leaf facts.
   const caches = new Map();
-  // One wallet belongs to one audit; cache hits do not consume this budget.
+  // One wallet belongs to one audit. Cache hits are free; a new leaf charges
+  // one unit for its candidate scripts in addition to its deriveChild calls.
   const budget = { remaining: 2000 };
   return {
     fingerprints: [...roots.keys()],
@@ -16719,17 +16743,18 @@ function hodlPsbtSignerAuditWallet(sources) {
       if (!root || ambiguous.has(key)) return null;
       let cache = caches.get(key);
       if (!cache) {
-        cache = new Map();
+        cache = { nodes: new Map(), leaves: new Map() };
         caches.set(key, cache);
       }
-      return hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget);
+      return hodlPsbtSignerAuditDerivedScript(root, path, output, cache.nodes, budget, cache.leaves);
     },
     dispose: () => {
       for (const cache of caches.values()) {
-        for (const node of cache.values()) {
+        for (const node of cache.nodes.values()) {
           try { node.wipePrivateData(); } catch {}
         }
-        cache.clear();
+        cache.nodes.clear();
+        cache.leaves.clear();
       }
       caches.clear();
     },

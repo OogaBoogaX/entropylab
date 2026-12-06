@@ -550,6 +550,51 @@ test("F18b enrichment consistency: unmatched derivation, verified output, global
   assert.deepEqual(xpubReport.findings.map((f) => [f.code, f.severity]), [["METADATA_ENRICHMENT", "info"]]);
 });
 
+test("#1670 a tap internal key is not enrichment for script-list-only verification", () => {
+  const xonly = P1_HEX.slice(2);
+  const internalKey = (value) => pair("05", value, "PSBT_OUT_TAP_INTERNAL_KEY", { xonly: value });
+  const walletFor = (scriptPubKey) => ({ fingerprints: ["12345678"], scriptPubKeys: [scriptPubKey] });
+  const findingsOf = (report) => report.findings.map((f) => [f.code, f.severity]);
+
+  const legacyBefore = fuDoc([], [fuOutDerivation("12345678")]);
+  const legacyAfter = fuDoc([], [fuOutDerivation("12345678"), internalKey(xonly)]);
+  assert.deepEqual(findingsOf(auditSigner(legacyBefore, legacyAfter, { wallet: walletFor(FU_CHANGE_SCRIPT) })), [
+    ["METADATA_ADDED", "warning"],
+    ["CHANGE_VERIFIED", "info"],
+  ]);
+
+  const tapDerivation = pair("07" + xonly, DERIV_VALUE, "PSBT_OUT_TAP_BIP32_DERIVATION", {
+    xonly,
+    fingerprint: "12345678",
+    path: "m/86'/0'/0'/1/0",
+  });
+  const tapReport = (addedKey) => {
+    const before = fuDoc([], [tapDerivation], FU_P2TR);
+    const after = fuDoc([], [tapDerivation, internalKey(addedKey)], FU_P2TR);
+    return auditSigner(before, after, { wallet: walletFor(FU_P2TR) });
+  };
+  assert.deepEqual(findingsOf(tapReport(xonly)), [
+    ["METADATA_ADDED", "warning"],
+    ["CHANGE_VERIFIED", "info"],
+  ]);
+  assert.deepEqual(findingsOf(tapReport(P2_HEX.slice(2))), [
+    ["METADATA_ADDED", "warning"],
+    ["CHANGE_VERIFIED", "info"],
+  ]);
+
+  // The derivation and internal key are both signer-added. The script list
+  // verifies the output, but it checks no derivation record.
+  const addedBefore = fuDoc([], [], FU_P2TR);
+  const addedAfter = fuDoc([], [tapDerivation, internalKey(xonly)], FU_P2TR);
+  const addedReport = auditSigner(addedBefore, addedAfter, { wallet: walletFor(FU_P2TR) });
+  const addedInternal = addedReport.findings.find((f) => f.evidence?.name === "PSBT_OUT_TAP_INTERNAL_KEY");
+  assert.equal(addedInternal?.code, "METADATA_ADDED");
+  assert.equal(addedInternal?.severity, "warning");
+  assert.ok(addedReport.findings.some((f) => f.code === "METADATA_ENRICHMENT"
+    && f.evidence?.name === "PSBT_OUT_TAP_BIP32_DERIVATION"));
+  assert.ok(addedReport.findings.some((f) => f.code === "CHANGE_VERIFIED"));
+});
+
 test("F19 finalization-only change is a verified transition", () => {
   const before = baseDoc({ inputs: [[
     pair("01", "cc", "PSBT_IN_WITNESS_UTXO", { value: "150000", scriptPubKey: SCRIPT1 }),
@@ -1501,7 +1546,7 @@ const walletFactDoc = (fixture, scriptPubKey = fixture.scriptPubKey) => {
   derivation.decoded.path = fixture.path;
   if (fixture.kind === "P2TR") {
     derivation.name = "PSBT_OUT_TAP_BIP32_DERIVATION";
-    derivation.decoded = { xonly: fixture.tapInternalKey, fingerprint: fixture.fingerprint, path: fixture.path };
+    derivation.decoded = { xonly: fixture.tapInternalKey, leafHashes: [], fingerprint: fixture.fingerprint, path: fixture.path };
     doc.outputs[1].push(pair("05", fixture.tapInternalKey, "PSBT_OUT_TAP_INTERNAL_KEY", { xonly: fixture.tapInternalKey }));
   }
   if (fixture.redeemScript) {
@@ -1533,6 +1578,7 @@ test("deriveScript verifies each supported change kind and receives only the out
         pubkey: fixture.kind === "P2TR" ? fixture.tapInternalKey : P1_HEX,
         redeemScript: fixture.redeemScript,
         tapInternalKey: fixture.tapInternalKey,
+        leafHashCount: fixture.kind === "P2TR" ? 0 : null,
         hasTapTree: false,
       },
     }, fixture.kind);
@@ -1561,6 +1607,53 @@ test("a forged output derivation record key is unverified and never enrichment",
   ]);
   assert.equal(report.findings.some((f) => f.code === "METADATA_ENRICHMENT"), false);
   assert.equal(report.checks.changeOutputs, "unverified");
+});
+
+test("shared change output facts are scanned once for 2000 own records", () => {
+  const fixture = walletFactVectorFixtures().find((item) => item.kind === "P2SH-P2WPKH");
+  const doc = walletFactDoc(fixture);
+  const record = doc.outputs[1][0];
+  const redeem = doc.outputs[1][1];
+  const pairs = Array.from({ length: 2000 }, (_, index) => {
+    const item = structuredClone(record);
+    if (index % 2 === 1) {
+      item.key = "06" + P2_HEX;
+      item.decoded.pubkey = P2_HEX;
+    }
+    return item;
+  });
+  pairs.push(redeem);
+  let findScans = 0;
+  let treeScans = 0;
+  const find = pairs.find;
+  const some = pairs.some;
+  pairs.find = function (...args) {
+    findScans += 1;
+    return find.apply(this, args);
+  };
+  pairs.some = function (...args) {
+    treeScans += 1;
+    return some.apply(this, args);
+  };
+  doc.outputs[1] = pairs;
+
+  const pubkeys = new Set();
+  let calls = 0;
+  const report = auditSigner(doc, doc, { wallet: {
+    fingerprints: [fixture.fingerprint],
+    deriveScript: (fingerprint, path, output) => {
+      calls += 1;
+      pubkeys.add(output.pubkey);
+      assert.equal(output.redeemScript, fixture.redeemScript);
+      assert.equal(output.hasTapTree, false);
+      return fixture.scriptPubKey;
+    },
+  } });
+  assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [["CHANGE_VERIFIED", "info"]]);
+  assert.equal(calls, 2000);
+  assert.deepEqual([...pubkeys].sort(), [P1_HEX, P2_HEX].sort(), "record-specific keys are not shared");
+  assert.equal(findScans, 2, "redeem and internal-key lookups are shared by the output's records");
+  assert.equal(treeScans, 1, "the tap-tree scan runs once for the output");
 });
 
 test("every own-fingerprint derivation record must verify the change output", () => {
@@ -1698,6 +1791,72 @@ test("without deriveScript behaviour is unchanged, and a script list still takes
   assert.equal(calls, 0, "the existing script-list branch does not call deriveScript");
 });
 
+test("a tap internal key is enrichment after deriveScript verifies every record", () => {
+  const fixture = walletFactVectorFixtures().find((item) => item.kind === "P2TR");
+  const before = walletFactDoc(fixture);
+  before.outputs[1] = before.outputs[1].filter((item) => item.name !== "PSBT_OUT_TAP_INTERNAL_KEY");
+  const after = walletFactDoc(fixture);
+  const report = auditSigner(before, after, { wallet: {
+    fingerprints: [fixture.fingerprint],
+    deriveScript: (fingerprint, path, output) => output.scriptPubKey,
+  } });
+  assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [
+    ["METADATA_ENRICHMENT", "info"],
+    ["CHANGE_VERIFIED", "info"],
+  ]);
+});
+
+test("the exact taproot-tree sentinel is critical and keeps mismatch precedence", () => {
+  const fixture = walletFactVectorFixtures().find((item) => item.kind === "P2TR");
+  const foreignScript = "5120" + "00".repeat(32);
+  const tree = walletFactAudit(fixture, () => ({ taprootTree: true }), foreignScript);
+  assert.deepEqual(tree.findings.map((f) => [f.code, f.severity]), [
+    ["CHANGE_TAPROOT_TREE", "critical"],
+  ]);
+  assert.deepEqual(tree.findings[0].evidence, {
+    index: 1,
+    scriptPubKey: foreignScript,
+    fingerprint: fixture.fingerprint,
+    path: fixture.path,
+  });
+  assert.equal(tree.checks.changeOutputs, "not_from_wallet");
+  assert.equal(tree.verdict, "fail");
+
+  for (const value of [
+    { taprootTree: false },
+    { taprootTree: 1 },
+    { taprootTree: true, extra: true },
+    [{ taprootTree: true }],
+  ]) {
+    const report = walletFactAudit(fixture, () => value);
+    assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [
+      ["CHANGE_UNVERIFIED", "warning"],
+    ]);
+  }
+
+  const doc = walletFactDoc(fixture, foreignScript);
+  const otherKey = P2_HEX.slice(2);
+  doc.outputs[1].push(pair("07" + otherKey, DERIV_VALUE, "PSBT_OUT_TAP_BIP32_DERIVATION", {
+    xonly: otherKey,
+    fingerprint: fixture.fingerprint,
+    path: fixture.path,
+  }));
+  const withSecondResult = (result) => auditSigner(doc, doc, { wallet: {
+    fingerprints: [fixture.fingerprint],
+    deriveScript: (fingerprint, path, output) => output.pubkey === otherKey
+      ? result
+      : { taprootTree: true },
+  } });
+  assert.deepEqual(withSecondResult(SCRIPT3).findings.map((f) => [f.code, f.severity]), [
+    ["CHANGE_NOT_FROM_WALLET", "critical"],
+  ], "a different hex script wins over the tree sentinel");
+  for (const result of [{ exhausted: true }, null]) {
+    assert.deepEqual(withSecondResult(result).findings.map((f) => [f.code, f.severity]), [
+      ["CHANGE_TAPROOT_TREE", "critical"],
+    ], "the tree sentinel wins over exhaustion and unavailable derivation");
+  }
+});
+
 test("deriveScript verification retains foreign-fingerprint evidence", () => {
   const fixture = walletFactVectorFixtures()[0];
   const doc = walletFactDoc(fixture);
@@ -1713,4 +1872,42 @@ test("deriveScript verification retains foreign-fingerprint evidence", () => {
   const verified = report.findings.find((f) => f.code === "CHANGE_VERIFIED");
   assert.equal(verified.evidence.fingerprint, fixture.fingerprint);
   assert.equal(verified.evidence.foreignFingerprint, "deadbeef");
+});
+
+test("an undecodable output derivation blocks verification without hiding a mismatch", () => {
+  const fixture = walletFactVectorFixtures()[0];
+  const doc = walletFactDoc(fixture);
+  doc.outputs[1].push({
+    key: "06" + P2_HEX,
+    value: "00",
+    name: "PSBT_OUT_BIP32_DERIVATION",
+    decodeError: "truncated derivation",
+  });
+  const expectedEvidence = {
+    index: 1,
+    scriptPubKey: fixture.scriptPubKey,
+    fingerprint: fixture.fingerprint,
+    undecodable: true,
+  };
+
+  // Both ownership mechanisms fail closed when any sibling record is
+  // undecodable, even though the usable record or script list would match.
+  for (const wallet of [
+    { fingerprints: [fixture.fingerprint], deriveScript: () => fixture.scriptPubKey },
+    { fingerprints: [fixture.fingerprint], scriptPubKeys: [fixture.scriptPubKey] },
+  ]) {
+    const report = auditSigner(doc, doc, { wallet });
+    assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [["CHANGE_UNVERIFIED", "warning"]]);
+    assert.deepEqual(report.findings[0].evidence, expectedEvidence);
+    assert.equal(report.checks.changeOutputs, "unverified");
+    assert.equal(report.verdict, "pass");
+  }
+
+  // An actual different derived script retains its critical precedence.
+  const mismatch = auditSigner(doc, doc, { wallet: {
+    fingerprints: [fixture.fingerprint],
+    deriveScript: () => SCRIPT3,
+  } });
+  assert.deepEqual(mismatch.findings.map((f) => [f.code, f.severity]), [["CHANGE_NOT_FROM_WALLET", "critical"]]);
+  assert.equal(mismatch.verdict, "fail");
 });
