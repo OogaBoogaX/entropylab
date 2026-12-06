@@ -2016,7 +2016,60 @@ test("#1670 the exact unchecked-script sentinel is critical and keeps precedence
   }
 });
 
-test("#1670 output facts pass exactly one readable witness script, lower-cased, otherwise null", () => {
+test("#1670 round 25 redeem-script ambiguity fails closed for wrapped change", () => {
+  const fixture = walletFactVectorFixtures().find((item) => item.kind === "P2SH-P2WPKH");
+  const redeemPair = (value, overrides = {}) => ({
+    key: "00",
+    value,
+    name: "PSBT_OUT_REDEEM_SCRIPT",
+    ...overrides,
+  });
+  const auditWith = (redeemPairs) => {
+    const doc = walletFactDoc(fixture);
+    doc.outputs[1] = [doc.outputs[1][0], ...redeemPairs];
+    let seen;
+    const report = auditSigner(doc, doc, { wallet: {
+      fingerprints: [fixture.fingerprint],
+      deriveScript: (fingerprint, path, output) => {
+        seen = output.redeemScript;
+        // Wrapped single-key change requires the exact derived redeem script.
+        return output.redeemScript === fixture.redeemScript ? fixture.scriptPubKey : null;
+      },
+    } });
+    return { report, seen };
+  };
+
+  const genuine = auditWith([redeemPair(fixture.redeemScript)]);
+  assert.equal(genuine.seen, fixture.redeemScript);
+  assert.deepEqual(genuine.report.findings.map((f) => [f.code, f.severity]), [
+    ["CHANGE_VERIFIED", "info"],
+  ]);
+  assert.equal(genuine.report.checks.changeOutputs, "verified");
+
+  for (const [label, redeemPairs] of [
+    ["a malformed sibling", [
+      redeemPair(fixture.redeemScript),
+      redeemPair("00", { decodeError: "truncated redeem script" }),
+    ]],
+    ["two readable copies", [
+      redeemPair(fixture.redeemScript),
+      redeemPair(fixture.redeemScript),
+    ]],
+    ["key data", [redeemPair(fixture.redeemScript, { key: "00aa" })]],
+    ["non-hex script data", [redeemPair("0")]],
+    ["an unreadable declaration", [redeemPair("00", { decodeError: "truncated redeem script" })]],
+  ]) {
+    const { report, seen } = auditWith(redeemPairs);
+    assert.equal(seen, "", label);
+    assert.equal(report.findings.some((f) => f.code === "CHANGE_VERIFIED"), false, label);
+    assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [
+      ["CHANGE_UNVERIFIED", "warning"],
+    ], label);
+    assert.equal(report.checks.changeOutputs, "unverified", label);
+  }
+});
+
+test("#1670 round 25 output facts accept only one well-formed witness declaration", () => {
   const fixture = walletFactVectorFixtures()[0];
   const witnessPair = (value, decodeError) => ({
     key: "01",
@@ -2043,7 +2096,8 @@ test("#1670 output facts pass exactly one readable witness script, lower-cased, 
 
   assert.equal(witnessFor([witnessPair("6A")]), "6a");
   assert.equal(witnessFor([witnessPair("6a"), witnessPair("51")]), null, "two readable declarations are ambiguous");
-  assert.equal(witnessFor([witnessPair("6a"), witnessPair("00", "truncated")]), "6a", "exactly one readable declaration remains");
+  assert.equal(witnessFor([witnessPair("6a"), witnessPair("00", "truncated")]), null, "a malformed sibling withholds the declaration");
+  assert.equal(witnessFor([{ ...witnessPair("6a"), key: "01aa" }]), null, "key data is malformed");
   assert.equal(witnessFor([witnessPair("0")]), null, "non-hex script data is withheld");
 });
 

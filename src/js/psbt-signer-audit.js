@@ -284,13 +284,18 @@ const unusualChangePath = (pair, inputPrefixes) => {
   return !prefixes || !prefixes.has(changePathPrefix(steps));
 };
 
-// The callback receives only output facts, never a viewed-address list. A
-// malformed redeem script or record key is withheld. An absent internal key
-// stays null and a malformed one is marked; tap leaf counts and any tap tree
+// The callback receives only output facts, never a viewed-address list. An
+// absent redeem script or internal key stays null. A malformed or ambiguous
+// redeem script is marked with a value that never matches; a malformed or
+// ambiguous witness script is withheld so the unchecked-script check cannot
+// fire. A malformed record key is withheld. Tap leaf counts and any tap tree
 // are retained so the caller can refuse script-path outputs.
 const changeOutputSharedFacts = (pairs, scriptPubKey) => {
-  const redeem = pairs.find((pair) => pair.name === "PSBT_OUT_REDEEM_SCRIPT" && !pair.decodeError);
-  const readableWitness = pairs.filter((pair) => pair.name === "PSBT_OUT_WITNESS_SCRIPT" && !pair.decodeError);
+  const redeem = pairs.find((pair) => pair.name === "PSBT_OUT_REDEEM_SCRIPT");
+  const redeemCount = redeem
+    ? pairs.filter((pair) => pair.name === "PSBT_OUT_REDEEM_SCRIPT").length
+    : 0;
+  const witness = pairs.filter((pair) => pair.name === "PSBT_OUT_WITNESS_SCRIPT");
   const tapInternal = pairs.find((pair) => pair.name === "PSBT_OUT_TAP_INTERNAL_KEY");
   const tapInternalCount = tapInternal
     ? pairs.filter((pair) => pair.name === "PSBT_OUT_TAP_INTERNAL_KEY").length
@@ -298,16 +303,25 @@ const changeOutputSharedFacts = (pairs, scriptPubKey) => {
   const xonly = tapInternal && tapInternalCount === 1 && !tapInternal.decodeError
     ? tapInternal.decoded?.xonly ?? tapInternal.value
     : null;
+  const witnessValue = witness.length === 1 && !witness[0].decodeError
+    && witness[0].key === "01" && typeof witness[0].value === "string"
+    && /^(?:[0-9a-fA-F]{2})*$/.test(witness[0].value) ? witness[0].value : null;
+  let redeemScript = null;
+  if (redeem) {
+    if (redeemCount !== 1 || redeem.decodeError || redeem.key !== "00" || typeof redeem.value !== "string"
+      || !/^(?:[0-9a-fA-F]{2})*$/.test(redeem.value)) {
+      redeemScript = "";
+    } else if (redeem.value.length <= 520 * 2) {
+      redeemScript = lower(redeem.value);
+    }
+  }
   // BIP-141's 10,000-byte witness-script limit and P2SH's 520-byte
   // redeem-script push limit make larger declarations unspendable. Withhold
   // them so no derivation record can make the wallet hash one.
   return {
     scriptPubKey,
-    redeemScript: typeof redeem?.value === "string" && redeem.value.length <= 520 * 2
-      && /^(?:[0-9a-fA-F]{2})*$/.test(redeem.value) ? lower(redeem.value) : null,
-    witnessScript: readableWitness.length === 1 && typeof readableWitness[0].value === "string"
-      && readableWitness[0].value.length <= 10000 * 2
-      && /^(?:[0-9a-fA-F]{2})*$/.test(readableWitness[0].value) ? lower(readableWitness[0].value) : null,
+    redeemScript,
+    witnessScript: witnessValue !== null && witnessValue.length <= 10000 * 2 ? lower(witnessValue) : null,
     tapInternalKey: !tapInternal ? null
       : typeof xonly === "string" && /^[0-9a-fA-F]{64}$/.test(xonly) ? lower(xonly) : "",
     hasTapTree: pairs.some((pair) => pair.name === "PSBT_OUT_TAP_TREE"),

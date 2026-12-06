@@ -1993,6 +1993,7 @@ label.field.journal-format-control { min-width: 0; margin-top: 0; }
 .psbt-ok { color: var(--ok); }
 .psbt-bad { color: var(--danger); }
 .psbt-warn { color: var(--warn); }
+li[data-audit-code] > .muted { overflow-wrap: anywhere; }
 /* An analysis is a readout sitting in the result frame, not a control: no
    frame of its own, and its checks read as a list of labelled lines rather
    than bullets. The label keeps its type but not its block margins, since
