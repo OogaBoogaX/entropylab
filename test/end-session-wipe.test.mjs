@@ -1007,6 +1007,99 @@ test("the online wipe notice survives reevaluation and mutations until an allowe
   }
 });
 
+test("inactive key drafts use saved networks, coin types and input-id secret field names", () => {
+  // BIP-39's published 128-bit zero-entropy vector is public test data.
+  const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+  assert.equal(phrase.split(" ").length, 12);
+  // Public compressed mainnet WIF fixture, also pinned in network-check.test.mjs.
+  const wif = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
+  const reconnect = (draftFields, globalNetwork = "testnet") => {
+    const listeners = {};
+    const fakeElement = () => ({
+      dataset: {},
+      isConnected: true,
+      setAttribute: noop,
+      append: noop,
+      after: noop,
+      replaceChildren: noop,
+      querySelector: () => null,
+    });
+    const document = {
+      body: fakeElement(),
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      createElement: fakeElement,
+      addEventListener: noop,
+    };
+    const window = {
+      addEventListener: (type, handler) => { listeners[type] = handler; },
+    };
+    const nav = { onLine: false };
+    const lab = { isLab: true, fields: draftFields, result: null };
+    let wipes = 0;
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: nav });
+    try {
+      const init = loadOnlineLockInit({
+        __ENTROPYLAB_PREVIEW__: true,
+        document,
+        window,
+        MutationObserver: undefined,
+        hodlOnlineLockCreateState: createOnlineLockState,
+        hodlOnlineLockIsOnline: isOnline,
+        hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+        hodlOnlineLockDecision: lockDecision,
+        hodlOnlineLockCreateModal: noop,
+        hodlNetworkChoice: globalNetwork,
+        hodlSelectedKeyNetwork: () => "testnet",
+        hodlNetworkFamily: (network) => ["testnet", "signet", "regtest"].includes(network) ? "testnet" : "mainnet",
+        hodlParseDerivationIndexText: (text) => {
+          const match = /^([01])'$/.exec(text);
+          assert.ok(match, `unexpected derivation coin type ${text}`);
+          return { value: Number(match[1]) };
+        },
+        hodlNetworkFromCoinType: (coinType) => {
+          assert.ok(coinType === 0 || coinType === 1, `unexpected coin type ${coinType}`);
+          return coinType === 0 ? "mainnet" : "testnet";
+        },
+        hodlWalletResult: null,
+        hodlKeys: [
+          { fields: { network: "testnet" }, result: { network: "testnet" } },
+          lab,
+        ],
+        hodlActiveKey: 0,
+        hodlKeyManagerPending: [],
+        hodlCommittedResults: new Set(),
+        setTimeout: noop,
+        hodlTText: (text) => text,
+        hodlClearSecretFields: () => { wipes += 1; },
+      });
+      init();
+      assert.equal(wipes, 0, "an offline boot must not wipe");
+      nav.onLine = true;
+      listeners.online();
+    } finally {
+      if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+      else delete globalThis.navigator;
+    }
+    return wipes;
+  };
+  // The transition rule supplies these expectations: the mainnet draft enters
+  // the active online state once; the recognised testnet draft never does.
+  assert.equal(reconnect({ seed: phrase, network: "mainnet" }), 1, "the inactive mainnet seed was not wiped on reconnect");
+  assert.equal(reconnect({ seed: phrase, network: "testnet" }), 0, "an inactive testnet-only draft must not cause a wipe");
+  // BIP-44 assigns coin type 0 to Bitcoin and coin type 1 to test networks.
+  assert.equal(reconnect({ seed: phrase, coinType: "0'" }), 1, "a missing network did not use mainnet coin type 0");
+  assert.equal(reconnect({ seed: phrase, coinType: "1'" }), 0, "a missing network did not use testnet coin type 1");
+  // With neither saved network nor coin type, the global choice supplies it.
+  assert.equal(reconnect({ seed: phrase }), 0, "a draft without network metadata must inherit the testnet global choice");
+  assert.equal(reconnect({ seed: phrase }, "mainnet"), 1, "a draft without network metadata must inherit the mainnet global choice");
+  assert.equal(reconnect({ privateKeys: { wif }, network: "mainnet" }), 1, "a draft holding only privateKeys.wif was not treated as a secret");
+  // Some save paths use the input ids; either spelling must expose the secret.
+  assert.equal(reconnect({ seedNumbers: "", "seed-numbers": "1 1 1 1 1 1 1 1 1 1 1 2", network: "mainnet" }), 1, "a mainnet draft secret stored as seed-numbers was not wiped");
+  assert.equal(reconnect({ directCards: "", "direct-cards": "AS KH QD JC", network: "mainnet" }), 1, "a mainnet draft secret stored as direct-cards was not wiped");
+});
+
 test("a retained mainnet result in a non-current key state makes the page mainnet-relevant", () => {
   const listeners = {};
   const fakeElement = () => ({

@@ -40,7 +40,19 @@ test("online-lock recognises only the specified mainnet private-key shapes", () 
   const fourPieceSpacedWif = fourPieceWif.split("\n").join(" ");
   const fourPieceXprv = `${ONLINE_LOCK_XPRV.slice(0, 28)}\n${ONLINE_LOCK_XPRV.slice(28, 56)}\n${ONLINE_LOCK_XPRV.slice(56, 84)}\n${ONLINE_LOCK_XPRV.slice(84)}`;
   const uppercasePhrase = "LEGAL THANK ABLE WAVE YEAR AUNT ARMY SAME SAND SEAT SEED GUESS";
+  const digitFreeWif = "KwDiBfQgGbjEhKnhXJuHLrciVrZiqYjgdMrFUsVHnoWnKwDiBfQg".slice(0, 52);
+  const chunkedDigitFreeWif = digitFreeWif.match(/.{1,4}/g).join(" ");
+  // BIP-39's published 128-bit zero-entropy vector and its four-letter prefixes.
+  const bip39Phrase = `${"abandon ".repeat(11)}about`;
+  const abbreviatedPhrase = `${"aban ".repeat(11)}abou`;
   assert.equal(diceRolls.split(" ").length, 51);
+  assert.equal(digitFreeWif.length, 52);
+  assert.match(digitFreeWif, /^K[1-9A-HJ-NP-Za-km-z]{51}$/);
+  assert.equal(/\d/.test(digitFreeWif), false);
+  assert.equal(chunkedDigitFreeWif.split(" ").length, 13);
+  assert.equal(bip39Phrase.split(" ").length, 12);
+  assert.equal(abbreviatedPhrase.split(" ").length, 12);
+  assert.ok(abbreviatedPhrase.split(" ").every((piece) => piece.length === 4));
   for (const text of [
     ONLINE_LOCK_MAINNET_COMPRESSED,
     ONLINE_LOCK_MAINNET_UNCOMPRESSED,
@@ -54,6 +66,8 @@ test("online-lock recognises only the specified mainnet private-key shapes", () 
     twiceWrappedWif,
     fourPieceWif,
     fourPieceSpacedWif,
+    digitFreeWif,
+    chunkedDigitFreeWif,
     fourPieceXprv,
   ]) assert.equal(isMainnetPrivateKeyText(text), true, text.slice(0, 12));
 
@@ -69,6 +83,8 @@ test("online-lock recognises only the specified mainnet private-key shapes", () 
     withO,
     ONLINE_LOCK_MAINNET_UNCOMPRESSED.slice(0, -1),
     "legal winner thank year wave sausage worth useful legal winner thank yellow",
+    bip39Phrase,
+    abbreviatedPhrase,
     uppercasePhrase,
     uppercasePhrase.split(" ").join("\n"),
     uppercasePhrase.toLowerCase(),

@@ -1,7 +1,11 @@
-// Online-lock policy. This module deliberately has no DOM or other
-// dependencies: the app supplies the browser state and performs the effects.
+// Online-lock policy. This module deliberately has no DOM dependencies: the
+// app supplies the browser state and performs the effects.
+import { wordlist } from "./bip39-english.js";
+
 const MAINNET_WIF = /^[5KL][1-9A-HJ-NP-Za-km-z]{50,51}$/;
 const MAINNET_EXTENDED_PRIVATE = /^[xyzYZ]prv[1-9A-HJ-NP-Za-km-z]{107}$/;
+const BIP39_WORDS = new Set(wordlist);
+const BIP39_PREFIXES = new Set(wordlist.filter((word) => word.length >= 4).map((word) => word.slice(0, 4)));
 
 // An absent or unknown navigator.onLine is online. Only an explicit false is
 // evidence that the browser currently reports no usable network adapter.
@@ -12,7 +16,12 @@ export const isMainnetPrivateKeyText = (text) => {
   const value = text.trim();
   const compact = value.replace(/\s/g, "");
   const pieces = value.split(/\s+/);
-  const wordList = pieces.length >= 3 && pieces.every((piece) => /^[A-Za-z]{3,8}$/.test(piece));
+  // Only BIP-39 words and their unique four-letter prefixes exempt text from
+  // the WIF check; arbitrary letter chunks can otherwise hide a key.
+  const wordList = pieces.length >= 3 && pieces.every((piece) => {
+    const word = piece.toLowerCase();
+    return BIP39_WORDS.has(word) || (word.length === 4 && BIP39_PREFIXES.has(word));
+  });
   return (!wordList && MAINNET_WIF.test(compact)) || MAINNET_EXTENDED_PRIVATE.test(compact);
 };
 

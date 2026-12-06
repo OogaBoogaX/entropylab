@@ -25764,6 +25764,49 @@ function hodlInitOnlineLock() {
       if (isVersionedKeyField(field) && isMainnetKey(field)) return true;
       if (hasValue(field) && selectedNetwork(field) === "mainnet") return true;
     }
+    // Inactive key states are not rendered, so fields() cannot see their
+    // drafts. Saved names: seed, seedNumbers/seed-numbers, dice, cards,
+    // directCards/direct-cards, hex, bin, base4, base8, base32, base64, key
+    // and pass; fields.privateKeys holds wif, hex-key, minikey and brain.
+    // Secure Entry uses its own vault.
+    if (typeof hodlKeys !== "undefined" && Array.isArray(hodlKeys)) {
+      const activeIndex = typeof hodlActiveKey === "number" ? hodlActiveKey : -1;
+      const draftFields = ["seed", "seedNumbers", "seed-numbers", "dice", "cards", "directCards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "key", "pass"];
+      // A saved passphrase can already be UTF-8 bytes rather than text.
+      const hasDraftValue = (value) => typeof value === "string" ? value !== "" : ArrayBuffer.isView(value) && value.byteLength > 0;
+      for (let index = 0; index < hodlKeys.length; index++) {
+        if (index === activeIndex) continue;
+        const state = hodlKeys[index];
+        const saved = state?.fields && typeof state.fields === "object" ? state.fields : {};
+        let hasSecret = draftFields.some((name) => hasDraftValue(saved[name]));
+        if (!hasSecret && saved.privateKeys && typeof saved.privateKeys === "object") {
+          hasSecret = ["wif", "hex-key", "minikey", "brain"].some((name) => hasDraftValue(saved.privateKeys[name]));
+        }
+        if (!hasSecret && typeof hodlSecureKeyHasData === "function" && typeof hodlSecureKeyOf === "function") {
+          try {
+            hasSecret = hodlSecureKeyHasData(hodlSecureKeyOf(state));
+          } catch {
+            return true;
+          }
+        }
+        if (!hasSecret) continue;
+        let stateNetwork = saved.network;
+        if (stateNetwork == null || stateNetwork === "") {
+          if (saved.coinType != null && saved.coinType !== "") {
+            try {
+              const coinType = hodlParseDerivationIndexText(saved.coinType ?? "0'")?.value ?? 0;
+              stateNetwork = hodlNetworkFromCoinType(coinType);
+            } catch {
+              return true;
+            }
+          } else {
+            stateNetwork = network;
+          }
+        }
+        // Only recognised test networks are safe; missing/unknown is mainnet.
+        if (!["testnet", "signet", "regtest"].includes(stateNetwork)) return true;
+      }
+    }
     if (hasDerivedResult()) {
       try {
         const results = [];
