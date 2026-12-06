@@ -3241,5 +3241,12 @@
   "When the file's key paths do not match, these were also searched: {paths}, receive and change addresses, indexes 0 to {last}.": "Lorsque les chemins de clé du fichier ne correspondent pas, les éléments suivants ont également été recherchés : {paths}, adresses de réception et de changement, index 0 à {last}.",
   "An output claims to be your change but uses an unusual derivation path and could not be verified.": "Une sortie prétend être votre monnaie mais utilise un chemin de dérivation inhabituel et n'a pas pu être vérifiée.",
   "Output {n} claims to be your change but uses an unusual derivation path and could not be verified.": "La sortie {n} prétend être votre monnaie mais utilise un chemin de dérivation inhabituel et n'a pas pu être vérifiée.",
-  "Path: {path}. Wallets usually only watch the receive and change branches of one account, so coins sent here may not show up in your wallet. Do not sign unless you chose this path yourself.": "Chemin : {path}. Les portefeuilles ne surveillent généralement que les branches de réception et de monnaie d'un seul compte, donc les pièces envoyées ici pourraient ne pas apparaître dans votre portefeuille. Ne signez pas à moins que vous n'ayez choisi ce chemin vous-même."
+  "Path: {path}. Wallets usually only watch the receive and change branches of one account, so coins sent here may not show up in your wallet. Do not sign unless you chose this path yourself.": "Chemin : {path}. Les portefeuilles ne surveillent généralement que les branches de réception et de monnaie d'un seul compte, donc les pièces envoyées ici pourraient ne pas apparaître dans votre portefeuille. Ne signez pas à moins que vous n'ayez choisi ce chemin vous-même.",
+  "the finalized input data could not be decoded": "les données d'entrée finalisées n'ont pas pu être décodées",
+  "a signature's sighash type is other than SIGHASH_ALL, or the input's declared sighash type is other than SIGHASH_ALL or malformed, which this report does not check": "le type sighash d'une signature est autre que SIGHASH_ALL, ou le type sighash déclaré de l'entrée est autre que SIGHASH_ALL ou malformé, ce que ce rapport ne vérifie pas",
+  "this report does not check Taproot inputs yet": "ce rapport ne vérifie pas encore les entrées Taproot",
+  "the script is not a type this report checks, or a multisig key is repeated": "le script n'est pas d'un type que ce rapport vérifie, ou une clé multisig est répétée",
+  "a final signature in the file is not valid": "une signature finale dans le fichier n'est pas valide",
+  "the final signatures could not be checked": "les signatures finales n'ont pas pu être vérifiées",
+  "this report could not evaluate this input": "ce rapport n'a pas pu évaluer cette entrée"
 }
