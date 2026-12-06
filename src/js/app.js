@@ -13633,7 +13633,7 @@ function hodlSignerReportHtml(report) {
     } else if (row.state === "short") {
       if (single) status = showsN2 ? hodlT("Only an account-level key matched. This version cannot sign with it: {keys}.", { keys: keysText(row.accounts) }) : hodlT("No loaded private key found within the searched paths.");
       else status = hodlT("{m} of {count} needed. Only {have} covered by valid signatures or usable loaded keys within the searched paths.", { m: row.m, count: row.n, have: row.signed + row.canAdd });
-    } else if (row.state === "unknown") {
+    } else if (row.state === "unknown" || row.state === "unsupported") {
       status = hodlT("Cannot determine: {reason}.", { reason: hodlSignerReportReasonText(row.reason) });
     } else if (row.state === "unspendable") {
       status = hodlT("Can never be spent: its redeem script is larger than Bitcoin allows (520 bytes).");

@@ -157,6 +157,30 @@ test("the signer report's reason text", async () => {
   }
 });
 
+test("unsupported signer report rows render their reason", async () => {
+  const app = await loadAppFunctions(["hodlSignerReportHtml", "hodlSignerReportReasonText"], {
+    stubs: {
+      hodlT: tHtml,
+      hodlTText: (text) => text,
+    },
+  });
+  const render = (reason) => app.hodlSignerReportHtml({
+    inputs: [{
+      index: 0, state: "unsupported", reason, script: null, m: 0, n: 0, all: false,
+      signed: 0, invalid: 0, unchecked: 0, canAdd: 0, watchOnly: 0, signers: [], watchers: [], accounts: [], accountMatch: 0,
+    }],
+    summary: { total: 1, ready: 0, done: 0, short: 0, unknown: 1, never: 0 },
+    searched: { paths: [], gap: 20 },
+  });
+  const notCovered = tHtml("Not covered by this report yet.");
+  for (const reason of ["taproot", "sighash"]) {
+    const html = render(reason);
+    const reasonText = app.hodlSignerReportReasonText(reason);
+    assert.ok(html.includes(tHtml("{reason}", { reason: reasonText })), reason);
+    assert.equal(html.includes(notCovered), false, reason);
+  }
+});
+
 test("the unspendable row carries its state as a data hook", async () => {
   const app = await loadAppFunctions(["hodlSignerReportHtml"], {
     stubs: {
