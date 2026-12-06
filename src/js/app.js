@@ -16609,7 +16609,7 @@ function hodlPsbtSignerAuditPath(path) {
 // Derive one output script without ever serializing private key material.
 // The caller owns the root. Without a cache every derived node is wiped before
 // return; a wallet cache owns its nodes until the wallet is disposed.
-function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, leafCache) {
+function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, leafCache, declaredCache) {
   const scriptPubKey = typeof output?.scriptPubKey === "string" ? output.scriptPubKey.toLowerCase() : "";
   const steps = hodlPsbtSignerAuditPath(path);
   if (!steps || steps.length > 16) return null;
@@ -16707,7 +16707,11 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, lea
         leaf.otherScripts.includes(scriptPubKey)) return null;
 
       // A hash-matching declared script that merely contains the leaf key has
-      // spending rules this single-key check cannot evaluate.
+      // spending rules this single-key check cannot evaluate. Other output
+      // types commit to neither declaration and must not hash them.
+      if (!/^0020[0-9a-f]{64}$/.test(scriptPubKey) && !/^a914[0-9a-f]{40}87$/.test(scriptPubKey)) {
+        return derivedScript;
+      }
       try {
         const witnessScript = typeof output.witnessScript === "string" ? output.witnessScript.toLowerCase() : "";
         const declaredRedeemScript = typeof output.redeemScript === "string" ? output.redeemScript.toLowerCase() : "";
@@ -16715,18 +16719,27 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, lea
         const sha256Hex = (script) => hodlHex.encode(hodlSha256(hodlHex.decode(script))).toLowerCase();
         const hash160Hex = (script) => hodlHex.encode(hodlHash160(hodlHex.decode(script))).toLowerCase();
         let evaluatedScript = null;
-        if (/^0020[0-9a-f]{64}$/.test(scriptPubKey) && validScript(witnessScript) &&
-          sha256Hex(witnessScript) === scriptPubKey.slice(4)) {
-          evaluatedScript = witnessScript;
-        } else if (/^a914[0-9a-f]{40}87$/.test(scriptPubKey) && validScript(declaredRedeemScript) &&
-          hash160Hex(declaredRedeemScript) === scriptPubKey.slice(4, -2)) {
-          if (/^0020[0-9a-f]{64}$/.test(declaredRedeemScript)) {
-            if (validScript(witnessScript) && sha256Hex(witnessScript) === declaredRedeemScript.slice(4)) {
-              evaluatedScript = witnessScript;
+        const memoKey = declaredCache
+          ? JSON.stringify([scriptPubKey, witnessScript, declaredRedeemScript])
+          : null;
+        if (declaredCache?.has(memoKey)) {
+          evaluatedScript = declaredCache.get(memoKey);
+        } else {
+          if (/^0020[0-9a-f]{64}$/.test(scriptPubKey) && validScript(witnessScript) &&
+            sha256Hex(witnessScript) === scriptPubKey.slice(4)) {
+            evaluatedScript = witnessScript;
+          } else if (/^a914[0-9a-f]{40}87$/.test(scriptPubKey) && validScript(declaredRedeemScript) &&
+            hash160Hex(declaredRedeemScript) === scriptPubKey.slice(4, -2)) {
+            if (/^0020[0-9a-f]{64}$/.test(declaredRedeemScript)) {
+              if (validScript(witnessScript) && sha256Hex(witnessScript) === declaredRedeemScript.slice(4)) {
+                evaluatedScript = witnessScript;
+              }
+            } else {
+              evaluatedScript = declaredRedeemScript;
             }
-          } else {
-            evaluatedScript = declaredRedeemScript;
           }
+          // Cache a negative verification too; key containment stays per leaf.
+          declaredCache?.set(memoKey, evaluatedScript);
         }
         if (evaluatedScript !== null && evaluatedScript.includes("21" + leaf.compressedKey)) {
           return { uncheckedScript: true };
@@ -16780,12 +16793,18 @@ function hodlPsbtSignerAuditWallet(sources) {
   // Caches are per root: equal paths on different roots never share a node
   // or its leaf facts.
   const caches = new Map();
-  // One wallet belongs to one audit. Cache hits are free; a new leaf charges
-  // one unit for its candidate scripts in addition to its deriveChild calls.
+  // Only the hash verification is shared; each record still gets its own
+  // leaf-key containment and ownership checks.
+  const declaredScripts = new Map();
+  // One wallet belongs to one audit. Every call charges one unit, even a
+  // cache hit; a new leaf also charges its derivations and candidate scripts.
   const budget = { remaining: 2000 };
   return {
     fingerprints: [...roots.keys()],
     deriveScript: (fingerprint, path, output) => {
+      // Charge before any path work, derivation or declared-script hashing.
+      if (budget.remaining < 1) return { exhausted: true };
+      budget.remaining -= 1;
       const key = String(fingerprint ?? "").toLowerCase();
       const root = roots.get(key);
       // A 32-bit fingerprint cannot safely choose between two loaded roots.
@@ -16795,7 +16814,7 @@ function hodlPsbtSignerAuditWallet(sources) {
         cache = { nodes: new Map(), leaves: new Map() };
         caches.set(key, cache);
       }
-      return hodlPsbtSignerAuditDerivedScript(root, path, output, cache.nodes, budget, cache.leaves);
+      return hodlPsbtSignerAuditDerivedScript(root, path, output, cache.nodes, budget, cache.leaves, declaredScripts);
     },
     dispose: () => {
       for (const cache of caches.values()) {
@@ -16805,6 +16824,7 @@ function hodlPsbtSignerAuditWallet(sources) {
         cache.nodes.clear();
         cache.leaves.clear();
       }
+      declaredScripts.clear();
       caches.clear();
     },
   };

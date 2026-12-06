@@ -298,10 +298,15 @@ const changeOutputSharedFacts = (pairs, scriptPubKey) => {
   const xonly = tapInternal && tapInternalCount === 1 && !tapInternal.decodeError
     ? tapInternal.decoded?.xonly ?? tapInternal.value
     : null;
+  // BIP-141's 10,000-byte witness-script limit and P2SH's 520-byte
+  // redeem-script push limit make larger declarations unspendable. Withhold
+  // them so no derivation record can make the wallet hash one.
   return {
     scriptPubKey,
-    redeemScript: typeof redeem?.value === "string" && /^(?:[0-9a-fA-F]{2})*$/.test(redeem.value) ? lower(redeem.value) : null,
+    redeemScript: typeof redeem?.value === "string" && redeem.value.length <= 520 * 2
+      && /^(?:[0-9a-fA-F]{2})*$/.test(redeem.value) ? lower(redeem.value) : null,
     witnessScript: readableWitness.length === 1 && typeof readableWitness[0].value === "string"
+      && readableWitness[0].value.length <= 10000 * 2
       && /^(?:[0-9a-fA-F]{2})*$/.test(readableWitness[0].value) ? lower(readableWitness[0].value) : null,
     tapInternalKey: !tapInternal ? null
       : typeof xonly === "string" && /^[0-9a-fA-F]{64}$/.test(xonly) ? lower(xonly) : "",
@@ -386,18 +391,55 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
           } catch {
             sharedFacts = null;
           }
+          // Duplicate records share one result. An exhausted wallet cannot
+          // check any later record, so reuse its sentinel without more calls.
+          const derivedIsExhausted = (value) => {
+            if (!isObject(value) || Array.isArray(value)) return false;
+            try {
+              return value.exhausted === true && Object.keys(value).length === 1;
+            } catch {
+              return false;
+            }
+          };
           const derived = [];
+          const derivedByRecord = new Map();
+          let exhausted = null;
           for (const record of ownDerivations) {
             if (!sharedFacts) {
               derived.push(null);
               continue;
             }
+            if (exhausted) {
+              derived.push(exhausted);
+              continue;
+            }
             try {
-              derived.push(facts.deriveScript(
+              const outputFacts = changeOutputFacts(record, sharedFacts);
+              const recordKey = record.name === "PSBT_OUT_BIP32_DERIVATION"
+                ? record.decoded?.pubkey : record.decoded?.xonly;
+              const cacheKey = JSON.stringify([
                 lower(record.decoded.fingerprint),
                 record.decoded.path,
-                changeOutputFacts(record, sharedFacts),
-              ));
+                record.name,
+                recordKey,
+                outputFacts.leafHashCount,
+              ]);
+              if (!derivedByRecord.has(cacheKey)) {
+                let result;
+                try {
+                  result = facts.deriveScript(
+                    lower(record.decoded.fingerprint),
+                    record.decoded.path,
+                    outputFacts,
+                  );
+                } catch {
+                  result = null;
+                }
+                derivedByRecord.set(cacheKey, result);
+              }
+              const result = derivedByRecord.get(cacheKey);
+              derived.push(result);
+              if (derivedIsExhausted(result)) exhausted = result;
             } catch {
               derived.push(null);
             }
@@ -409,14 +451,6 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
           // output or cancel another record's mismatch. Budget exhaustion is
           // critical because the output was not checked.
           const derivedIsHex = (value) => typeof value === "string" && /^(?:[0-9a-fA-F]{2})+$/.test(value);
-          const derivedIsExhausted = (value) => {
-            if (!isObject(value) || Array.isArray(value)) return false;
-            try {
-              return value.exhausted === true && Object.keys(value).length === 1;
-            } catch {
-              return false;
-            }
-          };
           const derivedIsTaprootTree = (value) => {
             if (!isObject(value) || Array.isArray(value)) return false;
             try {

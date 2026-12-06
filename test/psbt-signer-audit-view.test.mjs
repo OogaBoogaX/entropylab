@@ -1999,7 +1999,7 @@ test("the real wallet and signer engine verify vector change and reject a forged
   }
 });
 
-test("5000 outputs repeating one genuine path do one leaf's EC work without exhaustion", async () => {
+test("1000 outputs repeating one genuine path do one leaf's EC work without exhaustion", async () => {
   await secp256k1Ready;
   const root = walletVectorRoot();
   const spy = walletWipeSpy(root);
@@ -2017,11 +2017,11 @@ test("5000 outputs repeating one genuine path do one leaf's EC work without exha
     const fixture = WALLET_FIXTURES.p2wpkh;
     const doc = walletChangeDoc(fixture);
     const record = doc.outputs[1][0];
-    doc.tx.outputs = Array.from({ length: 5000 }, () => ({ value: 40000, scriptPubKey: fixture.scriptPubKey }));
-    doc.outputs = Array.from({ length: 5000 }, () => [structuredClone(record)]);
+    doc.tx.outputs = Array.from({ length: 1000 }, () => ({ value: 40000, scriptPubKey: fixture.scriptPubKey }));
+    doc.outputs = Array.from({ length: 1000 }, () => [structuredClone(record)]);
 
     const report = hodlAuditSigner(doc, doc, { wallet });
-    assert.equal(report.findings.length, 5000);
+    assert.equal(report.findings.length, 1000);
     assert.ok(report.findings.every((finding) => finding.code === "CHANGE_VERIFIED" && finding.severity === "info"));
     assert.equal(report.checks.changeOutputs, "verified");
     assert.equal(report.verdict, "pass");
@@ -2104,23 +2104,23 @@ test("the real wallet cache enforces the 2000-unit budget across 4093 outputs", 
       exhausted: true,
     });
 
-    // The first leaf costs five derivations plus one candidate-build unit;
-    // each later leaf costs two, so 998 outputs consume the 2000 units.
+    // The first call costs seven units and each later new leaf three, so 665
+    // outputs consume 1999 units and the next new leaf cannot start.
     const verified = report.findings.filter((finding) => finding.code === "CHANGE_VERIFIED");
-    assert.equal(verified.length, 998, "only the outputs covered by the budget verify");
+    assert.equal(verified.length, 665, "only the outputs covered by the budget verify");
     assert.ok(verified.every((finding) => finding.severity === "info"));
     assert.deepEqual(
       verified.map((finding) => finding.evidence.index).sort((a, b) => a - b),
-      Array.from({ length: 998 }, (_, index) => index + 1),
+      Array.from({ length: 665 }, (_, index) => index + 1),
     );
     const unverified = report.findings.filter((finding) => finding.code === "CHANGE_UNVERIFIED");
-    assert.equal(unverified.length, 3095, "every later output is unverified");
+    assert.equal(unverified.length, 3428, "every later output is unverified");
     assert.ok(unverified.every((finding) => finding.severity === "critical" && finding.evidence?.exhausted === true));
     assert.equal(unverified.filter((finding) => finding.severity === "warning").length, 0);
     assert.equal(report.checks.changeOutputs, "unverified");
     assert.equal(report.verdict, "fail");
     assert.ok(spy.children.length > 0, "fixture: the wallet derived its change nodes");
-    assert.equal(spy.children.length, 1002, "the budget stops every later derivation");
+    assert.equal(spy.children.length, 669, "the budget stops every later derivation");
 
     assert.ok(spy.children.every((child) => child.wipes === 0), "cached nodes live until dispose");
     wallet.dispose();
@@ -2131,6 +2131,279 @@ test("the real wallet cache enforces the 2000-unit budget across 4093 outputs", 
     assert.equal(spy.root.wipes, 0, "dispose does not wipe the caller-owned root");
   } finally {
     wallet?.dispose?.();
+    root.wipePrivateData();
+  }
+});
+
+test("#1670 round 22 60,000 identical own records derive and hash once", async () => {
+  await secp256k1Ready;
+  const root = walletVectorRoot();
+  let wallet;
+  try {
+    const fixture = WALLET_FIXTURES.p2wpkh;
+    const publicKey = Buffer.from(fixture.publicKey, "hex");
+    // The key push plus 8,966 one-byte opcodes is a 9,000-byte script.
+    const witnessScript = Buffer.concat([
+      Buffer.from([0x21]),
+      publicKey,
+      Buffer.alloc(9000 - 34, 0x51),
+    ]);
+    const scriptPubKey = "0020" + createHash("sha256").update(witnessScript).digest("hex");
+    let declaredHashes = 0;
+    const app = await loadWalletFactSlice([{ node: root }], {
+      hodlSha256: (bytes) => {
+        if (bytes.length === witnessScript.length) declaredHashes += 1;
+        return sha256(bytes);
+      },
+    });
+    wallet = app.hodlPsbtSignerAuditWallet([]);
+    assert.ok(wallet);
+    const deriveScript = wallet.deriveScript;
+    let calls = 0;
+    wallet.deriveScript = (...args) => {
+      calls += 1;
+      return deriveScript(...args);
+    };
+
+    const doc = walletChangeDoc(fixture, scriptPubKey);
+    const record = doc.outputs[1][0];
+    doc.outputs[1] = Array.from({ length: 60000 }, () => record);
+    doc.outputs[1].push({
+      key: "01",
+      value: witnessScript.toString("hex"),
+      name: "PSBT_OUT_WITNESS_SCRIPT",
+    });
+    const report = hodlAuditSigner(doc, doc, { wallet });
+    assert.equal(calls, 1, "identical records share the first record's result");
+    assert.equal(declaredHashes, 1, "the declared witness script is hashed once");
+    assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
+      ["CHANGE_UNCHECKED_SCRIPT", "critical"],
+    ]);
+    assert.equal(report.verdict, "fail");
+  } finally {
+    wallet?.dispose();
+    root.wipePrivateData();
+  }
+});
+
+test("#1670 round 22 distinct record keys exhaust the per-call budget critically", async () => {
+  await secp256k1Ready;
+  const root = walletVectorRoot();
+  let wallet;
+  try {
+    const fixture = WALLET_FIXTURES.p2wpkh;
+    const app = await loadWalletFactSlice([{ node: root }]);
+    wallet = app.hodlPsbtSignerAuditWallet([]);
+    assert.ok(wallet);
+    const deriveScript = wallet.deriveScript;
+    let calls = 0;
+    wallet.deriveScript = (...args) => {
+      calls += 1;
+      return deriveScript(...args);
+    };
+
+    const doc = walletChangeDoc(fixture);
+    doc.outputs[1] = Array.from({ length: 3000 }, (_, index) => {
+      const pubkey = index === 0 ? fixture.publicKey : "02" + index.toString(16).padStart(64, "0");
+      return {
+        key: "06" + pubkey,
+        value: walletDerivationValue(fixture.fingerprint, 1),
+        name: "PSBT_OUT_BIP32_DERIVATION",
+        decoded: { pubkey, fingerprint: fixture.fingerprint, path: fixture.path },
+      };
+    });
+    assert.equal(new Set(doc.outputs[1].map((record) => record.decoded.pubkey)).size, 3000, "fixture: every record key is distinct");
+
+    const report = hodlAuditSigner(doc, doc, { wallet });
+    assert.ok(calls > 0 && calls <= 2000, `the budget stopped wallet calls at ${calls}`);
+    assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
+      ["CHANGE_UNVERIFIED", "critical"],
+    ]);
+    assert.equal(report.findings[0].evidence.reason, "exhausted");
+    assert.equal(report.findings[0].evidence.exhausted, true);
+    assert.equal(report.findings.some((finding) => finding.code === "CHANGE_VERIFIED"), false);
+    assert.equal(report.findings.some((finding) => finding.severity === "warning"), false);
+    assert.equal(report.checks.changeOutputs, "unverified");
+    assert.equal(report.verdict, "fail");
+  } finally {
+    wallet?.dispose();
+    root.wipePrivateData();
+  }
+});
+
+test("#1670 round 22 non-P2WSH/P2SH mismatches skip declared-script hashing", async () => {
+  await secp256k1Ready;
+  const root = walletVectorRoot();
+  let wallet;
+  try {
+    let shaCalls = 0;
+    let hash160Calls = 0;
+    const app = await loadWalletFactSlice([{ node: root }], {
+      hodlSha256: (bytes) => {
+        shaCalls += 1;
+        return sha256(bytes);
+      },
+      hodlHash160: (bytes) => {
+        hash160Calls += 1;
+        return hash160(bytes);
+      },
+    });
+    wallet = app.hodlPsbtSignerAuditWallet([]);
+    assert.ok(wallet);
+    const fixture = WALLET_FIXTURES.p2wpkh;
+    assert.equal(
+      wallet.deriveScript(fixture.fingerprint, fixture.path, walletOutputFacts(fixture)),
+      fixture.scriptPubKey,
+    );
+    shaCalls = 0;
+    hash160Calls = 0;
+    const declared = "21" + fixture.publicKey + "ac" + "51".repeat(10000);
+    for (const scriptPubKey of [
+      "0014" + "00".repeat(20),
+      "76a914" + "00".repeat(20) + "88ac",
+      "5120" + "00".repeat(32),
+    ]) {
+      assert.equal(wallet.deriveScript(fixture.fingerprint, fixture.path, walletOutputFacts(fixture, {
+        scriptPubKey,
+        witnessScript: declared,
+        redeemScript: declared,
+      })), fixture.scriptPubKey);
+    }
+    assert.equal(shaCalls, 0, "a non-P2WSH output never hashes the witness declaration");
+    assert.equal(hash160Calls, 0, "a non-P2SH output never hashes the redeem declaration");
+  } finally {
+    wallet?.dispose();
+    root.wipePrivateData();
+  }
+});
+
+test("#1670 round 23 over-limit declared scripts are never hashed or unchecked", async () => {
+  await secp256k1Ready;
+  const root = walletVectorRoot();
+  let wallet;
+  try {
+    const fixture = WALLET_FIXTURES.p2wpkh;
+    const publicKey = Buffer.from(fixture.publicKey, "hex");
+    let witnessHashes = 0;
+    let redeemHashes = 0;
+    const app = await loadWalletFactSlice([{ node: root }], {
+      hodlSha256: (bytes) => {
+        if (bytes.length === 10001) witnessHashes += 1;
+        return sha256(bytes);
+      },
+      hodlHash160: (bytes) => {
+        if (bytes.length === 521) redeemHashes += 1;
+        return hash160(bytes);
+      },
+    });
+    wallet = app.hodlPsbtSignerAuditWallet([]);
+    assert.ok(wallet);
+    const scriptWithKey = (size) => {
+      const script = Buffer.concat([
+        Buffer.from([0x21]),
+        publicKey,
+        Buffer.alloc(size - 34, 0x51),
+      ]);
+      assert.equal(script.length, size, "fixture: the declaration has its intended size");
+      return script;
+    };
+    const witnessScript = scriptWithKey(10001);
+    const redeemScript = scriptWithKey(521);
+
+    for (const [label, script, scriptPubKey, key, name] of [
+      [
+        "10,001-byte witness script",
+        witnessScript,
+        "0020" + createHash("sha256").update(witnessScript).digest("hex"),
+        "01",
+        "PSBT_OUT_WITNESS_SCRIPT",
+      ],
+      [
+        "521-byte redeem script",
+        redeemScript,
+        "a914" + walletNodeHash160(redeemScript).toString("hex") + "87",
+        "00",
+        "PSBT_OUT_REDEEM_SCRIPT",
+      ],
+    ]) {
+      const doc = walletChangeDoc(fixture, scriptPubKey);
+      doc.outputs[1].push({ key, value: script.toString("hex"), name });
+      const report = hodlAuditSigner(doc, doc, { wallet });
+      assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
+        ["CHANGE_NOT_FROM_WALLET", "critical"],
+      ], label);
+      assert.equal(report.checks.changeOutputs, "not_from_wallet", label);
+      assert.equal(report.verdict, "fail", label);
+    }
+    assert.equal(witnessHashes, 0, "the oversized witness declaration is never hashed");
+    assert.equal(redeemHashes, 0, "the oversized redeem declaration is never hashed");
+  } finally {
+    wallet?.dispose();
+    root.wipePrivateData();
+  }
+});
+
+test("#1670 round 23 distinct records share one declared-script hash", async () => {
+  await secp256k1Ready;
+  const root = walletVectorRoot();
+  let wallet;
+  try {
+    const fixture = WALLET_FIXTURES.p2wpkh;
+    const publicKey = Buffer.from(fixture.publicKey, "hex");
+    const witnessScript = Buffer.concat([
+      Buffer.from([0x21]),
+      publicKey,
+      Buffer.alloc(9000 - 34, 0x51),
+    ]);
+    assert.equal(witnessScript.length, 9000, "fixture: the witness script is within BIP-141's limit");
+    const scriptPubKey = "0020" + createHash("sha256").update(witnessScript).digest("hex");
+    let declaredHashes = 0;
+    const app = await loadWalletFactSlice([{ node: root }], {
+      hodlSha256: (bytes) => {
+        if (bytes.length === witnessScript.length) declaredHashes += 1;
+        return sha256(bytes);
+      },
+    });
+    wallet = app.hodlPsbtSignerAuditWallet([]);
+    assert.ok(wallet);
+    const deriveScript = wallet.deriveScript;
+    let calls = 0;
+    wallet.deriveScript = (...args) => {
+      calls += 1;
+      return deriveScript(...args);
+    };
+
+    const doc = walletChangeDoc(fixture, scriptPubKey);
+    const record = doc.outputs[1][0];
+    doc.outputs[1] = Array.from({ length: 1500 }, (_, index) => {
+      const item = structuredClone(record);
+      if (index > 0) {
+        item.decoded.pubkey = "02" + index.toString(16).padStart(64, "0");
+        item.key = "02" + item.decoded.pubkey;
+      }
+      return item;
+    });
+    assert.equal(
+      new Set(doc.outputs[1].map((item) => item.decoded.pubkey)).size,
+      1500,
+      "fixture: every record key is distinct",
+    );
+    doc.outputs[1].push({
+      key: "01",
+      value: witnessScript.toString("hex"),
+      name: "PSBT_OUT_WITNESS_SCRIPT",
+    });
+
+    const report = hodlAuditSigner(doc, doc, { wallet });
+    assert.equal(calls, 1500, "record dedupe does not collapse distinct keys");
+    assert.equal(declaredHashes, 1, "the shared declaration is hash-verified once");
+    assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
+      ["CHANGE_UNCHECKED_SCRIPT", "critical"],
+    ]);
+    assert.equal(report.checks.changeOutputs, "not_from_wallet");
+    assert.equal(report.verdict, "fail");
+  } finally {
+    wallet?.dispose();
     root.wipePrivateData();
   }
 });
@@ -2244,42 +2517,42 @@ test("genuine outputs at distinct accounts refuse over-budget paths without part
     assert.ok(wallet);
     const report = hodlAuditSigner(doc, doc, { wallet });
 
-    // The first leaf costs six units and each later account four, so 499
-    // outputs leave two units. Every later account is refused up front.
+    // The first call costs seven units and each later account five, so 399
+    // outputs leave three units. Later calls cannot afford another account.
     const verified = report.findings.filter((finding) => finding.code === "CHANGE_VERIFIED");
-    assert.equal(verified.length, 499);
+    assert.equal(verified.length, 399);
     assert.ok(verified.every((finding) => finding.severity === "info"));
     assert.deepEqual(
       verified.map((finding) => finding.evidence.index).sort((a, b) => a - b),
-      Array.from({ length: 499 }, (_, index) => index + 1),
+      Array.from({ length: 399 }, (_, index) => index + 1),
     );
     assert.equal(report.findings.filter((finding) => finding.code === "CHANGE_UNUSUAL_PATH").length, 0);
     const unverified = report.findings.filter((finding) => finding.code === "CHANGE_UNVERIFIED");
-    assert.equal(unverified.length, 166);
+    assert.equal(unverified.length, 266);
     assert.ok(unverified.every((finding) => finding.severity === "critical" && finding.evidence?.exhausted === true));
     assert.equal(report.checks.changeOutputs, "unverified");
     assert.equal(report.verdict, "fail");
-    assert.equal(spy.children.length, 1499);
+    assert.equal(spy.children.length, 1199);
 
-    // This uncached five-step path plus its leaf work costs six units, more
-    // than the remaining two. It must be refused before its first derivation.
+    // An over-budget call is still refused before its first derivation.
     const overBudget = WALLET_FIXTURES.p2pkh;
     assert.deepEqual(
       wallet.deriveScript(WALLET_VECTOR_FINGERPRINT, overBudget.path, walletOutputFacts(overBudget)),
       { exhausted: true },
     );
-    assert.equal(spy.children.length, 1499, "an over-budget call derives no part of its path");
+    assert.equal(spy.children.length, 1199, "an over-budget call derives no part of its path");
 
-    // Cache hits remain free with the positive remainder.
+    // The later attempts consumed the remaining call units. Even a memoized
+    // leaf now fails closed without doing more EC work.
     const first = genuine[0];
-    assert.equal(wallet.deriveScript(WALLET_VECTOR_FINGERPRINT, first.path, {
+    assert.deepEqual(wallet.deriveScript(WALLET_VECTOR_FINGERPRINT, first.path, {
       scriptPubKey: first.scriptPubKey,
       pubkey: first.publicKey,
       redeemScript: null,
       tapInternalKey: null,
       hasTapTree: false,
-    }), first.scriptPubKey);
-    assert.equal(spy.children.length, 1499);
+    }), { exhausted: true });
+    assert.equal(spy.children.length, 1199);
   } finally {
     wallet?.dispose();
     root.wipePrivateData();

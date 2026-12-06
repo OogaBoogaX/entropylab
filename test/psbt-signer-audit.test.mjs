@@ -1651,7 +1651,7 @@ test("shared change output facts are scanned once for 2000 own records", () => {
     },
   } });
   assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [["CHANGE_VERIFIED", "info"]]);
-  assert.equal(calls, 2000);
+  assert.equal(calls, 2, "identical records share one derivation per record key");
   assert.deepEqual([...pubkeys].sort(), [P1_HEX, P2_HEX].sort(), "record-specific keys are not shared");
   assert.equal(findScans, 2, "redeem and internal-key lookups are shared by the output's records");
   assert.equal(treeScans, 1, "the tap-tree scan runs once for the output");
@@ -2045,6 +2045,29 @@ test("#1670 output facts pass exactly one readable witness script, lower-cased, 
   assert.equal(witnessFor([witnessPair("6a"), witnessPair("51")]), null, "two readable declarations are ambiguous");
   assert.equal(witnessFor([witnessPair("6a"), witnessPair("00", "truncated")]), "6a", "exactly one readable declaration remains");
   assert.equal(witnessFor([witnessPair("0")]), null, "non-hex script data is withheld");
+});
+
+test("#1670 round 23 shared facts withhold over-limit declared scripts", () => {
+  const fixture = walletFactVectorFixtures()[0];
+  const doc = walletFactDoc(fixture, "0020" + "ab".repeat(32));
+  doc.outputs[1].push(
+    pair("00", "51".repeat(521), "PSBT_OUT_REDEEM_SCRIPT"),
+    pair("01", "51".repeat(10001), "PSBT_OUT_WITNESS_SCRIPT"),
+  );
+  let seen = null;
+  const report = auditSigner(doc, doc, { wallet: {
+    fingerprints: [fixture.fingerprint],
+    deriveScript: (fingerprint, path, output) => {
+      seen = output;
+      return null;
+    },
+  } });
+  assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [
+    ["CHANGE_UNVERIFIED", "warning"],
+  ]);
+  assert.ok(seen);
+  assert.equal(seen.redeemScript, null, "a 521-byte redeem script is not evaluated");
+  assert.equal(seen.witnessScript, null, "a 10,001-byte witness script is not evaluated");
 });
 
 test("#1670 an unreadable record beside a readable foreign record cannot hide an unchecked output", () => {
