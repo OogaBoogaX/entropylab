@@ -220,7 +220,7 @@ test("policy errors are refused, never guessed", () => {
   assert.deepEqual(signerReportPolicy({ entries: [], prevout: { script: bytes(0x6a, 0x01, 0x00), amount: 1n } }), { kind: "unsupported", reason: "script-type" });
   assert.deepEqual(signerReportPolicy({ entries: [], prevout: null, prevoutConflict: false }), { kind: "unknown", reason: "no-prevout" });
   assert.deepEqual(signerReportPolicy({ entries: [], prevout: null, prevoutConflict: true }), { kind: "unknown", reason: "prevout-conflict" });
-  assert.deepEqual(signerReportPolicy({ entries: [entry(8, new Uint8Array(), bytes(0x00))], prevout: p2wshPrevout, prevoutConflict: false }), { kind: "finalized" });
+  assert.deepEqual(signerReportPolicy({ entries: [entry(8, new Uint8Array(), bytes(0x00))], prevout: p2wshPrevout, prevoutConflict: false, finalCheck: "valid" }), { kind: "finalized" });
 });
 
 test("only an undeclared sighash or SIGHASH_ALL can be ready", () => {
@@ -286,8 +286,11 @@ test("final entries require a value and never hide a prevout conflict", () => {
   const signature = bytes(0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x01);
   const finalWitness = concat(bytes(0x02, signature.length), signature, bytes(pubkey.length), pubkey);
   const prevout = { script: p2wpkh(pubkey), amount: 1000n };
-  const finalized = { entries: [entry(8, new Uint8Array(), finalWitness)], prevout, prevoutConflict: false };
+  const finalized = { entries: [entry(8, new Uint8Array(), finalWitness)], prevout, prevoutConflict: false, finalCheck: "valid" };
   assert.deepEqual(signerReportPolicy(finalized), { kind: "finalized" });
+  assert.deepEqual(signerReportPolicy({ ...finalized, finalCheck: "invalid" }), { kind: "unknown", reason: "final-invalid" });
+  assert.deepEqual(signerReportPolicy({ ...finalized, finalCheck: "unchecked" }), { kind: "unknown", reason: "final-unchecked" });
+  assert.deepEqual(signerReportPolicy({ ...finalized, finalCheck: undefined }), { kind: "unknown", reason: "final-unchecked" });
   const conflict = psbtSignerReport({ inputs: [{ ...finalized, prevoutConflict: true }], sources: [], network: "mainnet" });
   assert.equal(conflict.inputs[0].state, "unknown");
   assert.equal(conflict.inputs[0].reason, "prevout-conflict");
@@ -299,9 +302,26 @@ test("final entries require a value and never hide a prevout conflict", () => {
   assert.deepEqual(signerReportPolicy({ ...unreadable, prevoutConflict: true }), { kind: "unknown", reason: "prevout-conflict" });
 });
 
+test("a verified final input rejects a conflicting sighash declaration", () => {
+  const prevout = { script: p2wpkh(pkA), amount: 1000n };
+  const final = entry(8, new Uint8Array(), bytes(0x00));
+  const withDeclaration = (value) => ({
+    entries: [final, entry(3, new Uint8Array(), bytes(...value))],
+    prevout,
+    prevoutConflict: false,
+    finalCheck: "valid",
+  });
+  assert.deepEqual(signerReportPolicy(withDeclaration([2, 0, 0])), { kind: "unknown", reason: "sighash" });
+  assert.deepEqual(signerReportPolicy(withDeclaration([2, 0, 0, 0])), { kind: "unknown", reason: "sighash" });
+  assert.deepEqual(signerReportPolicy(withDeclaration([1, 0, 0, 0])), { kind: "finalized" });
+  assert.deepEqual(signerReportPolicy({ entries: [final], prevout, prevoutConflict: false, finalCheck: "valid" }), { kind: "finalized" });
+});
+
 test("unreadable final data is unsupported and never counts as already signed", async () => {
   const { loadAppFunctions } = await import("./app-slice-harness.mjs");
-  const { hodlParsePsbt, hodlSignerReportInputs } = await loadAppFunctions(["hodlParsePsbt", "hodlSignerReportInputs", "hodlWitnessStackItems", "hodlScriptPushes"]);
+  const { hodlParsePsbt, hodlSignerReportInputs } = await loadAppFunctions(["hodlParsePsbt", "hodlSignerReportInputs", "hodlSignerReportFinalSetup", "hodlSignerReportVerifier", "hodlWitnessStackItems", "hodlScriptPushes"], {
+    stubs: { Uint8Array, hodlHash160: hash160, hodlSha256: sha256 },
+  });
   const fixture = Uint8Array.from(Buffer.from(readFileSync(new URL("./fixtures/psbt/mixed-many-inputs.b64", import.meta.url), "utf8").trim(), "base64"));
   const collect = (change) => {
     const psbt = hodlParsePsbt(fixture);
@@ -421,6 +441,50 @@ test("#1407: a depth > 0 node matches only the last two non-hardened declared st
   assert.equal(hardenedReport.inputs[0].watchOnly, 0);
 });
 
+test("an account-level xpub stays watch-only and only a private account node is an account match", () => {
+  const account = rootA.derive("m/84'/0'/0'");
+  const xpub = account.neutered();
+  const branch = account.deriveChild(1);
+  const leaf = branch.deriveChild(5);
+  const pubkey = leaf.publicKey;
+  leaf.wipePrivateData();
+  branch.wipePrivateData();
+  account.wipePrivateData();
+  assert.equal(xpub.depth, 3);
+  const input = {
+    entries: [declared(pubkey, rootA.fingerprint, [84 + HARD, HARD, HARD, 1, 5])],
+    prevout: { script: p2wpkh(pubkey), amount: 1000n },
+    prevoutConflict: false,
+  };
+  const watchReport = psbtSignerReport({
+    inputs: [input],
+    sources: [{ id: "xpub", label: "account xpub", private: false, account: true, node: xpub }],
+    network: "mainnet",
+  });
+  const watchRow = watchReport.inputs[0];
+  assert.equal(watchRow.state, "short");
+  assert.equal(watchRow.accountMatch, 0);
+  assert.deepEqual(watchRow.accounts, []);
+  assert.equal(watchRow.watchOnly, 1);
+  assert.deepEqual(watchRow.watchers.map((entry) => entry.id), ["xpub"]);
+  assert.deepEqual(watchRow.signers, []);
+
+  const privateAccount = rootA.derive("m/84'/0'/0'");
+  const accountReport = psbtSignerReport({
+    inputs: [input],
+    sources: [{ id: "acc", label: "private account", private: true, account: true, node: privateAccount }],
+    network: "mainnet",
+  });
+  const accountRow = accountReport.inputs[0];
+  assert.equal(accountRow.state, "short");
+  assert.equal(accountRow.accountMatch, 1);
+  assert.deepEqual(accountRow.accounts.map((entry) => entry.id), ["acc"]);
+  assert.equal(accountRow.watchOnly, 0);
+  assert.deepEqual(accountRow.watchers, []);
+  assert.deepEqual(accountRow.signers, []);
+  privateAccount.wipePrivateData();
+});
+
 test("an account-level key never counts toward ready, all or the signers", () => {
   const script = multisig(1, [pkA, pkB]);
   const input = { entries: [entry(5, new Uint8Array(), script), declared(pkA, rootA.fingerprint, COSIGNER_PATH), declared(pkB, rootB.fingerprint, COSIGNER_PATH)], prevout: { script: p2wsh(script), amount: 1000n }, prevoutConflict: false };
@@ -513,7 +577,7 @@ test("the derivation budget bounds the report and says so", () => {
 });
 
 test("the summary counts every input and adds up to the total", () => {
-  const finalized = { entries: [entry(8, new Uint8Array(), bytes(0x00))], prevout: null, prevoutConflict: false };
+  const finalized = { entries: [entry(8, new Uint8Array(), bytes(0x00))], prevout: null, prevoutConflict: false, finalCheck: "valid" };
   const taproot = { entries: [], prevout: { script: concat(bytes(0x51, 0x20), new Uint8Array(32)), amount: 1n }, prevoutConflict: false };
   const keys = Array.from({ length: 16 }, (_, i) => {
     const key = new Uint8Array(32);

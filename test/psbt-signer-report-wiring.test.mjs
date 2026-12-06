@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { HDKey } from "../src/js/hdkey.js";
 import { sha256 } from "../src/js/hashes.js";
 import { hex } from "../src/js/coders.js";
+import { tHtml } from "../src/js/i18n.js";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
 
 const source = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
@@ -132,12 +133,52 @@ test("the signer report carries no DRAFT markers", () => {
 
 test("the signer report's reason text", async () => {
   const app = await loadAppFunctions(["hodlSignerReportReasonText"], { stubs: { hodlTText: (text) => text } });
-  for (const reason of ["no-prevout", "prevout-conflict", "no-script", "script-mismatch", "unchecked-signatures", "budget", "redeem-too-large"]) {
+  const moduleText = readFileSync(new URL("../src/js/psbt-signer-report.js", import.meta.url), "utf8");
+  const reasons = new Set([...moduleText.matchAll(/\b(?:reason|error): "([^"]+)"/g)].map((match) => match[1]));
+  reasons.add("final-invalid");
+  reasons.add("final-unchecked");
+  for (const reason of reasons) {
     const text = app.hodlSignerReportReasonText(reason);
     assert.equal(typeof text, "string");
     assert.ok(text.length > 0, reason);
   }
-  assert.equal(app.hodlSignerReportReasonText("unknown-code"), "");
+  const fallback = app.hodlSignerReportReasonText("unknown-code");
+  assert.equal(typeof fallback, "string");
+  assert.ok(fallback.length > 0);
+  const { collectSources } = await import("../scripts/i18n-sources.mjs");
+  const extracted = await collectSources(process.cwd());
+  assert.ok(extracted.has(fallback), "the fallback must be extracted as a literal translation source");
+  for (const reason of ["final-unreadable", "sighash", "taproot", "script-type", "repeated-keys", "final-invalid", "final-unchecked"]) {
+    const text = app.hodlSignerReportReasonText(reason);
+    assert.equal(typeof text, "string");
+    assert.ok(text.length > 0, reason);
+    assert.notEqual(text, fallback, `${reason} must not fall through to the fallback`);
+    assert.ok(extracted.has(text), `${reason} must be extracted as a literal translation source`);
+  }
+});
+
+test("unsupported signer report rows render their reason", async () => {
+  const app = await loadAppFunctions(["hodlSignerReportHtml", "hodlSignerReportReasonText"], {
+    stubs: {
+      hodlT: tHtml,
+      hodlTText: (text) => text,
+    },
+  });
+  const render = (reason) => app.hodlSignerReportHtml({
+    inputs: [{
+      index: 0, state: "unsupported", reason, script: null, m: 0, n: 0, all: false,
+      signed: 0, invalid: 0, unchecked: 0, canAdd: 0, watchOnly: 0, signers: [], watchers: [], accounts: [], accountMatch: 0,
+    }],
+    summary: { total: 1, ready: 0, done: 0, short: 0, unknown: 1, never: 0 },
+    searched: { paths: [], gap: 20 },
+  });
+  const notCovered = tHtml("Not covered by this report yet.");
+  for (const reason of ["taproot", "sighash"]) {
+    const html = render(reason);
+    const reasonText = app.hodlSignerReportReasonText(reason);
+    assert.ok(html.includes(tHtml("{reason}", { reason: reasonText })), reason);
+    assert.equal(html.includes(notCovered), false, reason);
+  }
 });
 
 test("the unspendable row carries its state as a data hook", async () => {
@@ -156,6 +197,31 @@ test("the unspendable row carries its state as a data hook", async () => {
     searched: { paths: [], gap: 20 },
   });
   assert.match(html, /data-signer-report-state=["']unspendable["']/);
+});
+
+test("a loaded key label is escaped in the signer report HTML", async () => {
+  const app = await loadAppFunctions(["hodlSignerReportHtml"], {
+    stubs: {
+      hodlT: tHtml,
+      hodlSignerReportReasonText: () => "",
+    },
+  });
+  const render = (label) => app.hodlSignerReportHtml({
+    inputs: [{
+      index: 0, state: "ready", reason: null, script: "p2wpkh", m: 1, n: 1, all: true,
+      signed: 0, invalid: 0, unchecked: 0, canAdd: 1, watchOnly: 0,
+      signers: [{ id: "1", label, path: "m/84h/0h/0h/1/5" }], watchers: [], accounts: [], accountMatch: 0,
+    }],
+    summary: { total: 1, ready: 1, done: 0, short: 0, unknown: 0, never: 0 },
+    searched: { paths: [], gap: 20 },
+  });
+  const html = render("<img src=x onerror=alert(1)>");
+  assert.equal(html.includes("<img"), false);
+  assert.ok(html.includes("&lt;img"));
+
+  const ampersand = render("A&B");
+  assert.ok(ampersand.includes("A&amp;B"));
+  assert.equal(ampersand.includes("&amp;amp;"), false);
 });
 
 test("the searched-paths line appears only when paths were searched", async () => {
@@ -186,7 +252,7 @@ test("only the imported-private branch marks a source as account-level", () => {
 });
 
 test("prevoutVerified follows the non-witness UTXO", () => {
-  const body = bodyOf("hodlSignerReportInputs");
+  const body = bodyOf("hodlSignerReportInputs") + (source.includes("function hodlSignerReportInputsUnchecked(") ? bodyOf("hodlSignerReportInputsUnchecked") : "");
   const trueLines = body.split("\n").filter((line) => line.includes("prevoutVerified: true"));
   assert.ok(trueLines.length > 0);
   for (const line of trueLines) assert.match(line, /nonWitnessUtxo/);
