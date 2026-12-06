@@ -63,6 +63,7 @@ function createContext(sandbox) {
     // consumer bound to it (PSBT, BIP-85, Silent Payments, vanity).
     hodlPsbtSource: "", hodlBip85Source: "", hodlSpSource: "", hodlSpVerifyMatches: null,
     hodlSpSendLast: null, hodlSpNote: "", hodlVanitySource: "", hodlVanityApplying: false,
+    hodlVanityParkedLab: null,
     TextEncoder, TextDecoder, CustomEvent, ...sandbox,
   });
   for (const name of passphraseHelpers) vm.runInContext(functionSource(name), context);
@@ -1895,12 +1896,24 @@ test("a shared wipe during Vanity Update Key scrubs the parked lab and skips its
   const page = { "calc-card": { hidden: false }, "vanity-error": { textContent: "" } }, byId = context.document.getElementById;
   context.document.getElementById = (id) => page[id] ?? byId(id);
   for (const name of ["hodlVanityApplyMatch", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved", "hodlFillLabFromKey"]) vm.runInContext(functionSource(name), context);
+  // On the unfixed source there is no helper to load; the test must still
+  // reach the behavioural assertions rather than fail on a missing slice.
+  if (app.includes("function hodlScrubParkedVanityLab(")) vm.runInContext(functionSource("hodlScrubParkedVanityLab"), context);
   let settled = false;
   const applied = context.hodlVanityApplyMatch(0).finally(() => { settled = true; });
   await driveUntil(() => pauses.length > 0);
   assert.equal(context.hodlKeys.includes(parkedLab), false, "setup: Update Key did not detach the previous lab");
   events.pagehide({});
   assert.equal(context.hodlSecretWipeCount, 1, "the shared wipe did not invalidate the apply");
+  // The page can now be frozen in bfcache without resuming this await, so
+  // the shared wipe itself must already have scrubbed every parked secret.
+  for (const name of secretNames) assert.equal(parkedLab.fields[name], "", `the shared wipe left the parked lab's ${name}`);
+  for (const kind of ["wif", "hex-key", "minikey", "brain"]) assert.equal(privateKeys[kind], "", `the shared wipe left privateKeys.${kind}`);
+  assert.equal(Object.keys(parkedLab.fields.privateKeys).length, 0, "the shared wipe kept the parked lab's privateKeys object");
+  assert.ok(passBytes.every((byte) => byte === 0), "the shared wipe did not zero the parked lab's passphrase bytes before the await resumed");
+  assert.ok(wifBytes.every((byte) => byte === 0), "the shared wipe did not zero the parked lab's private-key bytes before the await resumed");
+  assert.equal(vaultClears, 1, "the shared wipe did not clear the parked lab's Secure Entry vault");
+  assert.deepEqual(vaultReads, [["secure session", "parked-lab", "key"]]);
   await driveUntil(() => settled);
   await applied;
   assert.equal(context.hodlKeys.includes(parkedLab), false, "the wiped apply restored the parked lab");
@@ -1909,8 +1922,14 @@ test("a shared wipe during Vanity Update Key scrubs the parked lab and skips its
   assert.equal(Object.keys(parkedLab.fields.privateKeys).length, 0, "the parked lab kept its privateKeys object");
   assert.ok(passBytes.every((byte) => byte === 0), "the parked lab's passphrase bytes were not zeroed");
   assert.ok(wifBytes.every((byte) => byte === 0), "the parked lab's private-key bytes were not zeroed");
-  assert.equal(vaultClears, 1, "the parked lab's Secure Entry vault was not cleared");
-  assert.deepEqual(vaultReads, [["secure session", "parked-lab", "key"]]);
+  // Both required paths run the same idempotent scrub: the shared wipe and
+  // the apply's existing finally.
+  assert.equal(vaultClears, 2, "the shared wipe and the apply's finally did not both scrub the parked lab's Secure Entry vault");
+  assert.deepEqual(vaultReads, [
+    ["secure session", "parked-lab", "key"],
+    ["secure session", "parked-lab", "key"],
+  ]);
+  assert.equal(context.hodlVanityParkedLab, null, "the apply kept the parked lab registered after its finally");
 });
 
 test("pagehide also zeroes a dropped wallet no drop site has zeroed yet", async () => {

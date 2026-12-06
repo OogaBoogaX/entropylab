@@ -25031,30 +25031,15 @@ async function hodlVanityApplyMatch(index) {
     hodlRestoreKey();
     document.getElementById("calc-card").hidden = hodlWorkspace !== "calc";
     try {
+      hodlVanityParkedLab = lab;
       await hodlDeriveWithProgress("key", (progress) => hodlCalculateKey(progress, "update"));
     } finally {
       // This is the only await after the lab is parked. If a wipe ran, the
       // restore below is skipped; scrub the detached lab before dropping it.
       if (lab && typeof hodlSecretWipeCount !== "undefined" && hodlSecretWipeCount !== wipeCount) {
-        const fields = lab.fields && typeof lab.fields === "object" ? lab.fields : {};
-        for (const name of ["seed", "seedNumbers", "seed-numbers", "dice", "colemanDice", "bitboxDice", "dplusDice", "cards", "directCards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "key", "pass"]) {
-          if (ArrayBuffer.isView(fields[name])) fields[name].fill(0);
-          fields[name] = "";
-        }
-        if (fields.privateKeys && typeof fields.privateKeys === "object") {
-          for (const kind of Object.keys(fields.privateKeys)) {
-            const value = fields.privateKeys[kind];
-            if (ArrayBuffer.isView(value)) value.fill(0);
-            fields.privateKeys[kind] = "";
-          }
-        }
-        fields.privateKeys = {};
-        try {
-          const keyId = hodlSecureKeyOf(lab);
-          const entry = keyId == null ? null : sessionGet(hodlSecureSession, keyId, "key");
-          if (entry?.vault) entry.vault.clear();
-        } catch {}
+        hodlScrubParkedVanityLab(lab);
       }
+      hodlVanityParkedLab = null;
     }
     // Selecting another key cancels the derive but lets this await return
     // normally. A new result object or fingerprint on the source id proves
@@ -25630,6 +25615,11 @@ function hodlInitOnlineLock() {
   const keyStation = new Set(["dice", "cards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "seed-numbers", "seed", "key", "secure-key", "pass"]);
   const journalFields = new Set(["journal-input", "journal-phrase", "journal-create-password", "journal-create-confirm", "journal-open-password"]);
   const versionedKeys = new Set(["key", "secure-key", "seed", "psbt-key", "nonce-key", "bip85-key", "sp-key", "bip47-key"]);
+  const stationPickerByField = new Map([
+    ["sp-key", "sp-network"], ["sp-pass", "sp-network"],
+    ["bip47-key", "bip47-network"], ["bip47-pass", "bip47-network"],
+  ]);
+  const chosenStationPickers = new Set();
   const state = hodlOnlineLockCreateState();
   const byId = (id) => document.getElementById(id);
   const online = () => hodlOnlineLockIsOnline(globalThis.navigator);
@@ -25817,8 +25807,11 @@ function hodlInitOnlineLock() {
     if (network === "mainnet") return true;
     for (const field of fields()) {
       if (isVersionedKeyField(field) && isMainnetKey(field)) return true;
-      // Empty fields count only through a picker the user set. Journal fields
-      // have no network of their own, so only their text can count here.
+      // Empty SP/BIP-47 fields count only after a trusted station-picker
+      // change; an untouched mainnet default is not a user network choice.
+      const stationPicker = stationPickerByField.get(field.id);
+      if (stationPicker && !chosenStationPickers.has(stationPicker) && !hasValue(field)) continue;
+      // Journal fields have no network of their own, so only their text counts.
       if (fieldNetwork(field) === "mainnet" && (!journalFields.has(field.id) || hasValue(field))) return true;
     }
     // Not every key state is rendered: inactive drafts have no inputs, and
@@ -25948,13 +25941,14 @@ function hodlInitOnlineLock() {
     if (signature !== noteSignature) {
       noteSignature = signature;
       note.replaceChildren();
-      const line = (text, className) => {
+      const line = (text, className, onlineLock) => {
         const paragraph = document.createElement("p");
         paragraph.className = className;
+        if (onlineLock) paragraph.dataset.onlineLock = onlineLock;
         paragraph.textContent = text;
         note.append(paragraph);
       };
-      if (wipeNotice) line(hodlTText("You went online. Mainnet seeds and private keys on this page were cleared."), "edge-note is-private");
+      if (wipeNotice) line(hodlTText("You went online. Mainnet seeds and private keys on this page were cleared."), "edge-note is-private", "cleared");
       if (kind === "locked") {
         line(hodlTText("Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe."), "edge-note is-private");
       } else if (optedIn) {
@@ -26072,6 +26066,7 @@ function hodlInitOnlineLock() {
       } else state.setOptIn(false);
       return;
     }
+    if (event.isTrusted && (target?.id === "sp-network" || target?.id === "bip47-network")) chosenStationPickers.add(target.id);
     if (["network", "sp-network", "bip47-network"].includes(target?.id)) reevaluate({ wipe: true });
   };
   const onBlockedInput = (event) => {
@@ -26154,9 +26149,31 @@ function hodlInitOnlineLock() {
 }
 let hodlClearSecretFields = null;
 let hodlSecretWipeCount = 0;
+let hodlVanityParkedLab = null;
+function hodlScrubParkedVanityLab(lab) {
+  const fields = lab.fields && typeof lab.fields === "object" ? lab.fields : {};
+  for (const name of ["seed", "seedNumbers", "seed-numbers", "dice", "colemanDice", "bitboxDice", "dplusDice", "cards", "directCards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "key", "pass"]) {
+    if (ArrayBuffer.isView(fields[name])) fields[name].fill(0);
+    fields[name] = "";
+  }
+  if (fields.privateKeys && typeof fields.privateKeys === "object") {
+    for (const kind of Object.keys(fields.privateKeys)) {
+      const value = fields.privateKeys[kind];
+      if (ArrayBuffer.isView(value)) value.fill(0);
+      fields.privateKeys[kind] = "";
+    }
+  }
+  fields.privateKeys = {};
+  try {
+    const keyId = hodlSecureKeyOf(lab);
+    const entry = keyId == null ? null : sessionGet(hodlSecureSession, keyId, "key");
+    if (entry?.vault) entry.vault.clear();
+  } catch {}
+}
 function hodlInitSecretFieldAutoClear() {
   let clearSecretFields = () => {
     hodlSecretWipeCount = (typeof hodlSecretWipeCount === "undefined" ? 0 : hodlSecretWipeCount) + 1;
+    try { if (hodlVanityParkedLab) hodlScrubParkedVanityLab(hodlVanityParkedLab); } catch {}
     // One failing wipe must not skip the rest. Each of these touches state
     // that can be mid-update (a cancelled derivation, a half-built session),
     // and a throw here would leave every later secret in place.

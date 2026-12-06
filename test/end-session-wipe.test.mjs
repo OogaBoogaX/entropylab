@@ -1071,7 +1071,7 @@ test("the online wipe notice survives reevaluation and mutations until an allowe
     listeners.online();
     assert.equal(wipes, 1, "entering the mainnet-relevant online state must wipe once");
     assert.ok(note, "the lock rendered its note");
-    const hasWipeNotice = () => note.children.some((child) => String(child.textContent).includes("You went online."));
+    const hasWipeNotice = () => note.children.some((child) => child.dataset.onlineLock === "cleared");
     assert.equal(hasWipeNotice(), true, "the online wipe did not render its notice");
 
     listeners.load();
@@ -1162,7 +1162,7 @@ test("pending and ignored Key Manager drafts trigger the online wipe and its cle
       assert.equal(wipes, 1, `${bucket}: the mainnet draft did not trigger the online wipe`);
       assert.ok(note, `${bucket}: the lock did not render its note`);
       assert.ok(
-        note.children.some((child) => String(child.textContent).includes("You went online.")),
+        note.children.some((child) => child.dataset.onlineLock === "cleared"),
         `${bucket}: the draft-only wipe hid the cleared notice`,
       );
     } finally {
@@ -1238,7 +1238,7 @@ test("a draft-only online wipe still shows the cleared notice", () => {
     assert.equal(wipes, 1, "the inactive mainnet draft did not trigger the online wipe");
     assert.ok(note, "the lock rendered its note");
     assert.ok(
-      note.children.some((child) => String(child.textContent).includes("You went online.")),
+      note.children.some((child) => child.dataset.onlineLock === "cleared"),
       "a wipe with no rendered field or derived result hid the cleared notice",
     );
   } finally {
@@ -1582,6 +1582,110 @@ test("an empty rendered field's mainnet selection drives rule 8 wipes without ch
   });
 });
 
+test("untouched SP and BIP-47 pickers do not wipe a testnet session, but a trusted mainnet choice does", () => {
+  // BIP-39's published 128-bit zero-entropy vector is public test data.
+  const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+  for (const station of ["sp-network", "bip47-network"]) {
+    const listeners = {};
+    const documentListeners = {};
+    const fakeElement = () => ({
+      dataset: {},
+      isConnected: true,
+      setAttribute: noop,
+      removeAttribute: noop,
+      append: noop,
+      after: noop,
+      replaceChildren: noop,
+      querySelector: () => null,
+    });
+    const keyField = Object.assign(fakeElement(), {
+      id: "seed",
+      tagName: "TEXTAREA",
+      value: phrase,
+      readOnly: false,
+      getAttribute: () => null,
+    });
+    const stationFields = ["sp-key", "sp-pass", "bip47-key", "bip47-pass"].map((id) => Object.assign(fakeElement(), {
+      id,
+      tagName: "INPUT",
+      type: id.endsWith("-pass") ? "password" : "text",
+      value: "",
+      readOnly: false,
+      getAttribute: () => null,
+    }));
+    // Both selects keep their shell default; no trusted change has touched them.
+    const pickers = {
+      "sp-network": { id: "sp-network", value: "mainnet" },
+      "bip47-network": { id: "bip47-network", value: "mainnet" },
+    };
+    const rendered = [keyField, ...stationFields];
+    const document = {
+      body: fakeElement(),
+      getElementById: (id) => pickers[id] ?? null,
+      querySelectorAll: () => rendered,
+      createElement: fakeElement,
+      addEventListener: (type, handler) => { documentListeners[type] = handler; },
+    };
+    const window = {
+      addEventListener: (type, handler) => { listeners[type] = handler; },
+    };
+    const nav = { onLine: false };
+    let wipes = 0;
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: nav });
+    try {
+      const init = loadOnlineLockInit({
+        __ENTROPYLAB_PREVIEW__: true,
+        document,
+        window,
+        MutationObserver: undefined,
+        hodlOnlineLockCreateState: createOnlineLockState,
+        hodlOnlineLockIsOnline: isOnline,
+        hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+        hodlOnlineLockDecision: lockDecision,
+        hodlOnlineLockCreateModal: noop,
+        hodlNetworkChoice: "testnet",
+        hodlSelectedKeyNetwork: () => "testnet",
+        hodlNetworkFamily: (network) => ["testnet", "signet", "regtest"].includes(network) ? "testnet" : "mainnet",
+        hodlWalletResult: null,
+        hodlKeys: [],
+        hodlKeyManagerPending: [],
+        hodlKeyManagerIgnored: [],
+        hodlCommittedResults: new Set(),
+        hodlConcealPrivateValues: noop,
+        hodlClearSecretFields: () => {
+          wipes += 1;
+          for (const field of rendered) field.value = "";
+        },
+        hodlSyncKeyResultView: noop,
+        setTimeout: noop,
+        hodlTText: (text) => text,
+      });
+      init();
+      assert.equal(wipes, 0, `${station}: an offline boot must not wipe`);
+      nav.onLine = true;
+      listeners.online();
+      // The transition rule supplies these counts: untouched defaults never
+      // enter the active state; an explicit mainnet choice enters it once.
+      assert.equal(wipes, 0, `${station}: untouched station pickers wiped a testnet-only session on reconnect`);
+      assert.equal(keyField.value, phrase, `${station}: the testnet Keys draft did not survive reconnecting`);
+
+      documentListeners.change({ target: pickers[station], isTrusted: false });
+      assert.equal(wipes, 0, `${station}: an untrusted change marked the station picker as chosen`);
+
+      pickers[station].value = "testnet";
+      documentListeners.change({ target: pickers[station], isTrusted: true });
+      assert.equal(wipes, 0, `${station}: choosing a test network must not wipe`);
+      pickers[station].value = "mainnet";
+      documentListeners.change({ target: pickers[station], isTrusted: true });
+      assert.equal(wipes, 1, `${station}: a trusted mainnet choice with empty station fields did not wipe exactly once`);
+    } finally {
+      if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+      else delete globalThis.navigator;
+    }
+  }
+});
+
 test("empty Journal fields do not wipe a testnet-only session, but Journal text still counts", () => {
   // BIP-39's published 128-bit zero-entropy vector is public test data.
   const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -1752,7 +1856,7 @@ test("a Secure Entry seed-only draft shows the cleared notice after reconnecting
     assert.equal(secureWords, "", "the fixture's shared wipe did not clear the Secure Entry words");
     assert.ok(note, "the lock rendered its note");
     assert.ok(
-      note.children.some((child) => String(child.textContent).includes("You went online.")),
+      note.children.some((child) => child.dataset.onlineLock === "cleared"),
       "a draft holding only Secure Entry seed words was wiped without the cleared notice",
     );
   } finally {
