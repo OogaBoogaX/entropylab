@@ -24997,6 +24997,7 @@ async function hodlVanityApplyMatch(index) {
   // Fail closed on the record itself (audit B5): the address the key will
   // derive for the match is recomputed from the key's own material and must
   // equal the address the grind recorded before anything is written.
+  const wipeCount = typeof hodlSecretWipeCount === "undefined" ? 0 : hodlSecretWipeCount;
   let recomputed;
   try {
     recomputed = hodlVanityMatchAddress(match, run, state);
@@ -25070,7 +25071,7 @@ async function hodlVanityApplyMatch(index) {
   } catch (exception) {
     hodlSetVanityError(hodlErrorSpecFrom(exception));
   } finally {
-    if (lab) {
+    if (lab && (typeof hodlSecretWipeCount === "undefined" || hodlSecretWipeCount === wipeCount)) {
       let current = hodlKeys.findIndex((candidate) => candidate.isLab);
       if (current >= 0 && hodlKeys[current] !== lab) hodlKeys[current] = lab;
     }
@@ -25602,11 +25603,16 @@ function hodlInitOnlineLock() {
     "codex32-shares", "seedxor-part-a", "seedxor-part-b", "seedxor-part-c", "seedxor-part-d", "seedxor-original", "slip39-check-pass", "seedqr-check-text", "seedqr-check-pass", "recovery-eq-phrase", "recovery-eq-passphrase",
   ]);
   const keyStation = new Set(["dice", "cards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "seed-numbers", "seed", "key", "secure-key", "pass"]);
-  const versionedKeys = new Set(["key", "secure-key", "psbt-key", "nonce-key", "bip85-key", "sp-key", "bip47-key"]);
+  const versionedKeys = new Set(["key", "secure-key", "seed", "psbt-key", "nonce-key", "bip85-key", "sp-key", "bip47-key"]);
   const state = hodlOnlineLockCreateState();
   const byId = (id) => document.getElementById(id);
   const online = () => hodlOnlineLockIsOnline(globalThis.navigator);
-  const valueOf = (field) => typeof field?.value === "string" ? field.value : "";
+  const valueOf = (field) => {
+    if (field?.id === "secure-key") {
+      try { return hodlSecureKeyEntry(false)?.vault?.text?.() ?? ""; } catch { return ""; }
+    }
+    return typeof field?.value === "string" ? field.value : "";
+  };
   let lastFieldId = null;
   let noteSignature = null;
   let wipeNotice = false;
@@ -25690,11 +25696,20 @@ function hodlInitOnlineLock() {
     field.value = "";
     delete field.dataset.previousValue;
   };
+  const clearKeyField = (field) => {
+    clearField(field);
+    if (field.id !== "secure-key") return;
+    try {
+      const entry = hodlSecureKeyEntry(false);
+      if (entry?.vault) entry.vault.clear();
+    } catch {}
+    try { hodlSetMode(hodlKeyMode); } catch {}
+  };
   const applyFields = () => {
     const lockedWithText = [];
     for (const field of fields()) {
       const result = decision(field);
-      if (result === "clear-key") clearField(field);
+      if (result === "clear-key") clearKeyField(field);
       if (result === "lock" && valueOf(field) !== "") lockedWithText.push(field);
       setLocked(field, result === "lock");
     }
@@ -25704,6 +25719,7 @@ function hodlInitOnlineLock() {
       try { hodlConcealPrivateValues(); } catch {}
       if (typeof hodlClearSecretFields === "function") hodlClearSecretFields();
       try { hodlBindRecoveryEq(); } catch {}
+      try { hodlSyncKeyResultView(); } catch {}
     } catch {
       // The per-field clears below still fail closed if the shared wipe throws.
     }
@@ -25714,6 +25730,7 @@ function hodlInitOnlineLock() {
   const hasDerivedResult = () => {
     if (typeof hodlWalletResult !== "undefined" && hodlWalletResult) return true;
     if (typeof hodlKeys !== "undefined" && Array.isArray(hodlKeys) && hodlKeys.some((key) => !!key?.result)) return true;
+    if (typeof hodlCommittedResults !== "undefined" && hodlCommittedResults?.size > 0) return true;
     return typeof hodlKeyManagerPending !== "undefined" && Array.isArray(hodlKeyManagerPending) && hodlKeyManagerPending.some((key) => !!key?.result);
   };
   const hasAnything = () => fields().some((field) => valueOf(field) !== "") || hasDerivedResult();
@@ -25734,6 +25751,9 @@ function hodlInitOnlineLock() {
         }
         if (typeof hodlKeyManagerPending !== "undefined" && Array.isArray(hodlKeyManagerPending)) {
           for (const key of hodlKeyManagerPending) if (key?.result) results.push(key.result);
+        }
+        if (typeof hodlCommittedResults !== "undefined" && hodlCommittedResults) {
+          for (const result of hodlCommittedResults) results.push(result);
         }
         for (const result of results) {
           const resultNetwork = result?.network;
@@ -25840,6 +25860,7 @@ function hodlInitOnlineLock() {
               try { hodlConcealPrivateValues(); } catch {}
               hodlClearSecretFields();
               try { hodlBindRecoveryEq(); } catch {}
+              try { hodlSyncKeyResultView(); } catch {}
               wipeNotice = bootWipe || hadAnything;
             } catch {
               // The lock below still fails closed if an unexpected wipe throws.
@@ -25924,7 +25945,8 @@ function hodlInitOnlineLock() {
     if (!field) return;
     const result = decision(field);
     if (result !== "lock" && result !== "clear-key") return;
-    clearField(field);
+    if (result === "clear-key") clearKeyField(field);
+    else clearField(field);
     event.stopImmediatePropagation();
     redispatching = true;
     try {
@@ -25983,8 +26005,10 @@ function hodlInitOnlineLock() {
   setTimeout(reevaluate, 1000);
 }
 let hodlClearSecretFields = null;
+let hodlSecretWipeCount = 0;
 function hodlInitSecretFieldAutoClear() {
   let clearSecretFields = () => {
+    hodlSecretWipeCount = (typeof hodlSecretWipeCount === "undefined" ? 0 : hodlSecretWipeCount) + 1;
     // One failing wipe must not skip the rest. Each of these touches state
     // that can be mid-update (a cancelled derivation, a half-built session),
     // and a throw here would leave every later secret in place.

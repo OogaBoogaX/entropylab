@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createOnlineLockState, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
+import { PassphraseVault } from "../src/js/passphrase-vault.js";
 
 const app = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
 
@@ -17,7 +18,7 @@ const loadInit = (stubs) => {
       const source = app.slice(start, index + 1);
       const names = Object.keys(stubs);
       const values = names.map((name) => stubs[name]);
-      return new Function(...names, `let hodlClearSecretFields = null;\n${source}; return Object.assign(hodlInitSecretFieldAutoClear, { assignedClear: () => hodlClearSecretFields });`)(...values);
+      return new Function(...names, `let hodlClearSecretFields = null;\nlet hodlSecretWipeCount = 0;\n${source}; return Object.assign(hodlInitSecretFieldAutoClear, { assignedClear: () => hodlClearSecretFields, wipeCount: () => hodlSecretWipeCount });`)(...values);
     }
   }
   throw new Error("hodlInitSecretFieldAutoClear has no end");
@@ -135,6 +136,25 @@ test("the shared wipe is the exact closure registered for pagehide", () => {
   assert.ok(stubs.clear, "pagehide wipe was not registered");
   assert.strictEqual(init.assignedClear(), stubs.clear);
   assert.match(app, /let hodlClearSecretFields = null;/);
+});
+
+test("a wipe during Vanity Update Key invalidates the saved lab restore", () => {
+  const stubs = makeStubs(() => null);
+  const init = loadInit(stubs);
+  init();
+  stubs.clear();
+  stubs.clear();
+  assert.equal(init.wipeCount(), 2, "the shared wipe did not count both invalidations");
+
+  // The Update Key slice needs the vanity grinder, derivation controller and
+  // their DOM, so its restore half is a source-shape pin: the saved lab is
+  // restored only while the count captured at entry is still current.
+  const start = app.indexOf("function hodlVanityApplyMatch(");
+  assert.ok(start >= 0, "hodlVanityApplyMatch is missing");
+  const update = app.slice(start);
+  assert.match(app, /let hodlSecretWipeCount = 0;/);
+  assert.match(update, /const wipeCount = .*hodlSecretWipeCount/);
+  assert.match(update, /if \(lab &&[\s\S]*?hodlSecretWipeCount === wipeCount\)/);
 });
 
 test("a throw in one End Session wipe step does not skip the later fields", () => {
@@ -287,6 +307,7 @@ test("the online lock skips the boot wipe but wipes an empty page on a later onl
       hodlTText: (text) => text,
       hodlConcealPrivateValues: () => { conceals += 1; order.push("conceal"); },
       hodlClearSecretFields: () => { wipes.push(phase); order.push("clear"); },
+      hodlSyncKeyResultView: () => { order.push("sync"); },
     });
     init();
     // The expected calls come from the wipe rule: boot only records lastActive,
@@ -302,7 +323,7 @@ test("the online lock skips the boot wipe but wipes an empty page on a later onl
     listeners.online();
     assert.deepEqual(wipes, ["online"], "boot must not wipe; the later empty-page online transition must wipe once");
     assert.equal(conceals, 1, "the online entry wipe must conceal overlays and private reveals exactly once");
-    assert.deepEqual(order, ["conceal", "clear"], "the online entry wipe must conceal before running the shared wipe");
+    assert.deepEqual(order, ["conceal", "clear", "sync"], "the online entry wipe must conceal, clear, then sync the Key Station result view");
   } finally {
     if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
     else delete globalThis.navigator;
@@ -403,7 +424,9 @@ test("a locked field is wiped after a silent form restore", () => {
   const window = {
     addEventListener: (type, handler) => { listeners[type] = handler; },
   };
+  const wipeOrder = [];
   let wipes = 0;
+  let syncs = 0;
   const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine: true } });
   try {
@@ -423,7 +446,9 @@ test("a locked field is wiped after a silent form restore", () => {
       hodlWalletResult: null,
       hodlKeys: [],
       hodlTText: (text) => text,
-      hodlClearSecretFields: () => { wipes += 1; field.value = ""; },
+      hodlConcealPrivateValues: () => { wipeOrder.push("conceal"); },
+      hodlClearSecretFields: () => { wipes += 1; field.value = ""; wipeOrder.push("clear"); },
+      hodlSyncKeyResultView: () => { syncs += 1; },
     });
     init();
     assert.equal(wipes, 0, "an empty boot must not wipe");
@@ -436,6 +461,7 @@ test("a locked field is wiped after a silent form restore", () => {
     documentListeners.focusin({ target: field });
     assert.equal(wipes, 1, "a locked field holding text runs the shared wipe");
     assert.equal(field.value, "", "the locked field is empty after the wipe");
+    assert.deepEqual(wipeOrder, ["conceal", "clear"], "the restored-field wipe conceals before the shared clear");
 
     assert.equal(timeouts.length, 1, "init schedules one late-restore check");
     assert.equal(timeouts[0].delay, 1000);
@@ -454,6 +480,7 @@ test("a locked field is wiped after a silent form restore", () => {
     timeouts[0].callback();
     assert.equal(wipes, 4);
     assert.equal(field.value, "");
+    assert.equal(syncs, wipes, "every online-lock field wipe must re-sync the Key Station result view");
   } finally {
     if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
     else delete globalThis.navigator;
@@ -465,6 +492,9 @@ test("only versioned key fields clear mainnet key text on a test network", () =>
   const xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
   // Public compressed mainnet WIF fixture, also pinned in network-check.test.mjs.
   const wif = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
+  // BIP-32 test vector 1's testnet root and a public BIP-39 phrase.
+  const tprv = "tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK";
+  const phrase = "legal winner thank year wave sausage worth useful legal winner thank yellow";
   const diceRolls = ["5", ...Array(50).fill("3")].join(" ");
   const boot = (id, value) => {
     const fakeElement = () => ({
@@ -520,11 +550,93 @@ test("only versioned key fields clear mainnet key text on a test network", () =>
     return field.value;
   };
   assert.equal(diceRolls.split(" ").length, 51);
-  assert.equal(boot("dice", diceRolls), diceRolls, "space-separated dice rolls are not a WIF");
+  assert.equal(phrase.split(" ").length, 12);
+  // Removing whitespace makes these digits WIF-shaped. Dice are not a
+  // versioned key field, so the decision level never clears them.
+  assert.equal(boot("dice", diceRolls), diceRolls, "WIF-shaped dice rolls are not cleared at decision level");
   assert.equal(boot("dice", xprv), xprv, "a dice field must not become clear-key because of its text");
   assert.equal(boot("key", xprv), "", "a versioned key field still clears a mainnet xprv");
+  assert.equal(boot("seed", xprv), "", "a seed field clears a mainnet xprv on its test network");
+  assert.equal(boot("seed", wif), "", "a seed field clears a mainnet WIF on its test network");
+  assert.equal(boot("seed", tprv), tprv, "a seed field keeps a testnet root xprv");
+  assert.equal(boot("seed", phrase), phrase, "a seed phrase is not a versioned private key");
   assert.equal(boot("sp-key", wif), "", "an SP key field clears a mainnet WIF on its test network");
   assert.equal(boot("bip47-key", wif), "", "a BIP-47 key field clears a mainnet WIF on its test network");
+});
+
+test("a mainnet WIF in the Secure Entry vault is cleared on a test network", () => {
+  // Public compressed mainnet WIF fixture, also pinned in network-check.test.mjs.
+  const wif = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
+  const vault = new PassphraseVault();
+  vault.setText(wif);
+  const entry = { vault };
+  const redraws = [];
+  const fakeElement = () => ({
+    dataset: {},
+    isConnected: true,
+    setAttribute: noop,
+    append: noop,
+    after: noop,
+    replaceChildren: noop,
+    querySelector: () => null,
+  });
+  const field = Object.assign(fakeElement(), {
+    id: "secure-key",
+    tagName: "INPUT",
+    type: "text",
+    value: "\u2022".repeat(wif.length),
+    readOnly: false,
+    getAttribute: () => null,
+  });
+  const document = {
+    body: fakeElement(),
+    getElementById: () => null,
+    querySelectorAll: () => [field],
+    createElement: fakeElement,
+    addEventListener: noop,
+  };
+  const window = { addEventListener: noop };
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine: true } });
+  try {
+    // The slice harness can stub hodlSecureKeyEntry, so this executes the real
+    // decision and clearing path rather than pinning its source shape.
+    const init = loadOnlineLockInit({
+      __ENTROPYLAB_PREVIEW__: true,
+      document,
+      window,
+      MutationObserver: undefined,
+      hodlOnlineLockCreateState: createOnlineLockState,
+      hodlOnlineLockIsOnline: isOnline,
+      hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+      hodlOnlineLockDecision: lockDecision,
+      hodlOnlineLockCreateModal: noop,
+      hodlNetworkChoice: "testnet",
+      hodlSelectedKeyNetwork: () => "testnet",
+      hodlNetworkFamily: (value) => ["testnet", "signet", "regtest"].includes(value) ? "testnet" : "mainnet",
+      hodlWalletResult: null,
+      hodlKeys: [],
+      hodlKeyManagerPending: [],
+      hodlCommittedResults: new Set(),
+      hodlSecureKeyEntry: (create) => {
+        assert.equal(create, false, "the lock must not create a vault while reading it");
+        return entry;
+      },
+      hodlSetMode: (mode) => { redraws.push(mode); },
+      hodlKeyMode: "key",
+      setTimeout: noop,
+      hodlTText: (text) => text,
+    });
+    assert.equal(vault.text(), wif, "the fixture starts in the vault");
+    init();
+    assert.equal(vault.text(), "", "the mainnet WIF remains in the Secure Entry vault");
+    assert.equal(vault.length, 0, "the vault was not cleared");
+    assert.equal(field.value, "", "the masked DOM value was not cleared");
+    assert.deepEqual(redraws, ["key"], "the key form was not redrawn after the vault clear");
+  } finally {
+    if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+    else delete globalThis.navigator;
+  }
 });
 
 test("unseparated dice rolls do not trigger the online wipe on a test network", () => {
@@ -596,8 +708,8 @@ test("unseparated dice rolls do not trigger the online wipe on a test network", 
   }
 });
 
-test("pending Key Manager results use the derived-result network rule", () => {
-  const boot = (network) => {
+test("pending and committed Key Manager results use the derived-result network rule", () => {
+  const boot = (network, committed = false) => {
     const listeners = {};
     const fakeElement = () => ({
       dataset: {},
@@ -638,7 +750,8 @@ test("pending Key Manager results use the derived-result network rule", () => {
         hodlNetworkFamily: (value) => ["testnet", "signet", "regtest"].includes(value) ? "testnet" : "mainnet",
         hodlWalletResult: null,
         hodlKeys: [],
-        hodlKeyManagerPending: [{ result: { network } }],
+        hodlKeyManagerPending: committed ? [] : [{ result: { network } }],
+        hodlCommittedResults: committed ? new Set([{ network }]) : new Set(),
         setTimeout: noop,
         hodlTText: (text) => text,
         hodlClearSecretFields: () => { wipes += 1; },
@@ -659,6 +772,10 @@ test("pending Key Manager results use the derived-result network rule", () => {
     assert.equal(boot(network), 1, `${String(network)} must count as mainnet`);
   }
   assert.equal(boot("testnet"), 0, "a testnet-only pending result is not mainnet-relevant");
+  for (const network of ["mainnet", undefined, "unknown"]) {
+    assert.equal(boot(network, true), 1, `committed ${String(network)} must count as mainnet`);
+  }
+  assert.equal(boot("testnet", true), 0, "a testnet-only committed result is not mainnet-relevant");
 });
 
 test("a retained mainnet result in a non-current key state makes the page mainnet-relevant", () => {

@@ -34,6 +34,11 @@ test("online-lock counts only an explicit false onLine value as offline", () => 
 test("online-lock recognises only the specified mainnet private-key shapes", () => {
   const diceRolls = ["5", ...Array(50).fill("3")].join(" ");
   const spacedWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, 26)} ${ONLINE_LOCK_MAINNET_COMPRESSED.slice(26)}`;
+  const lineWrappedWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, 26)}\n${ONLINE_LOCK_MAINNET_COMPRESSED.slice(26)}`;
+  const twiceWrappedWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, 17)}\n${ONLINE_LOCK_MAINNET_COMPRESSED.slice(17, 34)}\n${ONLINE_LOCK_MAINNET_COMPRESSED.slice(34)}`;
+  const fourPieceWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, 13)}\n${ONLINE_LOCK_MAINNET_COMPRESSED.slice(13, 26)}\n${ONLINE_LOCK_MAINNET_COMPRESSED.slice(26, 39)}\n${ONLINE_LOCK_MAINNET_COMPRESSED.slice(39)}`;
+  const fourPieceXprv = `${ONLINE_LOCK_XPRV.slice(0, 28)}\n${ONLINE_LOCK_XPRV.slice(28, 56)}\n${ONLINE_LOCK_XPRV.slice(56, 84)}\n${ONLINE_LOCK_XPRV.slice(84)}`;
+  const uppercasePhrase = "LEGAL THANK ABLE WAVE YEAR AUNT ARMY SAME SAND SEAT SEED GUESS";
   assert.equal(diceRolls.split(" ").length, 51);
   for (const text of [
     ONLINE_LOCK_MAINNET_COMPRESSED,
@@ -43,6 +48,10 @@ test("online-lock recognises only the specified mainnet private-key shapes", () 
     `  ${ONLINE_LOCK_XPRV}\n`,
     `${ONLINE_LOCK_XPRV.slice(0, 47)}\n${ONLINE_LOCK_XPRV.slice(47)}`,
     `${ONLINE_LOCK_XPRV.slice(0, 31)} ${ONLINE_LOCK_XPRV.slice(31, 79)} ${ONLINE_LOCK_XPRV.slice(79)}`,
+    spacedWif,
+    lineWrappedWif,
+    twiceWrappedWif,
+    fourPieceXprv,
   ]) assert.equal(isMainnetPrivateKeyText(text), true, text.slice(0, 12));
 
   const withZero = `K${"1".repeat(49)}0`;
@@ -50,8 +59,6 @@ test("online-lock recognises only the specified mainnet private-key shapes", () 
   assert.equal(withZero.length, 51);
   assert.equal(withO.length, 51);
   for (const text of [
-    diceRolls,
-    spacedWif,
     ONLINE_LOCK_TESTNET_WIF,
     ONLINE_LOCK_TPRV,
     ONLINE_LOCK_XPUB,
@@ -59,7 +66,13 @@ test("online-lock recognises only the specified mainnet private-key shapes", () 
     withO,
     ONLINE_LOCK_MAINNET_UNCOMPRESSED.slice(0, -1),
     "legal winner thank year wave sausage worth useful legal winner thank yellow",
+    fourPieceWif,
+    uppercasePhrase,
+    uppercasePhrase.split(" ").join("\n"),
   ]) assert.equal(isMainnetPrivateKeyText(text), false, text.slice(0, 12));
+  // Compacting these digits would give them an uncompressed-WIF shape, but
+  // their 50 whitespace runs are too many for a wrapped WIF.
+  assert.equal(isMainnetPrivateKeyText(diceRolls), false);
 });
 
 test("lockDecision implements every online/network/opt-in row", () => {
