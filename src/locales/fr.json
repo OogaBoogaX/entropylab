@@ -2034,7 +2034,6 @@
   "Output {n} claims to be your change but does not belong to the loaded key.": "La sortie {n} prétend être votre monnaie mais n'appartient pas à la clé chargée.",
   "An output looks like change but could not be verified.": "Une sortie ressemble à de la monnaie mais n'a pas pu être vérifiée.",
   "Output {n} looks like change but could not be verified.": "La sortie {n} ressemble à de la monnaie mais n'a pas pu être vérifiée.",
-  "The fingerprint matches the loaded key, but no wallet script set was available to compare.": "L'empreinte correspond à la clé chargée, mais aucun ensemble de scripts de portefeuille n'était disponible pour la comparaison.",
   "An output is change back to your wallet.": "Une sortie est de la monnaie retournée à votre portefeuille.",
   "A signature reuses a nonce seen before — this can leak the private key.": "Une signature réutilise un nonce vu précédemment — cela peut divulguer la clé privée.",
   "Do not broadcast.": "Ne pas diffuser.",
@@ -3248,5 +3247,15 @@
   "the script is not a type this report checks, or a multisig key is repeated": "le script n'est pas d'un type que ce rapport vérifie, ou une clé multisig est répétée",
   "a final signature in the file is not valid": "une signature finale dans le fichier n'est pas valide",
   "the final signatures could not be checked": "les signatures finales n'ont pas pu être vérifiées",
-  "this report could not evaluate this input": "ce rapport n'a pas pu évaluer cette entrée"
+  "this report could not evaluate this input": "ce rapport n'a pas pu évaluer cette entrée",
+  "Others may be able to spend": "D'autres pourraient être en mesure de dépenser",
+  "Output {n} claims to be your change at a BIP-86 path, but it commits to a script tree this app cannot check. Someone else may be able to spend it. Do not broadcast.": "La sortie {n} prétend être votre monnaie à un chemin BIP-86, mais elle s'engage à un arbre de scripts que cette application ne peut pas vérifier. Quelqu'un d'autre pourrait être en mesure de la dépenser. Ne diffusez pas.",
+  "Output {n} claims to be your change, but it pays a script this app cannot check. Someone else may be able to spend it. Do not broadcast.": "La sortie {n} prétend être votre monnaie, mais elle paie un script que cette application ne peut pas vérifier. Quelqu'un d'autre pourrait être en mesure de la dépenser. Ne diffusez pas.",
+  "Output {n} claims to be your change, but its declared witness/redeem script does not match it, so this app cannot tell whether it belongs to the loaded key. Someone else may be able to spend it. Do not broadcast.": "La sortie {n} prétend être votre monnaie, mais son script de témoignage/de rachat déclaré ne correspond pas, donc cette application ne peut pas dire si elle appartient à la clé chargée. Quelqu'un d'autre pourrait être en mesure de la dépenser. Ne diffusez pas.",
+  "Output {n} claims to be your change, but this PSBT has no witness/redeem script for it, so this app cannot tell whether it belongs to the loaded key. Someone else may be able to spend it. Do not broadcast.": "La sortie {n} prétend être votre monnaie, mais cette PSBT n'a pas de script de témoignage/de rachat pour celle-ci, donc cette application ne peut pas dire si elle appartient à la clé chargée. Quelqu'un d'autre pourrait être en mesure de la dépenser. Ne diffusez pas.",
+  "The derivation record names the loaded fingerprint, but the loaded key could not confirm this output.": "L'enregistrement de dérivation nomme l'empreinte chargée, mais la clé chargée n'a pas pu confirmer cette sortie.",
+  "A derivation record on this output could not be read.": "Un enregistrement de dérivation sur cette sortie n'a pas pu être lu.",
+  "The audit reached its work limit before this output could be checked.": "L'audit a atteint sa limite de travail avant que cette sortie ne puisse être vérifiée.",
+  "No key was loaded for this fingerprint, so this output could not be confirmed.": "Aucune clé n'a été chargée pour cette empreinte, donc cette sortie n'a pas pu être confirmée.",
+  "Change outputs were not checked. Only a seed or master private key in the Key Station can check them.": "Les sorties de monnaie n'ont pas été vérifiées. Seule une phrase secrète ou une clé privée maître dans la Key Station peut les vérifier."
 }
