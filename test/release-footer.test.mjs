@@ -109,6 +109,22 @@ const runFooterGate = (temp, workspace, workflow, html) => {
   return { status: result.status, log: `${result.stdout}${result.stderr}`, env: readFileSync(githubEnv, "utf8") };
 };
 
+const runSourceCheck = (temp, workspace, html, tagCommit = git(workspace, "rev-parse", "v9.9.9^{commit}")) => {
+  const page = join(temp, "source-check.html");
+  writeFileSync(page, html);
+  const result = spawnSync(process.execPath, [join(workspace, "scripts/release-source-check.mjs"), page, tagCommit, "9.9.9"], {
+    cwd: workspace,
+    encoding: "utf8",
+  });
+  return { status: result.status, stdout: result.stdout.trim(), log: `${result.stdout}${result.stderr}` };
+};
+
+// Commits carry the tag's historical rules, while the working tree again
+// carries the checkout's rules, just as in the release workflows.
+const restoreCheckoutRules = (workspace) => {
+  copyFileSync(join(root, "scripts/build-commit.mjs"), join(workspace, "scripts/build-commit.mjs"));
+};
+
 const withFooterRepo = (fn) => {
   const temp = mkdtempSync(join(tmpdir(), "release-source-"));
   try {
@@ -266,6 +282,126 @@ test("both workflows require the exact release build source, not an ancestor", {
       assert.notEqual(wrongTreeVersion.status, 0, `${workflow}: the tag tree's -dev version must fail the v9.9.9 release`);
       assert.match(wrongTreeVersion.log, /Release version mismatch/);
       assert.match(wrongTreeVersion.log, /9\.9\.9-dev.*9\.9\.9/);
+    }
+  });
+});
+
+test("the static tag-rule parser accepts the v1.0.0 and v1.1.0 shapes", { skip: !shellTools && "needs bash and git" }, () => {
+  const v100 = `export const BUILD_INPUTS = [
+  // The page and its sources.
+  "src",
+  "scripts/build-commit.mjs",
+];
+`;
+  const v110 = `export const BUILD_INPUTS = [
+  "src", // The page and its sources.
+  "scripts/build-commit.mjs",
+];
+
+export const GENERATED_WASM = [
+  // Derived modules do not move the source stamp.
+  "src/js/psbt-wasm-b64.js",
+];
+`;
+  for (const [shape, rules, generated] of [
+    ["v1.0.0", v100, null],
+    ["v1.1.0", v110, "src/js/psbt-wasm-b64.js"],
+  ]) {
+    withFooterRepo(({ temp, workspace }) => {
+      writeFileSync(join(workspace, "scripts/build-commit.mjs"), rules);
+      writeFileSync(join(workspace, "src/input.txt"), `${shape} source\n`);
+      const S = commitAll(workspace, `${shape} source and rules`);
+      writeFileSync(join(workspace, "entropylab.html"), footerHtml("9.9.9", S));
+      if (generated) {
+        mkdirSync(join(workspace, "src/js"), { recursive: true });
+        writeFileSync(join(workspace, generated), "generated module\n");
+      }
+      commitAll(workspace, "Rebuild site artifact");
+      git(workspace, "tag", "v9.9.9");
+      restoreCheckoutRules(workspace);
+
+      // S is independently known from the fixture graph: the rebuild after it
+      // changes only the page and, for v1.1.0, the excluded generated module.
+      const checked = runSourceCheck(temp, workspace, footerHtml("9.9.9", S));
+      assert.equal(checked.status, 0, `${shape}: ${checked.log}`);
+      assert.equal(checked.stdout, S, `${shape}: both rule sets agree on S`);
+    });
+  }
+});
+
+test("the static tag-rule parser refuses malformed or missing rules", { skip: !shellTools && "needs bash and git" }, () => {
+  const malformed = [
+    ["a spread", "export const BUILD_INPUTS = [\n  \"src\",\n  ...OTHER,\n];\n"],
+    ["an identifier entry", "export const BUILD_INPUTS = [\n  \"src\",\n  OTHER,\n];\n"],
+    ["a template string", "export const BUILD_INPUTS = [\n  `src`,\n];\n"],
+    ["an empty BUILD_INPUTS", "export const BUILD_INPUTS = [];\n"],
+    ["a missing BUILD_INPUTS", "export const GENERATED_WASM = [\n  \"src/js/psbt-wasm-b64.js\",\n];\n"],
+    ["a missing tag module", null],
+  ];
+  for (const [label, rules] of malformed) {
+    withFooterRepo(({ temp, workspace }) => {
+      if (rules === null) {
+        rmSync(join(workspace, "scripts/build-commit.mjs"));
+      } else {
+        writeFileSync(join(workspace, "scripts/build-commit.mjs"), rules);
+      }
+      const S = commitAll(workspace, label);
+      git(workspace, "tag", "v9.9.9");
+      restoreCheckoutRules(workspace);
+
+      // The old check ignores the tag's module and accepts this footer, so
+      // each case fails before the fix for the claimed reason.
+      const checked = runSourceCheck(temp, workspace, footerHtml("9.9.9", S));
+      assert.equal(checked.status, 2, `${label}: ${checked.log}`);
+      assert.match(checked.log, /build-commit\.mjs|BUILD_INPUTS/, label);
+    });
+  }
+});
+
+test("a tag module's top-level side effect is never executed", { skip: !shellTools && "needs bash and git" }, () => {
+  withFooterRepo(({ temp, workspace }) => {
+    const marker = join(temp, "tag-module-executed");
+    writeFileSync(join(workspace, "scripts/build-commit.mjs"), `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(marker)}, "tag code ran");
+export const BUILD_INPUTS = [
+  "src",
+  "scripts/build-commit.mjs",
+];
+`);
+    const S = commitAll(workspace, "tag module with a side effect");
+    git(workspace, "tag", "v9.9.9");
+    restoreCheckoutRules(workspace);
+
+    const checked = runSourceCheck(temp, workspace, footerHtml("9.9.9", S));
+    assert.equal(checked.status, 0, checked.log);
+    assert.equal(existsSync(marker), false, "reading the tag's lists must not run its module");
+  });
+});
+
+test("different tag and checkout rules refuse a footer naming either commit", { skip: !shellTools && "needs bash and git" }, () => {
+  withFooterRepo(({ temp, workspace }) => {
+    writeFileSync(join(workspace, "scripts/build-commit.mjs"), `export const BUILD_INPUTS = [
+  "tag-only.txt",
+];
+`);
+    writeFileSync(join(workspace, "tag-only.txt"), "tag rule input\n");
+    const tagRulesCommit = commitAll(workspace, "tag-only input and rules");
+    writeFileSync(join(workspace, "src/input.txt"), "current rules input\n");
+    const currentRulesCommit = commitAll(workspace, "input only the checkout's rules track");
+    git(workspace, "tag", "v9.9.9");
+    restoreCheckoutRules(workspace);
+
+    // The fixture graph independently gives tag-only.txt's last change as
+    // tagRulesCommit and src's last change as currentRulesCommit.
+    for (const footerCommit of [tagRulesCommit, currentRulesCommit]) {
+      const checked = runSourceCheck(temp, workspace, footerHtml("9.9.9", footerCommit));
+      assert.equal(checked.status, 1, `${footerCommit}: ${checked.log}`);
+      assert.match(checked.log, /the build-input rules changed since this tag/);
+      assert.ok(
+        checked.log.includes(`tag rules: ${tagRulesCommit}, current rules: ${currentRulesCommit}`),
+        `the refusal names both commits: ${checked.log}`,
+      );
+      assert.match(checked.log, /re-check this release by hand/);
     }
   });
 });

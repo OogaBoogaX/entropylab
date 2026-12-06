@@ -20,7 +20,68 @@ import { releaseFooter } from "./release-footer.mjs";
 const git = (root, ...args) =>
   execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
-export function expectedBuildCommit(root, ref) {
+// Acceptance requires the tag's statically parsed lists and this checkout's
+// lists to name one commit and the footer to prefix it; missing or malformed
+// lists are refused, and tag-controlled module code is never executed.
+function parseBuildCommitLists(source) {
+  const invalid = (name) => {
+    throw new Error(
+      `The tag's scripts/build-commit.mjs has an invalid ${name} array: ` +
+      "only double-quoted strings without escapes, commas, whitespace and // line comments are allowed",
+    );
+  };
+  const skipTrivia = (start) => {
+    let at = start;
+    for (;;) {
+      while (at < source.length && /\s/.test(source[at])) at += 1;
+      if (!source.startsWith("//", at)) return at;
+      const newline = source.indexOf("\n", at + 2);
+      if (newline < 0) return source.length;
+      at = newline + 1;
+    }
+  };
+  const readList = (name, required) => {
+    const marker = `export const ${name} = [`;
+    const declaration = new RegExp(`^export const ${name} = \\[`, "gm");
+    const match = declaration.exec(source);
+    if (!match) {
+      if (source.includes(marker)) invalid(name);
+      if (required) throw new Error("The tag's scripts/build-commit.mjs has no BUILD_INPUTS array");
+      return [];
+    }
+    if (declaration.exec(source)) invalid(name);
+    let at = match.index + match[0].length;
+    const values = [];
+    for (;;) {
+      at = skipTrivia(at);
+      if (source.startsWith("];", at)) return values;
+      if (source[at] !== "\"") invalid(name);
+      at += 1;
+      let value = "";
+      while (source[at] !== "\"") {
+        if (at >= source.length || source[at] === "\\" || source[at] === "\n" || source[at] === "\r") invalid(name);
+        value += source[at];
+        at += 1;
+      }
+      at += 1;
+      values.push(value);
+      at = skipTrivia(at);
+      if (source[at] === ",") {
+        at += 1;
+        continue;
+      }
+      if (source.startsWith("];", at)) return values;
+      invalid(name);
+    }
+  };
+  const buildInputs = readList("BUILD_INPUTS", true);
+  if (buildInputs.length === 0) {
+    throw new Error("The tag's scripts/build-commit.mjs has an empty BUILD_INPUTS array");
+  }
+  return { buildInputs, generatedWasm: readList("GENERATED_WASM", false) };
+}
+
+export function expectedBuildCommit(root, ref, buildInputs = BUILD_INPUTS, generatedWasm = GENERATED_WASM) {
   if (git(root, "rev-parse", "--is-shallow-repository") === "true") {
     throw new Error("Cannot resolve the build commit in a shallow clone: fetch the full history (actions/checkout fetch-depth: 0)");
   }
@@ -33,8 +94,8 @@ export function expectedBuildCommit(root, ref) {
     "--format=%H",
     ref,
     "--",
-    ...BUILD_INPUTS,
-    ...GENERATED_WASM.map((path) => `:(exclude)${path}`),
+    ...buildInputs,
+    ...generatedWasm.map((path) => `:(exclude)${path}`),
   );
   if (!/^[0-9a-f]{40}$/.test(commit)) {
     throw new Error(`Cannot resolve the exact release build source of ${ref}: no build-input commit is reachable`);
@@ -51,16 +112,29 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exit(2);
   }
   const root = dirname(dirname(fileURLToPath(import.meta.url)));
-  let expected;
+  let tagExpected;
+  let currentExpected;
   try {
     if (!/^[0-9a-f]{40}$/.test(tagCommit)) {
       throw new Error("The tag commit must be a full 40-hex commit id");
     }
-    expected = expectedBuildCommit(root, tagCommit);
+    // The tag's module is text, never an import: its historical rules and the
+    // checkout's reviewed rules must independently name the same source.
+    const tagModule = git(root, "show", `${tagCommit}:scripts/build-commit.mjs`);
+    const tagRules = parseBuildCommitLists(tagModule);
+    tagExpected = expectedBuildCommit(root, tagCommit, tagRules.buildInputs, tagRules.generatedWasm);
+    currentExpected = expectedBuildCommit(root, tagCommit);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(2);
   }
+  if (tagExpected !== currentExpected) {
+    console.error(
+      `the build-input rules changed since this tag (tag rules: ${tagExpected}, current rules: ${currentExpected}); re-check this release by hand`,
+    );
+    process.exit(1);
+  }
+  const expected = currentExpected;
   try {
     const footer = releaseFooter(readFileSync(file, "utf8"));
     if (footer.error) throw new Error(`Cannot check the release source: ${footer.error}`);
