@@ -6,8 +6,8 @@
 // to rock after each merge so the file stays downloadable. The Pages workflow
 // copies it to a deployment-only index.html so both / and /entropylab.html
 // serve the same application. The output is byte-for-byte reproducible from
-// the sources, the version declared in package.json, and the last commit
-// that changed a build input (stamped into the footer; see build-commit.mjs).
+// the sources, the version resolved by scripts/version.mjs, and the last
+// commit that changed a build input (stamped into the footer; see build-commit.mjs).
 //
 // The browser test harness builds a staging variant with
 // `--test-hooks --out <dir>`: it compiles in the suite's test bridge (see
@@ -19,6 +19,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { buildCommit } from "./build-commit.mjs";
+import { resolveVersion } from "./version.mjs";
 import { applyPreviewBlocks, previewHtmlPlugin } from "./preview-blocks.mjs";
 import { checkPreviewWarning } from "./preview-warning-check.mjs";
 
@@ -62,21 +63,6 @@ if (!process.argv.includes("--clean")) {
 }
 
 const read = (path) => readFileSync(join(SRC, path), "utf8");
-const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
-
-// Rock builds carry "-dev" (#1406); a release tag never does.
-if (!/^\d+(?:\.\d+)*(?:-dev)?$/.test(version)) {
-  throw new Error(`Invalid version in package.json: ${version}`);
-}
-
-// The footer identifies the exact source revision the build was cut from: the
-// last commit that changed a build input. A build from a snapshot without git
-// metadata stamps "unknown"; a shallow clone is refused.
-const commit = buildCommit(root);
-if (!/^(?:[0-9a-f]{40}|unknown)$/.test(commit)) {
-  throw new Error(`Unexpected git commit id: ${commit}`);
-}
-
 const appFile = "entropylab.html";
 const workerFile = "service-worker.js";
 const generated = () =>
@@ -88,6 +74,28 @@ if (process.argv.includes("--clean")) {
   for (const name of generated()) rmSync(join(root, name), { force: true });
   console.log("Removed generated files (entropylab.html, service-worker.js, entropylab-*.html)");
   process.exit(0);
+}
+
+// Development declarations derive their patch from first-parent PR merges.
+// A clean release uses its declared patch and the signed release revision.
+const resolved = resolveVersion(root);
+const { version } = resolved;
+
+// Rock builds carry "-dev" (#1406); a release tag never does.
+if (!/^\d+(?:\.\d+)*(?:-dev)?$/.test(version)) {
+  throw new Error(`Invalid version in package.json: ${version}`);
+}
+
+// The footer identifies the exact source revision the build was cut from: the
+// last commit that changed a build input. A build from a snapshot without git
+// metadata stamps "unknown"; a shallow clone is refused.
+const commit = buildCommit(root, { mode: resolved.dev ? "development" : "release" });
+if (!/^(?:[0-9a-f]{40}|unknown)$/.test(commit)) {
+  throw new Error(`Unexpected git commit id: ${commit}`);
+}
+if (commit !== "unknown" && commit !== resolved.commit) {
+  if (resolved.dev) throw new Error("The development version and footer commit disagree");
+  throw new Error("rock's content is not the release commit; the dev bump must land before building the release");
 }
 
 // Both templates that reach the artifact take the same preview-block pass.

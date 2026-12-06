@@ -26,6 +26,17 @@ itself.
   each update replaces all three, so download them at the same time as the
   page.
 
+## Version numbers
+
+`rock` builds show `1.1.N-dev`. They are unsigned; `N` is the number of pull
+requests merged since v1.1.0 up to the commit named in the footer, counted
+from git history as first-parent merge commits only. A signed release shows a
+plain `1.1.N` set by its release commit; the signers check `N` against the
+merged pull requests with `scripts/release-version-check.mjs` before signing.
+
+A version number alone never means a build is signed. Only the release
+signatures over `SHA256SUMS.txt` prove that (step 2).
+
 ## Step 1: check the checksum
 
 The checksum is a fingerprint of the file. If one byte changed, it would be
@@ -166,6 +177,8 @@ With the [GitHub CLI](https://cli.github.com/), version 2.68.0 or later:
 ```sh
 gh attestation verify entropylab.html -R OogaBoogaX/entropylab --signer-workflow OogaBoogaX/entropylab/.github/workflows/ci-cd.yml --source-ref refs/heads/rock
 ```
+
+A release number is set by the signed release commit and checked in the ceremony by `scripts/release-version-check.mjs`. `-dev` numbers count PR merges up to the footer commit.
 
 A good result says the verification succeeded. It shows that this
 repository's CI workflow, running on the `rock` branch, built exactly these

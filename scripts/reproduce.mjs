@@ -4,10 +4,13 @@
 // the staging location) fails here before it ships.
 //
 // Each stage is a copy of the working tree — not a git archive — so the check
-// covers the tree as it stands, committed or not. The copies carry no .git,
-// so both stamp the footer's "unknown" snapshot fallback; the commit-stamped
-// path is covered by the CI reproduce job, which compares a runner build
-// against a build inside the pinned dev image at the same commit.
+// covers the tree as it stands, committed or not. The copies carry no .git.
+// When the real checkout has metadata, each staged build reads it through
+// GIT_DIR with GIT_WORK_TREE aimed at that stage and optional locks disabled,
+// so both stages resolve the same version and footer without writing the real
+// index. A snapshot without metadata keeps the existing snapshot behavior.
+// The CI reproduce job additionally compares a runner build against a build
+// inside the pinned dev image at the same commit.
 //
 // What the build consumes is copied; everything else is excluded:
 // .git, node_modules (symlinked back instead), the crates' target/ dirs,
@@ -16,7 +19,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync,
+  cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
@@ -40,11 +43,41 @@ if (!existsSync(join(root, "node_modules", "esbuild"))) {
   throw new Error("node_modules is missing esbuild — run `npm ci` first");
 }
 
+// Do not let the caller's environment select an unrelated repository.
+const gitEnv = { ...process.env };
+delete gitEnv.GIT_DIR;
+delete gitEnv.GIT_WORK_TREE;
+
+let gitDir;
+// A snapshot can live inside another checkout; only its own metadata counts.
+// lstat sees even a dangling .git symlink. Once any such entry exists, its own
+// metadata must work and name this root, never a parent checkout or a fallback.
+if (lstatSync(join(root, ".git"), { throwIfNoEntry: false }) !== undefined) {
+  const topLevel = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+    cwd: root, encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+  if (realpathSync.native(topLevel) !== realpathSync.native(root)) {
+    throw new Error("The root's own .git entry does not resolve to the root's git metadata");
+  }
+  gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], {
+    cwd: root, encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
 const stage = (dir) => {
   cpSync(root, dir, { recursive: true, filter });
   // "junction" needs no privilege on Windows and is a plain symlink elsewhere.
   symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "junction");
-  execFileSync(process.execPath, [join(dir, "scripts", "build.mjs")], { stdio: "inherit" });
+  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+  if (gitDir) {
+    env.GIT_DIR = gitDir;
+    env.GIT_WORK_TREE = dir;
+  } else {
+    // Never pick up an unrelated checkout through the caller's environment.
+    delete env.GIT_DIR;
+    delete env.GIT_WORK_TREE;
+  }
+  execFileSync(process.execPath, [join(dir, "scripts", "build.mjs")], { stdio: "inherit", env });
 };
 
 const digest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");

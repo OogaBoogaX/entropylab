@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -379,17 +379,50 @@ test("Open tool from a workspace lesson selects that lesson's station before foc
 
 // Built fresh from these sources, never read from the committed entropylab.html:
 // CI commits that artifact only after a merge, so on a pull request it predates
-// the change, and `npm run ci` runs this suite before its own build.
+// the change, and `npm run ci` runs this suite before its own build. A temporary
+// zero-merge release history keeps the builds independent of the checkout's
+// history; only the copied resolver receives the temporary baseline.
+const buildRelease = (root, out, ...flags) => {
+  const tree = mkdtempSync(join(tmpdir(), "entropylab-guide-tree-"));
+  try {
+    for (const path of ["src", "scripts", "assets", "manifest.webmanifest", "package.json"]) {
+      cpSync(join(root, path), join(tree, path), { recursive: true });
+    }
+    writeFileSync(join(tree, ".gitignore"), "node_modules\n");
+    symlinkSync(join(root, "node_modules"), join(tree, "node_modules"), "junction");
+    const packagePath = join(tree, "package.json");
+    const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    writeFileSync(packagePath, `${JSON.stringify({ ...pkg, version: "1.1.0" }, null, 2)}\n`);
+    const git = (...args) => execFileSync("git", [
+      "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+      "-c", "core.autocrlf=false", ...args,
+    ], { cwd: tree, encoding: "utf8" }).trim();
+    git("init", "--quiet");
+    git("commit", "--allow-empty", "--quiet", "-m", "v1.1.0 baseline");
+    const baseline = git("rev-parse", "HEAD");
+    const versionPath = join(tree, "scripts/version.mjs");
+    const source = readFileSync(versionPath, "utf8");
+    const injected = source.replace(
+      /const BASELINE = \{ line: "1\.1", commit: "[0-9a-f]{40}" \};/,
+      `const BASELINE = { line: "1.1", commit: "${baseline}" };`,
+    );
+    assert.notEqual(injected, source, "the copied build must use the temporary repository's baseline");
+    writeFileSync(versionPath, injected);
+    git("add", "-A");
+    git("commit", "--quiet", "-m", "sources");
+    execFileSync(process.execPath, [join(tree, "scripts/build.mjs"), "--out", out, ...flags], { cwd: tree, stdio: "pipe" });
+  } finally {
+    rmSync(tree, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+};
+
 for (const preview of [false, true]) {
   test(`the compiled ${preview ? "preview" : "release"} has the expected Guide surface`, () => {
     const root = fileURLToPath(new URL("..", import.meta.url));
     const out = mkdtempSync(join(tmpdir(), "entropylab-guide-"));
     try {
-      // The footer's commit stamp is not under test.
-      const env = { ...process.env, GIT_DIR: join(out, "no-git") };
-      const args = [join(root, "scripts/build.mjs"), "--out", out];
-      if (preview) args.push("--preview");
-      execFileSync(process.execPath, args, { cwd: root, env, stdio: "pipe" });
+      const args = preview ? ["--preview"] : [];
+      buildRelease(root, out, ...args);
       const html = readFileSync(join(out, "entropylab.html"), "utf8");
       const bundle = html.match(/<script id="btc-calc-script">([\s\S]*?)<\/script>/)?.[1];
       assert.ok(bundle, "app bundle missing");

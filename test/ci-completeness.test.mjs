@@ -129,8 +129,8 @@ function ciCoverageProblems(testCiScript, testBrowserScript, workflowText, files
       if (!/^          test -n "\$files"$/m.test(shardGate)) {
         problems.push("the test-ci-shard CI job must refuse an empty shard");
       }
-      if (indexOfWholeLines(shardGate, "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false") < 0) {
-        problems.push("the test-ci-shard CI job must use the SHA-pinned checkout without persisted credentials");
+      if (indexOfWholeLines(shardGate, "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          fetch-depth: 0\n          persist-credentials: false") < 0) {
+        problems.push("the test-ci-shard CI job must use the SHA-pinned checkout with full history and without persisted credentials");
       }
       if (!/^        run: npm ci --ignore-scripts --no-audit --no-fund$/m.test(shardGate)) {
         problems.push("the test-ci-shard CI job must install locked dependencies with npm ci");
