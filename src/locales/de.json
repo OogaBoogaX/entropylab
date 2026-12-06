@@ -2034,7 +2034,6 @@
   "Output {n} claims to be your change but does not belong to the loaded key.": "Ausgabe {n} gibt vor, Ihr Wechselgeld zu sein, gehört aber nicht zum geladenen Schlüssel.",
   "An output looks like change but could not be verified.": "Eine Ausgabe sieht nach Wechselgeld aus, konnte aber nicht verifiziert werden.",
   "Output {n} looks like change but could not be verified.": "Ausgabe {n} sieht nach Wechselgeld aus, konnte aber nicht verifiziert werden.",
-  "The fingerprint matches the loaded key, but no wallet script set was available to compare.": "Der Fingerabdruck stimmt mit dem geladenen Schlüssel überein, aber es war kein Wallet-Skript-Set zum Vergleichen verfügbar.",
   "An output is change back to your wallet.": "Eine Ausgabe ist Wechselgeld zurück an Ihr Wallet.",
   "Output {n} is change back to your wallet.": "Output {n} ist Wechselgeld zurück in Ihre Wallet.",
   "A signature reuses a nonce seen before — this can leak the private key.": "Eine Signatur verwendet ein zuvor gesehenes Nonce wieder – dies kann den privaten Schlüssel preisgeben.",
@@ -3248,5 +3247,10 @@
   "the script is not a type this report checks, or a multisig key is repeated": "das Skript ist kein Typ, den dieser Bericht prüft, oder ein Multisig-Schlüssel ist wiederholt",
   "a final signature in the file is not valid": "eine finale Signatur in der Datei ist nicht gültig",
   "the final signatures could not be checked": "die finalen Signaturen konnten nicht geprüft werden",
-  "this report could not evaluate this input": "dieser Bericht konnte diesen Input nicht auswerten"
+  "this report could not evaluate this input": "dieser Bericht konnte diesen Input nicht auswerten",
+  "The derivation record names the loaded fingerprint, but the loaded key could not confirm this output.": "Der Ableitungsdatensatz nennt den geladenen Fingerabdruck, aber der geladene Schlüssel konnte diese Ausgabe nicht bestätigen.",
+  "A derivation record on this output could not be read.": "Ein Ableitungsdatensatz auf dieser Ausgabe konnte nicht gelesen werden.",
+  "The audit reached its work limit before this output could be checked.": "Die Prüfung erreichte ihr Arbeitslimit, bevor diese Ausgabe überprüft werden konnte.",
+  "No key was loaded for this fingerprint, so this output could not be confirmed.": "Für diesen Fingerabdruck wurde kein Schlüssel geladen, daher konnte diese Ausgabe nicht bestätigt werden.",
+  "Change outputs were not checked. Only a seed or master private key in the Key Station can check them.": "Wechselgeldausgaben wurden nicht überprüft. Nur ein Seed oder ein Master-Privatschlüssel in der Key Station kann sie überprüfen."
 }
