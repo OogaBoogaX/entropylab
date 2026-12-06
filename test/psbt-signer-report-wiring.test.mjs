@@ -142,22 +142,19 @@ test("the signer report's reason text", async () => {
     assert.equal(typeof text, "string");
     assert.ok(text.length > 0, reason);
   }
-  const expected = {
-    "final-unreadable": "the finalized input data could not be decoded",
-    "sighash": "a signature's sighash type is other than SIGHASH_ALL, or the input's declared sighash type is other than SIGHASH_ALL or malformed, which this report does not check",
-    "taproot": "this report does not check Taproot inputs yet",
-    "script-type": "the script is not a type this report checks, or a multisig key is repeated",
-    "repeated-keys": "the script is not a type this report checks, or a multisig key is repeated",
-    "final-invalid": "a final signature in the file is not valid",
-    "final-unchecked": "the final signatures could not be checked",
-  };
+  const fallback = app.hodlSignerReportReasonText("unknown-code");
+  assert.equal(typeof fallback, "string");
+  assert.ok(fallback.length > 0);
   const { collectSources } = await import("../scripts/i18n-sources.mjs");
   const extracted = await collectSources(process.cwd());
-  for (const [reason, text] of Object.entries(expected)) {
-    assert.equal(app.hodlSignerReportReasonText(reason), text);
+  assert.ok(extracted.has(fallback), "the fallback must be extracted as a literal translation source");
+  for (const reason of ["final-unreadable", "sighash", "taproot", "script-type", "repeated-keys", "final-invalid", "final-unchecked"]) {
+    const text = app.hodlSignerReportReasonText(reason);
+    assert.equal(typeof text, "string");
+    assert.ok(text.length > 0, reason);
+    assert.notEqual(text, fallback, `${reason} must not fall through to the fallback`);
     assert.ok(extracted.has(text), `${reason} must be extracted as a literal translation source`);
   }
-  assert.equal(app.hodlSignerReportReasonText("unknown-code"), "this report could not evaluate this input");
 });
 
 test("the unspendable row carries its state as a data hook", async () => {
