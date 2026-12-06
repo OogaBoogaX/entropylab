@@ -53,6 +53,7 @@ export const SIGNER_AUDIT_CODES = Object.freeze([
   "METADATA_REMOVED",
   "CHANGE_NOT_FROM_WALLET",
   "CHANGE_TAPROOT_TREE",
+  "CHANGE_UNCHECKED_SCRIPT",
   "NONCE_REUSE",
   "NONCE_CROSS_KEY",
   "ANTIEXFIL_FAILED",
@@ -289,6 +290,7 @@ const unusualChangePath = (pair, inputPrefixes) => {
 // are retained so the caller can refuse script-path outputs.
 const changeOutputSharedFacts = (pairs, scriptPubKey) => {
   const redeem = pairs.find((pair) => pair.name === "PSBT_OUT_REDEEM_SCRIPT" && !pair.decodeError);
+  const readableWitness = pairs.filter((pair) => pair.name === "PSBT_OUT_WITNESS_SCRIPT" && !pair.decodeError);
   const tapInternal = pairs.find((pair) => pair.name === "PSBT_OUT_TAP_INTERNAL_KEY");
   const tapInternalCount = tapInternal
     ? pairs.filter((pair) => pair.name === "PSBT_OUT_TAP_INTERNAL_KEY").length
@@ -299,6 +301,8 @@ const changeOutputSharedFacts = (pairs, scriptPubKey) => {
   return {
     scriptPubKey,
     redeemScript: typeof redeem?.value === "string" && /^(?:[0-9a-fA-F]{2})*$/.test(redeem.value) ? lower(redeem.value) : null,
+    witnessScript: readableWitness.length === 1 && typeof readableWitness[0].value === "string"
+      && /^(?:[0-9a-fA-F]{2})*$/.test(readableWitness[0].value) ? lower(readableWitness[0].value) : null,
     tapInternalKey: !tapInternal ? null
       : typeof xonly === "string" && /^[0-9a-fA-F]{64}$/.test(xonly) ? lower(xonly) : "",
     hasTapTree: pairs.some((pair) => pair.name === "PSBT_OUT_TAP_TREE"),
@@ -315,6 +319,7 @@ const changeOutputFacts = (derivation, shared) => {
     scriptPubKey: shared.scriptPubKey,
     pubkey: typeof pubkey === "string" && (tap ? /^[0-9a-f]{64}$/ : /^[0-9a-f]{66}$/).test(pubkey) ? pubkey : null,
     redeemScript: shared.redeemScript,
+    witnessScript: shared.witnessScript,
     tapInternalKey: shared.tapInternalKey,
     leafHashCount: tap ? (Array.isArray(leafHashes) ? leafHashes.length : null) : null,
     hasTapTree: shared.hasTapTree,
@@ -420,6 +425,14 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
               return false;
             }
           };
+          const derivedIsUncheckedScript = (value) => {
+            if (!isObject(value) || Array.isArray(value)) return false;
+            try {
+              return value.uncheckedScript === true && Object.keys(value).length === 1;
+            } catch {
+              return false;
+            }
+          };
           if (!undecodable && derived.every((value) => derivedIsHex(value) && lower(value) === scriptPubKey)) {
             findings.push(finding("CHANGE_VERIFIED", "info", "output", index, null, { index, scriptPubKey, fingerprint, ...foreignEvidence }));
             verified.add(index);
@@ -429,6 +442,14 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
           } else if (derived.some(derivedIsTaprootTree)) {
             const record = ownDerivations[derived.findIndex(derivedIsTaprootTree)];
             findings.push(finding("CHANGE_TAPROOT_TREE", "critical", "output", index, null, {
+              index,
+              scriptPubKey,
+              fingerprint: lower(record.decoded.fingerprint),
+              path: typeof record.decoded.path === "string" ? record.decoded.path : null,
+            }));
+          } else if (derived.some(derivedIsUncheckedScript)) {
+            const record = ownDerivations[derived.findIndex(derivedIsUncheckedScript)];
+            findings.push(finding("CHANGE_UNCHECKED_SCRIPT", "critical", "output", index, null, {
               index,
               scriptPubKey,
               fingerprint: lower(record.decoded.fingerprint),
@@ -465,10 +486,10 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
         }));
         verified.add(index);
       }
-    } else if (derivationPairs.length > 0 && derivations.length === 0
-      && (fingerprints.length > 0 || scripts.length > 0)) {
-      // No decoded record means this output was never checked; another
-      // output's verification cannot stand in for it.
+    } else if (undecodable && (fingerprints.length > 0 || scripts.length > 0)) {
+      // No readable own-fingerprint record means this output was never
+      // checked, even when a foreign record decoded; another output's
+      // verification cannot stand in for it.
       findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, {
         index, scriptPubKey, fingerprint: null, reason: "undecodable", undecodable: true,
       }));
@@ -1172,7 +1193,7 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
   else if (options.antiExfil?.status === "failed") antiExfil = "failed";
 
   let changeOutputs = "not_checked";
-  if (has("CHANGE_NOT_FROM_WALLET") || has("CHANGE_TAPROOT_TREE")) changeOutputs = "not_from_wallet";
+  if (has("CHANGE_NOT_FROM_WALLET") || has("CHANGE_TAPROOT_TREE") || has("CHANGE_UNCHECKED_SCRIPT")) changeOutputs = "not_from_wallet";
   else if (has("CHANGE_UNUSUAL_PATH")) changeOutputs = "unverified";
   else if (has("CHANGE_UNVERIFIED")) changeOutputs = "unverified";
   else if (has("CHANGE_VERIFIED")) changeOutputs = "verified";

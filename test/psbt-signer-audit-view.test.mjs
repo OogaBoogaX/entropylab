@@ -345,6 +345,7 @@ const findingFor = (code) => {
     METADATA_ENRICHMENT: { scope: "input-map", index: 0, key: "06" + P1, name: "PSBT_IN_BIP32_DERIVATION" },
     CHANGE_NOT_FROM_WALLET: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678" },
     CHANGE_TAPROOT_TREE: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/86'/0'/0'/1/0" },
+    CHANGE_UNCHECKED_SCRIPT: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/1/0" },
     CHANGE_UNUSUAL_PATH: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/2/7" },
     CHANGE_UNVERIFIED: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", reason: "derivation" },
     CHANGE_VERIFIED: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678" },
@@ -393,7 +394,7 @@ const versionBumpDocs = () => {
 // be pinned, and only as a short stable substring); the fail headline's
 // "Do not broadcast" is the one substring kept, in the tier tests below.
 test("every signer-audit code renders a non-empty finding row", () => {
-  assert.equal(SIGNER_AUDIT_CODES.length, 41, "fixture: the engine freezes 41 codes");
+  assert.equal(SIGNER_AUDIT_CODES.length, 42, "fixture: the engine freezes 42 codes");
   for (const code of SIGNER_AUDIT_CODES) {
     const html = psbtSignerAuditHtml(reportFor([findingFor(code)]), null, null, "mainnet");
     const row = html.match(new RegExp(`<li[^>]*data-audit-code="${code}"[^>]*>([\\s\\S]*?)</li>`));
@@ -799,6 +800,10 @@ test("the audit's sentences are translation sources, numbers as placeholders", a
     .match(/case "CHANGE_TAPROOT_TREE":\s*return \[\s*T\("([^"]+)", n\)/);
   assert.ok(treeText, "the taproot-tree headline is a literal T() call");
   assert.ok(sources.has(treeText[1]), "the taproot-tree headline is a collected translation key");
+  const uncheckedText = viewSource
+    .match(/case "CHANGE_UNCHECKED_SCRIPT":\s*return \[\s*T\("([^"]+)", n\)/);
+  assert.ok(uncheckedText, "the unchecked-script headline is a literal T() call");
+  assert.ok(sources.has(uncheckedText[1]), "the unchecked-script headline is a collected translation key");
 });
 
 test("the no-HD-key change note is opt-in, renders once, and never replaces a finding", () => {
@@ -1716,6 +1721,110 @@ test("the real wallet treats only exact single-key wrapped scripts as unverified
       assert.equal(report.checks.changeOutputs, "not_from_wallet", label);
       assert.equal(report.verdict, "fail", label);
     }
+  } finally {
+    wallet?.dispose();
+    root.wipePrivateData();
+  }
+});
+
+test("#1670 a declared script containing the derived key is an unchecked critical change", async () => {
+  await secp256k1Ready;
+  const root = walletPublishedVectorRoot();
+  let wallet;
+  try {
+    const fingerprint = root.fingerprint.toString(16).padStart(8, "0");
+    const app = await loadWalletFactSlice([{ node: root }]);
+    wallet = app.hodlPsbtSignerAuditWallet([]);
+    assert.ok(wallet);
+    const fixture = walletPublishedFixture(
+      root,
+      "m/84'/0'/0'/1/0",
+      "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el",
+    );
+    const publicKey = Buffer.from(fixture.publicKey, "hex");
+    assert.notEqual(P1, fixture.publicKey, "fixture: the second multisig key is foreign");
+
+    // Construct every script and commitment independently with Node's hashes.
+    const multisig = (keys) => Buffer.concat([
+      Buffer.from([0x51]),
+      ...keys.map((key) => Buffer.concat([Buffer.from([0x21]), key])),
+      Buffer.from([0x50 + keys.length, 0xae]),
+    ]);
+    const oneOfOne = multisig([publicKey]);
+    const oneOfTwo = multisig([publicKey, Buffer.from(P1, "hex")]);
+    const foreign = multisig([Buffer.from(P1, "hex")]);
+    const singleKey = Buffer.concat([Buffer.from([0x21]), publicKey, Buffer.from([0xac])]);
+    const p2wsh = (script) => "0020" + createHash("sha256").update(script).digest("hex");
+    const p2sh = (script) => "a914" + walletNodeHash160(script).toString("hex") + "87";
+    const docFor = (scriptPubKey, { witnessScript = null, redeemScript = null } = {}) => {
+      const doc = walletChangeDoc(fixture, scriptPubKey);
+      if (redeemScript) {
+        doc.outputs[1].push({
+          key: "00",
+          value: redeemScript.toString("hex"),
+          name: "PSBT_OUT_REDEEM_SCRIPT",
+        });
+      }
+      if (witnessScript) {
+        doc.outputs[1].push({
+          key: "01",
+          value: witnessScript.toString("hex"),
+          name: "PSBT_OUT_WITNESS_SCRIPT",
+        });
+      }
+      return doc;
+    };
+
+    const nestedProgram = Buffer.from(p2wsh(oneOfOne), "hex");
+    let firstReport = null;
+    for (const [label, scriptPubKey, scripts] of [
+      ["P2WSH 1-of-1 multisig", p2wsh(oneOfOne), { witnessScript: oneOfOne }],
+      ["P2WSH 1-of-2 multisig with a foreign key", p2wsh(oneOfTwo), { witnessScript: oneOfTwo }],
+      ["P2SH 1-of-1 multisig", p2sh(oneOfOne), { redeemScript: oneOfOne }],
+      ["P2SH-P2WSH 1-of-1 multisig", p2sh(nestedProgram), { redeemScript: nestedProgram, witnessScript: oneOfOne }],
+    ]) {
+      const doc = docFor(scriptPubKey, scripts);
+      const report = hodlAuditSigner(doc, doc, { wallet });
+      if (!firstReport) firstReport = report;
+      assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
+        ["CHANGE_UNCHECKED_SCRIPT", "critical"],
+      ], label);
+      assert.deepEqual(report.findings[0].evidence, {
+        index: 1,
+        scriptPubKey,
+        fingerprint,
+        path: fixture.path,
+      }, label);
+      assert.equal(report.checks.changeOutputs, "not_from_wallet", label);
+      assert.equal(report.verdict, "fail", label);
+    }
+
+    const html = psbtSignerAuditHtml({ ...firstReport, diff: null }, null, null, "mainnet");
+    assert.ok(html.includes('data-audit-code="CHANGE_UNCHECKED_SCRIPT"'), "the new finding renders");
+    assert.ok(html.includes('data-audit-tier="fail"'), "the new finding fails the report");
+
+    for (const [label, scriptPubKey, scripts] of [
+      ["P2WSH of a foreign key script", p2wsh(foreign), { witnessScript: foreign }],
+      ["the same P2WSH without its witness script", p2wsh(oneOfOne), {}],
+    ]) {
+      const doc = docFor(scriptPubKey, scripts);
+      const report = hodlAuditSigner(doc, doc, { wallet });
+      assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
+        ["CHANGE_NOT_FROM_WALLET", "critical"],
+      ], label);
+      assert.equal(report.checks.changeOutputs, "not_from_wallet", label);
+      assert.equal(report.verdict, "fail", label);
+    }
+
+    // The existing exact single-key wrapping remains merely unverified, even
+    // when its witness declaration is present.
+    const singleKeyDoc = docFor(p2wsh(singleKey), { witnessScript: singleKey });
+    const singleKeyReport = hodlAuditSigner(singleKeyDoc, singleKeyDoc, { wallet });
+    assert.deepEqual(singleKeyReport.findings.map((finding) => [finding.code, finding.severity]), [
+      ["CHANGE_UNVERIFIED", "warning"],
+    ]);
+    assert.equal(singleKeyReport.checks.changeOutputs, "unverified");
+    assert.equal(singleKeyReport.verdict, "pass");
   } finally {
     wallet?.dispose();
     root.wipePrivateData();

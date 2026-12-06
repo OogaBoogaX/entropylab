@@ -16687,6 +16687,7 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, lea
         otherScripts: otherScripts.map((script) => script.toLowerCase()),
         redeemScript,
         internalKey,
+        compressedKey: hodlHex.encode(publicKey).toLowerCase(),
         leafPubkey: expectedKind === "p2tr" ? internalKey : hodlHex.encode(publicKey).toLowerCase(),
       };
       leafCache?.set(prefix, leaf);
@@ -16704,6 +16705,35 @@ function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, lea
       if (scriptPubKey === candidates.p2pkh || scriptPubKey === candidates.p2wpkh ||
         scriptPubKey === candidates.p2sh || scriptPubKey === candidates.p2tr ||
         leaf.otherScripts.includes(scriptPubKey)) return null;
+
+      // A hash-matching declared script that merely contains the leaf key has
+      // spending rules this single-key check cannot evaluate.
+      try {
+        const witnessScript = typeof output.witnessScript === "string" ? output.witnessScript.toLowerCase() : "";
+        const declaredRedeemScript = typeof output.redeemScript === "string" ? output.redeemScript.toLowerCase() : "";
+        const validScript = (script) => /^(?:[0-9a-f]{2})+$/.test(script);
+        const sha256Hex = (script) => hodlHex.encode(hodlSha256(hodlHex.decode(script))).toLowerCase();
+        const hash160Hex = (script) => hodlHex.encode(hodlHash160(hodlHex.decode(script))).toLowerCase();
+        let evaluatedScript = null;
+        if (/^0020[0-9a-f]{64}$/.test(scriptPubKey) && validScript(witnessScript) &&
+          sha256Hex(witnessScript) === scriptPubKey.slice(4)) {
+          evaluatedScript = witnessScript;
+        } else if (/^a914[0-9a-f]{40}87$/.test(scriptPubKey) && validScript(declaredRedeemScript) &&
+          hash160Hex(declaredRedeemScript) === scriptPubKey.slice(4, -2)) {
+          if (/^0020[0-9a-f]{64}$/.test(declaredRedeemScript)) {
+            if (validScript(witnessScript) && sha256Hex(witnessScript) === declaredRedeemScript.slice(4)) {
+              evaluatedScript = witnessScript;
+            }
+          } else {
+            evaluatedScript = declaredRedeemScript;
+          }
+        }
+        if (evaluatedScript !== null && evaluatedScript.includes("21" + leaf.compressedKey)) {
+          return { uncheckedScript: true };
+        }
+      } catch {
+        // An unreadable declaration cannot downgrade the script mismatch below.
+      }
 
       return derivedScript;
     }
