@@ -283,14 +283,20 @@ const unusualChangePath = (pair, inputPrefixes) => {
 };
 
 // The callback receives only output facts, never a viewed-address list. A
-// malformed redeem script or internal key is withheld, and the presence of
-// any tap tree is retained so the caller can refuse script-path outputs.
-const changeOutputFacts = (pairs, scriptPubKey) => {
+// malformed redeem script, internal key or record key is withheld, and the
+// presence of any tap tree is retained so the caller can refuse script-path
+// outputs.
+const changeOutputFacts = (pairs, scriptPubKey, derivation) => {
   const redeem = pairs.find((pair) => pair.name === "PSBT_OUT_REDEEM_SCRIPT" && !pair.decodeError);
   const tapInternal = pairs.find((pair) => pair.name === "PSBT_OUT_TAP_INTERNAL_KEY" && !pair.decodeError);
   const xonly = tapInternal?.decoded?.xonly ?? tapInternal?.value;
+  const tap = derivation?.name === "PSBT_OUT_TAP_BIP32_DERIVATION";
+  const recordKey = derivation?.name === "PSBT_OUT_BIP32_DERIVATION" ? derivation.decoded?.pubkey
+    : tap ? derivation.decoded?.xonly : null;
+  const pubkey = typeof recordKey === "string" ? lower(recordKey) : null;
   return {
     scriptPubKey,
+    pubkey: typeof pubkey === "string" && (tap ? /^[0-9a-f]{64}$/ : /^[0-9a-f]{66}$/).test(pubkey) ? pubkey : null,
     redeemScript: typeof redeem?.value === "string" && /^(?:[0-9a-fA-F]{2})*$/.test(redeem.value) ? lower(redeem.value) : null,
     tapInternalKey: typeof xonly === "string" && /^[0-9a-fA-F]{64}$/.test(xonly) ? lower(xonly) : null,
     hasTapTree: pairs.some((pair) => pair.name === "PSBT_OUT_TAP_TREE"),
@@ -342,22 +348,40 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
             path: typeof unusual.decoded.path === "string" ? unusual.decoded.path : null,
           }));
         } else if (facts.deriveScript) {
-          let derived = null;
-          try {
-            derived = facts.deriveScript(fingerprint, derivation.decoded.path, changeOutputFacts(pairs, scriptPubKey));
-          } catch {
-            derived = null;
+          const derived = [];
+          for (const record of ownDerivations) {
+            try {
+              derived.push(facts.deriveScript(
+                lower(record.decoded.fingerprint),
+                record.decoded.path,
+                changeOutputFacts(pairs, scriptPubKey, record),
+              ));
+            } catch {
+              derived.push(null);
+            }
           }
-          // Only a non-empty, even-length hex string is a derivation result.
-          // Every other return value, and every throw, stays a warning: it
-          // can neither verify the output nor turn an unavailable derivation
-          // into an accusation that the output is foreign.
-          const derivedIsHex = typeof derived === "string" && /^(?:[0-9a-fA-F]{2})+$/.test(derived);
-          if (derivedIsHex && lower(derived) === scriptPubKey) {
+          // Every own-fingerprint record must derive the output script with
+          // its own path and record key. Only a non-empty, even-length hex
+          // string is a derivation result. A different script is critical;
+          // an unavailable derivation stays a warning and cannot verify the
+          // output or cancel another record's mismatch. Budget exhaustion is
+          // critical because the output was not checked.
+          const derivedIsHex = (value) => typeof value === "string" && /^(?:[0-9a-fA-F]{2})+$/.test(value);
+          const derivedIsExhausted = (value) => {
+            if (!isObject(value) || Array.isArray(value)) return false;
+            try {
+              return value.exhausted === true && Object.keys(value).length === 1;
+            } catch {
+              return false;
+            }
+          };
+          if (derived.every((value) => derivedIsHex(value) && lower(value) === scriptPubKey)) {
             findings.push(finding("CHANGE_VERIFIED", "info", "output", index, null, { index, scriptPubKey, fingerprint, ...foreignEvidence }));
             verified.add(index);
-          } else if (derivedIsHex) {
+          } else if (derived.some((value) => derivedIsHex(value) && lower(value) !== scriptPubKey)) {
             findings.push(finding("CHANGE_NOT_FROM_WALLET", "critical", "output", index, null, { index, scriptPubKey, fingerprint }));
+          } else if (derived.some(derivedIsExhausted)) {
+            findings.push(finding("CHANGE_UNVERIFIED", "critical", "output", index, null, { index, scriptPubKey, fingerprint, exhausted: true }));
           } else {
             findings.push(finding("CHANGE_UNVERIFIED", "warning", "output", index, null, { index, scriptPubKey, fingerprint }));
           }

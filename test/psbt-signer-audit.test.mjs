@@ -1530,12 +1530,61 @@ test("deriveScript verifies each supported change kind and receives only the out
       path: fixture.path,
       output: {
         scriptPubKey: fixture.scriptPubKey,
+        pubkey: fixture.kind === "P2TR" ? fixture.tapInternalKey : P1_HEX,
         redeemScript: fixture.redeemScript,
         tapInternalKey: fixture.tapInternalKey,
         hasTapTree: false,
       },
     }, fixture.kind);
   }
+});
+
+test("a forged output derivation record key is unverified and never enrichment", () => {
+  const fixture = walletFactVectorFixtures()[0];
+  const before = walletFactDoc(fixture);
+  before.outputs[1] = [];
+  const after = walletFactDoc(fixture);
+  after.outputs[1][0] = pair("06" + P2_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+    pubkey: P2_HEX,
+    fingerprint: fixture.fingerprint,
+    path: fixture.path,
+  });
+  const report = auditSigner(before, after, { wallet: {
+    fingerprints: [fixture.fingerprint],
+    // The wallet double knows the leaf script; an explicitly unrelated
+    // record key cannot derive it once the engine supplies that key.
+    deriveScript: (fingerprint, path, output) => output.pubkey === P2_HEX ? null : fixture.scriptPubKey,
+  } });
+  assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [
+    ["METADATA_ADDED", "warning"],
+    ["CHANGE_UNVERIFIED", "warning"],
+  ]);
+  assert.equal(report.findings.some((f) => f.code === "METADATA_ENRICHMENT"), false);
+  assert.equal(report.checks.changeOutputs, "unverified");
+});
+
+test("every own-fingerprint derivation record must verify the change output", () => {
+  const fixture = walletFactVectorFixtures()[0];
+  const doc = walletFactDoc(fixture);
+  doc.outputs[1].push(pair("06" + P2_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+    pubkey: P2_HEX,
+    fingerprint: fixture.fingerprint,
+    path: fixture.path,
+  }));
+  const calls = [];
+  const report = auditSigner(doc, doc, { wallet: {
+    fingerprints: [fixture.fingerprint],
+    deriveScript: (fingerprint, path, output) => {
+      calls.push({ fingerprint, path, pubkey: output.pubkey });
+      return output.pubkey === P2_HEX ? null : fixture.scriptPubKey;
+    },
+  } });
+  assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [["CHANGE_UNVERIFIED", "warning"]]);
+  assert.equal(report.findings.some((f) => f.code === "CHANGE_VERIFIED"), false);
+  assert.deepEqual(calls.map((call) => [call.fingerprint, call.path, call.pubkey]), [
+    [fixture.fingerprint, fixture.path, P1_HEX],
+    [fixture.fingerprint, fixture.path, P2_HEX],
+  ]);
 });
 
 test("a forged own-fingerprint change script is critical for every supported kind", () => {
@@ -1591,6 +1640,46 @@ test("every non-hex deriveScript result is unverified, never verified or critica
     assert.equal(report.findings.some((f) => f.code === "CHANGE_NOT_FROM_WALLET"), false);
     assert.equal(report.verdict, "pass");
   }
+});
+
+test("only the exact exhausted deriveScript sentinel is critical", () => {
+  const fixture = walletFactVectorFixtures()[0];
+  const exhausted = walletFactAudit(fixture, () => ({ exhausted: true }));
+  assert.deepEqual(exhausted.findings.map((f) => [f.code, f.severity]), [["CHANGE_UNVERIFIED", "critical"]]);
+  assert.deepEqual(exhausted.findings[0].evidence, {
+    index: 1,
+    scriptPubKey: fixture.scriptPubKey,
+    fingerprint: fixture.fingerprint,
+    exhausted: true,
+  });
+  assert.equal(exhausted.checks.changeOutputs, "unverified");
+  assert.equal(exhausted.verdict, "fail");
+
+  for (const value of [
+    { exhausted: false },
+    { exhausted: 1 },
+    { exhausted: true, extra: true },
+    [{ exhausted: true }],
+  ]) {
+    const report = walletFactAudit(fixture, () => value);
+    assert.deepEqual(report.findings.map((f) => [f.code, f.severity]), [["CHANGE_UNVERIFIED", "warning"]]);
+    assert.equal(report.verdict, "pass");
+  }
+
+  // A real script mismatch takes precedence over an exhausted record.
+  const doc = walletFactDoc(fixture);
+  doc.outputs[1].push(pair("06" + P2_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+    pubkey: P2_HEX,
+    fingerprint: fixture.fingerprint,
+    path: fixture.path,
+  }));
+  const mismatch = auditSigner(doc, doc, { wallet: {
+    fingerprints: [fixture.fingerprint],
+    deriveScript: (fingerprint, path, output) => output.pubkey === P2_HEX
+      ? { exhausted: true }
+      : SCRIPT3,
+  } });
+  assert.deepEqual(mismatch.findings.map((f) => [f.code, f.severity]), [["CHANGE_NOT_FROM_WALLET", "critical"]]);
 });
 
 test("without deriveScript behaviour is unchanged, and a script list still takes precedence", () => {

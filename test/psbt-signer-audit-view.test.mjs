@@ -192,11 +192,31 @@ const WALLET_FIXTURES = walletVectorFixtures();
 
 const walletOutputFacts = (fixture, overrides = {}) => ({
   scriptPubKey: fixture.scriptPubKey,
+  pubkey: fixture.kind === "p2tr" ? fixture.tapInternalKey : fixture.publicKey,
   redeemScript: fixture.redeemScript,
   tapInternalKey: fixture.tapInternalKey,
   hasTapTree: false,
   ...overrides,
 });
+
+const walletPublishedFixture = (root, path, address) => {
+  const node = root.derive(path);
+  try {
+    const publicKey = Buffer.from(node.publicKey);
+    const taproot = path.startsWith("m/86'/");
+    return {
+      kind: taproot ? "p2tr" : "p2wpkh",
+      path,
+      fingerprint: root.fingerprint.toString(16).padStart(8, "0"),
+      publicKey: publicKey.toString("hex"),
+      scriptPubKey: walletWitnessScript(address),
+      redeemScript: null,
+      tapInternalKey: taproot ? publicKey.subarray(1).toString("hex") : null,
+    };
+  } finally {
+    node.wipePrivateData();
+  }
+};
 
 const loadWalletFactSlice = (sources = []) => loadAppFunctions(
   ["hodlPsbtSignerAuditPath", "hodlPsbtSignerAuditDerivedScript", "hodlPsbtSignerAuditWallet"],
@@ -413,6 +433,17 @@ test("the three verdict tiers render their tier hook", () => {
   const failed = psbtSignerAuditHtml(reportFor([findingFor("TX_LOCKTIME_CHANGED")]), null, null, "mainnet");
   assert.ok(failed.includes('data-audit-tier="fail"'));
   assert.ok(failed.includes("Do not broadcast"));
+});
+
+test("a critical CHANGE_UNVERIFIED finding renders the fail tier", () => {
+  const finding = findingFor("CHANGE_UNVERIFIED");
+  finding.severity = "critical";
+  finding.evidence.exhausted = true;
+  const html = psbtSignerAuditHtml(reportFor([finding]), null, null, "mainnet");
+  assert.ok(html.includes('data-audit-tier="fail"'));
+  assert.ok(html.includes('data-audit-verdict="fail"'));
+  assert.ok(html.includes('data-audit-code="CHANGE_UNVERIFIED"'));
+  assert.ok(!html.includes('data-audit-tier="pass-warnings"'));
 });
 
 test("a pass verdict with an unverified or invalid signature check renders the fail tier", () => {
@@ -695,12 +726,7 @@ test("only a preview audit receives Key Station wallet facts; release receives n
 });
 
 test("the real audit markup renders with and without the change note", async () => {
-  const app = await loadAppFunctions(["hodlPsbtSignerAuditMarkup"], { stubs: {
-    // Use the real view import so no rendering stub can hide an undefined
-    // free variable in app.js.
-    hodlPsbtSignerAuditHtml: psbtSignerAuditHtml,
-    hodlPsbtSignerAuditErrorHtml: psbtSignerAuditErrorHtml,
-  } });
+  const app = await loadAppFunctions(["hodlPsbtSignerAuditMarkup"]);
   const audit = { report: reportFor([]), beforeDoc: null, afterDoc: null, network: "mainnet" };
   let normal, noKey;
   assert.doesNotThrow(() => { normal = app.hodlPsbtSignerAuditMarkup(audit); });
@@ -1193,10 +1219,19 @@ test("the app's real wallet derivation matches independent BIP scripts and fails
       app.hodlPsbtSignerAuditDerivedScript(root, fixtures.p2wpkh.path, walletOutputFacts(fixtures.p2wpkh)),
       fixtures.p2wpkh.scriptPubKey,
     );
+    assert.equal(
+      app.hodlPsbtSignerAuditDerivedScript(
+        root,
+        fixtures.p2wpkh.path,
+        walletOutputFacts(fixtures.p2wpkh, { pubkey: null }),
+      ),
+      null,
+      "a missing record key is refused",
+    );
     const otherScript = app.hodlPsbtSignerAuditDerivedScript(
       root,
       fixtures.p2wpkhOther.path,
-      walletOutputFacts(fixtures.p2wpkh),
+      walletOutputFacts(fixtures.p2wpkhOther),
     );
     assert.equal(otherScript, fixtures.p2wpkhOther.scriptPubKey);
     assert.notEqual(otherScript, fixtures.p2wpkh.scriptPubKey, "a different path must not reuse the change script");
@@ -1222,39 +1257,84 @@ test("the app's real wallet derivation matches independent BIP scripts and fails
       hasTapTree: true,
     })), null, "a tap tree is outside key-path-only derivation");
 
-    // The output's script shape cannot override the path's wallet purpose.
-    assert.equal(
-      app.hodlPsbtSignerAuditDerivedScript(root, fixtures.p2wpkh.path, walletOutputFacts(fixtures.p2pkh)),
-      null,
-      "P2PKH at an 84' path is refused",
-    );
-    assert.equal(
-      app.hodlPsbtSignerAuditDerivedScript(root, fixtures.p2pkh.path, walletOutputFacts(fixtures.p2wpkh)),
-      null,
-      "P2WPKH at a 44' path is refused",
-    );
+    // A script made from the wallet key at the path but of another type is
+    // unverified; an unrelated script remains a wallet mismatch.
     const purposeNode = root.derive(fixtures.p2wpkh.path);
     try {
-      // Keep the P2TR metadata consistent with the 84' node, isolating the
-      // purpose check from the existing internal-key and tap-tree guards.
-      const p2trAt84 = walletOutputFacts(fixtures.p2tr, walletNodeBip86(purposeNode));
+      const p2pkhAt84 = "76a914" + walletNodeHash160(purposeNode.publicKey).toString("hex") + "88ac";
+      assert.equal(
+        app.hodlPsbtSignerAuditDerivedScript(
+          root,
+          fixtures.p2wpkh.path,
+          walletOutputFacts(fixtures.p2wpkh, { scriptPubKey: p2pkhAt84 }),
+        ),
+        null,
+        "the wallet's own P2PKH script at an 84' path is unverified",
+      );
+      assert.equal(
+        app.hodlPsbtSignerAuditDerivedScript(
+          root,
+          fixtures.p2wpkh.path,
+          walletOutputFacts(fixtures.p2wpkh, {
+            scriptPubKey: "76a914" + "00".repeat(20) + "88ac",
+          }),
+        ),
+        fixtures.p2wpkh.scriptPubKey,
+        "a forged P2PKH at an 84' path is a wallet mismatch",
+      );
+      // Keep every P2TR fact consistent with the 84' node: this is the
+      // wallet's key under the wrong script type, not a foreign script.
+      const p2trAt84Facts = walletNodeBip86(purposeNode);
+      const p2trAt84 = walletOutputFacts(fixtures.p2tr, {
+        ...p2trAt84Facts,
+        pubkey: p2trAt84Facts.tapInternalKey,
+      });
       assert.equal(
         app.hodlPsbtSignerAuditDerivedScript(root, fixtures.p2wpkh.path, p2trAt84),
         null,
-        "P2TR at an 84' path is refused",
+        "the wallet's own P2TR script at an 84' path is unverified",
       );
     } finally {
       purposeNode.wipePrivateData();
     }
-    assert.equal(
-      app.hodlPsbtSignerAuditDerivedScript(root, "m/48'/0'/0'/1/0", walletOutputFacts(fixtures.p2wpkh)),
-      null,
-      "an unsupported purpose is refused",
-    );
+    const legacyNode = root.derive(fixtures.p2pkh.path);
+    try {
+      const p2wpkhAt44 = "0014" + walletNodeHash160(legacyNode.publicKey).toString("hex");
+      assert.equal(
+        app.hodlPsbtSignerAuditDerivedScript(
+          root,
+          fixtures.p2pkh.path,
+          walletOutputFacts(fixtures.p2pkh, { scriptPubKey: p2wpkhAt44 }),
+        ),
+        null,
+        "the wallet's own P2WPKH script at a 44' path is unverified",
+      );
+    } finally {
+      legacyNode.wipePrivateData();
+    }
+    const unsupportedPath = "m/48'/0'/0'/1/0";
+    const unsupportedNode = root.derive(unsupportedPath);
+    try {
+      const unsupportedScript = "0014" + walletNodeHash160(unsupportedNode.publicKey).toString("hex");
+      assert.equal(
+        app.hodlPsbtSignerAuditDerivedScript(root, unsupportedPath, walletOutputFacts(fixtures.p2wpkh, {
+          scriptPubKey: unsupportedScript,
+          pubkey: Buffer.from(unsupportedNode.publicKey).toString("hex"),
+        })),
+        null,
+        "an unsupported purpose is unverified",
+      );
+    } finally {
+      unsupportedNode.wipePrivateData();
+    }
 
-    assert.equal(app.hodlPsbtSignerAuditDerivedScript(root, fixtures.p2wpkh.path, walletOutputFacts(fixtures.p2wpkh, {
-      scriptPubKey: "0020" + "ab".repeat(32),
-    })), null, "P2WSH is unsupported");
+    assert.equal(
+      app.hodlPsbtSignerAuditDerivedScript(root, fixtures.p2wpkh.path, walletOutputFacts(fixtures.p2wpkh, {
+        scriptPubKey: "0020" + "ab".repeat(32),
+      })),
+      fixtures.p2wpkh.scriptPubKey,
+      "P2WSH is a wallet mismatch, not an unverified output",
+    );
     for (const path of ["m/x", "84'/0'"]) {
       assert.equal(app.hodlPsbtSignerAuditPath(path), null, path);
       assert.equal(app.hodlPsbtSignerAuditDerivedScript(root, path, walletOutputFacts(fixtures.p2wpkh)), null, path);
@@ -1273,6 +1353,7 @@ test("the app's real wallet derivation matches independent BIP scripts and fails
 });
 
 test("the app's real derivation wipes every child on success and on refusal", async () => {
+  await secp256k1Ready;
   const app = await loadWalletFactSlice();
   const fixtures = WALLET_FIXTURES;
   const root = walletVectorRoot();
@@ -1309,27 +1390,225 @@ test("the real wallet matches the published BIP-84 and BIP-86 address scripts", 
       ["m/84'/0'/0'/1/0", "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el"],
       ["m/86'/0'/0'/0/0", "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr"],
     ]) {
-      const scriptPubKey = walletWitnessScript(address);
-      let tapInternalKey = null;
-      if (path.startsWith("m/86'/")) {
-        // This is PSBT output metadata, not the expectation: the expected
-        // script above comes solely from the published address.
-        const node = root.derive(path);
-        try {
-          tapInternalKey = Buffer.from(node.publicKey).subarray(1).toString("hex");
-        } finally {
-          node.wipePrivateData();
-        }
-      }
-      assert.equal(wallet.deriveScript(fingerprint, path, {
-        scriptPubKey,
-        redeemScript: null,
-        tapInternalKey,
-        hasTapTree: false,
-      }), scriptPubKey, path);
+      const fixture = walletPublishedFixture(root, path, address);
+      const output = walletOutputFacts(fixture);
+      assert.equal(wallet.deriveScript(fingerprint, path, output), fixture.scriptPubKey, path);
+      const forgedPubkey = fixture.kind === "p2tr" ? P1.slice(2) : P1;
+      assert.notEqual(forgedPubkey, output.pubkey, "fixture: the unrelated key differs from the leaf key");
+      assert.equal(
+        wallet.deriveScript(fingerprint, path, walletOutputFacts(fixture, { pubkey: forgedPubkey })),
+        null,
+        `${path}: an unrelated record key is refused`,
+      );
     }
   } finally {
     wallet?.dispose();
+    root.wipePrivateData();
+  }
+});
+
+test("the real BIP-84/BIP-86 wallet binds change verification to the record key", async () => {
+  await secp256k1Ready;
+  const root = walletPublishedVectorRoot();
+  let wallet;
+  try {
+    const fingerprint = root.fingerprint.toString(16).padStart(8, "0");
+    const app = await loadWalletFactSlice([{ node: root }]);
+    wallet = app.hodlPsbtSignerAuditWallet([]);
+    assert.ok(wallet);
+
+    const fixture = walletPublishedFixture(
+      root,
+      "m/84'/0'/0'/1/0",
+      "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el",
+    );
+    const genuineDoc = walletChangeDoc(fixture);
+    const genuine = hodlAuditSigner(genuineDoc, genuineDoc, { wallet });
+    assert.deepEqual(genuine.findings.map((finding) => [finding.code, finding.severity]), [
+      ["CHANGE_VERIFIED", "info"],
+    ]);
+    assert.equal(genuine.checks.changeOutputs, "verified");
+
+    // A foreign script stays critical even when it has another script type
+    // or is not a supported single-key output type.
+    for (const scriptPubKey of [
+      "76a914" + "00".repeat(20) + "88ac",
+      "0020" + "ab".repeat(32),
+    ]) {
+      const doc = walletChangeDoc(fixture, scriptPubKey);
+      const report = hodlAuditSigner(doc, doc, { wallet });
+      assert.deepEqual(report.findings.map((finding) => [finding.code, finding.severity]), [
+        ["CHANGE_NOT_FROM_WALLET", "critical"],
+      ], scriptPubKey);
+      assert.equal(report.checks.changeOutputs, "not_from_wallet", scriptPubKey);
+      assert.equal(report.verdict, "fail", scriptPubKey);
+    }
+
+    // The same wallet key encoded as P2PKH at an 84' path is only
+    // unverified. Construct that script independently with Node's hashes.
+    const changeNode = root.derive(fixture.path);
+    let ownP2pkh;
+    try {
+      ownP2pkh = "76a914" + walletNodeHash160(changeNode.publicKey).toString("hex") + "88ac";
+    } finally {
+      changeNode.wipePrivateData();
+    }
+    const ownP2pkhDoc = walletChangeDoc(fixture, ownP2pkh);
+    const ownP2pkhReport = hodlAuditSigner(ownP2pkhDoc, ownP2pkhDoc, { wallet });
+    assert.deepEqual(ownP2pkhReport.findings.map((finding) => [finding.code, finding.severity]), [
+      ["CHANGE_UNVERIFIED", "warning"],
+    ]);
+    assert.equal(ownP2pkhReport.checks.changeOutputs, "unverified");
+    assert.equal(ownP2pkhReport.verdict, "pass");
+
+    assert.notEqual(P1, fixture.publicKey, "fixture: the forged key is unrelated");
+    const before = walletChangeDoc(fixture);
+    before.outputs[1] = [];
+    const forgedDoc = walletChangeDoc(fixture);
+    forgedDoc.outputs[1][0].key = "02" + P1;
+    forgedDoc.outputs[1][0].decoded.pubkey = P1;
+    const forged = hodlAuditSigner(before, forgedDoc, { wallet });
+    assert.deepEqual(forged.findings.map((finding) => [finding.code, finding.severity]), [
+      ["METADATA_ADDED", "warning"],
+      ["CHANGE_UNVERIFIED", "warning"],
+    ]);
+    assert.equal(forged.findings.some((finding) => finding.code === "METADATA_ENRICHMENT"), false);
+    assert.equal(forged.checks.changeOutputs, "unverified");
+
+    const tapFixture = walletPublishedFixture(
+      root,
+      "m/86'/0'/0'/0/0",
+      "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr",
+    );
+    const tapDoc = walletChangeDoc(tapFixture);
+    tapDoc.inputs[0][1].decoded.path = "m/86'/0'/0'/0/0";
+    const tapRecord = tapDoc.outputs[1][0];
+    tapRecord.key = "07" + tapFixture.tapInternalKey;
+    tapRecord.name = "PSBT_OUT_TAP_BIP32_DERIVATION";
+    tapRecord.decoded = {
+      xonly: tapFixture.tapInternalKey,
+      fingerprint,
+      path: tapFixture.path,
+    };
+    tapDoc.outputs[1].push({
+      key: "05",
+      value: tapFixture.tapInternalKey,
+      name: "PSBT_OUT_TAP_INTERNAL_KEY",
+      decoded: { xonly: tapFixture.tapInternalKey },
+    });
+    const tap = hodlAuditSigner(tapDoc, tapDoc, { wallet });
+    assert.deepEqual(tap.findings.map((finding) => [finding.code, finding.severity]), [
+      ["CHANGE_VERIFIED", "info"],
+    ]);
+    assert.equal(tap.checks.changeOutputs, "verified");
+
+    const tapTreeDoc = structuredClone(tapDoc);
+    tapTreeDoc.outputs[1].push({
+      key: "06",
+      value: "00",
+      name: "PSBT_OUT_TAP_TREE",
+    });
+    const tapTree = hodlAuditSigner(tapTreeDoc, tapTreeDoc, { wallet });
+    assert.deepEqual(tapTree.findings.map((finding) => [finding.code, finding.severity]), [
+      ["CHANGE_UNVERIFIED", "warning"],
+    ]);
+    assert.equal(tapTree.checks.changeOutputs, "unverified");
+    assert.equal(tapTree.verdict, "pass");
+
+    // A tree with the genuine internal key is uncheckable when the script is
+    // genuine, but it must not excuse a forged script-path output.
+    const genuineInternalForgedDoc = structuredClone(tapTreeDoc);
+    genuineInternalForgedDoc.tx.outputs[1].scriptPubKey = "5120" + "00".repeat(32);
+    const genuineInternalForged = hodlAuditSigner(genuineInternalForgedDoc, genuineInternalForgedDoc, { wallet });
+    assert.deepEqual(genuineInternalForged.findings.map((finding) => [finding.code, finding.severity]), [
+      ["CHANGE_NOT_FROM_WALLET", "critical"],
+    ]);
+    assert.equal(genuineInternalForged.checks.changeOutputs, "not_from_wallet");
+    assert.equal(genuineInternalForged.verdict, "fail");
+
+    // A foreign internal key must not downgrade a forged P2TR script either.
+    const foreignInternalKey = P1.slice(2);
+    assert.notEqual(foreignInternalKey, tapFixture.tapInternalKey, "fixture: the foreign internal key differs");
+    const forgedTapDoc = structuredClone(tapTreeDoc);
+    forgedTapDoc.tx.outputs[1].scriptPubKey = "5120" + "00".repeat(32);
+    forgedTapDoc.outputs[1][1].value = foreignInternalKey;
+    forgedTapDoc.outputs[1][1].decoded.xonly = foreignInternalKey;
+    const forgedTap = hodlAuditSigner(forgedTapDoc, forgedTapDoc, { wallet });
+    assert.deepEqual(forgedTap.findings.map((finding) => [finding.code, finding.severity]), [
+      ["CHANGE_NOT_FROM_WALLET", "critical"],
+    ]);
+    assert.equal(forgedTap.checks.changeOutputs, "not_from_wallet");
+    assert.equal(forgedTap.verdict, "fail");
+  } finally {
+    wallet?.dispose();
+    root.wipePrivateData();
+  }
+});
+
+test("a forged change script stays critical when its record key is forged too", async () => {
+  await secp256k1Ready;
+  const root = walletVectorRoot();
+  let wallet;
+  try {
+    const app = await loadWalletFactSlice([{ node: root }]);
+    wallet = app.hodlPsbtSignerAuditWallet([]);
+    assert.ok(wallet);
+    const fixture = WALLET_FIXTURES.p2wpkh;
+    const otherScript = WALLET_FIXTURES.p2wpkhOther.scriptPubKey;
+    assert.notEqual(P1, fixture.publicKey, "fixture: the forged record key is unrelated");
+    assert.notEqual(otherScript, fixture.scriptPubKey, "fixture: the forged script differs");
+
+    const forgedScriptDoc = walletChangeDoc(fixture, otherScript);
+    forgedScriptDoc.outputs[1][0].key = "02" + P1;
+    forgedScriptDoc.outputs[1][0].decoded.pubkey = P1;
+    const forgedScript = hodlAuditSigner(forgedScriptDoc, forgedScriptDoc, { wallet });
+    assert.deepEqual(forgedScript.findings.map((finding) => [finding.code, finding.severity]), [
+      ["CHANGE_NOT_FROM_WALLET", "critical"],
+    ]);
+    assert.equal(forgedScript.checks.changeOutputs, "not_from_wallet");
+    assert.equal(forgedScript.verdict, "fail");
+
+    // Control: once the script is genuine, the same forged key only makes the
+    // addition unverified; it must not manufacture a not-from-wallet verdict.
+    const before = walletChangeDoc(fixture);
+    before.outputs[1] = [];
+    const forgedKeyDoc = walletChangeDoc(fixture);
+    forgedKeyDoc.outputs[1][0].key = "02" + P1;
+    forgedKeyDoc.outputs[1][0].decoded.pubkey = P1;
+    const forgedKey = hodlAuditSigner(before, forgedKeyDoc, { wallet });
+    assert.deepEqual(forgedKey.findings.map((finding) => [finding.code, finding.severity]), [
+      ["METADATA_ADDED", "warning"],
+      ["CHANGE_UNVERIFIED", "warning"],
+    ]);
+    assert.equal(forgedKey.checks.changeOutputs, "unverified");
+    assert.equal(forgedKey.verdict, "pass");
+  } finally {
+    wallet?.dispose();
+    root.wipePrivateData();
+  }
+});
+
+test("the real wallet prefers the private copy of a master loaded watch-only first", async () => {
+  await secp256k1Ready;
+  const root = walletVectorRoot();
+  let watchOnly;
+  let wallet;
+  try {
+    watchOnly = root.neutered();
+    assert.equal(watchOnly.hasPrivateKey, false, "fixture: the first copy is watch-only");
+    const app = await loadWalletFactSlice([{ node: watchOnly }, { node: root }]);
+    wallet = app.hodlPsbtSignerAuditWallet([]);
+    assert.ok(wallet);
+    assert.deepEqual(wallet.fingerprints, [WALLET_VECTOR_FINGERPRINT]);
+    const fixture = WALLET_FIXTURES.p2wpkh;
+    assert.equal(
+      wallet.deriveScript(fixture.fingerprint, fixture.path, walletOutputFacts(fixture)),
+      fixture.scriptPubKey,
+      "the private copy can cross the path's hardened steps",
+    );
+  } finally {
+    wallet?.dispose();
+    watchOnly?.wipePrivateData();
     root.wipePrivateData();
   }
 });
@@ -1397,6 +1676,7 @@ test("the real wallet refuses to choose between different roots with one fingerp
 });
 
 test("the real wallet and signer engine verify vector change and reject a forged script", async () => {
+  await secp256k1Ready;
   const root = walletVectorRoot();
   try {
     const app = await loadWalletFactSlice([{ node: root }]);
@@ -1406,7 +1686,7 @@ test("the real wallet and signer engine verify vector change and reject a forged
     const otherScript = wallet.deriveScript(
       fixture.fingerprint,
       WALLET_FIXTURES.p2wpkhOther.path,
-      walletOutputFacts(fixture),
+      walletOutputFacts(WALLET_FIXTURES.p2wpkhOther),
     );
     assert.equal(otherScript, WALLET_FIXTURES.p2wpkhOther.scriptPubKey);
     assert.notEqual(otherScript, fixture.scriptPubKey);
@@ -1433,7 +1713,7 @@ test("the real wallet and signer engine verify vector change and reject a forged
   }
 });
 
-test("the real wallet cache keeps a forged change output critical after 4092 genuine outputs", async () => {
+test("the real wallet cache enforces the 2000-call budget across 4093 outputs", async () => {
   await secp256k1Ready;
   const root = walletVectorRoot();
   const spy = walletWipeSpy(root);
@@ -1494,24 +1774,32 @@ test("the real wallet cache keeps a forged change output critical after 4092 gen
       finding.code.startsWith("CHANGE_") && finding.evidence?.index === 4093
     );
     assert.deepEqual(forgedFinding.map((finding) => [finding.code, finding.severity]), [
-      ["CHANGE_NOT_FROM_WALLET", "critical"],
+      ["CHANGE_UNVERIFIED", "critical"],
     ]);
+    assert.deepEqual(forgedFinding[0].evidence, {
+      index: 4093,
+      scriptPubKey: forged.scriptPubKey,
+      fingerprint: WALLET_VECTOR_FINGERPRINT,
+      exhausted: true,
+    });
 
+    // Five calls for the first path, then one per leaf: 1996 genuine
+    // outputs consume the budget; every later output fails closed.
     const verified = report.findings.filter((finding) => finding.code === "CHANGE_VERIFIED");
-    assert.equal(verified.length, 4092, "every genuine change output is verified");
+    assert.equal(verified.length, 1996, "only the outputs covered by the budget verify");
     assert.ok(verified.every((finding) => finding.severity === "info"));
     assert.deepEqual(
       verified.map((finding) => finding.evidence.index).sort((a, b) => a - b),
-      Array.from({ length: 4092 }, (_, index) => index + 1),
+      Array.from({ length: 1996 }, (_, index) => index + 1),
     );
-    assert.equal(report.findings.filter((finding) => finding.code === "CHANGE_UNVERIFIED").length, 0);
-    assert.equal(report.checks.changeOutputs, "not_from_wallet");
+    const unverified = report.findings.filter((finding) => finding.code === "CHANGE_UNVERIFIED");
+    assert.equal(unverified.length, 2097, "every later output is unverified");
+    assert.ok(unverified.every((finding) => finding.severity === "critical" && finding.evidence?.exhausted === true));
+    assert.equal(unverified.filter((finding) => finding.severity === "warning").length, 0);
+    assert.equal(report.checks.changeOutputs, "unverified");
     assert.equal(report.verdict, "fail");
     assert.ok(spy.children.length > 0, "fixture: the wallet derived its change nodes");
-    assert.ok(
-      spy.children.length <= 4 + 4093,
-      `shared prefixes must bound the 4093 outputs to 4097 deriveChild calls, got ${spy.children.length}`,
-    );
+    assert.equal(spy.children.length, 2000, "the budget stops every later derivation");
 
     assert.ok(spy.children.every((child) => child.wipes === 0), "cached nodes live until dispose");
     wallet.dispose();
@@ -1522,6 +1810,159 @@ test("the real wallet cache keeps a forged change output critical after 4092 gen
     assert.equal(spy.root.wipes, 0, "dispose does not wipe the caller-owned root");
   } finally {
     wallet?.dispose?.();
+    root.wipePrivateData();
+  }
+});
+
+test("a normal one-account PSBT stays within the derivation budget", async () => {
+  await secp256k1Ready;
+  const root = walletVectorRoot();
+  const spy = walletWipeSpy(root);
+  let wallet;
+  try {
+    const doc = walletChangeDoc(WALLET_FIXTURES.p2wpkh);
+    doc.tx.outputs = [{ value: 100000, scriptPubKey: SCRIPT }];
+    doc.outputs = [[]];
+    for (let index = 0; index < 40; index++) {
+      const path = `m/84'/0'/0'/1/${index}`;
+      const node = root.derive(path);
+      try {
+        const publicKey = Buffer.from(node.publicKey);
+        const scriptPubKey = "0014" + walletNodeHash160(publicKey).toString("hex");
+        const indexHex = [0, 8, 16, 24]
+          .map((shift) => ((index >>> shift) & 0xff).toString(16).padStart(2, "0"))
+          .join("");
+        doc.tx.outputs.push({ value: 40000, scriptPubKey });
+        doc.outputs.push([{
+          key: "02" + publicKey.toString("hex"),
+          value: walletDerivationValue(WALLET_VECTOR_FINGERPRINT, 1).slice(0, -8) + indexHex,
+          name: "PSBT_OUT_BIP32_DERIVATION",
+          decoded: {
+            pubkey: publicKey.toString("hex"),
+            fingerprint: WALLET_VECTOR_FINGERPRINT,
+            path,
+          },
+        }]);
+      } finally {
+        node.wipePrivateData();
+      }
+    }
+
+    const app = await loadWalletFactSlice([{ node: spy.root }]);
+    wallet = app.hodlPsbtSignerAuditWallet([]);
+    assert.ok(wallet);
+    const report = hodlAuditSigner(doc, doc, { wallet });
+    const verified = report.findings.filter((finding) => finding.code === "CHANGE_VERIFIED");
+    assert.equal(verified.length, 40);
+    assert.ok(verified.every((finding) => finding.severity === "info"));
+    assert.equal(report.findings.filter((finding) => finding.code === "CHANGE_UNVERIFIED").length, 0);
+    assert.equal(report.checks.changeOutputs, "verified");
+    assert.equal(report.verdict, "pass");
+    assert.equal(spy.children.length, 44, "five shared steps plus one leaf per later output");
+  } finally {
+    wallet?.dispose();
+    root.wipePrivateData();
+  }
+});
+
+test("genuine outputs at distinct accounts exhaust the budget without partial derivations", async () => {
+  await secp256k1Ready;
+  const root = walletVectorRoot();
+  const spy = walletWipeSpy(root);
+  let wallet;
+  try {
+    const genuine = [];
+    for (let account = 0; account < 668; account++) {
+      const path = `m/84'/0'/${account}'/1/0`;
+      const node = root.derive(path);
+      try {
+        const publicKey = Buffer.from(node.publicKey);
+        genuine.push({
+          account,
+          path,
+          publicKey: publicKey.toString("hex"),
+          scriptPubKey: "0014" + walletNodeHash160(publicKey).toString("hex"),
+        });
+      } finally {
+        node.wipePrivateData();
+      }
+    }
+
+    const doc = walletChangeDoc(WALLET_FIXTURES.p2wpkh);
+    doc.tx.outputs = [{ value: 100000, scriptPubKey: SCRIPT }];
+    doc.outputs = [[]];
+    doc.inputs[0] = [doc.inputs[0][0]];
+    for (const fixture of genuine) {
+      // Corroborate every account prefix so the test reaches deriveScript
+      // rather than stopping at CHANGE_UNUSUAL_PATH.
+      doc.inputs[0].push({
+        key: "06" + fixture.publicKey,
+        value: walletDerivationValue(WALLET_VECTOR_FINGERPRINT, 0),
+        name: "PSBT_IN_BIP32_DERIVATION",
+        decoded: {
+          pubkey: fixture.publicKey,
+          fingerprint: WALLET_VECTOR_FINGERPRINT,
+          path: `m/84'/0'/${fixture.account}'/0/0`,
+        },
+      });
+      doc.tx.outputs.push({ value: 40000, scriptPubKey: fixture.scriptPubKey });
+      doc.outputs.push([{
+        key: "02" + fixture.publicKey,
+        value: walletDerivationValue(WALLET_VECTOR_FINGERPRINT, 1),
+        name: "PSBT_OUT_BIP32_DERIVATION",
+        decoded: {
+          pubkey: fixture.publicKey,
+          fingerprint: WALLET_VECTOR_FINGERPRINT,
+          path: fixture.path,
+        },
+      }]);
+    }
+
+    const app = await loadWalletFactSlice([{ node: spy.root }]);
+    wallet = app.hodlPsbtSignerAuditWallet([]);
+    assert.ok(wallet);
+    const report = hodlAuditSigner(doc, doc, { wallet });
+
+    // The first path costs five calls; each later account costs three, so
+    // 666 outputs exactly consume the 2000-call budget.
+    const verified = report.findings.filter((finding) => finding.code === "CHANGE_VERIFIED");
+    assert.equal(verified.length, 666);
+    assert.ok(verified.every((finding) => finding.severity === "info"));
+    assert.deepEqual(
+      verified.map((finding) => finding.evidence.index).sort((a, b) => a - b),
+      Array.from({ length: 666 }, (_, index) => index + 1),
+    );
+    assert.equal(report.findings.filter((finding) => finding.code === "CHANGE_UNUSUAL_PATH").length, 0);
+
+    for (const index of [667, 668]) {
+      const later = report.findings.filter((finding) => finding.evidence?.index === index);
+      assert.deepEqual(later.map((finding) => [finding.code, finding.severity]), [
+        ["CHANGE_UNVERIFIED", "critical"],
+      ]);
+      assert.deepEqual(later[0].evidence, {
+        index,
+        scriptPubKey: genuine[index - 1].scriptPubKey,
+        fingerprint: WALLET_VECTOR_FINGERPRINT,
+        exhausted: true,
+      });
+    }
+    assert.equal(report.findings.filter((finding) => finding.code === "CHANGE_UNVERIFIED" && finding.severity === "warning").length, 0);
+    assert.equal(report.checks.changeOutputs, "unverified");
+    assert.equal(report.verdict, "fail");
+    assert.equal(spy.children.length, 2000, "an exhausted call derives nothing, including on later outputs");
+
+    // Cache hits remain free even after the budget is exhausted.
+    const first = genuine[0];
+    assert.equal(wallet.deriveScript(WALLET_VECTOR_FINGERPRINT, first.path, {
+      scriptPubKey: first.scriptPubKey,
+      pubkey: first.publicKey,
+      redeemScript: null,
+      tapInternalKey: null,
+      hasTapTree: false,
+    }), first.scriptPubKey);
+    assert.equal(spy.children.length, 2000);
+  } finally {
+    wallet?.dispose();
     root.wipePrivateData();
   }
 });
