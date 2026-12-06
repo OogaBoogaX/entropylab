@@ -356,11 +356,30 @@ const log = (git) => git("log", "--", ...BUILD_INPUTS, ...GENERATED_WASM.map((pa
   });
 });
 
+test("the static tag-rule parser accepts a whole-line comment in the real tag module", { skip: !shellTools && "needs bash and git" }, () => {
+  withFooterRepo(({ temp, workspace }) => {
+    writeFileSync(
+      join(workspace, "scripts/build-commit.mjs"),
+      `// BUILD_INPUTS lists the release sources.\n${read("scripts/build-commit.mjs")}`,
+    );
+    writeFileSync(join(workspace, "src/input.txt"), "whole-line comment source\n");
+    const S = commitAll(workspace, "whole-line comment");
+    git(workspace, "tag", "v9.9.9");
+    restoreCheckoutRules(workspace);
+
+    // The fixture graph independently makes S the last build-input commit.
+    const checked = runSourceCheck(temp, workspace, footerHtml("9.9.9", S));
+    assert.equal(checked.status, 0, checked.log);
+    assert.equal(checked.stdout, S);
+  });
+});
+
 test("the static tag-rule parser refuses list uses outside its allowlist", { skip: !shellTools && "needs bash and git" }, () => {
   const uses = [
     ["a later push", 'BUILD_INPUTS.push("tag-only.txt");'],
     ["an alias", 'const extra = BUILD_INPUTS; extra.push("x");'],
     ["a generated-list write", "GENERATED_WASM.length = 0;"],
+    ["a trailing comment", "const x = 1; // BUILD_INPUTS note"],
   ];
   for (const [label, use] of uses) {
     withFooterRepo(({ temp, workspace }) => {
@@ -424,7 +443,9 @@ test("the static tag-rule parser refuses malformed or missing rules", { skip: !s
 
 test("the static tag-rule parser refuses a block-commented decoy declaration", { skip: !shellTools && "needs bash and git" }, () => {
   withFooterRepo(({ temp, workspace }) => {
-    writeFileSync(join(workspace, "scripts/build-commit.mjs"), `/* export const BUILD_INPUTS = ["src", "scripts/build-commit.mjs"]; */
+    writeFileSync(join(workspace, "scripts/build-commit.mjs"), `/*
+export const BUILD_INPUTS = ["src", "scripts/build-commit.mjs"];
+*/
 export const BUILD_INPUTS=["src","scripts/build-commit.mjs","tag-only.txt"];
 `);
     writeFileSync(join(workspace, "tag-only.txt"), "tag-only input\n");
@@ -433,9 +454,11 @@ export const BUILD_INPUTS=["src","scripts/build-commit.mjs","tag-only.txt"];
     git(workspace, "tag", "v9.9.9");
     restoreCheckoutRules(workspace);
 
+    // The column-zero decoy is parsed as the declaration, so the real compact
+    // declaration is a non-allowed use of BUILD_INPUTS.
     const checked = runSourceCheck(temp, workspace, footerHtml("9.9.9", S));
     assert.equal(checked.status, 2, checked.log);
-    assert.match(checked.log, /invalid BUILD_INPUTS array/);
+    assert.match(checked.log, /uses BUILD_INPUTS\/GENERATED_WASM in a way this check cannot verify/);
   });
 });
 

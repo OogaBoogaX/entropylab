@@ -95,6 +95,12 @@ function parseBuildCommitLists(source) {
   for (const [start, end] of declarations) {
     for (let at = start; at < end; at += 1) outsideDeclarations[at] = ";";
   }
+  // Skip block comments without masking them; only a // comment that occupies
+  // the whole line is masked, never a trailing comment after code.
+  for (const match of source.matchAll(/\/\*[\s\S]*?(?:\*\/|(?![\s\S]))|^[^\S\r\n]*\/\/[^\r\n]*/gm)) {
+    if (match[0].startsWith("/*")) continue;
+    for (let at = match.index; at < match.index + match[0].length; at += 1) outsideDeclarations[at] = ";";
+  }
   const moduleText = outsideDeclarations.join("");
   for (const match of moduleText.matchAll(/\b(?:BUILD_INPUTS|GENERATED_WASM)\b/g)) {
     const name = match[0];
