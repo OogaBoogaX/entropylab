@@ -77,6 +77,29 @@ test("production serves only the signed HTML and files from the commit it names"
   assert.ok(footer.includes('echo "FOOTER_COMMIT=$FOOTER_COMMIT" >> "$GITHUB_ENV"'), "the footer's commit is handed to the build");
 });
 
+test("both footer checks keep stderr out of the exact source commit", () => {
+  const capture = 'EXPECTED_COMMIT=$(node "$GITHUB_WORKSPACE/scripts/release-source-check.mjs" entropylab.html "$TAG_COMMIT" "${TAG#v}" 2>"$CHECK_ERR")';
+  for (const [name, workflow, job] of [
+    ["pages-release.yml", pagesRelease, "verify"],
+    ["release-assets.yml", releaseAssets, "check"],
+  ]) {
+    const footer = steps(jobBlock(workflow, job)).find((step) => step.startsWith("name: Check the footer names this release"));
+    assert.ok(footer, `${name} has the footer source check`);
+    assert.ok(footer.includes("CHECK_ERR=$(mktemp)"), `${name} captures checker stderr in a file`);
+    assert.ok(footer.includes(capture), `${name} redirects stderr to that file, not into EXPECTED_COMMIT`);
+    assert.doesNotMatch(footer, /EXPECTED_COMMIT=\$\([^\n]*2>&1\)/, `${name} does not merge stderr into the commit value`);
+    const success = footer.slice(footer.indexOf(capture));
+    assert.match(
+      success,
+      /if ! \[\[ "\$EXPECTED_COMMIT" =~ \^\[0-9a-f\]\{40\}\$ \]\]; then\n\s+echo "::error [^\n]+"\n\s+exit 1/,
+      `${name} refuses a successful check whose output is not exactly 40 lowercase hex characters`,
+    );
+    assert.ok(footer.includes('(configuration): $(cat "$CHECK_ERR")'), `${name} reports configuration failure stderr`);
+    assert.ok(footer.includes('if printf \'%s\' "$(cat "$CHECK_ERR")" | grep -q shallow; then'), `${name} matches shallow-clone diagnostics in stderr`);
+    assert.ok(footer.includes('printf \'%s\\n\' "$(cat "$CHECK_ERR")" >&2'), `${name} prints mismatch diagnostics from stderr`);
+  }
+});
+
 test("pages-release.yml never builds the app and reads no repository secret", () => {
   assert.doesNotMatch(pagesRelease, /\bnpm\b/, "the release deploy must not run npm");
   assert.doesNotMatch(pagesRelease, /node scripts\/build/, "the release deploy must not run the build");
