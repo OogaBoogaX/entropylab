@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HDKey } from "@scure/bip32";
@@ -8,6 +8,7 @@ import { secp256k1 } from "../src/js/secp256k1.js";
 import { hash160 } from "../src/js/hashes.js";
 import {
   BIP352_K_MAX,
+  NUMS_H,
   createLabeledSilentPaymentAddress,
   createSilentPaymentOutputs,
   decodeSilentPaymentAddress,
@@ -34,6 +35,7 @@ import {
   bytesToHex,
   vinHasSpendData,
 } from "../src/js/bip352.js";
+import { checkSilentPaymentPsbt, readPsbtMaps, verifyDleqProof } from "../src/js/sp-psbt-check.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const vectors = JSON.parse(readFileSync(join(root, "test/fixtures/bip352-send-and-receive.json"), "utf8"));
@@ -559,4 +561,364 @@ test("unsigned hybrid-key inputs are skipped like their uncompressed form", () =
   assert.throws(() => eligibleInputKeys([unsigned("76a914" + "00".repeat(20) + "88ac")]), /does not match its eligible input public key/);
   assert.throws(() => eligibleInputKeys([unsigned("0014" + "00".repeat(20))]), /does not match its eligible input public key/);
   assert.throws(() => eligibleInputKeys([unsigned(wrapped(hexToBytes("02" + "00".repeat(32))))]), /does not match its eligible input public key/);
+});
+
+const parseCsvByHeader = (text) => {
+  const rows = [];
+  let row = [];
+  let field = "";
+  let quoted = false;
+  const source = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < source.length; i++) {
+    const character = source[i];
+    if (quoted) {
+      if (character === '"' && source[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (character === '"') quoted = false;
+      else field += character;
+      continue;
+    }
+    if (character === '"' && field === "") quoted = true;
+    else if (character === ",") {
+      row.push(field);
+      field = "";
+    } else if (character === "\n") {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else if (character !== "\r") field += character;
+  }
+  if (field || row.length) {
+    row.push(field);
+    rows.push(row);
+  }
+  const headers = rows.shift().map((header) => header.trim().toLowerCase());
+  return rows.filter((cells) => cells.some((cell) => cell.trim())).map((cells) => Object.fromEntries(
+    headers.map((header, index) => [header, (cells[index] || "").trim()]),
+  ));
+};
+
+const bip374Rows = parseCsvByHeader(readFileSync(join(root, "test/fixtures/bip375/bip374-verify-proof.csv"), "utf8"));
+const csvCell = (row, names, optional = false) => {
+  for (const name of names) {
+    if (Object.hasOwn(row, name)) return row[name];
+  }
+  if (optional) return "";
+  throw new Error(`Missing CSV column: ${names.join("/")}`);
+};
+const csvBytes = (row, names, optional = false) => {
+  const value = csvCell(row, names, optional).replace(/^0x/, "");
+  if (!value) return undefined;
+  try {
+    return hexToBytes(value);
+  } catch {
+    // Malformed encodings are inputs to VerifyProof, not a reason for the
+    // vector runner itself to throw; the API must return false for them.
+    return value;
+  }
+};
+
+for (const [index, row] of bip374Rows.entries()) {
+  const comment = csvCell(row, ["comment"], true) || `row ${index}`;
+  test(`BIP-374 verify-proof row ${index}: ${comment}`, () => {
+    const input = {
+      A: csvBytes(row, ["point_a"]),
+      B: csvBytes(row, ["point_b"]),
+      C: csvBytes(row, ["point_c"]),
+      G: csvBytes(row, ["point_g"]),
+      proof: csvBytes(row, ["proof"]),
+      // An empty message cell maps to undefined: no optional message.
+      message: csvBytes(row, ["message"]),
+    };
+    const expected = csvCell(row, ["result_success"]).toUpperCase() === "TRUE";
+    assert.equal(verifyDleqProof(input), expected, comment);
+  });
+}
+
+const bip375Vectors = JSON.parse(readFileSync(join(root, "test/fixtures/bip375/bip375-test-vectors.json"), "utf8"));
+const vectorEntries = (value) => Array.isArray(value)
+  ? value
+  : Object.values(value || {}).flatMap((entry) => Array.isArray(entry) ? entry : [entry]);
+const vectorDescription = (vector, index) => vector.description || vector.comment || vector.name || `entry ${index}`;
+const vectorPsbt = (vector) => {
+  const encoded = vector.psbt || vector.base64 || vector.psbt_base64;
+  assert.equal(typeof encoded, "string", "vector must carry its base64 PSBT");
+  return new Uint8Array(Buffer.from(encoded, "base64"));
+};
+
+// All four sequential BIP375 validation steps are implemented: structure,
+// ECDH coverage/DLEQ, input eligibility, and output derivation. The v1.2.0
+// "task" field records the expected downstream task; it does not select which
+// validation steps run. "supplementary" is deliberately never consulted.
+for (const [index, vector] of vectorEntries(bip375Vectors.valid).entries()) {
+  const description = vectorDescription(vector, index);
+  test(`BIP-375 valid: ${description}`, () => {
+    const report = checkSilentPaymentPsbt(vectorPsbt(vector));
+    assert.equal(report.applies, true, description);
+    assert.ok(report.overall === "ok" || report.overall === "incomplete", `${description}: ${JSON.stringify(report.problems)}`);
+    const failures = report.problems.filter((problem) => problem.code !== "outputs-not-computed");
+    assert.deepEqual(failures, [], description);
+  });
+}
+
+/*
+ * Invalid vectors whose failure can be reported before the check named by
+ * the description (acceptable for this round, and listed here for review):
+ * - "P2TR input 1 with a NUMS PSBT_IN_TAP_INTERNAL_KEY that does not tweak to
+ *   scriptPubKey and no ECDH share": the NUMS/prevout inconsistency is
+ *   rejected before the missing ECDH share is examined.
+ * - "P2SH-P2WPKH input 1 with a non-P2WPKH PSBT_IN_REDEEM_SCRIPT that does not
+ *   hash to scriptPubKey and no ECDH share": the redeem/prevout inconsistency
+ *   is rejected before the missing ECDH share is examined.
+ * - "P2TR input with NUMS internal key cannot derive sp output": missing ECDH
+ *   coverage is reported before output derivation.
+ * - Both eligible-input-key-sum point-at-infinity vectors: key-sum construction
+ *   fails before the named global-proof/output-script check.
+ */
+for (const [index, vector] of vectorEntries(bip375Vectors.invalid).entries()) {
+  const description = vectorDescription(vector, index);
+  test(`BIP-375 invalid: ${description}`, () => {
+    const report = checkSilentPaymentPsbt(vectorPsbt(vector));
+    assert.equal(report.overall, "fail", description);
+    assert.ok(report.problems.length > 0, description);
+  });
+}
+
+test("BIP-375 rejects a signature before every SP output script is set", () => {
+  const description = "input signed before every sp output has PSBT_OUT_SCRIPT";
+  const vector = vectorEntries(bip375Vectors.invalid).find((entry) => (
+    /signed before every sp output/i.test(vectorDescription(entry, 0))
+  ));
+  assert.ok(vector, description);
+  const report = checkSilentPaymentPsbt(vectorPsbt(vector));
+  assert.equal(report.overall, "fail", description);
+  assert.ok(
+    report.problems.some((problem) => problem.code === "signed-before-sp-output"),
+    `${description}: ${JSON.stringify(report.problems)}`,
+  );
+});
+
+const joinTestBytes = (...chunks) => {
+  const result = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return result;
+};
+
+const encodeTestCompactSize = (value) => {
+  if (value < 0xfd) return Uint8Array.of(value);
+  if (value <= 0xffff) {
+    const out = new Uint8Array(3);
+    out[0] = 0xfd;
+    new DataView(out.buffer).setUint16(1, value, true);
+    return out;
+  }
+  if (value <= 0xffffffff) {
+    const out = new Uint8Array(5);
+    out[0] = 0xfe;
+    new DataView(out.buffer).setUint32(1, value, true);
+    return out;
+  }
+  const out = new Uint8Array(9);
+  out[0] = 0xff;
+  let remaining = BigInt(value);
+  for (let i = 1; i < out.length; i++) {
+    out[i] = Number(remaining & 0xffn);
+    remaining >>= 8n;
+  }
+  return out;
+};
+
+const encodeTestPsbtMap = (map) => {
+  const chunks = [];
+  for (const entry of map) {
+    const key = joinTestBytes(encodeTestCompactSize(entry.type), entry.keyData);
+    chunks.push(
+      encodeTestCompactSize(key.length),
+      key,
+      encodeTestCompactSize(entry.value.length),
+      entry.value,
+    );
+  }
+  chunks.push(Uint8Array.of(0));
+  return joinTestBytes(...chunks);
+};
+
+const serializeTestPsbt = (psbt) => joinTestBytes(
+  Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff),
+  encodeTestPsbtMap(psbt.globals),
+  ...psbt.inputs.map(encodeTestPsbtMap),
+  ...psbt.outputs.map(encodeTestPsbtMap),
+);
+
+const setTestPsbtField = (map, type, value) => {
+  for (let i = map.length - 1; i >= 0; i--) {
+    if (map[i].type === type) map.splice(i, 1);
+  }
+  if (value !== null) map.push({ type, keyData: new Uint8Array(), value });
+};
+
+const numsMixedPsbt = () => {
+  const vector = vectorEntries(bip375Vectors.valid).find((entry) => (
+    /NUMS internal key excluded/.test(vectorDescription(entry, 0))
+  ));
+  assert.ok(vector, "the valid mixed-input NUMS vector must exist");
+  const psbt = readPsbtMaps(vectorPsbt(vector));
+  const numsHex = bytesToHex(NUMS_H);
+  const index = psbt.inputs.findIndex((map) => map.some((entry) => (
+    entry.type === 0x17 && bytesToHex(entry.value) === numsHex
+  )));
+  assert.notEqual(index, -1, "the valid vector must contain its NUMS input");
+  const map = psbt.inputs[index];
+  // The excluded input deliberately has no ECDH share. If it were counted as
+  // eligible, the computed SP outputs would lose coverage and validation fail.
+  for (let i = map.length - 1; i >= 0; i--) {
+    if (map[i].type === 0x1d || map[i].type === 0x1e) map.splice(i, 1);
+  }
+  return { psbt, index };
+};
+
+const setTestNumsPrevout = (map, outputPoint) => {
+  const utxo = map.find((entry) => entry.type === 0x01);
+  assert.ok(utxo, "the NUMS input must have a witness UTXO");
+  assert.equal(utxo.value.length, 43);
+  assert.equal(utxo.value[8], 0x22);
+  assert.equal(utxo.value[9], 0x51);
+  assert.equal(utxo.value[10], 0x20);
+  utxo.value.set(outputPoint.toBytes(true).slice(1), 11);
+};
+
+const testNumsOutputPoint = (merkleRoot) => {
+  const internalPoint = Point.fromBytes(joinTestBytes(Uint8Array.of(2), NUMS_H));
+  const tweak = scalarFromBytes(taggedHash("TapTweak", NUMS_H, merkleRoot));
+  return internalPoint.add(Point.BASE.multiply(tweak));
+};
+
+const numsScriptPathPsbt = (mutate = null) => {
+  const { psbt, index } = numsMixedPsbt();
+  const map = psbt.inputs[index];
+  const script = Uint8Array.of(0x51); // OP_TRUE.
+  const leafVersion = 0xc0;
+  const leafHash = taggedHash(
+    "TapLeaf",
+    Uint8Array.of(leafVersion),
+    Uint8Array.of(script.length),
+    script,
+  );
+  const pathNode = hexToBytes("42".repeat(32));
+  const rootFirst = bytesToHex(leafHash) < bytesToHex(pathNode);
+  const merkleRoot = taggedHash(
+    "TapBranch",
+    rootFirst ? leafHash : pathNode,
+    rootFirst ? pathNode : leafHash,
+  );
+  const outputPoint = testNumsOutputPoint(merkleRoot);
+  const parity = outputPoint.toBytes(true)[0] === 0x03 ? 1 : 0;
+  const control = joinTestBytes(Uint8Array.of(leafVersion | parity), NUMS_H, pathNode);
+  if (mutate) mutate(script, control);
+
+  setTestNumsPrevout(map, outputPoint);
+  setTestPsbtField(map, 0x17, null);
+  setTestPsbtField(map, 0x18, null);
+  setTestPsbtField(map, 0x07, null);
+  setTestPsbtField(
+    map,
+    0x08,
+    joinTestBytes(
+      Uint8Array.of(2),
+      encodeTestCompactSize(script.length),
+      script,
+      encodeTestCompactSize(control.length),
+      control,
+    ),
+  );
+  return serializeTestPsbt(psbt);
+};
+
+test("BIP-375 verifies a NUMS script-path control block before excluding its input", () => {
+  const accepted = checkSilentPaymentPsbt(numsScriptPathPsbt());
+  assert.equal(accepted.overall, "ok", JSON.stringify(accepted.problems));
+
+  const invalid = [
+    ["a changed path node", (script, control) => { control[33] ^= 1; }],
+    ["a changed leaf script", (script) => { script[0] = 0x00; }],
+    ["a flipped output parity bit", (script, control) => { control[0] ^= 1; }],
+  ];
+  for (const [description, mutate] of invalid) {
+    const report = checkSilentPaymentPsbt(numsScriptPathPsbt(mutate));
+    assert.equal(report.overall, "fail", `${description}: ${JSON.stringify(report.problems)}`);
+  }
+});
+
+test("BIP-375 accepts NUMS internal-key exclusions with and without a merkle root", () => {
+  for (const merkleRoot of [null, hexToBytes("33".repeat(32))]) {
+    const { psbt, index } = numsMixedPsbt();
+    const map = psbt.inputs[index];
+    setTestPsbtField(map, 0x07, null);
+    setTestPsbtField(map, 0x08, null);
+    setTestPsbtField(map, 0x18, merkleRoot);
+    const root = merkleRoot === null ? new Uint8Array() : merkleRoot;
+    setTestNumsPrevout(map, testNumsOutputPoint(root));
+
+    const report = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+    const label = merkleRoot === null ? "without a merkle root" : "with a merkle root";
+    assert.equal(report.overall, "ok", `${label}: ${JSON.stringify(report.problems)}`);
+  }
+});
+
+test("readPsbtMaps rejects truncation, duplicate keys, and trailing bytes", () => {
+  // Minimal BIP370 v2 PSBT: version=2, zero inputs, zero outputs.
+  const minimal = hexToBytes("70736274ff01fb0402000000010401000105010000");
+  assert.equal(readPsbtMaps(minimal).version, 2);
+  assert.throws(() => readPsbtMaps(minimal.slice(0, -1)), /truncated|remaining bytes/i);
+  const duplicateInputCount = joinTestBytes(minimal.slice(0, -1), hexToBytes("01040100"), Uint8Array.of(0));
+  assert.throws(() => readPsbtMaps(duplicateInputCount), /duplicate/i);
+  assert.throws(() => readPsbtMaps(joinTestBytes(minimal, Uint8Array.of(0))), /trailing bytes/i);
+});
+
+const ordinaryFixturePsbt = () => {
+  const files = [];
+  const walk = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (/psbt/i.test(path)) files.push(path);
+    }
+  };
+  walk(join(root, "test/fixtures"));
+  const candidates = [];
+  for (const path of files) {
+    const raw = readFileSync(path);
+    if (raw.length >= 5 && raw.subarray(0, 5).equals(Buffer.from([0x70, 0x73, 0x62, 0x74, 0xff]))) {
+      candidates.push(new Uint8Array(raw));
+    }
+    const text = raw.toString("utf8");
+    for (const match of text.matchAll(/cHNidP[A-Za-z0-9+/=]+/g)) {
+      candidates.push(new Uint8Array(Buffer.from(match[0], "base64")));
+    }
+  }
+  for (const bytes of candidates) {
+    try {
+      const maps = readPsbtMaps(bytes);
+      const hasSp = maps.globals.some((entry) => entry.type === 0x07 || entry.type === 0x08)
+        || maps.inputs.some((map) => map.some((entry) => entry.type === 0x1d || entry.type === 0x1e))
+        || maps.outputs.some((map) => map.some((entry) => entry.type === 0x09 || entry.type === 0x0a));
+      if (!hasSp) return bytes;
+    } catch {
+      // Invalid and adversarial PSBT fixtures are not candidates for this
+      // ordinary, no-SP-fields smoke test.
+    }
+  }
+  throw new Error("No ordinary PSBT fixture without BIP375 fields was found.");
+};
+
+test("checkSilentPaymentPsbt does not apply to an ordinary PSBT fixture", () => {
+  const report = checkSilentPaymentPsbt(ordinaryFixturePsbt());
+  assert.equal(report.applies, false);
+  assert.deepEqual(report.problems, []);
 });
