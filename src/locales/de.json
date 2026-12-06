@@ -3241,5 +3241,12 @@
   "Account-level key match. This version cannot sign with it: {keys}.": "Kontenebene Schlüsselübereinstimmung. Diese Version kann damit nicht signieren: {keys}.",
   "An output claims to be your change but uses an unusual derivation path and could not be verified.": "Eine Ausgabe gibt an, Ihr Wechselgeld zu sein, verwendet jedoch einen ungewöhnlichen Ableitungspfad und konnte nicht verifiziert werden.",
   "Output {n} claims to be your change but uses an unusual derivation path and could not be verified.": "Ausgabe {n} gibt an, Ihr Wechselgeld zu sein, verwendet jedoch einen ungewöhnlichen Ableitungspfad und konnte nicht verifiziert werden.",
-  "Path: {path}. Wallets usually only watch the receive and change branches of one account, so coins sent here may not show up in your wallet. Do not sign unless you chose this path yourself.": "Pfad: {path}. Wallets beobachten normalerweise nur die Empfangs- und Wechselgeldzweige eines Kontos, daher werden hierher gesendete Coins möglicherweise nicht in Ihrem Wallet angezeigt. Nicht signieren, es sei denn, Sie haben diesen Pfad selbst gewählt."
+  "Path: {path}. Wallets usually only watch the receive and change branches of one account, so coins sent here may not show up in your wallet. Do not sign unless you chose this path yourself.": "Pfad: {path}. Wallets beobachten normalerweise nur die Empfangs- und Wechselgeldzweige eines Kontos, daher werden hierher gesendete Coins möglicherweise nicht in Ihrem Wallet angezeigt. Nicht signieren, es sei denn, Sie haben diesen Pfad selbst gewählt.",
+  "the finalized input data could not be decoded": "die finalisierten Eingabedaten konnten nicht dekodiert werden",
+  "a signature's sighash type is other than SIGHASH_ALL, or the input's declared sighash type is other than SIGHASH_ALL or malformed, which this report does not check": "der Sighash-Typ einer Signatur ist ein anderer als SIGHASH_ALL, oder der deklarierte Sighash-Typ des Inputs ist ein anderer als SIGHASH_ALL oder fehlerhaft, was dieser Bericht nicht prüft",
+  "this report does not check Taproot inputs yet": "dieser Bericht prüft noch keine Taproot-Inputs",
+  "the script is not a type this report checks, or a multisig key is repeated": "das Skript ist kein Typ, den dieser Bericht prüft, oder ein Multisig-Schlüssel ist wiederholt",
+  "a final signature in the file is not valid": "eine finale Signatur in der Datei ist nicht gültig",
+  "the final signatures could not be checked": "die finalen Signaturen konnten nicht geprüft werden",
+  "this report could not evaluate this input": "dieser Bericht konnte diesen Input nicht auswerten"
 }
