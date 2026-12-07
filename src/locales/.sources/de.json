@@ -3003,7 +3003,6 @@
   "Check that a list of public keys combines to one MuSig2 key, and that the key leads to a Taproot address. Public keys only: never paste a private key or seed here.": "acf3400b7bf7118e1d78d0756f8352b5dace2aa5af6dd92572f24961b9152efa",
   "Check a Payjoin proposal": "37606969efae41a66146657f1c77362cdbe84f03d3af9d5a26ad0955140397c8",
   "Compare the PSBT you sent with the proposal the receiver returned, before you sign. The checks follow the BIP-78 sender rules. This does not sign or send anything.": "3f1c042eb98298629e868e9eca2c491ac89132132e71161c847f9556ea1e774a",
-  "Payjoin check": "21ed48f668f39247119c20339ada2f59e15287c893111a41bd28203df61a12ad",
   "Address QR": "e2d267f9840644044631b093bc0c701b899f44f8d44f7ea591e40676c884c20f",
   "QR of the address above. Compare the characters before you use it.": "1c0dbb5fadb556c51b78cda1b0fe91452a35c1dc7962d1d72801b52b6f85410e",
   "Search further": "fef03241d77fb07fa05e812d6484af77d59f5a8d07484d375e6d55f0d85c8078",
@@ -3115,7 +3114,6 @@
   "This QR is not a bitcoin: URI. Nothing was loaded.": "4bdb01d9293368c53ad12185c7376e52fc53e3a4878d6a30c917de3a3a6f7967",
   "Read a Payjoin request": "a063b1425f0c975a7e5abb7a9274a4720caa63c9ae39f9a494c8e9768bdb7b4e",
   "Paste or scan a bitcoin: URI with a Payjoin part to see what it points to before a wallet uses it. This page only reads the text. It never contacts the directory or the receiver.": "945e0d7538901ba4abe5f3ba8b7f53f5b22cef92ab727bcf2e7eba5ef3870e3f",
-  "Payjoin URI": "cf9987474a9a7174291152eb868db222b97973434746d20ac40298ba0093a8ff",
   "testnet or signet": "18a240d778324876bb08604d9cb280b1db527d4fd9d8672b04a4a94ed293e025",
   "testnet, signet or regtest": "11b6ba5485b57f26f5fc5d8f27bd7e778985bd9b69f16227319a919557735f47",
   "regtest": "ebdade6916636afed81f8cfc8e3485a7fe9a7137089980a638903bdf72825d66",
@@ -3257,5 +3255,7 @@
   "Output {n} claims to be your change at a BIP-86 path, but it commits to a script tree this app cannot check. Someone else may be able to spend it. Do not broadcast.": "081f2a9d751eca0c3032b7f3ccc04ada7e9843def83de10f6d9146710f15ebd9",
   "Output {n} claims to be your change, but it pays a script this app cannot check. Someone else may be able to spend it. Do not broadcast.": "ed0ca110b540df99c4637b839c1c87978be8dfc1b4be4d7b8064e053eb1e853c",
   "Output {n} claims to be your change, but its declared witness/redeem script does not match it, so this app cannot tell whether it belongs to the loaded key. Someone else may be able to spend it. Do not broadcast.": "962fdfcdb62788347af860f04ae32c2edad069220d0ef46c904a16904ae296c3",
-  "Output {n} claims to be your change, but this PSBT has no witness/redeem script for it, so this app cannot tell whether it belongs to the loaded key. Someone else may be able to spend it. Do not broadcast.": "e49f4cfbdf50fd3737c400a688f9eb3aa9bc16e86347166fb2af5e94096d61e4"
+  "Output {n} claims to be your change, but this PSBT has no witness/redeem script for it, so this app cannot tell whether it belongs to the loaded key. Someone else may be able to spend it. Do not broadcast.": "e49f4cfbdf50fd3737c400a688f9eb3aa9bc16e86347166fb2af5e94096d61e4",
+  "Payjoin request": "2cc33256425bbcc46fc7665acb61c7a5fe3febb7ebd8f3eecc6cbb69a7ef8a41",
+  "Payjoin proposal check": "9de99c13ef8db51fdb7a0cf8c67ccabf1d2948b2d5908df6e1eb1e66322e6651"
 }

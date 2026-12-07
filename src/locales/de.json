@@ -3003,7 +3003,6 @@
   "Check that a list of public keys combines to one MuSig2 key, and that the key leads to a Taproot address. Public keys only: never paste a private key or seed here.": "Prüfen Sie, ob eine Liste von öffentlichen Schlüsseln zu einem MuSig2-Schlüssel kombiniert wird und ob der Schlüssel zu einer Taproot-Adresse führt. Nur öffentliche Schlüssel: Fügen Sie hier niemals einen privaten Schlüssel oder Seed ein.",
   "Check a Payjoin proposal": "Payjoin-Vorschlag prüfen",
   "Compare the PSBT you sent with the proposal the receiver returned, before you sign. The checks follow the BIP-78 sender rules. This does not sign or send anything.": "Vergleichen Sie die gesendete PSBT mit dem Vorschlag, den der Empfänger zurückgegeben hat, bevor Sie unterschreiben. Die Prüfungen folgen den BIP-78-Senderregeln. Dies signiert oder sendet nichts.",
-  "Payjoin check": "Payjoin-Prüfung",
   "Address QR": "Adresse QR",
   "QR of the address above. Compare the characters before you use it.": "QR der obigen Adresse. Vergleichen Sie die Zeichen, bevor Sie sie verwenden.",
   "Search further": "Weiter suchen",
@@ -3115,7 +3114,6 @@
   "This QR is not a bitcoin: URI. Nothing was loaded.": "Diese QR ist keine bitcoin: URI. Nichts wurde geladen.",
   "Read a Payjoin request": "Payjoin-Anfrage lesen",
   "Paste or scan a bitcoin: URI with a Payjoin part to see what it points to before a wallet uses it. This page only reads the text. It never contacts the directory or the receiver.": "Fügen Sie eine bitcoin: URI mit einem Payjoin-Teil ein oder scannen Sie sie, um zu sehen, worauf sie verweist, bevor eine Wallet sie verwendet. Diese Seite liest nur den Text. Sie kontaktiert niemals das Verzeichnis oder den Empfänger.",
-  "Payjoin URI": "Payjoin URI",
   "testnet or signet": "testnet oder signet",
   "testnet, signet or regtest": "testnet, signet oder regtest",
   "regtest": "regtest",
@@ -3257,5 +3255,7 @@
   "Output {n} claims to be your change at a BIP-86 path, but it commits to a script tree this app cannot check. Someone else may be able to spend it. Do not broadcast.": "Ausgabe {n} gibt an, Ihr Wechselgeld auf einem BIP-86-Pfad zu sein, aber sie verpflichtet sich zu einem Skriptbaum, den diese App nicht überprüfen kann. Jemand anderes kann sie möglicherweise ausgeben. Nicht senden.",
   "Output {n} claims to be your change, but it pays a script this app cannot check. Someone else may be able to spend it. Do not broadcast.": "Ausgabe {n} gibt an, Ihr Wechselgeld zu sein, aber sie zahlt ein Skript, das diese App nicht überprüfen kann. Jemand anderes kann sie möglicherweise ausgeben. Nicht senden.",
   "Output {n} claims to be your change, but its declared witness/redeem script does not match it, so this app cannot tell whether it belongs to the loaded key. Someone else may be able to spend it. Do not broadcast.": "Ausgabe {n} gibt an, Ihr Wechselgeld zu sein, aber ihr deklariertes Witness/Redeem-Skript stimmt nicht damit überein, sodass diese App nicht feststellen kann, ob sie zum geladenen Schlüssel gehört. Jemand anderes kann sie möglicherweise ausgeben. Nicht senden.",
-  "Output {n} claims to be your change, but this PSBT has no witness/redeem script for it, so this app cannot tell whether it belongs to the loaded key. Someone else may be able to spend it. Do not broadcast.": "Ausgabe {n} gibt an, Ihr Wechselgeld zu sein, aber diese PSBT hat kein Witness/Redeem-Skript dafür, sodass diese App nicht feststellen kann, ob sie zum geladenen Schlüssel gehört. Jemand anderes kann sie möglicherweise ausgeben. Nicht senden."
+  "Output {n} claims to be your change, but this PSBT has no witness/redeem script for it, so this app cannot tell whether it belongs to the loaded key. Someone else may be able to spend it. Do not broadcast.": "Ausgabe {n} gibt an, Ihr Wechselgeld zu sein, aber diese PSBT hat kein Witness/Redeem-Skript dafür, sodass diese App nicht feststellen kann, ob sie zum geladenen Schlüssel gehört. Jemand anderes kann sie möglicherweise ausgeben. Nicht senden.",
+  "Payjoin request": "Payjoin-Anfrage",
+  "Payjoin proposal check": "Payjoin-Vorschlagsprüfung"
 }
