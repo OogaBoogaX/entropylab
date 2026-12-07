@@ -4136,18 +4136,28 @@ for (const [label, suffix] of [
   });
 }
 
-test("Round 37: a non-minimal pushed CHECKSIGADD threshold is sighash-unverified", () => {
-  const { index } = numsMixedPsbt();
+test("Round 37: a non-minimal pushed CHECKSIGADD threshold is checked", () => {
   const leaf = joinTestBytes(
     testCheckSigAddLeaf.slice(0, 68),
     Uint8Array.of(0x01, 0x02, 0x9c),
   );
-  const report = checkSilentPaymentPsbt(numsScriptPathPsbt(
+  const accepted = checkSilentPaymentPsbt(numsScriptPathPsbt(
     null,
     leaf,
     [testTaprootSignature(), testTaprootSignature()],
   ));
-  r37AssertSighashUnverified(report, index);
+  assert.equal(accepted.overall, "ok", JSON.stringify(accepted.problems));
+
+  const rejected = checkSilentPaymentPsbt(numsScriptPathPsbt(
+    null,
+    leaf,
+    [testTaprootSignature(0x02), testTaprootSignature()],
+  ));
+  assert.equal(rejected.overall, "fail", JSON.stringify(rejected.problems));
+  assert.ok(
+    rejected.problems.some((problem) => problem.code === "sighash-not-all"),
+    JSON.stringify(rejected.problems),
+  );
 });
 
 test("Round 37: OP_1 and OP_2 CHECKSIGADD thresholds keep today's results", () => {
@@ -4255,4 +4265,66 @@ test("Round 37: a finalized NUMS script-path input rejects a contradictory merkl
     )),
     JSON.stringify(report.problems),
   );
+});
+
+// Round 38: restore signature checks on non-minimal-threshold tapscripts.
+// MINIMALDATA is tapscript policy, not consensus, so a 0x01 push of 1..16
+// still names an unambiguous CHECKSIGADD threshold whose witness items are
+// signature positions. Round 37's threshold-0 rule is unchanged.
+test("Round 38: a non-minimal threshold enforces its signature count", () => {
+  const { index } = numsMixedPsbt();
+  const leaf = joinTestBytes(
+    testCheckSigAddLeaf.slice(0, 68),
+    Uint8Array.of(0x01, 0x02, 0x9c),
+  );
+  const report = checkSilentPaymentPsbt(numsScriptPathPsbt(
+    null,
+    leaf,
+    [new Uint8Array(), testTaprootSignature()],
+  ));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(
+    report.problems.some((problem) => (
+      problem.code === "sighash-not-all" && problem.input === index
+    )),
+    JSON.stringify(report.problems),
+  );
+});
+
+test("Round 38: a non-minimal threshold of one checks its single signature", () => {
+  const leaf = joinTestBytes(
+    testCheckSigAddLeaf.slice(0, 68),
+    Uint8Array.of(0x01, 0x01, 0x9c),
+  );
+  const accepted = checkSilentPaymentPsbt(numsScriptPathPsbt(
+    null,
+    leaf,
+    [new Uint8Array(), testTaprootSignature()],
+  ));
+  assert.equal(accepted.overall, "ok", JSON.stringify(accepted.problems));
+
+  const rejected = checkSilentPaymentPsbt(numsScriptPathPsbt(
+    null,
+    leaf,
+    [new Uint8Array(), testTaprootSignature(0x02)],
+  ));
+  assert.equal(rejected.overall, "fail", JSON.stringify(rejected.problems));
+  assert.ok(
+    rejected.problems.some((problem) => problem.code === "sighash-not-all"),
+    JSON.stringify(rejected.problems),
+  );
+});
+
+test("Round 38: a non-minimal threshold above its key count stays sighash-unverified", () => {
+  const { index } = numsMixedPsbt();
+  const leaf = joinTestBytes(
+    testCheckSigAddLeaf.slice(0, 68),
+    Uint8Array.of(0x01, 0x03, 0x9c),
+  );
+  const report = checkSilentPaymentPsbt(numsScriptPathPsbt(
+    null,
+    leaf,
+    [testTaprootSignature(), testTaprootSignature()],
+  ));
+  r37AssertSighashUnverified(report, index);
 });

@@ -932,12 +932,14 @@ const taprootSignatureTemplate = (script) => {
   if (offset >= script.length) return null;
   const opcode = script[offset++];
   let threshold;
-  // Zero has no signature to check; a one-byte push of 0..16 is not minimal.
+  // Zero has no signature to check. A one-byte push of 1..16 is not minimal
+  // (MINIMALDATA is tapscript policy, not consensus), but it still names an
+  // unambiguous threshold, so its signature positions must be checked.
   if (opcode === 0x00) return null;
   if (opcode >= 0x51 && opcode <= 0x60) threshold = opcode - 0x50;
   else if (opcode === 0x01 && offset < script.length) {
     threshold = script[offset++];
-    if (threshold <= 16 || (threshold & 0x80)) return null;
+    if (threshold === 0 || (threshold & 0x80)) return null;
   } else return null;
   if (threshold > count || offset !== script.length - 1 || script[offset] !== 0x9c) return null;
   return { count, threshold, keys };
