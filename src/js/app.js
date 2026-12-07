@@ -12896,7 +12896,7 @@ function hodlMsigBip138Reset() {
 // hodlPsbtLast and hodlNonceLast hold each inspector's last run (what was
 // parsed, and the network and transcript it was read with) so a language
 // switch can paint the same analysis again. A session change drops both.
-var hodlPsbtPriv = null, hodlPsbtHd = null, hodlPsbtSource = "", hodlPsbtSessionSpec = { key: "No session key. Inspect-only mode." }, hodlPsbtLast = null, hodlNonceLast = null, hodlPsbtErrorSpec = null;
+var hodlPsbtPriv = null, hodlPsbtHd = null, hodlPsbtKeyNetwork = null, hodlPsbtSource = "", hodlPsbtSessionSpec = { key: "No session key. Inspect-only mode." }, hodlPsbtLast = null, hodlNonceLast = null, hodlPsbtErrorSpec = null;
 var hodlPsbtNonceHistory = [], hodlPsbtCurrentNonceRecords = [], hodlPsbtNonceVerdict = "", hodlPsbtNonceVerdictKind = "", hodlPsbtNonceHistoryVerdict = "", hodlPsbtNonceInspected = false;
 function hodlPsbtSessionText() {
   return hodlTText(hodlPsbtSessionSpec.key, hodlPsbtSessionSpec.vars);
@@ -14095,6 +14095,7 @@ function hodlPsbtWipeMem() {
   } catch {
   }
   hodlPsbtHd = null;
+  hodlPsbtKeyNetwork = null;
   hodlPsbtSource = "";
   hodlPsbtSessionSpec = { key: "No session key. Inspect-only mode." };
   // A stored run was read with the old session's key; painting it again
@@ -14124,15 +14125,21 @@ function hodlLoadPsbtKey(text, passphrase) {
     // hodlPsbtPriv, so the session line went red over "No session key" and
     // every later Inspect threw (red-team sweep 0eed735, part07 #12).
     hodlPsbtAcceptKey(decoded.priv);
+    hodlPsbtKeyNetwork = decoded.network;
     hodlPsbtSessionSpec = hodlNote("Session key: {network} WIF. Kept in page memory only.", { network: decoded.network });
   } else if (/^[0-9a-fA-F]{64}$/.test(hex)) {
     hodlPsbtAcceptKey(hodlHex.decode(hex.toLowerCase()));
+    hodlPsbtKeyNetwork = null;
     hodlPsbtSessionSpec = hodlNote("Session key: 32-byte private key. Kept in page memory only.");
   } else {
     try {
       let parsed = hodlParseExtendedKey(value);
       if (parsed && parsed.isPrivate && parsed.node) {
         hodlPsbtHd = parsed.node;
+        // SLIP-132 names the network in the prefix: t, u and v (and the
+        // uppercase U and V) are its testnet private prefixes; any other
+        // prefix fails closed as mainnet.
+        hodlPsbtKeyNetwork = ["tprv", "uprv", "vprv", "Uprv", "Vprv"].includes(parsed.prefix) ? "testnet" : "mainnet";
         hodlPsbtSessionSpec = hodlNote("Session key: {prefix}. Kept in page memory only.", { prefix: parsed.prefix || "xprv" });
         hodlPsbtSource = "manual";
         return;
@@ -14155,6 +14162,7 @@ function hodlLoadPsbtKey(text, passphrase) {
     } finally {
       seed.fill(0);
     }
+    hodlPsbtKeyNetwork = null;
     hodlPsbtSessionSpec = hodlNote(passphrase ? "Session key: BIP39 seed + passphrase. Kept in page memory only." : "Session key: BIP39 seed. Kept in page memory only.");
   }
   hodlPsbtSource = "manual";
@@ -14166,6 +14174,11 @@ function hodlUseActiveKeyForPsbt(state = hodlKeys[hodlActiveKey]) {
   }
   let result = state.result;
   hodlPsbtWipeMem();
+  // Recorded before the branches: a branch that rejects mid-way can leave a
+  // session key assigned, and its network is the result's own. A result
+  // without a network is mainnet, failing closed, as the result loop below
+  // already treats it.
+  hodlPsbtKeyNetwork = result.network || "mainnet";
   if (result.kind === "hd" && hodlResultHasSeed(result)) hodlPsbtHd = hodlSeedSessionRoot(result, state.fields.pass || "");
   else if (result.kind === "hd" && hodlResultHasRoot(result)) hodlPsbtHd = hodlResultRootNode(result);
   else if (result.kind === "hd" && hodlResultHasImportedPrivate(result)) {
@@ -25646,14 +25659,24 @@ function hodlInitOnlineLock() {
   // station passphrase vaults use their own byte helpers here; every byte
   // copy is zeroed, and the key checks never decode a temporary string.
   const vaultPassphraseFields = new Set(["pass", "sp-pass", "psbt-pass", "nonce-pass", "bip47-pass"]);
+  // A vault-bound field shows a mask of U+2022 bullets while the vault holds
+  // the real value, so DOM text over an empty or missing vault is restored
+  // text only when it holds a character the mask never shows. Whitespace
+  // alone is not user text either.
+  const restoredVaultText = (field) => {
+    const text = valueOf(field);
+    return [...text].some((char) => char !== "\u2022") && text.trim() !== "";
+  };
   const passphraseHasValue = (field) => {
     try {
+      // DOM text over an empty vault is browser-restored text (bfcache or
+      // form restore, no input event); it must be cleared, not kept.
       if (field.id === "pass") {
         const boundToVault = typeof hodlPassphraseVaultField !== "undefined" && hodlPassphraseVaultField;
-        if (boundToVault && hodlPassphraseVaultActive()) return hodlPassphraseVault.length > 0;
+        if (boundToVault && hodlPassphraseVaultActive()) return hodlPassphraseVault.length > 0 || restoredVaultText(field);
       } else {
         const bound = typeof hodlStationPassphraseFields === "undefined" ? null : hodlStationPassphraseFields?.[field.id];
-        if (bound) return bound.vault.length > 0;
+        if (bound) return bound.vault.length > 0 || restoredVaultText(field);
       }
       return valueOf(field) !== "";
     } catch {
@@ -25684,10 +25707,16 @@ function hodlInitOnlineLock() {
     if (field?.id === "secure-key") {
       try {
         const vault = hodlSecureKeyEntry(false)?.vault;
-        if (!vault) return false;
-        if (typeof vault.length === "number") return vault.length > 0;
+        // DOM text over an existing but empty vault, or with no vault at
+        // all, is browser-restored text (bfcache, form restore or a
+        // password manager, no input event); it must be cleared, not kept
+        // because the vault holds nothing or is missing. Secure Entry's
+        // mask of U+2022 bullets is preview only, never key text, and an
+        // empty field with no vault is Secure Entry's normal empty case.
+        if (!vault) return restoredVaultText(field);
+        if (typeof vault.length === "number") return vault.length > 0 || restoredVaultText(field);
         const bytes = vault.bytes();
-        try { return bytes.length > 0; } finally { bytes.fill(0); }
+        try { return bytes.length > 0 || restoredVaultText(field); } finally { bytes.fill(0); }
       } catch { return true; }
     }
     return valueOf(field) !== "";
@@ -25734,6 +25763,7 @@ function hodlInitOnlineLock() {
   let noteSignature = null;
   let wipeNotice = false;
   let lastActive = false;
+  let lastScopeNetworks = null;
   let firstEvaluation = true;
   let applying = false;
   let redispatching = false;
@@ -25966,13 +25996,25 @@ function hodlInitOnlineLock() {
     try {
       return valueOf(byId("psbt-text")) !== ""
         || (typeof hodlPsbtLast !== "undefined" && !!hodlPsbtLast)
-        || (typeof hodlPsbtPriv !== "undefined" && !!hodlPsbtPriv);
+        || (typeof hodlPsbtPriv !== "undefined" && !!hodlPsbtPriv)
+        || (typeof hodlPsbtHd !== "undefined" && !!hodlPsbtHd);
+    } catch {
+      return true;
+    }
+  };
+  // An unsaved Vanity match holds the passphrase that derived a wallet, and
+  // the shared wipe clears the match table; count it here too. The table is
+  // an array in every page state, and a missing, null or empty one holds
+  // nothing; a read failure fails closed.
+  const hasVanitySecrets = () => {
+    try {
+      return typeof hodlVanityMatches !== "undefined" && Array.isArray(hodlVanityMatches) && hodlVanityMatches.length > 0;
     } catch {
       return true;
     }
   };
   const hasAnything = () => fields().some((field) => hasValue(field)) || hasDerivedResult()
-    || hasDraftSecrets(parkedVanityDraft()) || hasDerivedSpResult() || hasDerivedBip47Result() || hasBip85Parent() || hasDerivedBip85Result() || hasStoredJournalText() || hasPsbtState();
+    || hasDraftSecrets(parkedVanityDraft()) || hasDerivedSpResult() || hasDerivedBip47Result() || hasBip85Parent() || hasDerivedBip85Result() || hasStoredJournalText() || hasPsbtState() || hasVanitySecrets();
   const mainnetRelevance = () => {
     const network = typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet";
     if (network === "mainnet") return true;
@@ -26106,12 +26148,25 @@ function hodlInitOnlineLock() {
         if (!["testnet", "signet", "regtest"].includes(stateNetwork)) return true;
       }
     }
-    // The PSBT Inspector can retain its private key after #psbt-key is
-    // cleared. Its own network decides; missing or unknown metadata is
-    // mainnet, failing closed.
+    // The PSBT Inspector can retain its session key after #psbt-key is
+    // cleared. The network recorded where the key was loaded decides: the
+    // WIF's decoded network, the extended prefix's network, or the active
+    // key's result network. A loader that cannot know it (hex key, seed
+    // phrase) uses the Inspector's own current network; a missing or unknown
+    // network is mainnet, failing closed. hodlPsbtPriv is raw bytes, so a
+    // session key that is not a byte view is a shape no loader of ours
+    // produced: mainnet unless it names a test network.
     try {
-      if (typeof hodlPsbtPriv !== "undefined" && hodlPsbtPriv
-        && !["testnet", "signet", "regtest"].includes(hodlPsbtPriv.network)) return true;
+      if ((typeof hodlPsbtPriv !== "undefined" && hodlPsbtPriv)
+        || (typeof hodlPsbtHd !== "undefined" && hodlPsbtHd)) {
+        let sessionKeyNetwork = typeof hodlPsbtKeyNetwork !== "undefined" ? hodlPsbtKeyNetwork : null;
+        if (sessionKeyNetwork == null && typeof hodlPsbtPriv !== "undefined" && hodlPsbtPriv
+          && !ArrayBuffer.isView(hodlPsbtPriv)) {
+          sessionKeyNetwork = typeof hodlPsbtPriv.network === "string" ? hodlPsbtPriv.network : "mainnet";
+        }
+        if (sessionKeyNetwork == null) sessionKeyNetwork = network;
+        if (!["testnet", "signet", "regtest"].includes(sessionKeyNetwork)) return true;
+      }
     } catch {
       return true;
     }
@@ -26141,6 +26196,19 @@ function hodlInitOnlineLock() {
     }
     return false;
   };
+  // The page-wide relevance flag cannot see a station switching from a test
+  // network to mainnet while another, already-mainnet scope keeps the flag
+  // true. The network each scope's picker selects is tracked separately, so
+  // a scope turning mainnet wipes whatever the page holds, whatever the
+  // page-wide state says.
+  const scopeNetworks = () => [
+    typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet",
+    (() => { try { return hodlSelectedKeyNetwork() || "mainnet"; } catch { return "mainnet"; } })(),
+    byId("sp-network")?.value || "mainnet",
+    byId("bip47-network")?.value || "mainnet",
+  ];
+  const newlyMainnetScope = (current, previous) => previous != null
+    && current.some((network, index) => network === "mainnet" && previous[index] !== "mainnet");
   const ensureNote = () => {
     let note = byId("online-lock-note");
     if (!note) {
@@ -26169,7 +26237,15 @@ function hodlInitOnlineLock() {
       : (typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet");
     const optedIn = isOn && state.getOptIn();
     const kind = !isOn ? "offline" : network === "mainnet" ? (optedIn ? "opt-in" : "locked") : "test";
-    const signature = `${kind}:${optedIn}:${wipeNotice}`;
+    // A locale switch must rebuild the note's lines: the signature carries
+    // the locale code, which changes with the catalog in force. A translated
+    // probe string would not: a catalog can leave that one string
+    // untranslated while translating the note's lines. The page always
+    // loads the i18n module; sliced-test contexts run without it, and the
+    // marker is only a rebuild trigger, so a missing helper leaves it
+    // constant rather than throwing inside every reevaluate.
+    const locale = typeof hodlGetLocale === "function" ? hodlGetLocale() : "";
+    const signature = `${kind}:${optedIn}:${wipeNotice}:${locale}`;
     note.hidden = !isOn;
     note.dataset.state = kind;
     note.dataset.network = network;
@@ -26221,11 +26297,17 @@ function hodlInitOnlineLock() {
       const active = isOn && !state.getOptIn() && mainnetRelevance();
       if (wipe) {
         const entering = active && !lastActive;
+        // A network scope that newly turns mainnet wipes too, whatever the
+        // page-wide flag says: an already-mainnet scope must not mask a
+        // station holding retained secrets switching from a test network.
+        const scopes = scopeNetworks();
+        const scopeEntering = !firstEvaluation && isOn && !state.getOptIn()
+          && newlyMainnetScope(scopes, lastScopeNetworks) && hasAnything();
         // Boot wipes only when a field whose own decision is "lock" holds
         // text. Later entries always wipe because hasAnything() cannot see
-        // vaults, pasted PSBTs or Vanity matches.
+        // every retained store, orphaned vaults included.
         const bootWipe = firstEvaluation && entering && fields().some((field) => hasValue(field) && decision(field) === "lock");
-        if (bootWipe || (!firstEvaluation && entering)) {
+        if (bootWipe || (!firstEvaluation && (entering || scopeEntering))) {
           const hadAnything = hasAnything();
           if (typeof hodlClearSecretFields === "function") {
             // This is the page-leave wipe itself, not a synthetic pagehide: the
@@ -26245,7 +26327,10 @@ function hodlInitOnlineLock() {
       firstEvaluation = false;
       if (!isOn) wipeNotice = false;
       applyFields();
-      if (wipe) lastActive = isOn && !state.getOptIn() && mainnetRelevance();
+      if (wipe) {
+        lastActive = isOn && !state.getOptIn() && mainnetRelevance();
+        lastScopeNetworks = scopeNetworks();
+      }
       placeNote();
       renderNote();
     } finally {
@@ -26273,10 +26358,6 @@ function hodlInitOnlineLock() {
     });
     allowButton = modal.overlay.querySelector("#online-lock-allow");
     cancelButton = modal.overlay.querySelector("#online-lock-cancel");
-    modal.overlay.querySelector("#online-lock-title").textContent = hodlTText("Allow while online");
-    modal.overlay.querySelector("#online-lock-message").textContent = hodlTText("While this computer is online, browser extensions, spellcheck and translation services, clipboard sync and screen-watching malware can read whatever you type or see here and send it elsewhere. Anyone who gets a seed or private key can take the funds, and that cannot be undone. This stays on until you turn it off, reload or end the session. Signing stays offline-only.");
-    allowButton.textContent = hodlTText("Allow while online");
-    cancelButton.textContent = hodlTText("Cancel");
     cancelButton.addEventListener("click", () => {
       modal.hide();
       renderNote();
@@ -26290,6 +26371,12 @@ function hodlInitOnlineLock() {
   };
   function openOptIn(opener) {
     ensureModal();
+    // The dialog's text is refilled on every opening: a locale switch after
+    // creation would otherwise leave it in the old language.
+    modal.overlay.querySelector("#online-lock-title").textContent = hodlTText("Allow while online");
+    modal.overlay.querySelector("#online-lock-message").textContent = hodlTText("While this computer is online, browser extensions, spellcheck and translation services, clipboard sync and screen-watching malware can read whatever you type or see here and send it elsewhere. Anyone who gets a seed or private key can take the funds, and that cannot be undone. This stays on until you turn it off, reload or end the session. Signing stays offline-only.");
+    allowButton.textContent = hodlTText("Allow while online");
+    cancelButton.textContent = hodlTText("Cancel");
     // Cancel is the safe default and receives focus on every opening.
     modal.show(cancelButton, opener);
   }

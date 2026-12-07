@@ -6,11 +6,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createOnlineLockState, isMainnetPrivateKeyBytes, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
-import { base58checkDecode } from "../src/js/base58.js";
-import { createBase58check } from "@scure/base";
-import { sha256 } from "@noble/hashes/sha2.js";
+import { base58checkDecode, base58checkEncode } from "../src/js/base58.js";
+import vm from "node:vm";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hex as codersHex } from "../src/js/coders.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -24,8 +24,9 @@ const ONLINE_LOCK_XPRV = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3j
 const ONLINE_LOCK_TPRV = "tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK";
 const ONLINE_LOCK_XPUB = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
 
-// Independent Base58Check primitives and the BIP-32/SLIP-132 payload rules.
-const ONLINE_LOCK_BASE58CHECK = createBase58check(sha256);
+// The BIP-32/SLIP-132 payload rules, checked over the repo's Base58Check
+// module: the network-check CI job installs no npm packages, so this file
+// may import only node: built-ins and repo files under src/js.
 const onlineLockMainnetPayload = (payload) => {
   if (payload.length === 33) return payload[0] === 0x80;
   if (payload.length === 34) return payload[0] === 0x80 && payload[33] === 0x01;
@@ -36,7 +37,7 @@ const onlineLockMainnetPayload = (payload) => {
 const onlineLockChecksumText = (text) => {
   let payload = null;
   try {
-    payload = Uint8Array.from(ONLINE_LOCK_BASE58CHECK.decode(text));
+    payload = base58checkDecode(text);
     return onlineLockMainnetPayload(payload);
   } catch {
     return false;
@@ -177,13 +178,13 @@ test("online-lock recognises mainnet private-key shapes in vault bytes", () => {
 });
 
 test("online-lock requires Base58Check and a mainnet private version when validation is supplied", () => {
-  // Choose each corruption with the independent decoder, preserving the WIF
-  // or extended-private-key shape while guaranteeing a bad checksum.
+  // Choose each corruption with the repo's Base58Check decoder, preserving
+  // the WIF or extended-private-key shape while guaranteeing a bad checksum.
   const badChecksum = (text) => {
     for (const last of ["m", "n", "o", "p", "q", "r", "s", "t"]) {
       const candidate = `${text.slice(0, -1)}${last}`;
       try {
-        ONLINE_LOCK_BASE58CHECK.decode(candidate);
+        base58checkDecode(candidate);
       } catch {
         return candidate;
       }
@@ -194,23 +195,24 @@ test("online-lock requires Base58Check and a mainnet private version when valida
   const badXprv = badChecksum(ONLINE_LOCK_XPRV);
   const encode = (text) => new TextEncoder().encode(text);
   for (const text of [badWif, badXprv]) {
-    assert.throws(() => ONLINE_LOCK_BASE58CHECK.decode(text));
+    assert.throws(() => base58checkDecode(text));
     assert.equal(isMainnetPrivateKeyText(text), true, "the no-callback form remains shape-only");
     assert.equal(isMainnetPrivateKeyText(text, onlineLockChecksumText), false);
     assert.equal(isMainnetPrivateKeyBytes(encode(text), onlineLockChecksumBytes), false);
   }
 
   // Re-version BIP-32 test vector 1 with the SLIP-132 private versions using
-  // the independent encoder. Only the version changes: depth and every other
-  // payload byte remain as published, with no search for a preferred prefix.
+  // the repo's Base58Check encoder. Only the version changes: depth and every
+  // other payload byte remain as published, with no search for a preferred
+  // prefix.
   const reversion = (version) => {
-    const payload = Uint8Array.from(ONLINE_LOCK_BASE58CHECK.decode(ONLINE_LOCK_XPRV));
+    const payload = base58checkDecode(ONLINE_LOCK_XPRV);
     try {
       assert.equal(payload.length, 78, "the BIP-32 fixture is an extended-key payload");
       const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
       view.setUint32(0, version, false);
       assert.equal(view.getUint32(0, false), version, "the re-versioned fixture has the wrong payload version");
-      return ONLINE_LOCK_BASE58CHECK.encode(payload);
+      return base58checkEncode(payload);
     } finally {
       payload.fill(0);
     }
@@ -222,11 +224,11 @@ test("online-lock requires Base58Check and a mainnet private version when valida
     0x02aa7a99, // Zprv
   ].map(reversion);
   // SLIP-132's 0x0295b43f is Ypub, a public version, not Yprv.
-  const ypubPayload = Uint8Array.from(ONLINE_LOCK_BASE58CHECK.decode(ONLINE_LOCK_XPRV));
+  const ypubPayload = base58checkDecode(ONLINE_LOCK_XPRV);
   let ypub;
   try {
     new DataView(ypubPayload.buffer, ypubPayload.byteOffset, ypubPayload.byteLength).setUint32(0, 0x0295b43f, false);
-    ypub = ONLINE_LOCK_BASE58CHECK.encode(ypubPayload);
+    ypub = base58checkEncode(ypubPayload);
   } finally {
     ypubPayload.fill(0);
   }
@@ -244,7 +246,7 @@ test("online-lock requires Base58Check and a mainnet private version when valida
   const random111 = badChecksum(`1${randomBase58(110)}`);
   assert.match(random111, /^[1-9A-HJ-NP-Za-km-z]{111}$/);
   assert.doesNotMatch(random111, /^[xyzYZ]prv/);
-  assert.throws(() => ONLINE_LOCK_BASE58CHECK.decode(random111));
+  assert.throws(() => base58checkDecode(random111));
   assert.equal(isMainnetPrivateKeyText(random111), false, "the no-hook form remains prefix-only");
   assert.equal(isMainnetPrivateKeyBytes(encode(random111)), false, "the no-hook byte form remains prefix-only");
   assert.equal(isMainnetPrivateKeyText(random111, onlineLockChecksumText), false);
@@ -303,11 +305,10 @@ test("online-lock requires Base58Check and a mainnet private version when valida
 
 test("base58.js uses the online lock's exact bad-checksum message", () => {
   const badWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, -1)}m`;
-  assert.throws(() => ONLINE_LOCK_BASE58CHECK.decode(badWif), "the WIF fixture must have a bad checksum");
   assert.throws(() => base58checkDecode(badWif), (error) => {
     assert.equal(error?.message, "Invalid Base58Check string.");
     return true;
-  });
+  }, "the WIF fixture must have a bad checksum");
 });
 
 test("app.js binds every online-lock alias it uses", () => {
@@ -520,4 +521,484 @@ const shell = read("src/shell.html");
 test("CSP keeps connect-src locked down to 'none'", () => {
   const csp = read("src/index.html").match(/connect-src[^;"]*/)?.[0] ?? "";
   assert.equal(csp.trim(), "connect-src 'none'");
+});
+
+// #1411: the PSBT Inspector's session-key network. hodlPsbtPriv is raw
+// bytes, so the reconnect relevance check cannot read a network off the key
+// itself; the loader records the network beside the key, and the check
+// consults it for both a WIF and an extended/seed session key. These tests
+// run the real loader (hodlLoadPsbtKey) and the real lock
+// (hodlInitOnlineLock) on one stub page: going online with mainnet
+// relevance wipes the session through hodlClearSecretFields, and a testnet
+// session key on a testnet Inspector must not. Collaborators that are not
+// under test are spec-faithful stand-ins: WIF decoding follows the Bitcoin
+// wiki's "Wallet import format" (0x80 mainnet, 0xef testnet) over the
+// repo's pinned Base58Check, and the private-key assertion checks the
+// 32-byte shape the loader hands it.
+const appSource = read("src/js/app.js");
+function appSlice(name) {
+  const start = appSource.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, name);
+  let depth = 0, end = -1;
+  for (let index = appSource.indexOf("{", start); index < appSource.length; index++) {
+    if (appSource[index] === "{") depth++;
+    else if (appSource[index] === "}") {
+      depth--;
+      if (depth === 0) { end = index + 1; break; }
+    }
+  }
+  assert.ok(end > start, name);
+  return appSource.slice(start, end);
+}
+function inspectorLockHarness({ network = "testnet" } = {}) {
+  const wipes = [];
+  const element = () => ({
+    dataset: {}, hidden: false, textContent: "", children: [], isConnected: true, attributes: {},
+    setAttribute(name, value) { this.attributes[name] = value; },
+    replaceChildren() { this.children = []; },
+    append(...nodes) { this.children.push(...nodes); },
+    appendChild(node) { this.children.push(node); },
+    querySelector: () => null,
+    dispatchEvent() { return true; },
+    addEventListener() {},
+  });
+  const windowListeners = new Map();
+  const navigator = { onLine: false };
+  const context = vm.createContext({
+    __ENTROPYLAB_PREVIEW__: true,
+    document: {
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      createElement: () => element(),
+      addEventListener: () => {},
+      body: element(),
+    },
+    window: { addEventListener: (type, listener) => windowListeners.set(type, listener) },
+    navigator,
+    setTimeout: () => 0,
+    TextEncoder, TextDecoder,
+    hodlOnlineLockCreateState: createOnlineLockState,
+    hodlOnlineLockIsOnline: isOnline,
+    hodlOnlineLockDecision: lockDecision,
+    hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+    hodlOnlineLockIsMainnetKeyBytes: isMainnetPrivateKeyBytes,
+    base58checkDecode,
+    base58checkDecodeBytes: (bytes) => base58checkDecode(new TextDecoder().decode(bytes)),
+    hodlExtendedKeyVersions: { mainnet: { x: { prv: 0x0488ade4 }, y: { prv: 0x049d7878 }, z: { prv: 0x04b2430c } } },
+    hodlMultisigKeyVersions: [],
+    hodlTText: (text) => text,
+    hodlGetLocale: () => "en",
+    hodlNetworkChoice: network,
+    hodlKeys: [], hodlKeyManagerPending: [], hodlKeyManagerIgnored: [],
+    hodlCommittedResults: new Set(), hodlWalletResult: null,
+    hodlPsbtPriv: null, hodlPsbtHd: null, hodlPsbtKeyNetwork: null, hodlPsbtLast: null,
+    hodlPsbtSource: "", hodlPsbtSessionSpec: null, hodlNonceLast: null,
+    hodlClearSecretFields: () => wipes.push("session-wiped"),
+    hodlPsbtResetNonceInspection: () => {},
+    hodlNote: (key, vars) => (vars == null ? { key } : { key, vars }),
+    hodlError: (key) => new Error(String(key)),
+    hodlAssertPrivateKey: (priv) => {
+      if (!ArrayBuffer.isView(priv) || priv.length !== 32) throw new Error("Invalid private key.");
+    },
+    hodlHex: codersHex,
+    hodlDecodeWif: (text) => {
+      const payload = base58checkDecode(text);
+      try {
+        return {
+          priv: Uint8Array.from(payload.slice(1, 33)),
+          network: payload[0] === 0xef ? "testnet" : "mainnet",
+          compressed: payload.length === 34,
+        };
+      } finally {
+        payload.fill(0);
+      }
+    },
+  });
+  vm.runInContext([
+    appSlice("hodlPsbtWipeMem"),
+    appSlice("hodlPsbtAcceptKey"),
+    appSlice("hodlLoadPsbtKey"),
+    appSlice("hodlInitOnlineLock"),
+    "hodlInitOnlineLock();",
+  ].join("\n"), context);
+  return {
+    context, wipes,
+    goOnline: () => {
+      navigator.onLine = true;
+      windowListeners.get("online")();
+    },
+  };
+}
+
+test("a testnet WIF session key on a testnet Inspector is not mainnet-relevant online", () => {
+  const harness = inspectorLockHarness({ network: "testnet" });
+  harness.context.hodlLoadPsbtKey(ONLINE_LOCK_TESTNET_WIF);
+  // Production shape: the session key is raw bytes in page memory, with the
+  // WIF's own network recorded beside it.
+  assert.ok(ArrayBuffer.isView(harness.context.hodlPsbtPriv) && harness.context.hodlPsbtPriv.length === 32, "the session key is not raw bytes");
+  assert.ok(harness.context.hodlPsbtPriv.some((byte) => byte !== 0), "the session key bytes are empty");
+  assert.equal(harness.context.hodlPsbtKeyNetwork, "testnet", "the loader did not record the WIF's network");
+  harness.goOnline();
+  assert.equal(harness.wipes.length, 0, "a testnet session key was wiped as mainnet on reconnect");
+});
+
+test("a mainnet WIF session key stays mainnet-relevant on a testnet Inspector", () => {
+  const harness = inspectorLockHarness({ network: "testnet" });
+  harness.context.hodlLoadPsbtKey(ONLINE_LOCK_MAINNET_COMPRESSED);
+  assert.equal(harness.context.hodlPsbtKeyNetwork, "mainnet", "the loader did not record the WIF's network");
+  harness.goOnline();
+  assert.equal(harness.wipes.length, 1, "a mainnet session key was not wiped on reconnect");
+});
+
+test("a hex session key follows the Inspector's own current network", () => {
+  const testnet = inspectorLockHarness({ network: "testnet" });
+  testnet.context.hodlLoadPsbtKey("01".repeat(32));
+  assert.ok(ArrayBuffer.isView(testnet.context.hodlPsbtPriv) && testnet.context.hodlPsbtPriv.length === 32, "the session key is not raw bytes");
+  assert.equal(testnet.context.hodlPsbtKeyNetwork, null, "a hex key must not claim a network of its own");
+  testnet.goOnline();
+  assert.equal(testnet.wipes.length, 0, "a hex session key was wiped as mainnet on a testnet Inspector");
+
+  const mainnet = inspectorLockHarness({ network: "mainnet" });
+  mainnet.context.hodlLoadPsbtKey("01".repeat(32));
+  mainnet.goOnline();
+  assert.equal(mainnet.wipes.length, 1, "a hex session key on a mainnet Inspector was not wiped on reconnect");
+});
+
+test("an extended session key's prefix names its network", () => {
+  const node = { wipePrivateData() {} };
+  // SLIP-132 names the network in the prefix: tprv is a testnet private
+  // prefix and xprv a mainnet one; a prefix it does not name fails closed
+  // as mainnet.
+  for (const [key, expectedNetwork, expectedWipes] of [
+    [ONLINE_LOCK_TPRV, "testnet", 0],
+    [ONLINE_LOCK_XPRV, "mainnet", 1],
+    [ONLINE_LOCK_TPRV.replace(/^tprv/, "qprv"), "mainnet", 1],
+  ]) {
+    const harness = inspectorLockHarness({ network: "testnet" });
+    harness.context.hodlParseExtendedKey = (text) => ({ isPrivate: true, node, prefix: text.trim().slice(0, 4) });
+    harness.context.hodlLoadPsbtKey(key);
+    assert.equal(harness.context.hodlPsbtHd, node, `${key.slice(0, 4)}: the extended key did not become the session key`);
+    assert.equal(harness.context.hodlPsbtKeyNetwork, expectedNetwork, `${key.slice(0, 4)}: the loader recorded the wrong network`);
+    harness.goOnline();
+    assert.equal(harness.wipes.length, expectedWipes, `${key.slice(0, 4)}: wrong reconnect wipe outcome`);
+  }
+});
+
+test("an inactive draft's Secure Entry vault decides relevance over its saved network", () => {
+  // The draft is inactive (its tab is not rendered), its saved network is
+  // testnet and it has no secret fields: only the mainnet WIF in its Secure
+  // Entry vault can make the reconnect relevant.
+  const harness = inspectorLockHarness({ network: "testnet" });
+  const draft = { id: 1, fields: { network: "testnet" } };
+  harness.context.hodlKeys = [draft];
+  harness.context.hodlSecureSession = "secure-session";
+  harness.context.hodlSecureKeyOf = (state) => state === draft ? "draft-vault" : null;
+  harness.context.sessionGet = (session, keyId, kind) => session === "secure-session" && keyId === "draft-vault" && kind === "key"
+    ? { vault: { bytes: () => new TextEncoder().encode(ONLINE_LOCK_MAINNET_COMPRESSED) } }
+    : null;
+  harness.goOnline();
+  assert.equal(harness.wipes.length, 1, "a mainnet WIF in a testnet draft's vault did not wipe on reconnect");
+});
+
+// The rewrite must reach the same decision the old bytes-only check did for
+// every shape that check could actually distinguish. Production loaders
+// store raw bytes, so these shapes never occur in the page; the pin keeps
+// the fail-closed rule (a session key that is not loader-produced bytes is
+// mainnet unless it names a test network) from regressing.
+test("a session key that is not the bytes a loader produced fails closed as mainnet", () => {
+  for (const fixture of [{ key: ONLINE_LOCK_XPRV }, { key: ONLINE_LOCK_XPRV, network: "mainnet" }, ONLINE_LOCK_XPRV]) {
+    const harness = inspectorLockHarness({ network: "testnet" });
+    harness.context.hodlPsbtPriv = fixture;
+    harness.goOnline();
+    assert.equal(harness.wipes.length, 1, "a foreign-shaped session key was not mainnet-relevant");
+  }
+  const named = inspectorLockHarness({ network: "testnet" });
+  named.context.hodlPsbtPriv = { key: ONLINE_LOCK_XPRV, network: "testnet" };
+  named.goOnline();
+  assert.equal(named.wipes.length, 0, "a foreign shape naming a test network lost the old check's exemption");
+});
+
+// #1411 round 47: the online lock's own page. inspectorLockHarness above
+// proves when the reconnect wipe fires; these tests prove what the lock does
+// to a scope the page-wide flag cannot see, to fields a vault owns, what a
+// wipe of an HD-only session tells the user, and that the note and the
+// opt-in dialog follow the locale. One harness serves them: a stub document
+// whose runtime-created elements (the note) are findable by id again,
+// captured window/document listeners, a mutable locale behind hodlTText,
+// and the same spec-faithful collaborators as the Inspector harness.
+function onlineLockPageHarness({ network = "mainnet", onLine = false, fields = [], keyNetwork = "mainnet", globals = {} } = {}) {
+  const wipes = [];
+  const elements = new Map();
+  for (const field of fields) elements.set(field.id, field);
+  const element = () => ({
+    dataset: {}, hidden: false, textContent: "", children: [], isConnected: true, attributes: {}, value: "",
+    setAttribute(name, value) { this.attributes[name] = value; },
+    removeAttribute(name) { delete this.attributes[name]; },
+    getAttribute(name) { return this.attributes[name] ?? null; },
+    replaceChildren() { this.children = []; },
+    append(...nodes) { this.children.push(...nodes); },
+    appendChild(node) { this.children.push(node); },
+    after() {},
+    querySelector: () => null,
+    dispatchEvent() { return true; },
+    addEventListener() {},
+  });
+  const windowListeners = new Map();
+  const documentListeners = new Map();
+  const navigator = { onLine };
+  const locale = { current: "en" };
+  const modalParts = {
+    "#online-lock-title": { textContent: "", addEventListener() {} },
+    "#online-lock-message": { textContent: "", addEventListener() {} },
+    "#online-lock-allow": { textContent: "", addEventListener() {} },
+    "#online-lock-cancel": { textContent: "", addEventListener() {} },
+  };
+  const context = vm.createContext({
+    __ENTROPYLAB_PREVIEW__: true,
+    document: {
+      getElementById: (id) => elements.get(id) ?? null,
+      querySelectorAll: () => fields,
+      createElement: () => element(),
+      addEventListener: (type, listener) => documentListeners.set(type, listener),
+      body: { append(node) { if (node?.id) elements.set(node.id, node); } },
+    },
+    window: { addEventListener: (type, listener) => windowListeners.set(type, listener) },
+    navigator,
+    setTimeout: () => 0,
+    Event: class { constructor(type) { this.type = type; } },
+    TextEncoder, TextDecoder,
+    hodlOnlineLockCreateState: createOnlineLockState,
+    hodlOnlineLockIsOnline: isOnline,
+    hodlOnlineLockDecision: lockDecision,
+    hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+    hodlOnlineLockIsMainnetKeyBytes: isMainnetPrivateKeyBytes,
+    hodlOnlineLockCreateModal: () => ({ overlay: { querySelector: (selector) => modalParts[selector] ?? null }, hide() {}, show() {} }),
+    base58checkDecode,
+    base58checkDecodeBytes: (bytes) => base58checkDecode(new TextDecoder().decode(bytes)),
+    hodlExtendedKeyVersions: { mainnet: { x: { prv: 0x0488ade4 }, y: { prv: 0x049d7878 }, z: { prv: 0x04b2430c } } },
+    hodlMultisigKeyVersions: [],
+    hodlTText: (text) => (locale.current === "fr" ? `fr:${text}` : text),
+    hodlGetLocale: () => locale.current,
+    hodlNetworkChoice: network,
+    hodlSelectedKeyNetwork: () => keyNetwork,
+    hodlJournalSuppressSettingAudit: false,
+    hodlKeys: [], hodlKeyManagerPending: [], hodlKeyManagerIgnored: [],
+    hodlCommittedResults: new Set(), hodlWalletResult: null,
+    hodlPsbtPriv: null, hodlPsbtHd: null, hodlPsbtKeyNetwork: null, hodlPsbtLast: null,
+    hodlClearSecretFields: () => wipes.push("session-wiped"),
+    ...globals,
+  });
+  vm.runInContext(`${appSlice("hodlInitOnlineLock")}\nhodlInitOnlineLock();`, context);
+  return {
+    context, wipes, locale, modalParts,
+    note: () => elements.get("online-lock-note"),
+    goOnline: () => {
+      navigator.onLine = true;
+      windowListeners.get("online")();
+    },
+    // A reevaluation without a wipe, as the window's load event produces.
+    reevaluate: () => windowListeners.get("load")(),
+    reevaluateWipe: () => documentListeners.get("hodl:network-default")(),
+    switchHeaderNetwork: (value) => {
+      context.hodlNetworkChoice = value;
+      documentListeners.get("change")({ target: { id: "network" } });
+    },
+    openOptIn: () => documentListeners.get("change")({ target: { id: "online-lock-opt-in", checked: true } }),
+  };
+}
+const onlineLockField = (id, value = "") => ({
+  id, tagName: "INPUT", type: "text", value, readOnly: false, dataset: {}, attributes: {},
+  dispatchEvent() { return true; },
+  getAttribute(name) { return this.attributes[name] ?? null; },
+  setAttribute(name, value) { this.attributes[name] = value; },
+  removeAttribute(name) { delete this.attributes[name]; },
+});
+
+test("a retained session key wipes when its scope turns mainnet, even with an empty mainnet scope elsewhere", () => {
+  // Header testnet, Key Station coin type mainnet with empty fields: the
+  // page is mainnet-relevant, but the boot wipe refuses empty fields, so
+  // nothing is wiped and the page-wide lastActive flag is already true.
+  const harness = onlineLockPageHarness({ network: "testnet", onLine: true, keyNetwork: "mainnet", fields: [onlineLockField("seed")] });
+  assert.equal(harness.wipes.length, 0, "the empty mainnet Key Station wiped at boot");
+  // A hex session key loaded on the testnet Inspector: raw bytes in page
+  // memory, the Inspector's scope still testnet.
+  harness.context.hodlPsbtPriv = new TextEncoder().encode("01".repeat(32));
+  harness.context.hodlPsbtKeyNetwork = "testnet";
+  harness.reevaluateWipe();
+  assert.equal(harness.wipes.length, 0, "a session key was wiped while its scope stayed testnet");
+  // The header switches to mainnet; the Inspector's scope follows it.
+  harness.switchHeaderNetwork("mainnet");
+  assert.equal(harness.wipes.length, 1, "the retained session key was not wiped when its scope turned mainnet");
+  // The transition is consumed: later reevaluations do not wipe again.
+  harness.reevaluateWipe();
+  assert.equal(harness.wipes.length, 1, "an unchanged network configuration wiped again");
+});
+
+test("a retained session key is not wiped while its scope stays on a test network", () => {
+  const harness = onlineLockPageHarness({ network: "testnet", onLine: true, keyNetwork: "mainnet", fields: [onlineLockField("seed")] });
+  harness.context.hodlPsbtPriv = new TextEncoder().encode("01".repeat(32));
+  harness.context.hodlPsbtKeyNetwork = "testnet";
+  harness.reevaluateWipe();
+  harness.switchHeaderNetwork("signet");
+  assert.equal(harness.wipes.length, 0, "a testnet-to-testnet header switch wiped the retained session key");
+});
+
+test("a locked vault field keeps no browser-restored text over an empty vault", () => {
+  // bfcache or form restore can put text back into field.value without an
+  // input event, so the vault never sees it. The locked field must be
+  // cleared, not kept because the vault holds nothing.
+  const psbtPass = onlineLockField("psbt-pass", "restored psbt passphrase");
+  const pass = onlineLockField("pass", "restored key passphrase");
+  const secureKey = onlineLockField("secure-key", "restored secure entry mask");
+  const harness = onlineLockPageHarness({
+    network: "mainnet",
+    onLine: true,
+    keyNetwork: "mainnet",
+    fields: [psbtPass, pass, secureKey],
+    globals: {
+      hodlStationPassphraseFields: {
+        "psbt-pass": { vault: { length: 0, clear() {} }, api: { clear() {} } },
+      },
+      hodlPassphraseVaultField: { clear() {} },
+      hodlPassphraseVaultActive: () => true,
+      hodlPassphraseVault: { length: 0, clear() {} },
+      hodlSecureKeyEntry: () => ({ vault: { length: 0, clear() {}, bytes: () => new Uint8Array(0) } }),
+    },
+  });
+  assert.ok(harness.wipes.length >= 1, "the restored text over empty vaults did not reach the shared wipe");
+  assert.equal(psbtPass.value, "", "the locked #psbt-pass kept browser-restored text over an empty vault");
+  assert.equal(pass.value, "", "the locked #pass kept browser-restored text over an empty vault");
+  assert.equal(secureKey.value, "", "the locked #secure-key kept browser-restored text over an empty vault");
+});
+
+test("the online-lock note rebuilds in the new locale after a language switch", () => {
+  const harness = onlineLockPageHarness({ network: "mainnet", onLine: true, fields: [] });
+  const note = harness.note();
+  assert.ok(note, "the note was not created");
+  const lockedLine = "Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe.";
+  assert.ok(note.children.some((child) => child.textContent === lockedLine), "the note did not render its locked line");
+  harness.locale.current = "fr";
+  harness.reevaluate();
+  assert.ok(note.children.some((child) => child.textContent === `fr:${lockedLine}`), "the note kept the old language after a locale switch");
+});
+
+test("the note rebuilds on a locale code change even when no string is translated", () => {
+  // Round 51 of #1411: the signature's locale marker is the locale code
+  // from hodlGetLocale, not a translated string. A catalog can leave the
+  // old probe string untranslated while translating the note's lines, so
+  // only the code reliably changes with the catalog. hodlTText here returns
+  // the same text in every locale: only the code change can rebuild the
+  // note, and a stale signature would leave the old language on screen.
+  const harness = onlineLockPageHarness({
+    network: "mainnet",
+    onLine: true,
+    fields: [],
+    globals: { hodlTText: (text) => text },
+  });
+  const note = harness.note();
+  assert.ok(note, "the note was not created");
+  const lockedLine = "Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe.";
+  assert.ok(note.children.some((child) => child.textContent === lockedLine), "the note did not render its locked line");
+  const firstChild = note.children[0];
+  harness.locale.current = "fr";
+  harness.reevaluate();
+  assert.ok(note.children.some((child) => child.textContent === lockedLine), "the note lost its locked line after a locale switch");
+  assert.notEqual(note.children[0], firstChild, "the note was not rebuilt after the locale code changed");
+});
+
+test("the opt-in dialog refills its text in the new locale on every opening", () => {
+  const harness = onlineLockPageHarness({ network: "mainnet", onLine: true, fields: [] });
+  harness.openOptIn();
+  assert.equal(harness.modalParts["#online-lock-title"].textContent, "Allow while online");
+  harness.locale.current = "fr";
+  harness.openOptIn();
+  assert.equal(harness.modalParts["#online-lock-title"].textContent, "fr:Allow while online", "the dialog title kept the old language");
+  assert.equal(harness.modalParts["#online-lock-allow"].textContent, "fr:Allow while online", "the Allow button kept the old language");
+  assert.equal(harness.modalParts["#online-lock-cancel"].textContent, "fr:Cancel", "the Cancel button kept the old language");
+  assert.ok(harness.modalParts["#online-lock-message"].textContent.startsWith("fr:"), "the dialog message kept the old language");
+});
+
+test("a wipe of an HD-only Inspector session still shows the cleared notice", () => {
+  const harness = onlineLockPageHarness({ network: "mainnet", onLine: false, fields: [] });
+  harness.context.hodlPsbtHd = { wipePrivateData() {} };
+  harness.goOnline();
+  assert.equal(harness.wipes.length, 1, "the HD-only session was not wiped on reconnect");
+  const cleared = "You went online. Mainnet seeds and private keys on this page were cleared.";
+  assert.ok(harness.note().children.some((child) => child.textContent === cleared), "a wiped HD-only session showed no cleared notice");
+});
+
+test("a retained Vanity match wipes when its scope turns mainnet", () => {
+  // Header testnet, Key Station coin type mainnet with empty fields: the
+  // page is mainnet-relevant, but the boot wipe refuses empty fields, so
+  // nothing is wiped and the page-wide lastActive flag is already true.
+  const harness = onlineLockPageHarness({ network: "testnet", onLine: true, keyNetwork: "mainnet", fields: [onlineLockField("seed")] });
+  assert.equal(harness.wipes.length, 0, "the empty mainnet Key Station wiped at boot");
+  // An unsaved Vanity passphrase match: no rendered field, no draft, no
+  // derived result — only the retained match table holds the secret.
+  harness.context.hodlVanityMatches = [{ passphrase: "vanity passphrase", index: null, address: "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu", savedTo: "" }];
+  harness.reevaluateWipe();
+  assert.equal(harness.wipes.length, 0, "a Vanity match was wiped while its scope stayed testnet");
+  // The header switches to mainnet; the match's passphrase derived a
+  // mainnet wallet, so the scope turning mainnet must wipe it.
+  harness.switchHeaderNetwork("mainnet");
+  assert.equal(harness.wipes.length, 1, "the retained Vanity match was not wiped when its scope turned mainnet");
+  // The transition is consumed: later reevaluations do not wipe again.
+  harness.reevaluateWipe();
+  assert.equal(harness.wipes.length, 1, "an unchanged network configuration wiped again");
+});
+
+test("a locked #secure-key with no vault keeps no browser-restored text", () => {
+  // The same browser-restore path with no Secure Entry vault at all: the
+  // vault never saw the text, and a missing vault must not vouch for it.
+  // The restored text is a complete mainnet WIF (public test vector).
+  const secureKey = onlineLockField("secure-key", ONLINE_LOCK_MAINNET_COMPRESSED);
+  const harness = onlineLockPageHarness({
+    network: "mainnet",
+    onLine: true,
+    keyNetwork: "mainnet",
+    fields: [secureKey],
+    globals: {
+      hodlSecureKeyEntry: () => null,
+    },
+  });
+  assert.ok(harness.wipes.length >= 1, "the restored text with no vault did not reach the shared wipe");
+  assert.equal(secureKey.value, "", "the locked #secure-key kept browser-restored text with no vault");
+});
+
+test("a locked vault field's bullet mask over an empty vault is not restored text", () => {
+  // Secure Entry and the passphrase vaults mask the value with U+2022
+  // bullets while the vault holds it. bfcache or form restore can put the
+  // mask back into field.value without an input event, over a vault that
+  // holds nothing: the mask is not key text, so the page counts as empty
+  // and no wipe fires. Real restored text over the same empty vault (a
+  // complete mainnet WIF, public test vector) still counts and is cleared
+  // while locked.
+  const emptySecureVault = () => ({ vault: { length: 0, clear() {}, bytes: () => new Uint8Array(0) } });
+  const secureMask = onlineLockField("secure-key", "\u2022\u2022\u2022");
+  const psbtMask = onlineLockField("psbt-pass", "\u2022\u2022\u2022");
+  const masked = onlineLockPageHarness({
+    network: "mainnet",
+    onLine: true,
+    keyNetwork: "mainnet",
+    fields: [secureMask, psbtMask],
+    globals: {
+      hodlSecureKeyEntry: emptySecureVault,
+      hodlStationPassphraseFields: {
+        "psbt-pass": { vault: { length: 0, clear() {} }, api: { clear() {} } },
+      },
+    },
+  });
+  assert.equal(masked.wipes.length, 0, "the bullet mask over an empty vault was counted as key text");
+  const secureWif = onlineLockField("secure-key", ONLINE_LOCK_MAINNET_COMPRESSED);
+  const restored = onlineLockPageHarness({
+    network: "mainnet",
+    onLine: true,
+    keyNetwork: "mainnet",
+    fields: [secureWif],
+    globals: {
+      hodlSecureKeyEntry: emptySecureVault,
+    },
+  });
+  assert.ok(restored.wipes.length >= 1, "restored key text over an empty vault did not reach the shared wipe");
+  assert.equal(secureWif.value, "", "the locked #secure-key kept browser-restored key text over an empty vault");
 });

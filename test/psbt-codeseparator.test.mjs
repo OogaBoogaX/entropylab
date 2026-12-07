@@ -59,7 +59,7 @@ const DECLARED = new Set([
   // pins OP_CODESEPARATOR handling, and the report's own suites cover it.
   "hodlSignerReportSection",
   // Harness seams from the prelude below (no browser chrome; controllable session).
-  "document", "hodlNetworkDefault", "hodlNetworkChoice", "hodlPsbtPriv", "hodlPsbtHd", "hodlPsbtRecordNonceInspection",
+  "document", "hodlNetworkDefault", "hodlNetworkChoice", "hodlPsbtPriv", "hodlPsbtHd", "hodlPsbtKeyNetwork", "hodlPsbtRecordNonceInspection",
 ]);
 // Top-level variables of app.js the render closure reads or writes through
 // the reset/refresh functions it reaches (session state, nonce-history
@@ -133,7 +133,7 @@ import { snapshotPrivateSpans as hodlJournalSnapshotPrivateSpans } from "../src/
 const document = { getElementById: () => null };
 const hodlNetworkDefault = "mainnet";
 const hodlNetworkChoice = "mainnet";
-var hodlPsbtPriv = null, hodlPsbtHd = null;
+var hodlPsbtPriv = null, hodlPsbtHd = null, hodlPsbtKeyNetwork = null;
 const hodlPsbtRecordNonceInspection = () => {};
 const hodlPrivateCopyButtonHtml = () => "";
 const hodlSignerReportSection = () => "";
