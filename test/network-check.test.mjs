@@ -5,8 +5,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { createOnlineLockState, isMainnetPrivateKeyBytes, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
-import { base58checkDecode, base58checkEncode } from "../src/js/base58.js";
+import { base58checkDecode as repoBase58checkDecode, base58checkEncode as repoBase58checkEncode } from "../src/js/base58.js";
 import vm from "node:vm";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,9 +25,85 @@ const ONLINE_LOCK_XPRV = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3j
 const ONLINE_LOCK_TPRV = "tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK";
 const ONLINE_LOCK_XPUB = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
 
-// The BIP-32/SLIP-132 payload rules, checked over the repo's Base58Check
-// module: the network-check CI job installs no npm packages, so this file
-// may import only node: built-ins and repo files under src/js.
+// Independent Base58Check for the WIF and extended-key fixtures (Bitcoin
+// wiki, "Base58Check encoding"): Base58 over BigInt, with the first four
+// bytes of SHA256(SHA256(payload)) as the checksum. The network-check CI job
+// installs no npm packages, so this file may import only node: built-ins and
+// repo files under src/js. Unqualified Base58Check calls below use this
+// codec; repoBase58* is reserved for the cross-check and base58.js's own pin.
+const ONLINE_LOCK_BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const onlineLockBase58Encode = (bytes) => {
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) | BigInt(byte);
+  let text = "";
+  while (value > 0n) {
+    text = ONLINE_LOCK_BASE58_ALPHABET[Number(value % 58n)] + text;
+    value /= 58n;
+  }
+  for (const byte of bytes) {
+    if (byte !== 0) break;
+    text = `1${text}`;
+  }
+  return text;
+};
+const onlineLockBase58Decode = (text) => {
+  let value = 0n;
+  for (const character of text) {
+    const digit = ONLINE_LOCK_BASE58_ALPHABET.indexOf(character);
+    if (digit < 0) throw new Error("Invalid Base58 character.");
+    value = value * 58n + BigInt(digit);
+  }
+  const bytes = [];
+  while (value > 0n) {
+    bytes.unshift(Number(value & 0xffn));
+    value >>= 8n;
+  }
+  for (const character of text) {
+    if (character !== "1") break;
+    bytes.unshift(0);
+  }
+  return Uint8Array.from(bytes);
+};
+const onlineLockSha256d = (bytes) => {
+  const first = createHash("sha256").update(bytes).digest();
+  const second = createHash("sha256").update(first).digest();
+  first.fill(0);
+  return second;
+};
+const ONLINE_LOCK_BASE58CHECK = {
+  encode: (payload) => {
+    const hash = onlineLockSha256d(payload);
+    const framed = Uint8Array.from([...payload, ...hash.subarray(0, 4)]);
+    try {
+      return onlineLockBase58Encode(framed);
+    } finally {
+      framed.fill(0);
+      hash.fill(0);
+    }
+  },
+  decode: (text) => {
+    const framed = onlineLockBase58Decode(text);
+    if (framed.length < 4) {
+      framed.fill(0);
+      throw new Error("Invalid Base58Check string.");
+    }
+    const payload = framed.slice(0, -4);
+    const hash = onlineLockSha256d(payload);
+    let mismatch = 0;
+    for (let index = 0; index < 4; index++) mismatch |= framed[framed.length - 4 + index] ^ hash[index];
+    framed.fill(0);
+    hash.fill(0);
+    if (mismatch !== 0) {
+      payload.fill(0);
+      throw new Error("Invalid Base58Check string.");
+    }
+    return payload;
+  },
+};
+const base58checkDecode = ONLINE_LOCK_BASE58CHECK.decode;
+const base58checkEncode = ONLINE_LOCK_BASE58CHECK.encode;
+
+// The BIP-32/SLIP-132 payload rules, checked against the independent codec.
 const onlineLockMainnetPayload = (payload) => {
   if (payload.length === 33) return payload[0] === 0x80;
   if (payload.length === 34) return payload[0] === 0x80 && payload[33] === 0x01;
@@ -46,6 +123,28 @@ const onlineLockChecksumText = (text) => {
   }
 };
 const onlineLockChecksumBytes = (bytes) => onlineLockChecksumText(new TextDecoder().decode(bytes));
+
+test("the independent Base58Check codec and base58.js agree on every fixture", () => {
+  for (const text of [
+    ONLINE_LOCK_MAINNET_COMPRESSED,
+    ONLINE_LOCK_MAINNET_UNCOMPRESSED,
+    ONLINE_LOCK_TESTNET_WIF,
+    ONLINE_LOCK_XPRV,
+    ONLINE_LOCK_TPRV,
+    ONLINE_LOCK_XPUB,
+  ]) {
+    const payload = base58checkDecode(text);
+    const repoPayload = repoBase58checkDecode(text);
+    try {
+      assert.deepEqual(Array.from(repoPayload), Array.from(payload), `${text.slice(0, 12)}: decode`);
+      assert.equal(base58checkEncode(payload), text, `${text.slice(0, 12)}: independent encode`);
+      assert.equal(repoBase58checkEncode(payload), text, `${text.slice(0, 12)}: base58.js encode`);
+    } finally {
+      payload.fill(0);
+      repoPayload.fill(0);
+    }
+  }
+});
 
 test("online-lock counts only an explicit false onLine value as offline", () => {
   assert.equal(isOnline({ onLine: true }), true);
@@ -178,8 +277,9 @@ test("online-lock recognises mainnet private-key shapes in vault bytes", () => {
 });
 
 test("online-lock requires Base58Check and a mainnet private version when validation is supplied", () => {
-  // Choose each corruption with the repo's Base58Check decoder, preserving
-  // the WIF or extended-private-key shape while guaranteeing a bad checksum.
+  // Choose each corruption with the independent Base58Check decoder,
+  // preserving the WIF or extended-private-key shape while guaranteeing a
+  // bad checksum.
   const badChecksum = (text) => {
     for (const last of ["m", "n", "o", "p", "q", "r", "s", "t"]) {
       const candidate = `${text.slice(0, -1)}${last}`;
@@ -202,9 +302,9 @@ test("online-lock requires Base58Check and a mainnet private version when valida
   }
 
   // Re-version BIP-32 test vector 1 with the SLIP-132 private versions using
-  // the repo's Base58Check encoder. Only the version changes: depth and every
-  // other payload byte remain as published, with no search for a preferred
-  // prefix.
+  // the independent Base58Check encoder. Only the version changes: depth and
+  // every other payload byte remain as published, with no search for a
+  // preferred prefix.
   const reversion = (version) => {
     const payload = base58checkDecode(ONLINE_LOCK_XPRV);
     try {
@@ -305,7 +405,7 @@ test("online-lock requires Base58Check and a mainnet private version when valida
 
 test("base58.js uses the online lock's exact bad-checksum message", () => {
   const badWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, -1)}m`;
-  assert.throws(() => base58checkDecode(badWif), (error) => {
+  assert.throws(() => repoBase58checkDecode(badWif), (error) => {
     assert.equal(error?.message, "Invalid Base58Check string.");
     return true;
   }, "the WIF fixture must have a bad checksum");
@@ -533,7 +633,7 @@ test("CSP keeps connect-src locked down to 'none'", () => {
 // session key on a testnet Inspector must not. Collaborators that are not
 // under test are spec-faithful stand-ins: WIF decoding follows the Bitcoin
 // wiki's "Wallet import format" (0x80 mainnet, 0xef testnet) over the
-// repo's pinned Base58Check, and the private-key assertion checks the
+// independent Base58Check above, and the private-key assertion checks the
 // 32-byte shape the loader hands it.
 const appSource = read("src/js/app.js");
 function appSlice(name) {
@@ -732,7 +832,14 @@ function onlineLockPageHarness({ network = "mainnet", onLine = false, fields = [
   for (const field of fields) elements.set(field.id, field);
   const element = () => ({
     dataset: {}, hidden: false, textContent: "", children: [], isConnected: true, attributes: {}, value: "",
-    setAttribute(name, value) { this.attributes[name] = value; },
+    setAttribute(name, value) {
+      this.attributes[name] = value;
+      // A real DOM reflects data-* attributes in dataset; mirror that so a
+      // data hook stays findable however the source sets it.
+      if (name.startsWith("data-")) {
+        this.dataset[name.slice(5).replace(/-([a-z])/g, (_, character) => character.toUpperCase())] = value;
+      }
+    },
     removeAttribute(name) { delete this.attributes[name]; },
     getAttribute(name) { return this.attributes[name] ?? null; },
     replaceChildren() { this.children = []; },
@@ -872,14 +979,22 @@ test("a locked vault field keeps no browser-restored text over an empty vault", 
 });
 
 test("the online-lock note rebuilds in the new locale after a language switch", () => {
-  const harness = onlineLockPageHarness({ network: "mainnet", onLine: true, fields: [] });
+  // Locale tags prove which language rendered each line without pinning copy.
+  let translatorLocale = { current: "en" };
+  const harness = onlineLockPageHarness({
+    network: "mainnet",
+    onLine: true,
+    fields: [],
+    globals: { hodlTText: (text) => `[${translatorLocale.current}]${text}` },
+  });
+  translatorLocale = harness.locale;
   const note = harness.note();
   assert.ok(note, "the note was not created");
-  const lockedLine = "Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe.";
-  assert.ok(note.children.some((child) => child.textContent === lockedLine), "the note did not render its locked line");
+  assert.ok(note.children.some((child) => child.textContent.startsWith("[en]")), "the note did not render in the starting locale");
   harness.locale.current = "fr";
   harness.reevaluate();
-  assert.ok(note.children.some((child) => child.textContent === `fr:${lockedLine}`), "the note kept the old language after a locale switch");
+  assert.ok(note.children.some((child) => child.textContent.startsWith("[fr]")), "the note kept the old language after a locale switch");
+  assert.ok(note.children.every((child) => !child.textContent.startsWith("[en]")), "an English line survived the locale switch");
 });
 
 test("the note rebuilds on a locale code change even when no string is translated", () => {
@@ -897,34 +1012,72 @@ test("the note rebuilds on a locale code change even when no string is translate
   });
   const note = harness.note();
   assert.ok(note, "the note was not created");
-  const lockedLine = "Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe.";
-  assert.ok(note.children.some((child) => child.textContent === lockedLine), "the note did not render its locked line");
+  const childCount = note.children.length;
+  assert.ok(childCount > 0, "the note did not render its lines");
   const firstChild = note.children[0];
   harness.locale.current = "fr";
   harness.reevaluate();
-  assert.ok(note.children.some((child) => child.textContent === lockedLine), "the note lost its locked line after a locale switch");
+  assert.equal(note.children.length, childCount, "the note's line count changed after a locale switch");
   assert.notEqual(note.children[0], firstChild, "the note was not rebuilt after the locale code changed");
 });
 
 test("the opt-in dialog refills its text in the new locale on every opening", () => {
-  const harness = onlineLockPageHarness({ network: "mainnet", onLine: true, fields: [] });
+  let translatorLocale = { current: "en" };
+  const harness = onlineLockPageHarness({
+    network: "mainnet",
+    onLine: true,
+    fields: [],
+    globals: { hodlTText: (text) => `[${translatorLocale.current}]${text}` },
+  });
+  translatorLocale = harness.locale;
   harness.openOptIn();
-  assert.equal(harness.modalParts["#online-lock-title"].textContent, "Allow while online");
+  assert.ok(harness.modalParts["#online-lock-title"].textContent.startsWith("[en]"), "the dialog title did not render in the starting locale");
   harness.locale.current = "fr";
   harness.openOptIn();
-  assert.equal(harness.modalParts["#online-lock-title"].textContent, "fr:Allow while online", "the dialog title kept the old language");
-  assert.equal(harness.modalParts["#online-lock-allow"].textContent, "fr:Allow while online", "the Allow button kept the old language");
-  assert.equal(harness.modalParts["#online-lock-cancel"].textContent, "fr:Cancel", "the Cancel button kept the old language");
-  assert.ok(harness.modalParts["#online-lock-message"].textContent.startsWith("fr:"), "the dialog message kept the old language");
+  assert.ok(harness.modalParts["#online-lock-title"].textContent.startsWith("[fr]"), "the dialog title kept the old language");
+  assert.ok(harness.modalParts["#online-lock-allow"].textContent.startsWith("[fr]"), "the Allow button kept the old language");
+  assert.ok(harness.modalParts["#online-lock-cancel"].textContent.startsWith("[fr]"), "the Cancel button kept the old language");
+  assert.ok(harness.modalParts["#online-lock-message"].textContent.startsWith("[fr]"), "the dialog message kept the old language");
 });
 
 test("a wipe of an HD-only Inspector session still shows the cleared notice", () => {
-  const harness = onlineLockPageHarness({ network: "mainnet", onLine: false, fields: [] });
+  let translatorLocale = { current: "en" };
+  const harness = onlineLockPageHarness({
+    network: "mainnet",
+    onLine: false,
+    fields: [],
+    globals: { hodlTText: (text) => `[${translatorLocale.current}]${text}` },
+  });
+  translatorLocale = harness.locale;
   harness.context.hodlPsbtHd = { wipePrivateData() {} };
+  harness.locale.current = "fr";
   harness.goOnline();
   assert.equal(harness.wipes.length, 1, "the HD-only session was not wiped on reconnect");
-  const cleared = "You went online. Mainnet seeds and private keys on this page were cleared.";
-  assert.ok(harness.note().children.some((child) => child.textContent === cleared), "a wiped HD-only session showed no cleared notice");
+  const note = harness.note();
+  assert.ok(note, "the cleared notice was not created");
+  assert.equal(note.hidden, false, "the cleared notice is hidden");
+  // Keyed on the data hook app.js sets on the cleared line: the ordinary
+  // lock line is also "[fr]"-tagged on this page, so translated text alone
+  // cannot tell the two apart.
+  const cleared = note.children.find((child) => child.dataset?.onlineLock === "cleared");
+  assert.ok(cleared, "the cleared notice line is missing");
+  assert.equal(cleared.hidden, false, "the cleared notice line is hidden");
+  assert.ok(cleared.textContent.startsWith("[fr]"), "the cleared notice line did not render in the active locale");
+});
+
+test("an online lock with nothing to clear shows no cleared notice line", () => {
+  // The negative half of the notice hook: the same mainnet page as the
+  // HD-only wipe above, online from the start with nothing in any field.
+  // The boot wipe refuses empty fields and the load reevaluation wipes
+  // nothing, so the note may hold the ordinary lock line but never a
+  // cleared line. (Going offline→online fires the reconnect wipe even with
+  // nothing to clear, so this session never makes that transition.)
+  const harness = onlineLockPageHarness({ network: "mainnet", onLine: true, fields: [] });
+  harness.reevaluate();
+  assert.equal(harness.wipes.length, 0, "an empty online session was wiped");
+  const note = harness.note();
+  assert.ok(note, "the note was not created");
+  assert.equal(note.children.find((child) => child.dataset?.onlineLock === "cleared"), undefined, "a cleared notice line appeared without anything cleared");
 });
 
 test("a retained Vanity match wipes when its scope turns mainnet", () => {
@@ -1001,4 +1154,138 @@ test("a locked vault field's bullet mask over an empty vault is not restored tex
   });
   assert.ok(restored.wipes.length >= 1, "restored key text over an empty vault did not reach the shared wipe");
   assert.equal(secureWif.value, "", "the locked #secure-key kept browser-restored key text over an empty vault");
+});
+
+// #1411 round 54: the same browser-restore path on a test network. The DOM
+// text over a missing or empty Secure Entry vault can be a complete mainnet
+// WIF, and isMainnetKey must classify that text like any other field's —
+// not return false because the vault holds nothing. On a test network the
+// shared wipe is the reconnect wipe, so these pages come online the same
+// way the Inspector session tests above do.
+test("a restored mainnet WIF in #secure-key is cleared and counted on a test network", () => {
+  for (const secureKeyEntry of [
+    () => null,
+    () => ({ vault: { length: 0, clear() {}, bytes: () => new Uint8Array(0) } }),
+  ]) {
+    const secureKey = onlineLockField("secure-key", ONLINE_LOCK_MAINNET_COMPRESSED);
+    const harness = onlineLockPageHarness({
+      network: "testnet",
+      onLine: false,
+      keyNetwork: "testnet",
+      fields: [secureKey],
+      globals: { hodlSecureKeyEntry: secureKeyEntry },
+    });
+    harness.goOnline();
+    assert.ok(harness.wipes.length >= 1, "a restored mainnet WIF over a missing or empty vault did not reach the shared wipe");
+    assert.equal(secureKey.value, "", "an online test-network page kept a restored mainnet WIF in #secure-key");
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    const cleared = note.children.find((child) => child.dataset?.onlineLock === "cleared");
+    assert.ok(cleared, "the cleared notice line is missing");
+    assert.equal(cleared.hidden, false, "the cleared notice line is hidden");
+  }
+});
+
+test("a restored testnet WIF in #secure-key is not cleared on a test network", () => {
+  const secureKey = onlineLockField("secure-key", ONLINE_LOCK_TESTNET_WIF);
+  const harness = onlineLockPageHarness({
+    network: "testnet",
+    onLine: false,
+    keyNetwork: "testnet",
+    fields: [secureKey],
+    globals: { hodlSecureKeyEntry: () => null },
+  });
+  harness.goOnline();
+  assert.equal(harness.wipes.length, 0, "a restored testnet WIF was wiped as mainnet");
+  assert.equal(secureKey.value, ONLINE_LOCK_TESTNET_WIF, "a restored testnet WIF was cleared from #secure-key");
+  const note = harness.note();
+  assert.equal(note?.children.find((child) => child.dataset?.onlineLock === "cleared"), undefined, "a cleared notice line appeared for a testnet WIF");
+});
+
+test("a restored mainnet WIF over a bytes-only empty Secure Entry vault is cleared on a test network", () => {
+  const secureKey = onlineLockField("secure-key", ONLINE_LOCK_MAINNET_COMPRESSED);
+  const harness = onlineLockPageHarness({
+    network: "testnet",
+    onLine: false,
+    keyNetwork: "testnet",
+    fields: [secureKey],
+    globals: {
+      hodlSecureKeyEntry: () => ({
+        vault: { clear() {}, bytes: () => new Uint8Array(0) },
+      }),
+    },
+  });
+  harness.goOnline();
+  assert.ok(harness.wipes.length >= 1, "a restored mainnet WIF over a bytes-only empty vault did not reach the shared wipe");
+  assert.equal(secureKey.value, "", "an online test-network page kept a restored mainnet WIF over a bytes-only empty vault");
+  const note = harness.note();
+  assert.ok(note, "the note was not created");
+  const cleared = note.children.find((child) => child.dataset?.onlineLock === "cleared");
+  assert.ok(cleared, "the cleared notice line is missing");
+  assert.equal(cleared.hidden, false, "the cleared notice line is hidden");
+});
+
+test("a restored testnet WIF over a bytes-only empty Secure Entry vault is not cleared on a test network", () => {
+  const secureKey = onlineLockField("secure-key", ONLINE_LOCK_TESTNET_WIF);
+  const harness = onlineLockPageHarness({
+    network: "testnet",
+    onLine: false,
+    keyNetwork: "testnet",
+    fields: [secureKey],
+    globals: {
+      hodlSecureKeyEntry: () => ({
+        vault: { clear() {}, bytes: () => new Uint8Array(0) },
+      }),
+    },
+  });
+  harness.goOnline();
+  assert.equal(harness.wipes.length, 0, "a restored testnet WIF over a bytes-only empty vault was wiped as mainnet");
+  assert.equal(secureKey.value, ONLINE_LOCK_TESTNET_WIF, "a restored testnet WIF was cleared from #secure-key");
+  const note = harness.note();
+  assert.equal(note?.children.find((child) => child.dataset?.onlineLock === "cleared"), undefined, "a cleared notice line appeared for a testnet WIF");
+});
+
+test("a bytes-only Secure Entry vault holding a testnet WIF keeps the byte classification", () => {
+  const secureKey = onlineLockField("secure-key", "\u2022\u2022\u2022");
+  const harness = onlineLockPageHarness({
+    network: "testnet",
+    onLine: false,
+    keyNetwork: "testnet",
+    fields: [secureKey],
+    globals: {
+      hodlSecureKeyEntry: () => ({
+        vault: {
+          clear() {},
+          bytes: () => new TextEncoder().encode(ONLINE_LOCK_TESTNET_WIF),
+        },
+      }),
+    },
+  });
+  harness.goOnline();
+  assert.equal(harness.wipes.length, 0, "a testnet WIF in a bytes-only vault was wiped as mainnet");
+  assert.equal(secureKey.value, "\u2022\u2022\u2022", "the masked field changed for a testnet vault key");
+});
+
+test("a bullet mask over a real Secure Entry vault keeps the byte classification", () => {
+  // The vault holds a complete mainnet WIF (public test vector) and the DOM
+  // shows only the U+2022 mask: the vault's bytes decide, as before, and the
+  // restored-text path never sees the mask.
+  const secureKey = onlineLockField("secure-key", "\u2022\u2022\u2022");
+  const harness = onlineLockPageHarness({
+    network: "testnet",
+    onLine: false,
+    keyNetwork: "testnet",
+    fields: [secureKey],
+    globals: {
+      hodlSecureKeyEntry: () => ({
+        vault: {
+          length: ONLINE_LOCK_MAINNET_COMPRESSED.length,
+          clear() {},
+          bytes: () => new TextEncoder().encode(ONLINE_LOCK_MAINNET_COMPRESSED),
+        },
+      }),
+    },
+  });
+  harness.goOnline();
+  assert.ok(harness.wipes.length >= 1, "a mainnet WIF in a real vault did not reach the shared wipe");
 });

@@ -25751,7 +25751,32 @@ function hodlInitOnlineLock() {
     if (field?.id === "secure-key") {
       try {
         const vault = hodlSecureKeyEntry(false)?.vault;
-        if (!vault) return false;
+        if (vault && typeof vault.length !== "number") {
+        let bytes = null;
+        try {
+          bytes = vault.bytes();
+          if (bytes.length === 0 && restoredVaultText(field)) {
+            return hodlOnlineLockIsMainnetKey(valueOf(field), checksumText);
+          }
+          return hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes);
+        } catch {
+          return true;
+        } finally {
+          bytes?.fill(0);
+        }
+      }
+      if (!vault || vault.length === 0) {
+          // bfcache or form restore can put a complete mainnet key back into
+          // the field's DOM text without the vault ever seeing it; classify
+          // that text like any other field's. The U+2022 mask is never
+          // restored text, so it never reaches here.
+          if (!restoredVaultText(field)) return false;
+          try {
+            return hodlOnlineLockIsMainnetKey(valueOf(field), checksumText);
+          } catch {
+            return true;
+          }
+        }
         const bytes = vault.bytes();
         try { return hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes); } finally { bytes.fill(0); }
       } catch { return true; }
