@@ -3003,7 +3003,6 @@
   "Check that a list of public keys combines to one MuSig2 key, and that the key leads to a Taproot address. Public keys only: never paste a private key or seed here.": "acf3400b7bf7118e1d78d0756f8352b5dace2aa5af6dd92572f24961b9152efa",
   "Check a Payjoin proposal": "37606969efae41a66146657f1c77362cdbe84f03d3af9d5a26ad0955140397c8",
   "Compare the PSBT you sent with the proposal the receiver returned, before you sign. The checks follow the BIP-78 sender rules. This does not sign or send anything.": "3f1c042eb98298629e868e9eca2c491ac89132132e71161c847f9556ea1e774a",
-  "Payjoin check": "21ed48f668f39247119c20339ada2f59e15287c893111a41bd28203df61a12ad",
   "Address QR": "e2d267f9840644044631b093bc0c701b899f44f8d44f7ea591e40676c884c20f",
   "QR of the address above. Compare the characters before you use it.": "1c0dbb5fadb556c51b78cda1b0fe91452a35c1dc7962d1d72801b52b6f85410e",
   "Search further": "fef03241d77fb07fa05e812d6484af77d59f5a8d07484d375e6d55f0d85c8078",
@@ -3115,7 +3114,6 @@
   "This QR is not a bitcoin: URI. Nothing was loaded.": "4bdb01d9293368c53ad12185c7376e52fc53e3a4878d6a30c917de3a3a6f7967",
   "Read a Payjoin request": "a063b1425f0c975a7e5abb7a9274a4720caa63c9ae39f9a494c8e9768bdb7b4e",
   "Paste or scan a bitcoin: URI with a Payjoin part to see what it points to before a wallet uses it. This page only reads the text. It never contacts the directory or the receiver.": "945e0d7538901ba4abe5f3ba8b7f53f5b22cef92ab727bcf2e7eba5ef3870e3f",
-  "Payjoin URI": "cf9987474a9a7174291152eb868db222b97973434746d20ac40298ba0093a8ff",
   "testnet or signet": "18a240d778324876bb08604d9cb280b1db527d4fd9d8672b04a4a94ed293e025",
   "testnet, signet or regtest": "11b6ba5485b57f26f5fc5d8f27bd7e778985bd9b69f16227319a919557735f47",
   "regtest": "ebdade6916636afed81f8cfc8e3485a7fe9a7137089980a638903bdf72825d66",
@@ -3257,5 +3255,7 @@
   "A derivation record on this output could not be read.": "7e5316eeeac444bc106b71fab158789603bd9c095a259b24527f5c9f98d1fe6e",
   "The audit reached its work limit before this output could be checked.": "6353137094bedc5f61b1b4a31381d769cf3bf0fb726185321ba8c3e76f312c09",
   "No key was loaded for this fingerprint, so this output could not be confirmed.": "355a5ba45a4f6494ac86e80610043b2c9bdcf8b6334a8e324f9ed4569cf33093",
-  "Change outputs were not checked. Only a seed or master private key in the Key Station can check them.": "7a620fce6ebf5a4bf42f848ee4e05a38b463f5a89074de43a1197226dc651df9"
+  "Change outputs were not checked. Only a seed or master private key in the Key Station can check them.": "7a620fce6ebf5a4bf42f848ee4e05a38b463f5a89074de43a1197226dc651df9",
+  "Payjoin request": "2cc33256425bbcc46fc7665acb61c7a5fe3febb7ebd8f3eecc6cbb69a7ef8a41",
+  "Payjoin proposal check": "9de99c13ef8db51fdb7a0cf8c67ccabf1d2948b2d5908df6e1eb1e66322e6651"
 }
