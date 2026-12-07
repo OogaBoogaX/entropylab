@@ -2537,3 +2537,51 @@ test("BIP-375 validates a 65-byte key that hashes to its witness program", () =>
     assert.equal(report.overall, "fail", JSON.stringify(report.problems));
   }
 });
+
+test("BIP-375 only notes a valid ECDH share for an unused scan key", () => {
+  const fixture = makeTestSpPsbt();
+  // The fixture's eligible P2WPKH input uses secret 1. This independently
+  // generates a valid share and BIP374 proof for a scan key no output uses.
+  const inputSecret = 1n;
+  const unusedScanPoint = Point.BASE.multiply(4n);
+  const unusedSharePoint = unusedScanPoint.multiply(inputSecret);
+  const unusedProof = testGenerateDleqProof(
+    inputSecret,
+    unusedScanPoint,
+    new Uint8Array(32).fill(0x43),
+  );
+  fixture.psbt.inputs[0].push(
+    { type: 0x1d, keyData: unusedScanPoint.toBytes(true), value: unusedSharePoint.toBytes(true) },
+    { type: 0x1e, keyData: unusedScanPoint.toBytes(true), value: unusedProof },
+  );
+
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+  assert.equal(report.overall, "ok", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => (
+    problem.code === "unused-ecdh-share" && problem.input === 0
+  )), JSON.stringify(report.problems));
+  assert.equal(report.outputs[0].matches, true);
+});
+
+test("BIP-375 checks a taproot key-signature record alongside the final witness", () => {
+  const vector = vectorEntries(bip375Vectors.valid).find((entry) => (
+    /one P2TR input signed with SIGHASH_DEFAULT/i.test(vectorDescription(entry, 0))
+  ));
+  assert.ok(vector, "the valid P2TR SIGHASH_DEFAULT vector must exist");
+  const psbt = readPsbtMaps(vectorPsbt(vector));
+  assert.equal(psbt.inputs.length, 1);
+  const map = psbt.inputs[0];
+  setTestPsbtField(map, 0x08, serializeTestWitness([testTaprootSignature()]));
+  setTestPsbtField(map, 0x13, testTaprootSignature());
+  const control = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+  assert.equal(control.overall, "ok", JSON.stringify(control.problems));
+
+  // The final witness still uses SIGHASH_DEFAULT; the separate key-signature
+  // record is 65 bytes and declares SIGHASH_NONE.
+  setTestPsbtField(map, 0x13, testTaprootSignature(0x02));
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => (
+    problem.code === "sighash-not-all" && problem.input === 0
+  )), JSON.stringify(report.problems));
+});

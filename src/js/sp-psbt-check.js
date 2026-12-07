@@ -1121,7 +1121,14 @@ const checkPsbt = (bytes) => {
 
   const noteUnused = (sp, where = {}) => {
     for (const scanHex of new Set([...sp.shares.keys(), ...sp.proofs.keys()])) {
-      if (!groups.has(scanHex)) fail("unused-ecdh-share", "An ECDH share or proof names a scan key no SP output uses.", where);
+      // BIP375 has no unused-share exclusion; this note is not a failure.
+      if (!groups.has(scanHex)) {
+        problems.push({
+          code: "unused-ecdh-share",
+          message: "An ECDH share or proof names a scan key no SP output uses.",
+          ...where,
+        });
+      }
     }
   };
   noteUnused(globalSp);
