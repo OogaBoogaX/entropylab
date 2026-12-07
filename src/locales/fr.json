@@ -3003,7 +3003,6 @@
   "Check that a list of public keys combines to one MuSig2 key, and that the key leads to a Taproot address. Public keys only: never paste a private key or seed here.": "Vérifiez qu'une liste de clés publiques se combine en une seule clé MuSig2, et que la clé mène à une adresse Taproot. Clés publiques uniquement : ne collez jamais de clé privée ou de phrase secrète ici.",
   "Check a Payjoin proposal": "Vérifier une proposition Payjoin",
   "Compare the PSBT you sent with the proposal the receiver returned, before you sign. The checks follow the BIP-78 sender rules. This does not sign or send anything.": "Comparez le PSBT que vous avez envoyé avec la proposition que le destinataire a retournée, avant de signer. Les vérifications suivent les règles de l'expéditeur BIP-78. Ceci ne signe ni n'envoie quoi que ce soit.",
-  "Payjoin check": "Vérification Payjoin",
   "Address QR": "QR de l'adresse",
   "QR of the address above. Compare the characters before you use it.": "QR de l'adresse ci-dessus. Comparez les caractères avant de l'utiliser.",
   "Search further": "Chercher plus loin",
@@ -3113,7 +3112,6 @@
   "This QR is not a bitcoin: URI. Nothing was loaded.": "Ce QR n'est pas un URI bitcoin :. Rien n'a été chargé.",
   "Read a Payjoin request": "Lire une demande Payjoin",
   "Paste or scan a bitcoin: URI with a Payjoin part to see what it points to before a wallet uses it. This page only reads the text. It never contacts the directory or the receiver.": "Collez ou scannez un URI bitcoin : avec une partie Payjoin pour voir à quoi il pointe avant qu'un portefeuille ne l'utilise. Cette page lit uniquement le texte. Elle ne contacte jamais l'annuaire ni le destinataire.",
-  "Payjoin URI": "URI Payjoin",
   "Scan bitcoin: URI QR": "Scanner URI QR Bitcoin",
   "Ace": "As",
   "testnet or signet": "testnet ou signet",
@@ -3257,5 +3255,7 @@
   "A derivation record on this output could not be read.": "Un enregistrement de dérivation sur cette sortie n'a pas pu être lu.",
   "The audit reached its work limit before this output could be checked.": "L'audit a atteint sa limite de travail avant que cette sortie ne puisse être vérifiée.",
   "No key was loaded for this fingerprint, so this output could not be confirmed.": "Aucune clé n'a été chargée pour cette empreinte, donc cette sortie n'a pas pu être confirmée.",
-  "Change outputs were not checked. Only a seed or master private key in the Key Station can check them.": "Les sorties de monnaie n'ont pas été vérifiées. Seule une phrase secrète ou une clé privée maître dans la Key Station peut les vérifier."
+  "Change outputs were not checked. Only a seed or master private key in the Key Station can check them.": "Les sorties de monnaie n'ont pas été vérifiées. Seule une phrase secrète ou une clé privée maître dans la Key Station peut les vérifier.",
+  "Payjoin request": "Demande Payjoin",
+  "Payjoin proposal check": "Vérification de la proposition Payjoin"
 }
