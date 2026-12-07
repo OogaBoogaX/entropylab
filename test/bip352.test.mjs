@@ -1219,7 +1219,7 @@ test("BIP-375 checks legacy P2SH bare-multisig scriptSig sighashes and NULLDUMMY
   )), JSON.stringify(dummyReport.problems));
 });
 
-const finalizedP2pkhPsbt = (prefix = new Uint8Array()) => {
+const finalizedP2pkhPsbt = (prefix = new Uint8Array(), suffix = new Uint8Array()) => {
   const vector = vectorEntries(bip375Vectors.valid).find((entry) => (
     /one P2PKH input single-signer/.test(vectorDescription(entry, 0))
   ));
@@ -1235,6 +1235,7 @@ const finalizedP2pkhPsbt = (prefix = new Uint8Array()) => {
     partial.value,
     encodeTestCompactSize(partial.keyData.length),
     partial.keyData,
+    suffix,
   ));
   return serializeTestPsbt(psbt);
 };
@@ -2375,6 +2376,27 @@ test("BIP-375 does not validate an x-only key paired with an empty CHECKSIGADD i
   assert.equal(report.overall, "ok", JSON.stringify(report.problems));
 });
 
+test("BIP-375 pairs CHECKSIGADD witness items to script keys in reverse order", () => {
+  const leaf = testCheckSigAddLeaf.slice();
+  // The third script key is invalid. BIP342 pairs it with the first serialized
+  // witness item; two non-empty items meet the 2-of-3 threshold in both cases.
+  leaf.set(testInvalidXOnly, 69);
+  const accepted = checkSilentPaymentPsbt(numsScriptPathPsbt(
+    null,
+    leaf,
+    [new Uint8Array(), testTaprootSignature(), testTaprootSignature()],
+  ));
+  assert.equal(accepted.overall, "ok", JSON.stringify(accepted.problems));
+
+  const rejected = checkSilentPaymentPsbt(numsScriptPathPsbt(
+    null,
+    leaf,
+    [testTaprootSignature(), testTaprootSignature(), new Uint8Array()],
+  ));
+  assert.equal(rejected.overall, "fail", JSON.stringify(rejected.problems));
+  assert.ok(rejected.problems.some((problem) => problem.code === "sighash-not-all"), JSON.stringify(rejected.problems));
+});
+
 test("BIP-375 never derives outputs from a global share with an invalid proof", () => {
   const fixture = makeTestSpPsbt();
   const maliciousShare = fixture.scanPoint.multiply(2n);
@@ -2402,6 +2424,26 @@ test("BIP-375 never derives outputs from a global share with an invalid proof", 
   assert.equal(report.outputs[0].matches, false);
 });
 
+test("BIP-375 never derives outputs from a per-input share with an invalid proof", () => {
+  const fixture = makeTestSpPsbt();
+  assert.ok(!fixture.psbt.globals.some((entry) => entry.type === 0x07), "fixture: no global ECDH share");
+  const proof = fixture.psbt.inputs[0].find((entry) => entry.type === 0x1e);
+  assert.ok(proof, "the input must carry its per-input DLEQ proof");
+  // With e = s = 0, BIP374's R1 is the point at infinity, so this proof is
+  // invalid by specification rather than by comparison with module output.
+  proof.value = new Uint8Array(64);
+
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => (
+    problem.code === "invalid-dleq-proof" && problem.input === 0
+  )), JSON.stringify(report.problems));
+  assert.equal(report.outputs.length, 1);
+  assert.equal(report.outputs[0].actualScript, bytesToHex(fixture.spScript));
+  assert.equal(report.outputs[0].expectedScript, null);
+  assert.equal(report.outputs[0].matches, false);
+});
+
 test("BIP-375 rejects a NUMS internal key on either form of taproot key-path spend", () => {
   for (const form of ["final-witness", "key-signature-field"]) {
     const { psbt, index } = numsMixedPsbt();
@@ -2420,6 +2462,20 @@ test("BIP-375 rejects a NUMS internal key on either form of taproot key-path spe
       problem.code === "nums-key-path-spend" && problem.input === index
     )), `${form}: ${JSON.stringify(report.problems)}`);
   }
+});
+
+test("BIP-375 rejects a key-path signature record on a verified NUMS script-path input", () => {
+  const { index } = numsMixedPsbt();
+  const psbt = readPsbtMaps(numsScriptPathPsbt());
+  const map = psbt.inputs[index];
+  assert.ok(!map.some((entry) => entry.type === 0x17), "the NUMS input must not carry PSBT_IN_TAP_INTERNAL_KEY");
+  setTestPsbtField(map, 0x13, testTaprootSignature());
+
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => (
+    problem.code === "nums-key-path-spend" && problem.input === index
+  )), JSON.stringify(report.problems));
 });
 
 test("BIP-375 marks an SP proof on an input of unknown eligibility unverified", () => {
@@ -2442,13 +2498,22 @@ test("BIP-375 marks an SP proof on an input of unknown eligibility unverified", 
   )), JSON.stringify(report.problems));
 });
 
-test("BIP-375 rejects a finalized P2PKH scriptSig with extra pushes", () => {
-  // OP_0 adds a third push before the signature and public key.
-  const report = checkSilentPaymentPsbt(finalizedP2pkhPsbt(Uint8Array.of(0)));
-  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
-  assert.ok(report.problems.some((problem) => (
+test("BIP-375 allows leading P2PKH stack items but rejects pushes after its key", () => {
+  // OP_0 below the consumed [signature, public key] tail is consensus-valid:
+  // CLEANSTACK is policy for legacy scripts, not consensus.
+  const leading = checkSilentPaymentPsbt(finalizedP2pkhPsbt(Uint8Array.of(0)));
+  assert.equal(leading.overall, "ok", JSON.stringify(leading.problems));
+
+  // The same OP_0 after the key is what OP_DUP/HASH160/EQUALVERIFY consume,
+  // so this is a structural scriptSig failure, not a signature sighash one.
+  const trailing = checkSilentPaymentPsbt(finalizedP2pkhPsbt(new Uint8Array(), Uint8Array.of(0)));
+  assert.equal(trailing.overall, "fail", JSON.stringify(trailing.problems));
+  assert.ok(trailing.problems.some((problem) => (
+    problem.code === "invalid-p2pkh-script-sig" && problem.input === 0
+  )), JSON.stringify(trailing.problems));
+  assert.ok(!trailing.problems.some((problem) => (
     problem.code === "sighash-not-all" && problem.input === 0
-  )), JSON.stringify(report.problems));
+  )), JSON.stringify(trailing.problems));
 });
 
 test("BIP-375 validates a 65-byte key that hashes to its witness program", () => {

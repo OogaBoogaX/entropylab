@@ -561,7 +561,14 @@ const analyzeInput = (psbt, index) => {
       // otherwise a fake script-path witness could hide a key-path-spendable
       // input from ECDH.
       verifyNumsControlBlock(prevout, stack);
-      if (equalBytes(control.slice(1, 33), NUMS_H)) return info;
+      if (equalBytes(control.slice(1, 33), NUMS_H)) {
+        // The verified control block proves H even without the separate
+        // internal-key field; a key-path signature record contradicts it.
+        if (hasKeyPathSignature) {
+          invalid("nums-key-path-spend", "A taproot key-path spend cannot use the NUMS internal key H.", { input: index });
+        }
+        return info;
+      }
       info.eligible = true;
       info.key = pointFromCompressed(concatBytes(Uint8Array.of(2), prevout.slice(2, 34)));
       return info;
@@ -904,12 +911,18 @@ const checkSighash = (psbt, info, fail) => {
     if (hasFinalScriptSig) {
       const pushes = scriptPushes(info.finalScriptSig);
       const keyHash = info.prevout.slice(3, 23);
-      // A readable finalized P2PKH scriptSig is exactly [signature, key].
-      // Non-push malleation is not guessed at and remains unverified.
+      // P2PKH consumes only the last two stack items: signature and key.
+      // Extra leading items are consensus-valid (CLEANSTACK is policy), but
+      // anything after the key breaks OP_EQUALVERIFY. Non-push malleation is
+      // not guessed at and remains unverified.
       if (!pushes) unverified = true;
-      else if (pushes.length !== 2 || !equalBytes(hash160(pushes[1]), keyHash)) {
-        bad("A finalized P2PKH scriptSig must be exactly two pushes: signature and public key.");
-      } else checkEcdsa(pushes[0]);
+      else if (pushes.length < 2 || !equalBytes(hash160(pushes[pushes.length - 1]), keyHash)) {
+        fail(
+          "invalid-p2pkh-script-sig",
+          "A finalized P2PKH scriptSig must end with its signature and public key pushes.",
+          { input: info.index },
+        );
+      } else checkEcdsa(pushes[pushes.length - 2]);
     }
   }
 
