@@ -25729,37 +25729,7 @@ function hodlInitOnlineLock() {
     }
     return hodlOnlineLockIsMainnetKey(valueOf(field), checksumText);
   };
-  const testnetPrivatePayload = (payload) => {
-    if (payload.length === 33) return payload[0] === 0xef;
-    if (payload.length === 34) return payload[0] === 0xef && payload[33] === 0x01;
-    if (payload.length !== 78) return false;
-    const version = new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0, false);
-    const extended = hodlExtendedKeyVersions.testnet;
-    const versions = [extended.x.prv, extended.y.prv, extended.z.prv];
-    for (const entry of hodlMultisigKeyVersions) {
-      if (entry.network === "testnet" && entry.private) versions.push(entry.ver);
-    }
-    return versions.includes(version);
-  };
-  const testnetWif = /^[c9][1-9A-HJ-NP-Za-km-z]{50,51}$/;
-  const testnetExtendedPrivate = /^(?:tprv|uprv|vprv|Uprv|Vprv)[1-9A-HJ-NP-Za-km-z]{107}$/;
-  // Only these station key fields may let a test-network key's own version
-  // override their pickers. Every failure withholds that exemption, leaving
-  // the selected network in charge.
-  const isTestnetKey = (field) => {
-    if (field?.id !== "sp-key" && field?.id !== "bip47-key") return false;
-    const compact = valueOf(field).trim().replace(/[^\x21-\x7E]/g, "");
-    if (!testnetWif.test(compact) && !testnetExtendedPrivate.test(compact)) return false;
-    let payload = null;
-    try {
-      payload = base58checkDecode(compact);
-      return testnetPrivatePayload(payload);
-    } catch {
-      return false;
-    } finally {
-      payload?.fill(0);
-    }
-  };
+
   let lastFieldId = null;
   let noteSignature = null;
   let wipeNotice = false;
@@ -25808,7 +25778,6 @@ function hodlInitOnlineLock() {
   const isVersionedKeyField = (field) => versionedKeys.has(field.id);
   const fieldNetwork = (field, selected = selectedNetwork(field)) => {
     if (isVersionedKeyField(field) && isMainnetKey(field)) return "mainnet";
-    if (isTestnetKey(field)) return "testnet";
     return selected;
   };
   const decision = (field) => {
@@ -25884,7 +25853,8 @@ function hodlInitOnlineLock() {
         redispatching = false;
       }
     }
-    try { hodlConcealPrivateValues(); } catch {}
+    // Only the rejected field was emptied. A full conceal would also reset
+    // unrelated tools' transcripts and result panels.
     wipeNotice = true;
   };
   const applyFields = () => {
@@ -25920,6 +25890,17 @@ function hodlInitOnlineLock() {
   const draftFields = ["seed", "seedNumbers", "seed-numbers", "dice", "colemanDice", "bitboxDice", "dplusDice", "cards", "directCards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "key", "pass"];
   // A saved passphrase can already be UTF-8 bytes rather than text.
   const hasDraftValue = (value) => typeof value === "string" ? value !== "" : ArrayBuffer.isView(value) && value.byteLength > 0;
+  // Classify saved passphrase bytes without rebuilding them as an immutable
+  // string. Other saved values keep the text classifier; failures fail closed.
+  const isMainnetDraftValue = (value) => {
+    try {
+      return ArrayBuffer.isView(value)
+        ? hodlOnlineLockIsMainnetKeyBytes(value, checksumBytes)
+        : hodlOnlineLockIsMainnetKey(value, checksumText);
+    } catch {
+      return true;
+    }
+  };
   const draftHasSecret = (state) => {
     const saved = state?.fields && typeof state.fields === "object" ? state.fields : {};
     let hasSecret = draftFields.some((name) => hasDraftValue(saved[name]));
@@ -25966,6 +25947,13 @@ function hodlInitOnlineLock() {
     ? [hodlVanityParkedLab]
     : null;
   // Retained BIP-85, SP and BIP-47 keys are wiped too; keyless labs/benches are not results.
+  const hasBip85Parent = () => {
+    try {
+      return typeof hodlBip85Root !== "undefined" && !!hodlBip85Root;
+    } catch {
+      return true;
+    }
+  };
   const hasDerivedBip85Result = () => typeof hodlBip85Children !== "undefined" && Array.isArray(hodlBip85Children)
     && hodlBip85Children.some((state) => !!state?.result);
   const hasDerivedSpResult = () => typeof hodlSpAddresses !== "undefined" && Array.isArray(hodlSpAddresses)
@@ -25984,7 +25972,7 @@ function hodlInitOnlineLock() {
     }
   };
   const hasAnything = () => fields().some((field) => hasValue(field)) || hasDerivedResult()
-    || hasDraftSecrets(parkedVanityDraft()) || hasDerivedSpResult() || hasDerivedBip47Result() || hasDerivedBip85Result() || hasStoredJournalText() || hasPsbtState();
+    || hasDraftSecrets(parkedVanityDraft()) || hasDerivedSpResult() || hasDerivedBip47Result() || hasBip85Parent() || hasDerivedBip85Result() || hasStoredJournalText() || hasPsbtState();
   const mainnetRelevance = () => {
     const network = typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet";
     if (network === "mainnet") return true;
@@ -25992,7 +25980,7 @@ function hodlInitOnlineLock() {
       if (isMainnetKey(field)) return true;
       // Only reconnect relevance treats an untouched station picker as a
       // shell default, and only its empty fields do not count. Its text uses
-      // the picker's real value; a test key's own version wins in fieldNetwork().
+      // the picker's real value; only a mainnet key's version can override it.
       const stationPicker = stationPickerByField.get(field.id);
       const untouchedStation = stationPicker && !chosenStationPickers.has(stationPicker);
       if (untouchedStation && !hasValue(field)) continue;
@@ -26049,7 +26037,7 @@ function hodlInitOnlineLock() {
         if (saved.privateKeys && typeof saved.privateKeys === "object") {
           for (const value of Object.values(saved.privateKeys)) keyValues.push(value);
         }
-        if (keyValues.some((value) => hodlOnlineLockIsMainnetKey(value, checksumText))) return true;
+        if (keyValues.some(isMainnetDraftValue)) return true;
         if (!hasSecret) continue;
         let stateNetwork = saved.network;
         if (stateNetwork == null || stateNetwork === "") {
@@ -26090,6 +26078,15 @@ function hodlInitOnlineLock() {
         if (!["testnet", "signet", "regtest"].includes(stateNetwork)) return true;
       }
     }
+    // A loaded BIP-85 parent retains its root even with no children or input.
+    // Only an explicitly testnet parent is testnet-only; unknown is mainnet.
+    if (hasBip85Parent()) {
+      try {
+        if (hodlBip85Testnet !== true) return true;
+      } catch {
+        return true;
+      }
+    }
     // BIP-85 children retain their derived secret in result. Missing, unknown
     // or conflicting network metadata is mainnet, failing closed.
     if (typeof hodlBip85Children !== "undefined" && Array.isArray(hodlBip85Children)) {
@@ -26108,6 +26105,15 @@ function hodlInitOnlineLock() {
         }
         if (!["testnet", "signet", "regtest"].includes(stateNetwork)) return true;
       }
+    }
+    // The PSBT Inspector can retain its private key after #psbt-key is
+    // cleared. Its own network decides; missing or unknown metadata is
+    // mainnet, failing closed.
+    try {
+      if (typeof hodlPsbtPriv !== "undefined" && hodlPsbtPriv
+        && !["testnet", "signet", "regtest"].includes(hodlPsbtPriv.network)) return true;
+    } catch {
+      return true;
     }
     if (hasDerivedResult()) {
       try {
@@ -26338,6 +26344,31 @@ function hodlInitOnlineLock() {
     }
     reevaluate();
   };
+  // On-screen helpers write without beforeinput, and the field a helper
+  // writes to need not be the last focused field. Resolve that binding from
+  // the helper itself. Every helper here is a Key Station control, so an
+  // unresolved binding fails closed on any locked Key Station field.
+  const helperFieldIds = new Map([
+    ["seed-keyboard", "seed"],
+    ["passphrase-keyboard", "pass"],
+    ["private-keyboard", "key"],
+    ["base64-keyboard", "base64"],
+    ["base32-keyboard", "base32"],
+    ["last-words", "seed"],
+  ]);
+  const onHelperActivation = (event) => {
+    const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
+    const helper = target?.closest?.("[data-on-screen-keyboard], #last-words");
+    if (!helper) return;
+    const fieldId = helperFieldIds.get(helper.id);
+    const field = fieldId ? byId(fieldId) : null;
+    const locked = isRegistered(field)
+      ? decision(field) === "lock"
+      : fields().some((candidate) => keyStation.has(candidate.id) && decision(candidate) === "lock");
+    if (!locked) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
   const onFocusIn = (event) => {
     const field = targetField(event.target);
     if (!field) return;
@@ -26358,8 +26389,8 @@ function hodlInitOnlineLock() {
     }
   };
   const onPageShow = (event) => {
+    ended = false;
     if (event.persisted) {
-      ended = false;
       state.setOptIn(false);
       reevaluate({ wipe: true });
       return;
@@ -26367,6 +26398,8 @@ function hodlInitOnlineLock() {
     reevaluate();
   };
   state.subscribe(() => reevaluate({ wipe: true }));
+  document.addEventListener("pointerdown", onHelperActivation, true);
+  document.addEventListener("click", onHelperActivation, true);
   document.addEventListener("beforeinput", onBlockedInput, true);
   document.addEventListener("paste", onBlockedInput, true);
   document.addEventListener("drop", onBlockedInput, true);

@@ -1,10 +1,381 @@
 // End Session wipes every secret field even when one wipe step throws
 // (red-team part13 #3). The tail of clearSecretFields is guarded by station.
 import test from "node:test";
+import { test as round44Test } from "node:test";
+import round44Assert from "node:assert/strict";
+import { readFileSync as round44ReadFileSync } from "node:fs";
+import {
+  createOnlineLockState as round44CreateState,
+  isOnline as round44IsOnline,
+  lockDecision as round44Decision,
+  isMainnetPrivateKeyText as round44IsMainnetText,
+  isMainnetPrivateKeyBytes as round44IsMainnetBytes,
+} from "../src/js/online-lock.js";
+
+// Contract: every pageshow re-evaluates the lock; reconnect wipes a retained
+// mainnet or unknown-network Inspector key; on-screen helpers run for allowed
+// fields but are refused while their most recently focused field is locked.
+const ROUND44_APP = round44ReadFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+const ROUND44_XPRV = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
+const ROUND44_TPRV = "tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK";
+const ROUND44_ONLINE_LOCK = (() => {
+  const start = ROUND44_APP.indexOf("function hodlInitOnlineLock()");
+  round44Assert.ok(start >= 0);
+  let depth = 0, end = -1;
+  for (let index = ROUND44_APP.indexOf("{", start); index < ROUND44_APP.length; index++) {
+    if (ROUND44_APP[index] === "{") depth++;
+    else if (ROUND44_APP[index] === "}") {
+      depth--;
+      if (depth === 0) { end = index + 1; break; }
+    }
+  }
+  round44Assert.ok(end > start);
+  return ROUND44_APP.slice(start, end);
+})();
+
+function round44Harness({ onLine = true, network = "mainnet", ids = ["seed"], psbtPriv = null } = {}) {
+  const all = [], fields = new Map(), documentListeners = new Map(), windowListeners = new Map();
+  class Element {
+    constructor(tagName) {
+      this.tagName = tagName.toUpperCase();
+      this.nodeType = 1;
+      this.dataset = {};
+      this.attributes = {};
+      this.children = [];
+      this.listeners = {};
+      this.value = "";
+      this.readOnly = false;
+      this.hidden = false;
+      this.isConnected = false;
+      this.parentElement = null;
+      this.previousElementSibling = null;
+      this.id = "";
+      this.type = "text";
+      this.checked = false;
+      this.textContent = "";
+      this.className = "";
+      all.push(this);
+    }
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return this.attributes[name] ?? null; }
+    removeAttribute(name) { delete this.attributes[name]; }
+    append(...nodes) {
+      for (const node of nodes) {
+        node.parentElement = this;
+        node.isConnected = this.isConnected;
+        this.children.push(node);
+      }
+    }
+    replaceChildren() { this.children = []; }
+    addEventListener(type, listener) { (this.listeners[type] ??= []).push(listener); }
+    after(note) { note.previousElementSibling = this; note.isConnected = true; }
+    querySelector(selector) {
+      if (!selector.startsWith("#")) return null;
+      for (const child of this.children) {
+        if (child.id === selector.slice(1)) return child;
+        const found = child.querySelector(selector);
+        if (found) return found;
+      }
+      return null;
+    }
+    closest(selector) {
+      for (let element = this; element; element = element.parentElement) {
+        if (selector.includes("[data-on-screen-keyboard]") && element.dataset.onScreenKeyboard !== undefined) return element;
+        if (selector.includes("#last-words") && element.id === "last-words") return element;
+      }
+      return null;
+    }
+  }
+  const body = new Element("body");
+  body.isConnected = true;
+  const document = {
+    body,
+    getElementById: (id) => all.find((element) => element.id === id) ?? null,
+    createElement: (tagName) => new Element(tagName),
+    querySelectorAll: (selector) => selector === "input, textarea" ? [...fields.values()] : [],
+    addEventListener(type, listener, capture = false) {
+      if (!documentListeners.has(type)) documentListeners.set(type, []);
+      documentListeners.get(type).push({ listener, capture });
+    },
+  };
+  for (const id of ids) {
+    const field = new Element("textarea");
+    field.id = id;
+    fields.set(id, field);
+  }
+  const window = {
+    addEventListener(type, listener) {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(listener);
+    },
+  };
+  const navigator = { onLine };
+  let wipes = 0;
+  const unexpected = () => { throw new Error("unexpected online-lock dependency"); };
+  const names = [
+    "globalThis", "__ENTROPYLAB_PREVIEW__", "document", "window", "setTimeout", "MutationObserver",
+    "initialPsbtPriv", "onWipe", "hodlNetworkChoice", "hodlSelectedKeyNetwork",
+    "hodlOnlineLockCreateState", "hodlOnlineLockIsOnline", "hodlOnlineLockDecision",
+    "hodlOnlineLockIsMainnetKey", "hodlOnlineLockIsMainnetKeyBytes", "hodlOnlineLockCreateModal",
+    "base58checkDecode", "base58checkDecodeBytes", "hodlExtendedKeyVersions", "hodlMultisigKeyVersions",
+    "hodlNetworkFamily", "hodlTText", "hodlConcealPrivateValues", "hodlBindRecoveryEq", "hodlSyncKeyResultView",
+    "hodlJournalSuppressSettingAudit",
+  ];
+  const values = [
+    { navigator }, true, document, window, () => 0, undefined,
+    psbtPriv, () => { wipes++; }, network, () => network,
+    round44CreateState, round44IsOnline, round44Decision,
+    round44IsMainnetText, round44IsMainnetBytes, unexpected,
+    unexpected, unexpected, {}, [],
+    (value) => value, (text) => text, () => {}, () => {}, () => {},
+    false,
+  ];
+  const init = new Function(...names, `
+    let hodlPsbtPriv = initialPsbtPriv;
+    function hodlClearSecretFields() { hodlPsbtPriv = null; onWipe(); }
+    ${ROUND44_ONLINE_LOCK}
+    return hodlInitOnlineLock;
+  `)(...values);
+  init();
+  const fireWindow = (type, event = {}) => {
+    for (const listener of windowListeners.get(type) ?? []) listener(event);
+  };
+  const fireDocument = (type, target) => {
+    const event = {
+      target, defaultPrevented: false, stopped: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopImmediatePropagation() { this.stopped = true; },
+    };
+    for (const { listener, capture } of documentListeners.get(type) ?? []) {
+      if (!capture) continue;
+      listener(event);
+      if (event.stopped) break;
+    }
+    if (!event.stopped) {
+      for (const listener of target.listeners?.[type] ?? []) {
+        listener(event);
+        if (event.stopped) break;
+      }
+    }
+    return event;
+  };
+  return {
+    fields, navigator, fireWindow, fireDocument,
+    element: (tagName) => new Element(tagName),
+    note: () => all.find((element) => element.id === "online-lock-note"),
+    wipes: () => wipes,
+  };
+}
+
+round44Test("a non-persisted pageshow re-arms the lock after pagehide", () => {
+  const harness = round44Harness({ onLine: false });
+  harness.fireWindow("pagehide", { persisted: false });
+  harness.navigator.onLine = true;
+  harness.fireWindow("pageshow", { persisted: false });
+  const seed = harness.fields.get("seed");
+  round44Assert.equal(seed.readOnly, true);
+  round44Assert.equal(seed.dataset.onlineLockReadonly, "1");
+  round44Assert.equal(harness.note().dataset.state, "locked");
+});
+
+round44Test("reconnect relevance uses the retained Inspector private key's network", () => {
+  for (const [label, psbtPriv, expectedWipe] of [
+    ["mainnet xprv", { key: ROUND44_XPRV, network: "mainnet" }, true],
+    ["testnet tprv", { key: ROUND44_TPRV, network: "testnet" }, false],
+    ["unknown network metadata", { key: ROUND44_XPRV }, true],
+  ]) {
+    const harness = round44Harness({ onLine: false, network: "testnet", ids: ["psbt-key"], psbtPriv });
+    harness.navigator.onLine = true;
+    harness.fireWindow("online");
+    round44Assert.equal(harness.wipes(), expectedWipe ? 1 : 0, label);
+    round44Assert.equal(
+      harness.note().children.some((child) => child.dataset.onlineLock === "cleared"),
+      expectedWipe,
+      label,
+    );
+  }
+});
+
+round44Test("on-screen helpers are blocked only while their followed field is locked", () => {
+  for (const area of ["keyboard", "last-word"]) {
+    for (const type of ["pointerdown", "click"]) {
+      const harness = round44Harness();
+      const seed = harness.fields.get("seed");
+      harness.fireDocument("focusin", seed);
+      const container = harness.element("div");
+      if (area === "keyboard") container.dataset.onScreenKeyboard = "";
+      else container.id = "last-words";
+      const button = harness.element("button");
+      if (area === "keyboard") button.dataset.seedCharacterKey = "";
+      container.append(button);
+      let activations = 0;
+      button.addEventListener(type, () => { activations++; });
+      const label = `${area} ${type}`;
+      round44Assert.equal(seed.readOnly, true, `${label}: setup`);
+      const blocked = harness.fireDocument(type, button);
+      round44Assert.equal(activations, 0, `${label}: locked helper ran`);
+      round44Assert.equal(blocked.defaultPrevented, true, label);
+      harness.navigator.onLine = false;
+      harness.fireWindow("offline");
+      const allowed = harness.fireDocument(type, button);
+      round44Assert.equal(activations, 1, `${label}: offline helper was blocked`);
+      round44Assert.equal(allowed.defaultPrevented, false, label);
+    }
+  }
+  const harness = round44Harness({ network: "testnet" });
+  const seed = harness.fields.get("seed");
+  harness.fireDocument("focusin", seed);
+  const keyboard = harness.element("div");
+  keyboard.dataset.onScreenKeyboard = "";
+  const button = harness.element("button");
+  button.dataset.seedCharacterKey = "";
+  keyboard.append(button);
+  let activations = 0;
+  button.addEventListener("click", () => { activations++; });
+  harness.fireDocument("click", button);
+  round44Assert.equal(activations, 1, "a test-network field's helper was blocked");
+});
 import assert from "node:assert/strict";
+import { readFileSync as keypadReadFileSync } from "node:fs";
+import { runInNewContext as keypadRunInNewContext } from "node:vm";
+import { PassphraseVault as KeypadPassphraseVault, bindVaultField as bindKeypadVaultField } from "../src/js/passphrase-vault.js";
+import {
+  createOnlineLockState as createKeypadOnlineLockState,
+  isMainnetPrivateKeyBytes as keypadIsMainnetKeyBytes,
+  isMainnetPrivateKeyText as keypadIsMainnetKeyText,
+  isOnline as keypadIsOnline,
+  lockDecision as keypadLockDecision,
+} from "../src/js/online-lock.js";
+
+// The keypad guard must follow the keyboard's own destination, not the most
+// recently focused field. Run the real closure and decision logic, exposing
+// only its handler and focus slot. The writer is the vault API used by the
+// passphrase keyboard; mainnet/offline decisions come from online-lock.js,
+// whose rows are independently pinned in test/network-check.test.mjs.
+const keypadApp = keypadReadFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+const keypadStart = keypadApp.indexOf("function hodlInitOnlineLock()");
+const keypadEnd = keypadApp.indexOf("\nlet hodlClearSecretFields", keypadStart);
+assert.ok(keypadStart >= 0 && keypadEnd > keypadStart, "online-lock source");
+const keypadSubscribe = '  state.subscribe(() => reevaluate({ wipe: true }));';
+const keypadInit = keypadApp.slice(keypadStart, keypadEnd);
+assert.ok(keypadInit.includes(keypadSubscribe), "online-lock exposure point");
+const keypadExposedInit = keypadInit.replace(
+  keypadSubscribe,
+  `  return { onHelperActivation, focus: (id) => { lastFieldId = id; } };\n${keypadSubscribe}`,
+);
+
+function keypadHarness(onLine) {
+  const reads = [];
+  const seed = { id: "seed", tagName: "INPUT", type: "text", value: "", dataset: {} };
+  const pass = {
+    id: "pass", tagName: "INPUT", type: "password", value: "", dataset: {},
+    selectionStart: 0, selectionEnd: 0, listeners: [],
+    addEventListener(type, listener) { this.listeners.push([type, listener]); },
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
+    dispatchEvent(event) {
+      for (const [type, listener] of this.listeners) if (type === event.type) listener(event);
+      return true;
+    },
+  };
+  const vault = new KeypadPassphraseVault();
+  const writer = bindKeypadVaultField(pass, vault);
+  const context = {
+    __ENTROPYLAB_PREVIEW__: true,
+    navigator: { onLine },
+    document: {
+      getElementById(id) {
+        reads.push(id);
+        return id === "pass" ? pass : id === "seed" ? seed : null;
+      },
+      querySelectorAll(selector) { return selector === "input, textarea" ? [seed, pass] : []; },
+    },
+    hodlOnlineLockCreateState: createKeypadOnlineLockState,
+    hodlOnlineLockIsOnline: keypadIsOnline,
+    hodlOnlineLockDecision: keypadLockDecision,
+    hodlOnlineLockIsMainnetKey: keypadIsMainnetKeyText,
+    hodlOnlineLockIsMainnetKeyBytes: keypadIsMainnetKeyBytes,
+    hodlSelectedKeyNetwork: () => "mainnet",
+    hodlNetworkChoice: "mainnet",
+  };
+  keypadRunInNewContext(`${keypadExposedInit}\nthis.lock = hodlInitOnlineLock();`, context);
+  const keyboard = { id: "passphrase-keyboard" };
+  const target = {
+    nodeType: 1,
+    closest: (selector) => selector === "[data-on-screen-keyboard], #last-words" ? keyboard : null,
+  };
+  return {
+    reads, vault, pass, keyboard,
+    focus: context.lock.focus,
+    activate(type) {
+      let prevented = false, stopped = false;
+      context.lock.onHelperActivation({
+        type, target,
+        preventDefault() { prevented = true; },
+        stopImmediatePropagation() { stopped = true; },
+      });
+      // A capture listener that does not stop propagation leaves the key's own
+      // handler free to write through the vault, with no field focus required.
+      if (!stopped) writer.insert("a");
+      return { prevented, stopped };
+    },
+  };
+}
+
+test("online-lock blocks a passphrase keypad with no field focused", () => {
+  for (const type of ["pointerdown", "click"]) {
+    const harness = keypadHarness(true);
+    const result = harness.activate(type);
+    assert.equal(result.prevented, true, `${type} was not cancelled`);
+    assert.equal(result.stopped, true, `${type} reached the key handler`);
+    assert.equal(harness.vault.length, 0, `${type} wrote into the passphrase vault`);
+    assert.equal(harness.pass.value, "");
+  }
+});
+
+test("online-lock resolves the passphrase keypad's field instead of the focused seed", () => {
+  const harness = keypadHarness(true);
+  harness.focus("seed");
+  harness.reads.length = 0;
+  const result = harness.activate("click");
+  assert.equal(result.prevented, true);
+  assert.equal(result.stopped, true);
+  assert.deepEqual(harness.reads, ["pass"], "the guard inspected the focused field rather than the keypad's field");
+  assert.equal(harness.vault.length, 0);
+});
+
+test("online-lock resolves the last-word picker's own seed field", () => {
+  const harness = keypadHarness(true);
+  harness.focus("pass");
+  harness.keyboard.id = "last-words";
+  harness.reads.length = 0;
+  const result = harness.activate("click");
+  assert.equal(result.prevented, true);
+  assert.equal(result.stopped, true);
+  assert.deepEqual(harness.reads, ["seed"], "the last-word picker did not follow its own field");
+  assert.equal(harness.vault.length, 0);
+});
+
+test("an unresolved keypad destination fails closed on a locked Key Station field", () => {
+  const harness = keypadHarness(true);
+  harness.keyboard.id = "unbound-keyboard";
+  const result = harness.activate("click");
+  assert.equal(result.prevented, true);
+  assert.equal(result.stopped, true);
+  assert.equal(harness.vault.length, 0);
+});
+
+test("an offline passphrase keypad click still reaches the vault", () => {
+  const harness = keypadHarness(false);
+  const result = harness.activate("click");
+  assert.equal(result.prevented, false);
+  assert.equal(result.stopped, false);
+  assert.equal(harness.vault.text(), "a");
+  assert.equal(harness.pass.value, "\u2022");
+});
 import { readFileSync } from "node:fs";
 import { createOnlineLockState, isMainnetPrivateKeyBytes, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
 import { PassphraseVault } from "../src/js/passphrase-vault.js";
+import { base58checkDecode } from "../src/js/base58.js";
 import { createBase58check } from "@scure/base";
 import { sha256 } from "@noble/hashes/sha2.js";
 
@@ -78,10 +449,36 @@ const loadOnlineLockInit = (stubs) => {
       const source = app.slice(start, index + 1);
       const names = Object.keys(withDecoders);
       const values = names.map((name) => withDecoders[name]);
-      return new Function(...names, `${versionDeclarations}\n${source}; return Object.assign(hodlInitOnlineLock, { hodlExtendedKeyVersions, hodlMultisigKeyVersions });`)(...values);
+      return new Function(...names, `${versionDeclarations}\n${source}; return Object.assign(hodlInitOnlineLock, {
+        hodlExtendedKeyVersions,
+        hodlMultisigKeyVersions,
+        // A shared-wipe stub must clear the slice's retained state too, so
+        // the notice assertions prove hasAnything() ran before that wipe.
+        clearRetained: () => {
+          if (typeof hodlPsbtLast !== "undefined") hodlPsbtLast = null;
+          if (typeof hodlPsbtPriv !== "undefined") hodlPsbtPriv = null;
+          if (typeof hodlBip85Root !== "undefined") hodlBip85Root = null;
+        },
+      });`)(...values);
     }
   }
   throw new Error("hodlInitOnlineLock has no end");
+};
+
+const loadAppFunction = (name, stubs) => {
+  const start = app.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, `${name} is missing`);
+  let depth = 0;
+  for (let index = app.indexOf("{", start); index < app.length; index++) {
+    if (app[index] === "{") depth++;
+    else if (app[index] === "}" && --depth === 0) {
+      const source = app.slice(start, index + 1);
+      const names = Object.keys(stubs);
+      const values = names.map((stubName) => stubs[stubName]);
+      return new Function(...names, `${source}; return ${name};`)(...values);
+    }
+  }
+  throw new Error(`${name} has no end`);
 };
 
 test("the online-lock slice defines the real extended-key version tables", () => {
@@ -937,10 +1334,22 @@ const bootOnlinePassphraseVault = (id, text) => {
   vault.setText(text);
   const copies = [];
   let clears = 0;
+  let byteReads = 0;
+  let textCalls = 0;
   const readBytes = () => {
+    byteReads += 1;
     const copy = vault.bytes();
     copies.push(copy);
     return copy;
+  };
+  const guardedVault = {
+    get length() { return vault.length; },
+    bytes: readBytes,
+    clear: () => vault.clear(),
+    text: () => {
+      textCalls += 1;
+      throw new Error("the production passphrase readers called vault.text()");
+    },
   };
   const fakeElement = () => ({
     dataset: {},
@@ -968,6 +1377,8 @@ const bootOnlinePassphraseVault = (id, text) => {
       field.value = "";
     },
   };
+  const vaultField = { clear: api.clear };
+  const stationPassphraseFields = { [id]: { vault: guardedVault, api } };
   const picker = { id: "sp-network", value: "testnet" };
   const document = {
     body: fakeElement(),
@@ -977,6 +1388,19 @@ const bootOnlinePassphraseVault = (id, text) => {
     addEventListener: noop,
   };
   const window = { addEventListener: noop };
+  const readerStubs = {
+    document,
+    hodlPassphraseVault: guardedVault,
+    hodlPassphraseVaultField: vaultField,
+    hodlPassphraseVaultActive: () => true,
+    hodlPassphraseShown: false,
+    hodlStationPassphraseFields: stationPassphraseFields,
+    TextEncoder,
+  };
+  const productionReaders = {
+    hodlPassphraseFieldBytes: loadAppFunction("hodlPassphraseFieldBytes", readerStubs),
+    hodlStationPassphraseBytes: loadAppFunction("hodlStationPassphraseBytes", readerStubs),
+  };
   const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine: true } });
   try {
@@ -1005,14 +1429,14 @@ const bootOnlinePassphraseVault = (id, text) => {
       // The byte classifier offers compact ASCII only. Keep this harness's
       // checksum adapter out of the TextDecoder spy's measurements.
       base58checkDecodeBytes: (bytes) => onlineLockDecode(String.fromCharCode(...bytes)),
-      hodlPassphraseVault: vault,
-      hodlPassphraseVaultField: { clear: api.clear },
+      hodlPassphraseVault: guardedVault,
+      hodlPassphraseVaultField: vaultField,
       hodlPassphraseVaultActive: () => true,
-      hodlPassphraseFieldBytes: readBytes,
-      hodlStationPassphraseFields: { [id]: { vault, api } },
+      hodlPassphraseFieldBytes: productionReaders.hodlPassphraseFieldBytes,
+      hodlStationPassphraseFields: stationPassphraseFields,
       hodlStationPassphraseBytes: (requestedId) => {
         assert.equal(requestedId, id);
-        return readBytes();
+        return productionReaders.hodlStationPassphraseBytes(requestedId);
       },
       hodlConcealPrivateValues: noop,
       hodlBindRecoveryEq: noop,
@@ -1033,21 +1457,24 @@ const bootOnlinePassphraseVault = (id, text) => {
       TextDecoder.prototype.decode = decode;
     }
     assert.equal(decodeCalls, 0, "the passphrase vault was decoded into a string");
+    assert.equal(textCalls, 0, "the production passphrase readers rebuilt the vault as text");
   } finally {
     if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
     else delete globalThis.navigator;
   }
-  return { field, vault, copies, mask, clears };
+  return { field, vault, copies, mask, clears, byteReads, textCalls };
 };
 
 test("a mainnet WIF in #sp-pass's vault is cleared online on a test network", () => {
   // Public compressed mainnet WIF fixture, also pinned in network-check.test.mjs.
   const wif = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
-  const { field, vault, copies, clears } = bootOnlinePassphraseVault("sp-pass", wif);
+  const { field, vault, copies, clears, byteReads, textCalls } = bootOnlinePassphraseVault("sp-pass", wif);
 
   assert.equal(field.value, "", "the masked DOM value was not cleared");
   assert.equal(vault.length, 0, "the mainnet WIF remains in the station passphrase vault");
   assert.equal(clears, 1, "the bound field API did not clear the vault");
+  assert.ok(byteReads > 0, "the production station reader did not call vault.bytes()");
+  assert.equal(textCalls, 0, "the production station reader called vault.text()");
   assert.ok(copies.length > 0, "the mainnet-key check did not read the vault's bytes");
   for (const copy of copies) assert.ok(copy.every((byte) => byte === 0), "a vault bytes copy was not zeroed");
 });
@@ -1056,11 +1483,13 @@ test("a non-key seed passphrase in #pass's vault is kept on a test network", () 
   // TREZOR is the published BIP-39 test-vector passphrase, not a private key.
   const passphrase = "TREZOR";
   assert.equal(isMainnetPrivateKeyText(passphrase), false, "the passphrase fixture must not be key-shaped");
-  const { field, vault, copies, mask, clears } = bootOnlinePassphraseVault("pass", passphrase);
+  const { field, vault, copies, mask, clears, byteReads, textCalls } = bootOnlinePassphraseVault("pass", passphrase);
 
   assert.equal(vault.text(), passphrase, "the seed passphrase was cleared from #pass's vault");
   assert.equal(field.value, mask, "the non-key passphrase's mask was cleared");
   assert.equal(clears, 0, "the non-key passphrase invoked the vault clear");
+  assert.ok(byteReads > 0, "the production #pass reader did not call vault.bytes()");
+  assert.equal(textCalls, 0, "the production #pass reader called vault.text()");
   assert.ok(copies.length > 0, "#pass was not classified from its vault bytes");
   for (const copy of copies) assert.ok(copy.every((byte) => byte === 0), "a #pass bytes copy was not zeroed");
 });
@@ -1778,6 +2207,7 @@ test("active and inactive key drafts use saved networks, coin types and input-id
         hodlActiveKey: activeIndex,
         hodlKeyManagerPending: [],
         hodlCommittedResults: new Set(),
+        hodlOnlineLockIsMainnetKeyBytes: isMainnetPrivateKeyBytes,
         // The vault belongs to the lab and uses the same lookup as
         // hodlSecureKeyEntry: sessionGet(session, keyId, "key").
         ...(vault ? {
@@ -1791,7 +2221,6 @@ test("active and inactive key drafts use saved networks, coin types and input-id
             assert.equal(method, "key");
             return { vault };
           },
-          hodlOnlineLockIsMainnetKeyBytes: isMainnetPrivateKeyBytes,
         } : {}),
         setTimeout: noop,
         hodlTText: (text) => text,
@@ -1814,6 +2243,12 @@ test("active and inactive key drafts use saved networks, coin types and input-id
   // The draft's own key version wins over its saved test network.
   assert.equal(reconnect({ key: wif, network: "testnet" }), 1, "an inactive testnet draft holding a mainnet WIF was not wiped on reconnect");
   assert.equal(reconnect({ key: testnetWif, network: "testnet" }), 0, "an inactive testnet draft holding a testnet WIF must not cause a wipe");
+  const passBytes = new TextEncoder().encode(wif);
+  assert.equal(reconnect({ pass: passBytes, network: "testnet" }), 1, "a testnet draft whose saved passphrase bytes are a mainnet WIF was not wiped on reconnect");
+  passBytes.fill(0);
+  const testnetPassBytes = new TextEncoder().encode(testnetWif);
+  assert.equal(reconnect({ pass: testnetPassBytes, network: "testnet" }), 0, "a testnet draft whose saved passphrase bytes are a testnet WIF must not cause a wipe");
+  testnetPassBytes.fill(0);
   // BIP-44 assigns coin type 0 to Bitcoin and coin type 1 to test networks.
   assert.equal(reconnect({ seed: phrase, coinType: "0'" }), 1, "a missing network did not use mainnet coin type 0");
   assert.equal(reconnect({ seed: phrase, coinType: "1'" }), 0, "a missing network did not use testnet coin type 1");
@@ -2271,9 +2706,10 @@ test("untouched SP and BIP-47 pickers do not wipe a testnet session, but a synth
       readOnly: false,
       getAttribute: () => null,
     }));
-    // Both selects keep their shell default; no change has touched them.
+    // SP's untouched picker has followed the testnet header; BIP-47 keeps
+    // its mainnet shell default. Neither select has been chosen by the user.
     const pickers = {
-      "sp-network": { id: "sp-network", value: "mainnet" },
+      "sp-network": { id: "sp-network", value: "testnet" },
       "bip47-network": { id: "bip47-network", value: "mainnet" },
     };
     const rendered = [keyField, ...stationFields];
@@ -3068,15 +3504,16 @@ test("a Secure Entry seed-only draft shows the cleared notice after reconnecting
   }
 });
 
-test("untouched station pickers classify text by the picker and station test keys by version", () => {
+test("station fields follow their picker's real value, whether the key is testnet or not", () => {
   // BIP-39's published 128-bit zero-entropy vector and BIP-32 test vector 1's
   // testnet root are public test data. The testnet WIF is the public fixture
   // already pinned above and in network-check.test.mjs.
   const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
   const tprv = "tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK";
   const testnetWif = "cMahea7zqjxrtgAbB7LSGbcQUr1uX1ojuat9jZodMN87JcbXMTcA";
-  const run = (id, value, { online = false, sharedWipe = true } = {}) => {
+  const run = (id, value, { online = false, sharedWipe = true, chooseTestnet = false } = {}) => {
     const listeners = {};
+    const documentListeners = {};
     let note = null;
     let wipes = 0;
     const fakeElement = () => ({
@@ -3109,7 +3546,7 @@ test("untouched station pickers classify text by the picker and station test key
       },
       querySelectorAll: () => [field],
       createElement: fakeElement,
-      addEventListener: noop,
+      addEventListener: (type, handler) => { documentListeners[type] = handler; },
     };
     document.body.append = (element) => {
       if (element.id === "online-lock-note") note = element;
@@ -3155,6 +3592,10 @@ test("untouched station pickers classify text by the picker and station test key
         hodlTText: (text) => text,
       });
       init();
+      if (chooseTestnet) {
+        picker.value = "testnet";
+        documentListeners.change({ target: picker, isTrusted: false });
+      }
       if (!online) {
         nav.onLine = true;
         listeners.online();
@@ -3174,12 +3615,39 @@ test("untouched station pickers classify text by the picker and station test key
     ["sp-key", tprv, "SP tprv"],
     ["sp-key", testnetWif, "SP testnet WIF"],
     ["bip47-key", tprv, "BIP-47 tprv"],
+    ["bip47-key", testnetWif, "BIP-47 testnet WIF"],
   ]) {
-    const result = run(id, value);
-    assert.equal(result.wipes, 0, `${label} triggered a mainnet reconnect wipe`);
-    assert.equal(result.field.value, value, `${label} was cleared`);
-    assert.equal(result.field.readOnly, false, `${label} did not use its own test-network version`);
+    const mainnetPicker = run(id, value);
+    assert.equal(mainnetPicker.wipes, 1, `${label} did not follow its untouched mainnet picker on reconnect`);
+    assert.equal(mainnetPicker.field.value, "", `${label} survived its mainnet picker's reconnect wipe`);
+    assert.equal(mainnetPicker.field.readOnly, true, `${label} did not lock on its mainnet picker`);
+
+    const testnetPicker = run(id, value, { chooseTestnet: true });
+    assert.equal(testnetPicker.wipes, 0, `${label} wiped after its picker was set to testnet`);
+    assert.equal(testnetPicker.field.value, value, `${label} was cleared on its testnet picker`);
+    assert.equal(testnetPicker.field.readOnly, false, `${label} stayed locked on its testnet picker`);
   }
+
+  const badTestnetWif = (() => {
+    for (const last of ["m", "n", "o", "p", "q", "r", "s", "t"]) {
+      const candidate = `${testnetWif.slice(0, -1)}${last}`;
+      try {
+        const payload = onlineLockDecode(candidate);
+        payload.fill(0);
+      } catch {
+        return candidate;
+      }
+    }
+    throw new Error("could not construct a bad-checksum testnet WIF");
+  })();
+  assert.match(badTestnetWif, /^[c9][1-9A-HJ-NP-Za-km-z]{50,51}$/);
+  assert.throws(() => base58checkDecode(badTestnetWif), /Invalid Base58Check string/);
+  // A checksum failure is not evidence of a test key. It locks and wipes like
+  // any other text on the mainnet picker, never through a test-key exemption.
+  const corrupted = run("bip47-key", badTestnetWif);
+  assert.equal(corrupted.wipes, 1, "a bad-checksum testnet WIF used a test-key exemption on the mainnet picker");
+  assert.equal(corrupted.field.value, "", "the bad-checksum text survived the mainnet picker's reconnect wipe");
+  assert.equal(corrupted.field.readOnly, true, "the bad-checksum text did not lock on the mainnet picker");
 
   // With no shared wipe available, applyFields itself must clear locked text.
   // This is the path that the old mainnetActive gate left holding the phrase.
@@ -3289,7 +3757,7 @@ test("a complete mainnet key counts in every registered field and every saved dr
   }
 });
 
-test("a restored clear-key field redispatches input, conceals and shows the cleared notice", () => {
+test("a restored clear-key field redispatches input and shows the notice without resetting other tools", () => {
   // Public compressed mainnet WIF fixture, also pinned in network-check.test.mjs.
   const wif = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
   const listeners = {};
@@ -3299,6 +3767,9 @@ test("a restored clear-key field redispatches input, conceals and shows the clea
   let conceals = 0;
   let sharedWipes = 0;
   let note = null;
+  const nonceTranscript = { value: "nonce transcript" };
+  const nonceOut = { textContent: "nonce result" };
+  const psbtOut = { textContent: "psbt result" };
   const fakeElement = () => ({
     dataset: {},
     children: [],
@@ -3319,15 +3790,24 @@ test("a restored clear-key field redispatches input, conceals and shows the clea
     getAttribute: () => null,
     dispatchEvent(event) {
       dispatched.push(event);
-      // The capture listener must see the redispatching guard; the field's own
-      // input handler then runs exactly once to refresh its cue.
-      documentListeners.input({ target: field, stopImmediatePropagation: noop });
-      ownInputs += 1;
+      // The capture listener must see the redispatching guard. The simulated
+      // field handler runs only if propagation was not stopped.
+      let stopped = false;
+      documentListeners.input({
+        target: field,
+        stopImmediatePropagation: () => { stopped = true; },
+      });
+      if (!stopped) ownInputs += 1;
     },
   });
   const document = {
     body: fakeElement(),
-    getElementById: (id) => id === "online-lock-note" ? note : null,
+    getElementById: (id) => {
+      if (id === "psbt-ax-transcript") return nonceTranscript;
+      if (id === "nonce-out") return nonceOut;
+      if (id === "psbt-out") return psbtOut;
+      return id === "online-lock-note" ? note : null;
+    },
     querySelectorAll: () => [field],
     createElement: fakeElement,
     addEventListener: (type, handler) => { documentListeners[type] = handler; },
@@ -3362,7 +3842,12 @@ test("a restored clear-key field redispatches input, conceals and shows the clea
       hodlSpAddresses: [],
       hodlBip47Addresses: [],
       hodlBip85Children: [],
-      hodlConcealPrivateValues: () => { conceals += 1; },
+      hodlConcealPrivateValues: () => {
+        conceals += 1;
+        nonceTranscript.value = "";
+        nonceOut.textContent = "";
+        psbtOut.textContent = "";
+      },
       hodlClearSecretFields: () => { sharedWipes += 1; },
       hodlBindRecoveryEq: noop,
       hodlSyncKeyResultView: noop,
@@ -3382,7 +3867,10 @@ test("a restored clear-key field redispatches input, conceals and shows the clea
     assert.equal(dispatched[0].type, "input");
     assert.equal(dispatched[0].bubbles, true);
     assert.equal(ownInputs, 1, "the field's own input handler did not run exactly once");
-    assert.equal(conceals, 1, "the clear-key path did not run the conceal step exactly once");
+    assert.equal(conceals, 0, "clearing one rejected key concealed unrelated tools");
+    assert.equal(nonceTranscript.value, "nonce transcript", "the rejected key cleared the Nonce Inspector transcript");
+    assert.equal(nonceOut.textContent, "nonce result", "the rejected key cleared the Nonce Inspector result");
+    assert.equal(psbtOut.textContent, "psbt result", "the rejected key cleared the PSBT result");
     assert.equal(sharedWipes, 0, "clear-key incorrectly became the shared mainnet wipe");
     assert.ok(note, "the lock did not render its note");
     assert.ok(
@@ -3395,8 +3883,8 @@ test("a restored clear-key field redispatches input, conceals and shows the clea
   }
 });
 
-test("retained BIP-85 children count for reconnect relevance and the cleared notice", () => {
-  const reconnect = (child) => {
+test("retained BIP-85 parents and children count for reconnect relevance and the cleared notice", () => {
+  const reconnect = (child, parent = null) => {
     const listeners = {};
     let note = null;
     let wipes = 0;
@@ -3456,11 +3944,14 @@ test("retained BIP-85 children count for reconnect relevance and the cleared not
         hodlCommittedResults: new Set(),
         hodlSpAddresses: [],
         hodlBip47Addresses: [],
+        hodlBip85Root: parent?.root ?? null,
+        hodlBip85Testnet: parent?.testnet,
         hodlBip85Children: [child],
         hodlConcealPrivateValues: noop,
         hodlClearSecretFields: () => {
           wipes += 1;
           child.result = null;
+          init.clearRetained();
         },
         hodlSyncKeyResultView: noop,
         setTimeout: noop,
@@ -3488,6 +3979,16 @@ test("retained BIP-85 children count for reconnect relevance and the cleared not
   assert.equal(reconnect({ result: { network: "testnet" } }).wipes, 0, "a testnet-only BIP-85 child must stay unwiped");
   assert.equal(reconnect({ network: "testnet", result: {} }).wipes, 0, "the child state's testnet network was not honoured");
   assert.equal(reconnect({ isLab: true, result: null, network: "mainnet" }).wipes, 0, "a keyless BIP-85 bench is not a retained result");
+
+  // BIP-32 test vector 1's master private key is public test data. Model the
+  // parent after that xprv was loaded: its field and children are gone, but
+  // the root is retained until the shared wipe.
+  const xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
+  const mainnetParent = reconnect({ result: null }, { root: { xprv }, testnet: false });
+  assert.equal(mainnetParent.wipes, 1, "a loaded mainnet BIP-85 parent with no children or input did not trigger the reconnect wipe");
+  assert.equal(mainnetParent.cleared, true, "the retained BIP-85 parent was wiped without the cleared notice");
+  assert.equal(reconnect({ result: null }, { root: {}, testnet: true }).wipes, 0, "a testnet-only BIP-85 parent must stay unwiped");
+  assert.equal(reconnect({ result: null }, { root: {}, testnet: "unknown" }).wipes, 1, "a BIP-85 parent with unknown network metadata must count as mainnet");
 });
 
 test("the header's suppressed station sync leaves the picker untouched", () => {
@@ -3637,6 +4138,7 @@ test("PSBT Inspector state counts for the online wipe's cleared notice", () => {
         hodlClearSecretFields: () => {
           wipes += 1;
           psbtText.value = "";
+          init.clearRetained();
         },
         hodlBindRecoveryEq: noop,
         hodlSyncKeyResultView: noop,
