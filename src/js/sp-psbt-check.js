@@ -370,6 +370,7 @@ const prevoutScript = (psbt, index) => {
   const witnessUtxo = readSingleton(map, 0x01, "PSBT_IN_WITNESS_UTXO");
   const nonWitnessUtxo = readSingleton(map, 0x00, "PSBT_IN_NON_WITNESS_UTXO");
   let nonWitnessScript = null;
+  let nonWitnessAmount = null;
   if (nonWitnessUtxo !== null) {
     const transaction = parseTransaction(nonWitnessUtxo);
     if (!equalBytes(transaction.txid, psbt.outpoints[index].raw.slice(0, 32))) {
@@ -378,6 +379,7 @@ const prevoutScript = (psbt, index) => {
     const vout = psbt.outpoints[index].vout;
     if (vout >= transaction.outputs.length) throw new Error("The non-witness UTXO has no output at this input's index.");
     nonWitnessScript = transaction.outputs[vout].script;
+    nonWitnessAmount = transaction.outputs[vout].value;
   }
   let witnessScript = null;
   if (witnessUtxo !== null) {
@@ -387,8 +389,13 @@ const prevoutScript = (psbt, index) => {
     witnessScript = readBytes(witnessUtxo, state, scriptLength, "Witness UTXO script");
     if (state.offset !== witnessUtxo.length) throw new Error("PSBT_IN_WITNESS_UTXO has trailing bytes.");
   }
-  if (witnessScript !== null && nonWitnessScript !== null && !equalBytes(witnessScript, nonWitnessScript)) {
-    throw new Error("Witness and non-witness UTXOs disagree about the prevout script.");
+  if (witnessScript !== null && nonWitnessScript !== null) {
+    if (!equalBytes(witnessScript, nonWitnessScript)) {
+      throw new Error("Witness and non-witness UTXOs disagree about the prevout script.");
+    }
+    if (!equalBytes(witnessUtxo.slice(0, 8), nonWitnessAmount)) {
+      invalid("utxo-amount-mismatch", "Witness and non-witness UTXOs disagree about the prevout amount.", { input: index });
+    }
   }
   return witnessScript !== null ? witnessScript : nonWitnessScript;
 };
@@ -577,9 +584,11 @@ const analyzeInput = (psbt, index) => {
 
   if (isP2sh(prevout)) {
     let redeem = readSingleton(map, 0x04, "PSBT_IN_REDEEM_SCRIPT");
-    if (redeem === null && finalScriptSig.length) {
-      const pushes = scriptPushes(finalScriptSig);
-      if (!pushes || !pushes.length) throw new Error("A finalized P2SH scriptSig is not push-only.");
+    const pushes = finalScriptSig.length ? scriptPushes(finalScriptSig) : null;
+    if (finalScriptSig.length && (!pushes || !pushes.length)) {
+      invalid("non-push-only-script-sig", "A finalized P2SH scriptSig is not push-only.", { input: index });
+    }
+    if (redeem === null && pushes) {
       redeem = pushes[pushes.length - 1];
     }
     if (redeem === null) {
@@ -674,9 +683,8 @@ const checkSighash = (psbt, info, fail) => {
   }
 
   let unverified = false;
-  const checkEcdsa = (signature, strict = false) => {
-    const validEncoding = strict ? hasStrictDerEncoding(signature) : looksLikeEcdsaSignature(signature);
-    if (!validEncoding) {
+  const checkEcdsa = (signature) => {
+    if (!hasStrictDerEncoding(signature)) {
       bad("An ECDSA signature is malformed.");
       return;
     }
@@ -697,7 +705,7 @@ const checkSighash = (psbt, info, fail) => {
       bad("A finalized multisig spend is missing its leading empty item.");
       return;
     }
-    for (const signature of items.slice(1)) checkEcdsa(signature, true);
+    for (const signature of items.slice(1)) checkEcdsa(signature);
   };
 
   // PSBT signature fields identify their own positions even before an input
@@ -828,7 +836,12 @@ const readSpFieldMaps = (map, where = {}) => {
 };
 
 const checkPsbt = (bytes) => {
-  const psbt = readPsbt(bytes);
+  let psbt;
+  try {
+    psbt = readPsbt(bytes);
+  } catch (error) {
+    invalid("psbt-structure", error instanceof Error ? error.message : "The PSBT could not be parsed.");
+  }
   const applies = psbt.globals.some((entry) => entry.type === 0x07 || entry.type === 0x08)
     || psbt.inputs.some((map) => map.some((entry) => entry.type === 0x1d || entry.type === 0x1e))
     || psbt.outputs.some((map) => map.some((entry) => entry.type === 0x09 || entry.type === 0x0a));
