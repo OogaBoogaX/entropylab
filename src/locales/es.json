@@ -3267,11 +3267,11 @@
   "Address you are paying": "Dirección a la que estás pagando",
   "The receiver's address in your original PSBT.": "La dirección del receptor en tu PSBT original.",
   "Maximum extra fee you allowed (sats)": "Máxima tarifa adicional permitida (sats)",
-  "The maxadditionalfeecontribution you sent. Enter 0 if you allowed none.": "La contribución de tarifa adicional máxima que enviaste. Introduce 0 si no permitiste ninguna.",
+  "The maxadditionalfeecontribution you sent. Enter 0 if you allowed none.": "La maxadditionalfeecontribution que enviaste. Ingresa 0 si no permitiste ninguna.",
   "Output that may pay the extra fee (optional)": "Salida que puede pagar la tarifa adicional (opcional)",
-  "The additionalfeeoutputindex you sent: an output number, first is 0. Leave empty if you did not set it.": "El índice de salida de tarifa adicional que enviaste: un número de salida, el primero es 0. Deja vacío si no lo configuraste.",
+  "The additionalfeeoutputindex you sent: an output number, first is 0. Leave empty if you did not set it.": "El additionalfeeoutputindex que enviaste: un número de salida, el primero es 0. Deja vacío si no lo configuraste.",
   "Minimum fee rate (sat/vB, optional)": "Tarifa mínima (sat/vB, opcional)",
-  "The minfeerate you sent. Leave empty if you did not set it.": "La tarifa mínima que enviaste. Deja vacío si no la configuraste.",
+  "The minfeerate you sent. Leave empty if you did not set it.": "La minfeerate que enviaste. Deja vacío si no la configuraste.",
   "Output substitution": "Sustitución de salida",
   "I allowed the receiver to replace the payment output": "Permití al receptor reemplazar la salida de pago",
   "I did not allow it (disableoutputsubstitution)": "No lo permití (disableoutputsubstitution)",
@@ -3394,6 +3394,6 @@
   "Nothing repeats between the two sets and no value is a trivial pattern. The device passed this tripwire; that is not proof of good randomness.": "Nada se repite entre los dos conjuntos y ningún valor es un patrón trivial. El dispositivo superó este cortafuegos; eso no es prueba de buena aleatoriedad.",
   "No random value repeats, but the identifier does. Test again with two new throwaway wallets.": "Ningún valor aleatorio se repite, pero el identificador sí. Pruebe de nuevo con dos billeteras desechables nuevas.",
   "These sets repeat random values or hold trivial ones, which a working generator never does. Do not trust this device's SLIP-39 backups with funds until its maker has explained the result.": "Estos conjuntos repiten valores aleatorios o tienen valores triviales, lo cual un generador que funciona nunca hace. No confíes en las copias de seguridad SLIP-39 de este dispositivo con fondos hasta que su fabricante haya explicado el resultado.",
-  "Share {n}": "Compartir {n}",
+  "Share {n}": "Parte {n}",
   "The passphrase changed. Combine the shares again.": "La frase de contraseña cambió. Combina las partes de nuevo."
 }
