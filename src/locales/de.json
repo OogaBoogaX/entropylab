@@ -3395,5 +3395,5 @@
   "All {checked} shares belong to this backup: {combined} combine, and the other {extra} are on the same split. Every checksum and digest is correct. This is the wallet they restore.": "Alle {checked} Anteile gehören zu diesem Backup: {combined} werden kombiniert, und die anderen {extra} befinden sich auf demselben Split. Jede Prüfsumme und jeder Digest ist korrekt. Dies ist die Wallet, die sie wiederherstellen.",
   "The shares combine: every checksum and digest is correct. This is the wallet they restore.": "Die Anteile werden kombiniert: Jede Prüfsumme und jeder Digest ist korrekt. Dies ist die Wallet, die sie wiederherstellen.",
   "These sets repeat random values or hold trivial ones, which a working generator never does. Do not trust this device's SLIP-39 backups with funds until its maker has explained the result.": "Diese Sätze wiederholen Zufallswerte oder enthalten triviale Werte, was ein funktionierender Generator niemals tut. Vertrauen Sie den SLIP-39-Backups dieses Geräts nicht mit Geldern, bis dessen Hersteller das Ergebnis erklärt hat.",
-  "Share {n}": "Teilen {n}"
+  "Share {n}": "Anteil {n}"
 }
