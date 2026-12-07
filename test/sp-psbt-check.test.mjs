@@ -3842,3 +3842,197 @@ test("Round 34: keyless listed-key DLEQ work is capped at 200 calls", () => {
     JSON.stringify(result.problems),
   );
 });
+
+// Round 36: finalized NUMS contradictions, consensus scriptSig limits,
+// native v0 witness-program lengths, and the cross-input listed-key budget.
+test("Round 36: a non-H internal key contradicts a finalized NUMS control block", () => {
+  const baseline = checkSilentPaymentPsbt(numsScriptPathPsbt());
+  assert.equal(baseline.overall, "incomplete", JSON.stringify(baseline.problems));
+
+  const { index } = numsMixedPsbt();
+  const psbt = readPsbtMaps(numsScriptPathPsbt());
+  const map = psbt.inputs[index];
+  assert.ok(!map.some((entry) => entry.type === 0x17), "the NUMS input must not carry PSBT_IN_TAP_INTERNAL_KEY");
+
+  // The verified control block proves the internal key is H; the optional
+  // field naming another key contradicts the PSBT itself.
+  setTestPsbtField(map, 0x17, Point.BASE.toBytes(true).slice(1));
+  const contradicted = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+  assert.equal(contradicted.overall, "fail", JSON.stringify(contradicted.problems));
+  assert.ok(
+    contradicted.problems.some((problem) => (
+      problem.message.includes("contradicts the finalized NUMS control block")
+    )),
+    JSON.stringify(contradicted.problems),
+  );
+
+  // A field equal to H, like an absent field, keeps today's result.
+  const withH = readPsbtMaps(numsScriptPathPsbt());
+  setTestPsbtField(withH.inputs[index], 0x17, NUMS_H);
+  assert.deepEqual(checkSilentPaymentPsbt(serializeTestPsbt(withH)), baseline);
+});
+
+test("Round 36: every finalized scriptSig is bounded by MAX_SCRIPT_SIZE", () => {
+  const standard = finalizedP2shMultisigPsbt("01");
+  const control = checkSilentPaymentPsbt(standard.bytes);
+  assert.equal(control.overall, "ok", JSON.stringify(control.problems));
+
+  const psbt = readPsbtMaps(standard.bytes);
+  const map = psbt.inputs[standard.input];
+  const finalScriptSig = map.find((entry) => entry.type === 0x07);
+  assert.ok(finalScriptSig, "the P2SH input must have its final scriptSig");
+  // Leading OP_0 pushes are consensus-valid before the multisig dummy, but
+  // the whole scriptSig still cannot exceed the 10,000-byte script limit.
+  const oversized = joinTestBytes(
+    new Uint8Array(10001 - finalScriptSig.value.length),
+    finalScriptSig.value,
+  );
+  assert.equal(oversized.length, 10001);
+  setTestPsbtField(map, 0x07, oversized);
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(
+    report.problems.some((problem) => problem.message.includes("10,000-byte script size limit")),
+    JSON.stringify(report.problems),
+  );
+});
+
+test("Round 36: a push-only finalized scriptSig is bounded by MAX_STACK_SIZE", () => {
+  const standard = checkSilentPaymentPsbt(finalizedP2pkhPsbt());
+  assert.equal(standard.overall, "ok", JSON.stringify(standard.problems));
+
+  // 998 leading OP_0 pushes plus the signature and key pushes make exactly
+  // 1000 stack items, which consensus still accepts.
+  const atLimit = checkSilentPaymentPsbt(finalizedP2pkhPsbt(new Uint8Array(998)));
+  assert.equal(atLimit.overall, "ok", JSON.stringify(atLimit.problems));
+
+  // One more OP_0 makes 1001 items; executing it would exceed the consensus
+  // stack limit, so the finalized scriptSig is refused.
+  const overLimit = checkSilentPaymentPsbt(finalizedP2pkhPsbt(new Uint8Array(999)));
+  assert.equal(overLimit.overall, "fail", JSON.stringify(overLimit.problems));
+  assert.ok(
+    overLimit.problems.some((problem) => problem.message.includes("more than 1,000 stack items")),
+    JSON.stringify(overLimit.problems),
+  );
+});
+
+test("Round 36: a native version-0 witness program must be 20 or 32 bytes", () => {
+  // The fixture's own eligible input spends a native 20-byte P2WPKH program.
+  const base = checkSilentPaymentPsbt(serializeTestPsbt(makeTestSpPsbt().psbt));
+  assert.equal(base.overall, "ok", JSON.stringify(base.problems));
+
+  const withPrevout = (script) => {
+    const fixture = makeTestSpPsbt();
+    setTestPsbtField(fixture.psbt.globals, 0x04, encodeTestCompactSize(2));
+    fixture.psbt.inputs.push([
+      {
+        type: 0x01,
+        keyData: new Uint8Array(),
+        value: joinTestBytes(testLittleEndian(50000n, 8), encodeTestCompactSize(script.length), script),
+      },
+      { type: 0x0e, keyData: new Uint8Array(), value: new Uint8Array(32).fill(0x22) },
+      { type: 0x0f, keyData: new Uint8Array(), value: testLittleEndian(0n, 4) },
+      { type: 0x10, keyData: new Uint8Array(), value: testLittleEndian(0xfffffffdn, 4) },
+    ]);
+    return checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+  };
+
+  // A native 32-byte program (P2WSH) is ineligible but keeps today's verdict.
+  const wsh = withPrevout(joinTestBytes(Uint8Array.of(0x00, 0x20), new Uint8Array(32).fill(0xab)));
+  assert.equal(wsh.overall, "ok", JSON.stringify(wsh.problems));
+  assert.equal(wsh.outputs[0].matches, true, JSON.stringify(wsh.problems));
+
+  // BIP141 makes a v0 program of any other length unspendable, so it is
+  // refused rather than treated as an unknown ineligible script.
+  const short = withPrevout(hexToBytes("00024242"));
+  assert.equal(short.overall, "fail", JSON.stringify(short.problems));
+  assert.ok(
+    short.problems.some((problem) => (
+      problem.message.includes("A version-0 witness program must be 20 or 32 bytes")
+    )),
+    JSON.stringify(short.problems),
+  );
+});
+
+const r36BudgetPsbt = (firstShareCount) => {
+  const key = R30Point.BASE.toBytes(true);
+  const bareMultisig = r30Concat(
+    Uint8Array.of(0x52),
+    r30Push(key),
+    r30Push(R30Point.BASE.multiply(2n).toBytes(true)),
+    Uint8Array.of(0x52, 0xae),
+  );
+  const utxo = r30Concat(r30Amount, r30Push(bareMultisig));
+  const inputFields = (txidByte) => [
+    r30Field(0x0e, new Uint8Array(32).fill(txidByte)),
+    r30Field(0x0f, r30U32(0)),
+    r30Field(0x01, utxo),
+  ];
+  // Input 1 spends the listed-key budget: twenty listed keys, and shares
+  // whose well-formed proofs match none of them (each proves 50*G).
+  const first = [...inputFields(0x33), ...r32ListedKeyFields(20)];
+  for (let shareIndex = 0; shareIndex < firstShareCount; shareIndex++) {
+    const scan = R30Point.BASE.multiply(100n + BigInt(shareIndex));
+    const secret = 50n;
+    const share = scan.multiply(secret);
+    first.push(
+      r30Field(0x1d, share.toBytes(true), scan.toBytes(true)),
+      r30Field(0x1e, r30Proof(secret, R30Point.BASE.multiply(secret), scan, share), scan.toBytes(true)),
+    );
+  }
+  // Input 2 lists the same keys; its proof is valid for listed key 2*G.
+  const second = [...inputFields(0x44), ...r32ListedKeyFields(20)];
+  const scan2 = R30Point.BASE.multiply(200n);
+  const share2 = scan2.multiply(2n);
+  second.push(
+    r30Field(0x1d, share2.toBytes(true), scan2.toBytes(true)),
+    r30Field(0x1e, r30Proof(2n, R30Point.BASE.multiply(2n), scan2, share2), scan2.toBytes(true)),
+  );
+  return r30Concat(
+    Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff),
+    r30Map(
+      r30Field(0xfb, r30U32(2)),
+      r30Field(0x02, r30U32(2)),
+      r30Field(0x04, r30Compact(2)),
+      r30Field(0x05, r30Compact(1)),
+    ),
+    r30Map(...first),
+    r30Map(...second),
+    r31V2Output,
+  );
+};
+
+test("Round 36: the listed-key DLEQ budget is shared across inputs", () => {
+  // Ten non-matching proofs on input 1 consume all 200 listed-key calls, so
+  // input 2's valid proof can no longer be verified against its listed keys.
+  const exhausted = checkSilentPaymentPsbt(r36BudgetPsbt(10));
+  assert.equal(exhausted.overall, "incomplete", JSON.stringify(exhausted.problems));
+  assert.ok(
+    exhausted.problems.some((problem) => (
+      problem.code === "unverified-dleq-proof" && problem.input === 1
+    )),
+    JSON.stringify(exhausted.problems),
+  );
+  assert.ok(
+    !exhausted.problems.some((problem) => (
+      problem.code === "share-on-ineligible-input" && problem.input === 1
+    )),
+    JSON.stringify(exhausted.problems),
+  );
+
+  // With nine shares on input 1 (180 calls), input 2's proof is verified
+  // against listed key 2*G and only noted as an ineligible share.
+  const verified = checkSilentPaymentPsbt(r36BudgetPsbt(9));
+  assert.ok(
+    verified.problems.some((problem) => (
+      problem.code === "share-on-ineligible-input" && problem.input === 1
+    )),
+    JSON.stringify(verified.problems),
+  );
+  assert.ok(
+    !verified.problems.some((problem) => (
+      problem.code === "unverified-dleq-proof" && problem.input === 1
+    )),
+    JSON.stringify(verified.problems),
+  );
+});

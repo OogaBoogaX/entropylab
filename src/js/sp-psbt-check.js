@@ -615,6 +615,17 @@ const analyzeInput = (psbt, index) => {
   }
   const finalWitness = finalWitnessValue === null ? [] : parseWitnessHex(bytesToHex(finalWitnessValue));
   const finalScriptSig = finalScriptSigValue === null ? new Uint8Array() : finalScriptSigValue;
+  // Consensus limits on a finalized scriptSig apply to every input type:
+  // the 10,000-byte MAX_SCRIPT_SIZE, and MAX_STACK_SIZE for push-only data.
+  if (finalScriptSig.length > 10000) {
+    throw new Error("A finalized scriptSig exceeds the 10,000-byte script size limit.");
+  }
+  if (finalScriptSig.length) {
+    const pushes = scriptPushes(finalScriptSig);
+    if (pushes && pushes.length > 1000) {
+      throw new Error("A finalized scriptSig pushes more than 1,000 stack items.");
+    }
+  }
   const prevout = prevoutScript(psbt, index);
   const hasNonWitnessUtxo = map.some((entry) => entry.type === 0x00);
   const info = {
@@ -635,6 +646,13 @@ const analyzeInput = (psbt, index) => {
   if (isFutureWitnessProgram(prevout)) {
     info.future = true;
     return info;
+  }
+  // BIP141 makes a native version-0 witness program unspendable unless it is
+  // exactly 20 or 32 bytes; such a prevout is refused, not treated as an
+  // unknown ineligible script.
+  if (prevout[0] === 0x00 && prevout[1] >= 2 && prevout[1] <= 40
+    && prevout[1] === prevout.length - 2 && prevout[1] !== 0x14 && prevout[1] !== 0x20) {
+    throw new Error("A version-0 witness program must be 20 or 32 bytes.");
   }
 
   const resolveHashKey = (keyHash, finalKey) => {
@@ -693,6 +711,11 @@ const analyzeInput = (psbt, index) => {
         // internal-key field; a key-path signature record contradicts it.
         if (hasKeyPathSignature) {
           invalid("nums-key-path-spend", "A taproot key-path spend cannot use the NUMS internal key H.", { input: index });
+        }
+        // A separate internal-key field naming another key contradicts the
+        // H the control block just proved, mirroring the leaf-record rule.
+        if (internal !== null && !equalBytes(internal, NUMS_H)) {
+          throw new Error("PSBT_IN_TAP_INTERNAL_KEY contradicts the finalized NUMS control block.");
         }
         return info;
       }
@@ -784,9 +807,6 @@ const analyzeInput = (psbt, index) => {
       invalid("missing-non-witness-utxo", "A P2PKH input requires PSBT_IN_NON_WITNESS_UTXO.", { input: index });
     }
     const keyHash = prevout.slice(3, 23);
-    if (finalScriptSig.length > 10000) {
-      throw new Error("A finalized scriptSig exceeds the 10,000-byte script size limit.");
-    }
     if (finalScriptSig.length) {
       for (let i = finalScriptSig.length; i >= 33; i--) {
         const candidate = finalScriptSig.slice(i - 33, i);
