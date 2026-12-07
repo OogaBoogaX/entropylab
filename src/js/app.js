@@ -25642,9 +25642,45 @@ function hodlInitOnlineLock() {
   };
   // Secure Entry's masked value is not the key. Presence comes from the
   // vault's length, and its version from a zeroed byte copy: text() would
-  // leave the whole private key in an immutable string.
+  // leave the whole private key in an immutable string. The #pass and
+  // station passphrase vaults use their own byte helpers here; every byte
+  // copy is zeroed, and the key checks never decode a temporary string.
+  const vaultPassphraseFields = new Set(["pass", "sp-pass", "psbt-pass", "nonce-pass", "bip47-pass"]);
+  const passphraseHasValue = (field) => {
+    try {
+      if (field.id === "pass") {
+        const boundToVault = typeof hodlPassphraseVaultField !== "undefined" && hodlPassphraseVaultField;
+        if (boundToVault && hodlPassphraseVaultActive()) return hodlPassphraseVault.length > 0;
+      } else {
+        const bound = typeof hodlStationPassphraseFields === "undefined" ? null : hodlStationPassphraseFields?.[field.id];
+        if (bound) return bound.vault.length > 0;
+      }
+      return valueOf(field) !== "";
+    } catch {
+      return true;
+    }
+  };
+  const passphraseBytes = (field) => {
+    const bytes = field.id === "pass" ? hodlPassphraseFieldBytes() : hodlStationPassphraseBytes(field.id);
+    if (bytes === "") return null;
+    if (!ArrayBuffer.isView(bytes) || typeof bytes.fill !== "function") throw new TypeError("Invalid passphrase vault bytes.");
+    return bytes;
+  };
+  const passphraseIsMainnetKey = (field) => {
+    let bytes = null;
+    try {
+      bytes = passphraseBytes(field);
+      if (bytes === null) return false;
+      return hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes);
+    } catch {
+      return true;
+    } finally {
+      bytes?.fill(0);
+    }
+  };
   const hasValue = (field) => {
     if (untouchedJournalStarter(field)) return false;
+    if (vaultPassphraseFields.has(field?.id)) return passphraseHasValue(field);
     if (field?.id === "secure-key") {
       try {
         const vault = hodlSecureKeyEntry(false)?.vault;
@@ -25682,6 +25718,7 @@ function hodlInitOnlineLock() {
   const checksumText = (text) => mainnetPrivateChecksum(base58checkDecode, text);
   const checksumBytes = (bytes) => mainnetPrivateChecksum(base58checkDecodeBytes, bytes);
   const isMainnetKey = (field) => {
+    if (vaultPassphraseFields.has(field?.id)) return passphraseIsMainnetKey(field);
     if (field?.id === "secure-key") {
       try {
         const vault = hodlSecureKeyEntry(false)?.vault;
@@ -25691,6 +25728,37 @@ function hodlInitOnlineLock() {
       } catch { return true; }
     }
     return hodlOnlineLockIsMainnetKey(valueOf(field), checksumText);
+  };
+  const testnetPrivatePayload = (payload) => {
+    if (payload.length === 33) return payload[0] === 0xef;
+    if (payload.length === 34) return payload[0] === 0xef && payload[33] === 0x01;
+    if (payload.length !== 78) return false;
+    const version = new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0, false);
+    const extended = hodlExtendedKeyVersions.testnet;
+    const versions = [extended.x.prv, extended.y.prv, extended.z.prv];
+    for (const entry of hodlMultisigKeyVersions) {
+      if (entry.network === "testnet" && entry.private) versions.push(entry.ver);
+    }
+    return versions.includes(version);
+  };
+  const testnetWif = /^[c9][1-9A-HJ-NP-Za-km-z]{50,51}$/;
+  const testnetExtendedPrivate = /^(?:tprv|uprv|vprv|Uprv|Vprv)[1-9A-HJ-NP-Za-km-z]{107}$/;
+  // Only these station key fields may let a test-network key's own version
+  // override their pickers. Every failure withholds that exemption, leaving
+  // the selected network in charge.
+  const isTestnetKey = (field) => {
+    if (field?.id !== "sp-key" && field?.id !== "bip47-key") return false;
+    const compact = valueOf(field).trim().replace(/[^\x21-\x7E]/g, "");
+    if (!testnetWif.test(compact) && !testnetExtendedPrivate.test(compact)) return false;
+    let payload = null;
+    try {
+      payload = base58checkDecode(compact);
+      return testnetPrivatePayload(payload);
+    } catch {
+      return false;
+    } finally {
+      payload?.fill(0);
+    }
   };
   let lastFieldId = null;
   let noteSignature = null;
@@ -25730,15 +25798,17 @@ function hodlInitOnlineLock() {
     if (keyStation.has(id)) {
       try { return hodlSelectedKeyNetwork() || "mainnet"; } catch { return "mainnet"; }
     }
-    // An untouched station picker is only a shell default, so its fields use
-    // the header network. A changed picker supplies the station's own network.
+    // The stations derive on their picker's real value, even an untouched
+    // shell default. Only mainnetRelevance() exempts an untouched picker's
+    // empty fields.
     const stationPicker = stationPickerByField.get(id);
-    if (stationPicker && chosenStationPickers.has(stationPicker)) return byId(stationPicker)?.value || "mainnet";
+    if (stationPicker) return byId(stationPicker)?.value || "mainnet";
     return typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet";
   };
   const isVersionedKeyField = (field) => versionedKeys.has(field.id);
   const fieldNetwork = (field, selected = selectedNetwork(field)) => {
     if (isVersionedKeyField(field) && isMainnetKey(field)) return "mainnet";
+    if (isTestnetKey(field)) return "testnet";
     return selected;
   };
   const decision = (field) => {
@@ -25746,12 +25816,13 @@ function hodlInitOnlineLock() {
     if (isOn === false) return "allow";
     const optIn = state.getOptIn(), selected = selectedNetwork(field);
     if (optIn === true && selected === "mainnet") return "allow";
-    // Secure Entry's mask is not key text; every other registered field is
-    // screened for a complete mainnet key on a test network.
+    // Secure Entry's mask is not key text. Ordinary field text is screened
+    // for a complete mainnet key; passphrase vaults are screened from bytes.
     const keyValue = field.id !== "secure-key" ? valueOf(field) : "";
     // On a test network a complete mainnet key is removed rather than left in
     // a read-only field. The key's own version wins only in versioned fields.
     if (isOn && !optIn && selected !== "mainnet" && isVersionedKeyField(field) && isMainnetKey(field)) return "clear-key";
+    if (isOn && !optIn && selected !== "mainnet" && vaultPassphraseFields.has(field.id) && isMainnetKey(field)) return "clear-key";
     return hodlOnlineLockDecision({ online: isOn, optIn, fieldNetwork: fieldNetwork(field, selected), value: keyValue, checksumOk: checksumText });
   };
   const setLocked = (field, locked) => {
@@ -25781,7 +25852,20 @@ function hodlInitOnlineLock() {
     field.value = "";
     delete field.dataset.previousValue;
   };
+  const clearPassphraseVault = (field) => {
+    if (!vaultPassphraseFields.has(field.id)) return;
+    if (field.id === "pass") {
+      try { hodlPassphraseVaultField?.clear(); } catch {}
+      try { hodlPassphraseVault.clear(); } catch {}
+      return;
+    }
+    let bound = null;
+    try { bound = hodlStationPassphraseFields?.[field.id] ?? null; } catch {}
+    try { bound?.api?.clear(); } catch {}
+    try { bound?.vault?.clear(); } catch {}
+  };
   const clearKeyField = (field) => {
+    clearPassphraseVault(field);
     clearField(field);
     if (field.id !== "secure-key") return;
     try {
@@ -25790,11 +25874,26 @@ function hodlInitOnlineLock() {
     } catch {}
     try { hodlSetMode(hodlKeyMode); } catch {}
   };
+  const clearKeyAndRefresh = (field) => {
+    clearKeyField(field);
+    if (typeof field.dispatchEvent === "function") {
+      redispatching = true;
+      try {
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      } finally {
+        redispatching = false;
+      }
+    }
+    try { hodlConcealPrivateValues(); } catch {}
+    wipeNotice = true;
+  };
   const applyFields = () => {
     const lockedWithText = [];
     for (const field of fields()) {
       const result = decision(field);
-      if (result === "clear-key") clearKeyField(field);
+      if (result === "clear-key") clearKeyAndRefresh(field);
+      // Every locked field with text is cleared. Reconnect relevance alone
+      // exempts an untouched station picker's empty fields.
       if (result === "lock" && hasValue(field)) lockedWithText.push(field);
       setLocked(field, result === "lock");
     }
@@ -25866,25 +25965,40 @@ function hodlInitOnlineLock() {
   const parkedVanityDraft = () => typeof hodlVanityParkedLab !== "undefined" && hodlVanityParkedLab
     ? [hodlVanityParkedLab]
     : null;
-  // Retained SP/BIP-47 keys are wiped too; keyless labs/benches are not results.
+  // Retained BIP-85, SP and BIP-47 keys are wiped too; keyless labs/benches are not results.
+  const hasDerivedBip85Result = () => typeof hodlBip85Children !== "undefined" && Array.isArray(hodlBip85Children)
+    && hodlBip85Children.some((state) => !!state?.result);
   const hasDerivedSpResult = () => typeof hodlSpAddresses !== "undefined" && Array.isArray(hodlSpAddresses)
     && hodlSpAddresses.some((state) => !!state?.keys);
   const hasDerivedBip47Result = () => typeof hodlBip47Addresses !== "undefined" && Array.isArray(hodlBip47Addresses)
     && hodlBip47Addresses.some((state) => !!state?.keys);
+  // The shared wipe also clears PSBT Inspector state outside the registered
+  // lock fields. Count it for the notice; a read failure fails closed.
+  const hasPsbtState = () => {
+    try {
+      return valueOf(byId("psbt-text")) !== ""
+        || (typeof hodlPsbtLast !== "undefined" && !!hodlPsbtLast)
+        || (typeof hodlPsbtPriv !== "undefined" && !!hodlPsbtPriv);
+    } catch {
+      return true;
+    }
+  };
   const hasAnything = () => fields().some((field) => hasValue(field)) || hasDerivedResult()
-    || hasDraftSecrets(parkedVanityDraft()) || hasDerivedSpResult() || hasDerivedBip47Result() || hasStoredJournalText();
+    || hasDraftSecrets(parkedVanityDraft()) || hasDerivedSpResult() || hasDerivedBip47Result() || hasDerivedBip85Result() || hasStoredJournalText() || hasPsbtState();
   const mainnetRelevance = () => {
     const network = typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet";
     if (network === "mainnet") return true;
     for (const field of fields()) {
-      if (isVersionedKeyField(field) && isMainnetKey(field)) return true;
-      // Empty SP/BIP-47 fields count only after a station-picker change.
-      // With text, an untouched field follows the header through
-      // selectedNetwork(); a complete mainnet key was already counted above.
+      if (isMainnetKey(field)) return true;
+      // Only reconnect relevance treats an untouched station picker as a
+      // shell default, and only its empty fields do not count. Its text uses
+      // the picker's real value; a test key's own version wins in fieldNetwork().
       const stationPicker = stationPickerByField.get(field.id);
-      if (stationPicker && !chosenStationPickers.has(stationPicker) && !hasValue(field)) continue;
+      const untouchedStation = stationPicker && !chosenStationPickers.has(stationPicker);
+      if (untouchedStation && !hasValue(field)) continue;
+      const relevanceNetwork = fieldNetwork(field);
       // Journal fields have no network of their own, so only their text counts.
-      if (fieldNetwork(field) === "mainnet" && (!journalFields.has(field.id) || hasValue(field))) return true;
+      if (relevanceNetwork === "mainnet" && (!journalFields.has(field.id) || hasValue(field))) return true;
     }
     if (hasStoredJournalText()) return true;
     // Not every key state is rendered: inactive drafts have no inputs, and
@@ -25928,13 +26042,15 @@ function hodlInitOnlineLock() {
             return true;
           }
         }
-        if (!hasSecret) continue;
-        // A draft's own key version wins over its saved network.
-        const keyValues = [saved.key, saved.seed];
+        // A draft's own key version wins over its saved network, wherever in
+        // its saved text the key was stored. This does not depend on the usual
+        // secret fields being present.
+        const keyValues = Object.values(saved);
         if (saved.privateKeys && typeof saved.privateKeys === "object") {
-          for (const name of ["wif", "hex-key", "minikey", "brain"]) keyValues.push(saved.privateKeys[name]);
+          for (const value of Object.values(saved.privateKeys)) keyValues.push(value);
         }
         if (keyValues.some((value) => hodlOnlineLockIsMainnetKey(value, checksumText))) return true;
+        if (!hasSecret) continue;
         let stateNetwork = saved.network;
         if (stateNetwork == null || stateNetwork === "") {
           if (saved.coinType != null && saved.coinType !== "") {
@@ -25966,6 +26082,25 @@ function hodlInitOnlineLock() {
         if ((stateNetwork == null || stateNetwork === "") && state.coinType != null && state.coinType !== "") {
           try {
             const coinType = hodlParseDerivationIndexText(state.coinType)?.value ?? 0;
+            stateNetwork = hodlNetworkFromCoinType(coinType);
+          } catch {
+            return true;
+          }
+        }
+        if (!["testnet", "signet", "regtest"].includes(stateNetwork)) return true;
+      }
+    }
+    // BIP-85 children retain their derived secret in result. Missing, unknown
+    // or conflicting network metadata is mainnet, failing closed.
+    if (typeof hodlBip85Children !== "undefined" && Array.isArray(hodlBip85Children)) {
+      for (const state of hodlBip85Children) {
+        if (!state?.result) continue;
+        if (state.network && state.result?.network && state.network !== state.result.network) return true;
+        let stateNetwork = state.result?.network || state.network;
+        const savedCoinType = state.coinType ?? state.result?.coinType;
+        if ((stateNetwork == null || stateNetwork === "") && savedCoinType != null && savedCoinType !== "") {
+          try {
+            const coinType = hodlParseDerivationIndexText(savedCoinType)?.value ?? 0;
             stateNetwork = hodlNetworkFromCoinType(coinType);
           } catch {
             return true;
@@ -26163,9 +26298,11 @@ function hodlInitOnlineLock() {
       return;
     }
     // enhanced-inputs.js's custom dropdown dispatches a synthetic change for
-    // a real pick. Grep shows app.js never dispatches change on these selects
-    // itself, so every change here records the user's station choice.
-    if (target?.id === "sp-network" || target?.id === "bip47-network") chosenStationPickers.add(target.id);
+    // a real pick. The header sync is synthetic too, but runs with journal
+    // setting audits suppressed; it must not count as a station choice.
+    if ((target?.id === "sp-network" || target?.id === "bip47-network") && !hodlJournalSuppressSettingAudit) {
+      chosenStationPickers.add(target.id);
+    }
     if (["network", "sp-network", "bip47-network"].includes(target?.id)) reevaluate({ wipe: true });
   };
   const onBlockedInput = (event) => {
@@ -26187,14 +26324,17 @@ function hodlInitOnlineLock() {
       }
       return;
     }
-    if (result === "clear-key") clearKeyField(field);
-    else clearKeyField(field);
     event.stopImmediatePropagation();
-    redispatching = true;
-    try {
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    } finally {
-      redispatching = false;
+    if (result === "clear-key") {
+      clearKeyAndRefresh(field);
+    } else {
+      clearKeyField(field);
+      redispatching = true;
+      try {
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      } finally {
+        redispatching = false;
+      }
     }
     reevaluate();
   };

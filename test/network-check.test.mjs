@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createOnlineLockState, isMainnetPrivateKeyBytes, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
+import { base58checkDecode } from "../src/js/base58.js";
 import { createBase58check } from "@scure/base";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { dirname, join } from "node:path";
@@ -298,6 +299,15 @@ test("online-lock requires Base58Check and a mainnet private version when valida
   assert.equal(lockDecision(decision(badWif)), "test-note", "a bad-checksum lookalike must not be cleared");
   assert.equal(lockDecision(decision(random111)), "test-note", "a random bad-checksum candidate must not be cleared");
   assert.equal(lockDecision(decision(ONLINE_LOCK_MAINNET_COMPRESSED)), "clear-key");
+});
+
+test("base58.js uses the online lock's exact bad-checksum message", () => {
+  const badWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, -1)}m`;
+  assert.throws(() => ONLINE_LOCK_BASE58CHECK.decode(badWif), "the WIF fixture must have a bad checksum");
+  assert.throws(() => base58checkDecode(badWif), (error) => {
+    assert.equal(error?.message, "Invalid Base58Check string.");
+    return true;
+  });
 });
 
 test("app.js binds every online-lock alias it uses", () => {
