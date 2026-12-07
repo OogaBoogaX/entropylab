@@ -17,7 +17,7 @@ import {
   serUint32,
   taggedHash,
 } from "./bip352.js";
-import { hash160 } from "./hashes.js";
+import { hash160, sha256 } from "./hashes.js";
 
 const ORDER = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const OUTPUTS_NOT_COMPUTED = "outputs-not-computed";
@@ -216,6 +216,7 @@ const parseTransaction = (bytes) => {
     segwit = true;
     state.offset += 2;
   }
+  const bodyOffset = state.offset;
   const inputCount = readCompactSize(bytes, state, "Transaction input count");
   if (inputCount > Math.floor((bytes.length - state.offset) / 41)) {
     throw new Error("Transaction input count exceeds the remaining bytes.");
@@ -239,6 +240,7 @@ const parseTransaction = (bytes) => {
     const script = readBytes(bytes, state, scriptLength, "Transaction output script");
     outputs.push({ value, script });
   }
+  const bodyEnd = state.offset;
   if (segwit) {
     for (let i = 0; i < inputCount; i++) {
       const itemCount = readCompactSize(bytes, state, "Transaction witness item count");
@@ -249,9 +251,16 @@ const parseTransaction = (bytes) => {
       }
     }
   }
+  const locktimeOffset = state.offset;
   readBytes(bytes, state, 4, "Transaction locktime");
   if (state.offset !== bytes.length) throw new Error("Transaction has trailing bytes.");
-  return { inputs, outputs };
+  // A txid commits to the serialization without marker, flag, or witness.
+  // The resulting digest is already in the byte order used by an outpoint;
+  // only its display representation is reversed.
+  const nonWitnessBytes = segwit
+    ? concatBytes(bytes.slice(0, 4), bytes.slice(bodyOffset, bodyEnd), bytes.slice(locktimeOffset, locktimeOffset + 4))
+    : bytes;
+  return { inputs, outputs, txid: sha256(sha256(nonWitnessBytes)) };
 };
 
 const readPsbt = (bytes) => {
@@ -276,6 +285,8 @@ const readPsbt = (bytes) => {
     outpoints = unsignedTx.inputs.map((input) => ({ raw: input.outpoint, vout: input.vout }));
   } else if (version === 2) {
     if (unsignedValue !== null) throw new Error("A v2 PSBT must not contain PSBT_GLOBAL_UNSIGNED_TX.");
+    const txVersionValue = readSingleton(globals, 0x02, "PSBT_GLOBAL_TX_VERSION");
+    if (txVersionValue === null || txVersionValue.length !== 4) throw new Error("PSBT_GLOBAL_TX_VERSION must be 4 bytes.");
     const inputCountValue = readSingleton(globals, 0x04, "PSBT_GLOBAL_INPUT_COUNT");
     const outputCountValue = readSingleton(globals, 0x05, "PSBT_GLOBAL_OUTPUT_COUNT");
     if (inputCountValue === null || outputCountValue === null) throw new Error("A v2 PSBT is missing its input or output count.");
@@ -296,6 +307,10 @@ const readPsbt = (bytes) => {
   if (state.offset !== bytes.length) throw new Error("PSBT has trailing bytes.");
 
   if (version === 2) {
+    for (const map of outputs) {
+      const amount = readSingleton(map, 0x03, "PSBT_OUT_AMOUNT");
+      if (amount === null || amount.length !== 8) throw new Error("PSBT_OUT_AMOUNT must be 8 bytes.");
+    }
     outpoints = inputs.map((map) => {
       const txid = readSingleton(map, 0x0e, "PSBT_IN_PREVIOUS_TXID");
       const index = readSingleton(map, 0x0f, "PSBT_IN_OUTPUT_INDEX");
@@ -357,6 +372,9 @@ const prevoutScript = (psbt, index) => {
   let nonWitnessScript = null;
   if (nonWitnessUtxo !== null) {
     const transaction = parseTransaction(nonWitnessUtxo);
+    if (!equalBytes(transaction.txid, psbt.outpoints[index].raw.slice(0, 32))) {
+      invalid("non-witness-utxo-mismatch", "The non-witness UTXO txid does not match this input's previous txid.", { input: index });
+    }
     const vout = psbt.outpoints[index].vout;
     if (vout >= transaction.outputs.length) throw new Error("The non-witness UTXO has no output at this input's index.");
     nonWitnessScript = transaction.outputs[vout].script;
@@ -439,6 +457,9 @@ const analyzeInput = (psbt, index) => {
   const map = psbt.inputs[index];
   const finalWitnessValue = readSingleton(map, 0x08, "PSBT_IN_FINAL_SCRIPTWITNESS");
   const finalScriptSigValue = readSingleton(map, 0x07, "PSBT_IN_FINAL_SCRIPTSIG");
+  if (finalWitnessValue !== null && finalWitnessValue.length === 0) {
+    throw new Error("PSBT_IN_FINAL_SCRIPTWITNESS must contain a serialized witness stack.");
+  }
   const finalWitness = finalWitnessValue === null ? [] : parseWitnessHex(bytesToHex(finalWitnessValue));
   const finalScriptSig = finalScriptSigValue === null ? new Uint8Array() : finalScriptSigValue;
   const prevout = prevoutScript(psbt, index);
@@ -447,6 +468,7 @@ const analyzeInput = (psbt, index) => {
     eligible: prevout === null ? null : false,
     key: null,
     prevout,
+    redeemScript: null,
     future: false,
     isTaproot: false,
     isWpkh: false,
@@ -567,6 +589,7 @@ const analyzeInput = (psbt, index) => {
     if (!equalBytes(hash160(redeem), prevout.slice(2, 22))) {
       throw new Error("The redeem script does not hash to its P2SH prevout.");
     }
+    info.redeemScript = redeem;
     if (isP2wpkh(redeem)) {
       info.isWpkh = true;
       resolveHashKey(redeem.slice(2, 22), finalWitness.length ? finalWitness[finalWitness.length - 1] : null);
@@ -577,6 +600,64 @@ const analyzeInput = (psbt, index) => {
 };
 
 const looksLikeEcdsaSignature = (bytes) => bytes.length >= 9 && bytes[0] === 0x30 && bytes[1] === bytes.length - 3;
+
+// Bitcoin's strict DER encoding rules, with the trailing sighash byte included
+// in the size checks (the same layout as IsValidSignatureEncoding in Core).
+const hasStrictDerEncoding = (signature) => {
+  if (!looksLikeEcdsaSignature(signature) || signature.length > 73) return false;
+  const lengthR = signature[3];
+  if (5 + lengthR >= signature.length) return false;
+  const lengthS = signature[5 + lengthR];
+  if (lengthR + lengthS + 7 !== signature.length) return false;
+  if (signature[2] !== 0x02 || lengthR === 0) return false;
+  if (signature[4] & 0x80) return false;
+  if (lengthR > 1 && signature[4] === 0 && !(signature[5] & 0x80)) return false;
+  if (signature[4 + lengthR] !== 0x02 || lengthS === 0) return false;
+  if (signature[6 + lengthR] & 0x80) return false;
+  if (lengthS > 1 && signature[6 + lengthR] === 0 && !(signature[7 + lengthR] & 0x80)) return false;
+  return true;
+};
+
+const isP2wsh = (script) => script.length === 34 && script[0] === 0x00 && script[1] === 0x20;
+
+const isBareMultisigScript = (script) => {
+  if (script.length < 37 || script[script.length - 1] !== 0xae) return false;
+  const mOpcode = script[0];
+  const nOpcode = script[script.length - 2];
+  if (mOpcode < 0x51 || mOpcode > 0x60 || nOpcode < 0x51 || nOpcode > 0x60) return false;
+  const m = mOpcode - 0x50;
+  const n = nOpcode - 0x50;
+  if (m > n || script.length !== 3 + 34 * n) return false;
+  for (let i = 0; i < n; i++) {
+    const offset = 1 + 34 * i;
+    if (script[offset] !== 0x21 || !compressedPointOrNull(script.slice(offset + 1, offset + 34))) return false;
+  }
+  return true;
+};
+
+// Return the number of signature stack positions only for the tapscript
+// templates whose CHECKSIG/CHECKSIGADD operands are unambiguous.
+const taprootSignatureCount = (script) => {
+  if (script.length === 34 && script[0] === 0x20 && script[33] === 0xac) return 1;
+  if (script.length < 36 || script[0] !== 0x20 || script[33] !== 0xac) return null;
+  let offset = 34;
+  let count = 1;
+  while (offset + 34 <= script.length && script[offset] === 0x20 && script[offset + 33] === 0xba) {
+    offset += 34;
+    count += 1;
+  }
+  if (offset >= script.length) return null;
+  const opcode = script[offset++];
+  let threshold;
+  if (opcode === 0x00) threshold = 0;
+  else if (opcode >= 0x51 && opcode <= 0x60) threshold = opcode - 0x50;
+  else if (opcode === 0x01 && offset < script.length) {
+    threshold = script[offset++];
+    if (threshold & 0x80) return null;
+  } else return null;
+  if (threshold > count || offset !== script.length - 1 || script[offset] !== 0x9c) return null;
+  return count;
+};
 
 const checkSighash = (psbt, info, fail) => {
   const bad = (message) => fail("sighash-not-all", message, { input: info.index });
@@ -592,8 +673,10 @@ const checkSighash = (psbt, info, fail) => {
     }
   }
 
-  const checkEcdsa = (signature) => {
-    if (!looksLikeEcdsaSignature(signature)) {
+  let unverified = false;
+  const checkEcdsa = (signature, strict = false) => {
+    const validEncoding = strict ? hasStrictDerEncoding(signature) : looksLikeEcdsaSignature(signature);
+    if (!validEncoding) {
       bad("An ECDSA signature is malformed.");
       return;
     }
@@ -607,28 +690,107 @@ const checkSighash = (psbt, info, fail) => {
     }
     if (signature[64] !== 1) bad("A taproot signature does not use SIGHASH_ALL or SIGHASH_DEFAULT.");
   };
+  const checkMultisigItems = (items) => {
+    // BIP147 NULLDUMMY makes a non-empty dummy invalid, so this is a failure,
+    // not a signature position whose sighash cannot be verified.
+    if (!items.length || items[0].length !== 0) {
+      bad("A finalized multisig spend is missing its leading empty item.");
+      return;
+    }
+    for (const signature of items.slice(1)) checkEcdsa(signature, true);
+  };
 
+  // PSBT signature fields identify their own positions even before an input
+  // is finalized, so they are checked independently of the script template.
   for (const entry of map) {
     if (entry.type === 0x02) checkEcdsa(entry.value);
     if (entry.type === 0x13 || entry.type === 0x14) checkTaproot(entry.value);
   }
 
-  if (info.finalWitness.length && info.isWpkh) checkEcdsa(info.finalWitness[0]);
-  if (info.finalWitness.length && info.isTaproot) {
-    const stack = info.finalWitness.slice();
-    if (stack.length > 1 && stack[stack.length - 1].length && stack[stack.length - 1][0] === 0x50) stack.pop();
-    if (stack.length === 1) checkTaproot(stack[0]);
-    // In a script-path witness, 64-byte items are DEFAULT signatures or data;
-    // a 65-byte item commits to an explicit sighash and can be checked.
-    if (stack.length > 2) {
-      for (const item of stack.slice(0, -2)) if (item.length === 65) checkTaproot(item);
+  let finalHandled = false;
+  if (info.isWpkh) {
+    finalHandled = true;
+    if (info.finalWitness.length) checkEcdsa(info.finalWitness[0]);
+  }
+
+  if (info.isTaproot) {
+    finalHandled = true;
+    if (info.finalWitness.length) {
+      const stack = info.finalWitness.slice();
+      if (stack.length > 1 && stack[stack.length - 1].length && stack[stack.length - 1][0] === 0x50) stack.pop();
+      if (stack.length === 1) {
+        checkTaproot(stack[0]);
+      } else if (stack.length > 1) {
+        const items = stack.slice(0, -2);
+        const signatureCount = taprootSignatureCount(stack[stack.length - 2]);
+        if (signatureCount === null) {
+          // An arbitrary item can be data or a signature; never infer from its
+          // length. With no arguments there are no signatures left unchecked.
+          if (items.length) unverified = true;
+        } else if (items.length !== signatureCount) {
+          unverified = true;
+        } else {
+          // Empty items are explicitly absent signatures in these templates.
+          for (const item of items) if (item.length) checkTaproot(item);
+        }
+      }
     }
   }
 
-  if (info.finalScriptSig.length && info.prevout && (isP2pkh(info.prevout) || isP2sh(info.prevout))) {
-    const pushes = scriptPushes(info.finalScriptSig);
-    if (pushes) for (const push of pushes) if (looksLikeEcdsaSignature(push)) checkEcdsa(push);
+  const redeem = info.redeemScript;
+  const wshProgram = info.prevout && isP2wsh(info.prevout)
+    ? info.prevout
+    : redeem && isP2wsh(redeem) ? redeem : null;
+  if (wshProgram) {
+    finalHandled = true;
+    if (info.finalWitness.length) {
+      const script = info.finalWitness[info.finalWitness.length - 1];
+      if (!equalBytes(sha256(script), wshProgram.slice(2, 34))) {
+        throw new Error("A finalized P2WSH witness script does not hash to its prevout.");
+      }
+      const items = info.finalWitness.slice(0, -1);
+      if (isBareMultisigScript(script)) checkMultisigItems(items);
+      else if (items.length) unverified = true;
+    }
   }
+
+  if (info.prevout && isP2pkh(info.prevout)) {
+    finalHandled = true;
+    if (info.finalScriptSig.length) {
+      const pushes = scriptPushes(info.finalScriptSig);
+      const keyHash = info.prevout.slice(3, 23);
+      let keyIndex = -1;
+      if (pushes) {
+        for (let i = pushes.length - 1; i >= 0; i--) {
+          if (equalBytes(hash160(pushes[i]), keyHash)) {
+            keyIndex = i;
+            break;
+          }
+        }
+      }
+      // In a push-only P2PKH scriptSig the signature is the item immediately
+      // before the revealed key. Non-push malleation is not guessed at.
+      if (!pushes || keyIndex < 1) unverified = true;
+      else checkEcdsa(pushes[keyIndex - 1]);
+    }
+  }
+
+  if (info.prevout && isP2sh(info.prevout) && !info.isWpkh && wshProgram === null) {
+    finalHandled = true;
+    if (info.finalScriptSig.length) {
+      const pushes = scriptPushes(info.finalScriptSig);
+      if (!pushes || !pushes.length || !redeem || !equalBytes(pushes[pushes.length - 1], redeem)) {
+        unverified = true;
+      } else {
+        const items = pushes.slice(0, -1);
+        if (isBareMultisigScript(redeem)) checkMultisigItems(items);
+        else if (items.length) unverified = true;
+      }
+    }
+  }
+
+  if (!finalHandled && (info.finalWitness.length || info.finalScriptSig.length)) unverified = true;
+  return unverified;
 };
 
 const invalid = (code, message, where = {}) => {
@@ -642,10 +804,10 @@ const readSpFieldMaps = (map, where = {}) => {
   const shares = new Map();
   const proofs = new Map();
   for (const entry of map) {
-    const isShare = entry.type === 0x1d || entry.type === 0x07;
-    const isProof = entry.type === 0x1e || entry.type === 0x08;
-    // Global types 0x07/0x08 and input types 0x1d/0x1e are disjoint in the
-    // maps passed here; explicitly select by the expected map kind below.
+    // This helper reads globals only. Input and output maps use their own
+    // BIP375 type numbers; unknown keys in a map are ignored (BIP174).
+    const isShare = entry.type === 0x07;
+    const isProof = entry.type === 0x08;
     if (!isShare && !isProof) continue;
     if (entry.keyData.length !== 33) invalid("invalid-sp-field", "An SP ECDH share or DLEQ key must contain a 33-byte scan key.", where);
     pointFromCompressed(entry.keyData);
@@ -804,7 +966,14 @@ const checkPsbt = (bytes) => {
     if (missingSpScript && psbt.inputs[info.index].some((entry) => signatureTypes.has(entry.type))) {
       fail("signed-before-sp-output", "An input is signed while a silent-payment output script is still missing.", { input: info.index });
     }
-    checkSighash(psbt, info, fail);
+    if (checkSighash(psbt, info, fail)) {
+      incomplete = true;
+      problems.push({
+        code: "sighash-unverified",
+        message: "A finalized input has signatures whose sighash types cannot be determined from its script.",
+        input: info.index,
+      });
+    }
   }
 
   let keySumAttempted = false;
