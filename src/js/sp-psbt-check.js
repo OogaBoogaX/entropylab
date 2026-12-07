@@ -74,6 +74,13 @@ const compressedPointOrNull = (bytes) => {
   }
 };
 
+const assertValidUncompressedKey = (key) => {
+  if (!(key instanceof Uint8Array) || key.length !== 65 || key[0] !== 4) {
+    throw new Error("A 65-byte input key must be a valid uncompressed secp256k1 point.");
+  }
+  Point.fromBytes(key);
+};
+
 const negatePoint = (point) => {
   const bytes = point.toBytes(true);
   bytes[0] = bytes[0] === 2 ? 3 : 2;
@@ -207,11 +214,12 @@ const readCompactSizeValue = (value, what) => {
 // Enough transaction parsing for v0 input counts/outpoints and for looking up
 // an output in PSBT_IN_NON_WITNESS_UTXO. Witness serialization is accepted for
 // non-witness UTXOs; every byte is still consumed and checked.
-const parseTransaction = (bytes) => {
+const parseTransaction = (bytes, { psbtUnsigned = false } = {}) => {
   const state = { offset: 0 };
   readBytes(bytes, state, 4, "Transaction version");
   let segwit = false;
   if (state.offset + 1 < bytes.length && bytes[state.offset] === 0 && bytes[state.offset + 1] !== 0) {
+    if (psbtUnsigned) throw new Error("PSBT_GLOBAL_UNSIGNED_TX must use non-witness serialization.");
     if (bytes[state.offset + 1] !== 1) throw new Error("Unsupported transaction witness flag.");
     segwit = true;
     state.offset += 2;
@@ -225,7 +233,10 @@ const parseTransaction = (bytes) => {
   for (let i = 0; i < inputCount; i++) {
     const outpoint = readBytes(bytes, state, 36, "Transaction outpoint");
     const scriptLength = readCompactSize(bytes, state, "Transaction scriptSig length");
-    readBytes(bytes, state, scriptLength, "Transaction scriptSig");
+    const scriptSig = readBytes(bytes, state, scriptLength, "Transaction scriptSig");
+    if (psbtUnsigned && scriptSig.length) {
+      throw new Error("PSBT_GLOBAL_UNSIGNED_TX must have an empty scriptSig for every input.");
+    }
     readBytes(bytes, state, 4, "Transaction sequence");
     inputs.push({ outpoint, vout: readUint32LE(outpoint.slice(32, 36)) });
   }
@@ -279,7 +290,7 @@ const readPsbt = (bytes) => {
   let outpoints;
   if (version === 0) {
     if (unsignedValue === null) throw new Error("A v0 PSBT is missing its unsigned transaction.");
-    unsignedTx = parseTransaction(unsignedValue);
+    unsignedTx = parseTransaction(unsignedValue, { psbtUnsigned: true });
     inputCount = unsignedTx.inputs.length;
     outputCount = unsignedTx.outputs.length;
     outpoints = unsignedTx.inputs.map((input) => ({ raw: input.outpoint, vout: input.vout }));
@@ -507,6 +518,7 @@ const analyzeInput = (psbt, index) => {
         return;
       }
       if (finalKey.length === 65) {
+        assertValidUncompressedKey(finalKey);
         info.eligible = false;
         return;
       }
@@ -521,7 +533,10 @@ const analyzeInput = (psbt, index) => {
         info.key = pointFromCompressed(candidate);
         return;
       }
-      if (candidate.length === 65) uncompressedMatch = true;
+      if (candidate.length === 65) {
+        assertValidUncompressedKey(candidate);
+        uncompressedMatch = true;
+      }
     }
     if (uncompressedMatch) info.eligible = false;
   };
@@ -532,6 +547,13 @@ const analyzeInput = (psbt, index) => {
     if (internal !== null && internal.length !== 32) throw new Error("PSBT_IN_TAP_INTERNAL_KEY must be 32 bytes.");
     const stack = finalWitness.slice();
     if (stack.length > 1 && stack[stack.length - 1].length && stack[stack.length - 1][0] === 0x50) stack.pop();
+    const hasKeyPathSignature = map.some((entry) => entry.type === 0x13);
+    const keyPathSpend = stack.length === 1 || hasKeyPathSignature;
+    // BIP352 excludes only script-path spends whose control block uses H. A
+    // key-path signature with H cannot be valid: nobody knows H's discrete log.
+    if (keyPathSpend && internal !== null && equalBytes(internal, NUMS_H)) {
+      invalid("nums-key-path-spend", "A taproot key-path spend cannot use the NUMS internal key H.", { input: index });
+    }
     if (stack.length > 1) {
       const control = stack[stack.length - 1];
       // Every script-path control block must commit to the prevout before its
@@ -544,10 +566,14 @@ const analyzeInput = (psbt, index) => {
       info.key = pointFromCompressed(concatBytes(Uint8Array.of(2), prevout.slice(2, 34)));
       return info;
     }
-    // A key-path spend cannot have a usable private key when H is the internal
-    // key. Trust that exclusion only when H actually tweaks to the prevout;
-    // otherwise an arbitrary P2TR input could escape ECDH coverage by carrying
-    // a false NUMS internal-key field.
+    if (keyPathSpend) {
+      info.eligible = true;
+      info.key = pointFromCompressed(concatBytes(Uint8Array.of(2), prevout.slice(2, 34)));
+      return info;
+    }
+    // Without a key-path spend, trust the NUMS exclusion only when H actually
+    // tweaks to the prevout; otherwise an arbitrary P2TR input could escape
+    // ECDH coverage by carrying a false NUMS internal-key field.
     if (internal !== null && equalBytes(internal, NUMS_H)) {
       const merkleRoot = readSingleton(map, 0x18, "PSBT_IN_TAP_MERKLE_ROOT");
       if (merkleRoot !== null && merkleRoot.length !== 32) throw new Error("PSBT_IN_TAP_MERKLE_ROOT must be 32 bytes.");
@@ -588,7 +614,10 @@ const analyzeInput = (psbt, index) => {
         }
       }
       for (let i = finalScriptSig.length; i >= 65; i--) {
-        if (equalBytes(hash160(finalScriptSig.slice(i - 65, i)), keyHash)) return info;
+        const candidate = finalScriptSig.slice(i - 65, i);
+        if (!equalBytes(hash160(candidate), keyHash)) continue;
+        assertValidUncompressedKey(candidate);
+        return info;
       }
       throw new Error("A finalized P2PKH scriptSig does not reveal its prevout key.");
     }
@@ -667,20 +696,21 @@ const bareMultisigParams = (script) => {
 
 const validXOnlyKey = (key) => compressedPointOrNull(concatBytes(Uint8Array.of(2), key)) !== null;
 
-// Return the signature stack positions and any multi_a threshold only for
+// Return the signature count, script keys, and any multi_a threshold only for
 // tapscript templates whose CHECKSIG/CHECKSIGADD operands are unambiguous.
-// BIP342 rejects an invalid x-only key; keep that distinct from an unrecognized
-// template, whose signature positions are merely unverified.
+// BIP342 validates a key only when its paired signature item is non-empty;
+// keep that check distinct from an unrecognized template, whose signature
+// positions are merely unverified.
 const taprootSignatureTemplate = (script) => {
   if (script.length === 34 && script[0] === 0x20 && script[33] === 0xac) {
-    return { count: 1, threshold: null, keysValid: validXOnlyKey(script.slice(1, 33)) };
+    return { count: 1, threshold: null, keys: [script.slice(1, 33)] };
   }
   if (script.length < 36 || script[0] !== 0x20 || script[33] !== 0xac) return null;
   let offset = 34;
   let count = 1;
-  let keysValid = validXOnlyKey(script.slice(1, 33));
+  const keys = [script.slice(1, 33)];
   while (offset + 34 <= script.length && script[offset] === 0x20 && script[offset + 33] === 0xba) {
-    if (!validXOnlyKey(script.slice(offset + 1, offset + 33))) keysValid = false;
+    keys.push(script.slice(offset + 1, offset + 33));
     offset += 34;
     count += 1;
   }
@@ -694,7 +724,7 @@ const taprootSignatureTemplate = (script) => {
     if (threshold & 0x80) return null;
   } else return null;
   if (threshold > count || offset !== script.length - 1 || script[offset] !== 0x9c) return null;
-  return { count, threshold, keysValid };
+  return { count, threshold, keys };
 };
 
 const checkSighash = (psbt, info, fail) => {
@@ -820,8 +850,6 @@ const checkSighash = (psbt, info, fail) => {
           // An arbitrary item can be data or a signature; never infer from its
           // length. An unknown leaf is not fully read even with no arguments.
           unverified = true;
-        } else if (!template.keysValid) {
-          bad("A tapscript signature template contains an invalid x-only public key.");
         } else if (items.length !== template.count) {
           unverified = true;
         } else {
@@ -829,9 +857,14 @@ const checkSighash = (psbt, info, fail) => {
           if (template.threshold !== null && nonEmptySignatures !== template.threshold) {
             bad("A finalized CHECKSIGADD spend must have exactly as many non-empty signatures as its threshold.");
           }
-          // A lone CHECKSIG cannot succeed on an empty item; CHECKSIGADD
-          // templates alone use empty items as absent signatures.
-          for (const item of items) {
+          // The last witness item pairs with the first script key. Empty items
+          // do not trigger BIP342 key validation; a lone CHECKSIG still cannot
+          // succeed on an empty item.
+          for (const [position, item] of items.entries()) {
+            const key = template.keys[template.count - 1 - position];
+            if (item.length && !validXOnlyKey(key)) {
+              bad("A tapscript signature template contains an invalid x-only public key.");
+            }
             if (item.length || template.threshold === null) checkTaproot(item);
           }
         }
@@ -871,19 +904,12 @@ const checkSighash = (psbt, info, fail) => {
     if (hasFinalScriptSig) {
       const pushes = scriptPushes(info.finalScriptSig);
       const keyHash = info.prevout.slice(3, 23);
-      let keyIndex = -1;
-      if (pushes) {
-        for (let i = pushes.length - 1; i >= 0; i--) {
-          if (equalBytes(hash160(pushes[i]), keyHash)) {
-            keyIndex = i;
-            break;
-          }
-        }
-      }
-      // In a push-only P2PKH scriptSig the signature is the item immediately
-      // before the revealed key. Non-push malleation is not guessed at.
-      if (!pushes || keyIndex < 1) unverified = true;
-      else checkEcdsa(pushes[keyIndex - 1]);
+      // A readable finalized P2PKH scriptSig is exactly [signature, key].
+      // Non-push malleation is not guessed at and remains unverified.
+      if (!pushes) unverified = true;
+      else if (pushes.length !== 2 || !equalBytes(hash160(pushes[1]), keyHash)) {
+        bad("A finalized P2PKH scriptSig must be exactly two pushes: signature and public key.");
+      } else checkEcdsa(pushes[0]);
     }
   }
 
@@ -950,11 +976,12 @@ const checkPsbt = (bytes) => {
   const applies = psbt.globals.some((entry) => entry.type === 0x07 || entry.type === 0x08)
     || psbt.inputs.some((map) => map.some((entry) => entry.type === 0x1d || entry.type === 0x1e))
     || psbt.outputs.some((map) => map.some((entry) => entry.type === 0x09 || entry.type === 0x0a));
-  if (!applies) return { applies: false, overall: "ok", outputs: [], problems: [] };
+  if (!applies) return { applies: false, overall: "ok", outputs: [], problems: [], unprovenPrevouts: [] };
 
   const problems = [];
   const outputs = [];
   const spOutputs = [];
+  const unprovenPrevouts = [];
   let failed = false;
   let incomplete = false;
   const fail = (code, message, where = {}) => {
@@ -966,7 +993,21 @@ const checkPsbt = (bytes) => {
     overall: failed ? "fail" : incomplete ? "incomplete" : "ok",
     outputs,
     problems,
+    unprovenPrevouts,
   });
+
+  // A witness UTXO asserts the prevout but does not bind it to the outpoint
+  // txid. This is informational: BIP375 does not require NON_WITNESS_UTXO.
+  for (const [input, map] of psbt.inputs.entries()) {
+    if (map.some((entry) => entry.type === 0x01) && !map.some((entry) => entry.type === 0x00)) {
+      unprovenPrevouts.push(input);
+      problems.push({
+        code: "prevout-unproven",
+        message: "The prevout comes only from PSBT_IN_WITNESS_UTXO and is not proven by a previous transaction.",
+        input,
+      });
+    }
+  }
 
   if (psbt.version === 0) fail("sp-field-in-v0", "BIP375 fields are excluded from PSBTv0.");
 
@@ -1075,6 +1116,17 @@ const checkPsbt = (bytes) => {
   if (!groups.size) return finish();
 
   const infos = psbt.inputs.map((_, index) => analyzeInput(psbt, index));
+  for (const info of infos) {
+    if (info.eligible !== null) continue;
+    const sp = inputSp[info.index];
+    if (!sp.shares.size && !sp.proofs.size) continue;
+    incomplete = true;
+    problems.push({
+      code: "input-eligibility-unknown",
+      message: "An input carrying an ECDH share or DLEQ proof has unknown eligibility, so its proof cannot be verified.",
+      input: info.index,
+    });
+  }
   const signatureTypes = new Set([0x02, 0x07, 0x08, 0x13, 0x14]);
   const missingSpScript = spOutputs.some((output) => output.actualScript === null);
   for (const info of infos) {
@@ -1094,6 +1146,7 @@ const checkPsbt = (bytes) => {
     }
   }
 
+  const eligibleInputs = infos.filter((info) => info.eligible === true);
   let keySumAttempted = false;
   let keySumValue = null;
   let keySumError = null;
@@ -1102,10 +1155,9 @@ const checkPsbt = (bytes) => {
     keySumAttempted = true;
     try {
       if (infos.some((info) => info.eligible === null)) throw new Error("An input's prevout or redeem script is unavailable, so eligibility cannot be determined.");
-      const eligible = infos.filter((info) => info.eligible === true);
-      if (!eligible.length) throw new Error("Silent-payment derivation needs at least one eligible input.");
-      if (eligible.some((info) => !info.key)) throw new Error("An eligible input's public key is unavailable from its PSBT fields.");
-      const A = sumPoints(eligible.map((info) => info.key));
+      if (!eligibleInputs.length) throw new Error("Silent-payment derivation needs at least one eligible input.");
+      if (eligibleInputs.some((info) => !info.key)) throw new Error("An eligible input's public key is unavailable from its PSBT fields.");
+      const A = sumPoints(eligibleInputs.map((info) => info.key));
       if (!A) throw new Error("The eligible input public-key sum is the point at infinity.");
       const smallest = psbt.outpoints.map((outpoint) => outpoint.raw).slice().sort(compareBytes)[0];
       const inputHash = scalarFromBytes(taggedHash("BIP0352/Inputs", smallest, A.toBytes(true)));
@@ -1121,6 +1173,8 @@ const checkPsbt = (bytes) => {
     return value;
   };
 
+  const verifiedGlobalShares = new Set();
+  const verifiedInputShares = inputSp.map(() => new Set());
   for (const [scanHex, share] of globalSp.shares) {
     const proof = globalSp.proofs.get(scanHex);
     if (!proof || !groups.has(scanHex)) continue;
@@ -1128,6 +1182,8 @@ const checkPsbt = (bytes) => {
     if (!sum) continue;
     if (!verifyDleqProof({ A: sum.A.toBytes(true), B: share.scan, C: share.value, proof })) {
       fail("invalid-dleq-proof", "The global DLEQ proof is invalid for its ECDH share.");
+    } else {
+      verifiedGlobalShares.add(scanHex);
     }
   }
 
@@ -1147,6 +1203,8 @@ const checkPsbt = (bytes) => {
       }
       if (!verifyDleqProof({ A: info.key.toBytes(true), B: share.scan, C: share.value, proof })) {
         fail("invalid-dleq-proof", "A per-input DLEQ proof is invalid for its ECDH share.", { input: info.index });
+      } else {
+        verifiedInputShares[info.index].add(scanHex);
       }
     }
   }
@@ -1157,29 +1215,32 @@ const checkPsbt = (bytes) => {
       continue;
     }
     const globalShare = globalSp.shares.get(scanHex);
-    const eligible = infos.filter((info) => info.eligible === true);
+    const useGlobalShare = !!globalShare && verifiedGlobalShares.has(scanHex);
     const perInputShares = [];
-    for (const info of eligible) {
+    for (const info of eligibleInputs) {
       const share = inputSp[info.index].shares.get(scanHex);
-      if (share) perInputShares.push(share.point);
+      if (share && verifiedInputShares[info.index].has(scanHex)) perInputShares.push(share.point);
     }
     const completePerInput = !infos.some((info) => info.eligible === null)
-      && eligible.length > 0
-      && eligible.every((info) => info.key)
-      && perInputShares.length === eligible.length;
+      && eligibleInputs.length > 0
+      && eligibleInputs.every((info) => info.key)
+      && perInputShares.length === eligibleInputs.length;
     const needsScript = group.outputs.some((output) => output.actualScript !== null);
 
-    // BIP375 expressly permits global and per-input shares together, including
-    // for one scan key. The global share wins for derivation; without one,
-    // every eligible input must contribute before a script may be computed.
-    if (!globalShare && needsScript && !completePerInput) {
+    // BIP375 expressly permits global and per-input shares together. A
+    // verified global share wins; without one, every eligible input must
+    // contribute a verified share. A present global share with a missing or
+    // invalid proof never feeds outputs and is not silently replaced by a
+    // per-input fallback.
+    if (globalShare && !useGlobalShare) continue;
+    if (!useGlobalShare && needsScript && !completePerInput) {
       fail("missing-ecdh-share", "A computed SP output lacks complete ECDH coverage for its scan key.", { output: group.outputs[0].index });
     }
-    if (!globalShare && !completePerInput) continue;
+    if (!useGlobalShare && !completePerInput) continue;
 
     const sum = requireKeySum({ output: group.outputs[0].index });
     if (!sum) continue;
-    const sharePoint = globalShare ? globalShare.point : sumPoints(perInputShares);
+    const sharePoint = useGlobalShare ? globalShare.point : sumPoints(perInputShares);
     if (!sharePoint) {
       fail("missing-ecdh-share", "The ECDH share sum is the point at infinity.", { output: group.outputs[0].index });
       continue;
@@ -1216,6 +1277,10 @@ const checkPsbt = (bytes) => {
   }
 
   for (const output of spOutputs) {
+    // An actual script with no derivation from verified shares is not a match.
+    if (output.actualScript !== null && output.entry.expectedScript === null) {
+      output.entry.matches = false;
+    }
     if (output.actualScript === null) {
       incomplete = true;
       problems.push({
@@ -1242,6 +1307,7 @@ export function checkSilentPaymentPsbt(bytes) {
         message: error instanceof Error ? error.message : "Unexpected silent-payment PSBT validation failure.",
         ...where,
       }],
+      unprovenPrevouts: [],
     };
   }
 }
