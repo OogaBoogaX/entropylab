@@ -3382,5 +3382,17 @@
   "Random values compared: {a} from the first set ({aBytes} bytes) and {b} from the second ({bBytes} bytes). They are the random part R of each digest share, and the shares drawn at random where 3 or more are needed.": "1e433fdc6559f769b363e3b76d8369b9f3cbbe59c2a553c5ed6ffcb3a4dc29f9",
   "Nothing repeats between the two sets and no value is a trivial pattern. The device passed this tripwire; that is not proof of good randomness.": "5479f2949acad2ffacbe19dd6f638c5f9bdcfc9fc1b9ede8f41c98c0733a9f87",
   "No random value repeats, but the identifier does. Test again with two new throwaway wallets.": "b1b32caad6254bba211e991ee0ccc13f4691e86a194e8cba35e9547b7196bfcf",
-  "The passphrase changed. Combine the shares again.": "5af8a8d15d3ac44c765eea277685f37066b0c9a001767c51bc516b3788851a1c"
+  "The passphrase changed. Combine the shares again.": "5af8a8d15d3ac44c765eea277685f37066b0c9a001767c51bc516b3788851a1c",
+  "Compare the master fingerprint and the first address with your wallet. That is the final check: SLIP-39 accepts any passphrase and cannot tell you it is wrong, so only the right one gives your wallet.": "8c932cadda53c50fc36f7a536c4154a6c650b4b3f34fcde91e965440aff76ac5",
+  "The shares changed. Combine them again.": "41e5520b3dcca09f568d213dc0a4cef2c2aa2fd36b74b741089759cc382f0cc6",
+  "The shares changed. Compare the sets again.": "84f9537da641d7a22fc81a9596dceae2603c9439ef3b309b169eb9c3892131be",
+  "One group; {threshold} of its shares are needed.": "39bf1fbb006837e4d5b79f785879b76d3577222a321b94f0f989a358c5706fc2",
+  "{need} of {count} groups are needed; the shares combined are from groups {list}.": "1496db236b29ee0db4158398530cfd526fab1d5ee3537e8d7e8bbd93d23cc052",
+  "{need} of {count} groups are needed; these shares are from groups {list}.": "321bf7104887bcba0331bf32a593c022efe12617a111e3bbc2f4ebf030449a41",
+  "Not part of this backup: not on the same split as the other shares.": "0ee4ce1f580fd654d2466cb888b9a6a387bfa71883654c1b86268e61edc73113",
+  "A share could not be read. Check the marked fields. No wallet is shown.": "2231a33c3f4abf34ef5779f1affc0946e36694e10ad89aea4dab831054516c34",
+  "These shares could not be combined. No wallet is shown.": "e47a81f59405bfa53fd98ce4735b0aa898255517e7bd74cddaa31ef44aa5cd58",
+  "All {checked} shares belong to this backup: {combined} combine, and the other {extra} are on the same split. Every checksum and digest is correct. This is the wallet they restore.": "ebbba4dba475d480e9f4c97071647b73fa8d5786e7bad51e0cb7a7adaf577e52",
+  "The shares combine: every checksum and digest is correct. This is the wallet they restore.": "eaf08d757650d64ef01b84098e7c837c6c17b0ac247ce8fff0037c467dbc965f",
+  "These sets repeat random values or hold trivial ones, which a working generator never does. Do not trust this device's SLIP-39 backups with funds until its maker has explained the result.": "8139f65ba2801be72c48bae82e17d51469f2409fa50b42a89faf4b5e4f49f1db"
 }
