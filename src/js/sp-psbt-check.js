@@ -356,15 +356,38 @@ const readPsbt = (bytes) => {
     if (fallbackLocktime !== null && fallbackLocktime.length !== 4) {
       throw new Error("PSBT_GLOBAL_FALLBACK_LOCKTIME must be 4 bytes.");
     }
+    let hasTimeOnly = false;
+    let hasHeightOnly = false;
     for (const map of inputs) {
+      let requiredTime = null;
+      let requiredHeight = null;
       for (const [type, what] of [
         [0x10, "PSBT_IN_SEQUENCE"],
         [0x11, "PSBT_IN_REQUIRED_TIME_LOCKTIME"],
         [0x12, "PSBT_IN_REQUIRED_HEIGHT_LOCKTIME"],
       ]) {
         const value = readSingleton(map, type, what);
-        if (value !== null && value.length !== 4) throw new Error(`${what} must be 4 bytes.`);
+        if (value === null) continue;
+        if (value.length !== 4) throw new Error(`${what} must be 4 bytes.`);
+        if (type === 0x10) continue;
+        const locktime = readUint32LE(value);
+        if (type === 0x11) {
+          if (locktime < 500000000) {
+            throw new Error("PSBT_IN_REQUIRED_TIME_LOCKTIME must be at least 500000000.");
+          }
+          requiredTime = locktime;
+        } else {
+          if (locktime < 1 || locktime >= 500000000) {
+            throw new Error("PSBT_IN_REQUIRED_HEIGHT_LOCKTIME must be between 1 and 499999999.");
+          }
+          requiredHeight = locktime;
+        }
       }
+      if (requiredTime !== null && requiredHeight === null) hasTimeOnly = true;
+      if (requiredHeight !== null && requiredTime === null) hasHeightOnly = true;
+    }
+    if (hasTimeOnly && hasHeightOnly) {
+      throw new Error("PSBT inputs require conflicting lock time types.");
     }
     for (const map of outputs) {
       const amount = readSingleton(map, 0x03, "PSBT_OUT_AMOUNT");
@@ -395,9 +418,15 @@ const isFutureWitnessProgram = (script) => script.length >= 4 && script.length <
   && script[0] >= 0x52 && script[0] <= 0x60
   && script[1] >= 2 && script[1] <= 40 && script[1] === script.length - 2;
 
-const isNestedWitnessProgram = (script) => script.length >= 4 && script.length <= 42
-  && (script[0] === 0x00 || (script[0] >= 0x51 && script[0] <= 0x60))
-  && script[1] >= 2 && script[1] <= 40 && script[1] === script.length - 2;
+const isNestedWitnessProgram = (script) => {
+  const program = script.length >= 4 && script.length <= 42
+    && (script[0] === 0x00 || (script[0] >= 0x51 && script[0] <= 0x60))
+    && script[1] >= 2 && script[1] <= 40 && script[1] === script.length - 2;
+  if (program && script[0] === 0x00 && script[1] !== 0x14 && script[1] !== 0x20) {
+    throw new Error("A nested version-0 witness program must be 20 or 32 bytes.");
+  }
+  return program;
+};
 
 // BIP375 prohibits SegWit versions greater than 1. A P2SH-wrapped v1
 // program is not native P2TR; it is ineligible, not a future-version spend.
@@ -695,6 +724,13 @@ const analyzeInput = (psbt, index) => {
       }
       return { commits: false, failure };
     };
+    // A committing H leaf proves the internal key is H, so a separate non-H
+    // internal-key field makes the PSBT contradict itself.
+    if (internal !== null && !equalBytes(internal, NUMS_H) && numsLeaves.length) {
+      if (numsLeafCommitment().commits) {
+        throw new Error("PSBT_IN_TAP_INTERNAL_KEY contradicts a committing NUMS leaf.");
+      }
+    }
     // Without the optional internal-key field, a committing leaf record proves
     // the same NUMS exclusion as a finalized script-path witness.
     if (internal === null && numsLeaves.length) {
@@ -748,6 +784,9 @@ const analyzeInput = (psbt, index) => {
       invalid("missing-non-witness-utxo", "A P2PKH input requires PSBT_IN_NON_WITNESS_UTXO.", { input: index });
     }
     const keyHash = prevout.slice(3, 23);
+    if (finalScriptSig.length > 10000) {
+      throw new Error("A finalized scriptSig exceeds the 10,000-byte script size limit.");
+    }
     if (finalScriptSig.length) {
       for (let i = finalScriptSig.length; i >= 33; i--) {
         const candidate = finalScriptSig.slice(i - 33, i);
@@ -1339,6 +1378,9 @@ const checkPsbt = (bytes) => {
 
   const verifiedGlobalShares = new Set();
   const verifiedInputShares = inputSp.map(() => new Set());
+  // Eligible and known-key proofs are one per share. Only listed-key trials
+  // need a separate budget, shared by every keyless ineligible input.
+  let listedKeyProofBudget = 200;
   for (const [scanHex, share] of globalSp.shares) {
     const proof = globalSp.proofs.get(scanHex);
     if (!proof) continue;
@@ -1403,15 +1445,36 @@ const checkPsbt = (bytes) => {
             continue;
           }
         } else {
-          // A proof matching none of up to twenty distinct listed keys is
-          // invalid. More keys skip verification to bound work, with the same
-          // result as an input that lists no keys.
+          // Updaters can list only a partial key set, so a non-match is not
+          // proof of invalidity. No keys and over-cap key sets stay note-only.
           const keysToCheck = listedKeys.length <= 20 ? listedKeys : [];
-          if (malformedListedKey || (keysToCheck.length && !keysToCheck.some((point) => verifyDleqProof({
-            A: point.toBytes(true), B: share.scan, C: share.value, proof,
-          })))) {
+          if (malformedListedKey) {
             fail("invalid-dleq-proof", "A per-input DLEQ proof is invalid for its ECDH share.", { input: info.index });
             continue;
+          }
+          if (keysToCheck.length) {
+            let matches = false;
+            if (keysToCheck.length > listedKeyProofBudget) {
+              // Once a share would exceed the budget, do not resume listed-key
+              // verification for later shares.
+              listedKeyProofBudget = 0;
+            } else {
+              matches = keysToCheck.some((point) => {
+                listedKeyProofBudget -= 1;
+                return verifyDleqProof({
+                  A: point.toBytes(true), B: share.scan, C: share.value, proof,
+                });
+              });
+            }
+            if (!matches) {
+              incomplete = true;
+              problems.push({
+                code: "unverified-dleq-proof",
+                message: "A per-input DLEQ proof could not be verified against the input's listed keys.",
+                input: info.index,
+              });
+              continue;
+            }
           }
         }
         problems.push({
