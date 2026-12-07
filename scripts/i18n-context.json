@@ -22,6 +22,12 @@
   },
   "The maxadditionalfeecontribution you sent. Enter 0 if you allowed none.": {
     "note": "maxadditionalfeecontribution is a BIP 78 parameter name the user must match against their Payjoin request: keep it literally, in English, unchanged.",
+    "mustContain": {
+      "de": ["maxadditionalfeecontribution"],
+      "es": ["maxadditionalfeecontribution"],
+      "fr": ["maxadditionalfeecontribution"],
+      "pt": ["maxadditionalfeecontribution"]
+    },
     "retranslate": {
       "es": "La contribución de tarifa adicional máxima que enviaste. Introduce 0 si no permitiste ninguna.",
       "fr": "La contribution maximale aux frais supplémentaires que vous avez envoyée. Entrez 0 si vous n'en avez autorisé aucune."
@@ -29,6 +35,12 @@
   },
   "The additionalfeeoutputindex you sent: an output number, first is 0. Leave empty if you did not set it.": {
     "note": "additionalfeeoutputindex is a BIP 78 parameter name the user must match against their Payjoin request: keep it literally, in English, unchanged.",
+    "mustContain": {
+      "de": ["additionalfeeoutputindex"],
+      "es": ["additionalfeeoutputindex"],
+      "fr": ["additionalfeeoutputindex"],
+      "pt": ["additionalfeeoutputindex"]
+    },
     "retranslate": {
       "es": "El índice de salida de tarifa adicional que enviaste: un número de salida, el primero es 0. Deja vacío si no lo configuraste.",
       "fr": "L'index de sortie des frais supplémentaires que vous avez envoyé : un numéro de sortie, le premier est 0. Laissez vide si vous ne l'avez pas défini."
@@ -36,6 +48,12 @@
   },
   "The minfeerate you sent. Leave empty if you did not set it.": {
     "note": "minfeerate is a BIP 78 parameter name the user must match against their Payjoin request: keep it literally, in English, unchanged.",
+    "mustContain": {
+      "de": ["minfeerate"],
+      "es": ["minfeerate"],
+      "fr": ["minfeerate"],
+      "pt": ["minfeerate"]
+    },
     "retranslate": {
       "es": "La tarifa mínima que enviaste. Deja vacío si no la configuraste.",
       "fr": "Le taux de frais minimum que vous avez envoyé. Laissez vide si vous ne l'avez pas défini."
