@@ -3267,11 +3267,11 @@
   "Address you are paying": "Adresse à laquelle vous payez",
   "The receiver's address in your original PSBT.": "L'adresse du destinataire dans votre PSBT original.",
   "Maximum extra fee you allowed (sats)": "Frais supplémentaires maximum autorisés (sats)",
-  "The maxadditionalfeecontribution you sent. Enter 0 if you allowed none.": "La contribution maximale aux frais supplémentaires que vous avez envoyée. Entrez 0 si vous n'en avez autorisé aucune.",
+  "The maxadditionalfeecontribution you sent. Enter 0 if you allowed none.": "La maxadditionalfeecontribution que vous avez envoyée. Entrez 0 si vous n'en avez autorisé aucune.",
   "Output that may pay the extra fee (optional)": "Sortie qui peut payer les frais supplémentaires (facultatif)",
-  "The additionalfeeoutputindex you sent: an output number, first is 0. Leave empty if you did not set it.": "L'index de sortie des frais supplémentaires que vous avez envoyé : un numéro de sortie, le premier est 0. Laissez vide si vous ne l'avez pas défini.",
+  "The additionalfeeoutputindex you sent: an output number, first is 0. Leave empty if you did not set it.": "L'additionalfeeoutputindex que vous avez envoyé : un numéro de sortie, le premier est 0. Laissez vide si vous ne l'avez pas défini.",
   "Minimum fee rate (sat/vB, optional)": "Taux de frais minimum (sat/vB, facultatif)",
-  "The minfeerate you sent. Leave empty if you did not set it.": "Le taux de frais minimum que vous avez envoyé. Laissez vide si vous ne l'avez pas défini.",
+  "The minfeerate you sent. Leave empty if you did not set it.": "La minfeerate que vous avez envoyée. Laissez vide si vous ne l'avez pas définie.",
   "Output substitution": "Substitution de sortie",
   "I allowed the receiver to replace the payment output": "J'ai autorisé le destinataire à remplacer la sortie de paiement",
   "I did not allow it (disableoutputsubstitution)": "Je ne l'ai pas autorisé (disableoutputsubstitution)",
@@ -3395,5 +3395,5 @@
   "No random value repeats, but the identifier does. Test again with two new throwaway wallets.": "Aucune valeur aléatoire ne se répète, mais l'identifiant le fait. Testez à nouveau avec deux nouveaux portefeuilles jetables.",
   "These sets repeat random values or hold trivial ones, which a working generator never does. Do not trust this device's SLIP-39 backups with funds until its maker has explained the result.": "Ces ensembles répètent des valeurs aléatoires ou en contiennent de triviales, ce qu'un générateur fonctionnel ne fait jamais. Ne faites pas confiance aux sauvegardes SLIP-39 de cet appareil pour des fonds tant que son fabricant n'a pas expliqué le résultat.",
   "The passphrase changed. Combine the shares again.": "La passphrase a changé. Combinez à nouveau les parts.",
-  "Share {n}": "Partager {n}"
+  "Share {n}": "Part {n}"
 }
