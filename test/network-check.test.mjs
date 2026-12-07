@@ -1368,6 +1368,77 @@ test("an open Journal notebook record is mainnet-relevant, but empty Journal tex
   assertOnlineLockReconnectKept(empty);
 });
 
+// #1411 round 59: the session refresh stores a report on every Journal open
+// or create, and that report is never empty — with the private box unticked it
+// is all public metadata. The refresh records beside it whether it carries
+// private material, and the relevance check must not read a private-free
+// report as retained secret text: its live sources are counted by the other
+// checks, and wiping for it alone cleared unsaved testnet work. A report
+// marked private, and a report from before the flag existed, still count.
+test("a Journal session report without private material is not mainnet-relevant on reconnect", () => {
+  const draft = onlineLockField("seed", "unsaved testnet draft");
+  const harness = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields: [draft],
+    globals: {
+      hodlJournal: { pages: [{ notesText: "" }], stateText: "session report: private material omitted", stateTextPrivate: false },
+      hodlJournalKeys: null,
+      hodlJournalDoc: null,
+    },
+  });
+  harness.goOnline();
+  assertOnlineLockReconnectKept(harness);
+  assert.equal(draft.value, "unsaved testnet draft", "the unsaved testnet draft was cleared on reconnect");
+});
+
+for (const [label, report] of [
+  ["marked private", { stateText: "retained session report", stateTextPrivate: true }],
+  ["from before the flag existed", { stateText: "retained session report" }],
+]) {
+  test(`a Journal session report ${label} is mainnet-relevant on reconnect`, () => {
+    const harness = onlineLockPageHarness({
+      network: "testnet", onLine: false, keyNetwork: "testnet", fields: [],
+      globals: {
+        hodlJournal: { pages: [{ notesText: "" }], ...report },
+        hodlJournalKeys: null,
+        hodlJournalDoc: null,
+      },
+    });
+    harness.goOnline();
+    assertOnlineLockReconnectWipe(harness);
+  });
+}
+
+// #1411 round 60: a restored report is never re-rendered, so its imported
+// privacy flag cannot vouch for it. The live report is public and every scope
+// is on a test network with no opt-in; only the saved report can cause a wipe.
+test("a saved Journal report is mainnet-relevant without trusting its imported privacy flag", () => {
+  for (const [backup, shouldWipe] of [
+    [{ snapshot: { text: ONLINE_LOCK_XPRV, includePrivate: true } }, true],
+    [{ snapshot: { text: ONLINE_LOCK_XPRV, includePrivate: false } }, true],
+    // A non-object snapshot fails closed; absent snapshots change nothing.
+    [{ snapshot: ONLINE_LOCK_XPRV }, true],
+    [null, false],
+    [{ snapshot: null }, false],
+  ]) {
+    const harness = onlineLockPageHarness({
+      network: "testnet", onLine: false, keyNetwork: "testnet", fields: [],
+      globals: {
+        hodlJournal: {
+          pages: [{ notesText: "" }],
+          stateText: "session report: private material omitted",
+          stateTextPrivate: false,
+          backup,
+        },
+        hodlJournalKeys: null,
+        hodlJournalDoc: null,
+      },
+    });
+    harness.goOnline();
+    if (shouldWipe) assertOnlineLockReconnectWipe(harness);
+    else assertOnlineLockReconnectKept(harness);
+  }
+});
+
 test("an unsaved Vanity match is mainnet-relevant on reconnect; an empty match table is not", () => {
   // The real match shape, as the round-47 fixture: no network field. Vanity
   // matching is Bitcoin mainnet only — app.js refuses a key whose coin type

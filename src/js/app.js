@@ -23345,6 +23345,10 @@ function hodlJournalRefreshSessionState() {
   let privateSpans = [];
   let currentText = hodlJournalSessionSnapshot(includePrivate, privateSpans);
   hodlJournal.stateText = currentText;
+  // The report is never empty, even with every private value omitted, so
+  // its presence alone must not read as retained secret text: record whether
+  // it carries private material for the online lock's relevance check.
+  hodlJournal.stateTextPrivate = Boolean(includePrivate && privateSpans.length > 0);
   // Historical reports are untrusted text. Their imported privacy flag never
   // grants visibility, and revealing the live session cannot expose them.
   let saved = hodlJournal.backup?.snapshot;
@@ -25990,7 +25994,16 @@ function hodlInitOnlineLock() {
     // The session snapshot and an open notebook are retained Journal text too.
     try {
       const journal = typeof hodlJournal === "undefined" ? null : hodlJournal;
-      if (journal && journal.stateText) return true;
+      // A report the refresh marked as carrying no private material is not
+      // retained secret text (its live sources are counted by the other
+      // relevance checks); a report from before the flag existed still is.
+      if (journal && journal.stateText && journal.stateTextPrivate !== false) return true;
+      // A saved report is never re-rendered, so its imported privacy flag
+      // cannot vouch for it. Non-empty text or a non-object snapshot counts.
+      if (journal) {
+        const saved = journal.backup?.snapshot;
+        if (saved != null && (typeof saved !== "object" || (typeof saved.text === "string" && saved.text !== ""))) return true;
+      }
       const doc = typeof hodlJournalDoc === "undefined" ? null : hodlJournalDoc;
       if (doc) {
         if (!Array.isArray(doc.entries)) return true;
