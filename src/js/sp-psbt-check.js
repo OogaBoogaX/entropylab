@@ -352,6 +352,20 @@ const readPsbt = (bytes) => {
   }
 
   if (version === 2) {
+    const fallbackLocktime = readSingleton(globals, 0x03, "PSBT_GLOBAL_FALLBACK_LOCKTIME");
+    if (fallbackLocktime !== null && fallbackLocktime.length !== 4) {
+      throw new Error("PSBT_GLOBAL_FALLBACK_LOCKTIME must be 4 bytes.");
+    }
+    for (const map of inputs) {
+      for (const [type, what] of [
+        [0x10, "PSBT_IN_SEQUENCE"],
+        [0x11, "PSBT_IN_REQUIRED_TIME_LOCKTIME"],
+        [0x12, "PSBT_IN_REQUIRED_HEIGHT_LOCKTIME"],
+      ]) {
+        const value = readSingleton(map, type, what);
+        if (value !== null && value.length !== 4) throw new Error(`${what} must be 4 bytes.`);
+      }
+    }
     for (const map of outputs) {
       const amount = readSingleton(map, 0x03, "PSBT_OUT_AMOUNT");
       if (amount === null || amount.length !== 8) throw new Error("PSBT_OUT_AMOUNT must be 8 bytes.");
@@ -381,12 +395,13 @@ const isFutureWitnessProgram = (script) => script.length >= 4 && script.length <
   && script[0] >= 0x52 && script[0] <= 0x60
   && script[1] >= 2 && script[1] <= 40 && script[1] === script.length - 2;
 
-// A P2SH-wrapped v1 program is not a native P2TR input. Like higher nested
-// versions, it is an unknown future SegWit spend for this BIP352 check.
-const isNestedFutureWitnessProgram = (script) => isFutureWitnessProgram(script)
-  || (script.length >= 4 && script.length <= 42
-    && script[0] === 0x51 && script[1] >= 2 && script[1] <= 40
-    && script[1] === script.length - 2);
+const isNestedWitnessProgram = (script) => script.length >= 4 && script.length <= 42
+  && (script[0] === 0x00 || (script[0] >= 0x51 && script[0] <= 0x60))
+  && script[1] >= 2 && script[1] <= 40 && script[1] === script.length - 2;
+
+// BIP375 prohibits SegWit versions greater than 1. A P2SH-wrapped v1
+// program is not native P2TR; it is ineligible, not a future-version spend.
+const isNestedFutureWitnessProgram = (script) => isFutureWitnessProgram(script);
 
 // Push-only script parsing is needed for a finalized P2SH redeem push and for
 // locating finalized ECDSA signatures. Non-push scripts return null.
@@ -781,7 +796,7 @@ const analyzeInput = (psbt, index) => {
       info.isWpkh = true;
       resolveHashKey(redeem.slice(2, 22), finalWitness.length ? finalWitness[finalWitness.length - 1] : null);
     }
-    if (!isP2wsh(redeem) && !isP2wpkh(redeem) && !hasNonWitnessUtxo) {
+    if (!isNestedWitnessProgram(redeem) && !hasNonWitnessUtxo) {
       invalid("missing-non-witness-utxo", "A legacy P2SH input requires PSBT_IN_NON_WITNESS_UTXO.", { input: index });
     }
     return info;
@@ -923,8 +938,8 @@ const checkSighash = (psbt, info, fail) => {
   const finalized = hasFinalWitness || hasFinalScriptSig;
   const p2shPrevout = info.prevout !== null && isP2sh(info.prevout);
   const p2pkhPrevout = info.prevout !== null && isP2pkh(info.prevout);
-  const witnessTemplate = info.isTaproot || info.isWpkh || wshProgram !== null;
-  const nestedWitness = p2shPrevout && witnessTemplate;
+  const nestedWitness = p2shPrevout && redeem !== null && isNestedWitnessProgram(redeem);
+  const witnessTemplate = info.isTaproot || info.isWpkh || wshProgram !== null || nestedWitness;
 
   // Presence, rather than stack length, determines whether an input is
   // finalized. Required fields and forbidden non-empty fields are fatal;
@@ -1338,6 +1353,39 @@ const checkPsbt = (bytes) => {
 
   for (const info of infos) {
     const sp = inputSp[info.index];
+    // Collect listed keys once per keyless ineligible input, de-duplicated by
+    // their 33-byte compressed encoding; any malformed entry fails its shares.
+    const listedKeys = [];
+    let malformedListedKey = false;
+    if (info.eligible === false && !info.key && sp.shares.size) {
+      const seenListedKeys = new Set();
+      for (const entry of psbt.inputs[info.index]) {
+        if (entry.type !== 0x06 && entry.type !== 0x16) continue;
+        let point = null;
+        if (entry.type === 0x06 && entry.keyData.length === 33) {
+          point = compressedPointOrNull(entry.keyData);
+        } else if (entry.type === 0x06 && entry.keyData.length === 65) {
+          // BIP174 also permits an uncompressed key here; it is malformed
+          // only if it is not a valid point.
+          try {
+            point = assertValidUncompressedKey(entry.keyData);
+          } catch {
+            point = null;
+          }
+        } else if (entry.type === 0x16 && entry.keyData.length === 32) {
+          // X-only key: lift to even y before verification.
+          point = compressedPointOrNull(concatBytes(Uint8Array.of(2), entry.keyData));
+        }
+        if (!point) {
+          malformedListedKey = true;
+          continue;
+        }
+        const encoded = bytesToHex(point.toBytes(true));
+        if (seenListedKeys.has(encoded)) continue;
+        seenListedKeys.add(encoded);
+        listedKeys.push(point);
+      }
+    }
     for (const [scanHex, share] of sp.shares) {
       const proof = sp.proofs.get(scanHex);
       if (!proof) continue;
@@ -1351,6 +1399,17 @@ const checkPsbt = (bytes) => {
           if (!verifyDleqProof({
             A: info.key.toBytes(true), B: share.scan, C: share.value, proof,
           })) {
+            fail("invalid-dleq-proof", "A per-input DLEQ proof is invalid for its ECDH share.", { input: info.index });
+            continue;
+          }
+        } else {
+          // A proof matching none of up to twenty distinct listed keys is
+          // invalid. More keys skip verification to bound work, with the same
+          // result as an input that lists no keys.
+          const keysToCheck = listedKeys.length <= 20 ? listedKeys : [];
+          if (malformedListedKey || (keysToCheck.length && !keysToCheck.some((point) => verifyDleqProof({
+            A: point.toBytes(true), B: share.scan, C: share.value, proof,
+          })))) {
             fail("invalid-dleq-proof", "A per-input DLEQ proof is invalid for its ECDH share.", { input: info.index });
             continue;
           }

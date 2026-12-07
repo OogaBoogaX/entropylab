@@ -1,5 +1,411 @@
 import { test } from "node:test";
+
+import { test as spRound28Test } from "node:test";
+import spRound28Assert from "node:assert/strict";
+import {
+  Point as SpRound28Point,
+  taggedHash as spRound28TaggedHash,
+} from "../src/js/bip352.js";
+import {
+  hash160 as spRound28Hash160,
+  sha256 as spRound28Sha256,
+} from "../src/js/hashes.js";
+import {
+  checkSilentPaymentPsbt as spRound28Check,
+  readPsbtMaps as spRound28Read,
+} from "../src/js/sp-psbt-check.js";
+
+const spRound28Order = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+const spRound28Concat = (...chunks) => {
+  const out = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+};
+const spRound28Compact = (value) => {
+  if (value < 0xfd) return Uint8Array.of(value);
+  if (value <= 0xffff) return Uint8Array.of(0xfd, value & 0xff, (value >> 8) & 0xff);
+  return Uint8Array.of(
+    0xfe,
+    value & 0xff,
+    (value >> 8) & 0xff,
+    (value >> 16) & 0xff,
+    (value >>> 24) & 0xff,
+  );
+};
+const spRound28U32le = (value) => Uint8Array.of(
+  value & 0xff,
+  (value >> 8) & 0xff,
+  (value >> 16) & 0xff,
+  (value >>> 24) & 0xff,
+);
+const spRound28Field = (type, value, keyData = new Uint8Array()) => {
+  const key = spRound28Concat(spRound28Compact(type), keyData);
+  return spRound28Concat(
+    spRound28Compact(key.length),
+    key,
+    spRound28Compact(value.length),
+    value,
+  );
+};
+const spRound28Map = (fields) => spRound28Concat(...fields, Uint8Array.of(0));
+const spRound28Psbt = (extraGlobals, inputs, outputs) => {
+  const globals = [
+    spRound28Field(0xfb, spRound28U32le(2)),
+    spRound28Field(0x02, spRound28U32le(2)),
+    spRound28Field(0x04, spRound28Compact(inputs.length)),
+    spRound28Field(0x05, spRound28Compact(outputs.length)),
+    ...extraGlobals,
+  ];
+  return spRound28Concat(
+    Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff),
+    spRound28Map(globals),
+    ...inputs.map(spRound28Map),
+    ...outputs.map(spRound28Map),
+  );
+};
+const spRound28Input = (txid) => [
+  spRound28Field(0x0e, txid),
+  spRound28Field(0x0f, spRound28U32le(0)),
+];
+const spRound28Output = (fields) => [
+  spRound28Field(0x03, new Uint8Array(8)),
+  ...fields,
+];
+const spRound28WitnessUtxo = (script) => spRound28Concat(
+  new Uint8Array(8),
+  spRound28Compact(script.length),
+  script,
+);
+const spRound28P2sh = (redeem) => spRound28Concat(
+  Uint8Array.of(0xa9, 0x14),
+  spRound28Hash160(redeem),
+  Uint8Array.of(0x87),
+);
+const spRound28PreviousTransaction = (script) => spRound28Concat(
+  spRound28U32le(2),
+  spRound28Compact(1),
+  new Uint8Array(36),
+  Uint8Array.of(0),
+  Uint8Array.of(0xff, 0xff, 0xff, 0xff),
+  spRound28Compact(1),
+  new Uint8Array(8),
+  spRound28Compact(script.length),
+  script,
+  new Uint8Array(4),
+);
+const spRound28Witness = (items) => spRound28Concat(
+  spRound28Compact(items.length),
+  ...items.map((item) => spRound28Concat(spRound28Compact(item.length), item)),
+);
+const spRound28Big = (bytes) => {
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) | BigInt(byte);
+  return value;
+};
+const spRound28Big32 = (value) => {
+  const out = new Uint8Array(32);
+  for (let i = 31; i >= 0; i--) {
+    out[i] = Number(value & 0xffn);
+    value >>= 8n;
+  }
+  return out;
+};
+// Independently construct a BIP374 proof with k=1; no checker code generates
+// the proof or the expected validation result.
+const spRound28Proof = (a, B) => {
+  const G = SpRound28Point.BASE;
+  const A = G.multiply(a);
+  const C = B.multiply(a);
+  const k = 1n;
+  const R1 = G.multiply(k);
+  const R2 = B.multiply(k);
+  const e = spRound28Big(spRound28TaggedHash(
+    "BIP0374/challenge",
+    A.toBytes(true),
+    B.toBytes(true),
+    C.toBytes(true),
+    G.toBytes(true),
+    R1.toBytes(true),
+    R2.toBytes(true),
+    new Uint8Array(),
+  )) % spRound28Order;
+  const s = (k + e * a) % spRound28Order;
+  return {
+    A: A.toBytes(true),
+    C: C.toBytes(true),
+    proof: spRound28Concat(spRound28Big32(e), spRound28Big32(s)),
+  };
+};
+
+spRound28Test("PSBTv2 rejects non-four-byte sequence and locktime fields", () => {
+  const cases = [
+    ["global", 0x03],
+    ["input", 0x10],
+    ["input", 0x11],
+    ["input", 0x12],
+  ];
+  for (const [scope, type] of cases) {
+    const build = (length) => {
+      const extra = spRound28Field(type, new Uint8Array(length));
+      const input = [
+        ...spRound28Input(new Uint8Array(32).fill(0x11)),
+        ...(scope === "input" ? [extra] : []),
+      ];
+      return spRound28Psbt(
+        scope === "global" ? [extra] : [],
+        [input],
+        [spRound28Output([spRound28Field(0x04, Uint8Array.of(0x51))])],
+      );
+    };
+    spRound28Assert.equal(spRound28Read(build(4)).version, 2);
+    for (const length of [0, 3, 5]) {
+      spRound28Assert.throws(() => spRound28Read(build(length)));
+    }
+  }
+});
+
+spRound28Test("P2SH-wrapped v1 is ineligible rather than a future SegWit input", () => {
+  const generator = SpRound28Point.BASE;
+  const scan = generator.multiply(2n);
+  const spend = generator.multiply(3n);
+  const share = spRound28Proof(1n, scan);
+  const redeem = spRound28Concat(
+    Uint8Array.of(0x51, 0x20),
+    new Uint8Array(32).fill(0x42),
+  );
+  const previous = spRound28PreviousTransaction(spRound28P2sh(redeem));
+  const previousTxid = spRound28Sha256(spRound28Sha256(previous));
+  const scanBytes = scan.toBytes(true);
+  const psbt = spRound28Psbt(
+    [
+      spRound28Field(0x07, share.C, scanBytes),
+      spRound28Field(0x08, share.proof, scanBytes),
+    ],
+    [
+      [
+        ...spRound28Input(new Uint8Array(32).fill(0x11)),
+        spRound28Field(0x01, spRound28WitnessUtxo(spRound28Concat(
+          Uint8Array.of(0x51, 0x20),
+          share.A.slice(1),
+        ))),
+      ],
+      [
+        ...spRound28Input(previousTxid),
+        spRound28Field(0x00, previous),
+        spRound28Field(0x04, redeem),
+      ],
+    ],
+    [spRound28Output([
+      spRound28Field(0x09, spRound28Concat(scanBytes, spend.toBytes(true))),
+    ])],
+  );
+  const result = spRound28Check(psbt);
+  spRound28Assert.equal(result.overall, "incomplete");
+  spRound28Assert.equal(result.outputs.length, 1);
+  spRound28Assert.notEqual(result.outputs[0].expectedScript, null);
+  spRound28Assert.equal(
+    result.problems.some((problem) => problem.code === "future-segwit-input"),
+    false,
+  );
+  spRound28Assert.equal(
+    result.problems.some((problem) => problem.code === "input-key-unavailable"),
+    false,
+  );
+});
+
+spRound28Test("P2SH-P2WSH multisig witness signatures require SIGHASH_ALL", () => {
+  const generator = SpRound28Point.BASE;
+  const scan = generator.multiply(2n);
+  const spend = generator.multiply(3n);
+  const signature = spRound28Concat(
+    Uint8Array.of(0x30, 0x44, 0x02, 0x20),
+    new Uint8Array(32).fill(1),
+    Uint8Array.of(0x02, 0x20),
+    new Uint8Array(32).fill(2),
+    Uint8Array.of(0x02), // SIGHASH_NONE
+  );
+  const witnessScript = spRound28Concat(
+    Uint8Array.of(0x51, 0x21),
+    generator.multiply(7n).toBytes(true),
+    Uint8Array.of(0x51, 0xae),
+  );
+  const redeem = spRound28Concat(
+    Uint8Array.of(0x00, 0x20),
+    spRound28Sha256(witnessScript),
+  );
+  const psbt = spRound28Psbt(
+    [],
+    [[
+      ...spRound28Input(new Uint8Array(32).fill(0x33)),
+      spRound28Field(0x01, spRound28WitnessUtxo(spRound28P2sh(redeem))),
+      spRound28Field(0x04, redeem),
+      spRound28Field(0x07, spRound28Concat(Uint8Array.of(redeem.length), redeem)),
+      spRound28Field(0x08, spRound28Witness([
+        new Uint8Array(),
+        signature,
+        witnessScript,
+      ])),
+    ]],
+    [spRound28Output([
+      spRound28Field(0x09, spRound28Concat(scan.toBytes(true), spend.toBytes(true))),
+      spRound28Field(0x04, spRound28Concat(
+        Uint8Array.of(0x51, 0x20),
+        spend.toBytes(true).slice(1),
+      )),
+    ])],
+  );
+  const result = spRound28Check(psbt);
+  spRound28Assert.equal(result.overall, "fail");
+  spRound28Assert.equal(
+    result.problems.some((problem) => problem.code === "sighash-not-all" && problem.input === 0),
+    true,
+  );
+});
 import assert from "node:assert/strict";
+import { test as r30Test } from "node:test";
+import {
+  Point as R30Point,
+  scalarFromBytes as r30ScalarFromBytes,
+  serUint32 as r30SerUint32,
+  taggedHash as r30TaggedHash,
+} from "../src/js/bip352.js";
+import { hash160 as r30Hash160 } from "../src/js/hashes.js";
+import { checkSilentPaymentPsbt as r30Check } from "../src/js/sp-psbt-check.js";
+
+const r30Order = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+const r30Amount = Uint8Array.of(0xe8, 0x03, 0, 0, 0, 0, 0, 0);
+const r30Concat = (...chunks) => {
+  const out = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+};
+const r30Compact = (value) => {
+  if (value >= 0xfd) throw new Error("The test fixture needs a wider CompactSize encoder.");
+  return Uint8Array.of(value);
+};
+const r30U32 = (value) => {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, value, true);
+  return out;
+};
+const r30Field = (type, value, keyData = new Uint8Array()) => {
+  const key = r30Concat(r30Compact(type), keyData);
+  return r30Concat(r30Compact(key.length), key, r30Compact(value.length), value);
+};
+const r30Map = (...fields) => r30Concat(...fields, Uint8Array.of(0));
+const r30Push = (bytes) => r30Concat(r30Compact(bytes.length), bytes);
+const r30Witness = (items) => r30Concat(r30Compact(items.length), ...items.map(r30Push));
+const r30Big32 = (value) => {
+  const out = new Uint8Array(32);
+  for (let i = 31; i >= 0; i--) {
+    out[i] = Number(value & 0xffn);
+    value >>= 8n;
+  }
+  return out;
+};
+const r30Big = (bytes) => {
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) | BigInt(byte);
+  return value;
+};
+const r30Proof = (secret, A, B, C) => {
+  const nonce = 5n;
+  const r1 = R30Point.BASE.multiply(nonce);
+  const r2 = B.multiply(nonce);
+  const e = r30Big(r30TaggedHash(
+    "BIP0374/challenge",
+    A.toBytes(true),
+    B.toBytes(true),
+    C.toBytes(true),
+    R30Point.BASE.toBytes(true),
+    r1.toBytes(true),
+    r2.toBytes(true),
+    new Uint8Array(),
+  )) % r30Order;
+  return r30Concat(r30Big32(e), r30Big32((nonce + e * secret) % r30Order));
+};
+const r30Fixture = (version) => {
+  const key = R30Point.BASE.toBytes(true);
+  const wpkh = r30Concat(Uint8Array.of(0x00, 0x14), r30Hash160(key));
+  const signature = Uint8Array.of(0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x01);
+  const redeem = version === 0
+    ? wpkh
+    : r30Concat(Uint8Array.of(0x51, 0x20), new Uint8Array(32).fill(7));
+  const finalWitness = version === 0
+    ? r30Witness([signature, key])
+    : r30Witness([new Uint8Array()]);
+  const p2sh = r30Concat(Uint8Array.of(0xa9, 0x14), r30Hash160(redeem), Uint8Array.of(0x87));
+  const txid0 = new Uint8Array(32).fill(0x11);
+  const txid1 = new Uint8Array(32).fill(0x22);
+  const outpoint0 = r30Concat(txid0, r30U32(0));
+  const secret = version === 0 ? 2n : 1n;
+  const A = R30Point.BASE.multiply(secret);
+  const scan = R30Point.BASE.multiply(3n);
+  const spend = R30Point.BASE.multiply(4n);
+  const share = scan.multiply(secret);
+  const proof = r30Proof(secret, A, scan, share);
+  const inputHash = r30ScalarFromBytes(r30TaggedHash("BIP0352/Inputs", outpoint0, A.toBytes(true)));
+  const sharedSecret = share.multiply(inputHash);
+  const tweak = r30ScalarFromBytes(r30TaggedHash(
+    "BIP0352/SharedSecret",
+    sharedSecret.toBytes(true),
+    r30SerUint32(0),
+  ));
+  const outputKey = spend.add(R30Point.BASE.multiply(tweak));
+  const outputScript = r30Concat(Uint8Array.of(0x51, 0x20), outputKey.toBytes(true).slice(1));
+  const utxo = (script) => r30Concat(r30Amount, r30Push(script));
+  const globals = r30Map(
+    r30Field(0xfb, r30U32(2)),
+    r30Field(0x02, r30U32(2)),
+    r30Field(0x04, r30Compact(2)),
+    r30Field(0x05, r30Compact(1)),
+    r30Field(0x07, share.toBytes(true), scan.toBytes(true)),
+    r30Field(0x08, proof, scan.toBytes(true)),
+  );
+  const input0 = r30Map(
+    r30Field(0x0e, txid0),
+    r30Field(0x0f, r30U32(0)),
+    r30Field(0x01, utxo(wpkh)),
+    r30Field(0x06, Uint8Array.of(0, 0, 0, 0), key),
+  );
+  const input1 = r30Map(
+    r30Field(0x0e, txid1),
+    r30Field(0x0f, r30U32(1)),
+    r30Field(0x01, utxo(p2sh)),
+    r30Field(0x04, redeem),
+    r30Field(0x07, r30Push(redeem)),
+    r30Field(0x08, finalWitness),
+  );
+  const output = r30Map(
+    r30Field(0x03, r30Amount),
+    r30Field(0x04, outputScript),
+    r30Field(0x09, r30Concat(scan.toBytes(true), spend.toBytes(true))),
+  );
+  return r30Concat(Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff), globals, input0, input1, output);
+};
+
+r30Test("BIP375 treats a finalized nested v1 program as an unverified witness spend", () => {
+  const result = r30Check(r30Fixture(1));
+  assert.ok(!result.problems.some((problem) => problem.code === "sighash-not-all" && problem.input === 1));
+  assert.equal(result.outputs[0].matches, true);
+  assert.ok(result.problems.some((problem) => problem.code === "sighash-unverified" && problem.input === 1));
+  assert.equal(result.overall, "incomplete");
+});
+
+r30Test("BIP375 keeps finalized P2SH-P2WPKH checking unchanged", () => {
+  const result = r30Check(r30Fixture(0));
+  assert.equal(result.outputs[0].matches, true);
+  assert.equal(result.overall, "ok");
+  assert.ok(!result.problems.some((problem) => problem.code === "sighash-unverified"));
+});
 import assertR27 from "node:assert/strict";
 import testR27 from "node:test";
 import {
@@ -2097,8 +2503,78 @@ test("BIP-375 requires exactly one minimal redeem push for finalized P2SH-P2WPKH
   )), JSON.stringify(nonMinimalReport.problems));
 });
 
+test("BIP-375 treats P2SH-wrapped v1 programs as ineligible witness spends", async () => {
+  const { hash160 } = await import("../src/js/hashes.js");
+  const { checkSilentPaymentPsbt } = await import("../src/js/sp-psbt-check.js");
+  const concat = (...chunks) => Uint8Array.from(
+    Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))),
+  );
+  const field = (key, value) => concat(
+    Uint8Array.of(key.length),
+    key,
+    Uint8Array.of(value.length),
+    value,
+  );
+  const map = (...fields) => concat(...fields, Uint8Array.of(0));
+  const outpoint = (txidByte) => [
+    field(Uint8Array.of(0x0e), new Uint8Array(32).fill(txidByte)),
+    field(Uint8Array.of(0x0f), new Uint8Array(4)),
+  ];
+  const witnessUtxo = (script) => field(
+    Uint8Array.of(0x01),
+    concat(new Uint8Array(8), Uint8Array.of(script.length), script),
+  );
+  const scan = Uint8Array.from(Buffer.from(
+    "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+    "hex",
+  ));
+  const redeem = concat(Uint8Array.of(0x51, 0x20), new Uint8Array(32));
+  const p2sh = concat(Uint8Array.of(0xa9, 0x14), hash160(redeem), Uint8Array.of(0x87));
+  const globals = map(
+    field(Uint8Array.of(0x02), Uint8Array.of(2, 0, 0, 0)),
+    field(Uint8Array.of(0x04), Uint8Array.of(2)),
+    field(Uint8Array.of(0x05), Uint8Array.of(1)),
+    field(Uint8Array.of(0xfb), Uint8Array.of(2, 0, 0, 0)),
+  );
+  const nestedV1 = map(
+    ...outpoint(0),
+    witnessUtxo(p2sh),
+    field(Uint8Array.of(0x04), redeem),
+    field(concat(Uint8Array.of(0x1d), scan), scan),
+    field(concat(Uint8Array.of(0x1e), scan), new Uint8Array(64)),
+  );
+  const futureV2 = map(
+    ...outpoint(1),
+    witnessUtxo(Uint8Array.of(0x52, 0x02, 0x00, 0x00)),
+  );
+  const output = map(
+    field(Uint8Array.of(0x03), new Uint8Array(8)),
+    field(Uint8Array.of(0x09), concat(scan, scan)),
+  );
+  const psbt = concat(
+    Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff),
+    globals,
+    nestedV1,
+    futureV2,
+    output,
+  );
+
+  const result = checkSilentPaymentPsbt(psbt);
+  assert.equal(result.overall, "fail");
+  assert(!result.problems.some((problem) => problem.code === "missing-non-witness-utxo"));
+  assert(result.problems.some(
+    (problem) => problem.code === "share-on-ineligible-input" && problem.input === 0,
+  ));
+  assert.deepEqual(
+    result.problems
+      .filter((problem) => problem.code === "future-segwit-input")
+      .map((problem) => problem.input),
+    [1],
+  );
+});
+
 test("BIP-375 rejects future witness programs wrapped in P2SH", () => {
-  for (const version of [0x51, 0x52]) {
+  for (const version of [0x52, 0x60]) {
     const redeem = joinTestBytes(Uint8Array.of(version, 0x20), new Uint8Array(32).fill(0x33));
     const future = finalizedNestedWitnessPsbt(null, redeem);
     const report = checkSilentPaymentPsbt(serializeTestPsbt(future.psbt));
@@ -3334,4 +3810,363 @@ test("BIP-375 rejects a superfluous witness record in a non-witness UTXO", () =>
     report.problems.some((problem) => problem.code === "psbt-structure"),
     JSON.stringify(report.problems),
   );
+});
+
+// Round 31: BIP 370 required v2 fields, keyless ineligible-input DLEQ proofs,
+// and finalized nested-v1 rejection cases, built with the round 30 helpers.
+const r31V2Globals = r30Map(
+  r30Field(0xfb, r30U32(2)),
+  r30Field(0x02, r30U32(2)),
+  r30Field(0x04, r30Compact(1)),
+  r30Field(0x05, r30Compact(1)),
+);
+const r31V2Psbt = (inputMap, outputMap) => r30Concat(
+  Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff),
+  r31V2Globals,
+  inputMap,
+  outputMap,
+);
+const r31V2Output = r30Map(r30Field(0x03, r30Amount), r30Field(0x04, new Uint8Array(34)));
+const r31V2Input = r30Map(
+  r30Field(0x0e, new Uint8Array(32).fill(0x33)),
+  r30Field(0x0f, r30U32(0)),
+);
+
+test("BIP-370: a v2 PSBT missing PSBT_IN_PREVIOUS_TXID is refused", () => {
+  const psbt = r31V2Psbt(r30Map(r30Field(0x0f, r30U32(0))), r31V2Output);
+  assert.throws(() => readPsbtMaps(psbt), /PSBT_IN_PREVIOUS_TXID/);
+});
+
+test("BIP-370: a v2 PSBT missing PSBT_IN_OUTPUT_INDEX is refused", () => {
+  const psbt = r31V2Psbt(r30Map(r30Field(0x0e, new Uint8Array(32).fill(0x33))), r31V2Output);
+  assert.throws(() => readPsbtMaps(psbt), /PSBT_IN_OUTPUT_INDEX/);
+});
+
+test("BIP-370: a v2 PSBT missing PSBT_OUT_AMOUNT is refused", () => {
+  const psbt = r31V2Psbt(r31V2Input, r30Map(r30Field(0x04, new Uint8Array(34))));
+  assert.throws(() => readPsbtMaps(psbt), /PSBT_OUT_AMOUNT/);
+});
+
+const r31KeylessIneligiblePsbt = (listKey) => {
+  const key = R30Point.BASE.toBytes(true);
+  const bareMultisig = r30Concat(
+    Uint8Array.of(0x52),
+    r30Push(key),
+    r30Push(R30Point.BASE.multiply(2n).toBytes(true)),
+    Uint8Array.of(0x52, 0xae),
+  );
+  const scan = R30Point.BASE.multiply(3n);
+  const spend = R30Point.BASE.multiply(4n);
+  const share = scan.multiply(2n);
+  const inputFields = [
+    r30Field(0x0e, new Uint8Array(32).fill(0x33)),
+    r30Field(0x0f, r30U32(0)),
+    r30Field(0x01, r30Concat(r30Amount, r30Push(bareMultisig))),
+  ];
+  if (listKey) inputFields.push(r30Field(0x06, r30U32(0), key));
+  inputFields.push(r30Field(0x1d, share.toBytes(true), scan.toBytes(true)));
+  inputFields.push(r30Field(0x1e, new Uint8Array(64), scan.toBytes(true)));
+  const output = r30Map(
+    r30Field(0x03, r30Amount),
+    r30Field(0x09, r30Concat(scan.toBytes(true), spend.toBytes(true))),
+  );
+  return r30Concat(Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff), r31V2Globals, r30Map(...inputFields), output);
+};
+
+test("BIP-375: an all-zero DLEQ proof on a keyless ineligible input listing a key is refused", () => {
+  const result = checkSilentPaymentPsbt(r31KeylessIneligiblePsbt(true));
+  assert.equal(result.overall, "fail", JSON.stringify(result.problems));
+  assert.ok(
+    result.problems.some((problem) => problem.code === "invalid-dleq-proof" && problem.input === 0),
+    JSON.stringify(result.problems),
+  );
+});
+
+test("BIP-375: a keyless ineligible input listing no keys keeps the note-only behaviour", () => {
+  const result = checkSilentPaymentPsbt(r31KeylessIneligiblePsbt(false));
+  assert.ok(
+    !result.problems.some((problem) => problem.code === "invalid-dleq-proof"),
+    JSON.stringify(result.problems),
+  );
+  assert.ok(
+    result.problems.some((problem) => problem.code === "share-on-ineligible-input" && problem.input === 0),
+    JSON.stringify(result.problems),
+  );
+  assert.equal(result.overall, "incomplete", JSON.stringify(result.problems));
+});
+
+const r31NestedV1Psbt = ({ extraScriptSigPush = false, finalWitness = true }) => {
+  const key = R30Point.BASE.toBytes(true);
+  const wpkh = r30Concat(Uint8Array.of(0x00, 0x14), r30Hash160(key));
+  const redeem = r30Concat(Uint8Array.of(0x51, 0x20), new Uint8Array(32).fill(7));
+  const witnessStack = r30Witness([new Uint8Array()]);
+  const p2sh = r30Concat(Uint8Array.of(0xa9, 0x14), r30Hash160(redeem), Uint8Array.of(0x87));
+  const txid0 = new Uint8Array(32).fill(0x11);
+  const txid1 = new Uint8Array(32).fill(0x22);
+  const outpoint0 = r30Concat(txid0, r30U32(0));
+  const secret = 1n;
+  const A = R30Point.BASE.multiply(secret);
+  const scan = R30Point.BASE.multiply(3n);
+  const spend = R30Point.BASE.multiply(4n);
+  const share = scan.multiply(secret);
+  const proof = r30Proof(secret, A, scan, share);
+  const inputHash = r30ScalarFromBytes(r30TaggedHash("BIP0352/Inputs", outpoint0, A.toBytes(true)));
+  const sharedSecret = share.multiply(inputHash);
+  const tweak = r30ScalarFromBytes(r30TaggedHash(
+    "BIP0352/SharedSecret",
+    sharedSecret.toBytes(true),
+    r30SerUint32(0),
+  ));
+  const outputKey = spend.add(R30Point.BASE.multiply(tweak));
+  const outputScript = r30Concat(Uint8Array.of(0x51, 0x20), outputKey.toBytes(true).slice(1));
+  const utxo = (script) => r30Concat(r30Amount, r30Push(script));
+  const scriptSig = extraScriptSigPush
+    ? r30Concat(r30Push(new Uint8Array()), r30Push(redeem))
+    : r30Push(redeem);
+  const globals = r30Map(
+    r30Field(0xfb, r30U32(2)),
+    r30Field(0x02, r30U32(2)),
+    r30Field(0x04, r30Compact(2)),
+    r30Field(0x05, r30Compact(1)),
+    r30Field(0x07, share.toBytes(true), scan.toBytes(true)),
+    r30Field(0x08, proof, scan.toBytes(true)),
+  );
+  const input0 = r30Map(
+    r30Field(0x0e, txid0),
+    r30Field(0x0f, r30U32(0)),
+    r30Field(0x01, utxo(wpkh)),
+    r30Field(0x06, Uint8Array.of(0, 0, 0, 0), key),
+  );
+  const input1Fields = [
+    r30Field(0x0e, txid1),
+    r30Field(0x0f, r30U32(1)),
+    r30Field(0x01, utxo(p2sh)),
+    r30Field(0x04, redeem),
+    r30Field(0x07, scriptSig),
+  ];
+  if (finalWitness) input1Fields.push(r30Field(0x08, witnessStack));
+  const output = r30Map(
+    r30Field(0x03, r30Amount),
+    r30Field(0x04, outputScript),
+    r30Field(0x09, r30Concat(scan.toBytes(true), spend.toBytes(true))),
+  );
+  return r30Concat(
+    Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff),
+    globals,
+    input0,
+    r30Map(...input1Fields),
+    output,
+  );
+};
+
+test("BIP-375: an extra push before the redeem script in a finalized nested v1 scriptSig is refused", () => {
+  const result = checkSilentPaymentPsbt(r31NestedV1Psbt({ extraScriptSigPush: true }));
+  assert.equal(result.overall, "fail", JSON.stringify(result.problems));
+  assert.ok(
+    result.problems.some((problem) => problem.code === "invalid-p2sh-script-sig" && problem.input === 1),
+    JSON.stringify(result.problems),
+  );
+});
+
+test("BIP-375: a finalized nested v1 input without its final witness is refused", () => {
+  const result = checkSilentPaymentPsbt(r31NestedV1Psbt({ finalWitness: false }));
+  assert.equal(result.overall, "fail", JSON.stringify(result.problems));
+  assert.ok(
+    result.problems.some((problem) => problem.code === "sighash-not-all" && problem.input === 1
+      && problem.message.includes("missing its final witness")),
+    JSON.stringify(result.problems),
+  );
+});
+
+const r32ListedKeyFields = (count) => Array.from({ length: count }, (_, index) => r30Field(
+  0x06,
+  r30U32(0),
+  R30Point.BASE.multiply(BigInt(index + 1)).toBytes(true),
+));
+
+const r32KeylessIneligiblePsbt = (listedFields, shareCount = 1) => {
+  const key = R30Point.BASE.toBytes(true);
+  const bareMultisig = r30Concat(
+    Uint8Array.of(0x52),
+    r30Push(key),
+    r30Push(R30Point.BASE.multiply(2n).toBytes(true)),
+    Uint8Array.of(0x52, 0xae),
+  );
+  const inputFields = [
+    r30Field(0x0e, new Uint8Array(32).fill(0x33)),
+    r30Field(0x0f, r30U32(0)),
+    r30Field(0x01, r30Concat(r30Amount, r30Push(bareMultisig))),
+    ...listedFields,
+  ];
+  let outputScan = null;
+  for (let index = 0; index < shareCount; index++) {
+    const scan = R30Point.BASE.multiply(100n + BigInt(index));
+    if (outputScan === null) outputScan = scan;
+    inputFields.push(r30Field(0x1d, scan.multiply(2n).toBytes(true), scan.toBytes(true)));
+    inputFields.push(r30Field(0x1e, new Uint8Array(64), scan.toBytes(true)));
+  }
+  const output = r30Map(
+    r30Field(0x03, r30Amount),
+    r30Field(0x09, r30Concat(outputScan.toBytes(true), R30Point.BASE.multiply(4n).toBytes(true))),
+  );
+  return r31V2Psbt(r30Map(...inputFields), output);
+};
+
+test("BIP-375: more than twenty distinct listed keys keep keyless shares note-only", () => {
+  const result = checkSilentPaymentPsbt(r32KeylessIneligiblePsbt(r32ListedKeyFields(21)));
+  assert.ok(
+    !result.problems.some((problem) => problem.code === "invalid-dleq-proof"),
+    JSON.stringify(result.problems),
+  );
+  assert.ok(
+    result.problems.some((problem) => problem.code === "share-on-ineligible-input" && problem.input === 0),
+    JSON.stringify(result.problems),
+  );
+  assert.equal(result.overall, "incomplete", JSON.stringify(result.problems));
+});
+
+test("BIP-375: compressed and x-only duplicate listed keys count once", () => {
+  const listedFields = r32ListedKeyFields(20);
+  // G has even y, so this x-only entry lifts to the already listed G encoding.
+  listedFields.push(r30Field(0x16, r30U32(0), R30Point.BASE.toBytes(true).slice(1)));
+  const result = checkSilentPaymentPsbt(r32KeylessIneligiblePsbt(listedFields));
+  assert.equal(result.overall, "fail", JSON.stringify(result.problems));
+  assert.ok(
+    result.problems.some((problem) => problem.code === "invalid-dleq-proof" && problem.input === 0),
+    JSON.stringify(result.problems),
+  );
+});
+
+test("BIP-375: a malformed listed key fails a keyless input's share", () => {
+  const malformedKey = r30Concat(Uint8Array.of(0x05), new Uint8Array(32));
+  const listedFields = [r30Field(0x06, r30U32(0), malformedKey)];
+  const result = checkSilentPaymentPsbt(r32KeylessIneligiblePsbt(listedFields));
+  assert.equal(result.overall, "fail", JSON.stringify(result.problems));
+  assert.ok(
+    result.problems.some((problem) => problem.code === "invalid-dleq-proof" && problem.input === 0),
+    JSON.stringify(result.problems),
+  );
+});
+
+test("BIP-375: over-cap listed keys bound work across fifty keyless shares", () => {
+  const result = checkSilentPaymentPsbt(r32KeylessIneligiblePsbt(r32ListedKeyFields(21), 50));
+  assert.ok(
+    !result.problems.some((problem) => problem.code === "invalid-dleq-proof"),
+    JSON.stringify(result.problems),
+  );
+  assert.equal(
+    result.problems.filter((problem) => problem.code === "share-on-ineligible-input" && problem.input === 0).length,
+    50,
+    JSON.stringify(result.problems),
+  );
+  assert.equal(result.overall, "incomplete", JSON.stringify(result.problems));
+});
+
+// Round 33: a 65-byte uncompressed listed key is valid BIP174 key data, and a
+// missing DLEQ proof is not an invalid proof.
+const r33UncompressedG = r30Concat(
+  Uint8Array.of(0x04),
+  Uint8Array.from([
+    0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+    0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98,
+  ]),
+  Uint8Array.from([
+    0x48, 0x3a, 0xda, 0x77, 0x26, 0xa3, 0xc4, 0x65, 0x5d, 0xa4, 0xfb, 0xfc, 0x0e, 0x11, 0x08, 0xa8,
+    0xfd, 0x17, 0xb4, 0x48, 0xa6, 0x85, 0x54, 0x19, 0x9c, 0x47, 0xd0, 0x8f, 0xfb, 0x10, 0xd4, 0xb8,
+  ]),
+);
+const r33Scan = R30Point.BASE.multiply(3n);
+// The share is 1*scan, so a DLEQ proof for the listed key G (1*G) verifies.
+const r33Share = r33Scan.multiply(1n);
+const r33ProofForG = r30Proof(1n, R30Point.BASE, r33Scan, r33Share);
+const r33ListedG = r30Field(0x06, r30U32(0), r33UncompressedG);
+
+const r33KeylessIneligiblePsbt = (listedFields, proof) => {
+  const key = R30Point.BASE.toBytes(true);
+  const bareMultisig = r30Concat(
+    Uint8Array.of(0x52),
+    r30Push(key),
+    r30Push(R30Point.BASE.multiply(2n).toBytes(true)),
+    Uint8Array.of(0x52, 0xae),
+  );
+  const inputFields = [
+    r30Field(0x0e, new Uint8Array(32).fill(0x33)),
+    r30Field(0x0f, r30U32(0)),
+    r30Field(0x01, r30Concat(r30Amount, r30Push(bareMultisig))),
+    ...listedFields,
+    r30Field(0x1d, r33Share.toBytes(true), r33Scan.toBytes(true)),
+  ];
+  if (proof !== null) inputFields.push(r30Field(0x1e, proof, r33Scan.toBytes(true)));
+  const output = r30Map(
+    r30Field(0x03, r30Amount),
+    r30Field(0x09, r30Concat(r33Scan.toBytes(true), R30Point.BASE.multiply(4n).toBytes(true))),
+  );
+  return r31V2Psbt(r30Map(...inputFields), output);
+};
+
+test("BIP-375: an uncompressed 65-byte listed key is valid key data", () => {
+  // Pin the hardcoded encoding of G against the code's generator.
+  assert.deepEqual(
+    R30Point.fromBytes(r33UncompressedG).toBytes(true),
+    R30Point.BASE.toBytes(true),
+  );
+  const result = checkSilentPaymentPsbt(r33KeylessIneligiblePsbt([r33ListedG], r33ProofForG));
+  assert.ok(
+    !result.problems.some((problem) => problem.code === "invalid-dleq-proof"),
+    JSON.stringify(result.problems),
+  );
+  assert.ok(
+    result.problems.some((problem) => problem.code === "share-on-ineligible-input" && problem.input === 0),
+    JSON.stringify(result.problems),
+  );
+  assert.equal(result.overall, "incomplete", JSON.stringify(result.problems));
+});
+
+test("BIP-375: an uncompressed 65-byte listed key is checked, not skipped", () => {
+  const result = checkSilentPaymentPsbt(r33KeylessIneligiblePsbt([r33ListedG], new Uint8Array(64)));
+  assert.equal(result.overall, "fail", JSON.stringify(result.problems));
+  assert.ok(
+    result.problems.some((problem) => problem.code === "invalid-dleq-proof" && problem.input === 0),
+    JSON.stringify(result.problems),
+  );
+});
+
+test("BIP-375: compressed and uncompressed encodings of one listed key count once", () => {
+  // r32ListedKeyFields(20) lists G compressed plus nineteen other keys; the
+  // 65-byte G encoding must not push the distinct count past twenty keys.
+  const listedFields = [...r32ListedKeyFields(20), r33ListedG];
+  const result = checkSilentPaymentPsbt(r32KeylessIneligiblePsbt(listedFields));
+  assert.equal(result.overall, "fail", JSON.stringify(result.problems));
+  assert.ok(
+    result.problems.some((problem) => problem.code === "invalid-dleq-proof" && problem.input === 0),
+    JSON.stringify(result.problems),
+  );
+});
+
+test("BIP-375: a 40-byte listed key with a proof fails its input's share", () => {
+  const malformedKey = r30Concat(Uint8Array.of(0x04), new Uint8Array(39));
+  const result = checkSilentPaymentPsbt(
+    r32KeylessIneligiblePsbt([r30Field(0x06, r30U32(0), malformedKey)]),
+  );
+  assert.equal(result.overall, "fail", JSON.stringify(result.problems));
+  assert.ok(
+    result.problems.some((problem) => problem.code === "invalid-dleq-proof" && problem.input === 0),
+    JSON.stringify(result.problems),
+  );
+});
+
+test("BIP-375: a missing proof is not an invalid proof", () => {
+  const malformedKey = r30Concat(Uint8Array.of(0x04), new Uint8Array(39));
+  const result = checkSilentPaymentPsbt(
+    r33KeylessIneligiblePsbt([r30Field(0x06, r30U32(0), malformedKey)], null),
+  );
+  assert.ok(
+    !result.problems.some((problem) => problem.code === "invalid-dleq-proof"),
+    JSON.stringify(result.problems),
+  );
+  assert.ok(
+    result.problems.some((problem) => problem.code === "missing-dleq-proof" && problem.input === 0),
+    JSON.stringify(result.problems),
+  );
+  assert.equal(result.overall, "fail", JSON.stringify(result.problems));
 });
