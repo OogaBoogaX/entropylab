@@ -3394,5 +3394,6 @@
   "These shares could not be combined. No wallet is shown.": "e47a81f59405bfa53fd98ce4735b0aa898255517e7bd74cddaa31ef44aa5cd58",
   "All {checked} shares belong to this backup: {combined} combine, and the other {extra} are on the same split. Every checksum and digest is correct. This is the wallet they restore.": "ebbba4dba475d480e9f4c97071647b73fa8d5786e7bad51e0cb7a7adaf577e52",
   "The shares combine: every checksum and digest is correct. This is the wallet they restore.": "eaf08d757650d64ef01b84098e7c837c6c17b0ac247ce8fff0037c467dbc965f",
-  "These sets repeat random values or hold trivial ones, which a working generator never does. Do not trust this device's SLIP-39 backups with funds until its maker has explained the result.": "8139f65ba2801be72c48bae82e17d51469f2409fa50b42a89faf4b5e4f49f1db"
+  "These sets repeat random values or hold trivial ones, which a working generator never does. Do not trust this device's SLIP-39 backups with funds until its maker has explained the result.": "8139f65ba2801be72c48bae82e17d51469f2409fa50b42a89faf4b5e4f49f1db",
+  "Share {n}": "667d37963d55cb1d9aab49fabb9cdb6f5e5aa5e768a45a2df5e68a5934a95c73"
 }
