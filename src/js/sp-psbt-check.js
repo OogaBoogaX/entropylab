@@ -75,10 +75,16 @@ const compressedPointOrNull = (bytes) => {
 };
 
 const assertValidUncompressedKey = (key) => {
-  if (!(key instanceof Uint8Array) || key.length !== 65 || key[0] !== 4) {
+  // A SEC1 hybrid prefix's low bit must match the y-coordinate parity.
+  if (!(key instanceof Uint8Array) || key.length !== 65
+    || (key[0] !== 4 && key[0] !== 6 && key[0] !== 7)
+    || (key[0] !== 4 && (key[0] & 1) !== (key[64] & 1))) {
     throw new Error("A 65-byte input key must be a valid uncompressed secp256k1 point.");
   }
-  Point.fromBytes(key);
+  // Point.fromBytes validates the shared body under the uncompressed prefix.
+  const uncompressed = key.slice();
+  uncompressed[0] = 4;
+  Point.fromBytes(uncompressed);
 };
 
 const negatePoint = (point) => {

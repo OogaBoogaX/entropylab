@@ -2516,22 +2516,30 @@ test("BIP-375 allows leading P2PKH stack items but rejects pushes after its key"
   )), JSON.stringify(trailing.problems));
 });
 
-test("BIP-375 validates a 65-byte key that hashes to its witness program", () => {
+test("BIP-375 treats valid hybrid keys as ineligible without changing the verdict", () => {
   // The secp256k1 generator in its published, valid uncompressed encoding.
   const uncompressed = hexToBytes("0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8");
-  const valid = makeTestSpPsbt(uncompressed);
-  const validReport = checkSilentPaymentPsbt(serializeTestPsbt(valid.psbt));
-  assert.equal(validReport.overall, "ok", JSON.stringify(validReport.problems));
-  assert.equal(validReport.outputs[0].expectedScript, bytesToHex(valid.spScript));
-  assert.equal(validReport.outputs[0].matches, true);
+  const evenHybrid = uncompressed.slice();
+  evenHybrid[0] = 6;
+  // -G (secret n - 1) has odd y, so its valid SEC1 hybrid prefix is 0x07.
+  const oddHybrid = Point.BASE.multiply(testCurveOrder - 1n).toBytes(false);
+  oddHybrid[0] = 7;
+  for (const key of [uncompressed, evenHybrid, oddHybrid]) {
+    const valid = makeTestSpPsbt(key);
+    const validReport = checkSilentPaymentPsbt(serializeTestPsbt(valid.psbt));
+    assert.equal(validReport.overall, "ok", JSON.stringify(validReport.problems));
+    assert.equal(validReport.outputs[0].expectedScript, bytesToHex(valid.spScript));
+    assert.equal(validReport.outputs[0].matches, true);
+  }
 
-  // (0, 0) is not on secp256k1. A hybrid prefix is not the required 0x04
-  // uncompressed encoding even though the point body itself is valid.
+  // (0, 0) is not on secp256k1, and each hybrid prefix must match y's parity.
   const offCurve = new Uint8Array(65);
   offCurve[0] = 4;
-  const hybrid = uncompressed.slice();
-  hybrid[0] = 6;
-  for (const key of [offCurve, hybrid]) {
+  const evenYMismatch = uncompressed.slice();
+  evenYMismatch[0] = 7;
+  const oddYMismatch = oddHybrid.slice();
+  oddYMismatch[0] = 6;
+  for (const key of [offCurve, evenYMismatch, oddYMismatch]) {
     const fixture = makeTestSpPsbt(key);
     const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
     assert.equal(report.overall, "fail", JSON.stringify(report.problems));
