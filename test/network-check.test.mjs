@@ -119,8 +119,8 @@ test("online-lock recognises only the specified mainnet private-key shapes", () 
   ]) assert.equal(isMainnetPrivateKeyText(text), false, text.slice(0, 12));
   assert.equal(isMainnetPrivateKeyText(compactAbbreviatedPhrase), true, "the same letters without spaces have the compressed-WIF shape");
   // Compacting these digits gives them an uncompressed-WIF shape, and their
-  // digit pieces are not a word list. Dice are not a versioned key field, so
-  // the decision level never clears them.
+  // digit pieces are not a word list. The shape alone is not a complete
+  // mainnet key, so the validating decision level does not clear them.
   assert.equal(isMainnetPrivateKeyText(diceRolls), true);
 });
 
@@ -154,6 +154,13 @@ test("online-lock recognises mainnet private-key shapes in vault bytes", () => {
   }
   const spacedWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, 26)} \n${ONLINE_LOCK_MAINNET_COMPRESSED.slice(26)}`;
   assert.equal(isMainnetPrivateKeyBytes(encode(spacedWif)), true, "ASCII whitespace is skipped");
+
+  for (const separator of ["\u0000", "\u0008", "\u000b", "\u001f", "\u007f"]) {
+    const separatedWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, 26)}${separator}${ONLINE_LOCK_MAINNET_COMPRESSED.slice(26)}`;
+    const label = `U+${separator.codePointAt(0).toString(16).toUpperCase()}`;
+    assert.equal(isMainnetPrivateKeyText(separatedWif, onlineLockChecksumText), true, `${label} in text`);
+    assert.equal(isMainnetPrivateKeyBytes(encode(separatedWif), onlineLockChecksumBytes), true, `${label} in vault bytes`);
+  }
 
   for (const separator of ["\u00a0", "\u2003", "\u3000", "\ufeff"]) {
     const separatedWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, 26)}${separator}${ONLINE_LOCK_MAINNET_COMPRESSED.slice(26)}`;
@@ -193,35 +200,26 @@ test("online-lock requires Base58Check and a mainnet private version when valida
   }
 
   // Re-version BIP-32 test vector 1 with the SLIP-132 private versions using
-  // the independent encoder. These are public test data, not generated keys.
-  const slip132 = [
-    [0x049d7878, "yprv"],
-    [0x04b2430c, "zprv"],
-    [0x0295b005, "Yprv"],
-    [0x02aa7a99, "Zprv"],
-  ].map(([version, prefix]) => {
+  // the independent encoder. Only the version changes: depth and every other
+  // payload byte remain as published, with no search for a preferred prefix.
+  const reversion = (version) => {
     const payload = Uint8Array.from(ONLINE_LOCK_BASE58CHECK.decode(ONLINE_LOCK_XPRV));
     try {
       assert.equal(payload.length, 78, "the BIP-32 fixture is an extended-key payload");
       const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
       view.setUint32(0, version, false);
-      // Base58's leading digits also depend on bytes after the version: the
-      // same Yprv version can otherwise yield Ypru for this particular root.
-      // Depth is public metadata, so select a fixture with the conventional
-      // SLIP-132 prefix rather than assuming every payload preserves it.
-      for (let depth = 0; depth < 256; depth++) {
-        payload[4] = depth;
-        const text = ONLINE_LOCK_BASE58CHECK.encode(payload);
-        if (text.startsWith(prefix)) {
-          assert.equal(view.getUint32(0, false), version, `${prefix} fixture has the wrong payload version`);
-          return text;
-        }
-      }
-      throw new Error(`could not construct a ${prefix} fixture`);
+      assert.equal(view.getUint32(0, false), version, "the re-versioned fixture has the wrong payload version");
+      return ONLINE_LOCK_BASE58CHECK.encode(payload);
     } finally {
       payload.fill(0);
     }
-  });
+  };
+  const slip132 = [
+    0x049d7878, // yprv
+    0x04b2430c, // zprv
+    0x0295b005, // Yprv
+    0x02aa7a99, // Zprv
+  ].map(reversion);
   // SLIP-132's 0x0295b43f is Ypub, a public version, not Yprv.
   const ypubPayload = Uint8Array.from(ONLINE_LOCK_BASE58CHECK.decode(ONLINE_LOCK_XPRV));
   let ypub;
@@ -232,6 +230,40 @@ test("online-lock requires Base58Check and a mainnet private version when valida
     ypubPayload.fill(0);
   }
   assert.equal(onlineLockChecksumText(ypub), false, "Ypub must not be mainnet-private");
+
+  // A deterministic pseudo-random Base58 string with an independently verified
+  // bad checksum is not mainnet. Every compact 110..112-character candidate
+  // must nevertheless reach the supplied checksum/version hook.
+  const base58Alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  let randomState = 0x1411;
+  const randomBase58 = (length) => Array.from({ length }, () => {
+    randomState = (Math.imul(randomState, 1664525) + 1013904223) >>> 0;
+    return base58Alphabet[randomState % 58];
+  }).join("");
+  const random111 = badChecksum(`1${randomBase58(110)}`);
+  assert.match(random111, /^[1-9A-HJ-NP-Za-km-z]{111}$/);
+  assert.doesNotMatch(random111, /^[xyzYZ]prv/);
+  assert.throws(() => ONLINE_LOCK_BASE58CHECK.decode(random111));
+  assert.equal(isMainnetPrivateKeyText(random111), false, "the no-hook form remains prefix-only");
+  assert.equal(isMainnetPrivateKeyBytes(encode(random111)), false, "the no-hook byte form remains prefix-only");
+  assert.equal(isMainnetPrivateKeyText(random111, onlineLockChecksumText), false);
+  assert.equal(isMainnetPrivateKeyBytes(encode(random111), onlineLockChecksumBytes), false);
+
+  for (const length of [110, 111, 112]) {
+    const candidate = badChecksum(`1${randomBase58(length - 1)}`);
+    let seenText = "";
+    assert.equal(isMainnetPrivateKeyText(candidate, (text) => {
+      seenText = text;
+      return onlineLockChecksumText(text);
+    }), false);
+    assert.equal(seenText, candidate, `${length}-character compact Base58 text was not offered to the checksum hook`);
+  }
+  let seenBytes = null;
+  assert.equal(isMainnetPrivateKeyBytes(encode(random111), (bytes) => {
+    seenBytes = Uint8Array.from(bytes);
+    return onlineLockChecksumBytes(bytes);
+  }), false);
+  assert.deepEqual(seenBytes, encode(random111), "the byte classifier did not offer the same compact candidate to the checksum hook");
 
   for (const text of [
     ONLINE_LOCK_MAINNET_COMPRESSED,
@@ -264,6 +296,7 @@ test("online-lock requires Base58Check and a mainnet private version when valida
     checksumOk: onlineLockChecksumText,
   });
   assert.equal(lockDecision(decision(badWif)), "test-note", "a bad-checksum lookalike must not be cleared");
+  assert.equal(lockDecision(decision(random111)), "test-note", "a random bad-checksum candidate must not be cleared");
   assert.equal(lockDecision(decision(ONLINE_LOCK_MAINNET_COMPRESSED)), "clear-key");
 });
 

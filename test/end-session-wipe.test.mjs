@@ -518,7 +518,7 @@ test("a locked field is wiped after a silent form restore", () => {
   }
 });
 
-test("only versioned key fields clear mainnet key text on a test network", () => {
+test("every registered text field clears a complete mainnet key on a test network", () => {
   // BIP-32 test vector 1's master private key is public test data.
   const xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
   // Public compressed mainnet WIF fixture, also pinned in network-check.test.mjs.
@@ -527,32 +527,30 @@ test("only versioned key fields clear mainnet key text on a test network", () =>
   const tprv = "tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK";
   const badChecksumWif = `${wif.slice(0, -1)}m`;
   const badChecksumXprv = `${xprv.slice(0, -1)}j`;
-  const reversion = (version, prefix) => {
+  const reversion = (version) => {
     const payload = Uint8Array.from(onlineLockBase58check.decode(xprv));
     try {
       assert.equal(payload.length, 78, "the BIP-32 fixture is an extended-key payload");
       const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
       view.setUint32(0, version, false);
-      // Base58's leading digits also depend on bytes after the version. Depth
-      // is public metadata, so select the conventional SLIP-132 prefix.
-      for (let depth = 0; depth < 256; depth++) {
-        payload[4] = depth;
-        const text = onlineLockBase58check.encode(payload);
-        if (text.startsWith(prefix)) {
-          assert.equal(view.getUint32(0, false), version, `${prefix} fixture has the wrong payload version`);
-          return text;
-        }
-      }
-      throw new Error(`could not construct a ${prefix} fixture`);
+      assert.equal(view.getUint32(0, false), version, "the re-versioned fixture has the wrong payload version");
+      return onlineLockBase58check.encode(payload);
     } finally {
       payload.fill(0);
     }
   };
-  // Apply SLIP-132's mainnet multisig versions to public BIP-32 vector 1 with
-  // the independent encoder. The Ypub payload still carries private key bytes;
-  // its public version must not make it a mainnet private key.
-  const yprv = reversion(0x0295b005, "Yprv");
-  const ypubPrivatePayload = reversion(0x0295b43f, "Ypub");
+  // Apply SLIP-132's mainnet private versions to public BIP-32 vector 1 with
+  // the independent encoder. Only the version changes; no depth search or
+  // preferred-prefix selection is involved.
+  const slip132 = [
+    0x049d7878, // yprv
+    0x04b2430c, // zprv
+    0x0295b005, // Yprv
+    0x02aa7a99, // Zprv
+  ].map(reversion);
+  // The Ypub payload still carries private key bytes; its public version must
+  // not make it a mainnet private key.
+  const ypubPrivatePayload = reversion(0x0295b43f);
   const phrase = "legal winner thank year wave sausage worth useful legal winner thank yellow";
   const diceRolls = ["5", ...Array(50).fill("3")].join(" ");
   const boot = (id, value) => {
@@ -610,12 +608,15 @@ test("only versioned key fields clear mainnet key text on a test network", () =>
   };
   assert.equal(diceRolls.split(" ").length, 51);
   assert.equal(phrase.split(" ").length, 12);
-  // Removing whitespace makes these digits WIF-shaped. Dice are not a
-  // versioned key field, so the decision level never clears them.
-  assert.equal(boot("dice", diceRolls), diceRolls, "WIF-shaped dice rolls are not cleared at decision level");
-  assert.equal(boot("dice", xprv), xprv, "a dice field must not become clear-key because of its text");
+  // Removing whitespace makes these digits WIF-shaped, but not a complete
+  // mainnet key. Every registered field's text is screened for the latter.
+  assert.equal(boot("dice", diceRolls), diceRolls, "WIF-shaped dice rolls without a complete mainnet key are not cleared");
+  assert.equal(boot("dice", xprv), "", "a complete mainnet key is cleared from any registered text field");
+  assert.equal(boot("hex", wif), "", "a mainnet WIF pasted into #hex on a test network is emptied");
   assert.equal(boot("key", xprv), "", "a versioned key field still clears a mainnet xprv");
-  assert.equal(boot("key", yprv), "", "a versioned key field clears a mainnet Yprv on its test network");
+  for (const text of slip132) {
+    assert.equal(boot("key", text), "", `a versioned key field clears ${text.slice(0, 4)} on its test network`);
+  }
   assert.equal(boot("key", ypubPrivatePayload), ypubPrivatePayload, "a Ypub-versioned private payload is not a mainnet private key");
   assert.equal(boot("key", tprv), tprv, "a tprv is not a mainnet key");
   assert.equal(boot("seed", xprv), "", "a seed field clears a mainnet xprv on its test network");
@@ -1722,11 +1723,14 @@ test("active and inactive key drafts use saved networks, coin types and input-id
   assert.ok(secureFailure.byteReads > 0, "the unreadable draft vault was not read");
   const secureTestnet = secureReconnect(testnetWif);
   assert.equal(secureTestnet.wipes, 0, "an inactive testnet draft whose vault holds a testnet WIF must not cause a wipe");
-  for (const result of [secureMainnet, secureTestnet, activeMainnet]) {
+  const controlByteWif = `${wif.slice(0, 26)}\u000b${wif.slice(26)}`;
+  const secureControlByte = secureReconnect(controlByteWif);
+  assert.equal(secureControlByte.wipes, 1, "a mainnet WIF with an embedded 0x0B in a draft vault must count as mainnet");
+  for (const result of [secureMainnet, secureTestnet, activeMainnet, secureControlByte]) {
     assert.ok(result.copies.length > 0, "a draft's vault was not read as bytes");
     for (const copy of result.copies) assert.ok(copy.every((byte) => byte === 0), "a draft's vault bytes copy was not zeroed");
   }
-  for (const result of [secureMainnet, secureFailure, secureTestnet, activeMainnet]) {
+  for (const result of [secureMainnet, secureFailure, secureTestnet, activeMainnet, secureControlByte]) {
     assert.equal(result.textCalls, 0, "the online lock rebuilt a draft's key as text");
   }
 });
@@ -1997,6 +2001,8 @@ test("retained SP and BIP-47 derived keys use their own networks for reconnect w
 test("untouched SP and BIP-47 pickers do not wipe a testnet session, but a synthetic mainnet change does", () => {
   // BIP-39's published 128-bit zero-entropy vector is public test data.
   const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+  // BIP-32 test vector 1's testnet root is public test data too.
+  const tprv = "tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK";
   for (const station of ["sp-network", "bip47-network"]) {
     const listeners = {};
     const documentListeners = {};
@@ -2021,7 +2027,7 @@ test("untouched SP and BIP-47 pickers do not wipe a testnet session, but a synth
       id,
       tagName: "INPUT",
       type: id.endsWith("-pass") ? "password" : "text",
-      value: "",
+      value: id === "sp-key" ? tprv : "",
       readOnly: false,
       getAttribute: () => null,
     }));
@@ -2081,6 +2087,7 @@ test("untouched SP and BIP-47 pickers do not wipe a testnet session, but a synth
       // enter the active state; an explicit mainnet choice enters it once.
       assert.equal(wipes, 0, `${station}: untouched station pickers wiped a testnet-only session on reconnect`);
       assert.equal(keyField.value, phrase, `${station}: the testnet Keys draft did not survive reconnecting`);
+      assert.equal(stationFields.find((field) => field.id === "sp-key").value, tprv, `${station}: an untouched picker cleared the testnet SP key`);
 
       pickers[station].value = "testnet";
       documentListeners.change({ target: pickers[station], isTrusted: false });
@@ -2268,6 +2275,454 @@ test("the Journal notepad is read-only and paste-proof online without opt-in, an
     field.value = "offline note";
     documentListeners.input({ target: field });
     assert.equal(field.value, "offline note", "offline notepad input was cleared");
+  } finally {
+    if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+    else delete globalThis.navigator;
+  }
+});
+
+test("a passwordless Journal's untouched starter does not wipe a testnet session, but an edit counts", async () => {
+  // BIP-39's published 128-bit zero-entropy vector is public test data.
+  const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+  // This is the exact page memory hodlJournalStartPage writes, independently
+  // pinned by test/journal-lifecycle.test.mjs.
+  const stamp = "2026-10-22 09:08:07";
+  const starter = stamp + "  ";
+  const listeners = {};
+  let mutationCallback = null;
+  const fakeElement = () => ({
+    dataset: {},
+    isConnected: true,
+    setAttribute: noop,
+    append: noop,
+    after: noop,
+    replaceChildren: noop,
+    querySelector: () => null,
+  });
+  const keyField = Object.assign(fakeElement(), {
+    id: "seed",
+    tagName: "TEXTAREA",
+    value: phrase,
+    readOnly: false,
+    getAttribute: () => null,
+  });
+  const rendered = [keyField];
+  const document = {
+    body: fakeElement(),
+    getElementById: () => null,
+    querySelectorAll: () => rendered,
+    createElement: fakeElement,
+    addEventListener: noop,
+  };
+  const window = {
+    addEventListener: (type, handler) => { listeners[type] = handler; },
+  };
+  const nav = { onLine: true };
+  let page = null;
+  let wipes = 0;
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: nav });
+  try {
+    const init = loadOnlineLockInit({
+      __ENTROPYLAB_PREVIEW__: true,
+      document,
+      window,
+      MutationObserver: class {
+        constructor(callback) { mutationCallback = callback; }
+        observe() {}
+      },
+      hodlOnlineLockCreateState: createOnlineLockState,
+      hodlOnlineLockIsOnline: isOnline,
+      hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+      hodlOnlineLockDecision: lockDecision,
+      hodlOnlineLockCreateModal: noop,
+      hodlNetworkChoice: "testnet",
+      hodlSelectedKeyNetwork: () => "testnet",
+      hodlNetworkFamily: (network) => ["testnet", "signet", "regtest"].includes(network) ? "testnet" : "mainnet",
+      hodlWalletResult: null,
+      hodlKeys: [],
+      hodlKeyManagerPending: [],
+      hodlKeyManagerIgnored: [],
+      hodlCommittedResults: new Set(),
+      hodlJournalActivePage: () => page,
+      hodlConcealPrivateValues: noop,
+      hodlClearSecretFields: () => {
+        wipes += 1;
+        for (const field of rendered) field.value = "";
+      },
+      hodlSyncKeyResultView: noop,
+      setTimeout: noop,
+      hodlTText: (text) => text,
+    });
+    init();
+    assert.equal(wipes, 0, "an empty testnet boot must not wipe");
+    assert.equal(typeof mutationCallback, "function");
+
+    // Creating the passwordless Journal renders its app-written starter.
+    page = { notesText: starter, pendingStamp: { start: 0, stamp } };
+    const notesField = Object.assign(fakeElement(), {
+      id: "journal-notes-text",
+      tagName: "TEXTAREA",
+      value: page.notesText,
+      readOnly: false,
+      getAttribute: () => null,
+    });
+    rendered.push(notesField);
+    mutationCallback();
+    await Promise.resolve();
+
+    assert.equal(wipes, 0, "the app's own Journal starter wiped unrelated testnet work");
+    assert.equal(keyField.value, phrase, "the testnet Keys draft did not survive Journal creation");
+    assert.equal(notesField.value, starter, "the untouched starter was cleared as locked text");
+    assert.equal(notesField.readOnly, true, "the starter exemption unlocked the online notepad");
+
+    // Once the value no longer equals the remembered starter, it is user text.
+    page.notesText = starter + "edited note";
+    notesField.value = page.notesText;
+    mutationCallback();
+    await Promise.resolve();
+    assert.equal(wipes, 1, "an edited Journal starter did not count as mainnet text");
+    assert.equal(keyField.value, "", "the mainnet-relevant notepad edit did not run the shared wipe");
+  } finally {
+    if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+    else delete globalThis.navigator;
+  }
+});
+
+test("stored Journal pages count on reconnect, but their untouched starters do not", () => {
+  // BIP-39's published 128-bit zero-entropy vector is public test data.
+  const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+  // This is the exact page memory hodlJournalStartPage writes, independently
+  // pinned by test/journal-lifecycle.test.mjs.
+  const stamp = "2026-10-22 09:08:07";
+  const starter = `${stamp}  `;
+  const reconnect = (firstPageText) => {
+    const listeners = {};
+    let note = null;
+    const fakeElement = () => ({
+      dataset: {},
+      children: [],
+      isConnected: true,
+      setAttribute: noop,
+      append(...nodes) { this.children.push(...nodes); },
+      after: noop,
+      replaceChildren(...nodes) { this.children = [...nodes]; },
+      querySelector: () => null,
+    });
+    const pages = [
+      { notesText: firstPageText, pendingStamp: { start: 0, stamp } },
+      { notesText: "" },
+    ];
+    const journal = { pages, activePage: 1, notesText: "" };
+    const notesField = Object.assign(fakeElement(), {
+      id: "journal-notes-text",
+      tagName: "TEXTAREA",
+      value: pages[1].notesText,
+      readOnly: false,
+      getAttribute: () => null,
+    });
+    const document = {
+      body: fakeElement(),
+      getElementById: (id) => id === "online-lock-note" ? note : null,
+      querySelectorAll: () => [notesField],
+      createElement: fakeElement,
+      addEventListener: noop,
+    };
+    document.body.append = (element) => {
+      if (element.id === "online-lock-note") note = element;
+    };
+    const window = {
+      addEventListener: (type, handler) => { listeners[type] = handler; },
+    };
+    const nav = { onLine: false };
+    let wipes = 0;
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: nav });
+    try {
+      const init = loadOnlineLockInit({
+        __ENTROPYLAB_PREVIEW__: true,
+        document,
+        window,
+        MutationObserver: undefined,
+        hodlOnlineLockCreateState: createOnlineLockState,
+        hodlOnlineLockIsOnline: isOnline,
+        hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+        hodlOnlineLockDecision: lockDecision,
+        hodlOnlineLockCreateModal: noop,
+        hodlNetworkChoice: "testnet",
+        hodlSelectedKeyNetwork: () => "testnet",
+        hodlNetworkFamily: (network) => ["testnet", "signet", "regtest"].includes(network) ? "testnet" : "mainnet",
+        hodlWalletResult: null,
+        hodlKeys: [],
+        hodlKeyManagerPending: [],
+        hodlKeyManagerIgnored: [],
+        hodlCommittedResults: new Set(),
+        hodlJournal: journal,
+        hodlJournalActivePage: () => pages[1],
+        hodlConcealPrivateValues: noop,
+        hodlClearSecretFields: () => {
+          wipes += 1;
+          for (const page of pages) page.notesText = "";
+          notesField.value = "";
+        },
+        hodlSyncKeyResultView: noop,
+        setTimeout: noop,
+        hodlTText: (text) => text,
+      });
+      init();
+      assert.equal(wipes, 0, "an offline boot must not wipe");
+      nav.onLine = true;
+      listeners.online();
+    } finally {
+      if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+      else delete globalThis.navigator;
+    }
+    return {
+      wipes,
+      cleared: note?.children.some((child) => child.dataset.onlineLock === "cleared") ?? false,
+    };
+  };
+
+  const edited = reconnect(`${starter}${phrase}`);
+  assert.equal(edited.wipes, 1, "seed text on an inactive Journal page did not trigger the reconnect wipe");
+  assert.equal(edited.cleared, true, "an inactive Journal page holding a seed was wiped without the cleared notice");
+  assert.equal(reconnect(starter).wipes, 0, "an inactive page's untouched starter must not wipe a testnet session");
+});
+
+test("a parked Vanity lab uses its draft fields, private keys and saved network on reconnect", () => {
+  // BIP-39's published 128-bit zero-entropy vector and the public compressed
+  // mainnet WIF fixture are public test data.
+  const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+  const wif = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
+  const reconnect = (fields) => {
+    const listeners = {};
+    let note = null;
+    const fakeElement = () => ({
+      dataset: {},
+      children: [],
+      isConnected: true,
+      setAttribute: noop,
+      append(...nodes) { this.children.push(...nodes); },
+      after: noop,
+      replaceChildren(...nodes) { this.children = [...nodes]; },
+      querySelector: () => null,
+    });
+    const document = {
+      body: fakeElement(),
+      getElementById: (id) => id === "online-lock-note" ? note : null,
+      querySelectorAll: () => [],
+      createElement: fakeElement,
+      addEventListener: noop,
+    };
+    document.body.append = (element) => {
+      if (element.id === "online-lock-note") note = element;
+    };
+    const window = {
+      addEventListener: (type, handler) => { listeners[type] = handler; },
+    };
+    const nav = { onLine: false };
+    const lab = { isLab: true, fields, result: null };
+    let wipes = 0;
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: nav });
+    try {
+      const init = loadOnlineLockInit({
+        __ENTROPYLAB_PREVIEW__: true,
+        document,
+        window,
+        MutationObserver: undefined,
+        hodlOnlineLockCreateState: createOnlineLockState,
+        hodlOnlineLockIsOnline: isOnline,
+        hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+        hodlOnlineLockDecision: lockDecision,
+        hodlOnlineLockCreateModal: noop,
+        hodlNetworkChoice: "testnet",
+        hodlSelectedKeyNetwork: () => "testnet",
+        hodlNetworkFamily: (network) => ["testnet", "signet", "regtest"].includes(network) ? "testnet" : "mainnet",
+        hodlWalletResult: null,
+        hodlKeys: [],
+        hodlKeyManagerPending: [],
+        hodlKeyManagerIgnored: [],
+        hodlCommittedResults: new Set(),
+        hodlVanityParkedLab: lab,
+        hodlConcealPrivateValues: noop,
+        hodlClearSecretFields: () => {
+          wipes += 1;
+          lab.fields = { network: fields.network };
+        },
+        hodlSyncKeyResultView: noop,
+        setTimeout: noop,
+        hodlTText: (text) => text,
+      });
+      init();
+      assert.equal(wipes, 0, "an offline boot must not wipe");
+      nav.onLine = true;
+      listeners.online();
+    } finally {
+      if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+      else delete globalThis.navigator;
+    }
+    return {
+      wipes,
+      cleared: note?.children.some((child) => child.dataset.onlineLock === "cleared") ?? false,
+    };
+  };
+
+  const mainnetSeed = reconnect({ seed: phrase, network: "mainnet" });
+  assert.equal(mainnetSeed.wipes, 1, "the parked lab's mainnet seed draft did not trigger the online wipe");
+  assert.equal(mainnetSeed.cleared, true, "the parked lab's mainnet seed draft was wiped without the cleared notice");
+  assert.equal(reconnect({ seed: phrase, network: "testnet" }).wipes, 0, "a parked lab's testnet-only draft must stay unwiped");
+  assert.equal(reconnect({ privateKeys: { wif }, network: "testnet" }).wipes, 1, "a parked testnet lab holding a mainnet WIF was not wiped");
+});
+
+test("a retained SP derived-key wipe shows the cleared notice", () => {
+  const listeners = {};
+  let note = null;
+  const fakeElement = () => ({
+    dataset: {},
+    children: [],
+    isConnected: true,
+    setAttribute: noop,
+    append(...nodes) { this.children.push(...nodes); },
+    after: noop,
+    replaceChildren(...nodes) { this.children = [...nodes]; },
+    querySelector: () => null,
+  });
+  const document = {
+    body: fakeElement(),
+    getElementById: (id) => id === "online-lock-note" ? note : null,
+    querySelectorAll: () => [],
+    createElement: fakeElement,
+    addEventListener: noop,
+  };
+  document.body.append = (element) => {
+    if (element.id === "online-lock-note") note = element;
+  };
+  const window = {
+    addEventListener: (type, handler) => { listeners[type] = handler; },
+  };
+  const nav = { onLine: false };
+  const spAddresses = [{ keys: {}, network: "mainnet" }];
+  let wipes = 0;
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: nav });
+  try {
+    const init = loadOnlineLockInit({
+      __ENTROPYLAB_PREVIEW__: true,
+      document,
+      window,
+      MutationObserver: undefined,
+      hodlOnlineLockCreateState: createOnlineLockState,
+      hodlOnlineLockIsOnline: isOnline,
+      hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+      hodlOnlineLockDecision: lockDecision,
+      hodlOnlineLockCreateModal: noop,
+      hodlNetworkChoice: "testnet",
+      hodlSelectedKeyNetwork: () => "testnet",
+      hodlNetworkFamily: (network) => ["testnet", "signet", "regtest"].includes(network) ? "testnet" : "mainnet",
+      hodlWalletResult: null,
+      hodlKeys: [],
+      hodlKeyManagerPending: [],
+      hodlKeyManagerIgnored: [],
+      hodlCommittedResults: new Set(),
+      hodlSpAddresses: spAddresses,
+      hodlBip47Addresses: [],
+      hodlConcealPrivateValues: noop,
+      hodlClearSecretFields: () => {
+        wipes += 1;
+        spAddresses[0].keys = null;
+      },
+      hodlSyncKeyResultView: noop,
+      setTimeout: noop,
+      hodlTText: (text) => text,
+    });
+    init();
+    assert.equal(wipes, 0, "an offline boot must not wipe");
+    nav.onLine = true;
+    listeners.online();
+    assert.equal(wipes, 1, "the retained mainnet SP keys did not trigger the online wipe");
+    assert.ok(note, "the lock did not render its note");
+    assert.ok(
+      note.children.some((child) => child.dataset.onlineLock === "cleared"),
+      "retained SP derived keys were wiped without the cleared notice",
+    );
+  } finally {
+    if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+    else delete globalThis.navigator;
+  }
+});
+
+test("a retained BIP-47 derived-key wipe shows the cleared notice", () => {
+  const listeners = {};
+  let note = null;
+  const fakeElement = () => ({
+    dataset: {},
+    children: [],
+    isConnected: true,
+    setAttribute: noop,
+    append(...nodes) { this.children.push(...nodes); },
+    after: noop,
+    replaceChildren(...nodes) { this.children = [...nodes]; },
+    querySelector: () => null,
+  });
+  const document = {
+    body: fakeElement(),
+    getElementById: (id) => id === "online-lock-note" ? note : null,
+    querySelectorAll: () => [],
+    createElement: fakeElement,
+    addEventListener: noop,
+  };
+  document.body.append = (element) => {
+    if (element.id === "online-lock-note") note = element;
+  };
+  const window = {
+    addEventListener: (type, handler) => { listeners[type] = handler; },
+  };
+  const nav = { onLine: false };
+  const bip47Addresses = [{ keys: {}, network: "mainnet" }];
+  let wipes = 0;
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: nav });
+  try {
+    const init = loadOnlineLockInit({
+      __ENTROPYLAB_PREVIEW__: true,
+      document,
+      window,
+      MutationObserver: undefined,
+      hodlOnlineLockCreateState: createOnlineLockState,
+      hodlOnlineLockIsOnline: isOnline,
+      hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
+      hodlOnlineLockDecision: lockDecision,
+      hodlOnlineLockCreateModal: noop,
+      hodlNetworkChoice: "testnet",
+      hodlSelectedKeyNetwork: () => "testnet",
+      hodlNetworkFamily: (network) => ["testnet", "signet", "regtest"].includes(network) ? "testnet" : "mainnet",
+      hodlWalletResult: null,
+      hodlKeys: [],
+      hodlKeyManagerPending: [],
+      hodlKeyManagerIgnored: [],
+      hodlCommittedResults: new Set(),
+      hodlSpAddresses: [],
+      hodlBip47Addresses: bip47Addresses,
+      hodlConcealPrivateValues: noop,
+      hodlClearSecretFields: () => {
+        wipes += 1;
+        bip47Addresses[0].keys = null;
+      },
+      hodlSyncKeyResultView: noop,
+      setTimeout: noop,
+      hodlTText: (text) => text,
+    });
+    init();
+    assert.equal(wipes, 0, "an offline boot must not wipe");
+    nav.onLine = true;
+    listeners.online();
+    assert.equal(wipes, 1, "the retained mainnet BIP-47 keys did not trigger the online wipe");
+    assert.ok(note, "the lock did not render its note");
+    assert.ok(
+      note.children.some((child) => child.dataset.onlineLock === "cleared"),
+      "retained BIP-47 derived keys were wiped without the cleared notice",
+    );
   } finally {
     if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
     else delete globalThis.navigator;

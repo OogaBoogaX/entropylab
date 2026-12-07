@@ -25624,10 +25624,27 @@ function hodlInitOnlineLock() {
   const byId = (id) => document.getElementById(id);
   const online = () => hodlOnlineLockIsOnline(globalThis.navigator);
   const valueOf = (field) => typeof field?.value === "string" ? field.value : "";
+  // A new Journal's notepad page can hold only the starter timestamp written
+  // by hodlJournalStartPage. That app text is not user text; any mismatch or
+  // lookup failure leaves the field or stored page counted, failing closed.
+  const untouchedJournalPage = (page) => {
+    const pending = page?.pendingStamp;
+    return pending?.start === 0 && page.notesText === pending.stamp + "  ";
+  };
+  const untouchedJournalStarter = (field) => {
+    if (field?.id !== "journal-notes-text") return false;
+    try {
+      const page = hodlJournalActivePage();
+      return untouchedJournalPage(page) && valueOf(field) === page.notesText;
+    } catch {
+      return false;
+    }
+  };
   // Secure Entry's masked value is not the key. Presence comes from the
   // vault's length, and its version from a zeroed byte copy: text() would
   // leave the whole private key in an immutable string.
   const hasValue = (field) => {
+    if (untouchedJournalStarter(field)) return false;
     if (field?.id === "secure-key") {
       try {
         const vault = hodlSecureKeyEntry(false)?.vault;
@@ -25713,8 +25730,10 @@ function hodlInitOnlineLock() {
     if (keyStation.has(id)) {
       try { return hodlSelectedKeyNetwork() || "mainnet"; } catch { return "mainnet"; }
     }
-    if (id === "sp-key" || id === "sp-pass") return byId("sp-network")?.value || "mainnet";
-    if (id === "bip47-key" || id === "bip47-pass") return byId("bip47-network")?.value || "mainnet";
+    // An untouched station picker is only a shell default, so its fields use
+    // the header network. A changed picker supplies the station's own network.
+    const stationPicker = stationPickerByField.get(id);
+    if (stationPicker && chosenStationPickers.has(stationPicker)) return byId(stationPicker)?.value || "mainnet";
     return typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet";
   };
   const isVersionedKeyField = (field) => versionedKeys.has(field.id);
@@ -25727,9 +25746,11 @@ function hodlInitOnlineLock() {
     if (isOn === false) return "allow";
     const optIn = state.getOptIn(), selected = selectedNetwork(field);
     if (optIn === true && selected === "mainnet") return "allow";
-    const keyValue = isVersionedKeyField(field) && field.id !== "secure-key" ? valueOf(field) : "";
+    // Secure Entry's mask is not key text; every other registered field is
+    // screened for a complete mainnet key on a test network.
+    const keyValue = field.id !== "secure-key" ? valueOf(field) : "";
     // On a test network a complete mainnet key is removed rather than left in
-    // a read-only field. The key's own version wins only in these key fields.
+    // a read-only field. The key's own version wins only in versioned fields.
     if (isOn && !optIn && selected !== "mainnet" && isVersionedKeyField(field) && isMainnetKey(field)) return "clear-key";
     return hodlOnlineLockDecision({ online: isOn, optIn, fieldNetwork: fieldNetwork(field, selected), value: keyValue, checksumOk: checksumText });
   };
@@ -25811,11 +25832,12 @@ function hodlInitOnlineLock() {
     }
     return hasSecret;
   };
-  const hasDraftSecrets = () => {
+  const hasDraftSecrets = (additionalDrafts = null) => {
     const draftGroups = [
       typeof hodlKeys !== "undefined" ? hodlKeys : null,
       typeof hodlKeyManagerPending !== "undefined" ? hodlKeyManagerPending : null,
       typeof hodlKeyManagerIgnored !== "undefined" ? hodlKeyManagerIgnored : null,
+      additionalDrafts,
     ];
     try {
       for (const states of draftGroups) {
@@ -25826,19 +25848,45 @@ function hodlInitOnlineLock() {
       return true;
     }
   };
-  const hasAnything = () => fields().some((field) => hasValue(field)) || hasDerivedResult() || hasDraftSecrets();
+  // Inactive Journal pages and the parked Vanity lab can hold secrets without
+  // rendered inputs. Share these lookups with mainnetRelevance(); only each
+  // Journal page's own starter is exempt, and lookup failures fail closed.
+  const hasStoredJournalText = () => {
+    try {
+      const pages = typeof hodlJournal !== "undefined" ? hodlJournal?.pages : null;
+      if (pages != null && !Array.isArray(pages)) return true;
+      for (const page of pages ?? []) {
+        if (!untouchedJournalPage(page) && hasDraftValue(page?.notesText)) return true;
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  const parkedVanityDraft = () => typeof hodlVanityParkedLab !== "undefined" && hodlVanityParkedLab
+    ? [hodlVanityParkedLab]
+    : null;
+  // Retained SP/BIP-47 keys are wiped too; keyless labs/benches are not results.
+  const hasDerivedSpResult = () => typeof hodlSpAddresses !== "undefined" && Array.isArray(hodlSpAddresses)
+    && hodlSpAddresses.some((state) => !!state?.keys);
+  const hasDerivedBip47Result = () => typeof hodlBip47Addresses !== "undefined" && Array.isArray(hodlBip47Addresses)
+    && hodlBip47Addresses.some((state) => !!state?.keys);
+  const hasAnything = () => fields().some((field) => hasValue(field)) || hasDerivedResult()
+    || hasDraftSecrets(parkedVanityDraft()) || hasDerivedSpResult() || hasDerivedBip47Result() || hasStoredJournalText();
   const mainnetRelevance = () => {
     const network = typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet";
     if (network === "mainnet") return true;
     for (const field of fields()) {
       if (isVersionedKeyField(field) && isMainnetKey(field)) return true;
-      // Empty SP/BIP-47 fields count only after a station-picker change;
-      // an untouched mainnet default is not a user network choice.
+      // Empty SP/BIP-47 fields count only after a station-picker change.
+      // With text, an untouched field follows the header through
+      // selectedNetwork(); a complete mainnet key was already counted above.
       const stationPicker = stationPickerByField.get(field.id);
       if (stationPicker && !chosenStationPickers.has(stationPicker) && !hasValue(field)) continue;
       // Journal fields have no network of their own, so only their text counts.
       if (fieldNetwork(field) === "mainnet" && (!journalFields.has(field.id) || hasValue(field))) return true;
     }
+    if (hasStoredJournalText()) return true;
     // Not every key state is rendered: inactive drafts have no inputs, and
     // the active key's mode can remove its inputs too. Saved names: seed,
     // seedNumbers/seed-numbers, dice, colemanDice/bitboxDice/dplusDice,
@@ -25849,6 +25897,7 @@ function hodlInitOnlineLock() {
       typeof hodlKeys !== "undefined" ? hodlKeys : null,
       typeof hodlKeyManagerPending !== "undefined" ? hodlKeyManagerPending : null,
       typeof hodlKeyManagerIgnored !== "undefined" ? hodlKeyManagerIgnored : null,
+      parkedVanityDraft(),
     ];
     for (const states of draftGroups) {
       if (!Array.isArray(states)) continue;

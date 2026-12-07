@@ -4,6 +4,7 @@ import { wordlist } from "./bip39-english.js";
 
 const MAINNET_WIF = /^[5KL][1-9A-HJ-NP-Za-km-z]{50,51}$/;
 const MAINNET_EXTENDED_PRIVATE = /^[xyzYZ]prv[1-9A-HJ-NP-Za-km-z]{107}$/;
+const BASE58_EXTENDED_CANDIDATE = /^[1-9A-HJ-NP-Za-km-z]{110,112}$/;
 const BIP39_WORDS = new Set(wordlist);
 const BIP39_PREFIXES = new Set(wordlist.filter((word) => word.length >= 4).map((word) => word.slice(0, 4)));
 
@@ -22,7 +23,11 @@ export const isMainnetPrivateKeyText = (text, checksumOk) => {
     const word = piece.toLowerCase();
     return BIP39_WORDS.has(word) || (word.length === 4 && BIP39_PREFIXES.has(word));
   });
-  const shaped = (!wordList && MAINNET_WIF.test(compact)) || MAINNET_EXTENDED_PRIVATE.test(compact);
+  // A supplied validator judges the decoded payload version, not the prefix
+  // that Base58 happens to produce. Without one, retain the prefix-only shape.
+  const extended = MAINNET_EXTENDED_PRIVATE.test(compact) ||
+    (typeof checksumOk === "function" && BASE58_EXTENDED_CANDIDATE.test(compact));
+  const shaped = (!wordList && MAINNET_WIF.test(compact)) || extended;
   if (!shaped || typeof checksumOk !== "function") return shaped;
   // Without a validator this remains shape-only. A validator failure is not
   // evidence of a test key, so an unexpected one fails closed.
@@ -37,7 +42,7 @@ const isBase58Byte = (byte) => (
   byte >= 0x61 && byte <= 0x6b ||
   byte >= 0x6d && byte <= 0x7a
 );
-const isAsciiWhitespaceByte = (byte) => byte === 0x20 || byte >= 0x09 && byte <= 0x0d;
+const isSkippedKeyByte = (byte) => byte < 0x21 || byte > 0x7e;
 
 // Secure Entry holds one key, never a mnemonic, so there is no word-list
 // exception here. Classify its bytes without decoding them into a string.
@@ -46,8 +51,8 @@ export const isMainnetPrivateKeyBytes = (bytes, checksumOk) => {
   let length = 0, first = 0, second = 0, third = 0, fourth = 0;
   for (let index = 0; index < bytes.length; index++) {
     const byte = bytes[index];
-    // Unicode spacing and other non-ASCII junk cannot hide a key's shape.
-    if (isAsciiWhitespaceByte(byte) || byte >= 0x80) continue;
+    // Match the text classifier: everything outside 0x21-0x7E is skipped.
+    if (isSkippedKeyByte(byte)) continue;
     if (!isBase58Byte(byte)) return false;
     if (length === 0) first = byte;
     else if (length === 1) second = byte;
@@ -59,13 +64,14 @@ export const isMainnetPrivateKeyBytes = (bytes, checksumOk) => {
   const extended = length === 111 &&
     (first === 0x78 || first === 0x79 || first === 0x7a || first === 0x59 || first === 0x5a) &&
     second === 0x70 && third === 0x72 && fourth === 0x76;
-  if (!wif && !extended) return false;
+  const candidate = typeof checksumOk === "function" && length >= 110 && length <= 112;
+  if (!wif && !extended && !candidate) return false;
   if (typeof checksumOk !== "function") return true;
   const compact = new Uint8Array(length);
   let offset = 0;
   for (let index = 0; index < bytes.length; index++) {
     const byte = bytes[index];
-    if (isAsciiWhitespaceByte(byte) || byte >= 0x80) continue;
+    if (isSkippedKeyByte(byte)) continue;
     compact[offset] = byte;
     offset += 1;
   }
