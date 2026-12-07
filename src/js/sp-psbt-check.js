@@ -705,8 +705,9 @@ const analyzeInput = (psbt, index) => {
       // leaf is interpreted. H is excluded only after that BIP341 check;
       // otherwise a fake script-path witness could hide a key-path-spendable
       // input from ECDH.
-      verifyNumsControlBlock(prevout, stack);
-      if (equalBytes(control.slice(1, 33), NUMS_H)) {
+      const root = verifyNumsControlBlock(prevout, stack);
+      const isNumsInternal = equalBytes(control.slice(1, 33), NUMS_H);
+      if (isNumsInternal) {
         // The verified control block proves H even without the separate
         // internal-key field; a key-path signature record contradicts it.
         if (hasKeyPathSignature) {
@@ -717,8 +718,14 @@ const analyzeInput = (psbt, index) => {
         if (internal !== null && !equalBytes(internal, NUMS_H)) {
           throw new Error("PSBT_IN_TAP_INTERNAL_KEY contradicts the finalized NUMS control block.");
         }
-        return info;
+      } else if (internal !== null && !equalBytes(internal, control.slice(1, 33))) {
+        throw new Error("PSBT_IN_TAP_INTERNAL_KEY contradicts the finalized control block.");
       }
+      const merkleRoot = readSingleton(map, 0x18, "PSBT_IN_TAP_MERKLE_ROOT");
+      if (merkleRoot !== null && !equalBytes(merkleRoot, root)) {
+        throw new Error("PSBT_IN_TAP_MERKLE_ROOT contradicts the finalized control block.");
+      }
+      if (isNumsInternal) return info;
       info.eligible = true;
       info.key = pointFromCompressed(concatBytes(Uint8Array.of(2), prevout.slice(2, 34)));
       return info;
@@ -925,11 +932,12 @@ const taprootSignatureTemplate = (script) => {
   if (offset >= script.length) return null;
   const opcode = script[offset++];
   let threshold;
-  if (opcode === 0x00) threshold = 0;
-  else if (opcode >= 0x51 && opcode <= 0x60) threshold = opcode - 0x50;
+  // Zero has no signature to check; a one-byte push of 0..16 is not minimal.
+  if (opcode === 0x00) return null;
+  if (opcode >= 0x51 && opcode <= 0x60) threshold = opcode - 0x50;
   else if (opcode === 0x01 && offset < script.length) {
     threshold = script[offset++];
-    if (threshold & 0x80) return null;
+    if (threshold <= 16 || (threshold & 0x80)) return null;
   } else return null;
   if (threshold > count || offset !== script.length - 1 || script[offset] !== 0x9c) return null;
   return { count, threshold, keys };

@@ -4036,3 +4036,223 @@ test("Round 36: the listed-key DLEQ budget is shared across inputs", () => {
     JSON.stringify(verified.problems),
   );
 });
+
+// Round 37: zero-threshold tapscripts and finalized script-path metadata.
+const r37MerkleRoot = (script, control) => {
+  let root = taggedHash(
+    "TapLeaf",
+    Uint8Array.of(control[0] & 0xfe),
+    encodeTestCompactSize(script.length),
+    script,
+  );
+  for (let offset = 33; offset < control.length; offset += 32) {
+    const node = control.slice(offset, offset + 32);
+    const rootFirst = bytesToHex(root) <= bytesToHex(node);
+    root = taggedHash(
+      "TapBranch",
+      rootFirst ? root : node,
+      rootFirst ? node : root,
+    );
+  }
+  return root;
+};
+
+// Build a committed non-NUMS script-path input with a valid per-input share.
+// Removing SP_V0_INFO leaves no output group, isolating input metadata from
+// output derivation while the share and proof still make the checker apply.
+const r37NonNumsScriptPathPsbt = () => {
+  const fixture = makeTestSpPsbt();
+  setTestPsbtField(fixture.psbt.outputs[0], 0x09, null);
+  const internalPoint = Point.BASE;
+  const internalX = testXOnly(internalPoint);
+  assert.notEqual(bytesToHex(internalX), bytesToHex(NUMS_H));
+  const leaf = testCheckSigLeaf;
+  const root = r37MerkleRoot(
+    leaf,
+    joinTestBytes(Uint8Array.of(0xc0), internalX),
+  );
+  const tweak = testBytesToBigInt(taggedHash("TapTweak", internalX, root));
+  assert.ok(tweak > 0n && tweak < testCurveOrder);
+
+  // Independently construct Q = G + hash_TapTweak(G.x || root)G. BIP352
+  // uses the even-Y lift of Q, whose secret is negated when Q has odd Y.
+  const outputPoint = internalPoint.add(Point.BASE.multiply(tweak));
+  const outputSecret = (1n + tweak) % testCurveOrder;
+  const eligibleSecret = testPointHasEvenY(outputPoint)
+    ? outputSecret
+    : testCurveOrder - outputSecret;
+  const outputX = testXOnly(outputPoint);
+  const control = joinTestBytes(
+    Uint8Array.of(0xc0 | (outputPoint.toBytes(true)[0] & 1)),
+    internalX,
+  );
+  const prevout = joinTestBytes(Uint8Array.of(0x51, 0x20), outputX);
+  const map = fixture.psbt.inputs[0];
+  setTestPsbtField(map, 0x01, joinTestBytes(
+    testLittleEndian(100000n, 8),
+    encodeTestCompactSize(prevout.length),
+    prevout,
+  ));
+  setTestPsbtField(map, 0x06, null);
+  setTestPsbtField(map, 0x08, serializeTestWitness([
+    testTaprootSignature(),
+    leaf,
+    control,
+  ]));
+  const share = map.find((entry) => entry.type === 0x1d);
+  const proof = map.find((entry) => entry.type === 0x1e);
+  assert.ok(share && proof, "the fixture must keep its per-input share and proof");
+  share.value = fixture.scanPoint.multiply(eligibleSecret).toBytes(true);
+  proof.value = testGenerateDleqProof(
+    eligibleSecret,
+    fixture.scanPoint,
+    new Uint8Array(32).fill(0x37),
+  );
+  return { bytes: serializeTestPsbt(fixture.psbt), internalX, root };
+};
+
+const r37AssertSighashUnverified = (report, input) => {
+  assert.equal(report.overall, "incomplete", JSON.stringify(report.problems));
+  assert.ok(
+    report.problems.some((problem) => (
+      problem.code === "sighash-unverified" && problem.input === input
+    )),
+    JSON.stringify(report.problems),
+  );
+};
+
+for (const [label, suffix] of [
+  ["OP_0", Uint8Array.of(0x00, 0x9c)],
+  ["0x01 0x00", Uint8Array.of(0x01, 0x00, 0x9c)],
+]) {
+  test(`Round 37: a ${label} zero-threshold tapscript is sighash-unverified`, () => {
+    const { index } = numsMixedPsbt();
+    const report = checkSilentPaymentPsbt(numsScriptPathPsbt(
+      null,
+      joinTestBytes(testCheckSigLeaf, suffix),
+      [new Uint8Array()],
+    ));
+    r37AssertSighashUnverified(report, index);
+  });
+}
+
+test("Round 37: a non-minimal pushed CHECKSIGADD threshold is sighash-unverified", () => {
+  const { index } = numsMixedPsbt();
+  const leaf = joinTestBytes(
+    testCheckSigAddLeaf.slice(0, 68),
+    Uint8Array.of(0x01, 0x02, 0x9c),
+  );
+  const report = checkSilentPaymentPsbt(numsScriptPathPsbt(
+    null,
+    leaf,
+    [testTaprootSignature(), testTaprootSignature()],
+  ));
+  r37AssertSighashUnverified(report, index);
+});
+
+test("Round 37: OP_1 and OP_2 CHECKSIGADD thresholds keep today's results", () => {
+  const prefix = testCheckSigAddLeaf.slice(0, 68);
+  const twoOfTwo = checkSilentPaymentPsbt(numsScriptPathPsbt(
+    null,
+    joinTestBytes(prefix, Uint8Array.of(0x52, 0x9c)),
+    [testTaprootSignature(), testTaprootSignature()],
+  ));
+  assert.equal(twoOfTwo.overall, "ok", JSON.stringify(twoOfTwo.problems));
+
+  const oneOfTwoLeaf = joinTestBytes(prefix, Uint8Array.of(0x51, 0x9c));
+  const oneOfTwo = checkSilentPaymentPsbt(numsScriptPathPsbt(
+    null,
+    oneOfTwoLeaf,
+    [new Uint8Array(), testTaprootSignature()],
+  ));
+  assert.equal(oneOfTwo.overall, "ok", JSON.stringify(oneOfTwo.problems));
+
+  const rejected = checkSilentPaymentPsbt(numsScriptPathPsbt(
+    null,
+    oneOfTwoLeaf,
+    [new Uint8Array(), testTaprootSignature(0x02)],
+  ));
+  assert.equal(rejected.overall, "fail", JSON.stringify(rejected.problems));
+  assert.ok(
+    rejected.problems.some((problem) => problem.code === "sighash-not-all"),
+    JSON.stringify(rejected.problems),
+  );
+});
+
+test("Round 37: matching or absent non-NUMS script-path metadata keeps today's result", () => {
+  const fixture = r37NonNumsScriptPathPsbt();
+  const absent = checkSilentPaymentPsbt(fixture.bytes);
+  assert.equal(absent.overall, "ok", JSON.stringify(absent.problems));
+
+  const psbt = readPsbtMaps(fixture.bytes);
+  setTestPsbtField(psbt.inputs[0], 0x17, fixture.internalX);
+  setTestPsbtField(psbt.inputs[0], 0x18, fixture.root);
+  const matching = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+  assert.deepEqual(matching, absent);
+});
+
+test("Round 37: a non-NUMS internal-key field must match its finalized control block", () => {
+  const fixture = r37NonNumsScriptPathPsbt();
+  for (const internal of [NUMS_H, testXOnly(Point.BASE.multiply(2n))]) {
+    const psbt = readPsbtMaps(fixture.bytes);
+    setTestPsbtField(psbt.inputs[0], 0x17, internal);
+    setTestPsbtField(psbt.inputs[0], 0x18, fixture.root);
+    const report = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+    assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+    assert.ok(
+      report.problems.some((problem) => problem.message.includes(
+        "PSBT_IN_TAP_INTERNAL_KEY contradicts the finalized control block.",
+      )),
+      JSON.stringify(report.problems),
+    );
+  }
+});
+
+test("Round 37: a non-NUMS merkle-root field must match its finalized control block", () => {
+  const fixture = r37NonNumsScriptPathPsbt();
+  const wrongRoot = fixture.root.slice();
+  wrongRoot[0] ^= 1;
+  const psbt = readPsbtMaps(fixture.bytes);
+  setTestPsbtField(psbt.inputs[0], 0x17, fixture.internalX);
+  setTestPsbtField(psbt.inputs[0], 0x18, wrongRoot);
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(
+    report.problems.some((problem) => problem.message.includes(
+      "PSBT_IN_TAP_MERKLE_ROOT contradicts the finalized control block.",
+    )),
+    JSON.stringify(report.problems),
+  );
+});
+
+test("Round 37: a finalized NUMS script-path input rejects a contradictory merkle root", () => {
+  const bytes = numsScriptPathPsbt();
+  const baseline = checkSilentPaymentPsbt(bytes);
+  assert.equal(baseline.overall, "incomplete", JSON.stringify(baseline.problems));
+  const { index } = numsMixedPsbt();
+  const psbt = readPsbtMaps(bytes);
+  const finalWitness = psbt.inputs[index].find((entry) => entry.type === 0x08);
+  assert.ok(finalWitness, "the NUMS input must have its final witness");
+  const stack = parseWitnessHex(bytesToHex(finalWitness.value));
+  const root = r37MerkleRoot(
+    stack[stack.length - 2],
+    stack[stack.length - 1],
+  );
+  const withRoot = (value) => {
+    const mutated = readPsbtMaps(bytes);
+    setTestPsbtField(mutated.inputs[index], 0x18, value);
+    return checkSilentPaymentPsbt(serializeTestPsbt(mutated));
+  };
+  assert.deepEqual(withRoot(root), baseline);
+
+  const wrongRoot = root.slice();
+  wrongRoot[0] ^= 1;
+  const report = withRoot(wrongRoot);
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(
+    report.problems.some((problem) => problem.message.includes(
+      "PSBT_IN_TAP_MERKLE_ROOT contradicts the finalized control block.",
+    )),
+    JSON.stringify(report.problems),
+  );
+});
