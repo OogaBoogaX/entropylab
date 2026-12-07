@@ -1313,3 +1313,130 @@ test("a bullet mask over a real Secure Entry vault keeps the byte classification
   harness.goOnline();
   assert.ok(harness.wipes.length >= 1, "a mainnet WIF in a real vault did not reach the shared wipe");
 });
+
+// #1411 round 57: retained Journal, Vanity and PSBT-text material must reach
+// the same reconnect relevance decision as the shared wipe's inventory. Every
+// scope is on a test network and there is no opt-in. Assertions key on the
+// cleared line's data hook, never on its translated copy.
+const assertOnlineLockReconnectWipe = (harness) => {
+  assert.equal(harness.wipes.length, 1, "mainnet-relevant retained material was not wiped on reconnect");
+  const cleared = harness.note()?.children.find((child) => child.dataset?.onlineLock === "cleared");
+  assert.ok(cleared, "the cleared notice line is missing");
+  assert.equal(cleared.hidden, false, "the cleared notice line is hidden");
+};
+const assertOnlineLockReconnectKept = (harness) => {
+  assert.equal(harness.wipes.length, 0, "test-network-only material was wiped on reconnect");
+  assert.equal(harness.note()?.children.find((child) => child.dataset?.onlineLock === "cleared"), undefined, "a cleared notice line appeared without a wipe");
+};
+
+test("a retained Journal session snapshot is mainnet-relevant on reconnect", () => {
+  const harness = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields: [],
+    globals: {
+      hodlJournal: { pages: [{ notesText: "" }], stateText: "retained session snapshot" },
+      hodlJournalKeys: null,
+      hodlJournalDoc: null,
+    },
+  });
+  harness.goOnline();
+  assertOnlineLockReconnectWipe(harness);
+});
+
+test("an open Journal notebook record is mainnet-relevant, but empty Journal text is not", () => {
+  const notebook = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields: [],
+    globals: {
+      hodlJournal: { pages: [{ notesText: "" }], stateText: "" },
+      hodlJournalKeys: { passwordProtected: true },
+      hodlJournalDoc: {
+        entries: [{ method: "seed", input: "", phrase: "", label: "", notes: "retained record text" }],
+      },
+    },
+  });
+  notebook.goOnline();
+  assertOnlineLockReconnectWipe(notebook);
+
+  const empty = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields: [],
+    globals: {
+      hodlJournal: { pages: [{ notesText: "" }], stateText: "" },
+      hodlJournalKeys: { passwordProtected: true },
+      hodlJournalDoc: { entries: [] },
+    },
+  });
+  empty.goOnline();
+  assertOnlineLockReconnectKept(empty);
+});
+
+test("an unsaved Vanity match is mainnet-relevant on reconnect; an empty match table is not", () => {
+  // The real match shape, as the round-47 fixture: no network field. Vanity
+  // matching is Bitcoin mainnet only — app.js refuses a key whose coin type
+  // is not 0, and every match address is mainnet-encoded — so any unsaved
+  // match is mainnet material. A match carrying a network field cannot exist.
+  const match = { passphrase: "retained vanity passphrase", index: null, address: "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu", savedTo: "" };
+  const retained = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields: [],
+    globals: { hodlVanityMatches: [match] },
+  });
+  retained.goOnline();
+  assertOnlineLockReconnectWipe(retained);
+
+  const none = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields: [],
+    globals: { hodlVanityMatches: [] },
+  });
+  none.goOnline();
+  assertOnlineLockReconnectKept(none);
+});
+
+test("the reconnect relevance check reads no network off a Vanity match", () => {
+  // Vanity matching is Bitcoin mainnet only (app.js refuses a key whose coin
+  // type is not 0, and every match address is mainnet-encoded), so a match
+  // record carries no network field and the relevance check may not read
+  // one. Round 57's check did; its correct outcome for real matches rested
+  // on undefined falling into the fail-closed comparison.
+  assert.doesNotMatch(appSlice("hodlInitOnlineLock"), /\bmatch\.network\b/, "the relevance check still reads a network off Vanity matches");
+});
+
+// A minimal BIP-174 v0 envelope around a structurally valid unsigned
+// transaction, constructed from the BIP's field layout rather than app code.
+function onlineLockBase64Psbt() {
+  const unsignedTx = Uint8Array.from([
+    0x02, 0x00, 0x00, 0x00, // transaction version
+    0x01, // one input
+    ...new Uint8Array(32), // previous transaction id
+    0x00, 0x00, 0x00, 0x00, // previous output index
+    0x00, // empty scriptSig
+    0xff, 0xff, 0xff, 0xff, // sequence
+    0x01, // one output
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // value
+    0x00, // empty scriptPubKey
+    0x00, 0x00, 0x00, 0x00, // locktime
+  ]);
+  const psbt = Uint8Array.from([
+    0x70, 0x73, 0x62, 0x74, 0xff, // PSBT magic
+    0x01, 0x00, unsignedTx.length, ...unsignedTx, // global unsigned transaction
+    0x00, // end of the global map
+    0x00, // end of the input map
+    0x00, // end of the output map
+  ]);
+  return Buffer.from(psbt).toString("base64");
+}
+
+test("a mainnet WIF in #psbt-text is relevant on reconnect, testnet WIF and PSBT text are not", () => {
+  const mainnet = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet",
+    fields: [onlineLockField("psbt-text", ONLINE_LOCK_MAINNET_COMPRESSED)],
+  });
+  mainnet.goOnline();
+  assertOnlineLockReconnectWipe(mainnet);
+
+  for (const value of [ONLINE_LOCK_TESTNET_WIF, onlineLockBase64Psbt()]) {
+    const harness = onlineLockPageHarness({
+      network: "testnet", onLine: false, keyNetwork: "testnet",
+      fields: [onlineLockField("psbt-text", value)],
+    });
+    harness.goOnline();
+    assertOnlineLockReconnectKept(harness);
+  }
+});

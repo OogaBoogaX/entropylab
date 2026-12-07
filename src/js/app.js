@@ -25987,6 +25987,18 @@ function hodlInitOnlineLock() {
   // rendered inputs. Share these lookups with mainnetRelevance(); only each
   // Journal page's own starter is exempt, and lookup failures fail closed.
   const hasStoredJournalText = () => {
+    // The session snapshot and an open notebook are retained Journal text too.
+    try {
+      const journal = typeof hodlJournal === "undefined" ? null : hodlJournal;
+      if (journal && journal.stateText) return true;
+      const doc = typeof hodlJournalDoc === "undefined" ? null : hodlJournalDoc;
+      if (doc) {
+        if (!Array.isArray(doc.entries)) return true;
+        if (doc.entries.some((entry) => entry && (entry.input || entry.phrase || entry.label || entry.notes))) return true;
+      }
+    } catch {
+      return true;
+    }
     try {
       const pages = typeof hodlJournal !== "undefined" ? hodlJournal?.pages : null;
       if (pages != null && !Array.isArray(pages)) return true;
@@ -26041,6 +26053,17 @@ function hodlInitOnlineLock() {
   const hasAnything = () => fields().some((field) => hasValue(field)) || hasDerivedResult()
     || hasDraftSecrets(parkedVanityDraft()) || hasDerivedSpResult() || hasDerivedBip47Result() || hasBip85Parent() || hasDerivedBip85Result() || hasStoredJournalText() || hasPsbtState() || hasVanitySecrets();
   const mainnetRelevance = () => {
+    // Vanity matches and Inspector text need their own network checks too.
+    try {
+      const matches = typeof hodlVanityMatches === "undefined" ? [] : hodlVanityMatches;
+      // Vanity matching is Bitcoin mainnet only (its input check refuses a key
+      // whose coin type is not 0, and every match address is mainnet-encoded),
+      // so any unsaved match is mainnet material.
+      if (matches.some((match) => !!match && !match.savedTo)) return true;
+      if (hodlOnlineLockIsMainnetKey(valueOf(byId("psbt-text")), checksumText)) return true;
+    } catch {
+      return true;
+    }
     const network = typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet";
     if (network === "mainnet") return true;
     for (const field of fields()) {
