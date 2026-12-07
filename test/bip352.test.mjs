@@ -2516,6 +2516,22 @@ test("BIP-375 allows leading P2PKH stack items but rejects pushes after its key"
   )), JSON.stringify(trailing.problems));
 });
 
+test("BIP-375 does not mutate a Buffer-backed PSBT while checking a hybrid key", () => {
+  // G has even y, so 0x06 is its valid SEC1 hybrid prefix. The hybrid-key
+  // input is ineligible under BIP352, but the PSBT otherwise remains valid.
+  const hybrid = Point.BASE.toBytes(false);
+  hybrid[0] = 6;
+  const bytes = serializeTestPsbt(makeTestSpPsbt(hybrid).psbt);
+  const buffer = Buffer.from(bytes);
+  const before = Buffer.from(buffer);
+
+  const bufferReport = checkSilentPaymentPsbt(buffer);
+  const typedReport = checkSilentPaymentPsbt(Uint8Array.from(before));
+  assert.deepEqual(bufferReport, typedReport);
+  assert.equal(bufferReport.overall, "ok", JSON.stringify(bufferReport.problems));
+  assert.ok(buffer.equals(before), "validation must not rewrite the caller's PSBT bytes");
+});
+
 test("BIP-375 treats valid hybrid keys as ineligible without changing the verdict", () => {
   // The secp256k1 generator in its published, valid uncompressed encoding.
   const uncompressed = hexToBytes("0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8");

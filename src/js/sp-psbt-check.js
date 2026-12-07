@@ -82,7 +82,7 @@ const assertValidUncompressedKey = (key) => {
     throw new Error("A 65-byte input key must be a valid uncompressed secp256k1 point.");
   }
   // Point.fromBytes validates the shared body under the uncompressed prefix.
-  const uncompressed = key.slice();
+  const uncompressed = Uint8Array.from(key);
   uncompressed[0] = 4;
   Point.fromBytes(uncompressed);
 };
