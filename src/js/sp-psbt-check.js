@@ -728,7 +728,7 @@ const checkSighash = (psbt, info, fail) => {
       bad("A finalized multisig spend is missing its leading empty item.");
     }
     const signatures = items.length ? items.slice(1) : [];
-    if (signatures.length < m || signatures.length > n) {
+    if (signatures.length !== m) {
       bad("A finalized multisig spend has the wrong number of signatures for its script.");
     }
     for (const signature of signatures) checkEcdsa(signature);
@@ -804,7 +804,12 @@ const checkSighash = (psbt, info, fail) => {
         checkTaproot(stack[0]);
       } else {
         const items = stack.slice(0, -2);
-        const template = taprootSignatureTemplate(stack[stack.length - 2]);
+        // BIP341 executes only 0xc0 leaves as tapscript. Other leaf versions
+        // have no signature positions for this checker to read.
+        const leafVersion = stack[stack.length - 1][0] & 0xfe;
+        const template = leafVersion === 0xc0
+          ? taprootSignatureTemplate(stack[stack.length - 2])
+          : null;
         if (template === null) {
           // An arbitrary item can be data or a signature; never infer from its
           // length. An unknown leaf is not fully read even with no arguments.
@@ -816,8 +821,11 @@ const checkSighash = (psbt, info, fail) => {
           if (template.threshold !== null && nonEmptySignatures !== template.threshold) {
             bad("A finalized CHECKSIGADD spend must have exactly as many non-empty signatures as its threshold.");
           }
-          // Empty items are explicitly absent signatures in these templates.
-          for (const item of items) if (item.length) checkTaproot(item);
+          // A lone CHECKSIG cannot succeed on an empty item; CHECKSIGADD
+          // templates alone use empty items as absent signatures.
+          for (const item of items) {
+            if (item.length || template.threshold === null) checkTaproot(item);
+          }
         }
       }
     }

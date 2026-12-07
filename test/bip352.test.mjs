@@ -928,11 +928,10 @@ const testNumsOutputPoint = (merkleRoot) => {
   return internalPoint.add(Point.BASE.multiply(tweak));
 };
 
-const numsScriptPathPsbt = (mutate = null, leafScript = null, witnessItems = []) => {
+const numsScriptPathPsbt = (mutate = null, leafScript = null, witnessItems = [], leafVersion = 0xc0) => {
   const { psbt, index } = numsMixedPsbt();
   const map = psbt.inputs[index];
   const script = leafScript || Uint8Array.of(0x51); // OP_TRUE.
-  const leafVersion = 0xc0;
   const leafHash = taggedHash(
     "TapLeaf",
     Uint8Array.of(leafVersion),
@@ -1384,6 +1383,52 @@ test("BIP-375 leaves an almost-matching tapscript leaf sighash-unverified", () =
     null,
     almostLeaf,
     [testTaprootSignature(0x02)],
+  ));
+  assert.equal(report.overall, "incomplete", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => problem.code === "sighash-unverified"), JSON.stringify(report.problems));
+  assert.ok(!report.problems.some((problem) => problem.code === "sighash-not-all"), JSON.stringify(report.problems));
+});
+
+test("BIP-375 rejects an empty signature in a tapscript CHECKSIG leaf", () => {
+  const report = checkSilentPaymentPsbt(numsScriptPathPsbt(
+    null,
+    testCheckSigLeaf,
+    [new Uint8Array()],
+  ));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => problem.code === "sighash-not-all"), JSON.stringify(report.problems));
+});
+
+test("BIP-375 requires exactly m signatures in native and nested P2WSH multisig", () => {
+  const script = joinTestBytes(
+    Uint8Array.of(0x51, 0x21),
+    hexToBytes("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"),
+    Uint8Array.of(0x21),
+    hexToBytes("03ad1d8e89212f0b92c74d23bb710c00662ad1470198ac48c43f7d6f93a2a26873"),
+    Uint8Array.of(0x52, 0xae),
+  );
+  const signature = hexToBytes("300602010102010101");
+  for (const nested of [false, true]) {
+    const label = nested ? "P2SH-P2WSH" : "P2WSH";
+    const one = finalizedWshTemplatePsbt(script, [new Uint8Array(), signature], nested);
+    const oneReport = checkSilentPaymentPsbt(one.bytes);
+    assert.equal(oneReport.overall, "ok", `${label}: ${JSON.stringify(oneReport.problems)}`);
+
+    const two = finalizedWshTemplatePsbt(script, [new Uint8Array(), signature, signature], nested);
+    const twoReport = checkSilentPaymentPsbt(two.bytes);
+    assert.equal(twoReport.overall, "fail", `${label}: ${JSON.stringify(twoReport.problems)}`);
+    assert.ok(twoReport.problems.some((problem) => (
+      problem.code === "sighash-not-all" && problem.input === two.input
+    )), `${label}: ${JSON.stringify(twoReport.problems)}`);
+  }
+});
+
+test("BIP-375 leaves a committed non-0xc0 leaf sighash-unverified", () => {
+  const report = checkSilentPaymentPsbt(numsScriptPathPsbt(
+    null,
+    testCheckSigLeaf,
+    [testTaprootSignature(0x02)],
+    0xc2,
   ));
   assert.equal(report.overall, "incomplete", JSON.stringify(report.problems));
   assert.ok(report.problems.some((problem) => problem.code === "sighash-unverified"), JSON.stringify(report.problems));
