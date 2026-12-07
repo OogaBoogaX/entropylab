@@ -6,6 +6,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createOnlineLockState, isMainnetPrivateKeyBytes, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
+import { createBase58check } from "@scure/base";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -20,6 +22,28 @@ const ONLINE_LOCK_TESTNET_WIF = "cMahea7zqjxrtgAbB7LSGbcQUr1uX1ojuat9jZodMN87Jcb
 const ONLINE_LOCK_XPRV = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
 const ONLINE_LOCK_TPRV = "tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK";
 const ONLINE_LOCK_XPUB = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
+
+// Independent Base58Check primitives and the BIP-32/SLIP-132 payload rules.
+const ONLINE_LOCK_BASE58CHECK = createBase58check(sha256);
+const onlineLockMainnetPayload = (payload) => {
+  if (payload.length === 33) return payload[0] === 0x80;
+  if (payload.length === 34) return payload[0] === 0x80 && payload[33] === 0x01;
+  if (payload.length !== 78) return false;
+  const version = new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0, false);
+  return [0x0488ade4, 0x049d7878, 0x04b2430c, 0x0295b005, 0x02aa7a99].includes(version);
+};
+const onlineLockChecksumText = (text) => {
+  let payload = null;
+  try {
+    payload = Uint8Array.from(ONLINE_LOCK_BASE58CHECK.decode(text));
+    return onlineLockMainnetPayload(payload);
+  } catch {
+    return false;
+  } finally {
+    payload?.fill(0);
+  }
+};
+const onlineLockChecksumBytes = (bytes) => onlineLockChecksumText(new TextDecoder().decode(bytes));
 
 test("online-lock counts only an explicit false onLine value as offline", () => {
   assert.equal(isOnline({ onLine: true }), true);
@@ -142,6 +166,105 @@ test("online-lock recognises mainnet private-key shapes in vault bytes", () => {
   assert.equal(isMainnetPrivateKeyBytes(encode(nonAsciiSuffix)), true, "non-ASCII junk cannot hide 51 Base58 bytes");
   const nbspTestnetWif = `${ONLINE_LOCK_TESTNET_WIF.slice(0, 26)}\u00a0${ONLINE_LOCK_TESTNET_WIF.slice(26)}`;
   assert.equal(isMainnetPrivateKeyBytes(encode(nbspTestnetWif)), false, "skipping non-ASCII bytes does not make a testnet WIF mainnet");
+});
+
+test("online-lock requires Base58Check and a mainnet private version when validation is supplied", () => {
+  // Choose each corruption with the independent decoder, preserving the WIF
+  // or extended-private-key shape while guaranteeing a bad checksum.
+  const badChecksum = (text) => {
+    for (const last of ["m", "n", "o", "p", "q", "r", "s", "t"]) {
+      const candidate = `${text.slice(0, -1)}${last}`;
+      try {
+        ONLINE_LOCK_BASE58CHECK.decode(candidate);
+      } catch {
+        return candidate;
+      }
+    }
+    throw new Error("could not construct a bad-checksum fixture");
+  };
+  const badWif = badChecksum(ONLINE_LOCK_MAINNET_COMPRESSED);
+  const badXprv = badChecksum(ONLINE_LOCK_XPRV);
+  const encode = (text) => new TextEncoder().encode(text);
+  for (const text of [badWif, badXprv]) {
+    assert.throws(() => ONLINE_LOCK_BASE58CHECK.decode(text));
+    assert.equal(isMainnetPrivateKeyText(text), true, "the no-callback form remains shape-only");
+    assert.equal(isMainnetPrivateKeyText(text, onlineLockChecksumText), false);
+    assert.equal(isMainnetPrivateKeyBytes(encode(text), onlineLockChecksumBytes), false);
+  }
+
+  // Re-version BIP-32 test vector 1 with the SLIP-132 private versions using
+  // the independent encoder. These are public test data, not generated keys.
+  const slip132 = [
+    [0x049d7878, "yprv"],
+    [0x04b2430c, "zprv"],
+    [0x0295b005, "Yprv"],
+    [0x02aa7a99, "Zprv"],
+  ].map(([version, prefix]) => {
+    const payload = Uint8Array.from(ONLINE_LOCK_BASE58CHECK.decode(ONLINE_LOCK_XPRV));
+    try {
+      assert.equal(payload.length, 78, "the BIP-32 fixture is an extended-key payload");
+      const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+      view.setUint32(0, version, false);
+      // Base58's leading digits also depend on bytes after the version: the
+      // same Yprv version can otherwise yield Ypru for this particular root.
+      // Depth is public metadata, so select a fixture with the conventional
+      // SLIP-132 prefix rather than assuming every payload preserves it.
+      for (let depth = 0; depth < 256; depth++) {
+        payload[4] = depth;
+        const text = ONLINE_LOCK_BASE58CHECK.encode(payload);
+        if (text.startsWith(prefix)) {
+          assert.equal(view.getUint32(0, false), version, `${prefix} fixture has the wrong payload version`);
+          return text;
+        }
+      }
+      throw new Error(`could not construct a ${prefix} fixture`);
+    } finally {
+      payload.fill(0);
+    }
+  });
+  // SLIP-132's 0x0295b43f is Ypub, a public version, not Yprv.
+  const ypubPayload = Uint8Array.from(ONLINE_LOCK_BASE58CHECK.decode(ONLINE_LOCK_XPRV));
+  let ypub;
+  try {
+    new DataView(ypubPayload.buffer, ypubPayload.byteOffset, ypubPayload.byteLength).setUint32(0, 0x0295b43f, false);
+    ypub = ONLINE_LOCK_BASE58CHECK.encode(ypubPayload);
+  } finally {
+    ypubPayload.fill(0);
+  }
+  assert.equal(onlineLockChecksumText(ypub), false, "Ypub must not be mainnet-private");
+
+  for (const text of [
+    ONLINE_LOCK_MAINNET_COMPRESSED,
+    ONLINE_LOCK_MAINNET_UNCOMPRESSED,
+    ONLINE_LOCK_XPRV,
+    ...slip132,
+  ]) {
+    assert.equal(isMainnetPrivateKeyText(text, onlineLockChecksumText), true, text.slice(0, 12));
+    assert.equal(isMainnetPrivateKeyBytes(encode(text), onlineLockChecksumBytes), true, text.slice(0, 12));
+  }
+  for (const text of [ONLINE_LOCK_TESTNET_WIF, ONLINE_LOCK_TPRV]) {
+    assert.equal(isMainnetPrivateKeyText(text, onlineLockChecksumText), false, text.slice(0, 12));
+  }
+
+  const spacedWif = `${ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, 26)} \n${ONLINE_LOCK_MAINNET_COMPRESSED.slice(26)}`;
+  assert.equal(isMainnetPrivateKeyText(spacedWif, onlineLockChecksumText), true);
+  let compactCopy = null;
+  assert.equal(isMainnetPrivateKeyBytes(encode(spacedWif), (bytes) => {
+    compactCopy = bytes;
+    return onlineLockChecksumBytes(bytes);
+  }), true);
+  assert.ok(compactCopy, "the byte classifier did not validate its compact copy");
+  assert.ok(compactCopy.every((byte) => byte === 0), "the byte classifier did not zero its compact copy");
+
+  const decision = (value) => ({
+    online: true,
+    optIn: false,
+    fieldNetwork: "testnet",
+    value,
+    checksumOk: onlineLockChecksumText,
+  });
+  assert.equal(lockDecision(decision(badWif)), "test-note", "a bad-checksum lookalike must not be cleared");
+  assert.equal(lockDecision(decision(ONLINE_LOCK_MAINNET_COMPRESSED)), "clear-key");
 });
 
 test("app.js binds every online-lock alias it uses", () => {

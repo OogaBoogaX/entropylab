@@ -11,7 +11,7 @@ const BIP39_PREFIXES = new Set(wordlist.filter((word) => word.length >= 4).map((
 // evidence that the browser currently reports no usable network adapter.
 export const isOnline = (nav) => nav?.onLine !== false;
 
-export const isMainnetPrivateKeyText = (text) => {
+export const isMainnetPrivateKeyText = (text, checksumOk) => {
   if (typeof text !== "string") return false;
   const value = text.trim();
   const compact = value.replace(/[^\x21-\x7E]/g, "");
@@ -22,7 +22,11 @@ export const isMainnetPrivateKeyText = (text) => {
     const word = piece.toLowerCase();
     return BIP39_WORDS.has(word) || (word.length === 4 && BIP39_PREFIXES.has(word));
   });
-  return (!wordList && MAINNET_WIF.test(compact)) || MAINNET_EXTENDED_PRIVATE.test(compact);
+  const shaped = (!wordList && MAINNET_WIF.test(compact)) || MAINNET_EXTENDED_PRIVATE.test(compact);
+  if (!shaped || typeof checksumOk !== "function") return shaped;
+  // Without a validator this remains shape-only. A validator failure is not
+  // evidence of a test key, so an unexpected one fails closed.
+  try { return checksumOk(compact) === true; } catch { return true; }
 };
 
 const isBase58Byte = (byte) => (
@@ -37,7 +41,7 @@ const isAsciiWhitespaceByte = (byte) => byte === 0x20 || byte >= 0x09 && byte <=
 
 // Secure Entry holds one key, never a mnemonic, so there is no word-list
 // exception here. Classify its bytes without decoding them into a string.
-export const isMainnetPrivateKeyBytes = (bytes) => {
+export const isMainnetPrivateKeyBytes = (bytes, checksumOk) => {
   if (!ArrayBuffer.isView(bytes) || bytes.BYTES_PER_ELEMENT !== 1) return false;
   let length = 0, first = 0, second = 0, third = 0, fourth = 0;
   for (let index = 0; index < bytes.length; index++) {
@@ -51,19 +55,32 @@ export const isMainnetPrivateKeyBytes = (bytes) => {
     else if (length === 3) fourth = byte;
     length += 1;
   }
-  if ((length === 51 || length === 52) && (first === 0x35 || first === 0x4b || first === 0x4c)) return true;
-  return length === 111 &&
+  const wif = (length === 51 || length === 52) && (first === 0x35 || first === 0x4b || first === 0x4c);
+  const extended = length === 111 &&
     (first === 0x78 || first === 0x79 || first === 0x7a || first === 0x59 || first === 0x5a) &&
     second === 0x70 && third === 0x72 && fourth === 0x76;
+  if (!wif && !extended) return false;
+  if (typeof checksumOk !== "function") return true;
+  const compact = new Uint8Array(length);
+  let offset = 0;
+  for (let index = 0; index < bytes.length; index++) {
+    const byte = bytes[index];
+    if (isAsciiWhitespaceByte(byte) || byte >= 0x80) continue;
+    compact[offset] = byte;
+    offset += 1;
+  }
+  // Validate the compact copy without rebuilding the key as a string, and
+  // erase that copy even when the validator throws or retains a reference.
+  try { return checksumOk(compact) === true; } catch { return true; } finally { compact.fill(0); }
 };
 
-export const lockDecision = ({ online, optIn, fieldNetwork, value } = {}) => {
+export const lockDecision = ({ online, optIn, fieldNetwork, value, checksumOk } = {}) => {
   if (online === false) return "allow";
   // A missing field network is mainnet (notably the Journal). Every other
   // explicit network other than mainnet is a test network.
   const mainnet = fieldNetwork == null || fieldNetwork === "" || fieldNetwork === "mainnet";
   if (mainnet) return optIn === true ? "allow" : "lock";
-  if (isMainnetPrivateKeyText(value)) return optIn === true ? "allow" : "clear-key";
+  if (isMainnetPrivateKeyText(value, checksumOk)) return optIn === true ? "allow" : "clear-key";
   return "test-note";
 };
 

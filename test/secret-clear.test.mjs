@@ -1932,6 +1932,27 @@ test("a shared wipe during Vanity Update Key scrubs the parked lab and skips its
   assert.equal(context.hodlVanityParkedLab, null, "the apply kept the parked lab registered after its finally");
 });
 
+test("the shared wipe clears a parked vanity lab's last-word and dice-position state", () => {
+  const { context, events } = raceHarness();
+  const positions = [3, 1, 4];
+  const lab = {
+    fields: { seed: "parked seed" },
+    lastWord: "parked last word",
+    dplusLastWord: "parked D+ last word",
+    diceCoinPositions: positions,
+  };
+  context.hodlVanityParkedLab = lab;
+  vm.runInContext(functionSource("hodlScrubParkedVanityLab"), context);
+
+  events.pagehide({});
+
+  assert.equal(lab.fields.seed, "", "the fixture did not run the parked-lab scrub");
+  assert.equal(lab.lastWord, "", "the shared wipe left the parked lab's last word");
+  assert.equal(lab.dplusLastWord, "", "the shared wipe left the parked lab's D+ last word");
+  assert.equal(lab.diceCoinPositions, positions, "the scrub replaced the positions array instead of clearing it");
+  assert.equal(positions.length, 0, "the shared wipe left the parked lab's dice/coin positions");
+});
+
 test("pagehide also zeroes a dropped wallet no drop site has zeroed yet", async () => {
   const { context, events, derive } = await stationHarness();
   const keys = await derive();
