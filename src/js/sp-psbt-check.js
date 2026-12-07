@@ -665,16 +665,22 @@ const bareMultisigParams = (script) => {
   return { m, n };
 };
 
+const validXOnlyKey = (key) => compressedPointOrNull(concatBytes(Uint8Array.of(2), key)) !== null;
+
 // Return the signature stack positions and any multi_a threshold only for
 // tapscript templates whose CHECKSIG/CHECKSIGADD operands are unambiguous.
+// BIP342 rejects an invalid x-only key; keep that distinct from an unrecognized
+// template, whose signature positions are merely unverified.
 const taprootSignatureTemplate = (script) => {
   if (script.length === 34 && script[0] === 0x20 && script[33] === 0xac) {
-    return { count: 1, threshold: null };
+    return { count: 1, threshold: null, keysValid: validXOnlyKey(script.slice(1, 33)) };
   }
   if (script.length < 36 || script[0] !== 0x20 || script[33] !== 0xac) return null;
   let offset = 34;
   let count = 1;
+  let keysValid = validXOnlyKey(script.slice(1, 33));
   while (offset + 34 <= script.length && script[offset] === 0x20 && script[offset + 33] === 0xba) {
+    if (!validXOnlyKey(script.slice(offset + 1, offset + 33))) keysValid = false;
     offset += 34;
     count += 1;
   }
@@ -688,7 +694,7 @@ const taprootSignatureTemplate = (script) => {
     if (threshold & 0x80) return null;
   } else return null;
   if (threshold > count || offset !== script.length - 1 || script[offset] !== 0x9c) return null;
-  return { count, threshold };
+  return { count, threshold, keysValid };
 };
 
 const checkSighash = (psbt, info, fail) => {
@@ -814,6 +820,8 @@ const checkSighash = (psbt, info, fail) => {
           // An arbitrary item can be data or a signature; never infer from its
           // length. An unknown leaf is not fully read even with no arguments.
           unverified = true;
+        } else if (!template.keysValid) {
+          bad("A tapscript signature template contains an invalid x-only public key.");
         } else if (items.length !== template.count) {
           unverified = true;
         } else {
@@ -843,7 +851,8 @@ const checkSighash = (psbt, info, fail) => {
         }
         const items = info.finalWitness.slice(0, -1);
         const multisig = bareMultisigParams(script);
-        const singleCheckSig = script.length === 35 && script[0] === 0x21 && script[34] === 0xac;
+        const singleCheckSig = script.length === 35 && script[0] === 0x21 && script[34] === 0xac
+          && compressedPointOrNull(script.slice(1, 34)) !== null;
         if (multisig) {
           checkMultisigItems(items, multisig.m, multisig.n);
         } else if (singleCheckSig) {

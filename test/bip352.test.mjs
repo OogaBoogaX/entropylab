@@ -652,30 +652,50 @@ const vectorPsbt = (vector) => {
 // ECDH coverage/DLEQ, input eligibility, and output derivation. The v1.2.0
 // "task" field records the expected downstream task; it does not select which
 // validation steps run. "supplementary" is deliberately never consulted.
-// The expected verdict is read from each published description: "Can
-// Finalize: ..." means "ok", and a description saying PSBT_OUT_SCRIPT is not
-// set means "incomplete". The other valid vectors have no verdict phrase and
-// are pinned only to not "fail": "two P2TR inputs, neither is signed", "two
-// mixed input types - only eligible inputs contribute ECDH shares (bare OP_2
-// excluded, not a segwit v2 witness program)", and "large PSBT with nine
-// mixed inputs / six outputs - some inputs signed".
+// Pin every published vector to one verdict. Each reason is a fact about the
+// vector, not a result obtained by running the checker: the three incomplete
+// vectors leave PSBT_OUT_SCRIPT unset; the other in-progress vectors have
+// computed scripts and no unreadable finalized input.
+const bip375ValidExpectations = new Map([
+  ["Can Finalize: one P2PKH input single-signer", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: one P2WPKH input with PSBT_GLOBAL_TX_MODIFIABLE omitted", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: two inputs single-signer using global ECDH share", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: two inputs single-signer using per-input ECDH shares", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: two inputs / two sp outputs with mixed global and per-input ECDH shares", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: one input / one sp output with both global and per-input ECDH shares", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: three sp outputs (different scan keys) with multiple global ECDH shares", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: one P2TR input signed with SIGHASH_DEFAULT", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: one P2WPKH input / two mixed outputs - labeled sp output and BIP 32 change", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: one input / two sp outputs - output 0 has no label / output 1 uses label=0 convention for sp change", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: three sp outputs (same scan key) - output 0 uses label=1, outputs 1 and 2 uses label=2 (same spend key)", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: two inputs using per-input ECDH shares - only eligible inputs contribute shares (P2SH excluded)", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: two inputs using global ECDH share - only eligible inputs contribute shares (P2SH excluded)", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: two mixed input types - only eligible inputs contribute ECDH shares (NUMS internal key excluded)", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: two mixed input types - only eligible inputs contribute ECDH shares (uncompressed P2PKH excluded)", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: P2WPKH input with ineligible P2SH multisig input declaring SIGHASH_ALL", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: three sp outputs (same scan key) - each output has distinct k value", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: three sp outputs (same scan key) / two regular outputs - k values assigned independently of output index", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: P2WPKH with decoy PSBT_IN_BIP32_DERIVATION before the matching key", ["ok", "Can Finalize; every SP output script is set"]],
+  ["Can Finalize: P2PKH with decoy PSBT_IN_BIP32_DERIVATION before the matching key", ["ok", "Can Finalize; every SP output script is set"]],
+  ["In Progress: two P2TR inputs, neither is signed", ["ok", "No SP output script is missing; neither P2TR input is signed"]],
+  ["In Progress: one P2TR input / one sp output with no ECDH shares when PSBT_OUT_SCRIPT field is not set", ["incomplete", "The SP output has no PSBT_OUT_SCRIPT"]],
+  ["In Progress: two inputs / one sp output, input 1 missing ECDH share when PSBT_OUT_SCRIPT field is not set", ["incomplete", "The SP output has no PSBT_OUT_SCRIPT"]],
+  ["In Progress: one input / two sp outputs, input 0 missing ECDH share for output 0 when PSBT_OUT_SCRIPT field is not set", ["incomplete", "The vector leaves PSBT_OUT_SCRIPT unset"]],
+  ["In Progress: two mixed input types - only eligible inputs contribute ECDH shares (bare OP_2 excluded, not a segwit v2 witness program)", ["ok", "No SP output script is missing; bare OP_2 is ineligible, not a future witness input"]],
+  ["In Progress: large PSBT with nine mixed inputs / six outputs - some inputs signed", ["ok", "No SP output script is missing; only some inputs are signed"]],
+].map(([description, expectation]) => [description.toLowerCase(), expectation]));
+
 for (const [index, vector] of vectorEntries(bip375Vectors.valid).entries()) {
   const description = vectorDescription(vector, index);
-  const expectedOverall = /\bcan finalize\s*:/i.test(description)
-    ? "ok"
-    : /PSBT_OUT_SCRIPT(?:\s+field)?\s+is\s+not\s+set/i.test(description)
-      ? "incomplete"
-      : null;
+  const expectation = bip375ValidExpectations.get(description.toLowerCase());
   test(`BIP-375 valid: ${description}`, () => {
+    assert.ok(expectation, `no pinned expected overall for ${description}`);
+    const [expectedOverall, reason] = expectation;
     const report = checkSilentPaymentPsbt(vectorPsbt(vector));
     assert.equal(report.applies, true, description);
-    if (expectedOverall === null) {
-      assert.notEqual(report.overall, "fail", `${description}: ${JSON.stringify(report.problems)}`);
-    } else {
-      assert.equal(report.overall, expectedOverall, `${description}: ${JSON.stringify(report.problems)}`);
-    }
+    assert.equal(report.overall, expectedOverall, `${description}: ${reason}; ${JSON.stringify(report.problems)}`);
     const failures = report.problems.filter((problem) => !["outputs-not-computed", "sighash-unverified"].includes(problem.code));
-    assert.deepEqual(failures, [], description);
+    assert.deepEqual(failures, [], `${description}: ${reason}`);
   });
 }
 
@@ -1340,6 +1360,9 @@ test("BIP-375 checks all signature positions in a CHECKSIGADD leaf", () => {
   assert.equal(accepted.overall, "ok", JSON.stringify(accepted.problems));
 
   for (const items of [
+    // The first case puts the only unsafe sighash byte in the first signature
+    // position; its empty middle item keeps the spend at the threshold of two.
+    [testTaprootSignature(0x83), new Uint8Array(), testTaprootSignature()],
     [new Uint8Array(), testTaprootSignature(), testTaprootSignature(0x83)],
     [new Uint8Array(), testTaprootSignature(0x83), testTaprootSignature()],
   ]) {
@@ -1848,4 +1871,252 @@ test("BIP-375 rejects future witness programs wrapped in P2SH", () => {
       problem.code === "future-segwit-input" && problem.input === future.input
     )), JSON.stringify(report.problems));
   }
+});
+
+// The secp256k1 field prime is not a valid x coordinate: x must be less than p.
+const testInvalidXOnly = hexToBytes("fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f");
+
+test("BIP-375 leaves P2WSH CHECKSIG with an invalid compressed key sighash-unverified", () => {
+  const script = joinTestBytes(
+    Uint8Array.of(0x21, 0x02),
+    testInvalidXOnly,
+    Uint8Array.of(0xac),
+  );
+  const signature = hexToBytes("300602010102010101");
+  for (const nested of [false, true]) {
+    const fixture = finalizedWshTemplatePsbt(script, [signature], nested);
+    const report = checkSilentPaymentPsbt(fixture.bytes);
+    const context = `${nested ? "nested" : "native"}: ${JSON.stringify(report.problems)}`;
+    assert.equal(report.overall, "incomplete", context);
+    assert.ok(report.problems.some((problem) => (
+      problem.code === "sighash-unverified" && problem.input === fixture.input
+    )), context);
+  }
+});
+
+test("BIP-375 rejects invalid x-only keys in recognized tapscript templates", () => {
+  const checkSig = testCheckSigLeaf.slice();
+  checkSig.set(testInvalidXOnly, 1);
+  const checkSigAdd = testCheckSigAddLeaf.slice();
+  // Invalidate the second key, after the first key/CHECKSIG and the push opcode.
+  checkSigAdd.set(testInvalidXOnly, 35);
+  const cases = [
+    [checkSig, [testTaprootSignature()]],
+    [checkSigAdd, [new Uint8Array(), testTaprootSignature(), testTaprootSignature()]],
+  ];
+  for (const [leaf, items] of cases) {
+    const report = checkSilentPaymentPsbt(numsScriptPathPsbt(null, leaf, items));
+    assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+    assert.ok(!report.problems.some((problem) => problem.code === "sighash-unverified"), JSON.stringify(report.problems));
+  }
+});
+
+const testCurveOrder = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+const testBytesToBigInt = (bytes) => {
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) | BigInt(byte);
+  return value;
+};
+const testBigIntToBytes = (value) => {
+  const bytes = new Uint8Array(32);
+  for (let i = 31; i >= 0; i--) {
+    bytes[i] = Number(value & 0xffn);
+    value >>= 8n;
+  }
+  assert.equal(value, 0n);
+  return bytes;
+};
+const testLittleEndian = (value, length) => {
+  const bytes = new Uint8Array(length);
+  for (let i = 0; i < length; i++) {
+    bytes[i] = Number(value & 0xffn);
+    value >>= 8n;
+  }
+  return bytes;
+};
+const testPointHasEvenY = (point) => point.toBytes(true)[0] === 0x02;
+const testXOnly = (point) => point.toBytes(true).slice(1);
+
+// BIP340 signing, deterministic with caller-supplied auxiliary data. The
+// secp256k1 facade deliberately exposes verification only, so signing lives
+// here in the test rather than in either production module.
+const testSchnorrSign = (message, secret, aux) => {
+  assert.equal(message.length, 32);
+  assert.equal(aux.length, 32);
+  assert.ok(secret > 0n && secret < testCurveOrder);
+  const publicPoint = Point.BASE.multiply(secret);
+  const d = testPointHasEvenY(publicPoint) ? secret : testCurveOrder - secret;
+  const publicKey = testXOnly(publicPoint);
+  const t = testBigIntToBytes(d);
+  const auxHash = taggedHash("BIP0340/aux", aux);
+  for (let i = 0; i < 32; i++) t[i] ^= auxHash[i];
+  const nonce = testBytesToBigInt(taggedHash("BIP0340/nonce", t, publicKey, message)) % testCurveOrder;
+  assert.ok(nonce > 0n);
+  const noncePoint = Point.BASE.multiply(nonce);
+  const k = testPointHasEvenY(noncePoint) ? nonce : testCurveOrder - nonce;
+  const nonceX = testXOnly(noncePoint);
+  const challenge = testBytesToBigInt(taggedHash("BIP0340/challenge", nonceX, publicKey, message)) % testCurveOrder;
+  const signature = joinTestBytes(nonceX, testBigIntToBytes((k + challenge * d) % testCurveOrder));
+  assert.equal(secp256k1.schnorr.verify(signature, message, publicKey), true);
+  return signature;
+};
+
+// BIP374 GenerateProof without an optional message. This is test-only code;
+// production validation continues to verify proofs without generating them.
+const testGenerateDleqProof = (secret, publicPoint, aux) => {
+  assert.ok(secret > 0n && secret < testCurveOrder);
+  assert.equal(aux.length, 32);
+  const aPoint = Point.BASE.multiply(secret);
+  const cPoint = publicPoint.multiply(secret);
+  const t = testBigIntToBytes(secret);
+  const auxHash = taggedHash("BIP0374/aux", aux);
+  for (let i = 0; i < 32; i++) t[i] ^= auxHash[i];
+  const nonce = testBytesToBigInt(taggedHash(
+    "BIP0374/nonce",
+    t,
+    aPoint.toBytes(true),
+    cPoint.toBytes(true),
+  )) % testCurveOrder;
+  assert.ok(nonce > 0n);
+  const r1 = Point.BASE.multiply(nonce);
+  const r2 = publicPoint.multiply(nonce);
+  const challenge = testBytesToBigInt(taggedHash(
+    "BIP0374/challenge",
+    aPoint.toBytes(true),
+    publicPoint.toBytes(true),
+    cPoint.toBytes(true),
+    Point.BASE.toBytes(true),
+    r1.toBytes(true),
+    r2.toBytes(true),
+  )) % testCurveOrder;
+  const s = (nonce + challenge * secret) % testCurveOrder;
+  return joinTestBytes(testBigIntToBytes(challenge), testBigIntToBytes(s));
+};
+
+test("BIP-375 accepts a committed non-NUMS script-path input with its own ECDH share", () => {
+  const internalSecret = 1n;
+  const internalPoint = Point.BASE.multiply(internalSecret);
+  const internalX = testXOnly(internalPoint);
+  assert.notEqual(bytesToHex(internalX), bytesToHex(NUMS_H));
+  const leaf = joinTestBytes(Uint8Array.of(0x20), internalX, Uint8Array.of(0xac));
+  const leafHash = taggedHash(
+    "TapLeaf",
+    Uint8Array.of(0xc0),
+    encodeTestCompactSize(leaf.length),
+    leaf,
+  );
+
+  // Independently construct Q = P + hash_TapTweak(P || leaf)G and its control
+  // block. The eligible BIP352 key is the even-Y point with Q's x coordinate.
+  const internalEvenSecret = testPointHasEvenY(internalPoint)
+    ? internalSecret
+    : testCurveOrder - internalSecret;
+  const evenInternalPoint = Point.BASE.multiply(internalEvenSecret);
+  const tapTweak = testBytesToBigInt(taggedHash("TapTweak", internalX, leafHash));
+  assert.ok(tapTweak > 0n && tapTweak < testCurveOrder);
+  const outputPoint = evenInternalPoint.add(Point.BASE.multiply(tapTweak));
+  const outputX = testXOnly(outputPoint);
+  const outputParity = outputPoint.toBytes(true)[0] === 0x03 ? 1 : 0;
+  const control = joinTestBytes(Uint8Array.of(0xc0 | outputParity), internalX);
+  const prevout = joinTestBytes(Uint8Array.of(0x51, 0x20), outputX);
+  const outputSecret = (internalEvenSecret + tapTweak) % testCurveOrder;
+  assert.ok(outputSecret > 0n);
+  const eligibleSecret = testPointHasEvenY(outputPoint)
+    ? outputSecret
+    : testCurveOrder - outputSecret;
+  const eligiblePoint = Point.BASE.multiply(eligibleSecret);
+  assert.equal(
+    bytesToHex(eligiblePoint.toBytes(true)),
+    bytesToHex(joinTestBytes(Uint8Array.of(0x02), outputX)),
+  );
+
+  const scanPoint = Point.BASE.multiply(2n);
+  const spendPoint = Point.BASE.multiply(3n);
+  const sharePoint = scanPoint.multiply(eligibleSecret);
+  const proof = testGenerateDleqProof(eligibleSecret, scanPoint, new Uint8Array(32).fill(0x42));
+  const previousTxid = new Uint8Array(32).fill(0x11);
+  const previousIndex = testLittleEndian(0n, 4);
+  const outpoint = joinTestBytes(previousTxid, previousIndex);
+
+  // Recompute the one SP output directly from BIP352, without calling the
+  // production output derivation or using a value returned by the checker.
+  const inputHashScalar = testBytesToBigInt(taggedHash(
+    "BIP0352/Inputs",
+    outpoint,
+    eligiblePoint.toBytes(true),
+  ));
+  assert.ok(inputHashScalar > 0n && inputHashScalar < testCurveOrder);
+  const sharedSecret = sharePoint.multiply(inputHashScalar);
+  const sharedSecretTweak = testBytesToBigInt(taggedHash(
+    "BIP0352/SharedSecret",
+    sharedSecret.toBytes(true),
+    Uint8Array.of(0, 0, 0, 0),
+  ));
+  assert.ok(sharedSecretTweak > 0n && sharedSecretTweak < testCurveOrder);
+  const silentPaymentPoint = spendPoint.add(Point.BASE.multiply(sharedSecretTweak));
+  const spScript = joinTestBytes(Uint8Array.of(0x51, 0x20), testXOnly(silentPaymentPoint));
+
+  const prevoutAmount = testLittleEndian(100000n, 8);
+  const spAmount = testLittleEndian(90000n, 8);
+  const sequence = testLittleEndian(0xfffffffdn, 4);
+  // BIP341 script-path SigMsg with SIGHASH_DEFAULT, no annex, one input and
+  // one output: ext_flag=1 makes spend_type 2 and appends the leaf data.
+  const sigMsg = joinTestBytes(
+    Uint8Array.of(0x00),
+    testLittleEndian(2n, 4),
+    testLittleEndian(0n, 4),
+    sha256(outpoint),
+    sha256(prevoutAmount),
+    sha256(joinTestBytes(encodeTestCompactSize(prevout.length), prevout)),
+    sha256(sequence),
+    sha256(joinTestBytes(spAmount, encodeTestCompactSize(spScript.length), spScript)),
+    Uint8Array.of(0x02),
+    testLittleEndian(0n, 4),
+    leafHash,
+    Uint8Array.of(0x00),
+    testLittleEndian(0xffffffffn, 4),
+  );
+  const sighash = taggedHash("TapSighash", Uint8Array.of(0x00), sigMsg);
+  const signature = testSchnorrSign(sighash, internalSecret, new Uint8Array(32));
+
+  const psbt = {
+    globals: [
+      { type: 0xfb, keyData: new Uint8Array(), value: testLittleEndian(2n, 4) },
+      { type: 0x02, keyData: new Uint8Array(), value: testLittleEndian(2n, 4) },
+      { type: 0x04, keyData: new Uint8Array(), value: encodeTestCompactSize(1) },
+      { type: 0x05, keyData: new Uint8Array(), value: encodeTestCompactSize(1) },
+      { type: 0x06, keyData: new Uint8Array(), value: Uint8Array.of(0) },
+    ],
+    inputs: [[
+      {
+        type: 0x01,
+        keyData: new Uint8Array(),
+        value: joinTestBytes(prevoutAmount, encodeTestCompactSize(prevout.length), prevout),
+      },
+      { type: 0x08, keyData: new Uint8Array(), value: serializeTestWitness([signature, leaf, control]) },
+      { type: 0x0e, keyData: new Uint8Array(), value: previousTxid },
+      { type: 0x0f, keyData: new Uint8Array(), value: previousIndex },
+      { type: 0x10, keyData: new Uint8Array(), value: sequence },
+      { type: 0x17, keyData: new Uint8Array(), value: internalX },
+      { type: 0x1d, keyData: scanPoint.toBytes(true), value: sharePoint.toBytes(true) },
+      { type: 0x1e, keyData: scanPoint.toBytes(true), value: proof },
+    ]],
+    outputs: [[
+      { type: 0x03, keyData: new Uint8Array(), value: spAmount },
+      { type: 0x04, keyData: new Uint8Array(), value: spScript },
+      {
+        type: 0x09,
+        keyData: new Uint8Array(),
+        value: joinTestBytes(scanPoint.toBytes(true), spendPoint.toBytes(true)),
+      },
+    ]],
+  };
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+  assert.equal(report.applies, true);
+  assert.equal(report.overall, "ok", JSON.stringify(report.problems));
+  assert.deepEqual(report.problems, []);
+  assert.equal(report.outputs.length, 1);
+  assert.equal(report.outputs[0].actualScript, bytesToHex(spScript));
+  assert.equal(report.outputs[0].expectedScript, bytesToHex(spScript));
+  assert.equal(report.outputs[0].matches, true);
 });
