@@ -25752,20 +25752,20 @@ function hodlInitOnlineLock() {
       try {
         const vault = hodlSecureKeyEntry(false)?.vault;
         if (vault && typeof vault.length !== "number") {
-        let bytes = null;
-        try {
-          bytes = vault.bytes();
-          if (bytes.length === 0 && restoredVaultText(field)) {
-            return hodlOnlineLockIsMainnetKey(valueOf(field), checksumText);
+          let bytes = null;
+          try {
+            bytes = vault.bytes();
+            if (bytes.length === 0 && restoredVaultText(field)) {
+              return hodlOnlineLockIsMainnetKey(valueOf(field), checksumText);
+            }
+            return hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes);
+          } catch {
+            return true;
+          } finally {
+            bytes?.fill(0);
           }
-          return hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes);
-        } catch {
-          return true;
-        } finally {
-          bytes?.fill(0);
         }
-      }
-      if (!vault || vault.length === 0) {
+        if (!vault || vault.length === 0) {
           // bfcache or form restore can put a complete mainnet key back into
           // the field's DOM text without the vault ever seeing it; classify
           // that text like any other field's. The U+2022 mask is never
@@ -26543,6 +26543,14 @@ let hodlClearSecretFields = null;
 let hodlSecretWipeCount = 0;
 let hodlVanityParkedLab = null;
 function hodlScrubParkedVanityLab(lab) {
+  if (!lab) return;
+  // The parked lab is detached from hodlKeys, so the lifecycle's result
+  // sweep never sees the wallet it still holds: wipe it here the same way
+  // clearSecretFields wipes every other result. Each wipe sits in its own
+  // try so a throw cannot skip the rest of the scrub.
+  try { hodlWipeWalletKeys(lab.result); } catch {}
+  try { hodlZeroWalletRows(lab.result); } catch {}
+  lab.result = null;
   const fields = lab.fields && typeof lab.fields === "object" ? lab.fields : {};
   for (const name of ["seed", "seedNumbers", "seed-numbers", "dice", "colemanDice", "bitboxDice", "dplusDice", "cards", "directCards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "key", "pass"]) {
     if (ArrayBuffer.isView(fields[name])) fields[name].fill(0);

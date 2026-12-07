@@ -47,10 +47,14 @@ const isSkippedKeyByte = (byte) => byte < 0x21 || byte > 0x7e;
 // Secure Entry holds one key, never a mnemonic, so there is no word-list
 // exception here. Classify its bytes without decoding them into a string.
 export const isMainnetPrivateKeyBytes = (bytes, checksumOk) => {
-  if (!ArrayBuffer.isView(bytes) || bytes.BYTES_PER_ELEMENT !== 1) return false;
+  if (!ArrayBuffer.isView(bytes)) return false;
+  // A DataView is an ArrayBuffer view without BYTES_PER_ELEMENT, so the
+  // byte-view guard read it as "not a mainnet key". Read any view through
+  // its own bytes; a non-view is still refused.
+  const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let length = 0, first = 0, second = 0, third = 0, fourth = 0;
-  for (let index = 0; index < bytes.length; index++) {
-    const byte = bytes[index];
+  for (let index = 0; index < view.length; index++) {
+    const byte = view[index];
     // Match the text classifier: everything outside 0x21-0x7E is skipped.
     if (isSkippedKeyByte(byte)) continue;
     if (!isBase58Byte(byte)) return false;
@@ -69,8 +73,8 @@ export const isMainnetPrivateKeyBytes = (bytes, checksumOk) => {
   if (typeof checksumOk !== "function") return true;
   const compact = new Uint8Array(length);
   let offset = 0;
-  for (let index = 0; index < bytes.length; index++) {
-    const byte = bytes[index];
+  for (let index = 0; index < view.length; index++) {
+    const byte = view[index];
     if (isSkippedKeyByte(byte)) continue;
     compact[offset] = byte;
     offset += 1;

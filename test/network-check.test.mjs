@@ -276,6 +276,30 @@ test("online-lock recognises mainnet private-key shapes in vault bytes", () => {
   assert.equal(isMainnetPrivateKeyBytes(encode(nbspTestnetWif)), false, "skipping non-ASCII bytes does not make a testnet WIF mainnet");
 });
 
+test("online-lock classifies private-key shapes in any ArrayBuffer view, not only byte arrays", () => {
+  // A DataView is an ArrayBuffer view without BYTES_PER_ELEMENT, so the
+  // byte-view guard read it as "not a mainnet key": a mainnet WIF held in
+  // such a view would escape the clear-key decision on a test network.
+  const encode = (text) => new TextEncoder().encode(text);
+  const view = (text) => {
+    const bytes = encode(text);
+    return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  };
+  assert.equal(isMainnetPrivateKeyBytes(view(ONLINE_LOCK_MAINNET_COMPRESSED)), true, "a DataView over a mainnet WIF");
+  assert.equal(isMainnetPrivateKeyBytes(view(ONLINE_LOCK_MAINNET_UNCOMPRESSED)), true, "a DataView over an uncompressed mainnet WIF");
+  assert.equal(isMainnetPrivateKeyBytes(view(ONLINE_LOCK_XPRV)), true, "a DataView over a mainnet xprv");
+  assert.equal(isMainnetPrivateKeyBytes(view(ONLINE_LOCK_MAINNET_COMPRESSED), onlineLockChecksumBytes), true, "a DataView's bytes must reach the checksum validator");
+  assert.equal(isMainnetPrivateKeyBytes(view(ONLINE_LOCK_TESTNET_WIF)), false, "a DataView over a testnet WIF");
+  assert.equal(isMainnetPrivateKeyBytes(view(ONLINE_LOCK_TPRV)), false, "a DataView over a testnet xprv");
+  // A view into the middle of a larger buffer reads only its own bytes.
+  const framed = new Uint8Array(4 + ONLINE_LOCK_MAINNET_COMPRESSED.length + 4);
+  framed.set(encode(ONLINE_LOCK_MAINNET_COMPRESSED), 4);
+  assert.equal(isMainnetPrivateKeyBytes(new DataView(framed.buffer, 4, ONLINE_LOCK_MAINNET_COMPRESSED.length)), true, "a DataView with a non-zero byteOffset");
+  // A non-view is still refused.
+  assert.equal(isMainnetPrivateKeyBytes(Array.from(encode(ONLINE_LOCK_MAINNET_COMPRESSED))), false, "a plain array");
+  assert.equal(isMainnetPrivateKeyBytes(ONLINE_LOCK_MAINNET_COMPRESSED), false, "a string");
+});
+
 test("online-lock requires Base58Check and a mainnet private version when validation is supplied", () => {
   // Choose each corruption with the independent Base58Check decoder,
   // preserving the WIF or extended-private-key shape while guaranteeing a

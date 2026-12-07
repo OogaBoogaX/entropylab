@@ -1953,6 +1953,24 @@ test("the shared wipe clears a parked vanity lab's last-word and dice-position s
   assert.equal(positions.length, 0, "the shared wipe left the parked lab's dice/coin positions");
 });
 
+test("the shared wipe zeroes a parked vanity lab's derived result", () => {
+  // The parked lab is detached from hodlKeys, so the lifecycle's result
+  // sweep over the station's keys never sees the wallet it still holds;
+  // the scrub itself must wipe it the way clearSecretFields wipes every
+  // other result.
+  const { context, events } = raceHarness();
+  const { rows, result } = walletWithRows();
+  const lab = { fields: { seed: "parked seed" }, result };
+  context.hodlVanityParkedLab = lab;
+  vm.runInContext(functionSource("hodlScrubParkedVanityLab"), context);
+
+  events.pagehide({});
+
+  assert.equal(lab.fields.seed, "", "the fixture did not run the parked-lab scrub");
+  assert.ok(zeroed(rows), "the shared wipe left the parked lab's derived row key bytes in memory");
+  assert.equal(lab.result, null, "the shared wipe left the parked lab's derived result registered");
+});
+
 test("pagehide also zeroes a dropped wallet no drop site has zeroed yet", async () => {
   const { context, events, derive } = await stationHarness();
   const keys = await derive();
