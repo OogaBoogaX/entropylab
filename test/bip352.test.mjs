@@ -1,5 +1,240 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import assertR27 from "node:assert/strict";
+import testR27 from "node:test";
+import {
+  NUMS_H as NUMS_H_R27,
+  Point as PointR27,
+  taggedHash as taggedHashR27,
+} from "../src/js/bip352.js";
+import { checkSilentPaymentPsbt as checkSilentPaymentPsbtR27 } from "../src/js/sp-psbt-check.js";
+
+const concatR27 = (...chunks) => {
+  const out = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+};
+
+// Every CompactSize in these fixtures is below 0xfd.
+const compactR27 = (value) => {
+  if (value >= 0xfd) throw new Error("Round 27 test fixture is too large.");
+  return Uint8Array.of(value);
+};
+
+const fieldR27 = (type, value, keyData = new Uint8Array()) => {
+  const key = concatR27(compactR27(type), keyData);
+  return concatR27(compactR27(key.length), key, compactR27(value.length), value);
+};
+
+const mapR27 = (...fields) => concatR27(...fields, Uint8Array.of(0));
+
+const inputR27 = (script, txidByte, fields) => mapR27(
+  fieldR27(0x01, concatR27(new Uint8Array(8), compactR27(script.length), script)),
+  fieldR27(0x0e, new Uint8Array(32).fill(txidByte)),
+  fieldR27(0x0f, Uint8Array.of(0, 0, 0, 0)),
+  ...fields,
+);
+
+const psbtR27 = (inputs) => concatR27(
+  Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff),
+  mapR27(
+    fieldR27(0x02, Uint8Array.of(2, 0, 0, 0)),
+    fieldR27(0x04, compactR27(inputs.length)),
+    fieldR27(0x05, compactR27(0)),
+    fieldR27(0xfb, Uint8Array.of(2, 0, 0, 0)),
+  ),
+  ...inputs,
+);
+
+const generatorR27 = PointR27.BASE.toBytes(true);
+// These fields make the check applicable. Their proof is deliberately not
+// verified because the carrying inputs below are ineligible and have no key.
+const spFieldsR27 = () => [
+  fieldR27(0x1d, generatorR27, generatorR27),
+  fieldR27(0x1e, new Uint8Array(64), generatorR27),
+];
+
+const assertShortRootFailsR27 = (psbt) => {
+  const result = checkSilentPaymentPsbtR27(psbt);
+  assertR27.equal(result.overall, "fail");
+  assertR27.ok(result.problems.some((problem) => problem.message.includes("PSBT_IN_TAP_MERKLE_ROOT")));
+};
+
+testR27("BIP371 rejects a one-byte merkle root before the key-path return", () => {
+  const prevout = concatR27(Uint8Array.of(0x51, 0x20), generatorR27.slice(1));
+  const psbt = psbtR27([
+    inputR27(prevout, 0, [
+      fieldR27(0x13, new Uint8Array(64)),
+      fieldR27(0x18, Uint8Array.of(0)),
+    ]),
+    inputR27(Uint8Array.of(0x52), 1, spFieldsR27()),
+  ]);
+  assertShortRootFailsR27(psbt);
+});
+
+testR27("BIP371 rejects a one-byte merkle root before the finalized NUMS return", () => {
+  // Independently construct a BIP341 NUMS script-path prevout. The current
+  // checker returns this input as ineligible before reading field 0x18.
+  const leafScript = Uint8Array.of(0x51);
+  const leafRoot = taggedHashR27(
+    "TapLeaf",
+    Uint8Array.of(0xc0),
+    compactR27(leafScript.length),
+    leafScript,
+  );
+  const internalPoint = PointR27.fromBytes(concatR27(Uint8Array.of(2), NUMS_H_R27));
+  const tweakBytes = taggedHashR27("TapTweak", NUMS_H_R27, leafRoot);
+  let tweak = 0n;
+  for (const byte of tweakBytes) tweak = (tweak << 8n) | BigInt(byte);
+  const outputPoint = tweak === 0n
+    ? internalPoint
+    : internalPoint.add(PointR27.BASE.multiply(tweak));
+  const outputKey = outputPoint.toBytes(true);
+  const control = concatR27(Uint8Array.of(0xc0 | (outputKey[0] & 1)), NUMS_H_R27);
+  const prevout = concatR27(Uint8Array.of(0x51, 0x20), outputKey.slice(1));
+  const witness = concatR27(
+    compactR27(2),
+    compactR27(leafScript.length),
+    leafScript,
+    compactR27(control.length),
+    control,
+  );
+  const psbt = psbtR27([
+    inputR27(prevout, 2, [
+      fieldR27(0x08, witness),
+      fieldR27(0x18, Uint8Array.of(0)),
+      ...spFieldsR27(),
+    ]),
+  ]);
+  assertShortRootFailsR27(psbt);
+});
+import { test as numsRootTest } from "node:test";
+import numsRootAssert from "node:assert/strict";
+import {
+  NUMS_H as numsRootH,
+  Point as numsRootPoint,
+  taggedHash as numsRootTaggedHash,
+} from "../src/js/bip352.js";
+import { checkSilentPaymentPsbt as numsRootCheck } from "../src/js/sp-psbt-check.js";
+
+const numsRootConcat = (...chunks) => {
+  const out = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+};
+
+const numsRootCompactSize = (value) => {
+  numsRootAssert.ok(value >= 0 && value < 0xfd);
+  return Uint8Array.of(value);
+};
+
+const numsRootField = (type, value, keyData = new Uint8Array()) => {
+  const key = numsRootConcat(Uint8Array.of(type), keyData);
+  return numsRootConcat(
+    numsRootCompactSize(key.length),
+    key,
+    numsRootCompactSize(value.length),
+    value,
+  );
+};
+
+const numsRootMap = (...fields) => numsRootConcat(...fields, Uint8Array.of(0));
+
+const numsRootU32 = (value) => {
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, value, true);
+  return bytes;
+};
+
+// Construct the leaf root and output key directly from BIP341, independently
+// of the control-block verification in sp-psbt-check.js.
+const numsRootScript = Uint8Array.of(0x51);
+const numsRootLeafVersion = 0xc0;
+const numsRootRoot = numsRootTaggedHash(
+  "TapLeaf",
+  Uint8Array.of(numsRootLeafVersion),
+  Uint8Array.of(numsRootScript.length),
+  numsRootScript,
+);
+const numsRootTweakBytes = numsRootTaggedHash("TapTweak", numsRootH, numsRootRoot);
+let numsRootTweak = 0n;
+for (const byte of numsRootTweakBytes) numsRootTweak = (numsRootTweak << 8n) | BigInt(byte);
+const numsRootInternal = numsRootPoint.fromBytes(numsRootConcat(Uint8Array.of(2), numsRootH));
+const numsRootOutputPoint = numsRootTweak === 0n
+  ? numsRootInternal
+  : numsRootInternal.add(numsRootPoint.BASE.multiply(numsRootTweak));
+const numsRootOutput = numsRootOutputPoint.toBytes(true);
+const numsRootControl = numsRootConcat(
+  Uint8Array.of(numsRootLeafVersion | (numsRootOutput[0] & 1)),
+  numsRootH,
+);
+const numsRootPrevout = numsRootConcat(Uint8Array.of(0x51, 0x20), numsRootOutput.slice(1));
+const numsRootSpInfo = numsRootConcat(
+  numsRootPoint.BASE.toBytes(true),
+  numsRootPoint.BASE.multiply(2n).toBytes(true),
+);
+
+const numsRootPsbt = (merkleRoot) => {
+  const inputFields = [
+    numsRootField(0x0e, new Uint8Array(32)),
+    numsRootField(0x0f, new Uint8Array(4)),
+    numsRootField(0x01, numsRootConcat(
+      new Uint8Array(8),
+      numsRootCompactSize(numsRootPrevout.length),
+      numsRootPrevout,
+    )),
+    numsRootField(
+      0x15,
+      numsRootConcat(numsRootScript, Uint8Array.of(numsRootLeafVersion)),
+      numsRootControl,
+    ),
+  ];
+  if (merkleRoot !== null) inputFields.push(numsRootField(0x18, merkleRoot));
+  return numsRootConcat(
+    Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff),
+    numsRootMap(
+      numsRootField(0xfb, numsRootU32(2)),
+      numsRootField(0x02, numsRootU32(2)),
+      numsRootField(0x04, Uint8Array.of(1)),
+      numsRootField(0x05, Uint8Array.of(1)),
+    ),
+    numsRootMap(...inputFields),
+    numsRootMap(
+      numsRootField(0x03, new Uint8Array(8)),
+      numsRootField(0x09, numsRootSpInfo),
+    ),
+  );
+};
+
+numsRootTest("BIP375 leaf-only NUMS rejects a short taproot merkle root", () => {
+  numsRootAssert.equal(numsRootCheck(numsRootPsbt(null)).overall, "incomplete");
+  const result = numsRootCheck(numsRootPsbt(Uint8Array.of(0)));
+  numsRootAssert.equal(result.overall, "fail");
+  numsRootAssert.ok(result.problems.some((problem) => problem.code === "check-failed"));
+});
+
+numsRootTest("BIP375 leaf-only NUMS rejects a mismatched taproot merkle root", () => {
+  numsRootAssert.equal(numsRootCheck(numsRootPsbt(null)).overall, "incomplete");
+  const wrongRoot = numsRootRoot.slice();
+  wrongRoot[0] ^= 1;
+  const result = numsRootCheck(numsRootPsbt(wrongRoot));
+  numsRootAssert.equal(result.overall, "fail");
+  numsRootAssert.ok(result.problems.some((problem) => problem.code === "check-failed"));
+});
+
+numsRootTest("BIP375 leaf-only NUMS accepts its matching taproot merkle root", () => {
+  const baseline = numsRootCheck(numsRootPsbt(null));
+  numsRootAssert.equal(baseline.overall, "incomplete");
+  numsRootAssert.deepEqual(numsRootCheck(numsRootPsbt(numsRootRoot)), baseline);
+});
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

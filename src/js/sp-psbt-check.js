@@ -515,17 +515,53 @@ const verifyNumsControlBlock = (prevout, stack) => {
   if (!equalBytes(output.slice(1), prevout.slice(2, 34)) || output[0] !== 2 + (control[0] & 1)) {
     throw new Error("A NUMS taproot control block does not commit to its prevout output key.");
   }
+  return root;
 };
 
 const analyzeInput = (psbt, index) => {
   const map = psbt.inputs[index];
-  // BIP371 fixes the key-data shapes for both taproot signature fields.
+  // BIP371 fixes every taproot input field's shape before a spend path is chosen.
   for (const entry of map) {
-    if (entry.type === 0x13 && entry.keyData.length !== 0) {
-      throw new Error("PSBT_IN_TAP_KEY_SIG must have empty key data.");
+    if (entry.type === 0x13) {
+      if (entry.keyData.length !== 0) {
+        throw new Error("PSBT_IN_TAP_KEY_SIG must have empty key data.");
+      }
+      if (entry.value.length !== 64 && entry.value.length !== 65) {
+        throw new Error("PSBT_IN_TAP_KEY_SIG must be 64 or 65 bytes.");
+      }
     }
-    if (entry.type === 0x14 && entry.keyData.length !== 64) {
-      throw new Error("PSBT_IN_TAP_SCRIPT_SIG key data must be exactly 64 bytes.");
+    if (entry.type === 0x14) {
+      if (entry.keyData.length !== 64) {
+        throw new Error("PSBT_IN_TAP_SCRIPT_SIG key data must be exactly 64 bytes.");
+      }
+      if (entry.value.length !== 64 && entry.value.length !== 65) {
+        throw new Error("PSBT_IN_TAP_SCRIPT_SIG must be 64 or 65 bytes.");
+      }
+    }
+    if (entry.type === 0x15) {
+      const pathBytes = entry.keyData.length - 33;
+      if (!entry.value.length || pathBytes < 0 || pathBytes % 32 !== 0 || pathBytes / 32 > 128) {
+        throw new Error("PSBT_IN_TAP_LEAF_SCRIPT must contain a valid control block, script, and leaf version.");
+      }
+    }
+    if (entry.type === 0x16 && entry.keyData.length !== 32) {
+      throw new Error("PSBT_IN_TAP_BIP32_DERIVATION key data must be exactly 32 bytes.");
+    }
+    if (entry.type === 0x17) {
+      if (entry.keyData.length !== 0) {
+        throw new Error("PSBT_IN_TAP_INTERNAL_KEY must have empty key data.");
+      }
+      if (entry.value.length !== 32) {
+        throw new Error("PSBT_IN_TAP_INTERNAL_KEY must be 32 bytes.");
+      }
+    }
+    if (entry.type === 0x18) {
+      if (entry.keyData.length !== 0) {
+        throw new Error("PSBT_IN_TAP_MERKLE_ROOT must have empty key data.");
+      }
+      if (entry.value.length !== 32) {
+        throw new Error("PSBT_IN_TAP_MERKLE_ROOT must be 32 bytes.");
+      }
     }
   }
   const finalWitnessValue = readSingleton(map, 0x08, "PSBT_IN_FINAL_SCRIPTWITNESS");
@@ -592,7 +628,6 @@ const analyzeInput = (psbt, index) => {
   if (isP2tr(prevout)) {
     info.isTaproot = true;
     const internal = readSingleton(map, 0x17, "PSBT_IN_TAP_INTERNAL_KEY");
-    if (internal !== null && internal.length !== 32) throw new Error("PSBT_IN_TAP_INTERNAL_KEY must be 32 bytes.");
     const stack = finalWitness.slice();
     if (stack.length > 1 && stack[stack.length - 1].length && stack[stack.length - 1][0] === 0x50) stack.pop();
     const hasKeyPathSignature = map.some((entry) => entry.type === 0x13);
@@ -625,10 +660,6 @@ const analyzeInput = (psbt, index) => {
     for (const entry of map) {
       if (entry.type !== 0x15) continue;
       const control = entry.keyData;
-      const pathBytes = control.length - 33;
-      if (!entry.value.length || pathBytes < 0 || pathBytes % 32 !== 0 || pathBytes / 32 > 128) {
-        throw new Error("PSBT_IN_TAP_LEAF_SCRIPT must contain a valid control block, script, and leaf version.");
-      }
       const leafVersion = entry.value[entry.value.length - 1];
       if ((control[0] & 0xfe) !== leafVersion) {
         throw new Error("PSBT_IN_TAP_LEAF_SCRIPT leaf version does not match its control block.");
@@ -641,8 +672,8 @@ const analyzeInput = (psbt, index) => {
       let failure = null;
       for (const leaf of numsLeaves) {
         try {
-          verifyNumsControlBlock(prevout, [leaf.script, leaf.control]);
-          return { commits: true, failure: null };
+          const root = verifyNumsControlBlock(prevout, [leaf.script, leaf.control]);
+          return { commits: true, root, failure: null };
         } catch (error) {
           if (failure === null) failure = error;
         }
@@ -654,6 +685,10 @@ const analyzeInput = (psbt, index) => {
     if (internal === null && numsLeaves.length) {
       const commitment = numsLeafCommitment();
       if (!commitment.commits) throw commitment.failure;
+      const merkleRoot = readSingleton(map, 0x18, "PSBT_IN_TAP_MERKLE_ROOT");
+      if (merkleRoot !== null && !equalBytes(merkleRoot, commitment.root)) {
+        throw new Error("PSBT_IN_TAP_MERKLE_ROOT does not match the committing NUMS leaf's merkle root.");
+      }
       if (keyPathSpend) {
         invalid("nums-key-path-spend", "A taproot key-path spend cannot use the NUMS internal key H.", { input: index });
       }
@@ -669,7 +704,6 @@ const analyzeInput = (psbt, index) => {
     // ECDH coverage by carrying a false NUMS internal-key field.
     if (internal !== null && equalBytes(internal, NUMS_H)) {
       const merkleRoot = readSingleton(map, 0x18, "PSBT_IN_TAP_MERKLE_ROOT");
-      if (merkleRoot !== null && merkleRoot.length !== 32) throw new Error("PSBT_IN_TAP_MERKLE_ROOT must be 32 bytes.");
       // Prefer a committing leaf when no separate root is supplied. The
       // empty-root check below remains necessary for a key-path-only NUMS
       // prevout, whose unrelated leaf records need not commit to it.
