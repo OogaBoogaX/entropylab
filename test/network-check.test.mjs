@@ -774,16 +774,17 @@ test("a mainnet WIF session key stays mainnet-relevant on a testnet Inspector", 
   assert.equal(harness.wipes.length, 1, "a mainnet session key was not wiped on reconnect");
 });
 
-test("a hex session key follows the Inspector's own current network", () => {
+test("a hex session key records the network in force when it was loaded", () => {
   const testnet = inspectorLockHarness({ network: "testnet" });
   testnet.context.hodlLoadPsbtKey("01".repeat(32));
   assert.ok(ArrayBuffer.isView(testnet.context.hodlPsbtPriv) && testnet.context.hodlPsbtPriv.length === 32, "the session key is not raw bytes");
-  assert.equal(testnet.context.hodlPsbtKeyNetwork, null, "a hex key must not claim a network of its own");
+  assert.equal(testnet.context.hodlPsbtKeyNetwork, "testnet", "a hex key must record the Inspector's network at load time");
   testnet.goOnline();
   assert.equal(testnet.wipes.length, 0, "a hex session key was wiped as mainnet on a testnet Inspector");
 
   const mainnet = inspectorLockHarness({ network: "mainnet" });
   mainnet.context.hodlLoadPsbtKey("01".repeat(32));
+  assert.equal(mainnet.context.hodlPsbtKeyNetwork, "mainnet", "a hex key must record the Inspector's network at load time");
   mainnet.goOnline();
   assert.equal(mainnet.wipes.length, 1, "a hex session key on a mainnet Inspector was not wiped on reconnect");
 });
@@ -1510,4 +1511,151 @@ test("a mainnet WIF in #psbt-text is relevant on reconnect, testnet WIF and PSBT
     harness.goOnline();
     assertOnlineLockReconnectKept(harness);
   }
+});
+
+// The mnemonic path's collaborators are spec-faithful stubs: validation
+// accepts the published BIP-39 vector, and the seed is a 64-byte buffer,
+// the length BIP-39 specifies for it.
+function inspectorSeedSession(harness, mnemonic) {
+  harness.context.hodlValidateMnemonic = (value) => value === mnemonic ? { ok: true, words: value.split(" ") } : { ok: false };
+  harness.context.hodlWordIndices = () => new Uint8Array(12);
+  harness.context.hodlSeedFromIndices = () => new Uint8Array(64);
+  harness.context.hodlHDKey = { fromMasterSeed: () => ({ wipePrivateData() {} }) };
+  harness.context.hodlLoadPsbtKey(mnemonic);
+  return harness.context.hodlPsbtHd;
+}
+
+test("a seed-phrase session key records the network in force when it was loaded", () => {
+  // BIP-39's published 128-bit zero-entropy vector.
+  const mnemonic = `${"abandon ".repeat(11)}about`;
+  for (const [network, expectedWipes] of [["testnet", 0], ["mainnet", 1]]) {
+    const harness = inspectorLockHarness({ network });
+    assert.ok(inspectorSeedSession(harness, mnemonic), `${network}: the seed phrase did not become the session key`);
+    assert.equal(harness.context.hodlPsbtKeyNetwork, network, `${network}: the loader did not record the network in force at load time`);
+    harness.goOnline();
+    assert.equal(harness.wipes.length, expectedWipes, `${network}: wrong reconnect wipe outcome for a seed session key`);
+  }
+});
+
+test("a session key loaded under a mainnet header stays mainnet-relevant after the header switches to a test network", () => {
+  // Offline, header mainnet, load the key; switch the header to testnet; go
+  // online without opt-in. The key was loaded for mainnet, so it must not
+  // survive online as testnet material.
+  const hex = inspectorLockHarness({ network: "mainnet" });
+  hex.context.hodlLoadPsbtKey("01".repeat(32));
+  hex.context.hodlNetworkChoice = "testnet";
+  hex.goOnline();
+  assert.equal(hex.wipes.length, 1, "a hex session key loaded under a mainnet header survived the header switch online");
+
+  const mnemonic = `${"abandon ".repeat(11)}about`;
+  const seed = inspectorLockHarness({ network: "mainnet" });
+  assert.ok(inspectorSeedSession(seed, mnemonic), "the seed phrase did not become the session key");
+  seed.context.hodlNetworkChoice = "testnet";
+  seed.goOnline();
+  assert.equal(seed.wipes.length, 1, "a seed session key loaded under a mainnet header survived the header switch online");
+});
+
+// #1411 round 61: a revealed report on an all-testnet page. Round 59 kept a
+// private-free report from counting as retained secret text; a revealed
+// report must be judged by its private sources' own networks the same way.
+// The refresh runs for real (hodlJournalRefreshSessionState, with the
+// snapshot builder stubbed to a revealed report over the stubbed sources),
+// and the lock consumes the resulting flag exactly as round 59's harness
+// does. The flag is stored before the refresh's rendering tail, so a render
+// collaborator the stubs do not model cannot mask the flag under test.
+function refreshJournalReport({ keys = [], bip85Children = [] } = {}) {
+  const refreshSource = appSlice("hodlJournalRefreshSessionState");
+  const helperName = "hodlJournalSnapshotHasMainnetPrivate";
+  const inert = new Proxy(function () {}, {
+    get: (target, key) => key === Symbol.toPrimitive ? () => "" : key === "then" ? undefined : inert,
+    apply: () => inert,
+  });
+  const journal = { pages: [{ notesText: "" }], stateText: "", stateTextPrivate: undefined, backup: null };
+  const context = vm.createContext({
+    document: {
+      getElementById: () => inert,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+    hodlJournal: journal,
+    hodlKeys: keys,
+    hodlBip85Children: bip85Children,
+    // A revealed report: the stubbed builder records one private span, as
+    // the real builder does over these sources.
+    hodlJournalSessionSnapshot: (includePrivate, privateSpans) => {
+      if (includePrivate) privateSpans.push({ text: "private value" });
+      return "session report";
+    },
+  });
+  // Any other hodl* helper the refresh references is a rendering
+  // collaborator, not part of the flag: a permissive no-op keeps the slice
+  // running as shipped without pinning those collaborators.
+  for (const name of new Set(refreshSource.match(/\bhodl[A-Za-z0-9_]+\b/g) ?? [])) {
+    if (name === "hodlJournalRefreshSessionState" || name === helperName || name in context) continue;
+    context[name] = () => {};
+  }
+  const helper = appSource.includes(`function ${helperName}(`) ? `${appSlice(helperName)}\n` : "";
+  try {
+    vm.runInContext(`${helper}${refreshSource}\nhodlJournalRefreshSessionState();`, context);
+  } catch {
+    // The flag is assigned before the rendering tail; a tail the stubs do
+    // not model must not mask the flag under test.
+  }
+  return journal;
+}
+
+const journalReportLockPage = (journal, keys, bip85Children) => onlineLockPageHarness({
+  network: "testnet", onLine: false, keyNetwork: "testnet", fields: [],
+  globals: {
+    hodlJournal: journal, hodlJournalKeys: null, hodlJournalDoc: null, hodlKeys: keys, hodlBip85Children: bip85Children,
+    hodlNetworkFamily: (network) => ["testnet", "signet", "regtest"].includes(network) ? "testnet" : "mainnet",
+  },
+});
+
+test("a revealed Journal report whose only private source is a testnet key result is not mainnet-relevant on reconnect", () => {
+  const keys = [{ id: 1, fields: {}, result: { network: "testnet" } }];
+  const journal = refreshJournalReport({ keys });
+  assert.equal(journal.stateTextPrivate, false, "a report whose only private source is testnet was marked as mainnet material");
+  const harness = journalReportLockPage(journal, keys, []);
+  harness.goOnline();
+  assertOnlineLockReconnectKept(harness);
+});
+
+test("a revealed Journal report with a mainnet key result is mainnet-relevant on reconnect", () => {
+  const keys = [{ id: 1, fields: {}, result: { network: "mainnet" } }];
+  const journal = refreshJournalReport({ keys });
+  assert.equal(journal.stateTextPrivate, true, "a report with a mainnet private source was not marked as mainnet material");
+  const harness = journalReportLockPage(journal, keys, []);
+  harness.goOnline();
+  assertOnlineLockReconnectWipe(harness);
+});
+
+test("a revealed Journal report with a key result that names no network is mainnet-relevant on reconnect", () => {
+  const keys = [{ id: 1, fields: {}, result: {} }];
+  const journal = refreshJournalReport({ keys });
+  assert.equal(journal.stateTextPrivate, true, "a private source that names no network was not marked as mainnet material");
+  const harness = journalReportLockPage(journal, keys, []);
+  harness.goOnline();
+  assertOnlineLockReconnectWipe(harness);
+});
+
+test("a revealed report's BIP-85 private sources decide by their own networks", () => {
+  for (const [label, children, expected] of [
+    ["a testnet child", [{ id: 2, isLab: false, result: { app: "bip39", secret: "child secret", network: "testnet" } }], false],
+    ["a mainnet child", [{ id: 2, isLab: false, result: { app: "bip39", secret: "child secret", network: "mainnet" } }], true],
+    // result.network missing: the child's own state.network decides.
+    ["a testnet child naming its network on the state", [{ id: 2, isLab: false, network: "testnet", result: { app: "bip39", secret: "child secret" } }], false],
+    ["a child naming no network", [{ id: 2, isLab: false, result: { app: "bip39", secret: "child secret" } }], true],
+    // A lab child or an empty secret is not one of the report's private sources.
+    ["a lab child", [{ id: 2, isLab: true, result: { app: "bip39", secret: "child secret", network: "mainnet" } }], false],
+    ["a child with an empty secret", [{ id: 2, isLab: false, result: { app: "bip39", secret: "", network: "mainnet" } }], false],
+  ]) {
+    const journal = refreshJournalReport({ bip85Children: children });
+    assert.equal(journal.stateTextPrivate, expected, label);
+  }
+});
+
+test("a lookup failure while reading a report's private sources fails closed as mainnet", () => {
+  const journal = refreshJournalReport({ keys: [{ id: 1, fields: {}, get result() { throw new Error("mid-update"); } }] });
+  assert.equal(journal.stateTextPrivate, true, "a throwing source lookup must not mark the report testnet-only");
 });

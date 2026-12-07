@@ -14129,7 +14129,10 @@ function hodlLoadPsbtKey(text, passphrase) {
     hodlPsbtSessionSpec = hodlNote("Session key: {network} WIF. Kept in page memory only.", { network: decoded.network });
   } else if (/^[0-9a-fA-F]{64}$/.test(hex)) {
     hodlPsbtAcceptKey(hodlHex.decode(hex.toLowerCase()));
-    hodlPsbtKeyNetwork = null;
+    // A hex key names no network of its own: the network in force when it
+    // was loaded is the one it was loaded for, so a later header switch must
+    // not re-read the session key's network as the header's current one.
+    hodlPsbtKeyNetwork = (typeof hodlNetworkChoice === "string" && hodlNetworkChoice) ? hodlNetworkChoice : "mainnet";
     hodlPsbtSessionSpec = hodlNote("Session key: 32-byte private key. Kept in page memory only.");
   } else {
     try {
@@ -14162,7 +14165,9 @@ function hodlLoadPsbtKey(text, passphrase) {
     } finally {
       seed.fill(0);
     }
-    hodlPsbtKeyNetwork = null;
+    // As with a hex key: the seed was loaded for the network in force at
+    // load time, and a later header switch must not re-read it.
+    hodlPsbtKeyNetwork = (typeof hodlNetworkChoice === "string" && hodlNetworkChoice) ? hodlNetworkChoice : "mainnet";
     hodlPsbtSessionSpec = hodlNote(passphrase ? "Session key: BIP39 seed + passphrase. Kept in page memory only." : "Session key: BIP39 seed. Kept in page memory only.");
   }
   hodlPsbtSource = "manual";
@@ -23340,6 +23345,26 @@ function hodlJournalSessionSnapshot(includePrivate, privateSpans = null, compact
   }, privateSpans);
   return text;
 }
+// Whether a revealed report's private material includes a mainnet value. The
+// report's private values come only from live key results (recovery sheets)
+// and BIP-85 children, whose own networks are known; a missing network is
+// mainnet, failing closed, and so is any lookup failure.
+function hodlJournalSnapshotHasMainnetPrivate() {
+  try {
+    for (let state of hodlKeys || []) {
+      if (!state?.result) continue;
+      if (!["testnet", "signet", "regtest"].includes(state.result.network || "mainnet")) return true;
+    }
+    for (let state of hodlBip85Children || []) {
+      if (!state || state.isLab || !state.result || !state.result.secret) continue;
+      let network = state.result.network || state.network || "mainnet";
+      if (!["testnet", "signet", "regtest"].includes(network)) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
 function hodlJournalRefreshSessionState() {
   let includePrivate = Boolean(document.getElementById("journal-state-private")?.checked);
   let privateSpans = [];
@@ -23347,8 +23372,10 @@ function hodlJournalRefreshSessionState() {
   hodlJournal.stateText = currentText;
   // The report is never empty, even with every private value omitted, so
   // its presence alone must not read as retained secret text: record whether
-  // it carries private material for the online lock's relevance check.
-  hodlJournal.stateTextPrivate = Boolean(includePrivate && privateSpans.length > 0);
+  // it carries private material for the online lock's relevance check. A
+  // revealed report whose every private source is on a test network is
+  // testnet-only material: the sources' own networks decide.
+  hodlJournal.stateTextPrivate = Boolean(includePrivate && privateSpans.length > 0 && hodlJournalSnapshotHasMainnetPrivate());
   // Historical reports are untrusted text. Their imported privacy flag never
   // grants visibility, and revealing the live session cannot expose them.
   let saved = hodlJournal.backup?.snapshot;
