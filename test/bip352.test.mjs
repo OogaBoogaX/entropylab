@@ -2968,3 +2968,135 @@ test("BIP-375 checks a taproot key-signature record alongside the final witness"
     problem.code === "sighash-not-all" && problem.input === 0
   )), JSON.stringify(report.problems));
 });
+
+const numsUnfinalizedLeafPsbt = ({ internal = null, corruptControl = false } = {}) => {
+  const { index } = numsMixedPsbt();
+  const psbt = readPsbtMaps(numsScriptPathPsbt(
+    null,
+    testCheckSigLeaf,
+    [testTaprootSignature()],
+  ));
+  const map = psbt.inputs[index];
+  const finalWitness = map.find((entry) => entry.type === 0x08);
+  assert.ok(finalWitness, "the fixture must start from its finalized script-path witness");
+  const stack = parseWitnessHex(bytesToHex(finalWitness.value));
+  const script = stack[stack.length - 2];
+  const control = stack[stack.length - 1];
+  if (corruptControl) control[control.length - 1] ^= 1;
+  const leafVersion = control[0] & 0xfe;
+  const leafHash = taggedHash(
+    "TapLeaf",
+    Uint8Array.of(leafVersion),
+    encodeTestCompactSize(script.length),
+    script,
+  );
+
+  setTestPsbtField(map, 0x08, null);
+  setTestPsbtField(map, 0x13, null);
+  setTestPsbtField(map, 0x17, internal);
+  setTestPsbtField(map, 0x18, null);
+  for (let i = map.length - 1; i >= 0; i--) {
+    if (map[i].type === 0x14 || map[i].type === 0x15) map.splice(i, 1);
+  }
+  map.push(
+    {
+      type: 0x14,
+      keyData: joinTestBytes(script.slice(1, 33), leafHash),
+      value: testTaprootSignature(),
+    },
+    {
+      type: 0x15,
+      keyData: control,
+      value: joinTestBytes(script, Uint8Array.of(leafVersion)),
+    },
+  );
+  return { psbt, index };
+};
+
+test("BIP-375 excludes a NUMS input with only unfinalized tap leaf records", () => {
+  const finalized = checkSilentPaymentPsbt(numsScriptPathPsbt(
+    null,
+    testCheckSigLeaf,
+    [testTaprootSignature()],
+  ));
+  assert.equal(finalized.overall, "ok", JSON.stringify(finalized.problems));
+
+  const fixture = numsUnfinalizedLeafPsbt();
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+  assert.equal(report.overall, finalized.overall, JSON.stringify(report.problems));
+
+  const signed = numsUnfinalizedLeafPsbt();
+  setTestPsbtField(signed.psbt.inputs[signed.index], 0x13, testTaprootSignature());
+  const signedReport = checkSilentPaymentPsbt(serializeTestPsbt(signed.psbt));
+  assert.equal(signedReport.overall, "fail", JSON.stringify(signedReport.problems));
+  assert.ok(signedReport.problems.some((problem) => (
+    problem.code === "nums-key-path-spend" && problem.input === signed.index
+  )), JSON.stringify(signedReport.problems));
+});
+
+test("BIP-375 uses a tap leaf record for a missing NUMS merkle root", () => {
+  const fixture = numsUnfinalizedLeafPsbt({ internal: NUMS_H });
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+  assert.equal(report.overall, "ok", JSON.stringify(report.problems));
+});
+
+test("BIP-375 rejects a non-committing unfinalized NUMS control block", () => {
+  const fixture = numsUnfinalizedLeafPsbt({ corruptControl: true });
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(
+    report.problems.some((problem) => problem.code === "check-failed"),
+    JSON.stringify(report.problems),
+  );
+});
+
+test("a zero-input v0 unsigned transaction is parsed without segwit marker detection", () => {
+  const unsignedTx = joinTestBytes(
+    Uint8Array.of(2, 0, 0, 0),
+    Uint8Array.of(0), // No inputs.
+    Uint8Array.of(1), // One output.
+    new Uint8Array(8),
+    Uint8Array.of(0),
+    new Uint8Array(4),
+  );
+  const bytes = serializeTestPsbt({
+    globals: [{ type: 0x00, keyData: new Uint8Array(), value: unsignedTx }],
+    inputs: [],
+    outputs: [[]],
+  });
+  const maps = readPsbtMaps(bytes);
+  assert.equal(maps.version, 0);
+  assert.equal(maps.inputs.length, 0);
+  assert.equal(maps.outputs.length, 1);
+
+  const report = checkSilentPaymentPsbt(bytes);
+  assert.equal(report.applies, false, JSON.stringify(report.problems));
+  assert.equal(report.overall, "ok");
+  assert.deepEqual(report.problems, []);
+});
+
+test("BIP-375 rejects a superfluous witness record in a non-witness UTXO", () => {
+  const fixture = finalizedP2shMultisigPsbt("01");
+  const control = checkSilentPaymentPsbt(fixture.bytes);
+  assert.equal(control.overall, "ok", JSON.stringify(control.problems));
+
+  const psbt = readPsbtMaps(fixture.bytes);
+  const utxo = psbt.inputs[fixture.input].find((entry) => entry.type === 0x00);
+  assert.ok(utxo, "the legacy input must have a non-witness UTXO");
+  assert.equal(utxo.value[4], 1, "the fixture's previous transaction must have one input");
+  // Marker/flag followed by one empty witness stack leaves the txid unchanged,
+  // but BIP144 requires the original non-witness serialization instead.
+  utxo.value = joinTestBytes(
+    utxo.value.slice(0, 4),
+    Uint8Array.of(0, 1),
+    utxo.value.slice(4, -4),
+    Uint8Array.of(0),
+    utxo.value.slice(-4),
+  );
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(
+    report.problems.some((problem) => problem.code === "psbt-structure"),
+    JSON.stringify(report.problems),
+  );
+});

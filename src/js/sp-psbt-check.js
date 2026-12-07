@@ -224,8 +224,10 @@ const parseTransaction = (bytes, { psbtUnsigned = false } = {}) => {
   const state = { offset: 0 };
   readBytes(bytes, state, 4, "Transaction version");
   let segwit = false;
-  if (state.offset + 1 < bytes.length && bytes[state.offset] === 0 && bytes[state.offset + 1] !== 0) {
-    if (psbtUnsigned) throw new Error("PSBT_GLOBAL_UNSIGNED_TX must use non-witness serialization.");
+  // BIP174 fixes the unsigned transaction to non-witness serialization. A
+  // zero-input transaction can begin 00 01 (no inputs, one output), which is
+  // not a segwit marker and flag in this context.
+  if (!psbtUnsigned && state.offset + 1 < bytes.length && bytes[state.offset] === 0 && bytes[state.offset + 1] !== 0) {
     if (bytes[state.offset + 1] !== 1) throw new Error("Unsupported transaction witness flag.");
     segwit = true;
     state.offset += 2;
@@ -259,18 +261,31 @@ const parseTransaction = (bytes, { psbtUnsigned = false } = {}) => {
   }
   const bodyEnd = state.offset;
   if (segwit) {
+    let hasWitness = false;
     for (let i = 0; i < inputCount; i++) {
       const itemCount = readCompactSize(bytes, state, "Transaction witness item count");
       if (itemCount > bytes.length - state.offset) throw new Error("Transaction witness count exceeds the remaining bytes.");
+      if (itemCount > 0) hasWitness = true;
       for (let j = 0; j < itemCount; j++) {
         const itemLength = readCompactSize(bytes, state, "Transaction witness item length");
         readBytes(bytes, state, itemLength, "Transaction witness item");
       }
     }
+    // BIP144 requires the old serialization when every witness stack is empty.
+    if (!hasWitness) {
+      invalid("psbt-structure", "A transaction with only empty witness stacks has a superfluous witness record.");
+    }
   }
   const locktimeOffset = state.offset;
   readBytes(bytes, state, 4, "Transaction locktime");
-  if (state.offset !== bytes.length) throw new Error("Transaction has trailing bytes.");
+  if (state.offset !== bytes.length) {
+    // Preserve the specific diagnosis when an actual marker/flag serialization
+    // leaves its witness bytes behind under the required non-witness reading.
+    if (psbtUnsigned && bytes.length > 5 && bytes[4] === 0 && bytes[5] !== 0) {
+      throw new Error("PSBT_GLOBAL_UNSIGNED_TX must use non-witness serialization.");
+    }
+    throw new Error("Transaction has trailing bytes.");
+  }
   // A txid commits to the serialization without marker, flag, or witness.
   // The resulting digest is already in the byte order used by an outpoint;
   // only its display representation is reversed.
@@ -606,6 +621,44 @@ const analyzeInput = (psbt, index) => {
       info.key = pointFromCompressed(concatBytes(Uint8Array.of(2), prevout.slice(2, 34)));
       return info;
     }
+    const numsLeaves = [];
+    for (const entry of map) {
+      if (entry.type !== 0x15) continue;
+      const control = entry.keyData;
+      const pathBytes = control.length - 33;
+      if (!entry.value.length || pathBytes < 0 || pathBytes % 32 !== 0 || pathBytes / 32 > 128) {
+        throw new Error("PSBT_IN_TAP_LEAF_SCRIPT must contain a valid control block, script, and leaf version.");
+      }
+      const leafVersion = entry.value[entry.value.length - 1];
+      if ((control[0] & 0xfe) !== leafVersion) {
+        throw new Error("PSBT_IN_TAP_LEAF_SCRIPT leaf version does not match its control block.");
+      }
+      if (equalBytes(control.slice(1, 33), NUMS_H)) {
+        numsLeaves.push({ control, script: entry.value.slice(0, -1) });
+      }
+    }
+    const numsLeafCommitment = () => {
+      let failure = null;
+      for (const leaf of numsLeaves) {
+        try {
+          verifyNumsControlBlock(prevout, [leaf.script, leaf.control]);
+          return { commits: true, failure: null };
+        } catch (error) {
+          if (failure === null) failure = error;
+        }
+      }
+      return { commits: false, failure };
+    };
+    // Without the optional internal-key field, a committing leaf record proves
+    // the same NUMS exclusion as a finalized script-path witness.
+    if (internal === null && numsLeaves.length) {
+      const commitment = numsLeafCommitment();
+      if (!commitment.commits) throw commitment.failure;
+      if (keyPathSpend) {
+        invalid("nums-key-path-spend", "A taproot key-path spend cannot use the NUMS internal key H.", { input: index });
+      }
+      return info;
+    }
     if (keyPathSpend) {
       info.eligible = true;
       info.key = pointFromCompressed(concatBytes(Uint8Array.of(2), prevout.slice(2, 34)));
@@ -617,6 +670,10 @@ const analyzeInput = (psbt, index) => {
     if (internal !== null && equalBytes(internal, NUMS_H)) {
       const merkleRoot = readSingleton(map, 0x18, "PSBT_IN_TAP_MERKLE_ROOT");
       if (merkleRoot !== null && merkleRoot.length !== 32) throw new Error("PSBT_IN_TAP_MERKLE_ROOT must be 32 bytes.");
+      // Prefer a committing leaf when no separate root is supplied. The
+      // empty-root check below remains necessary for a key-path-only NUMS
+      // prevout, whose unrelated leaf records need not commit to it.
+      if (merkleRoot === null && numsLeaves.length && numsLeafCommitment().commits) return info;
       const tweak = bytesToBig(taggedHash("TapTweak", internal, merkleRoot === null ? new Uint8Array() : merkleRoot));
       if (tweak >= ORDER) throw new Error("The NUMS taproot tweak is out of range.");
       const internalPoint = pointFromCompressed(concatBytes(Uint8Array.of(2), internal));
