@@ -3394,5 +3394,6 @@
   "Nothing repeats between the two sets and no value is a trivial pattern. The device passed this tripwire; that is not proof of good randomness.": "Rien ne se répète entre les deux ensembles et aucune valeur n'est un motif trivial. L'appareil a passé ce déclencheur ; ce n'est pas une preuve de bonne aléatoire.",
   "No random value repeats, but the identifier does. Test again with two new throwaway wallets.": "Aucune valeur aléatoire ne se répète, mais l'identifiant le fait. Testez à nouveau avec deux nouveaux portefeuilles jetables.",
   "These sets repeat random values or hold trivial ones, which a working generator never does. Do not trust this device's SLIP-39 backups with funds until its maker has explained the result.": "Ces ensembles répètent des valeurs aléatoires ou en contiennent de triviales, ce qu'un générateur fonctionnel ne fait jamais. Ne faites pas confiance aux sauvegardes SLIP-39 de cet appareil pour des fonds tant que son fabricant n'a pas expliqué le résultat.",
-  "The passphrase changed. Combine the shares again.": "La passphrase a changé. Combinez à nouveau les parts."
+  "The passphrase changed. Combine the shares again.": "La passphrase a changé. Combinez à nouveau les parts.",
+  "Share {n}": "Partager {n}"
 }
