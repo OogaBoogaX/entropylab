@@ -2563,6 +2563,278 @@ test("BIP-375 only notes a valid ECDH share for an unused scan key", () => {
   assert.equal(report.outputs[0].matches, true);
 });
 
+test("BIP-375 rejects an invalid DLEQ proof for an unused scan key", () => {
+  for (const global of [false, true]) {
+    const fixture = makeTestSpPsbt();
+    // The fixture's only eligible secret is 1, so the unused scan point is
+    // also its ECDH share. With e = s = 0, BIP374's R1 is the point at
+    // infinity, making this proof invalid independently of the checker.
+    const unusedScanPoint = Point.BASE.multiply(4n);
+    const map = global ? fixture.psbt.globals : fixture.psbt.inputs[0];
+    map.push(
+      {
+        type: global ? 0x07 : 0x1d,
+        keyData: unusedScanPoint.toBytes(true),
+        value: unusedScanPoint.toBytes(true),
+      },
+      {
+        type: global ? 0x08 : 0x1e,
+        keyData: unusedScanPoint.toBytes(true),
+        value: new Uint8Array(64),
+      },
+    );
+
+    const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+    const context = `${global ? "global" : "per-input"}: ${JSON.stringify(report.problems)}`;
+    assert.equal(report.overall, "fail", context);
+    assert.ok(report.problems.some((problem) => problem.code === "invalid-dleq-proof"), context);
+    assert.ok(report.problems.some((problem) => problem.code === "unused-ecdh-share"), context);
+  }
+});
+
+test("BIP-375 verifies global DLEQ proofs before returning without SP outputs", () => {
+  const withoutSpOutputs = (proof) => {
+    const fixture = makeTestSpPsbt();
+    const map = fixture.psbt.inputs[0];
+    for (let i = map.length - 1; i >= 0; i--) {
+      if (map[i].type === 0x1d || map[i].type === 0x1e) map.splice(i, 1);
+    }
+    fixture.psbt.globals.push(
+      { type: 0x07, keyData: fixture.scanPoint.toBytes(true), value: fixture.scanPoint.toBytes(true) },
+      { type: 0x08, keyData: fixture.scanPoint.toBytes(true), value: proof },
+    );
+    setTestPsbtField(fixture.psbt.outputs[0], 0x09, null);
+    return serializeTestPsbt(fixture.psbt);
+  };
+
+  const invalidReport = checkSilentPaymentPsbt(withoutSpOutputs(new Uint8Array(64)));
+  assert.equal(invalidReport.overall, "fail", JSON.stringify(invalidReport.problems));
+  assert.ok(
+    invalidReport.problems.some((problem) => problem.code === "invalid-dleq-proof"),
+    JSON.stringify(invalidReport.problems),
+  );
+
+  const proof = testGenerateDleqProof(1n, Point.BASE.multiply(2n), new Uint8Array(32).fill(0x44));
+  const validReport = checkSilentPaymentPsbt(withoutSpOutputs(proof));
+  assert.notEqual(validReport.overall, "fail", JSON.stringify(validReport.problems));
+});
+
+test("readPsbtMaps rejects v2-only fields in a v0 PSBT", () => {
+  const unsignedTx = joinTestBytes(
+    Uint8Array.of(2, 0, 0, 0),
+    Uint8Array.of(1),
+    new Uint8Array(36),
+    Uint8Array.of(0),
+    Uint8Array.of(0xff, 0xff, 0xff, 0xff),
+    Uint8Array.of(1),
+    new Uint8Array(8),
+    Uint8Array.of(0),
+    new Uint8Array(4),
+  );
+  const makeV0 = (globalType = null, inputType = null, outputType = null) => {
+    const globals = [{ type: 0x00, keyData: new Uint8Array(), value: unsignedTx }];
+    const inputs = [[]];
+    const outputs = [[]];
+    if (globalType !== null) {
+      globals.push({ type: globalType, keyData: new Uint8Array(), value: new Uint8Array() });
+    }
+    if (inputType !== null) {
+      inputs[0].push({ type: inputType, keyData: new Uint8Array(), value: new Uint8Array() });
+    }
+    if (outputType !== null) {
+      outputs[0].push({ type: outputType, keyData: new Uint8Array(), value: new Uint8Array() });
+    }
+    return serializeTestPsbt({ globals, inputs, outputs });
+  };
+
+  assert.equal(readPsbtMaps(makeV0()).version, 0);
+  for (const type of [0x02, 0x03, 0x04, 0x05, 0x06]) {
+    assert.throws(() => readPsbtMaps(makeV0(type)), /v2-only/);
+  }
+  for (const type of [0x0e, 0x0f, 0x10, 0x11, 0x12]) {
+    assert.throws(() => readPsbtMaps(makeV0(null, type)), /v2-only/);
+  }
+  for (const type of [0x03, 0x04]) {
+    assert.throws(() => readPsbtMaps(makeV0(null, null, type)), /v2-only/);
+  }
+});
+
+test("BIP-375 allows leading legacy P2SH multisig pushes but not P2WSH items", () => {
+  const legacy = finalizedP2shMultisigPsbt("01");
+  const legacyPsbt = readPsbtMaps(legacy.bytes);
+  const legacyMap = legacyPsbt.inputs[legacy.input];
+  const oneOfTwo = joinTestBytes(
+    Uint8Array.of(0x51, 0x21),
+    hexToBytes("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"),
+    Uint8Array.of(0x21),
+    hexToBytes("03ad1d8e89212f0b92c74d23bb710c00662ad1470198ac48c43f7d6f93a2a26873"),
+    Uint8Array.of(0x52, 0xae),
+  );
+  const signature = hexToBytes("300602010102010101");
+  const prevout = joinTestBytes(Uint8Array.of(0xa9, 0x14), hash160(oneOfTwo), Uint8Array.of(0x87));
+  setTestTwoInputLegacyPrevout(legacyPsbt, legacy.input, prevout);
+  // OP_0(extra), OP_0(dummy), sig_ALL, redeem. The extra item is below the
+  // dummy and is permitted for legacy P2SH, whose CLEANSTACK rule is policy.
+  setTestPsbtField(legacyMap, 0x07, joinTestBytes(
+    Uint8Array.of(0),
+    Uint8Array.of(0),
+    Uint8Array.of(signature.length),
+    signature,
+    Uint8Array.of(oneOfTwo.length),
+    oneOfTwo,
+  ));
+  const accepted = checkSilentPaymentPsbt(serializeTestPsbt(legacyPsbt));
+  assert.equal(accepted.overall, "ok", JSON.stringify(accepted.problems));
+
+  const wsh = finalizedP2wshMultisigPsbt("01");
+  const wshPsbt = readPsbtMaps(wsh.bytes);
+  const wshMap = wshPsbt.inputs[wsh.input];
+  const finalWitness = wshMap.find((entry) => entry.type === 0x08);
+  assert.ok(finalWitness, "the multisig input must have a final witness");
+  const items = parseWitnessHex(bytesToHex(finalWitness.value));
+  setTestPsbtField(wshMap, 0x08, serializeTestWitness([new Uint8Array(), ...items]));
+  const rejected = checkSilentPaymentPsbt(serializeTestPsbt(wshPsbt));
+  assert.equal(rejected.overall, "fail", JSON.stringify(rejected.problems));
+  assert.ok(
+    rejected.problems.some((problem) => problem.code === "sighash-not-all" && problem.input === wsh.input),
+    JSON.stringify(rejected.problems),
+  );
+});
+
+test("BIP-375 enforces BIP371 taproot signature key-data lengths", () => {
+  for (const [type, keyData] of [
+    [0x13, new Uint8Array()],
+    [0x14, new Uint8Array(64)],
+  ]) {
+    const fixture = makeTestSpPsbt();
+    fixture.psbt.inputs[0].push({ type, keyData, value: new Uint8Array(64) });
+    const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+    assert.equal(report.overall, "ok", JSON.stringify(report.problems));
+  }
+
+  for (const [type, keyData] of [
+    [0x13, Uint8Array.of(0)],
+    [0x14, new Uint8Array(63)],
+    [0x14, new Uint8Array(65)],
+  ]) {
+    const fixture = makeTestSpPsbt();
+    fixture.psbt.inputs[0].push({ type, keyData, value: new Uint8Array(64) });
+    const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+    assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  }
+});
+
+test("BIP-375 checks SIGHASH_ALL in finalized P2SH-P2WPKH witnesses", () => {
+  const fixture = finalizedNestedWitnessPsbt();
+  const map = fixture.psbt.inputs[fixture.input];
+  const finalWitness = map.find((entry) => entry.type === 0x08);
+  assert.ok(finalWitness, "the nested input must have a final witness");
+  const items = parseWitnessHex(bytesToHex(finalWitness.value));
+  assert.equal(items.length, 2);
+  const signature = items[0].slice();
+  signature[signature.length - 1] = 0x02; // SIGHASH_NONE.
+  setTestPsbtField(map, 0x08, serializeTestWitness([signature, items[1]]));
+
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(
+    report.problems.some((problem) => problem.code === "sighash-not-all" && problem.input === fixture.input),
+    JSON.stringify(report.problems),
+  );
+});
+
+test("BIP-375 keeps k sequences independent for interleaved scan keys", () => {
+  const inputPoint = Point.BASE.multiply(1n);
+  const inputKey = inputPoint.toBytes(true);
+  const previousTxid = new Uint8Array(32).fill(0x11);
+  const previousIndex = testLittleEndian(0n, 4);
+  const prevout = joinTestBytes(Uint8Array.of(0x00, 0x14), hash160(inputKey));
+  const vin = {
+    txid: "11".repeat(32),
+    vout: 0,
+    scriptSig: "",
+    txinwitness: "",
+    prevout: bytesToHex(prevout),
+    private_key: bytesToHex(testBigIntToBytes(1n)),
+  };
+  const scanA = Point.BASE.multiply(2n);
+  const spendA = Point.BASE.multiply(3n);
+  const scanB = Point.BASE.multiply(4n);
+  const spendB = Point.BASE.multiply(5n);
+  const outputsFor = (scan, spend) => {
+    const address = encodeSilentPaymentAddress(scan, spend, "sp");
+    const result = createSilentPaymentOutputs([vin], [{ address, count: 2 }], { hrp: "sp" });
+    assert.equal(result.outputs.length, 2);
+    return result.outputs;
+  };
+  const outputsA = outputsFor(scanA, spendA);
+  const outputsB = outputsFor(scanB, spendB);
+  // Output indices are A0, B0, A1, B1. Each scan-key group starts at k=0,
+  // and the identical scan/spend subgroup uses ascending output indices.
+  const expectedScripts = [
+    `5120${outputsA[0]}`,
+    `5120${outputsB[0]}`,
+    `5120${outputsA[1]}`,
+    `5120${outputsB[1]}`,
+  ];
+  const input = [
+    {
+      type: 0x01,
+      keyData: new Uint8Array(),
+      value: joinTestBytes(testLittleEndian(100000n, 8), encodeTestCompactSize(prevout.length), prevout),
+    },
+    { type: 0x06, keyData: inputKey, value: new Uint8Array(4) },
+    { type: 0x0e, keyData: new Uint8Array(), value: previousTxid },
+    { type: 0x0f, keyData: new Uint8Array(), value: previousIndex },
+    { type: 0x10, keyData: new Uint8Array(), value: testLittleEndian(0xfffffffdn, 4) },
+  ];
+  for (const [index, scan] of [scanA, scanB].entries()) {
+    const keyData = scan.toBytes(true);
+    input.push(
+      { type: 0x1d, keyData, value: keyData },
+      {
+        type: 0x1e,
+        keyData,
+        value: testGenerateDleqProof(1n, scan, new Uint8Array(32).fill(0x60 + index)),
+      },
+    );
+  }
+  const outputKeys = [
+    [scanA, spendA],
+    [scanB, spendB],
+    [scanA, spendA],
+    [scanB, spendB],
+  ];
+  const psbt = {
+    globals: [
+      { type: 0xfb, keyData: new Uint8Array(), value: testLittleEndian(2n, 4) },
+      { type: 0x02, keyData: new Uint8Array(), value: testLittleEndian(2n, 4) },
+      { type: 0x04, keyData: new Uint8Array(), value: encodeTestCompactSize(1) },
+      { type: 0x05, keyData: new Uint8Array(), value: encodeTestCompactSize(4) },
+      { type: 0x06, keyData: new Uint8Array(), value: Uint8Array.of(0) },
+    ],
+    inputs: [input],
+    outputs: expectedScripts.map((script, index) => [
+      { type: 0x03, keyData: new Uint8Array(), value: testLittleEndian(90000n, 8) },
+      { type: 0x04, keyData: new Uint8Array(), value: hexToBytes(script) },
+      {
+        type: 0x09,
+        keyData: new Uint8Array(),
+        value: joinTestBytes(outputKeys[index][0].toBytes(true), outputKeys[index][1].toBytes(true)),
+      },
+    ]),
+  };
+
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+  assert.equal(report.overall, "ok", JSON.stringify(report.problems));
+  assert.equal(report.outputs.length, 4);
+  for (const [index, expectedScript] of expectedScripts.entries()) {
+    assert.equal(report.outputs[index].expectedScript, expectedScript);
+    assert.equal(report.outputs[index].actualScript, expectedScript);
+    assert.equal(report.outputs[index].matches, true);
+  }
+});
+
 test("BIP-375 checks a taproot key-signature record alongside the final witness", () => {
   const vector = vectorEntries(bip375Vectors.valid).find((entry) => (
     /one P2TR input signed with SIGHASH_DEFAULT/i.test(vectorDescription(entry, 0))

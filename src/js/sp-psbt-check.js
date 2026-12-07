@@ -317,6 +317,19 @@ const readPsbt = (bytes) => {
   for (let i = 0; i < outputCount; i++) outputs.push(readMap(bytes, state));
   if (state.offset !== bytes.length) throw new Error("PSBT has trailing bytes.");
 
+  if (version === 0) {
+    const rejectV2Only = (map, types, what) => {
+      if (map.some((entry) => types.includes(entry.type))) {
+        throw new Error(`A v0 PSBT must not contain v2-only ${what} fields.`);
+      }
+    };
+    rejectV2Only(globals, [0x02, 0x03, 0x04, 0x05, 0x06], "global");
+    for (const map of inputs) {
+      rejectV2Only(map, [0x0e, 0x0f, 0x10, 0x11, 0x12], "input");
+    }
+    for (const map of outputs) rejectV2Only(map, [0x03, 0x04], "output");
+  }
+
   if (version === 2) {
     for (const map of outputs) {
       const amount = readSingleton(map, 0x03, "PSBT_OUT_AMOUNT");
@@ -480,6 +493,15 @@ const verifyNumsControlBlock = (prevout, stack) => {
 
 const analyzeInput = (psbt, index) => {
   const map = psbt.inputs[index];
+  // BIP371 fixes the key-data shapes for both taproot signature fields.
+  for (const entry of map) {
+    if (entry.type === 0x13 && entry.keyData.length !== 0) {
+      throw new Error("PSBT_IN_TAP_KEY_SIG must have empty key data.");
+    }
+    if (entry.type === 0x14 && entry.keyData.length !== 64) {
+      throw new Error("PSBT_IN_TAP_SCRIPT_SIG key data must be exactly 64 bytes.");
+    }
+  }
   const finalWitnessValue = readSingleton(map, 0x08, "PSBT_IN_FINAL_SCRIPTWITNESS");
   const finalScriptSigValue = readSingleton(map, 0x07, "PSBT_IN_FINAL_SCRIPTSIG");
   if (finalWitnessValue !== null && finalWitnessValue.length === 0) {
@@ -662,6 +684,9 @@ const analyzeInput = (psbt, index) => {
     }
     return info;
   }
+  // The valid BIP375 vector "two mixed input types - only eligible inputs
+  // contribute ECDH shares (bare OP_2 excluded, not a segwit v2 witness
+  // program)" has only PSBT_IN_WITNESS_UTXO for its bare OP_2 input.
   return info;
 };
 
@@ -764,13 +789,16 @@ const checkSighash = (psbt, info, fail) => {
     }
     if (signature[64] !== 1) bad("A taproot signature does not use SIGHASH_ALL or SIGHASH_DEFAULT.");
   };
-  const checkMultisigItems = (items, m, n) => {
+  const checkMultisigItems = (items, m, n, allowLeading = false) => {
+    // Legacy CLEANSTACK is policy, so leading items below the dummy are
+    // ignored there. SegWit keeps the exact stack count (consensus CLEANSTACK).
+    const stack = allowLeading ? items.slice(-(m + 1)) : items;
     // BIP147 NULLDUMMY makes a non-empty dummy invalid, so this is a failure,
     // not a signature position whose sighash cannot be verified.
-    if (!items.length || items[0].length !== 0) {
+    if (!stack.length || stack[0].length !== 0) {
       bad("A finalized multisig spend is missing its leading empty item.");
     }
-    const signatures = items.length ? items.slice(1) : [];
+    const signatures = stack.length ? stack.slice(1) : [];
     if (signatures.length !== m) {
       bad("A finalized multisig spend has the wrong number of signatures for its script.");
     }
@@ -935,7 +963,7 @@ const checkSighash = (psbt, info, fail) => {
       } else {
         const items = pushes.slice(0, -1);
         const multisig = bareMultisigParams(redeem);
-        if (multisig) checkMultisigItems(items, multisig.m, multisig.n);
+        if (multisig) checkMultisigItems(items, multisig.m, multisig.n, true);
         else unverified = true;
       }
     }
@@ -1133,7 +1161,6 @@ const checkPsbt = (bytes) => {
   };
   noteUnused(globalSp);
   inputSp.forEach((sp, input) => noteUnused(sp, { input }));
-  if (!groups.size) return finish();
 
   const infos = psbt.inputs.map((_, index) => analyzeInput(psbt, index));
   for (const info of infos) {
@@ -1197,7 +1224,7 @@ const checkPsbt = (bytes) => {
   const verifiedInputShares = inputSp.map(() => new Set());
   for (const [scanHex, share] of globalSp.shares) {
     const proof = globalSp.proofs.get(scanHex);
-    if (!proof || !groups.has(scanHex)) continue;
+    if (!proof) continue;
     const sum = requireKeySum();
     if (!sum) continue;
     if (!verifyDleqProof({ A: sum.A.toBytes(true), B: share.scan, C: share.value, proof })) {
@@ -1210,7 +1237,6 @@ const checkPsbt = (bytes) => {
   for (const info of infos) {
     const sp = inputSp[info.index];
     for (const [scanHex, share] of sp.shares) {
-      if (!groups.has(scanHex)) continue;
       // BIP375 derives from shares of eligible inputs only. Ignore shares on
       // other inputs instead of rejecting the PSBT; completePerInput below
       // still prevents those shares from satisfying ECDH coverage.
@@ -1228,6 +1254,9 @@ const checkPsbt = (bytes) => {
       }
     }
   }
+
+  // A share without an SP output still has its proof verified above.
+  if (!groups.size) return finish();
 
   for (const [scanHex, group] of groups) {
     if (group.outputs.length > BIP352_K_MAX) {
