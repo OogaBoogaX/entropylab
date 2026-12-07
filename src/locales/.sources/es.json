@@ -3393,5 +3393,6 @@
   "Random values compared: {a} from the first set ({aBytes} bytes) and {b} from the second ({bBytes} bytes). They are the random part R of each digest share, and the shares drawn at random where 3 or more are needed.": "1e433fdc6559f769b363e3b76d8369b9f3cbbe59c2a553c5ed6ffcb3a4dc29f9",
   "Nothing repeats between the two sets and no value is a trivial pattern. The device passed this tripwire; that is not proof of good randomness.": "5479f2949acad2ffacbe19dd6f638c5f9bdcfc9fc1b9ede8f41c98c0733a9f87",
   "No random value repeats, but the identifier does. Test again with two new throwaway wallets.": "b1b32caad6254bba211e991ee0ccc13f4691e86a194e8cba35e9547b7196bfcf",
-  "These sets repeat random values or hold trivial ones, which a working generator never does. Do not trust this device's SLIP-39 backups with funds until its maker has explained the result.": "8139f65ba2801be72c48bae82e17d51469f2409fa50b42a89faf4b5e4f49f1db"
+  "These sets repeat random values or hold trivial ones, which a working generator never does. Do not trust this device's SLIP-39 backups with funds until its maker has explained the result.": "8139f65ba2801be72c48bae82e17d51469f2409fa50b42a89faf4b5e4f49f1db",
+  "Share {n}": "667d37963d55cb1d9aab49fabb9cdb6f5e5aa5e768a45a2df5e68a5934a95c73"
 }
