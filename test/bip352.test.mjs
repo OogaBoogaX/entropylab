@@ -694,7 +694,7 @@ for (const [index, vector] of vectorEntries(bip375Vectors.valid).entries()) {
     const report = checkSilentPaymentPsbt(vectorPsbt(vector));
     assert.equal(report.applies, true, description);
     assert.equal(report.overall, expectedOverall, `${description}: ${reason}; ${JSON.stringify(report.problems)}`);
-    const failures = report.problems.filter((problem) => !["outputs-not-computed", "sighash-unverified", "prevout-unproven"].includes(problem.code));
+    const failures = report.problems.filter((problem) => !["outputs-not-computed", "sighash-unverified", "prevout-unproven", "share-on-ineligible-input"].includes(problem.code));
     assert.deepEqual(failures, [], `${description}: ${reason}`);
   });
 }
@@ -2196,6 +2196,93 @@ const makeTestSpPsbt = (secondKey = null) => {
   };
   return { psbt, scanPoint, spendPoint, inputHashScalar, spScript };
 };
+
+const addTestIneligibleShare = (fixture, proof) => {
+  const scanKey = fixture.scanPoint.toBytes(true);
+  // The share is 1·B_scan. Whether its proof can be checked depends on the
+  // second input, which these fixtures make ineligible under BIP352.
+  fixture.psbt.inputs[1].push(
+    { type: 0x1d, keyData: scanKey, value: scanKey },
+    { type: 0x1e, keyData: scanKey, value: proof },
+  );
+};
+
+test("readPsbtMaps requires a v2 output script unless BIP375 SP info is present", () => {
+  const plain = makeTestSpPsbt();
+  setTestPsbtField(plain.psbt.outputs[0], 0x04, null);
+  setTestPsbtField(plain.psbt.outputs[0], 0x09, null);
+  assert.throws(
+    () => readPsbtMaps(serializeTestPsbt(plain.psbt)),
+    /PSBT_OUT_SCRIPT or PSBT_OUT_SP_V0_INFO/,
+  );
+
+  const silent = makeTestSpPsbt();
+  setTestPsbtField(silent.psbt.outputs[0], 0x04, null);
+  const maps = readPsbtMaps(serializeTestPsbt(silent.psbt));
+  assert.equal(maps.version, 2);
+  assert.equal(maps.outputs.length, 1);
+  assert.ok(maps.outputs[0].some((entry) => entry.type === 0x09 && entry.value.length === 66));
+});
+
+test("BIP-375 notes a valid proof on an ineligible hybrid-key input without summing its share", () => {
+  const hybrid = Point.BASE.toBytes(false);
+  hybrid[0] = 6; // G has even y, so this is its valid SEC1 hybrid encoding.
+  const fixture = makeTestSpPsbt(hybrid);
+  const proof = testGenerateDleqProof(1n, fixture.scanPoint, new Uint8Array(32).fill(0x45));
+  addTestIneligibleShare(fixture, proof);
+
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+  assert.equal(report.overall, "ok", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => (
+    problem.code === "share-on-ineligible-input" && problem.input === 1
+  )), JSON.stringify(report.problems));
+  assert.equal(report.outputs[0].expectedScript, bytesToHex(fixture.spScript));
+  assert.equal(report.outputs[0].matches, true);
+});
+
+test("BIP-375 rejects an invalid proof on an ineligible uncompressed-key input", () => {
+  const fixture = makeTestSpPsbt(Point.BASE.toBytes(false));
+  // With e = s = 0, BIP374's R1 is the point at infinity, so this proof is
+  // invalid by specification. It must not be ignored with the ineligible share.
+  addTestIneligibleShare(fixture, new Uint8Array(64));
+
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => (
+    problem.code === "invalid-dleq-proof" && problem.input === 1
+  )), JSON.stringify(report.problems));
+  assert.equal(report.outputs[0].expectedScript, bytesToHex(fixture.spScript));
+  assert.equal(report.outputs[0].matches, true);
+});
+
+test("BIP-375 notes a share on a keyless ineligible input without changing the verdict", () => {
+  const fixture = makeTestSpPsbt();
+  setTestPsbtField(fixture.psbt.globals, 0x04, encodeTestCompactSize(2));
+  fixture.psbt.inputs.push([
+    {
+      type: 0x01,
+      keyData: new Uint8Array(),
+      value: joinTestBytes(
+        testLittleEndian(50000n, 8),
+        encodeTestCompactSize(1),
+        Uint8Array.of(0x52), // Bare OP_2: ineligible and no input public key.
+      ),
+    },
+    { type: 0x0e, keyData: new Uint8Array(), value: new Uint8Array(32).fill(0x22) },
+    { type: 0x0f, keyData: new Uint8Array(), value: testLittleEndian(0n, 4) },
+    { type: 0x10, keyData: new Uint8Array(), value: testLittleEndian(0xfffffffdn, 4) },
+  ]);
+  const proof = testGenerateDleqProof(1n, fixture.scanPoint, new Uint8Array(32).fill(0x46));
+  addTestIneligibleShare(fixture, proof);
+
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+  assert.equal(report.overall, "ok", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => (
+    problem.code === "share-on-ineligible-input" && problem.input === 1
+  )), JSON.stringify(report.problems));
+  assert.equal(report.outputs[0].expectedScript, bytesToHex(fixture.spScript));
+  assert.equal(report.outputs[0].matches, true);
+});
 
 test("BIP-375 reports witness-only prevouts as unproven without failing", () => {
   const witnessReport = checkSilentPaymentPsbt(serializeTestPsbt(makeTestSpPsbt().psbt));

@@ -84,7 +84,7 @@ const assertValidUncompressedKey = (key) => {
   // Point.fromBytes validates the shared body under the uncompressed prefix.
   const uncompressed = Uint8Array.from(key);
   uncompressed[0] = 4;
-  Point.fromBytes(uncompressed);
+  return Point.fromBytes(uncompressed);
 };
 
 const negatePoint = (point) => {
@@ -340,6 +340,11 @@ const readPsbt = (bytes) => {
     for (const map of outputs) {
       const amount = readSingleton(map, 0x03, "PSBT_OUT_AMOUNT");
       if (amount === null || amount.length !== 8) throw new Error("PSBT_OUT_AMOUNT must be 8 bytes.");
+      const script = readSingleton(map, 0x04, "PSBT_OUT_SCRIPT");
+      const spInfo = readSingleton(map, 0x09, "PSBT_OUT_SP_V0_INFO");
+      if (script === null && spInfo === null) {
+        throw new Error("A v2 output must contain PSBT_OUT_SCRIPT or PSBT_OUT_SP_V0_INFO.");
+      }
     }
     outpoints = inputs.map((map) => {
       const txid = readSingleton(map, 0x0e, "PSBT_IN_PREVIOUS_TXID");
@@ -546,7 +551,7 @@ const analyzeInput = (psbt, index) => {
         return;
       }
       if (finalKey.length === 65) {
-        assertValidUncompressedKey(finalKey);
+        info.key = assertValidUncompressedKey(finalKey);
         info.eligible = false;
         return;
       }
@@ -562,7 +567,7 @@ const analyzeInput = (psbt, index) => {
         return;
       }
       if (candidate.length === 65) {
-        assertValidUncompressedKey(candidate);
+        info.key = assertValidUncompressedKey(candidate);
         uncompressedMatch = true;
       }
     }
@@ -651,7 +656,7 @@ const analyzeInput = (psbt, index) => {
       for (let i = finalScriptSig.length; i >= 65; i--) {
         const candidate = finalScriptSig.slice(i - 65, i);
         if (!equalBytes(hash160(candidate), keyHash)) continue;
-        assertValidUncompressedKey(candidate);
+        info.key = assertValidUncompressedKey(candidate);
         return info;
       }
       throw new Error("A finalized P2PKH scriptSig does not reveal its prevout key.");
@@ -1243,12 +1248,31 @@ const checkPsbt = (bytes) => {
   for (const info of infos) {
     const sp = inputSp[info.index];
     for (const [scanHex, share] of sp.shares) {
-      // BIP375 derives from shares of eligible inputs only. Ignore shares on
-      // other inputs instead of rejecting the PSBT; completePerInput below
-      // still prevents those shares from satisfying ECDH coverage.
-      if (info.eligible !== true) continue;
       const proof = sp.proofs.get(scanHex);
       if (!proof) continue;
+      // BIP375 derives from shares of eligible inputs only. A paired proof
+      // on an ineligible input is still checked when its single input public
+      // key is known; without that key, the unverifiable proof is only noted
+      // and does not change the verdict. The ineligible share is never summed.
+      if (info.eligible !== true) {
+        if (info.eligible !== false) continue;
+        if (info.key) {
+          if (!verifyDleqProof({
+            A: info.key.toBytes(true), B: share.scan, C: share.value, proof,
+          })) {
+            fail("invalid-dleq-proof", "A per-input DLEQ proof is invalid for its ECDH share.", { input: info.index });
+            continue;
+          }
+        }
+        problems.push({
+          code: "share-on-ineligible-input",
+          message: info.key
+            ? "An ineligible input's ECDH share has a valid DLEQ proof and is excluded from derivation."
+            : "An ineligible input's ECDH share cannot be verified without a single input public key and is excluded from derivation.",
+          input: info.index,
+        });
+        continue;
+      }
       if (!info.key) {
         fail("input-key-unavailable", "The input public key needed to verify its DLEQ proof is unavailable.", { input: info.index });
         continue;
