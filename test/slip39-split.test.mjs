@@ -274,11 +274,20 @@ test("Replace: the same rolls with another threshold or count, or on the new set
   }
 });
 
-test("Replace refuses a set with no randomness made again as one share: it would be the same share", () => {
+test("Replace refuses a set with no randomness made again as one share: it would hold the same encrypted secret", () => {
   const { rolls } = fixture.resplit[0];
   for (const extendable of [true, false]) {
     const ms = new Uint8Array(16).fill(0x5a);
     const one = splitSlip39(ms, { groups: [[1, 1]], extendable, randomBytes: (n) => new Uint8Array(n).fill(3) });
+    // Why: a lone share is the encrypted secret itself. The extendable
+    // format's identifier does not salt the encryption, so a new one only puts
+    // new words around the same value, and the card it replaced would open the
+    // wallet just the same. The original format's identifier salts it, so
+    // Replace keeps that identifier there, and the share would not change.
+    const other = splitSlip39(ms, { groups: [[1, 1]], extendable, randomBytes: (n) => new Uint8Array(n).fill(4) });
+    const [a, b] = [one, other].map((set) => parseSlip39Share(set.groups[0][0]).share);
+    assert.notEqual(a.identifier, b.identifier);
+    assert.equal(hex(a.value) === hex(b.value), extendable, `extendable ${extendable}`);
     const result = slip39ResplitFromDice(parse(one.groups[0]), rolls, { threshold: 1, count: 1 });
     assert.equal(result.reason, "no-change", `extendable ${extendable}`);
     assert.equal(result.shares, undefined);

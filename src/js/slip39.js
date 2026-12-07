@@ -656,9 +656,12 @@ function setDigest({ identifier, extendable, iterationExponent, ems, values }) {
 // format keeps its identifier, which salts the encryption. The new shares
 // are read back before return and must carry the same encrypted secret.
 // Refusals: recoverSlip39's, checkGroups', readDice's, "no-change" (a set
-// with no random value made again as one share, which would be the same
-// share) and "same-identifier" (an extendable set's new identifier came out
-// as the old one: another roll gives another).
+// with no random value made again as one share: that share is the whole
+// encrypted secret, so the new one would hold the same encrypted secret, word
+// for word in the original format and under a new identifier in the
+// extendable one, and the card it replaced would stay just as sensitive) and
+// "same-identifier" (an extendable set's new identifier came out as the old
+// one: another roll gives another).
 const RESPLIT_INFO = Uint8Array.from(asciiCodes("EntropyLab SLIP-39 re-split"));
 export function slip39ResplitFromDice(shares, text, { threshold, count } = {}) {
   const recovered = recover(shares, { withRandom: true });

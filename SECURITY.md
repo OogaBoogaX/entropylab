@@ -807,10 +807,13 @@ are hidden like typed shares, and neither dice box lets them be copied, cut
 or dragged out, as the dice pad refuses. Check my written shares opens the
 backup check with no share, no passphrase and no rolls, so the written copies
 are checked from paper alone; the rolls are cleared too, so a failed check
-cannot show the made shares again without typing the rolls again. It keeps
-the made wallet's master fingerprint and a SHA-256 digest of each made share
-(every field it carries), in memory only, wiped on Clear, a mode change and
-End session. The check passes only when every share typed back is one of the
+cannot show the made shares again without typing the rolls again. So it asks
+first, in the app's own dialog: Cancel, which has the focus, Escape and a
+click outside keep everything, and hiding the panel, Clear and End session
+close the question unanswered. It keeps the made wallet's master fingerprint
+and a SHA-256 digest of each made share (every field it carries), in memory
+only, wiped on Clear, a mode change and End session; each made share read to
+take its digest is wiped even if taking the digest fails. The check passes only when every share typed back is one of the
 shares just made and they restore that wallet: an older backup of the same
 wallet, such as the shares a replacement replaces, restores it too and is
 reported as not the shares just made, with those shares marked; the shares
@@ -830,8 +833,10 @@ settings give an unrelated set and replacing the new set again with the same
 rolls gives another. An extendable backup gets a new identifier, so an old
 share cannot be mixed in, and a draw of the old identifier is refused; the
 original format keeps its identifier, which salts the encryption. A set with
-nothing random in it, made again as one share, would be the same share, and
-is refused. A backup combined from all its shares is re-split from the
+nothing random in it, made again as one share, is refused: one share is the
+whole encrypted secret, so the new share would hold the same encrypted secret
+(under a new identifier in the extendable format, word for word in the
+original format), and the card it replaced would stay just as sensitive. A backup combined from all its shares is re-split from the
 shares its check combined. The new
 shares are read back and must carry the same encrypted secret before they are
 shown; they match the reference implementation's `split_ems` word for word

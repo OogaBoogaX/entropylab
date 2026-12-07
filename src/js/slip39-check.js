@@ -26,6 +26,7 @@ import { addressFor } from "./addresses.js";
 import { PassphraseVault, bindVaultField } from "./passphrase-vault.js";
 import { publicFieldHtml, publicValueHtml } from "./public-data.js";
 import { checkAllSlip39Shares } from "./slip39.js";
+import { createModal } from "./modal.js";
 
 const ADDRESS_COUNT = 3;
 const NETWORKS = ["mainnet", "testnet", "signet", "regtest"];
@@ -115,9 +116,24 @@ const MAKE_FAILURE = {
   "threshold-one": "With one share needed, make just one: copies of a share are all the same share.",
   count: "Make between 1 and 16 shares.",
   passphrase: "SLIP-39 passphrases use printable ASCII only: letters, digits, punctuation and spaces.",
-  "no-change": "This backup is a single share with nothing random in it: made again as one share, it would be the same share. Choose more shares, or keep the one you have.",
+  "no-change": "This backup is one share, and one share holds the whole encrypted secret. Made again as one share, it would hold the same encrypted secret, so the card you have would stay just as sensitive. Choose more shares, or keep the one you have.",
   "same-identifier": "The new identifier came out the same as the old one, so old and new shares could be mixed up. Add one more roll and make them again.",
 };
+// The step before Check my written shares, in the app's own dialog
+// (modal.js). Checking starts from paper: it hides the shares just made and
+// clears the rolls and passphrases, so a click before every card is written
+// would lose the only copy. A static skeleton: its text is set through the
+// panel's labels, so a language switch reaches it while it is open.
+const MADE_CONFIRM_CARD = `
+  <div class="modal-card is-warning slip39-made-confirm-card" id="slip39-check-made-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="slip39-check-made-confirm-title" aria-describedby="slip39-check-made-confirm-message">
+    <svg class="modal-warning-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2.5 20h19L12 3z"/><path d="M12 10v4M12 17.5h.01"/></svg>
+    <p class="modal-warning-title" id="slip39-check-made-confirm-title"></p>
+    <p class="slip39-made-confirm-message" id="slip39-check-made-confirm-message"></p>
+    <div class="row tool-actions slip39-made-confirm-actions">
+      <button class="btn primary" id="slip39-check-made-confirm-proceed" type="button"></button>
+      <button class="btn secondary" id="slip39-check-made-confirm-cancel" type="button"></button>
+    </div>
+  </div>`;
 const PATTERN_TEXT = {
   zero: "{value} in {set} is all zero bytes.",
   "repeated-byte": "{value} in {set} is one byte repeated.",
@@ -346,6 +362,9 @@ export function mountSlip39Check(host, {
     return diff === 0;
   };
   let madeShown = false;
+  // The question before Check my written shares (askConfirm): its dialog
+  // and the made set it was opened over.
+  let confirmModal = null, confirmFor = null, confirmProceed = null, confirmCancel = null;
   let size = 16;
   let concealed = false;
   const held = {}; // the fields' text while concealed, per set
@@ -518,6 +537,7 @@ export function mountSlip39Check(host, {
   };
 
   const resetResult = () => {
+    closeConfirm();
     result.removeAttribute("data-slip39-expected");
     restored = null;
     made = null;
@@ -826,6 +846,8 @@ export function mountSlip39Check(host, {
   const holdsShares = () => diceInput.value !== "" || resplitDice.value !== "" || Object.values(lists).some((list) => list.entries.some((entry) => entry.field.value !== ""));
   const conceal = () => {
     if (destroyed) return;
+    // The panel goes out of sight, so the question closes unanswered.
+    closeConfirm({ restoreFocus: false });
     // Made shares go back to bullets on every trigger, typed or not.
     if (madeShown) {
       madeShown = false;
@@ -861,6 +883,7 @@ export function mountSlip39Check(host, {
   };
 
   const clear = () => {
+    closeConfirm({ restoreFocus: false });
     concealed = false;
     dropExpected();
     for (const set of Object.keys(held)) delete held[set];
@@ -912,21 +935,35 @@ export function mountSlip39Check(host, {
   // The written copies are checked from paper: the backup check opens with
   // no share, no passphrase and no rolls, and passes only for the shares just
   // made. Clearing the rolls means a failed check cannot show these shares
-  // again without typing the rolls again.
-  madeCheck.onclick = () => {
-    if (destroyed || concealed || !made || !restored) return;
+  // again without typing the rolls again, so the button asks first. Cancel
+  // (the default focus), Escape and a click on the dimmed page keep
+  // everything; hiding the panel, Clear, End session and destroy close the
+  // question unanswered. The dialog is built on first use and answers only
+  // for the shares it was opened over.
+  function closeConfirm(options) {
+    confirmFor = null;
+    confirmModal?.hide(options);
+  }
+  const checkFromPaper = () => {
+    const asked = confirmFor;
+    if (destroyed || concealed || !made || !restored || made !== asked) return closeConfirm();
     const fingerprint = restored.fingerprint, digests = [];
     try {
       for (const text of made.shares) {
         const parsed = parseSlip39Share(text);
         if (!parsed.ok) throw new Error("A share just made could not be read.");
-        digests.push(shareDigest(parsed.share));
-        wipeSlip39(parsed.share);
+        // The parsed share holds its value: wiped even if the digest throws.
+        try {
+          digests.push(shareDigest(parsed.share));
+        } finally {
+          wipeSlip39(parsed.share);
+        }
       }
     } catch {
       for (const digest of digests) digest.fill(0);
-      return;
+      return closeConfirm();
     }
+    closeConfirm({ restoreFocus: false });
     resetList("backup");
     setMode("backup");
     passField.clear();
@@ -937,6 +974,34 @@ export function mountSlip39Check(host, {
     countResplit();
     expected = { fingerprint, digests };
     layout();
+    // The next step is typing the first card.
+    lists.backup.entries[0]?.field.focus();
+  };
+  const askConfirm = () => {
+    if (!confirmModal) {
+      confirmModal = createModal({
+        id: "slip39-check-made-confirm",
+        className: "slip39-made-confirm-overlay",
+        card: MADE_CONFIRM_CARD,
+        focusables: () => [confirmProceed, confirmCancel],
+        onDismiss: () => closeConfirm(),
+      });
+      const part = (name) => confirmModal.overlay.querySelector(`#slip39-check-made-confirm-${name}`);
+      relabel(part("title"), "text", T("Have you written every share?"));
+      relabel(part("message"), "text", T("Checking hides the shares just made and clears the rolls and passphrases. If a card is missing or wrong, these shares can only be made again from the same rolls."));
+      confirmProceed = part("proceed");
+      confirmCancel = part("cancel");
+      relabel(confirmProceed, "text", T("Check my written shares"));
+      relabel(confirmCancel, "text", T("Cancel"));
+      confirmProceed.onclick = checkFromPaper;
+      confirmCancel.onclick = () => closeConfirm();
+    }
+    confirmFor = made;
+    confirmModal.show(confirmCancel, madeCheck);
+  };
+  madeCheck.onclick = () => {
+    if (destroyed || concealed || !made || !restored) return;
+    askConfirm();
   };
   unconcealButton.onclick = unconceal;
   clearButton.onclick = clear;
@@ -971,6 +1036,8 @@ export function mountSlip39Check(host, {
     destroy() {
       clear();
       destroyed = true;
+      confirmModal?.overlay.remove();
+      confirmModal = null;
       try { doc.removeEventListener("hodl:network-default", onNetwork); } catch {}
       live.clear();
       host.replaceChildren();

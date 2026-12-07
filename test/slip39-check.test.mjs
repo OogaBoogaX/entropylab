@@ -23,10 +23,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HDKey as ScureHDKey } from "@scure/bip32";
 import { TEST_NETWORK, p2wpkh } from "@scure/btc-signer";
-import { MiniDocument } from "./mini-dom.mjs";
+import { MiniDocument, MiniElement } from "./mini-dom.mjs";
 import { VAULT_MASK } from "../src/js/passphrase-vault.js";
 import { mountSlip39Check } from "../src/js/slip39-check.js";
-import { slip39SharesFromDice } from "../src/js/slip39.js";
+import { slip39SharesFromDice, splitSlip39 } from "../src/js/slip39.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const vectors = JSON.parse(readFileSync(join(root, "test/fixtures/slip39/vectors.json"), "utf8"));
@@ -580,6 +580,17 @@ const makeShares = (ui, entry) => {
   ui.$("slip39-check-make-run").click();
 };
 const madeShares = (ui) => ui.$("slip39-check-made-list").querySelectorAll("[data-slip39-made-share]");
+// Check my written shares asks first, in the app's own dialog (modal.js),
+// which builds its overlay on the page's document; confirming checks.
+const confirmOf = (ui, name) => ui.$(`slip39-check-made-confirm${name ? `-${name}` : ""}`);
+const askCheck = (ui) => {
+  globalThis.document = ui.doc;
+  ui.$("slip39-check-made-check").click();
+};
+const checkWritten = (ui) => {
+  askCheck(ui);
+  confirmOf(ui, "proceed").click();
+};
 const showsShareWords = (ui, mnemonics) => mnemonics.some((mnemonic) => ui.host.innerHTML.includes(mnemonic.split(" ").slice(0, 3).join(" ")));
 
 test("make shares from dice: the reference's shares, hidden until shown, and the wallet they restore", () => {
@@ -675,7 +686,7 @@ test("Check my written shares opens the backup check with empty fields and drops
   const entry = diceSet("dice 2-of-3, 128-bit");
   const ui = mount();
   makeShares(ui, entry);
-  ui.$("slip39-check-made-check").click();
+  checkWritten(ui);
   assert.equal(ui.$("slip39-check-backup-panel").hidden, false);
   assert.equal(ui.$("slip39-check-make-panel").hidden, true);
   assert.ok(ui.fields("backup").every((field) => field.value === ""));
@@ -788,7 +799,7 @@ test("after a re-split, the new shares typed back restore the same wallet with t
   const ui = mount();
   const base = combineOld(ui, entry);
   resplit(ui, entry);
-  ui.$("slip39-check-made-check").click();
+  checkWritten(ui);
   assert.ok(ui.fields("backup").every((field) => field.value === ""));
   ui.fill("backup", entry.mnemonics);
   ui.typePassphrase(base.passphrase);
@@ -853,7 +864,7 @@ test("Check my written shares compares the shares typed back with the wallet jus
   const ui = mount();
   makeShares(ui, entry);
   const made = ui.fingerprint();
-  ui.$("slip39-check-made-check").click();
+  checkWritten(ui);
   const expectation = () => ui.$("slip39-check-result").getAttribute("data-slip39-expected");
   assert.equal(expectation(), null);
   // The written shares with their passphrase: the wallet just made.
@@ -878,7 +889,7 @@ test("Check my written shares compares the shares typed back with the wallet jus
   assert.equal(expectation(), null);
   const other = mount();
   makeShares(other, entry);
-  other.$("slip39-check-made-check").click();
+  checkWritten(other);
   other.choose("randomness");
   other.choose("backup");
   other.fill("backup", vector(4).mnemonics);
@@ -972,7 +983,7 @@ test("after Replace, the old shares restore the same wallet but are not the shar
   const base = combineOld(ui, entry);
   const fingerprint = ui.fingerprint();
   resplit(ui, entry);
-  ui.$("slip39-check-made-check").click();
+  checkWritten(ui);
   // The old cards: the same wallet, and every one of them marked.
   checkTyped(ui, entry.old, base.passphrase);
   assert.equal(ui.state(), "restored");
@@ -997,7 +1008,7 @@ test("after Make, an older backup of the same wallet is not the shares just made
   const ui = mount();
   makeShares(ui, entry);
   const fingerprint = ui.fingerprint();
-  ui.$("slip39-check-made-check").click();
+  checkWritten(ui);
   checkTyped(ui, older.shares.slice(0, 3));
   assert.equal(ui.fingerprint(), fingerprint);
   assert.equal(expectationOf(ui), "not-made");
@@ -1013,7 +1024,7 @@ test("Replace is not offered while the shares just made are being checked", () =
   const ui = mount();
   const base = combineOld(ui, entry);
   resplit(ui, entry);
-  ui.$("slip39-check-made-check").click();
+  checkWritten(ui);
   for (const [mnemonics, passphrase] of [[entry.mnemonics, base.passphrase], [entry.mnemonics, ""], [entry.old, base.passphrase]]) {
     checkTyped(ui, mnemonics, passphrase);
     assert.equal(ui.state(), "restored");
@@ -1036,7 +1047,7 @@ test("Check my written shares starts from paper: no passphrase and no rolls are 
   const ui = mount();
   const base = combineOld(ui, entry);
   resplit(ui, entry);
-  ui.$("slip39-check-made-check").click();
+  checkWritten(ui);
   assert.equal(ui.$("slip39-check-pass").value, "");
   assert.equal(ui.$("slip39-check-resplit-dice").value, "");
   assert.equal(ui.$("slip39-check-resplit-count").getAttribute("data-slip39-rolls"), "0");
@@ -1050,7 +1061,7 @@ test("Check my written shares starts from paper: no passphrase and no rolls are 
   const made = diceSet("dice 3-of-5, 256-bit, passphrase");
   const other = mount();
   makeShares(other, made);
-  other.$("slip39-check-made-check").click();
+  checkWritten(other);
   assert.equal(other.$("slip39-check-make-dice").value, "");
   assert.equal(other.$("slip39-check-make-count").getAttribute("data-slip39-rolls"), "0");
   assert.equal(other.$("slip39-check-make-pass").value, "");
@@ -1090,17 +1101,180 @@ test("what the check keeps of the shares just made is wiped by Clear, a mode swi
   // The made shares are read to take their digests, then wiped.
   const reader = mount({ shareDigest });
   makeShares(reader, entry);
-  reader.$("slip39-check-made-check").click();
+  checkWritten(reader);
   assert.equal(values.length, entry.mnemonics[0].length);
   assert.ok(zero(values), "a made share's value was left in memory");
   for (const end of [(ui) => ui.panel.clear(), (ui) => ui.choose("randomness"), (ui) => ui.panel.destroy()]) {
     taken.length = 0;
     const ui = mount({ shareDigest });
     makeShares(ui, entry);
-    ui.$("slip39-check-made-check").click();
+    checkWritten(ui);
     checkTyped(ui, entry.mnemonics[0].slice(0, 2));
     assert.equal(expectationOf(ui), "match");
     end(ui);
     assert.ok(wiped(), "a digest was left in memory");
+  }
+});
+
+// ── Third review round: ask before checking, wipe on a thrown digest ──────
+// Focus lands on the document, as a browser's activeElement.
+const trackFocus = () => {
+  const saved = MiniElement.prototype.focus;
+  MiniElement.prototype.focus = function () { this.ownerDocument.activeElement = this; };
+  return () => { MiniElement.prototype.focus = saved; };
+};
+// What a check from paper clears: all of it still there.
+const keepsMade = (ui, entry, shares, why) => {
+  assert.equal(ui.state(), "made", why);
+  assert.equal(ui.$("slip39-check-make-panel").hidden, false, why);
+  assert.equal(madeShares(ui).length, shares, why);
+  assert.equal(ui.$("slip39-check-make-dice").value, entry.rolls, why);
+  if (entry.passphrase) assert.notEqual(ui.$("slip39-check-make-pass").value, "", why);
+  assert.equal(expectationOf(ui), null, why);
+};
+
+test("Check my written shares asks first; Cancel, Escape and a click outside keep the shares, rolls and passphrase", () => {
+  const entry = diceSet("dice 3-of-5, 256-bit, passphrase");
+  const restore = trackFocus();
+  try {
+    for (const dismiss of ["cancel", "Escape", "outside"]) {
+      const ui = mount();
+      makeShares(ui, entry);
+      const check = ui.$("slip39-check-made-check");
+      check.focus();
+      askCheck(ui);
+      const overlay = confirmOf(ui);
+      assert.ok(overlay, "no dialog");
+      assert.equal(overlay.hidden, false);
+      assert.equal(confirmOf(ui, "dialog").getAttribute("role"), "dialog");
+      assert.equal(confirmOf(ui, "dialog").getAttribute("aria-modal"), "true");
+      assert.equal(confirmOf(ui, "title").textContent, "Have you written every share?");
+      assert.match(confirmOf(ui, "message").textContent, /hides the shares just made and clears the rolls and passphrases/);
+      // Cancel is the default, and the page behind the dialog is out of reach.
+      assert.equal(ui.doc.activeElement, confirmOf(ui, "cancel"));
+      assert.equal(ui.host.inert, true);
+      // Nothing is cleared before the answer.
+      keepsMade(ui, entry, 5, `${dismiss}: before`);
+      if (dismiss === "cancel") confirmOf(ui, "cancel").click();
+      if (dismiss === "Escape") overlay.dispatchEvent({ type: "keydown", key: "Escape" });
+      if (dismiss === "outside") overlay.dispatchEvent({ type: "click", target: overlay });
+      assert.equal(overlay.hidden, true, dismiss);
+      assert.equal(ui.host.inert, false, dismiss);
+      assert.equal(ui.doc.activeElement, check, `${dismiss}: focus goes back to the button`);
+      keepsMade(ui, entry, 5, dismiss);
+      ui.$("slip39-check-made-reveal").click();
+      madeShares(ui).forEach((item, i) => assert.ok(item.textContent.includes(entry.mnemonics[0][i]), `${dismiss}: share ${i + 1}`));
+    }
+  } finally {
+    restore();
+  }
+});
+
+test("confirming checks from paper, and focus moves to the first share field", () => {
+  const entry = diceSet("dice 2-of-3, 128-bit");
+  const restore = trackFocus();
+  try {
+    const ui = mount();
+    makeShares(ui, entry);
+    askCheck(ui);
+    confirmOf(ui, "proceed").click();
+    assert.equal(confirmOf(ui).hidden, true);
+    assert.equal(ui.$("slip39-check-backup-panel").hidden, false);
+    assert.equal(ui.$("slip39-check-make-dice").value, "");
+    assert.equal(madeShares(ui).length, 0);
+    assert.equal(ui.doc.activeElement, ui.fields("backup")[0]);
+    // A second click on the closed dialog does nothing more.
+    confirmOf(ui, "proceed").click();
+    checkTyped(ui, entry.mnemonics[0].slice(0, 2));
+    assert.equal(expectationOf(ui), "match");
+  } finally {
+    restore();
+  }
+});
+
+test("the dialog follows a language switch while it is open", () => {
+  const entry = diceSet("dice 2-of-3, 128-bit");
+  let language = "en";
+  const ui = mount({ translate: (text) => (language === "en" ? text : `[${language}] ${text}`) });
+  makeShares(ui, entry);
+  askCheck(ui);
+  language = "xx";
+  ui.panel.retranslate();
+  for (const name of ["title", "message", "proceed", "cancel"]) assert.ok(confirmOf(ui, name).textContent.startsWith("[xx] "), name);
+  confirmOf(ui, "proceed").click();
+  assert.equal(ui.$("slip39-check-backup-panel").hidden, false);
+});
+
+test("hiding the panel, Clear and End session close the dialog, and a late confirm checks nothing", () => {
+  const entry = diceSet("dice 2-of-3, 128-bit");
+  const restore = trackFocus();
+  try {
+    for (const [name, end] of [["conceal", (ui) => ui.panel.conceal()], ["clear", (ui) => ui.panel.clear()], ["destroy", (ui) => ui.panel.destroy()]]) {
+      const ui = mount();
+      makeShares(ui, entry);
+      const check = ui.$("slip39-check-made-check");
+      check.focus();
+      askCheck(ui);
+      const overlay = confirmOf(ui), proceed = confirmOf(ui, "proceed");
+      end(ui);
+      assert.equal(overlay.hidden, true, name);
+      assert.equal(ui.host.inert, false, name);
+      proceed.click();
+      if (name === "conceal") {
+        // Shown again, everything is as it was, still unchecked, and the
+        // closed question cannot be answered any more.
+        ui.$("slip39-check-unconceal").click();
+        proceed.click();
+        keepsMade(ui, entry, 3, name);
+      } else {
+        // Nothing to hand focus back to: the panel is emptied or gone.
+        assert.notEqual(ui.doc.activeElement, check, name);
+      }
+      if (name === "clear") {
+        assert.equal(ui.state(), "empty");
+        assert.equal(ui.$("slip39-check-make-panel").hidden, false, "a late confirm switched the mode");
+      }
+      if (name === "destroy") assert.equal(overlay.isConnected, false, "the dialog outlived the panel");
+    }
+  } finally {
+    restore();
+  }
+});
+
+test("a share digest that throws still wipes the share it was taken from, and nothing is cleared", () => {
+  const entry = diceSet("dice 2-of-3, 128-bit");
+  const values = [], taken = [];
+  const shareDigest = (share) => {
+    values.push(share.value);
+    if (values.length === 2) throw new Error("digest failed");
+    const digest = new Uint8Array(32).fill(7);
+    taken.push(digest);
+    return digest;
+  };
+  const ui = mount({ shareDigest });
+  makeShares(ui, entry);
+  checkWritten(ui);
+  assert.equal(values.length, 2);
+  values.forEach((value, i) => assert.ok(value.every((byte) => byte === 0), `share ${i + 1} was left in memory`));
+  assert.ok(taken.every((digest) => digest.every((byte) => byte === 0)));
+  assert.equal(confirmOf(ui).hidden, true);
+  assert.equal(ui.state(), "made");
+  assert.equal(madeShares(ui).length, 3);
+  assert.equal(ui.$("slip39-check-make-dice").value, entry.rolls);
+});
+
+test("Replace refuses one share made again as one share, and says why without claiming the same words", () => {
+  const { rolls } = fixture.resplit[0];
+  for (const extendable of [true, false]) {
+    const one = splitSlip39(new Uint8Array(16).fill(0x5a), { groups: [[1, 1]], extendable, randomBytes: (n) => new Uint8Array(n).fill(3) });
+    const ui = mount();
+    ui.fill("backup", one.groups[0]);
+    ui.$("slip39-check-run").click();
+    assert.equal(ui.state(), "restored");
+    resplit(ui, { groups: [[1, 1]], rolls });
+    const status = ui.$("slip39-check-resplit-status").textContent;
+    assert.equal(madeShares(ui).length, 0, `extendable ${extendable}`);
+    assert.match(status, /would hold the same encrypted secret/, `extendable ${extendable}`);
+    assert.doesNotMatch(status, /same share/, `extendable ${extendable}`);
   }
 });
