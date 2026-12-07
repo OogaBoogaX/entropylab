@@ -69,7 +69,7 @@ import { checkRbfReplacement as hodlCheckRbfReplacement } from "./psbt-rbf-check
 // The Lightning node key tool (its own workspace tab): aezeed deciphering
 // and the LND/LDK node identity derivations live in lightning.js/aezeed.js.
 import { hodlInitLn, hodlLnWipeMem } from "./lightning.js";
-import { hodlInitCodex32, hodlCodex32Wipe } from "./codex32.js";
+import { hodlInitCodex32, hodlCodex32Retranslate, hodlCodex32Wipe } from "./codex32.js";
 import { initSeedXor, seedXorWipeMem } from "./seed-xor.js";
 import { initPreviewGate } from "./preview-gate.js";
 import { hodlCompareSchnorrNonces, hodlParseSchnorr, hodlTapKeySigs, hodlTapScriptPathSigs, hodlTapScriptSigs, hodlTapSighashProblems, hodlTapWitnessShape } from "./psbt-schnorr.js";
@@ -96,6 +96,7 @@ import {
 import { initQrReferences } from "./qr-references.js";
 import { initGeneralOsk } from "./general-osk.js";
 import { addressQrButtonHtml as hodlAddressQrButton, initAddressQr as hodlInitAddressQr, watchOnlyQrButtonHtml as hodlWatchOnlyQrButton } from "./address-qr.js";
+import { Address as hodlBtcAddress, NETWORK as hodlBtcMainNetwork, TEST_NETWORK as hodlBtcTestNetwork } from "@scure/btc-signer";
 import { initFeatureGuide } from "./feature-guide.js";
 import { initLowEntropyConfirm } from "./low-entropy-confirm.js";
 import { initFingerprintCollisionConfirm } from "./fingerprint-collision-confirm.js";
@@ -163,7 +164,7 @@ import { bip47OwnHtml as hodlBip47OwnHtml, bip47ContactHtml as hodlBip47ContactH
 import { PassphraseVault, bindVaultField, singleLineText as hodlSingleLineText } from "./passphrase-vault.js";
 import { parsePrivateKeyBytes, KeyBytesError } from "./key-bytes.js";
 import { endSession as hodlEndSession, initEndSessionConfirm } from "./end-session.js";
-import { createSecureSession, sessionWipe, sessionDeleteKey, sessionGet, sessionSet, seedEntry, seedSet, seedIndices, seedUndo, keyEntry, planTurnOn, commitTurnOn, planTurnOff, commitTurnOff, discardPlan, SUPPORTED_METHODS as hodlSecureSupported, rollsEntry, rollsPush, rollsUndo, rollAt, rollsCopy } from "./secure-entry.js";
+import { createSecureSession, sessionWipe, sessionDeleteKey, sessionGet, sessionSet, seedEntry, seedSet, seedIndices, seedUndo, keyEntry, planTurnOn, commitTurnOn, planTurnOff, commitTurnOff, discardPlan, SUPPORTED_METHODS as hodlSecureSupported, rollsEntry, rollsPush, rollsUndo, rollAt, rollsCopy, cardsEntry, cardsPush, cardsUndo, cardAt } from "./secure-entry.js";
 import { initTextServiceOptOuts, initTranslationWarning } from "./text-services.js";
 import { initSecurityLog } from "./security-log.js";
 import { initConcealOnLeave } from "./conceal-on-leave.js";
@@ -171,6 +172,7 @@ import { initConcealOnLeave } from "./conceal-on-leave.js";
 // elements than the DOM survives (red-team F7).
 import { PSBT_INSPECTOR_LIMIT, PSBT_RENDER_LIMIT, cappedHtml, renderBudget } from "./psbt-viz.js";
 import { psbtPrivacySignals } from "./psbt-privacy-signals.js";
+import { psbtSignerReport, SIGNER_REPORT_ROW_LIMIT } from "./psbt-signer-report.js";
 const hodlBip39Wordlist = Object.freeze(bip39English);
 function hodlNote(key, vars) {
   return vars == null ? { key } : { key, vars };
@@ -806,6 +808,15 @@ if (__ENTROPYLAB_TEST_HOOKS__ && globalThis.__entropyLabTest) globalThis.__entro
 if (__ENTROPYLAB_TEST_HOOKS__ && globalThis.__entropyLabTest) globalThis.__entropyLabAppClipboard = () => appClipboardText();
 if (__ENTROPYLAB_TEST_HOOKS__ && globalThis.__entropyLabTest) globalThis.__entropyLabAppClipboardPut = (text) => appClipboardPut(text);
 if (__ENTROPYLAB_TEST_HOOKS__ && globalThis.__entropyLabTest) globalThis.__entropyLabI18n = { sanitizeCatalogHtml: hodlSanitizeCatalogHtml, tHtml: hodlT, tAttr: hodlTAttr };
+if (__ENTROPYLAB_TEST_HOOKS__ && globalThis.__entropyLabTest && typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) globalThis.__entropyLabQrDecode = async (rgba, width, height) => {
+  const { createQrFrameDecoder } = await import("./qr-frame-decoder.js");
+  const decoder = createQrFrameDecoder();
+  try {
+    return await decoder.decode(rgba, width, height);
+  } finally {
+    decoder.stop();
+  }
+};
 function hodlJournalTestHooks() {
   return { openExport: (file) => hodlJournalOpenExport(file, hodlJournalKeys), passwordProtected: () => Boolean(hodlJournalKeys?.passwordProtected) };
 }
@@ -1682,19 +1693,22 @@ function hodlMatchAddressBranches(raw, branches = []) {
   for (let branch of branches) for (let row of branch.rows || []) if (hodlAddressesEqual(address, String(row.address || ""))) return { state: "match", chain: branch.role, branch: branch.branch, index: row.index, path: row.path, address: row.address };
   return { state: "miss", shownCount: Math.max(0, ...branches.map((branch) => branch.rows?.length || 0)) };
 }
-function hodlAddressCheckRows(){
+function hodlAddressCheckRows(selectedAccount = null){
   if(hodlWalletResult?.kind==="msig")return{receive:hodlWalletResult.receive||[],change:hodlWalletResult.change||[],branches:hodlAccountAddressBranches(hodlWalletResult)};
   if(hodlWalletResult?.kind==="hd"){
-    let id=hodlSelectedScriptType(),account=hodlWalletResult.accounts.find(candidate=>candidate.def.id===id)||hodlWalletResult.accounts[0];
+    let id=hodlSelectedScriptType(),account=selectedAccount||hodlWalletResult.accounts.find(candidate=>candidate.def.id===id)||hodlWalletResult.accounts[0];
     return{receive:account?.receive||[],change:account?.change||[],branches:hodlAccountAddressBranches(account)}
   }
   return{receive:[],change:[],branches:[]}
 }
 function hodlAddressMatchMarkup(){
-  return `<div class="address-match-field"><p class="label" id="address-match-label">${hodlT("Check an address")}</p>
+  let preview = typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__;
+  const label = (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) ? hodlT("Find in this wallet") : hodlT("Check an address");
+  return `<div class="address-match-field"><p class="label" id="address-match-label">${label}</p>
     <p class="muted label-description address-match-note" id="address-match-note">${hodlT("Paste an address shown by another wallet. A match means that wallet computed the same selected branch and derivation, even if the index is beyond the table above.")}</p>
     <input id="address-match" aria-labelledby="address-match-label" aria-describedby="address-match-note" autocomplete="off" spellcheck="false" placeholder="${hodlTAttr("Paste bc1\u2026 or a 1\u2026 / 3\u2026 address")}">
-    <span class="hint" id="address-match-status" role="status"></span>
+    <span class="hint" id="address-match-status" role="status"></span>${preview ? `
+    <span class="hint" id="address-match-qr"></span>` : ""}
   </div>`
 }
 var hodlAddressSearchLimit = 1000;
@@ -1707,7 +1721,8 @@ function hodlMatchHdAddressBeyond(address, account, start) {
     node?.wipePrivateData();
     return {
       state: "miss",
-      searchedTo: start
+      searchedTo: start,
+      searched: false
     };
   }
   node = node || hodlHDKey.fromExtendedKey(extendedKey);
@@ -1746,7 +1761,8 @@ function hodlMatchMsigAddressBeyond(address, start) {
   let nodes = hodlWalletResult?.nodes;
   if (!nodes?.length) return {
     state: "miss",
-    searchedTo: start
+    searchedTo: start,
+    searched: false
   };
   let bip45 = hodlWalletResult.script === "p2sh" && hodlWalletResult.scriptStandard === "bip45";
   let searchEnd = Math.min(hodlMaxAddressIndex + 1, start + hodlAddressSearchLimit);
@@ -1767,10 +1783,228 @@ function hodlMatchMsigAddressBeyond(address, start) {
 }
 
 function hodlBindAddressMatch() {
+  let scriptAddressTypes = { "p2pkh": "pkh", "p2sh-p2wpkh": "sh", "p2wpkh": "wpkh", "p2tr": "tr", "p2sh": "sh", "p2sh-p2wsh": "sh", "p2wsh": "wsh" };
   let input = document.getElementById("address-match"),
     status = document.getElementById("address-match-status");
   if (!input || !status) return;
+  let preview = typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__,
+    qr = preview ? document.getElementById("address-match-qr") : null;
+  let escapeHtml = value => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  let clearQr = () => {
+    if (!qr) return;
+    qr.innerHTML = "";
+    qr.textContent = "";
+  };
+  let showQr = address => {
+    if (!qr) return;
+    let button = hodlAddressQrButton(address, hodlTText("Address QR"));
+    qr.innerHTML = `${button}${button ? ` <span class="address-match-qr-caption">${hodlT("QR of the address above. Compare the characters before you use it.")}</span>` : ""}`;
+  };
+  let renderPreviewLines = (lines, className, searchFurther = null, focusTarget = null) => {
+    let html = lines.map(line => `<span data-address-match-line="${line.kind}">${escapeHtml(line.text)}</span>`).join("<br>");
+    if (searchFurther) html += `<br><button type="button" class="btn secondary" id="address-match-search-further">${hodlT("Search further")}</button><br>${hodlT("Each search checks the next 1000 indexes.")}`;
+    status.className = className;
+    status.innerHTML = html;
+    let button = searchFurther ? status.querySelector("#address-match-search-further") : null;
+    if (button) button.onclick = searchFurther;
+    if (focusTarget === "button" && button) button.focus();
+    if (focusTarget === "status") {
+      status.tabIndex = -1;
+      status.focus();
+    }
+  };
+  let previewNetworkObject = value => {
+    if (value && typeof value === "object" && "bech32" in value) return value;
+    if (value === "mainnet") return hodlBtcMainNetwork;
+    if (value === "testnet" || value === "signet") return hodlBtcTestNetwork;
+    if (value === "regtest") return { ...hodlBtcTestNetwork, bech32: "bcrt" };
+    return null;
+  };
+  let previewNetworkName = () => {
+    let network = hodlWalletResult?.network,
+      name = hodlWalletResult?.networkName || network?.name || network?.id;
+    if (network === "mainnet") return "mainnet";
+    if (network === "testnet" || network === "signet") return "testnet or signet";
+    if (network === "regtest") return "regtest";
+    if (network?.bech32 === "bcrt") return "regtest";
+    if (network?.bech32 === "tb") return "testnet or signet";
+    if (network?.bech32 === "bc") return "mainnet";
+    if (network?.pubKeyHash === 111 || network?.scriptHash === 196) return "testnet, signet or regtest";
+    if (name === "regtest") return "regtest";
+    if (name === "testnet" || name === "signet") return "testnet or signet";
+    return "mainnet";
+  };
+  let decodePreviewAddress = address => {
+    let walletNetwork = previewNetworkObject(hodlWalletResult?.network);
+    if (!walletNetwork) return {};
+    try {
+      return { decoded: hodlBtcAddress(walletNetwork).decode(address) };
+    } catch (error) {}
+    let others = [
+      ["mainnet", hodlBtcMainNetwork],
+      ["testnet or signet", hodlBtcTestNetwork],
+      ["regtest", { ...hodlBtcTestNetwork, bech32: "bcrt" }]
+    ];
+    for (let [name, network] of others) {
+      if (name === previewNetworkName()) continue;
+      try {
+        let decoded = hodlBtcAddress(network).decode(address),
+          testBase58 = (decoded.type === "pkh" && network.pubKeyHash === 111) || (decoded.type === "sh" && network.scriptHash === 196);
+        return { mismatch: testBase58 ? "testnet, signet or regtest" : name };
+      } catch (error) {}
+    }
+    return {};
+  };
+  let previewType = decoded => {
+    let names = {
+      pkh: hodlTText("Legacy (P2PKH)"),
+      sh: hodlTText("Script hash (P2SH)"),
+      wpkh: hodlTText("Native SegWit (P2WPKH)"),
+      wsh: hodlTText("Native SegWit script (P2WSH)"),
+      tr: hodlTText("Taproot (P2TR)")
+    };
+    return names[decoded?.type] || "";
+  };
+  let previewTypeLine = type => hodlTText("{type}, {network}.", { type, network: hodlTText(previewNetworkName()) });
+  let showPreviewNoAccount = type => {
+    renderPreviewLines([{ kind: "no-account", text: hodlTText("This is a {type} address. This wallet has no {type} account loaded. Nothing was searched, so this address may still belong to this wallet.", { type }) }], "hint bad");
+  };
+  let showPreviewMatch = (hit, type, account, focusTarget = null) => {
+    let msig = hodlWalletResult?.kind === "msig",
+      activeName = msig ? hodlMsigs[hodlActiveMsig]?.name : hodlKeys[hodlActiveKey]?.name,
+      name = activeName || hodlTText("Unnamed key"),
+      fingerprint = msig ? null : (account?.originKnown === true ? (account?.masterFingerprint || hodlWalletResult?.masterFingerprint) : account?.masterFingerprint) || null,
+      originKnown = msig ? Boolean(hodlWalletResult?.accountPath) : account?.originKnown === true,
+      fullPath = hodlDisplayDerivationPath(hit.path),
+      path = msig || originKnown ? fullPath : fullPath.split("/").slice(-2).join("/"),
+      match = fingerprint ? hodlTText("Match: {name} [{fingerprint}], {type}, {path}.", { name, fingerprint, type, path }) : hodlTText("Match: {name}, {type}, {path}.", { name, type, path }),
+      lines = [{ kind: "type", text: previewTypeLine(type) }, { kind: "match", text: match }];
+    if (hit.chain === "change") lines.push({ kind: "change", text: hodlTText("This is a change address. Wallets do not normally give these out for payments.") });
+    if (!originKnown) lines.push({ kind: "relative-path", text: hodlTText("Path under the loaded account key: {path}. The full path is not known.", { path }) });
+    renderPreviewLines(lines, "hint ok", null, focusTarget);
+  };
+  let renderPreviewMiss = (type, branches, firstShown, searchedTo, searchFurther, focusTarget = null, stoppedByFailure = false) => {
+    let from = Number.isFinite(firstShown) ? firstShown : 0,
+      to = searchedTo ?? from,
+      nothingSearched = to < from,
+      lines = [{ kind: "type", text: previewTypeLine(type) }];
+    if (nothingSearched) {
+      lines.push({ kind: "nothing-searched", text: hodlTText("Nothing was searched, so this address may still belong to this wallet.") });
+    } else {
+      let roles = new Set(branches.map(branch => branch.role)),
+        range;
+      if (roles.size === 2 && roles.has("receive") && roles.has("change")) range = hodlTText("{type}, receive and change, indexes {from}–{to}.", { type, from, to });
+      else if (roles.size === 1 && roles.has("change")) range = hodlTText("{type}, change, indexes {from}–{to}.", { type, from, to });
+      else if (roles.size === 1 && roles.has("receive")) range = hodlTText("{type}, receive, indexes {from}–{to}.", { type, from, to });
+      else range = hodlTText("No match in {branches} indices {from}–{to} of this derivation.", { branches: hodlAddressBranchSummary(branches.map((branch) => branch.branch)).toLowerCase(), from, to });
+      lines.push(
+        { kind: "none", text: hodlTText("No match in the address ranges checked.") },
+        { kind: "range", text: range }
+      );
+      if (stoppedByFailure) lines.push({ kind: "stopped", text: hodlTText("The search could not continue past index {to}: the next addresses could not be derived.", { to }) });
+    }
+    lines.push({ kind: "caveat", text: hodlTText("This does not show the address is not yours. It may be at a higher index, in another account, behind another passphrase, or in another wallet.") });
+    renderPreviewLines(lines, "hint bad", nothingSearched ? null : searchFurther, focusTarget);
+  };
+  let runPreviewBeyond = (address, account, start, fallback) => {
+    try {
+      if (hodlWalletResult?.kind === "hd") return hodlMatchHdAddressBeyond(address, account, start);
+      if (hodlWalletResult?.kind === "msig") return hodlMatchMsigAddressBeyond(address, start);
+    } catch (error) {}
+    return { state: "miss", searched: false, searchedTo: fallback };
+  };
   let update = () => {
+    if (preview) {
+      let address = hodlNormalizeAddressCheck(input.value);
+      if (!address) {
+        clearQr();
+        status.textContent = "";
+        status.innerHTML = "";
+        status.className = "hint";
+        return;
+      }
+      let checked = decodePreviewAddress(address);
+      if (checked.mismatch) {
+        clearQr();
+        renderPreviewLines([{ kind: "network", text: hodlTText("This is a {network} address. This wallet is on {other}. Nothing was searched.", { network: hodlTText(checked.mismatch), other: hodlTText(previewNetworkName()) }) }], "hint bad");
+        return;
+      }
+      let type = previewType(checked.decoded);
+      if (!checked.decoded || !type) {
+        clearQr();
+        renderPreviewLines([{ kind: "invalid", text: hodlTText("This is not a valid Bitcoin address.") }], "hint bad");
+        return;
+      }
+      showQr(address);
+      let account = null;
+      if (hodlWalletResult?.kind === "hd") {
+        account = hodlWalletResult.accounts.find(candidate => scriptAddressTypes[candidate.def?.script] === checked.decoded.type);
+        if (!account) {
+          showPreviewNoAccount(type);
+          return;
+        }
+      } else if (hodlWalletResult?.kind === "msig") {
+        if (scriptAddressTypes[hodlWalletResult.script] !== checked.decoded.type) {
+          showPreviewNoAccount(type);
+          return;
+        }
+      }
+      let rows = hodlAddressCheckRows(account);
+      let windows = rows.branches.map(branch => ({ first: branch.rows[0]?.index, last: branch.rows.at(-1)?.index })),
+        equalWindows = windows.every(window => window.first === windows[0]?.first && window.last === windows[0]?.last),
+        firstShown = rows.branches.reduce((min, branch) => Math.min(min, branch.rows[0]?.index ?? Infinity), Infinity),
+        lastShown = rows.branches.reduce((max, branch) => Math.max(max, branch.rows.at(-1)?.index ?? -1), -1),
+        nextIndex = equalWindows ? lastShown + 1 : (Number.isFinite(firstShown) ? firstShown : 0),
+        initialSearchedTo = equalWindows ? lastShown : nextIndex - 1,
+        result = hodlMatchAddressBranches(address, rows.branches);
+      if (result.state === "match") {
+        showPreviewMatch(result, type, account);
+        return;
+      }
+      let beyond = nextIndex > hodlMaxAddressIndex ? null : runPreviewBeyond(address, account, nextIndex, initialSearchedTo);
+      if (beyond?.state === "match") {
+        showPreviewMatch(beyond, type, account);
+        return;
+      }
+      let searchedTo = initialSearchedTo,
+        canSearchFurther = false,
+        stoppedByFailure = false;
+      let recordBeyondMiss = (miss, start) => {
+        if (start > hodlMaxAddressIndex) {
+          canSearchFurther = false;
+          stoppedByFailure = false;
+          return;
+        }
+        let end = miss?.searchedTo;
+        if (miss?.searched === false || !Number.isSafeInteger(end) || end < start) {
+          canSearchFurther = false;
+          stoppedByFailure = true;
+          return;
+        }
+        searchedTo = Math.min(end, hodlMaxAddressIndex);
+        canSearchFurther = searchedTo < hodlMaxAddressIndex;
+        stoppedByFailure = false;
+      };
+      recordBeyondMiss(beyond, nextIndex);
+      let renderMiss = (focusTarget = null) => {
+        let searchFurther = null;
+        if (canSearchFurther) {
+          let start = searchedTo + 1;
+          searchFurther = () => {
+            let further = runPreviewBeyond(address, account, start, searchedTo);
+            if (further.state === "match") {
+              showPreviewMatch(further, type, account, "status");
+              return;
+            }
+            recordBeyondMiss(further, start);
+            renderMiss(canSearchFurther ? "button" : "status");
+          };
+        }
+        renderPreviewMiss(type, rows.branches, firstShown, searchedTo, searchFurther, focusTarget, stoppedByFailure);
+      };
+      renderMiss();
+      return;
+    }
     let rows = hodlAddressCheckRows(),
       shown = Math.max(0, ...rows.branches.map((branch) => branch.rows.length)), firstShown = Math.min(...rows.branches.map((branch) => branch.rows[0]?.index ?? Infinity)), lastShown = Math.max(...rows.branches.map((branch) => branch.rows.at(-1)?.index ?? -1)), nextIndex = lastShown + 1,
       result = hodlMatchAddressBranches(input.value, rows.branches);
@@ -1829,7 +2063,7 @@ function hodlAddressIndexHtml(index) {
 function hodlAddressTableRows(rows, includeWif = false, rowOffset = 0) {
   return rows.map((row, offset) => {
     let copyLabel = hodlTText("Copy WIF for address #{n} to EntropyLab's clipboard", { n: row.index });
-    return `<tr aria-rowindex="${rowOffset + offset + 2}"><th scope="row">${hodlAddressIndexHtml(row.index)}</th><td>${hodlPublicInlineHtml(hodlDisplayDerivationPath(row.path), { clipboard: false, className: "" })}</td><td data-copy-group><button type="button" class="addr-text" data-copy-field data-public-value data-i18n-skip translate="no" title="${hodlTAttr("Copy")}">${hodlEscapeHtml(row.address)}</button>${hodlAddressQrButton(row.address, hodlT("Address #{n}", { n: row.index }))}<span class="copy-field-status is-icon-only" data-copy-status aria-live="polite"></span></td>${includeWif ? `<td data-private-field>${hodlPrivateValue(hodlRowWifCell(row), "mono table-private-field-value")}${hodlRevealPrivate && row.privateKey ? hodlPrivateCopyButton({ label: copyLabel }) : ""}</td>` : ""}</tr>`;
+    return `<tr aria-rowindex="${rowOffset + offset + 2}"><th scope="row">${hodlAddressIndexHtml(row.index)}</th><td>${hodlPublicInlineHtml(hodlDisplayDerivationPath(row.path), { clipboard: false, className: "" })}</td><td data-copy-group><button type="button" class="addr-text" data-copy-field data-public-value data-i18n-skip translate="no" title="${hodlTAttr("Copy")}">${hodlEscapeHtml(row.address)}</button>${hodlAddressQrButton(row.address, hodlT("Address #{n}", { n: row.index }), { kind: "address" })}<span class="copy-field-status is-icon-only" data-copy-status aria-live="polite"></span></td>${includeWif ? `<td data-private-field>${hodlPrivateValue(hodlRowWifCell(row), "mono table-private-field-value")}${hodlRevealPrivate && row.privateKey ? hodlPrivateCopyButton({ label: copyLabel }) : ""}</td>` : ""}</tr>`;
   }).join("");
 }
 function hodlAddressVirtualSpacer(height, columns) {
@@ -4197,12 +4431,31 @@ function hodlSyncDiceHighlight(input) {
   highlight.scrollTop = input.scrollTop;
   highlight.scrollLeft = input.scrollLeft;
 }
+const hodlHighlightMaxRanges = 1000;
+function hodlMergeHighlightRanges(ranges) {
+  if (ranges.length <= hodlHighlightMaxRanges) return ranges.map(range => [...range]);
+  let merged = [];
+  for (const [start, end, className] of ranges) {
+    let previous = merged[merged.length - 1];
+    if (previous && start <= previous[1] && previous[2] === className) previous[1] = Math.max(previous[1], end);
+    else merged.push([start, end, className]);
+  }
+  if (merged.length > hodlHighlightMaxRanges) {
+    let firstDropped = merged[hodlHighlightMaxRanges - 1],
+      end = firstDropped[1];
+    for (let index = hodlHighlightMaxRanges; index < merged.length; index++) end = Math.max(end, merged[index][1]);
+    merged.length = hodlHighlightMaxRanges - 1;
+    merged.push([firstDropped[0], end, firstDropped[2]]);
+  }
+  return merged;
+}
 function hodlRenderInputHighlight(input, ranges = []) {
   let highlight = input.closest(".dice-input-shell")?.querySelector(".dice-input-highlight");
   if (!highlight) return;
   let fragment = document.createDocumentFragment(),
     cursor = 0,
     normalized = ranges.map(range => [Math.max(0, Number(range[0]) || 0), Math.min(input.value.length, Number(range[1]) || 0), range[2] || "dice-roll-invalid"]).filter(([start, end]) => end > start).sort((a, b) => a[0] - b[0]);
+  normalized = hodlMergeHighlightRanges(normalized);
   normalized.forEach(([rangeStart, rangeEnd, className]) => {
     let start = Math.max(cursor, rangeStart),
       end = Math.max(start, rangeEnd);
@@ -5008,8 +5261,18 @@ function hodlPassphraseText(value) {
 }
 function hodlStorePassphrase(state) {
   if (!state?.fields) return;
-  if (ArrayBuffer.isView(state.fields.pass)) state.fields.pass.fill(0);
-  state.fields.pass = hodlPassphraseFieldBytes();
+  const next = hodlPassphraseFieldBytes();
+  const current = state.fields.pass;
+  if (ArrayBuffer.isView(current) && ArrayBuffer.isView(next) && current.length === next.length) {
+    let index = 0;
+    while (index < current.length && current[index] === next[index]) index++;
+    if (index === current.length) {
+      next.fill(0);
+      return;
+    }
+  }
+  if (ArrayBuffer.isView(current)) current.fill(0);
+  state.fields.pass = next;
 }
 function hodlShowStoredPassphrase(value) {
   hodlPassphraseShown = false;
@@ -6720,6 +6983,8 @@ function hodlRenderSecureEntryControl() {
       if (!hodlSecureSeedPickerShown(hodlKeys[hodlActiveKey])) methodNote = `<p class="field-note edge-note is-muted" id="secure-entry-text-backed">${hodlT("These words came in as text, so this key uses standard text entry. Clear the field to enter words securely.")}</p>`;
     } else if (hodlSecureDiceActive()) {
       if (!hodlSecureDicePadShown(hodlKeys[hodlActiveKey])) methodNote = `<p class="field-note edge-note is-muted" id="secure-entry-dice-text-backed">${hodlT("These rolls came in as text, so this key uses standard text entry. Clear the field to enter rolls securely.")}</p>`;
+    } else if (hodlSecureCardsActive()) {
+      if (!hodlSecureCardsPadShown(hodlKeys[hodlActiveKey])) methodNote = `<p class="field-note edge-note is-muted" id="secure-entry-cards-text-backed">${hodlT("These cards came in as text, so this key uses standard text entry. Clear the field to enter cards securely.")}</p>`;
     } else methodNote = `<p class="field-note edge-note is-muted" id="secure-entry-unsupported">${hodlT("Secure entry is not available for this method yet. This method uses standard text entry.")}</p>`;
   }
   let convertNote = on && hodlSecureEntryConvertFailed ? `<p class="field-note edge-note is-private" id="secure-entry-convert-failed" role="alert">${hodlT("Secure entry is still on: some entries could not be converted to text. Try again, or choose Clear entries and turn off.")}</p>` : "";
@@ -7065,10 +7330,13 @@ function hodlUpdateSeedLengthControl() {
     hodlSeedLengthSelectEl.value = String(config.words);
     changed = true;
   }
-  // Locked while the key holds secure seed words: a length changed under Word
-  // numbers or another mode would no longer match the entry.
-  let locked = hodlSecureEntryOn && hodlSecureSeedHasWords(hodlSecureKeyOf(hodlKeys[hodlActiveKey]));
-  let lockNote = locked ? " " + hodlTText("To change the length, undo or clear the words entered so far.") : "";
+  // Locked while the key holds secure seed words or cards: a length changed
+  // under Word numbers, the card pad or another mode would no longer match
+  // the entry.
+  let wordsLocked = hodlSecureEntryOn && hodlSecureSeedHasWords(hodlSecureKeyOf(hodlKeys[hodlActiveKey]));
+  let cardsLocked = hodlSecureEntryOn && !wordsLocked && hodlSecureCardsHeldValid(hodlSecureKeyOf(hodlKeys[hodlActiveKey]), config.words);
+  let locked = wordsLocked || cardsLocked;
+  let lockNote = locked ? " " + hodlTText(wordsLocked ? "To change the length, undo or clear the words entered so far." : "To change the length, undo or clear the cards entered so far.") : "";
   for (const option of hodlSeedLengthSelectEl.options) {
     let disabled = locked && option.value !== String(config.words);
     if (option.disabled !== disabled) {
@@ -7111,8 +7379,8 @@ function hodlSetSeedLength(words) {
   let config = hodlSeedLengths[Number(words)];
   if (!config) return;
   // The lock is enforced here, not only in the dropdown: a key holding secure
-  // seed words keeps the length its entry was made for.
-  if (config.words !== hodlTargetWordCount && hodlSecureEntryOn && hodlSecureSeedHasWords(hodlSecureKeyOf(hodlKeys[hodlActiveKey]))) {
+  // seed words or cards keeps the length its entry was made for.
+  if (config.words !== hodlTargetWordCount && hodlSecureEntryOn && (hodlSecureSeedHasWords(hodlSecureKeyOf(hodlKeys[hodlActiveKey])) || hodlSecureCardsHeldValid(hodlSecureKeyOf(hodlKeys[hodlActiveKey]), hodlTargetWordCount))) {
     hodlUpdateSeedLengthControl();
     return;
   }
@@ -7151,6 +7419,8 @@ var hodlKeyScan = null, hodlKeyScanModule = null, hodlKeyScanImport = null, hodl
 var hodlSeedScan = null, hodlSeedScanOpenAfterMount = false;
 var hodlSeedPicker = null, hodlSeedPickerImport = null, hodlSeedPickerFocusOnMount = false;
 var hodlSecureDicePad = null, hodlSecureDicePadImport = null;
+var hodlSecureCardsPad = null, hodlSecureCardsPadImport = null;
+var hodlSecureCardOrderToken = null, hodlSecureCardOrderValue = null;
 // The three PSBT scan panels are the same preview-only extra: release builds
 // strip their hosts and never import the module.
 var hodlPsbtScans = [], hodlPsbtScanModule = null, hodlPsbtScanImport = null;
@@ -7160,6 +7430,7 @@ var hodlPsbtScans = [], hodlPsbtScanModule = null, hodlPsbtScanImport = null;
 const hodlPsbtScanHosts = [
   ["psbt-scan-host", "psbt-text"], ["nonce-scan-host", "nonce-text"], ["psbted-scan-host", "psbted-text"],
   ["rbf-scan-host", "psbt-rbf-original"], ["audit-scan-host", "psbt-audit-before"], ["psbted-compare-scan-host", "psbted-compare-text"],
+  ["pjcheck-original-scan-host", "pjcheck-original"], ["pjcheck-proposal-scan-host", "pjcheck-proposal"],
 ];
 // Check a SLIP-39 backup (Verify tab) is preview-only the same way: release
 // builds fold the flag, so the module is never imported and there is no host.
@@ -7181,6 +7452,57 @@ function hodlBindSlip39Check() {
     }).catch(() => {});
   }
 }
+// Read a Payjoin URI (Transactions tab) is preview-only the same way: release
+// builds fold the flag, so the module is never imported and there is no host.
+var hodlPayjoinUri = null;
+function hodlBindPayjoinUri() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./payjoin-uri-view.js").then((module) => {
+      let host = document.getElementById("payjoin-uri-host");
+      if (!host || hodlPayjoinUri) return;
+      hodlPayjoinUri = module.mountPayjoinUri(host, {
+        translate: hodlTText,
+        fieldHtml: (label, value) => hodlPublicFieldHtml(label, value),
+        onClear: () => hodlResetTextScans("payjoin-card"),
+      });
+      // The view's scan host exists only after this dynamic mount.
+      hodlBindTextScans();
+    }).catch(() => {});
+  }
+}
+// Check a Payjoin proposal (Transactions tab) is preview-only the same way:
+// release builds fold the flag, so the module is never imported and there is no host.
+var hodlPayjoinCheck = null;
+function hodlBindPayjoinCheck() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./payjoin-check-view.js").then((module) => {
+      let host = document.getElementById("pjcheck-host");
+      if (!host || hodlPayjoinCheck) return;
+      hodlPayjoinCheck = module.mountPayjoinCheck(host, {
+        translate: hodlTText,
+        network: () => hodlNetworkChoice,
+        onClear: () => { try { hodlResetPsbtScans(); } catch {} },
+      });
+      try { hodlBindPsbtScans(); } catch {}
+    }).catch(() => {});
+  }
+}
+// Check a MuSig2 key list (MultiSig tab) is preview-only the same way: release
+// builds fold the flag, so the module is never imported and there is no host.
+var hodlMusig2Check = null;
+function hodlBindMusig2Check() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./musig2-view.js").then((module) => {
+      let host = document.getElementById("musig2-host");
+      if (!host || hodlMusig2Check) return;
+      hodlMusig2Check = module.mountMusig2Check(host, {
+        translate: hodlTText,
+        network: () => hodlNetworkChoice,
+        fieldHtml: (label, value) => hodlPublicFieldHtml(label, value),
+      });
+    }).catch(() => {});
+  }
+}
 // Check a SeedQR copy (Verify tab) is preview-only the same way: release
 // builds fold the flag, so the module is never imported and there is no host.
 var hodlSeedQrCheck = null, hodlSeedQrModule = null;
@@ -7194,7 +7516,40 @@ function hodlBindSeedQrCheck() {
         translate: hodlTText,
         privateValue: (value, revealed) => hodlPrivateValue(value, "secret private-field-value", revealed),
         network: () => hodlNetworkChoice,
+        addressTableHtml: (rows) => hodlAddressTable(rows, hodlTText("First receive addresses"), false, "seedqr-receive"),
       });
+    }).catch(() => {});
+  }
+}
+// Compare recovery details (Verify tab) is preview-only the same way: release
+// builds fold the flag, so the module is never imported and there is no host.
+var hodlRecoveryEq = null;
+function hodlBindRecoveryEq() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./recovery-eq-view.js").then((module) => {
+      let host = document.getElementById("recovery-eq-host");
+      if (!host || hodlRecoveryEq) return;
+      hodlRecoveryEq = module.mountRecoveryEq(host, {
+        translate: hodlTText,
+        network: () => hodlNetworkChoice,
+      });
+    }).catch(() => {});
+  }
+}
+// Check an address (Verify tab) is preview-only the same way: release
+// builds fold the flag, so the module is never imported and there is no host.
+var hodlAddressCheck = null;
+function hodlBindAddressCheck() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./address-check-view.js").then((module) => {
+      let host = document.getElementById("address-check-host");
+      if (!host || hodlAddressCheck) return;
+      hodlAddressCheck = module.mountAddressCheck(host, {
+      onClear: () => hodlResetTextScans("address-check"),
+        translate: hodlTText,
+        qrButtonHtml: (address) => hodlAddressQrButton(address, hodlTText("Address QR")),
+      });
+      try { if (typeof hodlBindTextScans === "function") hodlBindTextScans(); } catch {}
     }).catch(() => {});
   }
 }
@@ -7230,6 +7585,8 @@ function hodlRenderKeyForm() {
   hodlSeedPickerFocusOnMount = false;
   try { hodlSecureDicePad?.destroy(); } catch {}
   hodlSecureDicePad = null;
+  try { hodlSecureCardsPad?.destroy(); } catch {}
+  hodlSecureCardsPad = null;
   let config = hodlSeedConfig(), keyboardHost = document.getElementById("passphrase-keyboard-host"), toggleHost = document.getElementById("passphrase-keyboard-toggle-host");
   if (keyboardHost) {
     keyboardHost.hidden = true;
@@ -7323,6 +7680,7 @@ function hodlRenderKeyForm() {
     return;
   }
   if (hodlKeyMode === "cards") {
+    if (hodlSecureCardsActive() && hodlSecureCardsPadShown(hodlKeys[hodlActiveKey])) { hodlRenderSecureCardsForm(config); return; }
     let state = hodlKeys[hodlActiveKey], needed = hodlCardNeeded(config.words), showCards = Boolean(state?.showCards), direct = hodlCardMethod === "direct";
     let hashedRecommended = config.words === 24 ? hodlT("58 cards across two shuffles are recommended") : hodlT("{n} cards are recommended", { n: needed.first });
     if (!direct) hodlCardSuit = hodlCardRank = "";
@@ -7358,6 +7716,11 @@ function hodlRenderKeyForm() {
       if (!direct) hodlCardSuit = hodlCardRank = "";
       hodlApplyFilteredInput(input, direct ? hodlFilterDirectCards : (value) => hodlFilterCards(value, hodlCardColemanSymbols));
       direct ? hodlUpdateDirectCards() : hodlUpdateCards();
+      let state = hodlKeys[hodlActiveKey];
+      if (hodlSecureCardsActive() && !input.value.trim() && !hodlSecureCardsHasCards(hodlSecureKeyOf(state))) {
+        if (state) state.fields.cards = "";
+        hodlSetMode(hodlKeyMode);
+      }
     };
     input.onscroll = () => hodlSyncDiceHighlight(input);
     hodlFormEl.querySelectorAll('input[name="card-method"]').forEach((radio) => {
@@ -7837,7 +8200,8 @@ function hodlPrivateKeyInputAnalysis(value, kind, network, trimBrainWallet = hod
   }
   if (selected === "hex-key") {
     let prefixed = entries[0]?.character === "0" && /^x$/i.test(entries[1]?.character || ""), characters = entries.slice(prefixed ? 2 : 0), valid = characters.filter((entry) => /^[0-9a-fA-F]$/.test(entry.character)), invalid2 = characters.filter((entry) => !/^[0-9a-fA-F]$/.test(entry.character)), excess2 = valid.slice(64);
-    invalidRanges.push(...invalid2.map((entry) => [entry.start, entry.end]), ...excess2.map((entry) => [entry.start, entry.end]));
+    for (const entry of invalid2) invalidRanges.push([entry.start, entry.end]);
+    for (const entry of excess2) invalidRanges.push([entry.start, entry.end]);
     let count2 = valid.length, remaining = Math.max(0, 64 - count2);
     if (invalid2.length) errors.push(invalidError(invalid2.length, hodlTText("use only 0–9 and a–f")));
     if (excess2.length) errors.push(extraError(excess2.length));
@@ -7855,7 +8219,8 @@ function hodlPrivateKeyInputAnalysis(value, kind, network, trimBrainWallet = hod
     let alphabet = /^[1-9A-HJ-NP-Za-km-z]$/, prefixes = network === "testnet" ? ["9", "c"] : ["5", "K", "L"], invalid2 = entries.filter((entry) => !alphabet.test(entry.character));
     if (first && !prefixes.includes(first.character) && !invalid2.includes(first)) invalid2.push(first);
     let required2 = first && ["5", "9"].includes(first.character) ? 51 : first && ["K", "L", "c"].includes(first.character) ? 52 : null, count2 = entries.length, excess2 = required2 ? entries.slice(required2) : [];
-    invalidRanges.push(...invalid2.map((entry) => [entry.start, entry.end]), ...excess2.map((entry) => [entry.start, entry.end]));
+    for (const entry of invalid2) invalidRanges.push([entry.start, entry.end]);
+    for (const entry of excess2) invalidRanges.push([entry.start, entry.end]);
     if (invalid2.length) errors.push(invalidError(invalid2.length, hodlTText("use {network} Base58 WIF characters", { network })));
     if (excess2.length) errors.push(extraError(excess2.length));
     // Until the first character settles the length, the prefix is the next
@@ -7876,7 +8241,8 @@ function hodlPrivateKeyInputAnalysis(value, kind, network, trimBrainWallet = hod
     return result(counted(required2 ? count2 > required2 ? hodlTText("{count} WIF characters entered · {required} required", { count: hodlMetaToken, required: required2 }) : hodlTText("{count} of {required} WIF characters entered", { count: hodlMetaToken, required: required2 }) : hodlTText("{count} of 51 or 52 WIF characters entered", { count: hodlMetaToken }), count2, required2), { count: count2, required: required2, remaining: required2 ? Math.max(0, required2 - count2) : null });
   }
   let invalid = entries.filter((entry, index) => index === 0 ? entry.character !== "S" : !/^[1-9A-HJ-NP-Za-km-z]$/.test(entry.character)), count = entries.length, required = count <= 22 ? 22 : count <= 26 ? 26 : 30, excess = entries.slice(30);
-  invalidRanges.push(...invalid.map((entry) => [entry.start, entry.end]), ...excess.map((entry) => [entry.start, entry.end]));
+  for (const entry of invalid) invalidRanges.push([entry.start, entry.end]);
+  for (const entry of excess) invalidRanges.push([entry.start, entry.end]);
   if (invalid.length) errors.push(invalidError(invalid.length, hodlTText("use S followed by Bitcoin Base58 characters")));
   if (excess.length) errors.push(extraError(excess.length));
   if (!count) next = hodlTText("Start with S");
@@ -8496,6 +8862,7 @@ function hodlCanDeriveCurrentKey() {
       return hodlDiceEntropy(input.value, hodlDiceMethod, hodlTargetWordCount).ok;
     }
     if (hodlKeyMode === "cards") {
+      if (hodlSecureCardsApplies()) return hodlSecureCardsReady();
       return hodlSelectedCardsEntropy(hodlTargetWordCount).ok;
     }
     if (hodlKeyMode === "hex") return hodlSelectedEntropy().ok;
@@ -8552,7 +8919,10 @@ function hodlLowEntropyWarningFor(mode, method, value, targetWords) {
 function hodlLowEntropyWarning() {
   try {
     if (hodlKeyMode === "dice") return hodlSecureDiceApplies() ? hodlSecureDiceLowEntropyWarning(hodlSecureDiceEntry()?.count ?? 0, hodlTargetWordCount) : hodlLowEntropyWarningFor("dice", hodlDiceMethod, document.getElementById("dice")?.value ?? "", hodlTargetWordCount);
-    if (hodlKeyMode === "cards") return hodlLowEntropyWarningFor("cards", hodlCardMethod, document.getElementById(hodlCardMethod === "direct" ? "direct-cards" : "cards")?.value ?? "", hodlTargetWordCount);
+    if (hodlKeyMode === "cards") {
+      if (hodlSecureCardsApplies()) return hodlSecureCardsLowEntropyWarning(hodlSecureCardsEntry()?.count ?? 0, hodlTargetWordCount);
+      return hodlLowEntropyWarningFor("cards", hodlCardMethod, document.getElementById(hodlCardMethod === "direct" ? "direct-cards" : "cards")?.value ?? "", hodlTargetWordCount);
+    }
 
   } catch {
   }
@@ -8645,6 +9015,10 @@ function hodlFingerprintSource() {
       return entropy.ok ? { entropy: entropy.bytes } : null;
     }
     if (hodlKeyMode === "cards") {
+      if (hodlSecureCardsApplies()) {
+        let entropy = hodlSecureCardsEntropy(hodlTargetWordCount);
+        return entropy.ok ? { entropy: entropy.bytes } : null;
+      }
       let entropy = hodlSelectedCardsEntropy(hodlTargetWordCount);
       return entropy.ok ? { entropy: entropy.bytes } : null;
     }
@@ -8940,7 +9314,13 @@ async function hodlCalculateKey(progress, action = "derive", options = {}) {
         result = await hodlEntropyWalletWithProgress(entropy, passphrase, chain, count, account, addressStart, progress, purpose, coinType, hardening, branchStart, branchRange, derivationPlan);
       }
     } else if (hodlKeyMode === "cards") {
-      let entropy = hodlSelectedCardsEntropy(hodlTargetWordCount);
+      let entropy;
+      if (hodlSecureCardsApplies()) {
+        // Secure entry: the cards are values in the session, never text.
+        entropy = hodlSecureCardsEntropy(hodlTargetWordCount);
+      } else {
+        entropy = hodlSelectedCardsEntropy(hodlTargetWordCount);
+      }
       hodlThrowIfFailed(entropy);
       result = await hodlEntropyWalletWithProgress(entropy, passphrase, chain, count, account, addressStart, progress, purpose, coinType, hardening, branchStart, branchRange, derivationPlan);
     } else if (hodlKeyMode === "hex") {
@@ -9091,11 +9471,11 @@ function hodlFilterXpub(e) {
 function hodlNormalizeOriginPath(path) {
   return String(path ?? "").trim().replace(/^m\//i, "").replace(/'/g, "h").replace(/H/g, "h");
 }
-function hodlParseKeyOrigin(raw) {
+function hodlParseKeyOrigin(raw, cosignerStep) {
   let input = String(raw ?? "").trim();
   let match = input.match(/^\[([0-9a-fA-F]{8})\/([0-9A-Za-z/']+)\](.+)$/);
   if (!match) return { origin: null, key: input };
-  let fingerprint = match[1].toLowerCase(), path = hodlNormalizeOriginPath(match[2]), rest = String(match[3] || "").trim().replace(/\/+$/, "");
+  let fingerprint = match[1].toLowerCase(), path = hodlNormalizeOriginPath(match[2]), rawRest = String(match[3] || "").trim(), rest = rawRest.replace(/\/+$/, "");
   // The extended key carries no "/", so the first slash splits the key from
   // a trailing descriptor key-expression path. The path is honored in full:
   // the co-signer's public keys derive through it, so one account key can
@@ -9105,7 +9485,8 @@ function hodlParseKeyOrigin(raw) {
   // marker itself: a sole numeric step ahead of the wildcard (/0/*), the
   // multipath form (/<0;1>/*), and the BIP45 cosigner step.
   let slash = rest.indexOf("/"), key = slash < 0 ? rest : rest.slice(0, slash);
-  let tokens = slash < 0 ? [] : rest.slice(slash + 1).split("/").filter((token) => token !== "");
+  let rawTail = slash < 0 ? "" : rest.slice(slash);
+  let tokens = slash < 0 ? [] : rawTail.slice(1).split("/").filter((token) => token !== "");
   for (let token of tokens) {
     if (!/^(?:\*|<\d+(?:;\d+)*>|\d+[hH']?)$/.test(token)) throw hodlError("Trailing path steps must be numbers, a wildcard *, or a multipath step like <0;1>.");
   }
@@ -9121,16 +9502,20 @@ function hodlParseKeyOrigin(raw) {
   // out-of-range one was dropped as the branch marker instead of refused
   // (#1460 gate, Gemini).
   if (tokens.some((token) => (token.match(/\d+/g) || []).some((digits) => Number(digits) > 2147483647))) throw hodlError("A derivation path index after the extended key is out of range (0 to 2,147,483,647).");
-  // A BIP45 key derives as key/cosigner/branch/*, and the BIP45 compose always
-  // re-adds cosigner 0 (key/0/<branch>/*). So the descriptor's shape must be
-  // exactly plain 0, then the branch. Dropping any first step derived cosigner
-  // 0's addresses for /3/0/*, Copay's /2147483647/0/* or /0h/0/*, a different
-  // wallet, while the import panel already refused those shapes and a bare
-  // /0/* (issue #389; red-team sweep of 0eed735). A manually appended child
-  // path has no wildcard and is honored in full.
-  if (hadWildcard && /^45h?$/.test(path.split("/")[0] || "")) {
-    if (tokens.length !== 2 || !/^\d+$/.test(tokens[0]) || Number(tokens[0]) !== 0) throw hodlError("A BIP45 key must have plain cosigner step 0 before its branch, like /0/0/* or /0/<0;1>/*. This tool derives only cosigner 0; another cosigner step would derive a different wallet.");
-    tokens.shift();
+  // A BIP45 key derives as key/<public>/cosigner/branch/*, and the BIP45
+  // compose always re-adds cosigner 0 (key/<public>/0/<branch>/*). Require
+  // plain cosigner 0 immediately before the branch and remove only that step,
+  // leaving any public steps ahead of it in the path, as the importer does.
+  // A hardened or non-zero cosigner step (/3/0/*, Copay's /2147483647/0/* or
+  // /0h/0/*) names a different wallet, and a bare /0/* has no cosigner step;
+  // the import panel refuses those shapes too (issue #389; red-team sweep of
+  // 0eed735). A manually appended child path has no wildcard and is honored
+  // in full.
+  if (hadWildcard && (cosignerStep === true || (cosignerStep === undefined && /^45h?$/.test(path)))) {
+    if (rawRest.includes("//") || rawRest.endsWith("/")) throw hodlError("A BIP45 key's trailing path has an empty step (//). Remove the extra slash.");
+    let cosignerAt = tokens.length - 2;
+    if (cosignerAt < 0 || !/^\d+$/.test(tokens[cosignerAt]) || tokens[cosignerAt] !== "0") throw hodlError("A BIP45 key must have plain cosigner step 0 before its branch, like /0/0/* or /0/<0;1>/*. This tool derives only cosigner 0; another cosigner step would derive a different wallet.");
+    tokens.splice(cosignerAt, 1);
   }
   if (tokens.filter((token) => token.startsWith("<")).length > 1) throw hodlError("Only one multipath step like <0;1> is supported in a trailing path.");
   let multipathAt = tokens.findIndex((token) => token.startsWith("<"));
@@ -9142,13 +9527,22 @@ function hodlParseKeyOrigin(raw) {
   // different wallet; BIP45 /3/<0;1> slipped past the cosigner rule the same
   // way (#1460 gate, Gemini and GLM).
   if (multipathAt >= 0 && !hadWildcard) throw hodlError("A multipath step like <0;1> must be followed by the wildcard *, as in /<0;1>/*.");
-  // Steps ahead of a multipath step are honored; the multipath step itself
-  // is the branch position. Without one, a sole step ahead of the wildcard
-  // is the branch marker and every other shape is honored as written.
-  // Only an unhardened sole step is a branch marker: a hardened one (/0h/*)
-  // stays in the path, where the unhardened-path check refuses it, instead of
-  // being dropped silently.
-  let honoredTokens = multipathAt >= 0 ? tokens.slice(0, multipathAt) : hadWildcard && tokens.length === 1 && /^\d+$/.test(tokens[0]) ? [] : tokens;
+  // A wildcard path is read exactly the way the descriptor importer reads it
+  // (hodlMsigDescriptorKeyText): the last plain step ahead of the wildcard
+  // is the branch, and the steps before it are the signer's fixed path — so
+  // xpub…/1/0/* is branch 0 below /1, not a fixed /1/0 with the form's own
+  // branch added underneath. A multipath step is the branch position itself.
+  // Only a plain unhardened last step is a branch marker: a hardened one
+  // (/0h/*) stays in the path, where the unhardened-path check refuses it,
+  // instead of being dropped silently.
+  let branch = multipathAt < 0 && hadWildcard && tokens.length > 0 && /^\d+$/.test(tokens[tokens.length - 1]) ? Number(tokens[tokens.length - 1]) : null;
+  let branches = multipathAt < 0 ? null : tokens[multipathAt].slice(1, -1).split(";").map(Number);
+  // A bare wildcard (xpub…/*) names the addresses directly below the key,
+  // with no branch step; the form always adds a branch level below every key,
+  // so it would derive a different wallet. Reported so the row refuses it
+  // instead of silently re-pathing it (#1518 r4 gate, Kimi K3).
+  let bareWildcard = hadWildcard && tokens.length === 0;
+  let honoredTokens = multipathAt >= 0 ? tokens.slice(0, multipathAt) : branch === null ? tokens : tokens.slice(0, -1);
   let derivationPath = honoredTokens.map((token) => {
     let step = token.match(/^(\d+)([hH']?)$/); // shape guaranteed by the validation above
     let index = Number(step[1]);
@@ -9157,7 +9551,11 @@ function hodlParseKeyOrigin(raw) {
   if (fingerprint === "00000000") throw hodlError("Key origin fingerprint 00000000 is not a real master fingerprint.");
   if (!/^(?:\d+h?)(?:\/\d+h?)*$/.test(path)) throw hodlError("Key origin path must look like 48h/0h/0h/2h.");
   if (!key) throw hodlError("Key origin is missing the extended public key.");
-  return { origin: { fingerprint, path }, key, derivationPath };
+  return { origin: { fingerprint, path }, key, derivationPath, branch, branches, bareWildcard };
+}
+function hodlParseKeyTail(rest) {
+  let parsed = hodlParseKeyOrigin(`[73c5da0a/0h]${String(rest ?? "")}`);
+  return { key: parsed.key, derivationPath: parsed.derivationPath, branch: parsed.branch, branches: parsed.branches, bareWildcard: parsed.bareWildcard };
 }
 function hodlOriginPathIndexes(path) {
   return hodlNormalizeOriginPath(path).split("/").filter(Boolean).map((step) => {
@@ -9236,6 +9634,7 @@ function hodlMsigSpecFromOrigin(origin, kind) {
   // type pre-selects nothing (null), so the card keeps its spec and refuses
   // the key with the reason — a wrong export is never silently Custom.
   let purpose = hodlMsigOriginPurpose(origin);
+  if (purpose === 45 && hodlMsigSpecsFor(kind).some((spec) => spec.id === "bip45") && !/^45h?$/.test(hodlNormalizeOriginPath(origin?.path))) return "custom";
   let served = hodlMsigSpecsFor(kind).find((spec) => spec.purpose != null && spec.purpose === purpose);
   if (served) return served.id;
   return hodlMsigSpecs.some((spec) => spec.purpose != null && spec.purpose === purpose) ? null : "custom";
@@ -9409,12 +9808,19 @@ function hodlDescriptorKeyExpressions(raw) {
   let text = hodlStripDescriptorChecksum(String(raw ?? "").trim());
   if (!text.includes("(")) return null;
   let pattern = /(\[[0-9a-fA-F]{8}\/[0-9A-Za-z/'hH]+\])?((?:[xyztuv]pub|[YZUV]pub)[1-9A-HJ-NP-Za-km-z]{20,})(?:\/(?:<\d+(?:;\d+)*>|\d+))*(?:\/\*(?:<\d+(?:;\d+)>)?)?/g, expressions = [];
-  for (let match of text.matchAll(pattern)) expressions.push({ origin: match[1] || null, key: match[2], expression: match[0] });
+  for (let match of text.matchAll(pattern)) {
+    let end = match.index + match[0].length, start = match.index;
+    while (start > 0 && (text[start - 1] === " " || text[start - 1] === "\t")) start--;
+    while (end < text.length && (text[end] === " " || text[end] === "\t")) end++;
+    let startsAtBoundary = start === 0 || text[start - 1] === "(" || text[start - 1] === ",";
+    expressions.push({ origin: match[1] || null, key: match[2], expression: match[0], complete: startsAtBoundary && (end === text.length || text[end] === ")" || text[end] === ",") });
+  }
   return expressions;
 }
-function hodlParseMultisigCosigner(raw) {
+function hodlParseMultisigCosigner(raw, spec) {
   let text = String(raw ?? "").trim(), expressions = hodlDescriptorKeyExpressions(text);
   if (expressions) {
+    if (expressions.some((expression) => expression.complete === false)) throw new Error("Part of this descriptor's key expression could not be read. Paste the key as the co-signer exported it, for example [fingerprint/48h/0h/0h/2h]Zpub….");
     if (!expressions.length) throw new Error("This descriptor does not contain an extended public key. Paste the co-signer's extended public key, for example [fingerprint/48h/0h/0h/2h]Zpub….");
     if (expressions.length > 1) throw new Error(`This descriptor lists ${expressions.length} co-signer keys. Paste one key per co-signer field so the signing order stays explicit.`);
     // With an origin the whole expression goes through, its trailing path
@@ -9422,9 +9828,11 @@ function hodlParseMultisigCosigner(raw) {
     // can take, so the descriptor's derivation suffix stays behind.
     text = expressions[0].origin ? expressions[0].expression : expressions[0].key;
   }
-  let parsedOrigin = hodlParseKeyOrigin(text), parsed = hodlParseExtendedKey(parsedOrigin.key);
+  let parsedOrigin = hodlParseKeyOrigin(text, spec == null ? undefined : spec === "bip45"), parsed = hodlParseExtendedKey(parsedOrigin.key);
   parsed.origin = parsedOrigin.origin;
   parsed.derivationPath = parsedOrigin.derivationPath || "";
+  parsed.branch = parsedOrigin.branch ?? null;
+  parsed.branches = parsedOrigin.branches ?? null;
   if (parsed.derivationPath) {
     if (!/^\d+(?:\/\d+)*$/.test(parsed.derivationPath)) throw new Error("The derivation path after the extended key must be unhardened (like /1); hardened steps cannot be derived from an extended public key.");
     if (parsed.derivationPath.split("/").some((step) => Number(step) > 2147483647)) throw new Error("A derivation path index after the extended key is out of range (0 to 2,147,483,647).");
@@ -9501,7 +9909,7 @@ function hodlMsigDescriptorKeyText(expr, index) {
   // as key/0/<branch>/*. So the cosigner step is required, not optional —
   // treating a bare /0/* as branch 0 accepted sh(sortedmulti(2,A/0/*,B/0/0/*))
   // and rebuilt A as A/0/0/*, a different wallet (issue #389).
-  if (/^45h?$/.test(parsed.origin?.path.split("/")[0] || "")) {
+  if (/^45h?$/.test(parsed.origin?.path || "")) {
     if (tail.length < 2 || tail[tail.length - 2] !== "0") throw new Error(label + "the descriptor derives this BIP45 key through /" + steps.join("/") + ", which the form cannot reproduce: it derives BIP45 keys through co-signer index 0 and then the receive and change branches (/0/0/*, /0/1/*, or /0/<0;1>/*). Importing it would change the wallet.");
     tail = [...tail.slice(0, -2), tail[tail.length - 1]];
   }
@@ -9833,22 +10241,102 @@ var hodlWorkspace = "calc", hodlWorkspaceScrollFrame = 0;
 function hodlReadMsigXpubs() {
   return [...document.querySelectorAll("#msig-keys .msig-key-row")].map((row) => hodlMsigRowValue(row));
 }
+function hodlMsigFieldParts(row, text, specId = row?.dataset?.msigAppliedSpec || null) {
+  let bip45;
+  if (specId != null) bip45 = specId === "bip45";
+  else {
+    let first = null, singleStep = false;
+    try {
+      let components = hodlParseCustomDerivationPath(row?.querySelector(".msig-full-path")?.value || "").components;
+      first = components[0];
+      singleStep = components.length === 1;
+    } catch {
+    }
+    bip45 = singleStep && Number(first?.index) === 45;
+  }
+  let cosignerStep = specId == null ? undefined : specId === "bip45";
+  let originParts = hodlMsigKeyParts(text, bip45, cosignerStep);
+  if (originParts.origin) {
+    let originPath = hodlNormalizeOriginPath(originParts.origin.path);
+    return { parts: originParts, bip45: specId == null ? /^45h?$/.test(originPath) : bip45 };
+  }
+  let parts = hodlMsigKeyParts(text, bip45, cosignerStep);
+  // A spec switch parses under the source spec while the select already
+  // shows the destination. Carry BIP45's cosigner step as a fixed Custom step.
+  if (bip45 && specId != null && row?.querySelector("[data-msig-spec]")?.value === "custom") parts = { ...parts, msigCosignerStep: 0 };
+  return { parts, bip45 };
+}
 function hodlMsigRowValue(row, strict = false) {
   let ta = row?.querySelector("textarea"), raw = ta?.value.trim() || "";
   if (!raw) return "";
+  if (strict && row.querySelector(".msig-full-path")?.getAttribute("aria-invalid") === "true") throw new Error(hodlTText("Enter a valid BIP32 derivation path."));
   try {
-    let parts = hodlMsigKeyParts(raw);
+    if (strict) {
+      let branches = [...document.querySelectorAll("#msig-keys .msig-key-row")].map((other) => {
+        let otherText = other.querySelector("textarea")?.value.trim();
+        if (!otherText) return "";
+        try {
+          let { parts } = hodlMsigFieldParts(other, otherText, hodlMsigRowSpec(other));
+          // Compare the branch VALUES, not their spelling: /0/* and /<0>/* are
+          // the same branch, exactly as the descriptor importer canonicalizes
+          // them. Multipath element order is preserved — BIP-389 expands
+          // multipath wildcards positionally, so <0;1> beside <1;0> pairs the
+          // branches differently (#1518 r12).
+          if (parts.bareWildcard === true) return "/*";
+          if (parts.branches != null) return parts.branches.join(";");
+          if (parts.branch != null) return String(parts.branch);
+          return "";
+        } catch {
+          return "";
+        }
+      }).filter(Boolean);
+      if (new Set(branches).size > 1) throw new Error(hodlTText("These co-signer keys end in different branches (for example /0/* and /1/*), but the form derives one shared receive/change branch below every key, so this would change the wallet. Check each key against its source; the form cannot build a wallet that mixes branches."));
+    }
+    let full = hodlParseCustomDerivationPath(row.querySelector(".msig-full-path")?.value || ""),
+      { parts, bip45 } = hodlMsigFieldParts(row, raw, hodlMsigRowSpec(row));
+    // The branch window can change after a row was edited (a restore or a
+    // programmatic set), so Calculate re-checks every row's declared branch
+    // against the CURRENT window instead of trusting the edit-time check
+    // (#1518 r12).
+    if (strict) {
+      let windowError = hodlMsigBranchWindowError(row, parts);
+      if (windowError) throw new Error(windowError);
+    }
     if (parts.origin) return raw;
-    let parsed = hodlParseMultisigCosigner(raw), fingerprint = row.querySelector(".msig-master-fingerprint")?.value.trim().toLowerCase() || "",
-      full = hodlParseCustomDerivationPath(row.querySelector(".msig-full-path")?.value || ""), originDepth = parsed.node.depth;
+    // The form cannot tell where fixed steps typed after a key without an
+    // origin belong, so it refuses them instead of dropping them (#1518 r8).
+    if (parts.derivationPath) throw new Error("An extended key without an origin cannot include fixed steps before the branch. Paste it with [fingerprint/path] in front, or move those steps into the derivation path field and keep only the branch (like /0/*) after the key.");
+    let parsed = hodlParseMultisigCosigner(parts.key), fingerprint = row.querySelector(".msig-master-fingerprint")?.value.trim().toLowerCase() || "",
+      originDepth = parsed.node.depth;
     if (!/^[0-9a-f]{8}$/.test(fingerprint)) throw new Error("Master fingerprint must be exactly 8 hexadecimal characters.");
     if (fingerprint === "00000000") throw new Error("Master fingerprint 00000000 is not valid.");
     if (full.components.length < originDepth) throw new Error(`This depth-${originDepth} extended key needs at least ${originDepth} path steps.`);
     let originComponents = full.components.slice(0, originDepth), children = full.components.slice(originDepth);
     if (children.some((component) => component.hardened)) throw new Error("Steps after an extended public key must be unhardened.");
-    return `[${fingerprint}/${originComponents.map((component) => hodlOriginPathComponent(component.index, component.hardened)).join("/")}]${parts.key}${children.length ? "/" + children.map((component) => component.index).join("/") : ""}`;
+    let tail = hodlMsigWildcardTail(parts);
+    // The parser strips BIP45's cosigner step 0, so the rebuilt value re-adds it, as the BIP45 compose does.
+    if (tail && bip45) tail = "/0" + tail;
+    return `[${fingerprint}/${originComponents.map((component) => hodlOriginPathComponent(component.index, component.hardened)).join("/")}]${parts.key}${!parts.bareWildcard && children.length ? "/" + children.map((component) => component.index).join("/") : ""}${tail}`;
   } catch (error) {
     if (strict) throw error;
+    // A rebuild must not lose the origin fields merely because the current
+    // spec refuses the retained tail. Strict validation still refuses it.
+    try {
+      let fingerprint = row.querySelector(".msig-master-fingerprint")?.value.trim().toLowerCase() || "",
+        full = hodlParseCustomDerivationPath(row.querySelector(".msig-full-path")?.value || ""),
+        parts = hodlMsigKeyParts(raw, false),
+        parsed = hodlParseMultisigCosigner(parts.key);
+      if (!parts.origin && parts.derivationPath === "" && !parts.bareWildcard && raw.startsWith(parts.key) && /^[0-9a-f]{8}$/.test(fingerprint) && fingerprint !== "00000000" && full.components.length >= parsed.node.depth) {
+        let originComponents = full.components.slice(0, parsed.node.depth),
+          origin = `[${fingerprint}/${originComponents.map((component) => hodlOriginPathComponent(component.index, component.hardened)).join("/")}]`;
+        if (full.components.length === parsed.node.depth) return `${origin}${raw}`;
+        let children = full.components.slice(parsed.node.depth);
+        if (!children.some((component) => component.hardened)) {
+          return `${origin}${parts.key}/${children.map((component) => component.index).join("/")}${raw.slice(parts.key.length)}`;
+        }
+      }
+    } catch {
+    }
     return raw;
   }
 }
@@ -9881,11 +10369,12 @@ function hodlUpdateMsigAccount() {
     }
     return hodlSummarizeMultisigAccounts([]);
   }
-  let accountNumbers = [];
-  for (let raw of hodlReadMsigXpubs()) {
+  let accountNumbers = [], rows = [...document.querySelectorAll("#msig-keys .msig-key-row")];
+  for (let [index, raw] of hodlReadMsigXpubs().entries()) {
     if (!raw.trim()) continue;
+    let row = rows[index];
     try {
-      let parsed = hodlParseMultisigCosigner(raw.trim());
+      let parsed = hodlParseMultisigCosigner(raw.trim(), hodlMsigRowSpec(row));
       if (parsed.origin) accountNumbers.push(hodlMultisigAccountNumber(parsed.origin, kind, purpose, hodlMsigOriginHardening(parsed.origin, hardening).account));
     } catch {
     }
@@ -11056,6 +11545,7 @@ function hodlSyncMsigRowSpec(row, id = hodlMsigRowSpec(row)) {
   hodlSyncSelect(select, id);
   if (changed) hodlRenderMsigPathComponents(row);
   if (help) help.textContent = id === "custom" ? hodlTText("Any path. Keep the descriptor with every seed backup: a wallet restoring from the seeds alone will not find these addresses.") : hodlTText("Path {template}", { template: hodlMsigSpecTemplate(id, kind) });
+  row.dataset.msigAppliedSpec = id;
 }
 function hodlMsigRowSpecPath(row) {
   // The chosen spec's path for this card, keeping the account it already
@@ -11074,23 +11564,89 @@ function hodlMsigRowSpecPath(row) {
   let components = hodlMsigSpecComponents(id, kind, coinType, account, hardening);
   return components ? `m${components.map((entry) => `/${hodlPathComponent(entry.index, entry.hardened)}`).join("")}` : "";
 }
-function hodlApplyMsigRowSpec(row) {
+function hodlApplyMsigRowSpec(row, sourceSpec) {
   // A spec change moves an empty card, or a session key it can re-derive, to
   // the spec's path. A pasted key keeps the origin it was exported at — a
   // spec never rewrites what a key claims — and is checked against the spec.
+  // By design, a session key re-derives at the destination spec's standard
+  // path and the path field shows it: BIP45 -> Custom -> BIP45 on a session
+  // key pasted as [73c5da0a/45h]X/5/0/<0;1>/* ends at m/45'/0/<0;1>/*, not
+  // m/45'/5/0/<0;1>/*. A pasted key the tool cannot re-derive is never moved.
   let ta = row?.querySelector("textarea"), pathInput = row?.querySelector(".msig-full-path");
   if (!ta || !pathInput) return;
+  // Read the retained tail under the SOURCE spec before the spec sync can
+  // touch the path field: a BIP45 tail carries a cosigner step the
+  // destination spec may not expect (#1518 r12).
+  let source = sourceSpec === undefined ? row.dataset.msigAppliedSpec || null : sourceSpec;
+  // parsed is also null when the source spec refuses the key text; that
+  // does not make a non-empty card empty.
+  let empty = !ta.value.trim();
+  let parsed = null, tail = "", fixedSteps = false, retainedCosignerStep = null, sourceKey = "";
+  try {
+    if (ta.value.trim()) {
+      let { parts, bip45 } = hodlMsigFieldParts(row, ta.value, source);
+      retainedCosignerStep = parts.msigCosignerStep;
+      sourceKey = parts.key;
+      // Fixed steps typed after a key without an origin have no field of
+      // their own; the validator refuses them, so a spec switch must not
+      // re-derive or rewrite the key text and drop them (#1518 r13).
+      fixedSteps = !parts.origin && Boolean(parts.derivationPath);
+      parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key, bip45 ? "bip45" : "custom");
+      tail = parts.bareWildcard === true ? "" : hodlMsigWildcardTail(parts);
+    }
+  } catch {
+  }
   hodlSyncMsigRowSpec(row);
+  let originSynced = false;
+  try {
+    let { parts } = hodlMsigFieldParts(row, ta.value, hodlMsigRowSpec(row));
+    if (parts.origin) {
+      hodlSyncMsigRowPathFromKey(row);
+      originSynced = true;
+    }
+  } catch {
+  }
   let next = hodlMsigRowSpecPath(row);
-  if (next && next !== pathInput.value) {
-    let parsed = null;
+  if (!next && parsed && !parsed.origin && !fixedSteps && retainedCosignerStep != null && tail) {
+    // Custom has no spec path to apply below: move the cosigner step the
+    // source BIP45 parse retained into the path and keep only the branch.
     try {
-      parsed = ta.value.trim() ? hodlParseMultisigCosigner(ta.value) : null;
+      let components = hodlParseCustomDerivationPath(pathInput.value).components, step = `/${retainedCosignerStep}`;
+      if (components.length >= parsed.node.depth && tail.startsWith(step)) {
+        pathInput.value += step;
+        ta.value = sourceKey + tail.slice(step.length);
+        hodlApplyMsigRowPath(row);
+      }
     } catch {
     }
-    if (!parsed || hodlRederiveMsigRowKey(row, parsed, hodlParseCustomDerivationPath(next).components)) {
+  } else if (next && next !== pathInput.value) {
+    let rederived = "";
+    if (parsed && !fixedSteps) {
+      let components = hodlParseCustomDerivationPath(next).components;
+      rederived = hodlRederiveMsigRowKey(row, parsed, components);
+      if (rederived && tail) {
+        // Rebuild the key field with the tail spelled for the DESTINATION
+        // spec: a BIP45 key carries a /0 cosigner step ahead of the branch,
+        // and the source parse stripped it when moving away (#1518 r12).
+        ta.value = `${rederived}${Number(components[0]?.index) === 45 && retainedCosignerStep == null ? "/0" : ""}${tail}`;
+      }
+    }
+    if (!fixedSteps && ((empty && !originSynced) || rederived)) {
       pathInput.value = next;
       hodlApplyMsigRowPath(row);
+    }
+    if (hodlMsigRowSpec(row) === "bip45" && parsed && !fixedSteps && !originSynced && !rederived) {
+      // Coming back to BIP45, a pasted BIP45 key's cosigner step returns
+      // from the path field to the key text; the wallet is unchanged.
+      try {
+        let value = hodlMsigRowValue(row, false);
+        let { parts } = hodlMsigFieldParts(row, value, "bip45");
+        if (parts.origin && /^45h?$/.test(hodlNormalizeOriginPath(parts.origin.path))) {
+          ta.value = value;
+          hodlSyncMsigRowPathFromKey(row);
+        }
+      } catch {
+      }
     }
   }
   hodlRenderMsigPathComponents(row);
@@ -11114,10 +11670,72 @@ function hodlMsigFullPath(parsed) {
   let origin = hodlParseCustomDerivationPath("m/" + parsed.origin.path.replace(/h/g, "'")), suffix = parsed.derivationPath ? "/" + parsed.derivationPath : "";
   return origin.path + suffix;
 }
-function hodlMsigKeyParts(value) {
+function hodlMsigKeyParts(value, bip45 = false, cosignerStep) {
   let text = String(value ?? "").trim(), expressions = hodlDescriptorKeyExpressions(text);
-  if (expressions?.length === 1) text = expressions[0].expression;
-  return hodlParseKeyOrigin(text);
+  if (expressions) {
+    if (expressions.some((expression) => expression.complete === false)) throw new Error("Part of this descriptor's key expression could not be read. Paste the key as the co-signer exported it, for example [fingerprint/48h/0h/0h/2h]Zpub….");
+    if (!expressions.length) throw new Error("This descriptor does not contain an extended public key. Paste the co-signer's extended public key, for example [fingerprint/48h/0h/0h/2h]Zpub….");
+    if (expressions.length > 1) throw new Error(`This descriptor lists ${expressions.length} co-signer keys. Paste one key per co-signer field so the signing order stays explicit.`);
+    text = expressions[0].expression;
+  }
+  let parsed = hodlParseKeyOrigin(text, cosignerStep);
+  if (parsed.origin) return parsed;
+  // A row whose path field names BIP45 reads its tail with the parser's own
+  // BIP45 rule, so a bare /0/*, /<0;1>/* or /3/0/* is refused exactly as the
+  // origin-bearing form is, instead of being promoted to cosigner 0 (#1518 r8).
+  if (bip45) {
+    let bip45Parsed = hodlParseKeyOrigin(`[73c5da0a/45h]${text}`);
+    return { origin: null, key: bip45Parsed.key, derivationPath: bip45Parsed.derivationPath, branch: bip45Parsed.branch, branches: bip45Parsed.branches, bareWildcard: bip45Parsed.bareWildcard };
+  }
+  return { origin: null, ...hodlParseKeyTail(text) };
+}
+// A co-signer key pasted with a wildcard path names one branch, exactly as
+// the descriptor importer reads the same text. The form derives one shared
+// branch window below every key, so a key whose branch is outside that
+// window would be silently re-pathed to a different wallet; it is refused
+// instead. The wildcard tail stays in the key field, so the declaration is
+// read from the row's own parse on every sync, rebuild and restore (#1518 r5).
+function hodlMsigWildcardTail(parsed) {
+  let tail = "";
+  if (parsed?.branch != null) tail = `/${parsed.branch}/*`;
+  else if (parsed?.branches != null) tail = `/<${parsed.branches.join(";")}>/*`;
+  else if (parsed?.bareWildcard === true) tail = "/*";
+  return tail && parsed?.msigCosignerStep != null ? `/${parsed.msigCosignerStep}${tail}` : tail;
+}
+function hodlMsigBranchWindowError(row, parsed) {
+  // A key pasted as xpub…/* (a bare wildcard) names the addresses directly
+  // below the key, with no branch step; the form always adds a branch level
+  // below every key, so it would derive a different wallet. The key field
+  // keeps the tail, so the row's own parse reads the shape on every sync
+  // (#1518 r5).
+  let bareWildcard = parsed?.bareWildcard;
+  if (bareWildcard === undefined) {
+    let ta = row?.querySelector?.("textarea");
+    if (ta) {
+      try {
+        bareWildcard = hodlMsigKeyParts(String(ta.value ?? "")).bareWildcard;
+      } catch {
+        bareWildcard = false;
+      }
+    }
+  }
+  if (bareWildcard === true) return hodlTText("This key's descriptor derives addresses directly below the key (/*), with no branch step; the form always adds a branch. Import the full descriptor instead.");
+  let branches = parsed?.branches ?? null;
+  let branch = parsed?.branch ?? null;
+  if (branches?.length === 1 && Number.isSafeInteger(branches[0])) {
+    branch = branches[0];
+    branches = null;
+  }
+  if (branches != null) {
+    let window = hodlReadBranchWindow("msig-");
+    if (branches.length > 0 && branches.length === window.range && branches.every((branch, index) => Number.isSafeInteger(branch) && branch === window.start + index)) return "";
+    return hodlTText("This key's descriptor uses branches {branches} in that order; the form derives branches {from}-{to} in order. Change the branch window or import the full descriptor.", { branches: branches.join(" and "), from: window.start, to: window.start + window.range - 1 });
+  }
+  if (branch == null || !Number.isSafeInteger(branch)) return "";
+  let window = hodlReadBranchWindow("msig-");
+  if (branch < window.start || branch >= window.start + window.range) return hodlTText("This key's descriptor uses branch {branch}, outside the form's branch window {from}-{to}. Change the branch window or import the full descriptor.", { branch, from: window.start, to: window.start + window.range - 1 });
+  if (window.start === branch && window.range === 1) return "";
+  return hodlTText("This key's descriptor uses only branch {branch}; the form derives branches {from}-{to}. Set the branch window to branch {branch} only, or import the full descriptor.", { branch, from: window.start, to: window.start + window.range - 1 });
 }
 function hodlMsigPathComponentLabel(index, originDepth, spec) {
   // The card's spec names its steps; a Custom path's steps are only numbered.
@@ -11207,13 +11825,21 @@ function hodlSyncMsigRowPathFromKey(row) {
     row.dataset.msigOriginDepth = String(hodlParseCustomDerivationPath(pathInput.value).components.length);
   } else {
     try {
-      let parts = hodlMsigKeyParts(ta.value), parsed = hodlParseMultisigCosigner(ta.value);
+      let { parts, bip45 } = hodlMsigFieldParts(row, ta.value, hodlMsigRowSpec(row));
+      let parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key, bip45 ? "bip45" : "custom");
       row.dataset.msigOriginDepth = String(parsed.node.depth);
       if (parts.origin) {
         fingerprint.value = parts.origin.fingerprint;
-        pathInput.value = hodlMsigFullPath(parsed);
+        pathInput.value = hodlMsigFullPath(parts);
       }
-      ta.value = parts.key;
+      // Fixed steps typed after a key without an origin have no field of
+      // their own; the validator refuses them, so leave the text alone (#1518 r8).
+      if (!parts.origin && parts.derivationPath) return;
+      // The wildcard tail stays in the key field: the branch a pasted key
+      // declares has no field of its own, so it travels with the key text
+      // through every later sync, rebuild and restore (#1518 r5).
+      let tail = hodlMsigWildcardTail(parts), bip45Row = bip45;
+      ta.value = parts.key + (tail && bip45Row ? "/0" + tail : tail);
     } catch {
       return;
     }
@@ -11239,13 +11865,21 @@ function hodlApplyMsigRowPath(row, renderComponents = true) {
       if (renderComponents) hodlRenderMsigPathComponents(row);
       return;
     }
-    let parsed = hodlParseMultisigCosigner(ta.value);
+    let spec = hodlMsigRowSpec(row), { parts } = hodlMsigFieldParts(row, ta.value, spec);
+    if (!parts.origin && parts.derivationPath) throw new Error("An extended key without an origin cannot include fixed steps before the branch. Paste it with [fingerprint/path] in front, or move those steps into the derivation path field and keep only the branch (like /0/*) after the key.");
+    let parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key, spec);
     // A session key is re-derived at the whole path, so its depth follows the
     // path; any other key keeps its depth and takes public steps after it.
     let rederived = hodlRederiveMsigRowKey(row, parsed, full.components);
     if (rederived) {
-      ta.value = rederived;
-      parsed = hodlParseMultisigCosigner(rederived);
+      // The origin now lives in the fingerprint/path fields, so the key text
+      // is originless: keep the declared tail and spell the BIP45 cosigner
+      // step for the row's NEW path, exactly as the originless case does
+      // (#1518 r13).
+      let tail = hodlMsigWildcardTail(parts);
+      if (tail && hodlMsigRowSpec(row) === "bip45") tail = "/0" + tail;
+      ta.value = rederived + tail;
+      parsed = hodlParseMultisigCosigner(rederived, spec);
     }
     let originDepth = parsed.node.depth;
     if (full.components.length < originDepth) throw new Error(`This depth-${originDepth} extended key needs at least ${originDepth} path steps.`);
@@ -11284,13 +11918,14 @@ function hodlPickMsigSessionKey(option, row) {
   ta.value = deselect ? "" : value;
   ta.dispatchEvent(new Event("input"));
   if (!deselect && hodlMsigRowSpec(row) !== spec) {
+    const source = row.dataset.msigAppliedSpec || hodlMsigRowSpec(row);
     hodlSyncMsigRowSpec(row, spec);
-    hodlApplyMsigRowSpec(row);
+    hodlApplyMsigRowSpec(row, source);
   }
 }
 function hodlParseMsigRowKey(row) {
   try {
-    return hodlParseMultisigCosigner(hodlMsigRowValue(row));
+    return hodlParseMultisigCosigner(hodlMsigRowValue(row), hodlMsigRowSpec(row));
   } catch {
     return null;
   }
@@ -11454,8 +12089,9 @@ function hodlFillKeys(values, specs) {
       ta.value = hodlFilterXpub(ta.value);
       // A newly arrived key's origin pre-selects the card's spec, once the
       // script type it implies is known.
-      let arrived = null;
+      let arrived = null, arrivedText = ta.value, arrivedRowSpec = null;
       if (row.dataset.msigPathUpdate !== "true") {
+        arrivedRowSpec = hodlMsigRowSpec(row);
         try {
           arrived = hodlMsigKeyParts(ta.value).origin;
         } catch {
@@ -11467,6 +12103,12 @@ function hodlFillKeys(values, specs) {
       if (arrivedSpec) {
         hodlSyncMsigRowSpec(row, arrivedSpec);
         hodlUpdateMsigScriptDetection();
+      }
+      // The first sync used the card's old spec. If the origin moved the card,
+      // re-read the text that arrived under the spec the card settled on.
+      if (arrived && row.dataset.msigPathUpdate !== "true" && hodlMsigRowSpec(row) !== arrivedRowSpec) {
+        ta.value = arrivedText;
+        hodlSyncMsigRowPathFromKey(row);
       }
       document.querySelectorAll("#msig-keys textarea").forEach(hodlCheckXpub);
       hodlInvalidateMsig();
@@ -11592,7 +12234,8 @@ function hodlDuplicateMultisigKey(ta, parsed) {
   for (let other of document.querySelectorAll("#msig-keys textarea")) {
     if (other === ta || !other.value.trim()) continue;
     try {
-      if (hodlCanonicalMultisigKey(hodlParseMultisigCosigner(hodlMsigRowValue(other.closest(".msig-key-row"), true))) === canonical) return true;
+      let otherRow = other.closest(".msig-key-row");
+      if (hodlCanonicalMultisigKey(hodlParseMultisigCosigner(hodlMsigRowValue(otherRow, true), hodlMsigRowSpec(otherRow))) === canonical) return true;
     } catch {
     }
   }
@@ -11626,9 +12269,11 @@ function hodlCheckXpub(ta) {
   }
   try {
     value = hodlMsigRowValue(row, true);
-    let parsed = hodlParseMultisigCosigner(value), coinType = hodlReadCoinType(document.getElementById("msig-network")), network = hodlNetworkFromCoinType(coinType), kind = hodlScriptKind(), purpose = hodlReadMsigPurpose(), hardening = hodlReadHardening("msig-"), spec = hodlMsigRowSpec(row), specPurpose = hodlMsigSpec(spec)?.purpose ?? null;
+    let spec = hodlMsigRowSpec(row), parsed = hodlParseMultisigCosigner(value, spec), coinType = hodlReadCoinType(document.getElementById("msig-network")), network = hodlNetworkFromCoinType(coinType), kind = hodlScriptKind(), purpose = hodlReadMsigPurpose(), hardening = hodlReadHardening("msig-"), specPurpose = hodlMsigSpec(spec)?.purpose ?? null;
     if (kind === "mixed") throw new Error("These keys do not define one compatible multisig policy. Use one script type.");
     if (parsed.isPrivate) throw new Error("Paste an extended public key, never an extended private key.");
+    let branchError = hodlMsigBranchWindowError(row, parsed);
+    if (branchError) throw new Error(branchError);
     if (parsed.network !== network) throw new Error(`${parsed.prefix} is for ${parsed.network}; the multisig is set to ${network}.`);
     if (!hodlMultisigPrefixCompatible(parsed, kind, specPurpose)) throw new Error(parsed.scope === "singlesig" ? "Use a generic xpub/tpub here, or a proper uppercase multisig SLIP-132 export." : `${parsed.prefix} does not match the selected multisig script type.`);
     if (!parsed.origin) throw new Error(`Paste ${hodlMultisigKeyPlaceholder(kind, network, purpose, coinType, hardening)} so a signer can recognize this key.`);
@@ -11741,8 +12386,9 @@ function hodlInitMsig() {
     // A shortcut for every card: BIP87, or back to the script type's standard.
     // Every card takes the spec before any moves, so none reads a half-set wallet.
     let spec = hodlMsigStandardSpec(), rows = [...document.querySelectorAll("#msig-keys .msig-key-row")];
+    let sources = rows.map((row) => row.dataset.msigAppliedSpec || hodlMsigRowSpec(row));
     rows.forEach((row) => hodlSyncMsigRowSpec(row, spec));
-    rows.forEach(hodlApplyMsigRowSpec);
+    rows.forEach((row, index) => hodlApplyMsigRowSpec(row, sources[index]));
     hodlSetMsigPurpose(hodlStandardMsigPurpose());
     hodlUpdateMsigLegacyControls();
     hodlUpdateMsigKeyPlaceholders();
@@ -11770,6 +12416,9 @@ function hodlInitMsig() {
   ["msig-branch-start", "msig-branch-range"].forEach((id) => document.getElementById(id)?.addEventListener("input", () => {
     hodlSyncBranchRangeLimit("msig-");
     hodlInvalidateMsig();
+    // A new window can accept or refuse a key that names a branch, so every
+    // row is re-checked instead of waiting for its key field to be touched.
+    document.querySelectorAll("#msig-keys textarea").forEach((ta) => hodlCheckXpub(ta));
   }));
   ["msig-address-start", "msig-address-range"].forEach((id) => document.getElementById(id)?.addEventListener("input", () => {
     hodlSyncAddressRangeLimit("msig-");
@@ -11862,10 +12511,19 @@ function hodlValidatedMsigInputs() {
   let kind = hodlScriptKind(), purpose = hodlReadMsigPurpose(), nodes = [], xpubs = [], keyTokens = [], accountNumbers = [], specs = [], customCosigners = [];
   if (kind === "mixed") throw hodlError("Co-signer keys indicate different script types. Export every key for the same multisig script type before deriving.");
   for (let index = 0; index < n; index++) {
-    let field = document.getElementById("msig-x-" + index), row = field?.closest(".msig-key-row"), raw = row ? hodlMsigRowValue(row, true) : "";
+    let field = document.getElementById("msig-x-" + index), row = field?.closest(".msig-key-row"), raw = "";
+    if (row) {
+      try {
+        raw = hodlMsigRowValue(row, true);
+      } catch (error) {
+        throw hodlError("Co-signer {n}: {reason}", { n: index + 1, reason: error.message });
+      }
+    }
     if (!raw) throw hodlError("Paste an origin and extended public key for co-signer {n}.", { n: index + 1 });
-    let parsed = hodlParseMultisigCosigner(raw), spec = hodlMsigRowSpec(row), specPurpose = hodlMsigSpec(spec)?.purpose ?? null;
+    let spec = hodlMsigRowSpec(row), parsed = hodlParseMultisigCosigner(raw, spec), specPurpose = hodlMsigSpec(spec)?.purpose ?? null;
     if (parsed.isPrivate) throw hodlError("Co-signer {n} is an extended private key. Paste only an extended public key.", { n: index + 1 });
+    let branchError = hodlMsigBranchWindowError(row, parsed);
+    if (branchError) throw hodlError("Co-signer {n}: {reason}", { n: index + 1, reason: branchError });
     if (parsed.network !== network) throw hodlError("Co-signer {n}'s {prefix} is for {keyNetwork}, but this multisig is set to {walletNetwork}.", { n: index + 1, prefix: parsed.prefix, keyNetwork: parsed.network, walletNetwork: network });
     if (!hodlMultisigPrefixCompatible(parsed, kind, specPurpose)) {
       if (parsed.scope === "singlesig") throw hodlError("Co-signer {n} uses a singlesig {prefix}. Use a generic {xpub}, or the proper uppercase multisig export for this script type.", { n: index + 1, prefix: parsed.prefix, xpub: hodlExtendedKeyVersions[network].x.pubName });
@@ -12603,6 +13261,423 @@ function hodlFinalized(entries) {
 }
 // Structural privacy observations for the Inspector's result. Commentary
 // only: nothing here feeds a check, a verdict or the glance line.
+// The signer availability report's inputs: each input's parsed entries and
+// the previous output it spends. Stricter than the render on purpose: a
+// disagreeing or unreadable claim is a conflict, never a guess.
+function hodlSignerReportFinalSetup(input) {
+  const entries = Array.isArray(input?.entries) ? input.entries : [];
+  const empty = new Uint8Array();
+  const finalEntry = (type) => entries.find((entry) => entry && entry.type === type && entry.keydata instanceof Uint8Array && entry.keydata.length === 0 && entry.val instanceof Uint8Array && entry.val.length > 0) ?? null;
+  const scriptSigEntry = finalEntry(7);
+  const witnessEntry = finalEntry(8);
+  if (!scriptSigEntry && !witnessEntry) return null;
+  const unchecked = () => ({ entries, check: () => "unchecked" });
+  const invalid = () => ({ entries, check: () => "invalid" });
+  const eq = (a, b) => {
+    if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || a.length !== b.length) return false;
+    let difference = 0;
+    for (let i = 0; i < a.length; i++) difference |= a[i] ^ b[i];
+    return difference === 0;
+  };
+  const readCompact = (bytes, offset) => {
+    if (!(bytes instanceof Uint8Array) || offset < 0 || offset >= bytes.length) return null;
+    const first = bytes[offset++];
+    if (first < 0xfd) return { value: first, offset };
+    const size = first === 0xfd ? 2 : first === 0xfe ? 4 : 8;
+    const minimum = first === 0xfd ? 0xfdn : first === 0xfe ? 0x10000n : 0x100000000n;
+    if (offset + size > bytes.length) return null;
+    let value = 0n;
+    for (let i = size - 1; i >= 0; i--) value = (value << 8n) | BigInt(bytes[offset + i]);
+    offset += size;
+    if (value < minimum || value > BigInt(bytes.length)) return null;
+    return { value: Number(value), offset };
+  };
+  const witnessItems = (bytes) => {
+    let part = readCompact(bytes, 0);
+    if (!part) return null;
+    let offset = part.offset;
+    if (part.value > bytes.length - offset) return null;
+    const count = part.value;
+    const items = [];
+    for (let i = 0; i < count; i++) {
+      part = readCompact(bytes, offset);
+      if (!part) return null;
+      offset = part.offset;
+      const end = offset + part.value;
+      if (end > bytes.length) return null;
+      items.push(bytes.slice(offset, end));
+      offset = end;
+    }
+    return offset === bytes.length ? items : null;
+  };
+  const scriptPushes = (bytes) => {
+    const pushes = [];
+    let offset = 0;
+    while (offset < bytes.length) {
+      const opcode = bytes[offset++];
+      let length;
+      if (opcode <= 75) length = opcode;
+      else if (opcode === 0x4c) {
+        if (offset + 1 > bytes.length) return null;
+        length = bytes[offset++];
+      } else if (opcode === 0x4d) {
+        if (offset + 2 > bytes.length) return null;
+        length = bytes[offset] | (bytes[offset + 1] << 8);
+        offset += 2;
+      } else if (opcode === 0x4e) {
+        if (offset + 4 > bytes.length) return null;
+        length = (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
+        offset += 4;
+      } else return null;
+      if (length > bytes.length - offset) return null;
+      pushes.push(bytes.slice(offset, offset + length));
+      offset += length;
+    }
+    return pushes;
+  };
+  const withScripts = (redeem, witnessScript) => {
+    if (!redeem && !witnessScript) return entries;
+    const enriched = entries.filter((entry) => !entry || (entry.type !== 4 && entry.type !== 5));
+    if (redeem) enriched.push({ type: 4, keydata: empty, val: redeem });
+    if (witnessScript) enriched.push({ type: 5, keydata: empty, val: witnessScript });
+    return enriched;
+  };
+  const derOk = (signature) => {
+    if (!(signature instanceof Uint8Array) || signature.length < 9 || signature.length > 73) return false;
+    const derLength = signature.length - 1;
+    if (signature[0] !== 0x30 || signature[1] !== derLength - 2 || signature[2] !== 0x02) return false;
+    const rLength = signature[3];
+    const sTag = 4 + rLength;
+    if (rLength === 0 || sTag + 2 > derLength || signature[sTag] !== 0x02) return false;
+    const sLength = signature[sTag + 1];
+    if (sLength === 0 || sTag + 2 + sLength !== derLength) return false;
+    const rStart = 4;
+    const sStart = sTag + 2;
+    if ((signature[rStart] & 0x80) || (signature[sStart] & 0x80)) return false;
+    if (rLength > 1 && signature[rStart] === 0 && !(signature[rStart + 1] & 0x80)) return false;
+    if (sLength > 1 && signature[sStart] === 0 && !(signature[sStart + 1] & 0x80)) return false;
+    return true;
+  };
+  const checkOne = (pubkey, signature, verify) => {
+    if (!(signature instanceof Uint8Array) || signature.length === 0) return "invalid";
+    if (signature[signature.length - 1] !== 0x01) return "unchecked";
+    if (!derOk(signature)) return "invalid";
+    let result = null;
+    try { result = verify(pubkey, signature); } catch {}
+    return result === true ? "valid" : result === false ? "invalid" : "unchecked";
+  };
+  const parseMultisig = (script) => {
+    if (!(script instanceof Uint8Array) || script.length < 4 || script[0] < 0x51 || script[0] > 0x60) return null;
+    const m = script[0] - 0x50;
+    const keys = [];
+    let offset = 1;
+    while (offset < script.length && script[offset] === 0x21) {
+      if (offset + 34 > script.length) return null;
+      const key = script.slice(offset + 1, offset + 34);
+      if (key[0] !== 2 && key[0] !== 3) return null;
+      keys.push(key);
+      offset += 34;
+    }
+    if (offset + 2 !== script.length || script[offset] < 0x51 || script[offset] > 0x60 || script[offset + 1] !== 0xae) return null;
+    const n = script[offset] - 0x50;
+    if (keys.length !== n || !(1 <= m && m <= n && n <= 16)) return null;
+    for (let i = 0; i < keys.length; i++) for (let j = 0; j < i; j++) if (eq(keys[i], keys[j])) return null;
+    return { m, keys };
+  };
+  const single = (items, program, redeem) => {
+    if (!items || items.length !== 2 || items[1].length !== 33) return unchecked();
+    if (!eq(hodlHash160(items[1]), program)) return unchecked();
+    return { entries: withScripts(redeem, null), check: (verify) => checkOne(items[1], items[0], verify) };
+  };
+  const multi = (items, program, redeem) => {
+    if (!items || items.length < 3) return unchecked();
+    const witnessScript = items[items.length - 1];
+    if (!eq(hodlSha256(witnessScript), program)) return unchecked();
+    const parsed = parseMultisig(witnessScript);
+    if (!parsed || items.length !== parsed.m + 2 || items[0].length !== 0) return unchecked();
+    const signatures = items.slice(1, -1);
+    return {
+      entries: withScripts(redeem, witnessScript),
+      check: (verify) => {
+        for (const signature of signatures) {
+          if (!(signature instanceof Uint8Array) || signature.length === 0) return "invalid";
+          if (signature[signature.length - 1] !== 0x01) return "unchecked";
+          if (!derOk(signature)) return "invalid";
+        }
+        let keyIndex = 0;
+        for (const signature of signatures) {
+          let matched = false;
+          while (keyIndex < parsed.keys.length) {
+            const key = parsed.keys[keyIndex++];
+            let result = null;
+            try { result = verify(key, signature); } catch {}
+            if (result === true) {
+              matched = true;
+              break;
+            }
+            if (result !== false) return "unchecked";
+          }
+          if (!matched) return "invalid";
+        }
+        return "valid";
+      },
+    };
+  };
+  if (input.finalUnreadable === true || input.prevoutConflict || !input.prevout || !(input.prevout.script instanceof Uint8Array)) return unchecked();
+  const items = witnessEntry ? witnessItems(witnessEntry.val) : null;
+  const pushes = scriptSigEntry ? scriptPushes(scriptSigEntry.val) : null;
+  if ((witnessEntry && !items) || (scriptSigEntry && !pushes)) return unchecked();
+  const script = input.prevout.script;
+  if (script.length === 22 && script[0] === 0x00 && script[1] === 0x14) {
+    if (scriptSigEntry) return invalid();
+    return single(items, script.slice(2, 22), null);
+  }
+  if (script.length === 34 && script[0] === 0x00 && script[1] === 0x20) {
+    if (scriptSigEntry) return invalid();
+    return multi(items, script.slice(2, 34), null);
+  }
+  if (script.length === 23 && script[0] === 0xa9 && script[1] === 0x14 && script[22] === 0x87) {
+    if (!scriptSigEntry || !pushes) return unchecked();
+    const redeem = pushes.find((push) => (
+      (push.length === 22 && push[0] === 0x00 && push[1] === 0x14) ||
+      (push.length === 34 && push[0] === 0x00 && push[1] === 0x20)
+    ) && eq(hodlHash160(push), script.slice(2, 22)));
+    if (!redeem) return unchecked();
+    if (scriptSigEntry.val.length !== redeem.length + 1 || scriptSigEntry.val[0] !== redeem.length || !eq(scriptSigEntry.val.slice(1), redeem)) return invalid();
+    if (redeem.length === 22 && redeem[0] === 0x00 && redeem[1] === 0x14) return single(items, redeem.slice(2, 22), redeem);
+    if (redeem.length === 34 && redeem[0] === 0x00 && redeem[1] === 0x20) return multi(items, redeem.slice(2, 34), redeem);
+  }
+  return unchecked();
+}
+
+function hodlSignerReportInputs(psbt) {
+  const inputs = hodlSignerReportInputsUnchecked(psbt);
+  const setups = inputs.map((input) => {
+    try { return hodlSignerReportFinalSetup(input); } catch { return { entries: input.entries, check: () => "unchecked" }; }
+  });
+  if (!setups.some(Boolean)) return inputs;
+  const verificationInputs = inputs.map((input, index) => setups[index] ? { ...input, entries: setups[index].entries } : input);
+  let verify = null;
+  try { verify = hodlSignerReportVerifier(psbt, verificationInputs); } catch {}
+  for (let index = 0; index < inputs.length; index++) {
+    const setup = setups[index];
+    if (!setup) continue;
+    if (!verify) {
+      inputs[index].finalCheck = "unchecked";
+      continue;
+    }
+    try {
+      inputs[index].finalCheck = setup.check((pubkey, signature) => verify(index, pubkey, signature));
+    } catch {
+      inputs[index].finalCheck = "unchecked";
+    }
+  }
+  return inputs;
+}
+
+function hodlSignerReportInputsUnchecked(psbt) {
+  return psbt.inputs.map((entries, index) => {
+    let finalUnreadable = false;
+    for (const entry of entries) {
+      if (!entry || (entry.type !== 7 && entry.type !== 8) || entry.keydata?.length !== 0) continue;
+      try {
+        if (entry.type === 8) hodlWitnessStackItems(entry.val);
+        else hodlScriptPushes(entry.val);
+      } catch {
+        finalUnreadable = true;
+        break;
+      }
+    }
+    let witnessUtxo = null, nonWitnessUtxo = null, failed = false;
+    try { witnessUtxo = hodlWitUtxo(entries); } catch { failed = true; }
+    try { nonWitnessUtxo = hodlNonWitUtxo(entries, psbt.tx.inputs[index]); } catch { failed = true; }
+    if (failed) return { entries, prevout: null, prevoutConflict: true, prevoutVerified: false, finalUnreadable };
+    if (witnessUtxo && nonWitnessUtxo) {
+      if (witnessUtxo.amount === nonWitnessUtxo.amount && hodlEq(witnessUtxo.script, nonWitnessUtxo.script)) {
+        return { entries, prevout: nonWitnessUtxo, prevoutConflict: false, prevoutVerified: true, finalUnreadable };
+      }
+      return { entries, prevout: null, prevoutConflict: true, prevoutVerified: false, finalUnreadable };
+    }
+    if (nonWitnessUtxo) return { entries, prevout: nonWitnessUtxo, prevoutConflict: false, prevoutVerified: true, finalUnreadable };
+    return { entries, prevout: witnessUtxo, prevoutConflict: false, prevoutVerified: false, finalUnreadable };
+  });
+}
+
+// The report's signature check: BIP-143 SIGHASH_ALL only, with its own
+// budget. Anything it cannot check comes back null, never a verdict.
+function hodlSignerReportVerifier(psbt, inputs) {
+  const budget = { remaining: 256 };
+  return (index, pubkey, signature) => {
+    const input = inputs[index];
+    if (!input || !input.prevout) return null;
+    if (!(signature instanceof Uint8Array) || signature.length < 9) return null;
+    if (signature[signature.length - 1] !== 1) return null;
+    let scriptCode;
+    try { scriptCode = hodlInputScriptCode(input.entries, input.prevout); } catch { return null; }
+    if (!scriptCode) return null;
+    try { if (hodlScriptHasCodeSeparator(scriptCode)) return null; } catch { return null; }
+    if (budget.remaining <= 0) return null;
+    budget.remaining -= 1;
+    const der = signature.slice(0, -1);
+    if (hodlSigParts(der) === null) return false;
+    let digest;
+    try { digest = hodlBip143(psbt.tx, index, scriptCode, input.prevout.amount, 1); } catch { return null; }
+    if (!digest) return null;
+    try {
+      return hodlSecp256k1.verify(der, digest, pubkey, { prehash: false, format: "der", lowS: false }) === true;
+    } catch {
+      return false;
+    }
+  };
+}
+
+// Fills the caller's array in place, so its finally can wipe whatever was
+// added before a throw. A source never carries private bytes, a WIF, hex or
+// an xprv: every node is the report's own copy (or public).
+var hodlSignerInventoryResultSerials = new WeakMap();
+var hodlSignerInventoryResultSerial = { value: 0 };
+var hodlPsbtSignerInventoryShown;
+var hodlSignerInventoryPreview = typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__;
+function hodlSignerInventoryStamp() {
+  const keys = [...hodlKeys.filter((state) => !state.isLab && state.result), ...hodlBip85Children.map(hodlBip85SessionKeyState).filter(Boolean)];
+  return JSON.stringify(keys.map((state) => {
+    let serial = hodlSignerInventoryResultSerials.get(state.result);
+    if (serial === undefined) {
+      serial = ++hodlSignerInventoryResultSerial.value;
+      hodlSignerInventoryResultSerials.set(state.result, serial);
+    }
+    const pass = state.fields?.pass;
+    let passStamp = "";
+    if (ArrayBuffer.isView(pass)) {
+      passStamp = hodlSignerInventoryResultSerials.get(pass);
+      if (passStamp === undefined) {
+        passStamp = ++hodlSignerInventoryResultSerial.value;
+        hodlSignerInventoryResultSerials.set(pass, passStamp);
+      }
+    } else if (pass !== "" && pass !== undefined && pass !== null) {
+      passStamp = typeof pass === "string" ? "s" + pass.length : "s";
+    }
+    return [String(state.id), serial, passStamp, state.result.masterFingerprint || state.name || "Key " + state.number];
+  }));
+}
+function hodlSignerReportSources(sources) {
+  const keys = [...hodlKeys.filter((state) => !state.isLab && state.result), ...hodlBip85Children.map(hodlBip85SessionKeyState).filter(Boolean)];
+  for (const state of keys) {
+    try {
+      const result = state.result;
+      if (!result) continue;
+      const id = String(state.id);
+      const label = result.masterFingerprint || state.name || "Key " + state.number;
+      if (result.kind === "hd" && hodlResultHasSeed(result)) {
+        sources.push({ id, label, private: true, node: hodlSeedSessionRoot(result, state.fields?.pass || "") });
+      } else if (result.kind === "hd" && hodlResultHasRoot(result)) {
+        sources.push({ id, label, private: true, node: hodlResultRootNode(result) });
+      } else if (result.kind === "hd" && hodlResultHasImportedPrivate(result)) {
+        const node = hodlCopyPrivateNode(result.accounts?.[0]?.privateNode);
+        if (node) sources.push({ id, label, private: true, account: true, node });
+      } else if (result.importedPublicKey && result.accounts?.[0]?.genericPublic) {
+        sources.push({ id, label, private: false, node: hodlParseExtendedKey(result.accounts[0].genericPublic).node });
+      } else if (result.rootXpub && !result.rootNode) {
+        sources.push({ id, label, private: false, node: hodlParseExtendedKey(result.rootXpub).node });
+      } else if (result.kind === "single" && hodlResultHasSingleKey(result)) {
+        let priv = hodlSinglePrivateKey(result);
+        try {
+          sources.push({ id, label, private: true, pubkeys: [hodlSecp256k1.getPublicKey(priv, true), hodlSecp256k1.getPublicKey(priv, false)] });
+        } finally {
+          priv.fill(0);
+        }
+      }
+    } catch {}
+  }
+  return sources;
+}
+
+function hodlSignerReportReasonText(reason) {
+  if (reason === "final-unreadable") return hodlTText("the finalized input data could not be decoded");
+  if (reason === "sighash") return hodlTText("a signature's sighash type is other than SIGHASH_ALL, or the input's declared sighash type is other than SIGHASH_ALL or malformed, which this report does not check");
+  if (reason === "taproot") return hodlTText("this report does not check Taproot inputs yet");
+  if (reason === "script-type" || reason === "repeated-keys") return hodlTText("the script is not a type this report checks, or a multisig key is repeated");
+  if (reason === "final-invalid") return hodlTText("a final signature in the file is not valid");
+  if (reason === "final-unchecked") return hodlTText("the final signatures could not be checked");
+  if (!["no-prevout", "prevout-conflict", "no-script", "script-mismatch", "unchecked-signatures", "budget", "redeem-too-large"].includes(reason)) {
+    return hodlTText("this report could not evaluate this input");
+  }
+  if (reason === "no-prevout" || reason === "prevout-conflict") return hodlTText("the details of the coin being spent are missing or do not match");
+  if (reason === "no-script" || reason === "script-mismatch") return hodlTText("the redeem or witness script is missing or does not match");
+  if (reason === "unchecked-signatures") return hodlTText("signatures in the file could not be checked");
+  if (reason === "budget") return hodlTText("the path search reached its limit");
+  if (reason === "redeem-too-large") return hodlTText("the redeem script is larger than Bitcoin allows (520 bytes)");
+  return "";
+}
+
+function hodlSignerReportHtml(report) {
+  if (!report) return "";
+  const keysText = (list) => list.map((entry) => entry.path ? entry.label + " (" + entry.path + ")" : entry.label).join(", ");
+  let html = ["<div data-signer-report><p class='label psbt-section-label'>" + hodlT("Signer availability") + "</p>"];
+  html.push("<p class='edge-note is-info' data-signer-report-intro>" + hodlT("Read only. Nothing is signed. Loaded Key Station keys are matched to each input by public key. This does not check amounts, recipients or fees.") + "</p>");
+  let summary = hodlT("Inputs: {total}. Loaded keys can sign: {ready}. Already signed or finalized: {done}. Not enough usable keys: {short}. Cannot determine: {unknown}.", { total: report.summary.total, ready: report.summary.ready, done: report.summary.done, short: report.summary.short, unknown: report.summary.unknown });
+  if (report.summary.never > 0) summary += " " + hodlT("Can never be spent: {never}.", { never: report.summary.never });
+  html.push("<p class='edge-note is-muted' data-signer-report-summary>" + summary + "</p>");
+  for (const row of report.inputs.slice(0, SIGNER_REPORT_ROW_LIMIT)) {
+    let attrs = " data-signer-report-input='" + row.index + "' data-signer-report-state='" + row.state + "'";
+    if (row.state === "ready" && row.all) attrs += " data-signer-report-all";
+    const single = row.script === "p2pkh" || row.script === "p2wpkh" || row.script === "p2sh-p2wpkh";
+    const showsN2 = row.state === "short" && single && row.canAdd === 0 && row.accounts.length > 0;
+    let status;
+    if (row.state === "ready") {
+      if (single) status = hodlT("Signer available: {keys}.", { keys: keysText(row.signers) });
+      else if (row.all) status = hodlT("{m} of {count} needed. All signers available: {keys}.", { m: row.m, count: row.n, keys: keysText(row.signers) });
+      else status = hodlT("{m} of {count} needed. Enough signers available: {keys}.", { m: row.m, count: row.n, keys: keysText(row.signers) });
+    } else if (row.state === "signed") {
+      status = hodlT("Already has enough valid signatures.");
+    } else if (row.state === "finalized") {
+      status = hodlT("Finalized input data present");
+    } else if (row.state === "short") {
+      if (single) status = showsN2 ? hodlT("Only an account-level key matched. This version cannot sign with it: {keys}.", { keys: keysText(row.accounts) }) : hodlT("No loaded private key found within the searched paths.");
+      else status = hodlT("{m} of {count} needed. Only {have} covered by valid signatures or usable loaded keys within the searched paths.", { m: row.m, count: row.n, have: row.signed + row.canAdd });
+    } else if (row.state === "unknown" || row.state === "unsupported") {
+      status = hodlT("Cannot determine: {reason}.", { reason: hodlSignerReportReasonText(row.reason) });
+    } else if (row.state === "unspendable") {
+      status = hodlT("Can never be spent: its redeem script is larger than Bitcoin allows (520 bytes).");
+    } else {
+      status = hodlT("Not covered by this report yet.");
+    }
+    const lines = [];
+    if (row.state === "ready" || row.state === "signed" || row.state === "short") {
+      if (row.state === "short" && row.canAdd > 0) lines.push(hodlT("Usable loaded keys: {keys}.", { keys: keysText(row.signers) }));
+      if (row.accounts.length > 0 && !showsN2) lines.push(hodlT("Account-level key match. This version cannot sign with it: {keys}.", { keys: keysText(row.accounts) }));
+      if (row.watchOnly > 0) lines.push(hodlT("Watch-only match, no private key loaded: {keys}.", { keys: keysText(row.watchers) }));
+      if (row.signed > 0 || row.unchecked > 0 || row.invalid > 0) lines.push(hodlT("Signatures in the file: {invalid} not valid, {unchecked} not checked, {valid} valid.", { invalid: row.invalid, unchecked: row.unchecked, valid: row.signed }));
+    }
+    let line = "<p class='edge-note is-muted'" + attrs + "><strong>" + hodlT("input {n}", { n: row.index }) + "</strong> · " + status;
+    for (const extra of lines) line += "<br>" + extra;
+    html.push(line + "</p>");
+  }
+  if (report.inputs.length > SIGNER_REPORT_ROW_LIMIT) {
+    html.push("<p class='edge-note is-muted' data-signer-report-more>" + hodlT("{count} more inputs are counted above but not listed.", { count: report.inputs.length - SIGNER_REPORT_ROW_LIMIT }) + "</p>");
+  }
+  if (report.searched.paths.length > 0) {
+    html.push("<p class='edge-note is-muted' data-signer-report-searched>" + hodlT("When the file's key paths do not match, these were also searched: {paths}, receive and change addresses, indexes 0 to {last}.", { paths: report.searched.paths.join(", "), last: report.searched.gap - 1 }) + "</p>");
+  }
+  html.push("</div>");
+  return html.join("");
+}
+
+// Preview builds only: a release build returns before reading any key.
+function hodlSignerReportSection(psbt, network) {
+  if (!PREVIEW) return "";
+  hodlPsbtSignerInventoryShown = hodlSignerInventoryStamp();
+  let sources = [];
+  try {
+    hodlSignerReportSources(sources);
+    if (!sources.length) return "";
+    let inputs = hodlSignerReportInputs(psbt);
+    return hodlSignerReportHtml(psbtSignerReport({ inputs, sources, network, verify: hodlSignerReportVerifier(psbt, inputs) }));
+  } finally {
+    for (let source of sources) try { source.node?.wipePrivateData(); } catch {}
+  }
+}
+
 function hodlPrivacySignalsHtml(signals) {
   if (!signals) return "";
   let html = ["<div data-privacy-signals><p class='label psbt-section-label'>" + hodlT("Privacy signals") + "</p>"];
@@ -12737,7 +13812,7 @@ function hodlFinalSigs(entries, witnessUtxo, tx, index, signatureChecks) {
   for (let entry of hodlFind(entries, 7)) {
     if (entry.keydata.length) { malformed = true; continue; }
     try {
-      items.push(...hodlScriptPushes(entry.val));
+      for (const item of hodlScriptPushes(entry.val)) items.push(item);
     } catch {
       malformed = true;
     }
@@ -12752,7 +13827,7 @@ function hodlFinalSigs(entries, witnessUtxo, tx, index, signatureChecks) {
     try {
       let stack = hodlWitnessStackItems(entry.val);
       if (!witnessUtxo && hodlTapWitnessShape(stack)) continue;
-      items.push(...stack);
+      for (const item of stack) items.push(item);
     } catch {
       malformed = true;
     }
@@ -13376,7 +14451,9 @@ function hodlPsbtRunStamp(card) {
     let text = String(document.getElementById(id)?.value || "").trim();
     return hodlPsbtKeyFields.has(id) && text ? hodlHex.encode(hodlSha256(new TextEncoder().encode(text))) : text;
   };
-  return JSON.stringify([value(card.text), ...card.fields.map(value), hodlPsbtSessionSpec]);
+  let stamped = [value(card.text), ...card.fields.map(value), hodlPsbtSessionSpec];
+  if (hodlSignerInventoryPreview && card.go === "psbt-go") stamped.push(hodlSignerInventoryStamp());
+  return JSON.stringify(stamped);
 }
 function hodlMarkPsbtInspected(go) {
   let card = hodlPsbtCards.find((entry) => entry.go === go);
@@ -13859,7 +14936,7 @@ async function hodlSecureEntryToggle(wanted) {
             let keyId = hodlSecureKeyOf(state);
             if (keyId != null) rollsMethodByKey.set(keyId, sessionGet(hodlSecureSession, keyId, "rolls")?.method);
           }
-          plan = planTurnOff(hodlSecureSession, { seed: serializer, key: keySerializer, rolls: hodlSecureDiceRollsText });
+          plan = planTurnOff(hodlSecureSession, { seed: serializer, key: keySerializer, rolls: hodlSecureDiceRollsText, cards: hodlSecureCardsPlainText });
         }
         if (choice === "convert" && plan.ok) {
           let texts = [];
@@ -13889,6 +14966,9 @@ async function hodlSecureEntryToggle(wanted) {
               // kept as text in that field, as for keys above (Gemini, #1395).
               if (!text) continue;
               state.fields[hodlDiceFieldName(rollsMethodByKey.get(keyId) ?? state.diceMethod ?? "coldcard")] = text;
+            } else if (method === "cards") {
+              if (!text) continue;
+              state.fields.cards = text;
             }
           }
         } else if (choice === "clear") {
@@ -14041,8 +15121,8 @@ function hodlSecureKeyHasData(keyId) {
 function hodlSecureEntryHasData(keyId) {
   if (keyId == null) return false;
   // Any method: the protective callers (backup, detach, turn-off, Review,
-  // secureSource) must see secure data of either kind.
-  return hodlSecureSeedHasWords(keyId) || hodlSecureKeyHasData(keyId) || hodlSecureDiceHasRolls(keyId);
+  // secureSource) must see secure data of every kind.
+  return hodlSecureSeedHasWords(keyId) || hodlSecureKeyHasData(keyId) || hodlSecureDiceHasRolls(keyId) || hodlSecureCardsHasCards(keyId);
 }
 // Secure entry decides a seed key's words only when they were entered with it:
 // a key holding secure words, or one with nothing typed yet. A seed that came
@@ -14103,6 +15183,312 @@ function hodlSecureKeyFormApplies(state) {
   if (hodlSecureKeyHasData(hodlSecureKeyOf(state))) return true;
   let typed = state?.fields ? hodlPrivateKeyValues(state.fields)[kind] : "";
   return !String(typed ?? "").trim();
+}
+
+// Secure cards preview (12-02): on in preview builds only. SUPPORTED_METHODS.cards stays
+// false, so release builds keep the typed transcript.
+var hodlSecureCardsCapacity = 104;
+
+function hodlSecureCardsActive() {
+  return hodlSecureEntryOn && (hodlSecureSupported.cards === true || (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__)) && hodlKeyMode === "cards" && hodlCardMethod === "hashed";
+}
+
+function hodlSecureCardsHasCards(keyId) {
+  if (keyId == null) return false;
+  try {
+    return (sessionGet(hodlSecureSession, keyId, "cards")?.count ?? 0) > 0;
+  } catch {
+    return true;
+  }
+}
+
+// Cards held for this key that are valid at this length. Read from the session by key, so it does not depend
+// on the mode on screen. Fails closed (locked) if the session cannot be read.
+function hodlSecureCardsHeldValid(keyId, words) {
+  if (keyId == null) return false;
+  try {
+    let entry = sessionGet(hodlSecureSession, keyId, "cards");
+    return Boolean(entry && entry.method === "hashed" && entry.count > 0 && hodlSecureCardsValid(entry, words));
+  } catch {
+    return true;
+  }
+}
+
+function hodlSecureCardsEntry(create = false) {
+  if (!hodlSecureCardsActive()) return null;
+  let state = hodlKeys[hodlActiveKey];
+  let key = hodlSecureKeyOf(state, create);
+  if (key == null) return null;
+  let entry = sessionGet(hodlSecureSession, key, "cards");
+  if (entry && entry.method !== "hashed" && entry.count > 0) return null;
+  if (create && (!entry || entry.count === 0 && entry.method !== "hashed")) {
+    entry = cardsEntry("hashed", hodlSecureCardsCapacity);
+    sessionSet(hodlSecureSession, key, "cards", entry);
+  }
+  return entry;
+}
+
+function hodlSecureCardsPadShown(state) {
+  return hodlSecureCardsHasCards(hodlSecureKeyOf(state)) || !String(state?.fields?.cards ?? "").trim();
+}
+
+function hodlSecureCardsApplies() {
+  if (!hodlSecureCardsActive()) return false;
+  let state = hodlKeys[hodlActiveKey];
+  if (hodlSecureCardsHasCards(hodlSecureKeyOf(state))) return true;
+  if (document.getElementById("secure-cards-host")) return true;
+  let typed = document.getElementById("cards")?.value ?? state?.fields?.cards;
+  return !String(typed ?? "").trim();
+}
+
+
+
+function hodlSecureCardsDeckRule(entry, value, targetWords = hodlTargetWordCount) {
+  if (!entry || entry.kind !== "cards" || entry.wiped || !Number.isInteger(value) || value < 0 || value > 51) return false;
+  let needed = hodlCardNeeded(targetWords);
+  let start = needed.extra > 0 && entry.count >= needed.first ? needed.first : 0;
+  try {
+    for (let i = start; i < entry.count; i += 1) if (cardAt(entry, i) === value) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function hodlSecureCardsValid(entry, targetWords = hodlTargetWordCount) {
+  if (!entry || entry.kind !== "cards" || entry.method !== "hashed" || entry.wiped || !(entry.cards instanceof Uint8Array) || !Number.isInteger(entry.count) || entry.count < 0 || entry.count > hodlSecureCardsCapacity) return false;
+  let check = cardsEntry("hashed", hodlSecureCardsCapacity);
+  try {
+    for (let i = 0; i < entry.count; i += 1) {
+      let value = cardAt(entry, i);
+      if (!hodlSecureCardsDeckRule(check, value, targetWords)) return false;
+      cardsPush(check, value);
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    check.cards.fill(0);
+  }
+}
+
+function hodlSecureCardsTokensOf(entry) {
+  if (typeof hodlSecureCardOrderToken !== "function") return null;
+  let values;
+  try {
+    if (!entry || typeof entry !== "object" || entry.kind !== "cards") return null;
+    values = entry.cards.slice(0, entry.count);
+  } catch {
+    return null;
+  }
+  let cards = [];
+  try {
+    for (let i = 0; i < values.length; i += 1) {
+      let token = hodlSecureCardOrderToken(values[i]);
+      if (!token) return null;
+      cards.push(token);
+    }
+    return cards;
+  } catch {
+    return null;
+  } finally {
+    values.fill(0);
+  }
+}
+
+function hodlSecureCardsText(entry, targetWords = hodlTargetWordCount) {
+  if (!hodlSecureCardsValid(entry, targetWords)) throw new Error("bad cards");
+  let cards = hodlSecureCardsTokensOf(entry);
+  if (!cards) throw new Error("card order unavailable");
+  try {
+    return hodlCardsHashInput(cards, typeof hodlCardColemanSymbols !== "undefined" && hodlCardColemanSymbols === true);
+  } finally {
+    cards.length = 0;
+  }
+}
+
+// Turn-off conversion always restores the plain typed transcript. It does
+// not depend on the key's target word count or on the Coleman hash switch.
+function hodlSecureCardsPlainText(entry) {
+  if (entry.count === 0) return "";
+  let tokens = hodlSecureCardsTokensOf(entry);
+  if (!tokens) throw new Error("card order unavailable");
+  try {
+    return hodlCardsHashInput(tokens, false);
+  } finally {
+    tokens.length = 0;
+  }
+}
+
+function hodlSecureCardsBits(count, targetWords = hodlTargetWordCount) {
+  let needed = hodlCardNeeded(targetWords), n = Math.min(Math.max(0, Number(count) || 0), hodlSecureCardsCapacity);
+  if (!needed.extra) return hodlCardWithoutReplacementBits(n);
+  let firstCount = Math.min(n, needed.first), extraCount = Math.max(0, n - needed.first);
+  let bits = hodlCardWithoutReplacementBits(firstCount);
+  for (let i = 0; i < extraCount; i += 1) bits += Math.log2(52 - i);
+  return bits;
+}
+
+function hodlSecureCardsRecommendation(targetWords = hodlTargetWordCount) {
+  let needed = hodlCardNeeded(targetWords), count = needed.first + needed.extra;
+  return { count, bits: hodlSecureCardsBits(count, targetWords) };
+}
+
+function hodlSecureCardsEntropyOf(entry, targetWords = hodlTargetWordCount) {
+  let config = hodlSeedConfig(targetWords), notes = [], warnings = [];
+  if (!entry || entry.method !== "hashed" || !entry.count) return { ok: false, error: hodlNote("Enter at least one card."), notes, warnings };
+  if (!hodlSecureCardsValid(entry, targetWords)) return { ok: false, error: hodlNote("The secure card entry is not valid."), notes, warnings };
+  let sourceBits = hodlSecureCardsBits(entry.count, targetWords), cards = hodlSecureCardsTokensOf(entry);
+  if (!cards) return { ok: false, error: hodlNote("The secure card entry is not valid."), notes, warnings };
+  let transcript = "", input = null, digest = null, bytes;
+  let coleman = typeof hodlCardColemanSymbols !== "undefined" && hodlCardColemanSymbols === true;
+  try {
+    // The transcript is built once, hashed once and never stored on the entry
+    // or in key state. The returned bytes are an independent digest slice.
+    transcript = hodlCardsHashInput(cards, coleman);
+    input = new TextEncoder().encode(transcript);
+    digest = hodlSha256(input);
+    bytes = digest.slice(0, config.bytes);
+  } catch {
+    return { ok: false, error: hodlNote("The secure card entry is not valid."), notes, warnings };
+  } finally {
+    transcript = "";
+    cards.length = 0;
+    if (input) input.fill(0);
+    if (digest) digest.fill(0);
+  }
+  let recommended = hodlSecureCardsRecommendation(targetWords);
+  if (entry.count < recommended.count) warnings.push(hodlNote("{n} cards are recommended for a {words}-word seed: about {bits} bits from a well-shuffled deck. Fewer cards make a weaker seed. The count cannot tell you whether your deck was shuffled well.", { n: recommended.count, words: config.words, bits: recommended.bits.toFixed(1) }));
+  return { ok: true, bytes, bits: config.bits, sourceBits, method: coleman ? "ian-coleman-cards-sha256" : "cards-sha256", notes, warnings };
+}
+
+function hodlSecureCardsEntropy(targetWords = hodlTargetWordCount) {
+  return hodlSecureCardsEntropyOf(hodlSecureCardsEntry(), targetWords);
+}
+
+function hodlSecureCardsReady() {
+  let entropy = hodlSecureCardsEntropy();
+  let ok = Boolean(entropy?.ok);
+  try { entropy?.bytes?.fill(0); } catch {}
+  return ok;
+}
+
+function hodlSecureCardsLowEntropyWarning(count, targetWords = hodlTargetWordCount) {
+  let config = hodlSeedConfig(targetWords), recommended = hodlSecureCardsRecommendation(targetWords);
+  if (count && count < recommended.count) return { bits: hodlSecureCardsBits(count, targetWords).toFixed(1), recommended: config.bits, words: config.words, detail: hodlNote("{have} of {n} recommended cards", { have: count, n: recommended.count }) };
+  return null;
+}
+
+function hodlSyncSecureCardsLock() {
+  let entry = hodlSecureCardsEntry(), locked = Boolean(entry && entry.count > 0);
+  document.querySelectorAll("input[name=card-method]").forEach((radio) => {
+    radio.disabled = locked ? radio.value !== "hashed" : false;
+  });
+}
+
+function hodlRenderSecureCardsMeta() {
+  let meta = document.getElementById("cards-meta");
+  if (!meta) return;
+  let count = hodlSecureCardsEntry()?.count ?? 0, config = hodlSeedConfig(), recommended = hodlSecureCardsRecommendation(config.words), missing = Math.max(0, recommended.count - count), metaBitsValue = hodlSecureCardsBits(count, config.words);
+  let valid = hodlSecureCardsValid(hodlSecureCardsEntry(), config.words);
+  hodlRenderMeta("cards-meta", [
+    [missing ? hodlTText("{have} of {n} recommended cards", { have: hodlMetaToken, n: recommended.count }) : hodlTText("{have} cards", { have: hodlMetaToken }), hodlMetaValue(String(count), !missing && valid)],
+    [hodlTText("{bits} bits estimated", { bits: hodlMetaToken }), hodlMetaValue(metaBitsValue.toFixed(1), metaBitsValue >= config.bits && valid)],
+  ]);
+}
+
+function hodlSecureCardsChanged() {
+  hodlInvalidateLiveKeyResult();
+  hodlSetWorkspaceError("key", null);
+  hodlRenderSecureCardsMeta();
+  hodlSyncSecureCardsLock();
+  hodlUpdateSeedLengthControl();
+  hodlSyncKeyClearButton();
+  hodlSyncDeriveButton();
+  hodlQueueMasterFingerprintPreview();
+}
+
+function hodlMountSecureCardsPad() {
+  let host = document.getElementById("secure-cards-host");
+  if (!host || !hodlSecureCardsActive()) return;
+  let loadError = () => {
+    if (host.isConnected && host.childNodes.length === 0 && hodlSecureCardsActive()) {
+      host.innerHTML = `<p class="field-note edge-note is-private" id="secure-cards-load-error" role="alert">${hodlT("The card pad could not load. Turn Secure entry off to use standard text entry.")}</p>`;
+    }
+  };
+  if (!hodlSecureCardsPadImport) hodlSecureCardsPadImport = import("./secure-card-pad.js").catch(() => null);
+  hodlSecureCardsPadImport.then((module) => {
+    if (!module || typeof module.mountSecureCardPad !== "function" || typeof module.secureCardToken !== "function" || typeof module.secureCardValue !== "function") {
+      hodlSecureCardsPadImport = null;
+      loadError();
+      return;
+    }
+    hodlSecureCardOrderToken = module.secureCardToken;
+    hodlSecureCardOrderValue = module.secureCardValue;
+    if (hodlSecureCardsPad || !host.isConnected || host.childNodes.length || !hodlSecureCardsActive()) return;
+    let entry = hodlSecureCardsEntry(true);
+    if (!entry) return;
+    try {
+      hodlSecureCardsPad = module.mountSecureCardPad(host, {
+        entry, cardsPush, cardsUndo, cardAt,
+        deckRule: (target, value) => hodlSecureCardsDeckRule(target, value, hodlSeedConfig().words),
+        labelledBy: "cards-input-label",
+        onChange: hodlSecureCardsChanged,
+      });
+    } catch {
+      if (host.isConnected && hodlSecureCardsActive()) {
+        host.innerHTML = "";
+        loadError();
+      }
+    }
+  }).catch(() => {});
+}
+
+function hodlRenderSecureCardsForm(config) {
+  if (!hodlSecureCardsEntry(true)) return;
+  let recommended = hodlSecureCardsRecommendation(config.words);
+  let state = hodlKeys[hodlActiveKey], needed = hodlCardNeeded(config.words), hashedRecommended = config.words === 24 ? hodlT("58 cards across two shuffles are recommended") : hodlT("{n} cards are recommended", { n: needed.first });
+  let help = hodlT("Shuffle one deck. Deal cards in order and enter each one: choose its rank, then its suit.");
+  let recommendation = hodlT("{n} cards are recommended for a {words}-word seed: about {bits} bits from a well-shuffled deck. Fewer cards make a weaker seed. The count cannot tell you whether your deck was shuffled well.", { n: recommended.count, words: config.words, bits: recommended.bits.toFixed(1) });
+  let secondDeck = hodlT("One deck gives about 225 bits. After all 52 cards, shuffle the deck again and keep dealing.");
+  let transcript = hodlT("Your cards are not listed on the page. They stay in memory for derivation, Undo and single-card review. Review one card shows one card you choose, with its position.");
+  hodlFormEl.innerHTML = `
+      <p class="label">${hodlT("Card options")}</p>
+      <div class="choice-grid">
+        <label class="choice"><input type="radio" name="card-method" value="hashed" checked /><span><strong>${hodlT("Hashed card transcript")}</strong><span class="desc">${hodlT("Deal unique rank-and-suit cards without replacement. SHA-256 hashes the complete transcript; {recommended}.", { recommended: hashedRecommended })}</span></span></label>
+        <label class="choice"><input type="radio" name="card-method" value="direct" /><span><strong>${hodlT("Direct word selection")}</strong><span class="desc">${hodlT("Ignore suits. Reshuffle and draw A–8, A–8, A–8, then A–4 for each full word. Finish with the shorter rank sequence shown for the checksum-valid final word.")}</span></span></label>
+      </div>
+      <p class="label" id="cards-input-label">${hodlT("Card transcript")}</p>
+      <p class="label-description" id="secure-cards-help">${help}</p>
+      <div class="switch-row"><label class="switch-toggle"><input type="checkbox" id="cards-ian-coleman" aria-describedby="cards-ian-coleman-note" ${hodlCardColemanSymbols ? "checked" : ""} /><span class="label">${hodlT("Match Ian Coleman method")}</span></label><p class="switch-note" id="cards-ian-coleman-note">${hodlT("Hash A\u2660 2\u2663 instead of As 2c. Changing this option changes the seed for the same cards.")}</p></div>
+      ${hodlSeedMetaRowMarkup("cards-meta")}
+      <div id="secure-cards-host" data-secure-cards></div>
+      <p class="field-note" id="secure-cards-recommendation">${recommendation}</p>
+      ${config.words === 24 ? `<p class="field-note" id="secure-cards-second-deck">${secondDeck}</p>` : ""}
+      <p class="field-note" id="secure-cards-transcript-note">${transcript}</p>`;
+  hodlFormEl.querySelectorAll('input[name="card-method"]').forEach((radio) => {
+    radio.onchange = () => {
+      if (state) state.cardMethod = radio.value;
+      hodlCardMethod = radio.value;
+      hodlManualCalculationsOpen = false;
+      hodlInvalidateLiveKeyResult();
+      hodlRenderKeyForm();
+      hodlRestoreFormFields(state);
+      hodlQueueMasterFingerprintPreview(0);
+    };
+  });
+  let colemanToggle = document.getElementById("cards-ian-coleman");
+  if (colemanToggle) colemanToggle.onchange = () => {
+    hodlCardColemanSymbols = colemanToggle.checked;
+    let state = hodlKeys[hodlActiveKey];
+    if (state) state.cardColemanSymbols = hodlCardColemanSymbols;
+    hodlSecureCardsChanged();
+  };
+  hodlSyncSecureCardsLock();
+  hodlRenderSecureCardsMeta();
+  hodlMountSecureCardsPad();
+  hodlBindKeyFields();
+  hodlRenderPassphraseKeyboard();
 }
 
 var hodlSecureDiceCapacity = 400;
@@ -15402,7 +16788,7 @@ function hodlInitBip85() {
 // either. An error names the PSBT it is about: a raw transaction inspected
 // above is never blamed on the PSBT you sent (TC's review of #1118).
 function hodlPsbtSignerAuditMarkup(audit) {
-  return audit.error !== undefined ? hodlPsbtSignerAuditErrorHtml(audit.error) : hodlPsbtSignerAuditHtml(audit.report, audit.beforeDoc, audit.afterDoc, audit.network);
+  return audit.error !== undefined ? hodlPsbtSignerAuditErrorHtml(audit.error) : hodlPsbtSignerAuditHtml(audit.report, audit.beforeDoc, audit.afterDoc, audit.network, { changeNote: audit.changeNote === true });
 }
 // The one-line overall verdict above the signer audit. It reads the audit's
 // own tier from the rendered section and the analysis's overall state from
@@ -15429,6 +16815,296 @@ function hodlPsbtInsertOverall(output, rbfStored = "") {
 // order: the answer block first, the audit after it, then the combined
 // overall line. Every repaint (Show more, a language change) goes through
 // here, so the order and the overall line never drift apart.
+function hodlPsbtSignerAuditPath(path) {
+  if (typeof path !== "string" || !path.startsWith("m/")) return null;
+  const steps = [];
+  for (const part of path.slice(2).split("/")) {
+    const match = /^(\d+)(['hH])?$/.exec(part);
+    if (!match) return null;
+    const index = Number(match[1]);
+    if (!Number.isSafeInteger(index) || index >= 0x80000000) return null;
+    steps.push(index + (match[2] ? 0x80000000 : 0));
+  }
+  return steps;
+}
+
+// Derive one output script without ever serializing private key material.
+// The caller owns the root. Without a cache every derived node is wiped before
+// return; a wallet cache owns its nodes until the wallet is disposed.
+function hodlPsbtSignerAuditDerivedScript(root, path, output, cache, budget, leafCache, declaredCache) {
+  const scriptPubKey = typeof output?.scriptPubKey === "string" ? output.scriptPubKey.toLowerCase() : "";
+  const steps = hodlPsbtSignerAuditPath(path);
+  if (!steps || steps.length > 16) return null;
+  const purpose = steps[0];
+  const expectedKind = purpose === 0x8000002c ? "p2pkh"
+    : purpose === 0x80000031 ? "p2sh"
+      : purpose === 0x80000054 ? "p2wpkh"
+        : purpose === 0x80000056 ? "p2tr" : null;
+  if (!expectedKind) return null;
+  let node = root;
+  const owned = [];
+  const prefixes = [];
+  let prefix = "";
+  for (const step of steps) {
+    const part = step >= 0x80000000 ? String(step - 0x80000000) + "h" : String(step);
+    prefix = prefix ? prefix + "/" + part : part;
+    prefixes.push(prefix);
+  }
+  // Cache only public leaf facts, keyed by the full normalized path. Output
+  // facts stay per call so a cached path cannot bless a different record.
+  let leaf = leafCache?.get(prefix) ?? null;
+  let start = 0;
+  if (!leaf && cache) {
+    while (start < steps.length) {
+      const cached = cache.get(prefixes[start]);
+      if (!cached) break;
+      node = cached;
+      start += 1;
+    }
+  }
+  // A new leaf's candidate scripts cost one unit as well as its derivations.
+  // Refuse an over-budget call before deriving any part of its path.
+  const needed = leaf ? 0 : steps.length - start + 1;
+  if (budget && needed > budget.remaining) return { exhausted: true };
+  try {
+    if (!leaf) {
+      for (let index = start; index < steps.length; index++) {
+        const step = steps[index];
+        if (step >= 0x80000000 && !node.hasPrivateKey) return null;
+        if (budget) budget.remaining -= 1;
+        node = node.deriveChild(step);
+        owned.push(node);
+        if (cache) cache.set(prefixes[index], node);
+      }
+      const publicKey = node.publicKey;
+      if (!(publicKey instanceof Uint8Array) || publicKey.length !== 33 || (publicKey[0] !== 2 && publicKey[0] !== 3)) return null;
+      if (budget) budget.remaining -= 1;
+      const uncompressedKey = hodlSecp256k1.Point.fromBytes(publicKey).toBytes(false);
+      const redeemScript = "0014" + hodlHex.encode(hodlHash160(publicKey));
+      const internalKey = hodlHex.encode(publicKey.slice(1)).toLowerCase();
+      const candidates = {
+        p2pkh: hodlHex.encode(p2pkhScript(publicKey)).toLowerCase(),
+        p2wpkh: hodlHex.encode(p2wpkhScript(publicKey)).toLowerCase(),
+        p2sh: hodlHex.encode(p2shScript(hodlHex.decode(redeemScript))).toLowerCase(),
+        p2tr: hodlHex.encode(p2trKeyScript(publicKey.slice(1))).toLowerCase(),
+      };
+      // Only these exact single-key templates and wrappings are spendable by
+      // the leaf alone; a script that merely contains the key stays foreign.
+      const singleKeyScripts = [
+        "21" + hodlHex.encode(publicKey) + "ac",
+        "76a914" + hodlHex.encode(hodlHash160(publicKey)) + "88ac",
+        "41" + hodlHex.encode(uncompressedKey) + "ac",
+        "76a914" + hodlHex.encode(hodlHash160(uncompressedKey)) + "88ac",
+      ];
+      const otherScripts = [];
+      for (const script of singleKeyScripts) {
+        const bytes = hodlHex.decode(script);
+        const witnessProgram = "0020" + hodlHex.encode(hodlSha256(bytes));
+        otherScripts.push(
+          script,
+          witnessProgram,
+          "a914" + hodlHex.encode(hodlHash160(bytes)) + "87",
+          "a914" + hodlHex.encode(hodlHash160(hodlHex.decode(witnessProgram))) + "87",
+        );
+      }
+      leaf = {
+        candidates,
+        otherScripts: otherScripts.map((script) => script.toLowerCase()),
+        redeemScript,
+        internalKey,
+        compressedKey: hodlHex.encode(publicKey).toLowerCase(),
+        leafPubkey: expectedKind === "p2tr" ? internalKey : hodlHex.encode(publicKey).toLowerCase(),
+      };
+      leafCache?.set(prefix, leaf);
+    }
+    const { candidates, redeemScript, internalKey } = leaf;
+    const derivedScript = candidates[expectedKind];
+    // A foreign script stays critical even when the record key is forged.
+    if (derivedScript !== scriptPubKey) {
+      // A genuine BIP-86 internal key, a declared tree and a foreign output
+      // key identify a script-tree commitment this key-path check cannot verify.
+      if (expectedKind === "p2tr" && /^5120[0-9a-f]{64}$/.test(scriptPubKey) &&
+        output.hasTapTree === true && output.tapInternalKey === internalKey) {
+        return { taprootTree: true };
+      }
+      if (scriptPubKey === candidates.p2pkh || scriptPubKey === candidates.p2wpkh ||
+        scriptPubKey === candidates.p2sh || scriptPubKey === candidates.p2tr ||
+        leaf.otherScripts.includes(scriptPubKey)) return null;
+
+      // A declared foreign BIP-86 internal key with no tree identifies a
+      // different key-path spender. Every other mismatched P2TR output is
+      // unchecked: its output key alone cannot prove who can spend it.
+      if (/^5120[0-9a-f]{64}$/.test(scriptPubKey)) {
+        const declaredInternalKey = typeof output.tapInternalKey === "string"
+          ? output.tapInternalKey.toLowerCase() : "";
+        if (output.hasTapTree === false && /^[0-9a-f]{64}$/.test(declaredInternalKey) &&
+          declaredInternalKey !== internalKey) {
+          try {
+            const declaredScript = hodlHex.encode(p2trKeyScript(hodlHex.decode(declaredInternalKey))).toLowerCase();
+            if (declaredScript === scriptPubKey) return derivedScript;
+          } catch {
+            // An invalid x-only key cannot prove a different key-path spender.
+          }
+        }
+        return { uncheckedScript: true };
+      }
+
+      // At this point P2PKH, P2WPKH and bare P2PK expose a different key or
+      // key hash; the derived key's own scripts were caught above. Other
+      // output types stay unchecked. P2WSH/P2SH use declarations below.
+      if (!/^0020[0-9a-f]{64}$/.test(scriptPubKey) && !/^a914[0-9a-f]{40}87$/.test(scriptPubKey)) {
+        if (/^76a914[0-9a-f]{40}88ac$/.test(scriptPubKey) ||
+          /^0014[0-9a-f]{40}$/.test(scriptPubKey) ||
+          /^21[0-9a-f]{66}ac$/.test(scriptPubKey) ||
+          /^41[0-9a-f]{130}ac$/.test(scriptPubKey)) return derivedScript;
+        return { uncheckedScript: true };
+      }
+      try {
+        const witnessScript = typeof output.witnessScript === "string" ? output.witnessScript.toLowerCase() : "";
+        const declaredRedeemScript = typeof output.redeemScript === "string" ? output.redeemScript.toLowerCase() : "";
+        // Null also withholds a malformed or over-limit declaration. The
+        // presence flags keep that distinct from an absent declaration.
+        const witnessDeclared = output.witnessScriptDeclared === true ||
+          typeof output.witnessScript === "string";
+        const redeemDeclared = output.redeemScriptDeclared === true ||
+          typeof output.redeemScript === "string";
+        const p2wsh = /^0020[0-9a-f]{64}$/.test(scriptPubKey);
+        if ((p2wsh && !witnessDeclared) || (!p2wsh && !redeemDeclared)) return { scriptMissing: true };
+        const validScript = (script) => /^(?:[0-9a-f]{2})+$/.test(script);
+        const sha256Hex = (script) => hodlHex.encode(hodlSha256(hodlHex.decode(script))).toLowerCase();
+        const hash160Hex = (script) => hodlHex.encode(hodlHash160(hodlHex.decode(script))).toLowerCase();
+        let evaluatedScript = null;
+        let scriptMissing = false;
+        let scriptUnmatched = false;
+        const memoKey = declaredCache
+          ? JSON.stringify([scriptPubKey, witnessScript, declaredRedeemScript, witnessDeclared, redeemDeclared])
+          : null;
+        if (declaredCache?.has(memoKey)) {
+          const cached = declaredCache.get(memoKey);
+          evaluatedScript = cached?.evaluatedScript ?? null;
+          scriptMissing = cached?.scriptMissing === true;
+          scriptUnmatched = cached?.scriptUnmatched === true;
+        } else {
+          if (p2wsh) {
+            if (validScript(witnessScript) &&
+              sha256Hex(witnessScript) === scriptPubKey.slice(4)) {
+              evaluatedScript = witnessScript;
+            } else {
+              scriptUnmatched = true;
+            }
+          } else if (validScript(declaredRedeemScript) &&
+            hash160Hex(declaredRedeemScript) === scriptPubKey.slice(4, -2)) {
+            if (/^0020[0-9a-f]{64}$/.test(declaredRedeemScript)) {
+              if (validScript(witnessScript) && sha256Hex(witnessScript) === declaredRedeemScript.slice(4)) {
+                evaluatedScript = witnessScript;
+              } else if (!witnessDeclared) {
+                scriptMissing = true;
+              } else {
+                scriptUnmatched = true;
+              }
+            } else {
+              evaluatedScript = declaredRedeemScript;
+            }
+          } else {
+            scriptUnmatched = true;
+          }
+          // Cache every declaration outcome; it is independent of the leaf.
+          declaredCache?.set(memoKey, { evaluatedScript, scriptMissing, scriptUnmatched });
+        }
+        if (scriptUnmatched) return { scriptUnmatched: true };
+        if (scriptMissing) return { scriptMissing: true };
+        if (evaluatedScript === null) return { scriptUnmatched: true };
+        // A verified exact single-key template exposes a different key; the
+        // derived key's own commitments were caught by otherScripts above.
+        if (/^0014[0-9a-f]{40}$/.test(evaluatedScript) ||
+          /^21[0-9a-f]{66}ac$/.test(evaluatedScript) ||
+          /^76a914[0-9a-f]{40}88ac$/.test(evaluatedScript)) return derivedScript;
+        return { uncheckedScript: true };
+      } catch {
+        // A declared script that cannot be read is unmatched, never absent.
+        return { scriptUnmatched: true };
+      }
+    }
+    const leafPubkey = leaf.leafPubkey;
+    if (typeof output.pubkey !== "string" || output.pubkey.toLowerCase() !== leafPubkey) return null;
+    if (expectedKind === "p2sh" && output.redeemScript !== redeemScript) return null;
+    if (expectedKind === "p2tr" &&
+      (output.hasTapTree !== false || output.leafHashCount !== 0 ||
+        (output.tapInternalKey !== null && output.tapInternalKey !== internalKey))) return null;
+    return derivedScript;
+  } catch {
+    return null;
+  } finally {
+    if (!cache) {
+      for (let index = owned.length - 1; index >= 0; index--) {
+        try { owned[index].wipePrivateData(); } catch {}
+      }
+    }
+  }
+}
+
+// The caller owns and wipes every source. Only depth-0 HD roots can answer a
+// derivation; an account-level or single-key source is not a master root.
+function hodlPsbtSignerAuditWallet(sources) {
+  hodlSignerReportSources(sources);
+  const roots = new Map(), ambiguous = new Set();
+  const sameBytes = (left, right, length) => left instanceof Uint8Array && right instanceof Uint8Array &&
+    left.length === length && right.length === length && left.every((byte, index) => byte === right[index]);
+  for (const source of sources) {
+    const node = source?.node;
+    if (!node || node.depth !== 0) continue;
+    const value = node.fingerprint;
+    if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) continue;
+    const fingerprint = value.toString(16).padStart(8, "0");
+    if (roots.has(fingerprint)) {
+      const previous = roots.get(fingerprint);
+      // Loading one master twice is not a collision; prefer its private copy.
+      // Different or malformed roots sharing the fingerprint remain ambiguous.
+      if (!sameBytes(previous.publicKey, node.publicKey, 33) || !sameBytes(previous.chainCode, node.chainCode, 32)) ambiguous.add(fingerprint);
+      else if (!previous.hasPrivateKey && node.hasPrivateKey) roots.set(fingerprint, node);
+    } else roots.set(fingerprint, node);
+  }
+  if (!roots.size) return null;
+  // Caches are per root: equal paths on different roots never share a node
+  // or its leaf facts.
+  const caches = new Map();
+  // Only the hash verification is shared; each record still gets its own
+  // leaf-key containment and ownership checks.
+  const declaredScripts = new Map();
+  // One wallet belongs to one audit. Every call charges one unit, even a
+  // cache hit; a new leaf also charges its derivations and candidate scripts.
+  const budget = { remaining: 2000 };
+  return {
+    fingerprints: [...roots.keys()],
+    deriveScript: (fingerprint, path, output) => {
+      // Charge before any path work, derivation or declared-script hashing.
+      if (budget.remaining < 1) return { exhausted: true };
+      budget.remaining -= 1;
+      const key = String(fingerprint ?? "").toLowerCase();
+      const root = roots.get(key);
+      // A 32-bit fingerprint cannot safely choose between two loaded roots.
+      if (!root || ambiguous.has(key)) return null;
+      let cache = caches.get(key);
+      if (!cache) {
+        cache = { nodes: new Map(), leaves: new Map() };
+        caches.set(key, cache);
+      }
+      return hodlPsbtSignerAuditDerivedScript(root, path, output, cache.nodes, budget, cache.leaves, declaredScripts);
+    },
+    dispose: () => {
+      for (const cache of caches.values()) {
+        for (const node of cache.nodes.values()) {
+          try { node.wipePrivateData(); } catch {}
+        }
+        cache.nodes.clear();
+        cache.leaves.clear();
+      }
+      declaredScripts.clear();
+      caches.clear();
+    },
+  };
+}
+
 function hodlPsbtPaintSignerAudit(output, audit) {
   let markup = hodlPsbtSignerAuditMarkup(audit);
   let answer = output.querySelector?.("[data-psbt-answer]");
@@ -15458,7 +17134,15 @@ function hodlPsbtPrependSignerAudit(output, returnedBytes, kind, network) {
         } catch {
           verification = undefined;
         }
-        audit = { report: hodlAuditSigner(beforeDoc, afterDoc, { verification }), beforeDoc, afterDoc, network };
+        let sources = [], wallet;
+        try {
+          wallet = hodlSignerInventoryPreview ? hodlPsbtSignerAuditWallet(sources) : null;
+          const report = hodlAuditSigner(beforeDoc, afterDoc, { verification, ...(wallet ? { wallet } : {}) });
+          audit = { report, beforeDoc, afterDoc, network, changeNote: Boolean(hodlSignerInventoryPreview && !wallet) };
+        } finally {
+          try { wallet?.dispose(); } catch {}
+          for (let source of sources) try { source.node?.wipePrivateData(); } catch {}
+        }
       }
     }
   } catch (exception) {
@@ -15781,6 +17465,15 @@ function hodlPsbtClearSignerAudit() {
   hodlSyncPsbtControls();
 }
 
+function hodlPsbtRetireResult() {
+  let output = document.getElementById("psbt-out");
+  hodlPsbtClearSignerAudit();
+  output?.replaceChildren?.();
+  hodlPsbtLast = null;
+  delete hodlPsbtInspected["psbt-go"];
+  hodlPsbtSignerInventoryShown = undefined;
+  hodlSyncPsbtControls();
+}
 // An input event in the Inspector card either changes nothing the run read
 // or it changes the result. While the fields still match the stamp the run
 // was made with, every verdict stays on screen. Once they differ the whole
@@ -15789,6 +17482,8 @@ function hodlPsbtCardEdited() {
   let output = document.getElementById("psbt-out"), stamp = hodlPsbtInspected["psbt-go"];
   if (stamp === undefined && !hodlPsbtLast && !output?.childElementCount) return;
   if (stamp !== undefined && stamp === hodlPsbtRunStamp(hodlPsbtCards.find((entry) => entry.go === "psbt-go"))) return;
+  if (typeof hodlPsbtRetireResult === "function") return hodlPsbtRetireResult();
+  // Existing direct function slices evaluate this function without its sibling.
   hodlPsbtClearSignerAudit();
   output?.replaceChildren?.();
   hodlPsbtLast = null;
@@ -15799,6 +17494,7 @@ function hodlRunPsbt() {
   let output = document.getElementById("psbt-out"), manual = document.getElementById("psbt-key").value;
   hodlSetPsbtError(null);
   hodlPsbtLast = null;
+  hodlPsbtSignerInventoryShown = undefined;
   output.innerHTML = "";
   try {
     if (manual.trim()) {
@@ -16188,8 +17884,8 @@ function hodlSpEscape(value) {
 // confirms beside the group's label; `extra` follows the value, `afterLabel`
 // sits between the label and the value.
 function hodlSpCopyGroupHtml(label, id, value, extra = "", options = null) {
-  let className = options?.className || "", afterLabel = options?.afterLabel || "";
-  return `<div class="sp-copy${className ? " " + className : ""}">${hodlPublicFieldMarkup(label, value, { copyIcon: hodlClipboardIconMarkup, id, afterLabel })}${extra}</div>`;
+  let className = options?.className || "", afterLabel = options?.afterLabel || "", qrHtml = options?.qrHtml || "";
+  return `<div class="sp-copy${className ? " " + className : ""}">${hodlPublicFieldMarkup(label, value, { copyIcon: hodlClipboardIconMarkup, id, afterLabel, qrHtml })}${extra}</div>`;
 }
 function hodlDeriveSpAddress() {
   hodlSpDeriveSessionKeys();
@@ -16421,8 +18117,8 @@ function hodlPaintSpSend() {
     + notes
     + (sent.lightning ? `<p class="muted">${hodlT("Lightning parameters in the URI were ignored. This page does not pay invoices or offers.")}</p>` : "")
     + sent.outputs.map((xonly, index) => {
-      let address = p2trAddressFromXonly(xonly, network), publicKeyLabel = hodlTText("Output public key");
-      return hodlSpCopyGroupHtml(hodlT("Output {n}", { n: index + 1 }), `sp-out-addr-${index}`, address, `<p>${hodlPublicInlineHtml(xonly, { id: `sp-out-xonly-${index}`, className: "psbt-kv", label: publicKeyLabel })}</p>`);
+      let address = p2trAddressFromXonly(xonly, network), publicKeyLabel = hodlTText("Output public key"), outputLabel = hodlT("Output {n}", { n: index + 1 });
+      return hodlSpCopyGroupHtml(outputLabel, `sp-out-addr-${index}`, address, `<p>${hodlPublicInlineHtml(xonly, { id: `sp-out-xonly-${index}`, className: "psbt-kv", label: publicKeyLabel })}</p>`, { qrHtml: hodlAddressQrButton(address, outputLabel, { kind: "address", previewOnly: true }) });
     }).join("");
 }
 // The last scan's matches, kept so the reveal switch and a language switch
@@ -16465,8 +18161,9 @@ function hodlPaintSpVerify() {
       }
     }
     let labelNote = row.label === null ? "" : " · " + (row.label === 0 ? hodlT("label m = {m} (change)", { m: row.label }) : hodlT("label m = {m}", { m: row.label }));
-    return hodlSpCopyGroupHtml(hodlT("Matched output {n}", { n: index + 1 }) + labelNote, "", address,
-      `${hodlPrivateFieldHtml("BIP-352 tweak", row.priv_key_tweak, undefined, "label", true)}${hodlPrivateFieldMarkup(`${hodlT("Spend private key")}${hodlPrivacyEyeMarkup(revealed)}`, hodlPrivateValue(spend, undefined, revealed), { revealed })}`);
+    let outputLabel = hodlT("Matched output {n}", { n: index + 1 });
+    return hodlSpCopyGroupHtml(outputLabel + labelNote, "", address,
+      `${hodlPrivateFieldHtml("BIP-352 tweak", row.priv_key_tweak, undefined, "label", true)}${hodlPrivateFieldMarkup(`${hodlT("Spend private key")}${hodlPrivacyEyeMarkup(revealed)}`, hodlPrivateValue(spend, undefined, revealed), { revealed })}`, { qrHtml: hodlAddressQrButton(address, outputLabel, { kind: "address", previewOnly: true }) });
   }).join("");
   document.getElementById("sp-verify-reveal")?.addEventListener("change", (event) => {
     matches.reveal = event.target.checked;
@@ -16891,7 +18588,7 @@ function hodlRenderOutputHtml(output, index, network, map, entries, derivationBu
   } else if (scan.state === "no-session") {
     extra = "<br><span class='muted'>" + hodlT("Load a session key to see if this output is yours.") + "</span>";
   }
-  let addressHtml = address.startsWith("script ") ? `<span class="psbt-address">${hodlEscapeHtml(address)}</span>` : hodlPublicInlineHtml(address, { className: "psbt-address", label: hodlTText("Address") });
+  let addressHtml = address.startsWith("script ") ? `<span class="psbt-address">${hodlEscapeHtml(address)}</span>` : hodlPublicInlineHtml(address, { className: "psbt-address", label: hodlTText("Address") }) + hodlAddressQrButton(address, hodlTText("Output {n}", { n: index }), { kind: "address", previewOnly: true });
   return "<p class='" + className + "'><strong>" + hodlT("Output {n}", { n: index }) + "</strong><br><span class='psbt-amount'>" + hodlSats(output.amount) + " BTC</span><br>" + addressHtml + extra + "</p>";
 }
 function hodlOwnershipWarning(outputs, network, map) {
@@ -17243,7 +18940,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
     let inputSigned = signatures.length + parsedTapSignatures > 0 || finalized;
     if (inputSigned) signedInputs++;
     let inputHasProblem = false;
-    let destinationHtml = claim && !destination.startsWith("script ") ? hodlPublicInlineHtml(destination, { className: "psbt-address", label: hodlTText("Address") }) : hodlEscapeHtml(destination);
+    let destinationHtml = claim && !destination.startsWith("script ") ? hodlPublicInlineHtml(destination, { className: "psbt-address", label: hodlTText("Address") }) + hodlAddressQrButton(destination, hodlTText("Address"), { kind: "address", previewOnly: true }) : hodlEscapeHtml(destination);
     // Everything in this loop — UTXO claim resolution and the fee total,
     // conflict and sighash-policy warnings, inscription findings, nonce and
     // signature analysis — runs for EVERY input, so every summary count
@@ -17756,11 +19453,14 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   let overallLine = hodlPsbtOverallLine(checks);
   let answerBlock = "<section class='psbt-analysis-summary' data-psbt-answer data-psbt-analysis-overall='" + overallLine.state + "' aria-label='" + hodlTAttr("PSBT security analysis status") + "'><p class='label psbt-section-label'>" + hodlT("PSBT security analysis") + "</p>" + overallLine.html + glance + "</section>";
   html.unshift(answerBlock, hodlPsbtAnalysisSummary(checks));
+  // The signer availability report (preview builds only). Read only: no check reads it, and a throw adds nothing.
+  let signerReport = "";
+  try { signerReport = hodlSignerReportSection(psbt, network); } catch {}
   // Commentary, last in the result and never read by a check; a throw adds
   // nothing.
   let privacy = "";
   try { privacy = hodlPrivacySignalsHtml(psbtPrivacySignals({ inputs: psbt.inputs, outputs: tx.outputs })); } catch {}
-  return (view === "inspect" ? html : html.concat(nonceHtml)).concat(privacy).join("");
+  return (view === "inspect" ? html : html.concat(nonceHtml)).concat(signerReport, privacy).join("");
 }
 // Same three views as hodlRenderPsbt. A raw transaction has no summary table,
 // so the Inspector carries the verdict lines themselves — the exact lines the
@@ -19585,6 +21285,7 @@ function hodlRenderKeyTabs() {
   hodlRefreshMsigSessionPickers();
   hodlRefreshStationKeyPickers();
   hodlRefreshJournalKeyPicker();
+  hodlSignerInventoryCheck();
 }
 function hodlSelectKey(index) {
   if (index === hodlActiveKey || !hodlKeys[index]) return;
@@ -20279,6 +21980,7 @@ function hodlShowWorkspace(id) {
   // Leaving the Privacy workspace hides a revealed BIP-47 spending key.
   if (hodlWorkspace === "sp" && typeof hodlBip47Conceal === "function") hodlBip47Conceal();
   if (hodlWorkspace === "bip85" && typeof hodlSeedXorConceal === "function") hodlSeedXorConceal();
+  if (hodlWorkspace === "bip85" && typeof hodlCodex32Conceal === "function") hodlCodex32Conceal();
   // Leaving the Transactions workspace closes an open scan panel.
   if (hodlWorkspace === "psbt" && typeof hodlResetPsbtScans === "function") hodlResetPsbtScans();
   if (typeof hodlResetTextScans === "function") hodlResetTextScans();
@@ -20300,12 +22002,13 @@ function hodlShowWorkspace(id) {
   document.getElementById("sp-card").hidden = id !== "sp";
   document.getElementById("vanity-card").hidden = id !== "vanity";
   document.getElementById("ln-card").hidden = id !== "ln";
-  document.getElementById("codex32-card").hidden = id !== "codex32";
-  document.getElementById("codex32-tool-intro").hidden = id !== "codex32";
   document.getElementById("core-card").hidden = id !== "core";
   // Preview builds only: a release build strips the Verify card.
   const verifyCard = document.getElementById("verify-card");
   if (verifyCard) verifyCard.hidden = id !== "verify";
+  // Preview builds only: a release build strips the MuSig2 key check card.
+  const musig2Card = document.getElementById("musig2-card");
+  if (musig2Card) musig2Card.hidden = id !== "msig";
   // The context block sits outside its tool's card, so it is shown and hidden
   // with the card rather than by it.
   ["bip85", "sp", "msig", "calc", "vanity", "ln", "core"].forEach((tool) => {
@@ -20483,7 +22186,7 @@ var hodlPrivacyTools = [["sp", "sp-card"]];
 var hodlPrivacyTool = "sp";
 // Lightning joined after its key worker (#1203) and
 // polish (#1211), placed after Transactions (owner, 2026-10-26).
-// Codex32 remains outside release navigation; its MS1 calculator stays in source.
+// The Codex32 station is preview-only; its MS1 calculator stays in source.
 var hodlPsbtTool = "inspector";
 function hodlSyncPsbtTool() {
   let visible = hodlWorkspace === "psbt",
@@ -20500,20 +22203,26 @@ function hodlSyncPsbtTool() {
       button.tabIndex = active ? 0 : -1;
     });
   }
-  for (let [tool, intro, card] of [["inspector", "psbt-tool-intro", "psbt-card"], ["editor", "psbted-tool-intro", "psbted-card"], ["nonce", "nonce-tool-intro", "nonce-card"]]) {
-    let shown = visible && hodlPsbtTool === tool, introNode = document.getElementById(intro);
+  for (let [tool, intro, card] of [["inspector", "psbt-tool-intro", "psbt-card"], ["editor", "psbted-tool-intro", "psbted-card"], ["nonce", "nonce-tool-intro", "nonce-card"], ["pjcheck", "pjcheck-tool-intro", "pjcheck-card"], ["payjoin", "payjoin-tool-intro", "payjoin-card"]]) {
+    let shown = visible && hodlPsbtTool === tool, introNode = document.getElementById(intro), cardNode = document.getElementById(card);
+    if (!introNode || !cardNode) continue;
     introNode.classList.toggle("active", shown);
     introNode.setAttribute("aria-hidden", String(!shown));
-    document.getElementById(card).hidden = !shown;
+    cardNode.hidden = !shown;
   }
-  if (visible) hodlSyncPsbtControls();
+  if (visible) { hodlSignerInventoryCheck(); hodlSyncPsbtControls(); }
+}
+function hodlSignerInventoryCheck() {
+  if (hodlSignerInventoryPreview && hodlPsbtSignerInventoryShown !== undefined && hodlPsbtSignerInventoryShown !== hodlSignerInventoryStamp()) hodlPsbtRetireResult();
 }
 function hodlShowPsbtTool(id, focus = false) {
-  let next = id === "editor" || id === "nonce" ? id : "inspector", changed = next !== hodlPsbtTool;
+  let next = id === "editor" || id === "nonce" || id === "pjcheck" || id === "payjoin" ? id : "inspector", changed = next !== hodlPsbtTool;
   // Switching tools hides the card an open scan panel sits in: close it
   // first, so its camera stops (Kimi, GLM, MiniMax on #1358).
   if (changed && typeof hodlResetPsbtScans === "function") hodlResetPsbtScans();
   if (changed && typeof hodlResetTextScans === "function") hodlResetTextScans("psbt-card");
+  if (changed && typeof hodlResetTextScans === "function") hodlResetTextScans("payjoin-card");
+  if (changed && typeof hodlResetTextScans === "function") hodlResetTextScans("pjcheck-card");
   hodlPsbtTool = next;
   hodlSyncPsbtTool();
   if (changed) hodlJournalLog("tool-tab", hodlPsbtTool, "psbt");
@@ -20597,7 +22306,7 @@ function hodlInitPrivacyToolTabs() {
   hodlInitTabDrag(strip);
   hodlSyncPrivacyTool();
 }
-var hodlSeedTools = [["bip85", "bip85-card", "bip85-tool-intro", "bip85-manager"], ["seedxor", "seedxor-card", "seedxor-tool-intro"]];
+var hodlSeedTools = [["bip85", "bip85-card", "bip85-tool-intro", "bip85-manager"], ["codex32", "codex32-card", "codex32-tool-intro"], ["seedxor", "seedxor-card", "seedxor-tool-intro"]];
 var hodlSeedTool = "bip85";
 
 function hodlSyncSeedTool() {
@@ -20633,12 +22342,21 @@ function hodlSeedXorConceal() {
   reveal.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+// A revealed Codex32 result never outlives its station either.
+function hodlCodex32Conceal() {
+  let reveal = document.getElementById("codex32-reveal");
+  if (!reveal || !reveal.checked) return;
+  reveal.checked = false;
+  reveal.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
 function hodlShowSeedTool(id, focus = false) {
   if (!document.getElementById("seedtools-tool-tabs")) return;
   let next = hodlSeedTools.some(([tool]) => tool === id) ? id : "bip85",
       changed = next !== hodlSeedTool;
   if (changed && typeof hodlResetTextScans === "function") hodlResetTextScans();
   if (hodlSeedTool === "seedxor" && next !== "seedxor" && typeof hodlSeedXorConceal === "function") hodlSeedXorConceal();
+  if (hodlSeedTool === "codex32" && next !== "codex32" && typeof hodlCodex32Conceal === "function") hodlCodex32Conceal();
   hodlSeedTool = next;
   hodlSyncSeedTool();
   if (changed) hodlJournalLog("tool-tab", hodlSeedTool, "bip85");
@@ -21134,8 +22852,8 @@ function hodlJournalSettingDetail(control) {
   let name = control.id || control.name || control.dataset.buildMode || control.dataset.addType || (control.hasAttribute("data-wallet-dat-birthday") ? "wallet-birthday" : "");
   if (!name) return "";
   if (control.type === "radio" && !control.checked) return "";
-  // This freeform field can contain a private value pasted into the wrong input.
-  if (control.id === "derivation-path") return `${name}=changed`;
+  // These fields can contain a private value pasted into the wrong input.
+  if (control.id === "derivation-path" || control.id === "recovery-eq-index") return `${name}=changed`;
   let value = control.type === "checkbox" ? control.checked ? "on" : "off" : String(control.value ?? "").slice(0, 80);
   return `${name}=${value}`;
 }
@@ -23399,6 +25117,40 @@ function hodlRenderVanityOut() {
   hodlSyncWorkspaceCounts();
   let box = document.getElementById("vanity-out"), heading = document.getElementById("vanity-matches-heading");
   if (!box) return;
+  // The key behind a match can change without re-rendering this list. Compute
+  // the warning from current state both here and immediately before a QR opens.
+  let addressQrNote = (match) => {
+    if (hodlVanityMatchSaved(match)) return "";
+    let currentRun = hodlVanityRun, currentDerivation = currentRun?.method === "derivation";
+    if (currentRun?.sourceKind === "bip85") {
+      return currentDerivation
+        ? hodlTText("A BIP-85 child can't be updated. Write down this match's account number before you send funds here.")
+        : hodlTText("A BIP-85 child can't be updated. Write down this match's passphrase before you send funds here.");
+    }
+    return currentDerivation
+      ? hodlTText("Not saved yet. Write down this match's account number and use Update key before you send funds here.")
+      : hodlTText("Not saved yet. Write down this match's passphrase and use Update key before you send funds here.");
+  };
+  if (!box.hodlVanityAddressQrBeforeOpen) {
+    box.addEventListener("address-qr:before-open", (event) => {
+      let target = event.detail?.target;
+      let match = hodlVanityMatches.find((candidate) => candidate.address === target?.dataset?.addressQr);
+      if (!match) return;
+      let note = addressQrNote(match);
+      if (note) target.dataset.addressQrNote = note;
+      else target.removeAttribute("data-address-qr-note");
+    });
+    box.hodlVanityAddressQrBeforeOpen = true;
+  }
+  // Workspace switching toggles the card's hidden state. Refresh the baked
+  // Saved badge and Update key button whenever Vanity is shown again.
+  let vanityCard = document.getElementById("vanity-card");
+  if (vanityCard && typeof MutationObserver === "function" && !box.hodlVanityCardObserver) {
+    box.hodlVanityCardObserver = new MutationObserver(() => {
+      if (!vanityCard.hidden) hodlRenderVanityOut();
+    });
+    box.hodlVanityCardObserver.observe(vanityCard, { attributes: true, attributeFilter: ["hidden"] });
+  }
   let method = hodlVanityRun?.method || hodlVanityMethod();
   // The heading always shows, naming what the chosen mode finds.
   if (heading) heading.textContent = method === "derivation" ? hodlTText("Matching accounts") : hodlTText("Matching passphrases");
@@ -23414,15 +25166,20 @@ function hodlRenderVanityOut() {
   let keyCell = (match) => `<td class="vanity-key-cell">${hodlVanityKeyMarkup(hodlVanityMatchFingerprint(match, run))}</td>`;
   let applyMarkup = (match, index) => run.sourceKind === "bip85"
     ? `<span class="vanity-saved">${hodlT("BIP-85 child unchanged")}</span>`
-    : match.savedTo
+    : hodlVanityMatchSaved(match)
     // Just the confirmation in the row; which key it went to stays on hover,
     // for screen readers, and in the status line below the table.
     ? `<span class="vanity-saved" role="status" title="${hodlTAttr("Saved to key {key}", { key: match.savedTo })}" aria-label="${hodlTAttr("Saved to key {key}", { key: match.savedTo })}">${hodlCopiedIconMarkup()}${hodlT("Saved")}</span>`
     : `<button type="button" class="btn secondary vanity-apply" data-vanity-apply="${index}" ${hodlVanityApplying ? "disabled" : ""} title="${hodlTAttr(derivation ? "Write this account index to key {key} and re-derive it" : "Write this passphrase to key {key} and re-derive it", { key: run.sourceLabel })}">${hodlVanityApplying ? hodlT("Updating…") : hodlT("Update Key")}</button>`;
+  let addressQrMarkup = (match, index) => {
+    if (!PREVIEW) return "";
+    let note = addressQrNote(match);
+    return hodlAddressQrButton(match.address, hodlTText("Match {n}", { n: index + 1 }), { kind: "address", note });
+  };
   // Passphrases are private key material: masked until the reveal toggle, and
   // copied from match state (never a DOM attribute) so the wipe drops them.
   let rows = hodlVanityMatches.map((match, index) => {
-    let address = `<td><span class="vanity-secret"><button type="button" class="addr-text mono" data-public-value data-i18n-skip translate="no" data-vanity-copy-address-value="${index}">${hodlEscapeHtml(match.address)}</button>${copyMarkup("data-vanity-copy-address", index, hodlTAttr("Copy address"))}</span></td>`;
+    let address = `<td><span class="vanity-secret"><button type="button" class="addr-text mono" data-public-value data-i18n-skip translate="no" data-vanity-copy-address-value="${index}">${hodlEscapeHtml(match.address)}</button>${copyMarkup("data-vanity-copy-address", index, hodlTAttr("Copy address"))}${addressQrMarkup(match, index)}</span></td>`;
     if (derivation) {
       return `<tr><th scope="row">${index + 1}</th><td class="mono">${match.index}${run.accountHardened ? "'" : ""}</td><td class="mono">${hodlEscapeHtml(hodlDisplayDerivationPath(match.path))}</td>${address}${keyCell(match)}<td class="vanity-apply-cell">${applyMarkup(match, index)}</td></tr>`;
     }
@@ -23679,10 +25436,42 @@ function hodlVanityMatchAddress(match, run, state) {
 // Edit input → Derive path the Keys tab uses by hand. The key keeps its tab
 // (id, colour, custom name) even when a new passphrase gives it a new
 // fingerprint; the lab tab gets back whatever the user had in it.
+function hodlVanityKeySignature(key) {
+  let fields = key?.fields || {};
+  return JSON.stringify([
+    key?.result?.masterFingerprint || "",
+    ...["script", "network", "coinType", "derivationAccountPath", "account", "accountHarden", "branchStart", "branchHarden", "addressStart", "addressHarden"].map((name) => fields[name] ?? ""),
+    key?.accountId ?? "",
+  ]);
+}
+
+function hodlVanityMarkSaved(matches, match, label, key) {
+  for (const other of matches) {
+    if (other !== match) {
+      other.savedTo = "";
+      other.savedKeyId = null;
+      other.savedSignature = "";
+    }
+  }
+  match.savedTo = label;
+  match.savedKeyId = key?.id ?? null;
+  match.savedSignature = key ? hodlVanityKeySignature(key) : "";
+}
+
+// A label alone outlives edits to the key. The address warning stays hidden
+// only while the same stored key keeps the identity and derivation settings
+// recorded when the match was applied.
+function hodlVanityMatchSaved(match) {
+  if (!match?.savedTo || match.savedKeyId == null) return false;
+  let key = hodlKeys.find((state) => !state.isLab && state.id === match.savedKeyId);
+  if (!key?.result) return false;
+  return hodlVanityKeySignature(key) === match.savedSignature;
+}
+
 async function hodlVanityApplyMatch(index) {
   let match = hodlVanityMatches[index], run = hodlVanityRun;
   hodlSetVanityError(null);
-  if (!match || !run || hodlVanityApplying || match.savedTo) return;
+  if (!match || !run || hodlVanityApplying || (match.savedTo && hodlVanityMatchSaved(match))) return;
   if (run.sourceKind === "bip85") {
     hodlSetVanityError(hodlNote("A BIP-85 child is fixed by its parent and index. Copy the match instead of changing the child."));
     return;
@@ -23735,6 +25524,7 @@ async function hodlVanityApplyMatch(index) {
     hodlSetVanityError(hodlNote("Key {key} derives {found} at this match's path, not the recorded address {expected} — the match record is inconsistent. Nothing was changed; grind again.", { key: hodlVanityKeyLabel(state), found: recomputed, expected: match.address || hodlNote("(none recorded)") }));
     return;
   }
+  let previousResult = state.result, previousFingerprint = state.result?.masterFingerprint || "";
   hodlVanityApplying = true;
   let lab = hodlKeys.find((candidate) => candidate.isLab) || null;
   try {
@@ -23756,10 +25546,17 @@ async function hodlVanityApplyMatch(index) {
     hodlRestoreKey();
     document.getElementById("calc-card").hidden = hodlWorkspace !== "calc";
     await hodlDeriveWithProgress("key", (progress) => hodlCalculateKey(progress, "update"));
-    let active = hodlKeys[hodlActiveKey];
-    if (!active || active.isLab || !active.result) throw active?.error ? new Error(active.error) : hodlError("Deriving the updated key failed.");
-    let updated = hodlKeys[hodlActiveKey];
-    match.savedTo = hodlVanityKeyLabel(updated);
+    // Selecting another key cancels the derive but lets this await return
+    // normally. A new result object or fingerprint on the source id proves
+    // the commit; account-only updates can keep the same fingerprint.
+    let updated = hodlKeys.find((candidate) => !candidate.isLab && candidate.id === state.id);
+    if (!updated?.result || (updated.result === previousResult && (updated.result.masterFingerprint || "") === previousFingerprint)) {
+      hodlSetVanityError(hodlNote("The update to key {key} did not finish, so the match was not saved. Select Update key again.", { key: run.sourceLabel }));
+      return;
+    }
+    // The key can hold only one of these matches. Any match applied earlier
+    // is unsaved again, so its Update key button and QR warning come back.
+    hodlVanityMarkSaved(hodlVanityMatches, match, hodlVanityKeyLabel(updated), updated);
     // The key now carries the identity this run just wrote; later matches
     // from the same run are still checked against it (audit B5).
     run.sourceFingerprint = updated.result?.masterFingerprint || run.sourceFingerprint;
@@ -23958,7 +25755,7 @@ function hodlInitWorkspace() {
   hodlInitVanity();
   hodlInitSp();
   hodlInitLn({ journalLog: hodlJournalLog, copyIcon: hodlClipboardIconMarkup, qrSvg: hodlQrSvg, pageNetwork: () => hodlInspectorNetwork() });
-  hodlInitCodex32({ copyIcon: hodlClipboardIconMarkup });
+  hodlInitCodex32({ copyIcon: hodlClipboardIconMarkup, translate: hodlTText });
   if (__ENTROPYLAB_PREVIEW__) initSeedXor({ doc: document, copyIcon: hodlClipboardIconMarkup });
 }
 var hodlKeyClearSyncQueued = false, hodlMsigClearSyncQueued = false, hodlDeriveSyncQueued = false;
@@ -24282,6 +26079,7 @@ function hodlConcealPrivateValues(options) {
   if (typeof hodlBip47Conceal === "function") hodlBip47Conceal();
   try { hodlSlip39Check?.conceal(); } catch {}
   try { hodlSeedQrCheck?.conceal(); } catch {}
+  try { hodlRecoveryEq?.conceal(); } catch {}
   // Plain blur permits copying the opening/PSBT from another window. Other
   // conceal triggers retire the pasted host reveal, which remains sensitive.
   if (options?.reason !== "blur") {
@@ -24530,6 +26328,10 @@ function hodlInitSecretFieldAutoClear() {
       // before they are retired too.
       try { hodlSeedScan?.destroy(); } catch {}
       hodlSeedScan = null;
+      try { hodlSecureCardsPad?.destroy(); } catch {}
+      hodlSecureCardsPad = null;
+      let secureCardsHost = document.getElementById("secure-cards-host");
+      if (secureCardsHost) secureCardsHost.innerHTML = "";
       hodlSeedScanOpenAfterMount = false;
       hodlKeyScanOpenAfterMount = false;
       try { hodlDestroyTextScans(); } catch {}
@@ -24537,7 +26339,13 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlPsbtScanModule?.retireQrDecoders(); } catch {}
       try { hodlTextScanModule?.retireQrDecoders(); } catch {}
       try { hodlSlip39Check?.clear(); } catch {}
+      try { hodlPayjoinUri?.clear(); } catch {}
+      try { hodlPayjoinCheck?.clear(); } catch {}
+      try { hodlMusig2Check?.clear(); } catch {}
       try { hodlSeedQrCheck?.clear(); } catch {}
+      try { hodlRecoveryEq?.destroy(); } catch {}
+      hodlRecoveryEq = null;
+      try { hodlAddressCheck?.clear(); } catch {}
       // The form outlives the wipe: give it a fresh, closed panel.
       try { hodlBindKeyScan(); } catch {}
       try { hodlBindSeedScan(); } catch {}
@@ -24552,12 +26360,14 @@ function hodlInitSecretFieldAutoClear() {
       // The masked key field showed the vault: redraw it as the standard field.
       try { if (document.querySelector("[data-secure-key]")) hodlSetMode(hodlKeyMode); } catch {}
       try { if (document.getElementById("secure-dice-host")) hodlSetMode(hodlKeyMode); } catch {}
+      try { if (document.getElementById("secure-cards-host")) hodlSetMode(hodlKeyMode); } catch {}
       try { hodlSyncWorkspaceCounts(); } catch {}
     } catch {}
   };
   addEventListener("pagehide", clearSecretFields);
   addEventListener("pageshow", (event) => {
     if (event.persisted) clearSecretFields();
+    if (event.persisted) { try { hodlBindRecoveryEq(); } catch {} }
   });
 }
 // The footer stamps the build — version, commit, and a LifeHash of the
@@ -24646,8 +26456,19 @@ function hodlApplyLocale() {
   });
   // Check a SLIP-39 backup relabels in place: re-mounting would drop the shares.
   try { hodlSlip39Check?.retranslate(); } catch {}
+  // Read a Payjoin URI relabels in place: re-mounting would drop the URI.
+  try { hodlPayjoinUri?.retranslate(); } catch {}
+  // Check a Payjoin proposal relabels in place: re-mounting would drop the PSBTs.
+  try { hodlPayjoinCheck?.retranslate(); } catch {}
+  try { hodlMusig2Check?.retranslate(); } catch {}
   // Check a SeedQR copy relabels in place: re-mounting would drop the copy.
   try { hodlSeedQrCheck?.retranslate(); } catch {}
+  // Compare recovery details relabels in place: re-mounting would drop the records.
+  try { hodlRecoveryEq?.retranslate(); } catch {}
+  // Check an address relabels in place: re-mounting would drop the address.
+  try { hodlAddressCheck?.retranslate(); } catch {}
+  // Relabel Codex32 in place: re-mounting would drop the shares.
+  try { hodlCodex32Retranslate(); } catch {}
   try { hodlDestroyTextScans(); } catch {}
   try { hodlBindTextScans(); } catch {}
   // These three hosts are static, so a language switch re-mounts the panels
@@ -24661,8 +26482,13 @@ async function hodlBoot() {
   hodlInitWorkspace();
   initOtsVerifier(document);
   hodlBindSlip39Check();
+  hodlBindPayjoinUri();
+  hodlBindPayjoinCheck();
+  hodlBindMusig2Check();
   hodlBindSeedQrCheck();
-  hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames });
+  hodlBindRecoveryEq();
+  hodlBindAddressCheck();
+  hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames, imageActions: PREVIEW });
   hodlLowEntropyConfirm = initLowEntropyConfirm();
   hodlFingerprintCollisionConfirm = initFingerprintCollisionConfirm();
   hodlInitDefaultTabStates();
@@ -24695,9 +26521,19 @@ async function hodlBoot() {
       t: hodlTText, availableTools: ["calc", "msig", "psbt", "bip85", "sp", "vanity"],
       onOpenTool: (tool, lesson) => {
         hodlShowWorkspace(tool);
-        if (tool === "psbt") hodlShowPsbtTool({ inspect: "inspector", edit: "editor", nonce: "nonce" }[lesson] || "inspector", true);
-        else if (tool === "sp") hodlShowPrivacyTool("sp", true);
-        else if (tool === "bip85" && document.getElementById("seedtools-tool-tabs")) hodlShowSeedTool("bip85", true);
+        if (tool === "psbt") hodlShowPsbtTool({ inspect: "inspector", edit: "editor", nonce: "nonce", pjcheck: "pjcheck" }[lesson] || "inspector", true);
+        else if (tool === "sp") hodlShowPrivacyTool(lesson === "bip47" ? "bip47" : "sp", true);
+        else if (tool === "bip85" && document.getElementById("seedtools-tool-tabs")) hodlShowSeedTool({ seedxor: "seedxor", codex32: "codex32" }[lesson] || "bip85", true);
+        else if (tool === "msig" && lesson === "musig2") {
+          const heading = document.getElementById("musig2-heading");
+          if (heading) {
+            if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+            requestAnimationFrame(() => {
+              try { heading.scrollIntoView({ block: "start" }); } catch {}
+              try { heading.focus(); } catch {}
+            });
+          } else document.querySelector(`#workspace-tabs [data-workspace="${tool}"]`)?.focus();
+        }
         else document.querySelector(`#workspace-tabs [data-workspace="${tool}"]`)?.focus();
       },
     });

@@ -72,9 +72,9 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/release"
           # The footer must name this release (#1406): its version is the
-          # tag's, and its short commit is in the tag's history. The footer
-          # stamps the last commit that changed a build input, which is the
-          # tag's commit or an ancestor of it.
+          # tag's, and its commit is exactly the source a release build of the
+          # tag stamps (#1483). Rebuild and signing commits may follow that
+          # source, so ancestry alone is neither sufficient nor required.
           # One parser for this check and pages-release.yml's, pinned to the
           # real footer markup by test/release-footer.test.mjs.
           if ! FOOTER=$(node "$GITHUB_WORKSPACE/scripts/release-footer.mjs" entropylab.html); then
@@ -88,12 +88,35 @@ jobs:
             exit 1
           fi
           TAG_COMMIT=$(git -C "$GITHUB_WORKSPACE" rev-parse "$TAG^{commit}")
-          if ! FOOTER_COMMIT=$(git -C "$GITHUB_WORKSPACE" rev-parse --verify --quiet "${SHORT}^{commit}"); then
-            echo "::error title=Footer commit::the footer's commit $SHORT is not a commit in this repository."
+          CHECK_ERR=$(mktemp)
+          if EXPECTED_COMMIT=$(node "$GITHUB_WORKSPACE/scripts/release-source-check.mjs" entropylab.html "$TAG_COMMIT" "${TAG#v}" 2>"$CHECK_ERR"); then
+            if ! [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error title=Footer commit::release-source-check returned a build source that is not exactly 40 lowercase hex characters."
+              exit 1
+            fi
+          else
+            CHECK_STATUS=$?
+            if [ "$CHECK_STATUS" -eq 2 ]; then
+              echo "::error title=Footer history::release-source-check could not verify this release (configuration): $(cat "$CHECK_ERR")"
+              if printf '%s' "$(cat "$CHECK_ERR")" | grep -q shallow; then
+                echo "::error title=Footer history::the release source check needs the full history: actions/checkout fetch-depth: 0"
+              fi
+            else
+              printf '%s\n' "$(cat "$CHECK_ERR")" >&2
+              echo "::error title=Footer commit::the released page's commit $SHORT is not the exact build source of $TAG."
+            fi
             exit 1
           fi
-          if ! git -C "$GITHUB_WORKSPACE" merge-base --is-ancestor "$FOOTER_COMMIT" "$TAG_COMMIT"; then
-            echo "::error title=Footer commit::the footer's commit $SHORT is not in the history of $TAG."
+          # Check the page in the tag's own tree too. Otherwise a tag cut
+          # before its artifact rebuild passes on the strength of a later
+          # uploaded asset while the tag still carries the previous page.
+          TAG_HTML="$RUNNER_TEMP/tag-entropylab.html"
+          if ! git -C "$GITHUB_WORKSPACE" show "$TAG_COMMIT:entropylab.html" > "$TAG_HTML"; then
+            echo "::error title=Footer commit::$TAG's tree has no entropylab.html; tag after the \"Rebuild site artifact\" commit."
             exit 1
           fi
-          echo "The footer names $TAG (v$VERSION, commit $SHORT)."
+          if ! node "$GITHUB_WORKSPACE/scripts/release-source-check.mjs" "$TAG_HTML" "$TAG_COMMIT" "${TAG#v}"; then
+            echo "::error title=Footer commit::the tag tree's entropylab.html does not name the exact build source; tag after the \"Rebuild site artifact\" commit."
+            exit 1
+          fi
+          echo "The footer names $TAG (v$VERSION, commit $SHORT; build source $EXPECTED_COMMIT)."

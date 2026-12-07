@@ -137,6 +137,11 @@ const addressFor = (scriptHex, network) => {
   }
 };
 
+const addressQrHtml = (address, label = "Address") =>
+  typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__
+    ? addressQrButtonHtml(address, label, { kind: "address" })
+    : "";
+
 // One-line decode of a data-carrier (OP_RETURN) output for its row in the
 // transaction table: payload as UTF-8 text when it decodes, hex otherwise,
 // plus the protocol hint the inspector also reports. Invalid hex (a field
@@ -306,12 +311,12 @@ const pairNoteHtml = (pair, network, copyIcon) => {
       return pub(d.xonly, "xonly");
     case "PSBT_IN_WITNESS_UTXO": {
       const address = addressFor(d.scriptPubKey, network);
-      if (address) return `${escapeHtml(String(d.value))} sats · ${pub(address, "Address")} · ${expandableHtml(d.asm, { label: "scriptPubKey" })}`;
+      if (address) return `${escapeHtml(String(d.value))} sats · ${pub(address, "Address")}${addressQrHtml(address)} · ${expandableHtml(d.asm, { label: "scriptPubKey" })}`;
       break;
     }
     case "PSBT_IN_NON_WITNESS_UTXO": {
       const address = d.prevout && addressFor(d.prevout.scriptPubKey, network);
-      if (address) return `txid ${escapeHtml(d.txid)} · ${d.outputCount} outputs · prevout ${d.prevout.vout}: ${escapeHtml(String(d.prevout.value))} sats ${pub(address, "Address")}`;
+      if (address) return `txid ${escapeHtml(d.txid)} · ${d.outputCount} outputs · prevout ${d.prevout.vout}: ${escapeHtml(String(d.prevout.value))} sats ${pub(address, "Address")}${addressQrHtml(address)}`;
       break;
     }
   }
@@ -410,7 +415,7 @@ const formatSats = (value) => {
 // editor's output rows: address, OP_RETURN summary, ASM, else raw hex.
 const scriptCell = (scriptHex, asm, network, copyIcon) => {
   const address = addressFor(scriptHex, network);
-  if (address) return publicValueHtml(address, { label: "Address", copyIcon });
+  if (address) return `${publicValueHtml(address, { label: "Address", copyIcon })}${addressQrHtml(address)}`;
   const text = opReturnSummary(scriptHex)?.text || asm || String(scriptHex ?? "");
   return expandableHtml(text, { label: "scriptPubKey" });
 };
@@ -933,7 +938,7 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
           <td role="cell">${cellLabel("Output")}${index}</td>
           <td role="cell">${cellLabel(TXOUT_COLUMNS.value)}<input class="psbted-num" data-txout-val="${index}" value="${escapeHtml(String(output.value))}" inputmode="numeric" aria-label="Output ${index} value in sats"></td>
           <td role="cell">${cellLabel(TXOUT_COLUMNS.script)}<input class="psbted-txid" data-txout-script="${index}" value="${escapeHtml(output.scriptPubKey)}" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Output ${index} scriptPubKey (hex)">
-            <span class="${opret?.burn ? "psbted-note-warn" : "muted"} psbted-addr">${addr ? publicValueHtml(addr, { label: "Address", copyIcon }) : escapeHtml(opret?.text || output.asm || "")}</span>
+            <span class="${opret?.burn ? "psbted-note-warn" : "muted"} psbted-addr">${addr ? `${publicValueHtml(addr, { label: "Address", copyIcon })}${addressQrHtml(addr)}` : escapeHtml(opret?.text || output.asm || "")}</span>
             <span class="psbted-build"><input data-build-script="${index}" placeholder="address · OP_… ASM · 0x raw hex · text" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Build output ${index} scriptPubKey from an address, ASM, or OP_RETURN text"><select data-build-mode="${index}" aria-label="Output ${index} script builder mode"><option value="auto" selected>Auto-detect</option><option value="opreturn-text">OP_RETURN text</option><option value="opreturn-hex">OP_RETURN hex</option><option value="asm">Script ASM</option></select><button type="button" class="btn secondary" data-build-apply="${index}">Set Script</button></span></td>
           <td role="cell" class="psbted-del-cell"><button type="button" class="btn red psbted-del" data-txout-del="${index}" aria-label="Delete output ${index}">×</button></td>
         </tr>`;
@@ -947,10 +952,11 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
     // One map section per PSBT part; a diagram box jumps to its own section.
     const mapSection = (kind, index) => {
       const map = kind === "input" ? doc.inputs[index] : doc.outputs[index];
+      const outputAddress = kind === "output" ? addressFor(tx.outputs[index].scriptPubKey, network()) : null;
       const sub =
         kind === "input"
           ? `Spends <span class="psbt-address">${escapeHtml(tx.inputs[index].txid)}:${escapeHtml(String(tx.inputs[index].vout))}</span>`
-          : `Pays <span class="psbt-amount">${escapeHtml(String(tx.outputs[index].value))} sats</span>${addressFor(tx.outputs[index].scriptPubKey, network()) ? ` to ${publicValueHtml(addressFor(tx.outputs[index].scriptPubKey, network()), { copyIcon, className: "psbted-out-address" })}` : ""}`;
+          : `Pays <span class="psbt-amount">${escapeHtml(String(tx.outputs[index].value))} sats</span>${outputAddress ? ` to ${publicValueHtml(outputAddress, { copyIcon, className: "psbted-out-address" })}${addressQrHtml(outputAddress)}` : ""}`;
       return `<section class="psbted-map" data-psbted-section="${kind}:${index}" tabindex="-1"><h3 class="psbted-section-label">${kind === "input" ? "Input" : "Output"} ${index} key-value map</h3><p class="muted label-description">${sub}</p>${pairRows(kind, map, index, budget, addedPairs.get(`${kind}:${index}`) || 0)}</section>`;
     };
     // The unsigned-transaction section, rendered either inline (the default)

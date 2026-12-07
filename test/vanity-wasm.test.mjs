@@ -903,7 +903,7 @@ async function vanityApplyHarness({ method, script, address = applyRecordedAddre
     hodlVanityErrorNote: null,
   });
   // The station's real error line: refusals land in #vanity-error as text.
-  vm.runInContext(["hodlNote", "hodlFormatNote", "hodlError", "hodlSetVanityError", "hodlCalculateKey", "hodlVanityApplyMatch"].map(extract).join("\n"), context);
+  vm.runInContext(["hodlNote", "hodlFormatNote", "hodlError", "hodlSetVanityError", "hodlCalculateKey", "hodlVanityApplyMatch", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved"].map(extract).join("\n"), context);
   return { context, elements, match, source, run };
 }
 test("Vanity Update Key preserves the searched script and path across initial purpose matching", async () => {
@@ -985,6 +985,7 @@ test("Vanity Update Key applies a second honest match from the same run, and sti
     await context.hodlVanityApplyMatch(1);
     assert.equal(elements["vanity-error"].textContent, "", `${method}: the second honest match`);
     assert.ok(second.savedTo, `${method}: the second honest match was refused`);
+    assert.equal(match.savedTo, "", method + ": applying the second match must unsave the first");
     if (method === "passphrase") {
       // An edit after the apply moves the key off the re-anchored identity.
       source.result.masterFingerprint = "00000000";

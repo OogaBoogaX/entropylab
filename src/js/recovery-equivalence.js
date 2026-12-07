@@ -325,7 +325,8 @@ function purposesForPrefix(prefix) {
  * @param {object} [opts] - { network = "mainnet", receiveIndex = 0 }
  * @returns {{ steps: Array<{name: string, ok: boolean, detail?: string}>,
  *             verdict: "consistent" | "inconsistent" | "insufficient",
- *             mismatchAt?: string }}
+ *             mismatchAt?: string,
+ *             descriptorBranch: 0 | 1 | null }}
  */
 export function compareRecoveryArtifacts(artifacts, opts) {
   const { network = "mainnet", receiveIndex = 0 } = opts ?? {};
@@ -336,7 +337,7 @@ export function compareRecoveryArtifacts(artifacts, opts) {
   if (!Number.isSafeInteger(receiveIndex) || receiveIndex < 0 || receiveIndex > 2147483647) {
     steps.push(stepFail("Support", "receiveIndex must be a whole number from 0 to 2,147,483,647"));
   }
-  if (steps.length) return { steps, verdict: "inconsistent", mismatchAt: "Support" };
+  if (steps.length) return { steps, verdict: "inconsistent", mismatchAt: "Support", descriptorBranch: null };
 
   const supplied = {};
   for (const key of ["seed", "mnemonic", "xpub", "slip132", "descriptor", "address"]) {
@@ -369,12 +370,13 @@ export function compareRecoveryArtifacts(artifacts, opts) {
   // Too little to compare is "insufficient", unless something the user
   // supplied was refused: that is never softened to insufficient.
   if (Object.keys(supplied).length < 2) {
-    if (steps.length) return { steps, verdict: "inconsistent", mismatchAt: "Support" };
-    return { steps, verdict: "insufficient" };
+    if (steps.length) return { steps, verdict: "inconsistent", mismatchAt: "Support", descriptorBranch: null };
+    return { steps, verdict: "insufficient", descriptorBranch: null };
   }
 
   // ---- Descriptor claims (parse once; several comparisons reuse them).
   let descriptorClaims = null;
+  let descriptorBranch = null;
   let descriptorAddress = null;
   let checksumStatus = null;
   if (supplied.descriptor) {
@@ -388,6 +390,9 @@ export function compareRecoveryArtifacts(artifacts, opts) {
       steps.push(stepFail("Support", parsed.error));
     } else {
       descriptorClaims = parsed;
+      // Keep the parsed branch even if a later derivation failure clears the
+      // usable claims; parsing and derivation are separate outcomes.
+      descriptorBranch = parsed.branch;
       checksumStatus = parsed.checksumAbsent ? "absent" : "verified";
       // descriptorDerive refuses BIP-389 multipath (one call derives one
       // branch), so a /<0;1>/* descriptor is evaluated on its receive branch,
@@ -552,6 +557,7 @@ export function compareRecoveryArtifacts(artifacts, opts) {
   }
 
   // ---- Pairwise key comparisons: every supplied key against every other.
+  let accountKeysDiffer = false;
   for (let i = 0; i < keyClaims.length; i++) {
     for (let j = i + 1; j < keyClaims.length; j++) {
       const a = keyClaims[i];
@@ -559,6 +565,7 @@ export function compareRecoveryArtifacts(artifacts, opts) {
       if (a.network !== b.network) {
         steps.push(stepFail("Network", `${a.source} is ${a.network}, ${b.source} is ${b.network}`));
       } else if (a.coreXpub !== b.coreXpub) {
+        accountKeysDiffer = true;
         steps.push(stepFail("Account key", `${a.source} and ${b.source} derive different account keys`));
       } else {
         steps.push(stepOk("Account key"));
@@ -572,6 +579,8 @@ export function compareRecoveryArtifacts(artifacts, opts) {
   // standard purposes on its own network. The matched path is the detail.
   const descriptorKeyClaim = keyClaims.find((c) => c.source === "descriptor") ?? null;
   const seedAccounts = new Map();
+  let keyPathMiss = false;
+  const keyPathsTried = [];
   for (const seedClaim of seedClaimsList) {
     const perKey = new Map();
     seedAccounts.set(seedClaim, perKey);
@@ -598,6 +607,13 @@ export function compareRecoveryArtifacts(artifacts, opts) {
         perKey.set(keyClaim, matched);
         steps.push({ name: "Account key", ok: true, detail: `matched m${matched.path}` });
       } else {
+        if (!descriptorClaims?.originPath) {
+          keyPathMiss = true;
+          for (const path of candidates) {
+            const purpose = Number(/^\/(\d+)'/.exec(path)?.[1]);
+            if (!keyPathsTried.includes(purpose)) keyPathsTried.push(purpose);
+          }
+        }
         steps.push(stepFail("Account key", `${seedClaim.source} does not derive ${keyClaim.source} at ${candidates.join(" or ")}`));
       }
     }
@@ -753,6 +769,10 @@ export function compareRecoveryArtifacts(artifacts, opts) {
   const finish = (result) => {
     for (const node of privateNodes) node.wipePrivateData();
     if (mnemonicSeedBytes) mnemonicSeedBytes.fill(0);
+    result.descriptorBranch = descriptorBranch;
+    result.descriptorUsed = descriptorClaims !== null;
+    result.keyPathMiss = keyPathMiss && !accountKeysDiffer;
+    result.keyPathsTried = keyPathsTried;
     return withChecksum(result, checksumStatus);
   };
   // A supplied artifact that could not be checked is never a pass.

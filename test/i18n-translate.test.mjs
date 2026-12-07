@@ -428,6 +428,22 @@ const glossaryEntry = async (tree) => {
   return { key, value, live: Object.keys(JSON.parse(readFileSync(join(tree, "src/locales/es.json"), "utf8"))).filter((k) => sources.has(k)) };
 };
 
+test("the context requires the BIP 78 parameter names in all four languages", () => {
+  const context = loadContext(root);
+  for (const [key, term] of [
+    ["The maxadditionalfeecontribution you sent. Enter 0 if you allowed none.", "maxadditionalfeecontribution"],
+    ["The additionalfeeoutputindex you sent: an output number, first is 0. Leave empty if you did not set it.", "additionalfeeoutputindex"],
+    ["The minfeerate you sent. Leave empty if you did not set it.", "minfeerate"],
+  ]) {
+    assert.deepEqual(context[key]?.mustContain, {
+      de: [term],
+      es: [term],
+      fr: [term],
+      pt: [term],
+    }, key);
+  }
+});
+
 test("the committed context file names current English strings, known languages and well-formed fields", async () => {
   const context = loadContext(root);
   assert.deepEqual(contextProblems(context, await collectSources(root)), []);

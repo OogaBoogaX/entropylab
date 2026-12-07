@@ -54,6 +54,10 @@ const DECLARED = new Set([
   "hodlCompareSchnorrNonces", "hodlParseSchnorr", "hodlTapKeySigs", "hodlTapScriptPathSigs", "hodlTapScriptSigs", "hodlTapSighashProblems", "hodlTapWitnessShape",
   "inspectPsbtInscriptions", "describeEnvelope", "parseOpReturn", "describeOpReturn",
   "hodlPublicValueHtml", "PSBT_RENDER_LIMIT", "hodlRenderAnnotatedPrivateText", "hodlJournalSnapshotPrivateSpans",
+  "hodlAddressQrButton",
+  // The signer availability report (preview only) is stubbed out: this suite
+  // pins OP_CODESEPARATOR handling, and the report's own suites cover it.
+  "hodlSignerReportSection",
   // Harness seams from the prelude below (no browser chrome; controllable session).
   "document", "hodlNetworkDefault", "hodlNetworkChoice", "hodlPsbtPriv", "hodlPsbtHd", "hodlPsbtRecordNonceInspection",
 ]);
@@ -122,6 +126,7 @@ import { isP2tr } from "../src/js/bip352.js";
 import { inspectPsbtInscriptions, describeEnvelope } from "../src/js/inscription.js";
 import { parseOpReturn, describeOpReturn } from "../src/js/opreturn.js";
 import { publicValueHtml as hodlPublicValueHtml } from "../src/js/public-data.js";
+import { addressQrButtonHtml as hodlAddressQrButton } from "../src/js/address-qr.js";
 import { PSBT_RENDER_LIMIT, cappedHtml, renderBudget } from "../src/js/psbt-viz.js";
 import { renderAnnotatedPrivateText as hodlRenderAnnotatedPrivateText } from "../src/js/private-data.js";
 import { snapshotPrivateSpans as hodlJournalSnapshotPrivateSpans } from "../src/js/journal.js";
@@ -131,6 +136,7 @@ const hodlNetworkChoice = "mainnet";
 var hodlPsbtPriv = null, hodlPsbtHd = null;
 const hodlPsbtRecordNonceInspection = () => {};
 const hodlPrivateCopyButtonHtml = () => "";
+const hodlSignerReportSection = () => "";
 const hodlBip32Parsed = new WeakMap();
 ${DECLARED_VARS.map((name) => `var ${name};`).join("\n")}
 export function hodlTestSetPriv(key) { hodlPsbtPriv = key; }
@@ -139,7 +145,9 @@ export { hodlParsePsbt, hodlRenderPsbt, hodlInputScriptCode, hodlBip143, hodlFin
 `;
 // Kept inside test/ only for the import instant so bare vendor imports
 // resolve; unlinked immediately after (same pattern as psbt-final-nonce).
-const harnessPath = join(root, "test", `.psbt-codeseparator-${Math.random().toString(16).slice(2)}.mjs`);
+// The .js suffix keeps validate's test/*.mjs parse sweep from racing this
+// short-lived file between its directory read and its syntax check.
+const harnessPath = join(root, "test", `.psbt-codeseparator-${Math.random().toString(16).slice(2)}.js`);
 writeFileSync(harnessPath, harnessSource);
 const harness = await import(pathToFileURL(harnessPath).href);
 unlinkSync(harnessPath);

@@ -31,6 +31,7 @@ import { wasmModuleBytes, wasmRetired } from "./entropylab-wasm.js";
 import { createLnKeyHandler } from "./lightning-derive.js";
 import { t, tHtml as hodlT } from "./i18n.js";
 import { privateCopyButtonHtml } from "./private-data.js";
+import { addressQrButtonHtml } from "./address-qr.js";
 import { publicFieldHtml, publicValueHtml } from "./public-data.js";
 import { bolt11Decode } from "./bolt11.js";
 import { bolt12Decode, bolt12RecipientVisibility } from "./bolt12.js";
@@ -40,6 +41,11 @@ export { isKnownInternalVersion, deriveLndNode, deriveLdkNode } from "./lightnin
 // ── Tool wiring (markup in src/shell.html, #ln-card) ────────────────────────
 
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const lnAddressQrHtml = (address, index) =>
+  typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__
+    ? addressQrButtonHtml(address, t("Address {n}", { n: index }), { kind: "address" })
+    : "";
 
 // ISO 4217 minor-unit digits, from the official SIX list (list-one.xml,
 // published 2026-09-17): every active code that has a minor unit.
@@ -272,7 +278,7 @@ function hodlLnRender() {
       <p class="label">${hodlT("Watch-only descriptors")}</p>
       <ul class="ln-descriptors">${r.descriptors.map((descriptor) => `<li>${publicValueHtml(descriptor, { clipboard: true })}</li>`).join("")}</ul>
       <p class="label">${hodlT("First 10 receive addresses")}</p>
-      <ul class="ln-addresses">${r.addresses.map((address, index) => `<li><span class="muted">${index}</span> ${publicValueHtml(address, { clipboard: true })}</li>`).join("")}</ul>` : "";
+      <ul class="ln-addresses">${r.addresses.map((address, index) => `<li><span class="muted">${index}</span> ${publicValueHtml(address, { clipboard: true })}${lnAddressQrHtml(address, index)}</li>`).join("")}</ul>` : "";
   output.innerHTML = `
     <div class="ln-result">
       ${cln ? `<p class="muted" data-ln-note="single-key">${hodlT("Single key. This is not a channel backup.")}</p>` : ""}

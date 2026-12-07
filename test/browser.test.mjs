@@ -28,6 +28,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolveVersion } from "../scripts/version.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -128,7 +129,40 @@ const engines = [
     },
   },
 ];
+
+// CI can split the suite by engine. An explicit selection is a requirement,
+// not a hint: unknown ids are rejected and a selected missing binary fails
+// below instead of becoming a skip. With no selection, retain the local
+// behaviour of trying every installed engine.
+const selectedEngineIds = process.env.BROWSER_TEST_ENGINES === undefined
+  ? null
+  : new Set(process.env.BROWSER_TEST_ENGINES.split(",").map((id) => id.trim()));
+if (selectedEngineIds) {
+  const known = new Set(engines.map((engine) => engine.id));
+  if ([...selectedEngineIds].some((id) => !known.has(id))) {
+    throw new Error(`BROWSER_TEST_ENGINES must be a comma-separated list of: ${[...known].join(", ")}`);
+  }
+}
+const activeEngines = selectedEngineIds ? engines.filter((engine) => selectedEngineIds.has(engine.id)) : engines;
 for (const engine of engines) engine.binary = resolveBinary(engine);
+
+// The two CDP checks below need a selected Chromium engine. On a split run,
+// the Firefox leg skips them; the Chrome leg owns them. An explicitly
+// selected Chromium engine with no binary is an error, never a skip.
+const chromiumEngineFor = (t, unavailableReason) => {
+  const candidates = activeEngines.filter((candidate) => candidate.kind === "chromium");
+  if (selectedEngineIds && candidates.length === 0) {
+    t.skip("runs in the other CI leg");
+    return null;
+  }
+  const engine = candidates.find((candidate) => candidate.binary);
+  if (!engine && !selectedEngineIds) {
+    t.skip(unavailableReason);
+    return null;
+  }
+  assert.ok(engine, "the Chromium engine selected by BROWSER_TEST_ENGINES has no binary");
+  return engine;
+};
 
 // A snap-confined Firefox (the Ubuntu default: /usr/bin/firefox is a wrapper
 // around /snap/bin/firefox) runs with a private /tmp mount namespace, so a
@@ -177,7 +211,7 @@ const chromiumSandboxArgs = () => {
   return [];
 };
 
-const appVersion = JSON.parse(read("package.json")).version;
+const appVersion = resolveVersion(root).version;
 const appFile = "entropylab.html";
 const appSource = join(root, appFile);
 
@@ -425,12 +459,20 @@ const runEngine = (engine, staging, port) => async () => {
 test("headless browsers run the hosted and offline suites", async (t) => {
   assert.match(appVersion, /^\d+(\.\d+)*(-dev)?$/, `invalid application version in package.json: ${appVersion}`);
   assert.ok(existsSync(appSource), `compiled ${appFile} is missing (run 'npm run build')`);
-  const present = engines.filter((engine) => engine.binary);
+  const present = activeEngines.filter((engine) => engine.binary);
+  if (selectedEngineIds) {
+    for (const engine of activeEngines) {
+      assert.ok(
+        engine.binary,
+        `BROWSER_TEST_ENGINES selected ${engine.id}, but no ${engine.label} binary was found (set ${engine.envVars.join(" or ")})`,
+      );
+    }
+  }
   assert.ok(
     present.length > 0,
     "No supported browser found (Firefox, Chrome/Chromium, or Microsoft Edge). Install one or set FIREFOX_BINARY, CHROME_BINARY, or EDGE_BINARY. The docker dev image (docker compose up --build) ships all three.",
   );
-  for (const engine of engines) {
+  for (const engine of activeEngines) {
     console.log(`${engine.label}: ${engine.binary ?? "not found (engine skipped)"}`);
   }
 
@@ -448,10 +490,10 @@ test("headless browsers run the hosted and offline suites", async (t) => {
     const exportBytes = Buffer.from(await exportResponse.arrayBuffer());
     assert.ok(exportBytes.equals(readFileSync(appSource)), "HTML export is not the current self-contained release");
 
-    for (const engine of engines) {
+    for (const engine of activeEngines) {
       await t.test(
         engine.label,
-        { skip: engine.binary ? false : `no ${engine.label} binary found (set ${engine.envVars.join(" or ")})` },
+        { skip: selectedEngineIds ? false : engine.binary ? false : `no ${engine.label} binary found (set ${engine.envVars.join(" or ")})` },
         runEngine(engine, staging, port),
       );
     }
@@ -462,8 +504,8 @@ test("headless browsers run the hosted and offline suites", async (t) => {
 });
 
 test("released PSBT scan refuses an unfocused grant and collects after focus returns", { timeout: 180000 }, async (t) => {
-  const engine = engines.find((candidate) => candidate.kind === "chromium" && candidate.binary);
-  if (!engine) return t.skip("Chromium is required for the optical PSBT receive check");
+  const engine = chromiumEngineFor(t, "Chromium is required for the optical PSBT receive check");
+  if (!engine) return;
   const { createPipeClient, createPage, spawnBrowser, stopBrowser } = await import("../scripts/residue-audit.mjs");
   const { hodlUrEncodePsbt } = await import("../src/js/psbt-ur.js");
   const { encode } = await import("uqr");
@@ -591,8 +633,8 @@ test("released PSBT scan refuses an unfocused grant and collects after focus ret
 });
 
 test("optional kiosk keyboard (?osk=1) is preview-only, stays off by default, and edits real app fields", { timeout: 180000 }, async (t) => {
-  const engine = engines.find((candidate) => candidate.kind === "chromium" && candidate.binary);
-  if (!engine) return t.skip("Chromium is required for the kiosk OSK browser check");
+  const engine = chromiumEngineFor(t, "Chromium is required for the kiosk OSK browser check");
+  if (!engine) return;
   const { createPipeClient, createPage, spawnBrowser, stopBrowser } = await import("../scripts/residue-audit.mjs");
   const workDir = mkdtempSync(join(stagingBase(), "kiosk-osk-browser-"));
   const releaseDir = join(workDir, "release");

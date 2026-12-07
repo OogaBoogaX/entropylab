@@ -651,6 +651,7 @@ const hodlRenderPsbtForTest = (overrides = {}) => {
     isP2tr: () => false,
     hodlCompareNonces: () => ({ reused: [], possible: [], crossKey: [] }),
     hodlPsbtNonceCheck: () => ({ label: "ECDSA nonce reuse", state: "complete", detail: "" }),
+    hodlAddressQrButton: () => "",
     hodlPsbtAnalysisSummary: (checks) => {
       captured.checks = checks;
       return "";

@@ -13,7 +13,6 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const read = (path) => readFileSync(join(root, path), "utf8");
 
 const pkg = JSON.parse(read("package.json"));
-const appVersion = pkg.version;
 const appFile = "entropylab.html";
 
 // entropylab.html is a CI-generated artifact, not a committed source. Tests
@@ -87,7 +86,7 @@ for (const file of requiredFiles) {
 }
 
 test("package.json declares a valid version and the expected scripts", () => {
-  assert.match(appVersion, /^\d+(\.\d+)*(-dev)?$/, `invalid version: ${appVersion}`);
+  assert.match(pkg.version, /^\d+(\.\d+)*(-dev)?$/, `invalid package version: ${pkg.version}`);
   for (const script of ["build", "clean", "test", "verify", "ci"]) {
     assert.equal(typeof pkg.scripts?.[script], "string", `package.json is missing the "${script}" script`);
   }
@@ -140,10 +139,12 @@ test("Node scripts and test files parse", () => {
   }
 });
 
-const readmeVersion = read("README.md").match(/^Current version: \*\*v([^*]*)\*\*$/m)?.[1] ?? "";
+const readmeVersion = read("README.md").match(/^Current version: \*\*v([^*]*)\*\*/m)?.[1] ?? "";
 
-test("README version agrees with package.json", () => {
-  assert.equal(readmeVersion, appVersion, `package.json: ${appVersion}; README: ${readmeVersion}`);
+test("README names the package.json release line, never a patch", () => {
+  const line = pkg.version.match(/^(\d+\.\d+)(?:-dev|\.\d+)$/)?.[1];
+  assert.ok(line, `invalid package version: ${pkg.version}`);
+  assert.equal(readmeVersion, `${line} development line`, `README must name the ${line} release line, not a patch`);
 });
 
 test("no versioned snapshots linger at the repository root", () => {
@@ -752,10 +753,97 @@ function workflowJob(workflow, name) {
 }
 const workflowSteps = (job) => job.match(/^      - [\s\S]*?(?=^      - |(?![\s\S]))/gm) ?? [];
 const jobNeeds = (job) => (job.match(/^    needs: \[([^\]\n]*)\]/m)?.[1] ?? "").split(",").map(value => value.trim());
+
+const versionHistorySuite = /test\/(?:validate|dev-build|build-hardening|browser|version)\.test\.mjs\b/;
+
+// Version resolution can sit behind an npm script, and the shard job expands
+// test:ci into $files. Follow both so a new job cannot silently return to the
+// default shallow checkout.
+const resolvesVersion = (command, seen = new Set()) => {
+  for (const raw of command.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const shell = line.replace(/^(?:[A-Za-z_]\w*=\S+\s+)+/, "");
+    if (/^node scripts\/(?:build|verify-site)\.mjs(?:\s|$)/.test(shell)) return true;
+    if (/(?:^|\s)node --test(?:\s|$)/.test(shell) && versionHistorySuite.test(shell)) return true;
+    if (/^node --test \$files$/.test(shell)) {
+      const shardSuites = pkg.scripts["test:ci"] ?? "";
+      if (/\bnode --test\b/.test(shardSuites) && versionHistorySuite.test(shardSuites)) return true;
+    }
+    for (const match of shell.matchAll(/\bnpm run ([\w:-]+)/g)) {
+      const name = match[1];
+      if (seen.has(name)) continue;
+      const script = pkg.scripts?.[name];
+      if (script && resolvesVersion(script, new Set([...seen, name]))) return true;
+    }
+  }
+  return false;
+};
+
+const jobResolvesVersion = (job) => workflowSteps(job).some((step) => {
+  const single = step.match(/^        run: ([^\n]+)$/m)?.[1];
+  if (single && resolvesVersion(single)) return true;
+  const block = step.split(/\n +run: \|\n/)[1];
+  return Boolean(block && resolvesVersion(block));
+});
+
+function versionHistoryProblems(workflowText) {
+  const problems = [];
+  for (const match of workflowText.matchAll(/^  ([\w-]+):\n[\s\S]*?(?=^  [\w-]+:|(?![\s\S]))/gm)) {
+    if (!jobResolvesVersion(match[0])) continue;
+    const checkout = workflowSteps(match[0]).find((step) => step.includes("uses: actions/checkout@")) ?? "";
+    if (!/^          fetch-depth: 0$/m.test(checkout)) {
+      problems.push(`${match[1]} resolves the version but its checkout lacks fetch-depth: 0`);
+    }
+  }
+  return problems;
+}
+
+test("every CI job that resolves the version checks out full git history", () => {
+  const workflow = read(".github/workflows/ci-cd.yml");
+  for (const name of [
+    "build", "test-ci-shard", "test-browser-engine", "test-invariants", "verify", "reproduce",
+  ]) {
+    assert.ok(jobResolvesVersion(workflowJob(workflow, name)), `${name} must be covered by the full-history guard`);
+  }
+  for (const name of ["build-wasm", "test-bitcoind"]) {
+    assert.equal(jobResolvesVersion(workflowJob(workflow, name)), false, `${name} does not run a version-resolving command`);
+  }
+  assert.deepEqual(versionHistoryProblems(workflow), []);
+});
+
+test("the full-history checkout guard detects a shallow or newly added version-resolving job", () => {
+  const workflow = read(".github/workflows/ci-cd.yml");
+  const build = workflowJob(workflow, "build");
+  const shallow = build.replace("          fetch-depth: 0\n", "");
+  assert.notEqual(shallow, build, "fixture: the build checkout must lose full history");
+  assert.ok(
+    versionHistoryProblems(workflow.replace(build, shallow)).some((problem) => problem.startsWith("build ")),
+    "a shallow checkout in a version-resolving job must be detected",
+  );
+  const future = [
+    "  test-version-future:",
+    "    runs-on: ubuntu-latest",
+    "    steps:",
+    "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7",
+    "        with:",
+    "          persist-credentials: false",
+    "      - name: Run version tests",
+    "        run: node --test test/version.test.mjs",
+    "",
+  ].join("\n");
+  const doctored = workflow.replace("  verify:\n", `${future}  verify:\n`);
+  assert.notEqual(doctored, workflow, "fixture: a future version-test job must be inserted");
+  assert.ok(
+    versionHistoryProblems(doctored).some((problem) => problem.startsWith("test-version-future ")),
+    "a new shallow job running a listed suite must be detected",
+  );
+});
+
 const wasmModulePaths = ["src/js/entropylab-wasm-b64.js", "src/js/psbt-wasm-b64.js", "src/js/vanity-wasm-b64.js", "src/js/qr-wasm-b64.js"];
 const candidateConsumers = {
-  "test-ci": "npm run test:ci",
-  "test-browser": "npm run test:browser",
+  "test-ci-shard": "node --test $files",
+  "test-browser-engine": "npm run test:browser",
   "test-browser-check": "npm run test:browser-check",
   "test-invariants": "npm run test:invariants",
   verify: "npm run verify",
@@ -784,17 +872,46 @@ function wasmArtifactFlowProblems(workflow) {
     if (!/^          if-no-files-found: error$/m.test(step)) problems.push(`${name} must fail an empty upload`);
     return index;
   };
-  requireNeeds("build", ["build-wasm"]);
+  const buildJob = workflowJob(workflow, "build");
+  if (jobNeeds(buildJob).includes("build-wasm")) problems.push("build must not need build-wasm");
   const producer = workflowSteps(workflowJob(workflow, "build-wasm"));
   const uploaded = upload(producer, "entropylab-wasm", wasmModulePaths);
   const tested = producer.findIndex(step => /^        run: node --test /m.test(step));
   if (tested < 0 || uploaded <= tested) problems.push("WASM upload must follow fresh tests");
-  const build = workflowSteps(workflowJob(workflow, "build"));
+  const equality = producer.findIndex(step => step.includes("name: Rebuilt WASM must equal the committed modules"));
+  const equalityStep = producer[equality] ?? "";
+  const equalityPaths = (equalityStep.match(/git diff --exit-code -- ([^;\n]+)/)?.[1] ?? "")
+    .trim().split(/\s+/).filter(Boolean);
+  if (equality < 0) problems.push("build-wasm must compare the fresh build with the committed modules");
+  else {
+    if (tested < 0 || equality <= tested) problems.push("WASM equality check must follow fresh tests");
+    if (equalityPaths.length !== wasmModulePaths.length || equalityPaths.some((path, index) => path !== wasmModulePaths[index])) {
+      problems.push("WASM equality check must use git diff --exit-code on exactly the four committed modules");
+    }
+    if (!equalityStep.includes("commit the CI-built WASM")) problems.push("WASM equality check must explain how to fix a mismatch");
+    const mismatchBlock = equalityStep.match(/^[ \t]*if ! git diff --exit-code -- [^\n]+; then\n([\s\S]*?)^[ \t]*fi[ \t]*$/m)?.[1] ?? "";
+    const mismatchLines = mismatchBlock.split("\n").map(line => line.trim());
+    const errorAt = mismatchLines.findIndex(line => line.startsWith('echo "::error::'));
+    const exitAt = mismatchLines.findIndex(line => line === "exit 1");
+    if (errorAt < 0 || exitAt <= errorAt) problems.push("WASM equality check must exit 1 after reporting a mismatch");
+  }
+  for (const name of ["verify", "attest", "artifact", "preview", "reproduce"]) requireNeeds(name, ["build-wasm"]);
+  const verify = workflowJob(workflow, "verify");
+  if (!/^    if: \$\{\{ !cancelled\(\) \}\}$/m.test(verify)) problems.push("verify must run unless cancelled");
+  const requireBuilds = [
+    "      - name: Require the build and the matching WASM rebuild",
+    "        run: |",
+    '          test "${{ needs.build.result }}" = "success"',
+    '          test "${{ needs.build-wasm.result }}" = "success"',
+    "",
+  ].join("\n");
+  if (workflowSteps(verify)[0] !== requireBuilds) problems.push("verify must first require the build and the matching WASM rebuild");
+  const build = workflowSteps(buildJob);
   const downloaded = artifactStep(build, "download-artifact", "entropylab-wasm");
   const compiled = build.findIndex(step => /^        run: npm run build$/m.test(step));
   const checkout = build.findIndex(step => step.includes("uses: actions/checkout@"));
-  if (downloaded < 0 || !/^          path: src\/js$/m.test(build[downloaded] ?? "")) problems.push("build must download entropylab-wasm into src/js");
-  if (checkout < 0 || downloaded <= checkout || compiled <= downloaded) problems.push("build must checkout, download WASM, then compile");
+  if (downloaded >= 0) problems.push("build must not download entropylab-wasm");
+  if (checkout < 0 || compiled <= checkout) problems.push("build must checkout, then compile");
   const candidate = upload(build, "entropylab-candidate", ["entropylab.html", "service-worker.js", ...wasmModulePaths]);
   if (compiled < 0 || candidate <= compiled) problems.push("candidate upload must follow compilation");
   for (const [name, command] of Object.entries(candidateConsumers)) {
@@ -812,7 +929,7 @@ function wasmArtifactFlowProblems(workflow) {
   return problems;
 }
 
-test("fresh WASM travels through the single candidate to every consumer", () => {
+test("committed WASM travels through the single candidate and the rebuild gates release", () => {
   assert.deepEqual(wasmArtifactFlowProblems(read(".github/workflows/ci-cd.yml")), []);
 });
 
@@ -833,7 +950,8 @@ test("the WASM artifact flow guard detects broken handoffs", () => {
     assert.ok(source && target && source !== target, "reordering fixture has distinct steps");
     return job.replace(source, "").replace(target, source + target);
   };
-  reject("build", job => job.replace("needs: [build-wasm]", "needs: []"), "build needs build-wasm");
+  reject("build", job => job.replace("    outputs:\n", "    needs: [build-wasm]\n    outputs:\n"), "build must not need build-wasm");
+  reject("build", job => job.replace("      - name: Build static site\n", "      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        with:\n          name: entropylab-wasm\n          path: src/js\n      - name: Build static site\n"), "build must not download entropylab-wasm");
   for (const [name, artifact] of [["build-wasm", "entropylab-wasm"], ["build", "entropylab-candidate"]]) {
     for (const path of name === "build" ? ["entropylab.html", "service-worker.js", ...wasmModulePaths] : wasmModulePaths) {
       reject(name, job => job.replace(`            ${path}\n`, ""), `${artifact} must upload the explicit file paths`);
@@ -845,9 +963,30 @@ test("the WASM artifact flow guard detects broken handoffs", () => {
     }, `missing ${artifact} upload`);
   }
   reject("build-wasm", job => moveStepBefore(job, "          name: entropylab-wasm\n", "run: node --test"), "WASM upload must follow fresh tests");
-  reject("build", job => job.replace("name: entropylab-wasm\n", "name: wrong-wasm\n"), "build must download entropylab-wasm");
-  reject("build", job => job.replace("path: src/js\n", "path: .\n"), "build must download entropylab-wasm into src/js");
-  reject("build", job => moveStepBefore(job, "run: npm run build\n", "          name: entropylab-wasm\n"), "then compile");
+  reject("build-wasm", job => {
+    const step = workflowSteps(job).find(step => step.includes("name: Rebuilt WASM must equal the committed modules"));
+    return job.replace(step, "");
+  }, "build-wasm must compare the fresh build with the committed modules");
+  reject("build-wasm", job => job.replace(" src/js/psbt-wasm-b64.js src/js/vanity-wasm-b64.js", " src/js/vanity-wasm-b64.js"), "WASM equality check must use git diff --exit-code");
+  reject("build-wasm", job => job.replace("git diff --exit-code --", "git diff --quiet --"), "WASM equality check must use git diff --exit-code");
+  reject("build-wasm", job => moveStepBefore(job, "name: Rebuilt WASM must equal the committed modules", "run: node --test"), "WASM equality check must follow fresh tests");
+  reject("build-wasm", job => job.replace("commit the CI-built WASM", "commit fresh WASM"), "WASM equality check must explain how to fix a mismatch");
+  reject("build-wasm", job => job.replace("            exit 1\n", ""), "WASM equality check must exit 1 after reporting a mismatch");
+  for (const name of ["verify", "attest", "artifact", "preview", "reproduce"]) {
+    reject(name, job => job.replace(/build-wasm, |, build-wasm|build-wasm/, ""), `${name} needs build-wasm`);
+  }
+  reject("verify", job => job.replace("    if: ${{ !cancelled() }}\n", ""), "verify must run unless cancelled");
+  for (const line of [
+    '          test "${{ needs.build.result }}" = "success"\n',
+    '          test "${{ needs.build-wasm.result }}" = "success"\n',
+  ]) {
+    reject("verify", job => job.replace(line, ""), "verify must first require the build and the matching WASM rebuild");
+  }
+  reject("verify", job => {
+    const step = workflowSteps(job).find(step => step.includes("name: Require the build and the matching WASM rebuild"));
+    return job.replace(step, "");
+  }, "verify must first require the build and the matching WASM rebuild");
+  reject("build", job => moveStepBefore(job, "run: npm run build\n", "uses: actions/checkout@"), "build must checkout, then compile");
   reject("build", job => moveStepBefore(job, "          name: entropylab-candidate\n", "run: npm run build\n"), "candidate upload must follow compilation");
   for (const [name, command] of Object.entries(candidateConsumers)) {
     // Later jobs still have needs: [build]; they must never mask this loss.
@@ -857,6 +996,9 @@ test("the WASM artifact flow guard detects broken handoffs", () => {
     reject(name, job => moveStepBefore(job, "          name: entropylab-candidate\n", "uses: actions/checkout@"), `${name} must checkout`);
     reject(name, job => moveStepBefore(job, command, "          name: entropylab-candidate\n"), `${name} must checkout`);
   }
+  // The plan-only --check also names ci-shard.mjs; deleting the actual test
+  // command must not leave the candidate looking consumed.
+  reject("test-ci-shard", job => job.replace(/^          node --test .*$/m, ""), "test-ci-shard must checkout, download candidate, then consume it");
   reject("artifact", job => job + "      - run: npm run build:wasm\n", "artifact must not recompile WASM");
   assert.equal(workflowJob("  first:\n    needs: []\n  last:\n    needs: [build]", "first"), "  first:\n    needs: []\n");
   assert.deepEqual(jobNeeds(workflowJob("  last:\n    needs: [build]", "last")), ["build"], "last job works without a trailing newline");
@@ -869,7 +1011,7 @@ test("every gate and publication path consumes the single tested candidate (issu
   assert.match(workflow, /actions\/upload-artifact@[0-9a-f]{40}/);
   // Each job that reads the compiled artifact downloads that object and
   // verifies its digest instead of rebuilding it.
-  for (const job of ["test-ci", "test-browser", "test-browser-check", "test-invariants", "verify", "artifact", "timestamp"]) {
+  for (const job of ["test-ci-shard", "test-browser-engine", "test-browser-check", "test-invariants", "verify", "artifact", "timestamp"]) {
     const section = workflowJob(workflow, job);
     assert.ok(section, `${job} job is missing`);
     assert.match(section, /actions\/download-artifact@[0-9a-f]{40}/, `${job} must download the tested candidate`);
@@ -886,9 +1028,11 @@ test("every gate and publication path consumes the single tested candidate (issu
 test("third-party actions are immutable and deployment is test-gated", () => {
   const workflow = read(".github/workflows/ci-cd.yml");
   assert.doesNotMatch(workflow, /^\s*uses:\s*[^\s]+@(?![0-9a-f]{40}(?:\s|$))/m);
-  for (const job of ["test-ci", "test-browser"]) {
+  for (const job of ["test-ci-shard", "test-browser-engine"]) {
     for (const dependency of ["build", "setup"]) assert.ok(jobNeeds(workflowJob(workflow, job)).includes(dependency), `${job} needs ${dependency}`);
   }
+  assert.ok(jobNeeds(workflowJob(workflow, "test-ci")).includes("test-ci-shard"), "test-ci needs test-ci-shard");
+  assert.ok(jobNeeds(workflowJob(workflow, "test-browser")).includes("test-browser-engine"), "test-browser needs test-browser-engine");
   // The WASM gate must rebuild the bindings from the Rust sources inside the
   // pinned dev image, test the fresh build, and block both the artifact commit
   // and the Pages deploy.

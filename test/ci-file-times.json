@@ -1,0 +1,4 @@
+{
+  "test/ci-completeness.test.mjs": 1,
+  "test/ci-shard.test.mjs": 1
+}

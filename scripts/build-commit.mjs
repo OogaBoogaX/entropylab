@@ -1,5 +1,5 @@
-// The commit the footer stamps: the most recent commit that changed a build
-// input, not HEAD. A commit that touches none of them (docs, the changelog,
+// The commit the footer stamps: the most recent commit on HEAD's first-parent
+// chain that changed a build input, not HEAD. A commit that touches none of them (docs, the changelog,
 // release signatures) then leaves entropylab.html byte-identical, so the sums
 // signed for a release stay valid once they land on rock instead of being
 // invalidated by the very commit that adds the signatures.
@@ -10,6 +10,8 @@
 // modules embedded in the page are compiled from them, even though the
 // generated modules are committed separately by the artifact job.
 import { execFileSync } from "node:child_process";
+import { lstatSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 
 export const BUILD_INPUTS = [
   "src",
@@ -28,6 +30,7 @@ export const BUILD_INPUTS = [
   "scripts/preview-blocks.mjs",
   "scripts/preview-warning-check.mjs",
   "scripts/qr-worker-source.mjs",
+  "scripts/version.mjs",
   "entropylab-wasm",
   "psbt-wasm",
   "vanity-wasm",
@@ -45,16 +48,40 @@ export const GENERATED_WASM = [
   "src/js/qr-wasm-b64.js",
 ];
 
+export function dirtyBuildInputs(git) {
+  return git("status", "--porcelain", "--", ...BUILD_INPUTS)
+    .split("\n")
+    .some((line) => line && !GENERATED_WASM.some((path) => line.endsWith(path)));
+}
+
 // Returns the commit id, or "unknown" for a snapshot without git metadata.
+// Development mode follows HEAD's first-parent chain; release mode uses the
+// plain log so a release merge stamps the signed release commit instead.
 // Throws in a shallow clone: its oldest commit appears to add every file, so
 // the lookup would name that commit instead of the real one.
-export function buildCommit(root) {
+export function buildCommit(root, { mode = "development" } = {}) {
+  if (mode !== "development" && mode !== "release") throw new Error(`Unknown build-commit mode: ${mode}`);
   const git = (...args) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  // lstat also sees a dangling symlink, which existsSync would miss.
+  const ownGit = lstatSync(join(root, ".git"), { throwIfNoEntry: false }) !== undefined;
+  // An explicit GIT_DIR is how reproduce lends metadata to a staged tree;
+  // once metadata is explicit, every git failure is fatal.
+  if (!ownGit && process.env.GIT_DIR === undefined) return "unknown";
   let shallow;
   try {
     shallow = git("rev-parse", "--is-shallow-repository");
-  } catch {
+    // A snapshot can live inside another checkout; only its own metadata counts.
+    const topLevel = git("rev-parse", "--show-toplevel");
+    if (realpathSync.native(topLevel) !== realpathSync.native(root)) {
+      if (ownGit) throw new Error("The root's own .git entry does not resolve to the root's git metadata");
+      if (process.env.GIT_DIR !== undefined) {
+        throw new Error("The explicit GIT_DIR does not resolve to the root's git metadata");
+      }
+      return "unknown";
+    }
+  } catch (error) {
+    if (ownGit || process.env.GIT_DIR !== undefined) throw error;
     return "unknown";
   }
   if (shallow === "true") {
@@ -68,16 +95,17 @@ export function buildCommit(root) {
   // ignore the stray file and the stamp returns.
   let dirty;
   try {
-    dirty = git("status", "--porcelain", "--", ...BUILD_INPUTS)
-      .split("\n")
-      .some((line) => line && !GENERATED_WASM.some((path) => line.endsWith(path)));
-  } catch {
+    dirty = dirtyBuildInputs(git);
+  } catch (error) {
+    if (ownGit || process.env.GIT_DIR !== undefined) throw error;
     return "unknown";
   }
   if (dirty) return "unknown";
   try {
-    return git("log", "-1", "--format=%H", "--", ...BUILD_INPUTS, ...GENERATED_WASM.map((path) => `:(exclude)${path}`)) || "unknown";
-  } catch {
+    const firstParent = mode === "development" ? ["--first-parent"] : [];
+    return git("log", ...firstParent, "-1", "--format=%H", "--", ...BUILD_INPUTS, ...GENERATED_WASM.map((path) => `:(exclude)${path}`)) || "unknown";
+  } catch (error) {
+    if (ownGit || process.env.GIT_DIR !== undefined) throw error;
     return "unknown";
   }
 }
