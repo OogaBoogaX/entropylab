@@ -3356,7 +3356,7 @@
   "Show my shares": "Mostrar minhas partilhas",
   "First receive addresses (Native SegWit)": "Primeiros endereços de recebimento (Native SegWit)",
   "Compare the master fingerprint and the first address with your wallet. That is the final check: SLIP-39 accepts any passphrase and cannot tell you it is wrong, so only the right one gives your wallet.": "Compare a impressão digital mestra e o primeiro endereço com sua carteira. Essa é a verificação final: SLIP-39 aceita qualquer passphrase e não pode dizer que está errada, então apenas a correta lhe dará sua carteira.",
-  "Share {n}": "Compartilhar {n}",
+  "Share {n}": "Parte {n}",
   "The shares changed. Combine them again.": "As cotas mudaram. Combine-as novamente.",
   "The shares changed. Compare the sets again.": "As cotas mudaram. Compare os conjuntos novamente.",
   "{entered} SLIP-39 words entered": "{entered} palavras SLIP-39 inseridas",
