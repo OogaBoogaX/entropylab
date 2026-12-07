@@ -3003,7 +3003,6 @@
   "Check that a list of public keys combines to one MuSig2 key, and that the key leads to a Taproot address. Public keys only: never paste a private key or seed here.": "Verifica que una lista de claves públicas se combine en una clave MuSig2 y que la clave conduzca a una dirección Taproot. Solo claves públicas: nunca pegues una clave privada o semilla aquí.",
   "Check a Payjoin proposal": "Verifica una propuesta de Payjoin",
   "Compare the PSBT you sent with the proposal the receiver returned, before you sign. The checks follow the BIP-78 sender rules. This does not sign or send anything.": "Compara la PSBT que enviaste con la propuesta que devolvió el receptor, antes de firmar. Las verificaciones siguen las reglas del remitente BIP-78. Esto no firma ni envía nada.",
-  "Payjoin check": "Verificación de Payjoin",
   "Address QR": "QR de la dirección",
   "QR of the address above. Compare the characters before you use it.": "QR de la dirección anterior. Compara los caracteres antes de usarla.",
   "Search further": "Buscar más",
@@ -3115,7 +3114,6 @@
   "This QR is not a bitcoin: URI. Nothing was loaded.": "Este QR no es una URI bitcoin. No se cargó nada.",
   "Read a Payjoin request": "Leer una solicitud de Payjoin",
   "Paste or scan a bitcoin: URI with a Payjoin part to see what it points to before a wallet uses it. This page only reads the text. It never contacts the directory or the receiver.": "Pega o escanea una URI bitcoin con una parte de Payjoin para ver a qué apunta antes de que una billetera la use. Esta página solo lee el texto. Nunca contacta al directorio ni al receptor.",
-  "Payjoin URI": "URI de Payjoin",
   "testnet or signet": "testnet o signet",
   "testnet, signet or regtest": "testnet, signet o regtest",
   "regtest": "regtest",
@@ -3257,5 +3255,7 @@
   "A derivation record on this output could not be read.": "No se pudo leer un registro de derivación en esta salida.",
   "The audit reached its work limit before this output could be checked.": "La auditoría alcanzó su límite de trabajo antes de que esta salida pudiera ser verificada.",
   "No key was loaded for this fingerprint, so this output could not be confirmed.": "No se cargó ninguna clave para esta huella digital, por lo que esta salida no pudo ser confirmada.",
-  "Change outputs were not checked. Only a seed or master private key in the Key Station can check them.": "Las salidas de cambio no fueron verificadas. Solo una semilla o clave privada maestra en la Estación de Claves puede verificarlas."
+  "Change outputs were not checked. Only a seed or master private key in the Key Station can check them.": "Las salidas de cambio no fueron verificadas. Solo una semilla o clave privada maestra en la Estación de Claves puede verificarlas.",
+  "Payjoin request": "Solicitud Payjoin",
+  "Payjoin proposal check": "Verificación de propuesta Payjoin"
 }
