@@ -1924,7 +1924,7 @@ test("BIP-375 separates final scriptSig and final witness requirements", () => {
   for (let i = map.length - 1; i >= 0; i--) {
     if (map[i].type === 0x06) map.splice(i, 1);
   }
-  map.push({ type: 0x06, keyData: missing.key, value: new Uint8Array() });
+  map.push({ type: 0x06, keyData: missing.key, value: new Uint8Array(4) });
   const missingReport = checkSilentPaymentPsbt(serializeTestPsbt(missing.psbt));
   assert.equal(missingReport.overall, "fail", JSON.stringify(missingReport.problems));
 });
@@ -3505,7 +3505,12 @@ test("BIP-375: more than twenty distinct listed keys keep keyless shares note-on
 test("BIP-375: compressed and x-only duplicate listed keys count once", () => {
   const listedFields = r32ListedKeyFields(20);
   // G has even y, so this x-only entry lifts to the already listed G encoding.
-  listedFields.push(r30Field(0x16, r30U32(0), R30Point.BASE.toBytes(true).slice(1)));
+  // Its value is n = 0 leaf hashes followed by a four-byte fingerprint.
+  listedFields.push(r30Field(
+    0x16,
+    r30Concat(Uint8Array.of(0), r30U32(0)),
+    R30Point.BASE.toBytes(true).slice(1),
+  ));
   const result = checkSilentPaymentPsbt(r32KeylessIneligiblePsbt(listedFields));
   assert.equal(result.overall, "incomplete", JSON.stringify(result.problems));
   assert.ok(
@@ -4327,4 +4332,88 @@ test("Round 38: a non-minimal threshold above its key count stays sighash-unveri
     [testTaprootSignature(), testTaprootSignature()],
   ));
   r37AssertSighashUnverified(report, index);
+});
+
+// Round 39: BIP174/BIP371 input derivation values have their specified shape.
+const round39Baseline = () => {
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(makeTestSpPsbt().psbt));
+  assert.equal(report.overall, "ok", JSON.stringify(report.problems));
+  return report;
+};
+
+const round39DerivationPsbt = (type, value) => {
+  const fixture = makeTestSpPsbt();
+  const map = fixture.psbt.inputs[0];
+  if (type === 0x06) {
+    const entry = map.find((candidate) => candidate.type === type);
+    assert.ok(entry, "the fixture must carry its BIP32 derivation");
+    entry.value = value;
+  } else {
+    assert.equal(type, 0x16);
+    map.push({
+      type,
+      keyData: Point.BASE.toBytes(true).slice(1),
+      value,
+    });
+  }
+  return serializeTestPsbt(fixture.psbt);
+};
+
+const round39AssertValueFails = (type, value, message) => {
+  const report = checkSilentPaymentPsbt(round39DerivationPsbt(type, value));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(
+    report.problems.some((problem) => (
+      problem.code === "check-failed" && problem.message.includes(message)
+    )),
+    JSON.stringify(report.problems),
+  );
+};
+
+test("Round 39: PSBT_IN_BIP32_DERIVATION values contain a fingerprint and whole path elements", () => {
+  const baseline = round39Baseline();
+  // BIP174 permits zero path elements (four bytes) or any whole number of
+  // additional four-byte elements (twelve bytes here).
+  for (const value of [new Uint8Array(4), new Uint8Array(12)]) {
+    const report = checkSilentPaymentPsbt(round39DerivationPsbt(0x06, value));
+    assert.deepEqual(report, baseline);
+  }
+  for (const value of [new Uint8Array(), new Uint8Array(5)]) {
+    round39AssertValueFails(
+      0x06,
+      value,
+      "PSBT_IN_BIP32_DERIVATION must be a 4-byte fingerprint",
+    );
+  }
+});
+
+test("Round 39: PSBT_IN_TAP_BIP32_DERIVATION values contain their declared leaf hashes", () => {
+  const baseline = round39Baseline();
+  // n = 0, followed by a four-byte fingerprint and one four-byte path element.
+  const withoutLeaves = joinTestBytes(Uint8Array.of(0), new Uint8Array(8));
+  assert.deepEqual(
+    checkSilentPaymentPsbt(round39DerivationPsbt(0x16, withoutLeaves)),
+    baseline,
+  );
+
+  // n = 1 requires a complete 32-byte leaf hash before the derivation data.
+  const truncatedHash = joinTestBytes(Uint8Array.of(1), new Uint8Array(31));
+  round39AssertValueFails(
+    0x16,
+    truncatedHash,
+    "PSBT_IN_TAP_BIP32_DERIVATION must list 32-byte leaf hashes",
+  );
+
+  // One complete hash followed by only three bytes cannot contain even the
+  // required four-byte fingerprint.
+  const shortDerivation = joinTestBytes(
+    Uint8Array.of(1),
+    new Uint8Array(32),
+    new Uint8Array(3),
+  );
+  round39AssertValueFails(
+    0x16,
+    shortDerivation,
+    "PSBT_IN_TAP_BIP32_DERIVATION must list 32-byte leaf hashes",
+  );
 });

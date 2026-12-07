@@ -566,6 +566,9 @@ const analyzeInput = (psbt, index) => {
   const map = psbt.inputs[index];
   // BIP371 fixes every taproot input field's shape before a spend path is chosen.
   for (const entry of map) {
+    if (entry.type === 0x06 && (entry.value.length < 4 || entry.value.length % 4 !== 0)) {
+      throw new Error("PSBT_IN_BIP32_DERIVATION must be a 4-byte fingerprint and 4-byte path elements.");
+    }
     if (entry.type === 0x13) {
       if (entry.keyData.length !== 0) {
         throw new Error("PSBT_IN_TAP_KEY_SIG must have empty key data.");
@@ -588,8 +591,24 @@ const analyzeInput = (psbt, index) => {
         throw new Error("PSBT_IN_TAP_LEAF_SCRIPT must contain a valid control block, script, and leaf version.");
       }
     }
-    if (entry.type === 0x16 && entry.keyData.length !== 32) {
-      throw new Error("PSBT_IN_TAP_BIP32_DERIVATION key data must be exactly 32 bytes.");
+    if (entry.type === 0x16) {
+      if (entry.keyData.length !== 32) {
+        throw new Error("PSBT_IN_TAP_BIP32_DERIVATION key data must be exactly 32 bytes.");
+      }
+      let pathLength = -1;
+      try {
+        const state = { offset: 0 };
+        const leafCount = readCompactSize(entry.value, state, "PSBT_IN_TAP_BIP32_DERIVATION leaf hash count");
+        const remaining = entry.value.length - state.offset;
+        if (leafCount <= Math.floor(remaining / 32)) {
+          pathLength = remaining - leafCount * 32;
+        }
+      } catch {
+        // Malformed counts and truncated hash lists fail the same value rule.
+      }
+      if (pathLength < 4 || pathLength % 4 !== 0) {
+        throw new Error("PSBT_IN_TAP_BIP32_DERIVATION must list 32-byte leaf hashes, then a 4-byte fingerprint and 4-byte path elements.");
+      }
     }
     if (entry.type === 0x17) {
       if (entry.keyData.length !== 0) {
