@@ -1,4 +1,64 @@
 {
+  "Share {n}": {
+    "note": "Label for SLIP-39 share number n in the SLIP-39 check: a NOUN (one share of a split backup), never the verb 'to share'. Use the same noun the catalog uses for SLIP-39 shares elsewhere.",
+    "noteByLanguage": {
+      "de": "The expected wording is \"Anteil {n}\".",
+      "es": "The expected wording is \"Parte {n}\".",
+      "fr": "The expected wording is \"Part {n}\".",
+      "pt": "The expected wording is \"Parte {n}\"."
+    },
+    "retranslate": {
+      "de": "Teilen {n}",
+      "es": "Compartir {n}",
+      "fr": "Partager {n}",
+      "pt": "Compartilhar {n}"
+    },
+    "exact": {
+      "de": "Anteil {n}",
+      "es": "Parte {n}",
+      "fr": "Part {n}",
+      "pt": "Parte {n}"
+    }
+  },
+  "The maxadditionalfeecontribution you sent. Enter 0 if you allowed none.": {
+    "note": "maxadditionalfeecontribution is a BIP 78 parameter name the user must match against their Payjoin request: keep it literally, in English, unchanged.",
+    "mustContain": {
+      "de": ["maxadditionalfeecontribution"],
+      "es": ["maxadditionalfeecontribution"],
+      "fr": ["maxadditionalfeecontribution"],
+      "pt": ["maxadditionalfeecontribution"]
+    },
+    "retranslate": {
+      "es": "La contribución de tarifa adicional máxima que enviaste. Introduce 0 si no permitiste ninguna.",
+      "fr": "La contribution maximale aux frais supplémentaires que vous avez envoyée. Entrez 0 si vous n'en avez autorisé aucune."
+    }
+  },
+  "The additionalfeeoutputindex you sent: an output number, first is 0. Leave empty if you did not set it.": {
+    "note": "additionalfeeoutputindex is a BIP 78 parameter name the user must match against their Payjoin request: keep it literally, in English, unchanged.",
+    "mustContain": {
+      "de": ["additionalfeeoutputindex"],
+      "es": ["additionalfeeoutputindex"],
+      "fr": ["additionalfeeoutputindex"],
+      "pt": ["additionalfeeoutputindex"]
+    },
+    "retranslate": {
+      "es": "El índice de salida de tarifa adicional que enviaste: un número de salida, el primero es 0. Deja vacío si no lo configuraste.",
+      "fr": "L'index de sortie des frais supplémentaires que vous avez envoyé : un numéro de sortie, le premier est 0. Laissez vide si vous ne l'avez pas défini."
+    }
+  },
+  "The minfeerate you sent. Leave empty if you did not set it.": {
+    "note": "minfeerate is a BIP 78 parameter name the user must match against their Payjoin request: keep it literally, in English, unchanged.",
+    "mustContain": {
+      "de": ["minfeerate"],
+      "es": ["minfeerate"],
+      "fr": ["minfeerate"],
+      "pt": ["minfeerate"]
+    },
+    "retranslate": {
+      "es": "La tarifa mínima que enviaste. Deja vacío si no la configuraste.",
+      "fr": "Le taux de frais minimum que vous avez envoyé. Laissez vide si vous ne l'avez pas défini."
+    }
+  },
   "Need the matching key in this session to check RFC 6979 and low-r grind.": {
     "note": "\"Low-r grind\" is Bitcoin Core's term of art: it signs again until the signature's r value is low, which saves one byte. It is not milling or crushing. Keep the term in English, as this catalog's other low-r strings do.",
     "noteByLanguage": {
