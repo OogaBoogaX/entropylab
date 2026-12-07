@@ -331,6 +331,13 @@ const isFutureWitnessProgram = (script) => script.length >= 4 && script.length <
   && script[0] >= 0x52 && script[0] <= 0x60
   && script[1] >= 2 && script[1] <= 40 && script[1] === script.length - 2;
 
+// A P2SH-wrapped v1 program is not a native P2TR input. Like higher nested
+// versions, it is an unknown future SegWit spend for this BIP352 check.
+const isNestedFutureWitnessProgram = (script) => isFutureWitnessProgram(script)
+  || (script.length >= 4 && script.length <= 42
+    && script[0] === 0x51 && script[1] >= 2 && script[1] <= 40
+    && script[1] === script.length - 2);
+
 // Push-only script parsing is needed for a finalized P2SH redeem push and for
 // locating finalized ECDSA signatures. Non-push scripts return null.
 const scriptPushes = (script) => {
@@ -470,6 +477,7 @@ const analyzeInput = (psbt, index) => {
   const finalWitness = finalWitnessValue === null ? [] : parseWitnessHex(bytesToHex(finalWitnessValue));
   const finalScriptSig = finalScriptSigValue === null ? new Uint8Array() : finalScriptSigValue;
   const prevout = prevoutScript(psbt, index);
+  const hasNonWitnessUtxo = map.some((entry) => entry.type === 0x00);
   const info = {
     index,
     eligible: prevout === null ? null : false,
@@ -481,6 +489,8 @@ const analyzeInput = (psbt, index) => {
     isWpkh: false,
     finalWitness,
     finalScriptSig,
+    finalWitnessPresent: finalWitnessValue !== null,
+    finalScriptSigPresent: finalScriptSigValue !== null,
   };
   if (prevout === null) return info;
   if (isFutureWitnessProgram(prevout)) {
@@ -524,14 +534,15 @@ const analyzeInput = (psbt, index) => {
     if (stack.length > 1 && stack[stack.length - 1].length && stack[stack.length - 1][0] === 0x50) stack.pop();
     if (stack.length > 1) {
       const control = stack[stack.length - 1];
-      // A script-path spend with H as its internal key is expressly ineligible,
-      // but only after the control block proves that H and this script/path
-      // actually tweak to the prevout output key (BIP341). Otherwise a fake
-      // script-path witness could hide a key-path-spendable input from ECDH.
-      if (control.length >= 33 && equalBytes(control.slice(1, 33), NUMS_H)) {
-        verifyNumsControlBlock(prevout, stack);
-        return info;
-      }
+      // Every script-path control block must commit to the prevout before its
+      // leaf is interpreted. H is excluded only after that BIP341 check;
+      // otherwise a fake script-path witness could hide a key-path-spendable
+      // input from ECDH.
+      verifyNumsControlBlock(prevout, stack);
+      if (equalBytes(control.slice(1, 33), NUMS_H)) return info;
+      info.eligible = true;
+      info.key = pointFromCompressed(concatBytes(Uint8Array.of(2), prevout.slice(2, 34)));
+      return info;
     }
     // A key-path spend cannot have a usable private key when H is the internal
     // key. Trust that exclusion only when H actually tweaks to the prevout;
@@ -561,6 +572,9 @@ const analyzeInput = (psbt, index) => {
   }
 
   if (isP2pkh(prevout)) {
+    if (!hasNonWitnessUtxo) {
+      invalid("missing-non-witness-utxo", "A P2PKH input requires PSBT_IN_NON_WITNESS_UTXO.", { input: index });
+    }
     const keyHash = prevout.slice(3, 23);
     if (finalScriptSig.length) {
       for (let i = finalScriptSig.length; i >= 33; i--) {
@@ -599,9 +613,16 @@ const analyzeInput = (psbt, index) => {
       throw new Error("The redeem script does not hash to its P2SH prevout.");
     }
     info.redeemScript = redeem;
+    if (isNestedFutureWitnessProgram(redeem)) {
+      info.future = true;
+      return info;
+    }
     if (isP2wpkh(redeem)) {
       info.isWpkh = true;
       resolveHashKey(redeem.slice(2, 22), finalWitness.length ? finalWitness[finalWitness.length - 1] : null);
+    }
+    if (!isP2wsh(redeem) && !isP2wpkh(redeem) && !hasNonWitnessUtxo) {
+      invalid("missing-non-witness-utxo", "A legacy P2SH input requires PSBT_IN_NON_WITNESS_UTXO.", { input: index });
     }
     return info;
   }
@@ -629,25 +650,27 @@ const hasStrictDerEncoding = (signature) => {
 
 const isP2wsh = (script) => script.length === 34 && script[0] === 0x00 && script[1] === 0x20;
 
-const isBareMultisigScript = (script) => {
-  if (script.length < 37 || script[script.length - 1] !== 0xae) return false;
+const bareMultisigParams = (script) => {
+  if (script.length < 37 || script[script.length - 1] !== 0xae) return null;
   const mOpcode = script[0];
   const nOpcode = script[script.length - 2];
-  if (mOpcode < 0x51 || mOpcode > 0x60 || nOpcode < 0x51 || nOpcode > 0x60) return false;
+  if (mOpcode < 0x51 || mOpcode > 0x60 || nOpcode < 0x51 || nOpcode > 0x60) return null;
   const m = mOpcode - 0x50;
   const n = nOpcode - 0x50;
-  if (m > n || script.length !== 3 + 34 * n) return false;
+  if (m > n || script.length !== 3 + 34 * n) return null;
   for (let i = 0; i < n; i++) {
     const offset = 1 + 34 * i;
-    if (script[offset] !== 0x21 || !compressedPointOrNull(script.slice(offset + 1, offset + 34))) return false;
+    if (script[offset] !== 0x21 || !compressedPointOrNull(script.slice(offset + 1, offset + 34))) return null;
   }
-  return true;
+  return { m, n };
 };
 
-// Return the number of signature stack positions only for the tapscript
-// templates whose CHECKSIG/CHECKSIGADD operands are unambiguous.
-const taprootSignatureCount = (script) => {
-  if (script.length === 34 && script[0] === 0x20 && script[33] === 0xac) return 1;
+// Return the signature stack positions and any multi_a threshold only for
+// tapscript templates whose CHECKSIG/CHECKSIGADD operands are unambiguous.
+const taprootSignatureTemplate = (script) => {
+  if (script.length === 34 && script[0] === 0x20 && script[33] === 0xac) {
+    return { count: 1, threshold: null };
+  }
   if (script.length < 36 || script[0] !== 0x20 || script[33] !== 0xac) return null;
   let offset = 34;
   let count = 1;
@@ -665,7 +688,7 @@ const taprootSignatureCount = (script) => {
     if (threshold & 0x80) return null;
   } else return null;
   if (threshold > count || offset !== script.length - 1 || script[offset] !== 0x9c) return null;
-  return count;
+  return { count, threshold };
 };
 
 const checkSighash = (psbt, info, fail) => {
@@ -698,14 +721,17 @@ const checkSighash = (psbt, info, fail) => {
     }
     if (signature[64] !== 1) bad("A taproot signature does not use SIGHASH_ALL or SIGHASH_DEFAULT.");
   };
-  const checkMultisigItems = (items) => {
+  const checkMultisigItems = (items, m, n) => {
     // BIP147 NULLDUMMY makes a non-empty dummy invalid, so this is a failure,
     // not a signature position whose sighash cannot be verified.
     if (!items.length || items[0].length !== 0) {
       bad("A finalized multisig spend is missing its leading empty item.");
-      return;
     }
-    for (const signature of items.slice(1)) checkEcdsa(signature);
+    const signatures = items.length ? items.slice(1) : [];
+    if (signatures.length < m || signatures.length > n) {
+      bad("A finalized multisig spend has the wrong number of signatures for its script.");
+    }
+    for (const signature of signatures) checkEcdsa(signature);
   };
 
   // PSBT signature fields identify their own positions even before an input
@@ -715,29 +741,81 @@ const checkSighash = (psbt, info, fail) => {
     if (entry.type === 0x13 || entry.type === 0x14) checkTaproot(entry.value);
   }
 
+  const redeem = info.redeemScript;
+  const wshProgram = info.prevout && isP2wsh(info.prevout)
+    ? info.prevout
+    : redeem && isP2wsh(redeem) ? redeem : null;
+  const hasFinalWitness = info.finalWitnessPresent;
+  const hasFinalScriptSig = info.finalScriptSigPresent;
+  const finalized = hasFinalWitness || hasFinalScriptSig;
+  const p2shPrevout = info.prevout !== null && isP2sh(info.prevout);
+  const p2pkhPrevout = info.prevout !== null && isP2pkh(info.prevout);
+  const witnessTemplate = info.isTaproot || info.isWpkh || wshProgram !== null;
+  const nestedWitness = p2shPrevout && witnessTemplate;
+
+  // Presence, rather than stack length, determines whether an input is
+  // finalized. Required fields and forbidden non-empty fields are fatal;
+  // fields that cannot be read against their template are unverified.
+  if (finalized) {
+    if (witnessTemplate && !hasFinalWitness) {
+      bad("A finalized witness input is missing its final witness.");
+    }
+    if ((p2shPrevout || p2pkhPrevout) && !hasFinalScriptSig) {
+      bad("A finalized legacy or P2SH input is missing its final scriptSig.");
+    }
+    if (!p2shPrevout && witnessTemplate && hasFinalScriptSig && info.finalScriptSig.length) {
+      bad("A native witness input must not have a non-empty final scriptSig.");
+    }
+    if ((p2pkhPrevout || (p2shPrevout && !witnessTemplate)) && hasFinalWitness) {
+      bad("A legacy input must not have a final witness.");
+    }
+  }
+  if (nestedWitness && hasFinalScriptSig) {
+    const minimalRedeemPush = redeem !== null && redeem.length <= 0x4b
+      && info.finalScriptSig.length === redeem.length + 1
+      && info.finalScriptSig[0] === redeem.length
+      && equalBytes(info.finalScriptSig.slice(1), redeem);
+    if (!minimalRedeemPush) {
+      fail(
+        "invalid-p2sh-script-sig",
+        "A finalized P2SH-wrapped SegWit scriptSig must be exactly one minimal push of its redeem script.",
+        { input: info.index },
+      );
+    }
+  }
+
   let finalHandled = false;
   if (info.isWpkh) {
     finalHandled = true;
-    if (info.finalWitness.length) checkEcdsa(info.finalWitness[0]);
+    if (hasFinalWitness) {
+      if (info.finalWitness.length !== 2) unverified = true;
+      else checkEcdsa(info.finalWitness[0]);
+    }
   }
 
   if (info.isTaproot) {
     finalHandled = true;
-    if (info.finalWitness.length) {
+    if (hasFinalWitness) {
       const stack = info.finalWitness.slice();
       if (stack.length > 1 && stack[stack.length - 1].length && stack[stack.length - 1][0] === 0x50) stack.pop();
-      if (stack.length === 1) {
+      if (!stack.length) {
+        unverified = true;
+      } else if (stack.length === 1) {
         checkTaproot(stack[0]);
-      } else if (stack.length > 1) {
+      } else {
         const items = stack.slice(0, -2);
-        const signatureCount = taprootSignatureCount(stack[stack.length - 2]);
-        if (signatureCount === null) {
+        const template = taprootSignatureTemplate(stack[stack.length - 2]);
+        if (template === null) {
           // An arbitrary item can be data or a signature; never infer from its
-          // length. With no arguments there are no signatures left unchecked.
-          if (items.length) unverified = true;
-        } else if (items.length !== signatureCount) {
+          // length. An unknown leaf is not fully read even with no arguments.
+          unverified = true;
+        } else if (items.length !== template.count) {
           unverified = true;
         } else {
+          const nonEmptySignatures = items.filter((item) => item.length).length;
+          if (template.threshold !== null && nonEmptySignatures !== template.threshold) {
+            bad("A finalized CHECKSIGADD spend must have exactly as many non-empty signatures as its threshold.");
+          }
           // Empty items are explicitly absent signatures in these templates.
           for (const item of items) if (item.length) checkTaproot(item);
         }
@@ -745,26 +823,35 @@ const checkSighash = (psbt, info, fail) => {
     }
   }
 
-  const redeem = info.redeemScript;
-  const wshProgram = info.prevout && isP2wsh(info.prevout)
-    ? info.prevout
-    : redeem && isP2wsh(redeem) ? redeem : null;
   if (wshProgram) {
     finalHandled = true;
-    if (info.finalWitness.length) {
-      const script = info.finalWitness[info.finalWitness.length - 1];
-      if (!equalBytes(sha256(script), wshProgram.slice(2, 34))) {
-        throw new Error("A finalized P2WSH witness script does not hash to its prevout.");
+    if (hasFinalWitness) {
+      if (!info.finalWitness.length) {
+        unverified = true;
+      } else {
+        const script = info.finalWitness[info.finalWitness.length - 1];
+        if (!equalBytes(sha256(script), wshProgram.slice(2, 34))) {
+          throw new Error("A finalized P2WSH witness script does not hash to its prevout.");
+        }
+        const items = info.finalWitness.slice(0, -1);
+        const multisig = bareMultisigParams(script);
+        const singleCheckSig = script.length === 35 && script[0] === 0x21 && script[34] === 0xac;
+        if (multisig) {
+          checkMultisigItems(items, multisig.m, multisig.n);
+        } else if (singleCheckSig) {
+          // The sole witness argument is the ECDSA signature for <key> CHECKSIG.
+          if (items.length !== 1) unverified = true;
+          else checkEcdsa(items[0]);
+        } else {
+          unverified = true;
+        }
       }
-      const items = info.finalWitness.slice(0, -1);
-      if (isBareMultisigScript(script)) checkMultisigItems(items);
-      else if (items.length) unverified = true;
     }
   }
 
   if (info.prevout && isP2pkh(info.prevout)) {
     finalHandled = true;
-    if (info.finalScriptSig.length) {
+    if (hasFinalScriptSig) {
       const pushes = scriptPushes(info.finalScriptSig);
       const keyHash = info.prevout.slice(3, 23);
       let keyIndex = -1;
@@ -785,19 +872,20 @@ const checkSighash = (psbt, info, fail) => {
 
   if (info.prevout && isP2sh(info.prevout) && !info.isWpkh && wshProgram === null) {
     finalHandled = true;
-    if (info.finalScriptSig.length) {
+    if (hasFinalScriptSig) {
       const pushes = scriptPushes(info.finalScriptSig);
       if (!pushes || !pushes.length || !redeem || !equalBytes(pushes[pushes.length - 1], redeem)) {
         unverified = true;
       } else {
         const items = pushes.slice(0, -1);
-        if (isBareMultisigScript(redeem)) checkMultisigItems(items);
-        else if (items.length) unverified = true;
+        const multisig = bareMultisigParams(redeem);
+        if (multisig) checkMultisigItems(items, multisig.m, multisig.n);
+        else unverified = true;
       }
     }
   }
 
-  if (!finalHandled && (info.finalWitness.length || info.finalScriptSig.length)) unverified = true;
+  if (!finalHandled && finalized) unverified = true;
   return unverified;
 };
 

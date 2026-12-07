@@ -837,6 +837,61 @@ const setTestPsbtField = (map, type, value) => {
   if (value !== null) map.push({ type, keyData: new Uint8Array(), value });
 };
 
+// Give a legacy input a real prevout transaction without changing the valid
+// vector's BIP352 input_hash. The other input is made witness-UTXO-only and
+// carries the old smallest outpoint; the new legacy outpoint is chosen above
+// it. Thus the eligible key sum, smallest outpoint, ECDH shares, and SP scripts
+// stay valid.
+const setTestTwoInputLegacyPrevout = (psbt, input, prevout) => {
+  assert.equal(psbt.inputs.length, 2, "this fixture mutation needs its two-input outpoint anchor");
+  const anchorIndex = input === 0 ? 1 : 0;
+  const anchor = psbt.inputs[anchorIndex];
+  const target = psbt.inputs[input];
+  assert.ok(anchor.some((entry) => entry.type === 0x01), "the outpoint anchor must have a witness UTXO");
+  // The anchor is the vector's native P2WPKH input. Its full previous
+  // transaction can be dropped, and must be dropped if its outpoint changes.
+  setTestPsbtField(anchor, 0x00, null);
+  const outpoint = (map) => {
+    const txid = map.find((entry) => entry.type === 0x0e);
+    const index = map.find((entry) => entry.type === 0x0f);
+    assert.ok(txid && index, "both inputs must carry their v2 outpoint");
+    return joinTestBytes(txid.value, index.value);
+  };
+  const targetOutpoint = outpoint(target);
+  const anchorOutpoint = outpoint(anchor);
+  const smallest = bytesToHex(targetOutpoint) < bytesToHex(anchorOutpoint) ? targetOutpoint : anchorOutpoint;
+  const smallestHex = bytesToHex(smallest);
+  setTestPsbtField(anchor, 0x0e, smallest.slice(0, 32));
+  setTestPsbtField(anchor, 0x0f, smallest.slice(32, 36));
+
+  for (let nonce = 0; nonce < 0x100000000; nonce++) {
+    const locktime = new Uint8Array(4);
+    new DataView(locktime.buffer).setUint32(0, nonce, true);
+    const transaction = joinTestBytes(
+      Uint8Array.of(2, 0, 0, 0),
+      Uint8Array.of(1),
+      new Uint8Array(36),
+      Uint8Array.of(0),
+      Uint8Array.of(0xff, 0xff, 0xff, 0xff),
+      Uint8Array.of(1),
+      new Uint8Array(8),
+      encodeTestCompactSize(prevout.length),
+      prevout,
+      locktime,
+    );
+    const txid = sha256(sha256(transaction));
+    const index = new Uint8Array(4);
+    const candidate = joinTestBytes(txid, index);
+    if (bytesToHex(candidate) <= smallestHex) continue;
+    setTestPsbtField(target, 0x0e, txid);
+    setTestPsbtField(target, 0x0f, index);
+    setTestPsbtField(target, 0x00, transaction);
+    setTestPsbtField(target, 0x01, null);
+    return;
+  }
+  throw new Error("Could not preserve the fixture's smallest outpoint.");
+};
+
 const numsMixedPsbt = () => {
   const vector = vectorEntries(bip375Vectors.valid).find((entry) => (
     /NUMS internal key excluded/.test(vectorDescription(entry, 0))
@@ -906,7 +961,9 @@ const numsScriptPathPsbt = (mutate = null, leafScript = null, witnessItems = [])
 
 test("BIP-375 verifies a NUMS script-path control block before excluding its input", () => {
   const accepted = checkSilentPaymentPsbt(numsScriptPathPsbt());
-  assert.equal(accepted.overall, "ok", JSON.stringify(accepted.problems));
+  // OP_TRUE is not a recognised signature template, even with no arguments.
+  assert.equal(accepted.overall, "incomplete", JSON.stringify(accepted.problems));
+  assert.ok(accepted.problems.some((problem) => problem.code === "sighash-unverified"), JSON.stringify(accepted.problems));
 
   const invalid = [
     ["a changed path node", (script, control) => { control[33] ^= 1; }],
@@ -994,6 +1051,87 @@ test("BIP-375 checks strict DER and sighash bytes in finalized P2WSH multisig si
   )), JSON.stringify(derReport.problems));
 });
 
+const finalizedWshTemplatePsbt = (script, items, nested) => {
+  const vector = vectorEntries(bip375Vectors.valid).find((entry) => (
+    /P2WPKH input with ineligible P2SH multisig input declaring SIGHASH_ALL/.test(vectorDescription(entry, 0))
+  ));
+  assert.ok(vector, "the valid P2SH multisig vector must exist");
+  const psbt = readPsbtMaps(vectorPsbt(vector));
+  const input = psbt.inputs.findIndex((map) => map.some((entry) => entry.type === 0x04));
+  assert.notEqual(input, -1, "the vector must contain its P2SH input");
+  const map = psbt.inputs[input];
+  for (const type of [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x07, 0x08]) {
+    setTestPsbtField(map, type, null);
+  }
+
+  const witnessProgram = joinTestBytes(Uint8Array.of(0x00, 0x20), sha256(script));
+  const prevout = nested
+    ? joinTestBytes(Uint8Array.of(0xa9, 0x14), hash160(witnessProgram), Uint8Array.of(0x87))
+    : witnessProgram;
+  setTestPsbtField(map, 0x01, joinTestBytes(
+    new Uint8Array(8),
+    encodeTestCompactSize(prevout.length),
+    prevout,
+  ));
+  setTestPsbtField(map, 0x05, script);
+  if (nested) {
+    setTestPsbtField(map, 0x04, witnessProgram);
+    setTestPsbtField(map, 0x07, joinTestBytes(Uint8Array.of(witnessProgram.length), witnessProgram));
+  }
+  setTestPsbtField(map, 0x08, serializeTestWitness([...items, script]));
+  return { bytes: serializeTestPsbt(psbt), input };
+};
+
+test("BIP-375 checks native and nested P2WSH CHECKSIG signature sighashes", () => {
+  const script = joinTestBytes(
+    Uint8Array.of(0x21),
+    hexToBytes("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"),
+    Uint8Array.of(0xac),
+  );
+  const signature = (sighash) => hexToBytes(`3006020101020101${sighash}`);
+  for (const nested of [false, true]) {
+    const all = finalizedWshTemplatePsbt(script, [signature("01")], nested);
+    const allReport = checkSilentPaymentPsbt(all.bytes);
+    assert.equal(allReport.overall, "ok", JSON.stringify(allReport.problems));
+
+    const none = finalizedWshTemplatePsbt(script, [signature("02")], nested);
+    const noneReport = checkSilentPaymentPsbt(none.bytes);
+    assert.equal(noneReport.overall, "fail", JSON.stringify(noneReport.problems));
+    assert.ok(noneReport.problems.some((problem) => (
+      problem.code === "sighash-not-all" && problem.input === none.input
+    )), JSON.stringify(noneReport.problems));
+  }
+});
+
+test("BIP-375 checks nested P2SH-P2WSH bare-multisig signatures", () => {
+  const script = joinTestBytes(
+    Uint8Array.of(0x52, 0x21),
+    hexToBytes("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"),
+    Uint8Array.of(0x21),
+    hexToBytes("03ad1d8e89212f0b92c74d23bb710c00662ad1470198ac48c43f7d6f93a2a26873"),
+    Uint8Array.of(0x52, 0xae),
+  );
+  const signature = (sighash) => hexToBytes(`3006020101020101${sighash}`);
+  const all = finalizedWshTemplatePsbt(
+    script,
+    [new Uint8Array(), signature("01"), signature("01")],
+    true,
+  );
+  const allReport = checkSilentPaymentPsbt(all.bytes);
+  assert.equal(allReport.overall, "ok", JSON.stringify(allReport.problems));
+
+  const none = finalizedWshTemplatePsbt(
+    script,
+    [new Uint8Array(), signature("01"), signature("02")],
+    true,
+  );
+  const noneReport = checkSilentPaymentPsbt(none.bytes);
+  assert.equal(noneReport.overall, "fail", JSON.stringify(noneReport.problems));
+  assert.ok(noneReport.problems.some((problem) => (
+    problem.code === "sighash-not-all" && problem.input === none.input
+  )), JSON.stringify(noneReport.problems));
+});
+
 const finalizedP2shMultisigPsbt = (secondSighash, dummy = new Uint8Array()) => {
   const vector = vectorEntries(bip375Vectors.valid).find((entry) => (
     /P2WPKH input with ineligible P2SH multisig input declaring SIGHASH_ALL/.test(vectorDescription(entry, 0))
@@ -1032,7 +1170,7 @@ const finalizedP2shMultisigPsbt = (secondSighash, dummy = new Uint8Array()) => {
     Uint8Array.of(script.length),
     script,
   );
-  setTestPsbtField(map, 0x01, joinTestBytes(new Uint8Array(8), encodeTestCompactSize(prevout.length), prevout));
+  setTestTwoInputLegacyPrevout(psbt, input, prevout);
   setTestPsbtField(map, 0x07, scriptSig);
   return { bytes: serializeTestPsbt(psbt), input, script };
 };
@@ -1202,13 +1340,40 @@ test("BIP-375 checks all signature positions in a CHECKSIGADD leaf", () => {
   ));
   assert.equal(accepted.overall, "ok", JSON.stringify(accepted.problems));
 
-  const rejected = checkSilentPaymentPsbt(numsScriptPathPsbt(
+  for (const items of [
+    [new Uint8Array(), testTaprootSignature(), testTaprootSignature(0x83)],
+    [new Uint8Array(), testTaprootSignature(0x83), testTaprootSignature()],
+  ]) {
+    const rejected = checkSilentPaymentPsbt(numsScriptPathPsbt(
+      null,
+      testCheckSigAddLeaf,
+      items,
+    ));
+    assert.equal(rejected.overall, "fail", JSON.stringify(rejected.problems));
+    assert.ok(rejected.problems.some((problem) => problem.code === "sighash-not-all"), JSON.stringify(rejected.problems));
+  }
+});
+
+test("BIP-375 rejects a CHECKSIGADD leaf below its signature threshold", () => {
+  // One non-empty signature cannot satisfy this 2-of-3 multi_a leaf.
+  const report = checkSilentPaymentPsbt(numsScriptPathPsbt(
     null,
     testCheckSigAddLeaf,
-    [new Uint8Array(), testTaprootSignature(), testTaprootSignature(0x83)],
+    [new Uint8Array(), new Uint8Array(), testTaprootSignature()],
   ));
-  assert.equal(rejected.overall, "fail", JSON.stringify(rejected.problems));
-  assert.ok(rejected.problems.some((problem) => problem.code === "sighash-not-all"), JSON.stringify(rejected.problems));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => problem.code === "sighash-not-all"), JSON.stringify(report.problems));
+});
+
+test("BIP-375 rejects a CHECKSIGADD leaf above its signature threshold", () => {
+  // Three non-empty 64-byte signatures cannot satisfy this 2-of-3 multi_a leaf.
+  const report = checkSilentPaymentPsbt(numsScriptPathPsbt(
+    null,
+    testCheckSigAddLeaf,
+    [testTaprootSignature(), testTaprootSignature(), testTaprootSignature()],
+  ));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => problem.code === "sighash-not-all"), JSON.stringify(report.problems));
 });
 
 test("BIP-375 leaves an almost-matching tapscript leaf sighash-unverified", () => {
@@ -1272,6 +1437,49 @@ const testTransactionOutput = (bytes, wanted) => {
   }
   throw new Error("The test transaction has no such output.");
 };
+
+const useOnlyTestWitnessUtxo = (map) => {
+  const nonWitness = map.find((entry) => entry.type === 0x00);
+  const previousIndex = map.find((entry) => entry.type === 0x0f);
+  assert.ok(nonWitness && previousIndex, "the input must carry its prevout data");
+  const vout = new DataView(
+    previousIndex.value.buffer,
+    previousIndex.value.byteOffset,
+    previousIndex.value.byteLength,
+  ).getUint32(0, true);
+  const output = testTransactionOutput(nonWitness.value, vout);
+  setTestPsbtField(map, 0x01, joinTestBytes(
+    output.amount,
+    encodeTestCompactSize(output.script.length),
+    output.script,
+  ));
+  setTestPsbtField(map, 0x00, null);
+};
+
+test("BIP-375 requires a non-witness UTXO for P2PKH", () => {
+  const vector = vectorEntries(bip375Vectors.valid).find((entry) => (
+    /one P2PKH input single-signer/.test(vectorDescription(entry, 0))
+  ));
+  assert.ok(vector, "the single-input P2PKH valid vector must exist");
+  const psbt = readPsbtMaps(vectorPsbt(vector));
+  useOnlyTestWitnessUtxo(psbt.inputs[0]);
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => (
+    problem.code === "missing-non-witness-utxo" && problem.input === 0
+  )), JSON.stringify(report.problems));
+});
+
+test("BIP-375 requires a non-witness UTXO for legacy P2SH", () => {
+  const finalized = finalizedP2shMultisigPsbt("01");
+  const psbt = readPsbtMaps(finalized.bytes);
+  useOnlyTestWitnessUtxo(psbt.inputs[finalized.input]);
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => (
+    problem.code === "missing-non-witness-utxo" && problem.input === finalized.input
+  )), JSON.stringify(report.problems));
+});
 
 test("BIP-375 rejects witness and non-witness UTXOs with different amounts", () => {
   const vector = vectorEntries(bip375Vectors.valid).find((entry) => (
@@ -1414,4 +1622,185 @@ test("checkSilentPaymentPsbt does not apply to an ordinary PSBT fixture", () => 
   const report = checkSilentPaymentPsbt(ordinaryFixturePsbt());
   assert.equal(report.applies, false);
   assert.deepEqual(report.problems, []);
+});
+
+test("BIP-375 rejects a finalized 2-of-2 P2WSH spend with too few signatures", () => {
+  const complete = finalizedP2wshMultisigPsbt("01");
+  const psbt = readPsbtMaps(complete.bytes);
+  const map = psbt.inputs[complete.input];
+  const finalWitness = map.find((entry) => entry.type === 0x08);
+  assert.ok(finalWitness, "the multisig input must have a final witness");
+  const items = parseWitnessHex(bytesToHex(finalWitness.value));
+  assert.equal(items.length, 4);
+  // Keep the dummy, one valid signature, and the 2-of-2 witness script.
+  setTestPsbtField(map, 0x08, serializeTestWitness([items[0], items[1], items[3]]));
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => (
+    problem.code === "sighash-not-all" && problem.input === complete.input
+  )), JSON.stringify(report.problems));
+});
+
+test("BIP-375 marks argument-free unrecognized P2WSH and P2SH scripts sighash-unverified", () => {
+  const wsh = finalizedP2wshMultisigPsbt("01");
+  const wshPsbt = readPsbtMaps(wsh.bytes);
+  const wshMap = wshPsbt.inputs[wsh.input];
+  const wshScript = Uint8Array.of(0x51); // OP_TRUE, with no witness arguments.
+  const wshPrevout = joinTestBytes(Uint8Array.of(0x00, 0x20), sha256(wshScript));
+  setTestPsbtField(wshMap, 0x01, joinTestBytes(
+    new Uint8Array(8),
+    encodeTestCompactSize(wshPrevout.length),
+    wshPrevout,
+  ));
+  setTestPsbtField(wshMap, 0x05, wshScript);
+  setTestPsbtField(wshMap, 0x08, serializeTestWitness([wshScript]));
+  const wshReport = checkSilentPaymentPsbt(serializeTestPsbt(wshPsbt));
+
+  const sh = finalizedP2shMultisigPsbt("01");
+  const shPsbt = readPsbtMaps(sh.bytes);
+  const shMap = shPsbt.inputs[sh.input];
+  const shScript = Uint8Array.of(0x51); // Only the redeem push is present.
+  const shPrevout = joinTestBytes(Uint8Array.of(0xa9, 0x14), hash160(shScript), Uint8Array.of(0x87));
+  setTestPsbtField(shMap, 0x04, null);
+  setTestPsbtField(shMap, 0x07, joinTestBytes(Uint8Array.of(shScript.length), shScript));
+  setTestTwoInputLegacyPrevout(shPsbt, sh.input, shPrevout);
+  const shReport = checkSilentPaymentPsbt(serializeTestPsbt(shPsbt));
+
+  for (const [report, input] of [[wshReport, wsh.input], [shReport, sh.input]]) {
+    assert.equal(report.overall, "incomplete", JSON.stringify(report.problems));
+    assert.ok(report.problems.some((problem) => (
+      problem.code === "sighash-unverified" && problem.input === input
+    )), JSON.stringify(report.problems));
+  }
+});
+
+const numsKeypathFieldScriptPathPsbt = (control) => {
+  const { psbt, index } = numsMixedPsbt();
+  const map = psbt.inputs[index];
+  // The separate key-path NUMS field makes the pre-fix implementation accept
+  // this input without examining the script-path control block.
+  setTestNumsPrevout(map, testNumsOutputPoint(new Uint8Array()));
+  setTestPsbtField(map, 0x17, NUMS_H);
+  setTestPsbtField(map, 0x18, null);
+  setTestPsbtField(map, 0x07, null);
+  setTestPsbtField(map, 0x08, serializeTestWitness([
+    testTaprootSignature(),
+    testCheckSigLeaf,
+    control,
+  ]));
+  return serializeTestPsbt(psbt);
+};
+
+test("BIP-375 verifies every taproot script-path control block before using its leaf", () => {
+  const wrongControl = joinTestBytes(Uint8Array.of(0xc0), new Uint8Array(32).fill(1));
+  for (const [description, control] of [
+    ["an empty control block", new Uint8Array()],
+    ["a non-committing control block", wrongControl],
+  ]) {
+    const report = checkSilentPaymentPsbt(numsKeypathFieldScriptPathPsbt(control));
+    assert.equal(report.overall, "fail", `${description}: ${JSON.stringify(report.problems)}`);
+  }
+});
+
+const finalizedNativeP2wpkhPsbt = () => {
+  const vector = vectorEntries(bip375Vectors.valid).find((entry) => (
+    /one P2WPKH input with PSBT_GLOBAL_TX_MODIFIABLE omitted/i.test(vectorDescription(entry, 0))
+  ));
+  assert.ok(vector, "the valid native P2WPKH vector must exist");
+  const psbt = readPsbtMaps(vectorPsbt(vector));
+  assert.equal(psbt.inputs.length, 1);
+  const map = psbt.inputs[0];
+  // This Can Finalize vector carries a partial signature, not finalization
+  // fields. Finalize it explicitly using that signature and its public key.
+  const partial = map.find((entry) => entry.type === 0x02);
+  assert.ok(partial, "the P2WPKH input must carry its partial signature");
+  assert.equal(partial.keyData.length, 33);
+  setTestPsbtField(map, 0x02, null);
+  setTestPsbtField(map, 0x07, null);
+  setTestPsbtField(map, 0x08, serializeTestWitness([partial.value, partial.keyData]));
+  return { psbt, input: 0, key: partial.keyData };
+};
+
+test("BIP-375 separates final scriptSig and final witness requirements", () => {
+  const ordinary = finalizedNativeP2wpkhPsbt();
+  const ordinaryReport = checkSilentPaymentPsbt(serializeTestPsbt(ordinary.psbt));
+  assert.equal(ordinaryReport.overall, "ok", JSON.stringify(ordinaryReport.problems));
+
+  const forbidden = finalizedNativeP2wpkhPsbt();
+  setTestPsbtField(forbidden.psbt.inputs[forbidden.input], 0x07, Uint8Array.of(0));
+  const forbiddenReport = checkSilentPaymentPsbt(serializeTestPsbt(forbidden.psbt));
+  assert.equal(forbiddenReport.overall, "fail", JSON.stringify(forbiddenReport.problems));
+
+  const missing = finalizedNativeP2wpkhPsbt();
+  const map = missing.psbt.inputs[missing.input];
+  setTestPsbtField(map, 0x08, null);
+  // An explicitly present empty scriptSig makes this a finalized input without
+  // its required witness. Keep the key available so the pre-fix checker does
+  // not fail early for an unrelated unavailable-key reason.
+  setTestPsbtField(map, 0x07, new Uint8Array());
+  for (let i = map.length - 1; i >= 0; i--) {
+    if (map[i].type === 0x06) map.splice(i, 1);
+  }
+  map.push({ type: 0x06, keyData: missing.key, value: new Uint8Array() });
+  const missingReport = checkSilentPaymentPsbt(serializeTestPsbt(missing.psbt));
+  assert.equal(missingReport.overall, "fail", JSON.stringify(missingReport.problems));
+});
+
+const finalizedNestedWitnessPsbt = (scriptSig = null, redeemOverride = null) => {
+  const { psbt, input } = finalizedNativeP2wpkhPsbt();
+  const map = psbt.inputs[input];
+  // The native vector can carry both UTXO forms. The synthetic nested prevout
+  // is witness-based, so retain only its witness UTXO rather than leaving a
+  // full transaction whose output still contains the native P2WPKH script.
+  setTestPsbtField(map, 0x00, null);
+  const utxo = map.find((entry) => entry.type === 0x01);
+  assert.ok(utxo, "the nested input must start from its witness UTXO");
+  assert.equal(utxo.value[8], 0x16);
+  const redeem = redeemOverride || utxo.value.slice(9);
+  const prevout = joinTestBytes(Uint8Array.of(0xa9, 0x14), hash160(redeem), Uint8Array.of(0x87));
+  setTestPsbtField(map, 0x01, joinTestBytes(
+    utxo.value.slice(0, 8),
+    encodeTestCompactSize(prevout.length),
+    prevout,
+  ));
+  setTestPsbtField(map, 0x04, redeem);
+  setTestPsbtField(map, 0x07, scriptSig === null
+    ? joinTestBytes(Uint8Array.of(redeem.length), redeem)
+    : scriptSig);
+  return { psbt, input, redeem };
+};
+
+test("BIP-375 requires exactly one minimal redeem push for finalized P2SH-P2WPKH", () => {
+  const valid = finalizedNestedWitnessPsbt();
+  const validReport = checkSilentPaymentPsbt(serializeTestPsbt(valid.psbt));
+  assert.equal(validReport.overall, "ok", JSON.stringify(validReport.problems));
+
+  const wrong = finalizedNestedWitnessPsbt(Uint8Array.of(0x01, 0x51));
+  const wrongReport = checkSilentPaymentPsbt(serializeTestPsbt(wrong.psbt));
+  assert.equal(wrongReport.overall, "fail", JSON.stringify(wrongReport.problems));
+  assert.ok(wrongReport.problems.some((problem) => (
+    problem.code === "invalid-p2sh-script-sig" && problem.input === wrong.input
+  )), JSON.stringify(wrongReport.problems));
+
+  const nonMinimal = finalizedNestedWitnessPsbt(joinTestBytes(
+    Uint8Array.of(0x4c, 0x16),
+    valid.redeem,
+  ));
+  const nonMinimalReport = checkSilentPaymentPsbt(serializeTestPsbt(nonMinimal.psbt));
+  assert.equal(nonMinimalReport.overall, "fail", JSON.stringify(nonMinimalReport.problems));
+  assert.ok(nonMinimalReport.problems.some((problem) => (
+    problem.code === "invalid-p2sh-script-sig" && problem.input === nonMinimal.input
+  )), JSON.stringify(nonMinimalReport.problems));
+});
+
+test("BIP-375 rejects future witness programs wrapped in P2SH", () => {
+  for (const version of [0x51, 0x52]) {
+    const redeem = joinTestBytes(Uint8Array.of(version, 0x20), new Uint8Array(32).fill(0x33));
+    const future = finalizedNestedWitnessPsbt(null, redeem);
+    const report = checkSilentPaymentPsbt(serializeTestPsbt(future.psbt));
+    assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+    assert.ok(report.problems.some((problem) => (
+      problem.code === "future-segwit-input" && problem.input === future.input
+    )), JSON.stringify(report.problems));
+  }
 });
