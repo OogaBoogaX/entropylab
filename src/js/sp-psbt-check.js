@@ -87,6 +87,23 @@ const assertValidUncompressedKey = (key) => {
   return Point.fromBytes(uncompressed);
 };
 
+// BIP174 permits a compressed or uncompressed SEC1 public key as the key
+// data of PSBT_IN_PARTIAL_SIG and PSBT_IN_BIP32_DERIVATION; anything else,
+// including a byte string of a permitted length that is not a curve point,
+// is malformed.
+const isValidSec1Key = (key) => {
+  if (key.length === 33) return compressedPointOrNull(key) !== null;
+  if (key.length === 65) {
+    try {
+      assertValidUncompressedKey(key);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+};
+
 const negatePoint = (point) => {
   const bytes = point.toBytes(true);
   bytes[0] = bytes[0] === 2 ? 3 : 2;
@@ -569,6 +586,12 @@ const analyzeInput = (psbt, index) => {
     if (entry.type === 0x06 && (entry.value.length < 4 || entry.value.length % 4 !== 0)) {
       throw new Error("PSBT_IN_BIP32_DERIVATION must be a 4-byte fingerprint and 4-byte path elements.");
     }
+    if (entry.type === 0x02 && !isValidSec1Key(entry.keyData)) {
+      throw new Error("PSBT_IN_PARTIAL_SIG key data must be a valid public key.");
+    }
+    if (entry.type === 0x06 && !isValidSec1Key(entry.keyData)) {
+      throw new Error("PSBT_IN_BIP32_DERIVATION key data must be a valid public key.");
+    }
     if (entry.type === 0x13) {
       if (entry.keyData.length !== 0) {
         throw new Error("PSBT_IN_TAP_KEY_SIG must have empty key data.");
@@ -580,6 +603,9 @@ const analyzeInput = (psbt, index) => {
     if (entry.type === 0x14) {
       if (entry.keyData.length !== 64) {
         throw new Error("PSBT_IN_TAP_SCRIPT_SIG key data must be exactly 64 bytes.");
+      }
+      if (!validXOnlyKey(entry.keyData.slice(0, 32))) {
+        throw new Error("PSBT_IN_TAP_SCRIPT_SIG must be a valid x-only public key.");
       }
       if (entry.value.length !== 64 && entry.value.length !== 65) {
         throw new Error("PSBT_IN_TAP_SCRIPT_SIG must be 64 or 65 bytes.");
@@ -594,6 +620,9 @@ const analyzeInput = (psbt, index) => {
     if (entry.type === 0x16) {
       if (entry.keyData.length !== 32) {
         throw new Error("PSBT_IN_TAP_BIP32_DERIVATION key data must be exactly 32 bytes.");
+      }
+      if (!validXOnlyKey(entry.keyData)) {
+        throw new Error("PSBT_IN_TAP_BIP32_DERIVATION must be a valid x-only public key.");
       }
       let pathLength = -1;
       try {
@@ -616,6 +645,9 @@ const analyzeInput = (psbt, index) => {
       }
       if (entry.value.length !== 32) {
         throw new Error("PSBT_IN_TAP_INTERNAL_KEY must be 32 bytes.");
+      }
+      if (!validXOnlyKey(entry.value)) {
+        throw new Error("PSBT_IN_TAP_INTERNAL_KEY must be a valid x-only public key.");
       }
     }
     if (entry.type === 0x18) {

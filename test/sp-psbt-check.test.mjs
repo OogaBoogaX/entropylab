@@ -2999,7 +2999,10 @@ test("BIP-375 allows leading legacy P2SH multisig pushes but not P2WSH items", (
 test("BIP-375 enforces BIP371 taproot signature key-data lengths", () => {
   for (const [type, keyData] of [
     [0x13, new Uint8Array()],
-    [0x14, new Uint8Array(64)],
+    // Round 40: the x-only half of valid 0x14 key data must be a real point;
+    // the generator's published x coordinate is used, the leaf-hash half is
+    // arbitrary bytes.
+    [0x14, joinTestBytes(hexToBytes("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"), new Uint8Array(32))],
   ]) {
     const fixture = makeTestSpPsbt();
     fixture.psbt.inputs[0].push({ type, keyData, value: new Uint8Array(64) });
@@ -3525,7 +3528,7 @@ test("BIP-375: a malformed listed key fails a keyless input's share", () => {
   const result = checkSilentPaymentPsbt(r32KeylessIneligiblePsbt(listedFields));
   assert.equal(result.overall, "fail", JSON.stringify(result.problems));
   assert.ok(
-    result.problems.some((problem) => problem.code === "invalid-dleq-proof" && problem.input === 0),
+    result.problems.some((problem) => problem.message.includes("PSBT_IN_BIP32_DERIVATION key data must be a valid public key.")),
     JSON.stringify(result.problems),
   );
 });
@@ -3632,15 +3635,15 @@ test("BIP-375: a 40-byte listed key with a proof fails its input's share", () =>
   );
   assert.equal(result.overall, "fail", JSON.stringify(result.problems));
   assert.ok(
-    result.problems.some((problem) => problem.code === "invalid-dleq-proof" && problem.input === 0),
+    result.problems.some((problem) => problem.message.includes("PSBT_IN_BIP32_DERIVATION key data must be a valid public key.")),
     JSON.stringify(result.problems),
   );
 });
 
 test("BIP-375: a missing proof is not an invalid proof", () => {
-  const malformedKey = r30Concat(Uint8Array.of(0x04), new Uint8Array(39));
+  const listedKey = R30Point.BASE.multiply(7n).toBytes(true);
   const result = checkSilentPaymentPsbt(
-    r33KeylessIneligiblePsbt([r30Field(0x06, r30U32(0), malformedKey)], null),
+    r33KeylessIneligiblePsbt([r30Field(0x06, r30U32(0), listedKey)], null),
   );
   assert.ok(
     !result.problems.some((problem) => problem.code === "invalid-dleq-proof"),
@@ -4416,4 +4419,70 @@ test("Round 39: PSBT_IN_TAP_BIP32_DERIVATION values contain their declared leaf 
     shortDerivation,
     "PSBT_IN_TAP_BIP32_DERIVATION must list 32-byte leaf hashes",
   );
+});
+
+// Round 40: input key records must encode actual secp256k1 points.
+// Thirty-two 0xff bytes exceed the field prime, so neither key encoding is a point.
+const round40InvalidXOnly = new Uint8Array(32).fill(0xff);
+const round40InvalidCompressed = joinTestBytes(Uint8Array.of(0x02), round40InvalidXOnly);
+
+const round40AssertInvalidKey = (entry, message) => {
+  const fixture = makeTestSpPsbt();
+  fixture.psbt.inputs[0].push(entry);
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(
+    report.problems.some((problem) => (
+      problem.code === "check-failed" && problem.message.includes(message)
+    )),
+    JSON.stringify(report.problems),
+  );
+};
+
+test("Round 40: partial-signature and BIP32 derivation keys must be valid points", () => {
+  round40AssertInvalidKey(
+    {
+      type: 0x02,
+      keyData: round40InvalidCompressed,
+      value: hexToBytes("300602010102010101"),
+    },
+    "PSBT_IN_PARTIAL_SIG key data must be a valid public key.",
+  );
+  for (const keyData of [round40InvalidCompressed, new Uint8Array(4)]) {
+    round40AssertInvalidKey(
+      { type: 0x06, keyData, value: new Uint8Array(4) },
+      "PSBT_IN_BIP32_DERIVATION key data must be a valid public key.",
+    );
+  }
+});
+
+test("Round 40: taproot x-only keys must be valid points", () => {
+  const cases = [
+    [
+      {
+        type: 0x14,
+        keyData: joinTestBytes(round40InvalidXOnly, new Uint8Array(32)),
+        value: new Uint8Array(64),
+      },
+      "PSBT_IN_TAP_SCRIPT_SIG must be a valid x-only public key.",
+    ],
+    [
+      {
+        type: 0x16,
+        keyData: round40InvalidXOnly,
+        value: joinTestBytes(Uint8Array.of(0), new Uint8Array(4)),
+      },
+      "PSBT_IN_TAP_BIP32_DERIVATION must be a valid x-only public key.",
+    ],
+    [
+      { type: 0x17, keyData: new Uint8Array(), value: round40InvalidXOnly },
+      "PSBT_IN_TAP_INTERNAL_KEY must be a valid x-only public key.",
+    ],
+  ];
+  for (const [entry, message] of cases) round40AssertInvalidKey(entry, message);
+});
+
+test("Round 40: valid input keys keep the fixture's overall verdict", () => {
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(makeTestSpPsbt().psbt));
+  assert.equal(report.overall, "ok", JSON.stringify(report.problems));
 });
