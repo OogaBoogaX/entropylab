@@ -4573,3 +4573,74 @@ test("Round 41: an eight-byte DER-prefixed partial signature is not strict DER",
     problem.code === "sighash-not-all" && problem.input === 0
   )), JSON.stringify(report.problems));
 });
+
+// Round 42: duplicate input outpoints are malformed in either PSBT version.
+const round42V2Psbt = (secondIndex) => {
+  const txid = new Uint8Array(32).fill(0x42);
+  return spRound28Psbt([], [
+    spRound28Input(txid),
+    [
+      spRound28Field(0x0e, txid),
+      spRound28Field(0x0f, spRound28U32le(secondIndex)),
+    ],
+  ], [
+    spRound28Output([spRound28Field(0x04, Uint8Array.of(0x51))]),
+  ]);
+};
+
+const round42AssertDuplicateOutpoint = (bytes) => {
+  assert.deepEqual(checkSilentPaymentPsbt(bytes), {
+    applies: true,
+    overall: "fail",
+    outputs: [],
+    problems: [{
+      code: "psbt-structure",
+      message: "Two inputs spend the same outpoint.",
+    }],
+    unprovenPrevouts: [],
+  });
+};
+
+test("Round 42: duplicate v2 input outpoints are malformed", () => {
+  round42AssertDuplicateOutpoint(round42V2Psbt(0));
+});
+
+test("Round 42: equal txids with different output indexes stay accepted", () => {
+  assert.deepEqual(checkSilentPaymentPsbt(round42V2Psbt(1)), {
+    applies: false,
+    overall: "ok",
+    outputs: [],
+    problems: [],
+    unprovenPrevouts: [],
+  });
+});
+
+test("Round 42: duplicate outpoints in a v0 unsigned transaction are malformed", () => {
+  const outpoint = spRound28Concat(
+    new Uint8Array(32).fill(0x42),
+    spRound28U32le(0),
+  );
+  const input = spRound28Concat(
+    outpoint,
+    Uint8Array.of(0),
+    Uint8Array.of(0xff, 0xff, 0xff, 0xff),
+  );
+  const unsignedTx = spRound28Concat(
+    spRound28U32le(2),
+    spRound28Compact(2),
+    input,
+    input,
+    spRound28Compact(1),
+    new Uint8Array(8),
+    spRound28Compact(1),
+    Uint8Array.of(0x51),
+    new Uint8Array(4),
+  );
+  round42AssertDuplicateOutpoint(spRound28Concat(
+    Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff),
+    spRound28Map([spRound28Field(0x00, unsignedTx)]),
+    spRound28Map([]),
+    spRound28Map([]),
+    spRound28Map([]),
+  ));
+});

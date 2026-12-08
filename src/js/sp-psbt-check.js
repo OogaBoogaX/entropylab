@@ -423,6 +423,12 @@ const readPsbt = (bytes) => {
       return { raw: concatBytes(txid, index), vout: readUint32LE(index) };
     });
   }
+  const seenOutpoints = new Set();
+  for (const outpoint of outpoints) {
+    const key = bytesToHex(outpoint.raw);
+    if (seenOutpoints.has(key)) throw new Error("Two inputs spend the same outpoint.");
+    seenOutpoints.add(key);
+  }
   return { version, globals, inputs, outputs, outpoints, unsignedTx };
 };
 
