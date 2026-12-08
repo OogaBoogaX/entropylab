@@ -30,7 +30,7 @@ import { createHash, hkdfSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { combineSlip39, parseSlip39Share, recoverSlip39, slip39DiceRollsNeeded, slip39RandomValues, slip39ResplitFromDice, slip39SharesFromDice, splitSlip39 } from "../src/js/slip39.js";
+import { combineSlip39, parseSlip39Share, recoverSlip39, slip39DiceRollsNeeded, slip39RandomValues, slip39ResplitFromDice, slip39ResplitRollsNeeded, slip39SharesFromDice, splitSlip39 } from "../src/js/slip39.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const fixture = JSON.parse(readFileSync(join(root, "test/fixtures/slip39/reference-sets.json"), "utf8"));
@@ -235,6 +235,46 @@ test("Replace a 2-of-3 by a 2-of-3 in the original format: an old card and a new
     }
   }
   original.masterSecret.fill(0);
+});
+
+test("Replace by one share of a backup that is not extendable needs no rolls, reads none, and gives back the original card", () => {
+  // One card at a non-default iteration exponent, replaced by a 2-of-3 and
+  // then by one share again. Both steps keep the identifier and the
+  // exponent, and a one-share split draws nothing, so the last step needs no
+  // rolls and gives the first card back word for word.
+  const ms = Uint8Array.from({ length: 16 }, (_, i) => 0x30 + i);
+  const first = splitSlip39(ms, { groups: [[1, 1]], extendable: false, iterationExponent: 3, randomBytes: (n) => new Uint8Array(n).fill(0x2a) });
+  assert.equal(first.ok, true, first.reason);
+  const [card] = first.groups[0];
+  const [original] = parse([card]);
+  assert.equal(original.iterationExponent, 3);
+  const { rolls } = fixture.dice.find((d) => d.name === "dice 2-of-3, 128-bit");
+  const middle = slip39ResplitFromDice([original], rolls, { threshold: 2, count: 3 });
+  assert.equal(middle.ok, true, middle.reason);
+  assert.equal(middle.rolls, 50);
+  for (const share of parse(middle.shares)) {
+    assert.equal(share.identifier, original.identifier);
+    assert.equal(share.iterationExponent, 3);
+  }
+  // No rolls, a character that is not a die face, or other rolls: never read.
+  const other = fixture.dice.find((d) => d.name === "dice 5-of-7, 128-bit, extra rolls").rolls;
+  for (const text of ["", "not dice", other]) {
+    const back = slip39ResplitFromDice(parse(middle.shares.slice(1)), text, { threshold: 1, count: 1 });
+    assert.equal(back.ok, true, back.reason);
+    assert.equal(back.rolls, 0);
+    assert.deepEqual(back.shares, [card], JSON.stringify(text));
+    const [share] = parse(back.shares);
+    assert.equal(share.identifier, original.identifier);
+    assert.equal(share.iterationExponent, 3);
+  }
+  assert.equal(hex(combineSlip39(parse([card])).masterSecret), hex(ms));
+  // Only that case: a threshold of 2, or an extendable backup's new
+  // identifier, still needs the rolls.
+  assert.deepEqual([[false, 1, 1], [false, 2, 3], [true, 1, 1]].map(([extendable, t, n]) => slip39ResplitRollsNeeded({ length: 16, extendable }, t, n)), [0, 50, 50]);
+  assert.equal(slip39ResplitRollsNeeded({ length: 32, extendable: false }, 1, 1), 0);
+  assert.deepEqual(slip39ResplitFromDice(parse(middle.shares.slice(1)), "", { threshold: 2, count: 2 }), { ok: false, reason: "too-few-rolls", have: 0, need: 50 });
+  const extendable = fixture.sets.find((set) => set.name === "2-of-3, 128-bit, passphrase");
+  assert.deepEqual(slip39ResplitFromDice(parse(extendable.mnemonics[0].slice(0, 2)), "", { threshold: 1, count: 1 }), { ok: false, reason: "too-few-rolls", have: 0, need: 50 });
 });
 
 test("re-split: too few rolls for the secret's length, a set that does not combine, or an impossible split makes nothing", () => {

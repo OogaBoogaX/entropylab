@@ -532,6 +532,12 @@ export function splitSlip39(masterSecret, { groupThreshold = 1, groups, passphra
 // the Key Station's table, 50 for 128 bits to 100 for 256.
 export const slip39DiceRollsNeeded = (bytes) => Math.ceil((bytes * 8) / Math.log2(6));
 
+// Rolls Replace these shares needs for a backup of this shape: none when a
+// backup that is not extendable is made again as one share, since the
+// identifier and the iteration exponent are kept and a one-share split
+// draws nothing; otherwise as many as the secret needs.
+export const slip39ResplitRollsNeeded = ({ length, extendable }, threshold, count) => (!extendable && threshold === 1 && count === 1 ? 0 : slip39DiceRollsNeeded(length));
+
 // The roll digits (faces 1-6; spaces and line breaks between them allowed),
 // or a refusal: "not-dice" (with the 1-based position) or "too-few-rolls".
 // The caller zeroes `digits`.
@@ -567,6 +573,16 @@ function hkdfSource(ikm, info, length) {
   };
   randomBytes.used = () => offset;
   randomBytes.wipe = () => stream?.fill(0);
+  return randomBytes;
+}
+
+// A byte source for a split that draws nothing: any draw throws.
+function noDraws() {
+  const randomBytes = () => {
+    throw new Error("This split has nothing to draw.");
+  };
+  randomBytes.used = () => 0;
+  randomBytes.wipe = () => {};
   return randomBytes;
 }
 
@@ -656,12 +672,16 @@ function setDigest({ identifier, extendable, iterationExponent, ems, values }) {
 // count, and the old set's digest (setDigest). So the same rolls give an
 // unrelated set for other settings, and replacing the new set again with
 // them gives another. At least ceil(bits / log2(6)) rolls are needed, 50
-// for 128 bits to 100 for 256 (slip39DiceRollsNeeded). An extendable backup
-// gets a new identifier, drawn first, so an old share cannot be mixed in;
-// the original format keeps its identifier, which salts the encryption, so
-// with the same threshold and count an old share and a new one are told
-// apart only by the 4-byte digest. The new shares are read back before
-// return and must carry the same encrypted secret.
+// for 128 bits to 100 for 256 (slip39ResplitRollsNeeded). An extendable
+// backup gets a new identifier, drawn first, so an old share cannot be mixed
+// in; the original format keeps its identifier, which salts the encryption,
+// so with the same threshold and count an old share and a new one are told
+// apart only by the 4-byte digest. Made again as one share, the original
+// format draws nothing: the share is fixed by the identifier, the iteration
+// exponent and the encrypted secret, and matches any earlier single share of
+// the backup word for word, so no rolls are needed and none are read
+// ("rolls" is 0). The new shares are read back before return and must carry
+// the same encrypted secret.
 // Refusals: recoverSlip39's, checkGroups', readDice's, "no-change" (a set
 // with no random value made again as one share: that share is the whole
 // encrypted secret, so the new one would hold the same encrypted secret, word
@@ -678,15 +698,21 @@ export function slip39ResplitFromDice(shares, text, { threshold, count } = {}) {
     const invalid = checkGroups(1, [[threshold, count]]);
     if (invalid) return invalid;
     if (threshold === 1 && values.length === 0) return refuse("no-change");
-    const dice = readDice(text, slip39DiceRollsNeeded(length));
-    if (!dice.ok) return dice;
-    const pool = sha256(dice.digits);
-    dice.all.fill(0);
-    const old = setDigest(recovered);
-    const info = boundInfo(RESPLIT_INFO, length, threshold, count, old);
-    old.fill(0);
+    const need = slip39ResplitRollsNeeded(recovered, threshold, count);
+    let pool = null, info = null, rolls = 0;
+    if (need > 0) {
+      const dice = readDice(text, need);
+      if (!dice.ok) return dice;
+      pool = sha256(dice.digits);
+      dice.all.fill(0);
+      rolls = dice.rolls;
+      const old = setDigest(recovered);
+      info = boundInfo(RESPLIT_INFO, length, threshold, count, old);
+      old.fill(0);
+    }
     const draws = (extendable ? 2 : 0) + splitDraws(threshold, length);
-    const randomBytes = hkdfSource(pool, info, () => draws);
+    // With no rolls there is no stream, and a draw throws.
+    const randomBytes = pool ? hkdfSource(pool, info, () => draws) : noDraws();
     try {
       let identifier = recovered.identifier;
       if (extendable) {
@@ -703,10 +729,10 @@ export function slip39ResplitFromDice(shares, text, { threshold, count } = {}) {
       const same = check.ok && equalBytes(check.ems, ems);
       check.ems?.fill(0);
       if (!same) throw new Error("The new shares do not carry the same encrypted secret.");
-      return { ok: true, shares: made, identifier, keptIdentifier: !extendable, length, rolls: dice.rolls };
+      return { ok: true, shares: made, identifier, keptIdentifier: !extendable, length, rolls };
     } finally {
-      pool.fill(0);
-      info.fill(0);
+      pool?.fill(0);
+      info?.fill(0);
       randomBytes.wipe();
     }
   } finally {

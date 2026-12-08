@@ -826,7 +826,10 @@ to take its digest is wiped even if taking the digest fails. The check passes on
 shares just made and they restore that wallet: an older backup of the same
 wallet, such as the shares a replacement replaces, restores it too and is
 reported as not the shares just made, with those shares marked; the shares
-just made with another passphrase are reported as a different wallet. Replace
+just made with another passphrase are reported as a different wallet. Either
+way the master fingerprint stays on screen, but the receive addresses, with
+their copy and QR controls, are shown only once the check passes, so none
+from another wallet can be copied. Replace
 these shares is not offered during this check. If making shares from dice
 fails or throws, the master secret derived from the rolls is wiped.
 
@@ -846,7 +849,12 @@ be mixed in, and a draw of the old identifier is refused; the original format
 keeps its identifier, which salts the encryption. There, with the same
 threshold and count, an old card and a new one pass every group check, and
 only the shares' 4-byte digest refuses them together
-(`test/slip39-split.test.mjs`). A set with
+(`test/slip39-split.test.mjs`). A backup in the original format replaced by
+one share uses no rolls: a one-share split draws nothing and the identifier
+and iteration exponent are kept, so any rolls, or none, give the same card,
+which matches any earlier single share of this backup. The page asks for no
+rolls there, and its check confirms the words written, not that the card is
+new. A set with
 nothing random in it, made again as one share, is refused: one share is the
 whole encrypted secret, so the new share would hold the same encrypted secret
 (under a new identifier in the extendable format, word for word in the

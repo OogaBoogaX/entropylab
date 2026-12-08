@@ -26,7 +26,7 @@ import { TEST_NETWORK, p2wpkh } from "@scure/btc-signer";
 import { MiniDocument, MiniElement } from "./mini-dom.mjs";
 import { VAULT_MASK } from "../src/js/passphrase-vault.js";
 import { mountSlip39Check } from "../src/js/slip39-check.js";
-import { slip39SharesFromDice, splitSlip39 } from "../src/js/slip39.js";
+import { parseSlip39Share, slip39ResplitFromDice, slip39SharesFromDice, splitSlip39 } from "../src/js/slip39.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const vectors = JSON.parse(readFileSync(join(root, "test/fixtures/slip39/vectors.json"), "utf8"));
@@ -1355,4 +1355,115 @@ test("the dialog's line follows what made the shares on screen: Make or Replace"
     confirmOf(ui, "cancel").click();
   }
   assert.notEqual(lines.make, lines.replace);
+});
+
+// ── Sixth review round: one share with no rolls; no address after a failed check ──
+// One card in the original format at iteration exponent 3, and the 2-of-3
+// that replaced it.
+const oneCardThenTwoOfThree = () => {
+  const ms = Uint8Array.from({ length: 16 }, (_, i) => 0x30 + i);
+  const [card] = splitSlip39(ms, { groups: [[1, 1]], extendable: false, iterationExponent: 3, randomBytes: (n) => new Uint8Array(n).fill(0x2a) }).groups[0];
+  const middle = slip39ResplitFromDice([parseSlip39Share(card).share], diceSet("dice 2-of-3, 128-bit").rolls, { threshold: 2, count: 3 });
+  assert.equal(middle.ok, true, middle.reason);
+  return { card, middle: middle.shares };
+};
+const chooseResplit = (ui, threshold, count) => {
+  for (const [id, value] of [["slip39-check-resplit-shares", count], ["slip39-check-resplit-threshold", threshold]]) {
+    const select = ui.$(id);
+    select.value = String(value);
+    select.dispatchEvent({ type: "change" });
+  }
+};
+const rollState = (ui) => ui.$("slip39-check-resplit-count").getAttribute("data-slip39-rolls-state");
+
+test("Replace by one share of a backup that is not extendable asks for no rolls, reads none, and the earlier card passes the check", () => {
+  let language = "en";
+  const ui = mount({ translate: (text) => (language === "en" ? text : `[${language}] ${text}`) });
+  const { card, middle } = oneCardThenTwoOfThree();
+  checkTyped(ui, middle.slice(0, 2));
+  assert.equal(ui.state(), "restored");
+  const fingerprint = ui.fingerprint();
+  assert.equal(rollState(ui), "short");
+  // The count follows the choice: one share of one needs no rolls, any other
+  // choice needs them again.
+  chooseResplit(ui, 1, 1);
+  assert.equal(rollState(ui), "not-needed");
+  assert.equal(ui.$("slip39-check-resplit-count").getAttribute("data-slip39-rolls-needed"), "0");
+  chooseResplit(ui, 2, 3);
+  assert.equal(rollState(ui), "short");
+  chooseResplit(ui, 1, 3);
+  assert.equal(rollState(ui), "short");
+  chooseResplit(ui, 1, 1);
+  language = "xx";
+  ui.panel.retranslate();
+  assert.ok(ui.$("slip39-check-resplit-count").textContent.startsWith("[xx] "));
+  language = "en";
+  ui.panel.retranslate();
+  // What is typed in the dice box is not read: the share is made.
+  const dice = ui.$("slip39-check-resplit-dice");
+  dice.value = "not dice";
+  dice.dispatchEvent({ type: "input" });
+  assert.equal(rollState(ui), "not-needed");
+  ui.$("slip39-check-resplit-run").click();
+  assert.equal(ui.$("slip39-check-resplit-status").hidden, true);
+  assert.equal(madeShares(ui).length, 1);
+  askCheck(ui);
+  assert.equal(confirmOf(ui, "dialog").getAttribute("data-slip39-made-by"), "replace-no-rolls");
+  assert.notEqual(confirmOf(ui, "message").textContent, "");
+  confirmOf(ui, "proceed").click();
+  // The earlier single card is the share just made, word for word, so the
+  // check passes for it: it confirms the words, not that the card is new.
+  checkTyped(ui, [card]);
+  assert.equal(expectationOf(ui), "match");
+  assert.equal(ui.fingerprint(), fingerprint);
+  assert.ok(ui.addresses().length > 0);
+});
+
+test("a failed check of the shares just made keeps the fingerprint and shows no receive address until it passes", () => {
+  const entry = diceSet("dice 3-of-5, 256-bit, passphrase");
+  let network = "mainnet", language = "en";
+  const ui = mount({ network: () => network, translate: (text) => (language === "en" ? text : `[${language}] ${text}`) });
+  makeShares(ui, entry);
+  checkWritten(ui);
+  const addressState = () => ui.$("slip39-check-addresses").getAttribute("data-slip39-addresses");
+  const withheld = (why) => {
+    assert.equal(ui.state(), "restored", why);
+    assert.notEqual(ui.fingerprint(), "", why);
+    assert.equal(ui.$("slip39-check-addresses").innerHTML, "", why);
+    assert.equal(addressState(), "withheld", why);
+    assert.equal(ui.$("slip39-check-addresses-withheld").hidden, false, why);
+    assert.equal(ui.$("slip39-check-address-label").hidden, true, why);
+    assert.equal(ui.$("slip39-check-final").hidden, true, why);
+  };
+  // The shares just made without their passphrase: another wallet.
+  checkTyped(ui, entry.mnemonics[0].slice(0, 3));
+  assert.equal(expectationOf(ui), "mismatch");
+  withheld("another wallet");
+  // A network change or a language switch draws none of its addresses.
+  network = "testnet";
+  ui.doc.dispatchEvent({ type: "hodl:network-default" });
+  withheld("network change");
+  language = "xx";
+  ui.panel.retranslate();
+  withheld("language switch");
+  assert.ok(ui.$("slip39-check-addresses-withheld").textContent.startsWith("[xx] "));
+  language = "en";
+  ui.panel.retranslate();
+  // Another backup: not the shares just made.
+  checkTyped(ui, vector(4).mnemonics, VECTOR_PASSPHRASE);
+  assert.equal(expectationOf(ui), "not-made");
+  withheld("not the shares just made");
+  // The check passes: the addresses are shown.
+  checkTyped(ui, entry.mnemonics[0].slice(1, 4), entry.passphrase);
+  assert.equal(expectationOf(ui), "match");
+  restores(ui, entry.masterSecret, network);
+  assert.equal(addressState(), "shown");
+  assert.equal(ui.$("slip39-check-addresses-withheld").hidden, true);
+  assert.equal(ui.$("slip39-check-address-label").hidden, false);
+  assert.equal(ui.$("slip39-check-final").hidden, false);
+  // Without a check of the shares just made, any wallet's addresses show.
+  ui.panel.clear();
+  checkTyped(ui, vector(4).mnemonics, VECTOR_PASSPHRASE);
+  restores(ui, vector(4).secret, network);
+  assert.equal(addressState(), "shown");
 });

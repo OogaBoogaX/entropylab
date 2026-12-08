@@ -14,13 +14,14 @@
 // The master secret is used once, to derive the fingerprint and the
 // addresses for every network, and is zeroed before anything is shown: a
 // network change redraws stored public addresses. A refused set shows no
-// wallet; status text names shares by field number and never repeats a
+// wallet, and a failed check of the shares just made shows its fingerprint
+// but none of its addresses; status text names shares by field number and never repeats a
 // typed word. The passphrase field shows bullets only (PassphraseVault).
 // conceal() takes every typed share off the page until Show my shares;
 // clear() (the panel's Clear, Clear Fields, End Session and pagehide)
 // empties every field and the result.
 
-import { combineSlip39, parseSlip39Share, slip39DiceRollsNeeded, slip39ResplitFromDice, slip39ShareDigest, slip39SharesFromDice, testSlip39Randomness, wipeSlip39 } from "./slip39.js";
+import { combineSlip39, parseSlip39Share, slip39DiceRollsNeeded, slip39ResplitFromDice, slip39ResplitRollsNeeded, slip39ShareDigest, slip39SharesFromDice, testSlip39Randomness, wipeSlip39 } from "./slip39.js";
 import { HDKey } from "./hdkey.js";
 import { addressFor } from "./addresses.js";
 import { PassphraseVault, bindVaultField } from "./passphrase-vault.js";
@@ -139,6 +140,7 @@ const MADE_CONFIRM_CARD = `
 const MADE_CONFIRM_LINE = {
   make: "Checking hides the shares just made and clears the rolls and passphrases. If a card is missing or wrong, these shares can only be made again from the same rolls, settings and passphrase.",
   replace: "Checking hides the new shares and clears the rolls, passphrases and original shares. Keep the original cards until the new ones pass this check: the new shares can only be made again from the original set with the same rolls and settings.",
+  "replace-no-rolls": "Checking hides the new share and clears the passphrases and original shares. Keep the original cards until it passes. It matches any earlier single share of this backup, so the check confirms the words you wrote, not that the card is new.",
 };
 const PATTERN_TEXT = {
   zero: "{value} in {set} is all zero bytes.",
@@ -317,6 +319,7 @@ export function mountSlip39Check(host, {
   const fingerprintBlock = make("div", { id: "slip39-check-fingerprint" });
   const addressLabel = make("p", { class: "label", id: "slip39-check-address-label", text: T("First receive addresses (Native SegWit)") });
   const addressBlock = make("div", { id: "slip39-check-addresses" });
+  const addressesWithheld = make("p", { class: "muted", id: "slip39-check-addresses-withheld", hidden: true, text: T("Receive addresses are shown only once this check passes.") });
   const finalNote = make("p", { class: "edge-note is-info", id: "slip39-check-final", text: T("Compare the master fingerprint and the first address with your wallet. That is the final check: SLIP-39 accepts any passphrase and cannot tell you it is wrong, so only the right one gives your wallet.") });
   const findingList = make("ul", { id: "slip39-check-findings", hidden: true });
   const checkedNote = make("p", { id: "slip39-check-checked", hidden: true });
@@ -339,7 +342,7 @@ export function mountSlip39Check(host, {
   madeBlock.append(madeActions, madeList, madeNote, madeCheckRow);
   concealedActions.append(unconcealButton);
   concealedBlock.append(concealedNote, concealedActions);
-  restoredBlock.append(make("hr", { class: "result-divider" }), summary, fingerprintBlock, addressLabel, addressBlock, finalNote);
+  restoredBlock.append(make("hr", { class: "result-divider" }), summary, fingerprintBlock, addressLabel, addressBlock, addressesWithheld, finalNote);
   status.append(headline, findingList, checkedNote);
   resplitCount.append(resplitCue);
   resplitDiceLabel.append(make("span", { text: T("Dice rolls (faces 1 to 6)") }), resplitCount, resplitDice);
@@ -351,7 +354,7 @@ export function mountSlip39Check(host, {
   // ── State ────────────────────────────────────────────────────────────────
   let current = "backup";
   let restored = null; // { fingerprint, addresses: { network: [...] }, shape }
-  let made = null; // { shares: [words], threshold, count } while shares made from dice show
+  let made = null; // { shares: [words], threshold, count, rolls, from: "make" | "replace" | "replace-no-rolls" } while made shares show
   // While the shares just made are checked: the wallet they restore and a
   // digest of each of them, set by Check my written shares. Kept in memory
   // only; wiped when dropped, by a change to another mode, Clear, End session
@@ -498,6 +501,7 @@ export function mountSlip39Check(host, {
       relabel(summary, "text", () => "");
       fingerprintBlock.innerHTML = "";
       addressBlock.innerHTML = "";
+      addressBlock.removeAttribute("data-slip39-addresses");
       summary.removeAttribute("data-slip39-checked");
       summary.removeAttribute("data-slip39-combined");
       summary.removeAttribute("data-slip39-describes");
@@ -507,8 +511,20 @@ export function mountSlip39Check(host, {
     refresh(addressLabel);
     renderAddresses();
   };
+  // A failed check of the shares just made keeps the fingerprint, which
+  // shows what went wrong, but no receive address of that wallet: none of
+  // them, nor their copy and QR controls, until the check passes.
   const renderAddresses = () => {
     if (!restored) return;
+    const withheld = Boolean(restored.withheld);
+    addressLabel.hidden = withheld;
+    finalNote.hidden = withheld;
+    addressesWithheld.hidden = !withheld;
+    addressBlock.setAttribute("data-slip39-addresses", withheld ? "withheld" : "shown");
+    if (withheld) {
+      addressBlock.innerHTML = "";
+      return;
+    }
     const network = currentNetwork(), shown = restored.addresses[network] ?? restored.addresses.mainnet;
     addressBlock.innerHTML = addressTableHtml(shown.map((address, index) => ({ index, path: `m/84'/${coinType(network)}'/0'/0/${index}`, address })));
   };
@@ -649,6 +665,7 @@ export function mountSlip39Check(host, {
         // backup of the same wallet restores it too, but proves nothing about
         // the new copies.
         const want = expected.fingerprint, got = restored.fingerprint, same = got === want;
+        restored.withheld = notMade.length > 0 || !same;
         if (notMade.length) {
           const text = T("Not one of the shares just made.");
           for (const at of notMade) setNote(lists.backup.entries[read.numbers[at] - 1], "error", text);
@@ -689,9 +706,17 @@ export function mountSlip39Check(host, {
     relabel(cue, "text", state === "invalid" ? T("{have} of {need} rolls. Only the faces 1 to 6 can be typed here, with spaces or line breaks between them.", { have, need }) : T("{have} of {need} rolls", { have, need }));
   };
   // The re-split's roll count: enough fair-die rolls for the backup's
-  // secret, ceil(bits / log2(6)).
+  // secret, ceil(bits / log2(6)), or none for one share of a backup that is
+  // not extendable, which is fixed by the original set.
+  const resplitRollsNeeded = () => (restored ? slip39ResplitRollsNeeded(restored.shape, Number(resplitThresholdChoice.select.value), Number(resplitSharesChoice.select.value)) : slip39DiceRollsNeeded(16));
   function countResplit() {
-    showRolls(resplitCount, resplitCue, resplitDice.value, slip39DiceRollsNeeded(restored?.shape.length ?? 16));
+    const need = resplitRollsNeeded();
+    if (need > 0) return showRolls(resplitCount, resplitCue, resplitDice.value, need);
+    resplitCount.setAttribute("data-slip39-rolls", String((resplitDice.value.match(/[1-6]/g) ?? []).length));
+    resplitCount.setAttribute("data-slip39-rolls-needed", "0");
+    resplitCount.setAttribute("data-slip39-rolls-state", "not-needed");
+    resplitCue.className = "meta-cue";
+    relabel(resplitCue, "text", T("No rolls needed: this backup is not extendable, so a single share is determined by the original set."));
   }
   // A refusal also names its reason, as the result's data attributes do.
   function setResplitStatus(text, reason) {
@@ -722,13 +747,17 @@ export function mountSlip39Check(host, {
     } finally {
       wipeShares(read);
     }
-    made = { shares: outcome.shares, threshold, count, rolls: outcome.rolls, from: "replace" };
+    // One share of a backup that is not extendable: no rolls were read.
+    const rolled = outcome.rolls > 0;
+    made = { shares: outcome.shares, threshold, count, rolls: outcome.rolls, from: rolled ? "replace" : "replace-no-rolls" };
     madeShown = false;
     const { extendable, iterationExponent, length } = restored.shape;
     summary.setAttribute("data-slip39-describes", "made");
     relabel(summary, "text", summaryText({ identifier: outcome.identifier, extendable, iterationExponent, groupThreshold: 1, groupCount: 1, length, groups: [{ index: 0, threshold, members: [] }] }));
     setState("made");
-    setStatus("edge-note is-public", T("Made {count} new shares for the same wallet from {rolls} rolls. Any {threshold} of them restore it. Once they are written and checked, destroy every old share.", { count, rolls: made.rolls, threshold }));
+    setStatus("edge-note is-public", rolled
+      ? T("Made {count} new shares for the same wallet from {rolls} rolls. Any {threshold} of them restore it. Once they are written and checked, destroy every old share.", { count, rolls: made.rolls, threshold })
+      : T("Made one share for the same wallet. It is determined by the original set and matches any earlier single share of this backup word for word. Once it is written and checked, destroy every old share."));
     renderMade();
     renderRestored();
   }
@@ -927,6 +956,11 @@ export function mountSlip39Check(host, {
     if (concealed) return;
     countResplit();
   };
+  // One share of one may need no rolls: the count follows the choice.
+  for (const choice of [resplitThresholdChoice, resplitSharesChoice]) choice.select.onchange = () => {
+    if (concealed) return;
+    countResplit();
+  };
   for (const button of sizeButtons) button.onclick = () => {
     setSize(Number(button.getAttribute("data-value")));
     makeChanged();
@@ -1011,8 +1045,8 @@ export function mountSlip39Check(host, {
       confirmCancel.onclick = () => closeConfirm();
     }
     // The line is chosen for the shares it is opened over: made from dice,
-    // or replacing a set.
-    const from = made.from === "replace" ? "replace" : "make";
+    // replacing a set, or replacing it by one share with no rolls.
+    const from = Object.hasOwn(MADE_CONFIRM_LINE, made.from) ? made.from : "make";
     confirmCard.setAttribute("data-slip39-made-by", from);
     relabel(confirmLine, "text", T(MADE_CONFIRM_LINE[from]));
     confirmFor = made;
