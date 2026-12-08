@@ -929,6 +929,9 @@ const looksLikeEcdsaSignature = (bytes) => bytes.length >= 9 && bytes[0] === 0x3
 // Bitcoin's strict DER encoding rules, with the trailing sighash byte included
 // in the size checks (the same layout as IsValidSignatureEncoding in Core).
 const hasStrictDerEncoding = (signature) => {
+  // Bitcoin Core's IsValidSignatureEncoding bound: a DER signature plus its
+  // sighash byte is at least 9 bytes.
+  if (signature.length < 9) return false;
   if (!looksLikeEcdsaSignature(signature) || signature.length > 73) return false;
   const lengthR = signature[3];
   if (5 + lengthR >= signature.length) return false;
@@ -1000,10 +1003,12 @@ const checkSighash = (psbt, info, fail) => {
   const bad = (message) => fail("sighash-not-all", message, { input: info.index });
   const map = psbt.inputs[info.index];
   const sighashValue = readSingleton(map, 0x03, "PSBT_IN_SIGHASH_TYPE");
+  let declaredSighash = null;
   if (sighashValue !== null) {
     if (sighashValue.length !== 4) bad("PSBT_IN_SIGHASH_TYPE must be a four-byte sighash type.");
     else {
       const sighash = readUint32LE(sighashValue);
+      declaredSighash = sighash;
       // BIP375 requires ALL. BIP340's DEFAULT is the taproot ALL sighash;
       // it is not an ECDSA sighash and is not accepted for other inputs.
       if (sighash !== 1 && !(sighash === 0 && info.isTaproot)) bad("A silent-payment input has a sighash other than SIGHASH_ALL.");
@@ -1019,12 +1024,22 @@ const checkSighash = (psbt, info, fail) => {
     if (signature[signature.length - 1] !== 1) bad("An ECDSA signature does not use SIGHASH_ALL.");
   };
   const checkTaproot = (signature) => {
-    if (signature.length === 64) return; // SIGHASH_DEFAULT.
+    // BIP174: a present PSBT_IN_SIGHASH_TYPE must match the signature's own
+    // type: 0 for a 64-byte SIGHASH_DEFAULT signature, else its last byte.
+    if (signature.length === 64) {
+      if (declaredSighash !== null && declaredSighash !== 0) {
+        fail("sighash-type-mismatch", "A taproot signature's sighash type differs from PSBT_IN_SIGHASH_TYPE.", { input: info.index });
+      }
+      return; // SIGHASH_DEFAULT.
+    }
     if (signature.length !== 65) {
       bad("A taproot signature has an invalid length.");
       return;
     }
     if (signature[64] !== 1) bad("A taproot signature does not use SIGHASH_ALL or SIGHASH_DEFAULT.");
+    if (declaredSighash !== null && declaredSighash !== signature[64]) {
+      fail("sighash-type-mismatch", "A taproot signature's sighash type differs from PSBT_IN_SIGHASH_TYPE.", { input: info.index });
+    }
   };
   const checkMultisigItems = (items, m, n, allowLeading = false) => {
     // Legacy CLEANSTACK is policy, so leading items below the dummy are

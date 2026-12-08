@@ -67,7 +67,6 @@ import {
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HDKey } from "@scure/bip32";
 import { secp256k1 } from "../src/js/secp256k1.js";
 
 const spRound28Order = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
@@ -4485,4 +4484,92 @@ test("Round 40: taproot x-only keys must be valid points", () => {
 test("Round 40: valid input keys keep the fixture's overall verdict", () => {
   const report = checkSilentPaymentPsbt(serializeTestPsbt(makeTestSpPsbt().psbt));
   assert.equal(report.overall, "ok", JSON.stringify(report.problems));
+});
+
+// Round 41: BIP174 requires every signature to use the sighash type declared
+// by PSBT_IN_SIGHASH_TYPE; Bitcoin Core's nine-byte DER minimum is pinned.
+const round41TaprootPsbt = () => {
+  const vector = vectorEntries(bip375Vectors.valid).find((entry) => (
+    /one P2TR input signed with SIGHASH_DEFAULT/i.test(vectorDescription(entry, 0))
+  ));
+  assert.ok(vector, "the valid P2TR SIGHASH_DEFAULT vector must exist");
+  const psbt = readPsbtMaps(vectorPsbt(vector));
+  assert.equal(psbt.inputs.length, 1);
+  // Isolate the field under test from the vector's own signature records.
+  setTestPsbtField(psbt.inputs[0], 0x13, null);
+  setTestPsbtField(psbt.inputs[0], 0x14, null);
+  return psbt;
+};
+
+const round41DeclareSighash = (psbt, declared) => {
+  if (declared !== null) setTestPsbtField(psbt.inputs[0], 0x03, testLittleEndian(declared, 4));
+  return psbt;
+};
+
+test("Round 41: a taproot key-path signature must agree with PSBT_IN_SIGHASH_TYPE", () => {
+  // Declared SIGHASH_ALL (1) with a 64-byte SIGHASH_DEFAULT signature.
+  const declaredAll = round41DeclareSighash(round41TaprootPsbt(), 1n);
+  setTestPsbtField(declaredAll.inputs[0], 0x08, serializeTestWitness([testTaprootSignature()]));
+  const allReport = checkSilentPaymentPsbt(serializeTestPsbt(declaredAll));
+  assert.equal(allReport.overall, "fail", JSON.stringify(allReport.problems));
+  assert.ok(allReport.problems.some((problem) => (
+    problem.code === "sighash-type-mismatch" && problem.input === 0
+  )), JSON.stringify(allReport.problems));
+
+  // Declared SIGHASH_DEFAULT (0) with a 65-byte SIGHASH_ALL signature.
+  const declaredDefault = round41DeclareSighash(round41TaprootPsbt(), 0n);
+  setTestPsbtField(declaredDefault.inputs[0], 0x08, serializeTestWitness([testTaprootSignature(1)]));
+  const defaultReport = checkSilentPaymentPsbt(serializeTestPsbt(declaredDefault));
+  assert.equal(defaultReport.overall, "fail", JSON.stringify(defaultReport.problems));
+  assert.ok(defaultReport.problems.some((problem) => (
+    problem.code === "sighash-type-mismatch" && problem.input === 0
+  )), JSON.stringify(defaultReport.problems));
+});
+
+test("Round 41: a taproot key-signature record must agree with PSBT_IN_SIGHASH_TYPE", () => {
+  const psbt = round41DeclareSighash(round41TaprootPsbt(), 1n);
+  setTestPsbtField(psbt.inputs[0], 0x08, null);
+  setTestPsbtField(psbt.inputs[0], 0x13, testTaprootSignature());
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => (
+    problem.code === "sighash-type-mismatch" && problem.input === 0
+  )), JSON.stringify(report.problems));
+});
+
+test("Round 41: agreeing or absent sighash declarations keep today's results", () => {
+  const cases = [
+    ["no declaration with a 64-byte signature", null, testTaprootSignature()],
+    ["declared SIGHASH_DEFAULT with a 64-byte signature", 0n, testTaprootSignature()],
+    ["declared SIGHASH_ALL with a 65-byte SIGHASH_ALL signature", 1n, testTaprootSignature(1)],
+  ];
+  for (const [description, declared, signature] of cases) {
+    const psbt = round41DeclareSighash(round41TaprootPsbt(), declared);
+    setTestPsbtField(psbt.inputs[0], 0x08, serializeTestWitness([signature]));
+    const report = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+    assert.equal(report.overall, "ok", `${description}: ${JSON.stringify(report.problems)}`);
+    assert.ok(
+      !report.problems.some((problem) => problem.code === "sighash-type-mismatch"),
+      `${description}: ${JSON.stringify(report.problems)}`,
+    );
+  }
+});
+
+test("Round 41: an eight-byte DER-prefixed partial signature is not strict DER", () => {
+  const vector = vectorEntries(bip375Vectors.valid).find((entry) => (
+    /one P2PKH input single-signer/.test(vectorDescription(entry, 0))
+  ));
+  assert.ok(vector, "the single-input P2PKH valid vector must exist");
+  const psbt = readPsbtMaps(vectorPsbt(vector));
+  const partial = psbt.inputs[0].find((entry) => entry.type === 0x02);
+  assert.ok(partial, "the P2PKH input must carry its partial signature");
+  // 0x30-prefixed but only eight bytes: below Bitcoin Core's nine-byte
+  // minimum for a DER signature plus its sighash byte.
+  partial.value = hexToBytes("3005020200010201");
+  assert.equal(partial.value.length, 8);
+  const report = checkSilentPaymentPsbt(serializeTestPsbt(psbt));
+  assert.equal(report.overall, "fail", JSON.stringify(report.problems));
+  assert.ok(report.problems.some((problem) => (
+    problem.code === "sighash-not-all" && problem.input === 0
+  )), JSON.stringify(report.problems));
 });
