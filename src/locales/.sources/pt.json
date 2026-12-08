@@ -3403,5 +3403,6 @@
   "You're online: use test keys only. A real seed is exposed the same way on any network.": "0d062b6fed4ded9839860dc8f13b6e412f892418c7bcf1c0a3d8c8f190e1d20c",
   "Allow mainnet seeds and private keys while online (less safe)": "6d91be6a8073c1c945a546979cf721538a3c1456a7141aaf95803037b6766a7b",
   "Allow while online": "550e6333b6e9d358f48f2a5821f3958663724537f20355f464604015e5156243",
-  "While this computer is online, browser extensions, spellcheck and translation services, clipboard sync and screen-watching malware can read whatever you type or see here and send it elsewhere. Anyone who gets a seed or private key can take the funds, and that cannot be undone. This stays on until you turn it off, reload or end the session. Signing stays offline-only.": "69c3ac3c9ba79bb19222e0422b62a035931f2b24fafcf02b33c04ed6913ec02e"
+  "While this computer is online, browser extensions, spellcheck and translation services, clipboard sync and screen-watching malware can read whatever you type or see here and send it elsewhere. Anyone who gets a seed or private key can take the funds, and that cannot be undone. This stays on until you turn it off, reload or end the session. Signing stays offline-only.": "69c3ac3c9ba79bb19222e0422b62a035931f2b24fafcf02b33c04ed6913ec02e",
+  "Online: other software on this computer can read the secrets on this page.": "f3b3a696ca39c28d4c09d575b627edc69e55ae9debd2293310edabac093c2b92"
 }
