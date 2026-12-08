@@ -790,9 +790,11 @@ the roll digits, after at least 50 rolls for 128 bits or 100 for 256. Every
 value the split draws (the identifier, R and the random shares) is read in
 order from HKDF-SHA256 of that hash, with the info bound to the settings: the
 secret's length, the threshold, the count and SHA-256 of the passphrase. The
-same rolls and settings make the same set again; the same rolls with any
-other setting make the same wallet in an unrelated set, with its own
-identifier and random values. Without that binding, a 3-of-N set's first
+same rolls and settings make the same set again. At one secret size, the same
+rolls with another threshold, count or passphrase make the same wallet in an
+unrelated set, with its own identifier and random values; the same rolls at
+128 and 256 bits make two different wallets, since one secret is the hash's
+first 16 bytes and the other all 32. Without that binding, a 3-of-N set's first
 share would be drawn from the same bytes as a 2-of-N set's R, and one share
 of each would give away most of the encrypted secret. Shares below the
 threshold therefore keep the secret only as long as the rolls cannot be
@@ -808,12 +810,16 @@ or dragged out, as the dice pad refuses. Check my written shares opens the
 backup check with no share, no passphrase and no rolls, so the written copies
 are checked from paper alone; the rolls are cleared too, so a failed check
 cannot show the made shares again without typing the rolls again. So it asks
-first, in the app's own dialog: Cancel, which has the focus, Escape and a
-click outside keep everything, and hiding the panel, Clear and End session
-close the question unanswered. It keeps the made wallet's master fingerprint
-and a SHA-256 digest of each made share (every field it carries), in memory
-only, wiped on Clear, a mode change and End session; each made share read to
-take its digest is wiped even if taking the digest fails. The check passes only when every share typed back is one of the
+first, in the app's own dialog, whose line says what is cleared for the
+action that made the shares (after Replace, the original shares too, and
+that the original cards are kept until the new ones pass): Cancel, which has
+the focus, Escape and a click outside keep everything, and hiding the panel,
+Clear and End session close the question unanswered. It keeps the made
+wallet's master fingerprint and a SHA-256 digest of each made share (every
+field it carries), in memory only, wiped on Clear, a change to another mode,
+End session and the next check from paper; clicking the mode already
+selected keeps it, so the old cards are still marked. Each made share read
+to take its digest is wiped even if taking the digest fails. The check passes only when every share typed back is one of the
 shares just made and they restore that wallet: an older backup of the same
 wallet, such as the shares a replacement replaces, restores it too and is
 reported as not the shares just made, with those shares marked; the shares

@@ -786,12 +786,14 @@ test("a refused re-split says why and keeps the combined wallet on screen", () =
   assert.equal(ui.state(), "restored");
   assert.equal(ui.$("slip39-check-resplit-status").hidden, false);
   assert.notEqual(ui.$("slip39-check-resplit-status").textContent, "");
+  assert.equal(ui.$("slip39-check-resplit-status").getAttribute("data-slip39-reason"), "too-few-rolls");
   assert.equal(madeShares(ui).length, 0);
   assert.equal(ui.fingerprint(), fingerprint);
   // A good run afterwards clears the refusal.
   resplit(ui, entry);
   assert.equal(ui.state(), "made");
   assert.equal(ui.$("slip39-check-resplit-status").hidden, true);
+  assert.equal(ui.$("slip39-check-resplit-status").getAttribute("data-slip39-reason"), null);
 });
 
 test("after a re-split, the new shares typed back restore the same wallet with the same passphrase", () => {
@@ -955,7 +957,7 @@ test("Replace these shares works after a backup was combined from all its shares
   assert.equal(madeShares(ui).length, 3);
 });
 
-test("re-splitting a one-share backup as one share is refused: it would be the same share", () => {
+test("re-splitting a one-share backup as one share is refused: it would hold the same encrypted secret", () => {
   const base = fixture.sets.find((set) => set.name === "1-of-1, 128-bit");
   const ui = mount();
   ui.fill("backup", base.mnemonics[0]);
@@ -1148,8 +1150,10 @@ test("Check my written shares asks first; Cancel, Escape and a click outside kee
       assert.equal(overlay.hidden, false);
       assert.equal(confirmOf(ui, "dialog").getAttribute("role"), "dialog");
       assert.equal(confirmOf(ui, "dialog").getAttribute("aria-modal"), "true");
-      assert.equal(confirmOf(ui, "title").textContent, "Have you written every share?");
-      assert.match(confirmOf(ui, "message").textContent, /hides the shares just made and clears the rolls and passphrases/);
+      // Named and described by its own title and line.
+      assert.equal(confirmOf(ui, "dialog").getAttribute("aria-labelledby"), "slip39-check-made-confirm-title");
+      assert.equal(confirmOf(ui, "dialog").getAttribute("aria-describedby"), "slip39-check-made-confirm-message");
+      for (const name of ["title", "message", "proceed", "cancel"]) assert.notEqual(confirmOf(ui, name).textContent, "", `${dismiss}: ${name}`);
       // Cancel is the default, and the page behind the dialog is out of reach.
       assert.equal(ui.doc.activeElement, confirmOf(ui, "cancel"));
       assert.equal(ui.host.inert, true);
@@ -1263,7 +1267,7 @@ test("a share digest that throws still wipes the share it was taken from, and no
   assert.equal(ui.$("slip39-check-make-dice").value, entry.rolls);
 });
 
-test("Replace refuses one share made again as one share, and says why without claiming the same words", () => {
+test("Replace refuses one share made again as one share in either format, and says why", () => {
   const { rolls } = fixture.resplit[0];
   for (const extendable of [true, false]) {
     const one = splitSlip39(new Uint8Array(16).fill(0x5a), { groups: [[1, 1]], extendable, randomBytes: (n) => new Uint8Array(n).fill(3) });
@@ -1272,9 +1276,83 @@ test("Replace refuses one share made again as one share, and says why without cl
     ui.$("slip39-check-run").click();
     assert.equal(ui.state(), "restored");
     resplit(ui, { groups: [[1, 1]], rolls });
-    const status = ui.$("slip39-check-resplit-status").textContent;
+    const status = ui.$("slip39-check-resplit-status");
     assert.equal(madeShares(ui).length, 0, `extendable ${extendable}`);
-    assert.match(status, /would hold the same encrypted secret/, `extendable ${extendable}`);
-    assert.doesNotMatch(status, /same share/, `extendable ${extendable}`);
+    assert.equal(status.hidden, false, `extendable ${extendable}`);
+    assert.equal(status.getAttribute("data-slip39-reason"), "no-change", `extendable ${extendable}`);
   }
+});
+
+// ── Fourth review round: the mode already selected, the dialog's line ─────
+
+test("clicking the mode already selected keeps the check of the shares just made", () => {
+  const entry = resplitSet("re-split 2 of 3 groups (original format, passphrase)");
+  const ui = mount();
+  const base = combineOld(ui, entry);
+  resplit(ui, entry);
+  checkWritten(ui);
+  ui.choose("backup");
+  // The old cards are still not the shares just made.
+  checkTyped(ui, entry.old, base.passphrase);
+  assert.equal(expectationOf(ui), "not-made");
+  ui.choose("backup");
+  checkTyped(ui, entry.mnemonics, base.passphrase);
+  assert.equal(expectationOf(ui), "match");
+  // Another mode still ends the check.
+  ui.choose("randomness");
+  ui.choose("backup");
+  checkTyped(ui, entry.old, base.passphrase);
+  assert.equal(expectationOf(ui), null);
+});
+
+test("a second check from paper wipes what the first one kept", () => {
+  const taken = [];
+  const shareDigest = (share) => {
+    const digest = new Uint8Array(createHash("sha256").update(JSON.stringify({ ...share, value: [...share.value] })).digest());
+    taken.push(digest);
+    return digest;
+  };
+  const entry = diceSet("dice 2-of-3, 128-bit");
+  const ui = mount({ shareDigest });
+  makeShares(ui, entry);
+  checkWritten(ui);
+  const first = taken.splice(0);
+  assert.ok(first.length > 0 && first.every((digest) => digest.some((byte) => byte !== 0)));
+  // New shares made without leaving the backup check: Make's button runs
+  // on its own, so the second check stores over the first in one mode.
+  const dice = ui.$("slip39-check-make-dice");
+  dice.value = entry.rolls;
+  ui.$("slip39-check-make-run").click();
+  checkWritten(ui);
+  assert.ok(first.every((digest) => digest.every((byte) => byte === 0)), "the first check's digests were left in memory");
+  checkTyped(ui, entry.mnemonics[0].slice(0, 2));
+  assert.equal(expectationOf(ui), "match");
+});
+
+test("the dialog's line follows what made the shares on screen: Make or Replace", () => {
+  let language = "en";
+  const ui = mount({ translate: (text) => (language === "en" ? text : `[${language}] ${text}`) });
+  const lines = {};
+  // One panel: the dialog built for Make is opened again over Replace.
+  for (const by of ["make", "replace"]) {
+    language = "en";
+    ui.panel.retranslate();
+    if (by === "make") makeShares(ui, diceSet("dice 2-of-3, 128-bit"));
+    else {
+      const entry = resplitSet("re-split 2 of 3 groups (original format, passphrase)");
+      ui.choose("backup");
+      combineOld(ui, entry);
+      resplit(ui, entry);
+    }
+    askCheck(ui);
+    assert.equal(confirmOf(ui, "dialog").getAttribute("data-slip39-made-by"), by);
+    lines[by] = confirmOf(ui, "message").textContent;
+    assert.notEqual(lines[by], "", by);
+    // The chosen line is relabelled by a language switch while open.
+    language = "xx";
+    ui.panel.retranslate();
+    assert.ok(confirmOf(ui, "message").textContent.startsWith("[xx] "), by);
+    confirmOf(ui, "cancel").click();
+  }
+  assert.notEqual(lines.make, lines.replace);
 });

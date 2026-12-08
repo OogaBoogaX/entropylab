@@ -122,8 +122,10 @@ const MAKE_FAILURE = {
 // The step before Check my written shares, in the app's own dialog
 // (modal.js). Checking starts from paper: it hides the shares just made and
 // clears the rolls and passphrases, so a click before every card is written
-// would lose the only copy. A static skeleton: its text is set through the
-// panel's labels, so a language switch reaches it while it is open.
+// would lose the only copy. Its line says what is cleared for the action that
+// made the shares on screen (MADE_CONFIRM_LINE). A static skeleton: its text
+// is set through the panel's labels, so a language switch reaches it while
+// it is open.
 const MADE_CONFIRM_CARD = `
   <div class="modal-card is-warning slip39-made-confirm-card" id="slip39-check-made-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="slip39-check-made-confirm-title" aria-describedby="slip39-check-made-confirm-message">
     <svg class="modal-warning-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2.5 20h19L12 3z"/><path d="M12 10v4M12 17.5h.01"/></svg>
@@ -134,6 +136,10 @@ const MADE_CONFIRM_CARD = `
       <button class="btn secondary" id="slip39-check-made-confirm-cancel" type="button"></button>
     </div>
   </div>`;
+const MADE_CONFIRM_LINE = {
+  make: "Checking hides the shares just made and clears the rolls and passphrases. If a card is missing or wrong, these shares can only be made again from the same rolls, settings and passphrase.",
+  replace: "Checking hides the new shares and clears the rolls, passphrases and original shares. Keep the original cards until the new ones pass this check: the new shares can only be made again from the original set with the same rolls and settings.",
+};
 const PATTERN_TEXT = {
   zero: "{value} in {set} is all zero bytes.",
   "repeated-byte": "{value} in {set} is one byte repeated.",
@@ -346,10 +352,10 @@ export function mountSlip39Check(host, {
   let current = "backup";
   let restored = null; // { fingerprint, addresses: { network: [...] }, shape }
   let made = null; // { shares: [words], threshold, count } while shares made from dice show
-  // The made wallet's fingerprint while its written shares are checked:
-  // set by Check my written shares, dropped by any other mode change or Clear.
   // While the shares just made are checked: the wallet they restore and a
-  // digest of each of them. Kept in memory only, and wiped when dropped.
+  // digest of each of them, set by Check my written shares. Kept in memory
+  // only; wiped when dropped, by a change to another mode, Clear, End session
+  // or the next check from paper.
   let expected = null;
   const dropExpected = () => {
     for (const digest of expected?.digests ?? []) digest.fill(0);
@@ -362,9 +368,9 @@ export function mountSlip39Check(host, {
     return diff === 0;
   };
   let madeShown = false;
-  // The question before Check my written shares (askConfirm): its dialog
-  // and the made set it was opened over.
-  let confirmModal = null, confirmFor = null, confirmProceed = null, confirmCancel = null;
+  // The question before Check my written shares (askConfirm): its dialog,
+  // its parts and the made set it was opened over.
+  let confirmModal = null, confirmFor = null, confirmCard = null, confirmLine = null, confirmProceed = null, confirmCancel = null;
   let size = 16;
   let concealed = false;
   const held = {}; // the fields' text while concealed, per set
@@ -686,9 +692,12 @@ export function mountSlip39Check(host, {
   function countResplit() {
     showRolls(resplitCount, resplitCue, resplitDice.value, slip39DiceRollsNeeded(restored?.shape.length ?? 16));
   }
-  function setResplitStatus(text) {
+  // A refusal also names its reason, as the result's data attributes do.
+  function setResplitStatus(text, reason) {
     relabel(resplitStatus, "text", text ?? (() => ""));
     resplitStatus.hidden = !text;
+    if (reason) resplitStatus.setAttribute("data-slip39-reason", reason);
+    else resplitStatus.removeAttribute("data-slip39-reason");
   }
 
   function runResplit() {
@@ -701,18 +710,18 @@ export function mountSlip39Check(host, {
       if (read.failed || !read.shares.length) return setResplitStatus(T("The shares above could not be read again. Combine them again."));
       // A backup entered whole is re-split from the shares its check combined.
       const checked = checkAllShares(read.shares);
-      if (!checked.ok) return setResplitStatus(refusalText(checked, read.numbers));
+      if (!checked.ok) return setResplitStatus(refusalText(checked, read.numbers), checked.reason);
       outcome = slip39ResplitFromDice(checked.shares, resplitDice.value, { threshold, count });
       if (!outcome.ok) {
         const vars = { ...outcome, bits: restored.shape.length * 8 }, text = MAKE_FAILURE[outcome.reason] ?? SET_FAILURE[outcome.reason] ?? SET_FAILURE.digest;
-        return setResplitStatus(() => `${say(text, vars)} ${say("No shares were made.")}`);
+        return setResplitStatus(() => `${say(text, vars)} ${say("No shares were made.")}`, outcome.reason);
       }
     } catch {
       return setResplitStatus(T("The new shares could not be made."));
     } finally {
       wipeShares(read);
     }
-    made = { shares: outcome.shares, threshold, count, rolls: outcome.rolls };
+    made = { shares: outcome.shares, threshold, count, rolls: outcome.rolls, from: "replace" };
     madeShown = false;
     const { extendable, iterationExponent, length } = restored.shape;
     summary.setAttribute("data-slip39-describes", "made");
@@ -749,7 +758,7 @@ export function mountSlip39Check(host, {
       }
       const derived = derive(outcome.masterSecret);
       restored = { fingerprint: derived.fingerprint, addresses: derived.addresses, shape: { identifier: outcome.identifier, extendable: false, iterationExponent: 1, groupThreshold: 1, groupCount: 1, length: size, groups: [{ index: 0, threshold, members: [] }] } };
-      made = { shares: outcome.shares, threshold, count, rolls: outcome.rolls };
+      made = { shares: outcome.shares, threshold, count, rolls: outcome.rolls, from: "make" };
     } catch {
       restored = null;
       made = null;
@@ -836,7 +845,9 @@ export function mountSlip39Check(host, {
 
   const setMode = (next) => {
     if (destroyed || concealed) return;
-    dropExpected();
+    // Clicking the mode already selected keeps the check of the shares just
+    // made: dropping it there would let the old cards pass unmarked.
+    if (next !== current) dropExpected();
     current = next;
     resetResult();
     clearNotes();
@@ -972,6 +983,7 @@ export function mountSlip39Check(host, {
     resplitDice.value = "";
     countRolls();
     countResplit();
+    dropExpected();
     expected = { fingerprint, digests };
     layout();
     // The next step is typing the first card.
@@ -988,7 +1000,8 @@ export function mountSlip39Check(host, {
       });
       const part = (name) => confirmModal.overlay.querySelector(`#slip39-check-made-confirm-${name}`);
       relabel(part("title"), "text", T("Have you written every share?"));
-      relabel(part("message"), "text", T("Checking hides the shares just made and clears the rolls and passphrases. If a card is missing or wrong, these shares can only be made again from the same rolls."));
+      confirmCard = part("dialog");
+      confirmLine = part("message");
       confirmProceed = part("proceed");
       confirmCancel = part("cancel");
       relabel(confirmProceed, "text", T("Check my written shares"));
@@ -996,6 +1009,11 @@ export function mountSlip39Check(host, {
       confirmProceed.onclick = checkFromPaper;
       confirmCancel.onclick = () => closeConfirm();
     }
+    // The line is chosen for the shares it is opened over: made from dice,
+    // or replacing a set.
+    const from = made.from === "replace" ? "replace" : "make";
+    confirmCard.setAttribute("data-slip39-made-by", from);
+    relabel(confirmLine, "text", T(MADE_CONFIRM_LINE[from]));
     confirmFor = made;
     confirmModal.show(confirmCancel, madeCheck);
   };

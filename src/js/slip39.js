@@ -586,9 +586,12 @@ function boundInfo(label, length, threshold, count, digest) {
 // HKDF-SHA256 of that hash (empty salt), with the info bound to the
 // settings: "EntropyLab SLIP-39 shares", the secret's length, the threshold,
 // the count, and SHA-256 of the passphrase. The same rolls and settings make
-// the same set again; the same rolls with any other setting make the same
-// wallet in an unrelated set, with its own identifier and random values, so
-// no two sets made from one set of rolls share a random value. One group,
+// the same set again. At one secret size, the same rolls with another
+// threshold, count or passphrase make the same wallet in an unrelated set,
+// with its own identifier and random values, so no two sets made from one
+// set of rolls share a random value. The size is not such a setting: a
+// 128-bit secret is the hash's first 16 bytes and a 256-bit one all 32, so
+// the same rolls at the two sizes make two different wallets. One group,
 // threshold-of-count, iteration exponent 1, the original (not extendable)
 // format that every SLIP-39 wallet restores. Shares below the threshold
 // keep the secret as long as the rolls cannot be guessed. Refusals:

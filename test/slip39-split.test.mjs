@@ -256,6 +256,17 @@ test("Make: the same rolls with another threshold, count or passphrase give an u
   for (const other of [make(3, 5), make(2, 5)]) assert.equal(hex(combineSlip39(parse(other.shares.slice(0, other.threshold))).masterSecret), hex(base.masterSecret));
 });
 
+test("Make: the same rolls at 128 and 256 bits make two different wallets", () => {
+  const { rolls } = fixture.dice.find((d) => d.name === "dice 3-of-5, 256-bit, passphrase");
+  const small = slip39SharesFromDice(rolls, { bytes: 16, threshold: 2, count: 3 });
+  const large = slip39SharesFromDice(rolls, { bytes: 32, threshold: 2, count: 3 });
+  // The size picks how much of the one hash is the secret: its first 16 bytes or all 32.
+  assert.notEqual(hex(small.masterSecret), hex(large.masterSecret));
+  assert.equal(hex(small.masterSecret), hex(large.masterSecret.subarray(0, 16)));
+  small.masterSecret.fill(0);
+  large.masterSecret.fill(0);
+});
+
 test("Replace: the same rolls with another threshold or count, or on the new set, give an unrelated set", () => {
   for (const name of ["2-of-3, 128-bit, passphrase", "5-of-8, 128-bit, not extendable"]) {
     const base = fixture.sets.find((set) => set.name === name);
