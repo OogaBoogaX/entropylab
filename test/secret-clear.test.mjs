@@ -63,6 +63,7 @@ function createContext(sandbox) {
     // consumer bound to it (PSBT, BIP-85, Silent Payments, vanity).
     hodlPsbtSource: "", hodlBip85Source: "", hodlSpSource: "", hodlSpVerifyMatches: null,
     hodlSpSendLast: null, hodlSpNote: "", hodlVanitySource: "", hodlVanityApplying: false,
+    hodlVanityParkedLab: null,
     TextEncoder, TextDecoder, CustomEvent, ...sandbox,
   });
   for (const name of passphraseHelpers) vm.runInContext(functionSource(name), context);
@@ -1788,7 +1789,7 @@ test("a wallet another tab still shows keeps its row keys when one tab drops it"
   assert.deepEqual(keys, vectorRowKeys, "dropping a shared wallet from one tab zeroed the keys the other tab shows");
 });
 
-test("saving a vanity passphrase match to its key zeroes the wallet the key had", async () => {
+test("saving a vanity passphrase match restores a parked draft and zeroes the wallet the key had", async () => {
   // A passphrase match is a new wallet (new fingerprint): the Keys tab files
   // it as a new tab, then the match folds it back into the key it came from,
   // which drops that key's previous wallet. Update key now verifies the match
@@ -1797,6 +1798,10 @@ test("saving a vanity passphrase match to its key zeroes the wallet the key had"
   // those words and the match's passphrase at the ground path — passes.
   const { context, derive, setIdentity, driveUntil, held } = await stationHarness();
   const previous = await derive("before-vanity"), source = context.hodlKeys[context.hodlActiveKey], previousResult = source.result;
+  const parkedLab = context.hodlKeys.find((state) => state.isLab);
+  assert.ok(parkedLab, "setup: no lab to park");
+  parkedLab.fields.seed = "parked seed draft";
+  parkedLab.fields.hex = "parked hex draft";
   const honestAddress = p2wpkh(ScureHDKey.fromMasterSeed(mnemonicToSeedSync(seedVector.words, "vanity passphrase")).derive("m/84/0/0/0/0").publicKey, NETWORK).address;
   source.result.entropy = hex.decode(seedVector.entropy);
   const run = { sourceKind: "key", sourceId: source.id, sourceLabel: "key", sourceFingerprint: source.result.masterFingerprint, method: "passphrase", script: "p2wpkh", path: [84, 0, 0, 0, 0], pathText: "m/84'/0'/0'/0/0" };
@@ -1840,6 +1845,130 @@ test("saving a vanity passphrase match to its key zeroes the wallet the key had"
   // Spread into this realm's array: the result's arrays come from the harness context.
   const shown = [...saved.result.accounts[0].addressBranches.flatMap((branch) => branch.rows.map((row) => row.privateKey))];
   assert.deepEqual(shown, vectorRowKeys, "saving zeroed the wallet the key now shows");
+  assert.equal(context.hodlKeys.includes(parkedLab), true, "without a wipe, Update Key did not restore the parked lab");
+  assert.equal(parkedLab.fields.seed, "parked seed draft", "without a wipe, Update Key lost the parked lab's seed draft");
+  assert.equal(parkedLab.fields.hex, "parked hex draft", "without a wipe, Update Key lost the parked lab's hex draft");
+});
+
+test("a shared wipe during Vanity Update Key scrubs the parked lab and skips its restore", async () => {
+  // Execute the real apply and shared wipe rather than pinning source shapes:
+  // the detached lab is exactly what the page-wide field sweep cannot reach.
+  const { context, events, pauses, derive, driveUntil } = await stationHarness();
+  await derive("before-vanity-wipe");
+  const source = context.hodlKeys[context.hodlActiveKey];
+  const honestAddress = p2wpkh(ScureHDKey.fromMasterSeed(mnemonicToSeedSync(seedVector.words, "vanity passphrase")).derive("m/84/0/0/0/0").publicKey, NETWORK).address;
+  source.result.entropy = hex.decode(seedVector.entropy);
+  const run = { sourceKind: "key", sourceId: source.id, sourceLabel: "key", sourceFingerprint: source.result.masterFingerprint, method: "passphrase", script: "p2wpkh", path: [84, 0, 0, 0, 0], pathText: "m/84'/0'/0'/0/0" };
+  const inert = new Proxy(function () {}, { get: (_, key) => key === Symbol.toPrimitive ? () => "" : key === "then" ? undefined : inert, apply: () => inert, construct: () => inert });
+  Object.assign(globalThis, { __ENTROPYLAB_TEST_HOOKS__: false, document: inert, window: inert });
+  let applyParts;
+  try {
+    applyParts = await loadAppFunctions(["hodlScriptTypes", "hodlVanityMatchAddress"]);
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+  }
+  const parkedLab = context.hodlKeys.find((state) => state.isLab);
+  assert.ok(parkedLab, "setup: no lab to park");
+  const secretNames = ["seed", "seedNumbers", "seed-numbers", "dice", "colemanDice", "bitboxDice", "dplusDice", "cards", "directCards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "key", "pass"];
+  for (const name of secretNames) parkedLab.fields[name] = `parked ${name}`;
+  const passBytes = new Uint8Array([1, 2, 3]), wifBytes = new Uint8Array([4, 5, 6]);
+  parkedLab.fields.pass = passBytes;
+  const privateKeys = { wif: wifBytes, "hex-key": "parked hex", minikey: "parked mini", brain: "parked brain" };
+  parkedLab.fields.privateKeys = privateKeys;
+  let vaultClears = 0;
+  const vaultReads = [], vault = { clear() { vaultClears += 1; } };
+  Object.assign(context, {
+    hodlScriptTypes: applyParts.hodlScriptTypes,
+    hodlVanityMatchAddress: applyParts.hodlVanityMatchAddress,
+    hodlVanityMatches: [{ passphrase: "vanity passphrase", index: null, address: honestAddress, savedTo: "" }], hodlVanityRun: run, hodlVanityApplying: false,
+    hodlVanityPlan: () => ({ node: null, pathPrefix: [], path: run.path }), hodlWorkspace: "vanity", hodlSpSource: "", hodlBip85Source: "", hodlPsbtSource: "",
+    hodlRenderVanityOut() {}, hodlVanitySyncControls() {}, hodlVanityKeyLabel: () => "key", hodlVanitySetStatus() {}, hodlVanitySyncSource() {},
+    hodlPickSpSessionKey() {}, hodlPickBip85SessionKey() {},
+    hodlNote: (key, vars) => (vars == null ? { key } : { key, vars }),
+    hodlErrorSpecFrom: (error) => ({ raw: error?.message ?? String(error) }),
+    hodlSetVanityError: (note) => { page["vanity-error"].textContent = !note ? "" : note.key ?? note.raw ?? ""; },
+    hodlSecureKeyOf: (state) => state === parkedLab ? "parked-lab" : null,
+    hodlSecureSession: "secure session",
+    sessionGet: (...args) => { vaultReads.push(args); return { vault }; },
+    hodlSecretWipeCount: 0,
+  });
+  const page = { "calc-card": { hidden: false }, "vanity-error": { textContent: "" } }, byId = context.document.getElementById;
+  context.document.getElementById = (id) => page[id] ?? byId(id);
+  for (const name of ["hodlVanityApplyMatch", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved", "hodlFillLabFromKey"]) vm.runInContext(functionSource(name), context);
+  // On the unfixed source there is no helper to load; the test must still
+  // reach the behavioural assertions rather than fail on a missing slice.
+  if (app.includes("function hodlScrubParkedVanityLab(")) vm.runInContext(functionSource("hodlScrubParkedVanityLab"), context);
+  let settled = false;
+  const applied = context.hodlVanityApplyMatch(0).finally(() => { settled = true; });
+  await driveUntil(() => pauses.length > 0);
+  assert.equal(context.hodlKeys.includes(parkedLab), false, "setup: Update Key did not detach the previous lab");
+  events.pagehide({});
+  assert.equal(context.hodlSecretWipeCount, 1, "the shared wipe did not invalidate the apply");
+  // The page can now be frozen in bfcache without resuming this await, so
+  // the shared wipe itself must already have scrubbed every parked secret.
+  for (const name of secretNames) assert.equal(parkedLab.fields[name], "", `the shared wipe left the parked lab's ${name}`);
+  for (const kind of ["wif", "hex-key", "minikey", "brain"]) assert.equal(privateKeys[kind], "", `the shared wipe left privateKeys.${kind}`);
+  assert.equal(Object.keys(parkedLab.fields.privateKeys).length, 0, "the shared wipe kept the parked lab's privateKeys object");
+  assert.ok(passBytes.every((byte) => byte === 0), "the shared wipe did not zero the parked lab's passphrase bytes before the await resumed");
+  assert.ok(wifBytes.every((byte) => byte === 0), "the shared wipe did not zero the parked lab's private-key bytes before the await resumed");
+  assert.equal(vaultClears, 1, "the shared wipe did not clear the parked lab's Secure Entry vault");
+  assert.deepEqual(vaultReads, [["secure session", "parked-lab", "key"]]);
+  await driveUntil(() => settled);
+  await applied;
+  assert.equal(context.hodlKeys.includes(parkedLab), false, "the wiped apply restored the parked lab");
+  for (const name of secretNames) assert.equal(parkedLab.fields[name], "", `the parked lab kept ${name}`);
+  for (const kind of ["wif", "hex-key", "minikey", "brain"]) assert.equal(privateKeys[kind], "", `the parked lab kept privateKeys.${kind}`);
+  assert.equal(Object.keys(parkedLab.fields.privateKeys).length, 0, "the parked lab kept its privateKeys object");
+  assert.ok(passBytes.every((byte) => byte === 0), "the parked lab's passphrase bytes were not zeroed");
+  assert.ok(wifBytes.every((byte) => byte === 0), "the parked lab's private-key bytes were not zeroed");
+  // Both required paths run the same idempotent scrub: the shared wipe and
+  // the apply's existing finally.
+  assert.equal(vaultClears, 2, "the shared wipe and the apply's finally did not both scrub the parked lab's Secure Entry vault");
+  assert.deepEqual(vaultReads, [
+    ["secure session", "parked-lab", "key"],
+    ["secure session", "parked-lab", "key"],
+  ]);
+  assert.equal(context.hodlVanityParkedLab, null, "the apply kept the parked lab registered after its finally");
+});
+
+test("the shared wipe clears a parked vanity lab's last-word and dice-position state", () => {
+  const { context, events } = raceHarness();
+  const positions = [3, 1, 4];
+  const lab = {
+    fields: { seed: "parked seed" },
+    lastWord: "parked last word",
+    dplusLastWord: "parked D+ last word",
+    diceCoinPositions: positions,
+  };
+  context.hodlVanityParkedLab = lab;
+  vm.runInContext(functionSource("hodlScrubParkedVanityLab"), context);
+
+  events.pagehide({});
+
+  assert.equal(lab.fields.seed, "", "the fixture did not run the parked-lab scrub");
+  assert.equal(lab.lastWord, "", "the shared wipe left the parked lab's last word");
+  assert.equal(lab.dplusLastWord, "", "the shared wipe left the parked lab's D+ last word");
+  assert.equal(lab.diceCoinPositions, positions, "the scrub replaced the positions array instead of clearing it");
+  assert.equal(positions.length, 0, "the shared wipe left the parked lab's dice/coin positions");
+});
+
+test("the shared wipe zeroes a parked vanity lab's derived result", () => {
+  // The parked lab is detached from hodlKeys, so the lifecycle's result
+  // sweep over the station's keys never sees the wallet it still holds;
+  // the scrub itself must wipe it the way clearSecretFields wipes every
+  // other result.
+  const { context, events } = raceHarness();
+  const { rows, result } = walletWithRows();
+  const lab = { fields: { seed: "parked seed" }, result };
+  context.hodlVanityParkedLab = lab;
+  vm.runInContext(functionSource("hodlScrubParkedVanityLab"), context);
+
+  events.pagehide({});
+
+  assert.equal(lab.fields.seed, "", "the fixture did not run the parked-lab scrub");
+  assert.ok(zeroed(rows), "the shared wipe left the parked lab's derived row key bytes in memory");
+  assert.equal(lab.result, null, "the shared wipe left the parked lab's derived result registered");
 });
 
 test("pagehide also zeroes a dropped wallet no drop site has zeroed yet", async () => {
