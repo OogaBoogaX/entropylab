@@ -25819,6 +25819,7 @@ function hodlInitOnlineLock() {
   let noteSignature = null;
   let wipeNotice = false;
   let lastActive = false;
+  let lastOnline = null;
   let lastScopeNetworks = null;
   let firstEvaluation = true;
   let applying = false;
@@ -25941,7 +25942,7 @@ function hodlInitOnlineLock() {
     }
     // Only the rejected field was emptied. A full conceal would also reset
     // unrelated tools' transcripts and result panels.
-    wipeNotice = true;
+    if (wipeNotice !== "online" && wipeNotice !== "page") wipeNotice = "key";
   };
   const applyFields = () => {
     const lockedWithText = [];
@@ -25954,7 +25955,7 @@ function hodlInitOnlineLock() {
       setLocked(field, result === "lock");
     }
     if (!lockedWithText.length) return;
-    wipeNotice = true;
+    if (wipeNotice !== "online") wipeNotice = "page";
     try {
       try { hodlConcealPrivateValues(); } catch {}
       if (typeof hodlClearSecretFields === "function") hodlClearSecretFields();
@@ -26342,14 +26343,22 @@ function hodlInitOnlineLock() {
     if (signature !== noteSignature) {
       noteSignature = signature;
       note.replaceChildren();
-      const line = (text, className, onlineLock) => {
+      const line = (text, className, onlineLock, reason) => {
         const paragraph = document.createElement("p");
         paragraph.className = className;
         if (onlineLock) paragraph.dataset.onlineLock = onlineLock;
+        if (reason) paragraph.dataset.onlineLockReason = reason;
         paragraph.textContent = text;
         note.append(paragraph);
       };
-      if (wipeNotice) line(hodlTText("You went online. Mainnet seeds and private keys on this page were cleared."), "edge-note is-private", "cleared");
+      if (wipeNotice) {
+        const text = wipeNotice === "key"
+          ? hodlTText("That was a mainnet key, so it was removed because this computer is online.")
+          : wipeNotice === "page"
+            ? hodlTText("Mainnet seeds and private keys on this page were cleared because this computer is online.")
+            : hodlTText("You went online. Mainnet seeds and private keys on this page were cleared.");
+        line(text, "edge-note is-private", "cleared", wipeNotice);
+      }
       if (kind === "locked") {
         line(hodlTText("Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe."), "edge-note is-private");
       } else if (optedIn) {
@@ -26397,6 +26406,10 @@ function hodlInitOnlineLock() {
         const bootWipe = firstEvaluation && entering && fields().some((field) => hasValue(field) && decision(field) === "lock");
         if (bootWipe || (!firstEvaluation && (entering || scopeEntering))) {
           const hadAnything = hasAnything();
+          // "online" tells the user the computer reconnected. An opt-in
+          // lifted or a scope newly mainnet while it was already online is
+          // a page wipe, not a reconnect.
+          const wentOnline = isOn && lastOnline === false;
           if (typeof hodlClearSecretFields === "function") {
             // This is the page-leave wipe itself, not a synthetic pagehide: the
             // security log and clipboard listeners must not be stopped here.
@@ -26405,7 +26418,7 @@ function hodlInitOnlineLock() {
               hodlClearSecretFields();
               try { hodlBindRecoveryEq(); } catch {}
               try { hodlSyncKeyResultView(); } catch {}
-              wipeNotice = bootWipe || hadAnything;
+              wipeNotice = (bootWipe || hadAnything) ? (bootWipe || wentOnline ? "online" : "page") : false;
             } catch {
               // The lock below still fails closed if an unexpected wipe throws.
             }
@@ -26417,6 +26430,7 @@ function hodlInitOnlineLock() {
       applyFields();
       if (wipe) {
         lastActive = isOn && !state.getOptIn() && mainnetRelevance();
+        lastOnline = isOn;
         lastScopeNetworks = scopeNetworks();
       }
       placeNote();

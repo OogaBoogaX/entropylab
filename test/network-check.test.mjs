@@ -935,6 +935,11 @@ function onlineLockPageHarness({ network = "mainnet", onLine = false, fields = [
       context.hodlNetworkChoice = value;
       documentListeners.get("change")({ target: { id: "network" } });
     },
+    input: (field) => documentListeners.get("input")({
+      target: field,
+      preventDefault() {},
+      stopImmediatePropagation() {},
+    }),
     openOptIn: () => documentListeners.get("change")({ target: { id: "online-lock-opt-in", checked: true } }),
   };
 }
@@ -944,6 +949,56 @@ const onlineLockField = (id, value = "") => ({
   getAttribute(name) { return this.attributes[name] ?? null; },
   setAttribute(name, value) { this.attributes[name] = value; },
   removeAttribute(name) { delete this.attributes[name]; },
+});
+
+test("the cleared notice names a mainnet key rejected on an online test network", () => {
+  const field = onlineLockField("seed");
+  const harness = onlineLockPageHarness({
+    network: "testnet", onLine: true, keyNetwork: "testnet", fields: [field],
+  });
+  field.value = ONLINE_LOCK_MAINNET_COMPRESSED;
+  harness.input(field);
+  harness.reevaluate();
+  assert.equal(field.value, "", "the rejected mainnet key was not removed");
+  const cleared = harness.note()?.children.find((child) => child.dataset?.onlineLock === "cleared");
+  assert.ok(cleared, "the cleared notice line is missing");
+  assert.equal(cleared.dataset.onlineLockReason, "key");
+});
+
+test("the cleared notice names the page wipe when the opt-in is turned off with a locked field holding text", () => {
+  const field = onlineLockField("seed");
+  const lockState = createOnlineLockState();
+  const harness = onlineLockPageHarness({
+    network: "mainnet", onLine: true, keyNetwork: "mainnet", fields: [field],
+    globals: { hodlOnlineLockCreateState: () => lockState },
+  });
+  // Use the opt-in subscription, whose reevaluation lets applyFields own the
+  // wipe. A later load reevaluation would instead see the entering transition.
+  lockState.setOptIn(true);
+  field.value = "restored mainnet seed text";
+  lockState.setOptIn(false);
+  assert.equal(field.value, "", "the locked field kept its restored text");
+  const cleared = harness.note()?.children.find((child) => child.dataset?.onlineLock === "cleared");
+  assert.ok(cleared, "the cleared notice line is missing");
+  assert.equal(cleared.dataset.onlineLockReason, "page");
+});
+
+test("a mainnet key rejection after a reconnect wipe keeps the online notice reason", () => {
+  const field = onlineLockField("seed");
+  const harness = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields: [field],
+  });
+  harness.context.hodlPsbtHd = { wipePrivateData() {} };
+  harness.context.hodlPsbtKeyNetwork = "mainnet";
+  harness.goOnline();
+  assert.equal(harness.wipes.length, 1, "the reconnect fixture did not wipe");
+  field.value = ONLINE_LOCK_MAINNET_COMPRESSED;
+  harness.input(field);
+  harness.reevaluate();
+  assert.equal(field.value, "", "the mainnet key was not rejected after the reconnect");
+  const cleared = harness.note()?.children.find((child) => child.dataset?.onlineLock === "cleared");
+  assert.ok(cleared, "the cleared notice line is missing");
+  assert.equal(cleared.dataset.onlineLockReason, "online");
 });
 
 test("a retained session key wipes when its scope turns mainnet, even with an empty mainnet scope elsewhere", () => {
@@ -973,6 +1028,25 @@ test("a retained session key is not wiped while its scope stays on a test networ
   harness.reevaluateWipe();
   harness.switchHeaderNetwork("signet");
   assert.equal(harness.wipes.length, 0, "a testnet-to-testnet header switch wiped the retained session key");
+});
+
+test("the cleared notice names the page wipe when a scope turns mainnet while already online", () => {
+  // The computer is online the whole time: a test-network private field
+  // holds text, and the header switch turns a tool's scope mainnet. The
+  // wipe must fire, but only a reconnect may claim the "online" reason.
+  const field = onlineLockField("seed", "unsaved testnet draft");
+  const harness = onlineLockPageHarness({
+    network: "testnet", onLine: true, keyNetwork: "testnet", fields: [field],
+  });
+  assert.equal(harness.wipes.length, 0, "the test-network draft wiped at boot");
+  harness.reevaluateWipe();
+  assert.equal(harness.wipes.length, 0, "the draft was wiped while its scope stayed testnet");
+  harness.switchHeaderNetwork("mainnet");
+  assert.equal(harness.wipes.length, 1, "the retained draft was not wiped when its scope turned mainnet");
+  const cleared = harness.note()?.children.find((child) => child.dataset?.onlineLock === "cleared");
+  assert.ok(cleared, "the cleared notice line is missing");
+  assert.equal(cleared.hidden, false, "the cleared notice line is hidden");
+  assert.equal(cleared.dataset.onlineLockReason, "page", "a scope turning mainnet while online claimed a reconnect");
 });
 
 test("a locked vault field keeps no browser-restored text over an empty vault", () => {
@@ -1087,6 +1161,7 @@ test("a wipe of an HD-only Inspector session still shows the cleared notice", ()
   const cleared = note.children.find((child) => child.dataset?.onlineLock === "cleared");
   assert.ok(cleared, "the cleared notice line is missing");
   assert.equal(cleared.hidden, false, "the cleared notice line is hidden");
+  assert.equal(cleared.dataset.onlineLockReason, "online", "the reconnect notice names its reason");
   assert.ok(cleared.textContent.startsWith("[fr]"), "the cleared notice line did not render in the active locale");
 });
 
