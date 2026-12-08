@@ -591,7 +591,9 @@ function boundInfo(label, length, threshold, count, digest) {
 // with its own identifier and random values, so no two sets made from one
 // set of rolls share a random value. The size is not such a setting: a
 // 128-bit secret is the hash's first 16 bytes and a 256-bit one all 32, so
-// the same rolls at the two sizes make two different wallets. One group,
+// the same rolls at the two sizes make two different wallets, but not
+// independent ones: a leaked 128-bit secret is half of the 256-bit one.
+// Rolls used for one size must not be used again for the other. One group,
 // threshold-of-count, iteration exponent 1, the original (not extendable)
 // format that every SLIP-39 wallet restores. Shares below the threshold
 // keep the secret as long as the rolls cannot be guessed. Refusals:
@@ -653,11 +655,13 @@ function setDigest({ identifier, extendable, iterationExponent, ems, values }) {
 // "EntropyLab SLIP-39 re-split", the secret's length, the threshold, the
 // count, and the old set's digest (setDigest). So the same rolls give an
 // unrelated set for other settings, and replacing the new set again with
-// them gives another. At least as many rolls as the secret has bits are
-// needed (slip39DiceRollsNeeded). An extendable backup gets a new
-// identifier, drawn first, so an old share cannot be mixed in; the original
-// format keeps its identifier, which salts the encryption. The new shares
-// are read back before return and must carry the same encrypted secret.
+// them gives another. At least ceil(bits / log2(6)) rolls are needed, 50
+// for 128 bits to 100 for 256 (slip39DiceRollsNeeded). An extendable backup
+// gets a new identifier, drawn first, so an old share cannot be mixed in;
+// the original format keeps its identifier, which salts the encryption, so
+// with the same threshold and count an old share and a new one are told
+// apart only by the 4-byte digest. The new shares are read back before
+// return and must carry the same encrypted secret.
 // Refusals: recoverSlip39's, checkGroups', readDice's, "no-change" (a set
 // with no random value made again as one share: that share is the whole
 // encrypted secret, so the new one would hold the same encrypted secret, word

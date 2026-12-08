@@ -688,7 +688,8 @@ export function mountSlip39Check(host, {
     cue.className = { ok: "meta-cue", invalid: "meta-cue is-error" }[state] ?? "";
     relabel(cue, "text", state === "invalid" ? T("{have} of {need} rolls. Only the faces 1 to 6 can be typed here, with spaces or line breaks between them.", { have, need }) : T("{have} of {need} rolls", { have, need }));
   };
-  // The re-split's roll count: as many rolls as the backup's secret has bits.
+  // The re-split's roll count: enough fair-die rolls for the backup's
+  // secret, ceil(bits / log2(6)).
   function countResplit() {
     showRolls(resplitCount, resplitCue, resplitDice.value, slip39DiceRollsNeeded(restored?.shape.length ?? 16));
   }

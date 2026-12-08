@@ -194,11 +194,47 @@ test("the new shares restore the original wallet with its passphrase, and anothe
 });
 
 test("an old share never combines with the new ones", () => {
+  // Every fixture re-split changes the identifier or the shape, so these
+  // mixes are refused by the group checks before any digest is computed; the
+  // next test covers the case only the digest refuses.
   for (const entry of fixture.resplit) {
     const [threshold] = entry.groups[0];
     const mixed = parse([entry.old[0], ...entry.mnemonics.slice(0, threshold - 1)]);
     assert.equal(recoverSlip39(mixed).ok, false, entry.name);
   }
+});
+
+test("Replace a 2-of-3 by a 2-of-3 in the original format: an old card and a new one are refused by the digest alone", () => {
+  // The case a half-destroyed set leaves: the original format keeps the
+  // identifier, and the same threshold and count keep the shape, so one old
+  // card and one new card pass every group check. Only the 4-byte digest
+  // tells the two sets apart.
+  const make = fixture.dice.find((d) => d.name === "dice 2-of-3, 128-bit").rolls;
+  const replace = fixture.dice.find((d) => d.name === "dice 5-of-7, 128-bit, extra rolls").rolls;
+  const original = slip39SharesFromDice(make, { bytes: 16, threshold: 2, count: 3 });
+  assert.equal(original.ok, true, original.reason);
+  const old = parse(original.shares);
+  const replaced = slip39ResplitFromDice(old.slice(0, 2), replace, { threshold: 2, count: 3 });
+  assert.equal(replaced.ok, true, replaced.reason);
+  assert.equal(replaced.keptIdentifier, true);
+  const fresh = parse(replaced.shares);
+  for (const key of ["identifier", "extendable", "iterationExponent", "groupIndex", "groupThreshold", "groupCount", "memberThreshold"]) {
+    assert.deepEqual(fresh.map((share) => share[key]), old.map((share) => share[key]), key);
+  }
+  // Each set on its own restores the wallet the rolls made.
+  assert.equal(hex(combineSlip39(fresh.slice(1)).masterSecret), hex(original.masterSecret));
+  assert.equal(hex(combineSlip39(old.slice(1)).masterSecret), hex(original.masterSecret));
+  for (const a of old) for (const b of fresh) {
+    const pair = `old ${a.memberIndex} with new ${b.memberIndex}`;
+    for (const mixed of [[a, b], [b, a]]) {
+      const result = recoverSlip39(mixed);
+      assert.equal(result.ok, false, pair);
+      // The same member index twice is caught before the digest; any other pair reaches it.
+      if (a.memberIndex === b.memberIndex) assert.equal(result.reason, "duplicate-member", pair);
+      else assert.deepEqual([result.reason, result.level], ["digest", "member"], pair);
+    }
+  }
+  original.masterSecret.fill(0);
 });
 
 test("re-split: too few rolls for the secret's length, a set that does not combine, or an impossible split makes nothing", () => {
@@ -256,11 +292,13 @@ test("Make: the same rolls with another threshold, count or passphrase give an u
   for (const other of [make(3, 5), make(2, 5)]) assert.equal(hex(combineSlip39(parse(other.shares.slice(0, other.threshold))).masterSecret), hex(base.masterSecret));
 });
 
-test("Make: the same rolls at 128 and 256 bits make two different wallets", () => {
+test("Make: the same rolls at 128 and 256 bits make two different wallets, the 128-bit secret half of the 256-bit one", () => {
   const { rolls } = fixture.dice.find((d) => d.name === "dice 3-of-5, 256-bit, passphrase");
   const small = slip39SharesFromDice(rolls, { bytes: 16, threshold: 2, count: 3 });
   const large = slip39SharesFromDice(rolls, { bytes: 32, threshold: 2, count: 3 });
-  // The size picks how much of the one hash is the secret: its first 16 bytes or all 32.
+  // The size picks how much of the one hash is the secret: its first 16 bytes
+  // or all 32. So the two wallets are not independent: a leaked 128-bit
+  // secret is half of the 256-bit one.
   assert.notEqual(hex(small.masterSecret), hex(large.masterSecret));
   assert.equal(hex(small.masterSecret), hex(large.masterSecret.subarray(0, 16)));
   small.masterSecret.fill(0);

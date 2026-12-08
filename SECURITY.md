@@ -792,9 +792,12 @@ order from HKDF-SHA256 of that hash, with the info bound to the settings: the
 secret's length, the threshold, the count and SHA-256 of the passphrase. The
 same rolls and settings make the same set again. At one secret size, the same
 rolls with another threshold, count or passphrase make the same wallet in an
-unrelated set, with its own identifier and random values; the same rolls at
-128 and 256 bits make two different wallets, since one secret is the hash's
-first 16 bytes and the other all 32. Without that binding, a 3-of-N set's first
+unrelated set, with its own identifier and random values. The same rolls at
+128 and 256 bits make two different wallets, but not independent ones: the
+128-bit master secret is the first 16 bytes of the same hash whose 32 bytes
+are the 256-bit secret, so a leaked 128-bit wallet gives away half of the
+256-bit one. Rolls used for one size must not be used again for the other.
+Without the binding to the settings, a 3-of-N set's first
 share would be drawn from the same bytes as a 2-of-N set's R, and one share
 of each would give away most of the encrypted secret. Shares below the
 threshold therefore keep the secret only as long as the rolls cannot be
@@ -831,14 +834,19 @@ Under a backup that combines, Replace these shares makes new shares for the
 same wallet (`slip39ResplitFromDice`). It splits the same encrypted master
 secret again, so every passphrase opens the same wallet as before and none is
 needed. The rolls are the only new randomness: every value the split draws
-comes from HKDF-SHA256 of SHA-256 of the roll digits, after at least as many
-rolls as the secret has bits (the Key Station's table, 50 to 100). The info
-is bound to the new settings and to the set being replaced (a digest of its
-identifier, flags, encrypted secret and every random value), so other
-settings give an unrelated set and replacing the new set again with the same
-rolls gives another. An extendable backup gets a new identifier, so an old
-share cannot be mixed in, and a draw of the old identifier is refused; the
-original format keeps its identifier, which salts the encryption. A set with
+comes from HKDF-SHA256 of SHA-256 of the roll digits, after at least
+`ceil(bits / log2(6))` rolls, a fair die giving log2(6), about 2.58 bits a
+roll: 50 for a 128-bit secret and 100 for a 256-bit one, as in the Key
+Station's table (`slip39DiceRollsNeeded`). The info is bound to the new
+settings and to the set being replaced (a digest of its identifier, flags,
+encrypted secret and every random value), so other settings give an
+unrelated set and replacing the new set again with the same rolls gives
+another. An extendable backup gets a new identifier, so an old share cannot
+be mixed in, and a draw of the old identifier is refused; the original format
+keeps its identifier, which salts the encryption. There, with the same
+threshold and count, an old card and a new one pass every group check, and
+only the shares' 4-byte digest refuses them together
+(`test/slip39-split.test.mjs`). A set with
 nothing random in it, made again as one share, is refused: one share is the
 whole encrypted secret, so the new share would hold the same encrypted secret
 (under a new identifier in the extendable format, word for word in the
