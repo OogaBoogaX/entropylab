@@ -3395,5 +3395,14 @@
   "No random value repeats, but the identifier does. Test again with two new throwaway wallets.": "b1b32caad6254bba211e991ee0ccc13f4691e86a194e8cba35e9547b7196bfcf",
   "These sets repeat random values or hold trivial ones, which a working generator never does. Do not trust this device's SLIP-39 backups with funds until its maker has explained the result.": "8139f65ba2801be72c48bae82e17d51469f2409fa50b42a89faf4b5e4f49f1db",
   "Share {n}": "667d37963d55cb1d9aab49fabb9cdb6f5e5aa5e768a45a2df5e68a5934a95c73",
-  "The passphrase changed. Combine the shares again.": "5af8a8d15d3ac44c765eea277685f37066b0c9a001767c51bc516b3788851a1c"
+  "The passphrase changed. Combine the shares again.": "5af8a8d15d3ac44c765eea277685f37066b0c9a001767c51bc516b3788851a1c",
+  "That was a mainnet key, so it was removed because this computer is online.": "66b1464cb7a73b15550a547f9d650e8f10a0c344a43057ed83c882fd521da8bc",
+  "Mainnet seeds and private keys on this page were cleared because this computer is online.": "faa71f8d1680cfa961ba9caa52c8dac172dd8dee95b12144e6be771439d47e42",
+  "You went online. Mainnet seeds and private keys on this page were cleared.": "83a4a609f617177188d049b1cec42e4f9b25e738675dbcc2491a0e92a421c950",
+  "Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe.": "c31d22f7cdcd9b8a274c6cd49bb55b612a42c766070493dbaafe43d571a0b0d7",
+  "Online: other software on this computer can read the secrets on this page.": "f3b3a696ca39c28d4c09d575b627edc69e55ae9debd2293310edabac093c2b92",
+  "You're online: use test keys only. A real seed is exposed the same way on any network.": "0d062b6fed4ded9839860dc8f13b6e412f892418c7bcf1c0a3d8c8f190e1d20c",
+  "Allow mainnet seeds and private keys while online (less safe)": "6d91be6a8073c1c945a546979cf721538a3c1456a7141aaf95803037b6766a7b",
+  "Allow while online": "550e6333b6e9d358f48f2a5821f3958663724537f20355f464604015e5156243",
+  "While this computer is online, browser extensions, spellcheck and translation services, clipboard sync and screen-watching malware can read whatever you type or see here and send it elsewhere. Anyone who gets a seed or private key can take the funds, and that cannot be undone. This stays on until you turn it off, reload or end the session. Signing stays offline-only.": "69c3ac3c9ba79bb19222e0422b62a035931f2b24fafcf02b33c04ed6913ec02e"
 }
