@@ -707,15 +707,19 @@ export function mountSlip39Check(host, {
   };
   // The re-split's roll count: enough fair-die rolls for the backup's
   // secret, ceil(bits / log2(6)), or none for one share of a backup that is
-  // not extendable, which is fixed by the original set.
+  // not extendable, which is fixed by the original set. Then the dice box is
+  // emptied and locked, so no typed text sits there unread, and the cue is
+  // a plain note, not the green "enough rolls" one.
   const resplitRollsNeeded = () => (restored ? slip39ResplitRollsNeeded(restored.shape, Number(resplitThresholdChoice.select.value), Number(resplitSharesChoice.select.value)) : slip39DiceRollsNeeded(16));
   function countResplit() {
     const need = resplitRollsNeeded();
+    resplitDice.disabled = need === 0;
     if (need > 0) return showRolls(resplitCount, resplitCue, resplitDice.value, need);
-    resplitCount.setAttribute("data-slip39-rolls", String((resplitDice.value.match(/[1-6]/g) ?? []).length));
+    resplitDice.value = "";
+    resplitCount.setAttribute("data-slip39-rolls", "0");
     resplitCount.setAttribute("data-slip39-rolls-needed", "0");
     resplitCount.setAttribute("data-slip39-rolls-state", "not-needed");
-    resplitCue.className = "meta-cue";
+    resplitCue.className = "";
     relabel(resplitCue, "text", T("No rolls needed: this backup is not extendable, so a single share is determined by the original set."));
   }
   // A refusal also names its reason, as the result's data attributes do.
@@ -757,7 +761,7 @@ export function mountSlip39Check(host, {
     setState("made");
     setStatus("edge-note is-public", rolled
       ? T("Made {count} new shares for the same wallet from {rolls} rolls. Any {threshold} of them restore it. Once they are written and checked, destroy every old share.", { count, rolls: made.rolls, threshold })
-      : T("Made one share for the same wallet. It is determined by the original set and matches any earlier single share of this backup word for word. Once it is written and checked, destroy every old share."));
+      : T("Made one share for the same wallet. It is determined by the original set and matches any earlier single share of this backup word for word, so the check also passes on an earlier single card. Keep the card that passes the check, and destroy only the other shares of this backup."));
     renderMade();
     renderRestored();
   }

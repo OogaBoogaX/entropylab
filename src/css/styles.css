@@ -2697,6 +2697,8 @@ li[data-audit-code] > .muted { overflow-wrap: anywhere; }
 #slip39-check .segmented-control, #slip39-check-random-panel > .edge-note, #slip39-check-result > * + * { margin-top: var(--space-component); }
 /* The verdict note's headline, findings and tally keep the gap .edge-note > p + p states. */
 #slip39-check-status > * + * { margin-top: var(--space-control); }
+/* Replace's dice box when no rolls are needed: emptied and locked. */
+#slip39-check-resplit-dice:disabled { cursor: not-allowed; opacity: .52; }
 /* Check a SeedQR copy (Verify tab, preview builds only). The entry grid is a
    copy template on the QR images' fixed ground and ink: numbered edges, a
    heavier rule after every 5th square, and a wrong square on the danger edge. */

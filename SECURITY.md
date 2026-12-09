@@ -853,8 +853,10 @@ only the shares' 4-byte digest refuses them together
 one share uses no rolls: a one-share split draws nothing and the identifier
 and iteration exponent are kept, so any rolls, or none, give the same card,
 which matches any earlier single share of this backup. The page asks for no
-rolls there, and its check confirms the words written, not that the card is
-new. A set with
+rolls there and empties and locks the dice box, and its check confirms the
+words written, not that the card is new: since an earlier single card passes
+it too, the page asks to keep the card that passes and to destroy only the
+other shares of the backup. A set with
 nothing random in it, made again as one share, is refused: one share is the
 whole encrypted secret, so the new share would hold the same encrypted secret
 (under a new identifier in the extendable format, word for word in the

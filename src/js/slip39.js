@@ -694,48 +694,51 @@ export function slip39ResplitFromDice(shares, text, { threshold, count } = {}) {
   const recovered = recover(shares, { withRandom: true });
   if (!recovered.ok) return recovered;
   const { ems, extendable, iterationExponent, length, values } = recovered;
+  // Everything made from the old set or the rolls is declared here and wiped
+  // on every way out, a throw included.
+  let dice = null, pool = null, old = null, info = null, randomBytes = null, check = null;
+  const parsed = [];
   try {
     const invalid = checkGroups(1, [[threshold, count]]);
     if (invalid) return invalid;
     if (threshold === 1 && values.length === 0) return refuse("no-change");
     const need = slip39ResplitRollsNeeded(recovered, threshold, count);
-    let pool = null, info = null, rolls = 0;
     if (need > 0) {
-      const dice = readDice(text, need);
+      dice = readDice(text, need);
       if (!dice.ok) return dice;
       pool = sha256(dice.digits);
-      dice.all.fill(0);
-      rolls = dice.rolls;
-      const old = setDigest(recovered);
+      old = setDigest(recovered);
       info = boundInfo(RESPLIT_INFO, length, threshold, count, old);
-      old.fill(0);
     }
+    const rolls = dice?.rolls ?? 0;
     const draws = (extendable ? 2 : 0) + splitDraws(threshold, length);
     // With no rolls there is no stream, and a draw throws.
-    const randomBytes = pool ? hkdfSource(pool, info, () => draws) : noDraws();
-    try {
-      let identifier = recovered.identifier;
-      if (extendable) {
-        const id = take(randomBytes, 2);
-        identifier = ((id[0] << 8) | id[1]) & 0x7fff;
-        id.fill(0);
-        if (identifier === recovered.identifier) return refuse("same-identifier");
-      }
-      const [made] = splitEms(ems, { identifier, extendable, iterationExponent, groupThreshold: 1, groups: [[threshold, count]], randomBytes });
-      if (randomBytes.used() !== draws) throw new Error("The split drew an unexpected number of bytes.");
-      const parsed = made.slice(0, threshold).map((mnemonic) => parseSlip39Share(mnemonic).share);
-      const check = recover(parsed, { withRandom: false });
-      for (const share of parsed) wipeSlip39(share);
-      const same = check.ok && equalBytes(check.ems, ems);
-      check.ems?.fill(0);
-      if (!same) throw new Error("The new shares do not carry the same encrypted secret.");
-      return { ok: true, shares: made, identifier, keptIdentifier: !extendable, length, rolls };
-    } finally {
-      pool?.fill(0);
-      info?.fill(0);
-      randomBytes.wipe();
+    randomBytes = pool ? hkdfSource(pool, info, () => draws) : noDraws();
+    let identifier = recovered.identifier;
+    if (extendable) {
+      const id = take(randomBytes, 2);
+      identifier = ((id[0] << 8) | id[1]) & 0x7fff;
+      id.fill(0);
+      if (identifier === recovered.identifier) return refuse("same-identifier");
     }
+    const [made] = splitEms(ems, { identifier, extendable, iterationExponent, groupThreshold: 1, groups: [[threshold, count]], randomBytes });
+    if (randomBytes.used() !== draws) throw new Error("The split drew an unexpected number of bytes.");
+    for (const mnemonic of made.slice(0, threshold)) {
+      const read = parseSlip39Share(mnemonic);
+      if (!read.ok) throw new Error("A new share could not be read back.");
+      parsed.push(read.share);
+    }
+    check = recover(parsed, { withRandom: false });
+    if (!check.ok || !equalBytes(check.ems, ems)) throw new Error("The new shares do not carry the same encrypted secret.");
+    return { ok: true, shares: made, identifier, keptIdentifier: !extendable, length, rolls };
   } finally {
+    dice?.all?.fill(0);
+    pool?.fill(0);
+    old?.fill(0);
+    info?.fill(0);
+    randomBytes?.wipe();
+    for (const share of parsed) wipeSlip39(share);
+    check?.ems?.fill(0);
     ems.fill(0);
     for (const value of values) value.bytes.fill(0);
   }

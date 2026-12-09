@@ -1383,27 +1383,42 @@ test("Replace by one share of a backup that is not extendable asks for no rolls,
   checkTyped(ui, middle.slice(0, 2));
   assert.equal(ui.state(), "restored");
   const fingerprint = ui.fingerprint();
+  const dice = ui.$("slip39-check-resplit-dice"), cue = ui.$("slip39-check-resplit-count").firstElementChild;
   assert.equal(rollState(ui), "short");
+  assert.equal(dice.disabled, false);
+  // Rolls typed for another choice are emptied, and the box locked, once no
+  // rolls are needed; the cue is a plain note, not the green "enough" one.
+  dice.value = "1 2 3 4 5 6";
+  dice.dispatchEvent({ type: "input" });
   // The count follows the choice: one share of one needs no rolls, any other
   // choice needs them again.
   chooseResplit(ui, 1, 1);
   assert.equal(rollState(ui), "not-needed");
   assert.equal(ui.$("slip39-check-resplit-count").getAttribute("data-slip39-rolls-needed"), "0");
+  assert.equal(ui.$("slip39-check-resplit-count").getAttribute("data-slip39-rolls"), "0");
+  assert.equal(dice.value, "");
+  assert.equal(dice.disabled, true);
+  assert.equal(cue.classList.contains("meta-cue"), false);
   chooseResplit(ui, 2, 3);
   assert.equal(rollState(ui), "short");
+  assert.equal(dice.disabled, false);
   chooseResplit(ui, 1, 3);
   assert.equal(rollState(ui), "short");
+  assert.equal(dice.disabled, false);
   chooseResplit(ui, 1, 1);
+  assert.equal(dice.disabled, true);
   language = "xx";
   ui.panel.retranslate();
   assert.ok(ui.$("slip39-check-resplit-count").textContent.startsWith("[xx] "));
   language = "en";
   ui.panel.retranslate();
-  // What is typed in the dice box is not read: the share is made.
-  const dice = ui.$("slip39-check-resplit-dice");
+  // Text that reaches the locked box is emptied by its next count, and is not
+  // read even before that: the share is made.
   dice.value = "not dice";
   dice.dispatchEvent({ type: "input" });
   assert.equal(rollState(ui), "not-needed");
+  assert.equal(dice.value, "");
+  dice.value = "not dice";
   ui.$("slip39-check-resplit-run").click();
   assert.equal(ui.$("slip39-check-resplit-status").hidden, true);
   assert.equal(madeShares(ui).length, 1);
@@ -1417,6 +1432,10 @@ test("Replace by one share of a backup that is not extendable asks for no rolls,
   assert.equal(expectationOf(ui), "match");
   assert.equal(ui.fingerprint(), fingerprint);
   assert.ok(ui.addresses().length > 0);
+  // Clear unlocks the box for the next backup.
+  ui.$("slip39-check-clear").click();
+  assert.equal(dice.disabled, false);
+  assert.equal(rollState(ui), "short");
 });
 
 test("a failed check of the shares just made keeps the fingerprint and shows no receive address until it passes", () => {

@@ -162,7 +162,7 @@
   {
     "file": "src/js/slip39-check.js",
     "call": "findingList.replaceChildren(...items.map(([kind, text]) => make(\"li\", { \"data-slip39-finding\": kind, text })))",
-    "reason": "Bounded since #1556: at most 32 repeats + 1 more-repeats + 2 identity + 1 pattern per value (<= 545)."
+    "reason": "Bounded since #1556: same-backup is listed alone; otherwise at most 1 of same-secret or same-identifier + 32 repeats (repeat and repeat-within together) + 1 more-repeats + 1 pattern per value (at most 255 values a set), so <= 544."
   },
   {
     "file": "src/js/slip39-check.js",
