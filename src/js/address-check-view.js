@@ -131,6 +131,12 @@ function scriptAddressNetwork(kind, network) {
   return kind === "pkh" || kind === "sh" ? "testnet, signet or regtest" : "testnet or signet";
 }
 
+// Script kinds with an exact address-template shape. A secret of 16 to 32
+// random bytes takes one of these shapes only if its first byte is a witness
+// version opcode and its second byte is the exact push length (17/256 x 1/256),
+// so the private-material screen trusts the shape over the size.
+const ADDRESS_TEMPLATE_KINDS = new Set(["pkh", "sh", "wpkh", "wsh", "tr", "witness-v0-invalid", "witness-unknown"]);
+
 export function inspectScriptPubKey(text, network = "mainnet") {
   const compact = String(text ?? "").replace(/\s+/g, "");
   if (!compact) return { status: "empty" };
@@ -354,10 +360,19 @@ export function mountAddressCheck(host, { translate = t, qrButtonHtml = () => ""
     compare.setAttribute("data-state", "empty");
     // Hex split by whitespace is screened as the one script it is read as, so
     // "5120 <program>" is not taken for a bare 32-byte key; any other text is
-    // screened as typed, which keeps a spaced seed phrase recognisable.
+    // screened as typed. Hex that is exactly an address template (P2PKH, P2SH
+    // or <version> <push n-2> <program>) is a public script even when its size
+    // matches seed entropy or a key. Words made only of letters are always
+    // screened as typed too, because a seed phrase of a-f words compacts to hex.
     const compactHex = raw.replace(/\s+/g, "").replace(/^0x/i, "");
-    const screened = /^[0-9a-fA-F]+$/.test(compactHex) ? compactHex : raw;
-    if (scriptPrivateRefusal || textHasPrivateMaterial(screened)) {
+    const isHex = /^[0-9a-fA-F]+$/.test(compactHex);
+    const words = raw.trim().split(/[\s　]+/u);
+    const letterWords = words.length > 1 && words.every((word) => /^\p{L}+$/u.test(word));
+    const template = isHex && ADDRESS_TEMPLATE_KINDS.has(inspectScriptPubKey(compactHex).kind);
+    const screens = [];
+    if (letterWords) screens.push(raw);
+    if (!template) screens.push(isHex ? compactHex : raw);
+    if (scriptPrivateRefusal || screens.some((text) => textHasPrivateMaterial(text))) {
       scriptPrivateRefusal = true;
       scriptInput.value = "";
       scriptRefusal.textContent = say("This holds a private key or seed. This field takes public scripts only. The field was cleared.", t("This holds a private key or seed. This field takes public scripts only. The field was cleared."));

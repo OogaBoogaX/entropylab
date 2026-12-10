@@ -8,6 +8,8 @@ import { compareAddressWithScript, inspectScriptPubKey, mountAddressCheck } from
 import { applyPreviewBlocks } from "../scripts/preview-blocks.mjs";
 import { mountTextScan } from "../src/js/qr-text-scan.js";
 import { TEXT_SCAN_KINDS } from "../src/js/text-qr-payload.js";
+import { validateMnemonic } from "@scure/bip39";
+import { wordlist as english } from "@scure/bip39/wordlists/english.js";
 
 const P2WPKH = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
 const P2PKH = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2";
@@ -652,6 +654,60 @@ test("script hex split by whitespace is screened as one script, not as a 32-byte
   assert.equal(ui.doc.getElementById("address-check-script-input").value, "");
   ui.script(`0x${"0c28fca386c7a227600b2fe50b7cae11ec86d3bf1fbe471be89827e19d72aa1d"}`);
   assert.equal(ui.state("address-check-script-result"), "private-key");
+});
+
+test("a seed phrase of hex-letter words is refused, not read as compacted script hex", () => {
+  const ui = setupWithNetwork("mainnet");
+  // Both are checksum-valid English BIP39 phrases (checked with @scure/bip39)
+  // whose words use only a-f, so dropping the spaces leaves hex: 37 characters
+  // (odd) and 38 characters (an even length that is not a compact-seed size).
+  for (const phrase of [
+    "add add add add add add add add add add add fade",
+    "beef dad fee add add add fee dad add fee add face",
+  ]) {
+    assert.equal(validateMnemonic(phrase, english), true, phrase);
+    ui.script(phrase);
+    assert.equal(ui.state("address-check-script-result"), "private-key", phrase);
+    assert.equal(ui.doc.getElementById("address-check-script-input").value, "", phrase);
+    assert.equal(ui.text("address-check-script-summary"), "", phrase);
+  }
+});
+
+test("witness scripts of 16 to 32 bytes are inspected, while keys and seed entropy of those sizes are refused", () => {
+  const ui = setupWithNetwork("mainnet");
+  // Public scripts whose hex is 32, 40, 48, 56 or 64 characters: each is
+  // <version opcode> <push of n-2 bytes> <program>, so it is an address template.
+  const program = (bytes) => "00".repeat(bytes);
+  for (const [script, state] of [
+    [`520e${program(14)}`, "unknown"],
+    [`5212${program(18)}`, "unknown"],
+    [`5216${program(22)}`, "unknown"],
+    [`521a${program(26)}`, "unknown"],
+    [`511e${program(30)}`, "unknown"],
+    [`601e${program(30)}`, "unknown"],
+  ]) {
+    ui.script(script);
+    assert.equal(ui.state("address-check-script-result"), state, script);
+    assert.equal(ui.doc.getElementById("address-check-script-input").value, script, script);
+    assert.notEqual(ui.text("address-check-script-summary"), "", script);
+  }
+  // A v0 program of 18 bytes is a template with no address, and is not a seed.
+  ui.script(`0012${program(18)}`);
+  assert.notEqual(ui.state("address-check-script-result"), "private-key");
+  assert.notEqual(ui.text("address-check-script-summary"), "");
+  // BIP39 vector entropies (16, 24, 32 bytes) and the BIP340 vector 1 secret
+  // key are not script templates, so they are still cleared and refused.
+  for (const secret of [
+    "7f".repeat(16),
+    "80".repeat(24),
+    "ff".repeat(32),
+    "B7E151628AED2A6ABF7158809CF4F3C762E7160F38B4DA56A784D9045190CFEF",
+    "7f7f7f7f 7f7f7f7f 7f7f7f7f 7f7f7f7f",
+  ]) {
+    ui.script(secret);
+    assert.equal(ui.state("address-check-script-result"), "private-key", secret);
+    assert.equal(ui.doc.getElementById("address-check-script-input").value, "", secret);
+  }
 });
 
 test("the script comparison ships only in preview builds", () => {
