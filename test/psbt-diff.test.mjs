@@ -728,7 +728,9 @@ test("input UTXO and spend data changes get their own summary line, not metadata
   const metaAfter = doc({ globals: [doc().globals[0], { key: "01", value: "changed", name: "PSBT_GLOBAL_XPUB" }] });
   const metaResult = comparePsbtDocs(doc(), metaAfter);
   assert.equal(metaResult.spendDataChanged, false);
-  assert.match(psbtDiffHtml(metaResult, doc(), metaAfter, "mainnet"), /<p class="muted">Input UTXO and spend data unchanged\.<\/p>/);
+  const metaHtml = psbtDiffHtml(metaResult, doc(), metaAfter, "mainnet");
+  assert.match(metaHtml, /Input UTXO and spend data unchanged\./);
+  assert.doesNotMatch(metaHtml, /Input UTXO and spend data changed/);
   // An invalid document cannot have its spend data confirmed unchanged.
   const invalid = { ...metaAfter, rustBitcoinError: "bad" };
   const blockedHtml = psbtDiffHtml(comparePsbtDocs(doc(), invalid), doc(), invalid, "mainnet");
