@@ -67,6 +67,7 @@ import { initOtsVerifier } from "./ots-verifier-ui.js";
 import { auditSigner as hodlAuditSigner } from "./psbt-signer-audit.js";
 import { psbtSignerAuditVerification as hodlPsbtSignerAuditVerify } from "./psbt-signer-audit-verify.js";
 import { psbtSignerAuditErrorHtml as hodlPsbtSignerAuditErrorHtml, psbtSignerAuditHtml as hodlPsbtSignerAuditHtml } from "./psbt-signer-audit-view.js";
+import { tapCommitmentOmittedHtml as hodlTapCommitmentOmittedHtml, tapCommitmentStepsHtml as hodlTapCommitmentStepsHtml } from "./psbt-tap-commitment-view.js";
 import { checkRbfReplacement as hodlCheckRbfReplacement } from "./psbt-rbf-check.js";
 // The Lightning node key tool (its own workspace tab): aezeed deciphering
 // and the LND/LDK node identity derivations live in lightning.js/aezeed.js.
@@ -13147,6 +13148,13 @@ function hodlPsbtReferenceVerdict(psbt) {
       unlisted = 0;
     }
     verdict = errorTotal || problems.length ? { state: "problem", problems, unlisted } : { state: "complete", problems: [], unlisted: 0 };
+    // The verifier's step-by-step Taproot commitment checks, by input: the
+    // same computation its control-block verdict above is read from (#1674).
+    // The list is capped; the inputs past its last entry are counted only.
+    let traces = Array.isArray(doc.taprootCommitments) ? doc.taprootCommitments : [];
+    verdict.tapCommitments = new Map(traces.map((trace) => [trace.input, trace]));
+    verdict.tapOmitted = Number(doc.taprootCommitmentsOmitted) || 0;
+    verdict.tapLastInput = traces.length ? traces[traces.length - 1].input : -1;
   } catch (exception) {
     let message = exception instanceof Error ? exception.message : String(exception);
     verdict = /not initialized/.test(message)
@@ -19240,8 +19248,15 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
     // The section is built last, once every finding above has set this
     // input's problem flag, so data-problem reflects its own state.
     if (!inputSigned && signingExpected) inputHasProblem = true;
+    // Preview builds: the optional step-by-step view of this input's Taproot
+    // control block check (#1674), from the reference verifier's own trace.
+    // A failed check also opens the inputs block, so it is never folded away.
+    const tapTrace = referenceVerdict.tapCommitments?.get(index);
+    const tapStepsHtml = tapTrace ? hodlTapCommitmentStepsHtml(tapTrace)
+      : finalized && taprootish && referenceVerdict.tapOmitted && index > referenceVerdict.tapLastInput ? hodlTapCommitmentOmittedHtml() : "";
+    if (tapStepsHtml && tapTrace && tapTrace.verified !== true) inputHasProblem = true;
     if (inputHasProblem) anyInputProblem = true;
-    const sectionHtml = "<p class='psbt-kv'" + (inputHasProblem ? " data-problem='true'" : "") + "><strong>" + hodlT("Input {n}", { n: index }) + "</strong> \xB7 " + hodlHexRev(previous.txid) + " : " + previous.vout + (claim ? "<br><span class='psbt-amount'>" + hodlT("{amount} BTC claimed", { amount: hodlSats(claim.amount) }) + "</span><br>" + destinationHtml : "<br>" + destinationHtml) + "<br>" + (signatures.length + parsedTapSignatures ? "<span class='psbt-sig-present'>" + hodlT("{count} signature(s) present", { count: signatures.length + parsedTapSignatures }) + "</span>" : finalized ? "<span class='psbt-sig-finalized'>" + hodlT("Finalized input data present") + "</span>" : "<span class='psbt-sig-unsigned'>" + hodlT("Not signed yet") + "</span>") + "<br><span class='psbt-sig-policy'>" + (declaredSighashError ? hodlT("Declared sighash policy unreadable: {error}", { error: declaredSighashError }) : hodlT("Signature policy: {policy}", { policy: declaredLabel })) + "</span></p>";
+    const sectionHtml = "<p class='psbt-kv'" + (inputHasProblem ? " data-problem='true'" : "") + "><strong>" + hodlT("Input {n}", { n: index }) + "</strong> \xB7 " + hodlHexRev(previous.txid) + " : " + previous.vout + (claim ? "<br><span class='psbt-amount'>" + hodlT("{amount} BTC claimed", { amount: hodlSats(claim.amount) }) + "</span><br>" + destinationHtml : "<br>" + destinationHtml) + "<br>" + (signatures.length + parsedTapSignatures ? "<span class='psbt-sig-present'>" + hodlT("{count} signature(s) present", { count: signatures.length + parsedTapSignatures }) + "</span>" : finalized ? "<span class='psbt-sig-finalized'>" + hodlT("Finalized input data present") + "</span>" : "<span class='psbt-sig-unsigned'>" + hodlT("Not signed yet") + "</span>") + "<br><span class='psbt-sig-policy'>" + (declaredSighashError ? hodlT("Declared sighash policy unreadable: {error}", { error: declaredSighashError }) : hodlT("Signature policy: {policy}", { policy: declaredLabel })) + "</span></p>" + tapStepsHtml;
     const own = warnings.splice(warningsBefore);
     // The section needs one unit; as many of its own warnings as the budget
     // then holds render inline under it, and the rest join the collected

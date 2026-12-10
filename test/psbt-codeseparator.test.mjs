@@ -54,7 +54,7 @@ const DECLARED = new Set([
   "hodlCompareSchnorrNonces", "hodlParseSchnorr", "hodlTapKeySigs", "hodlTapScriptPathSigs", "hodlTapScriptSigs", "hodlTapSighashProblems", "hodlTapWitnessShape",
   "inspectPsbtInscriptions", "describeEnvelope", "parseOpReturn", "describeOpReturn",
   "hodlPublicValueHtml", "PSBT_RENDER_LIMIT", "hodlRenderAnnotatedPrivateText", "hodlJournalSnapshotPrivateSpans",
-  "hodlAddressQrButton",
+  "hodlAddressQrButton", "hodlTapCommitmentStepsHtml", "hodlTapCommitmentOmittedHtml",
   // The signer availability report (preview only) is stubbed out: this suite
   // pins OP_CODESEPARATOR handling, and the report's own suites cover it.
   "hodlSignerReportSection",
@@ -127,6 +127,7 @@ import { inspectPsbtInscriptions, describeEnvelope } from "../src/js/inscription
 import { parseOpReturn, describeOpReturn } from "../src/js/opreturn.js";
 import { publicValueHtml as hodlPublicValueHtml } from "../src/js/public-data.js";
 import { addressQrButtonHtml as hodlAddressQrButton } from "../src/js/address-qr.js";
+import { tapCommitmentOmittedHtml as hodlTapCommitmentOmittedHtml, tapCommitmentStepsHtml as hodlTapCommitmentStepsHtml } from "../src/js/psbt-tap-commitment-view.js";
 import { PSBT_RENDER_LIMIT, cappedHtml, renderBudget } from "../src/js/psbt-viz.js";
 import { renderAnnotatedPrivateText as hodlRenderAnnotatedPrivateText } from "../src/js/private-data.js";
 import { snapshotPrivateSpans as hodlJournalSnapshotPrivateSpans } from "../src/js/journal.js";
