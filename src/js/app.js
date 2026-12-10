@@ -21594,6 +21594,10 @@ function hodlCloneDerivedMsig(source, existing) {
     createdPolicy: source.createdPolicy,
     createdScript: source.createdScript,
     createdNetwork: source.createdNetwork,
+    // The co-signer list is part of the summary snapshot: without it an
+    // updated tab kept naming the previous co-signers beside the new keys'
+    // addresses (v111 red team, app.js part12 #25).
+    createdCosigners: Array.isArray(source.createdCosigners) ? source.createdCosigners.slice() : undefined,
     fields: { ...source.fields, xpubs: (source.fields.xpubs || []).slice(), specs: (source.fields.specs || []).slice() }
   });
   let skip = existing ? hodlMsigs.indexOf(existing) : -1;
@@ -21654,7 +21658,7 @@ function hodlFillMsigLabFromWallet(source) {
   let labIndex = hodlMsigs.findIndex((state) => state.isLab);
   let existing = labIndex >= 0 ? hodlMsigs[labIndex] : hodlNewMsigLabState();
   let lab = hodlCloneDerivedMsig(source, existing);
-  Object.assign(lab, { isLab: true, editSourceId: source.id, name: "MS Station", result: null, error: "", createdPolicy: "", createdScript: "", createdNetwork: "" });
+  Object.assign(lab, { isLab: true, editSourceId: source.id, name: "MS Station", result: null, error: "", createdPolicy: "", createdScript: "", createdNetwork: "", createdCosigners: undefined });
   if (labIndex < 0) {
     hodlMsigs.unshift(lab);
     labIndex = 0;

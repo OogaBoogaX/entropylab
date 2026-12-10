@@ -281,3 +281,33 @@ test("a running key derivation disables both multisig actions", () => {
     assert.equal(elements[id].attributes["aria-disabled"], "true");
   }
 });
+
+test("Update Existing replaces the co-signer list with the new derivation's (v111 red team part12 #25)", () => {
+  const { context, original } = harness();
+  const oldCosigners = [{ fingerprint: "aaaaaaaa", path: "m/48'/0'/0'/2'" }, { fingerprint: "bbbbbbbb", path: "m/48'/0'/0'/2'" }, { fingerprint: "cccccccc", path: "m/48'/0'/0'/2'" }];
+  const newCosigners = [{ fingerprint: "aaaaaaaa", path: "m/48'/0'/0'/2'" }, { fingerprint: "dddddddd", path: "m/48'/0'/0'/2'" }, { fingerprint: "cccccccc", path: "m/48'/0'/0'/2'" }];
+  original.createdCosigners = json(oldCosigners);
+  context.hodlEditMsigInputs();
+  const draft = context.hodlMsigs[context.hodlActiveMsig];
+  // The station starts without a summary of its own.
+  assert.equal(draft.createdCosigners, undefined);
+  draft.fields.xpubs[1] = "cosigner-d";
+  draft.result = { kind: "msig", m: 2, n: 3, script: "p2wsh", scriptOrder: json(newCosigners) };
+  draft.createdCosigners = json(newCosigners); // what hodlSnapshotMsigSummary records before the commit
+  context.hodlCommitDerivedMsig("update");
+  const updated = context.hodlMsigs[context.hodlActiveMsig];
+  assert.equal(updated.id, original.id);
+  assert.deepEqual(json(updated.createdCosigners), newCosigners);
+  assert.notEqual(updated.createdCosigners, draft.createdCosigners);
+});
+
+test("a derived tab copies its co-signer list instead of sharing the station's array", () => {
+  const { context } = harness();
+  const draft = context.hodlMsigs[0];
+  context.hodlActiveMsig = 0;
+  Object.assign(draft, { fields: { ...json(fields), m: "3" }, result: { kind: "msig", m: 3, n: 3, script: "p2wsh" }, createdCosigners: [{ fingerprint: "eeeeeeee" }] });
+  context.hodlCommitDerivedMsig();
+  const derived = context.hodlMsigs[context.hodlActiveMsig];
+  assert.deepEqual(json(derived.createdCosigners), [{ fingerprint: "eeeeeeee" }]);
+  assert.notEqual(derived.createdCosigners, draft.createdCosigners);
+});
