@@ -11,11 +11,16 @@
 // lives as bytes in a closure (never as a string, and never in the DOM while
 // concealed) and is dropped on Continue, Discard, conceal-on-leave and
 // destroy().
+//
+// The extended-key mode (#1672, preview builds) holds a scanned xprv or xpub
+// the same way: only a payload classifyExtendedKeyPayload reports as a
+// single-signature extended key is shown or offered, as bytes, under the same
+// conceal and wipe rules as a WIF.
 
 import { t } from "./i18n.js";
 import { createQrDecoder, retireQrDecoders } from "./qr-scan.js";
 import { createQrScanner } from "./qr-scanner.js";
-import { classifyQrPayload } from "./qr-payload.js";
+import { classifyQrPayload, classifyExtendedKeyPayload } from "./qr-payload.js";
 import { QR_WASM_B64 } from "./qr-wasm-b64.js";
 
 export { retireQrDecoders };
@@ -34,6 +39,7 @@ const STATUS_TEXT = {
   "no-camera": () => t("No camera was found. You can scan a photo instead."),
   error: () => t("The scan failed. Nothing was loaded."),
   wif: () => t("WIF private key scanned. Review it before continuing."),
+  xkey: () => t("Extended key scanned. Review it before continuing."),
 };
 
 const CONFIRM_TEMPLATE = (vars) => t("{format}. Scanning cannot tell where a QR came from. If this QR is not from your own backup, it derives someone else's wallet.", vars);
@@ -45,6 +51,11 @@ const SEED_MODE_NOT_A_SEED_REFUSAL = () => t("This QR does not hold a seed. Noth
 const SEED_REPLACE_NOTE = () => t("This key already holds a seed phrase. Continue replaces it.");
 // APPROVED (owner 11-04)
 const KEY_REPLACE_NOTE = () => t("This key already holds a private key. Continue replaces it.");
+const XKEY_REPLACE_NOTE = () => t("The seed field already holds text. Continue replaces it.");
+const XKEY_REFUSAL = () => t("This QR does not hold an extended key this field accepts. Nothing was loaded.");
+const XKEY_OPEN = () => t("Scan extended key QR");
+const XKEY_PRIVATE_FORMAT = (vars) => t("{prefix} extended private key", vars);
+const XKEY_PUBLIC_FORMAT = (vars) => t("{prefix} extended public key (watch-only)", vars);
 const SEED_FORMAT_TEXT = {
   "standard-seedqr": (vars) => t("Standard SeedQR, {count} words", vars),
   "compact-seedqr": (vars) => t("CompactSeedQR, {count} words", vars),
@@ -78,11 +89,12 @@ export function mountKeyScan(host, {
   createDecoder = createQrDecoder,
   createScanner = createQrScanner,
   classify = classifyQrPayload,
+  classifyExtendedKey = classifyExtendedKeyPayload,
   wasmBytes = defaultWasmBytes,
   doc = document,
   win = window,
 } = {}) {
-  if (accept !== "wif" && accept !== "seed") throw new Error("Unknown scan mode.");
+  if (accept !== "wif" && accept !== "seed" && accept !== "xkey") throw new Error("Unknown scan mode.");
   if (accept === "seed" && (!Array.isArray(wordlist) || wordlist.length !== 2048)) throw new Error("A seed scan needs the 2048-word BIP39 list.");
   const prefix = String(idPrefix);
 
@@ -102,7 +114,7 @@ export function mountKeyScan(host, {
   // buttons are `.btn` variants, and the secret warnings are red edge notes.
   // Styles live in styles.css (#key-scan-*), including `[hidden]` for `.btn`.
   const openRow = make("div", { class: "row tool-actions" });
-  const openButton = make("button", { type: "button", class: "btn secondary", id: `${prefix}-open`, "aria-expanded": "false", "aria-controls": `${prefix}-panel`, text: t("Scan QR") });
+  const openButton = make("button", { type: "button", class: "btn secondary", id: `${prefix}-open`, "aria-expanded": "false", "aria-controls": `${prefix}-panel`, text: accept === "xkey" ? XKEY_OPEN() : t("Scan QR") });
   const panel = make("div", { id: `${prefix}-panel`, hidden: true });
   const statusLine = make("p", { class: "field-note", id: `${prefix}-status`, role: "status", "aria-live": "polite" });
   // Shown only while the camera runs, so an idle or blocked camera leaves no
@@ -137,6 +149,7 @@ export function mountKeyScan(host, {
   let decoder = null;
   let scanner = null;
   let keyBytes = null;
+  let keyFormat = "";
   let revealed = false;
   let open = false;
   let destroyed = false;
@@ -237,6 +250,7 @@ export function mountKeyScan(host, {
       try { keyBytes.fill(0); } catch {}
     }
     keyBytes = null;
+    keyFormat = "";
     revealed = false;
     confirmIntro = null;
     confirmValue = null;
@@ -271,9 +285,9 @@ export function mountKeyScan(host, {
         text = "";
       }
     }
-    // The classifier only reports a WIF whose bytes are all base58, so the
-    // app's own display markup cannot carry anything but the key and its
-    // conceal dots.
+    // The classifiers only report a WIF or an extended key whose bytes are
+    // all base58, so the app's own display markup cannot carry anything but
+    // the key and its conceal dots.
     confirmValue.replaceChildren();
     if (shown && typeof shown === "object" && typeof shown.nodeType === "number") confirmValue.appendChild(shown);
     else confirmValue.innerHTML = String(shown ?? "");
@@ -284,7 +298,7 @@ export function mountKeyScan(host, {
     confirm.replaceChildren();
     // The approved warning, as the red note for secrets and danger. It is
     // programmatically focusable so a photo result can land on it.
-    confirmIntro = make("p", { class: "edge-note is-private", id: `${prefix}-confirm-intro`, tabindex: "-1", text: CONFIRM_TEMPLATE({ format: t("WIF private key") }) });
+    confirmIntro = make("p", { class: "edge-note is-private", id: `${prefix}-confirm-intro`, tabindex: "-1", text: CONFIRM_TEMPLATE({ format: keyFormat || t("WIF private key") }) });
     confirmValue = make("div", { class: "key-scan-value" });
     revealButton = make("button", { type: "button", class: "btn secondary", id: `${prefix}-reveal` });
     revealButton.addEventListener("click", () => {
@@ -303,7 +317,7 @@ export function mountKeyScan(host, {
     confirm.appendChild(confirmIntro);
     confirm.appendChild(confirmValue);
     // Continue replaces the key the key already holds: say so before it.
-    replaceNote = make("p", { class: "edge-note is-private", id: `${prefix}-confirm-replace`, hidden: !keyHoldsKey(), text: KEY_REPLACE_NOTE() });
+    replaceNote = make("p", { class: "edge-note is-private", id: `${prefix}-confirm-replace`, hidden: !keyHoldsKey(), text: accept === "xkey" ? XKEY_REPLACE_NOTE() : KEY_REPLACE_NOTE() });
     confirm.appendChild(replaceNote);
     confirm.appendChild(actions);
     confirm.hidden = false;
@@ -514,13 +528,34 @@ export function mountKeyScan(host, {
     }
     let result = null;
     try {
-      result = classify(payload);
+      result = accept === "xkey" ? classifyExtendedKey(payload) : classify(payload);
     } catch {
       result = null;
     } finally {
       try { payload.fill(0); } catch {}
     }
     if (!result || typeof result !== "object") result = { format: "unknown" };
+    if (accept === "xkey") {
+      if (result.format === "xkey" && result.bytes instanceof Uint8Array && result.bytes.length) {
+        keyBytes = result.bytes;
+        keyFormat = result.isPrivate === true ? XKEY_PRIVATE_FORMAT({ prefix: result.prefix }) : XKEY_PUBLIC_FORMAT({ prefix: result.prefix });
+        revealed = false;
+        buildConfirm();
+        statusLine.setAttribute("data-scan-state", "xkey");
+        statusLine.textContent = STATUS_TEXT.xkey();
+        cameraRunning = false;
+        cameraResumable = false;
+        updateAcquisition();
+        if (source === "photo" || wasInside) {
+          try { confirmIntro.focus(); } catch {}
+        }
+        return;
+      }
+      try { result.bytes?.fill?.(0); } catch {}
+      try { result.indices?.fill?.(0); } catch {}
+      setStatus("not-an-xkey", XKEY_REFUSAL());
+      return;
+    }
     if (accept === "seed") {
       if (result.format === "wif") {
         try { result.bytes?.fill?.(0); } catch {}
