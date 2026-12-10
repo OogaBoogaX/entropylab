@@ -25,7 +25,7 @@ use bitcoin::consensus::{encode, Decodable};
 use bitcoin::hashes::{hash160, sha256, sha256d, Hash};
 use bitcoin::secp256k1::{self, Message, PublicKey, Secp256k1, XOnlyPublicKey};
 use bitcoin::sighash::{Annex, EcdsaSighashType, Prevouts, SighashCache, TapSighashType};
-use bitcoin::taproot::{ControlBlock, LeafVersion, TapLeafHash};
+use bitcoin::taproot::{ControlBlock, LeafVersion, TapLeafHash, TapNodeHash, TapTweakHash};
 use bitcoin::{Amount, ScriptBuf, TapSighash, Transaction, TxOut, Witness};
 
 use crate::scriptcode;
@@ -195,6 +195,152 @@ impl Spend {
             Spend::P2wpkh | Spend::P2wsh(_) | Spend::P2tr(_) | Spend::WrappedP2wpkh(_) | Spend::WrappedP2wsh(..) | Spend::UnknownWitness
         )
     }
+}
+
+/// BIP-341's NUMS point H (x-only): an internal key nobody can spend with,
+/// so a control block over it proves the output has no key path.
+const NUMS_H: [u8; 32] = [
+    0x50, 0x92, 0x9b, 0x74, 0xc1, 0xa0, 0x49, 0x54, 0xb7, 0x8b, 0x4b, 0x60, 0x35, 0xe9, 0x7a, 0x5e,
+    0x07, 0x8a, 0x5a, 0x0f, 0x28, 0xec, 0x96, 0xd5, 0x47, 0xbf, 0xee, 0x9a, 0xce, 0x80, 0x3a, 0xc0,
+];
+
+/// How a script-path spend's control block check ended (#1674).
+#[derive(Debug)]
+pub(crate) enum TapOutcome {
+    Verified,
+    /// The tweaked internal key is not the claimed output key.
+    KeyMismatch,
+    /// The x coordinate matches but the control block's parity bit is not
+    /// the output key's (BIP-341 requires both).
+    ParityMismatch,
+    /// The tweak takes the internal key to the point at infinity.
+    TweakOutOfRange,
+    /// The control block does not decode (bad length, more than 128 path
+    /// nodes, an invalid leaf version byte or internal key).
+    Undecodable(String),
+    /// A leaf version other than 0xc0 tapscript: refused before any hashing.
+    LeafVersionUnsupported,
+}
+
+/// One TapBranch step up the control block's path: the running node and
+/// the sibling, hashed in lexicographic order into the parent.
+pub(crate) struct TapBranchStep {
+    pub(crate) node: TapNodeHash,
+    pub(crate) sibling: TapNodeHash,
+    /// Whether the running node sorted first (it is hashed on the left).
+    pub(crate) node_first: bool,
+    pub(crate) parent: TapNodeHash,
+}
+
+/// The step-by-step commitment check of one finalized script-path spend:
+/// leaf hash, branch steps, merkle root, tweak, tweaked key and parity.
+/// It is the check itself, not a replay: the final-witness verdict is read
+/// from `outcome`, so the step view can never disagree with it. Fields after
+/// the step that ended the check stay empty.
+pub(crate) struct TapCommitmentTrace {
+    pub(crate) input: usize,
+    pub(crate) control_len: usize,
+    pub(crate) leaf_version: Option<u8>,
+    pub(crate) control_parity: Option<secp256k1::Parity>,
+    pub(crate) internal_key: Option<XOnlyPublicKey>,
+    pub(crate) leaf_hash: Option<TapLeafHash>,
+    pub(crate) branches: Vec<TapBranchStep>,
+    pub(crate) merkle_root: Option<TapNodeHash>,
+    pub(crate) tweak: Option<TapTweakHash>,
+    pub(crate) tweaked_key: Option<(XOnlyPublicKey, secp256k1::Parity)>,
+    pub(crate) output_key: XOnlyPublicKey,
+    pub(crate) outcome: TapOutcome,
+}
+
+impl TapCommitmentTrace {
+    pub(crate) fn verified(&self) -> bool {
+        matches!(self.outcome, TapOutcome::Verified)
+    }
+    pub(crate) fn nums_internal_key(&self) -> bool {
+        self.internal_key.is_some_and(|key| key.serialize() == NUMS_H)
+    }
+}
+
+/// The traces of one analysis. The list is a display cap (MAX_PROBLEMS):
+/// every spend is still checked, and the ones past the cap are counted.
+pub(crate) struct TapTraces {
+    pub(crate) list: Vec<TapCommitmentTrace>,
+    pub(crate) omitted: usize,
+}
+
+impl TapTraces {
+    fn push(&mut self, trace: TapCommitmentTrace) {
+        if self.list.len() < crate::MAX_PROBLEMS {
+            self.list.push(trace);
+        } else {
+            self.omitted += 1;
+        }
+    }
+}
+
+/// BIP-341's script-path commitment check, one step at a time — the same
+/// computation as rust-bitcoin's ControlBlock::verify_taproot_commitment
+/// (leaf hash, TapBranch per path node, TapTweak, then the tweaked key and
+/// its parity against the output key), keeping each intermediate value.
+/// Work is bounded by the control block: ControlBlock::decode refuses more
+/// than 128 path nodes (BIP-341's limit).
+fn trace_taproot_commitment(input: usize, control: &[u8], script: &Script, output_key: XOnlyPublicKey) -> TapCommitmentTrace {
+    let mut trace = TapCommitmentTrace {
+        input,
+        control_len: control.len(),
+        leaf_version: None,
+        control_parity: None,
+        internal_key: None,
+        leaf_hash: None,
+        branches: Vec::new(),
+        merkle_root: None,
+        tweak: None,
+        tweaked_key: None,
+        output_key,
+        outcome: TapOutcome::Undecodable(String::new()),
+    };
+    let control = match ControlBlock::decode(control) {
+        Ok(control) => control,
+        Err(error) => {
+            trace.outcome = TapOutcome::Undecodable(error.to_string());
+            return trace;
+        }
+    };
+    trace.leaf_version = Some(control.leaf_version.to_consensus());
+    trace.control_parity = Some(control.output_key_parity);
+    trace.internal_key = Some(control.internal_key);
+    // This crate understands 0xc0 tapscript only: a future leaf version
+    // executes under rules it cannot check, so its script-path signature
+    // would pass unvetted. Refuse rather than vouch for it.
+    if control.leaf_version != LeafVersion::TapScript {
+        trace.outcome = TapOutcome::LeafVersionUnsupported;
+        return trace;
+    }
+    let leaf_hash = TapLeafHash::from_script(script, control.leaf_version);
+    trace.leaf_hash = Some(leaf_hash);
+    let mut node = TapNodeHash::from(leaf_hash);
+    for &sibling in &control.merkle_branch {
+        let parent = TapNodeHash::from_node_hashes(node, sibling);
+        trace.branches.push(TapBranchStep { node, sibling, node_first: node < sibling, parent });
+        node = parent;
+    }
+    trace.merkle_root = Some(node);
+    let tweak = TapTweakHash::from_key_and_tweak(control.internal_key, Some(node));
+    trace.tweak = Some(tweak);
+    trace.outcome = match control.internal_key.add_tweak(&Secp256k1::verification_only(), &tweak.to_scalar()) {
+        Err(_) => TapOutcome::TweakOutOfRange,
+        Ok((key, parity)) => {
+            trace.tweaked_key = Some((key, parity));
+            if key != output_key {
+                TapOutcome::KeyMismatch
+            } else if parity != control.output_key_parity {
+                TapOutcome::ParityMismatch
+            } else {
+                TapOutcome::Verified
+            }
+        }
+    };
+    trace
 }
 
 /// The single pair of a keyless-data type in an input map, when exactly one
@@ -934,6 +1080,7 @@ fn check_final_witness(
     budget: &mut Budget,
     problems: &mut Vec<Problem>,
     starts_memo: &mut AnalysisMemo<scriptcode::Shape>,
+    traces: &mut TapTraces,
 ) {
     let scope = format!("input {index}");
     // BIP-141: a P2SH-wrapped witness spend carries the redeem script as the
@@ -1072,30 +1219,22 @@ fn check_final_witness(
             }
             let (control, rest) = items.split_last().unwrap();
             let script = Script::from_bytes(rest.last().unwrap());
-            let control = match ControlBlock::decode(control) {
-                Ok(control) => control,
-                Err(_) => {
-                    problems.push(Problem::error(scope, "final_witness_bad", "taproot control block does not decode"));
-                    return;
+            // The verdict is read from the trace, so the step-by-step view
+            // the inspector shows is this check, not a second computation.
+            let trace = trace_taproot_commitment(index, control, script, *output_key);
+            let failure = match trace.outcome {
+                TapOutcome::Verified => None,
+                TapOutcome::Undecodable(_) => Some("taproot control block does not decode"),
+                TapOutcome::LeafVersionUnsupported => {
+                    Some("taproot control block commits to a leaf version whose script this tool cannot check")
+                }
+                TapOutcome::KeyMismatch | TapOutcome::ParityMismatch | TapOutcome::TweakOutOfRange => {
+                    Some("taproot control block does not prove its script under the claimed output key")
                 }
             };
-            // This crate understands 0xc0 tapscript only: a future leaf version
-            // executes under rules it cannot check, so its script-path signature
-            // would pass unvetted. Refuse rather than vouch for it.
-            if control.leaf_version != LeafVersion::TapScript {
-                problems.push(Problem::error(
-                    scope,
-                    "final_witness_bad",
-                    "taproot control block commits to a leaf version whose script this tool cannot check",
-                ));
-                return;
-            }
-            if !control.verify_taproot_commitment(&Secp256k1::verification_only(), *output_key, script) {
-                problems.push(Problem::error(
-                    scope,
-                    "final_witness_bad",
-                    "taproot control block does not prove its script under the claimed output key",
-                ));
+            traces.push(trace);
+            if let Some(message) = failure {
+                problems.push(Problem::error(scope, "final_witness_bad", message));
             }
             // Script-path stack execution needs an interpreter; the
             // commitment above is the checkable part.
@@ -1174,6 +1313,13 @@ fn input_claims(
 /// list ordered transaction-first then by input. `prevouts` for taproot
 /// sighashes is assembled once from all inputs' claims.
 pub(crate) fn analyze(tx: &Transaction, inputs: &[Vec<RawPair>]) -> Vec<Problem> {
+    analyze_traced(tx, inputs).0
+}
+
+/// `analyze`, plus the step-by-step trace of every finalized Taproot
+/// script-path commitment check it ran (#1674).
+pub(crate) fn analyze_traced(tx: &Transaction, inputs: &[Vec<RawPair>]) -> (Vec<Problem>, TapTraces) {
+    let mut traces = TapTraces { list: Vec::new(), omitted: 0 };
     let mut problems = Vec::new();
     if let Some(reason) = tx_sanity_error(tx) {
         problems.push(Problem::error(
@@ -1301,10 +1447,10 @@ pub(crate) fn analyze(tx: &Transaction, inputs: &[Vec<RawPair>]) -> Vec<Problem>
             check_final_scriptsig(&mut cache, index, value, &spend, &claim, final_witness.is_some(), &mut budget, &mut problems, &mut starts_memo);
         }
         if let Some(witness) = &final_witness {
-            check_final_witness(&mut cache, index, witness, &spend, &claim, &all_claims, final_script_sig, &mut budget, &mut problems, &mut starts_memo);
+            check_final_witness(&mut cache, index, witness, &spend, &claim, &all_claims, final_script_sig, &mut budget, &mut problems, &mut starts_memo, &mut traces);
         }
     }
-    problems
+    (problems, traces)
 }
 
 /// The build gate: the error-severity problems of an about-to-be-built
@@ -2331,5 +2477,255 @@ mod tests {
             "{problems:?}"
         );
     }
-}
+    // ── Taproot commitment trace (#1674) ────────────────────────────────────
+    //
+    // Contract: the step-by-step trace of a script-path spend is the verdict's
+    // own computation, so it reports "verified" exactly when the final-witness
+    // check raises no control-block error, and every intermediate value equals
+    // BIP-341's published one for the same leaf.
 
+    fn bip341_vectors() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../test/fixtures/bip341/wallet-test-vectors.json")).unwrap()
+    }
+
+    // The tree's leaves in id order (scriptPathControlBlocks is indexed by id).
+    fn tree_leaves(tree: &serde_json::Value) -> Vec<serde_json::Value> {
+        fn walk(node: &serde_json::Value, out: &mut Vec<serde_json::Value>) {
+            match node {
+                serde_json::Value::Array(children) => children.iter().for_each(|child| walk(child, out)),
+                serde_json::Value::Object(_) => out.push(node.clone()),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(tree, &mut out);
+        out.sort_by_key(|leaf| leaf["id"].as_u64().unwrap());
+        out
+    }
+
+    // A one-input transaction whose input is a finalized P2TR script-path
+    // spend of `output_key`: witness UTXO plus final witness `items`.
+    fn script_path_spend(output_key: &[u8], items: &[Vec<u8>]) -> (Transaction, Vec<RawPair>) {
+        let (tx, _) = fixture();
+        let claim = TxOut {
+            value: Amount::from_sat(50_000),
+            script_pubkey: ScriptBuf::from_bytes([&[0x51, 0x20], output_key].concat()),
+        };
+        let witness = Witness::from_slice(items);
+        (tx, vec![pair("01", &witness_utxo_value(&claim)), pair("08", &hex_encode(&encode::serialize(&witness)))])
+    }
+
+    fn control_block_error(problems: &[Problem]) -> bool {
+        problems.iter().any(|p| p.scope == "input 0" && p.code == "final_witness_bad" && p.severity == ERROR)
+    }
+
+    // One analysis: the problems, and the single trace the spend produced.
+    fn traced(output_key: &[u8], items: &[Vec<u8>]) -> (Vec<Problem>, TapCommitmentTrace) {
+        let (tx, map) = script_path_spend(output_key, items);
+        let (problems, mut traces) = analyze_traced(&tx, &[map]);
+        assert_eq!(traces.list.len(), 1, "one script-path spend, one trace");
+        assert_eq!(traces.omitted, 0);
+        (problems, traces.list.remove(0))
+    }
+
+    // rust-bitcoin's own commitment check, as a differential reference for
+    // decodable control blocks.
+    fn library_verdict(output_key: &[u8], script: &[u8], control: &[u8]) -> Option<bool> {
+        let control = ControlBlock::decode(control).ok()?;
+        let key = XOnlyPublicKey::from_slice(output_key).ok()?;
+        Some(control.verify_taproot_commitment(&Secp256k1::verification_only(), key, Script::from_bytes(script)))
+    }
+
+    #[test]
+    fn script_path_traces_match_the_bip341_wallet_vectors() {
+        let vectors = bip341_vectors();
+        let mut verified = 0;
+        let mut refused = 0;
+        for (n, vector) in vectors["scriptPubKey"].as_array().unwrap().iter().enumerate() {
+            let Some(controls) = vector["expected"]["scriptPathControlBlocks"].as_array() else { continue };
+            let given = &vector["given"];
+            let inter = &vector["intermediary"];
+            let output_key = hex(vector["intermediary"]["tweakedPubkey"].as_str().unwrap());
+            for (leaf, control) in tree_leaves(&given["scriptTree"]).iter().zip(controls) {
+                let id = leaf["id"].as_u64().unwrap() as usize;
+                let script = hex(leaf["script"].as_str().unwrap());
+                let control = hex(control.as_str().unwrap());
+                let what = format!("vector {n} leaf {id}");
+                let (problems, trace) = traced(&output_key, &[script.clone(), control.clone()]);
+                assert_eq!(trace.input, 0);
+                assert_eq!(trace.control_len, control.len(), "{what}");
+                assert_eq!(trace.internal_key.map(|k| k.serialize().to_vec()), Some(hex(given["internalPubkey"].as_str().unwrap())), "{what}");
+                assert_eq!(trace.leaf_version, Some(leaf["leafVersion"].as_u64().unwrap() as u8), "{what}");
+                // The verdict and the trace never disagree.
+                assert_eq!(trace.verified(), !control_block_error(&problems), "{what}: {problems:?}");
+                if leaf["leafVersion"] == 0xc0 {
+                    verified += 1;
+                    assert!(matches!(trace.outcome, TapOutcome::Verified), "{what}: {:?}", trace.outcome);
+                    assert!(problems.is_empty(), "{what}: {problems:?}");
+                    assert_eq!(trace.leaf_hash.map(|h| hex_encode(h.as_byte_array())).as_deref(), inter["leafHashes"][id].as_str(), "{what}");
+                    assert_eq!(trace.merkle_root.map(|h| hex_encode(h.as_byte_array())).as_deref(), inter["merkleRoot"].as_str(), "{what}");
+                    assert_eq!(trace.tweak.map(|h| hex_encode(h.as_byte_array())).as_deref(), inter["tweak"].as_str(), "{what}");
+                    let (key, parity) = trace.tweaked_key.unwrap();
+                    assert_eq!(key.serialize().to_vec(), output_key, "{what}");
+                    assert_eq!(parity as u8, control[0] & 1, "{what}: the published control byte carries Q's parity");
+                    assert_eq!(trace.control_parity.map(|p| p as u8), Some(control[0] & 1), "{what}");
+                    // The branch steps walk the control block's nodes in order,
+                    // each ordered lexicographically (BIP-341), ending at the root.
+                    let nodes: Vec<&[u8]> = control[33..].chunks(32).collect();
+                    assert_eq!(trace.branches.len(), nodes.len(), "{what}");
+                    for (step, node) in trace.branches.iter().zip(&nodes) {
+                        assert_eq!(step.sibling.as_byte_array().as_slice(), *node, "{what}");
+                        assert_eq!(step.node_first, step.node.as_byte_array() < step.sibling.as_byte_array(), "{what}");
+                    }
+                    if let Some(last) = trace.branches.last() {
+                        assert_eq!(Some(hex_encode(last.parent.as_byte_array())).as_deref(), inter["merkleRoot"].as_str(), "{what}");
+                        assert_eq!(trace.branches[0].node.as_byte_array(), trace.leaf_hash.unwrap().as_byte_array(), "{what}");
+                    } else {
+                        assert_eq!(trace.merkle_root.unwrap().as_byte_array(), trace.leaf_hash.unwrap().as_byte_array(), "{what}: a lone leaf is the root");
+                    }
+                    assert_eq!(library_verdict(&output_key, &script, &control), Some(true), "{what}");
+                } else {
+                    // A future leaf version (vector 3's 0xfa leaf) is refused by
+                    // the verifier before any commitment math, and the trace says so.
+                    refused += 1;
+                    assert!(matches!(trace.outcome, TapOutcome::LeafVersionUnsupported), "{what}: {:?}", trace.outcome);
+                    assert!(trace.leaf_hash.is_none() && trace.tweak.is_none(), "{what}");
+                    assert!(control_block_error(&problems), "{what}");
+                }
+            }
+        }
+        assert_eq!((verified, refused), (11, 1), "every published script-path spend was checked");
+    }
+
+    #[test]
+    fn tampered_script_path_spends_fail_in_trace_and_verdict_alike() {
+        let vectors = bip341_vectors();
+        // Vector 5, leaf 1: a two-step path under internal key e0df….
+        let vector = &vectors["scriptPubKey"][5];
+        let output_key = hex(vector["intermediary"]["tweakedPubkey"].as_str().unwrap());
+        let leaf = &tree_leaves(&vector["given"]["scriptTree"])[1];
+        let script = hex(leaf["script"].as_str().unwrap());
+        let control = hex(vector["expected"]["scriptPathControlBlocks"][1].as_str().unwrap());
+        assert_eq!(control.len(), 33 + 2 * 32);
+
+        let mut wrong_sibling = control.clone();
+        wrong_sibling[33] ^= 1;
+        let mut wrong_parity = control.clone();
+        wrong_parity[0] ^= 1;
+        let mut wrong_leaf_version = control.clone();
+        wrong_leaf_version[0] = 0xc2 | (control[0] & 1);
+        let mut tampered_script = script.clone();
+        tampered_script[1] ^= 1;
+        let mut wrong_internal_key = control.clone();
+        wrong_internal_key[1..33].copy_from_slice(&hex("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"));
+        let mut other_key = output_key.clone();
+        other_key.copy_from_slice(&hex("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"));
+        // BIP-341 caps the path at 128 nodes: 128 still decodes (and fails
+        // the commitment), 129 is refused at decode.
+        let depth = |nodes: usize| -> Vec<u8> { [&control[..33], &vec![0x11u8; 32 * nodes][..]].concat() };
+
+        type Check = fn(&TapOutcome) -> bool;
+        let cases: Vec<(&str, Vec<u8>, Vec<u8>, Vec<u8>, Check)> = vec![
+            ("wrong sibling", output_key.clone(), script.clone(), wrong_sibling, |o| matches!(o, TapOutcome::KeyMismatch)),
+            ("wrong parity bit", output_key.clone(), script.clone(), wrong_parity, |o| matches!(o, TapOutcome::ParityMismatch)),
+            ("wrong leaf version", output_key.clone(), script.clone(), wrong_leaf_version, |o| matches!(o, TapOutcome::LeafVersionUnsupported)),
+            ("tampered script", output_key.clone(), tampered_script, control.clone(), |o| matches!(o, TapOutcome::KeyMismatch)),
+            ("wrong internal key", output_key.clone(), script.clone(), wrong_internal_key, |o| matches!(o, TapOutcome::KeyMismatch)),
+            ("wrong output key", other_key, script.clone(), control.clone(), |o| matches!(o, TapOutcome::KeyMismatch)),
+            ("128-node path", output_key.clone(), script.clone(), depth(128), |o| matches!(o, TapOutcome::KeyMismatch)),
+            ("129-node path", output_key.clone(), script.clone(), depth(129), |o| matches!(o, TapOutcome::Undecodable(_))),
+            ("short control block", output_key.clone(), script.clone(), control[..34].to_vec(), |o| matches!(o, TapOutcome::Undecodable(_))),
+        ];
+        for (what, key, script, control, expected) in cases {
+            let (problems, trace) = traced(&key, &[script.clone(), control.clone()]);
+            assert!(expected(&trace.outcome), "{what}: {:?}", trace.outcome);
+            assert!(!trace.verified(), "{what}");
+            assert!(control_block_error(&problems), "{what}: the existing check fails too: {problems:?}");
+            if let Some(library) = library_verdict(&key, &script, &control) {
+                assert!(!library, "{what}: rust-bitcoin agrees");
+            }
+            if what == "128-node path" {
+                assert_eq!(trace.branches.len(), 128);
+            }
+            if what == "wrong parity bit" {
+                // Only the parity differs: the x coordinate still matches.
+                assert_eq!(trace.tweaked_key.unwrap().0.serialize().to_vec(), output_key, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_nums_control_block_is_traced_against_its_prevout() {
+        // BIP-352 vector 19 ("taproot input with NUMS point") spends two P2TR
+        // prevouts through single-leaf control blocks over BIP-341's NUMS
+        // point H. Its control bytes are c1 for both; consensus requires the
+        // parity bit to be Q's, which rust-bitcoin decides as the reference.
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../test/fixtures/bip352-send-and-receive.json")).unwrap();
+        let vector = vectors.as_array().unwrap().iter().find(|v| v["comment"].as_str().unwrap().contains("NUMS point")).unwrap();
+        let nums = hex("50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0");
+        let mut seen = 0;
+        for vin in vector["sending"][0]["given"]["vin"].as_array().unwrap() {
+            let witness: Witness = encode::deserialize(&hex(vin["txinwitness"].as_str().unwrap())).unwrap();
+            let mut items: Vec<Vec<u8>> = witness.iter().map(|item| item.to_vec()).collect();
+            let has_annex = items.len() >= 2 && items.last().unwrap().first() == Some(&0x50);
+            if items.len() - usize::from(has_annex) < 2 {
+                continue; // a key-path input
+            }
+            let (control, script) = {
+                let stack = &items[..items.len() - usize::from(has_annex)];
+                (stack[stack.len() - 1].clone(), stack[stack.len() - 2].clone())
+            };
+            if control.len() != 33 || control[1..33] != nums[..] {
+                continue;
+            }
+            seen += 1;
+            let spk = hex(vin["prevout"]["scriptPubKey"]["hex"].as_str().unwrap());
+            let output_key = spk[2..].to_vec();
+            let (problems, trace) = traced(&output_key, &items);
+            assert_eq!(trace.internal_key.unwrap().serialize().to_vec(), nums);
+            assert!(trace.nums_internal_key(), "H is recognized");
+            // The x coordinate commits to the published prevout either way.
+            assert_eq!(trace.tweaked_key.unwrap().0.serialize().to_vec(), output_key);
+            let library = library_verdict(&output_key, &script, &control).unwrap();
+            assert_eq!(trace.verified(), library, "rust-bitcoin agrees");
+            assert_eq!(trace.verified(), !control_block_error(&problems), "{problems:?}");
+            // Flipping the parity bit flips the verdict, in the trace and in
+            // the check alike: exactly one parity proves the spend.
+            let flip = items.len() - 1 - usize::from(has_annex);
+            items[flip][0] ^= 1;
+            let (flipped_problems, flipped) = traced(&output_key, &items);
+            assert_eq!(flipped.verified(), !trace.verified());
+            assert_eq!(flipped.verified(), !control_block_error(&flipped_problems), "{flipped_problems:?}");
+            assert!(matches!(if trace.verified() { &flipped.outcome } else { &trace.outcome }, TapOutcome::ParityMismatch));
+        }
+        assert_eq!(seen, 2, "both NUMS inputs of vector 19 were traced");
+    }
+
+    #[test]
+    fn traces_stay_within_the_display_cap() {
+        // Every script-path spend is still checked; only the trace list is
+        // capped, and the overflow is counted.
+        let vectors = bip341_vectors();
+        let vector = &vectors["scriptPubKey"][1];
+        let output_key = hex(vector["intermediary"]["tweakedPubkey"].as_str().unwrap());
+        let script = hex(tree_leaves(&vector["given"]["scriptTree"])[0]["script"].as_str().unwrap());
+        let control = hex(vector["expected"]["scriptPathControlBlocks"][0].as_str().unwrap());
+        let items = [script, control];
+        let (one, _) = script_path_spend(&output_key, &items);
+        let count = crate::MAX_PROBLEMS + 5;
+        let mut tx = one.clone();
+        tx.input = (0..count)
+            .map(|n| {
+                let mut input = one.input[0].clone();
+                input.previous_output.vout = n as u32;
+                input
+            })
+            .collect();
+        let (problems, traces) = analyze_traced(&tx, &(0..count).map(|_| script_path_spend(&output_key, &items).1).collect::<Vec<_>>());
+        assert!(problems.iter().all(|p| p.code != "final_witness_bad"), "{problems:?}");
+        assert_eq!(traces.list.len(), crate::MAX_PROBLEMS);
+        assert_eq!(traces.omitted, 5);
+        assert!(traces.list.iter().enumerate().all(|(n, trace)| trace.input == n && trace.verified()));
+    }
+}
