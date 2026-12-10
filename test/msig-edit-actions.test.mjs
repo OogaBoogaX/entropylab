@@ -20,12 +20,12 @@ function harness() {
     hodlMsigs: [lab, original], hodlActiveMsig: 1,
     hodlNewMsigState: () => ({ id: nextId, number: nextId++, name: "New", fields: {} }),
     hodlNewMsigLabState: () => ({ id: 0, number: 0, isLab: true, fields: {}, result: null }),
-    hodlMsigNameTaken: () => false, hodlMsigPolicyName: () => "2-of-3",
+    hodlMsigNameTaken: () => false, hodlMsigPolicyName: () => "2-of-3", hodlMsigScriptLabel: (script) => String(script || ""),
     hodlTText: (text, vars) => text.replace(/\{(\w+)\}/g, (whole, name) => (vars?.[name] == null ? whole : String(vars[name]))),
     hodlCaptureMsig() {}, hodlRenderMsigTabs() {}, hodlRestoreMsig() {}, hodlSelectMsigLab() {},
     hodlSelectMsig: (index) => { context.hodlActiveMsig = index; },
   });
-  for (const name of ["hodlMsigHasResult", "hodlCloneDerivedMsig", "hodlMsigIdentity", "hodlCommitDerivedMsig", "hodlFillMsigLabFromWallet", "hodlEditMsigInputs"]) {
+  for (const name of ["hodlSnapshotMsigSummary", "hodlMsigHasResult", "hodlCloneDerivedMsig", "hodlMsigIdentity", "hodlCommitDerivedMsig", "hodlFillMsigLabFromWallet", "hodlEditMsigInputs"]) {
     const source = app.match(new RegExp(`^function ${name}\\([^]*?^}`, "m"));
     if (source) vm.runInContext(source[0], context);
   }
@@ -293,7 +293,9 @@ test("Update Existing replaces the co-signer list with the new derivation's (v11
   assert.equal(draft.createdCosigners, undefined);
   draft.fields.xpubs[1] = "cosigner-d";
   draft.result = { kind: "msig", m: 2, n: 3, script: "p2wsh", scriptOrder: json(newCosigners) };
-  draft.createdCosigners = json(newCosigners); // what hodlSnapshotMsigSummary records before the commit
+  // The derive path snapshots the summary on the station, then commits (app.js hodlBuildMsig).
+  context.hodlSnapshotMsigSummary(draft);
+  assert.deepEqual(json(draft.createdCosigners), newCosigners);
   context.hodlCommitDerivedMsig("update");
   const updated = context.hodlMsigs[context.hodlActiveMsig];
   assert.equal(updated.id, original.id);
