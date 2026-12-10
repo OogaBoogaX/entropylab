@@ -20,12 +20,12 @@ function harness() {
     hodlMsigs: [lab, original], hodlActiveMsig: 1,
     hodlNewMsigState: () => ({ id: nextId, number: nextId++, name: "New", fields: {} }),
     hodlNewMsigLabState: () => ({ id: 0, number: 0, isLab: true, fields: {}, result: null }),
-    hodlMsigNameTaken: () => false, hodlMsigPolicyName: () => "2-of-3",
+    hodlMsigNameTaken: () => false, hodlMsigPolicyName: () => "2-of-3", hodlMsigScriptLabel: (script) => String(script || ""),
     hodlTText: (text, vars) => text.replace(/\{(\w+)\}/g, (whole, name) => (vars?.[name] == null ? whole : String(vars[name]))),
     hodlCaptureMsig() {}, hodlRenderMsigTabs() {}, hodlRestoreMsig() {}, hodlSelectMsigLab() {},
     hodlSelectMsig: (index) => { context.hodlActiveMsig = index; },
   });
-  for (const name of ["hodlMsigHasResult", "hodlCloneDerivedMsig", "hodlMsigIdentity", "hodlCommitDerivedMsig", "hodlFillMsigLabFromWallet", "hodlEditMsigInputs"]) {
+  for (const name of ["hodlSnapshotMsigSummary", "hodlMsigHasResult", "hodlCloneDerivedMsig", "hodlMsigIdentity", "hodlCommitDerivedMsig", "hodlFillMsigLabFromWallet", "hodlEditMsigInputs"]) {
     const source = app.match(new RegExp(`^function ${name}\\([^]*?^}`, "m"));
     if (source) vm.runInContext(source[0], context);
   }
@@ -280,4 +280,36 @@ test("a running key derivation disables both multisig actions", () => {
     assert.equal(elements[id].disabled, true);
     assert.equal(elements[id].attributes["aria-disabled"], "true");
   }
+});
+
+test("Update Existing replaces the co-signer list with the new derivation's (v111 red team part12 #25)", () => {
+  const { context, original } = harness();
+  const oldCosigners = [{ fingerprint: "aaaaaaaa", path: "m/48'/0'/0'/2'" }, { fingerprint: "bbbbbbbb", path: "m/48'/0'/0'/2'" }, { fingerprint: "cccccccc", path: "m/48'/0'/0'/2'" }];
+  const newCosigners = [{ fingerprint: "aaaaaaaa", path: "m/48'/0'/0'/2'" }, { fingerprint: "dddddddd", path: "m/48'/0'/0'/2'" }, { fingerprint: "cccccccc", path: "m/48'/0'/0'/2'" }];
+  original.createdCosigners = json(oldCosigners);
+  context.hodlEditMsigInputs();
+  const draft = context.hodlMsigs[context.hodlActiveMsig];
+  // The station starts without a summary of its own.
+  assert.equal(draft.createdCosigners, undefined);
+  draft.fields.xpubs[1] = "cosigner-d";
+  draft.result = { kind: "msig", m: 2, n: 3, script: "p2wsh", scriptOrder: json(newCosigners) };
+  // The derive path snapshots the summary on the station, then commits (app.js hodlBuildMsig).
+  context.hodlSnapshotMsigSummary(draft);
+  assert.deepEqual(json(draft.createdCosigners), newCosigners);
+  context.hodlCommitDerivedMsig("update");
+  const updated = context.hodlMsigs[context.hodlActiveMsig];
+  assert.equal(updated.id, original.id);
+  assert.deepEqual(json(updated.createdCosigners), newCosigners);
+  assert.notEqual(updated.createdCosigners, draft.createdCosigners);
+});
+
+test("a derived tab copies its co-signer list instead of sharing the station's array", () => {
+  const { context } = harness();
+  const draft = context.hodlMsigs[0];
+  context.hodlActiveMsig = 0;
+  Object.assign(draft, { fields: { ...json(fields), m: "3" }, result: { kind: "msig", m: 3, n: 3, script: "p2wsh" }, createdCosigners: [{ fingerprint: "eeeeeeee" }] });
+  context.hodlCommitDerivedMsig();
+  const derived = context.hodlMsigs[context.hodlActiveMsig];
+  assert.deepEqual(json(derived.createdCosigners), [{ fingerprint: "eeeeeeee" }]);
+  assert.notEqual(derived.createdCosigners, draft.createdCosigners);
 });
