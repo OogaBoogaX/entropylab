@@ -14,8 +14,9 @@
 // The master secret is used once, to derive the fingerprint and the
 // addresses for every network, and is zeroed before anything is shown: a
 // network change redraws stored public addresses. A refused set shows no
-// wallet, and a failed check of the shares just made shows its fingerprint
-// but none of its addresses; status text names shares by field number and never repeats a
+// wallet, and a check of the shares just made that fails, or that some of
+// them were not typed back for, shows its fingerprint but none of its
+// addresses; status text names shares by number and never repeats a
 // typed word. The passphrase field shows bullets only (PassphraseVault).
 // conceal() takes every typed share off the page until Show my shares;
 // clear() (the panel's Clear, Clear Fields, End Session and pagehide)
@@ -561,6 +562,7 @@ export function mountSlip39Check(host, {
   const resetResult = () => {
     closeConfirm();
     result.removeAttribute("data-slip39-expected");
+    result.removeAttribute("data-slip39-unchecked");
     restored = null;
     made = null;
     madeShown = false;
@@ -634,8 +636,10 @@ export function mountSlip39Check(host, {
       if (read.failed) return fail(T("A share could not be read. Check the marked fields. No wallet is shown."));
       if (!read.shares.length) return fail(refusalText({ reason: "no-shares" }));
       let passphrase = null, combined = null;
-      // The places of typed shares that are not among the shares just made.
-      const notMade = [];
+      // The places of typed shares that are not among the shares just made,
+      // and which shares just made were typed back (by their place in the
+      // made set, so the same card typed twice counts once).
+      const notMade = [], typedBack = new Set();
       try {
         const checked = checkAllShares(read.shares);
         if (!checked.ok) {
@@ -644,7 +648,9 @@ export function mountSlip39Check(host, {
         }
         if (expected) read.shares.forEach((share, at) => {
           const digest = shareDigest(share);
-          if (!expected.digests.some((made) => sameBytes(made, digest))) notMade.push(at);
+          const index = expected.digests.findIndex((made) => sameBytes(made, digest));
+          if (index < 0) notMade.push(at);
+          else typedBack.add(index);
           digest.fill(0);
         });
         passphrase = passVault.bytes();
@@ -663,9 +669,13 @@ export function mountSlip39Check(host, {
       if (expected) {
         // Every share typed must be one of the shares just made: an older
         // backup of the same wallet restores it too, but proves nothing about
-        // the new copies.
+        // the new copies. And every share just made must be typed back: the
+        // rolls are already cleared, so a card left out would show a mistake
+        // only when it is needed. The ones left out are named by number only.
         const want = expected.fingerprint, got = restored.fingerprint, same = got === want;
-        restored.withheld = notMade.length > 0 || !same;
+        const madeCount = expected.digests.length;
+        const unchecked = expected.digests.map((_, index) => index + 1).filter((number) => !typedBack.has(number - 1));
+        restored.withheld = notMade.length > 0 || !same || unchecked.length > 0;
         if (notMade.length) {
           const text = T("Not one of the shares just made.");
           for (const at of notMade) setNote(lists.backup.entries[read.numbers[at] - 1], "error", text);
@@ -676,9 +686,15 @@ export function mountSlip39Check(host, {
         } else if (!same) {
           result.setAttribute("data-slip39-expected", "mismatch");
           setStatus("edge-note is-private", T("These are the shares just made, but they restore a different wallet: master fingerprint {got}, not {want}. The passphrase differs from the one they were made with. Destroy nothing until they match.", { got, want }));
+        } else if (unchecked.length) {
+          // Not a pass: the shares typed are right, but some were not typed.
+          // The check stays, so the remaining cards can be added and checked.
+          result.setAttribute("data-slip39-expected", "incomplete");
+          result.setAttribute("data-slip39-unchecked", unchecked.join(" "));
+          setStatus("edge-note is-info", T("{typed} of the {made} shares just made were typed back, and they restore the wallet just made, master fingerprint {want}. Not checked: {unchecked}. Type the remaining cards to finish the check.", { typed: typedBack.size, made: madeCount, want, unchecked: unchecked.join(", ") }));
         } else {
           result.setAttribute("data-slip39-expected", "match");
-          setStatus("edge-note is-public", T("Every share typed is one of the shares just made, and they restore the wallet just made, master fingerprint {want}. Every checksum and digest is correct.", { want }));
+          setStatus("edge-note is-public", T("All {made} shares just made were typed back, and they restore the wallet just made, master fingerprint {want}. Every checksum and digest is correct.", { made: madeCount, want }));
         }
       } else setStatus("edge-note is-public", restored.checked > restored.combined
         ? T("All {checked} shares belong to this backup: {combined} combine, and every other one is on the same split. Every checksum and digest is correct. This is the wallet they restore.", { checked: restored.checked, combined: restored.combined })

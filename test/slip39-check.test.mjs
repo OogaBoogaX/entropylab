@@ -692,8 +692,8 @@ test("Check my written shares opens the backup check with empty fields and drops
   assert.ok(ui.fields("backup").every((field) => field.value === ""));
   assert.equal(ui.state(), "empty");
   assert.equal(madeShares(ui).length, 0);
-  // The written copies, typed back, restore the same wallet.
-  ui.fill("backup", entry.mnemonics[0].slice(0, 2));
+  // The written copies, all typed back, restore the same wallet.
+  ui.fill("backup", entry.mnemonics[0]);
   ui.$("slip39-check-run").click();
   restores(ui, entry.masterSecret);
 });
@@ -869,8 +869,8 @@ test("Check my written shares compares the shares typed back with the wallet jus
   checkWritten(ui);
   const expectation = () => ui.$("slip39-check-result").getAttribute("data-slip39-expected");
   assert.equal(expectation(), null);
-  // The written shares with their passphrase: the wallet just made.
-  ui.fill("backup", entry.mnemonics[0].slice(1, 4));
+  // All the written shares with their passphrase: the wallet just made.
+  ui.fill("backup", entry.mnemonics[0]);
   ui.typePassphrase(entry.passphrase);
   ui.$("slip39-check-run").click();
   assert.equal(ui.state(), "restored");
@@ -1017,7 +1017,7 @@ test("after Make, an older backup of the same wallet is not the shares just made
   // One made share and one older one: only the older one is marked.
   checkTyped(ui, [entry.mnemonics[0][0], ...older.shares.slice(0, 3)]);
   assert.equal(ui.state(), "failed", "two splits of one wallet do not combine together");
-  checkTyped(ui, entry.mnemonics[0].slice(1, 3));
+  checkTyped(ui, entry.mnemonics[0]);
   assert.equal(expectationOf(ui), "match");
 });
 
@@ -1111,7 +1111,7 @@ test("what the check keeps of the shares just made is wiped by Clear, a mode swi
     const ui = mount({ shareDigest });
     makeShares(ui, entry);
     checkWritten(ui);
-    checkTyped(ui, entry.mnemonics[0].slice(0, 2));
+    checkTyped(ui, entry.mnemonics[0]);
     assert.equal(expectationOf(ui), "match");
     end(ui);
     assert.ok(wiped(), "a digest was left in memory");
@@ -1189,7 +1189,7 @@ test("confirming checks from paper, and focus moves to the first share field", (
     assert.equal(ui.doc.activeElement, ui.fields("backup")[0]);
     // A second click on the closed dialog does nothing more.
     confirmOf(ui, "proceed").click();
-    checkTyped(ui, entry.mnemonics[0].slice(0, 2));
+    checkTyped(ui, entry.mnemonics[0]);
     assert.equal(expectationOf(ui), "match");
   } finally {
     restore();
@@ -1325,7 +1325,7 @@ test("a second check from paper wipes what the first one kept", () => {
   ui.$("slip39-check-make-run").click();
   checkWritten(ui);
   assert.ok(first.every((digest) => digest.every((byte) => byte === 0)), "the first check's digests were left in memory");
-  checkTyped(ui, entry.mnemonics[0].slice(0, 2));
+  checkTyped(ui, entry.mnemonics[0]);
   assert.equal(expectationOf(ui), "match");
 });
 
@@ -1454,8 +1454,8 @@ test("a failed check of the shares just made keeps the fingerprint and shows no 
     assert.equal(ui.$("slip39-check-address-label").hidden, true, why);
     assert.equal(ui.$("slip39-check-final").hidden, true, why);
   };
-  // The shares just made without their passphrase: another wallet.
-  checkTyped(ui, entry.mnemonics[0].slice(0, 3));
+  // All the shares just made without their passphrase: another wallet.
+  checkTyped(ui, entry.mnemonics[0]);
   assert.equal(expectationOf(ui), "mismatch");
   withheld("another wallet");
   // A network change or a language switch draws none of its addresses.
@@ -1473,7 +1473,7 @@ test("a failed check of the shares just made keeps the fingerprint and shows no 
   assert.equal(expectationOf(ui), "not-made");
   withheld("not the shares just made");
   // The check passes: the addresses are shown.
-  checkTyped(ui, entry.mnemonics[0].slice(1, 4), entry.passphrase);
+  checkTyped(ui, entry.mnemonics[0], entry.passphrase);
   assert.equal(expectationOf(ui), "match");
   restores(ui, entry.masterSecret, network);
   assert.equal(addressState(), "shown");
@@ -1485,4 +1485,67 @@ test("a failed check of the shares just made keeps the fingerprint and shows no 
   checkTyped(ui, vector(4).mnemonics, VECTOR_PASSPHRASE);
   restores(ui, vector(4).secret, network);
   assert.equal(addressState(), "shown");
+});
+
+// ── Eighth review round: the check passes only with every share just made ──
+test("Check my written shares passes only when every share just made is typed back: 3 of 5 is not a pass, 5 of 5 is", () => {
+  const entry = diceSet("dice 3-of-5, 256-bit, passphrase");
+  const cards = entry.mnemonics[0];
+  let language = "en";
+  const ui = mount({ translate: (text) => (language === "en" ? text : `[${language}] ${text}`) });
+  makeShares(ui, entry);
+  const fingerprint = ui.fingerprint();
+  checkWritten(ui);
+  const unchecked = () => ui.$("slip39-check-result").getAttribute("data-slip39-unchecked");
+  const status = ui.$("slip39-check-status");
+  // Three of the five, out of order: they restore the wallet just made, but
+  // shares 2 and 4 were never checked, so it is not a pass. The wallet's
+  // fingerprint stays and its addresses wait, as for any check not passed.
+  checkTyped(ui, [cards[4], cards[0], cards[2]], entry.passphrase);
+  assert.equal(ui.state(), "restored");
+  assert.equal(ui.fingerprint(), fingerprint);
+  assert.equal(expectationOf(ui), "incomplete");
+  assert.equal(unchecked(), "2 4");
+  assert.ok(status.classList.contains("is-info"));
+  assert.equal(ui.addresses().length, 0);
+  assert.equal(ui.$("slip39-check-addresses").getAttribute("data-slip39-addresses"), "withheld");
+  // The shares left out are named by number only, never by a word.
+  for (const at of [1, 3]) assert.ok(!status.textContent.includes(cards[at].split(" ").slice(0, 2).join(" ")), `share ${at + 1}`);
+  assert.deepEqual(shareStates(ui, 3), ["ok", "ok", "ok"]);
+  language = "xx";
+  ui.panel.retranslate();
+  assert.ok(status.textContent.startsWith("[xx] "));
+  language = "en";
+  ui.panel.retranslate();
+  // The same card twice is refused by the all-shares check before it could
+  // count twice.
+  checkTyped(ui, [cards[0], cards[0], cards[2], cards[4]], entry.passphrase);
+  assert.equal(ui.state(), "failed");
+  assert.equal(expectationOf(ui), null);
+  assert.equal(unchecked(), null);
+  // Without their passphrase, three of them are reported as another wallet,
+  // not as an unfinished check.
+  checkTyped(ui, cards.slice(0, 3));
+  assert.equal(expectationOf(ui), "mismatch");
+  assert.equal(unchecked(), null);
+  // Shares not among the shares just made keep their own refusal, even with
+  // shares left out: a 2-of-3 of the same wallet, from the same rolls.
+  const older = slip39SharesFromDice(entry.rolls, { bytes: 32, threshold: 2, count: 3, passphrase: new TextEncoder().encode(entry.passphrase) });
+  older.masterSecret.fill(0);
+  checkTyped(ui, older.shares.slice(0, 2), entry.passphrase);
+  assert.equal(ui.fingerprint(), fingerprint);
+  assert.equal(expectationOf(ui), "not-made");
+  assert.equal(unchecked(), null);
+  // Four of five: one left.
+  checkTyped(ui, cards.slice(0, 4), entry.passphrase);
+  assert.equal(expectationOf(ui), "incomplete");
+  assert.equal(unchecked(), "5");
+  // The remaining cards are added to the same check, with nothing made
+  // again: all five pass, and the addresses are shown.
+  checkTyped(ui, cards, entry.passphrase);
+  assert.equal(expectationOf(ui), "match");
+  assert.equal(unchecked(), null);
+  assert.ok(status.classList.contains("is-public"));
+  restores(ui, entry.masterSecret);
+  assert.deepEqual(shareStates(ui, 5), ["ok", "ok", "ok", "ok", "ok"]);
 });

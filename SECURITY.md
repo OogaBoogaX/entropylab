@@ -823,11 +823,16 @@ field it carries), in memory only, wiped on Clear, a change to another mode,
 End session and the next check from paper; clicking the mode already
 selected keeps it, so the old cards are still marked. Each made share read
 to take its digest is wiped even if taking the digest fails. The check passes only when every share typed back is one of the
-shares just made and they restore that wallet: an older backup of the same
-wallet, such as the shares a replacement replaces, restores it too and is
-reported as not the shares just made, with those shares marked; the shares
-just made with another passphrase are reported as a different wallet. Either
-way the master fingerprint stays on screen, but the receive addresses, with
+shares just made, every share just made is typed back, and they restore that
+wallet: an older backup of the same wallet, such as the shares a replacement
+replaces, restores it too and is reported as not the shares just made, with
+those shares marked; the shares just made with another passphrase are
+reported as a different wallet; and fewer than all the shares just made,
+even a set that restores the wallet, is reported as not finished, naming the
+shares left out by number only, since the rolls are already cleared and a
+mistake on a card never typed back would show only when that card is needed.
+The remaining cards can be added to the same check. In every case short of a
+pass the master fingerprint stays on screen, but the receive addresses, with
 their copy and QR controls, are shown only once the check passes, so none
 from another wallet can be copied. Replace
 these shares is not offered during this check. If making shares from dice
