@@ -827,14 +827,18 @@ shares just made, every share just made is typed back, and they restore that
 wallet: an older backup of the same wallet, such as the shares a replacement
 replaces, restores it too and is reported as not the shares just made, with
 those shares marked; the shares just made with another passphrase are
-reported as a different wallet; and fewer than all the shares just made,
-even a set that restores the wallet, is reported as not finished, naming the
-shares left out by number only, since the rolls are already cleared and a
-mistake on a card never typed back would show only when that card is needed.
-The remaining cards can be added to the same check. In every case short of a
-pass the master fingerprint stays on screen, but the receive addresses, with
-their copy and QR controls, are shown only once the check passes, so none
-from another wallet can be copied. Replace
+reported as a different wallet; and shares just made that restore the wallet
+but are fewer than all of them are reported as not finished, in red, naming
+the shares left out by number only and asking to destroy nothing until all
+are typed back, since the rolls are already cleared and a mistake on a card
+never typed back would show only when that card is needed. Cards too few to
+restore the wallet, such as one card of a 3-of-5, get the backup check's
+usual refusal instead: nothing is combined or compared, so no wallet is shown
+and no share is named. Either way the remaining cards can be added to the
+same check. In the not-made, different-wallet and not-finished cases the
+master fingerprint stays on screen, but the receive addresses, with their
+copy and QR controls, are shown only once the check passes, so none from
+another wallet can be copied. Replace
 these shares is not offered during this check. If making shares from dice
 fails or throws, the master secret derived from the rolls is wiped.
 

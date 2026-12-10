@@ -1506,7 +1506,9 @@ test("Check my written shares passes only when every share just made is typed ba
   assert.equal(ui.fingerprint(), fingerprint);
   assert.equal(expectationOf(ui), "incomplete");
   assert.equal(unchecked(), "2 4");
-  assert.ok(status.classList.contains("is-info"));
+  // Red, as every result here that asks to destroy nothing yet.
+  assert.ok(status.classList.contains("is-private"));
+  assert.ok(!status.classList.contains("is-public"));
   assert.equal(ui.addresses().length, 0);
   assert.equal(ui.$("slip39-check-addresses").getAttribute("data-slip39-addresses"), "withheld");
   // The shares left out are named by number only, never by a word.
@@ -1523,6 +1525,13 @@ test("Check my written shares passes only when every share just made is typed ba
   assert.equal(ui.state(), "failed");
   assert.equal(expectationOf(ui), null);
   assert.equal(unchecked(), null);
+  // One card is too few to restore the wallet: the backup check's usual
+  // refusal, with no wallet shown and no share named, and the check stays.
+  checkTyped(ui, [cards[1]], entry.passphrase);
+  assert.equal(ui.state(), "failed");
+  assert.equal(expectationOf(ui), null);
+  assert.equal(unchecked(), null);
+  assert.equal(ui.fingerprint(), "");
   // Without their passphrase, three of them are reported as another wallet,
   // not as an unfinished check.
   checkTyped(ui, cards.slice(0, 3));

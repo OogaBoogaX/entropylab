@@ -689,9 +689,10 @@ export function mountSlip39Check(host, {
         } else if (unchecked.length) {
           // Not a pass: the shares typed are right, but some were not typed.
           // The check stays, so the remaining cards can be added and checked.
+          // Red, as every result here that asks to destroy nothing yet.
           result.setAttribute("data-slip39-expected", "incomplete");
           result.setAttribute("data-slip39-unchecked", unchecked.join(" "));
-          setStatus("edge-note is-info", T("{typed} of the {made} shares just made were typed back, and they restore the wallet just made, master fingerprint {want}. Not checked: {unchecked}. Type the remaining cards to finish the check.", { typed: typedBack.size, made: madeCount, want, unchecked: unchecked.join(", ") }));
+          setStatus("edge-note is-private", T("{typed} of the {made} shares just made were typed back, and they restore the wallet just made, master fingerprint {want}. Not checked: {unchecked}. Type the remaining cards to finish the check. Destroy nothing until all {made} are typed back.", { typed: typedBack.size, made: madeCount, want, unchecked: unchecked.join(", ") }));
         } else {
           result.setAttribute("data-slip39-expected", "match");
           setStatus("edge-note is-public", T("All {made} shares just made were typed back, and they restore the wallet just made, master fingerprint {want}. Every checksum and digest is correct.", { made: madeCount, want }));
