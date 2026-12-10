@@ -13,7 +13,7 @@
 // test/fixtures/bip341/) and BIP-352 vector 19's NUMS spends, never output of
 // the code under test. Hooks are data-* attributes; copy is not asserted.
 // Run with `npm test`.
-import { after, test } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { psbtInspectDoc, psbtWasmReady } from "../src/js/psbt-wasm.js";
@@ -246,26 +246,37 @@ test("the verifier caps the trace list and counts the rest", () => {
 // ── Inspector wiring ─────────────────────────────────────────────────────────
 
 const inertDom = new Proxy(function () {}, { get: (target, key) => (key === Symbol.toPrimitive ? () => "" : key === "then" ? undefined : inertDom), apply: () => inertDom, construct: () => inertDom });
-Object.assign(globalThis, { __ENTROPYLAB_TEST_HOOKS__: false, document: inertDom, window: inertDom });
-after(() => {
-  delete globalThis.__ENTROPYLAB_TEST_HOOKS__;
-  delete globalThis.document;
-  delete globalThis.window;
-});
-const app = await loadAppFunctions(["hodlRenderPsbt", "hodlParsePsbt", "hodlPsbtWipeMem"], {
+// The app slice reads document/window while it loads and renders. They are
+// installed around each use rather than for the whole file: a file-level
+// after() hook can run before tests registered after a top-level await (Node
+// 22), which removed them mid-file in CI.
+const DOM_GLOBALS = { __ENTROPYLAB_TEST_HOOKS__: false, document: inertDom, window: inertDom };
+const withDom = async (run) => {
+  const saved = Object.keys(DOM_GLOBALS).map((key) => [key, Object.hasOwn(globalThis, key), globalThis[key]]);
+  Object.assign(globalThis, DOM_GLOBALS);
+  try {
+    return await run();
+  } finally {
+    for (const [key, had, value] of saved) {
+      if (had) globalThis[key] = value;
+      else delete globalThis[key];
+    }
+  }
+};
+const app = await withDom(() => loadAppFunctions(["hodlRenderPsbt", "hodlParsePsbt", "hodlPsbtWipeMem"], {
   settable: ["hodlPsbtNonceHistory"],
   stubs: { hodlSessionOwnership: () => new Map(), hodlPsbtAnalysisSummary: () => "" },
-});
-const render = (bytes) => {
+}));
+const render = (bytes) => withDom(() => {
   app.__set.hodlPsbtNonceHistory([]);
   try {
     return app.hodlRenderPsbt(app.hodlParsePsbt(bytes), new Uint8Array(), "2026-01-01T00:00:00.000Z", "inspect");
   } finally {
     app.hodlPsbtWipeMem();
   }
-};
+});
 
-test("the Inspector shows each script-path input's own trace under it, in preview builds only", () => {
+test("the Inspector shows each script-path input's own trace under it, in preview builds only", async () => {
   const vector = BIP341.scriptPubKey[5];
   const outputKey = vector.intermediary.tweakedPubkey;
   const script = unhex(leavesOf(vector.given.scriptTree)[1].script);
@@ -273,15 +284,15 @@ test("the Inspector shows each script-path input's own trace under it, in previe
   const good = scriptPathPsbt(outputKey, [script, control]);
   const bad = scriptPathPsbt(outputKey, [script, Uint8Array.from(control, (byte, i) => (i === 40 ? byte ^ 1 : byte))]);
 
-  const shown = withPreview(true, () => render(good));
+  const shown = await withPreview(true, () => render(good));
   const block = shown.match(/<details\b[^>]*data-tap-commitment='0'[^>]*>/g) ?? [];
   assert.equal(block.length, 1, "one view, for input 0");
   assert.match(block[0], /data-tap-verdict='verified'/);
   assert.ok(shown.indexOf("data-tap-commitment='0'") > shown.indexOf("data-psbt-inputs"), "inside the inputs section");
 
-  const failed = withPreview(true, () => render(bad));
+  const failed = await withPreview(true, () => render(bad));
   assert.match(failed, /data-tap-commitment='0'[^>]*data-tap-verdict='failed'/);
   assert.match(failed, /<details\b[^>]*data-psbt-inputs[^>]*data-problem='true'/, "a failed commitment opens the inputs block");
 
-  assert.doesNotMatch(withPreview(undefined, () => render(good)), /data-tap-commitment/, "release builds show nothing");
+  assert.doesNotMatch(await withPreview(undefined, () => render(good)), /data-tap-commitment/, "release builds show nothing");
 });
