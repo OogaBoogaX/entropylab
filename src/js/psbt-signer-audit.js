@@ -56,6 +56,8 @@ export const SIGNER_AUDIT_CODES = Object.freeze([
   "CHANGE_UNCHECKED_SCRIPT",
   "CHANGE_SCRIPT_UNMATCHED",
   "CHANGE_SCRIPT_MISSING",
+  "INPUT_NOT_FROM_WALLET",
+  "INPUT_UNCHECKED_SCRIPT",
   "NONCE_REUSE",
   "NONCE_CROSS_KEY",
   "ANTIEXFIL_FAILED",
@@ -67,6 +69,7 @@ export const SIGNER_AUDIT_CODES = Object.freeze([
   "SIGHASH_DECLARATION_INVALID",
   "CHANGE_UNVERIFIED",
   "CHANGE_UNUSUAL_PATH",
+  "INPUT_UNVERIFIED",
   "NONCE_REUSE_POSSIBLE",
   "NONCE_COVERAGE_INCOMPLETE",
   "ORIGIN_INCONSISTENT",
@@ -74,6 +77,8 @@ export const SIGNER_AUDIT_CODES = Object.freeze([
   "FINALIZED",
   "METADATA_ENRICHMENT",
   "CHANGE_VERIFIED",
+  "INPUT_NOT_CLAIMED",
+  "INPUT_VERIFIED",
 ]);
 
 const isObject = (value) => value !== null && typeof value === "object";
@@ -110,6 +115,9 @@ const unknownChecks = () => ({
   nonceReuse: "unknown",
   antiExfil: "unknown",
   changeOutputs: "unknown",
+  // The opt-in input check never ran on an unreadable document; the view
+  // hides a not-checked input row, and the audit has already failed.
+  walletInputs: "not_checked",
 });
 
 const mapPairs = (doc, scope, index) => {
@@ -286,7 +294,8 @@ const unusualChangePath = (pair, inputPrefixes) => {
   return !prefixes || !prefixes.has(changePathPrefix(steps));
 };
 
-// The PSBT fields one derivation check reads, per map.
+// The PSBT fields one derivation check reads, per map. An output's tap tree
+// and an input's merkle root or leaf scripts all mean a script path exists.
 const OUTPUT_SCRIPT_FIELDS = Object.freeze({
   redeem: "PSBT_OUT_REDEEM_SCRIPT", redeemKey: "00",
   witness: "PSBT_OUT_WITNESS_SCRIPT", witnessKey: "01",
@@ -294,13 +303,20 @@ const OUTPUT_SCRIPT_FIELDS = Object.freeze({
   tapTree: ["PSBT_OUT_TAP_TREE"],
   derivation: "PSBT_OUT_BIP32_DERIVATION", tapDerivation: "PSBT_OUT_TAP_BIP32_DERIVATION",
 });
+const INPUT_SCRIPT_FIELDS = Object.freeze({
+  redeem: "PSBT_IN_REDEEM_SCRIPT", redeemKey: "04",
+  witness: "PSBT_IN_WITNESS_SCRIPT", witnessKey: "05",
+  tapInternal: "PSBT_IN_TAP_INTERNAL_KEY", tapInternalKey: "17",
+  tapTree: ["PSBT_IN_TAP_MERKLE_ROOT", "PSBT_IN_TAP_LEAF_SCRIPT"],
+  derivation: "PSBT_IN_BIP32_DERIVATION", tapDerivation: "PSBT_IN_TAP_BIP32_DERIVATION",
+});
 
 // The callback receives only script facts, never a viewed-address list. An
 // absent redeem script or internal key stays null. A malformed or ambiguous
 // redeem script is marked with a value that never matches; a malformed or
 // ambiguous witness script is withheld so the unchecked-script check cannot
 // fire. A malformed record key is withheld. Tap leaf counts and any tap tree
-// are retained so the caller can refuse script-path outputs.
+// are retained so the caller can refuse script-path outputs and inputs.
 const scriptSharedFacts = (pairs, scriptPubKey, fields = OUTPUT_SCRIPT_FIELDS) => {
   const redeem = pairs.find((pair) => pair.name === fields.redeem);
   const redeemCount = redeem
@@ -363,7 +379,7 @@ const scriptRecordFacts = (derivation, shared, fields = OUTPUT_SCRIPT_FIELDS) =>
   };
 };
 
-// Derive every own-fingerprint record of one output map with the
+// Derive every own-fingerprint record of one output or input map with the
 // wallet's callback and classify the result. Duplicate records share one
 // result. An exhausted wallet cannot check any later record, so its sentinel
 // is reused without more calls. Every own-fingerprint record must derive the
@@ -560,6 +576,100 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
     }
   }
   return { findings, verified, derivedVerified };
+};
+
+// The script an input spends, only from a UTXO declaration the inspector
+// trusts: a single well-formed PSBT_IN_WITNESS_UTXO, and a single
+// PSBT_IN_NON_WITNESS_UTXO only when the inspector filled its prevout, which
+// it does only after the embedded transaction's txid matched the input's
+// prevout (psbt-wasm decode_pair). A malformed, duplicated, txid-mismatched
+// or disagreeing declaration leaves nothing to compare.
+const trustedSpentScript = (pairs) => {
+  const scriptOf = (value) => (typeof value === "string" && /^(?:[0-9a-fA-F]{2})+$/.test(value) ? lower(value) : null);
+  const witness = pairs.filter((pair) => pair.name === "PSBT_IN_WITNESS_UTXO");
+  const nonWitness = pairs.filter((pair) => pair.name === "PSBT_IN_NON_WITNESS_UTXO");
+  if (witness.length > 1 || nonWitness.length > 1) return null;
+  let witnessScript = null, nonWitnessScript = null;
+  if (witness.length) {
+    const pair = witness[0];
+    if (pair.decodeError || pair.key !== "01") return null;
+    witnessScript = scriptOf(pair.decoded?.scriptPubKey);
+    if (witnessScript === null) return null;
+  }
+  if (nonWitness.length) {
+    const pair = nonWitness[0];
+    if (pair.decodeError || pair.key !== "00") return null;
+    nonWitnessScript = scriptOf(pair.decoded?.prevout?.scriptPubKey);
+    if (nonWitnessScript === null) return null;
+  }
+  if (witnessScript !== null && nonWitnessScript !== null && witnessScript !== nonWitnessScript) return null;
+  return witnessScript ?? nonWitnessScript;
+};
+
+// Phase G2 — each input against the loaded key (#1676). The same derivation
+// callback, per-audit work budget and classification as change outputs:
+// every own-fingerprint record on an input must derive exactly the script
+// its trusted UTXO spends. A different script is critical; a script form
+// the callback cannot check is critical, as on change outputs; anything
+// else that keeps an own-claimed input from being checked is a warning, or
+// critical once the budget is exhausted. An input no record of the loaded
+// key claims is reported as not checked, never as a match.
+const computeInputFindings = (doc, wallet) => {
+  const findings = [];
+  const facts = walletFacts(wallet);
+  if (!facts?.deriveScript || facts.fingerprints.length === 0) return findings;
+  const { fingerprints } = facts;
+  const inputs = doc.tx?.inputs ?? [];
+  for (let index = 0; index < inputs.length; index++) {
+    const pairs = doc.inputs?.[index] ?? [];
+    const derivationPairs = pairs.filter((pair) => pair.name === "PSBT_IN_BIP32_DERIVATION"
+      || pair.name === "PSBT_IN_TAP_BIP32_DERIVATION");
+    const derivations = derivationPairs.filter((pair) => pair.decoded && !pair.decodeError
+      && typeof pair.decoded.fingerprint === "string");
+    const undecodable = derivationPairs.some((pair) => pair.decodeError || !pair.decoded
+      || typeof pair.decoded.fingerprint !== "string");
+    const ownDerivations = derivations.filter((pair) => fingerprints.includes(lower(pair.decoded.fingerprint)));
+    const record = ownDerivations[0] ?? null;
+    const fingerprint = record ? lower(record.decoded.fingerprint) : null;
+    const path = record && typeof record.decoded.path === "string" ? record.decoded.path : null;
+    const scriptPubKey = trustedSpentScript(pairs);
+    const base = { index, scriptPubKey, fingerprint, path };
+    if (!record) {
+      if (undecodable) {
+        findings.push(finding("INPUT_UNVERIFIED", "warning", "input", index, null, { ...base, reason: "undecodable" }));
+      } else {
+        const foreign = derivations[0];
+        findings.push(finding("INPUT_NOT_CLAIMED", "info", "input", index, null, {
+          index, ...(foreign ? { foreignFingerprint: lower(foreign.decoded.fingerprint) } : {}),
+        }));
+      }
+      continue;
+    }
+    if (scriptPubKey === null) {
+      findings.push(finding("INPUT_UNVERIFIED", "warning", "input", index, null, { ...base, reason: "no_utxo" }));
+      continue;
+    }
+    const result = deriveOwnRecords(ownDerivations, pairs, scriptPubKey, undecodable, facts.deriveScript, INPUT_SCRIPT_FIELDS);
+    if (result.kind === "verified") {
+      findings.push(finding("INPUT_VERIFIED", "info", "input", index, null, base));
+    } else if (result.kind === "mismatch") {
+      findings.push(finding("INPUT_NOT_FROM_WALLET", "critical", "input", index, null, base));
+    } else if (result.kind === "exhausted") {
+      findings.push(finding("INPUT_UNVERIFIED", "critical", "input", index, null, { ...base, reason: "exhausted" }));
+    } else if (result.kind === "unavailable") {
+      findings.push(finding("INPUT_UNVERIFIED", "warning", "input", index, null, {
+        ...base, reason: undecodable ? "undecodable" : "derivation",
+      }));
+    } else {
+      findings.push(finding("INPUT_UNCHECKED_SCRIPT", "critical", "input", index, null, {
+        ...base,
+        fingerprint: lower(result.record.decoded.fingerprint),
+        path: typeof result.record.decoded.path === "string" ? result.record.decoded.path : null,
+        reason: result.kind,
+      }));
+    }
+  }
+  return findings;
 };
 
 const expectedKeysFor = (doc, index) => {
@@ -1178,6 +1288,10 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
 
   // Phase G — change / wallet verification.
   for (const item of changeResult.findings) findings.push(item);
+  // Phase G2 — inputs, only when the caller asks. It runs after the change
+  // check on the same wallet, so both share one per-audit work budget.
+  const inputFindings = options.checkInputs === true ? computeInputFindings(afterDoc, options.wallet) : [];
+  for (const item of inputFindings) findings.push(item);
 
   // Phase H — origin consistency.
   const origin = afterDoc.sanitize?.xpubDerivesChild;
@@ -1264,6 +1378,15 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
   else if (has("CHANGE_VERIFIED")) changeOutputs = "verified";
   else if (walletFacts(options.wallet)) changeOutputs = "none_presented";
 
+  // Verified only when every input was checked and matched; an input the
+  // loaded key does not claim keeps the row from reading as a pass.
+  let walletInputs = "not_checked";
+  if (has("INPUT_NOT_FROM_WALLET")) walletInputs = "not_from_wallet";
+  else if (has("INPUT_UNCHECKED_SCRIPT")) walletInputs = "unchecked_script";
+  else if (has("INPUT_UNVERIFIED")) walletInputs = "unverified";
+  else if (has("INPUT_VERIFIED")) walletInputs = has("INPUT_NOT_CLAIMED") ? "partly_checked" : "verified";
+  else if (has("INPUT_NOT_CLAIMED")) walletInputs = "none_claimed";
+
   const verdict = findings.some((f) => f.severity === "critical") ? "fail" : "pass";
   const stats = {
     inputs: afterDoc.tx.inputs.length,
@@ -1286,6 +1409,7 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
       nonceReuse,
       antiExfil,
       changeOutputs,
+      walletInputs,
     },
     findings,
     stats,

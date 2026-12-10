@@ -309,8 +309,8 @@ const walletChangeDoc = (fixture, scriptPubKey = fixture.scriptPubKey) => ({
   psbtVersion: 0,
 });
 
-const INFO_CODES = new Set(["SIGNATURE_ADDED", "FINALIZED", "METADATA_ENRICHMENT", "CHANGE_VERIFIED"]);
-const WARNING_CODES = new Set(["METADATA_CHANGED", "MUSIG2_MATERIAL_ADDED", "METADATA_ADDED", "SIGHASH_DECLARATION_INVALID", "CHANGE_UNVERIFIED", "NONCE_REUSE_POSSIBLE", "NONCE_COVERAGE_INCOMPLETE", "ORIGIN_INCONSISTENT"]);
+const INFO_CODES = new Set(["SIGNATURE_ADDED", "FINALIZED", "METADATA_ENRICHMENT", "CHANGE_VERIFIED", "INPUT_VERIFIED", "INPUT_NOT_CLAIMED"]);
+const WARNING_CODES = new Set(["METADATA_CHANGED", "MUSIG2_MATERIAL_ADDED", "METADATA_ADDED", "SIGHASH_DECLARATION_INVALID", "CHANGE_UNVERIFIED", "INPUT_UNVERIFIED", "NONCE_REUSE_POSSIBLE", "NONCE_COVERAGE_INCOMPLETE", "ORIGIN_INCONSISTENT"]);
 
 // One minimal finding per code, carrying the evidence shape the engine
 // emits for it (src/js/psbt-signer-audit.js).
@@ -351,6 +351,11 @@ const findingFor = (code) => {
     CHANGE_UNUSUAL_PATH: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/2/7" },
     CHANGE_UNVERIFIED: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678", reason: "derivation" },
     CHANGE_VERIFIED: { index: 1, scriptPubKey: SCRIPT, fingerprint: "12345678" },
+    INPUT_NOT_FROM_WALLET: { index: 0, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/0/0" },
+    INPUT_UNCHECKED_SCRIPT: { index: 0, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/0/0", reason: "uncheckedScript" },
+    INPUT_UNVERIFIED: { index: 0, scriptPubKey: null, fingerprint: "12345678", path: "m/84'/0'/0'/0/0", reason: "no_utxo" },
+    INPUT_NOT_CLAIMED: { index: 0, foreignFingerprint: "87654321" },
+    INPUT_VERIFIED: { index: 0, scriptPubKey: SCRIPT, fingerprint: "12345678", path: "m/84'/0'/0'/0/0" },
     NONCE_REUSE: {},
     NONCE_CROSS_KEY: {},
     NONCE_REUSE_POSSIBLE: {},
@@ -378,6 +383,7 @@ const reportFor = (findings, overrides = {}) => ({
     nonceReuse: "not_checked",
     antiExfil: "not_available",
     changeOutputs: "not_checked",
+    walletInputs: "not_checked",
   },
   findings,
   stats: { inputs: 1, outputs: 1, newSignatures: 0, feeBefore: null, feeAfter: null },
@@ -396,7 +402,7 @@ const versionBumpDocs = () => {
 // be pinned, and only as a short stable substring); the fail headline's
 // "Do not broadcast" is the one substring kept, in the tier tests below.
 test("every signer-audit code renders a non-empty finding row", () => {
-  assert.equal(SIGNER_AUDIT_CODES.length, 44, "fixture: the engine freezes 44 codes");
+  assert.equal(SIGNER_AUDIT_CODES.length, 49, "fixture: the engine freezes 49 codes");
   for (const code of SIGNER_AUDIT_CODES) {
     const html = psbtSignerAuditHtml(reportFor([findingFor(code)]), null, null, "mainnet");
     const row = html.match(new RegExp(`<li[^>]*data-audit-code="${code}"[^>]*>([\\s\\S]*?)</li>`));
@@ -743,6 +749,8 @@ test("only a preview audit receives Key Station wallet facts; release receives n
   const preview = await run(true, wallet);
   assert.equal(preview.collections, 1, "preview collects the depth-0 Key Station facts");
   assert.equal(preview.options.wallet, wallet, "the exact wallet facts reach the engine");
+  assert.equal(preview.options.checkInputs, true, "a loaded HD key also checks the inputs (#1676)");
+  assert.equal(preview.audit.inputNote, false, "a loaded HD key suppresses the no-key input note");
   assert.equal(preview.audit.changeNote, false, "a loaded HD key suppresses the no-key note");
   assert.equal(disposals.length, 1, "the audit disposes its cached wallet nodes");
 
@@ -750,13 +758,41 @@ test("only a preview audit receives Key Station wallet facts; release receives n
   assert.equal(noKey.collections, 1);
   assert.equal("wallet" in noKey.options, false, "no HD key means no wallet option");
   assert.equal(noKey.audit.changeNote, true, "the preview-only no-key note is requested");
+  assert.equal("checkInputs" in noKey.options, false, "no HD key means no input check");
+  assert.equal(noKey.audit.inputNote, true, "the preview-only no-key input note is requested");
   assert.equal(disposals.length, 1, "a missing wallet has nothing to dispose");
 
   const release = await run(false, wallet);
   assert.equal(release.collections, 0, "release never collects Key Station sources");
   assert.equal("wallet" in release.options, false, "the release call has no wallet");
   assert.equal(release.audit.changeNote, false, "release never requests the preview note");
+  assert.equal("checkInputs" in release.options, false, "release never checks inputs against Key Station keys");
+  assert.equal(release.audit.inputNote, false, "release never requests the preview input note");
   assert.equal(disposals.length, 1, "release never creates or disposes wallet facts");
+});
+
+test("the preview no-key input note renders only when asked and only over an empty inputs group", () => {
+  const note = (html) => html.includes("data-audit-input-note");
+  assert.equal(note(psbtSignerAuditHtml(reportFor([]), null, null, "mainnet")), false, "release renders no input note");
+  assert.equal(note(psbtSignerAuditHtml(reportFor([]), null, null, "mainnet", { inputNote: true })), true);
+  const checked = psbtSignerAuditHtml(reportFor([findingFor("INPUT_NOT_FROM_WALLET")]), null, null, "mainnet", { inputNote: true });
+  assert.equal(note(checked), false, "a checked input replaces the note");
+  assert.ok(checked.includes('data-audit-code="INPUT_NOT_FROM_WALLET"'));
+});
+
+test("the input check row is hidden only while it did not run, and never renders a non-match as ok", () => {
+  const rendered = (value) => {
+    const report = reportFor([]);
+    report.checks.walletInputs = value;
+    return psbtSignerAuditHtml(report, null, null, "mainnet");
+  };
+  assert.ok(!rendered("not_checked").includes('data-audit-check="walletInputs"'), "a check that did not run adds no row");
+  for (const [value, tone] of [["verified", "ok"], ["not_from_wallet", "bad"], ["unchecked_script", "bad"], ["unverified", "warn"], ["partly_checked", "neutral"], ["none_claimed", "neutral"], ["unknown", "warn"], ["a_value_this_view_predates", "warn"]]) {
+    assert.ok(rendered(value).includes(`data-audit-check="walletInputs" data-audit-tone="${tone}"`), `${value} renders ${tone}`);
+  }
+  const missing = reportFor([]);
+  delete missing.checks.walletInputs;
+  assert.ok(psbtSignerAuditHtml(missing, null, null, "mainnet").includes('data-audit-check="walletInputs" data-audit-tone="warn"'), "an absent value is Unknown, never hidden");
 });
 
 test("the real audit markup renders with and without the change note", async () => {
