@@ -2685,13 +2685,13 @@ li[data-audit-code] > .muted { overflow-wrap: anywhere; }
 /* The history controls close the section, so they sit a step further from the
    status line above them than the 16px rhythm inside it. */
 #nonce-history-options > .tool-actions { margin-top: var(--space-section); }
-/* The Key Station's Scan QR panels, key and seed (preview builds only). `.btn` and the notes
+/* The Key Station's Scan QR panels, key, seed and extended key (preview builds only). `.btn` and the notes
    set their own display, so hidden parts need the attribute rule here. The
    camera frame shows only while frames are read, at most a phone's width. */
-#key-scan-host [hidden], #seed-scan-host [hidden] { display: none; }
-#key-scan-video, #seed-scan-video { display: block; width: 100%; max-width: 480px; margin-top: var(--space-component); border-radius: var(--radius-field); }
-#key-scan-confirm, #seed-scan-confirm { margin-top: var(--space-section); }
-#key-scan-confirm .key-scan-value, #seed-scan-confirm .key-scan-value { margin-top: var(--space-control); }
+#key-scan-host [hidden], #seed-scan-host [hidden], #xkey-scan-host [hidden] { display: none; }
+#key-scan-video, #seed-scan-video, #xkey-scan-video { display: block; width: 100%; max-width: 480px; margin-top: var(--space-component); border-radius: var(--radius-field); }
+#key-scan-confirm, #seed-scan-confirm, #xkey-scan-confirm { margin-top: var(--space-section); }
+#key-scan-confirm .key-scan-value, #seed-scan-confirm .key-scan-value, #xkey-scan-confirm .key-scan-value { margin-top: var(--space-control); }
 /* Check a SLIP-39 backup (Verify tab, preview builds only). */
 #slip39-check [hidden] { display: none; }
 #slip39-check .segmented-control, #slip39-check-random-panel > .edge-note, #slip39-check-result > * + * { margin-top: var(--space-component); }
