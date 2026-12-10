@@ -6,12 +6,12 @@ private keys into wallet recovery information without intentionally sending
 sensitive data to a server. The whole application is one HTML file, and its
 markup passes the W3C HTML validator with zero errors.
 
-Current version: **v1.1.72**
+Current version: **v1.1 development line** (the build shows the exact number: 1.1.N, N = pull requests merged since v1.1.0)
 
-This is a signed release: check it against the signed `SHA256SUMS.txt` on its
-[release page](https://github.com/OogaBoogaX/entropylab/releases/tag/v1.1.72).
-The website serves signed releases only. Builds of `rock` between releases show
-`1.1.N-dev`.
+The latest signed release is
+[v1.1.72](https://github.com/OogaBoogaX/entropylab/releases/tag/v1.1.72), and
+the website serves signed releases only. Builds of `rock` between releases are
+unsigned and show `1.1.N-dev`.
 
 Official website: [entropylab.online](https://entropylab.online)
 
