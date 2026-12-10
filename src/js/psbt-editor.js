@@ -511,6 +511,11 @@ export const psbtDiffHtml = (diff, before, after, network, { copyIcon = () => ""
       : blocked
         ? `<p class="psbted-note-warn">⚠ Signing state cannot be confirmed unchanged — equality cannot be claimed for an invalid document.</p>`
         : `<p class="muted">Signing state unchanged.</p>`,
+    diff.spendDataChanged
+      ? `<p class="psbted-note-warn">⚠ Input UTXO and spend data changed (amounts, scripts, Taproot keys and script trees) — review signatures and the fee before use.</p>`
+      : blocked
+        ? `<p class="psbted-note-warn">⚠ Input UTXO and spend data cannot be confirmed unchanged — equality cannot be claimed for an invalid document.</p>`
+        : `<p class="muted">Input UTXO and spend data unchanged.</p>`,
     diff.metadataChanged
       ? `<p class="psbted-note-warn">⚠ PSBT metadata changed (key-value pairs outside the transaction).</p>`
       : `<p class="muted">PSBT metadata unchanged.</p>`,

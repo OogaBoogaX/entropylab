@@ -34,7 +34,22 @@ const SIGNING_FIELDS = new Set([
 // time and flag a "metadata" change that is not one.
 const UNSIGNED_TX_GLOBAL_KEY = "00";
 
-const categoryFor = (name) => (SIGNING_FIELDS.has(name) ? "signing" : "metadata");
+// What an input spends and how: the previous output (amount and script),
+// the scripts that unlock it, and the Taproot spend data. Signatures commit
+// to these and the fee is computed from them, so they are reported on their
+// own summary line instead of as metadata (v111 red team, psbt-diff #1:
+// "Signing state unchanged." used to print beside a changed input amount).
+const SPEND_DATA_FIELDS = new Set([
+  "PSBT_IN_NON_WITNESS_UTXO",
+  "PSBT_IN_WITNESS_UTXO",
+  "PSBT_IN_REDEEM_SCRIPT",
+  "PSBT_IN_WITNESS_SCRIPT",
+  "PSBT_IN_TAP_INTERNAL_KEY",
+  "PSBT_IN_TAP_MERKLE_ROOT",
+  "PSBT_IN_TAP_LEAF_SCRIPT",
+]);
+
+const categoryFor = (name) => (SIGNING_FIELDS.has(name) ? "signing" : SPEND_DATA_FIELDS.has(name) ? "spend" : "metadata");
 
 // Duplicate keys within one map are invalid PSBT, but the inspect decoder
 // does not reject them (psbt-wasm read_map caps the pair count yet keeps
@@ -123,6 +138,7 @@ export const comparePsbtDocs = (before, after) => {
   for (let index = 0; index < outputCount; index++) for (const change of compareMap(before.outputs?.[index], after.outputs?.[index], "output-map", index)) changes.push(change);
   const transactionChanges = changes.filter((change) => change.category === "transaction");
   const signingChanges = changes.filter((change) => change.category === "signing");
+  const spendChanges = changes.filter((change) => change.category === "spend");
   const metadataChanges = changes.filter((change) => change.category === "metadata");
-  return { equal: changes.length === 0, transactionChanged: transactionChanges.length > 0, signingChanged: signingChanges.length > 0, metadataChanged: metadataChanges.length > 0, changes };
+  return { equal: changes.length === 0, transactionChanged: transactionChanges.length > 0, signingChanged: signingChanges.length > 0, spendDataChanged: spendChanges.length > 0, metadataChanged: metadataChanges.length > 0, changes };
 };
