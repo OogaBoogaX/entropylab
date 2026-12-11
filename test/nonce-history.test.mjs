@@ -432,4 +432,15 @@ test("compareNonceItems compares each pair once and skips identical signatures",
     const items = Array.from({ length: 21 }, (_, index) => ({ n: index + 1, records: [] }));
     assert.throws(() => compareNonceItems(items), /20/);
   });
+
+  await t.test("(g) cross-scheme matches in both directions name both Taproot holders", () => {
+    const result = compareNonceItems([
+      { n: 1, records: [ecdsa(0x33, 0x44), taproot(0x55, 0x66)] },
+      { n: 2, records: [ecdsa(0x55, 0x77), taproot(0x33, 0x88)] },
+    ]);
+    assert.deepEqual(result.crossScheme, [
+      { taproot: 1, ecdsa: 2 },
+      { taproot: 2, ecdsa: 1 },
+    ]);
+  });
 });

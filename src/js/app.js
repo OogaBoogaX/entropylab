@@ -14666,6 +14666,7 @@ function hodlRunNonce() {
       singleError = exception;
     }
     if (singleFailed) {
+      if (text.length > 7e6) throw singleError;
       let lines = text.split(/\r\n?|\n/).map((line) => line.trim()).filter(Boolean);
       if (lines.length >= 2 && !/^(?:ur:|B\$)/i.test(text.trim())) {
         hodlPsbtErrorSpec = prior;
@@ -14699,16 +14700,19 @@ function hodlRunNonceItems(lines, output, checkedAt) {
   if (lines.reduce((sum, line) => sum + line.length, 0) > 7e6) {
     output.innerHTML = "";
     hodlSetNonceError(hodlNote("This file is too large to inspect safely."));
+    hodlJournalLog("inspect-error", "batch", "psbt");
     return;
   }
   if (lines.length > 20) {
     output.innerHTML = "";
     hodlSetNonceError(hodlNote("Paste at most 20 items at once."));
+    hodlJournalLog("inspect-error", "batch", "psbt");
     return;
   }
   if (document.getElementById("psbt-ax-transcript")?.value.trim()) {
     output.innerHTML = "";
     hodlSetNonceError(hodlNote("A Jade transcript belongs to one signing. Paste one item when you add a transcript."));
+    hodlJournalLog("inspect-error", "batch", "psbt");
     return;
   }
   // The language-change re-render covers single items only, so batches stay null.
@@ -14758,6 +14762,7 @@ function hodlRunNonceItems(lines, output, checkedAt) {
       // One item's records failing leaves the run incomplete, not refused.
       item.records = [];
       item.acrossRecords = [];
+      item.recordsFailed = true;
       acrossIncomplete = true;
       if (item.verdict === "clean") item.verdict = "incomplete";
     }
@@ -14849,6 +14854,7 @@ function hodlRunNonceItems(lines, output, checkedAt) {
   if (readable.length) {
     let rValues = [], schnorrValues = [];
     for (let item of readable) {
+      if (item.recordsFailed) continue;
       // A finalized copy of an earlier item's signature is not recorded again,
       // or a later run would read it as possible reuse (red teams of part 3).
       for (let value of item.acrossValues ?? item.rValues) rValues.push({ ...value, sourceTag: item.sourceTag });
@@ -14862,8 +14868,8 @@ function hodlRunNonceItems(lines, output, checkedAt) {
     hodlPsbtNonceVerdict = runVerdict;
     if (unreadable) hodlPsbtNonceHistoryVerdict = "incomplete";
   }
-  if (unreadable && hodlPsbtNonceHistoryVerdict === "clean") hodlPsbtNonceHistoryVerdict = "incomplete";
-  hodlJournalLog("inspect-nonces", "batch", "psbt");
+  if ((unreadable || readable.some((item) => item.recordsFailed)) && hodlPsbtNonceHistoryVerdict === "clean") hodlPsbtNonceHistoryVerdict = "incomplete";
+  hodlJournalLog(readable.length ? "inspect-nonces" : "inspect-error", "batch", "psbt");
 }
 // A count in the page language ("2,000", "2.000"), for the Inspector's
 // "Show more" buttons.

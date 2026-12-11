@@ -260,10 +260,16 @@ export function compareNonceItems(items) {
       if (compareSchnorrNonceHistory(current, historical).matches.length) taproot.push({ a, b });
       const crossMatches = compareCrossSchemeNonceHistory(current, historical).matches;
       if (crossMatches.length) {
-        // A pair contributes one entry. The first match identifies which side
-        // holds the BIP340 record; either direction is cross-scheme reuse.
-        const presentIsTaproot = crossMatches[0].present.scheme === "bip340";
-        crossScheme.push({ taproot: presentIsTaproot ? b : a, ecdsa: presentIsTaproot ? a : b });
+        // A pair contributes at most one entry per direction. The present
+        // record identifies which side holds the BIP340 record; when matches
+        // run both ways, report both, smallest Taproot item number first.
+        const presentIsTaproot = crossMatches.some((match) => match.present.scheme === "bip340");
+        const presentIsEcdsa = crossMatches.some((match) => match.present.scheme === "ecdsa");
+        const directions = [];
+        if (presentIsTaproot) directions.push({ taproot: b, ecdsa: a });
+        if (presentIsEcdsa) directions.push({ taproot: a, ecdsa: b });
+        directions.sort((first, second) => first.taproot - second.taproot);
+        crossScheme.push(...directions);
       }
     }
   }

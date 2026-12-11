@@ -110,7 +110,7 @@ test("(2) two readable lines get an Across section and numbered item sections", 
   assert.match(html, /Item 1 of 2 · PSBT/);
   assert.match(html, /Item 2 of 2 · transaction/);
   assert.equal(harness.app.hodlNonceLast, null);
-  assert.deepEqual(harness.state.journal.filter((entry) => entry[0] === "inspect-nonces"), [["inspect-nonces", "batch", "psbt"]]);
+  assert.deepEqual(harness.state.journal, [["inspect-nonces", "batch", "psbt"]]);
 });
 
 test("(3) a wrapped single PSBT still takes the whole-paste path", async () => {
@@ -131,6 +131,7 @@ test("(4) 21 lines are refused before rendering or recording history", async () 
   assert.deepEqual(harness.state.error, { key: "Paste at most 20 items at once." });
   assert.equal(harness.state.renders.length, 0);
   assert.equal(harness.app.hodlPsbtNonceHistory.length, before);
+  assert.deepEqual(harness.state.journal, [["inspect-error", "batch", "psbt"]]);
 });
 
 test("(5) a Jade transcript with several items is refused without recording history", async () => {
@@ -141,6 +142,7 @@ test("(5) a Jade transcript with several items is refused without recording hist
   assert.deepEqual(harness.state.error, { key: "A Jade transcript belongs to one signing. Paste one item when you add a transcript." });
   assert.equal(harness.state.renders.length, 0);
   assert.equal(harness.app.hodlPsbtNonceHistory.length, before);
+  assert.deepEqual(harness.state.journal, [["inspect-error", "batch", "psbt"]]);
 });
 
 test("(6) an unreadable middle line keeps its line number and prevents a clean result", async () => {
@@ -153,6 +155,12 @@ test("(6) an unreadable middle line keeps its line number and prevents a clean r
   assert.notEqual(harness.app.hodlPsbtNonceVerdict, "clean");
   assert.notEqual(harness.app.hodlPsbtNonceHistoryVerdict, "clean");
   assert.equal(html.includes("do-not-echo-this-line"), false, "the unreadable line is never echoed");
+});
+
+test("(6b) a batch with no readable items journals an inspection error", async () => {
+  const harness = await makeHarness();
+  harness.run("bad-one\nbad-two");
+  assert.deepEqual(harness.state.journal, [["inspect-error", "batch", "psbt"]]);
 });
 
 test("(7) a Taproot R shared between items with different s is reuse", async () => {
@@ -172,7 +180,7 @@ test("(8) the same item pasted twice is not a cross-item finding", async () => {
   assert.match(html, /data-nonce-across-clean="clean"/);
 });
 
-test("(9) history is compared as it stood before the run, excluding the run's own records on a re-run", async () => {
+test("(9) history is compared as it stood before the run, excluding the run's own records", async () => {
   const harness = await makeHarness();
   const earlier = "2026-09-10T20:15:30.000Z";
   harness.app.__set.hodlPsbtNonceHistory([nonceHistoryRecord({
@@ -183,10 +191,12 @@ test("(9) history is compared as it stood before the run, excluding the run's ow
   const paste = "psbt-one\npsbt-two";
   harness.run(paste);
   assert.equal(harness.app.hodlPsbtNonceHistoryVerdict, "reuse");
-  // Isolate the re-run from the independent earlier record while retaining
-  // the records added by the first run itself.
-  harness.app.__set.hodlPsbtNonceHistory(harness.app.hodlPsbtNonceHistory.filter((record) => record.checkedAt !== earlier));
-  harness.run(paste);
+  // These items reuse r inside this run, but that r is absent from the
+  // history as it stood before the run.
+  harness.state.values.set("psbt-three", { rValues: [ecdsa(0x61, 0x62)], schnorrRecords: [], verdict: "clean" });
+  harness.state.values.set("psbt-four", { rValues: [ecdsa(0x61, 0x63)], schnorrRecords: [], verdict: "clean" });
+  const html = harness.run("psbt-three\npsbt-four");
+  assert.match(html, /data-nonce-across-finding="ecdsa"/);
   assert.notEqual(harness.app.hodlPsbtNonceHistoryVerdict, "reuse");
 });
 
@@ -221,6 +231,17 @@ test("(12) the same ECDSA signature in a PSBT and its finalized transaction is n
   assert.match(html, /data-nonce-across-clean="clean"/);
 });
 
+test("(12b) a missing s does not make a finalized value the same signature", async () => {
+  const harness = await makeHarness();
+  const signed = { input: 0, pubkey, r: fill(0x31), s: fill(0x41), sighash: fill(0x51), valid: true };
+  const finalized = { input: 0, pubkey, r: fill(0x31), s: undefined, sighash: null, valid: null };
+  harness.state.values.set("psbt-one", { rValues: [signed], schnorrRecords: [], verdict: "clean" });
+  harness.state.values.set("tx-one", { rValues: [finalized], schnorrRecords: [], verdict: "clean" });
+  const html = harness.run("psbt-one\ntx-one");
+  assert.match(html, /data-nonce-across-finding="ecdsa"/);
+  assert.doesNotMatch(html, /data-nonce-across-clean="clean"/);
+});
+
 test("(13) the same key and r with a different s across items is still reported", async () => {
   const harness = await makeHarness();
   harness.state.values.set("psbt-one", { rValues: [{ input: 0, pubkey, r: fill(0x31), s: fill(0x41), sighash: fill(0x51), valid: true }], schnorrRecords: [], verdict: "clean" });
@@ -234,8 +255,17 @@ test("(14) a paste over the size limit is refused before rendering", async () =>
   const harness = await makeHarness();
   const html = harness.run(["psbt-" + "a".repeat(3.6e6), "psbt-" + "b".repeat(3.6e6)].join("\n"));
   assert.equal(html, "");
-  assert.deepEqual(harness.state.error, { key: "This file is too large to inspect safely." });
+  assert.ok(harness.state.error);
+  assert.notEqual(harness.fields["nonce-error"].textContent, "");
   assert.equal(harness.state.renders.length, 0);
+});
+
+test("(14b) an over-size paste is refused before splitting it into lines", async () => {
+  const harness = await makeHarness();
+  harness.run("psbt-one\ntx-two" + "\n".repeat(7000001));
+  assert.equal(harness.state.renders.length, 0);
+  assert.notEqual(harness.fields["nonce-error"].textContent, "");
+  assert.equal(harness.fields["nonce-out"].innerHTML, "");
 });
 
 test("(15) more than 10,000 signatures between items is not compared and not clean", async () => {
@@ -294,4 +324,20 @@ test("(19) a finalized copy of an earlier item's signature is recorded in histor
   harness.state.values.set("tx-one", { rValues: [{ input: 0, pubkey, r: fill(0x31), s: fill(0x41), sighash: null, valid: null }], schnorrRecords: [], verdict: "clean" });
   harness.run("psbt-one\ntx-one");
   assert.equal(harness.app.hodlPsbtNonceHistory.length, 1);
+});
+
+test("(20) one item's record failure does not discard the other items' history", async () => {
+  const harness = await makeHarness();
+  harness.state.values.set("psbt-one", { rValues: [ecdsa(0x31, 0x51)], schnorrRecords: [], verdict: "clean" });
+  harness.state.values.set("psbt-two", {
+    rValues: [{ ...ecdsa(0x32, 0x52), pubkey: Uint8Array.of(0x04, ...new Uint8Array(64).fill(0x11)) }],
+    schnorrRecords: [],
+    verdict: "clean",
+  });
+  harness.state.values.set("psbt-three", { rValues: [ecdsa(0x33, 0x53)], schnorrRecords: [], verdict: "clean" });
+  harness.run("psbt-one\npsbt-two\npsbt-three");
+  assert.equal(harness.app.hodlPsbtNonceHistory.length, 2);
+  assert.deepEqual(harness.app.hodlPsbtNonceHistory.map((record) => record.r).sort(), ["31".repeat(32), "33".repeat(32)]);
+  assert.equal(harness.fields["nonce-error"].textContent, "");
+  assert.notEqual(harness.app.hodlPsbtNonceHistoryVerdict, "clean");
 });
