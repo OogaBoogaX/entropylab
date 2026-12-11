@@ -18,7 +18,7 @@ test("ECDSA r and Taproot R values are compared across schemes", async () => {
     [{ input: 3, r: ecdsaR }],
     [{ input: 7, r: taprootR }],
   );
-  const expected = [{ ecdsaInput: 3, taprootInput: 7 }];
+  const expected = [{ ecdsaInput: 3, taprootInput: 7, taprootVerified: false, ecdsaVerified: false }];
   assert.deepEqual(match(Uint8Array.of(0, ...rA), rA), expected, "a leading DER zero is stripped");
   const shortR = new Uint8Array(31).fill(0x22);
   assert.deepEqual(match(shortR, Uint8Array.of(0, ...shortR)), expected, "a short ECDSA integer is left-padded");

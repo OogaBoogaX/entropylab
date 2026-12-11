@@ -49,7 +49,7 @@ function loadSlice(name) {
 const DECLARED = new Set([
   // Real imports (same modules app.js imports from).
   "hodlSha256", "hodlHash160", "hodlSecp256k1", "hodlHex", "p2shScript", "p2wshScript", "addressFromScript",
-  "parseRawTx", "serializeTx", "hodlWasm", "hodlWasmIn", "hodlWasmOut", "psbtInspectDoc",
+  "parseRawTx", "serializeTx", "hodlWasm", "hodlWasmIn", "hodlWasmOut", "psbtInspectDoc", "hodlPsbtTaprootVerify",
   "hodlT", "hodlTText", "hodlTAttr", "matchOwnership", "indexHdKey", "indexSingleKey", "pathLabel",
   "hodlCompareSchnorrNonces", "hodlCrossSchemeNonceMatches", "hodlParseSchnorr", "hodlTapKeySigs", "hodlTapScriptPathSigs", "hodlTapScriptSigs", "hodlTapSighashProblems", "hodlTapWitnessShape",
   "inspectPsbtInscriptions", "describeEnvelope", "parseOpReturn", "describeOpReturn",
@@ -119,6 +119,7 @@ import { p2shScript, p2wshScript, addressFromScript } from "../src/js/addresses.
 import { parseRawTx, serializeTx } from "../src/js/tx.js";
 import { wasmExports as hodlWasm, withInput as hodlWasmIn, withOutput as hodlWasmOut } from "../src/js/entropylab-wasm.js";
 import { psbtInspectDoc } from "../src/js/psbt-wasm.js";
+import { psbtTaprootVerification as hodlPsbtTaprootVerify } from "../src/js/psbt-signer-audit-verify.js";
 import { tHtml as hodlT, t as hodlTText, tAttr as hodlTAttr } from "../src/js/i18n.js";
 import { matchOwnership, indexHdKey, indexSingleKey, pathLabel } from "../src/js/ownership.js";
 import { hodlCompareSchnorrNonces, hodlCrossSchemeNonceMatches, hodlParseSchnorr, hodlTapKeySigs, hodlTapScriptPathSigs, hodlTapScriptSigs, hodlTapSighashProblems, hodlTapWitnessShape } from "../src/js/psbt-schnorr.js";

@@ -269,7 +269,7 @@ export function compareNonceItems(items) {
         if (presentIsTaproot) directions.push({ taproot: b, ecdsa: a });
         if (presentIsEcdsa) directions.push({ taproot: a, ecdsa: b });
         directions.sort((first, second) => first.taproot - second.taproot);
-        crossScheme.push(...directions);
+        for (const direction of directions) crossScheme.push(direction);
       }
     }
   }

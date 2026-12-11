@@ -65,7 +65,7 @@ import { initDescriptorReuseCheck } from "./descriptor-reuse-ui.js";
 import { initOtsVerifier } from "./ots-verifier-ui.js";
 
 import { auditSigner as hodlAuditSigner } from "./psbt-signer-audit.js";
-import { psbtSignerAuditVerification as hodlPsbtSignerAuditVerify } from "./psbt-signer-audit-verify.js";
+import { psbtSignerAuditVerification as hodlPsbtSignerAuditVerify, psbtTaprootVerification as hodlPsbtTaprootVerify } from "./psbt-signer-audit-verify.js";
 import { psbtSignerAuditErrorHtml as hodlPsbtSignerAuditErrorHtml, psbtSignerAuditHtml as hodlPsbtSignerAuditHtml } from "./psbt-signer-audit-view.js";
 import { checkRbfReplacement as hodlCheckRbfReplacement } from "./psbt-rbf-check.js";
 // The Lightning node key tool (its own workspace tab): aezeed deciphering
@@ -14294,7 +14294,7 @@ function hodlPsbtNonceRecordsFor(rValues, schnorrValues, sourceTag, checkedAt) {
     r: value.r,
     s: value.s,
     context: hodlPsbtNonceContext(value.sourceTag ?? sourceTag, value.input),
-    valid: value.valid === true,
+    valid: value.verified === true,
   })));
 }
 function hodlPsbtRecordNonceInspection(kind, rValues, sourceTag, verdict, checkedAt, schnorrValues = []) {
@@ -14739,6 +14739,9 @@ function hodlRunNonceItems(lines, output, checkedAt) {
       item.schnorrRecords = collected.schnorrRecords;
       item.verdict = collected.verdict || "incomplete";
       item.sourceTag = collected.sourceTag ?? item.sourceTag;
+      // "invalid" outranks "incomplete" in the verdict word, so coverage is
+      // carried on its own (review of part 2d-a).
+      item.incomplete = collected.incomplete === true;
     };
     item.html = kind === "psbt"
       ? hodlRenderPsbt(parsed, item.sourceTag, checkedAt, "nonce", { network, collect })
@@ -14798,9 +14801,11 @@ function hodlRunNonceItems(lines, output, checkedAt) {
       ? "cross-key"
       : readable.some((item) => item.verdict === "possible") || ecdsaPossible
         ? "possible"
-        : readable.some((item) => item.verdict === "incomplete") || unreadable || acrossIncomplete
-          ? "incomplete"
-          : "clean";
+        : readable.some((item) => item.verdict === "invalid")
+          ? "invalid"
+          : readable.some((item) => item.verdict === "incomplete") || unreadable || acrossIncomplete
+            ? "incomplete"
+            : "clean";
   let findings = [];
   for (let finding of across.ecdsa) {
     let sentence = finding.kind === "reused"
@@ -14830,7 +14835,7 @@ function hodlRunNonceItems(lines, output, checkedAt) {
     acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="incomplete">` + hodlT("At least one item could not be read, so this is not a clean result.") + `</p>`);
   } else if (readable.filter((item) => item.records.length > 0).length < 2) {
     acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="too-few">` + hodlT("A check between items needs at least two items with signatures.") + `</p>`);
-  } else if (readable.some((item) => item.verdict === "incomplete")) {
+  } else if (readable.some((item) => item.verdict === "incomplete" || item.incomplete)) {
     // An item that left signatures unchecked was not fully compared either
     // (Kimi K3 red team of part 3).
     acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="incomplete">` + hodlT("Some signatures could not be compared between items, so this is not a clean result.") + `</p>`);
@@ -18930,16 +18935,19 @@ function hodlPsbtAnalysisSummary(checks) {
 function hodlSchnorrReuseHtml(schnorrReused) {
   let unknown = schnorrReused.find((pair) => !pair.keysKnown);
   return schnorrReused.some((pair) => pair.sameKey)
-    ? "<p class='psbt-bad'><strong>" + hodlT("Reused Schnorr nonce detected for the same key.") + "</strong> " + hodlT("The same R value appears on two Taproot signatures that sign different messages. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.") + "</p>"
+    ? schnorrReused.some((pair) => pair.sameKey && pair[0].verified === true && pair[1].verified === true)
+      ? "<p class='psbt-bad' data-nonce-finding='taproot-same' data-nonce-verified='both'><strong>" + hodlT("Reused Schnorr nonce detected for the same key.") + "</strong> " + hodlT("The same R value appears on two Taproot signatures that sign different messages, and both signatures verify. The private key can be recovered. Do not broadcast this transaction, and move the funds now to a wallet made from a new seed.") + "</p>"
+      : "<p class='psbt-bad' data-nonce-finding='taproot-same'><strong>" + hodlT("Reused Schnorr nonce detected for the same key.") + "</strong> " + hodlT("The same R value appears on two Taproot signatures that sign different messages. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.") + "</p>"
     : unknown
-      ? "<p class='psbt-bad'><strong>" + hodlT("Reused Schnorr nonce, signer unknown.") + "</strong> " + hodlT("Two Taproot signatures (inputs {a} and {b}) share the same R with different s. If both spent from the same address, anyone can compute that address's private key: stop signing with that device and move the funds now, using a different wallet or fixed firmware, to a wallet made from a new seed.", { a: unknown[0].input, b: unknown[1].input }) + "</p>"
-      : "<p class='psbt-bad'><strong>" + hodlT("Reused Schnorr nonce across different keys.") + "</strong> " + hodlT("The same R value appears on Taproot signatures under different keys, so their nonce was reused. If the keys are related, as a Taproot output key is to its internal key or as keys from one wallet are, the private key can be recovered. Do not broadcast this transaction.") + "</p>";
+      ? "<p class='psbt-bad' data-nonce-finding='taproot-unknown'><strong>" + hodlT("Reused Schnorr nonce, signer unknown.") + "</strong> " + hodlT("Two Taproot signatures (inputs {a} and {b}) share the same R with different s. If both spent from the same address, anyone can compute that address's private key: stop signing with that device and move the funds now, using a different wallet or fixed firmware, to a wallet made from a new seed.", { a: unknown[0].input, b: unknown[1].input }) + "</p>"
+      : "<p class='psbt-bad' data-nonce-finding='taproot-different'><strong>" + hodlT("Reused Schnorr nonce across different keys.") + "</strong> " + hodlT("The same R value appears on Taproot signatures under different keys, so their nonce was reused. If the keys are related, as a Taproot output key is to its internal key or as keys from one wallet are, the private key can be recovered. Do not broadcast this transaction.") + "</p>";
 }
-function hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused = [], ecdsaCompared = 2, schnorrCompared = 0, rfc6979Note = "", incompleteReason = "", crossScheme = []) {
+function hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused = [], ecdsaCompared = 2, schnorrCompared = 0, rfc6979Note = "", incompleteReason = "", crossScheme = [], tapInvalid = 0) {
   let label = hodlTText("Nonce analysis"), row;
   if (reused.length) row = { label, state: "problem", detail: hodlTText("A repeated ECDSA nonce was detected; open the Nonce Inspector for the affected signatures.") };
   else if (schnorrReused.length) row = { label, state: "problem", detail: schnorrReused.some((pair) => pair.sameKey) ? hodlTText("Two Taproot signatures reuse a nonce under the same key, which can reveal the private key. Open the Nonce Inspector to see which ones.") : schnorrReused.some((pair) => !pair.keysKnown) ? hodlTText("Two Taproot signatures share a nonce, and at least one signer is unknown. If they spent from the same address, its private key is exposed. Open the Nonce Inspector to see which ones.") : hodlTText("Two Taproot signatures share a nonce under different keys, which can reveal a private key. Open the Nonce Inspector to see which ones.") };
   else if (crossScheme.length) row = { label, state: "problem", detail: hodlTText("A Taproot signature and an ECDSA signature share a nonce. If both are valid and from the same or related keys, a private key is exposed. Open the Nonce Inspector to see which ones.") };
+  else if (tapInvalid) row = { label, state: "problem", detail: hodlTText("A Taproot signature does not verify for this transaction. Open the Nonce Inspector to see which one.") };
   else if (possible.length) row = { label, state: "incomplete", detail: hodlTText("A possible repeated ECDSA nonce for the same public key could not be confirmed from this file; open the Nonce Inspector and verify the signatures independently.") };
   else if (nonceIncomplete) row = { label, state: "incomplete", detail: hodlTText("Coverage is partial: unreadable signatures, fewer than two comparable ECDSA signatures, missing key/digest data, unsupported scripts, or Taproot/Schnorr signatures prevented one or more nonce checks."), incompleteReason: incompleteReason || undefined };
   // The completed line names the signatures that were compared (DeepSeek's
@@ -18954,10 +18962,39 @@ function hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused = [
 // "nonce" is the Nonce Inspector: that detail alone. "all" is both, in the
 // original order. The computation is identical in every view; only what is
 // emitted differs, so a verdict can never depend on which tab asked.
+function hodlPsbtTaprootVerification(psbt) {
+  if (psbt && Object.hasOwn(psbt, "taprootVerification")) return psbt.taprootVerification;
+  let result = null;
+  try {
+    if (psbt?.raw instanceof Uint8Array) result = hodlPsbtTaprootVerify(psbtInspectDoc(psbt.raw));
+  } catch {
+    result = null;
+  }
+  if (psbt && typeof psbt === "object") psbt.taprootVerification = result;
+  return result;
+}
+
 // A repaint after a language switch passes `options` from the run it repeats:
 // that run's network and Jade transcript, and record: false, so the nonce
 // history is not written twice.
 function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt = new Date().toISOString(), view = "all", options) {
+  // One lookup table per verification result, so a PSBT with thousands of
+  // Taproot fields is not scanned once per record (review of part 2d-a).
+  let tapVerifiedIndex = null;
+  const tapVerified = (index, kind, record) => {
+    if (!record.pubkey?.length || (kind === "script" && !record.leafHash?.length)) return null;
+    if (!tapVerifiedIndex) {
+      tapVerifiedIndex = new Map();
+      for (const entry of hodlPsbtTaprootVerification(psbt)?.entries ?? []) {
+        const key = entry.index + ":" + entry.kind + ":" + entry.xonly + ":" + (entry.kind === "script" ? entry.leafHash : "");
+        const seen = tapVerifiedIndex.get(key);
+        tapVerifiedIndex.set(key, seen ? { count: seen.count + 1, valid: null } : { count: 1, valid: entry.valid });
+      }
+    }
+    const key = index + ":" + kind + ":" + hodlHex.encode(record.pubkey) + ":" + (kind === "script" ? hodlHex.encode(record.leafHash) : "");
+    const found = tapVerifiedIndex.get(key);
+    return found && found.count === 1 ? found.valid : null;
+  };
   // The inspector follows the header network picker (mainnet/testnet); there
   // is no per-tool network control.
   let network = options?.network ?? hodlInspectorNetwork(),
@@ -19201,7 +19238,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
         // witness (#1479 gate, Gemini).
         if (!tapSignatures.some((tapSig) => sameSignature(tapSig) && tapSig.sighash === record.sighash)) finalTapPolicy.push(record);
         if (tapSignatures.some(sameSignature)) return;
-        schnorrRecords.push(Object.assign({ input: index }, record));
+        schnorrRecords.push(Object.assign({ input: index }, record, { origin: "final", verified: record.source === "tap-key" ? tapVerified(index, "final-key", record) : null }));
         if (record.r) tapSignatureCount++;
       });
       // A finalized input whose fields yield no analyzable signature never
@@ -19318,14 +19355,14 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
     // disagree, the key is missing and the record cannot be compared.
     tapSignatures.forEach((tapSig) => {
       let schnorrKey = tapSig.source === "tap-script" ? tapSig.pubkey : claim && isP2tr(claim.script) ? claim.script.slice(2) : new Uint8Array();
-      schnorrRecords.push({ input: index, source: tapSig.source, pubkey: schnorrKey, r: tapSig.r, s: tapSig.s, leafHash: tapSig.leafHash });
+      schnorrRecords.push({ input: index, source: tapSig.source, pubkey: schnorrKey, r: tapSig.r, s: tapSig.s, leafHash: tapSig.leafHash, origin: "field", sighash: tapSig.sighash, verified: tapSig.r ? tapVerified(index, tapSig.source === "tap-key" ? "key" : "script", { ...tapSig, pubkey: schnorrKey }) : null });
     });
     // A 0x13 with keydata or a 0x14 whose keydata is not key + leaf hash is
     // no signature field the collectors accept, but it may still carry a
     // signature: it counts as incomplete, never silently dropped (Kimi K3's
     // review of #1051).
     let oddTapFields = hodlFind(entries, 19).filter((entry) => entry.keydata.length).length + hodlFind(entries, 20).filter((entry) => entry.keydata.length !== 64).length;
-    for (let odd = 0; odd < oddTapFields; odd++) schnorrRecords.push({ input: index, source: "tap-malformed", pubkey: new Uint8Array(), r: null, s: null });
+    for (let odd = 0; odd < oddTapFields; odd++) schnorrRecords.push({ input: index, source: "tap-malformed", pubkey: new Uint8Array(), r: null, s: null, origin: "field", verified: null });
     // A partial ECDSA signature beside finalized material says nothing about
     // that material. A decoy one made the row read complete over a finalized
     // Taproot spend, read or not, and over final ECDSA signatures this check
@@ -19644,6 +19681,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   // Computed first, so no all-clear line is shown beside a cross-scheme
   // finding (DeepSeek red team of the Taproot branch).
   let crossScheme = hodlCrossSchemeNonceMatches(rValues, schnorrRecords);
+  let tapInvalid = schnorrRecords.filter((record) => record.verified === false).length;
   if (reused.length) nonceHtml.push("<p class='psbt-bad'><strong>" + hodlT("Reused nonce detected for the same public key.") + "</strong> " + hodlT("The same r value appears on different message digests. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.") + "</p>");
   else if (possible.length) nonceHtml.push("<p class='psbt-warn'><strong>" + hodlT("Possible repeated nonce for the same public key.") + "</strong> " + hodlT("The message digests could not both be reconstructed, so verify these signatures independently before treating this as a key leak.") + "</p>");
   if (crossKey.length) nonceHtml.push("<p class='psbt-bad'><strong>" + hodlT("Same r value claimed under different public keys.") + "</strong> " + hodlT("{count} pair(s) share an r value but name different keys — a mislabeled signature field can hide real nonce reuse this way. Verify every signature against its input's key independently before signing or broadcasting.", { count: crossKey.length }) + "</p>");
@@ -19655,16 +19693,22 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   else nonceHtml.push("<p class='muted'>" + hodlT("No ECDSA signatures with a readable r value are present, so there is no nonce to compare yet.") + "</p>");
   if (schnorrReused.length) nonceHtml.push(hodlSchnorrReuseHtml(schnorrReused));
   if (crossScheme.length) {
-    let match = crossScheme[0];
-    nonceHtml.push(`<p class="psbt-bad" data-nonce-finding="cross-scheme"><strong>` + hodlT("This Taproot signature uses the same nonce as an ECDSA signature in this transaction.") + `</strong> ` + hodlT("Not verified by this tool: if your wallet made both signatures, treat both keys as exposed and move the funds.") + ` ` + hodlT("Inputs {a} and {b}.", { a: match.taprootInput, b: match.ecdsaInput }) + `</p>`);
+    let match = crossScheme.find((m) => m.taprootVerified && m.ecdsaVerified) || crossScheme[0];
+    let crossVerified = match.taprootVerified && match.ecdsaVerified;
+    nonceHtml.push(`<p class="psbt-bad" data-nonce-finding="cross-scheme"` + (crossVerified ? ` data-nonce-verified="both"` : "") + `><strong>` + hodlT("This Taproot signature uses the same nonce as an ECDSA signature in this transaction.") + `</strong> ` + (crossVerified ? hodlT("Both signatures verify, but that does not prove one wallet made both. If your wallet made both signatures, treat both keys as exposed and move the funds now.") : hodlT("Not verified by this tool: if your wallet made both signatures, treat both keys as exposed and move the funds.")) + ` ` + hodlT("Inputs {a} and {b}.", { a: match.taprootInput, b: match.ecdsaInput }) + `</p>`);
   }
+  let tapInvalidInputs = [...new Set(schnorrRecords.filter((record) => record.verified === false).map((record) => record.input))].sort((a, b) => a - b);
+  for (const n of tapInvalidInputs.slice(0, 20)) {
+    nonceHtml.push("<p class='psbt-bad' data-nonce-invalid='" + n + "'>" + hodlT("Input {n}: this Taproot signature does not verify for this transaction. It may have been made for a different version of the transaction, or be damaged or crafted. It does not prove that this transaction was signed. Its nonce is still checked for reuse.", { n }) + "</p>");
+  }
+  if (tapInvalidInputs.length > 20) nonceHtml.push("<p class='field-note'>" + hodlT("…and {n} more rows (not rendered).", { n: tapInvalidInputs.length - 20 }) + "</p>");
   if (rValues.length) nonceHtml.push("<p class='psbt-kv'>" + hodlT("r values:") + cappedHtml(rValues, (value) => "<br>" + hodlEscapeHtml(value.hex) + " " + hodlT("(input {n})", { n: value.input }), "rows", (n) => hodlT("…and {n} more rows (not rendered).", { n }), budget) + "</p>");
   nonceHtml.push(cappedHtml(rows, (row) => "<p class='psbt-kv'" + (row.aexbVerdict ? " data-aexb-verdict='" + row.aexbVerdict + "'" : "") + "><strong>" + hodlT("Input {n}", { n: row.input }) + "</strong><br>" + hodlPublicInlineHtml(row.pubkey, { label: hodlTText("Public key"), preview: row.pubkey.slice(0, 18) + "…", className: "psbt-address" }) + "<br><span class='" + row.className + "'>" + hodlEscapeHtml(row.message) + "</span></p>", "rows", (n) => hodlT("…and {n} more rows (not rendered).", { n }), budget));
   // The Taproot total counts parseable signatures only (issue #333); an
   // unreadable one still makes the result incomplete. A single comparable
   // signature has nothing to be compared with, like a single ECDSA r
   // (DeepSeek's red-team of #1051, F5).
-  if (!schnorrReused.length && !crossScheme.length && (schnorrRecords.length || tapUninspected)) nonceHtml.push("<p class='edge-note is-muted'>" + (tapUninspected
+  if (!schnorrReused.length && !crossScheme.length && (schnorrRecords.length || tapUninspected) && !(tapInvalid && !tapUninspected && !schnorrIncomplete && tapSignatureCount !== 1)) nonceHtml.push("<p class='edge-note is-muted'>" + (tapUninspected
     ? hodlT("Some finalized Taproot inputs could not be read, so their signatures could not be checked for a repeated nonce. This check reads key-path spends and single-key or multi_a script-path spends. This is not a clean result.")
     : schnorrIncomplete && !tapSignatureCount
     ? hodlT("Taproot / Schnorr signature data in this PSBT could not be read, so it could not be checked for a repeated nonce. This is not a clean result.")
@@ -19673,7 +19717,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
       : tapSignatureCount === 1
         ? hodlT("This PSBT also contains 1 Taproot / Schnorr signature. Its sighash policy is checked above. Only one Taproot signature is present, so nonce reuse cannot be judged from this file alone.")
         : hodlT("This PSBT also contains {count} Taproot / Schnorr signature(s). Their sighash policies are checked above. No repeated BIP340 nonces were found among them.", { count: tapSignatureCount })) + "</p>");
-  if (!schnorrReused.length && !crossScheme.length && schnorrRecords.length && !tapUninspected && !schnorrIncomplete && tapSignatureCount >= 2) nonceHtml.push(`<p class="field-note" data-nonce-limit="biased">` + hodlT("A weak random generator can still leak a key through biased nonces that never repeat, and this check cannot see that.") + `</p>`);
+  if (!schnorrReused.length && !crossScheme.length && schnorrRecords.length && !tapUninspected && !schnorrIncomplete && tapSignatureCount >= 2 && !tapInvalid) nonceHtml.push(`<p class="field-note" data-nonce-limit="biased">` + hodlT("A weak random generator can still leak a key through biased nonces that never repeat, and this check cannot see that.") + `</p>`);
   let rfc6979Note = "";
   if (rfcTotal > 0) {
     rfc6979Note = rfcChecked === 0 && !rfcKeyFound
@@ -19701,9 +19745,9 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   // no-key case the overall line already ignores. It still makes the row
   // Incomplete, so a PSBT with two or more signatures and no key stays amber.
   let nonceNothingToCompare = !possible.length && !uninspected && !schnorrIncomplete && !tapUninspected && !unsupportedNonceChecks && !crossKey.length && (rValues.length === 1 || schnorrCompared === 1 || rValues.length + schnorrCompared === 0);
-  let nonceVerdict = reused.length || schnorrReused.length || crossScheme.length ? "reuse" : crossKey.length ? "cross-key" : possible.length ? "possible" : nonceIncomplete ? "incomplete" : "clean";
+  let nonceVerdict = reused.length || schnorrReused.length || crossScheme.length ? "reuse" : crossKey.length ? "cross-key" : possible.length ? "possible" : tapInvalid ? "invalid" : nonceIncomplete ? "incomplete" : "clean";
   if (view !== "inspect" && options?.record !== false) {
-    if (typeof options?.collect === "function") options.collect({ kind: "psbt", rValues, schnorrRecords, verdict: nonceVerdict, sourceTag: nonceSourceTag });
+    if (typeof options?.collect === "function") options.collect({ kind: "psbt", rValues, schnorrRecords, verdict: nonceVerdict, sourceTag: nonceSourceTag, incomplete: Boolean(nonceIncomplete) });
     else hodlPsbtRecordNonceInspection("psbt", rValues, nonceSourceTag, nonceVerdict, nonceCheckedAt, schnorrRecords);
   }
   let checks = [
@@ -19734,7 +19778,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
         ? hodlTText("Compared with the loaded session key only within accounts 0–2, 50 receive and 50 change addresses, and four supported script types; outputs outside that range remain unclassified.")
         : hodlTText("No session key was loaded, so output ownership and change derivation were not checked."),
     },
-    hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused, rValues.length, schnorrCompared, rfc6979Note, nonceNothingToCompare ? "nothing-to-compare" : "", crossScheme),
+    hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused, rValues.length, schnorrCompared, rfc6979Note, nonceNothingToCompare ? "nothing-to-compare" : "", crossScheme, tapInvalid),
     {
       label: hodlTText("BIP-174 / consensus cross-check"),
       state: referenceVerdict.state,

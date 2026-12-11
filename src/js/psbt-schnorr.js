@@ -152,7 +152,7 @@ export function hodlCrossSchemeNonceMatches(ecdsaValues, schnorrRecords) {
     let at = 0;
     while (at < value.r.length && value.r[at] === 0) at++;
     if (value.r.length - at > 32) continue;
-    comparable.push({ input: value.input, tag: hodlSchnorrRHex(value.r.slice(at)).padStart(64, "0") });
+    comparable.push({ input: value.input, tag: hodlSchnorrRHex(value.r.slice(at)).padStart(64, "0"), valid: value.valid });
   }
   let candidates = 0;
   for (const value of comparable) {
@@ -162,7 +162,7 @@ export function hodlCrossSchemeNonceMatches(ecdsaValues, schnorrRecords) {
   const matches = [];
   for (const value of comparable) {
     for (const record of byR.get(value.tag) || []) {
-      matches.push({ ecdsaInput: value.input, taprootInput: record.input });
+      matches.push({ ecdsaInput: value.input, taprootInput: record.input, taprootVerified: record.verified === true, ecdsaVerified: value.valid === true });
     }
   }
   return matches;
