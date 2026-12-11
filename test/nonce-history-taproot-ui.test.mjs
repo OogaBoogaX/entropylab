@@ -31,10 +31,10 @@ test("Taproot signatures are recorded and compared in nonce history", async (t) 
     const inspect = (checkedAt, schnorrValues) => {
       app.hodlPsbtRecordNonceInspection("transaction", [], sourceTag, "clean", checkedAt, schnorrValues);
     };
-    const inspectEcdsa = (checkedAt) => {
+    const inspectEcdsa = (checkedAt, valid = true) => {
       const pubkey = new Uint8Array(33).fill(0x11);
       pubkey[0] = 0x02;
-      app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x33), sighash: bytes(0x88), valid: true }], sourceTag, "clean", checkedAt);
+      app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x33), sighash: bytes(0x88), valid }], sourceTag, "clean", checkedAt);
     };
 
     await t.test("the same key and R with a different s exposes the key", () => {
@@ -44,6 +44,38 @@ test("Taproot signatures are recorded and compared in nonce history", async (t) 
       assert.deepEqual(finding(result.innerHTML), ["taproot-same"]);
       assert.match(result.innerHTML, /Not verified by this tool/);
       assert.equal(app.hodlPsbtNonceHistoryVerdict, "reuse");
+    });
+
+    await t.test("two verified Taproot signatures make the same-key history finding firm", () => {
+      reset();
+      inspect(earlier, [schnorr({ valid: true, verified: true })]);
+      inspect(later, [schnorr({ s: bytes(0x55), valid: true, verified: true })]);
+      assert.deepEqual(finding(result.innerHTML), ["taproot-same"]);
+      assert.match(result.innerHTML, /data-nonce-history-finding="taproot-same" data-nonce-verified="both"/);
+      assert.match(result.innerHTML, /Both signatures verify and are from the same key/);
+      assert.equal(app.hodlPsbtNonceHistoryVerdict, "reuse");
+    });
+
+    await t.test("an unverified prior Taproot record keeps the conditional finding", () => {
+      reset();
+      inspect(earlier, [schnorr({ valid: false, verified: false })]);
+      inspect(later, [schnorr({ s: bytes(0x55), valid: true, verified: true })]);
+      assert.deepEqual(finding(result.innerHTML), ["taproot-same"]);
+      assert.doesNotMatch(result.innerHTML, /data-nonce-verified/);
+      assert.match(result.innerHTML, /Not verified by this tool/);
+      assert.equal(app.hodlPsbtNonceHistoryVerdict, "reuse");
+    });
+
+    await t.test("a later both-verified match supplies the firm finding and its timestamp", () => {
+      reset();
+      const verifiedPrior = "2026-09-10T21:15:30.000Z";
+      inspect(earlier, [schnorr({ valid: false, verified: false })]);
+      inspect(verifiedPrior, [schnorr({ s: bytes(0x55), valid: true, verified: true })]);
+      inspect(later, [schnorr({ s: bytes(0x66), valid: true, verified: true })]);
+      assert.deepEqual(finding(result.innerHTML), ["taproot-same"]);
+      assert.match(result.innerHTML, /data-nonce-history-finding="taproot-same" data-nonce-verified="both"/);
+      assert.ok(result.innerHTML.includes(verifiedPrior), "the verified match supplies checkedAt");
+      assert.equal(result.innerHTML.includes(earlier), false, "the first unverified match does not supply checkedAt");
     });
 
     await t.test("a current Taproot R matching an earlier ECDSA r is cross-scheme reuse", () => {
@@ -62,6 +94,23 @@ test("Taproot signatures are recorded and compared in nonce history", async (t) 
       assert.ok(finding(result.innerHTML).includes("cross-scheme"));
       assert.doesNotMatch(result.innerHTML, /class="psbt-ok"/, "no all-clear line beside a cross-scheme finding");
       assert.equal(app.hodlPsbtNonceHistoryVerdict, "reuse");
+    });
+
+    await t.test("cross-scheme history wording is firm only when both signatures verified", () => {
+      reset();
+      inspectEcdsa(earlier);
+      inspect(later, [schnorr({ valid: true, verified: true })]);
+      assert.ok(finding(result.innerHTML).includes("cross-scheme"));
+      assert.match(result.innerHTML, /data-nonce-history-finding="cross-scheme" data-nonce-verified="both"/);
+      assert.match(result.innerHTML, /Both signatures verify, but that does not prove one wallet made both/);
+      assert.equal(app.hodlPsbtNonceHistoryVerdict, "reuse");
+
+      reset();
+      inspectEcdsa(earlier, false);
+      inspect(later, [schnorr({ valid: true, verified: true })]);
+      assert.ok(finding(result.innerHTML).includes("cross-scheme"));
+      assert.doesNotMatch(result.innerHTML, /data-nonce-verified/);
+      assert.match(result.innerHTML, /Not verified by this tool/);
     });
 
     await t.test("an unknown key makes the same-R match unknown", () => {

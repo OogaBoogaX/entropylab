@@ -14251,10 +14251,11 @@ function hodlPsbtRenderNonceHistoryComparison() {
   for (const keys of ["same", "unknown", "different"]) {
     let matches = schnorrGroups.get(keys);
     if (!matches) continue;
-    let checkedAt = matches[0].prior.checkedAt;
+    let firm = keys === "same" ? matches.find((match) => match.present.verified === true && match.prior.verified === true) : null;
+    let checkedAt = firm ? firm.prior.checkedAt : matches[0].prior.checkedAt;
     let firstSentence = hodlT("This Taproot signature uses the same nonce (R) as one recorded on {checkedAt}, with a different s.", { checkedAt });
     if (keys === "same") {
-      html.push(`<p class="psbt-bad" data-nonce-history-finding="taproot-same"><strong>${firstSentence}</strong> ${hodlT("Not verified by this tool: if your wallet made both signatures, its private key is exposed. Move the funds.")}</p>`);
+      html.push(`<p class="psbt-bad" data-nonce-history-finding="taproot-same"${firm ? ' data-nonce-verified="both"' : ""}><strong>${firstSentence}</strong> ${firm ? hodlT("Both signatures verify and are from the same key: its private key is exposed. Move the funds now to a wallet made from a new seed.") : hodlT("Not verified by this tool: if your wallet made both signatures, its private key is exposed. Move the funds.")}</p>`);
       hodlPsbtNonceHistoryVerdict = "reuse";
     } else if (keys === "unknown") {
       html.push(`<p class="psbt-warn" data-nonce-history-finding="taproot-unknown"><strong>${firstSentence}</strong> ${hodlT("Signer unknown: if both came from the same address, that key is exposed.")}</p>`);
@@ -14265,12 +14266,13 @@ function hodlPsbtRenderNonceHistoryComparison() {
     }
   }
   if (crossSchemeComparison.matches.length) {
-    let match = crossSchemeComparison.matches[0];
+    let match = crossSchemeComparison.matches.find((m) => m.present.verified === true && m.prior.verified === true) || crossSchemeComparison.matches[0];
+    let bothVerified = match.present.verified === true && match.prior.verified === true;
     let checkedAt = match.prior.checkedAt;
     let firstSentence = match.present.scheme === "bip340"
       ? hodlT("This Taproot signature uses the same nonce as an ECDSA signature recorded on {checkedAt}.", { checkedAt })
       : hodlT("This ECDSA signature uses the same nonce as a Taproot signature recorded on {checkedAt}.", { checkedAt });
-    html.push(`<p class="psbt-bad" data-nonce-history-finding="cross-scheme"><strong>${firstSentence}</strong> ${hodlT("Not verified by this tool: if your wallet made both signatures, treat both keys as exposed and move the funds.")}</p>`);
+    html.push(`<p class="psbt-bad" data-nonce-history-finding="cross-scheme"${bothVerified ? ' data-nonce-verified="both"' : ""}><strong>${firstSentence}</strong> ${bothVerified ? hodlT("Both signatures verify, but that does not prove one wallet made both. If your wallet made both signatures, treat both keys as exposed and move the funds now.") : hodlT("Not verified by this tool: if your wallet made both signatures, treat both keys as exposed and move the funds.")}</p>`);
     hodlPsbtNonceHistoryVerdict = "reuse";
   }
   if (!schnorrComparison.matches.length && !crossSchemeComparison.matches.length && currentTaproot) {
@@ -14816,21 +14818,26 @@ function hodlRunNonceItems(lines, output, checkedAt) {
     findings.push(`<p class="${finding.kind === "reused" ? "psbt-bad" : "psbt-warn"}" data-nonce-across-finding="ecdsa"><strong>` + hodlT("Items {a} and {b} contain ECDSA signatures that share a nonce (r).", { a: finding.a, b: finding.b }) + `</strong> ` + sentence + `</p>`);
   }
   for (let finding of across.taproot) {
-    findings.push(`<p class="psbt-bad" data-nonce-across-finding="taproot"><strong>` + hodlT("Items {a} and {b} contain Taproot signatures that share a nonce (R).", { a: finding.a, b: finding.b }) + `</strong> ` + hodlT("Not verified by this tool: if your wallet made both signatures, treat the key as exposed and move the funds.") + `</p>`);
+    let sentence = finding.verified
+      ? hodlT("Both signatures verify: treat every key that made them as exposed. Move the funds now to a wallet made from a new seed.")
+      : hodlT("Not verified by this tool: if your wallet made both signatures, treat the key as exposed and move the funds.");
+    findings.push(`<p class="psbt-bad" data-nonce-across-finding="taproot"${finding.verified ? ' data-nonce-verified="both"' : ""}><strong>` + hodlT("Items {a} and {b} contain Taproot signatures that share a nonce (R).", { a: finding.a, b: finding.b }) + `</strong> ` + sentence + `</p>`);
   }
   for (let finding of across.crossScheme) {
-    findings.push(`<p class="psbt-bad" data-nonce-across-finding="cross-scheme"><strong>` + hodlT("Item {a} has a Taproot signature and item {b} has an ECDSA signature that share a nonce.", { a: finding.taproot, b: finding.ecdsa }) + `</strong> ` + hodlT("Not verified by this tool: if your wallet made both signatures, treat both keys as exposed and move the funds.") + `</p>`);
+    let sentence = finding.verified
+      ? hodlT("Both signatures verify, but that does not prove one wallet made both. If your wallet made both signatures, treat both keys as exposed and move the funds now.")
+      : hodlT("Not verified by this tool: if your wallet made both signatures, treat both keys as exposed and move the funds.");
+    findings.push(`<p class="psbt-bad" data-nonce-across-finding="cross-scheme"${finding.verified ? ' data-nonce-verified="both"' : ""}><strong>` + hodlT("Item {a} has a Taproot signature and item {b} has an ECDSA signature that share a nonce.", { a: finding.taproot, b: finding.ecdsa }) + `</strong> ` + sentence + `</p>`);
   }
   let acrossHtml = [`<section class="nonce-across" data-nonce-across><h3>` + hodlT("Across the pasted items") + `</h3>`];
   let findingCount = readable.filter((item) => item.verdict !== "clean").length + unreadable;
   if (findingCount) acrossHtml.push(`<p class="field-note" data-nonce-across-count="${findingCount}">` + hodlT("Items below with a finding: {count}. Read each one.", { count: findingCount }) + `</p>`);
   if (findings.length) {
-    // Problems before warnings, so the cap never hides a reuse (DeepSeek).
+    // Problems before warnings, so reuse findings come first (DeepSeek).
     let ordered = findings.filter((html) => html.startsWith('<p class="psbt-bad"')).concat(findings.filter((html) => !html.startsWith('<p class="psbt-bad"')));
-    for (let finding of ordered.slice(0, 20)) acrossHtml.push(finding);
-    if (findings.length > 20) acrossHtml.push(`<p class="field-note">` + hodlT("{count} more matches between items are not shown.", { count: findings.length - 20 }) + `</p>`);
+    for (let finding of ordered) acrossHtml.push(finding);
   } else if (tooMany) {
-    acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="incomplete">` + hodlT("Too many signatures to compare between items, so this is not a clean result.") + `</p>`);
+    acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="incomplete">` + hodlT("Too many signatures to compare between items. A nonce may be shared, so this is not a clean result.") + `</p>`);
   } else if (unreadable || acrossIncomplete) {
     acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="incomplete">` + hodlT("At least one item could not be read, so this is not a clean result.") + `</p>`);
   } else if (readable.filter((item) => item.records.length > 0).length < 2) {

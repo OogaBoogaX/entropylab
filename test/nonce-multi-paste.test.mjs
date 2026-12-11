@@ -11,6 +11,7 @@ const WRAPPED = "cHNidP8AAQID\ncHNidP8AAQID\ncHNidP8AAQID";
 const interpolate = (text, vars = {}) => String(text).replace(/\{(\w+)\}/g, (match, key) => (Object.hasOwn(vars, key) ? String(vars[key]) : match));
 const ecdsa = (r, message) => ({ input: 0, pubkey, r: fill(r), sighash: fill(message), valid: true });
 const taproot = (r, s) => ({ input: 0, pubkey: fill(0x22), r: fill(r), s: fill(s), valid: false });
+const taprootWithVerification = (r, s, verified) => ({ ...taproot(r, s), valid: verified, verified });
 
 function defaultValues(line) {
   const seed = [...line].reduce((total, char) => total + char.charCodeAt(0), 0) % 200 + 1;
@@ -173,6 +174,53 @@ test("(7) a Taproot R shared between items with different s is reuse", async () 
   assert.doesNotMatch(html, /data-nonce-across-clean=/);
 });
 
+test("(7b) two verified Taproot records make the between-items finding firm", async () => {
+  const harness = await makeHarness();
+  harness.state.values.set("psbt-one", { rValues: [], schnorrRecords: [taprootWithVerification(0x33, 0x44, true)], verdict: "clean" });
+  harness.state.values.set("psbt-two", { rValues: [], schnorrRecords: [taprootWithVerification(0x33, 0x55, true)], verdict: "clean" });
+  const html = harness.run("psbt-one\npsbt-two");
+  assert.match(html, /data-nonce-across-finding="taproot" data-nonce-verified="both"/);
+  assert.match(html, /Both signatures verify: treat every key that made them as exposed/);
+  assert.equal(harness.app.hodlPsbtNonceVerdict, "reuse");
+});
+
+test("(7c) an unchecked Taproot record keeps the between-items finding conditional", async () => {
+  const harness = await makeHarness();
+  harness.state.values.set("psbt-one", { rValues: [], schnorrRecords: [taprootWithVerification(0x33, 0x44, true)], verdict: "clean" });
+  harness.state.values.set("psbt-two", { rValues: [], schnorrRecords: [taprootWithVerification(0x33, 0x55, null)], verdict: "clean" });
+  const html = harness.run("psbt-one\npsbt-two");
+  assert.match(html, /data-nonce-across-finding="taproot"/);
+  assert.doesNotMatch(html, /data-nonce-verified/);
+  assert.match(html, /Not verified by this tool/);
+});
+
+test("(7d) cross-scheme findings require verification on both sides for firm wording", async () => {
+  const harness = await makeHarness();
+  harness.state.values.set("psbt-one", { rValues: [], schnorrRecords: [taprootWithVerification(0x33, 0x44, true)], verdict: "clean" });
+  harness.state.values.set("psbt-two", { rValues: [ecdsa(0x33, 0x51)], schnorrRecords: [], verdict: "clean" });
+  const html = harness.run("psbt-one\npsbt-two");
+  assert.match(html, /data-nonce-across-finding="cross-scheme" data-nonce-verified="both"/);
+  assert.match(html, /Both signatures verify, but that does not prove one wallet made both/);
+
+  const unchecked = await makeHarness();
+  unchecked.state.values.set("psbt-one", { rValues: [], schnorrRecords: [taprootWithVerification(0x33, 0x44, null)], verdict: "clean" });
+  unchecked.state.values.set("psbt-two", { rValues: [ecdsa(0x33, 0x51)], schnorrRecords: [], verdict: "clean" });
+  const conditional = unchecked.run("psbt-one\npsbt-two");
+  assert.match(conditional, /data-nonce-across-finding="cross-scheme"/);
+  assert.doesNotMatch(conditional, /data-nonce-verified/);
+  assert.match(conditional, /Not verified by this tool/);
+
+  // The other side: a verified Taproot signature with an ECDSA signature the
+  // tool could not verify keeps the conditional wording too (review of 2d-b).
+  const ecdsaUnchecked = await makeHarness();
+  ecdsaUnchecked.state.values.set("psbt-one", { rValues: [], schnorrRecords: [taprootWithVerification(0x33, 0x44, true)], verdict: "clean" });
+  ecdsaUnchecked.state.values.set("psbt-two", { rValues: [{ ...ecdsa(0x33, 0x51), valid: null }], schnorrRecords: [], verdict: "clean" });
+  const ecdsaConditional = ecdsaUnchecked.run("psbt-one\npsbt-two");
+  assert.match(ecdsaConditional, /data-nonce-across-finding="cross-scheme"/);
+  assert.doesNotMatch(ecdsaConditional, /data-nonce-verified/);
+  assert.match(ecdsaConditional, /Not verified by this tool/);
+});
+
 test("(8) the same item pasted twice is not a cross-item finding", async () => {
   const harness = await makeHarness();
   const html = harness.run("psbt-one\npsbt-one");
@@ -207,15 +255,15 @@ test("(10) fewer than two signature-bearing items cannot produce a cross-item cl
   assert.match(html, /data-nonce-across-clean="too-few"/);
 });
 
-test("the Across section shows at most 20 findings and counts the hidden matches", async () => {
+test("the Across section shows every finding without a hidden-matches note", async () => {
   const harness = await makeHarness();
   const lines = Array.from({ length: 7 }, (_, index) => `psbt-${index + 1}`);
   lines.forEach((line, index) => harness.state.values.set(line, {
     rValues: [], schnorrRecords: [taproot(0x33, 0x40 + index)], verdict: "clean",
   }));
   const html = harness.run(lines.join("\n"));
-  assert.equal((html.match(/data-nonce-across-finding="taproot"/g) || []).length, 20);
-  assert.match(html, /1 more matches between items are not shown\./);
+  assert.equal((html.match(/data-nonce-across-finding="taproot"/g) || []).length, 21);
+  assert.doesNotMatch(html, /more matches between items are not shown\./);
 });
 
 // GLM review of part 3: a PSBT and its finalized transaction carry the same
@@ -275,6 +323,7 @@ test("(15) more than 10,000 signatures between items is not compared and not cle
   harness.state.values.set("psbt-two", { rValues: many(0x62), schnorrRecords: [], verdict: "clean" });
   const html = harness.run("psbt-one\npsbt-two");
   assert.match(html, /data-nonce-across-clean="incomplete"/);
+  assert.match(html, /A nonce may be shared/);
   assert.doesNotMatch(html, /data-nonce-across-clean="clean"/);
   assert.notEqual(harness.app.hodlPsbtNonceVerdict, "clean");
 });

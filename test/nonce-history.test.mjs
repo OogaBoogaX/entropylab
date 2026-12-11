@@ -374,7 +374,7 @@ test("compareNonceItems compares each pair once and skips identical signatures",
   const pubkey = bytes(`02${"11".repeat(32)}`);
   const fill = (value) => new Uint8Array(32).fill(value);
   const ecdsa = (r, message) => nonceHistoryRecord({ checkedAt, pubkey, r: fill(r), sighash: fill(message), valid: true });
-  const taproot = (r, s) => schnorrNonceHistoryRecord({ checkedAt, pubkey: fill(0x11), r: fill(r), s: fill(s), context, valid: true });
+  const taproot = (r, s, valid = true) => schnorrNonceHistoryRecord({ checkedAt, pubkey: fill(0x11), r: fill(r), s: fill(s), context, valid });
 
   await t.test("(a) the same ECDSA key and r with different verified messages is reused", () => {
     const result = compareNonceItems([
@@ -399,12 +399,17 @@ test("compareNonceItems compares each pair once and skips identical signatures",
       { n: 1, records: [taproot(0x33, 0x44)] },
       { n: 2, records: [taproot(0x33, 0x55)] },
     ]);
-    assert.deepEqual(differentS.taproot, [{ a: 1, b: 2 }]);
+    assert.deepEqual(differentS.taproot, [{ a: 1, b: 2, verified: true }]);
     const identical = compareNonceItems([
       { n: 1, records: [taproot(0x33, 0x44)] },
       { n: 2, records: [taproot(0x33, 0x44)] },
     ]);
     assert.deepEqual(identical.taproot, []);
+    const oneUnverified = compareNonceItems([
+      { n: 1, records: [taproot(0x33, 0x44)] },
+      { n: 2, records: [taproot(0x33, 0x55, false)] },
+    ]);
+    assert.deepEqual(oneUnverified.taproot, [{ a: 1, b: 2, verified: false }]);
   });
 
   await t.test("(d) a cross-scheme match names the item holding the Taproot record", () => {
@@ -413,7 +418,7 @@ test("compareNonceItems compares each pair once and skips identical signatures",
       { n: 2, records: [ecdsa(0x70, 0x71)] },
       { n: 3, records: [taproot(0x33, 0x55)] },
     ]);
-    assert.deepEqual(result.crossScheme, [{ taproot: 3, ecdsa: 1 }]);
+    assert.deepEqual(result.crossScheme, [{ taproot: 3, ecdsa: 1, verified: true }]);
   });
 
   await t.test("(e) only the pairs that actually share a nonce are returned", () => {
@@ -439,8 +444,19 @@ test("compareNonceItems compares each pair once and skips identical signatures",
       { n: 2, records: [ecdsa(0x55, 0x77), taproot(0x33, 0x88)] },
     ]);
     assert.deepEqual(result.crossScheme, [
-      { taproot: 1, ecdsa: 2 },
-      { taproot: 2, ecdsa: 1 },
+      { taproot: 1, ecdsa: 2, verified: true },
+      { taproot: 2, ecdsa: 1, verified: true },
+    ]);
+  });
+
+  await t.test("(h) cross-scheme verification is computed for each direction", () => {
+    const result = compareNonceItems([
+      { n: 1, records: [ecdsa(0x33, 0x44), taproot(0x55, 0x66, false)] },
+      { n: 2, records: [ecdsa(0x55, 0x77), taproot(0x33, 0x88, true)] },
+    ]);
+    assert.deepEqual(result.crossScheme, [
+      { taproot: 1, ecdsa: 2, verified: false },
+      { taproot: 2, ecdsa: 1, verified: true },
     ]);
   });
 });

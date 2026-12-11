@@ -257,7 +257,14 @@ export function compareNonceItems(items) {
       const ecdsaMatches = compareNonceHistory(current, historical);
       const kind = ecdsaMatches.reused.length ? "reused" : ecdsaMatches.possible.length ? "possible" : ecdsaMatches.crossKey.length ? "crossKey" : null;
       if (kind) ecdsa.push({ a, b, kind });
-      if (compareSchnorrNonceHistory(current, historical).matches.length) taproot.push({ a, b });
+      const schnorrMatches = compareSchnorrNonceHistory(current, historical).matches;
+      if (schnorrMatches.length) {
+        taproot.push({
+          a,
+          b,
+          verified: schnorrMatches.some((match) => match.present.verified === true && match.prior.verified === true),
+        });
+      }
       const crossMatches = compareCrossSchemeNonceHistory(current, historical).matches;
       if (crossMatches.length) {
         // A pair contributes at most one entry per direction. The present
@@ -265,9 +272,10 @@ export function compareNonceItems(items) {
         // run both ways, report both, smallest Taproot item number first.
         const presentIsTaproot = crossMatches.some((match) => match.present.scheme === "bip340");
         const presentIsEcdsa = crossMatches.some((match) => match.present.scheme === "ecdsa");
+        const bothVerified = (scheme) => crossMatches.some((match) => match.present.scheme === scheme && match.present.verified === true && match.prior.verified === true);
         const directions = [];
-        if (presentIsTaproot) directions.push({ taproot: b, ecdsa: a });
-        if (presentIsEcdsa) directions.push({ taproot: a, ecdsa: b });
+        if (presentIsTaproot) directions.push({ taproot: b, ecdsa: a, verified: bothVerified("bip340") });
+        if (presentIsEcdsa) directions.push({ taproot: a, ecdsa: b, verified: bothVerified("ecdsa") });
         directions.sort((first, second) => first.taproot - second.taproot);
         for (const direction of directions) crossScheme.push(direction);
       }
