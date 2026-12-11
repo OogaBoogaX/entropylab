@@ -162,7 +162,12 @@
   {
     "file": "src/js/slip39-check.js",
     "call": "findingList.replaceChildren(...items.map(([kind, text]) => make(\"li\", { \"data-slip39-finding\": kind, text })))",
-    "reason": "Bounded since #1556: at most 32 repeats + 1 more-repeats + 2 identity + 1 pattern per value (<= 545)."
+    "reason": "Bounded since #1556: same-backup is listed alone; otherwise at most 1 of same-secret or same-identifier + 32 repeats (repeat and repeat-within together) + 1 more-repeats + 1 pattern per value (at most 255 values a set), so <= 544."
+  },
+  {
+    "file": "src/js/slip39-check.js",
+    "call": "madeList.replaceChildren(...made.shares.map((share, i) => { const item = make(\"div\", { \"data-slip39-made-share\": String(i + 1) }); const value = make(\"div\", { translate: \"no\", \"data-i18n-skip\": \"\" }); value.innerHTML = privateValue(madeShown ? share : \"\\u2022\".repeat(share.split(\" \").length * 4), madeShown); item.append(make(\"p\", { class: \"label\", text: T(\"Share {n} of {count}\", { n: i + 1, count: made.count }) }), value); return item; }))",
+    "reason": "made.shares comes from a split of one group, which refuses more than 16 shares (the 4-bit SLIP-39 member count), so this spreads <= 16 nodes."
   },
   {
     "file": "src/js/slip39.js",
@@ -173,6 +178,11 @@
     "file": "src/js/slip39.js",
     "call": "values.unshift(...splitRandomValues(need, groupPoints, recovered.digest, { level: \"group\", group: null }))",
     "reason": "SLIP-39 caps the group threshold at 16."
+  },
+  {
+    "file": "src/js/slip39.js",
+    "call": "indices.push(...createChecksum(indices, extendable))",
+    "reason": "createChecksum always returns the 3 RS1024 checksum words."
   },
   {
     "file": "src/js/sqlite-writer.js",

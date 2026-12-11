@@ -782,6 +782,101 @@ repeat or are broken, not a measure of randomness: a generator that never repeat
 still be predictable. The panel tells the user to enter throwaway wallets
 only.
 
+Its third mode, Make shares from dice, splits a new master secret into
+shares with the user's dice rolls as the only randomness; the page invents
+none (`src/js/slip39.js`, `slip39SharesFromDice`). As the Key Station's
+hashed rolls, the master secret is the first 16 or 32 bytes of SHA-256 of
+the roll digits, after at least 50 rolls for 128 bits or 100 for 256. Every
+value the split draws (the identifier, R and the random shares) is read in
+order from HKDF-SHA256 of that hash, with the info bound to the settings: the
+secret's length, the threshold, the count and SHA-256 of the passphrase. The
+same rolls and settings make the same set again. At one secret size, the same
+rolls with another threshold, count or passphrase make the same wallet in an
+unrelated set, with its own identifier and random values. The same rolls at
+128 and 256 bits make two different wallets, but not independent ones: the
+128-bit master secret is the first 16 bytes of the same hash whose 32 bytes
+are the 256-bit secret, so a leaked 128-bit wallet gives away half of the
+256-bit one. Rolls used for one size must not be used again for the other.
+Without the binding to the settings, a 3-of-N set's first
+share would be drawn from the same bytes as a 2-of-N set's R, and one share
+of each would give away most of the encrypted secret. Shares below the
+threshold therefore keep the secret only as long as the rolls cannot be
+guessed, which is the same bound as the secret itself. The split follows the specification's
+GenerateShares, and its shares match the reference implementation's word for
+word from the same bytes, from dice end to end (`test/slip39-split.test.mjs`).
+It writes the original (not extendable) format with iteration exponent 1,
+which every SLIP-39 wallet restores. The shares show as bullets until Show
+shares, go back to bullets on every conceal trigger, and are dropped when
+the rolls or a setting change, when the mode changes, and on Clear. The rolls
+are hidden like typed shares, and neither dice box lets them be copied, cut
+or dragged out, as the dice pad refuses. Check my written shares opens the
+backup check with no share, no passphrase and no rolls, so the written copies
+are checked from paper alone; the rolls are cleared too, so a failed check
+cannot show the made shares again without typing the rolls again. So it asks
+first, in the app's own dialog, whose line says what is cleared for the
+action that made the shares (after Replace, the original shares too, and
+that the original cards are kept until the new ones pass): Cancel, which has
+the focus, Escape and a click outside keep everything, and hiding the panel,
+Clear and End session close the question unanswered. It keeps the made
+wallet's master fingerprint and a SHA-256 digest of each made share (every
+field it carries), in memory only, wiped on Clear, a change to another mode,
+End session and the next check from paper; clicking the mode already
+selected keeps it, so the old cards are still marked. Each made share read
+to take its digest is wiped even if taking the digest fails. The check passes only when every share typed back is one of the
+shares just made, every share just made is typed back, and they restore that
+wallet: an older backup of the same wallet, such as the shares a replacement
+replaces, restores it too and is reported as not the shares just made, with
+those shares marked; the shares just made with another passphrase are
+reported as a different wallet; and shares just made that restore the wallet
+but are fewer than all of them are reported as not finished, in red, naming
+the shares left out by number only and asking to destroy nothing until all
+are typed back, since the rolls are already cleared and a mistake on a card
+never typed back would show only when that card is needed. Cards too few to
+restore the wallet, such as one card of a 3-of-5, get the backup check's
+usual refusal instead: nothing is combined or compared, so no wallet is shown
+and no share is named. Either way the remaining cards can be added to the
+same check. In the not-made, different-wallet and not-finished cases the
+master fingerprint stays on screen, but the receive addresses, with their
+copy and QR controls, are shown only once the check passes, so none from
+another wallet can be copied. Replace
+these shares is not offered during this check. If making shares from dice
+fails or throws, the master secret derived from the rolls is wiped.
+
+Under a backup that combines, Replace these shares makes new shares for the
+same wallet (`slip39ResplitFromDice`). It splits the same encrypted master
+secret again, so every passphrase opens the same wallet as before and none is
+needed. The rolls are the only new randomness: every value the split draws
+comes from HKDF-SHA256 of SHA-256 of the roll digits, after at least
+`ceil(bits / log2(6))` rolls, a fair die giving log2(6), about 2.58 bits a
+roll: 50 for a 128-bit secret and 100 for a 256-bit one, as in the Key
+Station's table (`slip39DiceRollsNeeded`). The info is bound to the new
+settings and to the set being replaced (a digest of its identifier, flags,
+encrypted secret and every random value), so other settings give an
+unrelated set and replacing the new set again with the same rolls gives
+another. An extendable backup gets a new identifier, so an old share cannot
+be mixed in, and a draw of the old identifier is refused; the original format
+keeps its identifier, which salts the encryption. There, with the same
+threshold and count, an old card and a new one pass every group check, and
+only the shares' 4-byte digest refuses them together
+(`test/slip39-split.test.mjs`). A backup in the original format replaced by
+one share uses no rolls: a one-share split draws nothing and the identifier
+and iteration exponent are kept, so any rolls, or none, give the same card,
+which matches any earlier single share of this backup. The page asks for no
+rolls there and empties and locks the dice box, and its check confirms the
+words written, not that the card is new: since an earlier single card passes
+it too, the page asks to keep the card that passes and to destroy only the
+other shares of the backup. A set with
+nothing random in it, made again as one share, is refused: one share is the
+whole encrypted secret, so the new share would hold the same encrypted secret
+(under a new identifier in the extendable format, word for word in the
+original format), and the card it replaced would stay just as sensitive. A backup combined from all its shares is re-split from the
+shares its check combined. The new
+shares are read back and must carry the same encrypted secret before they are
+shown; they match the reference implementation's `split_ems` word for word
+(`test/slip39-split.test.mjs`). The page says plainly that new shares cannot
+help if an old share may already have been seen, and asks for every old share
+to be destroyed once the new ones are written and checked.
+
 Typed shares, the passphrase and everything combined from them live in page
 memory and the panel's DOM only; there are no storage, clipboard or console
 writes (`test/slip39-check.test.mjs`). The master fingerprint and addresses

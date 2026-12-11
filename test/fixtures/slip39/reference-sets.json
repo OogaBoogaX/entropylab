@@ -1053,5 +1053,487 @@
     ]
    ]
   }
+ ],
+ "dice": [
+  {
+   "rolls": "32655444566354514553331243332152541243251522232542",
+   "pool": "56812ded7a1999463c902d94ed84740648255cb6615c621993f6578cc632065e",
+   "name": "dice 2-of-3, 128-bit",
+   "masterSecret": "56812ded7a1999463c902d94ed847406",
+   "passphrase": "",
+   "iterationExponent": 1,
+   "extendable": false,
+   "groupThreshold": 1,
+   "groups": [
+    [
+     2,
+     3
+    ]
+   ],
+   "identifier": 1597,
+   "encryptedMasterSecret": "2857e7500505036b5f9d1f4451039856",
+   "draws": [
+    {
+     "kind": "identifier",
+     "hex": "863d"
+    },
+    {
+     "kind": "digest-random",
+     "level": "member",
+     "x": 254,
+     "group": 0,
+     "hex": "f1f769773db62077551e58ed"
+    }
+   ],
+   "mnemonics": [
+    [
+     "aquatic training academic acid drug fraction wrist answer garlic demand prayer language detect tidy afraid spend making merchant warmth laundry",
+     "aquatic training academic agency become simple being lilac friar flexible sugar frequent welfare squeeze beyond aluminum pecan eraser daughter terminal",
+     "aquatic training academic always cinema gasoline coal agency package ting entrance downtown playoff lift chubby laden faint campus eyebrow lunar"
+    ]
+   ]
+  },
+  {
+   "rolls": "2331313226222323254141545131552114412416163625453516135264114455612616523135641422152243351332361661",
+   "pool": "21edb14ab772bd562f92062163561f0e9677ceade5f14391a4077517aef4f4d2",
+   "name": "dice 3-of-5, 256-bit, passphrase",
+   "masterSecret": "21edb14ab772bd562f92062163561f0e9677ceade5f14391a4077517aef4f4d2",
+   "passphrase": "dice pass",
+   "iterationExponent": 1,
+   "extendable": false,
+   "groupThreshold": 1,
+   "groups": [
+    [
+     3,
+     5
+    ]
+   ],
+   "identifier": 11319,
+   "encryptedMasterSecret": "9cf43364e2eb0243f9ee9817e5d491791e8a33b3b2dbb2f72009774eb11b1319",
+   "draws": [
+    {
+     "kind": "identifier",
+     "hex": "2c37"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 0,
+     "group": 0,
+     "hex": "edabc02696e3da7b3e256dd99edba8e8a15722221d11ce7c7f5dbf9c2791e145"
+    },
+    {
+     "kind": "digest-random",
+     "level": "member",
+     "x": 254,
+     "group": 0,
+     "hex": "49b50c4c0b2f8bd1811c5298244de35ed9d9ded722a70251aa8d5391"
+    }
+   ],
+   "mnemonics": [
+    [
+     "flexible regret academic acne aunt hawk romp oasis home vitamins junk warn fishing install owner hospital meaning costume fitness luxury charity email slow vampire viral hunting olympic oven capital failure scout quantity campus",
+     "flexible regret academic agree academic adorn scandal watch surface inherit inform depict enjoy lunar welcome exclude prune gross metric silent volume liquid patent image tadpole vegan library upgrade juice income cubic crisis slice",
+     "flexible regret academic amazing analysis theory orange luck valid fact volume smoking quick plunge class review arena elder champion speak mixed lunar welcome square pumps building undergo space exotic reward oven cradle install",
+     "flexible regret academic arcade alpha mansion network thunder emerald source warn bumpy patrol forward energy overall deny arena tofu metric else enforce mule firm ocean loud vegan retailer criminal paid invasion punish physics",
+     "flexible regret academic axle august ruin depend angry elder usher album chemical decrease ceramic debris tidy segment unfair budget freshman laden machine dragon corner cargo wrist focus terminal early juice briefing pajamas smith"
+    ]
+   ]
+  },
+  {
+   "rolls": "232262131545332532412412144466414231566126116251211461655111",
+   "pool": "77c49a7b787959bd44947f01f34ce4ef21729dfc879db0395574566588c2903e",
+   "name": "dice 1-of-1, 128-bit",
+   "masterSecret": "77c49a7b787959bd44947f01f34ce4ef",
+   "passphrase": "",
+   "iterationExponent": 1,
+   "extendable": false,
+   "groupThreshold": 1,
+   "groups": [
+    [
+     1,
+     1
+    ]
+   ],
+   "identifier": 21257,
+   "encryptedMasterSecret": "0720919084f765117f7b3e9521aeb143",
+   "draws": [
+    {
+     "kind": "identifier",
+     "hex": "d309"
+    }
+   ],
+   "mnemonics": [
+    [
+     "pharmacy entrance academic academic adapt ceiling endless always dryer gravity empty voter smirk mountain location true facility package warmth ajar"
+    ]
+   ]
+  },
+  {
+   "rolls": "235655356555233241312251221515412122465543564614244113134236111365532645526125131335423423334431214161531533542124326424",
+   "pool": "5b05ce1bc31f8caa4bb703c726357c5b88f602720601e4b81e8176ddf8eb2b29",
+   "name": "dice 5-of-7, 128-bit, extra rolls",
+   "masterSecret": "5b05ce1bc31f8caa4bb703c726357c5b",
+   "passphrase": "",
+   "iterationExponent": 1,
+   "extendable": false,
+   "groupThreshold": 1,
+   "groups": [
+    [
+     5,
+     7
+    ]
+   ],
+   "identifier": 24532,
+   "encryptedMasterSecret": "c0507fd6129adbeb366f8e02072f8b90",
+   "draws": [
+    {
+     "kind": "identifier",
+     "hex": "dfd4"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 0,
+     "group": 0,
+     "hex": "4316483ea06f9756decb64dd4c6f6ad8"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 1,
+     "group": 0,
+     "hex": "6f6e3a26a7374ccd146921f1d6c69cf0"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 2,
+     "group": 0,
+     "hex": "8e5f5e5e558ef1b14e385a8746cbe527"
+    },
+    {
+     "kind": "digest-random",
+     "level": "member",
+     "x": 254,
+     "group": 0,
+     "hex": "66bbc1efb6c3896e54dc4ed9"
+    }
+   ],
+   "mnemonics": [
+    [
+     "rocky pajamas academic acrobat beam body center tricycle burning mustang forward ugly stilt switch decorate vitamins rapids ceramic aide valid",
+     "rocky pajamas academic aircraft burning home transfer have slice example desert endorse entrance vampire fortune hanger dramatic grant very group",
+     "rocky pajamas academic amount civil galaxy jewelry ticket glimpse valuable scholar theater bolt loyalty bumpy rhythm equip inmate advance switch",
+     "rocky pajamas academic argue chemical vanish holy garbage exhaust nail aquatic harvest carve junction evil vocal justice subject peanut true",
+     "rocky pajamas academic beard duration genre imply mortgage temple freshman bumpy national lilac hush necklace mobile glasses ceramic river clothes",
+     "rocky pajamas academic blanket animal society husky recover teammate climate broken clay advocate marathon both frost destroy capacity skunk paper",
+     "rocky pajamas academic broken camera style phantom practice failure permit junction fawn leaves walnut mandate loan slush goat already making"
+    ]
+   ]
+  },
+  {
+   "rolls": "3413455261633213342525444525124126254452563211413152631253346421151646455135335331552116163652136321",
+   "pool": "11dd8a4c9d7ee4ce476298259b53e26c6356c69bfd0d94b31ae024fea1c22c29",
+   "name": "dice 16-of-16, 256-bit",
+   "masterSecret": "11dd8a4c9d7ee4ce476298259b53e26c6356c69bfd0d94b31ae024fea1c22c29",
+   "passphrase": "",
+   "iterationExponent": 1,
+   "extendable": false,
+   "groupThreshold": 1,
+   "groups": [
+    [
+     16,
+     16
+    ]
+   ],
+   "identifier": 8642,
+   "encryptedMasterSecret": "fc0e21ed05d29633d8bb4ca1b17ef54b2c2dd2bffe87a136bc6330cc489b1618",
+   "draws": [
+    {
+     "kind": "identifier",
+     "hex": "a1c2"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 0,
+     "group": 0,
+     "hex": "ae7a7318818ede61bb55446f307e7ba7fe08d7763fe716fa9ee35f2f356f3dbd"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 1,
+     "group": 0,
+     "hex": "9ca8189e657f7571c27f21a29b895c45fcd2a0a953f6ac9ecd2c6a2affa28363"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 2,
+     "group": 0,
+     "hex": "26938e846087d14a070d83b62fd9e26d9435514a43dc2a8436f720a60c13484b"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 3,
+     "group": 0,
+     "hex": "54e8f531fc9a1eb703c77aeec065c42fa33025ec795e9fa712d0b3cdb73615af"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 4,
+     "group": 0,
+     "hex": "4404f9ae2c4070dbdb79042d035638536a746765c1119b53e060f4a7a5d91fbc"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 5,
+     "group": 0,
+     "hex": "a679cec96eedeae580590c840e27fffcdde6b656ca8356479d574812cff2a7fc"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 6,
+     "group": 0,
+     "hex": "bf5266d7f026a8f00f5a59275eba1fd97cb62d3bef774cae29863059f9ad838d"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 7,
+     "group": 0,
+     "hex": "22e23ed117446f15501e0d2b00af2486be9703d628f6ab31127a645a50638512"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 8,
+     "group": 0,
+     "hex": "5cb7551bf5c342f59d05edd07620280df7dc190c2d671b900f343982dbaa6604"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 9,
+     "group": 0,
+     "hex": "f4fef7aa013d8195694cc7d243bd782fdff2f437a125d0576dbd7510d544c22f"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 10,
+     "group": 0,
+     "hex": "488de29823e6ef23fa694a1944de1b7020467d39dc8533cb242bab27726089cd"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 11,
+     "group": 0,
+     "hex": "60b684ff2852874c75d1de4de857248d0f2451ba3c624b946e99fd5bfcd549a3"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 12,
+     "group": 0,
+     "hex": "f46ba73d5330c9422da50d692dc7a02a2aa1360e709a03df6d1c27cc5b6496ca"
+    },
+    {
+     "kind": "share",
+     "level": "member",
+     "x": 13,
+     "group": 0,
+     "hex": "907b38cfa7a5f79d1524ccdba778dc110ce68ec515beb26e13dd6269e55fc583"
+    },
+    {
+     "kind": "digest-random",
+     "level": "member",
+     "x": 254,
+     "group": 0,
+     "hex": "69dd9b82d36bc3bf62bd5f7519a082e2ff513c5e6df2990134c86bc6"
+    }
+   ],
+   "mnemonics": [
+    [
+     "elevator axis academic afraid angry overall include geology briefing recall genre uncover fawn burning debris webcam repair yoga ambition froth goat webcam boring trip unfold station darkness spit very human puny vitamins sugar",
+     "elevator axis academic alto anatomy crazy breathe join flavor switch image anatomy vanish guitar ocean clock scared large source level mountain worthy prepare junk space bulb criminal wrote corner stick lecture enforce pharmacy",
+     "elevator axis academic anxiety adjust percent meaning become always vexed eraser busy stay undergo deadline grumpy coal gravity detailed emperor pecan voice cricket beam human senior pharmacy debris desire belong strike finance slow",
+     "elevator axis academic award airline divorce view segment shelter luck rebound average iris research roster music elegant trash deal nail security flash package omit cultural cubic sled swimming genius hearing prospect uncover animal",
+     "elevator axis academic bike agency acrobat weapon regular scandal busy surface holy merit answer advance float listen submit industry ordinary fragment email obtain explain alarm drink piece mustang mineral unkind already acquire prayer",
+     "elevator axis academic bracelet ancient oven smart clogs universe junction tidy activity metric ceramic aspect paid zero diminish tofu story herald pants firm capture spirit solution belong easel credit yelp very trend miracle",
+     "elevator axis academic burning anxiety spider gross garbage adjust playoff upgrade drove petition equip funding training worthy fused rapids railroad rival sympathy exact regular negative manual forbid tofu stay that space float body",
+     "elevator axis academic carve adequate regular dwarf email industry burning blessing echo teammate estate acne retailer entrance program music aviation glad drug practice scared column news forecast educate discuss emerald snapshot purchase carve",
+     "elevator axis academic class ajar custody filter hunting fragment snake violence indicate furl indicate inside learn leaves ladle surprise golden salt forbid burden easy verdict auction liberty hospital photo lecture dramatic formal born",
+     "elevator axis academic company aviation earth voter pink bike garlic mouse perfect sister victim elevator viral liberty voting velvet snapshot juice episode smug frost surface friendly beam filter evil mansion trial slavery package",
+     "elevator axis academic crucial agree cinema testify gasoline duke resident class trend mortgage lobe emission item rebound aluminum endless video organize champion deploy crystal election trouble coding shelter amazing income view liquid award",
+     "elevator axis academic deadline alarm curly liquid wits listen parking evoke standard capacity modern training freshman envy elite cleanup enemy peasant breathe evening faint trend laser fraction verdict fiber gums finance overall alto",
+     "elevator axis academic deploy aviation bulge pickup vintage depart demand elbow reaction facility forecast custody carbon admit makeup papa stay tolerate cluster afraid laden soldier anatomy sister holiday episode purple secret negative ounce",
+     "elevator axis academic diploma amount cards dish duration jump ladle orbit fiber example diet picture that ruin element tofu dominant failure humidity purchase regret dryer flip hanger mouse withdraw gather alarm calcium hamster",
+     "elevator axis academic dragon always punish album squeeze threaten trouble frequent impulse reject march havoc relate demand ruler warn duckling smart visual ancestor home patent dream failure mayor video cleanup research wavy shelter",
+     "elevator axis academic easel amount founder coding physics discuss vitamins style oasis ancient bulge boring junk trouble ambition memory fawn tackle acrobat grumpy husky puny pickup peanut deliver very blimp insect survive database"
+    ]
+   ]
+  }
+ ],
+ "resplit": [
+  {
+   "name": "re-split 2-of-3 (extendable, passphrase) as 3-of-5",
+   "base": "2-of-3, 128-bit, passphrase",
+   "old": [
+    "ugly keyboard academic acid blanket episode evil lair typical anxiety furl plot freshman advocate heat smart review stadium owner hairy",
+    "ugly keyboard academic agency divorce robin adapt modern frequent actress ajar cards brother daisy chemical sniff airport firefly relate elder"
+   ],
+   "rolls": "53513335522635361646411525461524345165331215232334",
+   "pool": "565bbfef86a59f0382d0a8c2ba44c9e1819c66b0c4bf520486f89939433a7fd9",
+   "binding": "7424f740e67cb6769e41e395bcb2c979c20f76cff0b2bcd7254e134d72e21135",
+   "groups": [
+    [
+     3,
+     5
+    ]
+   ],
+   "identifier": 5879,
+   "keptIdentifier": false,
+   "mnemonics": [
+    "custody response academic acne black oven ticket early pharmacy estimate random main golden emission language staff march famous single intimate",
+    "custody response academic agree dismiss quiet style income unfair trend yield listen paces slush corner elegant identify furl flexible guitar",
+    "custody response academic amazing acquire punish funding slush payroll yoga spray emphasis undergo season necklace adequate medal peanut that general",
+    "custody response academic arcade cultural olympic genuine level trash fridge paces eraser bolt exchange smart national include promise invasion laser",
+    "custody response academic axle bucket average writing tactics center remind quarter industry nuclear galaxy location birthday yield geology payment enforce"
+   ]
+  },
+  {
+   "name": "re-split 5-of-8 (original format) as 2-of-3",
+   "base": "5-of-8, 128-bit, not extendable",
+   "old": [
+    "gross husband academic acrobat center unknown detect budget elder install hand prevent afraid item else tricycle daughter swimming theory episode",
+    "gross husband academic aircraft depart legend smart smirk credit energy fiscal fishing cricket midst herd sheriff duration animal hormone shadow",
+    "gross husband academic amount disaster square voice rainbow emerald health medical clothes peanut reunion view ordinary peasant species fortune prospect",
+    "gross husband academic argue beam remember emission science funding snapshot safari diagnose numerous fluff teacher crunch forward expand species divorce",
+    "gross husband academic beard counter devote chew family tenant manual timely sled flea slush various relate impulse unfold camera stilt"
+   ],
+   "rolls": "11534325631545134632265366351343164136656214623536",
+   "pool": "53225b7b856adcf1c2b1716ad7372fc2f82eb66ed877df88587b940f128b2f24",
+   "binding": "2559c834a7f4002ba53c397cf587b3fde72ce9d87728e4948a6362dd258d21ea",
+   "groups": [
+    [
+     2,
+     3
+    ]
+   ],
+   "identifier": 13166,
+   "keptIdentifier": true,
+   "mnemonics": [
+    "gross husband academic acid ajar flame papa brave lair glimpse random depend endorse gross amount undergo aircraft mayor medical similar",
+    "gross husband academic agency cover cards declare blimp capital echo fatigue rich aquatic pistol relate fiscal withdraw herd usher cards",
+    "gross husband academic always bulb scholar undergo being disaster clock beard machine benefit teaspoon hamster main identify example spill prospect"
+   ]
+  },
+  {
+   "name": "re-split 3 of 4 groups (256-bit) as 2-of-3",
+   "base": "3 of 4 groups, 256-bit",
+   "old": [
+    "taught wisdom adequate romp antenna quick admit disease weapon best forecast erode envelope deliver typical kitchen deploy weapon maximum gums science nylon fact equation retailer type glasses cluster making aluminum universe trial game",
+    "taught wisdom behavior roster alive headset group graduate album presence install desire loud ticket guitar sweater increase owner sunlight toxic express erode rainbow scandal blanket mama leaf herald always nuclear decent punish says",
+    "taught wisdom behavior scared album dwarf adapt reward likely remove leader tension unknown anxiety voice tofu short angel cinema expand negative explain crowd spill diminish mama glasses hush parking armed sled science editor",
+    "taught wisdom check round adjust inside racism numerous crazy sack elegant cleanup born endless client render fact manual extra adorn cubic keyboard smirk loud smell receiver shrimp patrol width insect repeat survive craft",
+    "taught wisdom check scatter aircraft again brother argue havoc relate umbrella pharmacy holiday destroy mama helpful permit ambition username trouble column dramatic roster have force finger fantasy pecan market editor salon liberty salon",
+    "taught wisdom check shaft album already mineral mineral pulse permit together simple extra havoc warn wits prune apart favorite depart snapshot tenant fused level course silent worthy math manager critical artwork hour kernel"
+   ],
+   "rolls": "1245613136654514153655125453431322145423116552625144254556524226323666546611223355466235233522222222",
+   "pool": "8087a05720aa367ecec2a680b8ff9cad2d7d97dd7327b13ad72404a0b3d8acea",
+   "binding": "5c165abd126ec65d47b0b0f722935cc5718175f7af8015c3db1e80d03d9ac6a8",
+   "groups": [
+    [
+     2,
+     3
+    ]
+   ],
+   "identifier": 18230,
+   "keptIdentifier": false,
+   "mnemonics": [
+    "mayor race academic acid ancient subject spew drug acquire medical category patrol depend flavor solution loyalty smart finger human decent industry taught energy dwarf frequent beard package cause award prospect crowd total drink",
+    "mayor race academic agency alpha ancient process vampire lyrics axle filter plains writing welcome story necklace justice move decent mandate prospect drift findings upstairs decrease realize voting breathe member velvet temple mental adult",
+    "mayor race academic always actress repair chest permit admit husband short punish amazing makeup scatter reward biology spirit sniff daisy exact focus glen similar cluster steady expand faint aunt detect numerous execute lobe"
+   ]
+  },
+  {
+   "name": "re-split 2-of-2 (192-bit, e=2) as 2-of-4",
+   "base": "2-of-2, 192-bit, e=2",
+   "old": [
+    "triumph exact academic acid academic tolerate imply impact earth garlic dining ancient expect lilac cause extra always skunk believe ultimate diminish smear minister vexed theory advance true",
+    "triumph exact academic agency acquire depend lamp exotic pregnant swing member rebuild scroll prayer paper zero squeeze senior move decrease spider method club busy analysis cubic modify"
+   ],
+   "rolls": "631213436622226125624541436325115355323455145424113533232155142256154666253",
+   "pool": "fbb7df49d5ac110d9b668096dd3db9ddfb8e9a03cf3839969eab94db1622e6fa",
+   "binding": "c8d446d5839fcdf0b1de3f44f7ebbf25e77b799733313c3c2d63c54066148c13",
+   "groups": [
+    [
+     2,
+     4
+    ]
+   ],
+   "identifier": 1139,
+   "keptIdentifier": false,
+   "mnemonics": [
+    "ambition oral academic acid academic destroy quick curly faint uncover resident fitness lecture humidity discuss equation race package rebound problem hairy parking mason hush peanut quarter ceramic",
+    "ambition oral academic agency acquire wavy nylon vitamins location intend bucket drift glasses woman mild enlarge aspect debris diagnose simple regular lizard realize universe aluminum secret unhappy",
+    "ambition oral academic always acquire ruin valid founder thumb tactics express script fumes exhaust simple makeup sunlight scandal airport check smoking lizard twice mason olympic smoking ultimate",
+    "ambition oral academic aquatic academic argue stick learn deploy emperor unfair primary result surprise glance mama genius hearing liquid energy actress parking smoking bike dining pecan civil"
+   ]
+  },
+  {
+   "name": "re-split 2 of 3 groups (original format, passphrase) as 3-of-3",
+   "base": "2 of 3 groups, 128-bit, not extendable",
+   "old": [
+    "dwarf garden acrobat leaf burning genuine tension moisture educate language execute acquire finger tendency angry hybrid squeeze slush marvel ambition",
+    "dwarf garden acrobat lily crisis airline famous rebuild budget diminish describe cage elephant debris listen capital earth union building best",
+    "dwarf garden beard learn away garden flame beaver scandal yoga average slice rocky beard boring upgrade freshman false always species",
+    "dwarf garden beard lips academic luxury medal should depart suitable energy withdraw trust teacher sled hanger evoke dynamic grief enemy",
+    "dwarf garden beard luxury devote enforce editor spew category elbow ancestor crucial level move drink cinema problem verify public zero"
+   ],
+   "rolls": "252142644664343532455332443111622244345634511223652146521254",
+   "pool": "5ec8329fc9576e8f8411fe522ef923874fc3fb0f9bf1bbeae95f20175d790630",
+   "binding": "3007f497c95c423627c16738b5a078bc26712b6e14d2b092b291697ee1c8b77d",
+   "groups": [
+    [
+     3,
+     3
+    ]
+   ],
+   "identifier": 8044,
+   "keptIdentifier": true,
+   "mnemonics": [
+    "dwarf garden academic acne desert budget bedroom focus object verdict flea drift nervous being activity craft timely benefit cylinder capital",
+    "dwarf garden academic agree course retreat rhyme fake champion branch burden gather script eyebrow skin belong glen axis union prize",
+    "dwarf garden academic amazing aide elevator kind knife ceiling enlarge shame domain amazing civil beyond username fitness saver owner downtown"
+   ]
+  }
+ ],
+ "resplitRefused": [
+  {
+   "name": "re-split 2-of-3 (extendable) drawing the old identifier",
+   "base": "2-of-3, 128-bit, passphrase",
+   "old": [
+    "ugly keyboard academic acid blanket episode evil lair typical anxiety furl plot freshman advocate heat smart review stadium owner hairy",
+    "ugly keyboard academic agency divorce robin adapt modern frequent actress ajar cards brother daisy chemical sniff airport firefly relate elder"
+   ],
+   "rolls": "46154263116615464533315132421562555552325656641452",
+   "groups": [
+    [
+     2,
+     3
+    ]
+   ],
+   "reason": "same-identifier",
+   "attempt": 107511
+  }
  ]
 }

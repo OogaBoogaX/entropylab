@@ -1,0 +1,490 @@
+// SLIP-39 share making (src/js/slip39.js): splitting a master secret into
+// shares, and Make shares from dice, where the user's rolls are the only
+// source of randomness.
+//
+// Security contract: a split draws every random value from the byte source
+// it is given, in the order the specification's GenerateShares draws them
+// (identifier, then each split's random shares and R, group level first), and
+// nothing else; with the same bytes it gives exactly the shares the reference
+// implementation gives. From dice, the master secret is the first 16 or 32
+// bytes of SHA-256 of the roll digits (the Key Station's hashed rolls) and
+// every splitting value is read from HKDF-SHA256 of that hash, so the page
+// invents nothing. The stream is bound to the settings (and, for a re-split,
+// to the set replaced), so the same rolls never give two sets that share a
+// random value. Fewer rolls than the secret needs (50 for 128 bits, 100 for
+// 256), a character that is not a die face, an impossible threshold or
+// count, a passphrase that is not printable ASCII, a one-share backup made
+// again as one share, and a re-split that draws the old identifier are
+// refused with no shares.
+//
+// Expected values come from python-shamir-mnemonic v0.3.0 (the SLIP-0039
+// reference implementation): the fixture's 19 sets with their recorded
+// draws, and 5 dice sets whose SHA-256 and HKDF ran in Python's standard
+// library (scripts/slip39-reference.py); and from node:crypto for the hash
+// and HKDF. The shares made here also combine through the official-vector
+// tested combine.
+// Run with: npm test
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash, hkdfSync } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { combineSlip39, parseSlip39Share, recoverSlip39, slip39DiceRollsNeeded, slip39RandomValues, slip39ResplitFromDice, slip39ResplitRollsNeeded, slip39SharesFromDice, splitSlip39 } from "../src/js/slip39.js";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const fixture = JSON.parse(readFileSync(join(root, "test/fixtures/slip39/reference-sets.json"), "utf8"));
+const vectors = JSON.parse(readFileSync(join(root, "test/fixtures/slip39/vectors.json"), "utf8"));
+const hex = (bytes) => Buffer.from(bytes).toString("hex");
+const ascii = (text) => new TextEncoder().encode(text);
+const parse = (mnemonics) => mnemonics.map((mnemonic) => {
+  const parsed = parseSlip39Share(mnemonic);
+  assert.equal(parsed.ok, true, parsed.reason);
+  return parsed.share;
+});
+// The reference's recorded draws, handed out in order; a request of another
+// size than the next recorded draw fails the test.
+const recorded = (draws) => {
+  let next = 0;
+  const source = (n) => {
+    const draw = draws[next++];
+    assert.ok(draw, "no draw left");
+    assert.equal(n, draw.hex.length / 2, `draw ${next - 1} (${draw.kind}) size`);
+    return Uint8Array.from(Buffer.from(draw.hex, "hex"));
+  };
+  source.used = () => next;
+  return source;
+};
+
+for (const entry of fixture.sets) {
+  test(`split reproduces the reference's shares from its own draws: ${entry.name}`, () => {
+    const randomBytes = recorded(entry.draws);
+    const result = splitSlip39(Buffer.from(entry.masterSecret, "hex"), {
+      groupThreshold: entry.groupThreshold,
+      groups: entry.groups,
+      passphrase: ascii(entry.passphrase),
+      iterationExponent: entry.iterationExponent,
+      extendable: entry.extendable,
+      randomBytes,
+    });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(randomBytes.used(), entry.draws.length, "every draw used, none extra");
+    assert.equal(result.identifier, entry.identifier);
+    assert.deepEqual(result.groups, entry.mnemonics);
+  });
+}
+
+for (const entry of fixture.dice) {
+  test(`dice give the reference's shares end to end: ${entry.name}`, () => {
+    const [threshold, count] = entry.groups[0];
+    // The pool is SHA-256 of the roll digits, as node:crypto computes it.
+    assert.equal(createHash("sha256").update(entry.rolls).digest("hex"), entry.pool);
+    const result = slip39SharesFromDice(entry.rolls, { bytes: entry.masterSecret.length / 2, threshold, count, passphrase: ascii(entry.passphrase) });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(hex(result.masterSecret), entry.masterSecret);
+    assert.equal(result.identifier, entry.identifier);
+    assert.deepEqual(result.shares, entry.mnemonics[0]);
+  });
+}
+
+// The info a make stream is bound to: the label, then the secret's length,
+// the threshold and the count (a byte each), then SHA-256 of the passphrase.
+const makeInfo = (bytes, threshold, count, passphrase) => Buffer.concat([Buffer.from("EntropyLab SLIP-39 shares"), Buffer.from([bytes, threshold, count]), createHash("sha256").update(passphrase).digest()]);
+
+test("the splitting bytes are HKDF-SHA256 of the dice hash, bound to the settings, as node:crypto derives them", () => {
+  for (const entry of fixture.dice) {
+    const [threshold, count] = entry.groups[0];
+    const length = entry.draws.reduce((sum, draw) => sum + draw.hex.length / 2, 0);
+    const info = makeInfo(entry.masterSecret.length / 2, threshold, count, entry.passphrase);
+    const stream = Buffer.from(hkdfSync("sha256", Buffer.from(entry.pool, "hex"), Buffer.alloc(0), info, length));
+    assert.equal(entry.draws.map((draw) => draw.hex).join(""), stream.toString("hex"), entry.name);
+  }
+});
+
+test("shares from dice combine back, from any threshold subset", () => {
+  const entry = fixture.dice.find((d) => d.name === "dice 5-of-7, 128-bit, extra rolls");
+  const made = slip39SharesFromDice(entry.rolls, { bytes: 16, threshold: 5, count: 7 });
+  const shares = parse(made.shares);
+  const subsets = [];
+  const pick = (start, chosen) => {
+    if (chosen.length === 5) return subsets.push(chosen);
+    for (let i = start; i < 7; i++) pick(i + 1, [...chosen, shares[i]]);
+  };
+  pick(0, []);
+  assert.equal(subsets.length, 21);
+  const ems = new Set(subsets.map((subset) => hex(recoverSlip39(subset).ems)));
+  assert.equal(ems.size, 1);
+  const combined = combineSlip39(subsets[20]);
+  assert.equal(hex(combined.masterSecret), entry.masterSecret);
+});
+
+test("the same rolls always give the same shares; one more roll changes everything", () => {
+  const entry = fixture.dice.find((d) => d.name === "dice 2-of-3, 128-bit");
+  const again = slip39SharesFromDice(entry.rolls, { bytes: 16, threshold: 2, count: 3 });
+  assert.deepEqual(again.shares, entry.mnemonics[0]);
+  const more = slip39SharesFromDice(`${entry.rolls}1`, { bytes: 16, threshold: 2, count: 3 });
+  assert.notEqual(hex(more.masterSecret), entry.masterSecret);
+  assert.ok(more.shares.every((share, i) => share !== entry.mnemonics[0][i]));
+});
+
+test("dice: too few rolls, or anything but die faces, is refused with no shares", () => {
+  const fifty = "1234561234".repeat(5);
+  assert.deepEqual(slip39SharesFromDice(fifty.slice(1), { bytes: 16, threshold: 2, count: 3 }), { ok: false, reason: "too-few-rolls", have: 49, need: 50 });
+  assert.equal(slip39SharesFromDice(fifty, { bytes: 16, threshold: 2, count: 3 }).ok, true);
+  assert.deepEqual(slip39SharesFromDice(fifty + fifty.slice(1), { bytes: 32, threshold: 2, count: 3 }), { ok: false, reason: "too-few-rolls", have: 99, need: 100 });
+  // Spaces and line breaks between rolls are allowed; other characters are not.
+  assert.equal(slip39SharesFromDice(fifty.split("").join(" "), { bytes: 16, threshold: 2, count: 3 }).ok, true);
+  for (const bad of [`${fifty}0`, `${fifty}7`, `${fifty}a`, `${fifty},`]) {
+    const result = slip39SharesFromDice(bad, { bytes: 16, threshold: 2, count: 3 });
+    assert.equal(result.reason, "not-dice", bad.slice(-1));
+    assert.equal(result.position, 51);
+    assert.equal(result.shares, undefined);
+  }
+  assert.equal(slip39SharesFromDice(fifty, { bytes: 24, threshold: 2, count: 3 }).reason, "length");
+});
+
+test("impossible splits are refused with no shares", () => {
+  const ms = new Uint8Array(16).fill(7);
+  const bytes = (n) => new Uint8Array(n).fill(1);
+  const cases = [
+    [{ groups: [[3, 2]] }, "threshold"],
+    [{ groups: [[0, 2]] }, "threshold"],
+    [{ groups: [[1, 3]] }, "threshold-one"],
+    [{ groups: [[2, 17]] }, "count"],
+    [{ groupThreshold: 2, groups: [[2, 3]] }, "group-threshold"],
+    [{ groups: Array.from({ length: 17 }, () => [1, 1]) }, "count"],
+    [{ groups: [[2, 3]], passphrase: new TextEncoder().encode("café") }, "passphrase"],
+    [{ groups: [[2, 3]], iterationExponent: 16 }, "iteration-exponent"],
+  ];
+  for (const [options, reason] of cases) {
+    const result = splitSlip39(ms, { randomBytes: bytes, ...options });
+    assert.equal(result.ok, false, JSON.stringify(options));
+    assert.equal(result.reason, reason, JSON.stringify(options));
+    assert.equal(result.groups, undefined);
+  }
+  for (const length of [15, 17, 66]) assert.equal(splitSlip39(new Uint8Array(length), { groups: [[2, 3]], randomBytes: bytes }).reason, "length", String(length));
+});
+
+// ── Replace these shares: a re-split of the same encrypted master secret ──
+
+test("rolls needed follow the Key Station's table: 50, 62, 75, 87 and 100 for 16 to 32 bytes", () => {
+  // app.js hodlSeedLengths: hashRolls for 128, 160, 192, 224 and 256 bits.
+  assert.deepEqual([16, 20, 24, 28, 32].map(slip39DiceRollsNeeded), [50, 62, 75, 87, 100]);
+});
+
+for (const entry of fixture.resplit) {
+  test(`re-split gives the reference's new shares from the same rolls: ${entry.name}`, () => {
+    const [threshold, count] = entry.groups[0];
+    const result = slip39ResplitFromDice(parse(entry.old), entry.rolls, { threshold, count });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.identifier, entry.identifier);
+    assert.equal(result.keptIdentifier, entry.keptIdentifier);
+    assert.deepEqual(result.shares, entry.mnemonics);
+    // The same encrypted master secret, so every passphrase opens the same wallet as before.
+    assert.equal(hex(recoverSlip39(parse(entry.mnemonics.slice(-threshold))).ems), hex(recoverSlip39(parse(entry.old)).ems));
+  });
+}
+
+test("the new shares restore the original wallet with its passphrase, and another passphrase's wallet too", () => {
+  const entry = fixture.resplit.find((r) => r.name.startsWith("re-split 2-of-3 (extendable, passphrase)"));
+  const base = fixture.sets.find((set) => set.name === entry.base);
+  const fresh = parse(entry.mnemonics.slice(1, 4));
+  assert.equal(hex(combineSlip39(fresh, ascii(base.passphrase)).masterSecret), base.masterSecret);
+  assert.equal(hex(combineSlip39(fresh, ascii("another passphrase")).masterSecret), hex(combineSlip39(parse(entry.old), ascii("another passphrase")).masterSecret));
+});
+
+test("an old share never combines with the new ones", () => {
+  // Every fixture re-split changes the identifier or the shape, so these
+  // mixes are refused by the group checks before any digest is computed; the
+  // next test covers the case only the digest refuses.
+  for (const entry of fixture.resplit) {
+    const [threshold] = entry.groups[0];
+    const mixed = parse([entry.old[0], ...entry.mnemonics.slice(0, threshold - 1)]);
+    assert.equal(recoverSlip39(mixed).ok, false, entry.name);
+  }
+});
+
+test("Replace a 2-of-3 by a 2-of-3 in the original format: an old card and a new one are refused by the digest alone", () => {
+  // The case a half-destroyed set leaves: the original format keeps the
+  // identifier, and the same threshold and count keep the shape, so one old
+  // card and one new card pass every group check. Only the 4-byte digest
+  // tells the two sets apart.
+  const make = fixture.dice.find((d) => d.name === "dice 2-of-3, 128-bit").rolls;
+  const replace = fixture.dice.find((d) => d.name === "dice 5-of-7, 128-bit, extra rolls").rolls;
+  const original = slip39SharesFromDice(make, { bytes: 16, threshold: 2, count: 3 });
+  assert.equal(original.ok, true, original.reason);
+  const old = parse(original.shares);
+  const replaced = slip39ResplitFromDice(old.slice(0, 2), replace, { threshold: 2, count: 3 });
+  assert.equal(replaced.ok, true, replaced.reason);
+  assert.equal(replaced.keptIdentifier, true);
+  const fresh = parse(replaced.shares);
+  for (const key of ["identifier", "extendable", "iterationExponent", "groupIndex", "groupThreshold", "groupCount", "memberThreshold"]) {
+    assert.deepEqual(fresh.map((share) => share[key]), old.map((share) => share[key]), key);
+  }
+  // Each set on its own restores the wallet the rolls made.
+  assert.equal(hex(combineSlip39(fresh.slice(1)).masterSecret), hex(original.masterSecret));
+  assert.equal(hex(combineSlip39(old.slice(1)).masterSecret), hex(original.masterSecret));
+  for (const a of old) for (const b of fresh) {
+    const pair = `old ${a.memberIndex} with new ${b.memberIndex}`;
+    for (const mixed of [[a, b], [b, a]]) {
+      const result = recoverSlip39(mixed);
+      assert.equal(result.ok, false, pair);
+      // The same member index twice is caught before the digest; any other pair reaches it.
+      if (a.memberIndex === b.memberIndex) assert.equal(result.reason, "duplicate-member", pair);
+      else assert.deepEqual([result.reason, result.level], ["digest", "member"], pair);
+    }
+  }
+  original.masterSecret.fill(0);
+});
+
+test("Replace by one share of a backup that is not extendable needs no rolls, reads none, and gives back the original card", () => {
+  // One card at a non-default iteration exponent, replaced by a 2-of-3 and
+  // then by one share again. Both steps keep the identifier and the
+  // exponent, and a one-share split draws nothing, so the last step needs no
+  // rolls and gives the first card back word for word.
+  const ms = Uint8Array.from({ length: 16 }, (_, i) => 0x30 + i);
+  const first = splitSlip39(ms, { groups: [[1, 1]], extendable: false, iterationExponent: 3, randomBytes: (n) => new Uint8Array(n).fill(0x2a) });
+  assert.equal(first.ok, true, first.reason);
+  const [card] = first.groups[0];
+  const [original] = parse([card]);
+  assert.equal(original.iterationExponent, 3);
+  const { rolls } = fixture.dice.find((d) => d.name === "dice 2-of-3, 128-bit");
+  const middle = slip39ResplitFromDice([original], rolls, { threshold: 2, count: 3 });
+  assert.equal(middle.ok, true, middle.reason);
+  assert.equal(middle.rolls, 50);
+  for (const share of parse(middle.shares)) {
+    assert.equal(share.identifier, original.identifier);
+    assert.equal(share.iterationExponent, 3);
+  }
+  // No rolls, a character that is not a die face, or other rolls: never read.
+  const other = fixture.dice.find((d) => d.name === "dice 5-of-7, 128-bit, extra rolls").rolls;
+  for (const text of ["", "not dice", other]) {
+    const back = slip39ResplitFromDice(parse(middle.shares.slice(1)), text, { threshold: 1, count: 1 });
+    assert.equal(back.ok, true, back.reason);
+    assert.equal(back.rolls, 0);
+    assert.deepEqual(back.shares, [card], JSON.stringify(text));
+    const [share] = parse(back.shares);
+    assert.equal(share.identifier, original.identifier);
+    assert.equal(share.iterationExponent, 3);
+  }
+  assert.equal(hex(combineSlip39(parse([card])).masterSecret), hex(ms));
+  // Only that case: a threshold of 2, or an extendable backup's new
+  // identifier, still needs the rolls.
+  assert.deepEqual([[false, 1, 1], [false, 2, 3], [true, 1, 1]].map(([extendable, t, n]) => slip39ResplitRollsNeeded({ length: 16, extendable }, t, n)), [0, 50, 50]);
+  assert.equal(slip39ResplitRollsNeeded({ length: 32, extendable: false }, 1, 1), 0);
+  assert.deepEqual(slip39ResplitFromDice(parse(middle.shares.slice(1)), "", { threshold: 2, count: 2 }), { ok: false, reason: "too-few-rolls", have: 0, need: 50 });
+  const extendable = fixture.sets.find((set) => set.name === "2-of-3, 128-bit, passphrase");
+  assert.deepEqual(slip39ResplitFromDice(parse(extendable.mnemonics[0].slice(0, 2)), "", { threshold: 1, count: 1 }), { ok: false, reason: "too-few-rolls", have: 0, need: 50 });
+});
+
+test("re-split: too few rolls for the secret's length, a set that does not combine, or an impossible split makes nothing", () => {
+  const wide = fixture.resplit.find((r) => r.name.startsWith("re-split 2-of-2 (192-bit"));
+  assert.deepEqual(slip39ResplitFromDice(parse(wide.old), wide.rolls.slice(0, 74), { threshold: 2, count: 3 }), { ok: false, reason: "too-few-rolls", have: 74, need: 75 });
+  const badDigest = parse(vectors[12][1]);
+  const refused = slip39ResplitFromDice(badDigest, wide.rolls, { threshold: 2, count: 3 });
+  assert.equal(refused.reason, "digest");
+  assert.equal(refused.shares, undefined);
+  assert.equal(slip39ResplitFromDice(parse(wide.old), wide.rolls, { threshold: 4, count: 3 }).reason, "threshold");
+  assert.equal(slip39ResplitFromDice(parse(wide.old), `${wide.rolls}x`, { threshold: 2, count: 3 }).reason, "not-dice");
+});
+
+
+// ── The same rolls, used again ───────────────────────────────────────────
+// Two sets share randomness when any random value of one shares a run of 8
+// or more bytes with a random value of the other: searched here at every
+// offset, independently of the module's randomness test.
+const runOf = (x, y) => {
+  let best = 0;
+  for (let i = 0; i < x.length; i++) for (let j = 0; j < y.length; j++) {
+    let k = 0;
+    while (i + k < x.length && j + k < y.length && x[i + k] === y[j + k]) k++;
+    best = Math.max(best, k);
+  }
+  return best;
+};
+const sharedRandomness = (a, b) => {
+  const values = (mnemonics, threshold) => slip39RandomValues(parse(mnemonics.slice(0, threshold))).values;
+  const x = values(a.shares, a.threshold), y = values(b.shares, b.threshold);
+  return x.flatMap((u) => y.map((v) => runOf(u.bytes, v.bytes))).some((length) => length >= 8);
+};
+// The original format keeps a re-split backup's identifier, which salts its
+// encryption; every other new set has its own.
+const unrelated = (name, a, b, { keptIdentifier = false } = {}) => {
+  assert.equal(a.ok && b.ok, true, name);
+  if (keptIdentifier) assert.equal(a.identifier, b.identifier, `${name}: the kept identifier`);
+  else assert.notEqual(a.identifier, b.identifier, `${name}: identifiers`);
+  assert.equal(a.shares.filter((share) => b.shares.includes(share)).length, 0, `${name}: shares in common`);
+  assert.equal(sharedRandomness(a, b), false, `${name}: random values in common`);
+};
+
+test("Make: the same rolls with another threshold, count or passphrase give an unrelated set", () => {
+  const { rolls } = fixture.dice.find((d) => d.name === "dice 2-of-3, 128-bit");
+  const make = (threshold, count, passphrase = "") => ({ ...slip39SharesFromDice(rolls, { bytes: 16, threshold, count, passphrase: ascii(passphrase) }), threshold });
+  const base = make(2, 3);
+  // The same rolls and settings make the same set, so the wallet and its shares can be made again.
+  assert.deepEqual(make(2, 3).shares, base.shares);
+  // With a threshold of 3 the first share is drawn where a threshold of 2
+  // draws R: bound to the settings, the two draws are unrelated.
+  unrelated("2-of-3 and 3-of-5", base, make(3, 5));
+  unrelated("2-of-3 and 2-of-5", base, make(2, 5));
+  unrelated("2-of-3 and 2-of-3 with a passphrase", base, make(2, 3, "another"));
+  // Every one restores the same wallet: the rolls are its master secret.
+  for (const other of [make(3, 5), make(2, 5)]) assert.equal(hex(combineSlip39(parse(other.shares.slice(0, other.threshold))).masterSecret), hex(base.masterSecret));
+});
+
+test("Make: the same rolls at 128 and 256 bits make two different wallets, the 128-bit secret half of the 256-bit one", () => {
+  const { rolls } = fixture.dice.find((d) => d.name === "dice 3-of-5, 256-bit, passphrase");
+  const small = slip39SharesFromDice(rolls, { bytes: 16, threshold: 2, count: 3 });
+  const large = slip39SharesFromDice(rolls, { bytes: 32, threshold: 2, count: 3 });
+  // The size picks how much of the one hash is the secret: its first 16 bytes
+  // or all 32. So the two wallets are not independent: a leaked 128-bit
+  // secret is half of the 256-bit one.
+  assert.notEqual(hex(small.masterSecret), hex(large.masterSecret));
+  assert.equal(hex(small.masterSecret), hex(large.masterSecret.subarray(0, 16)));
+  small.masterSecret.fill(0);
+  large.masterSecret.fill(0);
+});
+
+test("Replace: the same rolls with another threshold or count, or on the new set, give an unrelated set", () => {
+  for (const name of ["2-of-3, 128-bit, passphrase", "5-of-8, 128-bit, not extendable"]) {
+    const base = fixture.sets.find((set) => set.name === name);
+    const old = parse(base.mnemonics[0].slice(0, base.groups[0][0]));
+    const { rolls } = fixture.resplit[0];
+    const replace = (shares, threshold, count) => ({ ...slip39ResplitFromDice(shares, rolls, { threshold, count }), threshold });
+    const first = replace(old, 2, 3);
+    const keptIdentifier = !base.extendable;
+    unrelated(`${name}: 2-of-3 and 3-of-5`, first, replace(old, 3, 5), { keptIdentifier });
+    unrelated(`${name}: 2-of-3 and 2-of-5`, first, replace(old, 2, 5), { keptIdentifier });
+    // Replacing the new set again with the same rolls makes another new set.
+    const again = replace(parse(first.shares.slice(0, 2)), 2, 3);
+    assert.equal(again.ok, true, again.reason);
+    assert.equal(again.shares.filter((share) => first.shares.includes(share)).length, 0, `${name}: the second replacement repeats the first`);
+    assert.equal(sharedRandomness(first, again), false, `${name}: random values in common with the first replacement`);
+  }
+});
+
+test("Replace refuses a set with no randomness made again as one share: it would hold the same encrypted secret", () => {
+  const { rolls } = fixture.resplit[0];
+  for (const extendable of [true, false]) {
+    const ms = new Uint8Array(16).fill(0x5a);
+    const one = splitSlip39(ms, { groups: [[1, 1]], extendable, randomBytes: (n) => new Uint8Array(n).fill(3) });
+    // Why: a lone share is the encrypted secret itself. The extendable
+    // format's identifier does not salt the encryption, so a new one only puts
+    // new words around the same value, and the card it replaced would open the
+    // wallet just the same. The original format's identifier salts it, so
+    // Replace keeps that identifier there, and the share would not change.
+    const other = splitSlip39(ms, { groups: [[1, 1]], extendable, randomBytes: (n) => new Uint8Array(n).fill(4) });
+    const [a, b] = [one, other].map((set) => parseSlip39Share(set.groups[0][0]).share);
+    assert.notEqual(a.identifier, b.identifier);
+    assert.equal(hex(a.value) === hex(b.value), extendable, `extendable ${extendable}`);
+    const result = slip39ResplitFromDice(parse(one.groups[0]), rolls, { threshold: 1, count: 1 });
+    assert.equal(result.reason, "no-change", `extendable ${extendable}`);
+    assert.equal(result.shares, undefined);
+    // Splitting it into several shares is a change, and allowed.
+    assert.equal(slip39ResplitFromDice(parse(one.groups[0]), rolls, { threshold: 2, count: 3 }).ok, true);
+  }
+  // A set with randomness may become one share: that share is new.
+  const base = fixture.sets.find((set) => set.name === "5-of-8, 128-bit, not extendable");
+  const single = slip39ResplitFromDice(parse(base.mnemonics[0].slice(0, 5)), rolls, { threshold: 1, count: 1 });
+  assert.equal(single.ok, true, single.reason);
+  assert.equal(base.mnemonics[0].includes(single.shares[0]), false);
+});
+
+test("Replace refuses an extendable set whose new identifier comes out as the old one", () => {
+  // Rolls the reference generator searched for: their stream's first two
+  // bytes give the old set's identifier.
+  for (const entry of fixture.resplitRefused) {
+    const [threshold, count] = entry.groups[0];
+    const result = slip39ResplitFromDice(parse(entry.old), entry.rolls, { threshold, count });
+    assert.equal(result.reason, entry.reason, entry.name);
+    assert.equal(result.shares, undefined);
+  }
+  assert.ok(fixture.resplitRefused.some((entry) => entry.reason === "same-identifier"));
+});
+
+test("the re-split stream is bound to the new settings and the old set, as node:crypto derives it", () => {
+  // The old set's digest: its identifier, flags, encrypted secret and every
+  // random value its split drew (the reference's recorded draws), group
+  // level first, each split's R before its random shares.
+  const bindingOf = (base, groupsUsed) => {
+    const parts = [Buffer.from([base.identifier >> 8, base.identifier & 255, base.extendable ? 1 : 0, base.iterationExponent, base.encryptedMasterSecret.length / 2]), Buffer.from(base.encryptedMasterSecret, "hex")];
+    const value = (level, group, x, hexBytes) => parts.push(Buffer.from([level === "group" ? 0 : 1, group ?? 255, x, hexBytes.length / 2]), Buffer.from(hexBytes, "hex"));
+    const split = (level, group) => {
+      const draws = base.draws.filter((draw) => draw.kind !== "identifier" && draw.level === level && (level === "group" || draw.group === group));
+      const r = draws.find((draw) => draw.kind === "digest-random");
+      if (r) value(level, group, 254, r.hex);
+      for (const draw of draws.filter((d) => d.kind === "share").sort((a, b) => a.x - b.x)) value(level, group, draw.x, draw.hex);
+    };
+    split("group", null);
+    for (const group of groupsUsed) split("member", group);
+    return createHash("sha256").update(Buffer.concat(parts)).digest();
+  };
+  for (const entry of fixture.resplit) {
+    const base = fixture.sets.find((set) => set.name === entry.base);
+    const binding = bindingOf(base, base.groups.slice(0, base.groupThreshold).map((_, group) => group));
+    assert.equal(binding.toString("hex"), entry.binding, entry.name);
+    const [threshold, count] = entry.groups[0];
+    const info = Buffer.concat([Buffer.from("EntropyLab SLIP-39 re-split"), Buffer.from([base.encryptedMasterSecret.length / 2, threshold, count]), binding]);
+    const stream = Buffer.from(hkdfSync("sha256", Buffer.from(entry.pool, "hex"), Buffer.alloc(0), info, 2));
+    if (!entry.keptIdentifier) assert.equal(((stream[0] << 8) | stream[1]) & 0x7fff, entry.identifier, entry.name);
+  }
+});
+
+test("a Buffer handed to splitSlip39 keeps its bytes", () => {
+  const ms = Buffer.from("0f1e2d3c4b5a69788796a5b4c3d2e1f0", "hex");
+  const result = splitSlip39(ms, { groups: [[2, 3]], randomBytes: (n) => new Uint8Array(n).fill(9) });
+  assert.equal(result.ok, true);
+  assert.equal(ms.toString("hex"), "0f1e2d3c4b5a69788796a5b4c3d2e1f0");
+});
+
+test("a byte source that fails part way: every draw already taken is zeroed", () => {
+  // The copies the module makes of each draw are caught as they are made.
+  const given = [], copies = [];
+  const from = Uint8Array.from;
+  Uint8Array.from = function (source, ...rest) {
+    const out = from.call(this, source, ...rest);
+    if (given.includes(source)) copies.push(out);
+    return out;
+  };
+  try {
+    let calls = 0;
+    const failing = (n) => {
+      if (++calls === 4) throw new Error("source failed");
+      const bytes = new Uint8Array(n).fill(0x77);
+      given.push(bytes);
+      return bytes;
+    };
+    // 4-of-5: the identifier, then two random shares; the fourth draw (R) fails.
+    assert.throws(() => splitSlip39(new Uint8Array(16).fill(1), { groups: [[4, 5]], randomBytes: failing }), /source failed/);
+  } finally {
+    Uint8Array.from = from;
+  }
+  assert.equal(copies.length, 3);
+  for (const copy of copies) assert.ok(copy.every((byte) => byte === 0), "a taken draw left in memory");
+});
+
+
+test("Make: when the split throws, the master secret is wiped", () => {
+  // A passphrase whose check throws inside the split. The module's copy of
+  // the master secret is caught as it is sliced from the roll digest.
+  const entry = fixture.dice.find((set) => set.name === "dice 2-of-3, 128-bit");
+  const slices = [];
+  const slice = Uint8Array.prototype.slice;
+  Uint8Array.prototype.slice = function (...args) {
+    const out = slice.apply(this, args);
+    slices.push({ out, was: hex(out) });
+    return out;
+  };
+  const passphrase = new Uint8Array(0);
+  passphrase.every = () => {
+    throw new Error("split failed");
+  };
+  try {
+    assert.throws(() => slip39SharesFromDice(entry.rolls, { bytes: 16, threshold: 2, count: 3, passphrase }), /split failed/);
+  } finally {
+    Uint8Array.prototype.slice = slice;
+  }
+  const secrets = slices.filter((caught) => caught.was === entry.masterSecret);
+  assert.equal(secrets.length, 1, "the master secret is sliced once");
+  assert.ok(secrets[0].out.every((byte) => byte === 0), "the master secret was left in memory");
+});
