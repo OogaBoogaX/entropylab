@@ -234,3 +234,134 @@ test("a history record whose hex fields are arrays is refused", () => {
     assert.throws(() => parseNonceHistory(JSON.stringify(file)), `${field} as an array`);
   }
 });
+
+test("Taproot history v2", async (t) => {
+  const { compareNonceHistory, compareSchnorrNonceHistory, schnorrNonceHistoryRecord } = await import("../src/js/nonce-history.js");
+  assert.equal(typeof schnorrNonceHistoryRecord, "function", "BIP340 nonce history records are supported");
+  assert.equal(typeof compareSchnorrNonceHistory, "function", "BIP340 nonce histories can be compared");
+
+  const checkedAt = "2026-09-10T20:15:30.000Z";
+  const pubkey = new Uint8Array(32).fill(0x11);
+  const otherPubkey = new Uint8Array(32).fill(0x22);
+  const r = new Uint8Array(32).fill(0x33);
+  const s = new Uint8Array(32).fill(0x44);
+  const otherS = new Uint8Array(32).fill(0x55);
+  const context = new Uint8Array(32).fill(0x66);
+  const makeSchnorr = (overrides = {}) => schnorrNonceHistoryRecord({ checkedAt, pubkey, r, s, context, valid: true, ...overrides });
+  const makeEcdsa = (overrides = {}) => nonceHistoryRecord({
+    checkedAt,
+    pubkey: bytes(`02${"11".repeat(32)}`),
+    r,
+    sighash: bytes("77".repeat(32)),
+    valid: true,
+    ...overrides,
+  });
+  const keyed = makeSchnorr();
+  const prior = makeSchnorr({ s: otherS });
+  const ecdsa = makeEcdsa();
+
+  await t.test("BIP340 records and normalization", () => {
+    assert.equal(keyed.scheme, "bip340");
+    assert.match(keyed.keyTag, /^[0-9a-f]{64}$/);
+    assert.equal(keyed.verified, true);
+    const keyless = makeSchnorr({ pubkey: null, valid: true });
+    assert.equal(keyless.keyTag, null);
+    assert.equal(keyless.verified, false);
+    assert.throws(() => makeSchnorr({ pubkey: new Uint8Array(33).fill(1) }), /32-byte x-only keys/);
+
+    const bip340 = {
+      checkedAt,
+      masterFingerprint: null,
+      keyTag: "11".repeat(32),
+      r: "33".repeat(32),
+      sTag: "44".repeat(32),
+      messageTag: null,
+      verified: true,
+      scheme: "bip340",
+    };
+    const missingSTag = { ...bip340 };
+    delete missingSTag.sTag;
+    assert.throws(() => serializeNonceHistory([missingSTag]), /s tags/);
+    assert.throws(() => serializeNonceHistory([{ ...ecdsa, sTag: bip340.sTag }]), /unsupported fields/);
+    assert.throws(() => serializeNonceHistory([{ ...bip340, scheme: "foo" }]), /scheme/);
+    assert.throws(() => serializeNonceHistory([{ ...bip340, keyTag: null }]), /cannot be verified/);
+    assert.throws(() => serializeNonceHistory([{ ...bip340, r: [bip340.r] }]), /r values/);
+  });
+
+  await t.test("Schnorr nonce comparison", () => {
+    const same = compareSchnorrNonceHistory([keyed], [prior]);
+    assert.equal(same.matches.length, 1);
+    assert.equal(same.matches[0].keys, "same");
+    assert.equal(same.matches[0].present.sTag, keyed.sTag);
+    assert.equal(same.matches[0].prior.sTag, prior.sTag);
+
+    const unknown = compareSchnorrNonceHistory([keyed], [makeSchnorr({ pubkey: null, s: otherS })]);
+    assert.equal(unknown.matches.length, 1);
+    assert.equal(unknown.matches[0].keys, "unknown");
+
+    const different = compareSchnorrNonceHistory([keyed], [makeSchnorr({ pubkey: otherPubkey, s: otherS })]);
+    assert.equal(different.matches.length, 1);
+    assert.equal(different.matches[0].keys, "different");
+
+    assert.deepEqual(compareSchnorrNonceHistory([keyed], [makeSchnorr({ pubkey: null })]), { matches: [] });
+    assert.deepEqual(compareSchnorrNonceHistory([keyed], [makeSchnorr({ r: new Uint8Array(32).fill(0x88), s: otherS })]), { matches: [] });
+    assert.deepEqual(compareSchnorrNonceHistory([ecdsa], [prior]), { matches: [] });
+    assert.deepEqual(compareSchnorrNonceHistory([keyed], [ecdsa]), { matches: [] });
+  });
+
+  await t.test("the ECDSA comparator ignores BIP340 records", () => {
+    const empty = { reused: [], possible: [], crossKey: [] };
+    assert.deepEqual(compareNonceHistory([ecdsa], [keyed]), empty);
+    assert.deepEqual(compareNonceHistory([keyed], [ecdsa]), empty);
+  });
+
+  await t.test("version 1 and version 2 round trips", () => {
+    const ecdsaOnly = records();
+    const version1Text = serializeNonceHistory(ecdsaOnly);
+    const version1 = JSON.parse(version1Text);
+    assert.equal(version1.version, 1);
+    assert.ok(version1.records.every((record) => !("scheme" in record)));
+    assert.deepEqual(parseNonceHistory(version1Text), ecdsaOnly);
+
+    const mixed = [ecdsaOnly[0], keyed];
+    const version2Text = serializeNonceHistory(mixed);
+    const version2 = JSON.parse(version2Text);
+    assert.equal(version2.version, 2);
+    assert.deepEqual(version2.records.map((record) => record.scheme), ["ecdsa", "bip340"]);
+    assert.deepEqual(parseNonceHistory(version2Text), mixed);
+
+    const handWritten = {
+      format: "entropylab-nonce-history",
+      version: 1,
+      records: [{
+        checkedAt,
+        masterFingerprint: null,
+        keyTag: "aa".repeat(32),
+        r: "bb".repeat(32),
+        messageTag: null,
+        verified: false,
+      }],
+    };
+    const loaded = parseNonceHistory(JSON.stringify(handWritten));
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].scheme, "ecdsa");
+    assert.throws(() => parseNonceHistory(JSON.stringify({ ...handWritten, version: 3 })), /Unsupported nonce history format or version/);
+    const withScheme = { ...handWritten.records[0], scheme: "ecdsa" };
+    assert.throws(() => parseNonceHistory(JSON.stringify({ ...handWritten, records: [withScheme] })), /scheme/);
+  });
+
+  await t.test("the Schnorr candidate-pair limit", () => {
+    const sAt = (index) => {
+      const value = new Uint8Array(32).fill(0x77);
+      value[0] = index % 256;
+      value[1] = Math.floor(index / 256);
+      return value;
+    };
+    const present = Array.from({ length: 182 }, (_, index) => makeSchnorr({ s: sAt(index) }));
+    const historical = Array.from({ length: 182 }, (_, index) => makeSchnorr({ s: sAt(index + 182) }));
+    assert.throws(
+      () => compareSchnorrNonceHistory(present, historical),
+      /Nonce comparison limit exceeded: too many signatures share the same r value\./,
+    );
+  });
+});
