@@ -13815,6 +13815,21 @@ function hodlFinalIsTaproot(entries, prevout) {
     return false;
   }
 }
+// Whether a finalized input is a spend the verifier traces (#1674): a P2TR
+// previous output and a final witness of two or more items once an annex
+// is set aside (BIP-341), as verify.rs reads it. A key-path spend has no
+// control block, so it is never one.
+function hodlFinalIsTapScriptPath(entries, prevout) {
+  if (!prevout || !isP2tr(prevout.script)) return false;
+  let finals = hodlFind(entries, 8);
+  if (finals.length !== 1 || finals[0].keydata.length) return false;
+  try {
+    let stack = hodlWitnessStackItems(finals[0].val), last = stack[stack.length - 1];
+    return stack.length - (stack.length >= 2 && last.length && last[0] === 0x50 ? 1 : 0) >= 2;
+  } catch {
+    return false;
+  }
+}
 function hodlFinalSigs(entries, witnessUtxo, tx, index, signatureChecks) {
   let items = [], candidates = [], malformed = false;
   for (let entry of hodlFind(entries, 7)) {
@@ -19253,7 +19268,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
     // A failed check also opens the inputs block, so it is never folded away.
     const tapTrace = referenceVerdict.tapCommitments?.get(index);
     const tapStepsHtml = tapTrace ? hodlTapCommitmentStepsHtml(tapTrace)
-      : finalized && taprootish && referenceVerdict.tapOmitted && index > referenceVerdict.tapLastInput ? hodlTapCommitmentOmittedHtml() : "";
+      : referenceVerdict.tapOmitted && index > referenceVerdict.tapLastInput && hodlFinalIsTapScriptPath(entries, claim) ? hodlTapCommitmentOmittedHtml() : "";
     if (tapStepsHtml && tapTrace && tapTrace.verified !== true) inputHasProblem = true;
     if (inputHasProblem) anyInputProblem = true;
     const sectionHtml = "<p class='psbt-kv'" + (inputHasProblem ? " data-problem='true'" : "") + "><strong>" + hodlT("Input {n}", { n: index }) + "</strong> \xB7 " + hodlHexRev(previous.txid) + " : " + previous.vout + (claim ? "<br><span class='psbt-amount'>" + hodlT("{amount} BTC claimed", { amount: hodlSats(claim.amount) }) + "</span><br>" + destinationHtml : "<br>" + destinationHtml) + "<br>" + (signatures.length + parsedTapSignatures ? "<span class='psbt-sig-present'>" + hodlT("{count} signature(s) present", { count: signatures.length + parsedTapSignatures }) + "</span>" : finalized ? "<span class='psbt-sig-finalized'>" + hodlT("Finalized input data present") + "</span>" : "<span class='psbt-sig-unsigned'>" + hodlT("Not signed yet") + "</span>") + "<br><span class='psbt-sig-policy'>" + (declaredSighashError ? hodlT("Declared sighash policy unreadable: {error}", { error: declaredSighashError }) : hodlT("Signature policy: {policy}", { policy: declaredLabel })) + "</span></p>" + tapStepsHtml;

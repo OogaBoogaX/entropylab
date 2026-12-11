@@ -296,3 +296,26 @@ test("the Inspector shows each script-path input's own trace under it, in previe
 
   assert.doesNotMatch(await withPreview(undefined, () => render(good)), /data-tap-commitment/, "release builds show nothing");
 });
+
+test("the display-limit note marks only script-path spends past the trace cap", async () => {
+  // 66 script-path inputs (64 traced, 2 past the cap) then one key-path
+  // input. A key-path spend has no control block, so it never gets a trace
+  // and must never get the note that its commitment "was still checked".
+  const vector = BIP341.scriptPubKey[1];
+  const outputKey = vector.intermediary.tweakedPubkey;
+  const scriptPath = [unhex(leavesOf(vector.given.scriptTree)[0].script), unhex(vector.expected.scriptPathControlBlocks[0])];
+  const keyPath = [new Uint8Array(64).fill(1)];
+  const many = scriptPathPsbt(outputKey, scriptPath, 67);
+  // Swap the last input map's final witness for the one-item key-path stack.
+  const witnessOf = (items) => [...compact(items.length), ...items.flatMap((item) => withLength([...item]))];
+  const oldTail = Uint8Array.from([1, 8, ...withLength(witnessOf(scriptPath)), 0, 0]);
+  const newTail = Uint8Array.from([1, 8, ...withLength(witnessOf(keyPath)), 0, 0]);
+  const head = many.slice(0, many.length - oldTail.length);
+  assert.deepEqual(many.slice(head.length), oldTail, "the last input map ends with the script-path witness");
+  const doc = psbtInspectDoc(Uint8Array.from([...head, ...newTail]));
+  assert.equal(doc.taprootCommitments.length, 64);
+  assert.equal(doc.taprootCommitmentsOmitted, 2, "the key-path input is not a traced spend");
+  const shown = await withPreview(true, () => render(Uint8Array.from([...head, ...newTail])));
+  assert.equal((shown.match(/data-tap-commitment='\d+'/g) ?? []).length, 64);
+  assert.equal((shown.match(/data-tap-commitment-omitted/g) ?? []).length, 2, "one note per omitted script-path spend, none for the key-path input");
+});
