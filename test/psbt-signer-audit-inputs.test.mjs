@@ -259,6 +259,79 @@ test("a foreign fingerprint, a missing UTXO and a txid-mismatched non-witness UT
   }
 });
 
+// Insert one raw key-value pair at the start of input 0's map: the global
+// map is walked by its compact-size lengths, all under 0xfd here.
+const withInput0Pair = (psbt, key, value) => {
+  let at = 5;
+  for (;;) {
+    const keyLength = psbt[at];
+    assert.ok(keyLength < 0xfd, "fixture: one-byte key length");
+    at += 1;
+    if (keyLength === 0) break;
+    at += keyLength;
+    assert.ok(psbt[at] < 0xfd, "fixture: one-byte value length");
+    at += 1 + psbt[at];
+  }
+  const pair = Uint8Array.from([key.length, ...key, value.length, ...value]);
+  return Uint8Array.from([...psbt.subarray(0, at), ...pair, ...psbt.subarray(at)]);
+};
+
+test("a witness UTXO that disagrees with the txid-checked non-witness UTXO leaves nothing to compare", async () => {
+  const root = publishedRoot();
+  let wallet;
+  try {
+    wallet = await loadWallet([{ node: root }]);
+    // The txid-checked previous transaction pays the published /0/1 script;
+    // a PSBT_IN_WITNESS_UTXO beside it claims the /0/0 script the record's
+    // path derives. Neither may be picked: preferring the witness
+    // declaration would report the input as the loaded key's.
+    const prev = prevTx(publishedScript(PUBLISHED.p2wpkhNext));
+    const base = buildPsbt([
+      { txid: prev.txid, fields: { ...inputFields(root, "p2wpkh", PUBLISHED.p2wpkh.path, { utxo: "none" }), nonWitnessUtxo: prev.bytes } },
+    ]);
+    const claimed = publishedScript(PUBLISHED.p2wpkh);
+    const witnessUtxo = Uint8Array.from([0xa0, 0x86, 0x01, 0, 0, 0, 0, 0, claimed.length, ...claimed]);
+    const doc = psbtInspectDoc(withInput0Pair(base, [0x01], witnessUtxo));
+    const pairs = doc.inputs[0];
+    assert.equal(pairs.find((pair) => pair.name === "PSBT_IN_WITNESS_UTXO")?.decoded?.scriptPubKey, hex.encode(claimed),
+      "fixture: the witness UTXO decodes to the claimed script");
+    assert.equal(pairs.find((pair) => pair.name === "PSBT_IN_NON_WITNESS_UTXO")?.decoded?.prevout?.scriptPubKey,
+      hex.encode(publishedScript(PUBLISHED.p2wpkhNext)), "fixture: the non-witness UTXO's txid-checked prevout pays /0/1");
+    const report = auditSigner(doc, doc, { wallet, checkInputs: true });
+    assert.deepEqual(inputFindings(report), [["INPUT_UNVERIFIED", "warning", 0]]);
+    assert.equal(report.findings.find((finding) => finding.code === "INPUT_UNVERIFIED").evidence.reason, "no_utxo");
+    assert.notEqual(report.checks.walletInputs, "verified");
+  } finally {
+    wallet?.dispose();
+    root.wipePrivateData();
+  }
+});
+
+test("verified inputs beside inputs the loaded key does not claim read as partly checked, never verified", async () => {
+  const root = publishedRoot();
+  let wallet;
+  try {
+    wallet = await loadWallet([{ node: root }]);
+    const report = auditInputs(wallet, buildPsbt([
+      { fields: inputFields(root, "p2wpkh", PUBLISHED.p2wpkh.path, { script: publishedScript(PUBLISHED.p2wpkh) }) },
+      { fields: inputFields(root, "p2wpkh", PUBLISHED.p2wpkhNext.path, { script: publishedScript(PUBLISHED.p2wpkhNext), fingerprint: 0x12345678 }) },
+      { fields: { witnessUtxo: { script: publishedScript(PUBLISHED.p2tr), amount: 100_000n } } },
+    ]));
+    assert.deepEqual(inputFindings(report), [
+      ["INPUT_VERIFIED", "info", 0],
+      ["INPUT_NOT_CLAIMED", "info", 1],
+      ["INPUT_NOT_CLAIMED", "info", 2],
+    ]);
+    assert.equal(report.findings.find((finding) => finding.code === "INPUT_NOT_CLAIMED").evidence.foreignFingerprint, "12345678");
+    assert.equal(report.checks.walletInputs, "partly_checked");
+    const html = psbtSignerAuditHtml(report, null, null, "mainnet");
+    assert.ok(!html.includes('data-audit-check="walletInputs" data-audit-tone="ok"'));
+  } finally {
+    wallet?.dispose();
+    root.wipePrivateData();
+  }
+});
+
 test("an own-claimed input spending a script form the app cannot check is critical, never a match", async () => {
   const root = publishedRoot();
   let wallet;
