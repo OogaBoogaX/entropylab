@@ -1,6 +1,6 @@
 {
   "name": "entropylab",
-  "version": "1.1-dev",
+  "version": "1.1.72",
   "description": "Self-contained, air-gapped Bitcoin key and wallet calculator",
   "private": true,
   "type": "module",
