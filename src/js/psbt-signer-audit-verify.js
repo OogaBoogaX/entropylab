@@ -924,6 +924,45 @@ export function psbtSignerAuditVerification(beforeDoc, afterDoc) {
   return { complete, signatures };
 }
 
+// Verify every Taproot signature already present in one document. Keeping all
+// other pairs in the base document leaves ECDSA verification and its budget
+// to the Signer Audit, while retaining the UTXO claims needed by BIP-341.
+export function psbtTaprootVerification(doc) {
+  const claims = doc.inputs.map((_, index) => inputClaim(doc, index));
+  const xonlyFor = (index) => {
+    const claim = claims[index];
+    return claim && isP2tr(claim.scriptPubKey) ? lower(hodlHex.encode(claim.scriptPubKey.slice(2, 34))) : null;
+  };
+  const base = {
+    ...doc,
+    inputs: doc.inputs.map((pairs, index) => {
+      const p2tr = Boolean(claims[index] && isP2tr(claims[index].scriptPubKey));
+      return pairs.filter((pair) => {
+        if (pair?.name === "PSBT_IN_TAP_KEY_SIG" || pair?.name === "PSBT_IN_TAP_SCRIPT_SIG") return false;
+        return !(p2tr && pair?.name === "PSBT_IN_FINAL_SCRIPTWITNESS");
+      });
+    }),
+  };
+  const { complete, signatures } = psbtSignerAuditVerification(base, doc);
+  const entries = [];
+  for (const signature of signatures) {
+    if (signature.name === "PSBT_IN_TAP_KEY_SIG" && signature.key === "13") {
+      entries.push({ index: signature.index, kind: "key", xonly: xonlyFor(signature.index), leafHash: null, valid: signature.valid });
+    } else if (signature.name === "PSBT_IN_TAP_SCRIPT_SIG" && signature.key?.length === 130) {
+      entries.push({
+        index: signature.index,
+        kind: "script",
+        xonly: signature.key.slice(2, 66),
+        leafHash: signature.key.slice(66, 130),
+        valid: signature.valid,
+      });
+    } else if (signature.name === "PSBT_IN_FINAL_SCRIPTWITNESS" && signature.key === "08" && claims[signature.index] && isP2tr(claims[signature.index].scriptPubKey)) {
+      entries.push({ index: signature.index, kind: "final-key", xonly: xonlyFor(signature.index), leafHash: null, valid: signature.valid });
+    }
+  }
+  return { complete, entries };
+}
+
 // The QR observer reuses the same UTXO/script resolution and BIP143 WASM
 // digest as the audit. Caller must bound total work and check key membership.
 export function psbtSegwitV0Context(doc, index) {

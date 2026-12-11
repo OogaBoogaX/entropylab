@@ -388,13 +388,18 @@ test("the analysis summary row reports Schnorr reuse as a problem, ECDSA reuse t
   const schnorrOnly = hodlPsbtNonceCheck([], [], false, [sameKey]);
   assert.equal(schnorrOnly.state, "problem");
   assert.match(schnorrOnly.detail, /Two Taproot signatures reuse a nonce under the same key/);
-  const crossKey = hodlPsbtNonceCheck([], [], false, [[{}, {}]]);
+  const crossKey = hodlPsbtNonceCheck([], [], false, [Object.assign([{}, {}], { keysKnown: true })]);
   assert.equal(crossKey.state, "problem");
-  assert.match(crossKey.detail, /Two Taproot signatures share a nonce under different keys/, "a pair not marked same-key is cross-key");
+  assert.match(crossKey.detail, /Two Taproot signatures share a nonce under different keys/, "a pair with both keys known and not the same is cross-key");
+  const unknownKey = hodlPsbtNonceCheck([], [], false, [[{}, {}]]);
+  assert.equal(unknownKey.state, "problem");
+  assert.match(unknownKey.detail, /at least one signer is unknown/, "a pair without both keys never claims the keys differ");
   const both = hodlPsbtNonceCheck([{}], [], false, [sameKey]);
   assert.equal(both.state, "problem");
   assert.match(both.detail, /repeated ECDSA nonce/, "ECDSA reuse text wins when both exist");
   assert.equal(hodlPsbtNonceCheck([], [], false, []).state, "complete", "no Schnorr records, no change");
+  const crossScheme = hodlPsbtNonceCheck([], [], false, [], 2, 2, "", "", [{ ecdsaInput: 0, taprootInput: 1 }]);
+  assert.equal(crossScheme.state, "problem", "a Taproot R equal to an ECDSA r is never a complete result");
 });
 
 test("the same Taproot signature copied onto two inputs is not reported as a key leak", () => {
@@ -500,22 +505,47 @@ const rawTx = (witnesses, legacy = []) => ({
   outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
 });
 
+test("raw transaction: two key-path signatures sharing R report reuse with the signer unknown", () => {
+  const html = app.hodlRenderRawTx(rawTx([[tapSigA], [tapSigB]]), undefined, undefined, "nonce");
+  assert.match(html, /Reused Schnorr nonce, signer unknown/);
+  assert.match(html, /could not be verified, because a raw transaction/);
+  assert.equal(recorded.at(-1).verdict, "reuse");
+});
+
+test("raw transaction: two key-path signatures with different R are compared and clean", () => {
+  const html = app.hodlRenderRawTx(rawTx([[tapSigA], [tapSigC]]), undefined, undefined, "nonce");
+  assert.match(html, /This transaction also contains 2 Taproot \/ Schnorr signature\(s\)\. No repeated BIP340 nonces/);
+  assert.equal(recorded.at(-1).verdict, "clean");
+});
+
+test("raw transaction: an identical key-path signature on two inputs is not reuse", () => {
+  const html = app.hodlRenderRawTx(rawTx([[tapSigA], [tapSigA]]), undefined, undefined, "nonce");
+  assert.doesNotMatch(html, /Reused Schnorr nonce/);
+  assert.equal(recorded.at(-1).verdict, "clean");
+});
+
+test("raw transaction: a key-path witness with an annex is still read", () => {
+  const html = app.hodlRenderRawTx(rawTx([[tapSigA, Uint8Array.of(0x50, 0x01)], [tapSigB]]), undefined, undefined, "nonce");
+  assert.match(html, /Reused Schnorr nonce, signer unknown/);
+  assert.equal(recorded.at(-1).verdict, "reuse");
+});
+
 test("raw transaction: script-path signatures are compared; a shared R under the leaf key is reuse", () => {
   const reuse = app.hodlRenderRawTx(rawTx([[rawSig(0xa1, 0x01), pkLeaf, controlBlock], [rawSig(0xa1, 0x02), pkLeaf, controlBlock]]), undefined, undefined, "nonce");
   assert.match(reuse, /Reused Schnorr nonce detected for the same key/);
   assert.equal(recorded.at(-1).verdict, "reuse");
   const distinct = app.hodlRenderRawTx(rawTx([[rawSig(0xa1, 0x01), pkLeaf, controlBlock], [rawSig(0xb2, 0x02), pkLeaf, controlBlock]]), undefined, undefined, "nonce");
-  assert.match(distinct, /This transaction also contains 2 Taproot \/ Schnorr signature\(s\) in script-path spends/);
+  assert.match(distinct, /This transaction also contains 2 Taproot \/ Schnorr signature\(s\)\. No repeated BIP340 nonces/);
   assert.equal(recorded.at(-1).verdict, "clean");
   app.hodlRenderRawTx(rawTx([[rawSig(0xa1, 0x01), pkLeaf, controlBlock]]), undefined, undefined, "nonce");
   assert.equal(recorded.at(-1).verdict, "incomplete", "one script-path signature cannot be judged");
 });
 
-test("raw transaction: a Taproot key-path input is unchecked, so two clean ECDSA signatures are no longer a clean result", () => {
+test("a single Taproot key-path signature cannot be judged, so two clean ECDSA signatures are not a clean result", () => {
   app.hodlRenderRawTx(rawTx([], [1, 2]), undefined, undefined, "nonce");
   assert.equal(recorded.at(-1).verdict, "clean", "control: two distinct ECDSA signatures");
   const html = app.hodlRenderRawTx(rawTx([[rawSig(0xa1, 0x01)]], [1, 2]), undefined, undefined, "nonce");
-  assert.match(html, /Some Taproot signatures in this transaction could not be checked for a repeated nonce/);
+  assert.match(html, /Only one Taproot signature is present/);
   assert.equal(recorded.at(-1).verdict, "incomplete");
 });
 
@@ -581,7 +611,9 @@ test("a key-path signature under the tweaked output key and a script-path signat
 
 test("a keyless key-path signature that shares R with another is still reported", () => {
   const html = app.hodlRenderPsbt(tapPsbt([[witnessUtxoEntry(), tapKeySigEntry(tapSigA)], [tapKeySigEntry(tapSigB)]]), undefined, undefined, "all");
-  assert.match(html, /Reused Schnorr nonce across different keys/);
+  assert.match(html, /Reused Schnorr nonce, signer unknown/);
+  assert.match(html, /at least one signer is unknown/, "the summary row must not claim the keys differ");
+  assert.doesNotMatch(html, /share a nonce under different keys/);
   assert.equal(recorded.at(-1).verdict, "reuse");
 });
 

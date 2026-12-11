@@ -232,7 +232,10 @@ test("the network picker sets the network every tool defaults to", () => {
   // language switch reuses that run's network instead of re-reading it.
   // The picker's chain (regtest included) is what the addresses render for.
   assert.match(appSource, /let network = options\?\.network \?\? hodlInspectorNetwork\(\)/);
-  assert.equal(appSource.match(/let parsed = kind === "psbt" \? hodlParsePsbt\(bytes\) : parseRawTx\(bytes\), network = hodlInspectorNetwork\(\)/g)?.length, 2);
+  assert.equal(appSource.match(/let parsed = kind === "psbt" \? hodlParsePsbt\(bytes\) : parseRawTx\(bytes\), network = hodlInspectorNetwork\(\)/g)?.length, 1);
+  // The Nonce Inspector reads it once per run, single item or several.
+  assert.match(appSource, /let network = hodlInspectorNetwork\(\), transcript = document\.getElementById\("psbt-ax-transcript"\)/);
+  assert.match(appSource, /let network = hodlInspectorNetwork\(\), items = \[\]/);
   // The choice is never stored: every load opens on mainnet again.
   assert.doesNotMatch(appSource, /localStorage\.setItem\([^)]*network/i);
   // The coin takes the Bitcoin Core network colours — yellow mainnet, green

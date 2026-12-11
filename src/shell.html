@@ -754,7 +754,7 @@ words, pick one of the checksum words.</span></span>
       </div>
     <div class="tool-intro edge-note is-info" id="nonce-tool-intro" aria-hidden="true">
         <h2>Check signatures for nonce reuse</h2>
-        <p class="muted tool-intro-note">Paste a PSBT or a signed transaction. Every ECDSA signature’s nonce is compared for reuse — the sign of a bad or leaking hardware wallet. Add a key to check RFC 6979, or a Jade transcript to verify anti-exfil.</p>
+        <p class="muted tool-intro-note">Paste up to 20 PSBTs or signed transactions, one per line. ECDSA and Taproot signature nonces are checked for reuse across all pasted items, and against your nonce history if it is turned on. A repeated nonce can expose a private key. Add a key to check RFC 6979, or a Jade transcript to verify anti-exfil.</p>
       </div>
     <!-- preview -->
     <div class="tool-intro edge-note is-info" id="payjoin-tool-intro" aria-hidden="true">

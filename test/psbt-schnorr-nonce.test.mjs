@@ -11,6 +11,26 @@ const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 const rA = new Uint8Array(32).fill(0x11);
 const key = new Uint8Array(32).fill(0x33);
 
+test("ECDSA r and Taproot R values are compared across schemes", async () => {
+  const { hodlCrossSchemeNonceMatches } = await import("../src/js/psbt-schnorr.js");
+  assert.equal(typeof hodlCrossSchemeNonceMatches, "function", "cross-scheme nonce comparison is available");
+  const match = (ecdsaR, taprootR) => hodlCrossSchemeNonceMatches(
+    [{ input: 3, r: ecdsaR }],
+    [{ input: 7, r: taprootR }],
+  );
+  const expected = [{ ecdsaInput: 3, taprootInput: 7, taprootVerified: false, ecdsaVerified: false }];
+  assert.deepEqual(match(Uint8Array.of(0, ...rA), rA), expected, "a leading DER zero is stripped");
+  const shortR = new Uint8Array(31).fill(0x22);
+  assert.deepEqual(match(shortR, Uint8Array.of(0, ...shortR)), expected, "a short ECDSA integer is left-padded");
+  const five = new Uint8Array(32);
+  five[31] = 5;
+  // secp256k1's group order plus five, whose reduction modulo n is five.
+  const orderPlusFive = Uint8Array.from(Buffer.from("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364146", "hex"));
+  assert.deepEqual(match(five, orderPlusFive), expected, "Taproot R is reduced modulo the secp256k1 order");
+  assert.deepEqual(match(rA, new Uint8Array(32).fill(0x22)), [], "different values do not match");
+  assert.deepEqual(match(rA, null), [], "a null Taproot r is skipped");
+});
+
 test("parses 64 and 65 byte Schnorr signatures", () => {
   const raw = new Uint8Array(64);
   raw.set(rA);
@@ -182,6 +202,25 @@ test("records without a parsed R or a 32-byte key count as incomplete, never ski
   assert.equal(shortKey.reused.length, 1, "the shared R is still reported");
 });
 
+test("unreadable counts only records without a readable R, and keysKnown requires two 32-byte keys", () => {
+  const known = { input: 0, source: "tap-key", r: rA, pubkey: key };
+  const keyless = { input: 1, source: "tap-key", r: rA, pubkey: new Uint8Array() };
+  const scan = hodlCompareSchnorrNonces([known, keyless, { input: 2, source: "tap-key", r: null, pubkey: key }], eq);
+  assert.equal(scan.unreadable, 1, "only the record without a readable R is unreadable");
+  assert.equal(scan.incomplete, 2, "the keyless and unreadable records keep their existing incomplete accounting");
+  assert.equal(scan.reused.length, 1, "the readable keyless record still joins the comparison");
+  assert.equal(scan.reused[0].keysKnown, false, "a missing second key leaves the signer unknown");
+  const reversed = hodlCompareSchnorrNonces([keyless, known], eq);
+  assert.equal(reversed.unreadable, 0, "a keyless record with a readable R is not unreadable");
+  assert.equal(reversed.reused[0].keysKnown, false, "a missing first key leaves the signer unknown");
+  const bothKnown = hodlCompareSchnorrNonces([
+    known,
+    { input: 3, source: "tap-key", r: rA, pubkey: new Uint8Array(32).fill(0x55) },
+  ], eq);
+  assert.equal(bothKnown.reused.length, 1);
+  assert.equal(bothKnown.reused[0].keysKnown, true, "both 32-byte keys are known, even when they differ");
+});
+
 test("the comparison budget refuses a flood of identical R values, like the ECDSA cap", () => {
   const flood = Array.from({ length: 257 }, (_, input) => ({ input, source: "tap-key", r: rA, pubkey: key }));
   assert.throws(() => hodlCompareSchnorrNonces(flood, eq), /Nonce comparison limit exceeded: too many signatures share the same r value\./);
@@ -302,4 +341,28 @@ test("script-path witnesses the reader cannot attribute return null; shapes are 
   assert.equal(hodlTapWitnessShape([sig, Uint8Array.of(0x50)]), "key", "key path with an annex");
   assert.equal(hodlTapWitnessShape([sig, pk, control]), "script");
   assert.equal(hodlTapWitnessShape([new Uint8Array(72).fill(0x30), new Uint8Array(33).fill(0x02)]), null, "a P2WPKH witness");
+});
+
+// Equal s is a duplicate only under the same key or an unknown one (Kimi K3
+// red team of the Taproot branch).
+test("hodlCompareSchnorrNonces: equal R and s under different known keys is reported", () => {
+  const eq = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+  const r = new Uint8Array(32).fill(0x31), s = new Uint8Array(32).fill(0x41);
+  const differentKeys = hodlCompareSchnorrNonces([
+    { input: 0, pubkey: new Uint8Array(32).fill(0x01), r, s },
+    { input: 1, pubkey: new Uint8Array(32).fill(0x02), r, s },
+  ], eq);
+  assert.equal(differentKeys.reused.length, 1);
+  assert.equal(differentKeys.reused[0].keysKnown, true);
+  assert.equal(differentKeys.reused[0].sameKey, false);
+  const oneUnknown = hodlCompareSchnorrNonces([
+    { input: 0, pubkey: new Uint8Array(32).fill(0x01), r, s },
+    { input: 1, pubkey: new Uint8Array(), r, s },
+  ], eq);
+  assert.equal(oneUnknown.reused.length, 0, "the same signature seen with and without its key");
+  const sameKey = hodlCompareSchnorrNonces([
+    { input: 0, pubkey: new Uint8Array(32).fill(0x01), r, s },
+    { input: 1, pubkey: new Uint8Array(32).fill(0x01), r, s },
+  ], eq);
+  assert.equal(sameKey.reused.length, 0);
 });

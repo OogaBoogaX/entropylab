@@ -509,12 +509,16 @@ test("nonce history comparison separates confirmed, possible, cross-key, and dup
 test("nonce history parser rejects malformed and expanded records", () => {
   assert.throws(() => parseNonceHistory(""), /empty/);
   assert.throws(() => parseNonceHistory("{"), /valid JSON/);
+  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 3, records: [] })), /Unsupported/);
   assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 2, records: [] })), /Unsupported/);
   assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [], payload: "psbt" })), /unsupported fields/);
   const valid = nonceHistoryRecord({ checkedAt: nonceCheckedAt, masterFingerprint: "deadbeef", pubkey: nonceKeyA, r: nonceR, sighash: nonceDigestA, valid: true });
-  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [{ ...valid, publicKey: "02" + "11".repeat(32) }] })), /unsupported fields/);
-  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [{ ...valid, checkedAt: "today" }] })), /ISO 8601/);
-  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [{ ...valid, masterFingerprint: "DEADBEEF" }] })), /master fingerprints/);
+  const { scheme, ...validV1 } = valid;
+  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [valid] })), /unsupported fields/);
+  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 2, records: [validV1] })), /Unsupported/);
+  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [{ ...validV1, publicKey: "02" + "11".repeat(32) }] })), /unsupported fields/);
+  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [{ ...validV1, checkedAt: "today" }] })), /ISO 8601/);
+  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [{ ...validV1, masterFingerprint: "DEADBEEF" }] })), /master fingerprints/);
 });
 
 test("nonce findings stay out of the activity log and session state follows the inspected payload", () => {

@@ -184,7 +184,7 @@ const expectedLessonSteps = {
   musig2: 2,
   inspect: 2,
   edit: 2,
-  nonce: 2,
+  nonce: 3,
   pjcheck: 2,
   "ln-decode": 2,
   "ln-nodekey": 2,

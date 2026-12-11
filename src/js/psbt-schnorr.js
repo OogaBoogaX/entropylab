@@ -92,10 +92,11 @@ function hodlSchnorrRHex(bytes) {
 // and a keyless record with an R still joins the comparison.
 export function hodlCompareSchnorrNonces(records, hodlEq) {
   const reused = [];
-  let incomplete = 0;
+  let incomplete = 0, unreadable = 0;
   const comparable = [];
   for (const record of records) {
     const readable = record.r && record.r.length === 32;
+    if (!readable) unreadable++;
     if (!readable || !record.pubkey || record.pubkey.length !== 32) incomplete++;
     if (readable) comparable.push(record);
   }
@@ -119,13 +120,52 @@ export function hodlCompareSchnorrNonces(records, hodlEq) {
     for (let first = 0; first < group.length; first++)
       for (let second = first + 1; second < group.length; second++) {
         const a = group[first], b = group[second];
-        if (a.s && b.s && hodlEq(a.s, b.s)) continue; // the same signature twice
+        // The same signature twice: equal s under the same key, or where one
+        // key is unknown. Equal s under two known, different keys is not a
+        // duplicate: with tweak-related keys it still exposes the key (Kimi K3
+        // red team of the Taproot branch).
+        const bothKeys = a.pubkey?.length === 32 && b.pubkey?.length === 32;
+        if (a.s && b.s && hodlEq(a.s, b.s) && (!bothKeys || hodlEq(a.pubkey, b.pubkey))) continue;
         const pair = [a, b];
         pair.sameKey = Boolean(a.pubkey?.length === 32 && b.pubkey?.length === 32 && hodlEq(a.pubkey, b.pubkey));
+        pair.keysKnown = Boolean(a.pubkey?.length === 32 && b.pubkey?.length === 32);
         reused.push(pair);
       }
   }
-  return { reused, incomplete };
+  return { reused, incomplete, unreadable };
+}
+
+// ECDSA r is x(kG) modulo the group order, while BIP340 serializes x(kG)
+// as R. The signing equations differ, so every cross-scheme match counts.
+export function hodlCrossSchemeNonceMatches(ecdsaValues, schnorrRecords) {
+  const order = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141n;
+  const byR = new Map();
+  for (const record of schnorrRecords) {
+    if (!record.r || record.r.length !== 32) continue;
+    const tag = (BigInt("0x" + hodlSchnorrRHex(record.r)) % order).toString(16).padStart(64, "0");
+    let group = byR.get(tag);
+    if (!group) byR.set(tag, (group = []));
+    group.push(record);
+  }
+  const comparable = [];
+  for (const value of ecdsaValues) {
+    let at = 0;
+    while (at < value.r.length && value.r[at] === 0) at++;
+    if (value.r.length - at > 32) continue;
+    comparable.push({ input: value.input, tag: hodlSchnorrRHex(value.r.slice(at)).padStart(64, "0"), valid: value.valid });
+  }
+  let candidates = 0;
+  for (const value of comparable) {
+    candidates += (byR.get(value.tag) || []).length;
+    if (candidates > 32768) throw new Error("Nonce comparison limit exceeded: too many signatures share the same r value.");
+  }
+  const matches = [];
+  for (const value of comparable) {
+    for (const record of byR.get(value.tag) || []) {
+      matches.push({ ecdsaInput: value.input, taprootInput: record.input, taprootVerified: record.verified === true, ecdsaVerified: value.valid === true });
+    }
+  }
+  return matches;
 }
 
 // BIP341 witness shapes. With at least two elements, a last element starting

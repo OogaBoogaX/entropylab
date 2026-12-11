@@ -164,6 +164,7 @@ function renderScope(overrides = {}) {
     hodlFind: () => [],
     hodlCompareNonces: () => ({ reused: [], possible: [], crossKey: [] }),
     hodlCompareSchnorrNonces: () => ({ reused: [], incomplete: false }),
+    hodlCrossSchemeNonceMatches: () => [],
     hodlPsbtNonceCheck: () => ({ label: "Nonce analysis", state: "complete", detail: "nonce detail" }),
     hodlPsbtReferenceVerdict: () => ({ state: "complete", problems: [], unlisted: 0 }),
     inspectPsbtInscriptions: () => ({ inputs: [], envelopes: [] }),
