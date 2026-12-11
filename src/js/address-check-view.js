@@ -13,7 +13,7 @@
 import { bech32m } from "@scure/base";
 import { Address, NETWORK, TEST_NETWORK } from "@scure/btc-signer";
 import { t } from "./i18n.js";
-import { textHasPrivateMaterial } from "./text-qr-payload.js";
+import { isStandardSeedQr, textHasPrivateMaterial } from "./text-qr-payload.js";
 
 const REGTEST_NETWORK = { ...TEST_NETWORK, bech32: "bcrt" };
 const DECODERS = [
@@ -364,14 +364,17 @@ export function mountAddressCheck(host, { translate = t, qrButtonHtml = () => ""
     // or <version> <push n-2> <program>) is a public script even when its size
     // matches seed entropy or a key. Words made only of letters are always
     // screened as typed too, because a seed phrase of a-f words compacts to hex.
+    // Hex that is no template is screened both ways, so a whole key token
+    // beside other hex is still seen. A standard SeedQR is digits, not random
+    // bytes, so its 0016/0022/0028 start never makes it a template.
     const compactHex = raw.replace(/\s+/g, "").replace(/^0x/i, "");
     const isHex = /^[0-9a-fA-F]+$/.test(compactHex);
     const words = raw.trim().split(/[\s　]+/u);
     const letterWords = words.length > 1 && words.every((word) => /^\p{L}+$/u.test(word));
-    const template = isHex && ADDRESS_TEMPLATE_KINDS.has(inspectScriptPubKey(compactHex).kind);
+    const template = isHex && !isStandardSeedQr(compactHex) && ADDRESS_TEMPLATE_KINDS.has(inspectScriptPubKey(compactHex).kind);
     const screens = [];
-    if (letterWords) screens.push(raw);
-    if (!template) screens.push(isHex ? compactHex : raw);
+    if (letterWords || !template) screens.push(raw);
+    if (isHex && !template) screens.push(compactHex);
     if (scriptPrivateRefusal || screens.some((text) => textHasPrivateMaterial(text))) {
       scriptPrivateRefusal = true;
       scriptInput.value = "";

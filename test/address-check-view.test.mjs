@@ -710,6 +710,28 @@ test("witness scripts of 16 to 32 bytes are inspected, while keys and seed entro
   }
 });
 
+test("hex that holds a whole key token, or a standard SeedQR shaped like a script template, is refused", () => {
+  const ui = setupWithNetwork("mainnet");
+  // The Bitcoin wiki WIF example key and the BIP340 vector 1 secret key: two
+  // keys on two lines, and one key followed by one more byte, are not one script.
+  const key = "0c28fca386c7a227600b2fe50b7cae11ec86d3bf1fbe471be89827e19d72aa1d";
+  const bip340 = "B7E151628AED2A6ABF7158809CF4F3C762E7160F38B4DA56A784D9045190CFEF";
+  // A checksum-valid English BIP39 phrase (checked with @scure/bip39) whose
+  // first word has index 16. Standard SeedQR writes each word index as four
+  // digits, so it starts 0016: OP_0 and a 22-byte push, the shape of a 24-byte
+  // witness version 0 script.
+  const phrase = "acoustic abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon accident";
+  assert.equal(validateMnemonic(phrase, english), true);
+  const seedQr = phrase.split(" ").map((word) => String(english.indexOf(word)).padStart(4, "0")).join("");
+  assert.equal(seedQr.length, 48);
+  for (const secret of [`${key}\n${bip340}`, `${key} 00`, seedQr]) {
+    ui.script(secret);
+    assert.equal(ui.state("address-check-script-result"), "private-key", secret);
+    assert.equal(ui.doc.getElementById("address-check-script-input").value, "", secret);
+    assert.equal(ui.text("address-check-script-summary"), "", secret);
+  }
+});
+
 test("the script comparison ships only in preview builds", () => {
   const shell = readFileSync(new URL("../src/shell.html", import.meta.url), "utf8");
   assert.ok(applyPreviewBlocks(shell, true).includes('id="address-check-host"'));
