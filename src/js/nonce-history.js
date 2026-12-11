@@ -246,6 +246,30 @@ export function compareSchnorrNonceHistory(current, historical) {
 
 // History records already carry 32-byte hex r values. Only Taproot R needs
 // the group-order reduction, in either comparison direction.
+export function compareNonceItems(items) {
+  if (!Array.isArray(items)) throw new Error("Nonce items must be an array.");
+  if (items.length > 20) throw new Error("Nonce item comparison is limited to 20 items.");
+  const ecdsa = [], taproot = [], crossScheme = [];
+  for (let i = 0; i < items.length; i++) {
+    for (let j = 0; j < i; j++) {
+      const current = items[i].records, historical = items[j].records;
+      const a = items[j].n, b = items[i].n;
+      const ecdsaMatches = compareNonceHistory(current, historical);
+      const kind = ecdsaMatches.reused.length ? "reused" : ecdsaMatches.possible.length ? "possible" : ecdsaMatches.crossKey.length ? "crossKey" : null;
+      if (kind) ecdsa.push({ a, b, kind });
+      if (compareSchnorrNonceHistory(current, historical).matches.length) taproot.push({ a, b });
+      const crossMatches = compareCrossSchemeNonceHistory(current, historical).matches;
+      if (crossMatches.length) {
+        // A pair contributes one entry. The first match identifies which side
+        // holds the BIP340 record; either direction is cross-scheme reuse.
+        const presentIsTaproot = crossMatches[0].present.scheme === "bip340";
+        crossScheme.push({ taproot: presentIsTaproot ? b : a, ecdsa: presentIsTaproot ? a : b });
+      }
+    }
+  }
+  return { ecdsa, taproot, crossScheme };
+}
+
 export function compareCrossSchemeNonceHistory(current, historical) {
   const order = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141n;
   const reducedR = (r) => (BigInt("0x" + r) % order).toString(16).padStart(64, "0");

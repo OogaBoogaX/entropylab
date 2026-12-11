@@ -365,3 +365,71 @@ test("Taproot history v2", async (t) => {
     );
   });
 });
+
+test("compareNonceItems compares each pair once and skips identical signatures", async (t) => {
+  const { compareNonceItems, schnorrNonceHistoryRecord } = await import("../src/js/nonce-history.js");
+  assert.equal(typeof compareNonceItems, "function", "items can be compared without recording history");
+  const checkedAt = "2026-09-10T20:15:30.000Z";
+  const context = new Uint8Array(32).fill(0x66);
+  const pubkey = bytes(`02${"11".repeat(32)}`);
+  const fill = (value) => new Uint8Array(32).fill(value);
+  const ecdsa = (r, message) => nonceHistoryRecord({ checkedAt, pubkey, r: fill(r), sighash: fill(message), valid: true });
+  const taproot = (r, s) => schnorrNonceHistoryRecord({ checkedAt, pubkey: fill(0x11), r: fill(r), s: fill(s), context, valid: true });
+
+  await t.test("(a) the same ECDSA key and r with different verified messages is reused", () => {
+    const result = compareNonceItems([
+      { n: 1, records: [ecdsa(0x33, 0x44)] },
+      { n: 2, records: [ecdsa(0x33, 0x55)] },
+    ]);
+    assert.deepEqual(result.ecdsa, [{ a: 1, b: 2, kind: "reused" }]);
+    assert.deepEqual(result.taproot, []);
+    assert.deepEqual(result.crossScheme, []);
+  });
+
+  await t.test("(b) the same ECDSA signature in both items is not reuse", () => {
+    const result = compareNonceItems([
+      { n: 1, records: [ecdsa(0x33, 0x44)] },
+      { n: 2, records: [ecdsa(0x33, 0x44)] },
+    ]);
+    assert.deepEqual(result.ecdsa, []);
+  });
+
+  await t.test("(c) shared Taproot R with a different s is a match, but an identical signature is not", () => {
+    const differentS = compareNonceItems([
+      { n: 1, records: [taproot(0x33, 0x44)] },
+      { n: 2, records: [taproot(0x33, 0x55)] },
+    ]);
+    assert.deepEqual(differentS.taproot, [{ a: 1, b: 2 }]);
+    const identical = compareNonceItems([
+      { n: 1, records: [taproot(0x33, 0x44)] },
+      { n: 2, records: [taproot(0x33, 0x44)] },
+    ]);
+    assert.deepEqual(identical.taproot, []);
+  });
+
+  await t.test("(d) a cross-scheme match names the item holding the Taproot record", () => {
+    const result = compareNonceItems([
+      { n: 1, records: [ecdsa(0x33, 0x44)] },
+      { n: 2, records: [ecdsa(0x70, 0x71)] },
+      { n: 3, records: [taproot(0x33, 0x55)] },
+    ]);
+    assert.deepEqual(result.crossScheme, [{ taproot: 3, ecdsa: 1 }]);
+  });
+
+  await t.test("(e) only the pairs that actually share a nonce are returned", () => {
+    const result = compareNonceItems([
+      { n: 1, records: [ecdsa(0x33, 0x11)] },
+      { n: 2, records: [ecdsa(0x33, 0x22), ecdsa(0x55, 0x33)] },
+      { n: 3, records: [ecdsa(0x55, 0x44)] },
+    ]);
+    assert.deepEqual(result.ecdsa, [
+      { a: 1, b: 2, kind: "reused" },
+      { a: 2, b: 3, kind: "reused" },
+    ]);
+  });
+
+  await t.test("(f) more than 20 items is refused", () => {
+    const items = Array.from({ length: 21 }, (_, index) => ({ n: index + 1, records: [] }));
+    assert.throws(() => compareNonceItems(items), /20/);
+  });
+});

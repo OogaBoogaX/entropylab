@@ -106,7 +106,7 @@ import { initJournalClearConfirm } from "./journal-clear-confirm.js";
 import { initJournalPageDeleteConfirm } from "./journal-page-delete-confirm.js";
 import { initJournalKeyImportConfirm } from "./journal-key-import-confirm.js";
 import { initJournalReportViewer } from "./journal-report-viewer.js";
-import { NONCE_HISTORY_ENCRYPTED_MAX_TEXT, compareCrossSchemeNonceHistory, compareNonceHistory, compareSchnorrNonceHistory, decryptNonceHistory, encryptNonceHistory, isEncryptedNonceHistory, mergeNonceHistory, nonceHistoryRecord, parseNonceHistory, schnorrNonceHistoryRecord } from "./nonce-history.js";
+import { NONCE_HISTORY_ENCRYPTED_MAX_TEXT, compareCrossSchemeNonceHistory, compareNonceHistory, compareNonceItems, compareSchnorrNonceHistory, decryptNonceHistory, encryptNonceHistory, isEncryptedNonceHistory, mergeNonceHistory, nonceHistoryRecord, parseNonceHistory, schnorrNonceHistoryRecord } from "./nonce-history.js";
 import { initNonceHistoryConfirm } from "./nonce-history-confirm.js";
 import { renderSVG as hodlUqrRenderSvg } from "uqr";
 import { BIP39_LANGUAGE_ENGLISH, BIP85_APPS, bip85Path, bip85SecretLength, deriveApplication, parseChildIndex, wipeBip85Result, wipeBytes as hodlWipeBytes } from "./bip85.js";
@@ -14282,6 +14282,21 @@ function hodlPsbtRenderNonceHistoryComparison() {
   if (!ecdsaFinding && !schnorrComparison.matches.length && !crossSchemeComparison.matches.length) hodlPsbtNonceHistoryVerdict = (currentTaproot && !taprootPrior) || (currentEcdsa && !ecdsaPrior) || hodlPsbtCurrentTaprootSkipped ? "incomplete" : "clean";
   result.innerHTML = html.join("");
 }
+function hodlPsbtNonceRecordsFor(rValues, schnorrValues, sourceTag, checkedAt) {
+  let schnorrReadable = schnorrValues.filter((value) => value?.r instanceof Uint8Array && value.r.length === 32 && value?.s instanceof Uint8Array && value.s.length === 32);
+  return mergeNonceHistory(rValues.map((value) => nonceHistoryRecord({
+    ...value,
+    checkedAt,
+    context: hodlPsbtNonceContext(value.sourceTag ?? sourceTag, value.input),
+  })), schnorrReadable.map((value) => schnorrNonceHistoryRecord({
+    checkedAt,
+    pubkey: value.pubkey && value.pubkey.length === 32 ? value.pubkey : null,
+    r: value.r,
+    s: value.s,
+    context: hodlPsbtNonceContext(value.sourceTag ?? sourceTag, value.input),
+    valid: value.valid === true,
+  })));
+}
 function hodlPsbtRecordNonceInspection(kind, rValues, sourceTag, verdict, checkedAt, schnorrValues = []) {
   hodlPsbtNonceInspected = true;
   hodlPsbtNonceVerdictKind = kind;
@@ -14291,18 +14306,7 @@ function hodlPsbtRecordNonceInspection(kind, rValues, sourceTag, verdict, checke
   let schnorrReadable = schnorrValues.filter((value) => value?.r instanceof Uint8Array && value.r.length === 32 && value?.s instanceof Uint8Array && value.s.length === 32);
   hodlPsbtCurrentTaprootSkipped = schnorrValues.length - schnorrReadable.length;
   try {
-    hodlPsbtCurrentNonceRecords = mergeNonceHistory(rValues.map((value) => nonceHistoryRecord({
-      ...value,
-      checkedAt,
-      context: hodlPsbtNonceContext(sourceTag, value.input),
-    })), schnorrReadable.map((value) => schnorrNonceHistoryRecord({
-      checkedAt,
-      pubkey: value.pubkey && value.pubkey.length === 32 ? value.pubkey : null,
-      r: value.r,
-      s: value.s,
-      context: hodlPsbtNonceContext(sourceTag, value.input),
-      valid: value.valid === true,
-    })));
+    hodlPsbtCurrentNonceRecords = hodlPsbtNonceRecordsFor(rValues, schnorrValues, sourceTag, checkedAt);
     hodlPsbtNonceHistory = mergeNonceHistory(hodlPsbtNonceHistory, hodlPsbtCurrentNonceRecords);
     hodlPsbtSyncNonceHistoryControls();
     hodlPsbtRenderNonceHistoryComparison();
@@ -14651,10 +14655,28 @@ function hodlRunNonce() {
     // said: an "ended" confirmation belongs to the session that ended.
     if (!hodlPsbtPriv && !hodlPsbtHd) hodlPsbtSessionSpec = { key: "No session key. Inspect-only mode." };
     hodlPaintPsbtSession();
-    let bytes = hodlPsbtBytes(document.getElementById("nonce-text").value);
-    let kind = isPsbtMagic(bytes) ? "psbt" : "transaction";
+    let text = document.getElementById("nonce-text").value;
+    let bytes, kind, parsed, singleError, singleFailed = false;
+    try {
+      bytes = hodlPsbtBytes(text);
+      kind = isPsbtMagic(bytes) ? "psbt" : "transaction";
+      parsed = kind === "psbt" ? hodlParsePsbt(bytes) : parseRawTx(bytes);
+    } catch (exception) {
+      singleFailed = true;
+      singleError = exception;
+    }
+    if (singleFailed) {
+      let lines = text.split(/\r\n?|\n/).map((line) => line.trim()).filter(Boolean);
+      if (lines.length >= 2 && !/^(?:ur:|B\$)/i.test(text.trim())) {
+        hodlPsbtErrorSpec = prior;
+        hodlRunNonceItems(lines, output, new Date().toISOString());
+        hodlPsbtErrorSpec = prior;
+        return;
+      }
+      throw singleError;
+    }
     let sourceTag = hodlSha256(bytes), checkedAt = new Date().toISOString();
-    let parsed = kind === "psbt" ? hodlParsePsbt(bytes) : parseRawTx(bytes), network = hodlInspectorNetwork(), transcript = document.getElementById("psbt-ax-transcript")?.value || "";
+    let network = hodlInspectorNetwork(), transcript = document.getElementById("psbt-ax-transcript")?.value || "";
     output.innerHTML = kind === "psbt" ? hodlRenderPsbt(parsed, sourceTag, checkedAt, "nonce", { network, transcript }) : hodlRenderRawTx(parsed, sourceTag, checkedAt, "nonce", { network });
     hodlNonceLast = { kind, parsed, sourceTag, checkedAt, network, transcript };
     hodlJournalLog("inspect-nonces", kind, "psbt");
@@ -14665,6 +14687,183 @@ function hodlRunNonce() {
     hodlSetNonceError(spec || { raw: exception instanceof Error ? exception.message : String(exception) });
     hodlJournalLog("inspect-error", "", "psbt");
   }
+}
+// One ECDSA signature's identity across pasted items: key, r and s.
+function hodlEcdsaSignatureKey(value) {
+  if (!(value?.pubkey instanceof Uint8Array && value.r instanceof Uint8Array && value.s instanceof Uint8Array)) return "";
+  return hodlHex.encode(value.pubkey) + ":" + hodlHex.encode(value.r) + ":" + hodlHex.encode(value.s);
+}
+function hodlRunNonceItems(lines, output, checkedAt) {
+  // The whole paste keeps the single-item size limit, so twenty lines cannot
+  // add up to twenty times the work (GLM review of part 3).
+  if (lines.reduce((sum, line) => sum + line.length, 0) > 7e6) {
+    output.innerHTML = "";
+    hodlSetNonceError(hodlNote("This file is too large to inspect safely."));
+    return;
+  }
+  if (lines.length > 20) {
+    output.innerHTML = "";
+    hodlSetNonceError(hodlNote("Paste at most 20 items at once."));
+    return;
+  }
+  if (document.getElementById("psbt-ax-transcript")?.value.trim()) {
+    output.innerHTML = "";
+    hodlSetNonceError(hodlNote("A Jade transcript belongs to one signing. Paste one item when you add a transcript."));
+    return;
+  }
+  // The language-change re-render covers single items only, so batches stay null.
+  hodlNonceLast = null;
+  let network = hodlInspectorNetwork(), items = [], unreadable = 0, acrossIncomplete = false, tooMany = false, seenEcdsa = new Map();
+  for (let index = 0; index < lines.length; index++) {
+    let n = index + 1, bytes, kind, parsed, parseError, parseFailed = false;
+    try {
+      bytes = hodlPsbtBytes(lines[index]);
+      kind = isPsbtMagic(bytes) ? "psbt" : "transaction";
+      parsed = kind === "psbt" ? hodlParsePsbt(bytes) : parseRawTx(bytes);
+    } catch (exception) {
+      parseFailed = true;
+      parseError = exception;
+    }
+    if (parseFailed) {
+      items.push({ n, failed: true, reason: parseError instanceof Error ? parseError.message : String(parseError) });
+      unreadable++;
+      continue;
+    }
+    let item = { n, kind, sourceTag: hodlSha256(bytes), rValues: [], schnorrRecords: [], verdict: "incomplete", records: [], html: "" };
+    let collect = (collected) => {
+      item.rValues = collected.rValues;
+      item.schnorrRecords = collected.schnorrRecords;
+      item.verdict = collected.verdict || "incomplete";
+      item.sourceTag = collected.sourceTag ?? item.sourceTag;
+    };
+    item.html = kind === "psbt"
+      ? hodlRenderPsbt(parsed, item.sourceTag, checkedAt, "nonce", { network, collect })
+      : hodlRenderRawTx(parsed, item.sourceTag, checkedAt, "nonce", { network, collect });
+    // An ECDSA signature already seen in an earlier item (a PSBT and its
+    // finalized transaction) is one signature, not reuse: it is left out of
+    // the comparison between items. History records carry no s, so this is
+    // the only place it can be told apart (GLM review of part 3).
+    // Two copies are one signature only when no two verified digests differ
+    // (Kimi K3 red team of part 3).
+    let acrossValues = item.rValues.filter((value) => {
+      let earlier = hodlEcdsaSignatureKey(value) && seenEcdsa.get(hodlEcdsaSignatureKey(value));
+      if (!earlier) return true;
+      return earlier.valid === true && value.valid === true && !hodlEq(earlier.sighash, value.sighash);
+    });
+    item.acrossValues = acrossValues;
+    try {
+      item.records = hodlPsbtNonceRecordsFor(item.rValues, item.schnorrRecords, item.sourceTag, checkedAt);
+      item.acrossRecords = hodlPsbtNonceRecordsFor(acrossValues, item.schnorrRecords, item.sourceTag, checkedAt);
+    } catch {
+      // One item's records failing leaves the run incomplete, not refused.
+      item.records = [];
+      item.acrossRecords = [];
+      acrossIncomplete = true;
+      if (item.verdict === "clean") item.verdict = "incomplete";
+    }
+    for (let value of item.rValues) {
+      let key = hodlEcdsaSignatureKey(value);
+      if (key && !seenEcdsa.has(key)) seenEcdsa.set(key, value);
+    }
+    items.push(item);
+  }
+  let readable = items.filter((item) => !item.failed);
+  // Every pair of items is compared, so the total is capped like history.
+  if (readable.reduce((sum, item) => sum + item.acrossRecords.length, 0) > 10000) {
+    acrossIncomplete = true;
+    tooMany = true;
+  }
+  let across = { ecdsa: [], taproot: [], crossScheme: [] };
+  if (!tooMany) {
+    try {
+      across = compareNonceItems(readable.map((item) => ({ n: item.n, records: item.acrossRecords })));
+    } catch {
+      // The comparators' candidate limit: too many signatures share one value
+      // (Kimi K3 and DeepSeek red teams of part 3).
+      acrossIncomplete = true;
+      tooMany = true;
+    }
+  }
+  let ecdsaReused = across.ecdsa.some((finding) => finding.kind === "reused");
+  let ecdsaPossible = across.ecdsa.some((finding) => finding.kind === "possible");
+  let ecdsaCrossKey = across.ecdsa.some((finding) => finding.kind === "crossKey");
+  let runVerdict = readable.some((item) => item.verdict === "reuse") || across.taproot.length || across.crossScheme.length || ecdsaReused
+    ? "reuse"
+    : readable.some((item) => item.verdict === "cross-key") || ecdsaCrossKey
+      ? "cross-key"
+      : readable.some((item) => item.verdict === "possible") || ecdsaPossible
+        ? "possible"
+        : readable.some((item) => item.verdict === "incomplete") || unreadable || acrossIncomplete
+          ? "incomplete"
+          : "clean";
+  let findings = [];
+  for (let finding of across.ecdsa) {
+    let sentence = finding.kind === "reused"
+      ? hodlT("The same ECDSA key and r value appeared with a different verified message digest. The private key may be recoverable. Do not sign or broadcast.")
+      : finding.kind === "possible"
+        ? hodlT("The same ECDSA key and r value appeared in another record, but one or both message digests could not be verified. Check the signatures independently.")
+        : hodlT("This is not proof of nonce reuse, but a mislabeled key can hide a real match. Verify the signatures independently.");
+    findings.push(`<p class="${finding.kind === "reused" ? "psbt-bad" : "psbt-warn"}" data-nonce-across-finding="ecdsa"><strong>` + hodlT("Items {a} and {b} contain ECDSA signatures that share a nonce (r).", { a: finding.a, b: finding.b }) + `</strong> ` + sentence + `</p>`);
+  }
+  for (let finding of across.taproot) {
+    findings.push(`<p class="psbt-bad" data-nonce-across-finding="taproot"><strong>` + hodlT("Items {a} and {b} contain Taproot signatures that share a nonce (R).", { a: finding.a, b: finding.b }) + `</strong> ` + hodlT("Not verified by this tool: if your wallet made both signatures, treat the key as exposed and move the funds.") + `</p>`);
+  }
+  for (let finding of across.crossScheme) {
+    findings.push(`<p class="psbt-bad" data-nonce-across-finding="cross-scheme"><strong>` + hodlT("Item {a} has a Taproot signature and item {b} has an ECDSA signature that share a nonce.", { a: finding.taproot, b: finding.ecdsa }) + `</strong> ` + hodlT("Not verified by this tool: if your wallet made both signatures, treat both keys as exposed and move the funds.") + `</p>`);
+  }
+  let acrossHtml = [`<section class="nonce-across" data-nonce-across><h3>` + hodlT("Across the pasted items") + `</h3>`];
+  let findingCount = readable.filter((item) => item.verdict !== "clean").length + unreadable;
+  if (findingCount) acrossHtml.push(`<p class="field-note" data-nonce-across-count="${findingCount}">` + hodlT("Items below with a finding: {count}. Read each one.", { count: findingCount }) + `</p>`);
+  if (findings.length) {
+    // Problems before warnings, so the cap never hides a reuse (DeepSeek).
+    let ordered = findings.filter((html) => html.startsWith('<p class="psbt-bad"')).concat(findings.filter((html) => !html.startsWith('<p class="psbt-bad"')));
+    for (let finding of ordered.slice(0, 20)) acrossHtml.push(finding);
+    if (findings.length > 20) acrossHtml.push(`<p class="field-note">` + hodlT("{count} more matches between items are not shown.", { count: findings.length - 20 }) + `</p>`);
+  } else if (tooMany) {
+    acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="incomplete">` + hodlT("Too many signatures to compare between items, so this is not a clean result.") + `</p>`);
+  } else if (unreadable || acrossIncomplete) {
+    acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="incomplete">` + hodlT("At least one item could not be read, so this is not a clean result.") + `</p>`);
+  } else if (readable.filter((item) => item.records.length > 0).length < 2) {
+    acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="too-few">` + hodlT("A check between items needs at least two items with signatures.") + `</p>`);
+  } else if (readable.some((item) => item.verdict === "incomplete")) {
+    // An item that left signatures unchecked was not fully compared either
+    // (Kimi K3 red team of part 3).
+    acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="incomplete">` + hodlT("Some signatures could not be compared between items, so this is not a clean result.") + `</p>`);
+  } else {
+    acrossHtml.push(`<p class="psbt-ok" data-nonce-across-clean="clean">` + hodlT("No nonce is shared between the {total} pasted items. This covers reuse between items only.", { total: lines.length }) + `</p>`);
+    if (readable.some((item) => item.records.some((record) => record.scheme === "bip340"))) {
+      acrossHtml.push(`<p class="field-note">` + hodlT("A weak random generator can still leak a key through biased nonces that never repeat, and this check cannot see that.") + `</p>`);
+    }
+  }
+  acrossHtml.push(`</section>`);
+  let sections = [], firstBad = true;
+  for (let item of items) {
+    if (item.failed) {
+      sections.push(`<section class="nonce-item"><p class="psbt-warn" data-nonce-item-error="${item.n}">` + hodlT("Item {n} could not be read: {reason}", { n: item.n, reason: item.reason }) + `</p>` + (firstBad ? `<p class="field-note" data-nonce-item-hint>` + hodlT("Each PSBT or transaction must be on a single line.") + `</p>` : "") + `</section>`);
+      firstBad = false;
+    } else {
+      sections.push(`<section class="nonce-item" data-nonce-item="${item.n}"><h3 class="nonce-item-title">` + hodlT(item.kind === "psbt" ? "Item {n} of {total} · PSBT" : "Item {n} of {total} · transaction", { n: item.n, total: lines.length }) + `</h3>` + item.html + `</section>`);
+    }
+  }
+  output.innerHTML = acrossHtml.join("") + sections.join("");
+  if (readable.length) {
+    let rValues = [], schnorrValues = [];
+    for (let item of readable) {
+      // A finalized copy of an earlier item's signature is not recorded again,
+      // or a later run would read it as possible reuse (red teams of part 3).
+      for (let value of item.acrossValues ?? item.rValues) rValues.push({ ...value, sourceTag: item.sourceTag });
+      for (let value of item.schnorrRecords) schnorrValues.push({ ...value, sourceTag: item.sourceTag });
+    }
+    let kind = readable.some((item) => item.kind === "psbt") ? "psbt" : "transaction";
+    hodlPsbtRecordNonceInspection(kind, rValues, readable[0].sourceTag, runVerdict, checkedAt, schnorrValues);
+  } else {
+    hodlPsbtNonceInspected = true;
+    hodlPsbtNonceVerdictKind = "psbt";
+    hodlPsbtNonceVerdict = runVerdict;
+    if (unreadable) hodlPsbtNonceHistoryVerdict = "incomplete";
+  }
+  if (unreadable && hodlPsbtNonceHistoryVerdict === "clean") hodlPsbtNonceHistoryVerdict = "incomplete";
+  hodlJournalLog("inspect-nonces", "batch", "psbt");
 }
 // A count in the page language ("2,000", "2.000"), for the Inspector's
 // "Show more" buttons.
@@ -19193,7 +19392,8 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
             pubkey: hodlCompressedPubkey(signature.pubkey),
             masterFingerprint: hodlPsbtMasterFingerprint(entries, signature.pubkey, Boolean(privateKey && hodlPsbtHd), derivationFingerprints),
             sighash,
-            valid: parts ? signatureValid : null
+            valid: parts ? signatureValid : null,
+            s: parts ? parts.s : null
           });
           if (sighashProblems.length) {
             // An unsafe or conflicting sighash policy blocks every other check.
@@ -19467,6 +19667,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
       : tapSignatureCount === 1
         ? hodlT("This PSBT also contains 1 Taproot / Schnorr signature. Its sighash policy is checked above. Only one Taproot signature is present, so nonce reuse cannot be judged from this file alone.")
         : hodlT("This PSBT also contains {count} Taproot / Schnorr signature(s). Their sighash policies are checked above. No repeated BIP340 nonces were found among them.", { count: tapSignatureCount })) + "</p>");
+  if (!schnorrReused.length && !crossScheme.length && schnorrRecords.length && !tapUninspected && !schnorrIncomplete && tapSignatureCount >= 2) nonceHtml.push(`<p class="field-note" data-nonce-limit="biased">` + hodlT("A weak random generator can still leak a key through biased nonces that never repeat, and this check cannot see that.") + `</p>`);
   let rfc6979Note = "";
   if (rfcTotal > 0) {
     rfc6979Note = rfcChecked === 0 && !rfcKeyFound
@@ -19495,7 +19696,10 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   // Incomplete, so a PSBT with two or more signatures and no key stays amber.
   let nonceNothingToCompare = !possible.length && !uninspected && !schnorrIncomplete && !tapUninspected && !unsupportedNonceChecks && !crossKey.length && (rValues.length === 1 || schnorrCompared === 1 || rValues.length + schnorrCompared === 0);
   let nonceVerdict = reused.length || schnorrReused.length || crossScheme.length ? "reuse" : crossKey.length ? "cross-key" : possible.length ? "possible" : nonceIncomplete ? "incomplete" : "clean";
-  if (view !== "inspect" && options?.record !== false) hodlPsbtRecordNonceInspection("psbt", rValues, nonceSourceTag, nonceVerdict, nonceCheckedAt, schnorrRecords);
+  if (view !== "inspect" && options?.record !== false) {
+    if (typeof options?.collect === "function") options.collect({ kind: "psbt", rValues, schnorrRecords, verdict: nonceVerdict, sourceTag: nonceSourceTag });
+    else hodlPsbtRecordNonceInspection("psbt", rValues, nonceSourceTag, nonceVerdict, nonceCheckedAt, schnorrRecords);
+  }
   let checks = [
     {
       label: hodlTText("Previous outputs and fee"),
@@ -19641,7 +19845,8 @@ function hodlRenderRawTx(tx, nonceSourceTag = new Uint8Array(), nonceCheckedAt =
       pubkey: hodlCompressedPubkey(signature.pubkey),
       masterFingerprint: null,
       sighash: null,
-      valid: null
+      valid: null,
+      s: parts ? parts.s : null
     });
   });
   let { reused, possible, crossKey } = hodlCompareNonces(rValues);
@@ -19679,7 +19884,10 @@ function hodlRenderRawTx(tx, nonceSourceTag = new Uint8Array(), nonceCheckedAt =
   }
   else if (tapUnchecked || unreadable) verdictHtml.push("<p class='edge-note is-muted'>" + hodlT("Some Taproot signatures in this transaction could not be checked for a repeated nonce. Only key-path spends and single-key or multi_a script-path spends are read. This is not a clean result.") + "</p>");
   else if (tapCount === 1) verdictHtml.push("<p class='edge-note is-muted'>" + hodlT("This transaction also contains 1 Taproot / Schnorr signature. Only one Taproot signature is present, so nonce reuse cannot be judged from this file alone.") + "</p>");
-  else if (tapCount >= 2 && !crossScheme.length) verdictHtml.push("<p class='edge-note is-muted'>" + hodlT("This transaction also contains {count} Taproot / Schnorr signature(s). No repeated BIP340 nonces were found among them.", { count: tapCount }) + "</p>");
+  else if (tapCount >= 2 && !crossScheme.length) {
+    verdictHtml.push("<p class='edge-note is-muted'>" + hodlT("This transaction also contains {count} Taproot / Schnorr signature(s). No repeated BIP340 nonces were found among them.", { count: tapCount }) + "</p>");
+    verdictHtml.push(`<p class="field-note" data-nonce-limit="biased">` + hodlT("A weak random generator can still leak a key through biased nonces that never repeat, and this check cannot see that.") + `</p>`);
+  }
   if (crossScheme.length) {
     let match = crossScheme[0];
     verdictHtml.push(`<p class="psbt-bad" data-nonce-finding="cross-scheme"><strong>` + hodlT("This Taproot signature uses the same nonce as an ECDSA signature in this transaction.") + `</strong> ` + hodlT("Not verified by this tool: if your wallet made both signatures, treat both keys as exposed and move the funds.") + ` ` + hodlT("Inputs {a} and {b}.", { a: match.taprootInput, b: match.ecdsaInput }) + `</p>`);
@@ -19690,7 +19898,10 @@ function hodlRenderRawTx(tx, nonceSourceTag = new Uint8Array(), nonceCheckedAt =
   // Each family needs two comparable signatures of its own, as in a PSBT.
   let nonceIncomplete = uninspected || crossKey.length || tapUnchecked || unreadable || rValues.length === 1 || schnorrCompared === 1 || rValues.length + schnorrCompared === 0;
   let nonceVerdict = schnorrReused.length || crossScheme.length ? "reuse" : crossKey.length ? "cross-key" : possible.length ? "possible" : nonceIncomplete ? "incomplete" : "clean";
-  if (view !== "inspect" && options?.record !== false) hodlPsbtRecordNonceInspection("transaction", rValues, nonceSourceTag, nonceVerdict, nonceCheckedAt, schnorrRecords);
+  if (view !== "inspect" && options?.record !== false) {
+    if (typeof options?.collect === "function") options.collect({ kind: "transaction", rValues, schnorrRecords, verdict: nonceVerdict, sourceTag: nonceSourceTag });
+    else hodlPsbtRecordNonceInspection("transaction", rValues, nonceSourceTag, nonceVerdict, nonceCheckedAt, schnorrRecords);
+  }
   if (view === "nonce") return nonceHtml.join("");
   // Commentary, last in the result and never read by a check; a throw adds
   // nothing.
