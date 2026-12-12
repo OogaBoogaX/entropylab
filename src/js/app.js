@@ -7421,7 +7421,7 @@ var hodlKeyScan = null, hodlKeyScanModule = null, hodlKeyScanImport = null, hodl
 var hodlSeedScan = null, hodlSeedScanOpenAfterMount = false;
 // The seed form's extended-key scan (#1672) is preview-only: a release build
 // folds the flag, so its host is never rendered and the panel never mounted.
-var hodlXkeyScan = null;
+var hodlXkeyScan = null, hodlXkeyScanAllowed = null;
 var hodlSeedPicker = null, hodlSeedPickerImport = null, hodlSeedPickerFocusOnMount = false;
 var hodlSecureDicePad = null, hodlSecureDicePadImport = null;
 var hodlSecureCardsPad = null, hodlSecureCardsPadImport = null;
@@ -8426,6 +8426,7 @@ function hodlBindSeedScan() {
   }).catch(() => {});
 }
 async function hodlSeedScanBeforeOpen() {
+  hodlXkeyScan?.close();
   if (hodlSecureSeedActive()) return true;
   if (hodlKeyMode === "seed" && hodlSeedMethod === "words" && !hodlSecureEntryOn) {
     hodlSeedScanOpenAfterMount = true;
@@ -8554,6 +8555,7 @@ function hodlBindXkeyScan() {
         idPrefix: "xkey-scan",
         privateValue: (value, revealed) => hodlPrivateValue(value, "mono private-field-value", revealed),
         beforeOpen: hodlXkeyScanBeforeOpen,
+        allowKey: hodlXkeyScanCanLoad,
         onKey: hodlXkeyScanLoad,
         replacesKey: hodlXkeyScanReplaces,
         afterLoad: () => { try { document.getElementById("seed")?.focus(); } catch {} },
@@ -8562,7 +8564,14 @@ function hodlBindXkeyScan() {
   }).catch(() => {});
 }
 function hodlXkeyScanBeforeOpen() {
-  return hodlKeyMode === "seed" && hodlSeedMethod === "words" && Boolean(document.getElementById("seed"));
+  if (!hodlXkeyScanCanLoad()) return false;
+  hodlSeedScan?.close();
+  return true;
+}
+function hodlXkeyScanCanLoad(bytes) {
+  let field = document.getElementById("seed");
+  return hodlKeyMode === "seed" && hodlSeedMethod === "words" && !!field
+    && !field.readOnly && !field.disabled && hodlXkeyScanAllowed?.(bytes) === true;
 }
 function hodlXkeyScanReplaces() {
   return Boolean(String(document.getElementById("seed")?.value ?? "").trim());
@@ -8573,6 +8582,7 @@ function hodlXkeyScanLoad(bytes) {
   let input = document.getElementById("seed");
   if (!input) throw new Error("The seed field is not on screen.");
   if (!(bytes instanceof Uint8Array)) throw new Error("Bad key bytes.");
+  if (!hodlXkeyScanCanLoad(bytes)) throw new Error("The seed field is locked.");
   let text = "";
   for (const byte of bytes) {
     if (byte >= 0x80) throw new Error("The key is not ASCII.");
@@ -8588,9 +8598,8 @@ function hodlXkeyScanLoad(bytes) {
   input.value = text;
   // The field's own input handlers run as for a paste: the filter, the
   // status line, the address estimate and the Journal's draft mark.
-  try {
-    input.dispatchEvent(typeof InputEvent === "function" ? new InputEvent("input", { bubbles: true, inputType: "insertReplacementText", data: null }) : new Event("input", { bubbles: true }));
-  } catch {}
+  input.dispatchEvent(typeof InputEvent === "function" ? new InputEvent("input", { bubbles: true, inputType: "insertReplacementText", data: null }) : new Event("input", { bubbles: true }));
+  if (document.getElementById("seed") !== input || input.value !== text) throw new Error("The key was not retained.");
   try { hodlQueueMasterFingerprintPreview(0); } catch {}
 }
 // A teardown bumps the epoch, so a mount still waiting on the import when the
@@ -27207,6 +27216,14 @@ function hodlInitOnlineLock() {
   }
   reevaluate({ wipe: true });
   setTimeout(reevaluate, 1000);
+  // Check a proposed scan before it displaces the draft. Reuse the live
+  // lock state and the same byte classifier as Secure entry.
+  return (bytes) => {
+    const field = byId("seed");
+    if (ended || !field || field.readOnly || field.disabled) return false;
+    if (!online() || state.getOptIn()) return true;
+    return selectedNetwork(field) !== "mainnet" && (!bytes || !hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes));
+  };
 }
 let hodlClearSecretFields = null;
 let hodlSecretWipeCount = 0;
@@ -27639,7 +27656,7 @@ async function hodlBoot() {
   hodlInitSecretFieldAutoClear();
   hodlInitNetworkPicker();
   hodlInitTheme();
-  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) hodlInitOnlineLock();
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) hodlXkeyScanAllowed = hodlInitOnlineLock();
   hodlInitBetaWarningDismiss();
   hodlInitIntroDismiss();
   hodlInitRememberedDisclosures();

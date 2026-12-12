@@ -79,6 +79,7 @@ export function mountKeyScan(host, {
   accept = "wif",
   idPrefix = "key-scan",
   beforeOpen = () => true,
+  allowKey = () => true,
   onSeed = () => {},
   replacesSeed = () => false,
   onKey = () => { throw new Error("no key handler"); },
@@ -138,13 +139,16 @@ export function mountKeyScan(host, {
   controls.appendChild(photoButton);
   controls.appendChild(photoInput);
   controls.appendChild(cancelButton);
-  panel.appendChild(statusLine);
+  if (accept !== "xkey") panel.appendChild(statusLine);
   panel.appendChild(video);
   panel.appendChild(canvas);
   panel.appendChild(controls);
   panel.appendChild(photoNote);
   panel.appendChild(confirm);
-  host.replaceChildren(openRow, panel);
+  if (accept === "xkey") {
+    statusLine.hidden = true;
+    host.replaceChildren(openRow, statusLine, panel);
+  } else host.replaceChildren(openRow, panel);
 
   let decoder = null;
   let scanner = null;
@@ -294,6 +298,18 @@ export function mountKeyScan(host, {
     revealButton.textContent = revealed ? t("Hide key") : t("Show key");
   };
 
+  // A lock can take effect while a photo is decoding or a key is awaiting
+  // review. Close the acquisition controls and drop the held bytes first.
+  const refuseLocked = () => {
+    endPanel();
+    statusLine.hidden = false;
+    setStatus("locked", t("The online lock blocked this scan. Go offline and scan again."));
+  };
+  const keyAllowed = () => {
+    if (accept !== "xkey") return true;
+    try { return allowKey(keyBytes) === true; } catch { return false; }
+  };
+
   const buildConfirm = () => {
     confirm.replaceChildren();
     // The approved warning, as the red note for secrets and danger. It is
@@ -303,6 +319,7 @@ export function mountKeyScan(host, {
     revealButton = make("button", { type: "button", class: "btn secondary", id: `${prefix}-reveal` });
     revealButton.addEventListener("click", () => {
       if (!keyBytes) return;
+      if (!keyAllowed()) return refuseLocked();
       revealed = !revealed;
       updateConfirm();
     });
@@ -469,6 +486,7 @@ export function mountKeyScan(host, {
     op += 1;
     try { scanner?.stop(); } catch {}
     panel.hidden = true;
+    if (accept === "xkey") statusLine.hidden = true;
     openButton.setAttribute("aria-expanded", "false");
     // Closing drops a pending WIF and any revealed key.
     clearConfirm();
@@ -488,6 +506,7 @@ export function mountKeyScan(host, {
 
   const onContinue = () => {
     if (!keyBytes) return;
+    if (!keyAllowed()) return refuseLocked();
     // A key entered after the scan: show the note first; the next Continue
     // replaces it.
     if (replaceNote?.hidden && keyHoldsKey()) {
@@ -538,6 +557,7 @@ export function mountKeyScan(host, {
     if (accept === "xkey") {
       if (result.format === "xkey" && result.bytes instanceof Uint8Array && result.bytes.length) {
         keyBytes = result.bytes;
+        if (!keyAllowed()) return refuseLocked();
         keyFormat = result.isPrivate === true ? XKEY_PRIVATE_FORMAT({ prefix: result.prefix }) : XKEY_PUBLIC_FORMAT({ prefix: result.prefix });
         revealed = false;
         buildConfirm();
@@ -660,6 +680,7 @@ export function mountKeyScan(host, {
     if (open || destroyed) return;
     open = true;
     panel.hidden = false;
+    statusLine.hidden = false;
     openButton.setAttribute("aria-expanded", "true");
     if (!ensureScanner()) return;
     showStatus("scanning");
@@ -756,6 +777,7 @@ export function mountKeyScan(host, {
       return;
     }
     if (allowed) openPanel();
+    else if (accept === "xkey") refuseLocked();
   });
   stopButton.addEventListener("click", () => {
     try { scanner?.stop(); } catch {}
@@ -809,5 +831,5 @@ export function mountKeyScan(host, {
 
   updateAcquisition();
 
-  return { destroy, open: openPanel };
+  return { destroy, open: openPanel, close: () => { openRequest += 1; closePanel(); } };
 }

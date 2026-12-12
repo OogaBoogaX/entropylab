@@ -208,6 +208,7 @@ const setup = (options = {}) => {
     accept: options.accept,
     idPrefix: options.idPrefix,
     beforeOpen: options.beforeOpen,
+    allowKey: options.allowKey,
     replacesSeed: options.replacesSeed,
     onSeed: options.onSeed,
     onKey: options.onKey || ((bytes) => { keys.push({ bytes, seen: Array.from(bytes) }); }),
@@ -1298,4 +1299,47 @@ test("the xkey panel shows only catalog text through its states", () => {
   check("xprv");
   ctx.created.scannerArgs.onResult(bytesOf(TV1_XPUB));
   check("xpub");
+});
+
+test("an extended-key photo loads exactly once offline and drops a key on a lock transition", async () => {
+  for (const lockAt of ["open", "review", "continue", "never"]) {
+    let allowed = lockAt !== "open";
+    const input = { value: "", dispatchEvent: () => true };
+    const field = await loadAppFunctions(["hodlXkeyScanLoad", "hodlXkeyScanBeforeOpen"], {
+      stubs: {
+        hodlKeyMode: "seed", hodlSeedMethod: "words", hodlXkeyScanAllowed: () => allowed,
+        document: { getElementById: (id) => id === "seed" ? input : null },
+        hodlInvalidateLiveKeyResult: () => {}, hodlQueueMasterFingerprintPreview: () => {},
+      },
+    });
+    let loaded = 0;
+    const payload = bytesOf(TV1_XPRV);
+    const ctx = xkeySetup({
+      beforeOpen: field.hodlXkeyScanBeforeOpen, allowKey: () => allowed,
+      onKey: field.hodlXkeyScanLoad, afterLoad: () => { loaded++; },
+      reply: async () => ({ code: 1, payload }),
+    });
+    openXkeyPanel(ctx);
+    if (lockAt === "open") {
+      assert.equal(ctx.created.scanners, 0);
+      assert.equal(stateOfXkey(ctx), "locked");
+      continue;
+    }
+    const photo = findById(ctx.host, "xkey-scan-photo");
+    photo.files = [{ size: 10, type: "image/png" }];
+    photo.dispatchEvent({ type: "change" });
+    if (lockAt === "review") allowed = false;
+    await tick();
+    assert.ok(payload.every((byte) => byte === 0));
+    if (lockAt !== "review") {
+      assert.equal(stateOfXkey(ctx), "xkey");
+      if (lockAt === "continue") allowed = false;
+      findById(ctx.host, "xkey-scan-continue").dispatchEvent({ type: "click" });
+    }
+    assert.equal(input.value, allowed ? TV1_XPRV : "");
+    assert.equal(loaded, allowed ? 1 : 0);
+    if (!allowed) assert.equal(stateOfXkey(ctx), "locked");
+    assert.equal(findById(ctx.host, "xkey-scan-confirm").hidden, true);
+    assert.ok(!markupOf(ctx.host).includes(TV1_XPRV));
+  }
 });

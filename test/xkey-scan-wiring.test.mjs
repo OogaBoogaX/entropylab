@@ -51,6 +51,7 @@ const loadXkeyScan = async ({ mode = "seed", method = "words", field = true, stu
   const calls = { invalidated: 0, previews: [] };
   const mod = await loadAppFunctions(["hodlXkeyScanLoad", "hodlXkeyScanReplaces", "hodlXkeyScanBeforeOpen"], {
     stubs: {
+      hodlXkeyScanAllowed: () => true,
       hodlKeyMode: mode,
       hodlSeedMethod: method,
       document: { getElementById: (id) => (id === "seed" && field ? input : null) },
@@ -172,4 +173,44 @@ test("End Session destroys the extended-key panel before the decoders retire, th
   const remountAt = wipe.indexOf("try { hodlBindXkeyScan(); } catch {}");
   assert.ok(destroyAt >= 0 && retireAt > destroyAt && remountAt > retireAt);
   assert.match(wipe, /hodlXkeyScan = null;/);
+});
+
+test("a locked field cannot start scanning or be overwritten on Continue", async () => {
+  let allowed = true;
+  const { mod, input, calls } = await loadXkeyScan({ stubs: { hodlXkeyScanAllowed: () => allowed } });
+  input.value = "existing draft";
+  assert.equal(mod.hodlXkeyScanBeforeOpen(), true);
+  input.readOnly = true;
+  assert.equal(mod.hodlXkeyScanBeforeOpen(), false);
+  assert.throws(() => mod.hodlXkeyScanLoad(bytesOf(TV1_XPUB)));
+  input.readOnly = false;
+  allowed = false;
+  assert.equal(mod.hodlXkeyScanBeforeOpen(), false);
+  assert.throws(() => mod.hodlXkeyScanLoad(bytesOf(TV1_XPRV)));
+  assert.equal(input.value, "existing draft");
+  assert.equal(calls.invalidated, 0);
+  assert.deepEqual(calls.previews, []);
+});
+
+test("a field cleared by an input listener cannot report a successful import", async () => {
+  const { mod, input, calls } = await loadXkeyScan();
+  input.dispatchEvent = () => { input.value = ""; return true; };
+  assert.throws(() => mod.hodlXkeyScanLoad(bytesOf(TV1_XPRV)));
+  assert.deepEqual(calls.previews, []);
+});
+
+test("opening a scanner closes the other scanner on the shared seed form", async () => {
+  const closed = [];
+  const page = await loadAppFunctions(["hodlXkeyScanBeforeOpen", "hodlSeedScanBeforeOpen"], {
+    stubs: {
+      hodlKeyMode: "seed", hodlSeedMethod: "words", hodlXkeyScanAllowed: () => true,
+      document: { getElementById: () => ({}) },
+      hodlSecureSeedActive: () => true, hodlSecureEntryToggle: () => {},
+      hodlSeedScan: { close: () => closed.push("seed") },
+      hodlXkeyScan: { close: () => closed.push("xkey") },
+    },
+  });
+  assert.equal(page.hodlXkeyScanBeforeOpen(), true);
+  assert.equal(await page.hodlSeedScanBeforeOpen(), true);
+  assert.deepEqual(closed, ["seed", "xkey"]);
 });

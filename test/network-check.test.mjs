@@ -920,7 +920,7 @@ function onlineLockPageHarness({ network = "mainnet", onLine = false, fields = [
     hodlClearSecretFields: () => wipes.push("session-wiped"),
     ...globals,
   });
-  vm.runInContext(`${appSlice("hodlInitOnlineLock")}\nhodlInitOnlineLock();`, context);
+  vm.runInContext(`${appSlice("hodlInitOnlineLock")}\nthis.scanAllowed = hodlInitOnlineLock();`, context);
   return {
     context, wipes, locale, modalParts,
     note: () => elements.get("online-lock-note"),
@@ -1733,4 +1733,22 @@ test("a revealed report's BIP-85 private sources decide by their own networks", 
 test("a lookup failure while reading a report's private sources fails closed as mainnet", () => {
   const journal = refreshJournalReport({ keys: [{ id: 1, fields: {}, get result() { throw new Error("mid-update"); } }] });
   assert.equal(journal.stateTextPrivate, true, "a throwing source lookup must not mark the report testnet-only");
+});
+
+test("extended-key scans follow the live lock and the private key's own network", () => {
+  const field = onlineLockField("seed");
+  const state = createOnlineLockState();
+  const page = onlineLockPageHarness({
+    network: "testnet", keyNetwork: "testnet", fields: [field],
+    globals: { hodlOnlineLockCreateState: () => state },
+  });
+  const key = new TextEncoder().encode(ONLINE_LOCK_XPRV);
+  assert.equal(page.context.scanAllowed(key), true);
+  page.goOnline();
+  assert.equal(page.context.scanAllowed(), true);
+  assert.equal(page.context.scanAllowed(key), false);
+  state.setOptIn(true);
+  assert.equal(page.context.scanAllowed(key), true);
+  state.setOptIn(false);
+  assert.equal(page.context.scanAllowed(key), false);
 });
