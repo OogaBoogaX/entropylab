@@ -262,6 +262,11 @@ following model:
   The report marks these cases
   incomplete; a completed individual check is not a security conclusion for
   the transaction.
+- The preview Inspector can request intermediate values from the
+  [same commitment check](psbt-wasm/src/verify.rs) used for ordinary
+  verification. The [trace tests](test/psbt-tap-commitment.test.mjs) compare
+  both modes, including failed proofs. Only a verified commitment can
+  support an inference about the internal key of the claimed output.
 - With the fixes merged in
   [PR #843](https://github.com/OogaBoogaX/entropylab/pull/843), PSBT and
   raw-transaction nonce analysis refuses an inspection requiring
