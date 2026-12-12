@@ -208,6 +208,7 @@ const setup = (options = {}) => {
     accept: options.accept,
     idPrefix: options.idPrefix,
     beforeOpen: options.beforeOpen,
+    allowKey: options.allowKey,
     replacesSeed: options.replacesSeed,
     onSeed: options.onSeed,
     onKey: options.onKey || ((bytes) => { keys.push({ bytes, seen: Array.from(bytes) }); }),
@@ -226,6 +227,7 @@ const setup = (options = {}) => {
       return scanner;
     },
     classify: options.classify || classifyQrPayload,
+    classifyExtendedKey: options.classifyExtendedKey,
     wasmBytes: () => new Uint8Array([1, 2, 3]),
     doc,
     win: { InputEvent: FakeInputEvent },
@@ -1160,3 +1162,207 @@ test("a photo that decodes after a second photo is picked is dropped and zeroed"
   assert.notEqual(stateOf(ctx), state, "the second photo's result is the one shown");
 });
 
+
+// Extended keys (#1672): the seed form's extended-key scan. Fixtures are
+// BIP-32 test vector 1's master xprv/xpub; the refusals are payloads the seed
+// field would not take as a single-signature key.
+const TV1_XPRV = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
+const TV1_XPUB = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
+const xkeySetup = (options = {}) => setup({ accept: "xkey", idPrefix: "xkey-scan", ...options });
+const openXkeyPanel = (ctx) => findById(ctx.host, "xkey-scan-open").dispatchEvent({ type: "click" });
+const stateOfXkey = (ctx) => findById(ctx.host, "xkey-scan-status").getAttribute("data-scan-state");
+
+test("xkey mode uses xkey-scan ids", () => {
+  const ctx = xkeySetup();
+  assert.ok(findById(ctx.host, "xkey-scan-open"));
+  assert.equal(findById(ctx.host, "key-scan-open"), null);
+  assert.equal(findById(ctx.host, "seed-scan-open"), null);
+  assert.throws(() => setup({ accept: "descriptor" }), /Unknown scan mode/);
+});
+
+test("a scanned xprv is concealed until Show key, and Continue hands over its exact bytes", () => {
+  const ctx = xkeySetup();
+  openXkeyPanel(ctx);
+  const payload = bytesOf(`${TV1_XPRV}\n`);
+  ctx.created.scannerArgs.onResult(payload);
+  assert.ok(payload.every((byte) => byte === 0), "the payload was not zeroed");
+  assert.equal(stateOfXkey(ctx), "xkey");
+  assert.equal(findById(ctx.host, "xkey-scan-confirm").hidden, false);
+  assert.match(markupOf(findById(ctx.host, "xkey-scan-confirm-intro")), /cannot tell where a QR came from/);
+  assert.equal(markupOf(ctx.host).includes(TV1_XPRV), false, "the xprv was in the DOM while concealed");
+  findById(ctx.host, "xkey-scan-reveal").dispatchEvent({ type: "click" });
+  assert.ok(markupOf(ctx.host).includes(TV1_XPRV), "Show key did not reveal the key");
+  findById(ctx.host, "xkey-scan-reveal").dispatchEvent({ type: "click" });
+  assert.equal(markupOf(ctx.host).includes(TV1_XPRV), false, "Hide key left the key on screen");
+  findById(ctx.host, "xkey-scan-continue").dispatchEvent({ type: "click" });
+  assert.equal(ctx.keys.length, 1);
+  assert.deepEqual(ctx.keys[0].seen, Array.from(bytesOf(TV1_XPRV)), "the trimmed key bytes, nothing more");
+  assert.ok(ctx.keys[0].bytes.every((byte) => byte === 0), "the copy passed to onKey was not zeroed");
+  assert.equal(findById(ctx.host, "xkey-scan-panel").hidden, true);
+  assert.equal(markupOf(ctx.host).includes(TV1_XPRV), false, "the key stayed in the DOM");
+});
+
+test("a scanned xpub is offered the same way", () => {
+  const ctx = xkeySetup();
+  openXkeyPanel(ctx);
+  ctx.created.scannerArgs.onResult(bytesOf(TV1_XPUB));
+  assert.equal(stateOfXkey(ctx), "xkey");
+  findById(ctx.host, "xkey-scan-continue").dispatchEvent({ type: "click" });
+  assert.deepEqual(ctx.keys[0].seen, Array.from(bytesOf(TV1_XPUB)));
+});
+
+test("xkey mode refuses seeds, WIFs and anything the field would not take, without echoing it", () => {
+  const flipped = TV1_XPUB.slice(0, -1) + "9";
+  for (const text of [WIF, SEEDQR, flipped, `[3442193e/84h/0h/0h]${TV1_XPUB}`, `wpkh(${TV1_XPUB}/0/*)`, TV1_XPRV.slice(0, 100), "SECRETBYTES"]) {
+    const ctx = xkeySetup();
+    openXkeyPanel(ctx);
+    ctx.created.scannerArgs.onResult(bytesOf(text));
+    assert.equal(stateOfXkey(ctx), "not-an-xkey", text.slice(0, 12));
+    assert.equal(findById(ctx.host, "xkey-scan-confirm").hidden, true);
+    assert.equal(findById(ctx.host, "xkey-scan-continue"), null, "a refusal offers no Continue");
+    assert.equal(markupOf(ctx.host).includes(text), false, "the refused payload was echoed");
+    assert.equal(ctx.keys.length, 0);
+  }
+});
+
+test("xkey mode zeroes a refused classifier result and a held key on Discard, close and destroy", () => {
+  const held = [];
+  const classifyExtendedKey = (bytes) => {
+    const text = new TextDecoder().decode(bytes);
+    const copy = bytes.slice();
+    held.push(copy);
+    return text === TV1_XPUB ? { format: "xkey", isPrivate: false, prefix: "xpub", network: "mainnet", bytes: copy } : { format: "unknown", length: bytes.length, bytes: copy };
+  };
+  const refused = xkeySetup({ classifyExtendedKey });
+  openXkeyPanel(refused);
+  refused.created.scannerArgs.onResult(bytesOf("not a key"));
+  assert.ok(held.at(-1).every((byte) => byte === 0), "a refused result's bytes were kept");
+  for (const end of [
+    (ctx) => findById(ctx.host, "xkey-scan-discard").dispatchEvent({ type: "click" }),
+    (ctx) => findById(ctx.host, "xkey-scan-open").dispatchEvent({ type: "click" }),
+    (ctx) => ctx.panel.destroy(),
+    (ctx) => { ctx.doc.visibilityState = "hidden"; ctx.doc.dispatch("visibilitychange"); },
+  ]) {
+    const ctx = xkeySetup({ classifyExtendedKey });
+    openXkeyPanel(ctx);
+    ctx.created.scannerArgs.onResult(bytesOf(TV1_XPUB));
+    const bytes = held.at(-1);
+    assert.ok(bytes.some((byte) => byte !== 0));
+    end(ctx);
+    assert.ok(bytes.every((byte) => byte === 0), "the held key bytes were not zeroed");
+    assert.equal(ctx.keys.length, 0);
+  }
+});
+
+test("conceal re-hides a shown extended key and keeps the scan", () => {
+  const ctx = xkeySetup();
+  openXkeyPanel(ctx);
+  ctx.created.scannerArgs.onResult(bytesOf(TV1_XPRV));
+  findById(ctx.host, "xkey-scan-reveal").dispatchEvent({ type: "click" });
+  assert.ok(markupOf(ctx.host).includes(TV1_XPRV));
+  ctx.doc.dispatch("hodl:conceal");
+  assert.equal(markupOf(ctx.host).includes(TV1_XPRV), false);
+  assert.equal(findById(ctx.host, "xkey-scan-confirm").hidden, false);
+});
+
+test("the xkey confirmation says when Continue replaces the field's text, and a throwing onKey loads nothing", () => {
+  const noteFor = (replacesKey) => {
+    const ctx = xkeySetup({ replacesKey });
+    openXkeyPanel(ctx);
+    ctx.created.scannerArgs.onResult(bytesOf(TV1_XPUB));
+    return findById(ctx.host, "xkey-scan-confirm-replace");
+  };
+  assert.equal(noteFor(() => true).hidden, false);
+  assert.equal(noteFor(() => false).hidden, true);
+  const ctx = xkeySetup({ onKey: () => { throw new Error("the field refused it"); } });
+  openXkeyPanel(ctx);
+  ctx.created.scannerArgs.onResult(bytesOf(TV1_XPRV));
+  findById(ctx.host, "xkey-scan-continue").dispatchEvent({ type: "click" });
+  assert.equal(stateOfXkey(ctx), "error");
+  assert.equal(findById(ctx.host, "xkey-scan-confirm").hidden, true);
+  assert.equal(markupOf(ctx.host).includes(TV1_XPRV), false);
+});
+
+test("the xkey panel shows only catalog text through its states", () => {
+  const ctx = xkeySetup({ replacesKey: () => true });
+  const check = (state) => {
+    for (const node of flatten(ctx.host)) {
+      if (node.childNodes.length || !node._text) continue;
+      assert.ok(LITERAL_PATTERNS.some((pattern) => pattern.test(node._text)), `${state}: ${node.id || node.tagName} shows text that is not a t() literal: ${node._text}`);
+    }
+  };
+  check("mounted");
+  openXkeyPanel(ctx);
+  ctx.created.scannerArgs.onResult(bytesOf(WIF));
+  check("refused");
+  ctx.created.scannerArgs.onResult(bytesOf(TV1_XPRV));
+  check("xprv");
+  ctx.created.scannerArgs.onResult(bytesOf(TV1_XPUB));
+  check("xpub");
+});
+
+test("an extended-key photo loads exactly once offline and drops a key on a lock transition", async () => {
+  for (const lockAt of ["open", "review", "continue", "never"]) {
+    let allowed = lockAt !== "open";
+    const input = { value: "", dispatchEvent: () => true };
+    const field = await loadAppFunctions(["hodlXkeyScanLoad", "hodlXkeyScanBeforeOpen"], {
+      stubs: {
+        hodlKeyMode: "seed", hodlSeedMethod: "words", hodlXkeyScanAllowed: () => allowed,
+        document: { getElementById: (id) => id === "seed" ? input : null },
+        hodlInvalidateLiveKeyResult: () => {}, hodlQueueMasterFingerprintPreview: () => {},
+      },
+    });
+    let loaded = 0;
+    const payload = bytesOf(TV1_XPRV);
+    const ctx = xkeySetup({
+      beforeOpen: field.hodlXkeyScanBeforeOpen, allowKey: () => allowed,
+      onKey: field.hodlXkeyScanLoad, afterLoad: () => { loaded++; },
+      reply: async () => ({ code: 1, payload }),
+    });
+    openXkeyPanel(ctx);
+    if (lockAt === "open") {
+      assert.equal(ctx.created.scanners, 0);
+      assert.equal(stateOfXkey(ctx), "locked");
+      continue;
+    }
+    const photo = findById(ctx.host, "xkey-scan-photo");
+    photo.files = [{ size: 10, type: "image/png" }];
+    photo.dispatchEvent({ type: "change" });
+    if (lockAt === "review") allowed = false;
+    await tick();
+    assert.ok(payload.every((byte) => byte === 0));
+    if (lockAt !== "review") {
+      assert.equal(stateOfXkey(ctx), "xkey");
+      if (lockAt === "continue") allowed = false;
+      findById(ctx.host, "xkey-scan-continue").dispatchEvent({ type: "click" });
+    }
+    assert.equal(input.value, allowed ? TV1_XPRV : "");
+    assert.equal(loaded, allowed ? 1 : 0);
+    if (!allowed) assert.equal(stateOfXkey(ctx), "locked");
+    assert.equal(findById(ctx.host, "xkey-scan-confirm").hidden, true);
+    assert.ok(!markupOf(ctx.host).includes(TV1_XPRV));
+  }
+});
+
+test("a held extended key is dropped when a lock re-check refuses it, and kept while it is still allowed", () => {
+  let allowed = true;
+  const ctx = xkeySetup({ allowKey: () => allowed });
+  openXkeyPanel(ctx);
+  ctx.created.scannerArgs.onResult(bytesOf(TV1_XPRV));
+  findById(ctx.host, "xkey-scan-reveal").dispatchEvent({ type: "click" });
+  assert.ok(markupOf(ctx.host).includes(TV1_XPRV));
+  // A re-check while the key is still permitted (say, a testnet key) keeps the review open.
+  ctx.panel.recheck();
+  assert.equal(stateOfXkey(ctx), "xkey");
+  assert.ok(markupOf(ctx.host).includes(TV1_XPRV));
+  // The computer reconnects with the lock on: the held key goes, nothing loads.
+  allowed = false;
+  ctx.panel.recheck();
+  assert.equal(stateOfXkey(ctx), "locked");
+  assert.equal(findById(ctx.host, "xkey-scan-confirm").hidden, true);
+  assert.equal(markupOf(ctx.host).includes(TV1_XPRV), false, "the held key stayed on screen");
+  assert.equal(ctx.keys.length, 0);
+  // With nothing held, a re-check changes nothing.
+  ctx.panel.recheck();
+  assert.equal(stateOfXkey(ctx), "locked");
+});

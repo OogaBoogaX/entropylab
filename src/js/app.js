@@ -7419,6 +7419,9 @@ function hodlSetSeedLength(words) {
 // no flag, so the host is never rendered and the module is never imported.
 var hodlKeyScan = null, hodlKeyScanModule = null, hodlKeyScanImport = null, hodlKeyScanOpenAfterMount = false;
 var hodlSeedScan = null, hodlSeedScanOpenAfterMount = false;
+// The seed form's extended-key scan (#1672) is preview-only: a release build
+// folds the flag, so its host is never rendered and the panel never mounted.
+var hodlXkeyScan = null, hodlXkeyScanAllowed = null;
 var hodlSeedPicker = null, hodlSeedPickerImport = null, hodlSeedPickerFocusOnMount = false;
 var hodlSecureDicePad = null, hodlSecureDicePadImport = null;
 var hodlSecureCardsPad = null, hodlSecureCardsPadImport = null;
@@ -7572,6 +7575,9 @@ function hodlKeyScanHostMarkup() {
 function hodlSeedScanHostMarkup() {
   return '<div id="seed-scan-host"></div>';
 }
+function hodlXkeyScanHostMarkup() {
+  return typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__ ? '<div id="xkey-scan-host"></div>' : "";
+}
 function hodlRenderKeyForm() {
   // The form and its on-screen keyboards are replaced: the listeners they
   // added outside the form go with them (#546 B3).
@@ -7580,6 +7586,8 @@ function hodlRenderKeyForm() {
   hodlKeyScan = null;
   try { hodlSeedScan?.destroy(); } catch {}
   hodlSeedScan = null;
+  try { hodlXkeyScan?.destroy(); } catch {}
+  hodlXkeyScan = null;
   try { hodlSeedPicker?.destroy(); } catch {}
   hodlSeedPicker = null;
   hodlSeedPickerFocusOnMount = false;
@@ -7933,7 +7941,7 @@ function hodlRenderKeyForm() {
       hodlRenderPassphraseKeyboard();
       return;
     }
-    hodlFormEl.innerHTML = `${choices}<p class="label">${hodlT("Your {words}-word seed phrase", { words: config.words })}</p>${hodlSeedMetaRowMarkup("seed-meta", true)}<div class="passphrase-keyboard-tools">${hodlSwitchRowMarkup("seed-autocomplete", hodlT("Autocomplete BIP39 words"), { checked: autocompleteEnabled })}${hodlSeedKeyboardToggleMarkup()}</div><div class="dice-input-shell seed-input-shell"><pre class="dice-input-highlight" id="seed-highlight" translate="no" aria-hidden="true"></pre><textarea id="seed" placeholder="${hodlTAttr("Enter exactly {words} BIP39 words", { words: config.words })}" aria-describedby="seed-meta" autocomplete="off" spellcheck="false" autocapitalize="off"></textarea></div>${hodlSeedKeyboardMarkup()}<div id="last-words" translate="no" class="row last-word-options"></div>${hodlSeedScanHostMarkup()}`;
+    hodlFormEl.innerHTML = `${choices}<p class="label">${hodlT("Your {words}-word seed phrase", { words: config.words })}</p>${hodlSeedMetaRowMarkup("seed-meta", true)}<div class="passphrase-keyboard-tools">${hodlSwitchRowMarkup("seed-autocomplete", hodlT("Autocomplete BIP39 words"), { checked: autocompleteEnabled })}${hodlSeedKeyboardToggleMarkup()}</div><div class="dice-input-shell seed-input-shell"><pre class="dice-input-highlight" id="seed-highlight" translate="no" aria-hidden="true"></pre><textarea id="seed" placeholder="${hodlTAttr("Enter exactly {words} BIP39 words", { words: config.words })}" aria-describedby="seed-meta" autocomplete="off" spellcheck="false" autocapitalize="off"></textarea></div>${hodlSeedKeyboardMarkup()}<div id="last-words" translate="no" class="row last-word-options"></div>${hodlSeedScanHostMarkup()}${hodlXkeyScanHostMarkup()}`;
     hodlBindSeedScan();
     let input = document.getElementById("seed"), update = () => {
       let rawValue = input.value, value = rawValue.trim(), meta = hodlElement("#seed-meta"), picker = hodlElement("#last-words"), analysis = hodlRenderSeedInputState(input, config.words);
@@ -8418,6 +8426,7 @@ function hodlBindSeedScan() {
   }).catch(() => {});
 }
 async function hodlSeedScanBeforeOpen() {
+  hodlXkeyScan?.close();
   if (hodlSecureSeedActive()) return true;
   if (hodlKeyMode === "seed" && hodlSeedMethod === "words" && !hodlSecureEntryOn) {
     hodlSeedScanOpenAfterMount = true;
@@ -8523,6 +8532,75 @@ function hodlSeedScanLoad(indices, count) {
   } finally {
     try { indices.fill(0); } catch {}
   }
+}
+// The seed form's extended-key scan (#1672, preview builds). The field takes an
+// extended key only as text (Secure entry holds seed words, not keys), so a
+// scanned key goes in as the text a paste would put there, after the field's
+// own parser has accepted it: the scan never loads what the field refuses.
+function hodlBindXkeyScan() {
+  if (typeof __ENTROPYLAB_PREVIEW__ === "undefined" || !__ENTROPYLAB_PREVIEW__) return;
+  let host = document.getElementById("xkey-scan-host");
+  if (!host) return;
+  if (!hodlKeyScanImport) {
+    hodlKeyScanImport = import("./qr-key-scan.js").then((module) => {
+      hodlKeyScanModule = module;
+      return module;
+    }).catch(() => null);
+  }
+  hodlKeyScanImport.then((module) => {
+    if (!module || hodlXkeyScan || !host.isConnected || host.childNodes.length) return;
+    try {
+      hodlXkeyScan = module.mountKeyScan(host, {
+        accept: "xkey",
+        idPrefix: "xkey-scan",
+        privateValue: (value, revealed) => hodlPrivateValue(value, "mono private-field-value", revealed),
+        beforeOpen: hodlXkeyScanBeforeOpen,
+        allowKey: hodlXkeyScanCanLoad,
+        onKey: hodlXkeyScanLoad,
+        replacesKey: hodlXkeyScanReplaces,
+        afterLoad: () => { try { document.getElementById("seed")?.focus(); } catch {} },
+      });
+    } catch {}
+  }).catch(() => {});
+}
+function hodlXkeyScanBeforeOpen() {
+  if (!hodlXkeyScanCanLoad()) return false;
+  hodlSeedScan?.close();
+  return true;
+}
+function hodlXkeyScanCanLoad(bytes) {
+  let field = document.getElementById("seed");
+  return hodlKeyMode === "seed" && hodlSeedMethod === "words" && !!field
+    && !field.readOnly && !field.disabled && hodlXkeyScanAllowed?.(bytes) === true;
+}
+function hodlXkeyScanReplaces() {
+  return Boolean(String(document.getElementById("seed")?.value ?? "").trim());
+}
+function hodlXkeyScanLoad(bytes) {
+  // A load that cannot happen throws, so the panel says nothing was loaded.
+  if (hodlKeyMode !== "seed" || hodlSeedMethod !== "words") throw new Error("The seed field is not on screen.");
+  let input = document.getElementById("seed");
+  if (!input) throw new Error("The seed field is not on screen.");
+  if (!(bytes instanceof Uint8Array)) throw new Error("Bad key bytes.");
+  if (!hodlXkeyScanCanLoad(bytes)) throw new Error("The seed field is locked.");
+  let text = "";
+  for (const byte of bytes) {
+    if (byte >= 0x80) throw new Error("The key is not ASCII.");
+    text += String.fromCharCode(byte);
+  }
+  let parsed = hodlParseExtendedKey(text);
+  try {
+    if (parsed.scope !== "singlesig") throw new Error("Not a single-signature extended key.");
+  } finally {
+    parsed.node?.wipePrivateData?.();
+  }
+  hodlInvalidateLiveKeyResult();
+  input.value = text;
+  // The field's own input handlers run as for a paste: the filter, the
+  // status line, the address estimate and the Journal's draft mark.
+  input.dispatchEvent(typeof InputEvent === "function" ? new InputEvent("input", { bubbles: true, inputType: "insertReplacementText", data: null }) : new Event("input", { bubbles: true }));
+  if (document.getElementById("seed") !== input || input.value !== text) throw new Error("The key was not retained.");
+  try { hodlQueueMasterFingerprintPreview(0); } catch {}
 }
 // A teardown bumps the epoch, so a mount still waiting on the import when the
 // panels were torn down (End Session, a language switch) mounts nothing.
@@ -8807,6 +8885,7 @@ function hodlBindKeyFields() {
   }
   hodlBindKeyScan();
   hodlBindSeedScan();
+  hodlBindXkeyScan();
   hodlDecorateAppPaste();
 }
 function hodlSelectedEntropy(targetWords = hodlTargetWordCount) {
@@ -26950,6 +27029,10 @@ function hodlInitOnlineLock() {
       firstEvaluation = false;
       if (!isOn) wipeNotice = false;
       applyFields();
+      // A key held for review in the extended-key scan panel is not a field,
+      // so mainnetRelevance() cannot see it: the panel re-checks it against
+      // the live policy and drops it if the lock now refuses it (#1718 review).
+      try { if (typeof hodlXkeyScan !== "undefined") hodlXkeyScan?.recheck?.(); } catch {}
       if (wipe) {
         lastActive = isOn && !state.getOptIn() && mainnetRelevance();
         lastOnline = isOn;
@@ -27137,6 +27220,14 @@ function hodlInitOnlineLock() {
   }
   reevaluate({ wipe: true });
   setTimeout(reevaluate, 1000);
+  // Check a proposed scan before it displaces the draft. Reuse the live
+  // lock state and the same byte classifier as Secure entry.
+  return (bytes) => {
+    const field = byId("seed");
+    if (ended || !field || field.readOnly || field.disabled) return false;
+    if (!online() || state.getOptIn()) return true;
+    return selectedNetwork(field) !== "mainnet" && (!bytes || !hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes));
+  };
 }
 let hodlClearSecretFields = null;
 let hodlSecretWipeCount = 0;
@@ -27392,6 +27483,8 @@ function hodlInitSecretFieldAutoClear() {
       // before they are retired too.
       try { hodlSeedScan?.destroy(); } catch {}
       hodlSeedScan = null;
+      try { hodlXkeyScan?.destroy(); } catch {}
+      hodlXkeyScan = null;
       try { hodlSecureCardsPad?.destroy(); } catch {}
       hodlSecureCardsPad = null;
       let secureCardsHost = document.getElementById("secure-cards-host");
@@ -27413,6 +27506,7 @@ function hodlInitSecretFieldAutoClear() {
       // The form outlives the wipe: give it a fresh, closed panel.
       try { hodlBindKeyScan(); } catch {}
       try { hodlBindSeedScan(); } catch {}
+      try { hodlBindXkeyScan(); } catch {}
       // The PSBT hosts are static: give them fresh, closed panels too.
       try { hodlBindPsbtScans(); } catch {}
       try { hodlBindTextScans(); } catch {}
@@ -27566,7 +27660,7 @@ async function hodlBoot() {
   hodlInitSecretFieldAutoClear();
   hodlInitNetworkPicker();
   hodlInitTheme();
-  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) hodlInitOnlineLock();
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) hodlXkeyScanAllowed = hodlInitOnlineLock();
   hodlInitBetaWarningDismiss();
   hodlInitIntroDismiss();
   hodlInitRememberedDisclosures();
