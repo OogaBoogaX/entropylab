@@ -831,5 +831,17 @@ export function mountKeyScan(host, {
 
   updateAcquisition();
 
-  return { destroy, open: openPanel, close: () => { openRequest += 1; closePanel(); } };
+  // The online lock calls this when it re-evaluates (a reconnect, an opt-in
+  // lifted). A held key the policy now refuses is dropped and the panel shows
+  // the locked state, without moving focus: the user did not act here.
+  const recheck = () => {
+    if (!keyBytes || keyAllowed()) return;
+    op += 1;
+    clearConfirm();
+    closePanel();
+    statusLine.hidden = false;
+    setStatus("locked", t("The online lock blocked this scan. Go offline and scan again."));
+  };
+
+  return { destroy, open: openPanel, close: () => { openRequest += 1; closePanel(); }, recheck };
 }

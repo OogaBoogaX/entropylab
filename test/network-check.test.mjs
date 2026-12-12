@@ -1752,3 +1752,16 @@ test("extended-key scans follow the live lock and the private key's own network"
   state.setOptIn(false);
   assert.equal(page.context.scanAllowed(key), false);
 });
+
+test("reconnecting with an empty seed field re-checks a key held in the extended-key scan panel", () => {
+  const field = onlineLockField("seed");
+  const state = createOnlineLockState();
+  let rechecks = 0;
+  const page = onlineLockPageHarness({
+    network: "testnet", keyNetwork: "testnet", fields: [field],
+    globals: { hodlOnlineLockCreateState: () => state, hodlXkeyScan: { recheck: () => { rechecks += 1; } } },
+  });
+  const before = rechecks;
+  page.goOnline();
+  assert.ok(rechecks > before, "going online did not re-check the held scan key");
+});

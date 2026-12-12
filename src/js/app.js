@@ -27029,6 +27029,10 @@ function hodlInitOnlineLock() {
       firstEvaluation = false;
       if (!isOn) wipeNotice = false;
       applyFields();
+      // A key held for review in the extended-key scan panel is not a field,
+      // so mainnetRelevance() cannot see it: the panel re-checks it against
+      // the live policy and drops it if the lock now refuses it (#1718 review).
+      try { if (typeof hodlXkeyScan !== "undefined") hodlXkeyScan?.recheck?.(); } catch {}
       if (wipe) {
         lastActive = isOn && !state.getOptIn() && mainnetRelevance();
         lastOnline = isOn;

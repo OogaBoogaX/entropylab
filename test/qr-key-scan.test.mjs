@@ -1343,3 +1343,26 @@ test("an extended-key photo loads exactly once offline and drops a key on a lock
     assert.ok(!markupOf(ctx.host).includes(TV1_XPRV));
   }
 });
+
+test("a held extended key is dropped when a lock re-check refuses it, and kept while it is still allowed", () => {
+  let allowed = true;
+  const ctx = xkeySetup({ allowKey: () => allowed });
+  openXkeyPanel(ctx);
+  ctx.created.scannerArgs.onResult(bytesOf(TV1_XPRV));
+  findById(ctx.host, "xkey-scan-reveal").dispatchEvent({ type: "click" });
+  assert.ok(markupOf(ctx.host).includes(TV1_XPRV));
+  // A re-check while the key is still permitted (say, a testnet key) keeps the review open.
+  ctx.panel.recheck();
+  assert.equal(stateOfXkey(ctx), "xkey");
+  assert.ok(markupOf(ctx.host).includes(TV1_XPRV));
+  // The computer reconnects with the lock on: the held key goes, nothing loads.
+  allowed = false;
+  ctx.panel.recheck();
+  assert.equal(stateOfXkey(ctx), "locked");
+  assert.equal(findById(ctx.host, "xkey-scan-confirm").hidden, true);
+  assert.equal(markupOf(ctx.host).includes(TV1_XPRV), false, "the held key stayed on screen");
+  assert.equal(ctx.keys.length, 0);
+  // With nothing held, a re-check changes nothing.
+  ctx.panel.recheck();
+  assert.equal(stateOfXkey(ctx), "locked");
+});
