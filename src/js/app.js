@@ -67,7 +67,7 @@ import { initOtsVerifier } from "./ots-verifier-ui.js";
 import { auditSigner as hodlAuditSigner } from "./psbt-signer-audit.js";
 import { psbtSignerAuditVerification as hodlPsbtSignerAuditVerify } from "./psbt-signer-audit-verify.js";
 import { psbtSignerAuditErrorHtml as hodlPsbtSignerAuditErrorHtml, psbtSignerAuditHtml as hodlPsbtSignerAuditHtml } from "./psbt-signer-audit-view.js";
-import { tapCommitmentBodyHtml as hodlTapCommitmentBodyHtml, tapCommitmentOmittedHtml as hodlTapCommitmentOmittedHtml, tapCommitmentStepsHtml as hodlTapCommitmentStepsHtml } from "./psbt-tap-commitment-view.js";
+import { tapCommitmentBodyHtml as hodlTapCommitmentBodyHtml, tapCommitmentOmittedHtml as hodlTapCommitmentOmittedHtml, tapCommitmentRetiredHtml as hodlTapCommitmentRetiredHtml, tapCommitmentStepsHtml as hodlTapCommitmentStepsHtml } from "./psbt-tap-commitment-view.js";
 import { checkRbfReplacement as hodlCheckRbfReplacement } from "./psbt-rbf-check.js";
 // The Lightning node key tool (its own workspace tab): aezeed deciphering
 // and the LND/LDK node identity derivations live in lightning.js/aezeed.js.
@@ -13742,9 +13742,9 @@ function hodlScriptPushes(script, limit = 512) {
   }
   return items;
 }
-function hodlWitnessStackItems(value, maxItems = 100) {
+function hodlWitnessStackItems(value) {
   let [count, offset] = hodlVarInt(value, 0);
-  if (count > maxItems) throw new Error("A final witness stack has too many items.");
+  if (count > 100) throw new Error("A final witness stack has too many items.");
   let items = [];
   for (let index = 0; index < count; index++) {
     let [length, start] = hodlVarInt(value, offset);
@@ -13820,15 +13820,24 @@ function hodlFinalIsTaproot(entries, prevout) {
 // previous output and a final witness of two or more items once an annex
 // is set aside (BIP-341), as verify.rs reads it. A key-path spend has no
 // control block, so it is never one. The nonce reader's 100-item limit does
-// not apply: verify.rs traces a stack of any size, and every item costs at
-// least one byte, so the read stays bounded by the field (#1719 review).
+// not apply: verify.rs traces a stack of any size. The scan copies nothing:
+// it reads each item's length, keeps only the last item's start, and still
+// refuses a truncated or over-long field (#1719 review).
 function hodlFinalIsTapScriptPath(entries, prevout) {
   if (!prevout || !isP2tr(prevout.script)) return false;
   let finals = hodlFind(entries, 8);
   if (finals.length !== 1 || finals[0].keydata.length) return false;
   try {
-    let stack = hodlWitnessStackItems(finals[0].val, Infinity), last = stack[stack.length - 1];
-    return stack.length - (stack.length >= 2 && last.length && last[0] === 0x50 ? 1 : 0) >= 2;
+    let value = finals[0].val, [count, offset] = hodlVarInt(value, 0), lastStart = -1, lastLength = 0;
+    for (let index = 0; index < count; index++) {
+      let [length, start] = hodlVarInt(value, offset);
+      hodlPsbtNeed(value, start, length, "A final witness item is truncated.");
+      lastStart = start;
+      lastLength = length;
+      offset = start + length;
+    }
+    if (offset !== value.length) return false;
+    return count - (count >= 2 && lastLength && value[lastStart] === 0x50 ? 1 : 0) >= 2;
   } catch {
     return false;
   }
@@ -14645,7 +14654,9 @@ function hodlPsbtExpandTapTrace(event) {
   let body = details.querySelector("[data-tap-body]");
   if (!body || body.childNodes.length) return;
   let trace = hodlPsbtLast?.parsed?.referenceVerdict?.tapCommitments?.get(Number(index));
-  if (trace) body.innerHTML = hodlTapCommitmentBodyHtml(trace);
+  // A changed session key wipes the cached run (hodlPsbtWipeMem) while the
+  // result stays on screen: say so rather than open an empty body.
+  body.innerHTML = trace ? hodlTapCommitmentBodyHtml(trace) : hodlTapCommitmentRetiredHtml();
 }
 // "Show 2,000 more inputs/outputs": grows the Inspector's window for the
 // last run by one step and adds that block; focus moves to the same list's

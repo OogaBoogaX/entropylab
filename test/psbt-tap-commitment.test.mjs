@@ -307,7 +307,7 @@ const withDom = async (run) => {
     }
   }
 };
-const app = await withDom(() => loadAppFunctions(["hodlRenderPsbt", "hodlParsePsbt", "hodlPsbtWipeMem", "hodlPsbtExpandTapTrace"], {
+const app = await withDom(() => loadAppFunctions(["hodlRenderPsbt", "hodlParsePsbt", "hodlPsbtWipeMem", "hodlPsbtExpandTapTrace", "hodlFinalIsTapScriptPath"], {
   settable: ["hodlPsbtNonceHistory", "hodlPsbtLast"],
   stubs: { hodlSessionOwnership: () => new Map(), hodlPsbtAnalysisSummary: () => "" },
 }));
@@ -387,7 +387,7 @@ test("the display-limit note covers a script-path spend of more than 100 witness
   assert.equal((shown.match(/data-tap-commitment-omitted/g) ?? []).length, 1, "the omitted spend gets its note");
 });
 
-test("an open disclosure renders its cached trace once and ignores retired results", () => {
+test("an open disclosure renders its cached trace once and ignores retired results", async () => {
   const { vector, leaf, control } = publishedSpends()[0];
   const { trace } = inspect(vector.intermediary.tweakedPubkey, [unhex(leaf.script), unhex(control)]);
   const writes = [];
@@ -406,7 +406,37 @@ test("an open disclosure renders its cached trace once and ignores retired resul
   } finally {
     app.__set.hodlPsbtLast(null);
   }
+  // A changed session key wipes the cached run while the result stays on
+  // screen: a trace opened afterwards says so instead of staying empty, and
+  // never shows the cleared trace.
+  app.__set.hodlPsbtLast({ parsed: { referenceVerdict: { tapCommitments: new Map([[0, trace]]) } } });
+  await withDom(() => app.hodlPsbtWipeMem());
   writes.length = 0;
   expand();
-  assert.equal(writes.length, 0);
+  expand();
+  assert.equal(writes.length, 1);
+  assert.match(writes[0], /data-tap-retired/);
+  assert.ok(!writes[0].includes(vector.intermediary.merkleRoot));
+});
+
+test("script-path classification reads any stack size without copying its items", () => {
+  // BIP-341: a script-path spend leaves at least two items once an annex
+  // (a last item starting 0x50, when there are two or more) is removed.
+  class NoCopy extends Uint8Array {
+    slice() { throw new Error("copied a witness item"); }
+    subarray() { throw new Error("copied a witness item"); }
+  }
+  const witness = (items, trailing = []) => NoCopy.from([...compact(items.length), ...items.flatMap((item) => withLength([...item])), ...trailing]);
+  const prevout = { script: Uint8Array.from([0x51, 0x20, ...new Array(32).fill(7)]) };
+  const classify = (val) => app.hodlFinalIsTapScriptPath([{ type: 8, keydata: new Uint8Array(), val }], prevout);
+  const filler = (n) => Array.from({ length: n }, () => Uint8Array.of(1));
+  const control = Uint8Array.from([0xc0, ...new Array(32).fill(2)]);
+  assert.equal(classify(witness([...filler(99), Uint8Array.of(0x51), control])), true, "101 items");
+  assert.equal(classify(witness([Uint8Array.of(0x51), control])), true, "two items");
+  assert.equal(classify(witness([new Uint8Array(64).fill(1)])), false, "key path");
+  assert.equal(classify(witness([new Uint8Array(64).fill(1), Uint8Array.of(0x50, 1)])), false, "key path with an annex");
+  assert.equal(classify(witness([Uint8Array.of(0x51), control, Uint8Array.of(0x50)])), true, "script path with an annex");
+  assert.equal(classify(witness([Uint8Array.of(0x51), control], [0])), false, "trailing bytes");
+  assert.equal(classify(NoCopy.from([3, 1, 0x51])), false, "truncated");
+  assert.equal(classify(NoCopy.from([0xfe, 0xff, 0xff, 0xff, 0x0f])), false, "a huge count with no items");
 });

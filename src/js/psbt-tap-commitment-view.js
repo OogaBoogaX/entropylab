@@ -110,6 +110,11 @@ export const tapCommitmentBodyHtml = (trace) => {
 };
 
 /** A note for an input whose trace fell past the display cap. */
+// An opened disclosure whose cached run was wiped (a session key change)
+// while the result stayed on screen.
+export const tapCommitmentRetiredHtml = () =>
+  "<p class='muted' data-tap-retired>" + T("Inspect again to show these steps.") + "</p>";
+
 export const tapCommitmentOmittedHtml = () =>
   typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__
     ? "<p class='muted' data-tap-commitment-omitted>" + T("The step-by-step Taproot commitment view is not shown for this input (display limit). The commitment was still checked.") + "</p>"
