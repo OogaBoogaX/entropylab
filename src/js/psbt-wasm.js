@@ -92,17 +92,17 @@ const lastError = () => {
 // Copies `input` into WASM memory, runs export `name` as
 // `(inPtr, inLen, outPtr, outCap)` with the two-call capacity convention,
 // and returns the produced bytes.
-const call = (input, name) => {
+const call = (input, name, ...options) => {
   requireReady();
   const fn = wasm[name];
   const inPtr = wasm.psbt_alloc(input.length);
   heap().set(input, inPtr);
   try {
-    const needed = fn(inPtr, input.length, 0, 0);
+    const needed = fn(inPtr, input.length, 0, 0, ...options);
     if (needed < 0) throw new Error(lastError());
     const outPtr = wasm.psbt_alloc(needed);
     try {
-      const length = fn(inPtr, input.length, outPtr, needed);
+      const length = fn(inPtr, input.length, outPtr, needed, ...options);
       if (length < 0) throw new Error(lastError());
       return heap().slice(outPtr, outPtr + length);
     } finally {
@@ -115,13 +115,13 @@ const call = (input, name) => {
 
 // Parses a PSBT (raw bytes) into the editor document. Throws on malformed
 // input; the error message comes from the Rust side.
-export const psbtInspectDoc = (bytes) => {
+export const psbtInspectDoc = (bytes, { taprootCommitments = false } = {}) => {
   if (!(bytes instanceof Uint8Array) || !bytes.length) throw new Error("PSBT must be a non-empty byte array.");
   // The JSON carries every field of the document, including any proprietary
   // key material. The parsed object owns its strings; the byte copy is a
   // second copy of the same secret and is erased once decoded
   // (RT-JSBOUNDARY-1).
-  const json = call(bytes, "psbt_inspect");
+  const json = call(bytes, "psbt_inspect", taprootCommitments === true ? 1 : 0);
   try {
     return JSON.parse(decoder.decode(json));
   } finally {

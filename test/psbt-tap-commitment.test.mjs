@@ -51,8 +51,27 @@ const scriptPathPsbt = (outputKeyHex, items, count = 1) => {
 // The problem list's control-block verdict for input 0: the existing check.
 const checkFails = (doc) => doc.problems.some((p) => p.scope === "input 0" && p.code === "final_witness_bad" && p.severity === "error");
 
+const tracedDoc = (bytes) => psbtInspectDoc(bytes, { taprootCommitments: true });
+
+test("requesting steps changes only the optional trace data, even on a failed check", () => {
+  const vector = BIP341.scriptPubKey[1];
+  const script = unhex(leavesOf(vector.given.scriptTree)[0].script);
+  for (const valid of [true, false]) {
+    const control = unhex(vector.expected.scriptPathControlBlocks[0]);
+    if (!valid) control[0] ^= 1;
+    const bytes = scriptPathPsbt(vector.intermediary.tweakedPubkey, [script, control]);
+    const plain = psbtInspectDoc(bytes);
+    assert.equal(checkFails(plain), !valid);
+    assert.equal(Object.hasOwn(plain, "taprootCommitments"), false);
+    const { taprootCommitments, taprootCommitmentsOmitted, ...rest } = tracedDoc(bytes);
+    assert.deepEqual(rest, plain);
+    assert.equal(taprootCommitmentsOmitted, 0);
+    assert.equal(taprootCommitments[0].verified, valid);
+  }
+});
+
 const inspect = (outputKeyHex, items) => {
-  const doc = psbtInspectDoc(scriptPathPsbt(outputKeyHex, items));
+  const doc = tracedDoc(scriptPathPsbt(outputKeyHex, items));
   assert.equal(doc.taprootCommitments.length, 1, "one script-path spend, one trace");
   const [trace] = doc.taprootCommitments;
   assert.equal(trace.input, 0);
@@ -193,6 +212,15 @@ test("BIP-352's NUMS spends are traced against their prevouts, parity included",
   assert.equal(seen, 2);
 });
 
+test("a NUMS point in a mismatched block cannot establish the output’s spend paths", () => {
+  const { trace } = inspect(BIP341.scriptPubKey[1].intermediary.tweakedPubkey, [unhex("51"), unhex("c0" + NUMS_H)]);
+  assert.equal(trace.outcome, "key_mismatch");
+  assert.equal(trace.numsInternalKey, true);
+  const html = withPreview(true, () => tapCommitmentStepsHtml(trace));
+  assert.doesNotMatch(html, /no key-path spend/);
+  assert.ok(html.includes(NUMS_H));
+});
+
 test("the view renders the trace's steps in chain order, collapsed, ending in its verdict", () => {
   for (const { vector, leaf, control } of publishedSpends()) {
     const { trace } = inspect(vector.intermediary.tweakedPubkey, [unhex(leaf.script), unhex(control)]);
@@ -235,7 +263,7 @@ test("the verifier caps the trace list and counts the rest", () => {
   // 70 script-path inputs: all checked, 64 traced (the problem-list cap).
   const vector = BIP341.scriptPubKey[1];
   const items = [unhex(leavesOf(vector.given.scriptTree)[0].script), unhex(vector.expected.scriptPathControlBlocks[0])];
-  const many = psbtInspectDoc(scriptPathPsbt(vector.intermediary.tweakedPubkey, items, 70));
+  const many = tracedDoc(scriptPathPsbt(vector.intermediary.tweakedPubkey, items, 70));
   assert.equal(many.errorCount, 0);
   assert.equal(many.taprootCommitments.length, 64);
   assert.equal(many.taprootCommitmentsOmitted, 6);
@@ -263,8 +291,8 @@ const withDom = async (run) => {
     }
   }
 };
-const app = await withDom(() => loadAppFunctions(["hodlRenderPsbt", "hodlParsePsbt", "hodlPsbtWipeMem"], {
-  settable: ["hodlPsbtNonceHistory"],
+const app = await withDom(() => loadAppFunctions(["hodlRenderPsbt", "hodlParsePsbt", "hodlPsbtWipeMem", "hodlPsbtExpandTapTrace"], {
+  settable: ["hodlPsbtNonceHistory", "hodlPsbtLast"],
   stubs: { hodlSessionOwnership: () => new Map(), hodlPsbtAnalysisSummary: () => "" },
 }));
 const render = (bytes) => withDom(() => {
@@ -290,6 +318,7 @@ test("the Inspector shows each script-path input's own trace under it, in previe
   assert.match(block[0], /data-tap-verdict='verified'/);
   assert.ok(shown.indexOf("data-tap-commitment='0'") > shown.indexOf("data-psbt-inputs"), "inside the inputs section");
 
+  assert.deepEqual(stepKinds(shown), [], "details are built only on first expansion");
   const failed = await withPreview(true, () => render(bad));
   assert.match(failed, /data-tap-commitment='0'[^>]*data-tap-verdict='failed'/);
   assert.match(failed, /<details\b[^>]*data-psbt-inputs[^>]*data-problem='true'/, "a failed commitment opens the inputs block");
@@ -312,10 +341,34 @@ test("the display-limit note marks only script-path spends past the trace cap", 
   const newTail = Uint8Array.from([1, 8, ...withLength(witnessOf(keyPath)), 0, 0]);
   const head = many.slice(0, many.length - oldTail.length);
   assert.deepEqual(many.slice(head.length), oldTail, "the last input map ends with the script-path witness");
-  const doc = psbtInspectDoc(Uint8Array.from([...head, ...newTail]));
+  const doc = tracedDoc(Uint8Array.from([...head, ...newTail]));
   assert.equal(doc.taprootCommitments.length, 64);
   assert.equal(doc.taprootCommitmentsOmitted, 2, "the key-path input is not a traced spend");
   const shown = await withPreview(true, () => render(Uint8Array.from([...head, ...newTail])));
   assert.equal((shown.match(/data-tap-commitment='\d+'/g) ?? []).length, 64);
   assert.equal((shown.match(/data-tap-commitment-omitted/g) ?? []).length, 2, "one note per omitted script-path spend, none for the key-path input");
+});
+
+test("an open disclosure renders its cached trace once and ignores retired results", () => {
+  const { vector, leaf, control } = publishedSpends()[0];
+  const { trace } = inspect(vector.intermediary.tweakedPubkey, [unhex(leaf.script), unhex(control)]);
+  const writes = [];
+  const body = { childNodes: writes, set innerHTML(html) { writes.push(html); } };
+  const target = { open: false, dataset: { tapCommitment: "0" }, querySelector: () => body };
+  const expand = () => withPreview(true, () => app.hodlPsbtExpandTapTrace({ target, currentTarget: { contains: (node) => node === target } }));
+  app.__set.hodlPsbtLast({ parsed: { referenceVerdict: { tapCommitments: new Map([[0, trace]]) } } });
+  try {
+    expand();
+    assert.equal(writes.length, 0);
+    target.open = true;
+    expand();
+    expand();
+    assert.equal(writes.length, 1);
+    assert.ok(writes[0].includes(vector.intermediary.merkleRoot));
+  } finally {
+    app.__set.hodlPsbtLast(null);
+  }
+  writes.length = 0;
+  expand();
+  assert.equal(writes.length, 0);
 });

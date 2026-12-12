@@ -4,7 +4,7 @@
 //! The boundary is deliberately narrow and carries no secrets: PSBT bytes and
 //! UTF-8 JSON only.
 //!
-//!   psbt_inspect(psbt_ptr, psbt_len, out, out_cap) -> JSON document
+//!   psbt_inspect(psbt_ptr, psbt_len, out, out_cap, trace_taproot) -> JSON document
 //!   psbt_build(json_ptr, json_len, out, out_cap)  -> PSBT bytes
 //!
 //! Both use a two-call convention: a null `out` returns the required capacity,
@@ -184,10 +184,11 @@ pub unsafe extern "C" fn psbt_inspect(
     in_len: usize,
     out: *mut u8,
     out_cap: usize,
+    trace_taproot: u32,
 ) -> i32 {
     clear_error();
     let input = std::slice::from_raw_parts(in_ptr, in_len);
-    match inspect(input) {
+    match inspect(input, trace_taproot == 1) {
         // The finished JSON names every pair value in the file, including a
         // proprietary field's pasted xprv; into_bytes reowns the String's
         // allocation so the dropped copy leaves nothing behind.
@@ -1344,7 +1345,7 @@ fn tap_trace_json(trace: &verify::TapCommitmentTrace) -> Value {
     })
 }
 
-fn inspect(bytes: &[u8]) -> Result<String, String> {
+fn inspect(bytes: &[u8], trace_taproot: bool) -> Result<String, String> {
     let raw = parse_raw(bytes)?;
     let sanitize = sanitize::analyze(&raw.globals, &raw.inputs, &raw.outputs);
     let tx = &raw.unsigned_tx;
@@ -1451,7 +1452,7 @@ fn inspect(bytes: &[u8]) -> Result<String, String> {
     // makes a malformed typed value an invalid PSBT) and the claim-derived
     // fee impossibilities. Informational here; the build gate refuses the
     // error-severity ones unless insane editing is on.
-    let (mut problems, tap_traces) = verify::analyze_traced(tx, &raw.inputs);
+    let (mut problems, tap_traces) = verify::analyze_traced(tx, &raw.inputs, trace_taproot);
     let decode_warnings = |scope: &str, views: &[Value], problems: &mut Vec<verify::Problem>| {
         for view in views {
             if let Some(error) = view.get("decodeError").and_then(Value::as_str) {
@@ -1480,7 +1481,7 @@ fn inspect(bytes: &[u8]) -> Result<String, String> {
     let problems_truncated = problems.len() > MAX_PROBLEMS;
     problems.truncate(MAX_PROBLEMS);
 
-    let doc = json!({
+    let mut doc = json!({
         "psbtVersion": raw.version,
         "tx": tx_json,
         "globals": globals_view,
@@ -1503,9 +1504,11 @@ fn inspect(bytes: &[u8]) -> Result<String, String> {
         "problemsTruncated": problems_truncated,
         "problemCount": problem_count,
         "errorCount": error_count,
-        "taprootCommitments": tap_traces.list.iter().map(tap_trace_json).collect::<Vec<_>>(),
-        "taprootCommitmentsOmitted": tap_traces.omitted,
     });
+    if trace_taproot {
+        doc["taprootCommitments"] = Value::Array(tap_traces.list.iter().map(tap_trace_json).collect());
+        doc["taprootCommitmentsOmitted"] = json!(tap_traces.omitted);
+    }
     let text = serde_json::to_string(&doc).map_err(|e| format!("JSON encode failed: {e}"))?;
     if text.len() > MAX_JSON_BYTES {
         return Err("inspection output is too large".into());

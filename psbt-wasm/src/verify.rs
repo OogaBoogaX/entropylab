@@ -264,12 +264,14 @@ impl TapCommitmentTrace {
 /// The traces of one analysis. The list is a display cap (MAX_PROBLEMS):
 /// every spend is still checked, and the ones past the cap are counted.
 pub(crate) struct TapTraces {
+    enabled: bool,
     pub(crate) list: Vec<TapCommitmentTrace>,
     pub(crate) omitted: usize,
 }
 
 impl TapTraces {
     fn push(&mut self, trace: TapCommitmentTrace) {
+        if !self.enabled { return; }
         if self.list.len() < crate::MAX_PROBLEMS {
             self.list.push(trace);
         } else {
@@ -284,7 +286,7 @@ impl TapTraces {
 /// its parity against the output key), keeping each intermediate value.
 /// Work is bounded by the control block: ControlBlock::decode refuses more
 /// than 128 path nodes (BIP-341's limit).
-fn trace_taproot_commitment(input: usize, control: &[u8], script: &Script, output_key: XOnlyPublicKey) -> TapCommitmentTrace {
+fn trace_taproot_commitment(input: usize, control: &[u8], script: &Script, output_key: XOnlyPublicKey, keep_steps: bool) -> TapCommitmentTrace {
     let mut trace = TapCommitmentTrace {
         input,
         control_len: control.len(),
@@ -321,7 +323,9 @@ fn trace_taproot_commitment(input: usize, control: &[u8], script: &Script, outpu
     let mut node = TapNodeHash::from(leaf_hash);
     for &sibling in &control.merkle_branch {
         let parent = TapNodeHash::from_node_hashes(node, sibling);
-        trace.branches.push(TapBranchStep { node, sibling, node_first: node < sibling, parent });
+        if keep_steps {
+            trace.branches.push(TapBranchStep { node, sibling, node_first: node < sibling, parent });
+        }
         node = parent;
     }
     trace.merkle_root = Some(node);
@@ -1221,7 +1225,8 @@ fn check_final_witness(
             let script = Script::from_bytes(rest.last().unwrap());
             // The verdict is read from the trace, so the step-by-step view
             // the inspector shows is this check, not a second computation.
-            let trace = trace_taproot_commitment(index, control, script, *output_key);
+            let keep_steps = traces.enabled && traces.list.len() < crate::MAX_PROBLEMS;
+            let trace = trace_taproot_commitment(index, control, script, *output_key, keep_steps);
             let failure = match trace.outcome {
                 TapOutcome::Verified => None,
                 TapOutcome::Undecodable(_) => Some("taproot control block does not decode"),
@@ -1313,13 +1318,13 @@ fn input_claims(
 /// list ordered transaction-first then by input. `prevouts` for taproot
 /// sighashes is assembled once from all inputs' claims.
 pub(crate) fn analyze(tx: &Transaction, inputs: &[Vec<RawPair>]) -> Vec<Problem> {
-    analyze_traced(tx, inputs).0
+    analyze_traced(tx, inputs, false).0
 }
 
 /// `analyze`, plus the step-by-step trace of every finalized Taproot
 /// script-path commitment check it ran (#1674).
-pub(crate) fn analyze_traced(tx: &Transaction, inputs: &[Vec<RawPair>]) -> (Vec<Problem>, TapTraces) {
-    let mut traces = TapTraces { list: Vec::new(), omitted: 0 };
+pub(crate) fn analyze_traced(tx: &Transaction, inputs: &[Vec<RawPair>], enabled: bool) -> (Vec<Problem>, TapTraces) {
+    let mut traces = TapTraces { enabled, list: Vec::new(), omitted: 0 };
     let mut problems = Vec::new();
     if let Some(reason) = tx_sanity_error(tx) {
         problems.push(Problem::error(
@@ -2522,7 +2527,7 @@ mod tests {
     // One analysis: the problems, and the single trace the spend produced.
     fn traced(output_key: &[u8], items: &[Vec<u8>]) -> (Vec<Problem>, TapCommitmentTrace) {
         let (tx, map) = script_path_spend(output_key, items);
-        let (problems, mut traces) = analyze_traced(&tx, &[map]);
+        let (problems, mut traces) = analyze_traced(&tx, &[map], true);
         assert_eq!(traces.list.len(), 1, "one script-path spend, one trace");
         assert_eq!(traces.omitted, 0);
         (problems, traces.list.remove(0))
@@ -2722,7 +2727,7 @@ mod tests {
                 input
             })
             .collect();
-        let (problems, traces) = analyze_traced(&tx, &(0..count).map(|_| script_path_spend(&output_key, &items).1).collect::<Vec<_>>());
+        let (problems, traces) = analyze_traced(&tx, &(0..count).map(|_| script_path_spend(&output_key, &items).1).collect::<Vec<_>>(), true);
         assert!(problems.iter().all(|p| p.code != "final_witness_bad"), "{problems:?}");
         assert_eq!(traces.list.len(), crate::MAX_PROBLEMS);
         assert_eq!(traces.omitted, 5);

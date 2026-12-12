@@ -41,9 +41,22 @@ const hexByte = (byte) => (Number.isInteger(byte) ? "0x" + byte.toString(16).pad
  * One trace from doc.taprootCommitments as a collapsed <details> block, or ""
  * outside a preview build or without a trace.
  */
-export const tapCommitmentStepsHtml = (trace) => {
+export const tapCommitmentStepsHtml = (trace, { defer = false } = {}) => {
   if (!(typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__)) return "";
   if (!trace || typeof trace !== "object") return "";
+  const verified = trace.verified === true;
+  const summary = verified
+    ? T("Taproot commitment, step by step (verified)")
+    : T("Taproot commitment, step by step (not verified)");
+  const input = Number.isInteger(trace.input) ? trace.input : -1;
+  return "<details class='derivation-advanced' data-tap-commitment='" + input + "' data-tap-verdict='" + (verified ? "verified" : "failed") + "'>"
+    + "<summary>" + summary + "</summary>"
+    + "<div data-tap-body>" + (defer ? "" : tapCommitmentBodyHtml(trace)) + "</div>"
+    + "</details>";
+};
+
+export const tapCommitmentBodyHtml = (trace) => {
+  if (!(typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) || !trace) return "";
   const verified = trace.verified === true;
   const steps = [];
   if (trace.leafHash) {
@@ -67,7 +80,7 @@ export const tapCommitmentStepsHtml = (trace) => {
     steps.push(step(
       "internal-key",
       T("Internal key (from the control block)"),
-      value(trace.internalKey) + (trace.numsInternalKey ? "<br>" + T("This is the BIP-341 NUMS point: the output has no key-path spend.") : ""),
+      value(trace.internalKey) + (verified && trace.numsInternalKey ? "<br>" + T("This is the BIP-341 NUMS point. No private key is known for this internal key.") : ""),
     ));
   }
   if (trace.tweak) steps.push(step("tweak", T("TapTweak hash"), value(trace.tweak)));
@@ -91,16 +104,9 @@ export const tapCommitmentStepsHtml = (trace) => {
   const verdict = verified
     ? "<p class='psbt-ok' data-tap-step='verdict'>" + T("Verified: the control block proves this script under the claimed output key.") + "</p>"
     : "<p class='psbt-bad' data-tap-step='verdict'>" + T("Not verified: the control block does not prove this script under the claimed output key.") + " " + failureReason(trace) + "</p>";
-  const summary = verified
-    ? T("Taproot commitment, step by step (verified)")
-    : T("Taproot commitment, step by step (not verified)");
-  const input = Number.isInteger(trace.input) ? trace.input : -1;
-  return "<details class='derivation-advanced' data-tap-commitment='" + input + "' data-tap-verdict='" + (verified ? "verified" : "failed") + "'>"
-    + "<summary>" + summary + "</summary>"
-    + "<ul data-tap-steps>" + steps.join("") + "</ul>"
+  return "<ul data-tap-steps>" + steps.join("") + "</ul>"
     + verdict
-    + "<p class='muted'>" + T("This checks the one revealed script path only. It does not reconstruct the rest of the Taproot tree or run the script.") + "</p>"
-    + "</details>";
+    + "<p class='muted'>" + T("This checks the one revealed script path only. It does not reconstruct the rest of the Taproot tree or run the script.") + "</p>";
 };
 
 /** A note for an input whose trace fell past the display cap. */
