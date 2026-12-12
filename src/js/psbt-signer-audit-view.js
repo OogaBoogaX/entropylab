@@ -49,10 +49,11 @@ const FINDING_GROUPS = [
   ["TX_REORDERED", "TX_INPUT_CHANGED", "TX_OUTPUT_CHANGED", "TX_VERSION_CHANGED", "TX_LOCKTIME_CHANGED", "UTXO_DECLARATION_CHANGED"],
   ["UNEXPECTED_SIGNER", "SIGNATURE_CHANGED", "SIGNATURE_REMOVED", "SIGNATURE_MALFORMED", "SIGNATURE_INVALID", "SIGNATURE_UNVERIFIED", "SIGHASH_WEAK", "SIGHASH_MISMATCH", "SIGHASH_UNDEFINED", "SIGHASH_DECLARATION_CHANGED", "SIGHASH_DECLARATION_ADDED", "SIGHASH_DECLARATION_INVALID", "FINALIZATION_INVALID", "FIELD_REMOVED", "FINGERPRINT_MISMATCH", "SIGNER_UNKNOWN", "MUSIG2_MATERIAL_ADDED", "SIGNATURE_ADDED", "FINALIZED"],
   ["CHANGE_NOT_FROM_WALLET", "CHANGE_TAPROOT_TREE", "CHANGE_UNCHECKED_SCRIPT", "CHANGE_SCRIPT_UNMATCHED", "CHANGE_SCRIPT_MISSING", "CHANGE_UNUSUAL_PATH", "CHANGE_UNVERIFIED", "CHANGE_VERIFIED"],
+  ["INPUT_NOT_FROM_WALLET", "INPUT_UNCHECKED_SCRIPT", "INPUT_UNVERIFIED", "INPUT_NOT_CLAIMED", "INPUT_VERIFIED"],
   ["NONCE_REUSE", "NONCE_CROSS_KEY", "NONCE_REUSE_POSSIBLE", "NONCE_COVERAGE_INCOMPLETE", "ANTIEXFIL_FAILED"],
   ["METADATA_REMOVED", "METADATA_CHANGED", "METADATA_ADDED", "METADATA_ENRICHMENT", "ORIGIN_INCONSISTENT"],
 ];
-const groupTitles = () => [T("Read errors"), T("Your transaction"), T("Signatures and keys"), T("Your change"), T("Nonce and anti-exfil"), T("Other PSBT data")];
+const groupTitles = () => [T("Read errors"), T("Your transaction"), T("Signatures and keys"), T("Your change"), T("Your inputs"), T("Nonce and anti-exfil"), T("Other PSBT data")];
 
 // Info findings take the normal text colour (no class); only their detail
 // line is muted, as in the analysis rows.
@@ -131,7 +132,20 @@ const checkRows = () => [
     not_checked: [T("Not checked"), "neutral"],
     unknown: [T("Unknown"), "warn"],
   }],
+  // The input check is opt-in (preview builds with a loaded master key).
+  // When it did not run, the row is hidden rather than folded, so release
+  // builds render exactly the checks they did before (#1676).
+  ["walletInputs", T("Your inputs"), {
+    verified: [T("Verified"), "ok"],
+    not_from_wallet: [T("Not from the loaded key"), "bad"],
+    unchecked_script: [T("Script cannot be checked"), "bad"],
+    unverified: [T("Unverified"), "warn"],
+    partly_checked: [T("Partly checked"), "neutral"],
+    none_claimed: [T("None claimed by the loaded key"), "neutral"],
+    unknown: [T("Unknown"), "warn"],
+  }],
 ];
+const HIDDEN_WHEN = { walletInputs: "not_checked" };
 
 // The Inspector run path does not wire nonce, anti-exfil or wallet inputs
 // into the audit, so these three checks report "not checked" every time.
@@ -182,6 +196,15 @@ const changeTargetDetail = (ev, network) => {
   if (address) parts.push(T("address {address}", { address }));
   else if (ev.scriptPubKey) parts.push(T("script {script}", { script: shorten(ev.scriptPubKey, 16, 8) }));
   if (ev.fingerprint) parts.push(T("fingerprint {fingerprint}", { fingerprint: ev.fingerprint }));
+  return parts.join(" · ") || null;
+};
+
+// An input's spent address (or script), fingerprint and claimed path.
+const inputTargetDetail = (ev, network) => {
+  const parts = [];
+  const target = changeTargetDetail(ev, network);
+  if (target) parts.push(target);
+  if (typeof ev.path === "string") parts.push(T("path {path}", { path: hodlNeutralizeControls(ev.path) }));
   return parts.join(" · ") || null;
 };
 
@@ -339,6 +362,23 @@ const findingText = (f, network) => {
     }
     case "CHANGE_VERIFIED":
       return [T(none ? "An output is change back to your wallet." : "Output {n} is change back to your wallet.", n), changeTargetDetail(ev, network)];
+    case "INPUT_NOT_FROM_WALLET":
+      return [T("Input {n} claims to be from the loaded key, but the script it spends is not the one that key derives at the claimed path. It is not what your signer thinks it is. Do not broadcast.", n), inputTargetDetail(ev, network)];
+    case "INPUT_UNCHECKED_SCRIPT":
+      return [T("Input {n} claims to be from the loaded key, but it spends a script this app cannot check, so it may not be what your signer thinks it is. Do not broadcast.", n), inputTargetDetail(ev, network)];
+    case "INPUT_UNVERIFIED": {
+      const detail = T(lookup({
+        utxo_conflict: "The two previous output declarations disagree on the amount or script. Do not broadcast.",
+        no_utxo: "This input has no previous output the app can trust: no witness UTXO, or a previous transaction whose txid does not match the input.",
+        undecodable: "A derivation record on this input could not be read.",
+        exhausted: "The audit reached its work limit before this input could be checked.",
+      }, ev.reason) ?? "The derivation record names the loaded fingerprint, but the loaded key could not confirm this input's script at that path.");
+      return [T("Input {n} claims to be from the loaded key but could not be verified.", n), detail];
+    }
+    case "INPUT_NOT_CLAIMED":
+      return [T("Input {n} is not claimed by the loaded key, so it was not checked.", n), ev.foreignFingerprint ? T("fingerprint {fingerprint}", { fingerprint: ev.foreignFingerprint }) : null];
+    case "INPUT_VERIFIED":
+      return [T("The declared script for input {n} matches the loaded key at the claimed path.", n), inputTargetDetail(ev, network)];
     case "NONCE_REUSE":
       return [T("A signature reuses a nonce seen before — this can leak the private key."), T("Do not broadcast.")];
     case "NONCE_CROSS_KEY":
@@ -405,7 +445,7 @@ const heading = () => `<p class="label psbt-section-label">${T("PSBT signer audi
 // collapsed technical diff, and the closing limitation note, which always
 // renders. The section is prepended to the Inspector's output, so the live
 // region announces the heading and verdict first.
-export const psbtSignerAuditHtml = (report, beforeDoc, afterDoc, network, { copyIcon = () => "", changeNote = false } = {}) => {
+export const psbtSignerAuditHtml = (report, beforeDoc, afterDoc, network, { copyIcon = () => "", changeNote = false, inputNote = false } = {}) => {
   const findings = Array.isArray(report?.findings) ? report.findings : [];
   // Defense in depth: a signature the engine could not check (or found
   // invalid) is never painted as a pass, whatever the verdict says.
@@ -430,7 +470,8 @@ export const psbtSignerAuditHtml = (report, beforeDoc, afterDoc, network, { copy
   };
   const checks = report?.checks ?? {};
   const folded = Object.entries(UNCHECKED).every(([key, value]) => checks[key] === value);
-  const visibleChecks = checkRows().filter(([key]) => !(folded && Object.hasOwn(UNCHECKED, key)));
+  const visibleChecks = checkRows().filter(([key]) => !(folded && Object.hasOwn(UNCHECKED, key))
+    && !(Object.hasOwn(HIDDEN_WHEN, key) && checks[key] === HIDDEN_WHEN[key]));
   const tones = [];
   const rows = visibleChecks.map(([key, label, values]) => {
     const [text, tone] = lookup(values, checks[key]) ?? [T("Unknown"), "warn"];
@@ -467,11 +508,14 @@ export const psbtSignerAuditHtml = (report, beforeDoc, afterDoc, network, { copy
   const noChangeNote = changeNote === true && buckets[3].length === 0
     ? `<p class="muted" data-audit-change-note>${T("Change outputs were not checked. Only a seed or master private key in the Key Station can check them.")}</p>`
     : "";
+  // Group 4 is "Your inputs", with the same preview-only opt-in.
+  const noInputNote = inputNote === true && buckets[4].length === 0
+    ? `<p class="muted" data-audit-input-note>${T("Inputs were not checked. Only a seed or master private key in the Key Station can check them.")}</p>`
+    : "";
   const groups = buckets.map((items, groupIndex) => {
     if (!items.length) {
-      return groupIndex === 3 && noChangeNote
-        ? `<p class="label psbt-section-label">${titles[groupIndex]}</p>${noChangeNote}`
-        : "";
+      const note = groupIndex === 3 ? noChangeNote : groupIndex === 4 ? noInputNote : "";
+      return note ? `<p class="label psbt-section-label">${titles[groupIndex]}</p>${note}` : "";
     }
     const shown = items.slice(0, GROUP_LIMIT), more = items.length - shown.length;
     const list = shown.map(({ f }) => findingRow(f, network)).join("");

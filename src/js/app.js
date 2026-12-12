@@ -16806,7 +16806,7 @@ function hodlInitBip85() {
 // either. An error names the PSBT it is about: a raw transaction inspected
 // above is never blamed on the PSBT you sent (TC's review of #1118).
 function hodlPsbtSignerAuditMarkup(audit) {
-  return audit.error !== undefined ? hodlPsbtSignerAuditErrorHtml(audit.error) : hodlPsbtSignerAuditHtml(audit.report, audit.beforeDoc, audit.afterDoc, audit.network, { changeNote: audit.changeNote === true });
+  return audit.error !== undefined ? hodlPsbtSignerAuditErrorHtml(audit.error) : hodlPsbtSignerAuditHtml(audit.report, audit.beforeDoc, audit.afterDoc, audit.network, { changeNote: audit.changeNote === true, inputNote: audit.inputNote === true });
 }
 // The one-line overall verdict above the signer audit. It reads the audit's
 // own tier from the rendered section and the analysis's overall state from
@@ -17155,8 +17155,10 @@ function hodlPsbtPrependSignerAudit(output, returnedBytes, kind, network) {
         let sources = [], wallet;
         try {
           wallet = hodlSignerInventoryPreview ? hodlPsbtSignerAuditWallet(sources) : null;
-          const report = hodlAuditSigner(beforeDoc, afterDoc, { verification, ...(wallet ? { wallet } : {}) });
-          audit = { report, beforeDoc, afterDoc, network, changeNote: Boolean(hodlSignerInventoryPreview && !wallet) };
+          // The input check (#1676) shares the wallet and its work budget.
+          const report = hodlAuditSigner(beforeDoc, afterDoc, { verification, ...(wallet ? { wallet, checkInputs: true } : {}) });
+          const noKey = Boolean(hodlSignerInventoryPreview && !wallet);
+          audit = { report, beforeDoc, afterDoc, network, changeNote: noKey, inputNote: noKey };
         } finally {
           try { wallet?.dispose(); } catch {}
           for (let source of sources) try { source.node?.wipePrivateData(); } catch {}

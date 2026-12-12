@@ -214,6 +214,12 @@ an explicit error before those pairs are allocated.
   grant starts capture only when the page is visible and focused. Active
   blur, tab hide, print, idle, cancellation, another PSBT scanner and teardown
   stop capture and discard pending scan data.
+  In preview builds, the signer audit compares each input claimed by a
+  loaded master key with the script derived at its stated path. If the two
+  previous output declarations disagree on amount or script, the audit
+  stops short of verification and warns against broadcasting. A match checks
+  the file’s claims locally. It cannot establish whether the output is unspent.
+
   A **Scan PSBT QR** control under the PSBT Inspector, Nonce Inspector and
   PSBT Editor fields (and the fee-bump original, the PSBT sent to the signer
   and the Editor's comparison PSBT) reads a PSBT shown as a QR code with the device camera:
