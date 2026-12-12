@@ -823,7 +823,10 @@ copies cannot be zeroed.
 
 The [seed form](src/js/app.js) checks the online lock before opening the
 scanner and before loading the key. The [scan panel](src/js/qr-key-scan.js)
-also checks a decoded key before review and reveal. Continue uses the
+also checks a decoded key before review and reveal. Reconnecting or
+withdrawing online permission rechecks the pending key even if the seed
+field is empty. A blocked key is removed from review and its scan buffer
+is zeroed. A permitted testnet key stays in review. Continue uses the
 ordinary seed text field. Browser copies of an extended private key in
 that field cannot be reliably erased. See the [lock tests](test/network-check.test.mjs)
 and [scan tests](test/qr-key-scan.test.mjs).

@@ -300,8 +300,9 @@ export function mountKeyScan(host, {
 
   // A lock can take effect while a photo is decoding or a key is awaiting
   // review. Close the acquisition controls and drop the held bytes first.
-  const refuseLocked = () => {
-    endPanel();
+  const refuseLocked = ({ restoreFocus = true } = {}) => {
+    if (restoreFocus) endPanel();
+    else closePanel();
     statusLine.hidden = false;
     setStatus("locked", t("The online lock blocked this scan. Go offline and scan again."));
   };
@@ -835,12 +836,7 @@ export function mountKeyScan(host, {
   // lifted). A held key the policy now refuses is dropped and the panel shows
   // the locked state, without moving focus: the user did not act here.
   const recheck = () => {
-    if (!keyBytes || keyAllowed()) return;
-    op += 1;
-    clearConfirm();
-    closePanel();
-    statusLine.hidden = false;
-    setStatus("locked", t("The online lock blocked this scan. Go offline and scan again."));
+    if (keyBytes && !keyAllowed()) refuseLocked({ restoreFocus: false });
   };
 
   return { destroy, open: openPanel, close: () => { openRequest += 1; closePanel(); }, recheck };

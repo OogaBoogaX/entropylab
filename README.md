@@ -695,7 +695,9 @@ an explicit error before those pairs are allocated.
 - **Scan extended key QR** is separate in preview builds. It accepts a bare
   single-signature extended key in the seed word text form. After you
   confirm, the key appears as ordinary text, just as if you pasted it.
-  Keep private keys offline. Opening either scanner closes the other.
+  Keep private keys offline. Reconnecting closes a pending mainnet
+  private-key review if the online lock blocks it, even on a testnet form.
+  Opening either scanner closes the other.
 - SLIP-132 extended-key display is a prefix swap only (same payload, new
   version bytes and checksum). Import/derive shows the key as pasted, the
   account xpub/tpub, any account private-key export, and the descriptor

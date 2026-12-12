@@ -9,6 +9,8 @@ import { createHash } from "node:crypto";
 import { createOnlineLockState, isMainnetPrivateKeyBytes, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
 import { base58checkDecode as repoBase58checkDecode, base58checkEncode as repoBase58checkEncode } from "../src/js/base58.js";
 import vm from "node:vm";
+import { mountKeyScan } from "../src/js/qr-key-scan.js";
+import { MiniDocument } from "./mini-dom.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hex as codersHex } from "../src/js/coders.js";
@@ -1764,4 +1766,57 @@ test("reconnecting with an empty seed field re-checks a key held in the extended
   const before = rechecks;
   page.goOnline();
   assert.ok(rechecks > before, "going online did not re-check the held scan key");
+});
+
+test("reconnect and opt-in withdrawal clear a held mainnet key but preserve a testnet scan on an empty testnet form", () => {
+  for (const [key, optIn] of [[ONLINE_LOCK_XPRV, false], [ONLINE_LOCK_XPRV, true], [ONLINE_LOCK_TPRV, false]]) {
+    const field = onlineLockField("seed");
+    const state = createOnlineLockState();
+    const page = onlineLockPageHarness({
+      network: "testnet", keyNetwork: "testnet", fields: [field],
+      globals: { hodlOnlineLockCreateState: () => state },
+    });
+    const doc = new MiniDocument();
+    const host = doc.createElement("div");
+    doc.body.appendChild(host);
+    let deliver, held;
+    const panel = mountKeyScan(host, {
+      accept: "xkey", idPrefix: "xkey-scan", doc, win: page.context.window,
+      createDecoder: () => ({ stop() {} }),
+      wasmBytes: () => new Uint8Array(),
+      createScanner: ({ onResult }) => {
+        deliver = onResult;
+        return { start() {}, stop() {} };
+      },
+      allowKey(bytes) { held = bytes; return page.context.scanAllowed(bytes); },
+      privateValue: (text) => text,
+    });
+    page.context.hodlXkeyScan = panel;
+    panel.open();
+    const bytes = new TextEncoder().encode(key);
+    deliver(bytes.slice());
+    doc.getElementById("xkey-scan-reveal").dispatchEvent({ type: "click" });
+    const review = doc.getElementById("xkey-scan-confirm");
+    assert.ok(review.textContent.includes(key));
+    const buffer = held;
+    assert.deepEqual(buffer, bytes);
+    if (optIn) state.setOptIn(true);
+    page.goOnline();
+    if (optIn) {
+      assert.ok(review.textContent.includes(key));
+      state.setOptIn(false);
+    }
+    assert.equal(field.value, "");
+    assert.equal(page.wipes.length, 0, "only the pending scan should need cleanup");
+    if (key === ONLINE_LOCK_TPRV) {
+      assert.equal(review.hidden, false);
+      assert.ok(review.textContent.includes(key));
+      assert.deepEqual(buffer, bytes);
+    } else {
+      assert.equal(review.hidden, true, "the blocked key stayed visible after reconnect");
+      assert.equal(review.textContent.includes(key), false);
+      assert.ok(buffer.every((byte) => byte === 0), "the held scan buffer was not erased");
+    }
+    panel.destroy();
+  }
 });
