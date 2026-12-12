@@ -34,11 +34,12 @@ const withLength = (bytes) => [...compact(bytes.length), ...bytes];
 // A PSBT (v0) whose `count` inputs (prevouts 11…11:0, :1, …) are each a
 // finalized P2TR spend of `outputKeyHex` with final witness `items`: witness
 // UTXO plus PSBT_IN_FINAL_SCRIPTWITNESS, one 1000-sat OP_TRUE output.
-const scriptPathPsbt = (outputKeyHex, items, count = 1) => {
+// `trailing` bytes follow the serialized witness inside its field.
+const scriptPathPsbt = (outputKeyHex, items, count = 1, trailing = []) => {
   const inputs = Array.from({ length: count }, (_, vout) => [...new Array(32).fill(0x11), vout, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
   const tx = [2, 0, 0, 0, ...compact(count), ...inputs.flat(), 1, 0xe8, 0x03, 0, 0, 0, 0, 0, 0, 1, 0x51, 0, 0, 0, 0];
   const utxo = [0x50, 0xc3, 0, 0, 0, 0, 0, 0, ...withLength([0x51, 0x20, ...unhex(outputKeyHex)])];
-  const witness = [...compact(items.length), ...items.flatMap((item) => withLength([...item]))];
+  const witness = [...compact(items.length), ...items.flatMap((item) => withLength([...item])), ...trailing];
   const inputMap = [1, 1, ...withLength(utxo), 1, 8, ...withLength(witness), 0];
   return Uint8Array.from([
     0x70, 0x73, 0x62, 0x74, 0xff,
@@ -208,6 +209,11 @@ test("BIP-352's NUMS spends are traced against their prevouts, parity included",
     assert.equal((trace.verified ? other : trace).outcome, "parity_mismatch");
     const html = withPreview(true, () => tapCommitmentStepsHtml(trace));
     assert.ok(stepKinds(html).includes("internal-key"));
+    // The NUMS conclusion appears only under a verified proof.
+    for (const shown of [trace, other]) {
+      const rendered = withPreview(true, () => tapCommitmentStepsHtml(shown));
+      assert.equal(/data-tap-nums/.test(rendered), shown.verified, "the NUMS note follows the verdict");
+    }
   }
   assert.equal(seen, 2);
 });
@@ -217,7 +223,7 @@ test("a NUMS point in a mismatched block cannot establish the output’s spend p
   assert.equal(trace.outcome, "key_mismatch");
   assert.equal(trace.numsInternalKey, true);
   const html = withPreview(true, () => tapCommitmentStepsHtml(trace));
-  assert.doesNotMatch(html, /no key-path spend/);
+  assert.doesNotMatch(html, /data-tap-nums/, "a failed proof draws no NUMS conclusion");
   assert.ok(html.includes(NUMS_H));
 });
 
@@ -257,6 +263,16 @@ test("the view is preview-only and never an HTML sink", () => {
   assert.ok(!html.includes("<img"), "values are escaped");
   // A forged "verified" field that is not exactly true never paints as verified.
   assert.match(detailsTag(withPreview(true, () => tapCommitmentStepsHtml({ ...trace, verified: "true" }))), /data-tap-verdict='failed'/);
+});
+
+test("a final witness with trailing bytes never yields a verified trace", () => {
+  const vector = BIP341.scriptPubKey[1];
+  const items = [unhex(leavesOf(vector.given.scriptTree)[0].script), unhex(vector.expected.scriptPathControlBlocks[0])];
+  const canonical = tracedDoc(scriptPathPsbt(vector.intermediary.tweakedPubkey, items));
+  assert.equal(canonical.taprootCommitments[0].verified, true, "the canonical witness verifies");
+  const padded = tracedDoc(scriptPathPsbt(vector.intermediary.tweakedPubkey, items, 1, [0]));
+  assert.ok(padded.problems.some((p) => p.scope === "input 0" && p.code === "field_decode"), "the field itself is refused");
+  assert.equal(padded.taprootCommitments.some((trace) => trace.verified), false, "a partly read witness must never look verified");
 });
 
 test("the verifier caps the trace list and counts the rest", () => {
@@ -347,6 +363,28 @@ test("the display-limit note marks only script-path spends past the trace cap", 
   const shown = await withPreview(true, () => render(Uint8Array.from([...head, ...newTail])));
   assert.equal((shown.match(/data-tap-commitment='\d+'/g) ?? []).length, 64);
   assert.equal((shown.match(/data-tap-commitment-omitted/g) ?? []).length, 2, "one note per omitted script-path spend, none for the key-path input");
+});
+
+test("the display-limit note covers a script-path spend of more than 100 witness items", async () => {
+  // 64 traced spends, then one whose stack is 99 filler items, the script
+  // and the control block: the verifier counts it as omitted, so the
+  // Inspector owes it the note.
+  const vector = BIP341.scriptPubKey[1];
+  const outputKey = vector.intermediary.tweakedPubkey;
+  const scriptPath = [unhex(leavesOf(vector.given.scriptTree)[0].script), unhex(vector.expected.scriptPathControlBlocks[0])];
+  const large = [...Array.from({ length: 99 }, () => Uint8Array.of(1)), ...scriptPath];
+  assert.equal(large.length, 101);
+  const many = scriptPathPsbt(outputKey, scriptPath, 65);
+  const witnessOf = (items) => [...compact(items.length), ...items.flatMap((item) => withLength([...item]))];
+  const oldTail = Uint8Array.from([1, 8, ...withLength(witnessOf(scriptPath)), 0, 0]);
+  const head = many.slice(0, many.length - oldTail.length);
+  assert.deepEqual(many.slice(head.length), oldTail);
+  const bytes = Uint8Array.from([...head, 1, 8, ...withLength(witnessOf(large)), 0, 0]);
+  const doc = tracedDoc(bytes);
+  assert.equal(doc.taprootCommitments.length, 64);
+  assert.equal(doc.taprootCommitmentsOmitted, 1, "the verifier checked the 101-item spend");
+  const shown = await withPreview(true, () => render(bytes));
+  assert.equal((shown.match(/data-tap-commitment-omitted/g) ?? []).length, 1, "the omitted spend gets its note");
 });
 
 test("an open disclosure renders its cached trace once and ignores retired results", () => {

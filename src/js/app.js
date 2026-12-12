@@ -13742,9 +13742,9 @@ function hodlScriptPushes(script, limit = 512) {
   }
   return items;
 }
-function hodlWitnessStackItems(value) {
+function hodlWitnessStackItems(value, maxItems = 100) {
   let [count, offset] = hodlVarInt(value, 0);
-  if (count > 100) throw new Error("A final witness stack has too many items.");
+  if (count > maxItems) throw new Error("A final witness stack has too many items.");
   let items = [];
   for (let index = 0; index < count; index++) {
     let [length, start] = hodlVarInt(value, offset);
@@ -13819,13 +13819,15 @@ function hodlFinalIsTaproot(entries, prevout) {
 // Whether a finalized input is a spend the verifier traces (#1674): a P2TR
 // previous output and a final witness of two or more items once an annex
 // is set aside (BIP-341), as verify.rs reads it. A key-path spend has no
-// control block, so it is never one.
+// control block, so it is never one. The nonce reader's 100-item limit does
+// not apply: verify.rs traces a stack of any size, and every item costs at
+// least one byte, so the read stays bounded by the field (#1719 review).
 function hodlFinalIsTapScriptPath(entries, prevout) {
   if (!prevout || !isP2tr(prevout.script)) return false;
   let finals = hodlFind(entries, 8);
   if (finals.length !== 1 || finals[0].keydata.length) return false;
   try {
-    let stack = hodlWitnessStackItems(finals[0].val), last = stack[stack.length - 1];
+    let stack = hodlWitnessStackItems(finals[0].val, Infinity), last = stack[stack.length - 1];
     return stack.length - (stack.length >= 2 && last.length && last[0] === 0x50 ? 1 : 0) >= 2;
   } catch {
     return false;

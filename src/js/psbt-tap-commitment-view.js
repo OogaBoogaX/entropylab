@@ -80,7 +80,7 @@ export const tapCommitmentBodyHtml = (trace) => {
     steps.push(step(
       "internal-key",
       T("Internal key (from the control block)"),
-      value(trace.internalKey) + (verified && trace.numsInternalKey ? "<br>" + T("This is the BIP-341 NUMS point. No private key is known for this internal key.") : ""),
+      value(trace.internalKey) + (verified && trace.numsInternalKey ? "<br><span data-tap-nums>" + T("This is the BIP-341 NUMS point. No private key is known for this internal key.") + "</span>" : ""),
     ));
   }
   if (trace.tweak) steps.push(step("tweak", T("TapTweak hash"), value(trace.tweak)));

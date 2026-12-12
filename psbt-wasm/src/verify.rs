@@ -1452,7 +1452,14 @@ pub(crate) fn analyze_traced(tx: &Transaction, inputs: &[Vec<RawPair>], enabled:
             check_final_scriptsig(&mut cache, index, value, &spend, &claim, final_witness.is_some(), &mut budget, &mut problems, &mut starts_memo);
         }
         if let Some(witness) = &final_witness {
-            check_final_witness(&mut cache, index, witness, &spend, &claim, &all_claims, final_script_sig, &mut budget, &mut problems, &mut starts_memo, &mut traces);
+            // A field with bytes past the witness is refused by the inspector
+            // (lib.rs, field_decode), and its prefix is only partly read: it
+            // is still checked here, but never traced, so the step-by-step
+            // view cannot show a verified proof for it (#1719 review).
+            let complete = input_field(map, 0x08).is_some_and(|value| encode::serialize(witness) == value);
+            let mut untraced = TapTraces { enabled: false, list: Vec::new(), omitted: 0 };
+            let sink = if complete { &mut traces } else { &mut untraced };
+            check_final_witness(&mut cache, index, witness, &spend, &claim, &all_claims, final_script_sig, &mut budget, &mut problems, &mut starts_memo, sink);
         }
     }
     (problems, traces)
