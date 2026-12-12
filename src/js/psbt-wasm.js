@@ -91,18 +91,20 @@ const lastError = () => {
 
 // Copies `input` into WASM memory, runs export `name` as
 // `(inPtr, inLen, outPtr, outCap)` with the two-call capacity convention,
-// and returns the produced bytes.
-const call = (input, name, ...options) => {
+// and returns the produced bytes. Only the inspector takes a trace flag.
+const call = (input, name, trace = 0) => {
   requireReady();
-  const fn = wasm[name];
+  const fn = name === "psbt_inspect"
+    ? (ptr, len, out, cap) => wasm.psbt_inspect(ptr, len, out, cap, trace)
+    : wasm[name];
   const inPtr = wasm.psbt_alloc(input.length);
   heap().set(input, inPtr);
   try {
-    const needed = fn(inPtr, input.length, 0, 0, ...options);
+    const needed = fn(inPtr, input.length, 0, 0);
     if (needed < 0) throw new Error(lastError());
     const outPtr = wasm.psbt_alloc(needed);
     try {
-      const length = fn(inPtr, input.length, outPtr, needed, ...options);
+      const length = fn(inPtr, input.length, outPtr, needed);
       if (length < 0) throw new Error(lastError());
       return heap().slice(outPtr, outPtr + length);
     } finally {
