@@ -276,31 +276,64 @@ const withInput0Pair = (psbt, key, value) => {
   return Uint8Array.from([...psbt.subarray(0, at), ...pair, ...psbt.subarray(at)]);
 };
 
-test("a witness UTXO that disagrees with the txid-checked non-witness UTXO leaves nothing to compare", async () => {
+test("a verified input requires both UTXO declarations to agree on the exact script and amount", async () => {
   const root = publishedRoot();
   let wallet;
   try {
     wallet = await loadWallet([{ node: root }]);
-    // The txid-checked previous transaction pays the published /0/1 script;
-    // a PSBT_IN_WITNESS_UTXO beside it claims the /0/0 script the record's
-    // path derives. Neither may be picked: preferring the witness
-    // declaration would report the input as the loaded key's.
-    const prev = prevTx(publishedScript(PUBLISHED.p2wpkhNext));
-    const base = buildPsbt([
-      { txid: prev.txid, fields: { ...inputFields(root, "p2wpkh", PUBLISHED.p2wpkh.path, { utxo: "none" }), nonWitnessUtxo: prev.bytes } },
-    ]);
     const claimed = publishedScript(PUBLISHED.p2wpkh);
-    const witnessUtxo = Uint8Array.from([0xa0, 0x86, 0x01, 0, 0, 0, 0, 0, claimed.length, ...claimed]);
-    const doc = psbtInspectDoc(withInput0Pair(base, [0x01], witnessUtxo));
-    const pairs = doc.inputs[0];
-    assert.equal(pairs.find((pair) => pair.name === "PSBT_IN_WITNESS_UTXO")?.decoded?.scriptPubKey, hex.encode(claimed),
-      "fixture: the witness UTXO decodes to the claimed script");
-    assert.equal(pairs.find((pair) => pair.name === "PSBT_IN_NON_WITNESS_UTXO")?.decoded?.prevout?.scriptPubKey,
-      hex.encode(publishedScript(PUBLISHED.p2wpkhNext)), "fixture: the non-witness UTXO's txid-checked prevout pays /0/1");
-    const report = auditSigner(doc, doc, { wallet, checkInputs: true });
-    assert.deepEqual(inputFindings(report), [["INPUT_UNVERIFIED", "warning", 0]]);
-    assert.equal(report.findings.find((finding) => finding.code === "INPUT_UNVERIFIED").evidence.reason, "no_utxo");
-    assert.notEqual(report.checks.walletInputs, "verified");
+    // prevTx always pays 100,000 sats. Change just the low byte in the
+    // witness amount to test a one-satoshi disagreement independently.
+    for (const [recipient, lowByte, agrees] of [
+      [PUBLISHED.p2wpkh, 0xa0, true],
+      [PUBLISHED.p2wpkh, 0xa1, false],
+      [PUBLISHED.p2wpkhNext, 0xa0, false],
+    ]) {
+      const prev = prevTx(publishedScript(recipient));
+      const base = buildPsbt([
+        { txid: prev.txid, fields: { ...inputFields(root, "p2wpkh", PUBLISHED.p2wpkh.path, { utxo: "none" }), nonWitnessUtxo: prev.bytes } },
+      ]);
+      const witnessUtxo = Uint8Array.from([lowByte, 0x86, 0x01, 0, 0, 0, 0, 0, claimed.length, ...claimed]);
+      const doc = psbtInspectDoc(withInput0Pair(base, [0x01], witnessUtxo));
+      const pairs = doc.inputs[0];
+      assert.equal(pairs.find((p) => p.name === "PSBT_IN_WITNESS_UTXO").decoded.scriptPubKey, hex.encode(claimed));
+      assert.equal(pairs.find((p) => p.name === "PSBT_IN_NON_WITNESS_UTXO").decoded.prevout.scriptPubKey, hex.encode(publishedScript(recipient)));
+      assert.equal(doc.problems.some((p) => p.code === "utxo_claim_conflict"), !agrees);
+      const report = auditSigner(doc, doc, { wallet, checkInputs: true });
+      if (agrees) {
+        assert.deepEqual(inputFindings(report), [["INPUT_VERIFIED", "info", 0]]);
+        assert.equal(report.checks.walletInputs, "verified");
+        continue;
+      }
+      assert.deepEqual(inputFindings(report), [["INPUT_UNVERIFIED", "critical", 0]]);
+      assert.equal(report.findings.find((f) => f.code === "INPUT_UNVERIFIED").evidence.reason, "utxo_conflict");
+      assert.equal(report.checks.walletInputs, "unverified");
+      assert.equal(report.verdict, "fail");
+      assert.ok(psbtSignerAuditHtml(report, doc, doc, "mainnet").includes('data-audit-tier="fail"'));
+    }
+  } finally {
+    wallet?.dispose();
+    root.wipePrivateData();
+  }
+});
+
+test("a mismatch identifies the failing path regardless of derivation record order", async () => {
+  const root = publishedRoot();
+  let wallet;
+  try {
+    wallet = await loadWallet([{ node: root }]);
+    const script = publishedScript(PUBLISHED.p2wpkh);
+    const fields = inputFields(root, "p2wpkh", PUBLISHED.p2wpkh.path, { script });
+    fields.bip32Derivation.push(...inputFields(root, "p2wpkh", PUBLISHED.p2wpkhNext.path, { script }).bip32Derivation);
+    const doc = psbtInspectDoc(buildPsbt([{ fields }]));
+    for (const pairs of [doc.inputs[0], [...doc.inputs[0]].reverse()]) {
+      const ordered = { ...doc, inputs: [pairs] };
+      const report = auditSigner(ordered, ordered, { wallet, checkInputs: true });
+      assert.deepEqual(inputFindings(report), [["INPUT_NOT_FROM_WALLET", "critical", 0]]);
+      const evidence = report.findings.find((f) => f.code === "INPUT_NOT_FROM_WALLET").evidence;
+      assert.equal(evidence.path, PUBLISHED.p2wpkhNext.path);
+      assert.equal(evidence.fingerprint, "73c5da0a");
+    }
   } finally {
     wallet?.dispose();
     root.wipePrivateData();

@@ -368,6 +368,7 @@ const findingText = (f, network) => {
       return [T("Input {n} claims to be from the loaded key, but it spends a script this app cannot check, so it may not be what your signer thinks it is. Do not broadcast.", n), inputTargetDetail(ev, network)];
     case "INPUT_UNVERIFIED": {
       const detail = T(lookup({
+        utxo_conflict: "The two previous output declarations disagree on the amount or script. Do not broadcast.",
         no_utxo: "This input has no previous output the app can trust: no witness UTXO, or a previous transaction whose txid does not match the input.",
         undecodable: "A derivation record on this input could not be read.",
         exhausted: "The audit reached its work limit before this input could be checked.",
@@ -377,7 +378,7 @@ const findingText = (f, network) => {
     case "INPUT_NOT_CLAIMED":
       return [T("Input {n} is not claimed by the loaded key, so it was not checked.", n), ev.foreignFingerprint ? T("fingerprint {fingerprint}", { fingerprint: ev.foreignFingerprint }) : null];
     case "INPUT_VERIFIED":
-      return [T("Input {n} spends the script the loaded key derives at the claimed path.", n), inputTargetDetail(ev, network)];
+      return [T("The declared script for input {n} matches the loaded key at the claimed path.", n), inputTargetDetail(ev, network)];
     case "NONCE_REUSE":
       return [T("A signature reuses a nonce seen before — this can leak the private key."), T("Do not broadcast.")];
     case "NONCE_CROSS_KEY":

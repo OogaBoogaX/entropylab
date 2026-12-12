@@ -451,7 +451,8 @@ const deriveOwnRecords = (ownDerivations, pairs, scriptPubKey, undecodable, deri
   if (!undecodable && derived.every((value) => derivedIsHex(value) && lower(value) === scriptPubKey)) {
     return { kind: "verified", record: null };
   }
-  if (derived.some((value) => derivedIsHex(value) && lower(value) !== scriptPubKey)) return { kind: "mismatch", record: null };
+  const mismatch = derived.findIndex((value) => derivedIsHex(value) && lower(value) !== scriptPubKey);
+  if (mismatch !== -1) return { kind: "mismatch", record: ownDerivations[mismatch] };
   for (const kind of ["taprootTree", "uncheckedScript", "scriptUnmatched", "scriptMissing"]) {
     const at = derived.findIndex((value) => isSentinel(value, kind));
     if (at !== -1) return { kind, record: ownDerivations[at] };
@@ -584,26 +585,23 @@ const computeChangeFindings = (afterDoc, wallet, beforeDoc) => {
 // it does only after the embedded transaction's txid matched the input's
 // prevout (psbt-wasm decode_pair). A malformed, duplicated, txid-mismatched
 // or disagreeing declaration leaves nothing to compare.
-const trustedSpentScript = (pairs) => {
-  const scriptOf = (value) => (typeof value === "string" && /^(?:[0-9a-fA-F]{2})+$/.test(value) ? lower(value) : null);
-  const witness = pairs.filter((pair) => pair.name === "PSBT_IN_WITNESS_UTXO");
-  const nonWitness = pairs.filter((pair) => pair.name === "PSBT_IN_NON_WITNESS_UTXO");
-  if (witness.length > 1 || nonWitness.length > 1) return null;
-  let witnessScript = null, nonWitnessScript = null;
-  if (witness.length) {
-    const pair = witness[0];
-    if (pair.decodeError || pair.key !== "01") return null;
-    witnessScript = scriptOf(pair.decoded?.scriptPubKey);
-    if (witnessScript === null) return null;
+const spentOutput = (pairs) => {
+  // psbt-wasm/src/lib.rs::sats_json emits canonical decimal strings.
+  // Compare those directly, without rounding through a JS number.
+  let claim = null;
+  for (const [name, key] of [["PSBT_IN_WITNESS_UTXO", "01"], ["PSBT_IN_NON_WITNESS_UTXO", "00"]]) {
+    const fields = pairs.filter((pair) => pair.name === name);
+    if (!fields.length) continue;
+    const [pair] = fields;
+    if (fields.length !== 1 || pair.decodeError || pair.key !== key) return null;
+    const output = key === "01" ? pair.decoded : pair.decoded?.prevout;
+    if (typeof output?.value !== "string" || !/^(?:0|[1-9][0-9]{0,19})$/.test(output.value)
+      || typeof output.scriptPubKey !== "string" || !/^(?:[0-9a-fA-F]{2})+$/.test(output.scriptPubKey)) return null;
+    const scriptPubKey = lower(output.scriptPubKey);
+    if (claim && (claim.scriptPubKey !== scriptPubKey || claim.value !== output.value)) return { conflict: true };
+    claim = { scriptPubKey, value: output.value };
   }
-  if (nonWitness.length) {
-    const pair = nonWitness[0];
-    if (pair.decodeError || pair.key !== "00") return null;
-    nonWitnessScript = scriptOf(pair.decoded?.prevout?.scriptPubKey);
-    if (nonWitnessScript === null) return null;
-  }
-  if (witnessScript !== null && nonWitnessScript !== null && witnessScript !== nonWitnessScript) return null;
-  return witnessScript ?? nonWitnessScript;
+  return claim;
 };
 
 // Phase G2 — each input against the loaded key (#1676). The same derivation
@@ -632,7 +630,8 @@ const computeInputFindings = (doc, wallet) => {
     const record = ownDerivations[0] ?? null;
     const fingerprint = record ? lower(record.decoded.fingerprint) : null;
     const path = record && typeof record.decoded.path === "string" ? record.decoded.path : null;
-    const scriptPubKey = trustedSpentScript(pairs);
+    const claim = spentOutput(pairs);
+    const scriptPubKey = claim?.scriptPubKey ?? null;
     const base = { index, scriptPubKey, fingerprint, path };
     if (!record) {
       if (undecodable) {
@@ -645,6 +644,10 @@ const computeInputFindings = (doc, wallet) => {
       }
       continue;
     }
+    if (claim?.conflict) {
+      findings.push(finding("INPUT_UNVERIFIED", "critical", "input", index, null, { ...base, reason: "utxo_conflict" }));
+      continue;
+    }
     if (scriptPubKey === null) {
       findings.push(finding("INPUT_UNVERIFIED", "warning", "input", index, null, { ...base, reason: "no_utxo" }));
       continue;
@@ -653,7 +656,10 @@ const computeInputFindings = (doc, wallet) => {
     if (result.kind === "verified") {
       findings.push(finding("INPUT_VERIFIED", "info", "input", index, null, base));
     } else if (result.kind === "mismatch") {
-      findings.push(finding("INPUT_NOT_FROM_WALLET", "critical", "input", index, null, base));
+      const { fingerprint, path } = result.record.decoded;
+      findings.push(finding("INPUT_NOT_FROM_WALLET", "critical", "input", index, null, {
+        ...base, fingerprint: lower(fingerprint), path: typeof path === "string" ? path : null,
+      }));
     } else if (result.kind === "exhausted") {
       findings.push(finding("INPUT_UNVERIFIED", "critical", "input", index, null, { ...base, reason: "exhausted" }));
     } else if (result.kind === "unavailable") {
