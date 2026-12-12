@@ -45,12 +45,12 @@ function bareAddress(text) {
 
 // btc-signer rejects future versions it cannot classify. Decode only that
 // case, with BIP350's Bech32m checksum and strict 5-to-8-bit conversion.
-function decodeUnknownWitness(value, hrp) {
+function decodeUnknownWitness(value, hrp, minVersion = 2) {
   try {
     const { prefix, words } = bech32m.decode(value, 90);
     if (prefix !== hrp || words.length === 0) return null;
     const version = words[0];
-    if (!Number.isInteger(version) || version < 2 || version > 16) return null;
+    if (!Number.isInteger(version) || version < minVersion || version > 16) return null;
     const program = bech32m.fromWords(words.slice(1));
     if (program.length < 2 || program.length > 40) return null;
     return { version, program };
@@ -136,6 +136,21 @@ function scriptAddressNetwork(kind, network) {
 // version opcode and its second byte is the exact push length (17/256 x 1/256),
 // so the private-material screen trusts the shape over the size.
 const ADDRESS_TEMPLATE_KINDS = new Set(["pkh", "sh", "wpkh", "wsh", "tr", "witness-v0-invalid", "witness-unknown"]);
+
+// Only defer a single keystroke within a contiguous template. A paste,
+// multiple tokens, an explicit redraw or leaving the field always runs the
+// full private-material screen. Never present a partial script as a verdict.
+function incompleteTemplate(hex) {
+  const prefix = hex.toLowerCase();
+  if ("76a914".startsWith(prefix) || "a914".startsWith(prefix)) return true;
+  if (prefix.startsWith("76a914")) return hex.length < 50;
+  if (prefix.startsWith("a914")) return hex.length < 46;
+  if (hex.length === 1) return /^[056]$/.test(hex);
+  if (!/^(00|5[1-f]|60)/.test(prefix)) return false;
+  if (hex.length < 4) return true;
+  const length = parseInt(hex.slice(2, 4), 16);
+  return length >= 2 && length <= 40 && hex.length < (length + 2) * 2;
+}
 
 export function inspectScriptPubKey(text, network = "mainnet") {
   const compact = String(text ?? "").replace(/\s+/g, "");
@@ -347,7 +362,8 @@ export function mountAddressCheck(host, { translate = t, qrButtonHtml = () => ""
   };
 
   let scriptPrivateRefusal = false;
-  const renderScript = (addressShown) => {
+  const unsupportedV1 = Symbol("unsupported-v1");
+  const renderScript = (addressShown, editing) => {
     const raw = scriptInput.value;
     scriptSummary.textContent = "";
     scriptData.set("", "");
@@ -371,6 +387,10 @@ export function mountAddressCheck(host, { translate = t, qrButtonHtml = () => ""
     const isHex = /^[0-9a-fA-F]+$/.test(compactHex);
     const words = raw.trim().split(/[\s　]+/u);
     const letterWords = words.length > 1 && words.every((word) => /^\p{L}+$/u.test(word));
+    if (editing && isHex && !/\s/.test(raw) && !isStandardSeedQr(compactHex) && incompleteTemplate(compactHex)) {
+      scriptResult.setAttribute("data-state", "incomplete");
+      return;
+    }
     const template = isHex && !isStandardSeedQr(compactHex) && ADDRESS_TEMPLATE_KINDS.has(inspectScriptPubKey(compactHex).kind);
     const screens = [];
     if (letterWords || !template) screens.push(raw);
@@ -407,12 +427,21 @@ export function mountAddressCheck(host, { translate = t, qrButtonHtml = () => ""
       scriptAddress.set(NO_ADDRESS[inspected.kind](), "");
     }
     if (inspected.kind === "witness-unknown") {
-      scriptWarning.textContent = say("Do not send bitcoin to this address. This witness version has no spending rules yet, so anyone can take the coins.", t("Do not send bitcoin to this address. This witness version has no spending rules yet, so anyone can take the coins."));
+      scriptWarning.textContent = inspected.version === 1
+        ? say("Do not send bitcoin to this address. This witness v1 program is outside Taproot and cannot be checked here.", t("Do not send bitcoin to this address. This witness v1 program is outside Taproot and cannot be checked here."))
+        : say("Do not send bitcoin to this address. This witness version has no spending rules yet, so anyone can take the coins.", t("Do not send bitcoin to this address. This witness version has no spending rules yet, so anyone can take the coins."));
       scriptResult.setAttribute("data-state", "unknown");
     } else {
       scriptResult.setAttribute("data-state", inspected.address ? "valid" : "no-address");
     }
     if (!addressShown) return;
+    if (addressShown === unsupportedV1) {
+      if (inspected.address) {
+        compare.setAttribute("data-state", "unsupported");
+        compare.textContent = say("Comparison is unavailable for this witness v1 program.", t("Comparison is unavailable for this witness v1 program."));
+      }
+      return;
+    }
     const outcome = compareAddressWithScript(addressShown, raw, selected);
     compare.setAttribute("data-state", outcome.state);
     if (outcome.state === "same") {
@@ -433,8 +462,8 @@ export function mountAddressCheck(host, { translate = t, qrButtonHtml = () => ""
   };
 
   let privateRefusal = false;
-  const render = () => {
-    renderScript(renderAddress());
+  const render = (editing = false) => {
+    renderScript(renderAddress(), editing);
   };
   // Draws the address part; returns the address text when one decoded.
   const renderAddress = () => {
@@ -462,6 +491,15 @@ export function mountAddressCheck(host, { translate = t, qrButtonHtml = () => ""
     if (!decoded) {
       result.setAttribute("data-state", "invalid");
       summary.setAttribute("data-address-check", "invalid");
+      // Explain the limit without admitting this encoding to the QR or
+      // comparison paths. A malformed checksum still gets the generic error.
+      if (DECODERS.some(([, , hrp]) => {
+        const witness = decodeUnknownWitness(value, hrp, 1);
+        return witness?.version === 1 && witness.program.length !== 32;
+      })) {
+        summary.textContent = say("This checker supports only 32-byte witness v1 programs (Taproot).", t("This checker supports only 32-byte witness v1 programs (Taproot)."));
+        return unsupportedV1;
+      }
       summary.textContent = say("This is not a valid Bitcoin address.", t("This is not a valid Bitcoin address."));
       return;
     }
@@ -502,10 +540,12 @@ export function mountAddressCheck(host, { translate = t, qrButtonHtml = () => ""
     privateRefusal = false;
     render();
   });
-  scriptInput.addEventListener("input", () => {
+  scriptInput.addEventListener("input", (event) => {
     scriptPrivateRefusal = false;
-    render();
+    render((event.inputType === "insertText" && event.data?.length === 1)
+      || event.inputType === "deleteContentBackward" || event.inputType === "deleteContentForward");
   });
+  scriptInput.addEventListener("blur", () => render());
   // The app's network picker changes which address the script encodes to.
   doc.addEventListener("hodl:network-default", () => render());
   clearButton.addEventListener("click", () => {

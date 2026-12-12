@@ -732,6 +732,55 @@ test("hex that holds a whole key token, or a standard SeedQR shaped like a scrip
   }
 });
 
+test("single-character edits reach every complete address template without a premature verdict", () => {
+  for (const { network, address, hex, version, kind } of PAIR_VECTORS) {
+    const ui = setupWithNetwork(network);
+    ui.address(address);
+    const field = ui.doc.getElementById("address-check-script-input");
+    for (const [index, data] of Array.from(hex).entries()) {
+      field.value += data;
+      field.dispatchEvent({ type: "input", target: field, inputType: "insertText", data });
+      assert.equal(field.value, hex.slice(0, index + 1), address);
+      if (index + 1 < hex.length) assert.equal(ui.state("address-check-compare"), "empty");
+    }
+    assert.equal(ui.state("address-check-compare"), version === 1 && kind === "witness-unknown" ? "unsupported" : "same");
+    field.value = hex.slice(0, -1);
+    field.dispatchEvent({ type: "input", target: field, inputType: "deleteContentBackward" });
+    assert.equal(ui.state("address-check-compare"), "empty");
+    assert.equal(ui.text("address-check-script-address-value"), "");
+  }
+});
+
+test("a partial template at an entropy length is screened on blur and immediately on bulk input", () => {
+  const ui = setupWithNetwork();
+  const field = ui.doc.getElementById("address-check-script-input");
+  const partial = PAIR_VECTORS[0].hex.slice(0, 32);
+  for (const [inputType, single] of [["insertText", true], ["insertFromPaste", false], ["insertFromDrop", false], ["insertText", false]]) {
+    field.value = partial;
+    field.dispatchEvent({ type: "input", target: field, inputType, data: single ? partial.at(-1) : partial });
+    if (single) {
+      assert.equal(field.value, partial);
+      assert.equal(ui.text("address-check-script-summary"), "");
+      field.dispatchEvent({ type: "blur", target: field });
+    }
+    assert.equal(ui.state("address-check-script-result"), "private-key");
+    assert.equal(field.value, "");
+  }
+});
+
+test("non-Taproot v1 text has an explicit comparison limit and never supplies a QR", () => {
+  const ui = setupWithNetwork();
+  ui.script("51024e73");
+  assert.equal(ui.text("address-check-script-address-value"), "bc1pfeessrawgf");
+  ui.address("bc1pfeessrawgf");
+  assert.equal(ui.state("address-check-compare"), "unsupported");
+  assert.notEqual(ui.text("address-check-compare"), "");
+  assert.equal(ui.doc.querySelector("[data-test-address-qr]"), null);
+  ui.address("bc1pfeessrawgq");
+  assert.equal(ui.state("address-check-compare"), "empty");
+  assert.equal(ui.text("address-check-compare"), "");
+});
+
 test("the script comparison ships only in preview builds", () => {
   const shell = readFileSync(new URL("../src/shell.html", import.meta.url), "utf8");
   assert.ok(applyPreviewBlocks(shell, true).includes('id="address-check-host"'));
