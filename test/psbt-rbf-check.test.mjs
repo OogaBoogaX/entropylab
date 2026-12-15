@@ -163,6 +163,8 @@ test("a verified added input gives the verified-amounts basis", () => {
   assert.deepEqual(result.feeIncrease, { sats: 60000n, basis: "verified-amounts" });
   assert.equal(result.feeComplete, true);
   assert.ok(codes(result).includes("input-added"));
+  assert.equal(result.verdict, "amber");
+  assert.deepEqual(codes(result), ["input-added"]);
 });
 
 test("an unverified added input leaves the fee incomplete", () => {
@@ -329,17 +331,164 @@ test("malformed input throws TypeError", () => {
     { original: good, replacement: null },
     { original: good, replacement: good, ownsScript: "yes" },
     { original: { ...good, inputs: [{ ...input(TXID_A, 0), txid: TXID_A.toUpperCase() }] }, replacement: good },
+    { original: { ...good, inputs: [{ ...input(TXID_A, 0), txid: new String(TXID_A) }] }, replacement: good },
+    { original: { ...good, inputs: [{ ...input(TXID_A, 0), txid: `0${TXID_A}` }] }, replacement: good },
+    { original: { ...good, inputs: [{ ...input(TXID_A, 0), txid: `${TXID_A}0` }] }, replacement: good },
     { original: { ...good, inputs: [{ ...input(TXID_A, 0), vout: -1 }] }, replacement: good },
+    { original: { ...good, inputs: [{ ...input(TXID_A, 0), vout: 0x100000000 }] }, replacement: good },
     { original: { ...good, inputs: [{ ...input(TXID_A, 0), amount: 1000 }] }, replacement: good },
+    { original: good, replacement: { ...good, inputs: [input(TXID_A, 0), input(TXID_B, 1, { amount: -1n, amountVerified: true })] } },
     { original: { ...good, inputs: [{ ...input(TXID_A, 0), amountVerified: undefined }] }, replacement: good },
     { original: { ...good, inputs: [{ ...input(TXID_A, 0), sighash: "1" }] }, replacement: good },
     { original: { ...good, inputs: [input(TXID_A, 0), input(TXID_A, 0)] }, replacement: good },
     { original: { ...good, outputs: [{ script: THEIRS, amount: 1000 }] }, replacement: good },
+    { original: { ...good, outputs: [{ script: THEIRS, amount: -1n }] }, replacement: good },
+    { original: { ...good, outputs: [{ script: 1234, amount: 1000n }] }, replacement: good },
     { original: { ...good, outputs: [{ script: `0014${"AB".repeat(20)}`, amount: 1000n }] }, replacement: good },
     { original: { ...good, outputs: [{ script: "abc", amount: 1000n }] }, replacement: good },
     { original: { ...good, version: "2" }, replacement: good },
+    { original: { ...good, version: 0x80000000 }, replacement: good },
+    { original: good, replacement: { ...good, inputs: new Set([input(TXID_B, 1)]) } },
+    { original: good, replacement: transaction([input(TXID_B, 1)], new Set([output(THEIRS, 1000n)])) },
   ];
   for (const value of cases) {
     assert.throws(() => checkRbfReplacement(value), TypeError);
+  }
+});
+
+test("a negative change amount is refused, never turned into a fee", () => {
+  const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, -1n)]);
+  assert.throws(() => checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) }), /non-negative bigint/);
+});
+
+test("a change-only bump that adds a verified input is green", () => {
+  const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction(
+    [input(TXID_A, 0), input(TXID_B, 1, { amount: 500n, amountVerified: true })],
+    [output(THEIRS, 100000n), output(OURS, 49000n)],
+  );
+  const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
+  assert.equal(result.verdict, "green");
+  assert.deepEqual(codes(result), ["input-added", "change-decreased"]);
+  assert.deepEqual(result.feeIncrease, { sats: 1500n, basis: "verified-amounts" });
+  assert.equal(result.feeComplete, true);
+});
+
+test("non-plain-object shapes are refused at every level", () => {
+  const good = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n)]);
+  const fn = (props) => Object.assign(() => {}, props);
+  const cases = [
+    { original: Object.assign([], good), replacement: good },
+    { original: fn(good), replacement: good },
+    { original: null, replacement: good },
+    { original: { ...good, inputs: [Object.assign([], input(TXID_A, 0))] }, replacement: good },
+    { original: { ...good, inputs: [fn(input(TXID_A, 0))] }, replacement: good },
+    { original: { ...good, outputs: [Object.assign([], output(THEIRS, 100000n))] }, replacement: good },
+    { original: { ...good, outputs: [fn(output(THEIRS, 100000n))] }, replacement: good },
+  ];
+  for (const value of cases) {
+    assert.throws(() => checkRbfReplacement(value), /must be an object/);
+  }
+});
+
+test("an omitted ownsScript is treated as no key", () => {
+  const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 49000n)]);
+  const result = checkRbfReplacement({ original, replacement });
+  assert.equal(result.verdict, "amber");
+  assert.deepEqual(codes(result), ["output-decreased-unverified"]);
+});
+
+test("an increased own output is amber and never counted as a decrease", () => {
+  const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction(
+    [input(TXID_A, 0), input(TXID_B, 1, { amount: 60000n, amountVerified: true })],
+    [output(THEIRS, 100000n), output(OURS, 55000n)],
+  );
+  const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
+  assert.equal(result.verdict, "amber");
+  assert.deepEqual(codes(result), ["input-added", "own-output-increased"]);
+  const item = itemWith(result, "own-output-increased");
+  assert.equal(item.before, 50000n);
+  assert.equal(item.after, 55000n);
+});
+
+test("an increased payment is red with or without a key", () => {
+  const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction([input(TXID_A, 0)], [output(THEIRS, 101000n), output(OURS, 50000n)]);
+  for (const ownsScript of [null, ownsOnly(OURS)]) {
+    const result = checkRbfReplacement({ original, replacement, ownsScript });
+    assert.equal(result.verdict, "red");
+    const changed = itemWith(result, "payment-changed");
+    assert.ok(changed);
+    assert.equal(changed.before, 100000n);
+    assert.equal(changed.after, 101000n);
+  }
+});
+
+test("one unverified added input among verified ones leaves the fee incomplete", () => {
+  const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction(
+    [input(TXID_A, 0), input(TXID_B, 1, { amount: 60000n, amountVerified: true }), input(TXID_B, 2, { amount: 60000n, amountVerified: false })],
+    [output(THEIRS, 100000n), output(OURS, 49000n)],
+  );
+  const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
+  assert.equal(result.verdict, "amber");
+  assert.equal(result.feeIncrease, null);
+  assert.equal(result.feeComplete, false);
+  assert.ok(codes(result).includes("fee-incomplete"));
+});
+
+test("an extra output to an exactly kept script is new, not a change", () => {
+  const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction(
+    [input(TXID_A, 0), input(TXID_B, 1, { amount: 60000n, amountVerified: true })],
+    [output(THEIRS, 100000n), output(OURS, 50000n), output(OURS, 9000n)],
+  );
+  const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
+  assert.equal(result.verdict, "amber");
+  assert.deepEqual(codes(result), ["input-added", "new-own-output"]);
+  assert.equal(itemWith(result, "new-own-output").after, 9000n);
+});
+
+test("a new unverified output without a change decrease is not a redirect", () => {
+  const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction(
+    [input(TXID_A, 0), input(TXID_B, 1, { amount: 60000n, amountVerified: true })],
+    [output(THEIRS, 100000n), output(OURS, 50000n), output(ATTACKER, 9000n)],
+  );
+  const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
+  assert.equal(result.verdict, "amber");
+  assert.deepEqual(codes(result), ["input-added", "new-output-unverified"]);
+  assert.ok(!codes(result).includes("change-redirected"));
+});
+
+test("an original non-ALL sighash dropped in the bump is a sighash change", () => {
+  const original = transaction([input(TXID_A, 0, { sighash: 2 })], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction([input(TXID_A, 0, { sighash: null })], [output(THEIRS, 100000n), output(OURS, 49000n)]);
+  const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
+  assert.equal(result.verdict, "amber");
+  const changed = itemWith(result, "sighash-changed");
+  assert.ok(changed);
+  assert.equal(changed.before, 2);
+  assert.equal(changed.after, null);
+});
+
+test("SIGHASH_DEFAULT (0) on both sides is not a non-ALL sighash", () => {
+  const original = transaction([input(TXID_A, 0, { sighash: 0 })], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction([input(TXID_A, 0, { sighash: 0 })], [output(THEIRS, 100000n), output(OURS, 49000n)]);
+  const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
+  assert.equal(result.verdict, "green");
+  assert.deepEqual(codes(result), ["change-decreased"]);
+});
+
+test("a non-boolean ownership answer is unknown, not a payment", () => {
+  const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 49000n)]);
+  for (const answer of [undefined, "yes", 1]) {
+    const result = checkRbfReplacement({ original, replacement, ownsScript: () => answer });
+    assert.equal(result.verdict, "amber");
+    assert.deepEqual(codes(result), ["output-decreased-unverified"]);
   }
 });
