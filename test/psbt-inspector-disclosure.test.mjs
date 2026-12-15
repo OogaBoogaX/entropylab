@@ -451,6 +451,7 @@ const passChecks = {
   nonceReuse: "not_checked",
   antiExfil: "not_available",
   changeOutputs: "not_checked",
+  walletInputs: "not_checked",
 };
 
 test("the audit checks block is closed when the tier is pass", () => {
