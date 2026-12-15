@@ -25,6 +25,8 @@ export const normalize = (text) => String(text ?? "").replace(/\s+/g, " ").trim(
 // --- 1. JavaScript call-site literals ---------------------------------------
 // Every string literal inside the first argument of a translating call,
 // including ternary branches: hodlT(cond ? "Enter one" : "Enter many").
+// Comparison operands are internal values, not sources. Check each literal's
+// own surroundings so quotes elsewhere in the file cannot disturb the match.
 const firstArgLiterals = (src, start) => {
   const found = [];
   let i = start, depth = 1;
@@ -33,7 +35,14 @@ const firstArgLiterals = (src, start) => {
     if (ch === '"') {
       let j = i + 1;
       while (j < src.length && src[j] !== '"') j += src[j] === "\\" ? 2 : 1;
-      found.push(JSON.parse(src.slice(i, j + 1)));
+      const comparisonOperand =
+        /(?:===|!==|==|!=)\s*$/.test(src.slice(start, i)) ||
+        /^\s*(?:===|!==|==|!=)/.test(src.slice(j + 1));
+      // TABLE["key"] is an internal property index, not user-facing text.
+      const propertyIndex =
+        /(?:[\w$]|\)|\])\s*\[\s*$/.test(src.slice(start, i)) &&
+        /^\s*\]/.test(src.slice(j + 1));
+      if (!comparisonOperand && !propertyIndex) found.push(JSON.parse(src.slice(i, j + 1)));
       i = j + 1;
       continue;
     }
@@ -60,6 +69,17 @@ const callSites = (root) => {
         const binding = specifier.trim().match(/^(t|tHtml|tAttr)(?:\s+as\s+([\w$]+))?$/);
         if (binding) fns.push(binding[2] || binding[1]);
       }
+    }
+    // Standalone views wrap their injected translate function locally. A
+    // wrapper counts only when it forwards its first parameter to one of
+    // these bindings; bare T()/say() names in other files remain unrelated.
+    const sayBindings = new Set();
+    for (const match of src.matchAll(/\bconst\s+([\w$]+)\s*=\s*sayWith\s*\(/g)) {
+      sayBindings.add(match[1]);
+      fns.push(match[1]);
+    }
+    for (const match of src.matchAll(/\bconst\s+([\w$]+)\s*=\s*\(\s*([\w$]+)\s*(?:,[^)]*)?\)\s*=>\s*(?:\(\s*\)\s*=>\s*)?([\w$]+)\s*\(\s*\2\s*(?:,[^)]*)?\)/g)) {
+      if (sayBindings.has(match[3])) fns.push(match[1]);
     }
     const names = [...new Set(fns)].map((fn) => fn.replace(/\$/g, "\\$"));
     const pattern = new RegExp(`(?:^|[^\\w$.])(?:${names.join("|")})\\(`, "gm");
@@ -203,6 +223,7 @@ const NON_SOURCES = [
   "[fingerprint/48h/0h/0h/2h]xpub…",
   "wsh(sortedmulti(2,[fingerprint/48h/0h/0h/2h]Zpub…/0/*, …))",
   "bc1q…",
+  "bitcoin:…?pj=…",
   "cHNidP8B...",
   "cHNidP8B… or 020000000001…",
   "sp1qqgste7k9hx0q… sp1qqgste7k9hx0q… 2",

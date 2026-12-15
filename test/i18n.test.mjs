@@ -195,6 +195,81 @@ test("module translator imports and aliases are translation sources", async (con
   ].sort());
 });
 
+test("view modules' local translators are translation sources", async () => {
+  const sources = await collectSources(root);
+  for (const [name, text] of [
+    ["payjoin-uri-view.js", "Payjoin URI"],
+    ["payjoin-check-view.js", "Original PSBT"],
+    ["seedqr-check.js", "The copy changed. Check it again."],
+    ["slip39-check.js", "A share could not be read. Check the marked fields. No wallet is shown."],
+  ]) {
+    const module = readFileSync(join(root, "src/js", name), "utf8");
+    assert.ok(module.includes(`T(${JSON.stringify(text)})`), `${name} no longer has the expected T() literal`);
+    assert.ok(sources.has(text), `${name}: ${text} was not extracted`);
+  }
+});
+
+test("sayWith translators and their wrappers are file-local", async (context) => {
+  const fixture = mkdtempSync(join(tmpdir(), "entropylab-i18n-local-translators-"));
+  context.after(() => rmSync(fixture, { recursive: true, force: true }));
+  mkdirSync(join(fixture, "src/js"), { recursive: true });
+  const files = {
+    "package.json": '{"type":"module"}',
+    "src/index.html": "",
+    "src/shell.html": "",
+    "src/js/i18n-labels.js": "export {};",
+    "src/js/local-view.js": `
+      const say = sayWith(translate);
+      const T = (text, vars) => () => say(text, vars);
+      T("Alpha");
+      say("Beta");
+    `,
+    "src/js/bare.js": 'T("Gamma"); say("Delta");',
+  };
+  for (const [name, source] of Object.entries(files)) writeFileSync(join(fixture, name), source);
+  assert.deepEqual([...await collectSources(fixture)].sort(), ["Alpha", "Beta"]);
+});
+
+test("comparison operands are not sources on either side of the operator, but ternary branches are", async (context) => {
+  const fixture = mkdtempSync(join(tmpdir(), "entropylab-i18n-comparisons-"));
+  context.after(() => rmSync(fixture, { recursive: true, force: true }));
+  mkdirSync(join(fixture, "src/js"), { recursive: true });
+  const files = {
+    "package.json": '{"type":"module"}',
+    "src/index.html": "",
+    "src/shell.html": "",
+    "src/js/i18n-labels.js": "export {};",
+    "src/js/local-view.js": `
+      const say = sayWith(translate);
+      const T = (text, vars) => () => say(text, vars);
+      say(set === "a" ? "The first set" : "The second set");
+      say("b" === set);
+      say(set !== "c");
+      say("d" !== set);
+      T(set == "e" ? "Loosely equal" : "Not loosely equal");
+      T("f" == set);
+      T(set != "g");
+      T("h" != set);
+      say("i" === "j" ? "Both operands are literals" : "One operand is enough");
+      T(TABLE["key"] ?? "Fallback text");
+    `,
+  };
+  for (const [name, source] of Object.entries(files)) writeFileSync(join(fixture, name), source);
+  assert.deepEqual([...await collectSources(fixture)].sort(), [
+    "The first set", "The second set", "Loosely equal", "Not loosely equal",
+    "Both operands are literals", "One operand is enough", "Fallback text",
+  ].sort());
+});
+
+test("live comparison operands and the Payjoin URI format sample are not sources", async () => {
+  const sources = await collectSources(root);
+  assert.deepEqual(
+    ["backup", "claim", "not-seedqr", "bitcoin:…?pj=…"].filter((text) => sources.has(text)),
+    [],
+  );
+  assert.ok(sources.has("The first set"), "the ternary branch remains a source");
+});
+
 test("warning and address QR translator literals are translation sources", async () => {
   const sources = await collectSources(root);
   for (const name of ["low-entropy-confirm.js", "fingerprint-collision-confirm.js", "address-qr.js"]) {

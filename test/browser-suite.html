@@ -294,6 +294,12 @@
   });
 
   if (guidePreview) await test("Codex32 station rejects mistyped complete seeds and clears stale results", async () => {
+    // The fixtures are mainnet Codex32 seeds; the online lock refuses
+    // mainnet seeds while online, so the test runs offline for its duration.
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    window.dispatchEvent(new Event("offline"));
+    try {
     equal(document.getElementById("codex32-mode-checksum").getAttribute("aria-pressed"), "true");
     equal(document.getElementById("codex32-size-field").hidden, false);
     equal(document.getElementById("codex32-index-field").hidden, true);
@@ -384,6 +390,33 @@
     equal(size.value, "");
     equal(out.textContent, ""); equal(error.textContent, "");
     equal(document.getElementById("codex32-mode-checksum").getAttribute("aria-pressed"), "true");
+    } finally {
+      if (originalOnLine) Object.defineProperty(navigator, "onLine", originalOnLine);
+      else delete navigator.onLine;
+      window.dispatchEvent(new Event(navigator.onLine ? "online" : "offline"));
+    }
+  });
+
+  if (guidePreview) await test("the online lock refuses a mainnet Codex32 seed typed while online", async () => {
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+    window.dispatchEvent(new Event("online"));
+    try {
+      const field = document.getElementById("codex32-shares");
+      const out = document.getElementById("codex32-out");
+      field.value = "ms10testsxxxxxxxxxxxxxxxxxxxxxxxxxx4nzvca9cmczlw";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      equal(field.value, "", "the online lock kept a mainnet Codex32 seed typed while online");
+      equal(field.readOnly, true, "the locked Codex32 field is not read-only");
+      equal(out.textContent, "", "the Codex32 station derived from a refused mainnet seed");
+      const note = document.getElementById("online-lock-note");
+      assert(note, "the online lock note was not created");
+      equal(note.hidden, false, "the online lock note is not shown");
+    } finally {
+      if (originalOnLine) Object.defineProperty(navigator, "onLine", originalOnLine);
+      else delete navigator.onLine;
+      window.dispatchEvent(new Event(navigator.onLine ? "online" : "offline"));
+    }
   });
 
   if (!guidePreview) await test("workspace badges count fixtures, exclude benches, and preserve tab names", () => {
@@ -775,6 +808,12 @@
   };
 
   if (guidePreview) await test("vanity match QRs follow their rows and leave the active key unchanged", async () => {
+    // The test derives a mainnet wallet; the online lock refuses mainnet
+    // seeds while online, so the test runs offline for its duration.
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    window.dispatchEvent(new Event("offline"));
+    try {
     document.querySelector('#workspace [data-workspace="calc"]').click();
     await until(() => !document.getElementById("key-manager").hidden, "key workspace");
     await chooseMode("Seed phrase");
@@ -870,6 +909,11 @@
     document.getElementById("delete-key").click();
     await until(() => [...document.querySelectorAll("#key-tabs .key-tab")].every((candidate) => !candidate.textContent.includes(activeFingerprint)), "the preview vanity key to be deleted");
     input(document.getElementById("pass"), "");
+    } finally {
+      if (originalOnLine) Object.defineProperty(navigator, "onLine", originalOnLine);
+      else delete navigator.onLine;
+      window.dispatchEvent(new Event(navigator.onLine ? "online" : "offline"));
+    }
   });
 
   if (guidePreview) await test("raw transaction output QRs carry the complete output addresses", async () => {

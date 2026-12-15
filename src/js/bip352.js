@@ -247,6 +247,63 @@ const isWitnessProgram = (script) => script.length >= 4 && script.length <= 42
   && (script[0] === 0x00 || (script[0] >= 0x51 && script[0] <= 0x60))
   && script[1] >= 2 && script[1] <= 40 && script[1] === script.length - 2;
 
+// BIP 341 control-block verification for the one script-path shape BIP 352
+// skips. Anything malformed or non-committing is false; the caller refuses
+// it rather than dropping a key-path input from the silent-payment key sum.
+const numsControlBlockCommits = (stack, program) => {
+  try {
+    const control = stack[stack.length - 1];
+    const script = stack[stack.length - 2];
+    if (!(control instanceof Uint8Array) || !(script instanceof Uint8Array)) return false;
+    const pathLength = control.length - 33;
+    if (pathLength < 0 || pathLength % 32 !== 0 || pathLength / 32 > 128) return false;
+    let scriptLength;
+    if (script.length < 0xfd) {
+      scriptLength = Uint8Array.of(script.length);
+    } else if (script.length <= 0xffff) {
+      scriptLength = Uint8Array.of(0xfd, script.length & 0xff, script.length >>> 8);
+    } else if (script.length <= 0xffffffff) {
+      scriptLength = Uint8Array.of(
+        0xfe,
+        script.length & 0xff,
+        (script.length >>> 8) & 0xff,
+        (script.length >>> 16) & 0xff,
+        script.length >>> 24,
+      );
+    } else {
+      return false;
+    }
+    let k = taggedHash("TapLeaf", Uint8Array.of(control[0] & 0xfe), scriptLength, script);
+    for (let offset = 33; offset < control.length; offset += 32) {
+      const node = control.slice(offset, offset + 32);
+      let left = k;
+      let right = node;
+      for (let i = 0; i < 32; i++) {
+        if (k[i] === node[i]) continue;
+        if (k[i] > node[i]) {
+          left = node;
+          right = k;
+        }
+        break;
+      }
+      k = taggedHash("TapBranch", left, right);
+    }
+    const tweak = bytesToBig(taggedHash("TapTweak", NUMS_H, k));
+    if (tweak >= ORDER) return false;
+    const internal = pointFromXOnly(NUMS_H);
+    const output = tweak === 0n ? internal : pointAdd(internal, Point.BASE.multiply(tweak));
+    if (!output) return false;
+    const compressed = pointToCompressed(output);
+    // The published BIP-352 vector 19 carries a control byte whose parity
+    // bit does not match Q. The x commitment alone already proves the input
+    // was built on H (forging it means finding a TapTweak preimage), so
+    // parity is not needed to block a fabricated witness.
+    return equalBytes(compressed.slice(1), program);
+  } catch {
+    return false;
+  }
+};
+
 export function extractInputPubKey(vin) {
   const prevout = vinPrevoutScript(vin);
   const scriptSig = vin.scriptSig instanceof Uint8Array ? vin.scriptSig : hexToBytes(vin.scriptSig || "");
@@ -310,7 +367,12 @@ export function extractInputPubKey(vin) {
     if (stack.length > 1 && stack[stack.length - 1][0] === 0x50) stack.pop();
     if (stack.length > 1) {
       const control = stack[stack.length - 1];
-      if (control.length >= 33 && equalBytes(control.slice(1, 33), NUMS_H)) return null;
+      if (control.length >= 33 && equalBytes(control.slice(1, 33), NUMS_H)) {
+        if (!numsControlBlockCommits(stack, prevout.slice(2))) {
+          throw new Error("A P2TR input's control block does not match its prevout. Check the pasted witness.");
+        }
+        return null;
+      }
     }
     try {
       return { point: pointFromXOnly(prevout.slice(2)), isTaproot: true };

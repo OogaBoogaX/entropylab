@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HDKey } from "@scure/bip32";
 import { secp256k1 } from "../src/js/secp256k1.js";
-import { hash160 } from "../src/js/hashes.js";
+import { hash160, sha256 } from "../src/js/hashes.js";
 import {
   BIP352_K_MAX,
   createLabeledSilentPaymentAddress,
@@ -190,7 +190,36 @@ test("computed silent-payment outputs encode as mainnet P2TR", () => {
 
 test("NUMS internal-key taproot inputs are skipped by extractInputPubKey", () => {
   const vector = vectors.find((item) => item.comment.includes("NUMS point"));
-  const vins = vector.sending[0].given.vin;
+  const vins = structuredClone(vector.sending[0].given.vin);
+  const numsH = hexToBytes("50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0");
+  const order = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+  // Rebuild each NUMS prevout from its own script and control block, with
+  // BIP-341 hashes constructed independently of the module's helper.
+  const tagged = (tag, ...chunks) => {
+    const tagHash = sha256(new TextEncoder().encode(tag));
+    const message = new Uint8Array(64 + chunks.reduce((total, chunk) => total + chunk.length, 0));
+    message.set(tagHash, 0);
+    message.set(tagHash, 32);
+    let offset = 64;
+    for (const chunk of chunks) {
+      message.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return sha256(message);
+  };
+  for (const vin of vins) {
+    const stack = parseWitnessHex(vin.txinwitness || "");
+    if (stack.length < 2) continue;
+    const script = stack[stack.length - 2];
+    const control = stack[stack.length - 1];
+    if (control.length !== 33 || bytesToHex(control.slice(1)) !== bytesToHex(numsH)) continue;
+    const leaf = tagged("TapLeaf", Uint8Array.of(control[0] & 0xfe), Uint8Array.of(script.length), script);
+    const tweak = BigInt("0x" + bytesToHex(tagged("TapTweak", numsH, leaf)));
+    assert.ok(tweak > 0n && tweak < order);
+    const internal = secp256k1.Point.fromBytes(Uint8Array.of(0x02, ...numsH));
+    const output = internal.add(secp256k1.Point.BASE.multiply(tweak));
+    vin.prevout = "5120" + bytesToHex(output.toBytes(true).slice(1));
+  }
   const extracted = vins.map((vin) => extractInputPubKey(vin));
   const present = extracted.filter(Boolean);
   assert.equal(present.length, vector.sending[0].expected.input_pub_keys.length);
@@ -559,4 +588,75 @@ test("unsigned hybrid-key inputs are skipped like their uncompressed form", () =
   assert.throws(() => eligibleInputKeys([unsigned("76a914" + "00".repeat(20) + "88ac")]), /does not match its eligible input public key/);
   assert.throws(() => eligibleInputKeys([unsigned("0014" + "00".repeat(20))]), /does not match its eligible input public key/);
   assert.throws(() => eligibleInputKeys([unsigned(wrapped(hexToBytes("02" + "00".repeat(32))))]), /does not match its eligible input public key/);
+});
+
+test("a NUMS control block must commit to its P2TR prevout before the input is skipped", () => {
+  const numsH = hexToBytes("50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0");
+  const order = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+  // Independently construct the BIP-341 hashes instead of calling the
+  // module's taggedHash helper or using any output produced by it.
+  const tagged = (tag, ...chunks) => {
+    const tagHash = sha256(new TextEncoder().encode(tag));
+    const message = new Uint8Array(64 + chunks.reduce((total, chunk) => total + chunk.length, 0));
+    message.set(tagHash, 0);
+    message.set(tagHash, 32);
+    let offset = 64;
+    for (const chunk of chunks) {
+      message.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return sha256(message);
+  };
+  const generatorX = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+  // <x-only generator key> OP_CHECKSIG, 34 bytes, so its compact-size
+  // length is the single byte 0x22.
+  const script = hexToBytes("20" + generatorX + "ac");
+  const leaf = tagged("TapLeaf", Uint8Array.of(0xc0), Uint8Array.of(script.length), script);
+  const tweakBytes = tagged("TapTweak", numsH, leaf);
+  const tweak = BigInt("0x" + bytesToHex(tweakBytes));
+  assert.ok(tweak > 0n && tweak < order);
+  const internal = secp256k1.Point.fromBytes(Uint8Array.of(0x02, ...numsH));
+  const output = internal.add(secp256k1.Point.BASE.multiply(tweak));
+  const outputBytes = output.toBytes(true);
+  const program = outputBytes.slice(1);
+  const control = new Uint8Array(33);
+  control[0] = 0xc0 | (outputBytes[0] & 1);
+  control.set(numsH, 1);
+  const signature = new Uint8Array(64);
+  const vin = {
+    txid: "aa".repeat(32),
+    vout: 0,
+    scriptSig: "",
+    witness: [signature, script, control],
+    prevout: "5120" + bytesToHex(program),
+  };
+
+  // A genuine single-leaf NUMS script-path spend remains ineligible.
+  assert.equal(extractInputPubKey(vin), null);
+
+  // The same witness cannot skip an input belonging to another output key.
+  const otherProgram = hexToBytes(generatorX);
+  assert.notEqual(bytesToHex(program), bytesToHex(otherProgram));
+  const mismatch = /control block does not match its prevout/;
+  assert.throws(() => extractInputPubKey({ ...vin, prevout: "5120" + generatorX }), mismatch);
+
+  // Published BIP-352 vector 19 carries a control byte whose parity bit does
+  // not match Q. A wrong parity bit on an otherwise committing control block
+  // is therefore still skipped.
+  const wrongParity = control.slice();
+  wrongParity[0] ^= 1;
+  assert.equal(extractInputPubKey({ ...vin, witness: [signature, script, wrongParity] }), null);
+
+  // An extra Merkle node changes the root and therefore the required output
+  // key; it must not turn a non-committing witness into another silent skip.
+  const extended = new Uint8Array(65);
+  extended.set(control, 0);
+  extended.set(hexToBytes("11".repeat(32)), 33);
+  assert.throws(() => extractInputPubKey({ ...vin, witness: [signature, script, extended] }), mismatch);
+
+  // A key-path spend of the same output still contributes its output key.
+  const keyPath = extractInputPubKey({ ...vin, witness: [signature] });
+  assert.ok(keyPath);
+  assert.equal(keyPath.isTaproot, true);
+  assert.equal(bytesToHex(keyPath.point.toBytes(true).slice(1)), bytesToHex(program));
 });

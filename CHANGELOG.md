@@ -3,6 +3,69 @@
 Release notes for EntropyLab. Each release is a single self-contained
 `entropylab.html`; verify it against the signed `SHA256SUMS.txt` before use.
 
+## v1.1.72 — 2026-12-10
+
+A fix release. New features merged since v1.1.0 stay in preview builds
+(preview.entropylab.online) and are not part of this release. The version
+number counts the pull requests merged since v1.1.0, which is why this
+release is v1.1.72 (#1669).
+
+### Security fixes
+
+- **Silent Payments**: a Taproot input is left out of the shared secret only
+  after the check BIP 352 requires
+  ([GHSA-mjwm-qmmx-9395](https://github.com/OogaBoogaX/entropylab/security/advisories/GHSA-mjwm-qmmx-9395)).
+- **MultiSig Station**: switching a co-signer card to another spec moves only
+  an empty card, never one whose key the first spec refused
+  ([GHSA-838j-x2jm-5h2m](https://github.com/OogaBoogaX/entropylab/security/advisories/GHSA-838j-x2jm-5h2m)).
+- **Global sync**: a seed phrase longer than the selected length publishes
+  nothing. Before, a 24-word phrase pasted while 12 words was selected filled
+  the other fields from a different, valid 12-word phrase (#1513).
+- **Seed phrases**: a typed seed word with punctuation inside it is refused,
+  everywhere a seed phrase is read (#1535).
+- **MultiSig co-signer fields** read a key with a wildcard path the way the
+  descriptor importer does, so both give the same wallet (#1518). BIP45 rows
+  keep public steps ahead of the cosigner step, and two spec switches keep the
+  key (#1583).
+- **PSBT checks in the Rust layers**: a claimed input amount above Bitcoin's
+  money limit is an error, and a miniscript descriptor that fails miniscript's
+  sanity check is refused (#1517). The PSBT editor refuses v2-only fields in
+  a v0 PSBT, as the inspector does (#1515).
+- **End Session**: one failing wipe no longer skips the rest (#1519), and the
+  Silent Payments address view is wiped explicitly (#1520).
+
+### Fixed
+
+- **Update Existing Multisig**: the summary, key stack and Journal name the
+  new co-signers, not the old ones (#1714).
+- **Saved multisig tabs**: a sorted and a listed wallet from the same keys get
+  separate tabs instead of one replacing the other (#1511).
+- **Signer audit**: change on an unusual derivation path is flagged and can't
+  pass as verified change (#1663).
+- **PSBT Inspector**: a Taproot input declaring SIGHASH_DEFAULT is named
+  `SIGHASH_DEFAULT (0x0)` instead of "unknown" (#1519).
+- **Silent Payments**: switching the session key clears the old results
+  (#1514).
+- **Text QR scanner**: the browser's camera permission prompt no longer stops
+  the scanner before it starts (#1565).
+- **Large inputs**: a very large paste or a large but valid final script no
+  longer fails, because no unbounded list is spread into one call (#1562).
+
+### Build and release
+
+- **Version numbers**: `rock` builds show `1.1.N-dev`, where N counts the pull
+  requests merged since v1.1.0, and a release declares its number in its
+  release commit; the signers check it before signing (#1669).
+- **The footer names the exact build source** of a release tag, and the
+  release gates check it (#1677).
+- **Release signers**: distinct signer names count toward the minimum
+  (#1537), and MrHodlX's YubiKey signing keys are added; the interim key
+  retires after this release (#1530).
+- **CI** builds the site from the committed WASM, and a fresh rebuild must
+  match it byte for byte (#1651).
+- **Preview builds** carry a fail-closed warning, and the preview site deploys
+  a preview build (#1546, #1539).
+
 ## v1.1.0 — 2026-11-24
 
 ### Security fixes
