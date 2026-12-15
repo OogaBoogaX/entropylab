@@ -204,6 +204,19 @@ test("Taproot signatures are recorded and compared in nonce history", async (t) 
       assert.deepEqual(finding(result.innerHTML), ["taproot-same"]);
       assert.doesNotMatch(result.innerHTML, /class="psbt-ok"/);
     });
+
+    await t.test("no green Taproot all-clear line beside an ECDSA reuse finding", () => {
+      reset();
+      const pubkey = new Uint8Array(33).fill(0x11);
+      pubkey[0] = 0x02;
+      const ecdsa = (sighash) => [{ input: 0, pubkey, r: bytes(0x33), sighash, valid: true }];
+      app.hodlPsbtRecordNonceInspection("transaction", ecdsa(bytes(0x88)), sourceTag, "clean", earlier, [schnorr({ r: bytes(0x66), s: bytes(0x67) })]);
+      app.hodlPsbtRecordNonceInspection("transaction", ecdsa(bytes(0x99)), sourceTag, "clean", later, [schnorr({ r: bytes(0x77), s: bytes(0x78) })]);
+      assert.match(result.innerHTML, /Cross-session nonce reuse detected/);
+      assert.doesNotMatch(result.innerHTML, /class="psbt-ok"/, "no green all-clear line beside the ECDSA finding");
+      assert.equal(finding(result.innerHTML).includes("taproot-clean"), false);
+      assert.equal(app.hodlPsbtNonceHistoryVerdict, "reuse");
+    });
   } finally {
     globalThis.document = previousDocument;
   }

@@ -491,7 +491,11 @@ test("(a9b) an invalid item whose coverage was partial blocks the between-items 
   assert.doesNotMatch(html, /data-nonce-across-clean="clean"/);
   harness.state.values.set("psbt-one", values(0x31, "invalid", false));
   const second = harness.run("psbt-one\npsbt-two");
-  assert.match(second, /data-nonce-across-clean="clean"/);
+  // The item's own invalid finding stands, so no between-items all-clear sits beside it (round 6).
+  assert.doesNotMatch(second, /data-nonce-across-clean="clean"/);
+  harness.state.values.set("psbt-one", values(0x31, "clean", false));
+  const third = harness.run("psbt-one\npsbt-two");
+  assert.match(third, /data-nonce-across-clean="clean"/);
 });
 
 test("(a9) a multi-item run records an invalid-only finding and still lets reuse win", async () => {

@@ -291,11 +291,11 @@ test("snapshot nonce summaries follow the loaded verdict without assuming a sign
   for (const nonceKind of ["psbt", "transaction"]) {
     const report = (loaded, nonce) => snapshotSession({ psbt: { loaded, nonceKind, nonce } });
     const empty = report(false, ""), unknown = report(true, ""), results = [];
-    for (const nonce of ["reuse", "possible", "cross-key", "incomplete", "clean"]) {
+    for (const nonce of ["reuse", "possible", "cross-key", "invalid", "incomplete", "clean"]) {
       const text = report(true, nonce);
       assert.notEqual(text, unknown, "a recognized verdict must be recorded");
       assert.equal(report(false, nonce), empty, "a closed inspector must not report a stale verdict");
-      assert.doesNotMatch(text, /ECDSA|Schnorr|same key, different digest/, "the combined verdict does not identify a signature family or key relationship");
+      assert.doesNotMatch(text, /ECDSA|Schnorr|Taproot|same key, different digest/, "the combined verdict does not identify a signature family or key relationship");
       results.push(text);
     }
     assert.equal(new Set(results).size, results.length, "distinct verdicts must not collapse into one result");

@@ -14391,9 +14391,13 @@ function hodlPsbtRenderNonceHistoryComparison() {
     hodlPsbtNonceHistoryVerdict = "reuse";
   }
   if (!schnorrComparison.matches.length && !crossSchemeComparison.matches.length && currentTaproot) {
-    html.push(taprootPrior
-      ? `<p class="psbt-ok" data-nonce-history-finding="taproot-clean">${hodlT("No Taproot nonce (R) in this inspection matches any of the {count} Taproot signature(s) in earlier nonce history.", { count: taprootPrior })}</p>`
-      : `<p class="muted" data-nonce-history-finding="taproot-none">${hodlT("Nonce history has no earlier Taproot signatures to compare against.")}</p>`);
+    // No green Taproot all-clear beside an ECDSA finding (GLM, confirmed by
+    // Kimi K3): only the muted no-earlier-records note may stay.
+    if (taprootPrior && !ecdsaFinding) {
+      html.push(`<p class="psbt-ok" data-nonce-history-finding="taproot-clean">${hodlT("No Taproot nonce (R) in this inspection matches any of the {count} Taproot signature(s) in earlier nonce history.", { count: taprootPrior })}</p>`);
+    } else if (!taprootPrior) {
+      html.push(`<p class="muted" data-nonce-history-finding="taproot-none">${hodlT("Nonce history has no earlier Taproot signatures to compare against.")}</p>`);
+    }
   }
   // Nothing compared for the Taproot signatures is not a clean result.
   if (!ecdsaFinding && !schnorrComparison.matches.length && !crossSchemeComparison.matches.length) hodlPsbtNonceHistoryVerdict = (currentTaproot && !taprootPrior) || (currentEcdsa && !ecdsaPrior) || hodlPsbtCurrentTaprootSkipped ? "incomplete" : "clean";
@@ -14963,9 +14967,9 @@ function hodlRunNonceItems(lines, output, checkedAt) {
     // An item that left signatures unchecked was not fully compared either
     // (Kimi K3 red team of part 3).
     acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="incomplete">` + hodlT("Some signatures could not be compared between items, so this is not a clean result.") + `</p>`);
-  } else if (readable.some((item) => item.verdict === "reuse")) {
-    // An item's own reuse finding already says what to do; no between-items
-    // all-clear may sit beside it (Kimi K3).
+  } else if (readable.some((item) => item.verdict !== "clean")) {
+    // An item's own finding already says what to do; no between-items
+    // all-clear may sit beside it (Kimi K3, DeepSeek red team X2).
   } else {
     acrossHtml.push(`<p class="psbt-ok" data-nonce-across-clean="clean">` + hodlT("No nonce is shared between the {total} pasted items. This covers reuse between items only.", { total: lines.length }) + `</p>`);
     if (readable.some((item) => item.records.some((record) => record.scheme === "bip340"))) {

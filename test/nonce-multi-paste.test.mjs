@@ -422,3 +422,21 @@ test("(21) an item's own reuse finding suppresses the between-items all-clear", 
   assert.doesNotMatch(html, /data-nonce-across-clean="clean"/);
   assert.match(html, /data-nonce-across-count=/);
 });
+
+// DeepSeek red team X2: an item's own cross-key, possible or invalid finding
+// must not sit beside a green between-items all-clear either.
+test("(22) any item finding, not only reuse, suppresses the between-items all-clear", async () => {
+  const findings = {
+    "cross-key": [ecdsa(0x31, 0x51), { ...ecdsa(0x31, 0x52), pubkey: Uint8Array.of(0x03, ...fill(0x99)) }],
+    possible: [{ ...ecdsa(0x31, 0x51), valid: null }],
+    invalid: [ecdsa(0x31, 0x51)],
+  };
+  for (const [verdict, rValues] of Object.entries(findings)) {
+    const harness = await makeHarness();
+    harness.state.values.set("psbt-one", { rValues, schnorrRecords: [], verdict });
+    harness.state.values.set("psbt-two", { rValues: [ecdsa(0x61, 0x62)], schnorrRecords: [], verdict: "clean" });
+    const html = harness.run("psbt-one\npsbt-two");
+    assert.doesNotMatch(html, /data-nonce-across-clean="clean"/, verdict);
+    assert.match(html, /data-nonce-across-count="1"/, verdict);
+  }
+});
