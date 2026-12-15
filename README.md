@@ -195,6 +195,11 @@ an explicit error before those pairs are allocated.
   only that check against the data in the file; it is not a claim that the
   transaction is safe or that PSBT-provided data is true.
 
+  In preview builds, expand a finalized Taproot script-path input to see
+  how its leaf, branches, tweak and parity compare with the claimed output.
+  This checks one commitment without executing the script or checking the
+  previous output against the chain. The Inspector shows up to 64 traces.
+
   Host randomness (rho) remains sensitive after signing. A malicious signer using
   an operator-known base nonce can expose the signing key if its operator later
   obtains rho and the signature. With the corresponding account xpub and a

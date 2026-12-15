@@ -4,7 +4,7 @@
 //! The boundary is deliberately narrow and carries no secrets: PSBT bytes and
 //! UTF-8 JSON only.
 //!
-//!   psbt_inspect(psbt_ptr, psbt_len, out, out_cap) -> JSON document
+//!   psbt_inspect(psbt_ptr, psbt_len, out, out_cap, trace_taproot) -> JSON document
 //!   psbt_build(json_ptr, json_len, out, out_cap)  -> PSBT bytes
 //!
 //! Both use a two-call convention: a null `out` returns the required capacity,
@@ -184,10 +184,11 @@ pub unsafe extern "C" fn psbt_inspect(
     in_len: usize,
     out: *mut u8,
     out_cap: usize,
+    trace_taproot: u32,
 ) -> i32 {
     clear_error();
     let input = std::slice::from_raw_parts(in_ptr, in_len);
-    match inspect(input) {
+    match inspect(input, trace_taproot == 1) {
         // The finished JSON names every pair value in the file, including a
         // proprietary field's pasted xprv; into_bytes reowns the String's
         // allocation so the dropped copy leaves nothing behind.
@@ -1304,7 +1305,47 @@ fn tx_sanity_error(tx: &Transaction) -> Option<&'static str> {
     None
 }
 
-fn inspect(bytes: &[u8]) -> Result<String, String> {
+/// One finalized script-path spend's commitment check, step by step, for
+/// the inspector's read-only view (#1674). `verified` is the verdict the
+/// problem list reports for the same input; steps after the one that ended
+/// the check are null.
+fn tap_trace_json(trace: &verify::TapCommitmentTrace) -> Value {
+    use bitcoin::hashes::Hash as _;
+    let parity = |p: bitcoin::secp256k1::Parity| if p == bitcoin::secp256k1::Parity::Odd { "odd" } else { "even" };
+    let (outcome, decode_error) = match &trace.outcome {
+        verify::TapOutcome::Verified => ("verified", None),
+        verify::TapOutcome::KeyMismatch => ("key_mismatch", None),
+        verify::TapOutcome::ParityMismatch => ("parity_mismatch", None),
+        verify::TapOutcome::TweakOutOfRange => ("tweak_out_of_range", None),
+        verify::TapOutcome::Undecodable(error) => ("control_block_undecodable", Some(error.clone())),
+        verify::TapOutcome::LeafVersionUnsupported => ("leaf_version_unsupported", None),
+    };
+    json!({
+        "input": trace.input,
+        "outcome": outcome,
+        "verified": trace.verified(),
+        "decodeError": decode_error,
+        "controlBlockBytes": trace.control_len,
+        "leafVersion": trace.leaf_version,
+        "controlParity": trace.control_parity.map(parity),
+        "internalKey": trace.internal_key.map(|key| hex_encode(&key.serialize())),
+        "numsInternalKey": trace.nums_internal_key(),
+        "leafHash": trace.leaf_hash.map(|hash| hex_encode(hash.as_byte_array())),
+        "branches": trace.branches.iter().map(|step| json!({
+            "node": hex_encode(step.node.as_byte_array()),
+            "sibling": hex_encode(step.sibling.as_byte_array()),
+            "nodeFirst": step.node_first,
+            "parent": hex_encode(step.parent.as_byte_array()),
+        })).collect::<Vec<_>>(),
+        "merkleRoot": trace.merkle_root.map(|hash| hex_encode(hash.as_byte_array())),
+        "tweak": trace.tweak.map(|hash| hex_encode(hash.as_byte_array())),
+        "tweakedKey": trace.tweaked_key.map(|(key, _)| hex_encode(&key.serialize())),
+        "tweakedParity": trace.tweaked_key.map(|(_, p)| parity(p)),
+        "outputKey": hex_encode(&trace.output_key.serialize()),
+    })
+}
+
+fn inspect(bytes: &[u8], trace_taproot: bool) -> Result<String, String> {
     let raw = parse_raw(bytes)?;
     let sanitize = sanitize::analyze(&raw.globals, &raw.inputs, &raw.outputs);
     let tx = &raw.unsigned_tx;
@@ -1411,7 +1452,7 @@ fn inspect(bytes: &[u8]) -> Result<String, String> {
     // makes a malformed typed value an invalid PSBT) and the claim-derived
     // fee impossibilities. Informational here; the build gate refuses the
     // error-severity ones unless insane editing is on.
-    let mut problems = verify::analyze(tx, &raw.inputs);
+    let (mut problems, tap_traces) = verify::analyze_traced(tx, &raw.inputs, trace_taproot);
     let decode_warnings = |scope: &str, views: &[Value], problems: &mut Vec<verify::Problem>| {
         for view in views {
             if let Some(error) = view.get("decodeError").and_then(Value::as_str) {
@@ -1440,7 +1481,7 @@ fn inspect(bytes: &[u8]) -> Result<String, String> {
     let problems_truncated = problems.len() > MAX_PROBLEMS;
     problems.truncate(MAX_PROBLEMS);
 
-    let doc = json!({
+    let mut doc = json!({
         "psbtVersion": raw.version,
         "tx": tx_json,
         "globals": globals_view,
@@ -1464,6 +1505,10 @@ fn inspect(bytes: &[u8]) -> Result<String, String> {
         "problemCount": problem_count,
         "errorCount": error_count,
     });
+    if trace_taproot {
+        doc["taprootCommitments"] = Value::Array(tap_traces.list.iter().map(tap_trace_json).collect());
+        doc["taprootCommitmentsOmitted"] = json!(tap_traces.omitted);
+    }
     let text = serde_json::to_string(&doc).map_err(|e| format!("JSON encode failed: {e}"))?;
     if text.len() > MAX_JSON_BYTES {
         return Err("inspection output is too large".into());

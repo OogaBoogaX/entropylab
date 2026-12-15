@@ -67,6 +67,7 @@ import { initOtsVerifier } from "./ots-verifier-ui.js";
 import { auditSigner as hodlAuditSigner } from "./psbt-signer-audit.js";
 import { psbtSignerAuditVerification as hodlPsbtSignerAuditVerify } from "./psbt-signer-audit-verify.js";
 import { psbtSignerAuditErrorHtml as hodlPsbtSignerAuditErrorHtml, psbtSignerAuditHtml as hodlPsbtSignerAuditHtml } from "./psbt-signer-audit-view.js";
+import { tapCommitmentBodyHtml as hodlTapCommitmentBodyHtml, tapCommitmentOmittedHtml as hodlTapCommitmentOmittedHtml, tapCommitmentRetiredHtml as hodlTapCommitmentRetiredHtml, tapCommitmentStepsHtml as hodlTapCommitmentStepsHtml } from "./psbt-tap-commitment-view.js";
 import { checkRbfReplacement as hodlCheckRbfReplacement } from "./psbt-rbf-check.js";
 // The Lightning node key tool (its own workspace tab): aezeed deciphering
 // and the LND/LDK node identity derivations live in lightning.js/aezeed.js.
@@ -13202,11 +13203,12 @@ function hodlParsePsbt(bytes) {
 // with the reference layer (rust-bitcoin through the PSBT WASM module) and
 // surface its error-severity verdict. Memoized on the parsed object so a
 // locale re-render does not re-run the analysis.
-function hodlPsbtReferenceVerdict(psbt) {
+function hodlPsbtReferenceVerdict(psbt, showSteps = false) {
   if (psbt.referenceVerdict) return psbt.referenceVerdict;
   let verdict;
   try {
-    let doc = psbtInspectDoc(psbt.raw),
+    let taprootCommitments = showSteps && typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__,
+      doc = psbtInspectDoc(psbt.raw, { taprootCommitments }),
       problems = [];
     if (doc.rustBitcoinError) problems.push("rust-bitcoin: " + doc.rustBitcoinError);
     for (let problem of doc.problems || []) if (problem.severity === "error") problems.push(problem.scope + ": " + problem.message);
@@ -13227,6 +13229,13 @@ function hodlPsbtReferenceVerdict(psbt) {
       unlisted = 0;
     }
     verdict = errorTotal || problems.length ? { state: "problem", problems, unlisted } : { state: "complete", problems: [], unlisted: 0 };
+    // The verifier's step-by-step Taproot commitment checks, by input: the
+    // same computation its control-block verdict above is read from (#1674).
+    // The list is capped; the inputs past its last entry are counted only.
+    let traces = Array.isArray(doc.taprootCommitments) ? doc.taprootCommitments : [];
+    verdict.tapCommitments = new Map(traces.map((trace) => [trace.input, trace]));
+    verdict.tapOmitted = Number(doc.taprootCommitmentsOmitted) || 0;
+    verdict.tapLastInput = traces.length ? traces[traces.length - 1].input : -1;
   } catch (exception) {
     let message = exception instanceof Error ? exception.message : String(exception);
     verdict = /not initialized/.test(message)
@@ -13883,6 +13892,32 @@ function hodlFinalIsTaproot(entries, prevout) {
   if (finals.length !== 1 || finals[0].keydata.length) return false;
   try {
     return Boolean(hodlTapWitnessShape(hodlWitnessStackItems(finals[0].val)));
+  } catch {
+    return false;
+  }
+}
+// Whether a finalized input is a spend the verifier traces (#1674): a P2TR
+// previous output and a final witness of two or more items once an annex
+// is set aside (BIP-341), as verify.rs reads it. A key-path spend has no
+// control block, so it is never one. The nonce reader's 100-item limit does
+// not apply: verify.rs traces a stack of any size. The scan copies nothing:
+// it reads each item's length, keeps only the last item's start, and still
+// refuses a truncated or over-long field (#1719 review).
+function hodlFinalIsTapScriptPath(entries, prevout) {
+  if (!prevout || !isP2tr(prevout.script)) return false;
+  let finals = hodlFind(entries, 8);
+  if (finals.length !== 1 || finals[0].keydata.length) return false;
+  try {
+    let value = finals[0].val, [count, offset] = hodlVarInt(value, 0), lastStart = -1, lastLength = 0;
+    for (let index = 0; index < count; index++) {
+      let [length, start] = hodlVarInt(value, offset);
+      hodlPsbtNeed(value, start, length, "A final witness item is truncated.");
+      lastStart = start;
+      lastLength = length;
+      offset = start + length;
+    }
+    if (offset !== value.length) return false;
+    return count - (count >= 2 && lastLength && value[lastStart] === 0x50 ? 1 : 0) >= 2;
   } catch {
     return false;
   }
@@ -14690,6 +14725,18 @@ function hodlFormatCount(n) {
   } catch {
     return String(n);
   }
+}
+// A capture listener also handles the fresh disclosures after a repaint.
+// Read only the current inspection. End Session drops its cached verdict.
+function hodlPsbtExpandTapTrace(event) {
+  let details = event.target, index = details?.dataset?.tapCommitment;
+  if (!details?.open || index == null || !event.currentTarget.contains(details)) return;
+  let body = details.querySelector("[data-tap-body]");
+  if (!body || body.childNodes.length) return;
+  let trace = hodlPsbtLast?.parsed?.referenceVerdict?.tapCommitments?.get(Number(index));
+  // A changed session key wipes the cached run (hodlPsbtWipeMem) while the
+  // result stays on screen: say so rather than open an empty body.
+  body.innerHTML = trace ? hodlTapCommitmentBodyHtml(trace) : hodlTapCommitmentRetiredHtml();
 }
 // "Show 2,000 more inputs/outputs": grows the Inspector's window for the
 // last run by one step and adds that block; focus moves to the same list's
@@ -16202,6 +16249,9 @@ function hodlInitPsbt() {
     hodlSyncPsbtControls();
   };
   document.getElementById("psbt-out")?.addEventListener("click", hodlPsbtShowMore);
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    document.getElementById("psbt-out")?.addEventListener("toggle", hodlPsbtExpandTapTrace, true);
+  }
   document.getElementById("psbt-wipe").onclick = hodlEndPsbtSession;
   document.getElementById("nonce-wipe").onclick = hodlEndPsbtSession;
   document.getElementById("nonce-go").onclick = () => {
@@ -18896,7 +18946,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
     transcriptError = exception.message || String(exception);
   }
   html.push("<hr class='result-divider'>");
-  let referenceVerdict = hodlPsbtReferenceVerdict(psbt);
+  let referenceVerdict = hodlPsbtReferenceVerdict(psbt, view !== "nonce");
   if (referenceVerdict.state === "problem") {
     let shown = referenceVerdict.problems.slice(0, 5), more = referenceVerdict.problems.length - shown.length + referenceVerdict.unlisted;
     html.push("<p class='psbt-bad'><strong>" + hodlT("Not a valid PSBT.") + "</strong> " + hodlT("The reference layer (rust-bitcoin) reports error-severity BIP-174 / consensus problems; treat every field below with suspicion:") + "<br>" + shown.map(hodlEscapeHtml).join("<br>") + (more > 0 ? "<br>" + hodlT("…and {n} more.", { n: more }) : "") + "</p>");
@@ -19322,8 +19372,15 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
     // The section is built last, once every finding above has set this
     // input's problem flag, so data-problem reflects its own state.
     if (!inputSigned && signingExpected) inputHasProblem = true;
+    // Preview builds: the optional step-by-step view of this input's Taproot
+    // control block check (#1674), from the reference verifier's own trace.
+    // A failed check also opens the inputs block, so it is never folded away.
+    const tapTrace = referenceVerdict.tapCommitments?.get(index);
+    const tapStepsHtml = tapTrace ? hodlTapCommitmentStepsHtml(tapTrace, { defer: true })
+      : referenceVerdict.tapOmitted && index > referenceVerdict.tapLastInput && hodlFinalIsTapScriptPath(entries, claim) ? hodlTapCommitmentOmittedHtml() : "";
+    if (tapStepsHtml && tapTrace && tapTrace.verified !== true) inputHasProblem = true;
     if (inputHasProblem) anyInputProblem = true;
-    const sectionHtml = "<p class='psbt-kv'" + (inputHasProblem ? " data-problem='true'" : "") + "><strong>" + hodlT("Input {n}", { n: index }) + "</strong> \xB7 " + hodlHexRev(previous.txid) + " : " + previous.vout + (claim ? "<br><span class='psbt-amount'>" + hodlT("{amount} BTC claimed", { amount: hodlSats(claim.amount) }) + "</span><br>" + destinationHtml : "<br>" + destinationHtml) + "<br>" + (signatures.length + parsedTapSignatures ? "<span class='psbt-sig-present'>" + hodlT("{count} signature(s) present", { count: signatures.length + parsedTapSignatures }) + "</span>" : finalized ? "<span class='psbt-sig-finalized'>" + hodlT("Finalized input data present") + "</span>" : "<span class='psbt-sig-unsigned'>" + hodlT("Not signed yet") + "</span>") + "<br><span class='psbt-sig-policy'>" + (declaredSighashError ? hodlT("Declared sighash policy unreadable: {error}", { error: declaredSighashError }) : hodlT("Signature policy: {policy}", { policy: declaredLabel })) + "</span></p>";
+    const sectionHtml = "<p class='psbt-kv'" + (inputHasProblem ? " data-problem='true'" : "") + "><strong>" + hodlT("Input {n}", { n: index }) + "</strong> \xB7 " + hodlHexRev(previous.txid) + " : " + previous.vout + (claim ? "<br><span class='psbt-amount'>" + hodlT("{amount} BTC claimed", { amount: hodlSats(claim.amount) }) + "</span><br>" + destinationHtml : "<br>" + destinationHtml) + "<br>" + (signatures.length + parsedTapSignatures ? "<span class='psbt-sig-present'>" + hodlT("{count} signature(s) present", { count: signatures.length + parsedTapSignatures }) + "</span>" : finalized ? "<span class='psbt-sig-finalized'>" + hodlT("Finalized input data present") + "</span>" : "<span class='psbt-sig-unsigned'>" + hodlT("Not signed yet") + "</span>") + "<br><span class='psbt-sig-policy'>" + (declaredSighashError ? hodlT("Declared sighash policy unreadable: {error}", { error: declaredSighashError }) : hodlT("Signature policy: {policy}", { policy: declaredLabel })) + "</span></p>" + tapStepsHtml;
     const own = warnings.splice(warningsBefore);
     // The section needs one unit; as many of its own warnings as the budget
     // then holds render inline under it, and the rest join the collected
