@@ -227,3 +227,123 @@ test("fee invalid from inspector -> null fee/rate but size remains (MAX_MONEY)",
   assert.equal(f.finalized, true);
   assert.ok(f.weight !== null && f.vsize !== null);
 });
+
+test("duplicate final scriptSig fields fail closed", () => {
+  const fixture = doc();
+  const scriptSig = () => ({
+    name: "PSBT_IN_FINAL_SCRIPTSIG",
+    key: "07",
+    value: "76a914" + "55".repeat(20) + "88ac",
+  });
+  fixture.inputs[0] = [witnessUtxo(100000000), scriptSig(), scriptSig()];
+  const facts = psbtCostFactsFromDoc(fixture);
+  assert.equal(facts.finalized, false);
+  assert.equal(facts.weight, null);
+  assert.equal(facts.vsize, null);
+  assert.equal(facts.feeRateSatPerVbyte, null);
+});
+
+test("empty final scriptSig or empty final witness is not a finalized input", () => {
+  const empties = [
+    { name: "PSBT_IN_FINAL_SCRIPTSIG", key: "07", value: "" },
+    { name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08", value: "00", decoded: { items: [] } },
+  ];
+  for (const empty of empties) {
+    const fixture = doc();
+    fixture.inputs[1] = [witnessUtxo(100000000), empty];
+    const facts = psbtCostFactsFromDoc(fixture);
+    assert.equal(facts.finalized, false);
+    assert.equal(facts.weight, null);
+    assert.equal(facts.vsize, null);
+    assert.equal(facts.feeRateSatPerVbyte, null);
+  }
+});
+
+test("mixed legacy and SegWit finals still count the witness section", () => {
+  const fixture = doc();
+  fixture.inputs[0] = [witnessUtxo(100000000), {
+    name: "PSBT_IN_FINAL_SCRIPTSIG",
+    key: "07",
+    value: "76a914" + "55".repeat(20) + "88ac",
+  }];
+  const facts = psbtCostFactsFromDoc(fixture);
+  assert.equal(facts.finalized, true);
+  // Independent BIP-141 calculation: base size 179, full size 289.
+  assert.equal(facts.weight, 826);
+  assert.equal(facts.vsize, 207);
+  assert.equal(facts.feeRateSatPerVbyte, 10050000 / 207);
+});
+
+test("an inspector fee error with no known total nulls the fee and rate", () => {
+  const fixture = doc();
+  fixture.fee = { known: false, error: "input(s) 0 declare conflicting witness and non-witness UTXO amounts" };
+  const facts = psbtCostFactsFromDoc(fixture);
+  assert.equal(facts.inputAmountSats, "200000000");
+  assert.equal(facts.feeSats, null);
+  assert.equal(facts.feeRateSatPerVbyte, null);
+  assert.equal(facts.finalized, true);
+});
+
+test("malformed or unmatched UTXO claims leave the amount unknown without throwing", () => {
+  const fixture = doc();
+  fixture.inputs[0] = [
+    witnessUtxo(100000000),
+    { name: "PSBT_IN_NON_WITNESS_UTXO", key: "00", value: "", decoded: { txid: "ab".repeat(32), outputCount: 1 } },
+    finalWitness(),
+  ];
+  fixture.inputs[1] = [
+    { name: "PSBT_IN_WITNESS_UTXO", key: "01", value: "00", decoded: null, decodeError: "witness utxo is truncated" },
+    { name: "PSBT_IN_NON_WITNESS_UTXO", key: "00", value: "00", decoded: null, decodeError: "non-witness utxo does not decode" },
+    finalWitness(),
+  ];
+  let facts;
+  assert.doesNotThrow(() => {
+    facts = psbtCostFactsFromDoc(fixture);
+  });
+  assert.equal(facts.inputAmountSats, null);
+  assert.equal(facts.feeSats, null);
+  assert.equal(facts.finalized, false);
+  assert.equal(facts.weight, null);
+  assert.equal(facts.vsize, null);
+  assert.equal(facts.feeRateSatPerVbyte, null);
+});
+
+test("a zero fee is exact, not unknown", () => {
+  const fixture = doc({ secondInputAmount: 89950000n });
+  fixture.fee = { known: true, sats: "0" };
+  const facts = psbtCostFactsFromDoc(fixture);
+  assert.equal(facts.inputAmountSats, "189950000");
+  assert.equal(facts.outputAmountSats, "189950000");
+  assert.equal(facts.feeSats, "0");
+  assert.equal(facts.vsize, 208);
+  assert.equal(facts.feeRateSatPerVbyte, 0);
+});
+
+test("CompactSize boundaries 253 and 65535 are sized exactly", () => {
+  const fixture = doc();
+  fixture.inputs[0] = [witnessUtxo(100000000), {
+    ...finalWitness(),
+    decoded: { items: ["00".repeat(253), "00".repeat(65535)] },
+  }];
+  const facts = psbtCostFactsFromDoc(fixture);
+  assert.equal(facts.finalized, true);
+  // Both boundary lengths have three-byte CompactSize prefixes. Independently,
+  // base size is 154 and full size is 154 + 2 + 65795 + 107 = 66058.
+  assert.equal(facts.weight, 66520);
+  assert.equal(facts.vsize, 16630);
+});
+
+test("non-hex or odd-length hex fields are rejected, not sized", () => {
+  const expectedError = { name: "Error", message: "invalid hexadecimal field" };
+  for (const item of ["zz", "abc"]) {
+    const fixture = doc();
+    fixture.inputs[0] = [witnessUtxo(100000000), {
+      ...finalWitness(),
+      decoded: { items: [item] },
+    }];
+    assert.throws(() => psbtCostFactsFromDoc(fixture), expectedError);
+  }
+  const fixture = doc();
+  fixture.tx.inputs[0].txid = "1".repeat(63);
+  assert.throws(() => psbtCostFactsFromDoc(fixture), expectedError);
+});

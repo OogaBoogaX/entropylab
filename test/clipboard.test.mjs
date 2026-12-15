@@ -670,3 +670,344 @@ test("a reset restores the icon and label and cancels the check's pending return
   t.mock.timers.tick(1600);
   assert.equal(button.getAttribute("aria-label"), "relabelled after the reset", "the cancelled return still fired");
 });
+
+const withClipboardItem = async (value, fn) => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "ClipboardItem");
+  Object.defineProperty(globalThis, "ClipboardItem", { configurable: true, writable: true, value });
+  try {
+    return await fn();
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "ClipboardItem", saved);
+    else delete globalThis.ClipboardItem;
+  }
+};
+
+const assertClipboardError = async (promise, message) => {
+  await assert.rejects(promise, (error) => {
+    assert.equal(error.constructor, Error);
+    assert.equal(error.name, "Error");
+    assert.equal(error.message, message);
+    return true;
+  });
+};
+
+// The in-app clipboard has no test setter. Load the real clipboard source
+// with only that dependency replaced by a state fixture, so old and newer
+// in-app generations can be arranged without adding a production export.
+const freshClipboardWithAppState = async (tag) => {
+  const state = { has: false, generation: 0, clears: 0 };
+  const key = `__entropyLabClipboardTest_${tag}`;
+  const i18nImport = 'import { t as hodlTText } from "./i18n.js";';
+  const appImport = 'import { appClipboardClear, appClipboardGeneration, appClipboardHas, appClipboardOwnCopy } from "./app-clipboard.js";';
+  let source = readFileSync(join(root, "src/js/clipboard.js"), "utf8");
+  assert.ok(source.includes(i18nImport) && source.includes(appImport), "the clipboard test fixture could not bind its imports");
+  source = source
+    .replace(i18nImport, "const hodlTText = (text) => text;")
+    .replace(appImport, `const { appClipboardClear, appClipboardGeneration, appClipboardHas, appClipboardOwnCopy } = globalThis[${JSON.stringify(key)}];`);
+  globalThis[key] = {
+    appClipboardClear: () => {
+      state.has = false;
+      state.generation += 1;
+      state.clears += 1;
+    },
+    appClipboardGeneration: () => state.generation,
+    appClipboardHas: () => state.has,
+    appClipboardOwnCopy: (copy) => copy(),
+  };
+  try {
+    const module = await import(`data:text/javascript,${encodeURIComponent(source)}#${tag}`);
+    return {
+      module,
+      state,
+      seed: () => {
+        state.has = true;
+        state.generation += 1;
+        return state.generation;
+      },
+    };
+  } finally {
+    delete globalThis[key];
+  }
+};
+
+test("a superseded late-clear token never clears after a newer End session", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const module = await freshClipboard("superseded-late-clear");
+  let release;
+  const native = new Promise((resolve) => { release = resolve; });
+  const written = [];
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    written.push(text);
+    return text === PHRASE ? native : Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    const copying = module.copyText(PHRASE);
+    const firstEnd = module.clearClipboard();
+    t.mock.timers.tick(2000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(await firstEnd, false);
+    const secondEnd = module.clearClipboard();
+    t.mock.timers.tick(2000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(await secondEnd, false);
+    assert.deepEqual(written, [PHRASE, "", ""]);
+    release();
+    assert.equal(await copying, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(written, [PHRASE, "", "", ""], "the superseded late-clear token also cleared the clipboard");
+  });
+});
+
+test("a late clear keeps ownership when another tracked write lands during it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const module = await freshClipboard("late-clear-newer-write");
+  const secondText = "second copy";
+  let releaseFirst, releaseSecond, finishFirstLateClear, finishSecondLateClear;
+  const firstWrite = new Promise((resolve) => { releaseFirst = resolve; });
+  const secondWrite = new Promise((resolve) => { releaseSecond = resolve; });
+  const firstLateClear = new Promise((resolve) => { finishFirstLateClear = resolve; });
+  const secondLateClear = new Promise((resolve) => { finishSecondLateClear = resolve; });
+  const written = [];
+  let clearCalls = 0;
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    written.push(text);
+    if (text === PHRASE) return firstWrite;
+    if (text === secondText) return secondWrite;
+    if (text === "") {
+      clearCalls += 1;
+      if (clearCalls === 2) return firstLateClear;
+      if (clearCalls === 3) return secondLateClear;
+    }
+    return Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    const firstCopy = module.copyText(PHRASE);
+    const secondCopy = module.copyText(secondText);
+    const ending = module.clearClipboard();
+    t.mock.timers.tick(2000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(await ending, false);
+    assert.equal(clearCalls, 1);
+
+    releaseFirst();
+    assert.equal(await firstCopy, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(clearCalls, 2, "the first landed write did not start its late clear");
+
+    releaseSecond();
+    assert.equal(await secondCopy, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(clearCalls, 3, "the second landed write did not start its late clear");
+
+    // The first clear now succeeds, but its ownership snapshot predates the
+    // second write. The still-stalled second clear cannot mask an ownership
+    // change made by the first one.
+    finishFirstLateClear();
+    await new Promise((resolve) => setImmediate(resolve));
+    const retrying = module.clearClipboard();
+    assert.equal(clearCalls, 4, "a newer write lost clipboard ownership during the first late clear");
+    assert.equal(await retrying, true);
+
+    finishSecondLateClear();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(written, [PHRASE, secondText, "", "", "", ""]);
+  });
+});
+
+test("a successful fallback copy ends the previous in-app clipboard", async () => {
+  const { module, state, seed } = await freshClipboardWithAppState("fallback-ends-app-clipboard");
+  const page = fakePage();
+  await runWith(page, async () => {
+    const generation = seed();
+    assert.equal(await module.copyText(PHRASE), true);
+    assert.equal(state.has, false, "the fallback copy left the old in-app clipboard alive");
+    assert.equal(state.clears, 1, "the fallback copy did not end its in-app clipboard exactly once");
+    assert.equal(state.generation, generation + 1);
+  });
+  assert.equal(page.fields.length, 1, "the copy did not use the execCommand fallback");
+});
+
+test("image copy capability checks every requirement and fails closed", async () => {
+  const module = await freshClipboard("image-capability-branches");
+  const write = async () => {};
+  const withSupport = (result) => class {
+    static supports(type) {
+      assert.equal(type, "image/png");
+      if (result instanceof Error) throw result;
+      return result;
+    }
+  };
+  const cases = [
+    ["no ClipboardItem", undefined, { write }, false],
+    ["no navigator.clipboard", class {}, undefined, false],
+    ["no navigator.clipboard.write", class {}, {}, false],
+    ["PNG support refused", withSupport(false), { write }, false],
+    ["supports missing", class {}, { write }, true],
+    ["PNG supported", withSupport(true), { write }, true],
+    ["capability check throws", withSupport(new Error("denied")), { write }, false],
+  ];
+  for (const [name, item, clipboard, expected] of cases) {
+    await withClipboardItem(item, async () => {
+      const page = fakePage({ clipboard });
+      assert.equal(await runWith(page, () => module.canCopyImage()), expected, name);
+    });
+  }
+  await withClipboardItem(class {}, async () => {
+    const page = fakePage({ clipboard: { write } });
+    page.navigator = undefined;
+    assert.equal(await runWith(page, () => module.canCopyImage()), false, "no navigator");
+  });
+});
+
+test("an image copy after End session rejects with the session error and writes nothing", async () => {
+  const module = await freshClipboard("image-after-session-ending");
+  const writes = [];
+  class Item {
+    static supports(type) { return type === "image/png"; }
+  }
+  const page = fakePage({ clipboard: { write: (items) => {
+    writes.push(items);
+    return Promise.resolve();
+  } } });
+  await withClipboardItem(Item, () => runWith(page, async () => {
+    assert.equal(await module.clearClipboard(), false);
+    await assertClipboardError(module.copyImage({ marker: "PNG bytes" }), "CLIPBOARD_SESSION_ENDING");
+    assert.deepEqual(writes, []);
+  }));
+});
+
+test("an unsupported image copy rejects with the capability error and writes nothing", async () => {
+  const module = await freshClipboard("image-unsupported-error");
+  const writes = [];
+  class UnsupportedItem {
+    static supports(type) {
+      assert.equal(type, "image/png");
+      return false;
+    }
+  }
+  const page = fakePage({ clipboard: { write: (items) => {
+    writes.push(items);
+    return Promise.resolve();
+  } } });
+  await withClipboardItem(UnsupportedItem, () => runWith(page, async () => {
+    await assertClipboardError(module.copyImage({ marker: "PNG bytes" }), "CLIPBOARD_IMAGE_UNSUPPORTED");
+    assert.deepEqual(writes, []);
+  }));
+});
+
+test("an image write clears only its own in-app clipboard generation", async () => {
+  const { module, state, seed } = await freshClipboardWithAppState("image-app-clipboard-generation");
+  const blob = { marker: "PNG bytes" };
+  const writes = [];
+  class Item {
+    constructor(parts) { this.parts = parts; }
+    static supports(type) { return type === "image/png"; }
+  }
+  await withClipboardItem(Item, async () => {
+    const immediatePage = fakePage({ clipboard: { write: (items) => {
+      writes.push(items);
+      return Promise.resolve();
+    } } });
+    await runWith(immediatePage, async () => {
+      const generation = seed();
+      await module.copyImage(blob);
+      assert.equal(state.has, false, "the finished image write kept its own in-app clipboard");
+      assert.equal(state.clears, 1);
+      assert.equal(state.generation, generation + 1);
+    });
+
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const pendingPage = fakePage({ clipboard: { write: (items) => {
+      writes.push(items);
+      return gate;
+    } } });
+    await runWith(pendingPage, async () => {
+      const generation = seed();
+      const copying = module.copyImage(blob);
+      const newerGeneration = seed();
+      assert.notEqual(newerGeneration, generation, "the newer in-app copy did not change its generation");
+      const clears = state.clears;
+      release();
+      await copying;
+      assert.equal(state.has, true, "the old image write cleared a newer in-app copy");
+      assert.equal(state.clears, clears, "the old image write ended the newer generation");
+      assert.equal(state.generation, newerGeneration);
+    });
+  });
+  assert.equal(writes.length, 2);
+  for (const items of writes) {
+    assert.equal(items.length, 1);
+    assert.ok(items[0] instanceof Item);
+    assert.equal(items[0].parts["image/png"], blob);
+  }
+});
+
+test("an End session with nothing pending does not supersede an armed late clear", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const module = await freshClipboard("quiet-end-keeps-late-clear");
+  let release;
+  const native = new Promise((resolve) => { release = resolve; });
+  const written = [];
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    written.push(text);
+    return text === PHRASE ? native : Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    // Start the second End session after the tracked write leaves
+    // pendingWrites but before its late-clear callback runs. Capturing that
+    // promise is only the scheduling fixture; the expected writes come from
+    // the clear contract, not from the module's result.
+    let trackedWrite;
+    const originalFinally = Promise.prototype.finally;
+    Promise.prototype.finally = function (...args) {
+      const result = originalFinally.apply(this, args);
+      trackedWrite = result;
+      return result;
+    };
+    let copying;
+    try {
+      copying = module.copyText(PHRASE);
+    } finally {
+      Promise.prototype.finally = originalFinally;
+    }
+    assert.ok(trackedWrite);
+    let secondEnd;
+    void trackedWrite.then(() => {
+      secondEnd = module.clearClipboard();
+    });
+
+    const firstEnd = module.clearClipboard();
+    t.mock.timers.tick(2000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(await firstEnd, false);
+    assert.deepEqual(written, [PHRASE, ""]);
+
+    release();
+    assert.equal(await copying, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(await secondEnd, true);
+    assert.deepEqual(written, [PHRASE, "", "", ""], "the no-pending End session disarmed the older late clear");
+  });
+});
+
+test("a successful final clear without a newer write drops clipboard ownership", async () => {
+  const module = await freshClipboard("final-clear-drops-ownership");
+  let release;
+  const native = new Promise((resolve) => { release = resolve; });
+  const written = [];
+  const page = fakePage({ clipboard: { writeText: (text) => {
+    written.push(text);
+    return text === PHRASE ? native : Promise.resolve();
+  } } });
+  await runWith(page, async () => {
+    const copying = module.copyText(PHRASE);
+    const clearing = module.clearClipboard();
+    release();
+    assert.equal(await copying, true);
+    assert.equal(await clearing, true);
+    assert.deepEqual(written, [PHRASE, ""]);
+    assert.equal(await module.clearClipboard(), false, "the final clear left the clipboard marked as ours");
+    assert.deepEqual(written, [PHRASE, ""], "a second End session rewrote the cleared clipboard");
+  });
+});

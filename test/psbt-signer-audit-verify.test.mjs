@@ -15,7 +15,7 @@ import { hex as hodlHex } from "../src/js/coders.js";
 import { secp256k1, secp256k1Ready } from "../src/js/secp256k1.js";
 import { psbtInspectDoc, psbtWasmReady } from "../src/js/psbt-wasm.js";
 import { auditSigner } from "../src/js/psbt-signer-audit.js";
-import { psbtSignerAuditVerification, SIGNER_AUDIT_MAX_SIGNATURE_CHECKS, SIGNER_AUDIT_MAX_DIGEST_BYTES } from "../src/js/psbt-signer-audit-verify.js";
+import { psbtSignerAuditVerification, psbtSegwitV0Context, SIGNER_AUDIT_MAX_SIGNATURE_CHECKS, SIGNER_AUDIT_MAX_DIGEST_BYTES } from "../src/js/psbt-signer-audit-verify.js";
 
 await Promise.all([secp256k1Ready, psbtWasmReady]);
 
@@ -1128,6 +1128,20 @@ test("final follow-up: an unserializable transaction never throws or verifies a 
     (tx) => { tx.inputs[0].txid = "00"; },
     (tx) => { tx.inputs[0].sequence = -1; },
     (tx) => { tx.locktime = -1; },
+    (tx) => { tx.outputs[0].value = 2 ** 53; },
+    (tx) => { tx.outputs[0].value = ` ${tx.outputs[0].value}`; },
+    (tx) => { tx.outputs[0].value += " "; },
+    (tx) => { tx.outputs[0].value = ""; },
+    (tx) => { tx.outputs[0].value = "-1"; },
+    (tx) => { tx.outputs[0].value = -1; },
+    (tx) => { tx.outputs[0].value = -1n; },
+    (tx) => { tx.outputs[0].value = (2n ** 64n + BigInt(tx.outputs[0].value)).toString(); },
+    (tx) => { tx.version += 0.5; },
+    (tx) => { tx.locktime += 2 ** 32; },
+    (tx) => { tx.inputs[0].vout = 0.5; },
+    (tx) => { tx.inputs[0].vout = -1; },
+    (tx) => { tx.inputs[0].vout += 2 ** 32; },
+    (tx) => { tx.inputs[0].sequence += 2 ** 32; },
   ];
   for (const fixture of FINAL_FIXTURES) {
     const { before, after } = fixture();
@@ -1303,4 +1317,396 @@ test("final follow-up: legacy scriptSig size is accepted at 10000 bytes and reje
       assert.equal(psbtSignerAuditVerification(beforeDoc, afterDoc).signatures[0].valid, expected, `${fixture.name}, ${size}`);
     }
   }
+});
+
+test("an unsupported native witness program is unverified by the recomputation itself, without the decoder's cap", () => {
+  for (const spk of [concat(Uint8Array.of(0x52, 0x20), hex("33".repeat(32))), hex("00021111")]) {
+    const { before, after } = legacySignedSpend(spk);
+    const beforeDoc = psbtInspectDoc(before), afterDoc = psbtInspectDoc(after);
+    afterDoc.problems = [];
+    assert.equal(psbtSignerAuditVerification(beforeDoc, afterDoc).signatures[0].valid, null, hexOf(spk));
+  }
+});
+
+test("a legacy script that embeds its own partial signature is unverified, not invalid", () => {
+  const der = "3044" + "0220" + "11".repeat(32) + "0220" + "11".repeat(32);
+  const value = der + "01";
+  const spk = "47" + value + "75" + "21" + hexOf(PUB) + "ac";
+  const utxo = {
+    key: "01",
+    value: "a086010000000000" + (spk.length / 2).toString(16) + spk,
+    name: "PSBT_IN_WITNESS_UTXO",
+    decoded: { value: "100000", scriptPubKey: spk },
+  };
+  const sig = {
+    key: "02" + hexOf(PUB),
+    value,
+    name: "PSBT_IN_PARTIAL_SIG",
+    decoded: { pubkey: hexOf(PUB), signature: der, sighashByte: 1, sighash: "SIGHASH_ALL" },
+  };
+  const doc = (pairs) => ({
+    psbtVersion: 0,
+    tx: { version: 2, locktime: 0, inputs: [{ txid: "11".repeat(32), vout: 0, scriptSig: "", sequence: 4294967295 }], outputs: [{ value: "1000", scriptPubKey: "51" }] },
+    globals: [],
+    inputs: [pairs],
+    outputs: [[]],
+  });
+  assert.equal(psbtSignerAuditVerification(doc([utxo]), doc([utxo, sig])).signatures[0].valid, null);
+});
+
+test("a legacy scriptCode that embeds its signature is refused, not hashed without FindAndDelete", () => {
+  const checksig = concat(Uint8Array.of(0x21), PUB, Uint8Array.of(0xac));
+  const checksigverify = concat(Uint8Array.of(0x21), PUB, Uint8Array.of(0xad));
+  const build = (spk) => {
+    const tx = new btc.Transaction(SCURE_ANY);
+    tx.addInput({ txid: "ae".repeat(32), index: 0, witnessUtxo: { script: spk, amount: 100_000n } });
+    tx.addOutput({ script: DEST, amount: 90_000n });
+    return tx;
+  };
+  for (const [label, codeAfterDelete, place] of [
+    ["in the middle", concat(Uint8Array.of(0x75), checksig), (push, code) => concat(push, code)],
+    ["at the end", checksigverify, (push, code) => concat(code, push)],
+  ]) {
+    // Core's legacy digest FindAndDeletes the signature's own push, so the
+    // independent signer signs the script without it.
+    const sig = derSig(build(codeAfterDelete).preimageLegacy(0, codeAfterDelete, btc.SigHash.ALL));
+    const tx = build(place(concat(Uint8Array.of(sig.length), sig), codeAfterDelete));
+    const before = tx.toPSBT();
+    tx.updateInput(0, { partialSig: [[PUB, sig]] }, true);
+    const after = tx.toPSBT();
+    assert.ok(!(psbtInspectDoc(after).problems ?? []).some((p) => p.code.startsWith("partial_sig")), `${label}: fixture: the decoder accepts it after FindAndDelete`);
+    assert.equal(auditOf({ before, after }).verification.signatures[0].valid, null, label);
+  }
+});
+
+test("a separator after a PUSHDATA1/PUSHDATA4 push is still found", () => {
+  for (const script of [
+    concat(Uint8Array.of(0x4c, 0x02, 0x02, 0x00, 0xab, 0x21), PUB, Uint8Array.of(0xac)),
+    concat(Uint8Array.of(0x4e, 1, 0, 0, 0, 0x00, 0xab, 0x21), PUB, Uint8Array.of(0xac)),
+  ]) {
+    const { beforeDoc, afterDoc } = p2wshDoc(script, 1);
+    assert.equal(psbtSignerAuditVerification(beforeDoc, afterDoc).signatures[0].valid, null, hexOf(script));
+  }
+});
+
+test("near-miss segwit v0 outputs never get a BIP-143 context", () => {
+  const ctxDoc = (spk, extra = []) => ({
+    psbtVersion: 0,
+    tx: { version: 2, locktime: 0, inputs: [{ txid: "11".repeat(32), vout: 0, scriptSig: "", sequence: 4294967295 }], outputs: [{ value: "1000", scriptPubKey: "51" }] },
+    globals: [],
+    inputs: [[{ key: "01", name: "PSBT_IN_WITNESS_UTXO", value: "", decoded: { value: "100000", scriptPubKey: spk } }, ...extra]],
+    outputs: [[]],
+  });
+  const h = hexOf(hodlHash160(PUB));
+  const W = concat(Uint8Array.of(0x21), PUB, Uint8Array.of(0xac));
+  const ws = { key: "05", name: "PSBT_IN_WITNESS_SCRIPT", value: hexOf(W), decoded: { hex: hexOf(W) } };
+  assert.equal(psbtSegwitV0Context(ctxDoc("0014" + h), 0)?.form, "p2wpkh");
+  for (const spk of ["5114" + h, "0013" + h, "0014" + h + "00"]) {
+    assert.equal(psbtSegwitV0Context(ctxDoc(spk), 0), null, spk);
+  }
+  assert.equal(psbtSegwitV0Context(ctxDoc("0020" + hexOf(hodlSha256(W)), [ws]), 0)?.form, "p2wsh");
+  assert.equal(psbtSegwitV0Context(ctxDoc("001f" + hexOf(hodlSha256(W)), [ws]), 0), null);
+});
+
+const partialDoc = (spk, extra = []) => {
+  const utxo = { key: "01", value: "", name: "PSBT_IN_WITNESS_UTXO", decoded: { value: "100000", scriptPubKey: spk } };
+  const der = "3044" + "0220" + "11".repeat(32) + "0220" + "11".repeat(32);
+  const pubkey = "02" + "1".padStart(64, "0");
+  const sig = { key: "02" + pubkey, value: der + "01", name: "PSBT_IN_PARTIAL_SIG", decoded: { pubkey, signature: der, sighashByte: 1, sighash: "SIGHASH_ALL" } };
+  const doc = (pairs) => ({
+    psbtVersion: 0,
+    tx: { version: 2, locktime: 0, inputs: [{ txid: "11".repeat(32), vout: 0, scriptSig: "", sequence: 4294967295 }], outputs: [{ value: "1000", scriptPubKey: "51" }] },
+    globals: [],
+    inputs: [pairs],
+    outputs: [[]],
+  });
+  return { beforeDoc: doc([utxo, ...extra]), afterDoc: doc([utxo, ...extra, sig]) };
+};
+const validFor = (spk, extra) => {
+  const { beforeDoc, afterDoc } = partialDoc(spk, extra);
+  return psbtSignerAuditVerification(beforeDoc, afterDoc).signatures[0].valid;
+};
+
+test("a 00 20 script of the wrong length is not P2WSH", () => {
+  assert.equal(validFor("0020" + "11".repeat(33)), false);
+});
+
+test("near-P2TR scripts are not Taproot", () => {
+  for (const spk of ["6a20" + "11".repeat(32), "5120" + "11".repeat(32) + "00", "511f" + "11".repeat(32)]) {
+    assert.equal(validFor(spk), false, spk);
+  }
+  // A real key-path signature on a witness v2 output must not become valid
+  // merely because its second byte matches P2TR's program length.
+  const spk = concat(Uint8Array.of(0x52, 0x20), TAP_INTERNAL);
+  const tx = new btc.Transaction(SCURE_ANY);
+  tx.addInput({ txid: "11".repeat(32), index: 0, sequence: 0xffffffff, witnessUtxo: { script: spk, amount: 100_000n } });
+  tx.addOutput({ script: hex("51"), amount: 1000n });
+  const sig = nobleSchnorr.sign(tx.preimageWitnessV1(0, [spk], btc.SigHash.DEFAULT, [100_000n]), TAP_PRIV);
+  const utxo = { key: "01", value: "", name: "PSBT_IN_WITNESS_UTXO", decoded: { value: "100000", scriptPubKey: hexOf(spk) } };
+  const doc = (pairs) => ({
+    psbtVersion: 0,
+    tx: { version: 2, locktime: 0, inputs: [{ txid: "11".repeat(32), vout: 0, scriptSig: "", sequence: 4294967295 }], outputs: [{ value: "1000", scriptPubKey: "51" }] },
+    globals: [],
+    inputs: [pairs],
+    outputs: [[]],
+  });
+  const result = psbtSignerAuditVerification(doc([utxo]), doc([utxo, { key: "13", value: hexOf(sig), name: "PSBT_IN_TAP_KEY_SIG", decoded: {} }]));
+  assert.equal(result.signatures[0].valid, false);
+});
+
+test("near-P2SH scripts are not P2SH", () => {
+  for (const spk of [
+    "6a" + "00".repeat(21) + "87",
+    "6a14" + "00".repeat(20) + "87",
+    "a914" + "00".repeat(20) + "8700",
+    "a913" + "00".repeat(20) + "87",
+    "a914" + "00".repeat(20) + "88",
+  ]) {
+    assert.equal(validFor(spk), false, spk);
+  }
+});
+
+test("witness programs at the version/length bounds are never legacy-verified", () => {
+  for (const spk of ["5228" + "33".repeat(40), "5114" + "33".repeat(20), "6002" + "3333"]) {
+    assert.equal(validFor(spk), null, spk);
+  }
+});
+
+// Equivalent mutants, so no test: making only isWitnessProgram's s.length >= 4 or s.length <= 42 condition true; the push-length bounds already imply both.
+test("script-shaped legacy outputs are not witness programs", () => {
+  for (const spk of ["6a02abcd", "4c02abcd", "5102abcdef"]) {
+    assert.equal(validFor(spk), false, spk);
+  }
+});
+
+const sepVerdict = (head) => {
+  const { beforeDoc, afterDoc } = p2wshDoc(concat(head, Uint8Array.of(0x21), PUB, Uint8Array.of(0xac)), 1);
+  return psbtSignerAuditVerification(beforeDoc, afterDoc).signatures[0].valid;
+};
+
+test("a separator after a PUSHDATA push is still found", () => {
+  assert.equal(sepVerdict(Uint8Array.of(0x4c, 0x01, 0x00, 0xab)), null);
+  assert.equal(sepVerdict(Uint8Array.of(0x4d, 0x01, 0x00, 0x00, 0xab)), null);
+  assert.equal(sepVerdict(Uint8Array.of(0x4e, 0x01, 0x00, 0x00, 0x00, 0x00, 0xab)), null);
+  assert.equal(sepVerdict(concat(Uint8Array.of(0x4d, 0x00, 0x01), new Uint8Array(256), Uint8Array.of(0xab))), null);
+  assert.equal(sepVerdict(concat(Uint8Array.of(0x4e, 0x00, 0x01, 0x00, 0x00), new Uint8Array(256), Uint8Array.of(0xab))), null);
+});
+
+test("a PUSHDATA4 length with its high bytes set overruns cleanly and never stalls the separator walk", () => {
+  assert.equal(sepVerdict(Uint8Array.of(0x4e, 0x00, 0x00, 0x01, 0x00)), false);
+  assert.equal(sepVerdict(Uint8Array.of(0x4e, 0x00, 0x00, 0x00, 0x01)), false);
+});
+
+test("0xab inside a direct push is data, and a push's data never hides a later separator", () => {
+  assert.equal(sepVerdict(Uint8Array.of(0x01, 0xab, 0x75)), false);
+  assert.equal(sepVerdict(concat(Uint8Array.of(0x4b, 0xab), new Uint8Array(74), Uint8Array.of(0x75))), false);
+  assert.equal(sepVerdict(Uint8Array.of(0x05, 0x4e, 0xff, 0xff, 0xff, 0xff, 0xab)), null);
+});
+
+test("PUSHDATA length bytes and data are not opcodes", () => {
+  const body = new Uint8Array(171);
+  assert.equal(sepVerdict(concat(Uint8Array.of(0x4c, 0xab), body, Uint8Array.of(0x75))), false);
+  assert.equal(sepVerdict(concat(Uint8Array.of(0x4d, 0xab, 0x00), body, Uint8Array.of(0x75))), false);
+  assert.equal(sepVerdict(concat(Uint8Array.of(0x4e, 0xab, 0, 0, 0), body, Uint8Array.of(0x75))), false);
+  assert.equal(sepVerdict(concat(Uint8Array.of(0x4c, 0x50, 0x4e, 0xff, 0xff, 0xff, 0xff), new Uint8Array(75), Uint8Array.of(0xab))), null);
+});
+
+test("a P2SH redeem script that does not hash to the spent output is never used", () => {
+  const { before, after } = wrappedFixture();
+  const beforeDoc = psbtInspectDoc(before), afterDoc = psbtInspectDoc(after);
+  const other = nobleSecp256k1.getPublicKey(hex("05".repeat(32)), true);
+  const spk = hexOf(spkOf(btc.p2sh(btc.p2wpkh(other))));
+  for (const doc of [beforeDoc, afterDoc]) {
+    const utxo = doc.inputs[0].find((pair) => pair.name === "PSBT_IN_WITNESS_UTXO");
+    utxo.decoded.scriptPubKey = spk;
+    utxo.value = utxo.value.slice(0, 16) + "17" + spk;
+  }
+  assert.equal(psbtSignerAuditVerification(beforeDoc, afterDoc).signatures[0].valid, null);
+});
+
+test("a partial signature on a legacy P2SH multisig input verifies against its redeem script", () => {
+  const redeem = spkOf(btc.p2ms(2, MULTI_PUB));
+  const tx = new btc.Transaction({ allowLegacyWitnessUtxo: true });
+  tx.addInput({ txid: "9a".repeat(32), index: 0, redeemScript: redeem, witnessUtxo: { script: spkOf(btc.p2sh(btc.p2ms(2, MULTI_PUB))), amount: 100_000n } });
+  tx.addOutput({ script: DEST, amount: 90_000n });
+  const before = tx.toPSBT();
+  tx.signIdx(MULTI_PRIV[0], 0);
+  const { verification } = auditOf({ before, after: tx.toPSBT() });
+  assert.deepEqual(verification.signatures, [{ index: 0, name: "PSBT_IN_PARTIAL_SIG", key: "02" + hexOf(MULTI_PUB[0]), pubkey: hexOf(MULTI_PUB[0]), valid: true }]);
+});
+
+test("a two-input legacy P2PKH PSBT verifies both signatures", () => {
+  const spk = spkOf(btc.p2pkh(PUB));
+  const tx = new btc.Transaction({ allowLegacyWitnessUtxo: true });
+  tx.addInput({ txid: "0123456789abcdef".repeat(4), index: 0, witnessUtxo: { script: spk, amount: 100_000n } });
+  tx.addInput({ txid: "fedcba9876543210".repeat(4), index: 1, witnessUtxo: { script: spk, amount: 50_000n } });
+  tx.addOutput({ script: DEST, amount: 140_000n });
+  const before = tx.toPSBT();
+  tx.sign(PRIV);
+  const { verification } = auditOf({ before, after: tx.toPSBT() });
+  assert.deepEqual(verification.signatures.map((entry) => [entry.index, entry.valid]), [[0, true], [1, true]]);
+});
+
+test("a Taproot signature is unverified, not a crash, when another input lacks its UTXO claim", () => {
+  const { beforeDoc, afterDoc } = taprootDoc(2, 1);
+  beforeDoc.inputs[1] = [];
+  afterDoc.inputs[1] = [];
+  let verification;
+  assert.doesNotThrow(() => { verification = psbtSignerAuditVerification(beforeDoc, afterDoc); });
+  assert.equal(verification.complete, true);
+  assert.deepEqual(verification.signatures.map((entry) => [entry.index, entry.valid]), [[0, null]]);
+});
+
+test("a taproot key-path signature on a non-palindromic prevout txid verifies", () => {
+  const tx = new btc.Transaction();
+  tx.addInput({ txid: "00112233445566778899aabbccddeeff".repeat(2), index: 0, witnessUtxo: { script: spkOf(btc.p2tr(TAP_INTERNAL)), amount: 50_000n }, tapInternalKey: TAP_INTERNAL });
+  tx.addOutput({ script: DEST, amount: 40_000n });
+  const before = tx.toPSBT();
+  tx.sign(TAP_PRIV);
+  const { verification } = auditOf({ before, after: tx.toPSBT() });
+  assert.deepEqual(verification.signatures.map((entry) => entry.valid), [true]);
+});
+
+test("an explicit SIGHASH_ALL Taproot key-path signature verifies, partial and finalized", () => {
+  const tx = new btc.Transaction();
+  tx.addInput({ txid: "a1".repeat(32), index: 0, witnessUtxo: { script: spkOf(btc.p2tr(TAP_INTERNAL)), amount: 50_000n }, tapInternalKey: TAP_INTERNAL, sighashType: btc.SigHash.ALL });
+  tx.addOutput({ script: DEST, amount: 40_000n });
+  const before = tx.toPSBT();
+  tx.sign(TAP_PRIV, [btc.SigHash.ALL]);
+  const beforeDoc = psbtInspectDoc(before), afterDoc = psbtInspectDoc(tx.toPSBT());
+  const sig = hex(afterDoc.inputs[0].find((pair) => pair.name === "PSBT_IN_TAP_KEY_SIG").value);
+  assert.equal(sig.length, 65, "fixture: explicit hash type");
+  assert.equal(sig[64], 0x01, "fixture: SIGHASH_ALL");
+  assert.deepEqual(psbtSignerAuditVerification(beforeDoc, afterDoc).signatures.map((entry) => entry.valid), [true]);
+  const finalDoc = psbtInspectDoc(finalize(tx));
+  assert.deepEqual(psbtSignerAuditVerification(beforeDoc, finalDoc).signatures.map((entry) => [entry.name, entry.valid]), [["PSBT_IN_FINAL_SCRIPTWITNESS", true]]);
+});
+
+test("a high-S segwit v0 partial signature is consensus-valid and verifies", () => {
+  const { before, after } = segwitFixture();
+  const beforeDoc = psbtInspectDoc(before), afterDoc = psbtInspectDoc(after);
+  const pair = afterDoc.inputs[0].find((field) => field.name === "PSBT_IN_PARTIAL_SIG");
+  const low = nobleSecp256k1.Signature.fromBytes(hex(pair.value).slice(0, -1), "der");
+  const n = nobleSecp256k1.Point.CURVE().n;
+  const highSignature = new nobleSecp256k1.Signature(low.r, n - low.s);
+  assert.ok(highSignature.s > n / 2n, "fixture: S was replaced with n - S");
+  const high = highSignature.toBytes("der");
+  pair.value = hexOf(concat(high, Uint8Array.of(1)));
+  pair.decoded.signature = hexOf(high);
+  assert.equal(psbtSignerAuditVerification(beforeDoc, afterDoc).signatures[0].valid, true);
+});
+
+test("UTXO claims are used when they agree and rejected for amount or near-equal script conflicts", () => {
+  const { before, after } = segwitFixture();
+  const baseBefore = psbtInspectDoc(before), baseAfter = psbtInspectDoc(after);
+  const spk = hexOf(spkOf(btc.p2wpkh(PUB)));
+  const run = (value, scriptPubKey = spk) => {
+    const add = (doc) => {
+      const clone = structuredClone(doc);
+      clone.inputs[0].push({ key: "00", value: "", name: "PSBT_IN_NON_WITNESS_UTXO", decoded: { prevout: { vout: 0, value, scriptPubKey } } });
+      return clone;
+    };
+    return psbtSignerAuditVerification(add(baseBefore), add(baseAfter)).signatures[0].valid;
+  };
+  assert.equal(run("100000"), true, "agreeing claims: the signature is checked");
+  assert.equal(run("99999"), null, "a disputed amount is no claim");
+  const changedLastByte = spk.slice(0, -2) + (spk.endsWith("00") ? "01" : "00");
+  assert.equal(run("100000", changedLastByte), null, "a same-length script disagreement is no claim");
+  assert.equal(run("100000", spk + "00"), null, "a strict-prefix script disagreement is no claim");
+});
+
+test("a declared witness script is used only when it hashes to the P2WSH program", () => {
+  const script = concat(Uint8Array.of(0x21), PUB, Uint8Array.of(0xac));
+  const { before, after } = p2wshSignedSpend(script);
+  const baseBefore = psbtInspectDoc(before), baseAfter = psbtInspectDoc(after);
+  const program = "0020" + hexOf(hodlSha256(Uint8Array.of(0x51)));
+  const withWrongProgram = (doc) => {
+    const clone = structuredClone(doc);
+    const utxo = clone.inputs[0].find((pair) => pair.name === "PSBT_IN_WITNESS_UTXO");
+    utxo.decoded.scriptPubKey = program;
+    utxo.value = utxo.value.slice(0, 16) + "22" + program;
+    return clone;
+  };
+  assert.equal(psbtSignerAuditVerification(withWrongProgram(baseBefore), withWrongProgram(baseAfter)).signatures[0].valid, null, "a real signature over the declared script cannot bypass its hash binding");
+  const withoutScript = (doc) => {
+    const clone = structuredClone(doc);
+    clone.inputs[0] = clone.inputs[0].filter((pair) => pair.name !== "PSBT_IN_WITNESS_SCRIPT");
+    return clone;
+  };
+  let missing;
+  assert.doesNotThrow(() => { missing = psbtSignerAuditVerification(withoutScript(baseBefore), withoutScript(baseAfter)); });
+  assert.equal(missing.signatures[0].valid, null, "no declared witness script is no digest");
+});
+
+test("a non-witness UTXO with no matching prevout is no claim, and never throws", () => {
+  const { before, after } = legacyFixture();
+  const beforeDoc = psbtInspectDoc(before), afterDoc = psbtInspectDoc(after);
+  const edit = (doc, mutate) => {
+    const clone = structuredClone(doc);
+    for (const pair of clone.inputs[0]) if (pair.name === "PSBT_IN_NON_WITNESS_UTXO") mutate(pair.decoded);
+    return clone;
+  };
+  for (const [label, mutate] of [
+    ["missing prevout", (decoded) => { delete decoded.prevout; }],
+    ["unparseable prevout value", (decoded) => { decoded.prevout.value = "-1"; }],
+  ]) {
+    let verification;
+    assert.doesNotThrow(() => { verification = psbtSignerAuditVerification(edit(beforeDoc, mutate), edit(afterDoc, mutate)); }, label);
+    assert.equal(verification.signatures.length, 1, label);
+    assert.equal(verification.signatures[0].valid, null, label);
+  }
+});
+
+test("an unparseable witness UTXO is no claim, and never throws", () => {
+  const { before, after } = segwitFixture();
+  const beforeDoc = psbtInspectDoc(before), afterDoc = psbtInspectDoc(after);
+  const edit = (doc) => {
+    const clone = structuredClone(doc);
+    for (const pair of clone.inputs[0]) if (pair.name === "PSBT_IN_WITNESS_UTXO") pair.decoded = { ...pair.decoded, scriptPubKey: "zz" };
+    return clone;
+  };
+  let segwitResult;
+  assert.doesNotThrow(() => { segwitResult = psbtSignerAuditVerification(edit(beforeDoc), edit(afterDoc)); });
+  assert.equal(segwitResult.signatures[0].valid, null);
+  const tap = taprootDoc(1, 1);
+  for (const doc of [tap.beforeDoc, tap.afterDoc]) doc.inputs[0][0] = { ...doc.inputs[0][0], decoded: { value: "-1", scriptPubKey: doc.inputs[0][0].decoded.scriptPubKey } };
+  let taprootResult;
+  assert.doesNotThrow(() => { taprootResult = psbtSignerAuditVerification(tap.beforeDoc, tap.afterDoc); });
+  assert.equal(taprootResult.signatures[0].valid, null);
+});
+
+test("outputs at the CompactSize boundaries do not break a valid legacy signature", () => {
+  const prev = legacyPrevTx();
+  const tx = new btc.Transaction(SCURE_ANY);
+  tx.addInput({ txid: prev.txid, index: 0, nonWitnessUtxo: prev.bytes });
+  tx.updateInput(0, { bip32Derivation: DERIVATION });
+  for (const size of [253, 65535, 65536]) tx.addOutput({ script: concat(Uint8Array.of(0x6a), new Uint8Array(size - 1)), amount: 1_000n });
+  tx.addOutput({ script: DEST, amount: 80_000n });
+  const before = tx.toPSBT();
+  tx.sign(PRIV);
+  const { verification } = auditOf({ before, after: tx.toPSBT() });
+  assert.deepEqual(verification.signatures.map((entry) => entry.valid), [true]);
+});
+
+// Equivalent mutant, no observable effect: 127:7 typeof value === "number" -> true; Number.isSafeInteger still rejects non-numbers.
+test("safe numeric amounts serialize, and exactly 2^64-1 sats remains serializable", () => {
+  const { before, after } = segwitFixture();
+  for (const [value, expected] of [[90_000, true], [90_000n, true], ["18446744073709551615", false]]) {
+    const beforeDoc = psbtInspectDoc(before), afterDoc = psbtInspectDoc(after);
+    afterDoc.tx.outputs[0].value = value;
+    assert.equal(psbtSignerAuditVerification(beforeDoc, afterDoc).signatures[0].valid, expected, String(value));
+  }
+});
+
+test("u32 maxima and a zero sequence serialize", () => {
+  const tx = new btc.Transaction({ lockTime: 0xffffffff });
+  tx.addInput({ txid: "af".repeat(32), index: 0xffffffff, sequence: 0, witnessUtxo: { script: spkOf(btc.p2wpkh(PUB)), amount: 100_000n } });
+  tx.addOutput({ script: DEST, amount: 90_000n });
+  const before = tx.toPSBT();
+  tx.sign(PRIV);
+  const beforeDoc = psbtInspectDoc(before), afterDoc = psbtInspectDoc(tx.toPSBT());
+  assert.equal(afterDoc.tx.locktime, 0xffffffff);
+  assert.equal(afterDoc.tx.inputs[0].vout, 0xffffffff);
+  assert.equal(afterDoc.tx.inputs[0].sequence, 0);
+  assert.deepEqual(psbtSignerAuditVerification(beforeDoc, afterDoc).signatures.map((entry) => entry.valid), [true]);
 });
