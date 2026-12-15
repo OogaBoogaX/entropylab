@@ -195,6 +195,11 @@ an explicit error before those pairs are allocated.
   only that check against the data in the file; it is not a claim that the
   transaction is safe or that PSBT-provided data is true.
 
+  In preview builds, expand a finalized Taproot script-path input to see
+  how its leaf, branches, tweak and parity compare with the claimed output.
+  This checks one commitment without executing the script or checking the
+  previous output against the chain. The Inspector shows up to 64 traces.
+
   Host randomness (rho) remains sensitive after signing. A malicious signer using
   an operator-known base nonce can expose the signing key if its operator later
   obtains rho and the signature. With the corresponding account xpub and a
@@ -214,6 +219,12 @@ an explicit error before those pairs are allocated.
   grant starts capture only when the page is visible and focused. Active
   blur, tab hide, print, idle, cancellation, another PSBT scanner and teardown
   stop capture and discard pending scan data.
+  In preview builds, the signer audit compares each input claimed by a
+  loaded master key with the script derived at its stated path. If the two
+  previous output declarations disagree on amount or script, the audit
+  stops short of verification and warns against broadcasting. A match checks
+  the file’s claims locally. It cannot establish whether the output is unspent.
+
   A **Scan PSBT QR** control under the PSBT Inspector, Nonce Inspector and
   PSBT Editor fields (and the fee-bump original, the PSBT sent to the signer
   and the Editor's comparison PSBT) reads a PSBT shown as a QR code with the device camera:
@@ -692,6 +703,12 @@ an explicit error before those pairs are allocated.
   scanned secret never passes through a text field. A confirmation names the
   format before anything loads, and warns that a QR from someone else's backup
   derives someone else's wallet.
+- **Scan extended key QR** is separate in preview builds. It accepts a bare
+  single-signature extended key in the seed word text form. After you
+  confirm, the key appears as ordinary text, just as if you pasted it.
+  Keep private keys offline. Reconnecting closes a pending mainnet
+  private-key review if the online lock blocks it, even on a testnet form.
+  Opening either scanner closes the other.
 - SLIP-132 extended-key display is a prefix swap only (same payload, new
   version bytes and checksum). Import/derive shows the key as pasted, the
   account xpub/tpub, any account private-key export, and the descriptor
@@ -1065,6 +1082,12 @@ Use a separately verified wallet or signing device when spending bitcoin.
 Derive the same wallet with an independent implementation or signing device
 and compare the address, derivation path, fingerprint, and descriptor. Do not
 rely on matching only a shortened value or a visual icon.
+
+In preview builds, **Verify → Check an address** compares a public
+scriptPubKey in hex with the output bytes of an address on the selected
+network. Enter a complete script or type continuous hex. A comparison
+cannot establish who controls the output. For witness v1 the checker
+only accepts the 32-byte Taproot form for address comparison.
 
 ### How do I know the downloaded HTML is authentic?
 

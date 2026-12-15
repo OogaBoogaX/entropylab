@@ -257,11 +257,21 @@ following model:
   stack items may be valid, while witness CLEANSTACK, NULLDUMMY and scriptSig
   size limits still apply. See the `final follow-up` regression cases in
   [the verifier tests](test/psbt-signer-audit-verify.test.mjs).
+  The preview [input audit](src/js/psbt-signer-audit.js) shares the change
+  check’s derivation budget and requires every path naming the loaded
+  fingerprint to match the declared script. A full previous transaction
+  must match the outpoint. When both declarations exist, their amounts
+  and scripts must agree. See the [input cases](test/psbt-signer-audit-inputs.test.mjs).
   Repeated BIP340 nonces are still
   checked, although those nonces cannot be replayed like RFC 6979 nonces.
   The report marks these cases
   incomplete; a completed individual check is not a security conclusion for
   the transaction.
+- The preview Inspector can request intermediate values from the
+  [same commitment check](psbt-wasm/src/verify.rs) used for ordinary
+  verification. The [trace tests](test/psbt-tap-commitment.test.mjs) compare
+  both modes, including failed proofs. Only a verified commitment can
+  support an inference about the internal key of the claimed output.
 - With the fixes merged in
   [PR #843](https://github.com/OogaBoogaX/entropylab/pull/843), PSBT and
   raw-transaction nonce analysis refuses an inspection requiring
@@ -282,6 +292,12 @@ following model:
   one wallet can have many child keys. A confirmed alert requires the same
   key/`r` pair with different verified message tags; otherwise the result is
   only a warning. The current implementation covers ECDSA, not Schnorr.
+- The preview address checker accepts public scripts. Complete address
+  templates can have the same length as private material, so the screen
+  cannot identify every secret. A single-character edit to an incomplete
+  template can temporarily leave ambiguous hex in the field without a
+  verdict. Paste, drop and blur run the full screen. Recognized seed text,
+  Standard SeedQR and bare keys are refused. Never enter a secret here.
 - In auto mode the PSBT editor's output-script builder reads a
   whitespace-free token of 25 to 64 characters with at most two symbols, and
   no `/`, `:` or `@`, as an address and refuses it unless it decodes; a
@@ -818,6 +834,18 @@ cannot erase" below). The addresses follow the page's network. Clear, Clear
 Fields, End Session and page exit empty the panel and zero its buffers, best
 effort as above: the digit string handed to the encoder and the DOM's own
 copies cannot be zeroed.
+
+### Preview extended-key scans
+
+The [seed form](src/js/app.js) checks the online lock before opening the
+scanner and before loading the key. The [scan panel](src/js/qr-key-scan.js)
+also checks a decoded key before review and reveal. Reconnecting or
+withdrawing online permission rechecks the pending key even if the seed
+field is empty. A blocked key is removed from review and its scan buffer
+is zeroed. A permitted testnet key stays in review. Continue uses the
+ordinary seed text field. Browser copies of an extended private key in
+that field cannot be reliably erased. See the [lock tests](test/network-check.test.mjs)
+and [scan tests](test/qr-key-scan.test.mjs).
 
 ## What the page can and cannot erase
 

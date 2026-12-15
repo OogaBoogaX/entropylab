@@ -27,7 +27,7 @@ const isSeedPhrase = (text) => {
 const refuse = (status) => ({ status });
 
 // Standard SeedQR: four digits per word, each index 0–2047.
-const isStandardSeedQr = (text) => {
+export const isStandardSeedQr = (text) => {
   if (!STANDARD_DIGITS.has(text.length) || !/^\d+$/.test(text)) return false;
   for (let i = 0; i < text.length; i += 4) {
     if (Number(text.slice(i, i + 4)) > 2047) return false;
