@@ -1829,6 +1829,7 @@ test("heldKeyAllowed follows connectivity, opt-in and the WIF network", () => {
   });
   const mainnet = new TextEncoder().encode(ONLINE_LOCK_MAINNET_COMPRESSED);
   const testnet = new TextEncoder().encode(ONLINE_LOCK_TESTNET_WIF);
+  let broken = null;
   try {
     // Without the fix this assertion fails: the returned lock function has no
     // heldKeyAllowed property.
@@ -1843,11 +1844,22 @@ test("heldKeyAllowed follows connectivity, opt-in and the WIF network", () => {
     assert.equal(allowed(mainnet), true, "opt-in did not allow the held key");
     state.setOptIn(false);
     assert.equal(allowed(mainnet), false, "withdrawing opt-in allowed the mainnet key");
+    // One character changed breaks the checksum; the key's shape still
+    // marks it mainnet, so it stays refused.
+    broken = new TextEncoder().encode(ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, -1)
+      + (ONLINE_LOCK_MAINNET_COMPRESSED.endsWith("1") ? "2" : "1"));
+    assert.equal(allowed(broken), false, "a mainnet WIF with a bad checksum was allowed");
+    // A mainnet Key Station refuses even a testnet WIF online, like scanAllowed.
+    page.context.hodlSelectedKeyNetwork = () => "mainnet";
+    assert.equal(allowed(testnet), false, "a testnet WIF was kept on an online mainnet Key Station");
+    page.context.hodlSelectedKeyNetwork = () => "testnet";
+    assert.equal(allowed(testnet), true, "switching back to testnet did not allow the testnet WIF");
     page.context.hodlOnlineLockIsMainnetKeyBytes = () => { throw new Error("classifier failed"); };
     assert.equal(allowed(testnet), false, "a classifier failure did not fail closed");
   } finally {
     mainnet.fill(0);
     testnet.fill(0);
+    broken?.fill(0);
   }
 });
 
@@ -1895,9 +1907,8 @@ test("reconnect and opt-in withdrawal clear a held mainnet WIF but preserve a te
       allowKey(bytes) {
         held = bytes;
         const check = page.context.scanAllowed.heldKeyAllowed;
-        // This fallback mirrors the no-lock wiring and lets the current source
-        // reach the reconnect behavior asserted below.
-        return typeof check === "function" ? check(bytes) === true : true;
+        // Fails closed like the preview wiring when the lock has no check.
+        return typeof check === "function" && check(bytes) === true;
       },
       privateValue: (text) => text,
     });

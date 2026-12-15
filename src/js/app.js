@@ -8313,7 +8313,7 @@ function hodlBindKeyScan() {
         accept: "wif",
         privateValue: (value, revealed) => hodlPrivateValue(value, "mono private-field-value", revealed),
         beforeOpen: hodlKeyScanBeforeOpen,
-        allowKey: (bytes) => typeof hodlXkeyScanAllowed === "function" && typeof hodlXkeyScanAllowed.heldKeyAllowed === "function" ? hodlXkeyScanAllowed.heldKeyAllowed(bytes) === true : true,
+        allowKey: hodlKeyScanHeldKeyAllowed,
         onKey: hodlKeyScanLoad,
         replacesKey: hodlKeyScanReplaces,
         afterLoad: () => { try { document.getElementById("secure-key")?.focus(); } catch {} },
@@ -8327,6 +8327,15 @@ function hodlBindKeyScan() {
   }).catch(() => {});
 }
 
+// The WIF scan panel's held-key check. Release builds have no online lock
+// (#1411 runs in preview builds only), so a scan is allowed there as before. A
+// preview build fails closed while the lock is missing: not created yet, or
+// torn down (red team, #1730).
+function hodlKeyScanHeldKeyAllowed(bytes) {
+  if (typeof __ENTROPYLAB_PREVIEW__ === "undefined" || !__ENTROPYLAB_PREVIEW__) return true;
+  return typeof hodlXkeyScanAllowed === "function" && typeof hodlXkeyScanAllowed.heldKeyAllowed === "function"
+    && hodlXkeyScanAllowed.heldKeyAllowed(bytes) === true;
+}
 async function hodlKeyScanBeforeOpen() {
   if (document.getElementById("secure-key")) return true;
   if (hodlKeyMode === "key" && !hodlSecureEntryOn) {
@@ -27294,8 +27303,13 @@ function hodlInitOnlineLock() {
     if (ended) return false;
     if (!online() || state.getOptIn()) return true;
     if (!ArrayBuffer.isView(bytes)) return false;
+    // As scanAllowed does: online with no opt-in, a scanned WIF is kept only
+    // on a test-network Key Station, and only when it is not shaped like a
+    // mainnet key. The shape alone decides, with no checksum, so a mainnet
+    // WIF with one character changed is refused too.
+    if (selectedNetwork({ id: "secure-key" }) === "mainnet") return false;
     try {
-      return hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes) === false;
+      return hodlOnlineLockIsMainnetKeyBytes(bytes) === false;
     } catch {
       return false;
     }
