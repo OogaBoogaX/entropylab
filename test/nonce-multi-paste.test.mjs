@@ -45,6 +45,7 @@ async function makeHarness() {
     "hodlRunNonce", "hodlPsbtNonceHistory", "hodlPsbtNonceVerdict", "hodlPsbtNonceHistoryVerdict", "hodlNonceLast",
   ], {
     stubs: {
+      hodlNoncePreview: true,
       document: { getElementById: (id) => fields[id] ?? null },
       hodlSetNonceError: (spec) => {
         state.error = spec;

@@ -86,6 +86,10 @@ DECLARED.add("hodlPrivateCopyButtonHtml");
 // (#1479 r4 gate, GLM); the prelude gives the slice its own.
 assert.ok(app.includes("var hodlBip32Parsed = new WeakMap();"), "app.js still caches BIP32 records in hodlBip32Parsed");
 DECLARED.add("hodlBip32Parsed");
+// #1721 rounds 10-12 added a top-level `var hodlNoncePreview` the render
+// reads; false is its release value, so the prelude pins that explicitly
+// rather than leaving the closure's copy undefined.
+DECLARED.add("hodlNoncePreview");
 
 function closure(names) {
   const seen = new Set(DECLARED);
@@ -137,6 +141,7 @@ const hodlNetworkDefault = "mainnet";
 const hodlNetworkChoice = "mainnet";
 var hodlPsbtPriv = null, hodlPsbtHd = null, hodlPsbtKeyNetwork = null;
 const hodlPsbtRecordNonceInspection = () => {};
+var hodlNoncePreview = false;
 const hodlPrivateCopyButtonHtml = () => "";
 const hodlSignerReportSection = () => "";
 const hodlBip32Parsed = new WeakMap();

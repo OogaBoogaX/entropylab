@@ -211,6 +211,7 @@ const appTapPsbt = (inputEntries) => ({
 async function makeAppHarness(extraStubs = {}) {
   const recorded = [];
   const app = await loadAppFunctions(["hodlRenderPsbt"], { stubs: {
+    hodlNoncePreview: true,
     document: { getElementById: () => null },
     hodlSessionOwnership: () => new Map(),
     hodlRenderOutputHtml: () => "",
@@ -299,6 +300,7 @@ test("(a5) verification is memoized per PSBT, including a thrown verifier's null
   const expected = { complete: true, entries: [] };
   let calls = 0, shouldThrow = false;
   const app = await loadAppFunctions(["hodlPsbtTaprootVerification"], { stubs: {
+    hodlNoncePreview: true,
     psbtInspectDoc: () => ({}),
     hodlPsbtTaprootVerify: () => {
       calls++;
@@ -436,6 +438,7 @@ async function makeRunHarness() {
     "hodlRunNonce", "hodlPsbtNonceHistory", "hodlPsbtNonceVerdict", "hodlPsbtNonceHistoryVerdict", "hodlNonceLast",
   ], {
     stubs: {
+      hodlNoncePreview: true,
       document: { getElementById: (id) => fields[id] ?? null },
       hodlSetNonceError: (spec) => {
         state.error = spec;

@@ -15,7 +15,10 @@ test("Taproot signatures are recorded and compared in nonce history", async (t) 
   globalThis.document = { getElementById: () => result };
   try {
     const app = await loadAppFunctions(["hodlPsbtRecordNonceInspection", "hodlPsbtNonceHistoryVerdict"], {
-      stubs: { hodlPsbtSyncNonceHistoryControls: (message, isError) => { if (isError) controlErrors.push(message); } },
+      stubs: {
+        hodlNoncePreview: true,
+        hodlPsbtSyncNonceHistoryControls: (message, isError) => { if (isError) controlErrors.push(message); },
+      },
       settable: ["hodlPsbtNonceHistory", "hodlPsbtCurrentNonceRecords", "hodlPsbtNonceHistoryVerdict"],
     });
     const reset = () => {

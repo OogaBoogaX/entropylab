@@ -9,6 +9,7 @@ const pubkey = Uint8Array.from(Buffer.from("0279be667ef9dcbbac55a06295ce870b0702
 const signature = (r) => Uint8Array.of(0x30, 6, 2, 1, r, 2, 1, 1, 1);
 const recorded = [];
 const app = await loadAppFunctions(["hodlRenderPsbt", "hodlRenderRawTx"], { stubs: {
+  hodlNoncePreview: true,
   document: { getElementById: () => null },
   hodlSessionOwnership: () => new Map(),
   hodlRenderOutputHtml: () => "",
@@ -66,6 +67,7 @@ test("both inspectors clear prior output and report collision-budget refusal wit
   let kind = "psbt";
   const { tx, psbt } = fixture(Array(257).fill(1));
   const handlers = await loadAppFunctions(["hodlRunPsbt", "hodlRunNonce"], { stubs: {
+    hodlNoncePreview: true,
     document: { getElementById: element },
     hodlSetPsbtError: (error) => errors.push(error),
     hodlSetNonceError: (error) => errors.push(error),
@@ -141,6 +143,7 @@ test("every line the inspectors write goes through the translator", async () => 
   // unit, and the "script …" form an address takes for a bare script.
   const mark = (key, vars) => "⟦" + key.replace(/\{(\w+)\}/g, (whole, name) => (vars?.[name] == null ? whole : String(vars[name]))) + "⟧";
   const pseudo = await loadAppFunctions(["hodlRenderPsbt", "hodlRenderRawTx"], { stubs: {
+    hodlNoncePreview: true,
     document: { getElementById: () => null },
     hodlT: mark,
     hodlTText: mark,

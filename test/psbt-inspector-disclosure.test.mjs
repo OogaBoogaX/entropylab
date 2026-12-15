@@ -149,6 +149,9 @@ function renderScope(overrides = {}) {
       return { state: map.has(key) ? "ours" : "unknown" };
     },
     hodlPsbtHd: null,
+    // A top-level app.js flag the extracted render reads (#1721 rounds
+    // 10-12); false is its release value, so the render sees release state.
+    hodlNoncePreview: false,
     hodlRenderOutputHtml: (output, index) => "<p class='psbt-kv'>output " + index + "</p>",
     hodlOwnershipWarning: () => "",
     hodlWitUtxo: () => null,

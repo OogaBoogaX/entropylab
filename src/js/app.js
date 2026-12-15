@@ -14331,8 +14331,11 @@ function hodlPsbtRenderNonceHistoryComparison() {
   let comparison = compareNonceHistory(hodlPsbtCurrentNonceRecords, prior), html = [];
   // Computed first: no green no-match line is shown beside a cross-scheme
   // finding (GLM review of part 2c).
-  let crossSchemeComparison = compareCrossSchemeNonceHistory(hodlPsbtCurrentNonceRecords, prior);
-  let schnorrComparison = compareSchnorrNonceHistory(hodlPsbtCurrentNonceRecords, prior);
+  // Release builds write no Taproot history of their own, but a loaded file
+  // may still hold bip340 records: with the flag off both comparisons run on
+  // empty inputs, so no finding appears and the ECDSA verdict is unchanged.
+  let crossSchemeComparison = hodlNoncePreview ? compareCrossSchemeNonceHistory(hodlPsbtCurrentNonceRecords, prior) : compareCrossSchemeNonceHistory([], []);
+  let schnorrComparison = hodlNoncePreview ? compareSchnorrNonceHistory(hodlPsbtCurrentNonceRecords, prior) : compareSchnorrNonceHistory([], []);
   let ecdsaFinding = comparison.reused.length || comparison.possible.length || comparison.crossKey.length;
   if (comparison.reused.length) {
     html.push(`<p class="psbt-bad"><strong>${hodlT("Cross-session nonce reuse detected.")}</strong> ${hodlT("The same ECDSA key and r value appeared with a different verified message digest. The private key may be recoverable. Do not sign or broadcast.")}</p>`);
@@ -14419,6 +14422,9 @@ function hodlPsbtNonceRecordsFor(rValues, schnorrValues, sourceTag, checkedAt) {
   })));
 }
 function hodlPsbtRecordNonceInspection(kind, rValues, sourceTag, verdict, checkedAt, schnorrValues = [], taprootUnread = 0) {
+  // Release builds record no Taproot nonce history of their own; a history
+  // file loaded from a preview build keeps its bip340 records untouched.
+  if (!hodlNoncePreview) { schnorrValues = []; taprootUnread = 0; }
   hodlPsbtNonceInspected = true;
   hodlPsbtNonceVerdictKind = kind;
   hodlPsbtNonceVerdict = verdict;
@@ -14792,7 +14798,7 @@ function hodlRunNonce() {
     if (singleFailed) {
       if (text.length > 7e6) throw singleError;
       let lines = text.split(/\r\n?|\n/).map((line) => line.trim()).filter(Boolean);
-      if (lines.length >= 2 && !/^(?:ur:|B\$)/i.test(text.trim())) {
+      if (hodlNoncePreview && lines.length >= 2 && !/^(?:ur:|B\$)/i.test(text.trim())) {
         hodlPsbtErrorSpec = prior;
         hodlRunNonceItems(lines, output, new Date().toISOString());
         hodlPsbtErrorSpec = prior;
@@ -15123,8 +15129,17 @@ function hodlPsbtShowMore(event) {
   }
 }
 // Preview builds define __ENTROPYLAB_PREVIEW__; release builds leave it
-// undeclared, so the typeof guard keeps them working.
+// undeclared, so the typeof guard keeps them working. The hodlNoncePreview
+// alias carries the same value under a hodl* name the app-slice test
+// harness can load; with the define absent it is false, so a context that
+// lost the define never runs the preview features.
 var PREVIEW = typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__;
+var hodlNoncePreview = typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__;
+// Preview builds hide the Nonce Inspector's release intro note (marked
+// data-nonce-intro="release" in src/shell.html) and show the preview note.
+// The document guard keeps module-scope slices without a DOM quiet; in the
+// built page document always exists, so the note is hidden as before.
+if (hodlNoncePreview && typeof document !== "undefined" && document) document.querySelector?.('[data-nonce-intro="release"]')?.setAttribute("hidden", "");
 // Secure entry (secure-entry.js): one session-wide switch, never persisted,
 // off on every load. Its entries live in hodlSecureSession, keyed by key id.
 var hodlSecureEntryOn = false, hodlSecureSession = createSecureSession();
@@ -19135,7 +19150,7 @@ function hodlPsbtTaprootVerification(psbt) {
   if (psbt && Object.hasOwn(psbt, "taprootVerification")) return psbt.taprootVerification;
   let result = null;
   try {
-    if (psbt?.raw instanceof Uint8Array) result = hodlPsbtTaprootVerify(psbtInspectDoc(psbt.raw));
+    if (hodlNoncePreview && psbt?.raw instanceof Uint8Array) result = hodlPsbtTaprootVerify(psbtInspectDoc(psbt.raw));
   } catch {
     result = null;
   }
@@ -19856,7 +19871,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   } = hodlCompareSchnorrNonces(schnorrRecords, hodlEq);
   // Computed first, so no all-clear line is shown beside a cross-scheme
   // finding (DeepSeek red team of the Taproot branch).
-  let crossScheme = hodlCrossSchemeNonceMatches(rValues, schnorrRecords);
+  let crossScheme = hodlNoncePreview ? hodlCrossSchemeNonceMatches(rValues, schnorrRecords) : [];
   let tapInvalid = schnorrRecords.filter((record) => record.verified === false).length;
   if (reused.length) nonceHtml.push("<p class='psbt-bad'><strong>" + hodlT("Reused nonce detected for the same public key.") + "</strong> " + hodlT("The same r value appears on different message digests. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.") + "</p>");
   else if (possible.length) nonceHtml.push("<p class='psbt-warn'><strong>" + hodlT("Possible repeated nonce for the same public key.") + "</strong> " + hodlT("The message digests could not both be reconstructed, so verify these signatures independently before treating this as a key leak.") + "</p>");
@@ -20085,7 +20100,7 @@ function hodlRenderRawTx(tx, nonceSourceTag = new Uint8Array(), nonceCheckedAt =
   tx.inputs.forEach((input, index) => {
     let stack = input.witness || [], records = hodlTapScriptPathSigs(stack);
     if (records) records.forEach((record) => schnorrRecords.push(Object.assign({ input: index }, record)));
-    else if (hodlTapWitnessShape(stack) === "key") {
+    else if (hodlNoncePreview && hodlTapWitnessShape(stack) === "key") {
       let parsed = hodlParseSchnorr(stack[0]);
       schnorrRecords.push(parsed
         ? { input: index, source: "tap-key", pubkey: new Uint8Array(), r: parsed.r, s: parsed.s, sighash: parsed.sighash }
@@ -20094,7 +20109,7 @@ function hodlRenderRawTx(tx, nonceSourceTag = new Uint8Array(), nonceCheckedAt =
     else if (hodlTapWitnessShape(stack)) tapUnchecked++;
   });
   let { reused: schnorrReused, unreadable } = hodlCompareSchnorrNonces(schnorrRecords, hodlEq);
-  let crossScheme = hodlCrossSchemeNonceMatches(rValues, schnorrRecords);
+  let crossScheme = hodlNoncePreview ? hodlCrossSchemeNonceMatches(rValues, schnorrRecords) : [];
   let schnorrCompared = schnorrRecords.length - unreadable, tapCount = schnorrRecords.filter((record) => record.r).length;
   if (reused.length || possible.length) verdictHtml.push("<p class='psbt-bad'><strong>" + hodlT("Repeated nonce r for the same public key.") + "</strong> " + hodlT("Message digests cannot be rebuilt from a raw transaction without prevouts, so treat this as a warning and do not broadcast until the signatures are checked independently.") + "</p>");
   if (crossKey.length) verdictHtml.push("<p class='psbt-warn'><strong>" + hodlT("Same r value claimed under different public keys.") + "</strong> " + hodlT("A key association in a raw transaction is read from the script, not verified; verify these signatures independently before broadcast.") + "</p>");

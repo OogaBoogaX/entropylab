@@ -8,9 +8,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MiniDocument } from "./mini-dom.mjs";
-import { createFeatureGuideSession, initFeatureGuide } from "../src/js/feature-guide.js";
-import { featureGuideLessons, featureGuideEntries, featureGuideStations, featureGuideRoutes } from "../src/js/feature-guide-content.js";
 import { collectSources } from "../scripts/i18n-sources.mjs";
+
+// The preview-only guide steps sit behind __ENTROPYLAB_PREVIEW__: this suite
+// imports the modules with the flag on, and one case below imports a fresh
+// release copy with the flag deleted to prove the step stays absent.
+globalThis.__ENTROPYLAB_PREVIEW__ = true;
+const { createFeatureGuideSession, initFeatureGuide } = await import("../src/js/feature-guide.js");
+const { featureGuideLessons, featureGuideEntries, featureGuideStations, featureGuideRoutes } = await import("../src/js/feature-guide-content.js");
 
 test("guide catalog omits held-back workspace lessons", () => {
   const lessons = featureGuideLessons();
@@ -245,6 +250,20 @@ test("catalog covers released workspaces with complete steps, unique IDs, and ex
   assert.ok(strings.every((text) => typeof text === "string" && text.length > 0), "guide text must be non-empty");
   assert.ok(strings.every((text) => sources.has(text)), "guide content must be available to translation automation");
   assert.ok(featureGuideEntries.every(([, lesson]) => lessons.some((item) => item.id === lesson)));
+});
+
+test("a release import without the preview define omits the nonce-taproot step", async () => {
+  const saved = globalThis.__ENTROPYLAB_PREVIEW__;
+  delete globalThis.__ENTROPYLAB_PREVIEW__;
+  try {
+    const release = await import("../src/js/feature-guide-content.js?release");
+    const steps = release.featureGuideLessons().find((lesson) => lesson.id === "nonce").steps;
+    assert.equal(steps.some((step) => step.id === "nonce-taproot"), false, "without the define the preview-only step is absent");
+    assert.equal(steps.length, 2, "the release copy keeps the two released steps");
+    assert.equal(featureGuideLessons().find((lesson) => lesson.id === "nonce").steps.some((step) => step.id === "nonce-taproot"), true, "control: the preview copy keeps the step");
+  } finally {
+    globalThis.__ENTROPYLAB_PREVIEW__ = saved;
+  }
 });
 // hodlApplyLocale() calls refresh() on every language change, so every guide
 // entry (Basics, the general Guide button and each Explain this tool button)
