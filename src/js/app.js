@@ -8313,6 +8313,7 @@ function hodlBindKeyScan() {
         accept: "wif",
         privateValue: (value, revealed) => hodlPrivateValue(value, "mono private-field-value", revealed),
         beforeOpen: hodlKeyScanBeforeOpen,
+        allowKey: (bytes) => typeof hodlXkeyScanAllowed === "function" && typeof hodlXkeyScanAllowed.heldKeyAllowed === "function" ? hodlXkeyScanAllowed.heldKeyAllowed(bytes) === true : true,
         onKey: hodlKeyScanLoad,
         replacesKey: hodlKeyScanReplaces,
         afterLoad: () => { try { document.getElementById("secure-key")?.focus(); } catch {} },
@@ -27093,6 +27094,7 @@ function hodlInitOnlineLock() {
       // so mainnetRelevance() cannot see it: the panel re-checks it against
       // the live policy and drops it if the lock now refuses it (#1718 review).
       try { if (typeof hodlXkeyScan !== "undefined") hodlXkeyScan?.recheck?.(); } catch {}
+      try { if (typeof hodlKeyScan !== "undefined") hodlKeyScan?.recheck?.(); } catch {}
       if (wipe) {
         lastActive = isOn && !state.getOptIn() && mainnetRelevance();
         lastOnline = isOn;
@@ -27282,12 +27284,23 @@ function hodlInitOnlineLock() {
   setTimeout(reevaluate, 1000);
   // Check a proposed scan before it displaces the draft. Reuse the live
   // lock state and the same byte classifier as Secure entry.
-  return (bytes) => {
+  const scanAllowed = (bytes) => {
     const field = byId("seed");
     if (ended || !field || field.readOnly || field.disabled) return false;
     if (!online() || state.getOptIn()) return true;
     return selectedNetwork(field) !== "mainnet" && (!bytes || !hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes));
   };
+  scanAllowed.heldKeyAllowed = (bytes) => {
+    if (ended) return false;
+    if (!online() || state.getOptIn()) return true;
+    if (!ArrayBuffer.isView(bytes)) return false;
+    try {
+      return hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes) === false;
+    } catch {
+      return false;
+    }
+  };
+  return scanAllowed;
 }
 let hodlClearSecretFields = null;
 let hodlSecretWipeCount = 0;

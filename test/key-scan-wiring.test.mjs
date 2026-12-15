@@ -167,3 +167,11 @@ test("the key scan focuses the masked key field after a load", () => {
   assert.match(body, /afterLoad:/);
   assert.match(body, /getElementById\("secure-key"\)\?\.focus\(\)/);
 });
+
+test("the WIF scan panel delegates held-key decisions to the preview lock", () => {
+  const body = functionBody("hodlBindKeyScan");
+  // Without the fix this assertion fails: hodlBindKeyScan passes no allowKey.
+  assert.match(body, /allowKey: \(bytes\) => typeof hodlXkeyScanAllowed === "function"/);
+  assert.match(body, /typeof hodlXkeyScanAllowed\.heldKeyAllowed === "function"/);
+  assert.match(body, /hodlXkeyScanAllowed\.heldKeyAllowed\(bytes\) === true : true/);
+});

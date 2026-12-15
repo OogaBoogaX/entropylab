@@ -301,13 +301,27 @@ export function mountKeyScan(host, {
   // A lock can take effect while a photo is decoding or a key is awaiting
   // review. Close the acquisition controls and drop the held bytes first.
   const refuseLocked = ({ restoreFocus = true } = {}) => {
+    // The WIF panel's status line sits inside the panel (its layout ships in
+    // every build), so closing it would hide the refusal. Keep it open, stop
+    // the camera, invalidate pending work and drop the key; Cancel scan and
+    // Resume stay offered.
+    if (accept === "wif" && open) {
+      op += 1;
+      try { scanner?.stop(); } catch {}
+      clearConfirm();
+      setStatus("locked", t("The online lock blocked this scan. Go offline and scan again."));
+      if (restoreFocus) {
+        try { cancelButton.focus(); } catch {}
+      }
+      return;
+    }
     if (restoreFocus) endPanel();
     else closePanel();
     statusLine.hidden = false;
     setStatus("locked", t("The online lock blocked this scan. Go offline and scan again."));
   };
   const keyAllowed = () => {
-    if (accept !== "xkey") return true;
+    if (accept === "seed") return true;
     try { return allowKey(keyBytes) === true; } catch { return false; }
   };
 
@@ -633,6 +647,7 @@ export function mountKeyScan(host, {
     }
     if (result.format === "wif" && result.bytes instanceof Uint8Array && result.bytes.length) {
       keyBytes = result.bytes;
+      if (!keyAllowed()) return refuseLocked();
       revealed = false;
       buildConfirm();
       statusLine.setAttribute("data-scan-state", "wif");
