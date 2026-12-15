@@ -440,3 +440,18 @@ test("(22) any item finding, not only reuse, suppresses the between-items all-cl
     assert.match(html, /data-nonce-across-count="1"/, verdict);
   }
 });
+
+// Kimi K3 (round 9): the verified copy of a signature is the copy compared
+// between items; an earlier unverified copy must not drop it. Item 1 shares
+// item 3's digest tag, so before the fix nothing is compared at all.
+test("(23) a later verified copy is compared, not dropped for an earlier unverified copy", async () => {
+  const harness = await makeHarness();
+  const signature = (s, sighash, valid) => ({ input: 0, pubkey, r: fill(0x31), s: fill(s), sighash: fill(sighash), valid });
+  harness.state.values.set("psbt-one", { rValues: [signature(0x41, 0x53, null)], schnorrRecords: [], verdict: "clean" });
+  harness.state.values.set("psbt-two", { rValues: [signature(0x41, 0x52, true)], schnorrRecords: [], verdict: "clean" });
+  harness.state.values.set("psbt-three", { rValues: [signature(0x42, 0x53, true)], schnorrRecords: [], verdict: "clean" });
+  const html = harness.run("psbt-one\npsbt-two\npsbt-three");
+  assert.match(html, /class="psbt-bad" data-nonce-across-finding="ecdsa"/);
+  assert.doesNotMatch(html, /data-nonce-across-clean="clean"/);
+  assert.equal(harness.app.hodlPsbtNonceVerdict, "reuse");
+});

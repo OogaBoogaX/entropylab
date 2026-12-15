@@ -504,6 +504,19 @@ const rawTx = (witnesses, legacy = []) => ({
   ],
   outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
 });
+// Minimal DER encoding of a 64-byte r||s pair, so a legacy input can carry
+// an ECDSA signature whose r equals a Taproot R (cross-scheme fixture).
+const derEncode = (compact) => {
+  const integer = (bytes) => {
+    let start = 0;
+    while (start < bytes.length - 1 && bytes[start] === 0 && bytes[start + 1] < 0x80) start++;
+    let raw = bytes.slice(start);
+    if (raw[0] >= 0x80) raw = Uint8Array.of(0, ...raw);
+    return Uint8Array.of(0x02, raw.length, ...raw);
+  };
+  const body = Uint8Array.of(...integer(compact.slice(0, 32)), ...integer(compact.slice(32)));
+  return Uint8Array.of(0x30, body.length, ...body);
+};
 
 test("raw transaction: two key-path signatures sharing R report reuse with the signer unknown", () => {
   const html = app.hodlRenderRawTx(rawTx([[tapSigA], [tapSigB]]), undefined, undefined, "nonce");
@@ -547,6 +560,24 @@ test("a single Taproot key-path signature cannot be judged, so two clean ECDSA s
   const html = app.hodlRenderRawTx(rawTx([[rawSig(0xa1, 0x01)]], [1, 2]), undefined, undefined, "nonce");
   assert.match(html, /Only one Taproot signature is present/);
   assert.equal(recorded.at(-1).verdict, "incomplete");
+});
+
+// Kimi K3 (round 9): the muted one-Taproot-signature line must not sit
+// beside a cross-scheme finding.
+test("raw transaction: a cross-scheme finding suppresses the one-Taproot-signature cannot-be-judged line", () => {
+  const ecdsaDer = Uint8Array.of(...derEncode(rawSig(0x31, 0x22)), 0x01);
+  const tx = {
+    version: 2, locktime: 0, segwit: true,
+    inputs: [
+      { txid: new Uint8Array(32).fill(0x11), vout: 0, sequence: 0xffffffff, scriptSig: Uint8Array.of(ecdsaDer.length, ...ecdsaDer, 33, ...pubkey), witness: [] },
+      { txid: new Uint8Array(32).fill(0x22), vout: 1, sequence: 0xffffffff, scriptSig: new Uint8Array(), witness: [rawSig(0x31, 0x01)] },
+    ],
+    outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
+  };
+  const html = app.hodlRenderRawTx(tx, undefined, undefined, "nonce");
+  assert.match(html, /data-nonce-finding="cross-scheme"/);
+  assert.doesNotMatch(html, /so nonce reuse cannot be judged/);
+  assert.equal(recorded.at(-1).verdict, "reuse");
 });
 
 // DeepSeek: the green ECDSA line ignored Taproot reuse, so it could sit

@@ -195,6 +195,20 @@ test("Taproot signatures are recorded and compared in nonce history", async (t) 
       assert.equal(app.hodlPsbtNonceHistoryVerdict, "clean", "the same history without the unreadable signature is clean");
     });
 
+    await t.test("a Taproot witness the render could not read at all keeps the history result from clean", () => {
+      reset();
+      // The history holds a second, distinct Taproot record, so re-inspecting
+      // the same signature cannot empty the earlier Taproot records: without
+      // it, the verdict would read incomplete for lack of comparable history,
+      // not for the unreadable witness.
+      inspect(earlier, [schnorr(), schnorr({ input: 1, r: bytes(0x66), s: bytes(0x67) })]);
+      app.hodlPsbtRecordNonceInspection("transaction", [], sourceTag, "clean", later, [schnorr()], 1);
+      assert.deepEqual(controlErrors, []);
+      assert.equal(app.hodlPsbtNonceHistoryVerdict, "incomplete", "the witness the render could not read is not a clean comparison");
+      app.hodlPsbtRecordNonceInspection("transaction", [], sourceTag, "clean", later, [schnorr()]);
+      assert.equal(app.hodlPsbtNonceHistoryVerdict, "clean", "the same inspection with the witness readable is clean");
+    });
+
     await t.test("no ECDSA all-clear line beside a Taproot finding", () => {
       reset();
       const pubkey = new Uint8Array(33).fill(0x11);

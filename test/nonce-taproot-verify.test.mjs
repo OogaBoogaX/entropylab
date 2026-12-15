@@ -391,6 +391,22 @@ test("(a11) an unreadable finalized input keeps its coverage note beside an inva
   assert.equal(harness.recorded.at(-1).verdict, "invalid");
 });
 
+// Kimi K3 (round 9): no green ECDSA all-clear beside a failed Taproot
+// signature.
+test("(a12) distinct ECDSA r values do not draw an ECDSA all-clear beside a failed Taproot signature", async () => {
+  const harness = await makeAppHarness();
+  const psbt = appTapPsbt([
+    [{ type: 2, keydata: PUB, val: smallDerSignature(1) }],
+    [{ type: 2, keydata: PUB, val: smallDerSignature(2) }],
+    [tapUtxoEntry(appTapKey), tapKeySigEntry(rawSig(0xa1, 0x01))],
+  ]);
+  psbt.tapVerification = { complete: true, entries: [keyEntry(2, appTapKey, false)] };
+  const html = harness.render(psbt);
+  assert.match(html, /data-nonce-invalid='2'/);
+  assert.doesNotMatch(html, /No repeated ECDSA nonce/);
+  assert.equal(harness.recorded.at(-1).verdict, "invalid");
+});
+
 // Multi-item runs use the same seams as nonce-multi-paste.test.mjs. Each item
 // carries two comparable ECDSA signatures so across-item coverage itself is
 // complete and cannot mask the invalid-only run verdict as "incomplete".
