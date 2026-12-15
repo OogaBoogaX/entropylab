@@ -257,6 +257,11 @@ following model:
   stack items may be valid, while witness CLEANSTACK, NULLDUMMY and scriptSig
   size limits still apply. See the `final follow-up` regression cases in
   [the verifier tests](test/psbt-signer-audit-verify.test.mjs).
+  The preview [input audit](src/js/psbt-signer-audit.js) shares the change
+  check’s derivation budget and requires every path naming the loaded
+  fingerprint to match the declared script. A full previous transaction
+  must match the outpoint. When both declarations exist, their amounts
+  and scripts must agree. See the [input cases](test/psbt-signer-audit-inputs.test.mjs).
   Repeated BIP340 nonces are still
   checked, although those nonces cannot be replayed like RFC 6979 nonces.
   The report marks these cases
