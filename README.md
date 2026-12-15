@@ -697,6 +697,12 @@ an explicit error before those pairs are allocated.
   scanned secret never passes through a text field. A confirmation names the
   format before anything loads, and warns that a QR from someone else's backup
   derives someone else's wallet.
+- **Scan extended key QR** is separate in preview builds. It accepts a bare
+  single-signature extended key in the seed word text form. After you
+  confirm, the key appears as ordinary text, just as if you pasted it.
+  Keep private keys offline. Reconnecting closes a pending mainnet
+  private-key review if the online lock blocks it, even on a testnet form.
+  Opening either scanner closes the other.
 - SLIP-132 extended-key display is a prefix swap only (same payload, new
   version bytes and checksum). Import/derive shows the key as pasted, the
   account xpub/tpub, any account private-key export, and the descriptor
@@ -1070,6 +1076,12 @@ Use a separately verified wallet or signing device when spending bitcoin.
 Derive the same wallet with an independent implementation or signing device
 and compare the address, derivation path, fingerprint, and descriptor. Do not
 rely on matching only a shortened value or a visual icon.
+
+In preview builds, **Verify → Check an address** compares a public
+scriptPubKey in hex with the output bytes of an address on the selected
+network. Enter a complete script or type continuous hex. A comparison
+cannot establish who controls the output. For witness v1 the checker
+only accepts the 32-byte Taproot form for address comparison.
 
 ### How do I know the downloaded HTML is authentic?
 
