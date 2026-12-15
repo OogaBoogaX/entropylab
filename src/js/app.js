@@ -7548,6 +7548,7 @@ function hodlBindAddressCheck() {
       onClear: () => hodlResetTextScans("address-check"),
         translate: hodlTText,
         qrButtonHtml: (address) => hodlAddressQrButton(address, hodlTText("Address QR")),
+        network: () => hodlNetworkChoice,
       });
       try { if (typeof hodlBindTextScans === "function") hodlBindTextScans(); } catch {}
     }).catch(() => {});

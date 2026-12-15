@@ -282,6 +282,12 @@ following model:
   one wallet can have many child keys. A confirmed alert requires the same
   key/`r` pair with different verified message tags; otherwise the result is
   only a warning. The current implementation covers ECDSA, not Schnorr.
+- The preview address checker accepts public scripts. Complete address
+  templates can have the same length as private material, so the screen
+  cannot identify every secret. A single-character edit to an incomplete
+  template can temporarily leave ambiguous hex in the field without a
+  verdict. Paste, drop and blur run the full screen. Recognized seed text,
+  Standard SeedQR and bare keys are refused. Never enter a secret here.
 - In auto mode the PSBT editor's output-script builder reads a
   whitespace-free token of 25 to 64 characters with at most two symbols, and
   no `/`, `:` or `@`, as an address and refuses it unless it decodes; a
