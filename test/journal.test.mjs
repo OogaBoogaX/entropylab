@@ -271,8 +271,20 @@ test("a public snapshot names fingerprints and omits secrets unless asked", () =
   assert.match(reuseText, /payload present in the inspector/);
   assert.match(reuseText, /nonce verdict: .*reused nonce/);
   assert.match(reuseText, /nonce history: 2 records/);
-  assert.match(reuseText, /cross-session comparison: reused ECDSA nonce detected/);
+  assert.match(reuseText, /cross-session comparison: reused nonce detected/);
+  assert.doesNotMatch(reuseText, /ECDSA/);
   assert.doesNotMatch(reuseText, /\br=/);
+  let crossKeyText = snapshotSession({
+    capturedAt: "2026-09-02 10:00:00",
+    includePrivate: false,
+    keys: [],
+    msigs: [],
+    bip85: [],
+    sp: { derived: false },
+    psbt: { loaded: true, nonce: "cross-key", nonceKind: "psbt", historyCount: 1, historyVerdict: "cross-key" },
+  });
+  assert.match(crossKeyText, /cross-session comparison: same nonce appears under different keys/);
+  assert.doesNotMatch(crossKeyText, /\br=/);
 });
 
 test("snapshot nonce summaries follow the loaded verdict without assuming a signature family", () => {

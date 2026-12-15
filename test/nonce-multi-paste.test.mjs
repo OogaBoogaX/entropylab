@@ -221,6 +221,27 @@ test("(7d) cross-scheme findings require verification on both sides for firm wor
   assert.match(ecdsaConditional, /Not verified by this tool/);
 });
 
+// Kimi K3: two verified Taproot signatures under different x-only keys share
+// an R without exposing each other, so the firm same-key wording must not
+// appear; the same-key verified case keeps it.
+test("(7e) verified Taproot signatures under different keys keep the conditional wording", async () => {
+  const harness = await makeHarness();
+  harness.state.values.set("psbt-one", { rValues: [], schnorrRecords: [taprootWithVerification(0x33, 0x44, true)], verdict: "clean" });
+  harness.state.values.set("psbt-two", { rValues: [], schnorrRecords: [{ ...taprootWithVerification(0x33, 0x55, true), pubkey: fill(0x66) }], verdict: "clean" });
+  const html = harness.run("psbt-one\npsbt-two");
+  assert.match(html, /data-nonce-across-finding="taproot" data-nonce-keys="different"/);
+  assert.doesNotMatch(html, /data-nonce-verified/);
+  assert.doesNotMatch(html, /Move the funds now to a wallet made from a new seed/);
+  assert.match(html, /Both signatures verify, but that does not prove one wallet made both/);
+  assert.equal(harness.app.hodlPsbtNonceVerdict, "reuse");
+  const sameKey = await makeHarness();
+  sameKey.state.values.set("psbt-one", { rValues: [], schnorrRecords: [taprootWithVerification(0x33, 0x44, true)], verdict: "clean" });
+  sameKey.state.values.set("psbt-two", { rValues: [], schnorrRecords: [taprootWithVerification(0x33, 0x55, true)], verdict: "clean" });
+  const firm = sameKey.run("psbt-one\npsbt-two");
+  assert.match(firm, /data-nonce-across-finding="taproot" data-nonce-verified="both"/);
+  assert.match(firm, /Move the funds now to a wallet made from a new seed/);
+});
+
 test("(8) the same item pasted twice is not a cross-item finding", async () => {
   const harness = await makeHarness();
   const html = harness.run("psbt-one\npsbt-one");
@@ -389,4 +410,15 @@ test("(20) one item's record failure does not discard the other items' history",
   assert.deepEqual(harness.app.hodlPsbtNonceHistory.map((record) => record.r).sort(), ["31".repeat(32), "33".repeat(32)]);
   assert.equal(harness.fields["nonce-error"].textContent, "");
   assert.notEqual(harness.app.hodlPsbtNonceHistoryVerdict, "clean");
+});
+
+// Kimi K3: an item's own reuse finding must not sit beside a green
+// between-items all-clear.
+test("(21) an item's own reuse finding suppresses the between-items all-clear", async () => {
+  const harness = await makeHarness();
+  harness.state.values.set("psbt-one", { rValues: [ecdsa(0x31, 0x51), ecdsa(0x31, 0x52)], schnorrRecords: [], verdict: "reuse" });
+  harness.state.values.set("psbt-two", { rValues: [ecdsa(0x61, 0x62)], schnorrRecords: [], verdict: "clean" });
+  const html = harness.run("psbt-one\npsbt-two");
+  assert.doesNotMatch(html, /data-nonce-across-clean="clean"/);
+  assert.match(html, /data-nonce-across-count=/);
 });

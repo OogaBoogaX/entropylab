@@ -549,6 +549,25 @@ test("a single Taproot key-path signature cannot be judged, so two clean ECDSA s
   assert.equal(recorded.at(-1).verdict, "incomplete");
 });
 
+// DeepSeek: the green ECDSA line ignored Taproot reuse, so it could sit
+// directly above the red Taproot reuse warning in one report.
+test("distinct ECDSA r values do not draw an ECDSA all-clear beside a Taproot reuse warning", () => {
+  const ecdsaInput = (r) => [{ type: 2, keydata: pubkey, val: signature(r) }];
+  const psbt = tapPsbt([
+    ecdsaInput(1),
+    ecdsaInput(2),
+    [witnessUtxoEntry(), tapKeySigEntry(tapSigA)],
+    [witnessUtxoEntry(), tapKeySigEntry(tapSigB)],
+  ]);
+  const html = app.hodlRenderPsbt(psbt, undefined, undefined, "all");
+  assert.match(html, /Reused Schnorr nonce detected for the same key/);
+  assert.doesNotMatch(html, /No repeated ECDSA nonce/);
+  assert.equal(recorded.at(-1).verdict, "reuse");
+  const txHtml = app.hodlRenderRawTx(rawTx([[tapSigA], [tapSigB]], [1, 2]), undefined, undefined, "nonce");
+  assert.match(txHtml, /Reused Schnorr nonce, signer unknown/);
+  assert.doesNotMatch(txHtml, /No repeated ECDSA nonce/);
+});
+
 // Nemotron 3 Ultra's review of #1051 (7e87de9): Taproot signatures are keyed
 // by the input's resolved previous output, not the witness UTXO alone.
 test("a P2TR input whose previous output is only in its non-witness UTXO is keyed from it", async () => {

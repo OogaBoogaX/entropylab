@@ -259,10 +259,16 @@ export function compareNonceItems(items) {
       if (kind) ecdsa.push({ a, b, kind });
       const schnorrMatches = compareSchnorrNonceHistory(current, historical).matches;
       if (schnorrMatches.length) {
+        // The firm wording needs a verified match under the same key: two
+        // unrelated keys that repeat a nonce do not expose each other, so a
+        // verified different-key match keeps the conditional wording.
+        const verifiedSameKey = schnorrMatches.some((match) => match.keys === "same" && match.present.verified === true && match.prior.verified === true);
+        const verifiedDifferentKey = !verifiedSameKey && schnorrMatches.some((match) => match.keys === "different" && match.present.verified === true && match.prior.verified === true);
         taproot.push({
           a,
           b,
-          verified: schnorrMatches.some((match) => match.present.verified === true && match.prior.verified === true),
+          verified: verifiedSameKey,
+          ...(verifiedDifferentKey ? { differentKeys: true } : {}),
         });
       }
       const crossMatches = compareCrossSchemeNonceHistory(current, historical).matches;

@@ -447,9 +447,9 @@ export function snapshotSession(session, privateSpans = null) {
   }
   let historyCount = Number.isSafeInteger(session.psbt?.historyCount) && session.psbt.historyCount > 0 ? session.psbt.historyCount : 0;
   lines.push(`- nonce history: ${historyCount} record${historyCount === 1 ? "" : "s"} in memory`);
-  if (session.psbt?.loaded && session.psbt?.historyVerdict === "reuse") lines.push("- cross-session comparison: reused ECDSA nonce detected");
+  if (session.psbt?.loaded && session.psbt?.historyVerdict === "reuse") lines.push("- cross-session comparison: reused nonce detected");
   else if (session.psbt?.loaded && session.psbt?.historyVerdict === "possible") lines.push("- cross-session comparison: possible reuse; verification incomplete");
-  else if (session.psbt?.loaded && session.psbt?.historyVerdict === "cross-key") lines.push("- cross-session comparison: same r appears under different keys");
+  else if (session.psbt?.loaded && session.psbt?.historyVerdict === "cross-key") lines.push("- cross-session comparison: same nonce appears under different keys");
   else if (session.psbt?.loaded && session.psbt?.historyVerdict === "clean") lines.push("- cross-session comparison: no matching key and r pair in earlier records");
   else if (session.psbt?.loaded && session.psbt?.historyVerdict === "incomplete") lines.push("- cross-session comparison: incomplete or no earlier records");
   lines.push("", "This snapshot lives in this page until you download it. Closing the tab discards it.");

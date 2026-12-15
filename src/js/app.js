@@ -14935,8 +14935,10 @@ function hodlRunNonceItems(lines, output, checkedAt) {
   for (let finding of across.taproot) {
     let sentence = finding.verified
       ? hodlT("Both signatures verify: treat every key that made them as exposed. Move the funds now to a wallet made from a new seed.")
-      : hodlT("Not verified by this tool: if your wallet made both signatures, treat the key as exposed and move the funds.");
-    findings.push(`<p class="psbt-bad" data-nonce-across-finding="taproot"${finding.verified ? ' data-nonce-verified="both"' : ""}><strong>` + hodlT("Items {a} and {b} contain Taproot signatures that share a nonce (R).", { a: finding.a, b: finding.b }) + `</strong> ` + sentence + `</p>`);
+      : finding.differentKeys
+        ? hodlT("Both signatures verify, but that does not prove one wallet made both. If your wallet made both signatures, treat both keys as exposed and move the funds now.")
+        : hodlT("Not verified by this tool: if your wallet made both signatures, treat the key as exposed and move the funds.");
+    findings.push(`<p class="psbt-bad" data-nonce-across-finding="taproot"${finding.verified ? ' data-nonce-verified="both"' : ""}${finding.differentKeys ? ' data-nonce-keys="different"' : ""}><strong>` + hodlT("Items {a} and {b} contain Taproot signatures that share a nonce (R).", { a: finding.a, b: finding.b }) + `</strong> ` + sentence + `</p>`);
   }
   for (let finding of across.crossScheme) {
     let sentence = finding.verified
@@ -14961,6 +14963,9 @@ function hodlRunNonceItems(lines, output, checkedAt) {
     // An item that left signatures unchecked was not fully compared either
     // (Kimi K3 red team of part 3).
     acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="incomplete">` + hodlT("Some signatures could not be compared between items, so this is not a clean result.") + `</p>`);
+  } else if (readable.some((item) => item.verdict === "reuse")) {
+    // An item's own reuse finding already says what to do; no between-items
+    // all-clear may sit beside it (Kimi K3).
   } else {
     acrossHtml.push(`<p class="psbt-ok" data-nonce-across-clean="clean">` + hodlT("No nonce is shared between the {total} pasted items. This covers reuse between items only.", { total: lines.length }) + `</p>`);
     if (readable.some((item) => item.records.some((record) => record.scheme === "bip340"))) {
@@ -19833,7 +19838,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   if (crossKey.length) nonceHtml.push("<p class='psbt-bad'><strong>" + hodlT("Same r value claimed under different public keys.") + "</strong> " + hodlT("{count} pair(s) share an r value but name different keys — a mislabeled signature field can hide real nonce reuse this way. Verify every signature against its input's key independently before signing or broadcasting.", { count: crossKey.length }) + "</p>");
   else if (uninspected) nonceHtml.push("<p class='psbt-warn'><strong>" + hodlT("Incomplete nonce coverage.") + "</strong> " + hodlT("Some ECDSA signatures could not be inspected, so this is not a clean verdict.") + "</p>");
   else if (rValues.length >= 2) {
-    if (!reused.length && !possible.length && !crossScheme.length) nonceHtml.push("<p class='psbt-ok'>" + hodlT("No repeated ECDSA nonce r values were found for the same public key in this PSBT.") + "</p>");
+    if (!reused.length && !possible.length && !crossScheme.length && !schnorrReused.length) nonceHtml.push("<p class='psbt-ok'>" + hodlT("No repeated ECDSA nonce r values were found for the same public key in this PSBT.") + "</p>");
   }
   else if (rValues.length === 1) nonceHtml.push("<p class='muted'>" + hodlT("Only one ECDSA signature with a readable r is present. Nonce reuse cannot be judged from this file alone.") + "</p>");
   else nonceHtml.push("<p class='muted'>" + hodlT("No ECDSA signatures with a readable r value are present, so there is no nonce to compare yet.") + "</p>");
@@ -20070,7 +20075,7 @@ function hodlRenderRawTx(tx, nonceSourceTag = new Uint8Array(), nonceCheckedAt =
   if (crossKey.length) verdictHtml.push("<p class='psbt-warn'><strong>" + hodlT("Same r value claimed under different public keys.") + "</strong> " + hodlT("A key association in a raw transaction is read from the script, not verified; verify these signatures independently before broadcast.") + "</p>");
   else if (uninspected) verdictHtml.push("<p class='psbt-warn'><strong>" + hodlT("Incomplete nonce coverage.") + "</strong> " + hodlT("Some ECDSA signatures could not be inspected.") + "</p>");
   else if (rValues.length >= 2) {
-    if (!reused.length && !possible.length && !crossScheme.length) verdictHtml.push("<p class='psbt-ok'>" + hodlT("No repeated ECDSA nonce r values were found for the same public key in this transaction.") + "</p>");
+    if (!reused.length && !possible.length && !crossScheme.length && !schnorrReused.length) verdictHtml.push("<p class='psbt-ok'>" + hodlT("No repeated ECDSA nonce r values were found for the same public key in this transaction.") + "</p>");
   }
   else if (rValues.length === 1) verdictHtml.push("<p class='muted'>" + hodlT("Only one ECDSA signature with a readable r is present. Nonce reuse cannot be judged from this file alone.") + "</p>");
   else verdictHtml.push("<p class='muted'>" + hodlT("No ECDSA signatures with a readable r and public key were found.") + "</p>");
