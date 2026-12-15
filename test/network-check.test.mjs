@@ -1820,3 +1820,125 @@ test("reconnect and opt-in withdrawal clear a held mainnet key but preserve a te
     panel.destroy();
   }
 });
+
+test("heldKeyAllowed follows connectivity, opt-in and the WIF network", () => {
+  const state = createOnlineLockState();
+  const page = onlineLockPageHarness({
+    network: "testnet", keyNetwork: "testnet", fields: [onlineLockField("seed")],
+    globals: { hodlOnlineLockCreateState: () => state },
+  });
+  const mainnet = new TextEncoder().encode(ONLINE_LOCK_MAINNET_COMPRESSED);
+  const testnet = new TextEncoder().encode(ONLINE_LOCK_TESTNET_WIF);
+  let broken = null;
+  try {
+    // Without the fix this assertion fails: the returned lock function has no
+    // heldKeyAllowed property.
+    assert.equal(typeof page.context.scanAllowed.heldKeyAllowed, "function");
+    const allowed = page.context.scanAllowed.heldKeyAllowed;
+    assert.equal(allowed(mainnet), true, "offline use allows a held mainnet key");
+    page.goOnline();
+    assert.equal(allowed(mainnet), false, "an online mainnet WIF was allowed");
+    assert.equal(allowed(testnet), true, "an online testnet WIF was refused");
+    assert.equal(allowed(ONLINE_LOCK_MAINNET_COMPRESSED), false, "a non-view was allowed");
+    state.setOptIn(true);
+    assert.equal(allowed(mainnet), true, "opt-in did not allow the held key");
+    state.setOptIn(false);
+    assert.equal(allowed(mainnet), false, "withdrawing opt-in allowed the mainnet key");
+    // One character changed breaks the checksum; the key's shape still
+    // marks it mainnet, so it stays refused.
+    broken = new TextEncoder().encode(ONLINE_LOCK_MAINNET_COMPRESSED.slice(0, -1)
+      + (ONLINE_LOCK_MAINNET_COMPRESSED.endsWith("1") ? "2" : "1"));
+    assert.equal(allowed(broken), false, "a mainnet WIF with a bad checksum was allowed");
+    // A mainnet Key Station refuses even a testnet WIF online, like scanAllowed.
+    page.context.hodlSelectedKeyNetwork = () => "mainnet";
+    assert.equal(allowed(testnet), false, "a testnet WIF was kept on an online mainnet Key Station");
+    page.context.hodlSelectedKeyNetwork = () => "testnet";
+    assert.equal(allowed(testnet), true, "switching back to testnet did not allow the testnet WIF");
+    page.context.hodlOnlineLockIsMainnetKeyBytes = () => { throw new Error("classifier failed"); };
+    assert.equal(allowed(testnet), false, "a classifier failure did not fail closed");
+  } finally {
+    mainnet.fill(0);
+    testnet.fill(0);
+    broken?.fill(0);
+  }
+});
+
+test("reconnecting with an empty testnet form re-checks a key held in the WIF scan panel", () => {
+  const field = onlineLockField("seed");
+  const state = createOnlineLockState();
+  let rechecks = 0;
+  const page = onlineLockPageHarness({
+    network: "testnet", keyNetwork: "testnet", fields: [field],
+    globals: {
+      hodlOnlineLockCreateState: () => state,
+      hodlKeyScan: { recheck: () => { rechecks += 1; } },
+    },
+  });
+  const before = rechecks;
+  page.goOnline();
+  // Without the fix this assertion fails: reconnect re-checks only hodlXkeyScan.
+  assert.ok(rechecks > before, "going online did not re-check the held WIF");
+});
+
+test("reconnect and opt-in withdrawal clear a held mainnet WIF but preserve a testnet scan on an empty testnet form", () => {
+  for (const [key, optIn] of [
+    [ONLINE_LOCK_MAINNET_COMPRESSED, false],
+    [ONLINE_LOCK_MAINNET_COMPRESSED, true],
+    [ONLINE_LOCK_TESTNET_WIF, false],
+  ]) {
+    const field = onlineLockField("seed");
+    const state = createOnlineLockState();
+    const page = onlineLockPageHarness({
+      network: "testnet", keyNetwork: "testnet", fields: [field],
+      globals: { hodlOnlineLockCreateState: () => state },
+    });
+    const doc = new MiniDocument();
+    const host = doc.createElement("div");
+    doc.body.appendChild(host);
+    let deliver, held;
+    const panel = mountKeyScan(host, {
+      accept: "wif", idPrefix: "key-scan", doc, win: page.context.window,
+      createDecoder: () => ({ stop() {} }),
+      wasmBytes: () => new Uint8Array(),
+      createScanner: ({ onResult }) => {
+        deliver = onResult;
+        return { start() {}, stop() {} };
+      },
+      allowKey(bytes) {
+        held = bytes;
+        const check = page.context.scanAllowed.heldKeyAllowed;
+        // Fails closed like the preview wiring when the lock has no check.
+        return typeof check === "function" && check(bytes) === true;
+      },
+      privateValue: (text) => text,
+    });
+    page.context.hodlKeyScan = panel;
+    panel.open();
+    const bytes = new TextEncoder().encode(key);
+    deliver(bytes.slice());
+    doc.getElementById("key-scan-reveal").dispatchEvent({ type: "click" });
+    const review = doc.getElementById("key-scan-confirm");
+    assert.ok(review.textContent.includes(key));
+    if (optIn) state.setOptIn(true);
+    page.goOnline();
+    if (optIn) {
+      assert.ok(review.textContent.includes(key));
+      state.setOptIn(false);
+    }
+    assert.equal(field.value, "");
+    assert.equal(page.wipes.length, 0, "only the pending scan should need cleanup");
+    if (key === ONLINE_LOCK_TESTNET_WIF) {
+      assert.equal(review.hidden, false);
+      assert.ok(review.textContent.includes(key));
+      assert.ok(held, "the WIF panel never consulted allowKey");
+      assert.deepEqual(Array.from(held), Array.from(bytes));
+    } else {
+      // Without the fix this assertion fails for both mainnet cases: the WIF
+      // panel is not re-checked, so review.hidden remains false.
+      assert.equal(review.hidden, true, "the blocked WIF stayed visible after reconnect");
+      assert.equal(review.textContent.includes(key), false);
+      assert.ok(held && held.every((byte) => byte === 0), "the held WIF buffer was not erased");
+    }
+    panel.destroy();
+  }
+});

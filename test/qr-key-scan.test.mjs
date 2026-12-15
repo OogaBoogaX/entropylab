@@ -1366,3 +1366,68 @@ test("a held extended key is dropped when a lock re-check refuses it, and kept w
   ctx.panel.recheck();
   assert.equal(stateOfXkey(ctx), "locked");
 });
+
+test("a refusing allowKey blocks a WIF scan, while the default still offers review", () => {
+  let held = null;
+  const refused = setup({
+    allowKey: () => false,
+    classify: (bytes) => {
+      const result = classifyQrPayload(bytes);
+      held = result.bytes;
+      return result;
+    },
+  });
+  openPanel(refused);
+  refused.created.scannerArgs.onResult(bytesOf(WIF));
+  // Without the fix this assertion fails as "wif": keyAllowed() returns true
+  // for accept "wif", so the refused key is offered for review.
+  assert.equal(stateOf(refused), "locked");
+  assert.equal(findById(refused.host, "key-scan-confirm").hidden, true);
+  // The status line lives inside the WIF panel: the refusal must stay visible.
+  assert.equal(findById(refused.host, "key-scan-panel").hidden, false, "the locked status was hidden with the panel");
+  assert.equal(refused.keys.length, 0);
+  assert.ok(held.every((byte) => byte === 0), "the refused WIF was not zeroed");
+  assert.equal(markupOf(refused.host).includes(WIF), false);
+
+  // No allowKey option retains the existing default behavior.
+  const ordinary = setup();
+  openPanel(ordinary);
+  ordinary.created.scannerArgs.onResult(bytesOf(WIF));
+  assert.equal(stateOf(ordinary), "wif");
+  assert.equal(findById(ordinary.host, "key-scan-confirm").hidden, false);
+  findById(ordinary.host, "key-scan-reveal").dispatchEvent({ type: "click" });
+  assert.ok(markupOf(ordinary.host).includes(WIF));
+  ordinary.panel.destroy();
+});
+
+test("recheck drops a held WIF when allowKey starts refusing", () => {
+  let allowed = true;
+  let held = null;
+  const ctx = setup({
+    allowKey: () => allowed,
+    classify: (bytes) => {
+      const result = classifyQrPayload(bytes);
+      held = result.bytes;
+      return result;
+    },
+  });
+  openPanel(ctx);
+  ctx.created.scannerArgs.onResult(bytesOf(WIF));
+  findById(ctx.host, "key-scan-reveal").dispatchEvent({ type: "click" });
+  assert.ok(markupOf(ctx.host).includes(WIF));
+
+  ctx.panel.recheck();
+  assert.equal(stateOf(ctx), "wif");
+  assert.equal(findById(ctx.host, "key-scan-confirm").hidden, false);
+
+  allowed = false;
+  ctx.panel.recheck();
+  // Without the fix this assertion remains "wif": recheck() never consults
+  // allowKey for a WIF, and the revealed review stays open.
+  assert.equal(stateOf(ctx), "locked");
+  assert.equal(findById(ctx.host, "key-scan-confirm").hidden, true);
+  assert.equal(findById(ctx.host, "key-scan-panel").hidden, false, "the locked status was hidden with the panel");
+  assert.equal(markupOf(ctx.host).includes(WIF), false);
+  assert.ok(held.every((byte) => byte === 0), "the held WIF was not zeroed");
+  assert.equal(ctx.keys.length, 0);
+});

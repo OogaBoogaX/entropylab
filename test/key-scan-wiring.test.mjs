@@ -167,3 +167,29 @@ test("the key scan focuses the masked key field after a load", () => {
   assert.match(body, /afterLoad:/);
   assert.match(body, /getElementById\("secure-key"\)\?\.focus\(\)/);
 });
+
+test("the WIF scan panel delegates held-key decisions to the preview lock", async () => {
+  const body = functionBody("hodlBindKeyScan");
+  // Without the fix this assertion fails: hodlBindKeyScan passes no allowKey.
+  assert.match(body, /allowKey: hodlKeyScanHeldKeyAllowed,/);
+  const key = new Uint8Array([1, 2, 3]);
+  const load = (stubs) => loadAppFunctions(["hodlKeyScanHeldKeyAllowed"], { stubs });
+  // Release builds (no preview flag) have no online lock: allowed, as before.
+  for (const flag of [undefined, false]) {
+    const mod = await load({ __ENTROPYLAB_PREVIEW__: flag, hodlXkeyScanAllowed: null });
+    assert.equal(mod.hodlKeyScanHeldKeyAllowed(key), true);
+  }
+  // A preview build fails closed while the lock is missing or malformed.
+  for (const lock of [null, undefined, () => true, Object.assign(() => true, { heldKeyAllowed: "yes" })]) {
+    const mod = await load({ __ENTROPYLAB_PREVIEW__: true, hodlXkeyScanAllowed: lock });
+    assert.equal(mod.hodlKeyScanHeldKeyAllowed(key), false);
+  }
+  // Otherwise the lock decides, and only an exact true allows.
+  for (const [answer, expected] of [[true, true], [false, false], [1, false]]) {
+    const seen = [];
+    const lock = Object.assign(() => true, { heldKeyAllowed: (bytes) => { seen.push(bytes); return answer; } });
+    const mod = await load({ __ENTROPYLAB_PREVIEW__: true, hodlXkeyScanAllowed: lock });
+    assert.equal(mod.hodlKeyScanHeldKeyAllowed(key), expected);
+    assert.equal(seen[0], key);
+  }
+});
