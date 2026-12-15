@@ -405,6 +405,29 @@ test("the analysis summary row reports Schnorr reuse as a problem, ECDSA reuse t
   assert.equal(crossScheme.state, "problem", "a Taproot R equal to an ECDSA r is never a complete result");
 });
 
+test("hodlSchnorrReuseHtml names every kind of Taproot reuse present in the file", async () => {
+  // One file can hold more than one kind of pair: a same-key pair must not
+  // hide an unknown-signer or different-key pair that shares an R elsewhere.
+  const { hodlSchnorrReuseHtml } = await loadAppFunctions(["hodlSchnorrReuseHtml"]);
+  const pair = (props) => Object.assign([{ input: 0, verified: true }, { input: 1, verified: true }], props);
+  const same = pair({ sameKey: true, keysKnown: true });
+  const unknown = pair({});
+  const different = pair({ keysKnown: true });
+  const paragraphs = (html) => html.match(/<p class='psbt-bad'/g) || [];
+  const mixed = hodlSchnorrReuseHtml([same, unknown]);
+  assert.match(mixed, /data-nonce-finding='taproot-same' data-nonce-verified='both'/);
+  assert.match(mixed, /data-nonce-finding='taproot-unknown'/);
+  assert.equal(paragraphs(mixed).length, 2, "one paragraph per kind present");
+  const all = hodlSchnorrReuseHtml([same, unknown, different]);
+  assert.equal(paragraphs(all).length, 3, "one paragraph per kind present");
+  assert.ok(all.indexOf("taproot-same") < all.indexOf("taproot-unknown") && all.indexOf("taproot-unknown") < all.indexOf("taproot-different"), "same, then unknown, then different");
+  for (const [pairs, finding] of [[same, "taproot-same"], [unknown, "taproot-unknown"], [different, "taproot-different"]]) {
+    const html = hodlSchnorrReuseHtml([pairs]);
+    assert.equal(paragraphs(html).length, 1, "a single-kind input still gives exactly one paragraph");
+    assert.match(html, new RegExp("data-nonce-finding='" + finding + "'"));
+  }
+});
+
 test("the same Taproot signature copied onto two inputs is not reported as a key leak", () => {
   const psbt = tapPsbt([
     [witnessUtxoEntry(), tapKeySigEntry(tapSigA)],

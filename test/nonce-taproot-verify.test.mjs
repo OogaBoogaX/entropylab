@@ -180,6 +180,37 @@ test("(m6) an ECDSA-only PSBT has no Taproot entries", () => {
   assert.deepEqual(taprootVerification(psbtInspectDoc(tx.toPSBT())), { complete: true, entries: [] });
 });
 
+test("(m7) a finalized P2TR key-path signature verifies from the final witness", () => {
+  const tx = new btc.Transaction();
+  tx.addInput({ txid: "88".repeat(32), index: 0, witnessUtxo: { script: TAP_SPK, amount: 50_000n }, tapInternalKey: TAP_INTERNAL });
+  tx.addOutput({ script: DEST, amount: 40_000n });
+  tx.sign(TAP_PRIV);
+  tx.finalize();
+  const bytes = tx.toPSBT();
+  const doc = psbtInspectDoc(bytes);
+  assert.ok(doc.inputs[0].some((pair) => pair.name === "PSBT_IN_WITNESS_UTXO"), "fixture: the previous output is still present");
+  assert.ok(!doc.inputs[0].some((pair) => pair.name === "PSBT_IN_TAP_KEY_SIG"), "fixture: the partial key signature is gone");
+  const finalWitness = doc.inputs[0].find((pair) => pair.name === "PSBT_IN_FINAL_SCRIPTWITNESS");
+  assert.ok(finalWitness, "fixture: the signature sits in the final witness");
+  const witness = hex(finalWitness.value);
+  assert.equal(witness[0], 1, "fixture: one witness item");
+  assert.equal(witness[1], 64, "fixture: a 64-byte Schnorr signature");
+  const result = taprootVerification(doc);
+  assert.equal(result.complete, true);
+  assert.equal(result.entries.length, 1);
+  assert.equal(result.entries[0].index, 0);
+  assert.equal(result.entries[0].kind, "final-key");
+  assert.equal(result.entries[0].valid, true);
+  // Flip one byte of s (signature bytes 32..63) inside the final witness.
+  const at = indexOfSubarray(bytes, witness.slice(2, 66));
+  assert.ok(at >= 0, "fixture: the signature appears in the PSBT bytes");
+  const flipped = bytes.slice();
+  flipped[at + 40] ^= 1;
+  const failed = taprootVerification(psbtInspectDoc(flipped));
+  assert.equal(failed.entries.length, 1);
+  assert.equal(failed.entries[0].valid, false);
+});
+
 // --- Application wiring -----------------------------------------------------
 // The app fixtures carry no raw bytes: a fixed verification result is supplied
 // through the memoization seam, isolating rendering and verdict behaviour.
@@ -317,6 +348,20 @@ test("(a5) verification is memoized per PSBT, including a thrown verifier's null
   assert.equal(app.hodlPsbtTaprootVerification(broken), null);
   assert.equal(app.hodlPsbtTaprootVerification(broken), null);
   assert.equal(calls, 2, "the null result is memoized too");
+});
+
+test("(e) the real chain verifies a signed P2TR key-path PSBT end to end", async () => {
+  // No verifier stub and no inspect stub: the real hodlParsePsbt feeds the
+  // real hodlPsbtTaprootVerification, which runs the real verifier.
+  const app = await loadAppFunctions(["hodlParsePsbt", "hodlPsbtTaprootVerification"], {
+    stubs: { hodlNoncePreview: true, document: { getElementById: () => null } },
+  });
+  const psbt = app.hodlParsePsbt(twoInputTaprootPsbt());
+  assert.ok(psbt.raw instanceof Uint8Array, "the parsed PSBT carries its raw bytes");
+  const result = app.hodlPsbtTaprootVerification(psbt);
+  assert.ok(result, "the real verifier ran on the parsed PSBT");
+  assert.equal(result.complete, true);
+  assert.equal(result.entries.find((entry) => entry.index === 0).valid, true);
 });
 
 const derEncode = (compact) => {

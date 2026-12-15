@@ -19117,14 +19117,14 @@ function hodlPsbtAnalysisSummary(checks) {
 // The Taproot nonce-reuse warning: the same key, or different keys (a
 // reused nonce leaks related keys; DeepSeek's red-team of #1051, F1).
 function hodlSchnorrReuseHtml(schnorrReused) {
-  let unknown = schnorrReused.find((pair) => !pair.keysKnown);
-  return schnorrReused.some((pair) => pair.sameKey)
-    ? schnorrReused.some((pair) => pair.sameKey && pair[0].verified === true && pair[1].verified === true)
-      ? "<p class='psbt-bad' data-nonce-finding='taproot-same' data-nonce-verified='both'><strong>" + hodlT("Reused Schnorr nonce detected for the same key.") + "</strong> " + hodlT("The same R value appears on two Taproot signatures that sign different messages, and both signatures verify. The private key can be recovered. Do not broadcast this transaction, and move the funds now to a wallet made from a new seed.") + "</p>"
-      : "<p class='psbt-bad' data-nonce-finding='taproot-same'><strong>" + hodlT("Reused Schnorr nonce detected for the same key.") + "</strong> " + hodlT("The same R value appears on two Taproot signatures that sign different messages. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.") + "</p>"
-    : unknown
-      ? "<p class='psbt-bad' data-nonce-finding='taproot-unknown'><strong>" + hodlT("Reused Schnorr nonce, signer unknown.") + "</strong> " + hodlT("Two Taproot signatures (inputs {a} and {b}) share the same R with different s. If both spent from the same address, anyone can compute that address's private key: stop signing with that device and move the funds now, using a different wallet or fixed firmware, to a wallet made from a new seed.", { a: unknown[0].input, b: unknown[1].input }) + "</p>"
-      : "<p class='psbt-bad' data-nonce-finding='taproot-different'><strong>" + hodlT("Reused Schnorr nonce across different keys.") + "</strong> " + hodlT("The same R value appears on Taproot signatures under different keys, so their nonce was reused. If the keys are related, as a Taproot output key is to its internal key or as keys from one wallet are, the private key can be recovered. Do not broadcast this transaction.") + "</p>";
+  let unknown = schnorrReused.find((pair) => !pair.sameKey && !pair.keysKnown);
+  const parts = [];
+  if (schnorrReused.some((pair) => pair.sameKey)) parts.push(schnorrReused.some((pair) => pair.sameKey && pair[0].verified === true && pair[1].verified === true)
+    ? "<p class='psbt-bad' data-nonce-finding='taproot-same' data-nonce-verified='both'><strong>" + hodlT("Reused Schnorr nonce detected for the same key.") + "</strong> " + hodlT("The same R value appears on two Taproot signatures that sign different messages, and both signatures verify. The private key can be recovered. Do not broadcast this transaction, and move the funds now to a wallet made from a new seed.") + "</p>"
+    : "<p class='psbt-bad' data-nonce-finding='taproot-same'><strong>" + hodlT("Reused Schnorr nonce detected for the same key.") + "</strong> " + hodlT("The same R value appears on two Taproot signatures that sign different messages. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.") + "</p>");
+  if (unknown) parts.push("<p class='psbt-bad' data-nonce-finding='taproot-unknown'><strong>" + hodlT("Reused Schnorr nonce, signer unknown.") + "</strong> " + hodlT("Two Taproot signatures (inputs {a} and {b}) share the same R with different s. If both spent from the same address, anyone can compute that address's private key: stop signing with that device and move the funds now, using a different wallet or fixed firmware, to a wallet made from a new seed.", { a: unknown[0].input, b: unknown[1].input }) + "</p>");
+  if (schnorrReused.some((pair) => !pair.sameKey && pair.keysKnown)) parts.push("<p class='psbt-bad' data-nonce-finding='taproot-different'><strong>" + hodlT("Reused Schnorr nonce across different keys.") + "</strong> " + hodlT("The same R value appears on Taproot signatures under different keys, so their nonce was reused. If the keys are related, as a Taproot output key is to its internal key or as keys from one wallet are, the private key can be recovered. Do not broadcast this transaction.") + "</p>");
+  return parts.join("");
 }
 function hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused = [], ecdsaCompared = 2, schnorrCompared = 0, rfc6979Note = "", incompleteReason = "", crossScheme = [], tapInvalid = 0) {
   let label = hodlTText("Nonce analysis"), row;

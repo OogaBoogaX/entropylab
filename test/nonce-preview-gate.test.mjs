@@ -234,3 +234,84 @@ test("the nonce intro keeps the release text and gates the new note behind previ
   assert.ok(block.includes("Paste up to 20 PSBTs or signed transactions"), "the preview note must carry the new text");
   assert.ok(!block.includes('data-nonce-intro="release"'), "the release note must stay outside the preview block");
 });
+
+test("(e) the release build runs no multi-item paste", async () => {
+  // A two-line paste of two PSBTs is not one PSBT: the release build must
+  // refuse it exactly as the prior release did (no per-item sections, no
+  // across-items comparison, no history record); only a preview build
+  // splits the paste into items.
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const interpolate = (text, vars = {}) => String(text).replace(/\{(\w+)\}/g, (match, key) => (Object.hasOwn(vars, key) ? String(vars[key]) : match));
+  const fields = {
+    "nonce-text": { value: "" },
+    "nonce-key": { value: "" },
+    "nonce-pass": { value: "" },
+    "psbt-ax-transcript": { value: "" },
+    "nonce-out": { innerHTML: "" },
+    "nonce-error": { textContent: "" },
+    "psbt-nonce-history-result": { innerHTML: "" },
+  };
+  const history = [];
+  const itemValues = new Map([["psbt-one", 0x31], ["psbt-two", 0x41]].map(([line, base]) => [line, {
+    rValues: [0, 1].map((input) => ({ input, pubkey, r: fill(base + input), s: fill(base + 0x10 + input), sighash: fill(base + 0x20 + input), valid: true })),
+    schnorrRecords: [],
+    verdict: "clean",
+  }]));
+  const make = (on) => loadAppFunctions(["hodlRunNonce", "hodlPsbtNonceHistory", "hodlPsbtNonceVerdict", "hodlPsbtNonceHistoryVerdict", "hodlNonceLast", "hodlPsbtCurrentNonceRecords"], {
+    stubs: {
+      ...(on ? { hodlNoncePreview: true } : {}),
+      document: { getElementById: (id) => fields[id] ?? null },
+      hodlSetNonceError: (spec) => { fields["nonce-error"].textContent = !spec ? "" : spec.key ? spec.key : spec.raw || ""; },
+      hodlPsbtResetNonceInspection: () => {},
+      hodlPsbtBytes: (raw) => {
+        const text = String(raw).trim();
+        if (/\s/.test(text)) throw new Error("not a single PSBT");
+        return encoder.encode(text);
+      },
+      isPsbtMagic: () => true,
+      hodlParsePsbt: (bytes) => ({ line: decoder.decode(bytes) }),
+      parseRawTx: () => { throw new Error("PSBT-only fixture"); },
+      hodlSha256: (bytes) => new Uint8Array(bytes),
+      hodlInspectorNetwork: () => "mainnet",
+      hodlRenderPsbt: (parsed, sourceTag, checkedAt, view, options) => {
+        if (typeof options?.collect === "function") {
+          const values = itemValues.get(parsed.line);
+          assert.ok(values, "fixture values for " + parsed.line);
+          options.collect({ kind: "psbt", rValues: values.rValues, schnorrRecords: values.schnorrRecords, verdict: values.verdict, sourceTag, incomplete: false });
+        }
+        return "<p data-rendered='psbt'></p>";
+      },
+      hodlRenderRawTx: () => { throw new Error("PSBT-only fixture"); },
+      hodlPaintPsbtSession: () => {},
+      hodlLoadPsbtKey: () => {},
+      hodlStationPassphraseBytes: () => null,
+      hodlClearStationPassphrase: () => {},
+      hodlPsbtSyncNonceHistoryControls: () => {},
+      hodlPsbtRecordNonceInspection: (...args) => history.push(args),
+      hodlScheduleJournalStateRefresh: () => {},
+      hodlJournalLog: () => {},
+      hodlT: interpolate,
+      hodlTText: interpolate,
+      hodlTAttr: (text) => text,
+    },
+    settable: ["hodlPsbtNonceHistory", "hodlPsbtCurrentNonceRecords", "hodlPsbtNonceHistoryVerdict", "hodlPsbtNonceVerdict", "hodlPsbtNonceVerdictKind", "hodlPsbtNonceInspected", "hodlNonceLast"],
+  });
+  const paste = "psbt-one\npsbt-two";
+
+  const off = await make(false);
+  fields["nonce-text"].value = paste;
+  off.hodlRunNonce();
+  assert.doesNotMatch(fields["nonce-out"].innerHTML, /data-nonce-item/, "with the flag off no per-item section is rendered");
+  assert.doesNotMatch(fields["nonce-out"].innerHTML, /Across the pasted items/, "with the flag off no across-items section is rendered");
+  assert.equal(history.length, 0, "with the flag off no history is recorded");
+  assert.equal((off.hodlPsbtCurrentNonceRecords || []).length, 0, "with the flag off the record store stays empty");
+  assert.notEqual(fields["nonce-error"].textContent, "", "the release build refuses the two-line paste outright");
+
+  const on = await make(true);
+  fields["nonce-text"].value = paste;
+  fields["nonce-out"].innerHTML = "";
+  fields["nonce-error"].textContent = "";
+  on.hodlRunNonce();
+  assert.equal((fields["nonce-out"].innerHTML.match(/data-nonce-item(?![\w-])/g) || []).length, 2, "with the flag on both pasted items are rendered");
+});
