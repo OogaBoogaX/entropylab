@@ -282,6 +282,12 @@ following model:
   one wallet can have many child keys. A confirmed alert requires the same
   key/`r` pair with different verified message tags; otherwise the result is
   only a warning. The current implementation covers ECDSA, not Schnorr.
+- The preview address checker accepts public scripts. Complete address
+  templates can have the same length as private material, so the screen
+  cannot identify every secret. A single-character edit to an incomplete
+  template can temporarily leave ambiguous hex in the field without a
+  verdict. Paste, drop and blur run the full screen. Recognized seed text,
+  Standard SeedQR and bare keys are refused. Never enter a secret here.
 - In auto mode the PSBT editor's output-script builder reads a
   whitespace-free token of 25 to 64 characters with at most two symbols, and
   no `/`, `:` or `@`, as an address and refuses it unless it decodes; a
@@ -818,6 +824,18 @@ cannot erase" below). The addresses follow the page's network. Clear, Clear
 Fields, End Session and page exit empty the panel and zero its buffers, best
 effort as above: the digit string handed to the encoder and the DOM's own
 copies cannot be zeroed.
+
+### Preview extended-key scans
+
+The [seed form](src/js/app.js) checks the online lock before opening the
+scanner and before loading the key. The [scan panel](src/js/qr-key-scan.js)
+also checks a decoded key before review and reveal. Reconnecting or
+withdrawing online permission rechecks the pending key even if the seed
+field is empty. A blocked key is removed from review and its scan buffer
+is zeroed. A permitted testnet key stays in review. Continue uses the
+ordinary seed text field. Browser copies of an extended private key in
+that field cannot be reliably erased. See the [lock tests](test/network-check.test.mjs)
+and [scan tests](test/qr-key-scan.test.mjs).
 
 ## What the page can and cannot erase
 
