@@ -15095,14 +15095,14 @@ function hodlRunNonceItems(lines, output, checkedAt) {
     }
     let kind = readable.some((item) => item.kind === "psbt") ? "psbt" : "transaction";
     let taprootUnread = readable.reduce((sum, item) => (item.recordsFailed ? sum : sum + (item.taprootUnread || 0)), 0);
-    hodlPsbtRecordNonceInspection(kind, rValues, readable[0].sourceTag, runVerdict, checkedAt, schnorrValues, taprootUnread, Boolean(unreadable || readable.some((item) => item.recordsFailed)));
+    hodlPsbtRecordNonceInspection(kind, rValues, readable[0].sourceTag, runVerdict, checkedAt, schnorrValues, taprootUnread, Boolean(unreadable || acrossIncomplete));
   } else {
     hodlPsbtNonceInspected = true;
     hodlPsbtNonceVerdictKind = "psbt";
     hodlPsbtNonceVerdict = runVerdict;
     if (unreadable) hodlPsbtNonceHistoryVerdict = "incomplete";
   }
-  if ((unreadable || readable.some((item) => item.recordsFailed)) && hodlPsbtNonceHistoryVerdict === "clean") hodlPsbtNonceHistoryVerdict = "incomplete";
+  if ((unreadable || acrossIncomplete) && hodlPsbtNonceHistoryVerdict === "clean") hodlPsbtNonceHistoryVerdict = "incomplete";
   hodlJournalLog(readable.length ? "inspect-nonces" : "inspect-error", "batch", "psbt");
 }
 // A count in the page language ("2,000", "2.000"), for the Inspector's

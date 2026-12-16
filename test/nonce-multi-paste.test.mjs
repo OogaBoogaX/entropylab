@@ -632,3 +632,39 @@ test("(30) a fully readable batch keeps its history all-clear and clean verdict"
   assert.match(history, /class="psbt-ok"/);
   assert.equal(harness.app.hodlPsbtNonceHistoryVerdict, "clean");
 });
+
+// GLM review of 19ee0519 (round 28): a batch the comparators refuse to
+// compare between items is as incomplete as one with an unreadable line,
+// so the green history all-clear must not survive beside it either.
+// GLM's suggested shape (20 items x 200 shared R values) leaves only 20
+// candidates per value, which the comparators pair off without refusing,
+// so the pile is concentrated instead: two items whose signatures all sit
+// on one R, 9998 records in total. That stays under the 10000-record cap,
+// so the history merge still succeeds and the refusal can only come from
+// the comparators' candidate limit. Each item is itself a reuse finding
+// (one R across thousands of its own signatures) — the realistic way one
+// value gathers that many candidates; the item findings do not suppress
+// the history all-clear, only the batch's incomplete flag does.
+test("(31) a batch over the between-items candidate limit keeps the Taproot history all-clear off screen", async () => {
+  const harness = await makeHarness();
+  // Earlier Taproot history at a different R, seeded through the same
+  // recording path the run under test uses.
+  harness.state.values.set("psbt-a", { rValues: [], schnorrRecords: [taproot(0xe0, 0xdf)], verdict: "clean" });
+  harness.state.values.set("psbt-b", { rValues: [], schnorrRecords: [taproot(0xe1, 0xde)], verdict: "clean" });
+  harness.run("psbt-a\npsbt-b");
+  assert.equal(harness.app.hodlPsbtNonceHistory.length, 2, "fixture: the earlier Taproot history was recorded");
+  // Two items, 4999 records each, every record on the same R with its own
+  // s so dedup keeps them all: 9998 candidates on one value.
+  const pile = (item) => Array.from({ length: 4999 }, (_, i) => ({
+    input: i, pubkey: fill(0x22), r: fill(0x42),
+    s: Uint8Array.from([item + 1, i >> 8, i & 0xff, ...Array(29).fill(0x40)]),
+    valid: false,
+  }));
+  harness.state.values.set("psbt-one", { rValues: [], schnorrRecords: pile(0), verdict: "reuse" });
+  harness.state.values.set("psbt-two", { rValues: [], schnorrRecords: pile(1), verdict: "reuse" });
+  const html = harness.run("psbt-one\npsbt-two");
+  assert.match(html, /data-nonce-across-clean="incomplete"/);
+  const history = harness.fields["psbt-nonce-history-result"].innerHTML;
+  assert.doesNotMatch(history, /data-nonce-history-finding="taproot-clean"/);
+  assert.equal(harness.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+});
