@@ -1710,3 +1710,102 @@ test("u32 maxima and a zero sequence serialize", () => {
   assert.equal(afterDoc.tx.inputs[0].sequence, 0);
   assert.deepEqual(psbtSignerAuditVerification(beforeDoc, afterDoc).signatures.map((entry) => entry.valid), [true]);
 });
+
+test("serializeDocTx refuses a malformed legacy input script without throwing", () => {
+  const { before, after } = legacyFixture();
+  const beforeDoc = psbtInspectDoc(before), afterDoc = psbtInspectDoc(after);
+  afterDoc.tx.inputs[0].scriptSig = "zz";
+  let verification;
+  assert.doesNotThrow(() => { verification = psbtSignerAuditVerification(beforeDoc, afterDoc); });
+  assert.equal(verification.complete, true);
+  assert.deepEqual(verification.signatures.map((entry) => [entry.name, entry.valid]), [["PSBT_IN_PARTIAL_SIG", null]]);
+});
+
+test("serializeDocTx handles null and malformed outputs without throwing", () => {
+  const { before, after } = segwitFixture();
+  for (const [label, output, expected] of [
+    ["null entry", null, null],
+    ["non-hex script", { value: "90000", scriptPubKey: "zz" }, null],
+    // A missing scriptPubKey becomes an empty script. That differs from the
+    // nonempty output script scure signed, so verification runs and fails.
+    ["missing script", { value: "90000" }, false],
+  ]) {
+    const beforeDoc = psbtInspectDoc(before), afterDoc = psbtInspectDoc(after);
+    afterDoc.tx.outputs[0] = output;
+    let verification;
+    assert.doesNotThrow(() => { verification = psbtSignerAuditVerification(beforeDoc, afterDoc); }, label);
+    assert.equal(verification.signatures.length, 1, label);
+    assert.equal(verification.signatures[0].valid, expected, label);
+  }
+});
+
+test("inputClaim ignores null, decode-error and undecoded pairs next to a valid UTXO", () => {
+  const { before, after } = segwitFixture();
+  const cleanBefore = psbtInspectDoc(before), cleanAfter = psbtInspectDoc(after);
+  assert.equal(psbtSignerAuditVerification(cleanBefore, cleanAfter).signatures[0].valid, true, "fixture: the independent signature verifies");
+  const cases = [
+    ["null pair", null],
+    ["decode-error pair", {
+      key: "01",
+      value: "",
+      name: "PSBT_IN_WITNESS_UTXO",
+      decodeError: "invalid",
+      // If the decode-error pair is wrongly used, it replaces the valid claim
+      // and the signature no longer matches its amount or script.
+      decoded: { value: "1", scriptPubKey: "0014" + "22".repeat(20) },
+    }],
+    ["undecoded pair", { key: "01", value: "", name: "PSBT_IN_WITNESS_UTXO" }],
+  ];
+  for (const [label, extra] of cases) {
+    const beforeDoc = structuredClone(cleanBefore), afterDoc = structuredClone(cleanAfter);
+    beforeDoc.inputs[0].push(structuredClone(extra));
+    afterDoc.inputs[0].push(structuredClone(extra));
+    let verification;
+    assert.doesNotThrow(() => { verification = psbtSignerAuditVerification(beforeDoc, afterDoc); }, label);
+    assert.equal(verification.complete, true, label);
+    assert.deepEqual(verification.signatures.map((entry) => entry.valid), [true], label);
+  }
+});
+
+// Remove the Inspector's own cap so these cases reach hasCodeSeparator in the
+// recomputation. Scure's preimage and noble's signature remain the independent
+// oracle; normalizing the declaration also keeps large scripts out of decoder
+// policy decisions that are not under test here.
+const recomputedP2wshVerdict = (script) => {
+  const { before, after } = p2wshSignedSpend(script);
+  const beforeDoc = psbtInspectDoc(before), afterDoc = psbtInspectDoc(after);
+  for (const doc of [beforeDoc, afterDoc]) {
+    const declared = doc.inputs[0].find((pair) => pair.name === "PSBT_IN_WITNESS_SCRIPT");
+    assert.ok(declared, "fixture: the witness script is declared");
+    declared.value = hexOf(script);
+    declared.decoded = { hex: hexOf(script) };
+    declared.decodeError = false;
+  }
+  afterDoc.problems = [];
+  const verification = psbtSignerAuditVerification(beforeDoc, afterDoc);
+  assert.equal(verification.signatures.length, 1);
+  return verification.signatures[0].valid;
+};
+
+test("a bare OP_CODESEPARATOR fails closed while 0xab in push data remains verifiable", () => {
+  const checksig = concat(Uint8Array.of(0x21), PUB, Uint8Array.of(0xac));
+  assert.equal(recomputedP2wshVerdict(concat(Uint8Array.of(0xab), checksig)), null);
+  assert.equal(recomputedP2wshVerdict(concat(Uint8Array.of(0x01, 0xab, 0x75), checksig)), true);
+});
+
+test("a 64 KiB PUSHDATA4 push does not hide the OP_CODESEPARATOR that follows it", () => {
+  const script = concat(
+    Uint8Array.of(0x4e, 0x00, 0x00, 0x01, 0x00),
+    new Uint8Array(64 * 1024),
+    Uint8Array.of(0xab, 0x21),
+    PUB,
+    Uint8Array.of(0xac),
+  );
+  assert.equal(recomputedP2wshVerdict(script), null);
+});
+
+// Equivalent mutants, so no test (gaps1212 kill check, 12-12 triage; GLM review 12-16):
+// 180:16 (else-if -> true): only PSBT_IN_NON_WITNESS_UTXO pairs carry a decoded prevout, so other names still yield no claim.
+// 195:10 (`pc < script.length` -> `<=`): one extra loop turn reads op undefined, matches no branch, and the scan ends false.
+// 196/198-200/202 boundary mutants (left/len arithmetic, `left < n` -> false or `<=`, `data > left - header` -> false or `>=`): each only turns "break" into "skip past the end" on a truncated or exactly-fitting final push; both end the scan false.
+// 200:134 (`* 16777216` -> `/`): differs only for a push of 16 MiB or more, which no PSBT within the load limits carries.

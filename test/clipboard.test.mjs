@@ -1011,3 +1011,115 @@ test("a successful final clear without a newer write drops clipboard ownership",
     assert.deepEqual(written, [PHRASE, ""], "a second End session rewrote the cleared clipboard");
   });
 });
+
+// A failed execCommand copy must not make an unrelated clipboard ours. The
+// successful leg is the control: it proves this fixture observes ownership by
+// requiring exactly one subsequent clear through the same fallback.
+test("a failed fallback copy does not claim the clipboard for End session", async () => {
+  const failedModule = await freshClipboard("failed-fallback-has-no-ownership");
+  const failedPage = fakePage({ execResult: false });
+  let failedCopies = 0;
+  const failedExec = failedPage.document.execCommand;
+  failedPage.document.execCommand = (command) => {
+    failedCopies += 1;
+    return failedExec(command);
+  };
+  await runWith(failedPage, async () => {
+    assert.equal(await failedModule.copyText(PHRASE), false);
+    assert.equal(failedCopies, 1);
+    assert.equal(await failedModule.clearClipboard(), false);
+    assert.equal(failedCopies, 1, "a failed fallback copy made End session overwrite the clipboard");
+  });
+  assert.equal(failedPage.fields.length, 1);
+  assert.equal(failedPage.selected(), PHRASE);
+  assert.equal(failedPage.fields[0].removed, true);
+  assert.equal(failedPage.fields[0].valueAtRemoval, "");
+
+  const copiedModule = await freshClipboard("successful-fallback-has-ownership");
+  const copiedPage = fakePage();
+  let successfulCopies = 0;
+  const successfulExec = copiedPage.document.execCommand;
+  copiedPage.document.execCommand = (command) => {
+    successfulCopies += 1;
+    return successfulExec(command);
+  };
+  await runWith(copiedPage, async () => {
+    assert.equal(await copiedModule.copyText(PHRASE), true);
+    assert.equal(successfulCopies, 1);
+    assert.equal(await copiedModule.clearClipboard(), true);
+    assert.equal(successfulCopies, 2, "an owned fallback clipboard did not get exactly one clear");
+  });
+  assert.equal(copiedPage.fields.length, 2);
+  assert.equal(copiedPage.selected(), " ");
+  for (const field of copiedPage.fields) {
+    assert.equal(field.removed, true);
+    assert.equal(field.valueAtRemoval, "");
+  }
+});
+
+test("image capability requires real objects, a write function, and non-refused PNG support", async () => {
+  const module = await freshClipboard("image-capability-independent-mutant-branches");
+  const write = async () => {};
+  const supported = class {
+    static supports() { return true; }
+  };
+  const cases = [
+    ["ClipboardItem missing", undefined, { write }, false],
+    // A defined non-function keeps the later optional supports call from
+    // throwing, so forcing the first condition true is observably different.
+    ["ClipboardItem is not a function", { supports: () => true }, { write }, false],
+    ["clipboard missing", supported, undefined, false],
+    ["write missing", supported, {}, false],
+    ["PNG support refused", class { static supports() { return false; } }, { write }, false],
+    ["supports missing", class {}, { write }, true],
+    ["all capabilities present", supported, { write }, true],
+    ["capability check throws", class { static supports() { throw new Error("denied"); } }, { write }, false],
+  ];
+  for (const [name, item, clipboard, expected] of cases) {
+    await withClipboardItem(item, async () => {
+      const page = fakePage({ clipboard });
+      assert.equal(await runWith(page, () => module.canCopyImage()), expected, name);
+    });
+  }
+  await withClipboardItem(supported, async () => {
+    const page = fakePage({ clipboard: { write } });
+    page.navigator = undefined;
+    assert.equal(await runWith(page, () => module.canCopyImage()), false, "navigator missing");
+  });
+});
+
+test("an unsupported image capability rejects before any clipboard write", async () => {
+  const module = await freshClipboard("image-unsupported-mutant-error");
+  const writes = [];
+  class UnsupportedItem {
+    static supports() { return false; }
+  }
+  const page = fakePage({ clipboard: { write: (items) => {
+    writes.push(items);
+    return Promise.resolve();
+  } } });
+  await withClipboardItem(UnsupportedItem, () => runWith(page, async () => {
+    assert.equal(module.canCopyImage(), false);
+    await assertClipboardError(module.copyImage({ marker: "PNG bytes" }), "CLIPBOARD_IMAGE_UNSUPPORTED");
+    assert.deepEqual(writes, []);
+  }));
+});
+
+test("image capability probes exactly the PNG MIME type", async () => {
+  const module = await freshClipboard("image-capability-exact-png-mime");
+  const probed = [];
+  class PngOnlyItem {
+    static supports(type) {
+      probed.push(type);
+      return type === "image/png";
+    }
+  }
+  const page = fakePage({ clipboard: { write: async () => {} } });
+  await withClipboardItem(PngOnlyItem, async () => {
+    assert.equal(await runWith(page, () => module.canCopyImage()), true);
+  });
+  assert.deepEqual(probed, ["image/png"]);
+});
+
+// Equivalent mutant 149:14 (`navigator.clipboard?.write` -> `navigator.clipboard.write`): a missing clipboard throws into the same catch and returns false.
+// Equivalent mutant 148:51 (`typeof navigator !== "undefined"` -> true): with navigator undefined, `navigator.clipboard` throws into the same catch and returns false (GLM review).
