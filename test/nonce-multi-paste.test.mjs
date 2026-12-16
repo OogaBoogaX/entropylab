@@ -160,10 +160,33 @@ test("(6) an unreadable middle line keeps its line number and prevents a clean r
   assert.equal(html.includes("do-not-echo-this-line"), false, "the unreadable line is never echoed");
 });
 
-test("(6b) a batch with no readable items journals an inspection error", async () => {
-  const harness = await makeHarness();
+test("(6b) a batch with no readable items shows the single-item error", async () => {
+  const itemCalls = [];
+  const harness = await makeHarness({ itemCalls });
+  harness.run("bad-one");
+  const singleText = harness.fields["nonce-error"].textContent;
+  assert.ok(harness.state.error);
+  assert.notEqual(singleText, "");
+  harness.state.error = null;
+  harness.fields["nonce-error"].textContent = "";
   harness.run("bad-one\nbad-two");
-  assert.deepEqual(harness.state.journal, [["inspect-error", "batch", "psbt"]]);
+  assert.deepEqual(itemCalls, []);
+  assert.ok(harness.state.error);
+  assert.equal(harness.fields["nonce-error"].textContent, singleText);
+  assert.equal(harness.fields["nonce-out"].innerHTML, "");
+  assert.equal(harness.state.renders.length, 0);
+});
+
+test("(6c) a batch with one readable line still takes the multi-item path", async () => {
+  const itemCalls = [];
+  const reached = await makeHarness({ itemCalls });
+  reached.run("psbt-one\nbad-two");
+  assert.deepEqual(itemCalls, [2]);
+  const harness = await makeHarness();
+  const html = harness.run("psbt-one\nbad-two");
+  assert.match(html, /data-nonce-item="1"/);
+  assert.match(html, /data-nonce-item-error="2"/);
+  assert.equal(harness.app.hodlNonceLast, null);
 });
 
 test("(7) a Taproot R shared between items with different s is reuse", async () => {
@@ -513,20 +536,26 @@ test("(25) exactly 50 between-items findings are all shown with no truncation pa
 
 // Kimi K3 (round 23): a failed paste is scanned line by line and the scan
 // stops at 21, so a paste of millions of junk lines never builds a
-// multi-million-entry array before the 20-item cap refuses it.
-test("(26) a huge junk paste is refused by the 20-item cap", async () => {
-  const harness = await makeHarness();
+// multi-million-entry array. Round 25 (Kimi K3): no line of it parses, so
+// the whole-paste error is shown and the item runner is never reached.
+test("(26) a huge junk paste is refused without reaching the item runner", async () => {
+  const itemCalls = [];
+  const harness = await makeHarness({ itemCalls });
   const html = harness.run("!\n".repeat(100000));
   assert.equal(html, "");
-  assert.deepEqual(harness.state.error, { key: "Paste at most 20 items at once." });
+  assert.deepEqual(itemCalls, []);
+  assert.ok(harness.state.error);
+  assert.notEqual(harness.fields["nonce-error"].textContent, "");
+  assert.doesNotMatch(harness.fields["nonce-error"].textContent, /Paste at most 20 items/);
   assert.equal(harness.state.renders.length, 0);
-  assert.deepEqual(harness.state.journal, [["inspect-error", "batch", "psbt"]]);
 });
 
+// Round 25: the fallback reaches the item runner only when some line
+// parses, so the first line here is readable and the rest are junk.
 test("(26b) the fallback hands the item runner at most 21 lines", async () => {
   const itemCalls = [];
   const harness = await makeHarness({ itemCalls });
-  harness.run("!\n".repeat(100000));
+  harness.run("psbt-1\n" + "!\n".repeat(100000));
   assert.deepEqual(itemCalls, [21]);
 });
 

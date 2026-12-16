@@ -14815,10 +14815,24 @@ function hodlRunNonce() {
         if (lines.length === 21) break;
       }
       if (hodlNoncePreview && lines.length >= 2 && !/^(?:ur:|B\$)/i.test(text.trim())) {
-        hodlPsbtErrorSpec = prior;
-        hodlRunNonceItems(lines, output, new Date().toISOString());
-        hodlPsbtErrorSpec = prior;
-        return;
+        // A single payload wrapped over several lines (base64 at 64 or 76
+        // columns, say) parses as none of its lines: keep the whole-paste
+        // error instead of one unreadable-item error per line (Kimi K3).
+        let anyItemParses = false;
+        for (let index = 0; !anyItemParses && index < lines.length; index++) {
+          try {
+            let itemBytes = hodlPsbtBytes(lines[index]);
+            if (isPsbtMagic(itemBytes)) hodlParsePsbt(itemBytes);
+            else parseRawTx(itemBytes);
+            anyItemParses = true;
+          } catch (exception) {}
+        }
+        if (anyItemParses) {
+          hodlPsbtErrorSpec = prior;
+          hodlRunNonceItems(lines, output, new Date().toISOString());
+          hodlPsbtErrorSpec = prior;
+          return;
+        }
       }
       throw singleError;
     }

@@ -211,6 +211,38 @@ test("(m7) a finalized P2TR key-path signature verifies from the final witness",
   assert.equal(failed.entries[0].valid, false);
 });
 
+// Round 24: BIP-341 lets a key-path spend append an annex — a last witness
+// item starting with 0x50 — and the annex changes the signature message,
+// which this module does not rebuild. Such a spend must be unchecked (null),
+// never false: verifyFinalField already returns null for any final witness
+// that is not the one-item key-path shape (its own comment names the annex),
+// and the Nonce Inspector reads null as unchecked (test a2). This pins the
+// real verifier's result — (a16) tests the app's handling of a supplied
+// false, not the verifier itself — so a refactor of that shape check cannot
+// turn a valid annexed spend into a "does not verify" alarm.
+test("(m8) an annexed final key-path witness is unchecked, not invalid", () => {
+  const tx = new btc.Transaction();
+  tx.addInput({ txid: "99".repeat(32), index: 0, witnessUtxo: { script: TAP_SPK, amount: 50_000n }, tapInternalKey: TAP_INTERNAL });
+  tx.addOutput({ script: DEST, amount: 40_000n });
+  tx.sign(TAP_PRIV);
+  tx.finalize();
+  const doc = psbtInspectDoc(tx.toPSBT());
+  const finalWitness = doc.inputs[0].find((pair) => pair.name === "PSBT_IN_FINAL_SCRIPTWITNESS");
+  assert.ok(finalWitness, "fixture: the finalized input carries a final witness");
+  const witness = hex(finalWitness.value);
+  assert.equal(witness[0], 1, "fixture: one witness item before the annex");
+  assert.equal(witness[1], 64, "fixture: a 64-byte Schnorr signature");
+  // Control: the same final witness without the annex verifies, as (m7).
+  assert.equal(taprootVerification(doc).entries[0].valid, true);
+  // BIP-341 annex: a last witness item starting with 0x50.
+  finalWitness.value = hexOf(concat(Uint8Array.of(2, 64), witness.slice(2), Uint8Array.of(2, 0x50, 0x01)));
+  const result = taprootVerification(doc);
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.entries, [
+    { index: 0, kind: "final-key", xonly: hexOf(TAP_SPK.slice(2, 34)), leafHash: null, valid: null },
+  ]);
+});
+
 // --- Application wiring -----------------------------------------------------
 // The app fixtures carry no raw bytes: a fixed verification result is supplied
 // through the memoization seam, isolating rendering and verdict behaviour.
