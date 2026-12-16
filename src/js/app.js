@@ -12978,7 +12978,7 @@ function hodlMsigBip138Reset() {
 // parsed, and the network and transcript it was read with) so a language
 // switch can paint the same analysis again. A session change drops both.
 var hodlPsbtPriv = null, hodlPsbtHd = null, hodlPsbtKeyNetwork = null, hodlPsbtSource = "", hodlPsbtSessionSpec = { key: "No session key. Inspect-only mode." }, hodlPsbtLast = null, hodlNonceLast = null, hodlPsbtErrorSpec = null;
-var hodlPsbtNonceHistory = [], hodlPsbtCurrentNonceRecords = [], hodlPsbtCurrentTaprootSkipped = 0, hodlPsbtNonceVerdict = "", hodlPsbtNonceVerdictKind = "", hodlPsbtNonceHistoryVerdict = "", hodlPsbtNonceInspected = false;
+var hodlPsbtNonceHistory = [], hodlPsbtCurrentNonceRecords = [], hodlPsbtCurrentTaprootSkipped = 0, hodlPsbtCurrentInspectionIncomplete = false, hodlPsbtNonceVerdict = "", hodlPsbtNonceVerdictKind = "", hodlPsbtNonceHistoryVerdict = "", hodlPsbtNonceInspected = false;
 function hodlPsbtSessionText() {
   return hodlTText(hodlPsbtSessionSpec.key, hodlPsbtSessionSpec.vars);
 }
@@ -14236,6 +14236,7 @@ function hodlCompareNonces(rValues) {
 function hodlPsbtResetNonceInspection() {
   hodlPsbtCurrentNonceRecords = [];
   hodlPsbtCurrentTaprootSkipped = 0;
+  hodlPsbtCurrentInspectionIncomplete = false;
   hodlPsbtNonceVerdict = "";
   hodlPsbtNonceVerdictKind = "";
   hodlPsbtNonceHistoryVerdict = "";
@@ -14379,6 +14380,12 @@ function hodlPsbtRenderNonceHistoryComparison() {
       html.push(`<p class="psbt-ok">${hodlT("No matching ECDSA key and r pair was found in {count} earlier nonce history record(s).", { count: prior.length })}</p>`);
       hodlPsbtNonceHistoryVerdict = "clean";
     }
+    // An incomplete comparison is no all-clear: no green ECDSA line beside an
+    // "incomplete" verdict (DeepSeek, round 27). The muted ecdsa-none note is
+    // not an all-clear and stays.
+    else if (ecdsaPrior && (hodlPsbtCurrentTaprootSkipped || hodlPsbtCurrentInspectionIncomplete)) {
+      // Push nothing.
+    }
     else html.push(ecdsaPrior
       ? `<p class="psbt-ok">${hodlT("No matching ECDSA key and r pair was found in {count} earlier nonce history record(s).", { count: ecdsaPrior })}</p>`
       : `<p class="muted" data-nonce-history-finding="ecdsa-none">${hodlT("Nonce history has no earlier ECDSA signatures to compare against.")}</p>`);
@@ -14418,14 +14425,14 @@ function hodlPsbtRenderNonceHistoryComparison() {
   if (!schnorrComparison.matches.length && !crossSchemeComparison.matches.length && currentTaproot) {
     // No green Taproot all-clear beside an ECDSA finding (GLM, confirmed by
     // Kimi K3): only the muted no-earlier-records note may stay.
-    if (taprootPrior && !ecdsaFinding && !hodlPsbtCurrentTaprootSkipped) {
+    if (taprootPrior && !ecdsaFinding && !hodlPsbtCurrentTaprootSkipped && !hodlPsbtCurrentInspectionIncomplete) {
       html.push(`<p class="psbt-ok" data-nonce-history-finding="taproot-clean">${hodlT("No Taproot nonce (R) in this inspection matches any of the {count} Taproot signature(s) in earlier nonce history.", { count: taprootPrior })}</p>`);
     } else if (!taprootPrior) {
       html.push(`<p class="muted" data-nonce-history-finding="taproot-none">${hodlT("Nonce history has no earlier Taproot signatures to compare against.")}</p>`);
     }
   }
   // Nothing compared for the Taproot signatures is not a clean result.
-  if (hodlNoncePreview && !ecdsaFinding && !schnorrComparison.matches.length && !crossSchemeComparison.matches.length) hodlPsbtNonceHistoryVerdict = (currentTaproot && !taprootPrior) || (currentEcdsa && !ecdsaPrior) || hodlPsbtCurrentTaprootSkipped ? "incomplete" : "clean";
+  if (hodlNoncePreview && !ecdsaFinding && !schnorrComparison.matches.length && !crossSchemeComparison.matches.length) hodlPsbtNonceHistoryVerdict = (currentTaproot && !taprootPrior) || (currentEcdsa && !ecdsaPrior) || hodlPsbtCurrentTaprootSkipped || hodlPsbtCurrentInspectionIncomplete ? "incomplete" : "clean";
   result.innerHTML = html.join("");
 }
 function hodlPsbtNonceRecordsFor(rValues, schnorrValues, sourceTag, checkedAt) {
@@ -14443,10 +14450,10 @@ function hodlPsbtNonceRecordsFor(rValues, schnorrValues, sourceTag, checkedAt) {
     valid: value.verified === true,
   })));
 }
-function hodlPsbtRecordNonceInspection(kind, rValues, sourceTag, verdict, checkedAt, schnorrValues = [], taprootUnread = 0) {
+function hodlPsbtRecordNonceInspection(kind, rValues, sourceTag, verdict, checkedAt, schnorrValues = [], taprootUnread = 0, inspectionIncomplete = false) {
   // Release builds record no Taproot nonce history of their own; a history
   // file loaded from a preview build keeps its bip340 records untouched.
-  if (!hodlNoncePreview) { schnorrValues = []; taprootUnread = 0; }
+  if (!hodlNoncePreview) { schnorrValues = []; taprootUnread = 0; inspectionIncomplete = false; }
   hodlPsbtNonceInspected = true;
   hodlPsbtNonceVerdictKind = kind;
   hodlPsbtNonceVerdict = verdict;
@@ -14457,6 +14464,7 @@ function hodlPsbtRecordNonceInspection(kind, rValues, sourceTag, verdict, checke
   // unread too (taprootUnread), or the cross-session verdict can read clean
   // (GLM).
   hodlPsbtCurrentTaprootSkipped = schnorrValues.length - schnorrReadable.length + taprootUnread;
+  hodlPsbtCurrentInspectionIncomplete = inspectionIncomplete;
   try {
     hodlPsbtCurrentNonceRecords = hodlPsbtNonceRecordsFor(rValues, schnorrValues, sourceTag, checkedAt);
     hodlPsbtNonceHistory = mergeNonceHistory(hodlPsbtNonceHistory, hodlPsbtCurrentNonceRecords);
@@ -15087,7 +15095,7 @@ function hodlRunNonceItems(lines, output, checkedAt) {
     }
     let kind = readable.some((item) => item.kind === "psbt") ? "psbt" : "transaction";
     let taprootUnread = readable.reduce((sum, item) => (item.recordsFailed ? sum : sum + (item.taprootUnread || 0)), 0);
-    hodlPsbtRecordNonceInspection(kind, rValues, readable[0].sourceTag, runVerdict, checkedAt, schnorrValues, taprootUnread);
+    hodlPsbtRecordNonceInspection(kind, rValues, readable[0].sourceTag, runVerdict, checkedAt, schnorrValues, taprootUnread, Boolean(unreadable || readable.some((item) => item.recordsFailed)));
   } else {
     hodlPsbtNonceInspected = true;
     hodlPsbtNonceVerdictKind = "psbt";

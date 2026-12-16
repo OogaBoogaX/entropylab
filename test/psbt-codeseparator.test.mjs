@@ -68,7 +68,7 @@ const DECLARED = new Set([
 // turns one of them into a function the slice should have taken.
 const DECLARED_VARS = [
   "hodlPsbtSource", "hodlPsbtSessionSpec",
-  "hodlPsbtCurrentNonceRecords", "hodlPsbtCurrentTaprootSkipped", "hodlPsbtNonceVerdict", "hodlPsbtNonceVerdictKind",
+  "hodlPsbtCurrentNonceRecords", "hodlPsbtCurrentTaprootSkipped", "hodlPsbtCurrentInspectionIncomplete", "hodlPsbtNonceVerdict", "hodlPsbtNonceVerdictKind",
   "hodlPsbtNonceHistoryVerdict", "hodlPsbtNonceInspected",
   "hodlJournalStateRefreshQueued", "hodlJournalKeys", "hodlJournalDoc", "hodlKeys",
   "hodlRecoverySheetText", "hodlMsigs", "hodlBip85Children", "hodlSpKeys",

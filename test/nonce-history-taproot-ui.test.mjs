@@ -234,6 +234,46 @@ test("Taproot signatures are recorded and compared in nonce history", async (t) 
       assert.equal(finding(result.innerHTML).includes("taproot-clean"), false);
       assert.equal(app.hodlPsbtNonceHistoryVerdict, "reuse");
     });
+
+    await t.test("a complete inspection keeps both all-clear lines and a clean verdict", () => {
+      reset();
+      inspectEcdsa(earlier);
+      inspect(earlier, [schnorr({ r: bytes(0x66), s: bytes(0x67) })]);
+      const pubkey = new Uint8Array(33).fill(0x11);
+      pubkey[0] = 0x02;
+      app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x70), sighash: bytes(0x88), valid: true }], sourceTag, "clean", later, [schnorr({ r: bytes(0x71), s: bytes(0x72) })]);
+      assert.deepEqual(finding(result.innerHTML), ["taproot-clean"]);
+      assert.equal((result.innerHTML.match(/class="psbt-ok"/g) || []).length, 2, "the ECDSA and Taproot all-clear lines both stay");
+      assert.equal(app.hodlPsbtNonceHistoryVerdict, "clean");
+    });
+  } finally {
+    globalThis.document = previousDocument;
+  }
+});
+
+test("Release builds ignore the inspectionIncomplete parameter", async () => {
+  const result = { innerHTML: "" };
+  const previousDocument = globalThis.document;
+  globalThis.document = { getElementById: () => result };
+  try {
+    const app = await loadAppFunctions(["hodlPsbtRecordNonceInspection", "hodlPsbtNonceHistoryVerdict"], {
+      stubs: {
+        hodlNoncePreview: false,
+        hodlPsbtSyncNonceHistoryControls: () => {},
+      },
+      settable: ["hodlPsbtNonceHistory", "hodlPsbtCurrentNonceRecords", "hodlPsbtNonceHistoryVerdict"],
+    });
+    app.__set.hodlPsbtNonceHistory([]);
+    app.__set.hodlPsbtCurrentNonceRecords([]);
+    app.__set.hodlPsbtNonceHistoryVerdict("unset");
+    result.innerHTML = "";
+    const pubkey = new Uint8Array(33).fill(0x11);
+    pubkey[0] = 0x02;
+    const record = (r) => [{ input: 0, pubkey, r: bytes(r), sighash: bytes(0x88), valid: true }];
+    app.hodlPsbtRecordNonceInspection("transaction", record(0x33), sourceTag, "clean", earlier);
+    app.hodlPsbtRecordNonceInspection("transaction", record(0x70), sourceTag, "clean", later, [{ input: 0, pubkey: bytes(0x11), r: bytes(0x71), s: bytes(0x72) }], 1, true);
+    assert.match(result.innerHTML, /class="psbt-ok"/);
+    assert.equal(app.hodlPsbtNonceHistoryVerdict, "clean");
   } finally {
     globalThis.document = previousDocument;
   }

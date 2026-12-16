@@ -587,3 +587,48 @@ test("(27) a healthy item's copy is kept over a records-failed item's copy", asy
   assert.match(html, /data-nonce-across-finding="ecdsa"/);
   assert.equal(harness.app.hodlPsbtNonceVerdict, "reuse");
 });
+
+// Kimi K3 (round 27): a batch with unreadable lines or failed records must
+// not leave a green history all-clear on screen beside the downgraded
+// "incomplete" verdict.
+test("(28) an unreadable line keeps the Taproot history all-clear off screen", async () => {
+  const harness = await makeHarness();
+  // Earlier Taproot history at a different R, seeded through the same
+  // recording path the run under test uses.
+  harness.state.values.set("psbt-a", { rValues: [], schnorrRecords: [taproot(0x99, 0x98)], verdict: "clean" });
+  harness.state.values.set("psbt-b", { rValues: [], schnorrRecords: [taproot(0x98, 0x97)], verdict: "clean" });
+  harness.run("psbt-a\npsbt-b");
+  assert.equal(harness.app.hodlPsbtNonceHistory.length, 2, "fixture: the earlier Taproot history was recorded");
+  harness.state.values.set("psbt-one", { rValues: [], schnorrRecords: [taproot(0x33, 0x44)], verdict: "clean" });
+  harness.run("psbt-one\nbad-two");
+  const history = harness.fields["psbt-nonce-history-result"].innerHTML;
+  assert.doesNotMatch(history, /data-nonce-history-finding="taproot-clean"/);
+  assert.equal(harness.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+});
+
+test("(29) an unreadable line keeps the ECDSA history all-clear off screen", async () => {
+  const harness = await makeHarness();
+  const earlier = "2026-09-10T20:15:30.000Z";
+  harness.app.__set.hodlPsbtNonceHistory([nonceHistoryRecord({
+    checkedAt: earlier, pubkey, r: fill(0x33), sighash: fill(0x88), valid: true,
+  })]);
+  harness.state.values.set("psbt-one", { rValues: [ecdsa(0x70, 0x71)], schnorrRecords: [], verdict: "clean" });
+  harness.run("psbt-one\nbad-two");
+  const history = harness.fields["psbt-nonce-history-result"].innerHTML;
+  assert.doesNotMatch(history, /class="psbt-ok"/);
+  assert.equal(harness.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+});
+
+test("(30) a fully readable batch keeps its history all-clear and clean verdict", async () => {
+  const harness = await makeHarness();
+  const earlier = "2026-09-10T20:15:30.000Z";
+  harness.app.__set.hodlPsbtNonceHistory([nonceHistoryRecord({
+    checkedAt: earlier, pubkey, r: fill(0x33), sighash: fill(0x88), valid: true,
+  })]);
+  harness.state.values.set("psbt-one", { rValues: [ecdsa(0x70, 0x71)], schnorrRecords: [], verdict: "clean" });
+  harness.state.values.set("psbt-two", { rValues: [ecdsa(0x72, 0x73)], schnorrRecords: [], verdict: "clean" });
+  harness.run("psbt-one\npsbt-two");
+  const history = harness.fields["psbt-nonce-history-result"].innerHTML;
+  assert.match(history, /class="psbt-ok"/);
+  assert.equal(harness.app.hodlPsbtNonceHistoryVerdict, "clean");
+});
