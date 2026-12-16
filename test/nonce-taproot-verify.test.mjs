@@ -586,9 +586,16 @@ test("(a9) a multi-item run records an invalid-only finding and still lets reuse
 });
 
 test("(a8) the journal records an invalid nonce verdict", () => {
-  const text = snapshotSession({ psbt: { loaded: true, nonce: "invalid", nonceKind: "psbt" } });
-  assert.match(text, /nonce verdict:/);
-  assert.match(text, /failed verification/);
+  // The "invalid" verdict is #1721's preview-gated behaviour in journal.js;
+  // the flag is read at call time, so it is set only around the call.
+  globalThis.__ENTROPYLAB_PREVIEW__ = true;
+  try {
+    const text = snapshotSession({ psbt: { loaded: true, nonce: "invalid", nonceKind: "psbt" } });
+    assert.match(text, /nonce verdict:/);
+    assert.match(text, /failed verification/);
+  } finally {
+    delete globalThis.__ENTROPYLAB_PREVIEW__;
+  }
 });
 
 // Round 19b, item 1: a final-witness signature that shares r and s with a

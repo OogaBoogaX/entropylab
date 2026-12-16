@@ -90,7 +90,7 @@ function hodlSchnorrRHex(bytes) {
 // without a parsed R cannot be compared and one without a 32-byte x-only key
 // cannot be attributed: both count in `incomplete`, never silently skipped,
 // and a keyless record with an R still joins the comparison.
-export function hodlCompareSchnorrNonces(records, hodlEq) {
+export function hodlCompareSchnorrNonces(records, hodlEq, options = {}) {
   const reused = [];
   let incomplete = 0, unreadable = 0;
   const comparable = [];
@@ -125,7 +125,11 @@ export function hodlCompareSchnorrNonces(records, hodlEq) {
         // duplicate: with tweak-related keys it still exposes the key (Kimi K3
         // red team of the Taproot branch).
         const bothKeys = a.pubkey?.length === 32 && b.pubkey?.length === 32;
-        if (a.s && b.s && hodlEq(a.s, b.s) && (!bothKeys || hodlEq(a.pubkey, b.pubkey))) continue;
+        // The cross-key equal-s rule is preview-only: it runs when the caller
+        // passes { crossKeySameS: true } (every app.js caller passes
+        // { crossKeySameS: hodlNoncePreview }). Without the option rock's
+        // skip stands: any pair with equal s is the same signature twice.
+        if (a.s && b.s && hodlEq(a.s, b.s) && (!options.crossKeySameS || !bothKeys || hodlEq(a.pubkey, b.pubkey))) continue;
         const pair = [a, b];
         pair.sameKey = Boolean(a.pubkey?.length === 32 && b.pubkey?.length === 32 && hodlEq(a.pubkey, b.pubkey));
         pair.keysKnown = Boolean(a.pubkey?.length === 32 && b.pubkey?.length === 32);

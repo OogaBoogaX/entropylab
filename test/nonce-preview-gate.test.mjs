@@ -13,6 +13,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
+import { hodlCompareSchnorrNonces } from "../src/js/psbt-schnorr.js";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
 
 const shellSource = readFileSync(new URL("../src/shell.html", import.meta.url), "utf8");
@@ -314,4 +315,157 @@ test("(e) the release build runs no multi-item paste", async () => {
   fields["nonce-error"].textContent = "";
   on.hodlRunNonce();
   assert.equal((fields["nonce-out"].innerHTML.match(/data-nonce-item(?![\w-])/g) || []).length, 2, "with the flag on both pasted items are rendered");
+});
+
+test("(f) equal R and s under two different known keys is reuse only with the preview option", () => {
+  const eq = (a, b) => a.length === b.length && a.every((byte, at) => byte === b[at]);
+  const crossKey = [
+    { pubkey: fill(0x71), r: fill(0x33), s: fill(0x44) },
+    { pubkey: fill(0x72), r: fill(0x33), s: fill(0x44) },
+  ];
+  assert.equal(hodlCompareSchnorrNonces(crossKey, eq).reused.length, 0, "without the option rock's rule skips the pair as the same signature twice");
+  assert.equal(hodlCompareSchnorrNonces(crossKey, eq, {}).reused.length, 0, "an empty options object keeps rock's rule");
+  const reused = hodlCompareSchnorrNonces(crossKey, eq, { crossKeySameS: true }).reused;
+  assert.equal(reused.length, 1, "with crossKeySameS the pair is reported");
+  assert.equal(reused[0].sameKey, false, "the reported pair names different keys");
+  const sameKey = [
+    { pubkey: fill(0x71), r: fill(0x33), s: fill(0x44) },
+    { pubkey: fill(0x71), r: fill(0x33), s: fill(0x44) },
+  ];
+  assert.equal(hodlCompareSchnorrNonces(sameKey, eq, { crossKeySameS: true }).reused.length, 0, "the same signature twice is never reuse");
+});
+
+test("(g) hodlSchnorrReuseHtml with the flag off returns rock's output exactly", async () => {
+  const identity = (text) => text;
+  const load = (on) => loadAppFunctions(["hodlSchnorrReuseHtml"], {
+    stubs: { ...(on ? { hodlNoncePreview: true } : {}), hodlT: identity },
+  });
+  const pair = (sameKey, keysKnown) => Object.assign([{ input: 0 }, { input: 3 }], { sameKey, keysKnown });
+  // Rock's function, built the way rock builds it: this is a
+  // release-identity check, so exact output is the point.
+  const rockHtml = (pairs) => pairs.some((p) => p.sameKey)
+    ? "<p class='psbt-bad'><strong>Reused Schnorr nonce detected for the same key.</strong> The same R value appears on two Taproot signatures that sign different messages. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.</p>"
+    : "<p class='psbt-bad'><strong>Reused Schnorr nonce across different keys.</strong> The same R value appears on Taproot signatures under different keys, so their nonce was reused. If the keys are related, as a Taproot output key is to its internal key or as keys from one wallet are, the private key can be recovered. Do not broadcast this transaction.</p>";
+  const off = await load(false);
+  assert.equal(off.hodlSchnorrReuseHtml([pair(true, true)]), rockHtml([pair(true, true)]), "a same-key pair gets rock's paragraph, byte for byte");
+  assert.equal(off.hodlSchnorrReuseHtml([pair(false, false)]), rockHtml([pair(false, false)]), "a keyless pair gets rock's different-keys paragraph, byte for byte");
+  const on = await load(true);
+  assert.match(on.hodlSchnorrReuseHtml([pair(false, false)]), /data-nonce-finding=["']taproot-unknown["']/, "with the flag on the keyless pair gets the signer-unknown paragraph");
+});
+
+test("(h) the release build keeps rock's green ECDSA line beside a Taproot reuse finding in a PSBT", async () => {
+  // Two clean ECDSA partial signatures (same key, different r) beside two
+  // Taproot key-path signatures that share R under one key: rock showed the
+  // green ECDSA all-clear beside the Taproot warning, and the release build
+  // must too. Only a preview build suppresses the green line.
+  const ecdsaSig = (r, s) => ({ type: 2, keydata: pubkey, val: Uint8Array.of(...derEncode(rawSig(r, s)), 0x01) });
+  const fixture = () => appTapPsbt([
+    [ecdsaSig(0x51, 0x12)],
+    [ecdsaSig(0x52, 0x13)],
+    [tapUtxoEntry(appTapKey), tapKeySigEntry(rawSig(0xa1, 0x01))],
+    [tapUtxoEntry(appTapKey), tapKeySigEntry(rawSig(0xa1, 0x02))],
+  ]);
+  const make = (on) => loadAppFunctions(["hodlRenderPsbt"], {
+    stubs: {
+      ...(on ? { hodlNoncePreview: true } : {}),
+      document: { getElementById: () => null },
+      hodlSessionOwnership: () => new Map(),
+      hodlRenderOutputHtml: () => "",
+      hodlOwnershipWarning: () => "",
+      hodlPublicInlineHtml: (text) => text,
+      hodlPsbtReferenceVerdict: () => ({ state: "incomplete" }),
+      hodlPrivForPub: () => null,
+      hodlPrivFromPath: () => null,
+      hodlPsbtMasterFingerprint: () => null,
+      hodlPsbtRecordNonceInspection: () => {},
+      psbtInspectDoc: (raw) => ({ raw }),
+      hodlPsbtTaprootVerify: () => ({ complete: true, entries: [] }),
+    },
+  });
+  const GREEN = "No repeated ECDSA nonce r values were found for the same public key in this PSBT.";
+  const off = await make(false);
+  const offHtml = off.hodlRenderPsbt(fixture(), undefined, undefined, "nonce");
+  assert.ok(offHtml.includes(GREEN), "with the flag off rock's green ECDSA line stays beside the Taproot finding");
+  assert.ok(offHtml.includes("Reused Schnorr nonce detected for the same key."), "with the flag off rock's Taproot reuse warning is shown");
+  const on = await make(true);
+  const onHtml = on.hodlRenderPsbt(fixture(), undefined, undefined, "nonce");
+  assert.ok(!onHtml.includes(GREEN), "with the flag on the green line stays suppressed beside the Taproot finding");
+  assert.match(onHtml, /data-nonce-finding=["']taproot-same["']/, "with the flag on the preview Taproot finding is shown");
+});
+
+test("(i) the release build keeps rock's green ECDSA line beside a Taproot reuse finding in a raw transaction", async () => {
+  const ecdsaScriptSig = (r, s) => {
+    const der = Uint8Array.of(...derEncode(rawSig(r, s)), 0x01);
+    return Uint8Array.of(der.length, ...der, 33, ...pubkey);
+  };
+  const tx = {
+    version: 2, locktime: 0, segwit: true,
+    inputs: [
+      { txid: fill(0x11), vout: 0, sequence: 0xffffffff, scriptSig: ecdsaScriptSig(0x51, 0x12), witness: [] },
+      { txid: fill(0x12), vout: 1, sequence: 0xffffffff, scriptSig: ecdsaScriptSig(0x52, 0x13), witness: [] },
+      { txid: fill(0x22), vout: 2, sequence: 0xffffffff, scriptSig: new Uint8Array(), witness: [rawSig(0xa1, 0x01), pkLeaf, controlBlock] },
+      { txid: fill(0x23), vout: 3, sequence: 0xffffffff, scriptSig: new Uint8Array(), witness: [rawSig(0xa1, 0x02), pkLeaf, controlBlock] },
+    ],
+    outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
+  };
+  const GREEN = "No repeated ECDSA nonce r values were found for the same public key in this transaction.";
+  const off = await loadRenderers(false);
+  const offHtml = off.hodlRenderRawTx(tx, undefined, undefined, "nonce");
+  assert.ok(offHtml.includes(GREEN), "with the flag off rock's green ECDSA line stays beside the Taproot finding");
+  assert.ok(offHtml.includes("Reused Schnorr nonce detected for the same key."), "with the flag off rock's Taproot reuse warning is shown");
+  const on = await loadRenderers(true);
+  const onHtml = on.hodlRenderRawTx(tx, undefined, undefined, "nonce");
+  assert.ok(!onHtml.includes(GREEN), "with the flag on the green line stays suppressed beside the Taproot finding");
+  assert.match(onHtml, /data-nonce-finding=["']taproot-same["']/, "with the flag on the preview Taproot finding is shown");
+});
+
+test("(j) the release build still policy-checks a final witness whose sighash byte differs from the field's", async () => {
+  // #1479 (Gemini): a PSBT field can carry the same r and s as the final
+  // witness behind a harmless sighash byte while the broadcast witness
+  // hides a SIGHASH_NONE suffix. BIP341 commits to the sighash type, so
+  // equal r and s with a different byte is a different signature, and rock
+  // compares the bytes in every build: the witness keeps its own policy
+  // check. Round 20 gated the comparison, so the release build folded the
+  // witness into the field and the SIGHASH_NONE byte escaped the policy
+  // check entirely.
+  const ALL = 0x01;
+  const NONE = 0x02;
+  const shared = rawSig(0xa1, 0x71);
+  // BIP-174 PSBT_IN_FINAL_SCRIPTWITNESS: varint item count, then per item
+  // a varint length and the bytes. One 65-byte key-path signature whose
+  // suffix byte may differ from the matching field's.
+  const finalWitness = (suffix) => ({
+    type: 8,
+    keydata: new Uint8Array(),
+    val: Uint8Array.of(0x01, shared.length + 1, ...shared, suffix),
+  });
+  const fixture = (fieldSuffix, witnessSuffix) => appTapPsbt([[
+    tapUtxoEntry(appTapKey),
+    tapKeySigEntry(Uint8Array.of(...shared, fieldSuffix)),
+    finalWitness(witnessSuffix),
+  ]]);
+  const make = (on) => loadAppFunctions(["hodlRenderPsbt"], {
+    stubs: {
+      ...(on ? { hodlNoncePreview: true } : {}),
+      document: { getElementById: () => null },
+      hodlSessionOwnership: () => new Map(),
+      hodlRenderOutputHtml: () => "",
+      hodlOwnershipWarning: () => "",
+      hodlPublicInlineHtml: (text) => text,
+      hodlPsbtReferenceVerdict: () => ({ state: "incomplete" }),
+      hodlPrivForPub: () => null,
+      hodlPrivFromPath: () => null,
+      hodlPsbtMasterFingerprint: () => null,
+      hodlPsbtRecordNonceInspection: () => {},
+      psbtInspectDoc: (raw) => ({ raw }),
+      hodlPsbtTaprootVerify: () => ({ complete: true, entries: [] }),
+    },
+  });
+  const render = async (on, fieldSuffix, witnessSuffix) => {
+    const app = await make(on);
+    return ["nonce", "all"].map((view) => app.hodlRenderPsbt(fixture(fieldSuffix, witnessSuffix), undefined, undefined, view)).join("");
+  };
+  assert.doesNotMatch(await render(false, ALL, ALL), /SIGHASH_NONE/, "a witness whose sighash byte matches the field's stays a duplicate of it: the restored check must not over-fire");
+  assert.match(await render(true, ALL, NONE), /SIGHASH_NONE/, "with the flag on the witness's own sighash byte is policy-checked (keeps the fixture honest)");
+  assert.match(await render(false, ALL, NONE), /SIGHASH_NONE/, "with the flag off the final witness's SIGHASH_NONE byte must still be policy-checked, not folded into the field's harmless byte");
 });

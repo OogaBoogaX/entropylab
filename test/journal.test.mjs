@@ -271,34 +271,71 @@ test("a public snapshot names fingerprints and omits secrets unless asked", () =
   assert.match(reuseText, /payload present in the inspector/);
   assert.match(reuseText, /nonce verdict: .*reused nonce/);
   assert.match(reuseText, /nonce history: 2 records/);
-  assert.match(reuseText, /cross-session comparison: reused nonce detected/);
-  assert.doesNotMatch(reuseText, /ECDSA/);
+  assert.match(reuseText, /cross-session comparison: reused ECDSA nonce detected/);
   assert.doesNotMatch(reuseText, /\br=/);
-  let crossKeyText = snapshotSession({
-    capturedAt: "2026-09-02 10:00:00",
-    includePrivate: false,
-    keys: [],
-    msigs: [],
-    bip85: [],
-    sp: { derived: false },
-    psbt: { loaded: true, nonce: "cross-key", nonceKind: "psbt", historyCount: 1, historyVerdict: "cross-key" },
-  });
-  assert.match(crossKeyText, /cross-session comparison: same nonce appears under different keys/);
-  assert.doesNotMatch(crossKeyText, /\br=/);
+  // #1721's family-neutral cross-session wording and its cross-key line are
+  // preview-gated in journal.js; the same cases run with the flag on.
+  globalThis.__ENTROPYLAB_PREVIEW__ = true;
+  try {
+    const previewReuseText = snapshotSession({
+      capturedAt: "2026-09-02 10:00:00",
+      includePrivate: false,
+      keys: [],
+      msigs: [],
+      bip85: [],
+      sp: { derived: false },
+      psbt: { loaded: true, nonce: "reuse", nonceKind: "psbt", historyCount: 2, historyVerdict: "reuse" },
+    });
+    assert.match(previewReuseText, /cross-session comparison: reused nonce detected/);
+    assert.doesNotMatch(previewReuseText, /ECDSA/);
+    assert.doesNotMatch(previewReuseText, /\br=/);
+    let crossKeyText = snapshotSession({
+      capturedAt: "2026-09-02 10:00:00",
+      includePrivate: false,
+      keys: [],
+      msigs: [],
+      bip85: [],
+      sp: { derived: false },
+      psbt: { loaded: true, nonce: "cross-key", nonceKind: "psbt", historyCount: 1, historyVerdict: "cross-key" },
+    });
+    assert.match(crossKeyText, /cross-session comparison: same nonce appears under different keys/);
+    assert.doesNotMatch(crossKeyText, /\br=/);
+  } finally {
+    delete globalThis.__ENTROPYLAB_PREVIEW__;
+  }
 });
 
 test("snapshot nonce summaries follow the loaded verdict without assuming a signature family", () => {
   for (const nonceKind of ["psbt", "transaction"]) {
     const report = (loaded, nonce) => snapshotSession({ psbt: { loaded, nonceKind, nonce } });
     const empty = report(false, ""), unknown = report(true, ""), results = [];
-    for (const nonce of ["reuse", "possible", "cross-key", "invalid", "incomplete", "clean"]) {
+    for (const nonce of ["reuse", "possible", "cross-key", "incomplete", "clean"]) {
       const text = report(true, nonce);
       assert.notEqual(text, unknown, "a recognized verdict must be recorded");
       assert.equal(report(false, nonce), empty, "a closed inspector must not report a stale verdict");
-      assert.doesNotMatch(text, /ECDSA|Schnorr|Taproot|same key, different digest/, "the combined verdict does not identify a signature family or key relationship");
+      assert.doesNotMatch(text, /ECDSA|Schnorr|same key, different digest/, "the combined verdict does not identify a signature family or key relationship");
       results.push(text);
     }
     assert.equal(new Set(results).size, results.length, "distinct verdicts must not collapse into one result");
+  }
+  // #1721's "invalid" verdict and its wording are preview-gated in journal.js;
+  // the same sweep runs with the flag on.
+  globalThis.__ENTROPYLAB_PREVIEW__ = true;
+  try {
+    for (const nonceKind of ["psbt", "transaction"]) {
+      const report = (loaded, nonce) => snapshotSession({ psbt: { loaded, nonceKind, nonce } });
+      const empty = report(false, ""), unknown = report(true, ""), results = [];
+      for (const nonce of ["reuse", "possible", "cross-key", "invalid", "incomplete", "clean"]) {
+        const text = report(true, nonce);
+        assert.notEqual(text, unknown, "a recognized verdict must be recorded");
+        assert.equal(report(false, nonce), empty, "a closed inspector must not report a stale verdict");
+        assert.doesNotMatch(text, /ECDSA|Schnorr|Taproot|same key, different digest/, "the combined verdict does not identify a signature family or key relationship");
+        results.push(text);
+      }
+      assert.equal(new Set(results).size, results.length, "distinct verdicts must not collapse into one result");
+    }
+  } finally {
+    delete globalThis.__ENTROPYLAB_PREVIEW__;
   }
 });
 

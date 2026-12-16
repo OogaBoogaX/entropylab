@@ -286,6 +286,7 @@ test("the Across section shows every finding without a hidden-matches note", asy
   const html = harness.run(lines.join("\n"));
   assert.equal((html.match(/data-nonce-across-finding="taproot"/g) || []).length, 21);
   assert.doesNotMatch(html, /more matches between items are not shown\./);
+  assert.doesNotMatch(html, /data-nonce-across-truncated/);
 });
 
 // GLM review of part 3: a PSBT and its finalized transaction carry the same
@@ -454,5 +455,57 @@ test("(23) a later verified copy is compared, not dropped for an earlier unverif
   const html = harness.run("psbt-one\npsbt-two\npsbt-three");
   assert.match(html, /class="psbt-bad" data-nonce-across-finding="ecdsa"/);
   assert.doesNotMatch(html, /data-nonce-across-clean="clean"/);
+  assert.equal(harness.app.hodlPsbtNonceVerdict, "reuse");
+});
+
+// GLM review of 519bb796: a paste with many shared nonces between items
+// must not render one paragraph per finding. Items 1-11 share one Taproot
+// R (55 findings, all problems); item 11 also carries a verified ECDSA
+// record whose r is shared with item 12 only. That pair's finding is a
+// warning, so it sits after the 50 shown problems and item 12 appears in
+// no shown finding, only in the truncation paragraph.
+test("(24) more than 50 between-items findings are capped and every affected item is still named", async () => {
+  const harness = await makeHarness();
+  const lines = Array.from({ length: 11 }, (_, index) => `psbt-${index + 1}`);
+  lines.forEach((line, index) => harness.state.values.set(line, {
+    rValues: [], schnorrRecords: [taproot(0x33, 0x40 + index)], verdict: "clean",
+  }));
+  harness.state.values.set("psbt-11", {
+    rValues: [{ input: 0, pubkey, r: fill(0x50), s: fill(0x61), sighash: fill(0x71), valid: true }],
+    schnorrRecords: [taproot(0x33, 0x4a)], verdict: "clean",
+  });
+  harness.state.values.set("psbt-12", {
+    rValues: [{ input: 0, pubkey, r: fill(0x50), s: fill(0x62), sighash: null, valid: null }],
+    schnorrRecords: [], verdict: "clean",
+  });
+  const html = harness.run(lines.concat("psbt-12").join("\n"));
+  assert.equal((html.match(/data-nonce-across-finding="taproot"/g) || []).length, 50);
+  assert.equal((html.match(/data-nonce-across-finding="ecdsa"/g) || []).length, 0);
+  assert.equal((html.match(/data-nonce-across-truncated="6"/g) || []).length, 1);
+  const shown = html.match(/<p [^>]*data-nonce-across-finding="[^"]*"[^>]*>.*?<\/p>/g) || [];
+  assert.equal(shown.length, 50);
+  assert.equal(shown.some((paragraph) => paragraph.includes("12")), false, "item 12 appears in no shown finding");
+  assert.ok(html.indexOf("data-nonce-across-truncated") > html.lastIndexOf("data-nonce-across-finding"), "the truncation paragraph follows the shown findings");
+  const note = /<p class="psbt-bad" data-nonce-across-truncated="6">([\s\S]*?)<\/p>/.exec(html);
+  assert.ok(note, "the truncation paragraph is styled as a problem");
+  assert.match(note[1], /: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12\./);
+  assert.equal(harness.app.hodlPsbtNonceVerdict, "reuse");
+});
+
+// The cap boundary: exactly 50 findings (45 among items 1-10 plus 5 from
+// the smaller R groups {11,12,13}, {11,14} and {12,14}) are all shown.
+test("(25) exactly 50 between-items findings are all shown with no truncation paragraph", async () => {
+  const harness = await makeHarness();
+  const lines = Array.from({ length: 10 }, (_, index) => `psbt-${index + 1}`);
+  lines.forEach((line, index) => harness.state.values.set(line, {
+    rValues: [], schnorrRecords: [taproot(0x33, 0x40 + index)], verdict: "clean",
+  }));
+  harness.state.values.set("psbt-11", { rValues: [], schnorrRecords: [taproot(0x34, 0x61), taproot(0x35, 0x62)], verdict: "clean" });
+  harness.state.values.set("psbt-12", { rValues: [], schnorrRecords: [taproot(0x34, 0x63), taproot(0x36, 0x64)], verdict: "clean" });
+  harness.state.values.set("psbt-13", { rValues: [], schnorrRecords: [taproot(0x34, 0x65)], verdict: "clean" });
+  harness.state.values.set("psbt-14", { rValues: [], schnorrRecords: [taproot(0x35, 0x66), taproot(0x36, 0x67)], verdict: "clean" });
+  const html = harness.run(lines.concat(["psbt-11", "psbt-12", "psbt-13", "psbt-14"]).join("\n"));
+  assert.equal((html.match(/data-nonce-across-finding="taproot"/g) || []).length, 50);
+  assert.doesNotMatch(html, /data-nonce-across-truncated/);
   assert.equal(harness.app.hodlPsbtNonceVerdict, "reuse");
 });

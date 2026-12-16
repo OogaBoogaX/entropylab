@@ -391,24 +391,31 @@ test("the analysis summary row reports Schnorr reuse as a problem, ECDSA reuse t
   const schnorrOnly = hodlPsbtNonceCheck([], [], false, [sameKey]);
   assert.equal(schnorrOnly.state, "problem");
   assert.match(schnorrOnly.detail, /Two Taproot signatures reuse a nonce under the same key/);
-  const crossKey = hodlPsbtNonceCheck([], [], false, [Object.assign([{}, {}], { keysKnown: true })]);
+  const crossKey = hodlPsbtNonceCheck([], [], false, [[{}, {}]]);
   assert.equal(crossKey.state, "problem");
-  assert.match(crossKey.detail, /Two Taproot signatures share a nonce under different keys/, "a pair with both keys known and not the same is cross-key");
-  const unknownKey = hodlPsbtNonceCheck([], [], false, [[{}, {}]]);
-  assert.equal(unknownKey.state, "problem");
-  assert.match(unknownKey.detail, /at least one signer is unknown/, "a pair without both keys never claims the keys differ");
+  assert.match(crossKey.detail, /Two Taproot signatures share a nonce under different keys/, "a pair not marked same-key is cross-key");
   const both = hodlPsbtNonceCheck([{}], [], false, [sameKey]);
   assert.equal(both.state, "problem");
   assert.match(both.detail, /repeated ECDSA nonce/, "ECDSA reuse text wins when both exist");
   assert.equal(hodlPsbtNonceCheck([], [], false, []).state, "complete", "no Schnorr records, no change");
-  const crossScheme = hodlPsbtNonceCheck([], [], false, [], 2, 2, "", "", [{ ecdsaInput: 0, taprootInput: 1 }]);
+  // #1721's keysKnown distinction and cross-scheme finding are preview-gated
+  // in app.js; the same cases run with the flag on.
+  const preview = await loadAppFunctions(["hodlPsbtNonceCheck"], { stubs: { hodlNoncePreview: true } });
+  const knownCrossKey = preview.hodlPsbtNonceCheck([], [], false, [Object.assign([{}, {}], { keysKnown: true })]);
+  assert.equal(knownCrossKey.state, "problem");
+  assert.match(knownCrossKey.detail, /Two Taproot signatures share a nonce under different keys/, "a pair with both keys known and not the same is cross-key");
+  const unknownKey = preview.hodlPsbtNonceCheck([], [], false, [[{}, {}]]);
+  assert.equal(unknownKey.state, "problem");
+  assert.match(unknownKey.detail, /at least one signer is unknown/, "a pair without both keys never claims the keys differ");
+  const crossScheme = preview.hodlPsbtNonceCheck([], [], false, [], 2, 2, "", "", [{ ecdsaInput: 0, taprootInput: 1 }]);
   assert.equal(crossScheme.state, "problem", "a Taproot R equal to an ECDSA r is never a complete result");
 });
 
 test("hodlSchnorrReuseHtml names every kind of Taproot reuse present in the file", async () => {
   // One file can hold more than one kind of pair: a same-key pair must not
   // hide an unknown-signer or different-key pair that shares an R elsewhere.
-  const { hodlSchnorrReuseHtml } = await loadAppFunctions(["hodlSchnorrReuseHtml"]);
+  // The unknown/different split is #1721's preview-gated behaviour in app.js.
+  const { hodlSchnorrReuseHtml } = await loadAppFunctions(["hodlSchnorrReuseHtml"], { stubs: { hodlNoncePreview: true } });
   const pair = (props) => Object.assign([{ input: 0, verified: true }, { input: 1, verified: true }], props);
   const same = pair({ sameKey: true, keysKnown: true });
   const unknown = pair({});

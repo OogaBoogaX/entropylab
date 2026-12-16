@@ -346,23 +346,24 @@ test("script-path witnesses the reader cannot attribute return null; shapes are 
 // Equal s is a duplicate only under the same key or an unknown one (Kimi K3
 // red team of the Taproot branch).
 test("hodlCompareSchnorrNonces: equal R and s under different known keys is reported", () => {
+  // Round 20 gates the cross-key equal-s rule behind { crossKeySameS: true }.
   const eq = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
   const r = new Uint8Array(32).fill(0x31), s = new Uint8Array(32).fill(0x41);
   const differentKeys = hodlCompareSchnorrNonces([
     { input: 0, pubkey: new Uint8Array(32).fill(0x01), r, s },
     { input: 1, pubkey: new Uint8Array(32).fill(0x02), r, s },
-  ], eq);
+  ], eq, { crossKeySameS: true });
   assert.equal(differentKeys.reused.length, 1);
   assert.equal(differentKeys.reused[0].keysKnown, true);
   assert.equal(differentKeys.reused[0].sameKey, false);
   const oneUnknown = hodlCompareSchnorrNonces([
     { input: 0, pubkey: new Uint8Array(32).fill(0x01), r, s },
     { input: 1, pubkey: new Uint8Array(), r, s },
-  ], eq);
+  ], eq, { crossKeySameS: true });
   assert.equal(oneUnknown.reused.length, 0, "the same signature seen with and without its key");
   const sameKey = hodlCompareSchnorrNonces([
     { input: 0, pubkey: new Uint8Array(32).fill(0x01), r, s },
     { input: 1, pubkey: new Uint8Array(32).fill(0x01), r, s },
-  ], eq);
+  ], eq, { crossKeySameS: true });
   assert.equal(sameKey.reused.length, 0);
 });
