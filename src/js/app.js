@@ -13844,11 +13844,13 @@ function hodlLooksSignature(item) {
 }
 // The Schnorr signature of a finalized P2TR key-path input: the final
 // scriptWitness stack is exactly one element, or two with an annex (starting
-// with 0x50) second, which the key-path message does not commit to. The
-// record's key is the previous output's P2TR output key Q, exactly as for a
-// 0x13 record. Any other finalized Taproot witness (script path, odd stack
-// shapes, an unparseable signature) is not a key-path spend and stays
-// uninspected.
+// with 0x50) second. BIP341's key-path message commits to the annex (the
+// spend_type annex bit and sha_annex), so the same signature bytes over an
+// annexed witness are a different message than a 0x13 field's and never its
+// duplicate. The record's key is the previous output's P2TR output key Q,
+// exactly as for a 0x13 record. Any other finalized Taproot witness (script
+// path, odd stack shapes, an unparseable signature) is not a key-path spend
+// and stays uninspected.
 function hodlFinalTapKeySig(entries, prevout) {
   if (!prevout || !isP2tr(prevout.script)) return null;
   let finals = hodlFind(entries, 8);
@@ -13866,8 +13868,8 @@ function hodlFinalTapKeySig(entries, prevout) {
   // parse under BIP341 (an undefined sighash byte, a wrong length) is kept with
   // r null: a policy problem, as the same bytes in a 0x13 field are (#1479
   // gate, Gemini, MiniMax).
-  if (!parsed) return { pubkey: prevout.script.slice(2), r: null, s: null, sighash: null, source: "tap-key" };
-  return { pubkey: prevout.script.slice(2), r: parsed.r, s: parsed.s, sighash: parsed.sighash, source: "tap-key" };
+  if (!parsed) return { pubkey: prevout.script.slice(2), r: null, s: null, sighash: null, source: "tap-key", annex: stack.length === 2 };
+  return { pubkey: prevout.script.slice(2), r: parsed.r, s: parsed.s, sighash: parsed.sighash, source: "tap-key", annex: stack.length === 2 };
 }
 // The Schnorr signatures of a finalized P2TR script-path input whose leaf is
 // pk() or multi_a (psbt-schnorr.js reads the witness); null for any other
@@ -14802,8 +14804,16 @@ function hodlRunNonce() {
       singleError = exception;
     }
     if (singleFailed) {
-      if (text.length > 7e6) throw singleError;
-      let lines = text.split(/\r\n?|\n/).map((line) => line.trim()).filter(Boolean);
+      if (!hodlNoncePreview || text.length > 7e6) throw singleError;
+      // Lines are collected one at a time and the scan stops at 21, enough
+      // for the 20-item cap: a huge failed paste must not build a
+      // multi-million-entry array first (Kimi K3).
+      let lines = [], lineScan = /[^\r\n]+/g, lineMatch;
+      while ((lineMatch = lineScan.exec(text)) !== null) {
+        let line = lineMatch[0].trim();
+        if (line) lines.push(line);
+        if (lines.length === 21) break;
+      }
       if (hodlNoncePreview && lines.length >= 2 && !/^(?:ur:|B\$)/i.test(text.trim())) {
         hodlPsbtErrorSpec = prior;
         hodlRunNonceItems(lines, output, new Date().toISOString());
@@ -19456,7 +19466,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
         // byte is a different signature that cannot verify, and it must keep
         // its own verification result (round 19b).
         if (!tapSignatures.some((tapSig) => sameSignature(tapSig) && tapSig.sighash === record.sighash)) finalTapPolicy.push(record);
-        if (tapSignatures.some((tapSig) => sameSignature(tapSig) && (!hodlNoncePreview || tapSig.sighash === record.sighash))) return;
+        if (tapSignatures.some((tapSig) => sameSignature(tapSig) && (!hodlNoncePreview || (tapSig.sighash === record.sighash && !record.annex)))) return;
         schnorrRecords.push(Object.assign({ input: index }, record, { origin: "final", verified: record.source === "tap-key" ? tapVerified(index, "final-key", record) : null }));
         if (record.r) tapSignatureCount++;
       });

@@ -22,7 +22,7 @@ function defaultValues(line) {
 // whole paste accepts only one item or the wrapped fixture; individual lines
 // accept psbt-N / tx-N. Renderers supply fixed signature values through the
 // real collect option and return inert markers.
-async function makeHarness() {
+async function makeHarness(options = {}) {
   const fields = {
     "nonce-text": { value: "" },
     "nonce-key": { value: "" },
@@ -45,7 +45,8 @@ async function makeHarness() {
     "hodlRunNonce", "hodlPsbtNonceHistory", "hodlPsbtNonceVerdict", "hodlPsbtNonceHistoryVerdict", "hodlNonceLast",
   ], {
     stubs: {
-      hodlNoncePreview: true,
+      hodlNoncePreview: options.preview ?? true,
+      ...(options.itemCalls ? { hodlRunNonceItems: (lines) => { options.itemCalls.push(lines.length); } } : {}),
       document: { getElementById: (id) => fields[id] ?? null },
       hodlSetNonceError: (spec) => {
         state.error = spec;
@@ -508,4 +509,33 @@ test("(25) exactly 50 between-items findings are all shown with no truncation pa
   assert.equal((html.match(/data-nonce-across-finding="taproot"/g) || []).length, 50);
   assert.doesNotMatch(html, /data-nonce-across-truncated/);
   assert.equal(harness.app.hodlPsbtNonceVerdict, "reuse");
+});
+
+// Kimi K3 (round 23): a failed paste is scanned line by line and the scan
+// stops at 21, so a paste of millions of junk lines never builds a
+// multi-million-entry array before the 20-item cap refuses it.
+test("(26) a huge junk paste is refused by the 20-item cap", async () => {
+  const harness = await makeHarness();
+  const html = harness.run("!\n".repeat(100000));
+  assert.equal(html, "");
+  assert.deepEqual(harness.state.error, { key: "Paste at most 20 items at once." });
+  assert.equal(harness.state.renders.length, 0);
+  assert.deepEqual(harness.state.journal, [["inspect-error", "batch", "psbt"]]);
+});
+
+test("(26b) the fallback hands the item runner at most 21 lines", async () => {
+  const itemCalls = [];
+  const harness = await makeHarness({ itemCalls });
+  harness.run("!\n".repeat(100000));
+  assert.deepEqual(itemCalls, [21]);
+});
+
+test("(26c) with the preview off a failed paste rethrows without reaching the item runner", async () => {
+  const itemCalls = [];
+  const harness = await makeHarness({ preview: false, itemCalls });
+  harness.run("!\n".repeat(100000));
+  assert.deepEqual(itemCalls, []);
+  assert.ok(harness.state.error);
+  assert.notEqual(harness.fields["nonce-error"].textContent, "");
+  assert.doesNotMatch(harness.fields["nonce-error"].textContent, /Paste at most 20 items/);
 });

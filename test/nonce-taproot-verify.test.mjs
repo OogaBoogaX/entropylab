@@ -693,3 +693,42 @@ test("(a15) skipped Taproot signatures suppress the nonce-history all-clear line
   assert.match(control, /data-nonce-history-finding="taproot-clean"/);
   assert.equal(app.hodlPsbtNonceHistoryVerdict, "clean");
 });
+
+// Round 23, Kimi K3: BIP341's key-path message commits to the annex (the
+// spend_type annex bit and sha_annex), so a final witness [sig, annex] is a
+// different message from the same signature bytes in a 0x13 field. Its own
+// failed verification must reach the invalid verdict instead of being
+// dropped as the field's duplicate, and the equal r and s under one key is
+// the same signature to the comparator, never nonce reuse.
+test("(a16) an annexed final witness with the field's r and s keeps its own verification", async () => {
+  const harness = await makeAppHarness();
+  const field = rawSig(0xa1, 0x01); // 64 bytes: SIGHASH_DEFAULT
+  const annex = Uint8Array.of(0x50, 0x01, 0x02);
+  const psbt = appTapPsbt([
+    [tapUtxoEntry(appTapKey), tapKeySigEntry(field), { type: 8, keydata: new Uint8Array(), val: witnessStack([field, annex]) }],
+  ]);
+  psbt.tapVerification = { complete: true, entries: [
+    keyEntry(0, appTapKey, true),
+    { index: 0, kind: "final-key", xonly: hexOf(appTapKey), leafHash: null, valid: false },
+  ] };
+  const html = harness.render(psbt);
+  assert.match(html, /data-nonce-invalid='0'/);
+  assert.equal(harness.recorded.at(-1).verdict, "invalid");
+  assert.doesNotMatch(html, /data-nonce-finding='taproot-same'/);
+  assert.doesNotMatch(html, /data-nonce-finding='taproot-unknown'/);
+  assert.doesNotMatch(html, /data-nonce-finding='taproot-different'/);
+  assert.doesNotMatch(html, /data-nonce-finding="cross-scheme"/);
+  // Control: without the annex the same final witness is the field's
+  // duplicate, and the failed final-key result must not appear.
+  const control = await makeAppHarness();
+  const controlPsbt = appTapPsbt([
+    [tapUtxoEntry(appTapKey), tapKeySigEntry(field), { type: 8, keydata: new Uint8Array(), val: witnessStack([field]) }],
+  ]);
+  controlPsbt.tapVerification = { complete: true, entries: [
+    keyEntry(0, appTapKey, true),
+    { index: 0, kind: "final-key", xonly: hexOf(appTapKey), leafHash: null, valid: false },
+  ] };
+  const controlHtml = control.render(controlPsbt);
+  assert.doesNotMatch(controlHtml, /data-nonce-invalid=/);
+  assert.notEqual(control.recorded.at(-1).verdict, "invalid");
+});
