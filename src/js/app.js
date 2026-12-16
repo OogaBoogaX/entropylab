@@ -14330,14 +14330,28 @@ function hodlPsbtRenderNonceHistoryComparison() {
     hodlPsbtNonceHistoryVerdict = "incomplete";
     return;
   }
-  let comparison = compareNonceHistory(hodlPsbtCurrentNonceRecords, prior), html = [];
+  let comparison, html = [];
   // Computed first: no green no-match line is shown beside a cross-scheme
   // finding (GLM review of part 2c).
   // Release builds write no Taproot history of their own, but a loaded file
   // may still hold bip340 records: with the flag off both comparisons run on
   // empty inputs, so no finding appears and the ECDSA verdict is unchanged.
-  let crossSchemeComparison = hodlNoncePreview ? compareCrossSchemeNonceHistory(hodlPsbtCurrentNonceRecords, prior) : compareCrossSchemeNonceHistory([], []);
-  let schnorrComparison = hodlNoncePreview ? compareSchnorrNonceHistory(hodlPsbtCurrentNonceRecords, prior) : compareSchnorrNonceHistory([], []);
+  // A refused comparison (the nonce comparison limit) must not leave the
+  // previous result on screen: clear it and fail the verdict closed (Kimi
+  // K3, round 26). The ECDSA comparison refuses on the same limit, so it
+  // sits inside the same guard; with the flag off the refusal reaches the
+  // caller, as in rock (Kimi K3, round 26b).
+  let crossSchemeComparison, schnorrComparison;
+  try {
+    comparison = compareNonceHistory(hodlPsbtCurrentNonceRecords, prior);
+    crossSchemeComparison = hodlNoncePreview ? compareCrossSchemeNonceHistory(hodlPsbtCurrentNonceRecords, prior) : compareCrossSchemeNonceHistory([], []);
+    schnorrComparison = hodlNoncePreview ? compareSchnorrNonceHistory(hodlPsbtCurrentNonceRecords, prior) : compareSchnorrNonceHistory([], []);
+  } catch (exception) {
+    if (!hodlNoncePreview) throw exception;
+    result.innerHTML = "";
+    hodlPsbtNonceHistoryVerdict = "incomplete";
+    return;
+  }
   let ecdsaFinding = comparison.reused.length || comparison.possible.length || comparison.crossKey.length;
   if (comparison.reused.length) {
     html.push(`<p class="psbt-bad"><strong>${hodlT("Cross-session nonce reuse detected.")}</strong> ${hodlT("The same ECDSA key and r value appeared with a different verified message digest. The private key may be recoverable. Do not sign or broadcast.")}</p>`);
@@ -14927,11 +14941,19 @@ function hodlRunNonceItems(lines, output, checkedAt) {
   // else the first one, so a later verified copy is never dropped in favour
   // of an earlier unverified copy (Kimi K3). Two copies are one signature
   // only when no two verified digests differ (Kimi K3 red team of part 3).
-  let keepEcdsa = new Map();
+  // A copy from an item whose records failed to build never wins the slot:
+  // that item contributes no records, so the healthy item's copy must stay
+  // to be compared (Kimi K3, round 26).
+  let keepEcdsa = new Map(), keepEcdsaFailed = new Map();
   for (let item of readable) {
     for (let value of item.rValues) {
       let key = hodlEcdsaSignatureKey(value);
-      if (key && (!keepEcdsa.has(key) || (keepEcdsa.get(key).valid !== true && value.valid === true))) keepEcdsa.set(key, value);
+      if (!key) continue;
+      let failed = Boolean(item.recordsFailed);
+      if (!keepEcdsa.has(key) || (keepEcdsaFailed.get(key) && !failed) || (keepEcdsaFailed.get(key) === failed && keepEcdsa.get(key).valid !== true && value.valid === true)) {
+        keepEcdsa.set(key, value);
+        keepEcdsaFailed.set(key, failed);
+      }
     }
   }
   for (let item of readable) {
@@ -19994,7 +20016,9 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   // is not such a cause: its r was compared, and the missing key is the
   // no-key case the overall line already ignores. It still makes the row
   // Incomplete, so a PSBT with two or more signatures and no key stays amber.
-  let nonceNothingToCompare = !possible.length && !uninspected && !schnorrIncomplete && !tapUninspected && !unsupportedNonceChecks && !crossKey.length && (rValues.length === 1 || schnorrCompared === 1 || rValues.length + schnorrCompared === 0);
+  // A failed Taproot verification or a cross-scheme finding is itself a
+  // problem, so it keeps the check counting (Kimi K3, round 26).
+  let nonceNothingToCompare = !possible.length && !uninspected && !schnorrIncomplete && !tapUninspected && !unsupportedNonceChecks && !crossKey.length && !crossScheme.length && !tapInvalid && (rValues.length === 1 || schnorrCompared === 1 || rValues.length + schnorrCompared === 0);
   let nonceVerdict = reused.length || schnorrReused.length || crossScheme.length ? "reuse" : crossKey.length ? "cross-key" : possible.length ? "possible" : tapInvalid ? "invalid" : nonceIncomplete ? "incomplete" : "clean";
   if (view !== "inspect" && options?.record !== false) {
     if (typeof options?.collect === "function") options.collect({ kind: "psbt", rValues, schnorrRecords, verdict: nonceVerdict, sourceTag: nonceSourceTag, incomplete: Boolean(nonceIncomplete), taprootUnread: tapUninspected });

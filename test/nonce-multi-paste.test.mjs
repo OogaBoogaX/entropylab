@@ -568,3 +568,22 @@ test("(26c) with the preview off a failed paste rethrows without reaching the it
   assert.notEqual(harness.fields["nonce-error"].textContent, "");
   assert.doesNotMatch(harness.fields["nonce-error"].textContent, /Paste at most 20 items/);
 });
+
+// Kimi K3 (round 26): the copy kept for the between-items comparison must
+// come from an item whose records built. Item 1 holds S plus a signature
+// whose pubkey makes record building fail (the mechanism of test (20));
+// item 2 holds S only; item 3 holds T, same key and r as S with a different
+// s (the reuse shape of test (13)). Before the fix item 1's copy of S won
+// the dedup slot, item 2's healthy copy was dropped as a duplicate and
+// item 1 contributed no records, so S was never compared with T.
+test("(27) a healthy item's copy is kept over a records-failed item's copy", async () => {
+  const harness = await makeHarness();
+  const signature = (s, sighash) => ({ input: 0, pubkey, r: fill(0x31), s: fill(s), sighash: fill(sighash), valid: true });
+  const junk = { input: 1, pubkey: Uint8Array.of(0x04, ...new Uint8Array(64).fill(0x11)), r: fill(0x21), s: fill(0x71), sighash: fill(0x72), valid: true };
+  harness.state.values.set("psbt-one", { rValues: [signature(0x41, 0x51), junk], schnorrRecords: [], verdict: "clean" });
+  harness.state.values.set("psbt-two", { rValues: [signature(0x41, 0x51)], schnorrRecords: [], verdict: "clean" });
+  harness.state.values.set("psbt-three", { rValues: [signature(0x42, 0x52)], schnorrRecords: [], verdict: "clean" });
+  const html = harness.run("psbt-one\npsbt-two\npsbt-three");
+  assert.match(html, /data-nonce-across-finding="ecdsa"/);
+  assert.equal(harness.app.hodlPsbtNonceVerdict, "reuse");
+});

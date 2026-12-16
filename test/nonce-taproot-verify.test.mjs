@@ -764,3 +764,125 @@ test("(a16) an annexed final witness with the field's r and s keeps its own veri
   assert.doesNotMatch(controlHtml, /data-nonce-invalid=/);
   assert.notEqual(control.recorded.at(-1).verdict, "invalid");
 });
+
+// Kimi K3 (round 26): a lone Taproot signature that fails verification is a
+// problem row, not a nothing-to-compare row the overall line can drop, or
+// the headline reads LISTED CHECKS COMPLETE over the red nonce row.
+test("(a17) one failed Taproot signature keeps the overall line from reading complete", async () => {
+  const harness = await makeAppHarness({ hodlPsbtReferenceVerdict: () => ({ state: "complete" }) });
+  const psbt = appTapPsbt([
+    [tapUtxoEntry(appTapKey), tapKeySigEntry(rawSig(0xa1, 0x01))],
+  ]);
+  psbt.tapVerification = { complete: true, entries: [keyEntry(0, appTapKey, false)] };
+  const html = harness.render(psbt);
+  assert.match(html, /data-nonce-invalid='0'/);
+  assert.doesNotMatch(html, /data-incomplete-reason=["']nothing-to-compare["']/);
+  assertSummaryProblem(html);
+  assert.equal(harness.recorded.at(-1).verdict, "invalid");
+});
+
+// Kimi K3 (round 26): the cross-scheme finding is a problem row too; with
+// one signature of each kind the row must not read nothing-to-compare.
+test("(a18) a cross-scheme finding with one signature of each kind is counted by the overall line", async () => {
+  const harness = await makeAppHarness({
+    hodlPsbtReferenceVerdict: () => ({ state: "complete" }),
+    hodlBip143: () => fill(9),
+    hodlSecp256k1: Object.assign(Object.create(realSecp256k1), { verify: () => true }),
+  });
+  const r = fill(0x31);
+  const der = derEncode(Uint8Array.of(...r, ...fill(0x22)));
+  const psbt = appTapPsbt([
+    [witnessUtxoEntry(spkOf(btc.p2wpkh(PUB)), 100_000n), { type: 2, keydata: PUB, val: Uint8Array.of(...der, 0x01) }],
+    [tapUtxoEntry(appTapKey), tapKeySigEntry(Uint8Array.of(...r, ...fill(0x44)))],
+  ]);
+  psbt.tapVerification = { complete: true, entries: [keyEntry(1, appTapKey, true)] };
+  const html = harness.render(psbt);
+  assert.match(html, /data-nonce-finding="cross-scheme"/);
+  assert.doesNotMatch(html, /data-incomplete-reason=["']nothing-to-compare["']/);
+  assertSummaryProblem(html);
+  assert.equal(harness.recorded.at(-1).verdict, "reuse");
+});
+
+// Kimi K3 (round 26): a nonce-history comparison that refuses (the nonce
+// comparison limit) must not leave the previous green result on screen with
+// an empty verdict. The comparator is stubbed to throw the limit error: the
+// real ECDSA comparison ahead of the wrapped calls refuses on record bulk
+// regardless of scheme, so no real-record fixture can reach the wrapped
+// region's refusal. Every nonce-history.js name the renderer references is
+// stubbed with it, so the harness does not pull that module's import line
+// and re-declare compareSchnorrNonceHistory beside the stub — the tx.js
+// lesson already pinned in psbt-nonce-render.test.mjs. Before the fix the
+// throw escaped the renderer and both assertions below failed on the stale
+// state.
+test("(a19) a refused Schnorr history comparison clears the previous result and fails closed", async () => {
+  const result = { innerHTML: "<p class='psbt-ok' data-nonce-history-finding='taproot-clean'>previous green line</p>" };
+  const app = await loadAppFunctions(["hodlPsbtRenderNonceHistoryComparison", "hodlPsbtNonceHistoryVerdict"], {
+    settable: ["hodlPsbtNonceInspected", "hodlPsbtCurrentNonceRecords", "hodlPsbtCurrentTaprootSkipped", "hodlPsbtNonceHistoryVerdict"],
+    stubs: {
+      hodlNoncePreview: true,
+      document: { getElementById: (id) => (id === "psbt-nonce-history-result" ? result : null) },
+      hodlT: interpolate,
+      hodlTText: interpolate,
+      // Plumbing, not the behaviour under test: the comparison only needs
+      // non-empty inputs to reach the comparators.
+      hodlPsbtNonceHistoryPriorRecords: () => [{}],
+      compareNonceHistory: () => ({ reused: [], possible: [], crossKey: [] }),
+      compareCrossSchemeNonceHistory: () => ({ reused: [] }),
+      compareSchnorrNonceHistory: () => { throw new Error("Nonce comparison limit exceeded"); },
+    },
+  });
+  app.__set.hodlPsbtNonceInspected(true);
+  app.__set.hodlPsbtCurrentNonceRecords([{}]);
+  app.__set.hodlPsbtCurrentTaprootSkipped(0);
+  try {
+    app.hodlPsbtRenderNonceHistoryComparison();
+  } catch {
+    // Before the fix the comparison-limit throw escaped the renderer.
+  }
+  assert.equal(result.innerHTML, "");
+  assert.equal(app.hodlPsbtNonceHistoryVerdict, "incomplete");
+});
+
+// Kimi K3 (round 26b): the ECDSA comparison ahead of the wrapped calls
+// refuses on the same nonce comparison limit, so it belongs inside the same
+// guard. With the preview on, a refusal must clear the previous green result
+// and fail the verdict closed; with the preview off it must still reach the
+// caller, as in rock. The comparator is stubbed to throw the limit error for
+// the same reason as (a19): the real ECDSA comparison refuses on record
+// bulk, which no real-record fixture can reach deterministically here.
+test("(a20) a refused ECDSA history comparison fails closed under the preview and still throws without it", async () => {
+  const result = { innerHTML: "<p class='psbt-ok' data-nonce-history-finding='taproot-clean'>previous green line</p>" };
+  const makeApp = (preview) => loadAppFunctions(["hodlPsbtRenderNonceHistoryComparison", "hodlPsbtNonceHistoryVerdict"], {
+    settable: ["hodlPsbtNonceInspected", "hodlPsbtCurrentNonceRecords", "hodlPsbtCurrentTaprootSkipped", "hodlPsbtNonceHistoryVerdict"],
+    stubs: {
+      hodlNoncePreview: preview,
+      document: { getElementById: (id) => (id === "psbt-nonce-history-result" ? result : null) },
+      hodlT: interpolate,
+      hodlTText: interpolate,
+      // Plumbing, not the behaviour under test: the comparison only needs
+      // non-empty inputs to reach the comparators.
+      hodlPsbtNonceHistoryPriorRecords: () => [{}],
+      compareNonceHistory: () => { throw new Error("Nonce comparison limit exceeded"); },
+      compareCrossSchemeNonceHistory: () => ({ reused: [] }),
+      compareSchnorrNonceHistory: () => ({ reused: [], possible: [], crossKey: [] }),
+    },
+  });
+  const previewApp = await makeApp(true);
+  previewApp.__set.hodlPsbtNonceInspected(true);
+  previewApp.__set.hodlPsbtCurrentNonceRecords([{}]);
+  previewApp.__set.hodlPsbtCurrentTaprootSkipped(0);
+  try {
+    previewApp.hodlPsbtRenderNonceHistoryComparison();
+  } catch {
+    // Before the fix the ECDSA comparison-limit throw escaped the renderer.
+  }
+  assert.equal(result.innerHTML, "");
+  assert.equal(previewApp.hodlPsbtNonceHistoryVerdict, "incomplete");
+  // Rock behaviour: with the flag off the refusal reaches the caller.
+  result.innerHTML = "previous green line";
+  const rockApp = await makeApp(false);
+  rockApp.__set.hodlPsbtNonceInspected(true);
+  rockApp.__set.hodlPsbtCurrentNonceRecords([{}]);
+  rockApp.__set.hodlPsbtCurrentTaprootSkipped(0);
+  assert.throws(() => rockApp.hodlPsbtRenderNonceHistoryComparison(), /Nonce comparison limit exceeded/);
+});
