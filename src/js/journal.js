@@ -393,6 +393,9 @@ export function formatLog(events, discarded = 0) {
 }
 
 export function snapshotSession(session, privateSpans = null) {
+  // Preview-only nonce wording stays behind the build flag, fail-closed when
+  // the define is absent; a release build keeps the prior release's text.
+  const noncePreview = typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__;
   let marks = [];
   let lines = [
     "ENTROPYLAB SESSION STATE",
@@ -441,14 +444,15 @@ export function snapshotSession(session, privateSpans = null) {
     if (session.psbt.nonce === "reuse") lines.push(`- nonce verdict: reused nonce detected in this ${kind}; see the Nonce Inspector for the affected signatures`);
     else if (session.psbt.nonce === "possible") lines.push(`- nonce verdict: possible reuse in this ${kind}; verification incomplete`);
     else if (session.psbt.nonce === "cross-key") lines.push(`- nonce verdict: same nonce value claimed under different keys in this ${kind}`);
+    else if (noncePreview && session.psbt.nonce === "invalid") lines.push(`- nonce verdict: at least one signature failed verification in this ${kind}; see the Nonce Inspector for the affected signatures`);
     else if (session.psbt.nonce === "incomplete") lines.push(`- nonce verdict: incomplete coverage in this ${kind}`);
     else if (session.psbt.nonce === "clean") lines.push(`- nonce verdict: no repeated nonce found among the signatures compared in this ${kind}; see the Nonce Inspector for coverage`);
   }
   let historyCount = Number.isSafeInteger(session.psbt?.historyCount) && session.psbt.historyCount > 0 ? session.psbt.historyCount : 0;
   lines.push(`- nonce history: ${historyCount} record${historyCount === 1 ? "" : "s"} in memory`);
-  if (session.psbt?.loaded && session.psbt?.historyVerdict === "reuse") lines.push("- cross-session comparison: reused ECDSA nonce detected");
+  if (session.psbt?.loaded && session.psbt?.historyVerdict === "reuse") lines.push(noncePreview ? "- cross-session comparison: reused nonce detected" : "- cross-session comparison: reused ECDSA nonce detected");
   else if (session.psbt?.loaded && session.psbt?.historyVerdict === "possible") lines.push("- cross-session comparison: possible reuse; verification incomplete");
-  else if (session.psbt?.loaded && session.psbt?.historyVerdict === "cross-key") lines.push("- cross-session comparison: same r appears under different keys");
+  else if (session.psbt?.loaded && session.psbt?.historyVerdict === "cross-key") lines.push(noncePreview ? "- cross-session comparison: same nonce appears under different keys" : "- cross-session comparison: same r appears under different keys");
   else if (session.psbt?.loaded && session.psbt?.historyVerdict === "clean") lines.push("- cross-session comparison: no matching key and r pair in earlier records");
   else if (session.psbt?.loaded && session.psbt?.historyVerdict === "incomplete") lines.push("- cross-session comparison: incomplete or no earlier records");
   lines.push("", "This snapshot lives in this page until you download it. Closing the tab discards it.");
