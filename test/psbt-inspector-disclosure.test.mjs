@@ -343,6 +343,10 @@ const multisigPsbt = () => {
 const multisigScope = {
   hodlTapSigsParsed: (entries) => (entries.length ? [tapSigFixture] : []),
   hodlTapSighashProblems: () => [],
+  // Round 19b made tapVerified consult the Taproot verification result for
+  // key-path records with an empty pubkey. This scope supplies no result,
+  // which must read as "no verification" (null), never a throw.
+  hodlPsbtTaprootVerification: () => null,
 };
 
 test("an unsigned input where signing is expected carries data-problem and stays open", () => {

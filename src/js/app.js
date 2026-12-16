@@ -14396,7 +14396,7 @@ function hodlPsbtRenderNonceHistoryComparison() {
   if (!schnorrComparison.matches.length && !crossSchemeComparison.matches.length && currentTaproot) {
     // No green Taproot all-clear beside an ECDSA finding (GLM, confirmed by
     // Kimi K3): only the muted no-earlier-records note may stay.
-    if (taprootPrior && !ecdsaFinding) {
+    if (taprootPrior && !ecdsaFinding && !hodlPsbtCurrentTaprootSkipped) {
       html.push(`<p class="psbt-ok" data-nonce-history-finding="taproot-clean">${hodlT("No Taproot nonce (R) in this inspection matches any of the {count} Taproot signature(s) in earlier nonce history.", { count: taprootPrior })}</p>`);
     } else if (!taprootPrior) {
       html.push(`<p class="muted" data-nonce-history-finding="taproot-none">${hodlT("Nonce history has no earlier Taproot signatures to compare against.")}</p>`);
@@ -19166,18 +19166,25 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   // Taproot fields is not scanned once per record (review of part 2d-a).
   let tapVerifiedIndex = null;
   const tapVerified = (index, kind, record) => {
-    if (!record.pubkey?.length || (kind === "script" && !record.leafHash?.length)) return null;
+    if (kind === "script" && !record.leafHash?.length) return null;
     if (!tapVerifiedIndex) {
       tapVerifiedIndex = new Map();
       for (const entry of hodlPsbtTaprootVerification(psbt)?.entries ?? []) {
-        const key = entry.index + ":" + entry.kind + ":" + entry.xonly + ":" + (entry.kind === "script" ? entry.leafHash : "");
+        const key = entry.index + ":" + entry.kind + ":" + (entry.xonly ?? "") + ":" + (entry.kind === "script" ? entry.leafHash : "");
         const seen = tapVerifiedIndex.get(key);
         tapVerifiedIndex.set(key, seen ? { count: seen.count + 1, valid: null } : { count: 1, valid: entry.valid });
       }
     }
-    const key = index + ":" + kind + ":" + hodlHex.encode(record.pubkey) + ":" + (kind === "script" ? hodlHex.encode(record.leafHash) : "");
+    // A key-path record whose previous output is missing or is not a P2TR
+    // script has no key to attribute the signature to: only a known failure
+    // (exactly false, with no other entry sharing the key) is ever reported
+    // for it; a valid or unchecked result still needs the key (round 19b).
+    const xonly = record.pubkey?.length ? hodlHex.encode(record.pubkey) : "";
+    if (!xonly && kind !== "key" && kind !== "final-key") return null;
+    const key = index + ":" + kind + ":" + xonly + ":" + (kind === "script" ? hodlHex.encode(record.leafHash) : "");
     const found = tapVerifiedIndex.get(key);
-    return found && found.count === 1 ? found.valid : null;
+    if (!found || found.count !== 1) return null;
+    return xonly ? found.valid : (found.valid === false ? false : null);
   };
   // The inspector follows the header network picker (mainnet/testnet); there
   // is no per-tool network control.
@@ -19419,9 +19426,13 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
         // The witness's own sighash byte is policy-checked unless a field
         // holds the same signature with the same byte: a field with the same
         // r and s but a harmless byte hid a SIGHASH_NONE suffix in the final
-        // witness (#1479 gate, Gemini).
+        // witness (#1479 gate, Gemini). The final signature is a duplicate
+        // of the field's only when the sighash byte matches too: BIP341
+        // commits to the sighash type, so the same r and s with a different
+        // byte is a different signature that cannot verify, and it must keep
+        // its own verification result (round 19b).
         if (!tapSignatures.some((tapSig) => sameSignature(tapSig) && tapSig.sighash === record.sighash)) finalTapPolicy.push(record);
-        if (tapSignatures.some(sameSignature)) return;
+        if (tapSignatures.some((tapSig) => sameSignature(tapSig) && tapSig.sighash === record.sighash)) return;
         schnorrRecords.push(Object.assign({ input: index }, record, { origin: "final", verified: record.source === "tap-key" ? tapVerified(index, "final-key", record) : null }));
         if (record.r) tapSignatureCount++;
       });

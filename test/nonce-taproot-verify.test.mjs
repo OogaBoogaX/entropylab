@@ -590,3 +590,99 @@ test("(a8) the journal records an invalid nonce verdict", () => {
   assert.match(text, /nonce verdict:/);
   assert.match(text, /failed verification/);
 });
+
+// Round 19b, item 1: a final-witness signature that shares r and s with a
+// 0x13 field but appends a different sighash byte is not the field's
+// duplicate — BIP341 commits to the sighash type, so it cannot verify — and
+// its own failed verification must reach the invalid verdict. The equal r
+// and s under one key is the same signature, never nonce reuse.
+test("(a13) a final witness with the field's r and s but a different sighash byte keeps its own verification", async () => {
+  const harness = await makeAppHarness();
+  const field = rawSig(0xa1, 0x01); // 64 bytes: SIGHASH_DEFAULT
+  const finalWitness = Uint8Array.of(...field, 0x01); // same r and s, SIGHASH_ALL suffix
+  const psbt = appTapPsbt([
+    [tapUtxoEntry(appTapKey), tapKeySigEntry(field), { type: 8, keydata: new Uint8Array(), val: witnessStack([finalWitness]) }],
+  ]);
+  psbt.tapVerification = { complete: true, entries: [
+    keyEntry(0, appTapKey, true),
+    { index: 0, kind: "final-key", xonly: hexOf(appTapKey), leafHash: null, valid: false },
+  ] };
+  const html = harness.render(psbt);
+  assert.match(html, /data-nonce-invalid='0'/);
+  assert.equal(harness.recorded.at(-1).verdict, "invalid");
+  assert.doesNotMatch(html, /data-nonce-finding='taproot-same'/);
+  assert.doesNotMatch(html, /data-nonce-finding='taproot-unknown'/);
+  assert.doesNotMatch(html, /data-nonce-finding='taproot-different'/);
+  assert.doesNotMatch(html, /data-nonce-finding="cross-scheme"/);
+});
+
+// Round 19b, item 2: the verifier reports a Taproot key signature whose
+// previous output is a known non-P2TR script as valid:false with xonly:null.
+// The keyless record must read that known failure as invalid, not as an
+// unchecked signature.
+test("(a14) a key signature with a known failure and no attributable key is invalid, not incomplete", async () => {
+  const harness = await makeAppHarness();
+  const psbt = appTapPsbt([
+    [tapKeySigEntry(rawSig(0xa1, 0x01))], // no previous output: the record is keyless
+    [tapUtxoEntry(appTapKey), tapKeySigEntry(rawSig(0xa2, 0x02))],
+  ]);
+  psbt.tapVerification = { complete: true, entries: [
+    { index: 0, kind: "key", xonly: null, leafHash: null, valid: false },
+    keyEntry(1, appTapKey, true),
+  ] };
+  const html = harness.render(psbt);
+  assert.match(html, /data-nonce-invalid='0'/);
+  assert.doesNotMatch(html, /data-nonce-invalid='1'/);
+  assert.equal(harness.recorded.at(-1).verdict, "invalid");
+});
+
+// Round 19b, item 3: when Taproot signatures were skipped, the nonce-history
+// verdict is "incomplete", so the green no-match line must not render. The
+// comparison renderer is loaded directly: the run harness stubs
+// hodlRenderPsbt, and the real render is what calls
+// hodlPsbtRecordNonceInspection — the only path that merges history, assigns
+// the skipped count and renders the comparison — so a stubbed render never
+// exercises it. Everything the renderer reads is made settable, its helpers
+// (the recorder and the prior-records filter) are real, and the prior record
+// carries a different source tag and an earlier timestamp so it counts as
+// earlier history. The control run proves the green line still appears when
+// nothing is skipped, so a missing line is the fix and not a fixture that
+// never compares.
+test("(a15) skipped Taproot signatures suppress the nonce-history all-clear line", async () => {
+  const result = { innerHTML: "" };
+  const app = await loadAppFunctions(["hodlPsbtRenderNonceHistoryComparison", "hodlPsbtNonceHistoryPriorRecords", "hodlPsbtNonceRecordsFor", "hodlPsbtNonceHistoryVerdict"], {
+    settable: ["hodlPsbtNonceInspected", "hodlPsbtCurrentNonceRecords", "hodlPsbtNonceHistory", "hodlPsbtCurrentTaprootSkipped", "hodlPsbtNonceHistoryVerdict"],
+    stubs: {
+      hodlNoncePreview: true,
+      document: { getElementById: (id) => (id === "psbt-nonce-history-result" ? result : null) },
+      hodlT: interpolate,
+      hodlTText: interpolate,
+    },
+  });
+  // Records come from the real recorder, as in (a7). The prior record's tag
+  // and timestamp differ from the current inspection's, so the real filter
+  // counts it as earlier history rather than as part of this inspection.
+  const priorHistory = app.hodlPsbtNonceRecordsFor([], [{ input: 0, pubkey: fill(0x22), r: fill(0x33), s: fill(0x44), verified: true }], new Uint8Array(36).fill(0x66), "2026-09-10T20:15:30.000Z");
+  const currentRecords = app.hodlPsbtNonceRecordsFor([], [{ input: 0, pubkey: fill(0x22), r: fill(0x77), s: fill(0x78), verified: true }], new Uint8Array(36).fill(0x99), "2026-09-11T20:15:30.000Z");
+  assert.ok(priorHistory.some((record) => record.scheme === "bip340"), "fixture: earlier nonce history holds a Taproot record");
+  assert.ok(currentRecords.some((record) => record.scheme === "bip340"), "fixture: the current inspection has Taproot records to compare");
+  app.__set.hodlPsbtNonceInspected(true);
+  app.__set.hodlPsbtCurrentNonceRecords(currentRecords);
+  app.__set.hodlPsbtNonceHistory(priorHistory);
+  const prior = app.hodlPsbtNonceHistoryPriorRecords();
+  assert.equal(prior.length, 1, "fixture: the prior Taproot record counts as earlier history");
+  assert.equal(prior[0].scheme, "bip340", "fixture: the earlier history record is the Taproot one");
+  const compare = (skipped) => {
+    app.__set.hodlPsbtCurrentTaprootSkipped(skipped);
+    result.innerHTML = "";
+    app.hodlPsbtRenderNonceHistoryComparison();
+    return result.innerHTML;
+  };
+  const skipped = compare(1);
+  assert.doesNotMatch(skipped, /data-nonce-history-finding="taproot-clean"/);
+  assert.doesNotMatch(skipped, /data-nonce-history-finding="taproot-none"/);
+  assert.equal(app.hodlPsbtNonceHistoryVerdict, "incomplete");
+  const control = compare(0);
+  assert.match(control, /data-nonce-history-finding="taproot-clean"/);
+  assert.equal(app.hodlPsbtNonceHistoryVerdict, "clean");
+});
