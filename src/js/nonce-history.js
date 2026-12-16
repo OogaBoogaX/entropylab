@@ -337,7 +337,7 @@ export function serializeNonceHistory(records) {
   }, null, 2) + "\n";
 }
 
-export function parseNonceHistory(text) {
+export function parseNonceHistory(text, options = {}) {
   const value = String(text ?? "");
   if (!value.trim()) throw new Error("Nonce history file is empty.");
   if (value.length > NONCE_HISTORY_MAX_TEXT) throw new Error("Nonce history file is too large.");
@@ -350,7 +350,11 @@ export function parseNonceHistory(text) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Nonce history file must contain an object.");
   const allowed = new Set(["format", "version", "records"]);
   if (Object.keys(parsed).some((key) => !allowed.has(key))) throw new Error("Nonce history file contains unsupported fields.");
-  if (parsed.format !== NONCE_HISTORY_FORMAT || (parsed.version !== 1 && parsed.version !== NONCE_HISTORY_VERSION)) {
+  // Version 2 (bip340 records) exists only behind the preview flag: a
+  // release build keeps rock's reader, which refused every version but 1,
+  // so a Taproot-only file cannot load and then be reported as a clean
+  // ECDSA history that was never compared.
+  if (parsed.format !== NONCE_HISTORY_FORMAT || (parsed.version !== 1 && (parsed.version !== NONCE_HISTORY_VERSION || options.allowV2 !== true))) {
     throw new Error("Unsupported nonce history format or version.");
   }
   if (!Array.isArray(parsed.records)) throw new Error("Nonce history file must contain a records array.");
@@ -396,7 +400,7 @@ export function isEncryptedNonceHistory(text) {
   return Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.format === NONCE_HISTORY_ENCRYPTED_FORMAT);
 }
 
-export async function decryptNonceHistory(text, passphrase) {
+export async function decryptNonceHistory(text, passphrase, options = {}) {
   if (typeof text !== "string" || text.length > NONCE_HISTORY_ENCRYPTED_MAX_TEXT) throw codedError("NONCE_HISTORY_BAD_FILE");
   let parsed;
   try {
@@ -424,5 +428,5 @@ export async function decryptNonceHistory(text, passphrase) {
   if (iv.length !== 12 || !ciphertext.length) throw codedError("NONCE_HISTORY_BAD_FILE");
   const keys = await deriveNonceHistoryKeys(passphrase, parsed.iterations);
   const plaintext = await openBytesWithKeys({ iv, ciphertext }, keys);
-  return parseNonceHistory(plaintext);
+  return parseNonceHistory(plaintext, options);
 }

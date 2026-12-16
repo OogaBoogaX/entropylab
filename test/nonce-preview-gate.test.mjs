@@ -469,3 +469,22 @@ test("(j) the release build still policy-checks a final witness whose sighash by
   assert.match(await render(true, ALL, NONE), /SIGHASH_NONE/, "with the flag on the witness's own sighash byte is policy-checked (keeps the fixture honest)");
   assert.match(await render(false, ALL, NONE), /SIGHASH_NONE/, "with the flag off the final witness's SIGHASH_NONE byte must still be policy-checked, not folded into the field's harmless byte");
 });
+
+test("(k) the release build loads no version 2 nonce history file", () => {
+  // Round 22: rock's reader accepted only version 1, so with the preview
+  // flag off a version 2 (bip340) file must be refused, not loaded and
+  // then reported as a clean ECDSA history over records that were never
+  // compared. Both load calls in the upload handler gate version 2 on the
+  // preview flag, and no call anywhere in app.js reads a history without
+  // the gate. The handler is an anonymous event listener the app-slice
+  // harness cannot load, so this pins the source, as the GLM test in
+  // nonce-history.test.mjs does for the same handler.
+  const app = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+  const start = app.indexOf('historyFile.addEventListener("change"');
+  assert.ok(start >= 0, "the nonce history upload handler is present");
+  const handler = app.slice(start, app.indexOf('document.getElementById("psbt-nonce-history-download")', start));
+  assert.match(handler, /decryptNonceHistory\(text, passphrase, \{ allowV2: hodlNoncePreview \}\)/, "the encrypted load gates version 2 on the preview flag");
+  assert.match(handler, /parseNonceHistory\(text, \{ allowV2: hodlNoncePreview \}\)/, "the plain load gates version 2 on the preview flag");
+  const ungated = [...app.matchAll(/(?:parseNonceHistory|decryptNonceHistory)\(([^()]*)\)/g)].filter((call) => !call[1].includes("allowV2"));
+  assert.deepEqual(ungated.map((call) => call[0]), [], "every nonce history load in app.js passes the allowV2 gate");
+});

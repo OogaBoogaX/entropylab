@@ -328,7 +328,7 @@ test("Taproot history v2", async (t) => {
     const version2 = JSON.parse(version2Text);
     assert.equal(version2.version, 2);
     assert.deepEqual(version2.records.map((record) => record.scheme), ["ecdsa", "bip340"]);
-    assert.deepEqual(parseNonceHistory(version2Text), mixed);
+    assert.deepEqual(parseNonceHistory(version2Text, { allowV2: true }), mixed);
 
     const handWritten = {
       format: "entropylab-nonce-history",
@@ -364,6 +364,35 @@ test("Taproot history v2", async (t) => {
       /Nonce comparison limit exceeded: too many signatures share the same r value\./,
     );
   });
+});
+
+test("version 2 nonce history files load only with the preview option (round 22)", async () => {
+  // Rock's reader accepted only version 1 and refused everything else with
+  // "Unsupported nonce history format or version."; a release build must
+  // keep that rule so a Taproot-only v2 file cannot load and then be
+  // reported as a clean ECDSA history that was never compared.
+  const tapRecord = {
+    checkedAt: "2026-09-10T20:15:30.000Z",
+    masterFingerprint: null,
+    keyTag: "11".repeat(32),
+    r: "33".repeat(32),
+    sTag: "44".repeat(32),
+    messageTag: null,
+    verified: true,
+    scheme: "bip340",
+  };
+  const v2Text = JSON.stringify({ format: "entropylab-nonce-history", version: 2, records: [tapRecord] }) + "\n";
+  assert.throws(() => parseNonceHistory(v2Text), /Unsupported nonce history format or version\./);
+  assert.deepEqual(parseNonceHistory(v2Text, { allowV2: true }), [tapRecord]);
+  // A version 1 file parses either way.
+  const v1Text = serializeNonceHistory(records());
+  assert.equal(JSON.parse(v1Text).version, 1);
+  assert.deepEqual(parseNonceHistory(v1Text), records());
+  assert.deepEqual(parseNonceHistory(v1Text, { allowV2: true }), records());
+  // An encrypted version 2 file is refused the same way without the option.
+  const encrypted = await encryptNonceHistory([tapRecord], passphrase);
+  await assert.rejects(decryptNonceHistory(encrypted, passphrase), /Unsupported nonce history format or version\./);
+  assert.deepEqual(await decryptNonceHistory(encrypted, passphrase, { allowV2: true }), [tapRecord]);
 });
 
 test("compareNonceItems compares each pair once and skips identical signatures", async (t) => {

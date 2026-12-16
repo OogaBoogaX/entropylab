@@ -16703,7 +16703,7 @@ function hodlInitPsbt() {
           if (passphrase === null) return;
           let imported;
           try {
-            imported = await decryptNonceHistory(text, passphrase);
+            imported = await decryptNonceHistory(text, passphrase, { allowV2: hodlNoncePreview });
           } catch (exception) {
             if (exception?.code === "NONCE_HISTORY_WRONG_KEY") {
               hodlPsbtSyncNonceHistoryControls(hodlTText("Nonce history was not loaded: the passphrase is wrong, or the file is damaged."), true);
@@ -16720,7 +16720,7 @@ function hodlInitPsbt() {
           hodlPsbtSyncNonceHistoryControls(hodlTText("Loaded {loaded} nonce history record(s); {total} record(s) are now in memory.", { loaded: imported.length, total: hodlPsbtNonceHistory.length }));
           hodlPsbtRenderNonceHistoryComparison();
         } else {
-          const imported = parseNonceHistory(text);
+          const imported = parseNonceHistory(text, { allowV2: hodlNoncePreview });
           if (generation !== hodlPsbtNonceHistoryGeneration) return;
           hodlPsbtNonceHistory = mergeNonceHistory(hodlPsbtNonceHistory, imported);
           hodlPsbtSyncNonceHistoryControls(hodlTText("Loaded {loaded} nonce history record(s); {total} record(s) are now in memory.", { loaded: imported.length, total: hodlPsbtNonceHistory.length }) + hodlTText(" This file was not encrypted: download the history again to save an encrypted copy, and delete the plain file."), true);
