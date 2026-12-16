@@ -233,7 +233,7 @@ export function featureGuideLessons(hodlTText = (text, params) => text.replace(/
         hodlTText("History is correlation-sensitive metadata. Incomplete records cannot confirm reuse. A negative finding covers only the signatures and data actually checked.")),
       ...(PREVIEW_FLAG ? [step("nonce-taproot", hodlTText("Taproot and mixed signatures"),
         hodlTText("Taproot signatures are compared by their nonce point R: with each other, with ECDSA signatures, and with your nonce history if it is turned on. One nonce used in two signatures, of either kind, can expose a key."),
-        hodlTText("If a reused nonce is reported, treat that wallet's keys as exposed. Move all its funds now to a wallet made from a new seed on a different device, then stop using the old one. Never give your seed to anyone offering help."),
+        hodlTText("If a verified reused nonce is reported, treat that wallet's keys as exposed. Move all its funds now to a wallet made from a new seed on a different device, then stop using the old one. If the match is not verified but your wallet made both signatures, do the same. Never give your seed to anyone offering help."),
         hodlTText("The tool can verify Taproot signatures only in some PSBTs: not in raw transactions, not when a previous output is missing, and not for unusual sighash types or some script-path spends. An unverified match is a strong warning, not proof. No match is not proof of safety: the tool sees only what you paste or have recorded, and biased nonces can leak a key without ever repeating."))] : []),
     ] },
 

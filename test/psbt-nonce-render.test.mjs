@@ -584,7 +584,7 @@ test("a single Taproot key-path signature cannot be judged, so two clean ECDSA s
   app.hodlRenderRawTx(rawTx([], [1, 2]), undefined, undefined, "nonce");
   assert.equal(recorded.at(-1).verdict, "clean", "control: two distinct ECDSA signatures");
   const html = app.hodlRenderRawTx(rawTx([[rawSig(0xa1, 0x01)]], [1, 2]), undefined, undefined, "nonce");
-  assert.match(html, /Only one Taproot signature is present/);
+  assert.match(html, /With only one Taproot signature, Taproot-to-Taproot nonce reuse cannot be judged/);
   assert.equal(recorded.at(-1).verdict, "incomplete");
 });
 
@@ -602,7 +602,7 @@ test("raw transaction: a cross-scheme finding suppresses the one-Taproot-signatu
   };
   const html = app.hodlRenderRawTx(tx, undefined, undefined, "nonce");
   assert.match(html, /data-nonce-finding="cross-scheme"/);
-  assert.doesNotMatch(html, /so nonce reuse cannot be judged/);
+  assert.doesNotMatch(html, /nonce reuse cannot be judged/);
   assert.equal(recorded.at(-1).verdict, "reuse");
 });
 
