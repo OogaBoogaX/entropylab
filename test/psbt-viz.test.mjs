@@ -598,6 +598,8 @@ const hodlRenderPsbtForTest = (overrides = {}) => {
     // Same passthrough pattern for the view render budget: an infinite
     // budget before the fix, the real one after.
     renderBudget: vizModule.renderBudget ?? (() => ({ take: (count = 1) => count, get left() { return Infinity; }, get spent() { return false; } })),
+    // app.js top-level the renderers read, pinned at its release value.
+    hodlNoncePreview: false,
     hodlInspectorNetwork: () => "mainnet",
     inspectPsbtInscriptions: (psbt) => psbt.stubInscriptions || { inputs: [], envelopes: [] },
     describeEnvelope: (envelope) => [`envelope ${envelope.envelopeIndex}`],
@@ -644,6 +646,7 @@ const hodlRenderPsbtForTest = (overrides = {}) => {
     hodlFind: (entries, type) => entries.filter((entry) => entry.type === type),
     hodlEq: (a, b) => a.length === b.length && a.every((byte, at) => byte === b[at]),
     hodlCompareSchnorrNonces: () => ({ reused: [], incomplete: 0 }),
+    hodlCrossSchemeNonceMatches: () => [],
     hodlSchnorrReuseHtml: () => "",
     hodlFinalTapKeySig: () => null,
     hodlFinalTapScriptSigs: () => null,
@@ -796,6 +799,8 @@ const hodlRenderRawTxForTest = () => {
   const stubs = {
     PSBT_RENDER_LIMIT: vizModule.PSBT_RENDER_LIMIT,
     cappedHtml: vizModule.cappedHtml ?? ((items, renderOne) => items.map(renderOne).join("")),
+    // app.js top-level the renderer reads, pinned at its release value.
+    hodlNoncePreview: false,
     hodlInspectorNetwork: () => "mainnet",
     hodlT: (text, vars) => String(text).replace(/\{(\w+)\}/g, (match, key) => (vars && key in vars ? vars[key] : match)),
     hodlEscapeHtml: (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
@@ -814,6 +819,7 @@ const hodlRenderRawTxForTest = () => {
     hodlFind: (entries, type) => entries.filter((entry) => entry.type === type),
     hodlEq: (a, b) => a.length === b.length && a.every((byte, at) => byte === b[at]),
     hodlCompareSchnorrNonces: () => ({ reused: [], incomplete: 0 }),
+    hodlCrossSchemeNonceMatches: () => [],
     hodlSchnorrReuseHtml: () => "",
     hodlTapScriptPathSigs: () => null,
     hodlTapWitnessShape: () => null,
@@ -837,6 +843,18 @@ const rawTxDoc = (inputCount, { signed = false, envelopes = false } = {}) => ({
     ...(envelopes ? { envelope: 12 } : {}),
   })),
   outputs: [{ amount: 1000n, script: new Uint8Array([0x00, 0x14, ...new Array(20).fill(0x22)]) }],
+});
+
+test("the render harnesses evaluate the extracted renderers with every app.js top-level they read in scope (PR #1721 round 14)", () => {
+  // app.js grew a top-level hodlNoncePreview (release value false) that
+  // hodlRenderPsbt and hodlRenderRawTx read; a harness scope without it
+  // turned every render test into a ReferenceError instead of a test of
+  // the renderer. The smallest documents the suite renders, one through
+  // each harness, are the canary: the call itself is the contract.
+  const psbt = hodlRenderPsbtForTest().render(inspectorDoc(3, 2), new Uint8Array(), "2024-01-01T00:00:00Z", "inspect", { network: "mainnet" });
+  assert.equal(typeof psbt, "string", "hodlRenderPsbt rendered");
+  const raw = hodlRenderRawTxForTest().render(rawTxDoc(2, { signed: true, envelopes: true }), new Uint8Array(), "2024-01-01T00:00:00Z", "all", { network: "mainnet", record: false });
+  assert.equal(typeof raw, "string", "hodlRenderRawTx rendered");
 });
 
 test("the raw-transaction inspector caps inscription hints and r-value lines at 500 with the elided counts (F7)", () => {

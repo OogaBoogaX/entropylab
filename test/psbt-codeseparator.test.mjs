@@ -49,9 +49,9 @@ function loadSlice(name) {
 const DECLARED = new Set([
   // Real imports (same modules app.js imports from).
   "hodlSha256", "hodlHash160", "hodlSecp256k1", "hodlHex", "p2shScript", "p2wshScript", "addressFromScript",
-  "parseRawTx", "serializeTx", "hodlWasm", "hodlWasmIn", "hodlWasmOut", "psbtInspectDoc",
+  "parseRawTx", "serializeTx", "hodlWasm", "hodlWasmIn", "hodlWasmOut", "psbtInspectDoc", "hodlPsbtTaprootVerify",
   "hodlT", "hodlTText", "hodlTAttr", "matchOwnership", "indexHdKey", "indexSingleKey", "pathLabel",
-  "hodlCompareSchnorrNonces", "hodlParseSchnorr", "hodlTapKeySigs", "hodlTapScriptPathSigs", "hodlTapScriptSigs", "hodlTapSighashProblems", "hodlTapWitnessShape",
+  "hodlCompareSchnorrNonces", "hodlCrossSchemeNonceMatches", "hodlParseSchnorr", "hodlTapKeySigs", "hodlTapScriptPathSigs", "hodlTapScriptSigs", "hodlTapSighashProblems", "hodlTapWitnessShape",
   "inspectPsbtInscriptions", "describeEnvelope", "parseOpReturn", "describeOpReturn",
   "hodlPublicValueHtml", "PSBT_RENDER_LIMIT", "hodlRenderAnnotatedPrivateText", "hodlJournalSnapshotPrivateSpans",
   "hodlAddressQrButton", "hodlTapCommitmentStepsHtml", "hodlTapCommitmentOmittedHtml",
@@ -68,7 +68,7 @@ const DECLARED = new Set([
 // turns one of them into a function the slice should have taken.
 const DECLARED_VARS = [
   "hodlPsbtSource", "hodlPsbtSessionSpec",
-  "hodlPsbtCurrentNonceRecords", "hodlPsbtNonceVerdict", "hodlPsbtNonceVerdictKind",
+  "hodlPsbtCurrentNonceRecords", "hodlPsbtCurrentTaprootSkipped", "hodlPsbtCurrentInspectionIncomplete", "hodlPsbtNonceVerdict", "hodlPsbtNonceVerdictKind",
   "hodlPsbtNonceHistoryVerdict", "hodlPsbtNonceInspected",
   "hodlJournalStateRefreshQueued", "hodlJournalKeys", "hodlJournalDoc", "hodlKeys",
   "hodlRecoverySheetText", "hodlMsigs", "hodlBip85Children", "hodlSpKeys",
@@ -86,6 +86,10 @@ DECLARED.add("hodlPrivateCopyButtonHtml");
 // (#1479 r4 gate, GLM); the prelude gives the slice its own.
 assert.ok(app.includes("var hodlBip32Parsed = new WeakMap();"), "app.js still caches BIP32 records in hodlBip32Parsed");
 DECLARED.add("hodlBip32Parsed");
+// #1721 rounds 10-12 added a top-level `var hodlNoncePreview` the render
+// reads; false is its release value, so the prelude pins that explicitly
+// rather than leaving the closure's copy undefined.
+DECLARED.add("hodlNoncePreview");
 
 function closure(names) {
   const seen = new Set(DECLARED);
@@ -119,9 +123,10 @@ import { p2shScript, p2wshScript, addressFromScript } from "../src/js/addresses.
 import { parseRawTx, serializeTx } from "../src/js/tx.js";
 import { wasmExports as hodlWasm, withInput as hodlWasmIn, withOutput as hodlWasmOut } from "../src/js/entropylab-wasm.js";
 import { psbtInspectDoc } from "../src/js/psbt-wasm.js";
+import { psbtTaprootVerification as hodlPsbtTaprootVerify } from "../src/js/psbt-signer-audit-verify.js";
 import { tHtml as hodlT, t as hodlTText, tAttr as hodlTAttr } from "../src/js/i18n.js";
 import { matchOwnership, indexHdKey, indexSingleKey, pathLabel } from "../src/js/ownership.js";
-import { hodlCompareSchnorrNonces, hodlParseSchnorr, hodlTapKeySigs, hodlTapScriptPathSigs, hodlTapScriptSigs, hodlTapSighashProblems, hodlTapWitnessShape } from "../src/js/psbt-schnorr.js";
+import { hodlCompareSchnorrNonces, hodlCrossSchemeNonceMatches, hodlParseSchnorr, hodlTapKeySigs, hodlTapScriptPathSigs, hodlTapScriptSigs, hodlTapSighashProblems, hodlTapWitnessShape } from "../src/js/psbt-schnorr.js";
 import { isP2tr } from "../src/js/bip352.js";
 import { inspectPsbtInscriptions, describeEnvelope } from "../src/js/inscription.js";
 import { parseOpReturn, describeOpReturn } from "../src/js/opreturn.js";
@@ -136,6 +141,7 @@ const hodlNetworkDefault = "mainnet";
 const hodlNetworkChoice = "mainnet";
 var hodlPsbtPriv = null, hodlPsbtHd = null, hodlPsbtKeyNetwork = null;
 const hodlPsbtRecordNonceInspection = () => {};
+var hodlNoncePreview = false;
 const hodlPrivateCopyButtonHtml = () => "";
 const hodlSignerReportSection = () => "";
 const hodlBip32Parsed = new WeakMap();

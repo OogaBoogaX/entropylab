@@ -273,6 +273,36 @@ test("a public snapshot names fingerprints and omits secrets unless asked", () =
   assert.match(reuseText, /nonce history: 2 records/);
   assert.match(reuseText, /cross-session comparison: reused ECDSA nonce detected/);
   assert.doesNotMatch(reuseText, /\br=/);
+  // #1721's family-neutral cross-session wording and its cross-key line are
+  // preview-gated in journal.js; the same cases run with the flag on.
+  globalThis.__ENTROPYLAB_PREVIEW__ = true;
+  try {
+    const previewReuseText = snapshotSession({
+      capturedAt: "2026-09-02 10:00:00",
+      includePrivate: false,
+      keys: [],
+      msigs: [],
+      bip85: [],
+      sp: { derived: false },
+      psbt: { loaded: true, nonce: "reuse", nonceKind: "psbt", historyCount: 2, historyVerdict: "reuse" },
+    });
+    assert.match(previewReuseText, /cross-session comparison: reused nonce detected/);
+    assert.doesNotMatch(previewReuseText, /ECDSA/);
+    assert.doesNotMatch(previewReuseText, /\br=/);
+    let crossKeyText = snapshotSession({
+      capturedAt: "2026-09-02 10:00:00",
+      includePrivate: false,
+      keys: [],
+      msigs: [],
+      bip85: [],
+      sp: { derived: false },
+      psbt: { loaded: true, nonce: "cross-key", nonceKind: "psbt", historyCount: 1, historyVerdict: "cross-key" },
+    });
+    assert.match(crossKeyText, /cross-session comparison: same nonce appears under different keys/);
+    assert.doesNotMatch(crossKeyText, /\br=/);
+  } finally {
+    delete globalThis.__ENTROPYLAB_PREVIEW__;
+  }
 });
 
 test("snapshot nonce summaries follow the loaded verdict without assuming a signature family", () => {
@@ -287,6 +317,25 @@ test("snapshot nonce summaries follow the loaded verdict without assuming a sign
       results.push(text);
     }
     assert.equal(new Set(results).size, results.length, "distinct verdicts must not collapse into one result");
+  }
+  // #1721's "invalid" verdict and its wording are preview-gated in journal.js;
+  // the same sweep runs with the flag on.
+  globalThis.__ENTROPYLAB_PREVIEW__ = true;
+  try {
+    for (const nonceKind of ["psbt", "transaction"]) {
+      const report = (loaded, nonce) => snapshotSession({ psbt: { loaded, nonceKind, nonce } });
+      const empty = report(false, ""), unknown = report(true, ""), results = [];
+      for (const nonce of ["reuse", "possible", "cross-key", "invalid", "incomplete", "clean"]) {
+        const text = report(true, nonce);
+        assert.notEqual(text, unknown, "a recognized verdict must be recorded");
+        assert.equal(report(false, nonce), empty, "a closed inspector must not report a stale verdict");
+        assert.doesNotMatch(text, /ECDSA|Schnorr|Taproot|same key, different digest/, "the combined verdict does not identify a signature family or key relationship");
+        results.push(text);
+      }
+      assert.equal(new Set(results).size, results.length, "distinct verdicts must not collapse into one result");
+    }
+  } finally {
+    delete globalThis.__ENTROPYLAB_PREVIEW__;
   }
 });
 
@@ -509,12 +558,16 @@ test("nonce history comparison separates confirmed, possible, cross-key, and dup
 test("nonce history parser rejects malformed and expanded records", () => {
   assert.throws(() => parseNonceHistory(""), /empty/);
   assert.throws(() => parseNonceHistory("{"), /valid JSON/);
+  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 3, records: [] })), /Unsupported/);
   assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 2, records: [] })), /Unsupported/);
   assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [], payload: "psbt" })), /unsupported fields/);
   const valid = nonceHistoryRecord({ checkedAt: nonceCheckedAt, masterFingerprint: "deadbeef", pubkey: nonceKeyA, r: nonceR, sighash: nonceDigestA, valid: true });
-  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [{ ...valid, publicKey: "02" + "11".repeat(32) }] })), /unsupported fields/);
-  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [{ ...valid, checkedAt: "today" }] })), /ISO 8601/);
-  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [{ ...valid, masterFingerprint: "DEADBEEF" }] })), /master fingerprints/);
+  const { scheme, ...validV1 } = valid;
+  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [valid] })), /unsupported fields/);
+  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 2, records: [validV1] })), /Unsupported/);
+  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [{ ...validV1, publicKey: "02" + "11".repeat(32) }] })), /unsupported fields/);
+  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [{ ...validV1, checkedAt: "today" }] })), /ISO 8601/);
+  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [{ ...validV1, masterFingerprint: "DEADBEEF" }] })), /master fingerprints/);
 });
 
 test("nonce findings stay out of the activity log and session state follows the inspected payload", () => {

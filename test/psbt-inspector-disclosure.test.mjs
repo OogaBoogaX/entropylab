@@ -149,6 +149,9 @@ function renderScope(overrides = {}) {
       return { state: map.has(key) ? "ours" : "unknown" };
     },
     hodlPsbtHd: null,
+    // A top-level app.js flag the extracted render reads (#1721 rounds
+    // 10-12); false is its release value, so the render sees release state.
+    hodlNoncePreview: false,
     hodlRenderOutputHtml: (output, index) => "<p class='psbt-kv'>output " + index + "</p>",
     hodlOwnershipWarning: () => "",
     hodlWitUtxo: () => null,
@@ -164,6 +167,7 @@ function renderScope(overrides = {}) {
     hodlFind: () => [],
     hodlCompareNonces: () => ({ reused: [], possible: [], crossKey: [] }),
     hodlCompareSchnorrNonces: () => ({ reused: [], incomplete: false }),
+    hodlCrossSchemeNonceMatches: () => [],
     hodlPsbtNonceCheck: () => ({ label: "Nonce analysis", state: "complete", detail: "nonce detail" }),
     hodlPsbtReferenceVerdict: () => ({ state: "complete", problems: [], unlisted: 0 }),
     inspectPsbtInscriptions: () => ({ inputs: [], envelopes: [] }),
@@ -339,6 +343,10 @@ const multisigPsbt = () => {
 const multisigScope = {
   hodlTapSigsParsed: (entries) => (entries.length ? [tapSigFixture] : []),
   hodlTapSighashProblems: () => [],
+  // Round 19b made tapVerified consult the Taproot verification result for
+  // key-path records with an empty pubkey. This scope supplies no result,
+  // which must read as "no verification" (null), never a throw.
+  hodlPsbtTaprootVerification: () => null,
 };
 
 test("an unsigned input where signing is expected carries data-problem and stays open", () => {
