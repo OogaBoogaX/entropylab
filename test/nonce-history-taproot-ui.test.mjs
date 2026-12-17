@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { nonceHistoryRecord, schnorrNonceHistoryRecord } from "../src/js/nonce-history.js";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
 
 const earlier = "2026-09-10T20:15:30.000Z";
@@ -56,6 +57,37 @@ test("Taproot signatures are recorded and compared in nonce history", async (t) 
       assert.deepEqual(finding(result.innerHTML), ["taproot-same"]);
       assert.match(result.innerHTML, /data-nonce-history-finding="taproot-same" data-nonce-verified="both"/);
       assert.match(result.innerHTML, /Both signatures verify and are from the same key/);
+      assert.equal(app.hodlPsbtNonceHistoryVerdict, "reuse");
+    });
+
+    await t.test("a loaded verified Taproot prior does not firm the same-key finding", () => {
+      reset();
+      const r = bytes(0x61);
+      app.__set.hodlPsbtNonceHistory([schnorrNonceHistoryRecord({
+        checkedAt: earlier,
+        pubkey: bytes(0x11),
+        r,
+        s: bytes(0x44),
+        context: new TextEncoder().encode("loaded history"),
+        valid: true,
+      })]);
+      inspect(later, [schnorr({ r, s: bytes(0x55), valid: true, verified: true })]);
+      assert.deepEqual(finding(result.innerHTML), ["taproot-same"]);
+      assert.doesNotMatch(result.innerHTML, /data-nonce-verified="both"/);
+      assert.equal(app.hodlPsbtNonceHistoryVerdict, "reuse");
+    });
+
+    await t.test("a loaded verified ECDSA prior does not firm the cross-scheme finding", () => {
+      reset();
+      const pubkey = new Uint8Array(33).fill(0x11);
+      pubkey[0] = 0x02;
+      const r = bytes(0x62);
+      app.__set.hodlPsbtNonceHistory([nonceHistoryRecord({
+        checkedAt: earlier, pubkey, r, sighash: bytes(0x88), valid: true,
+      })]);
+      inspect(later, [schnorr({ r, valid: true, verified: true })]);
+      assert.deepEqual(finding(result.innerHTML), ["cross-scheme"]);
+      assert.doesNotMatch(result.innerHTML, /data-nonce-verified="both"/);
       assert.equal(app.hodlPsbtNonceHistoryVerdict, "reuse");
     });
 

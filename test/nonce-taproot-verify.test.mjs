@@ -350,6 +350,40 @@ test("(a2) an unchecked signature keeps the conditional finding and is not calle
   assert.doesNotMatch(html, /data-nonce-invalid/);
 });
 
+test("(a2b) unchecked keyed Taproot verification is incomplete in preview only", async () => {
+  const fixture = () => {
+    const psbt = appTapPsbt([
+      [tapUtxoEntry(appTapKey), tapKeySigEntry(rawSig(0xa1, 0x01))],
+      [tapUtxoEntry(appTapKey), tapKeySigEntry(rawSig(0xa2, 0x02))],
+    ]);
+    psbt.tapVerification = { complete: true, entries: [keyEntry(0, appTapKey, null), keyEntry(1, appTapKey, null)] };
+    return psbt;
+  };
+  const inspections = [];
+  const preview = await makeAppHarness({ hodlPsbtRecordNonceInspection: (...args) => inspections.push(args) });
+  const html = preview.render(fixture());
+  assert.equal(preview.recorded.at(-1).verdict, "incomplete");
+  assert.equal(preview.recorded.at(-1).incomplete, true);
+  assert.doesNotMatch(html, /data-nonce-limit="biased"/);
+  assert.doesNotMatch(html, /No repeated BIP340 nonces/);
+  preview.renderSingle(fixture(), new Uint8Array(36).fill(0x66), "2026-09-12T20:15:30.000Z");
+  assert.equal(inspections.length, 1);
+  assert.equal(inspections[0][7], true, "the unchecked coverage reaches nonce history");
+
+  const verified = fixture();
+  verified.tapVerification.entries.forEach((entry) => { entry.valid = true; });
+  const clean = await makeAppHarness();
+  const cleanHtml = clean.render(verified);
+  assert.equal(clean.recorded.at(-1).verdict, "clean");
+  assert.equal(clean.recorded.at(-1).incomplete, false);
+  assert.match(cleanHtml, /data-nonce-limit="biased"/);
+
+  const release = await makeAppHarness({ hodlNoncePreview: false });
+  release.render(fixture());
+  assert.equal(release.recorded.at(-1).verdict, "clean", "rock's release behaviour is unchanged");
+  assert.equal(release.recorded.at(-1).incomplete, false);
+});
+
 test("(a3) one failed signature is named and becomes the invalid verdict", async () => {
   const harness = await makeAppHarness();
   const psbt = appTapPsbt([
@@ -990,4 +1024,30 @@ test("(a24) a refused history comparison with no findings cannot be clean", asyn
   app.hodlPsbtRenderNonceHistoryComparison();
   assert.equal(result.innerHTML, "");
   assert.equal(app.hodlPsbtNonceHistoryVerdict, "incomplete");
+});
+
+test("(a25) only a loaded ECDSA prior gets the preview file claim", async () => {
+  const earlier = "2026-09-10T20:15:30.000Z", checkedAt = "2026-09-11T20:15:30.000Z";
+  const sourceTag = new Uint8Array(36).fill(0x99);
+  const r = fill(0x63);
+  const values = (sighash) => [{ input: 0, pubkey: PUB, r, sighash, valid: true }];
+  const loadedRun = async (preview) => {
+    const harness = await makeAppHarness({ hodlNoncePreview: preview }, true);
+    harness.app.__set.hodlPsbtNonceHistory([nonceHistoryRecord({
+      checkedAt: earlier, pubkey: PUB, r, sighash: fill(0x88), valid: true,
+    })]);
+    harness.app.hodlPsbtRecordNonceInspection("transaction", values(fill(0x99)), sourceTag, "clean", checkedAt);
+    return harness;
+  };
+  const preview = await loadedRun(true);
+  assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "reuse");
+  assert.match(preview.historyResult.innerHTML, /data-nonce-history-claim="file"/);
+  const release = await loadedRun(false);
+  assert.equal(release.app.hodlPsbtNonceHistoryVerdict, "reuse");
+  assert.doesNotMatch(release.historyResult.innerHTML, /data-nonce-history-claim="file"/);
+  const session = await makeAppHarness({}, true);
+  session.app.hodlPsbtRecordNonceInspection("transaction", values(fill(0x88)), sourceTag, "clean", earlier);
+  session.app.hodlPsbtRecordNonceInspection("transaction", values(fill(0x99)), sourceTag, "clean", checkedAt);
+  assert.equal(session.app.hodlPsbtNonceHistoryVerdict, "reuse");
+  assert.doesNotMatch(session.historyResult.innerHTML, /data-nonce-history-claim="file"/);
 });
