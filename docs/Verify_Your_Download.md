@@ -149,8 +149,12 @@ MrHodlX's old key `6443 4EE4 …` is revoked: treat any signature from it as
 untrusted, including its block on v1.0.0. MrHodlX signed v1.1.0 with the
 interim key above, and signs later releases with a YubiKey key (A, or the
 spare B); one signature per signer is expected. The interim key was retired on
-2026-12-17 (revoked, reason superseded; it was not compromised). Its signature
-on v1.1.0 still checks as good, but GPG warns that the key is revoked.
+2026-12-17 (revoked, reason superseded; it was not compromised). No release
+after v1.1.0 should carry a signature from it. Its signature on v1.1.0 still
+checks as good. The `KEYS` file in the v1.1.0 release predates the
+revocation, so GPG only warns that the key is revoked once you also import
+[`keys/MrHodlX-DB19EF73-revoked.asc`](../keys/MrHodlX-DB19EF73-revoked.asc)
+from the repository.
 
 Portland.HODL and w-s-bitcoin sign with subkeys (`C0AF3AD083D6B40A` and
 `EFBB6C556124B3DE`). GPG shows the subkey and its primary fingerprint, and the
