@@ -405,6 +405,8 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       preview.inspectEcdsa(earlier);
       preview.inspectEcdsa(later, { r: 0x70, valid: false });
       assert.equal(finding(result.innerHTML).includes("ecdsa-clean"), false);
+      // Incomplete because of the current signature, not history: no reason line.
+      assert.equal(finding(result.innerHTML).includes("unverified-blocked"), false);
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
 
       preview.reset();
@@ -432,6 +434,8 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       preview.inspectEcdsa(earlier, { valid: false });
       preview.inspectEcdsa(later, { r: 0x70 });
       assert.equal(finding(result.innerHTML).includes("ecdsa-clean"), false);
+      // The muted reason line says why (panel 12-17, Q3).
+      assert.ok(finding(result.innerHTML).includes("unverified-blocked"));
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
 
       // An unchecked record (valid null, as from a raw transaction) under the
@@ -451,6 +455,7 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       preview.inspectEcdsa(earlier, { valid: false, key: 0x22 });
       preview.inspectEcdsa(later, { r: 0x70 });
       assert.ok(finding(result.innerHTML).includes("ecdsa-clean"));
+      assert.equal(finding(result.innerHTML).includes("unverified-blocked"), false);
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "clean");
     });
 
@@ -481,12 +486,14 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       preview.inspectTaproot(earlier, { pubkey: new Uint8Array(0), valid: false, verified: false });
       preview.inspectTaproot(later, { r: bytes(0x70), s: bytes(0x72) });
       assert.equal(finding(result.innerHTML).includes("taproot-clean"), false);
+      assert.ok(finding(result.innerHTML).includes("unverified-blocked"));
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
 
       preview.reset();
       preview.inspectTaproot(earlier, { pubkey: bytes(0x22), valid: false, verified: false });
       preview.inspectTaproot(later, { r: bytes(0x70), s: bytes(0x72) });
       assert.ok(finding(result.innerHTML).includes("taproot-clean"));
+      assert.equal(finding(result.innerHTML).includes("unverified-blocked"), false);
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "clean");
     });
 
@@ -504,7 +511,29 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       release.inspectEcdsa(earlier, { valid: false });
       release.inspectEcdsa(later, { r: 0x70 });
       assert.ok(finding(result.innerHTML).includes("ecdsa-clean"));
+      assert.equal(finding(result.innerHTML).includes("unverified-blocked"), false, "the reason line is preview-only");
       assert.equal(release.app.hodlPsbtNonceHistoryVerdict, "clean");
+    });
+
+    await t.test("preview: the reason line is not shown beside a finding", () => {
+      const pubkey = new Uint8Array(33).fill(0x11);
+      pubkey[0] = 0x02;
+      // An ECDSA finding: the unverified same-key record shares r with the
+      // current signature (different digest), and also blocks.
+      preview.reset();
+      preview.app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x33), sighash: bytes(0x88), valid: false }], sourceTag, "clean", earlier);
+      preview.app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x33), sighash: bytes(0x99), valid: true }], sourceTag, "clean", later);
+      // ECDSA history findings carry no data hook; the verdict names them.
+      assert.ok(["reuse", "possible"].includes(preview.app.hodlPsbtNonceHistoryVerdict), "an ECDSA finding is reported");
+      assert.equal(finding(result.innerHTML).includes("unverified-blocked"), false);
+
+      // A cross-scheme finding: the current Taproot R equals the unverified
+      // same-key ECDSA record's r, which also blocks.
+      preview.reset();
+      preview.app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x33), sighash: bytes(0x88), valid: false }], sourceTag, "clean", earlier);
+      preview.app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x70), sighash: bytes(0x88), valid: true }], sourceTag, "clean", later, [{ input: 1, pubkey: bytes(0x11), r: bytes(0x33), s: bytes(0x44), valid: true, verified: true }]);
+      assert.ok(finding(result.innerHTML).includes("cross-scheme"));
+      assert.equal(finding(result.innerHTML).includes("unverified-blocked"), false);
     });
 
     await t.test("an invalid current ECDSA signature does not suppress a reuse finding", () => {

@@ -14491,6 +14491,13 @@ function hodlPsbtRenderNonceHistoryComparison() {
       html.push(`<p class="muted" data-nonce-history-finding="taproot-none">${hodlT("Nonce history has no earlier Taproot signatures to compare against.")}</p>`);
     }
   }
+  // Say why the history check is incomplete when unverified earlier records
+  // could share a key (panel 12-17, 3-2; wording panel 3-2). Muted, never an
+  // all-clear, and it names and counts no records: a count nudges users to
+  // delete single records to get a green line. Preview only, like the block.
+  if (historyBlocked && !ecdsaFinding && !schnorrComparison.matches.length && !crossSchemeComparison.matches.length) {
+    html.push(`<p class="muted" data-nonce-history-finding="unverified-blocked">${hodlT("Some earlier nonce history records could not be verified and may use a key from this inspection, so the history check is incomplete.")}</p>`);
+  }
   // Nothing compared for the Taproot signatures is not a clean result.
   if (hodlNoncePreview && !ecdsaFinding && !schnorrComparison.matches.length && !crossSchemeComparison.matches.length) hodlPsbtNonceHistoryVerdict = (currentTaproot && !taprootPrior) || (currentEcdsa && !ecdsaPrior) || hodlPsbtCurrentTaprootSkipped || hodlPsbtCurrentInspectionIncomplete || hodlPsbtCurrentEcdsaInvalid || historyBlocked ? "incomplete" : "clean";
   result.innerHTML = html.join("");
