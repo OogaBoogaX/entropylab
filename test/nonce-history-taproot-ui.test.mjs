@@ -405,6 +405,8 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       preview.inspectEcdsa(earlier);
       preview.inspectEcdsa(later, { r: 0x70, valid: false });
       assert.equal(finding(result.innerHTML).includes("ecdsa-clean"), false);
+      // Incomplete because of the current signature, not history: no reason line.
+      assert.equal(finding(result.innerHTML).includes("unverified-blocked"), false);
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
 
       preview.reset();
@@ -432,6 +434,8 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       preview.inspectEcdsa(earlier, { valid: false });
       preview.inspectEcdsa(later, { r: 0x70 });
       assert.equal(finding(result.innerHTML).includes("ecdsa-clean"), false);
+      // The muted reason line says why (panel 12-17, Q3).
+      assert.ok(finding(result.innerHTML).includes("unverified-blocked"));
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
 
       // An unchecked record (valid null, as from a raw transaction) under the
@@ -451,6 +455,7 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       preview.inspectEcdsa(earlier, { valid: false, key: 0x22 });
       preview.inspectEcdsa(later, { r: 0x70 });
       assert.ok(finding(result.innerHTML).includes("ecdsa-clean"));
+      assert.equal(finding(result.innerHTML).includes("unverified-blocked"), false);
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "clean");
     });
 
@@ -481,12 +486,14 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       preview.inspectTaproot(earlier, { pubkey: new Uint8Array(0), valid: false, verified: false });
       preview.inspectTaproot(later, { r: bytes(0x70), s: bytes(0x72) });
       assert.equal(finding(result.innerHTML).includes("taproot-clean"), false);
+      assert.ok(finding(result.innerHTML).includes("unverified-blocked"));
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
 
       preview.reset();
       preview.inspectTaproot(earlier, { pubkey: bytes(0x22), valid: false, verified: false });
       preview.inspectTaproot(later, { r: bytes(0x70), s: bytes(0x72) });
       assert.ok(finding(result.innerHTML).includes("taproot-clean"));
+      assert.equal(finding(result.innerHTML).includes("unverified-blocked"), false);
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "clean");
     });
 
@@ -504,6 +511,7 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       release.inspectEcdsa(earlier, { valid: false });
       release.inspectEcdsa(later, { r: 0x70 });
       assert.ok(finding(result.innerHTML).includes("ecdsa-clean"));
+      assert.equal(finding(result.innerHTML).includes("unverified-blocked"), false, "the reason line is preview-only");
       assert.equal(release.app.hodlPsbtNonceHistoryVerdict, "clean");
     });
 
