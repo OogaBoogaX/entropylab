@@ -57,6 +57,32 @@ test("every active signer in release-signers.txt has a committed key", { skip: !
   }
 });
 
+// A key marked revoked in the signer list must carry its revocation in the
+// committed key file, so a user who imports it as SECURITY.md says sees
+// GnuPG mark it revoked (red team of #1757).
+test("every revoked signer's committed key carries its revocation", { skip: !tools && "needs bash and gpg" }, () => {
+  const home = mkdtempSync(join(tmpdir(), "signer-revoked-"));
+  try {
+    const gpg = (...args) => execFileSync("gpg", ["--batch", "--homedir", home, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    for (const name of readdirSync(join(root, "keys")).filter((file) => file.endsWith(".asc"))) gpg("--import", join(root, "keys", name));
+    const validity = new Map(gpg("--with-colons", "--fingerprint", "--list-keys").split("\n").reduce((out, line, i, all) => {
+      if (line.startsWith("pub:")) { const fpr = all.slice(i + 1).find((next) => next.startsWith("fpr:")); if (fpr) out.push([fpr.split(":")[9], line.split(":")[1]]); }
+      return out;
+    }, []));
+    let checked = 0;
+    for (const line of read(".github/release-signers.txt").split("\n")) {
+      const match = line.match(/^([0-9A-F]{40}) (\S+) revoked$/);
+      if (!match) continue;
+      assert.ok(validity.has(match[1]), `${match[2]} (${match[1]}) has a key file under keys/`);
+      assert.equal(validity.get(match[1]), "r", `${match[2]}'s key ${match[1]} is revoked in its committed key file`);
+      checked++;
+    }
+    assert.ok(checked >= 1, "the signer list marks at least one key revoked");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("a KEYS asset with an extra key cannot add a signer", { skip: !tools && "needs bash and gpg" }, () => {
   const temp = mkdtempSync(join(tmpdir(), "release-sigs-"));
   try {
