@@ -19315,9 +19315,13 @@ function hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused = [
   else if (schnorrReused.length) row = { label, state: "problem", detail: schnorrReused.some((pair) => pair.sameKey) ? hodlTText("Two Taproot signatures reuse a nonce under the same key, which can reveal the private key. Open the Nonce Inspector to see which ones.") : hodlNoncePreview && schnorrReused.some((pair) => !pair.keysKnown) ? hodlTText("Two Taproot signatures share a nonce, and at least one signer is unknown. If both are valid and spent from the same address, its private key is exposed. Open the Nonce Inspector to see which ones.") : hodlTText("Two Taproot signatures share a nonce under different keys, which can reveal a private key. Open the Nonce Inspector to see which ones.") };
   else if (crossScheme.length) row = { label, state: "problem", detail: hodlTText("A Taproot signature and an ECDSA signature share a nonce. If both are valid and from the same or related keys, a private key is exposed. Open the Nonce Inspector to see which ones.") };
   // A signature that fails verification is a finding, not a coverage gap
-  // (panel 12-17, 5/5, preview and release). When both kinds fail, both
-  // details show so one does not mask the other (Fable).
+  // (panel 12-17, 5/5). ECDSA verification runs in both builds; Taproot
+  // verification only in preview, so tapInvalid is 0 in release. Every
+  // finding present is named so one does not mask another (Fable): both
+  // failures, and a possible reuse, which this branch would otherwise hide
+  // (GLM 5.3, #1756).
   else if (tapInvalid || ecdsaInvalid) row = { label, state: "problem", detail: [
+    possible.length ? hodlTText("A possible repeated ECDSA nonce for the same public key could not be confirmed from this file; open the Nonce Inspector and verify the signatures independently.") : "",
     ecdsaInvalid ? hodlTText("An ECDSA signature does not verify against the reconstructed input digest. Open the Nonce Inspector to see which one.") : "",
     tapInvalid ? hodlTText("A Taproot signature does not verify against the previous outputs this PSBT lists. Open the Nonce Inspector to see which one.") : "",
   ].filter(Boolean).join(" ") };

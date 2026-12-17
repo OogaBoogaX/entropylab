@@ -544,6 +544,12 @@ test("(l2) when an ECDSA and a Taproot signature both fail, the nonce row names 
     const ecdsaOnly = app.hodlPsbtNonceCheck([], [], true, [], 2, 0, "", "", [], 0, true);
     assert.equal(ecdsaOnly.state, "problem");
     assert.doesNotMatch(ecdsaOnly.detail, /Taproot/, "no Taproot text without a Taproot failure");
+    assert.doesNotMatch(ecdsaOnly.detail, /possible repeated/, "no possible-reuse text without one");
+    // A possible reuse beside a failed signature stays named (GLM 5.3, #1756).
+    const withPossible = app.hodlPsbtNonceCheck([], [{}], true, [], 2, 0, "", "", [], 0, true);
+    assert.equal(withPossible.state, "problem");
+    assert.match(withPossible.detail, /possible repeated ECDSA nonce/, "the possible reuse is still named");
+    assert.match(withPossible.detail, /An ECDSA signature does not verify/, "and so is the failed signature");
   }
 });
 
