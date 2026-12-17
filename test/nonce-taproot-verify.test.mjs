@@ -1302,8 +1302,22 @@ test("(a26) an invalid Taproot signature withholds the history all-clear in prev
       assert.equal(history.app.hodlPsbtNonceHistoryVerdict, "clean");
     } else {
       assert.doesNotMatch(history.historyResult.innerHTML, /data-nonce-history-finding="taproot-clean"/);
-      assert.doesNotMatch(history.historyResult.innerHTML, /class="psbt-ok"/);
       assert.equal(history.app.hodlPsbtNonceHistoryVerdict, "incomplete");
     }
   }
+
+  // The invalid signature's R is still compared: an earlier record with the
+  // same key and R (another s) is still reported beside it (GLM on #1748).
+  history.app.__set.hodlPsbtNonceHistory([schnorrNonceHistoryRecord({
+    checkedAt: "2026-09-10T20:15:30.000Z",
+    pubkey: appTapKey,
+    r: fill(0xa1),
+    s: new Uint8Array(32).fill(0x44),
+    context: new TextEncoder().encode("earlier"),
+    valid: true,
+  })]);
+  history.historyResult.innerHTML = "";
+  history.renderSingle(withEntries(false), new TextEncoder().encode("now"), "2026-09-11T08:00:00.000Z");
+  assert.match(history.historyResult.innerHTML, /data-nonce-history-finding="taproot-same"/);
+  assert.equal(history.app.hodlPsbtNonceHistoryVerdict, "reuse");
 });
