@@ -12988,7 +12988,7 @@ function hodlMsigBip138Reset() {
 // parsed, and the network and transcript it was read with) so a language
 // switch can paint the same analysis again. A session change drops both.
 var hodlPsbtPriv = null, hodlPsbtHd = null, hodlPsbtKeyNetwork = null, hodlPsbtSource = "", hodlPsbtSessionSpec = { key: "No session key. Inspect-only mode." }, hodlPsbtLast = null, hodlNonceLast = null, hodlPsbtErrorSpec = null;
-var hodlPsbtNonceHistory = [], hodlPsbtCurrentNonceRecords = [], hodlPsbtCurrentTaprootSkipped = 0, hodlPsbtCurrentInspectionIncomplete = false, hodlPsbtNonceVerdict = "", hodlPsbtNonceVerdictKind = "", hodlPsbtNonceHistoryVerdict = "", hodlPsbtNonceInspected = false;
+var hodlPsbtNonceHistory = [], hodlPsbtCurrentNonceRecords = [], hodlPsbtCurrentTaprootSkipped = 0, hodlPsbtCurrentInspectionIncomplete = false, hodlPsbtCurrentEcdsaInvalid = false, hodlPsbtNonceVerdict = "", hodlPsbtNonceVerdictKind = "", hodlPsbtNonceHistoryVerdict = "", hodlPsbtNonceInspected = false;
 var hodlPsbtNonceSessionVerified = new Set();
 function hodlPsbtSessionText() {
   return hodlTText(hodlPsbtSessionSpec.key, hodlPsbtSessionSpec.vars);
@@ -14248,6 +14248,7 @@ function hodlPsbtResetNonceInspection() {
   hodlPsbtCurrentNonceRecords = [];
   hodlPsbtCurrentTaprootSkipped = 0;
   hodlPsbtCurrentInspectionIncomplete = false;
+  hodlPsbtCurrentEcdsaInvalid = false;
   hodlPsbtNonceVerdict = "";
   hodlPsbtNonceVerdictKind = "";
   hodlPsbtNonceHistoryVerdict = "";
@@ -14408,23 +14409,45 @@ function hodlPsbtRenderNonceHistoryComparison() {
   let ecdsaPrior = prior.filter((record) => record.scheme !== "bip340").length, taprootPrior = prior.length - ecdsaPrior;
   let currentTaproot = hodlPsbtCurrentNonceRecords.some((record) => record.scheme === "bip340");
   let currentEcdsa = hodlPsbtCurrentNonceRecords.some((record) => record.scheme !== "bip340");
+  // Preview only (panel 12-17, round 2, 5/5 D): an earlier record that is
+  // not verified (failed, or never checkable) withholds the all-clear when it
+  // could be the same key as a current signature of its kind, or has no key.
+  // A record under an unrelated key is still compared but does not block.
+  // A current signature with no key could be under any key, so then every
+  // unverified earlier record of its kind blocks (DeepSeek, #1749).
+  let currentKeys = { ecdsa: new Set(), taproot: new Set() }, currentKeyless = { ecdsa: false, taproot: false };
+  for (const current of hodlPsbtCurrentNonceRecords) {
+    let kind = current.scheme === "bip340" ? "taproot" : "ecdsa";
+    if (current.keyTag) currentKeys[kind].add(current.keyTag);
+    else currentKeyless[kind] = true;
+  }
+  let unverifiedBlocks = (record, kind) => record.verified !== true && (!record.keyTag || currentKeyless[kind] || currentKeys[kind].has(record.keyTag));
+  let ecdsaBlocked = hodlNoncePreview && currentEcdsa && prior.some((record) => record.scheme !== "bip340" && unverifiedBlocks(record, "ecdsa"));
+  let taprootBlocked = hodlNoncePreview && currentTaproot && prior.some((record) => record.scheme === "bip340" && unverifiedBlocks(record, "taproot"));
+  // As for the other incomplete reasons, a block makes the whole verdict
+  // "incomplete", so neither green line shows beside it (round 27's rule).
+  let historyBlocked = ecdsaBlocked || taprootBlocked;
   if (!ecdsaFinding && !crossSchemeComparison.matches.length && !schnorrComparison.matches.length && (!hodlNoncePreview || currentEcdsa)) {
     // As for Taproot: no earlier ECDSA records means nothing was compared,
     // which is never a clean result (Kimi K3 red team of the Taproot branch).
     // The release build keeps rock's line and rock's count for every input a
     // rock build could receive.
     if (!hodlNoncePreview) {
-      html.push(`<p class="psbt-ok">${hodlT("No matching ECDSA key and r pair was found in {count} earlier nonce history record(s).", { count: prior.length })}</p>`);
-      hodlPsbtNonceHistoryVerdict = "clean";
+      if (!hodlPsbtCurrentEcdsaInvalid) {
+        html.push(`<p class="psbt-ok" data-nonce-history-finding="ecdsa-clean">${hodlT("No matching ECDSA key and r pair was found in {count} earlier nonce history record(s).", { count: prior.length })}</p>`);
+        hodlPsbtNonceHistoryVerdict = "clean";
+      } else {
+        hodlPsbtNonceHistoryVerdict = "incomplete";
+      }
     }
     // An incomplete comparison is no all-clear: no green ECDSA line beside an
     // "incomplete" verdict (DeepSeek, round 27). The muted ecdsa-none note is
     // not an all-clear and stays.
-    else if (ecdsaPrior && (hodlPsbtCurrentTaprootSkipped || hodlPsbtCurrentInspectionIncomplete)) {
+    else if (ecdsaPrior && (hodlPsbtCurrentTaprootSkipped || hodlPsbtCurrentInspectionIncomplete || hodlPsbtCurrentEcdsaInvalid || historyBlocked)) {
       // Push nothing.
     }
     else html.push(ecdsaPrior
-      ? `<p class="psbt-ok">${hodlT("No matching ECDSA key and r pair was found in {count} earlier nonce history record(s).", { count: ecdsaPrior })}</p>`
+      ? `<p class="psbt-ok" data-nonce-history-finding="ecdsa-clean">${hodlT("No matching ECDSA key and r pair was found in {count} earlier nonce history record(s).", { count: ecdsaPrior })}</p>`
       : `<p class="muted" data-nonce-history-finding="ecdsa-none">${hodlT("Nonce history has no earlier ECDSA signatures to compare against.")}</p>`);
   }
   let schnorrGroups = new Map();
@@ -14462,14 +14485,14 @@ function hodlPsbtRenderNonceHistoryComparison() {
   if (!schnorrComparison.matches.length && !crossSchemeComparison.matches.length && currentTaproot) {
     // No green Taproot all-clear beside an ECDSA finding (GLM, confirmed by
     // Kimi K3): only the muted no-earlier-records note may stay.
-    if (taprootPrior && !ecdsaFinding && !hodlPsbtCurrentTaprootSkipped && !hodlPsbtCurrentInspectionIncomplete) {
+    if (taprootPrior && !ecdsaFinding && !hodlPsbtCurrentTaprootSkipped && !hodlPsbtCurrentInspectionIncomplete && !hodlPsbtCurrentEcdsaInvalid && !historyBlocked) {
       html.push(`<p class="psbt-ok" data-nonce-history-finding="taproot-clean">${hodlT("No Taproot nonce (R) in this inspection matches any of the {count} Taproot signature(s) in earlier nonce history.", { count: taprootPrior })}</p>`);
     } else if (!taprootPrior && !comparisonRefused) {
       html.push(`<p class="muted" data-nonce-history-finding="taproot-none">${hodlT("Nonce history has no earlier Taproot signatures to compare against.")}</p>`);
     }
   }
   // Nothing compared for the Taproot signatures is not a clean result.
-  if (hodlNoncePreview && !ecdsaFinding && !schnorrComparison.matches.length && !crossSchemeComparison.matches.length) hodlPsbtNonceHistoryVerdict = (currentTaproot && !taprootPrior) || (currentEcdsa && !ecdsaPrior) || hodlPsbtCurrentTaprootSkipped || hodlPsbtCurrentInspectionIncomplete ? "incomplete" : "clean";
+  if (hodlNoncePreview && !ecdsaFinding && !schnorrComparison.matches.length && !crossSchemeComparison.matches.length) hodlPsbtNonceHistoryVerdict = (currentTaproot && !taprootPrior) || (currentEcdsa && !ecdsaPrior) || hodlPsbtCurrentTaprootSkipped || hodlPsbtCurrentInspectionIncomplete || hodlPsbtCurrentEcdsaInvalid || historyBlocked ? "incomplete" : "clean";
   result.innerHTML = html.join("");
 }
 function hodlPsbtNonceRecordsFor(rValues, schnorrValues, sourceTag, checkedAt) {
@@ -14502,6 +14525,7 @@ function hodlPsbtRecordNonceInspection(kind, rValues, sourceTag, verdict, checke
   // (GLM).
   hodlPsbtCurrentTaprootSkipped = schnorrValues.length - schnorrReadable.length + taprootUnread;
   hodlPsbtCurrentInspectionIncomplete = inspectionIncomplete;
+  hodlPsbtCurrentEcdsaInvalid = rValues.some((value) => value?.valid === false);
   try {
     hodlPsbtCurrentNonceRecords = hodlPsbtNonceRecordsFor(rValues, schnorrValues, sourceTag, checkedAt);
     hodlPsbtNonceHistory = mergeNonceHistory(hodlPsbtNonceHistory, hodlPsbtCurrentNonceRecords);
@@ -20095,7 +20119,8 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   // A Taproot signature that does not verify has an unauthenticated R: a
   // corrupted R can hide a real match, so nonce history gives no all-clear
   // beside it (panel 12-17, 5/5, after CodeRabbit's review of #1747).
-  let coverageIncomplete = Boolean(uninspected || schnorrIncomplete || unsupportedNonceChecks || (hodlNoncePreview && tapInvalid));
+  let ecdsaInvalid = rValues.some((value) => value?.valid === false);
+  let coverageIncomplete = Boolean(uninspected || schnorrIncomplete || unsupportedNonceChecks || (hodlNoncePreview && (tapInvalid || ecdsaInvalid)));
   let nonceIncomplete = uninspected || schnorrIncomplete || tapUninspected || unsupportedNonceChecks || nonceKeyMissing || crossKey.length || rValues.length === 1 || schnorrCompared === 1 || rValues.length + schnorrCompared === 0;
   // A nonce check that is incomplete only because there is nothing to
   // compare (one comparable signature, or none) is the no-key case's
