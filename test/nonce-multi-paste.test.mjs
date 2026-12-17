@@ -695,3 +695,34 @@ test("(32) a render failure counts as unreadable and does not abort the batch", 
   assert.match(html, /data-nonce-across-clean="incomplete"/);
   assert.equal(harness.app.hodlPsbtNonceVerdict, "incomplete");
 });
+
+test("(33) the same Taproot-only item pasted twice has too few distinct signatures", async () => {
+  const harness = await makeHarness();
+  harness.state.values.set("psbt-one", { rValues: [], schnorrRecords: [taproot(0x33, 0x44)], verdict: "clean" });
+  const html = harness.run("psbt-one\npsbt-one");
+  assert.doesNotMatch(html, /data-nonce-across-finding=/);
+  assert.match(html, /data-nonce-across-clean="too-few"/);
+  assert.doesNotMatch(html, /data-nonce-across-clean="clean"/);
+});
+
+test("(34) the same loose ECDSA item pasted twice has too few distinct signatures", async () => {
+  const harness = await makeHarness();
+  harness.state.values.set("tx-one", {
+    rValues: [{ ...ecdsa(0x31, 0x51), s: null }],
+    schnorrRecords: [],
+    verdict: "clean",
+  });
+  const html = harness.run("tx-one\ntx-one");
+  assert.doesNotMatch(html, /data-nonce-across-finding=/);
+  assert.match(html, /data-nonce-across-clean="too-few"/);
+  assert.doesNotMatch(html, /data-nonce-across-clean="clean"/);
+});
+
+test("(35) two items with different Taproot signatures still get a clean across check", async () => {
+  const harness = await makeHarness();
+  harness.state.values.set("psbt-one", { rValues: [], schnorrRecords: [taproot(0x33, 0x44)], verdict: "clean" });
+  harness.state.values.set("psbt-two", { rValues: [], schnorrRecords: [taproot(0x34, 0x45)], verdict: "clean" });
+  const html = harness.run("psbt-one\npsbt-two");
+  assert.doesNotMatch(html, /data-nonce-across-finding=/);
+  assert.match(html, /data-nonce-across-clean="clean"/);
+});

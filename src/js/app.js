@@ -15055,6 +15055,23 @@ function hodlRunNonceItems(lines, output, checkedAt) {
           : readable.some((item) => item.verdict === "incomplete") || unreadable || acrossIncomplete
             ? "incomplete"
             : "clean";
+  let seenAcrossSignatures = new Set(), contributingItems = 0;
+  let acrossHex = (value) => value instanceof Uint8Array ? hodlHex.encode(value) : "";
+  for (let item of readable) {
+    if (item.recordsFailed) continue;
+    let identities = [];
+    for (let value of item.acrossValues) {
+      let identity = value?.s instanceof Uint8Array
+        ? hodlEcdsaSignatureKey(value)
+        : "ecdsa-loose:" + acrossHex(value?.pubkey) + ":" + acrossHex(value?.r);
+      if (identity) identities.push(identity);
+    }
+    for (let value of item.schnorrRecords) {
+      identities.push("bip340:" + acrossHex(value?.pubkey) + ":" + acrossHex(value?.r) + ":" + acrossHex(value?.s));
+    }
+    if (identities.some((identity) => !seenAcrossSignatures.has(identity))) contributingItems++;
+    for (let identity of identities) seenAcrossSignatures.add(identity);
+  }
   let findings = [];
   for (let finding of across.ecdsa) {
     let sentence = finding.kind === "reused"
@@ -15100,7 +15117,7 @@ function hodlRunNonceItems(lines, output, checkedAt) {
     acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="incomplete">` + hodlT("Too many signatures to compare between items. A nonce may be shared, so this is not a clean result.") + `</p>`);
   } else if (unreadable || acrossIncomplete) {
     acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="incomplete">` + hodlT("At least one item could not be read, so this is not a clean result.") + `</p>`);
-  } else if (readable.filter((item) => item.acrossRecords.length > 0).length < 2) {
+  } else if (contributingItems < 2) {
     acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="too-few">` + hodlT("A check between items needs at least two items with signatures.") + `</p>`);
   } else if (readable.some((item) => item.verdict === "incomplete" || item.incomplete)) {
     // An item that left signatures unchecked was not fully compared either
