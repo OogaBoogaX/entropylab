@@ -298,8 +298,7 @@ test("Taproot signatures are recorded and compared in nonce history", async (t) 
       const pubkey = new Uint8Array(33).fill(0x11);
       pubkey[0] = 0x02;
       app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x70), sighash: bytes(0x88), valid: true }], sourceTag, "clean", later, [schnorr({ r: bytes(0x71), s: bytes(0x72) })]);
-      assert.deepEqual(finding(result.innerHTML), ["taproot-clean"]);
-      assert.equal((result.innerHTML.match(/class="psbt-ok"/g) || []).length, 2, "the ECDSA and Taproot all-clear lines both stay");
+      assert.deepEqual(finding(result.innerHTML), ["ecdsa-clean", "taproot-clean"], "the ECDSA and Taproot all-clear lines both stay");
       assert.equal(app.hodlPsbtNonceHistoryVerdict, "clean");
     });
   } finally {
@@ -380,13 +379,22 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       release.inspectEcdsa(earlier);
       release.inspectEcdsa(later, { r: 0x70, valid: false });
       assert.equal(release.app.hodlPsbtNonceHistoryVerdict, "incomplete");
-      // The release green line has no data-* hook. This stable count-text
-      // substring is the sole copy assertion and proves that line is absent.
-      assert.equal(result.innerHTML.includes("earlier nonce history record"), false);
+      assert.equal(finding(result.innerHTML).includes("ecdsa-clean"), false);
 
       release.reset();
       release.inspectEcdsa(earlier);
       release.inspectEcdsa(later, { r: 0x70 });
+      assert.ok(finding(result.innerHTML).includes("ecdsa-clean"));
+      assert.equal(release.app.hodlPsbtNonceHistoryVerdict, "clean");
+    });
+
+    await t.test("release: an unchecked current ECDSA signature keeps rock's all-clear", () => {
+      // Only a signature that fails counts (panel Q1); an unchecked one
+      // (valid null, e.g. every raw-transaction signature) is unchanged.
+      release.reset();
+      release.inspectEcdsa(earlier);
+      release.inspectEcdsa(later, { r: 0x70, valid: null });
+      assert.ok(finding(result.innerHTML).includes("ecdsa-clean"));
       assert.equal(release.app.hodlPsbtNonceHistoryVerdict, "clean");
     });
 
@@ -394,11 +402,13 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       preview.reset();
       preview.inspectEcdsa(earlier);
       preview.inspectEcdsa(later, { r: 0x70, valid: false });
+      assert.equal(finding(result.innerHTML).includes("ecdsa-clean"), false);
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
 
       preview.reset();
       preview.inspectEcdsa(earlier);
       preview.inspectEcdsa(later, { r: 0x70 });
+      assert.ok(finding(result.innerHTML).includes("ecdsa-clean"));
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "clean");
     });
 
@@ -406,12 +416,49 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       preview.reset();
       preview.inspectEcdsa(earlier, { valid: false });
       preview.inspectEcdsa(later, { r: 0x70 });
+      assert.equal(finding(result.innerHTML).includes("ecdsa-clean"), false);
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+
+      // An unchecked record (valid null, as from a raw transaction) under the
+      // same key blocks too; under an unrelated key it does not.
+      preview.reset();
+      preview.inspectEcdsa(earlier, { valid: null });
+      preview.inspectEcdsa(later, { r: 0x70 });
+      assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+
+      preview.reset();
+      preview.inspectEcdsa(earlier, { valid: null, key: 0x22 });
+      preview.inspectEcdsa(later, { r: 0x70 });
+      assert.ok(finding(result.innerHTML).includes("ecdsa-clean"));
+      assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "clean");
 
       preview.reset();
       preview.inspectEcdsa(earlier, { valid: false, key: 0x22 });
       preview.inspectEcdsa(later, { r: 0x70 });
+      assert.ok(finding(result.innerHTML).includes("ecdsa-clean"));
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "clean");
+    });
+
+    await t.test("preview: a block for one kind withholds both green lines", () => {
+      // Round 27's rule: no green line beside an "incomplete" verdict.
+      const pubkey = new Uint8Array(33).fill(0x11);
+      pubkey[0] = 0x02;
+      const ecdsa = (r) => [{ input: 0, pubkey, r: bytes(r), sighash: bytes(0x88), valid: true }];
+      preview.reset();
+      preview.app.hodlPsbtRecordNonceInspection("transaction", ecdsa(0x33), sourceTag, "clean", earlier, [{ input: 1, pubkey: new Uint8Array(0), r: bytes(0x34), s: bytes(0x44), valid: false, verified: false }]);
+      preview.app.hodlPsbtRecordNonceInspection("transaction", ecdsa(0x70), sourceTag, "clean", later, [{ input: 1, pubkey: bytes(0x11), r: bytes(0x71), s: bytes(0x72), valid: true, verified: true }]);
+      assert.equal(finding(result.innerHTML).includes("taproot-clean"), false);
+      assert.equal(finding(result.innerHTML).includes("ecdsa-clean"), false);
+      assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+
+      // And the other way: an unverified same-key ECDSA record withholds the
+      // Taproot line too.
+      preview.reset();
+      preview.app.hodlPsbtRecordNonceInspection("transaction", [{ ...ecdsa(0x33)[0], valid: false }], sourceTag, "clean", earlier, [{ input: 1, pubkey: bytes(0x11), r: bytes(0x34), s: bytes(0x44), valid: true, verified: true }]);
+      preview.app.hodlPsbtRecordNonceInspection("transaction", ecdsa(0x70), sourceTag, "clean", later, [{ input: 1, pubkey: bytes(0x11), r: bytes(0x71), s: bytes(0x72), valid: true, verified: true }]);
+      assert.equal(finding(result.innerHTML).includes("taproot-clean"), false);
+      assert.equal(finding(result.innerHTML).includes("ecdsa-clean"), false);
+      assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
     });
 
     await t.test("preview: an unverified Taproot prior blocks only a possible matching key", () => {
@@ -432,6 +479,7 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       release.reset();
       release.inspectEcdsa(earlier, { valid: false });
       release.inspectEcdsa(later, { r: 0x70 });
+      assert.ok(finding(result.innerHTML).includes("ecdsa-clean"));
       assert.equal(release.app.hodlPsbtNonceHistoryVerdict, "clean");
     });
 

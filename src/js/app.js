@@ -14409,8 +14409,18 @@ function hodlPsbtRenderNonceHistoryComparison() {
   let ecdsaPrior = prior.filter((record) => record.scheme !== "bip340").length, taprootPrior = prior.length - ecdsaPrior;
   let currentTaproot = hodlPsbtCurrentNonceRecords.some((record) => record.scheme === "bip340");
   let currentEcdsa = hodlPsbtCurrentNonceRecords.some((record) => record.scheme !== "bip340");
-  let ecdsaBlocked = hodlNoncePreview && prior.some((record) => record.scheme !== "bip340" && record.verified !== true && (!record.keyTag || hodlPsbtCurrentNonceRecords.some((current) => current.scheme !== "bip340" && current.keyTag === record.keyTag)));
-  let taprootBlocked = hodlNoncePreview && prior.some((record) => record.scheme === "bip340" && record.verified !== true && (!record.keyTag || hodlPsbtCurrentNonceRecords.some((current) => current.scheme === "bip340" && current.keyTag === record.keyTag)));
+  // Preview only (panel 12-17, round 2, 5/5 D): an earlier record that is
+  // not verified (failed, or never checkable) withholds the all-clear when it
+  // could be the same key as a current signature of its kind, or has no key.
+  // A record under an unrelated key is still compared but does not block.
+  let currentKeys = { ecdsa: new Set(), taproot: new Set() };
+  for (const current of hodlPsbtCurrentNonceRecords) if (current.keyTag) currentKeys[current.scheme === "bip340" ? "taproot" : "ecdsa"].add(current.keyTag);
+  let unverifiedBlocks = (record, keys) => record.verified !== true && (!record.keyTag || keys.has(record.keyTag));
+  let ecdsaBlocked = hodlNoncePreview && currentEcdsa && prior.some((record) => record.scheme !== "bip340" && unverifiedBlocks(record, currentKeys.ecdsa));
+  let taprootBlocked = hodlNoncePreview && currentTaproot && prior.some((record) => record.scheme === "bip340" && unverifiedBlocks(record, currentKeys.taproot));
+  // As for the other incomplete reasons, a block makes the whole verdict
+  // "incomplete", so neither green line shows beside it (round 27's rule).
+  let historyBlocked = ecdsaBlocked || taprootBlocked;
   if (!ecdsaFinding && !crossSchemeComparison.matches.length && !schnorrComparison.matches.length && (!hodlNoncePreview || currentEcdsa)) {
     // As for Taproot: no earlier ECDSA records means nothing was compared,
     // which is never a clean result (Kimi K3 red team of the Taproot branch).
@@ -14418,7 +14428,7 @@ function hodlPsbtRenderNonceHistoryComparison() {
     // rock build could receive.
     if (!hodlNoncePreview) {
       if (!hodlPsbtCurrentEcdsaInvalid) {
-        html.push(`<p class="psbt-ok">${hodlT("No matching ECDSA key and r pair was found in {count} earlier nonce history record(s).", { count: prior.length })}</p>`);
+        html.push(`<p class="psbt-ok" data-nonce-history-finding="ecdsa-clean">${hodlT("No matching ECDSA key and r pair was found in {count} earlier nonce history record(s).", { count: prior.length })}</p>`);
         hodlPsbtNonceHistoryVerdict = "clean";
       } else {
         hodlPsbtNonceHistoryVerdict = "incomplete";
@@ -14427,11 +14437,11 @@ function hodlPsbtRenderNonceHistoryComparison() {
     // An incomplete comparison is no all-clear: no green ECDSA line beside an
     // "incomplete" verdict (DeepSeek, round 27). The muted ecdsa-none note is
     // not an all-clear and stays.
-    else if (ecdsaPrior && (hodlPsbtCurrentTaprootSkipped || hodlPsbtCurrentInspectionIncomplete || hodlPsbtCurrentEcdsaInvalid || ecdsaBlocked)) {
+    else if (ecdsaPrior && (hodlPsbtCurrentTaprootSkipped || hodlPsbtCurrentInspectionIncomplete || hodlPsbtCurrentEcdsaInvalid || historyBlocked)) {
       // Push nothing.
     }
     else html.push(ecdsaPrior
-      ? `<p class="psbt-ok">${hodlT("No matching ECDSA key and r pair was found in {count} earlier nonce history record(s).", { count: ecdsaPrior })}</p>`
+      ? `<p class="psbt-ok" data-nonce-history-finding="ecdsa-clean">${hodlT("No matching ECDSA key and r pair was found in {count} earlier nonce history record(s).", { count: ecdsaPrior })}</p>`
       : `<p class="muted" data-nonce-history-finding="ecdsa-none">${hodlT("Nonce history has no earlier ECDSA signatures to compare against.")}</p>`);
   }
   let schnorrGroups = new Map();
@@ -14469,14 +14479,14 @@ function hodlPsbtRenderNonceHistoryComparison() {
   if (!schnorrComparison.matches.length && !crossSchemeComparison.matches.length && currentTaproot) {
     // No green Taproot all-clear beside an ECDSA finding (GLM, confirmed by
     // Kimi K3): only the muted no-earlier-records note may stay.
-    if (taprootPrior && !ecdsaFinding && !hodlPsbtCurrentTaprootSkipped && !hodlPsbtCurrentInspectionIncomplete && !taprootBlocked) {
+    if (taprootPrior && !ecdsaFinding && !hodlPsbtCurrentTaprootSkipped && !hodlPsbtCurrentInspectionIncomplete && !historyBlocked) {
       html.push(`<p class="psbt-ok" data-nonce-history-finding="taproot-clean">${hodlT("No Taproot nonce (R) in this inspection matches any of the {count} Taproot signature(s) in earlier nonce history.", { count: taprootPrior })}</p>`);
     } else if (!taprootPrior && !comparisonRefused) {
       html.push(`<p class="muted" data-nonce-history-finding="taproot-none">${hodlT("Nonce history has no earlier Taproot signatures to compare against.")}</p>`);
     }
   }
   // Nothing compared for the Taproot signatures is not a clean result.
-  if (hodlNoncePreview && !ecdsaFinding && !schnorrComparison.matches.length && !crossSchemeComparison.matches.length) hodlPsbtNonceHistoryVerdict = (currentTaproot && !taprootPrior) || (currentEcdsa && !ecdsaPrior) || hodlPsbtCurrentTaprootSkipped || hodlPsbtCurrentInspectionIncomplete || hodlPsbtCurrentEcdsaInvalid || (currentEcdsa && ecdsaBlocked) || (currentTaproot && taprootBlocked) ? "incomplete" : "clean";
+  if (hodlNoncePreview && !ecdsaFinding && !schnorrComparison.matches.length && !crossSchemeComparison.matches.length) hodlPsbtNonceHistoryVerdict = (currentTaproot && !taprootPrior) || (currentEcdsa && !ecdsaPrior) || hodlPsbtCurrentTaprootSkipped || hodlPsbtCurrentInspectionIncomplete || hodlPsbtCurrentEcdsaInvalid || historyBlocked ? "incomplete" : "clean";
   result.innerHTML = html.join("");
 }
 function hodlPsbtNonceRecordsFor(rValues, schnorrValues, sourceTag, checkedAt) {
