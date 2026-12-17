@@ -14413,11 +14413,17 @@ function hodlPsbtRenderNonceHistoryComparison() {
   // not verified (failed, or never checkable) withholds the all-clear when it
   // could be the same key as a current signature of its kind, or has no key.
   // A record under an unrelated key is still compared but does not block.
-  let currentKeys = { ecdsa: new Set(), taproot: new Set() };
-  for (const current of hodlPsbtCurrentNonceRecords) if (current.keyTag) currentKeys[current.scheme === "bip340" ? "taproot" : "ecdsa"].add(current.keyTag);
-  let unverifiedBlocks = (record, keys) => record.verified !== true && (!record.keyTag || keys.has(record.keyTag));
-  let ecdsaBlocked = hodlNoncePreview && currentEcdsa && prior.some((record) => record.scheme !== "bip340" && unverifiedBlocks(record, currentKeys.ecdsa));
-  let taprootBlocked = hodlNoncePreview && currentTaproot && prior.some((record) => record.scheme === "bip340" && unverifiedBlocks(record, currentKeys.taproot));
+  // A current signature with no key could be under any key, so then every
+  // unverified earlier record of its kind blocks (DeepSeek, #1749).
+  let currentKeys = { ecdsa: new Set(), taproot: new Set() }, currentKeyless = { ecdsa: false, taproot: false };
+  for (const current of hodlPsbtCurrentNonceRecords) {
+    let kind = current.scheme === "bip340" ? "taproot" : "ecdsa";
+    if (current.keyTag) currentKeys[kind].add(current.keyTag);
+    else currentKeyless[kind] = true;
+  }
+  let unverifiedBlocks = (record, kind) => record.verified !== true && (!record.keyTag || currentKeyless[kind] || currentKeys[kind].has(record.keyTag));
+  let ecdsaBlocked = hodlNoncePreview && currentEcdsa && prior.some((record) => record.scheme !== "bip340" && unverifiedBlocks(record, "ecdsa"));
+  let taprootBlocked = hodlNoncePreview && currentTaproot && prior.some((record) => record.scheme === "bip340" && unverifiedBlocks(record, "taproot"));
   // As for the other incomplete reasons, a block makes the whole verdict
   // "incomplete", so neither green line shows beside it (round 27's rule).
   let historyBlocked = ecdsaBlocked || taprootBlocked;

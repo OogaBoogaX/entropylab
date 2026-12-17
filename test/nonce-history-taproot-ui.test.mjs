@@ -235,7 +235,9 @@ test("Taproot signatures are recorded and compared in nonce history", async (t) 
 
     await t.test("the same R and s with one key unknown is the same signature", () => {
       reset();
-      inspect(earlier, [schnorr(), schnorr({ input: 1, r: bytes(0x66), s: bytes(0x67) })]);
+      // Verified earlier records: an unverified one under any key would
+      // withhold the all-clear beside a keyless current signature (Q2).
+      inspect(earlier, [schnorr({ valid: true, verified: true }), schnorr({ input: 1, r: bytes(0x66), s: bytes(0x67), valid: true, verified: true })]);
       inspect(later, [schnorr({ pubkey: new Uint8Array(0) })]);
       assert.deepEqual(finding(result.innerHTML), ["taproot-clean"]);
       assert.equal(app.hodlPsbtNonceHistoryVerdict, "clean");
@@ -421,6 +423,7 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       preview.app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x33), sighash: bytes(0x88), valid: true }], sourceTag, "clean", earlier, [{ input: 1, pubkey: bytes(0x11), r: bytes(0x34), s: bytes(0x44), valid: true, verified: true }]);
       preview.app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x70), sighash: bytes(0x88), valid: false }], sourceTag, "clean", later, [{ input: 1, pubkey: bytes(0x11), r: bytes(0x71), s: bytes(0x72), valid: true, verified: true }]);
       assert.equal(finding(result.innerHTML).includes("taproot-clean"), false);
+      assert.equal(finding(result.innerHTML).includes("ecdsa-clean"), false);
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
     });
 
@@ -485,6 +488,15 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       preview.inspectTaproot(later, { r: bytes(0x70), s: bytes(0x72) });
       assert.ok(finding(result.innerHTML).includes("taproot-clean"));
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "clean");
+    });
+
+    await t.test("preview: a current Taproot signature with no key is blocked by any unverified Taproot prior", () => {
+      // A keyless current signature could be under the prior's key.
+      preview.reset();
+      preview.inspectTaproot(earlier, { pubkey: bytes(0x22), valid: false, verified: false });
+      preview.inspectTaproot(later, { pubkey: new Uint8Array(0), r: bytes(0x70), s: bytes(0x72), valid: null, verified: false });
+      assert.equal(finding(result.innerHTML).includes("taproot-clean"), false);
+      assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
     });
 
     await t.test("release: an unverified same-key ECDSA prior does not block", () => {
