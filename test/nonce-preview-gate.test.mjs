@@ -516,6 +516,15 @@ test("(l) failed ECDSA verification withholds the in-PSBT green line in release 
     assert.equal(result.verdict, "incomplete", `the ${build} nonce verdict is not clean`);
     assert.equal(result.coverageIncomplete, true, `the ${build} build records the coverage as incomplete`);
   }
+  // One failed signature is a problem, not "nothing to compare": the summary
+  // row keeps counting it (DeepSeek V4.1 Flash, #1750).
+  const single = () => appTapPsbt([[p2wpkhUtxo(), ecdsaSig(0x51, 0x12)]]);
+  for (const on of [false, true]) {
+    const app = await make(on);
+    const failed = app.hodlRenderPsbt(single());
+    assert.match(failed, /data-psbt-check-state=["']incomplete["']/, "the summary is rendered");
+    assert.doesNotMatch(failed, /data-incomplete-reason=["']nothing-to-compare["']/, "one failed signature still counts");
+  }
   const control = await render(false, false);
   assert.deepEqual(control.result.rValues.map((value) => value.valid), [null, null], "without witness UTXOs the signatures remain unchecked");
   assert.ok(control.html.includes(GREEN), "unchecked signatures keep the release green line");
