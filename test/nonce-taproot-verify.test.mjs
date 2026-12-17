@@ -244,6 +244,187 @@ test("(m8) an annexed final key-path witness is unchecked, not invalid", () => {
   ]);
 });
 
+const LEAF2_PRIV = hex("06".repeat(32));
+const LEAF2_XONLY = nobleSchnorr.getPublicKey(LEAF2_PRIV);
+const LEAF2_SCRIPT = Uint8Array.of(0x20, ...LEAF2_XONLY, 0xac);
+
+// The fixture witnesses are small, so their CompactSize count and item
+// lengths each occupy one byte.
+const finalStack = (doc, input = 0) => {
+  const pair = doc.inputs[input].find((candidate) => candidate.name === "PSBT_IN_FINAL_SCRIPTWITNESS");
+  assert.ok(pair, "fixture: the finalized input carries a final witness");
+  const bytes = hex(pair.value);
+  const items = [];
+  let at = 1;
+  for (let index = 0; index < bytes[0]; index++) {
+    const size = bytes[at++];
+    assert.ok(size !== undefined && at + size <= bytes.length, "fixture: a complete witness item");
+    items.push(bytes.slice(at, at + size));
+    at += size;
+  }
+  assert.equal(at, bytes.length, "fixture: no trailing witness bytes");
+  return items;
+};
+const finalStackBytes = (items) => Uint8Array.from([items.length, ...items.flatMap((item) => [item.length, ...item])]);
+
+const makeFinalScriptPath = (script, sign, txid = "aa") => {
+  const payment = btc.p2tr(TAP_INTERNAL, { script, leafVersion: 0xc0 });
+  const tx = new btc.Transaction();
+  tx.addInput({
+    txid: txid.repeat(32), index: 0,
+    witnessUtxo: { script: spkOf(payment), amount: 50_000n },
+    tapInternalKey: TAP_INTERNAL,
+    tapLeafScript: payment.tapLeafScript,
+  });
+  tx.addOutput({ script: DEST, amount: 40_000n });
+  sign(tx);
+  tx.finalize();
+  return tx.toPSBT();
+};
+
+const makeTwoFinalScriptPaths = () => {
+  const payments = [LEAF_SCRIPT, LEAF2_SCRIPT].map((script) => btc.p2tr(TAP_INTERNAL, { script, leafVersion: 0xc0 }));
+  const tx = new btc.Transaction();
+  payments.forEach((payment, index) => tx.addInput({
+    txid: (index ? "ac" : "ab").repeat(32), index,
+    witnessUtxo: { script: spkOf(payment), amount: 50_000n },
+    tapInternalKey: TAP_INTERNAL,
+    tapLeafScript: payment.tapLeafScript,
+  }));
+  tx.addOutput({ script: DEST, amount: 80_000n });
+  tx.sign(LEAF_PRIV);
+  tx.sign(LEAF2_PRIV);
+  tx.finalize();
+  return tx.toPSBT();
+};
+
+test("(m9) a finalized pk() script-path signature verifies from the final witness", () => {
+  const bytes = makeFinalScriptPath(LEAF_SCRIPT, (tx) => tx.sign(LEAF_PRIV));
+  const doc = psbtInspectDoc(bytes);
+  assert.ok(doc.inputs[0].some((pair) => pair.name === "PSBT_IN_FINAL_SCRIPTWITNESS"), "fixture: the signature is finalized");
+  assert.ok(!doc.inputs[0].some((pair) => pair.name === "PSBT_IN_TAP_SCRIPT_SIG"), "fixture: the declared signature is gone");
+  const result = taprootVerification(doc);
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.entries, [{
+    index: 0,
+    kind: "final-script",
+    xonly: hexOf(LEAF_XONLY),
+    leafHash: hexOf(leafHashOf(LEAF_SCRIPT)),
+    valid: true,
+  }]);
+});
+
+test("(m10) flipping one finalized script-path signature byte fails only its entry", () => {
+  const bytes = makeTwoFinalScriptPaths();
+  const signature = finalStack(psbtInspectDoc(bytes), 0)[0];
+  const at = indexOfSubarray(bytes, signature);
+  assert.ok(at >= 0, "fixture: the signature appears in the PSBT bytes");
+  const flipped = bytes.slice();
+  flipped[at + 40] ^= 1;
+  const result = taprootVerification(psbtInspectDoc(flipped));
+  assert.deepEqual(result.entries.map((entry) => [entry.index, entry.kind, entry.valid]), [
+    [0, "final-script", false],
+    [1, "final-script", true],
+  ]);
+});
+
+// One signing, seen both before and after finalizing, so the declared field
+// and the final witness hold the same signature.
+const signedBothWays = () => {
+  const payment = btc.p2tr(TAP_INTERNAL, { script: LEAF_SCRIPT, leafVersion: 0xc0 });
+  const tx = new btc.Transaction();
+  tx.addInput({
+    txid: "ad".repeat(32), index: 0,
+    witnessUtxo: { script: spkOf(payment), amount: 50_000n },
+    tapInternalKey: TAP_INTERNAL,
+    tapLeafScript: payment.tapLeafScript,
+  });
+  tx.addOutput({ script: DEST, amount: 40_000n });
+  tx.sign(LEAF_PRIV);
+  const declared = psbtInspectDoc(tx.toPSBT()).inputs[0].find((pair) => pair.name === "PSBT_IN_TAP_SCRIPT_SIG");
+  assert.ok(declared, "fixture: the signed PSBT declares the script-path signature");
+  tx.finalize();
+  return { declared, doc: psbtInspectDoc(tx.toPSBT()) };
+};
+
+// CodeRabbit on #1747: a finalizer that keeps the declared field must not
+// cost a second check of the same signature.
+test("(m14) a kept declared field holding the final signature is checked once", () => {
+  const { declared, doc } = signedBothWays();
+  doc.inputs[0].push(declared);
+  assert.deepEqual(taprootVerification(doc).entries, [{
+    index: 0,
+    kind: "script",
+    xonly: hexOf(LEAF_XONLY),
+    leafHash: hexOf(leafHashOf(LEAF_SCRIPT)),
+    valid: true,
+  }]);
+});
+
+// CodeRabbit on #1747: the decoder names problems only for fields it saw.
+// A declared signature under another leaf, which JavaScript cannot check
+// (its leaf is not declared) and the decoder rejects, stays invalid; the
+// final witness signature under the same key keeps its own result.
+test("(m15) a synthetic final signature neither dilutes nor inherits a decoder problem", () => {
+  const { declared, doc } = signedBothWays();
+  const otherLeaf = "77".repeat(32), xonly = hexOf(LEAF_XONLY);
+  doc.inputs[0].push({ ...declared, key: "14" + xonly + otherLeaf, decoded: { ...declared.decoded, xonly, leafHash: otherLeaf } });
+  doc.problems = [...(doc.problems ?? []), { scope: "input 0", code: "tap_sig_invalid", message: `script-path signature (xonly ${xonly.slice(0, 16)}…) does not verify` }];
+  assert.deepEqual(taprootVerification(doc).entries.map((entry) => [entry.kind, entry.leafHash, entry.valid]), [
+    ["script", otherLeaf, false],
+    ["final-script", hexOf(leafHashOf(LEAF_SCRIPT)), true],
+  ]);
+});
+
+test("(m11) a finalized script-path signature without its previous output is unchecked", () => {
+  const bytes = makeFinalScriptPath(LEAF_SCRIPT, (tx) => tx.sign(LEAF_PRIV));
+  const doc = psbtInspectDoc(bytes);
+  doc.inputs[0] = doc.inputs[0].filter((pair) => pair.name !== "PSBT_IN_WITNESS_UTXO" && pair.name !== "PSBT_IN_NON_WITNESS_UTXO");
+  const result = taprootVerification(doc);
+  assert.equal(result.entries.length, 1);
+  assert.equal(result.entries[0].kind, "final-script");
+  assert.equal(result.entries[0].valid, null);
+});
+
+test("(m12) an annexed final script-path witness has no verification entry", () => {
+  const bytes = makeFinalScriptPath(LEAF_SCRIPT, (tx) => tx.sign(LEAF_PRIV));
+  const doc = psbtInspectDoc(bytes);
+  const finalWitness = doc.inputs[0].find((pair) => pair.name === "PSBT_IN_FINAL_SCRIPTWITNESS");
+  const stack = finalStack(doc);
+  finalWitness.value = hexOf(finalStackBytes([...stack, Uint8Array.of(0x50, 0x01)]));
+  assert.deepEqual(taprootVerification(doc).entries, []);
+});
+
+test("(m13) finalized multi_a signatures use reverse-order key attribution and skip empty items", () => {
+  const script = Uint8Array.of(
+    0x20, ...LEAF_XONLY, 0xac,
+    0x20, ...LEAF2_XONLY, 0xba,
+    0x52, 0x9c,
+  );
+  const bytes = makeFinalScriptPath(script, (tx) => {
+    tx.sign(LEAF_PRIV);
+    tx.sign(LEAF2_PRIV);
+  }, "ad");
+  const doc = psbtInspectDoc(bytes);
+  const leafHash = hexOf(leafHashOf(script));
+  const result = taprootVerification(doc);
+  assert.deepEqual(result.entries.map((entry) => [entry.kind, entry.xonly, entry.leafHash, entry.valid]), [
+    ["final-script", hexOf(LEAF_XONLY), leafHash, true],
+    ["final-script", hexOf(LEAF2_XONLY), leafHash, true],
+  ]);
+  const stack = finalStack(doc);
+  assert.equal(stack.length, 4, "fixture: two signatures, the leaf and the control block");
+  const one = structuredClone(doc);
+  const finalWitness = one.inputs[0].find((pair) => pair.name === "PSBT_IN_FINAL_SCRIPTWITNESS");
+  // The first witness item belongs to the second leaf key. Leaving it empty
+  // leaves only the first key's signature to verify.
+  finalWitness.value = hexOf(finalStackBytes([new Uint8Array(), stack[1], stack[2], stack[3]]));
+  const unsigned = taprootVerification(one);
+  assert.deepEqual(unsigned.entries.map((entry) => [entry.kind, entry.xonly, entry.valid]), [
+    ["final-script", hexOf(LEAF_XONLY), true],
+  ]);
+});
+
 // --- Application wiring -----------------------------------------------------
 // The app fixtures carry no raw bytes: a fixed verification result is supplied
 // through the memoization seam, isolating rendering and verdict behaviour.
@@ -323,6 +504,31 @@ function assertSummaryProblem(html) {
   assert.equal((html.match(/<li data-psbt-check-state='problem'>/g) || []).length, 1);
   assert.match(html, /data-psbt-analysis-overall='problem'/);
 }
+
+test("(a7b) real finalized script-path verification is clean in preview and release behaviour is unchanged", async () => {
+  const bytes = makeTwoFinalScriptPaths();
+  const doc = psbtInspectDoc(bytes);
+  assert.notDeepEqual(finalStack(doc, 0)[0].slice(0, 32), finalStack(doc, 1)[0].slice(0, 32), "fixture: distinct R values");
+  const parser = await loadAppFunctions(["hodlParsePsbt"], {
+    stubs: { hodlNoncePreview: true, document: { getElementById: () => null } },
+  });
+  let calls = 0;
+  const preview = await makeAppHarness({
+    hodlPsbtTaprootVerification: (psbt) => {
+      calls++;
+      return taprootVerification(psbtInspectDoc(psbt.raw));
+    },
+  });
+  preview.render(parser.hodlParsePsbt(bytes));
+  assert.ok(calls > 0, "the real verifier ran");
+  assert.equal(preview.recorded.at(-1).verdict, "clean");
+  assert.equal(preview.recorded.at(-1).incomplete, false);
+
+  const release = await makeAppHarness({ hodlNoncePreview: false });
+  release.render(parser.hodlParsePsbt(bytes));
+  assert.equal(release.recorded.at(-1).verdict, "clean", "rock's release behaviour is unchanged");
+  assert.equal(release.recorded.at(-1).incomplete, false);
+});
 
 test("(a1) two verified same-key signatures sharing R get the firm finding and a problem row", async () => {
   const harness = await makeAppHarness();
