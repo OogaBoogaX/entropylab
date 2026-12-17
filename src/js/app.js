@@ -20092,7 +20092,10 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   // so each family needs two comparable signatures of its own: one of each
   // is not a clean result (DeepSeek's red-team of #1051, F1).
   let schnorrCompared = schnorrRecords.length - schnorrIncomplete;
-  let coverageIncomplete = Boolean(uninspected || schnorrIncomplete || unsupportedNonceChecks);
+  // A Taproot signature that does not verify has an unauthenticated R: a
+  // corrupted R can hide a real match, so nonce history gives no all-clear
+  // beside it (panel 12-17, 5/5, after CodeRabbit's review of #1747).
+  let coverageIncomplete = Boolean(uninspected || schnorrIncomplete || unsupportedNonceChecks || (hodlNoncePreview && tapInvalid));
   let nonceIncomplete = uninspected || schnorrIncomplete || tapUninspected || unsupportedNonceChecks || nonceKeyMissing || crossKey.length || rValues.length === 1 || schnorrCompared === 1 || rValues.length + schnorrCompared === 0;
   // A nonce check that is incomplete only because there is nothing to
   // compare (one comparable signature, or none) is the no-key case's

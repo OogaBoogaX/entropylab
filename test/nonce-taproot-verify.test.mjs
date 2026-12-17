@@ -8,7 +8,7 @@ import { secp256k1 as realSecp256k1, secp256k1Ready } from "../src/js/secp256k1.
 import { psbtInspectDoc, psbtWasmReady } from "../src/js/psbt-wasm.js";
 import * as auditVerify from "../src/js/psbt-signer-audit-verify.js";
 import { snapshotSession } from "../src/js/journal.js";
-import { nonceHistoryRecord } from "../src/js/nonce-history.js";
+import { nonceHistoryRecord, schnorrNonceHistoryRecord } from "../src/js/nonce-history.js";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
 
 await Promise.all([secp256k1Ready, psbtWasmReady]);
@@ -1256,4 +1256,54 @@ test("(a25) only a loaded ECDSA prior gets the preview file claim", async () => 
   session.app.hodlPsbtRecordNonceInspection("transaction", values(fill(0x99)), sourceTag, "clean", checkedAt);
   assert.equal(session.app.hodlPsbtNonceHistoryVerdict, "reuse");
   assert.doesNotMatch(session.historyResult.innerHTML, /data-nonce-history-claim="file"/);
+});
+
+// Panel 12-17 (5/5), after CodeRabbit's review of #1747: an invalid Taproot
+// signature's R is unauthenticated, so nonce history gives no all-clear
+// beside it. The R is still compared, and a match is still reported.
+test("(a26) an invalid Taproot signature withholds the history all-clear in preview only", async () => {
+  const twoSigs = () => appTapPsbt([
+    [tapUtxoEntry(appTapKey), tapKeySigEntry(rawSig(0xa1, 0x01))],
+    [tapUtxoEntry(appTapKey), tapKeySigEntry(rawSig(0xa2, 0x02))],
+  ]);
+  const withEntries = (valid0) => {
+    const psbt = twoSigs();
+    psbt.tapVerification = { complete: true, entries: [keyEntry(0, appTapKey, valid0), keyEntry(1, appTapKey, true)] };
+    return psbt;
+  };
+  const preview = await makeAppHarness();
+  preview.render(withEntries(false));
+  assert.equal(preview.recorded.at(-1).verdict, "invalid");
+  assert.equal(preview.recorded.at(-1).coverageIncomplete, true, "an invalid signature makes history coverage incomplete");
+  preview.render(withEntries(true));
+  assert.equal(preview.recorded.at(-1).coverageIncomplete, false, "control: all signatures verify");
+  const release = await makeAppHarness({ hodlNoncePreview: false });
+  release.render(withEntries(false));
+  assert.equal(release.recorded.at(-1).coverageIncomplete, false, "release behaviour is unchanged");
+
+  // End to end through the real history comparison: an earlier Taproot
+  // record with another R gives the green line only when every signature
+  // in this inspection verifies.
+  const prior = () => [schnorrNonceHistoryRecord({
+    checkedAt: "2026-09-10T20:15:30.000Z",
+    pubkey: appTapKey,
+    r: new Uint8Array(32).fill(0x77),
+    s: new Uint8Array(32).fill(0x44),
+    context: new TextEncoder().encode("earlier"),
+    valid: true,
+  })];
+  const history = await makeAppHarness({}, true);
+  for (const [valid0, clean] of [[true, true], [false, false]]) {
+    history.app.__set.hodlPsbtNonceHistory(prior());
+    history.historyResult.innerHTML = "";
+    history.renderSingle(withEntries(valid0), new TextEncoder().encode("now"), "2026-09-11T08:00:00.000Z");
+    if (clean) {
+      assert.match(history.historyResult.innerHTML, /data-nonce-history-finding="taproot-clean"/);
+      assert.equal(history.app.hodlPsbtNonceHistoryVerdict, "clean");
+    } else {
+      assert.doesNotMatch(history.historyResult.innerHTML, /data-nonce-history-finding="taproot-clean"/);
+      assert.doesNotMatch(history.historyResult.innerHTML, /class="psbt-ok"/);
+      assert.equal(history.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+    }
+  }
 });
