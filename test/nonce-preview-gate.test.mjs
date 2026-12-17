@@ -13,6 +13,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
+import { hash160 } from "../src/js/hashes.js";
 import { hodlCompareSchnorrNonces } from "../src/js/psbt-schnorr.js";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
 
@@ -472,6 +473,61 @@ test("(j) the release build still policy-checks a final witness whose sighash by
   assert.doesNotMatch(await render(false, ALL, ALL), /SIGHASH_NONE/, "a witness whose sighash byte matches the field's stays a duplicate of it: the restored check must not over-fire");
   assert.match(await render(true, ALL, NONE), /SIGHASH_NONE/, "with the flag on the witness's own sighash byte is policy-checked (keeps the fixture honest)");
   assert.match(await render(false, ALL, NONE), /SIGHASH_NONE/, "with the flag off the final witness's SIGHASH_NONE byte must still be policy-checked, not folded into the field's harmless byte");
+});
+
+test("(l) failed ECDSA verification withholds the in-PSBT green line in release and preview", async () => {
+  const ecdsaSig = (r, s) => ({ type: 2, keydata: pubkey, val: Uint8Array.of(...derEncode(rawSig(r, s)), 0x01) });
+  const p2wpkhUtxo = () => witnessUtxoEntry(Uint8Array.of(0x00, 0x14, ...hash160(pubkey)));
+  const fixture = (checked) => appTapPsbt([
+    [...(checked ? [p2wpkhUtxo()] : []), ecdsaSig(0x51, 0x12)],
+    [...(checked ? [p2wpkhUtxo()] : []), ecdsaSig(0x52, 0x13)],
+  ]);
+  const make = (on) => loadAppFunctions(["hodlRenderPsbt"], {
+    stubs: {
+      ...(on ? { hodlNoncePreview: true } : {}),
+      document: { getElementById: () => null },
+      hodlSessionOwnership: () => new Map(),
+      hodlRenderOutputHtml: () => "",
+      hodlOwnershipWarning: () => "",
+      hodlPublicInlineHtml: (text) => text,
+      hodlPsbtReferenceVerdict: () => ({ state: "incomplete" }),
+      hodlPrivForPub: () => null,
+      hodlPrivFromPath: () => null,
+      hodlPsbtMasterFingerprint: () => null,
+      hodlPsbtRecordNonceInspection: () => {},
+      psbtInspectDoc: (raw) => ({ raw }),
+      hodlPsbtTaprootVerify: () => ({ complete: true, entries: [] }),
+    },
+  });
+  const render = async (on, checked) => {
+    const app = await make(on);
+    const values = [];
+    const html = app.hodlRenderPsbt(fixture(checked), undefined, undefined, "nonce", { collect: (value) => values.push(value) });
+    assert.equal(values.length, 1, "the PSBT nonce result is collected once");
+    return { html, result: values[0] };
+  };
+  const GREEN = "No repeated ECDSA nonce r values were found for the same public key in this PSBT.";
+  for (const on of [false, true]) {
+    const { html, result } = await render(on, true);
+    const build = on ? "preview" : "release";
+    assert.deepEqual(result.rValues.map((value) => value.valid), [false, false], "both checked random signatures fail verification");
+    assert.ok(!html.includes(GREEN), `the ${build} build shows no green line beside failed ECDSA verification`);
+    assert.match(html, /does not verify against the reconstructed input digest/, `the ${build} build shows the verification failure`);
+    assert.equal(result.verdict, "incomplete", `the ${build} nonce verdict is not clean`);
+    assert.equal(result.coverageIncomplete, true, `the ${build} build records the coverage as incomplete`);
+  }
+  // One failed signature is a problem, not "nothing to compare": the summary
+  // row keeps counting it (DeepSeek V4.1 Flash, #1750).
+  const single = () => appTapPsbt([[p2wpkhUtxo(), ecdsaSig(0x51, 0x12)]]);
+  for (const on of [false, true]) {
+    const app = await make(on);
+    const failed = app.hodlRenderPsbt(single());
+    assert.match(failed, /data-psbt-check-state=["']incomplete["']/, "the summary is rendered");
+    assert.doesNotMatch(failed, /data-incomplete-reason=["']nothing-to-compare["']/, "one failed signature still counts");
+  }
+  const control = await render(false, false);
+  assert.deepEqual(control.result.rValues.map((value) => value.valid), [null, null], "without witness UTXOs the signatures remain unchecked");
+  assert.ok(control.html.includes(GREEN), "unchecked signatures keep the release green line");
 });
 
 test("(k) the release build loads no version 2 nonce history file", () => {
