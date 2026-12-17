@@ -686,6 +686,10 @@ test("(32) a render failure counts as unreadable and does not abort the batch", 
   assert.equal((html.match(/data-rendered=/g) || []).length, 2);
   assert.match(html, /data-nonce-item="1"/);
   assert.doesNotMatch(html, /data-nonce-item="2"/);
+  // The failed item keeps its own error section, without the single-line
+  // hint, which is only about parsing (CodeRabbit on #1741).
+  assert.match(html, /data-nonce-item-error="2"/);
+  assert.doesNotMatch(html, /data-nonce-item-hint/);
   assert.match(html, /data-nonce-item="3"/);
   assert.match(html, /data-nonce-across-count="1"/);
   assert.match(html, /data-nonce-across-clean="incomplete"/);

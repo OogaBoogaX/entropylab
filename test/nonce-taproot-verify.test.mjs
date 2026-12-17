@@ -953,7 +953,7 @@ const emptyEcdsaHistory = () => ({ reused: [], possible: [], crossKey: [] });
 const emptyHistoryMatches = () => ({ matches: [] });
 const refuseHistoryComparison = () => { throw new Error("Nonce comparison limit exceeded"); };
 
-test("(a21) a Schnorr history refusal keeps the ECDSA reuse finding", async () => {
+test("(a22) a Schnorr history refusal keeps the ECDSA reuse finding", async () => {
   const { app, result } = await makeHistoryRefusalHarness({
     compareNonceHistory: () => ({ reused: [{}], possible: [], crossKey: [] }),
     compareCrossSchemeNonceHistory: emptyHistoryMatches,
@@ -966,7 +966,7 @@ test("(a21) a Schnorr history refusal keeps the ECDSA reuse finding", async () =
   assert.equal(app.hodlPsbtNonceHistoryVerdict, "reuse");
 });
 
-test("(a22) a Schnorr history refusal keeps a completed cross-scheme finding", async () => {
+test("(a23) a Schnorr history refusal keeps a completed cross-scheme finding", async () => {
   const { app, result } = await makeHistoryRefusalHarness({
     compareNonceHistory: emptyEcdsaHistory,
     compareCrossSchemeNonceHistory: () => ({ matches: [{
@@ -981,7 +981,7 @@ test("(a22) a Schnorr history refusal keeps a completed cross-scheme finding", a
 });
 
 // Rock already fails closed here; this controls against a split guard making it clean.
-test("(a23) a refused history comparison with no findings cannot be clean", async () => {
+test("(a24) a refused history comparison with no findings cannot be clean", async () => {
   const { app, result } = await makeHistoryRefusalHarness({
     compareNonceHistory: emptyEcdsaHistory,
     compareCrossSchemeNonceHistory: emptyHistoryMatches,

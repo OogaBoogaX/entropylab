@@ -14963,8 +14963,11 @@ function hodlRunNonceItems(lines, output, checkedAt) {
       item.html = kind === "psbt"
         ? hodlRenderPsbt(parsed, item.sourceTag, checkedAt, "nonce", { network, collect })
         : hodlRenderRawTx(parsed, item.sourceTag, checkedAt, "nonce", { network, collect });
-    } catch {
-      // A failed render is an unreadable item, not a failed batch.
+    } catch (exception) {
+      // A failed render is an unreadable item, not a failed batch. It keeps
+      // its own error section, so the count above names a real item, but not
+      // the single-line hint, which is about parsing (CodeRabbit on #1741).
+      items.push({ n, failed: true, renderFailed: true, reason: exception instanceof Error ? exception.message : String(exception) });
       unreadable++;
       continue;
     }
@@ -15116,8 +15119,8 @@ function hodlRunNonceItems(lines, output, checkedAt) {
   let sections = [], firstBad = true;
   for (let item of items) {
     if (item.failed) {
-      sections.push(`<section class="nonce-item"><p class="psbt-warn" data-nonce-item-error="${item.n}">` + hodlT("Item {n} could not be read: {reason}", { n: item.n, reason: item.reason }) + `</p>` + (firstBad ? `<p class="field-note" data-nonce-item-hint>` + hodlT("Each PSBT or transaction must be on a single line.") + `</p>` : "") + `</section>`);
-      firstBad = false;
+      sections.push(`<section class="nonce-item"><p class="psbt-warn" data-nonce-item-error="${item.n}">` + hodlT("Item {n} could not be read: {reason}", { n: item.n, reason: item.reason }) + `</p>` + (firstBad && !item.renderFailed ? `<p class="field-note" data-nonce-item-hint>` + hodlT("Each PSBT or transaction must be on a single line.") + `</p>` : "") + `</section>`);
+      if (!item.renderFailed) firstBad = false;
     } else {
       sections.push(`<section class="nonce-item" data-nonce-item="${item.n}"><h3 class="nonce-item-title">` + hodlT(item.kind === "psbt" ? "Item {n} of {total} · PSBT" : "Item {n} of {total} · transaction", { n: item.n, total: lines.length }) + `</h3>` + item.html + `</section>`);
     }
