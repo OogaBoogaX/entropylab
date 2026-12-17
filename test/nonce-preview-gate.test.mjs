@@ -513,7 +513,9 @@ test("(l) failed ECDSA verification withholds the in-PSBT green line in release 
     assert.deepEqual(result.rValues.map((value) => value.valid), [false, false], "both checked random signatures fail verification");
     assert.ok(!html.includes(GREEN), `the ${build} build shows no green line beside failed ECDSA verification`);
     assert.match(html, /does not verify against the reconstructed input digest/, `the ${build} build shows the verification failure`);
-    assert.equal(result.verdict, "incomplete", `the ${build} nonce verdict is not clean`);
+    // A failed signature is a finding: verdict "invalid" and a problem row
+    // naming it, in both builds (panel 12-17, 5/5).
+    assert.equal(result.verdict, "invalid", `the ${build} nonce verdict names the failed signature`);
     assert.equal(result.coverageIncomplete, true, `the ${build} build records the coverage as incomplete`);
   }
   // One failed signature is a problem, not "nothing to compare": the summary
@@ -522,12 +524,27 @@ test("(l) failed ECDSA verification withholds the in-PSBT green line in release 
   for (const on of [false, true]) {
     const app = await make(on);
     const failed = app.hodlRenderPsbt(single());
-    assert.match(failed, /data-psbt-check-state=["']incomplete["']/, "the summary is rendered");
+    assert.match(failed, /data-psbt-check-state=["']problem["']/, "one failed signature makes the nonce row a problem");
+    assert.match(failed, /An ECDSA signature does not verify against the reconstructed input digest\. Open the Nonce Inspector to see which one\./, "the summary row names the failed ECDSA signature");
     assert.doesNotMatch(failed, /data-incomplete-reason=["']nothing-to-compare["']/, "one failed signature still counts");
   }
   const control = await render(false, false);
   assert.deepEqual(control.result.rValues.map((value) => value.valid), [null, null], "without witness UTXOs the signatures remain unchecked");
   assert.ok(control.html.includes(GREEN), "unchecked signatures keep the release green line");
+});
+
+test("(l2) when an ECDSA and a Taproot signature both fail, the nonce row names both", async () => {
+  const make = (on) => loadAppFunctions(["hodlPsbtNonceCheck"], { stubs: on ? { hodlNoncePreview: true } : {} });
+  for (const on of [false, true]) {
+    const app = await make(on);
+    const both = app.hodlPsbtNonceCheck([], [], true, [], 2, 1, "", "", [], 1, true);
+    assert.equal(both.state, "problem");
+    assert.match(both.detail, /An ECDSA signature does not verify/, "the ECDSA failure is named");
+    assert.match(both.detail, /A Taproot signature does not verify/, "the Taproot failure is named too");
+    const ecdsaOnly = app.hodlPsbtNonceCheck([], [], true, [], 2, 0, "", "", [], 0, true);
+    assert.equal(ecdsaOnly.state, "problem");
+    assert.doesNotMatch(ecdsaOnly.detail, /Taproot/, "no Taproot text without a Taproot failure");
+  }
 });
 
 test("(k) the release build loads no version 2 nonce history file", () => {
