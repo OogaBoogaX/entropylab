@@ -33,11 +33,16 @@ async function makeHarness(options = {}) {
     "psbt-nonce-history-result": { innerHTML: "" },
   };
   const state = { values: new Map(), renders: [], journal: [], error: null };
+  const throwOnRender = options.throwOnRender;
   const render = (kind) => (parsed, sourceTag, checkedAt, view, options) => {
     state.renders.push({ kind, line: parsed.line, checkedAt, view, options });
+    if (parsed.line === throwOnRender) throw new Error("fixture render failure");
     if (typeof options?.collect === "function") {
       const values = state.values.get(parsed.line) ?? defaultValues(parsed.line);
-      options.collect({ kind, rValues: values.rValues, schnorrRecords: values.schnorrRecords, verdict: values.verdict, sourceTag });
+      // Parsing the same line twice yields distinct record objects, as in the real renderers.
+      const rValues = values.rValues.map((value) => ({ ...value }));
+      const schnorrRecords = values.schnorrRecords.map((value) => ({ ...value }));
+      options.collect({ kind, rValues, schnorrRecords, verdict: values.verdict, sourceTag });
     }
     return `<p data-rendered="${kind}"></p>`;
   };
@@ -267,11 +272,16 @@ test("(7e) verified Taproot signatures under different keys keep the conditional
   assert.match(firm, /Move the funds now to a wallet made from a new seed/);
 });
 
-test("(8) the same item pasted twice is not a cross-item finding", async () => {
+test("(8) the same item pasted twice has too few distinct signatures for a cross-item clean check", async () => {
   const harness = await makeHarness();
+  harness.state.values.set("psbt-one", {
+    rValues: [{ ...ecdsa(0x31, 0x51), s: fill(0x41) }],
+    schnorrRecords: [],
+    verdict: "clean",
+  });
   const html = harness.run("psbt-one\npsbt-one");
   assert.doesNotMatch(html, /data-nonce-across-finding=/);
-  assert.match(html, /data-nonce-across-clean="clean"/);
+  assert.match(html, /data-nonce-across-clean="too-few"/);
 });
 
 test("(9) history is compared as it stood before the run, excluding the run's own records", async () => {
@@ -323,7 +333,7 @@ test("(12) the same ECDSA signature in a PSBT and its finalized transaction is n
   harness.state.values.set("tx-one", { rValues: [finalized], schnorrRecords: [], verdict: "clean" });
   const html = harness.run("psbt-one\ntx-one");
   assert.doesNotMatch(html, /data-nonce-across-finding=/);
-  assert.match(html, /data-nonce-across-clean="clean"/);
+  assert.match(html, /data-nonce-across-clean="too-few"/);
 });
 
 test("(12b) a missing s does not make a finalized value the same signature", async () => {
@@ -667,4 +677,17 @@ test("(31) a batch over the between-items candidate limit keeps the Taproot hist
   const history = harness.fields["psbt-nonce-history-result"].innerHTML;
   assert.doesNotMatch(history, /data-nonce-history-finding="taproot-clean"/);
   assert.equal(harness.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+});
+
+test("(32) a render failure counts as unreadable and does not abort the batch", async () => {
+  const harness = await makeHarness({ throwOnRender: "psbt-two" });
+  const html = harness.run("psbt-one\npsbt-two\ntx-three");
+  assert.deepEqual(harness.state.renders.map((render) => render.line), ["psbt-one", "psbt-two", "tx-three"]);
+  assert.equal((html.match(/data-rendered=/g) || []).length, 2);
+  assert.match(html, /data-nonce-item="1"/);
+  assert.doesNotMatch(html, /data-nonce-item="2"/);
+  assert.match(html, /data-nonce-item="3"/);
+  assert.match(html, /data-nonce-across-count="1"/);
+  assert.match(html, /data-nonce-across-clean="incomplete"/);
+  assert.equal(harness.app.hodlPsbtNonceVerdict, "incomplete");
 });

@@ -8,6 +8,7 @@ import { secp256k1 as realSecp256k1, secp256k1Ready } from "../src/js/secp256k1.
 import { psbtInspectDoc, psbtWasmReady } from "../src/js/psbt-wasm.js";
 import * as auditVerify from "../src/js/psbt-signer-audit-verify.js";
 import { snapshotSession } from "../src/js/journal.js";
+import { nonceHistoryRecord } from "../src/js/nonce-history.js";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
 
 await Promise.all([secp256k1Ready, psbtWasmReady]);
@@ -271,28 +272,48 @@ const appTapPsbt = (inputEntries) => ({
   outputs: [[]],
 });
 
-async function makeAppHarness(extraStubs = {}) {
-  const recorded = [];
-  const app = await loadAppFunctions(["hodlRenderPsbt"], { stubs: {
-    hodlNoncePreview: true,
-    document: { getElementById: () => null },
-    hodlSessionOwnership: () => new Map(),
-    hodlRenderOutputHtml: () => "",
-    hodlOwnershipWarning: () => "",
-    hodlPublicInlineHtml: (text) => text,
-    hodlPsbtReferenceVerdict: () => ({ state: "incomplete" }),
-    hodlPrivForPub: () => null,
-    hodlPrivFromPath: () => null,
-    hodlPsbtMasterFingerprint: () => null,
-    hodlPsbtRecordNonceInspection: () => {},
-    hodlPsbtTaprootVerification: (psbt) => psbt.tapVerification ?? null,
-    ...extraStubs,
-  } });
+async function makeAppHarness(extraStubs = {}, realNonceHistory = false) {
+  const recorded = [], historyResult = { innerHTML: "" };
+  const app = await loadAppFunctions([
+    "hodlRenderPsbt",
+    ...(realNonceHistory ? [
+      "hodlPsbtRecordNonceInspection", "hodlPsbtRenderNonceHistoryComparison",
+      "hodlPsbtNonceHistoryPriorRecords", "hodlPsbtNonceRecordsFor",
+      "hodlPsbtNonceHistoryVerdict", "hodlPsbtCurrentNonceRecords",
+    ] : []),
+  ], {
+    settable: realNonceHistory ? [
+      "hodlPsbtNonceHistory", "hodlPsbtCurrentNonceRecords", "hodlPsbtNonceHistoryVerdict",
+      "hodlPsbtNonceVerdict", "hodlPsbtNonceVerdictKind", "hodlPsbtNonceInspected",
+      "hodlPsbtCurrentTaprootSkipped", "hodlPsbtCurrentInspectionIncomplete",
+    ] : [],
+    stubs: {
+      hodlNoncePreview: true,
+      document: { getElementById: (id) => id === "psbt-nonce-history-result" ? historyResult : null },
+      hodlSessionOwnership: () => new Map(),
+      hodlRenderOutputHtml: () => "",
+      hodlOwnershipWarning: () => "",
+      hodlPublicInlineHtml: (text) => text,
+      hodlPsbtReferenceVerdict: () => ({ state: "incomplete" }),
+      hodlPrivForPub: () => null,
+      hodlPrivFromPath: () => null,
+      hodlPsbtMasterFingerprint: () => null,
+      ...(realNonceHistory
+        ? { hodlPsbtSyncNonceHistoryControls: () => {} }
+        : { hodlPsbtRecordNonceInspection: () => {} }),
+      hodlPsbtTaprootVerification: (psbt) => psbt.tapVerification ?? null,
+      ...extraStubs,
+    },
+  });
   return {
     app,
     recorded,
+    historyResult,
     render(psbt) {
       return app.hodlRenderPsbt(psbt, undefined, undefined, "all", { collect: (payload) => recorded.push(payload) });
+    },
+    renderSingle(psbt, sourceTag, checkedAt) {
+      return app.hodlRenderPsbt(psbt, sourceTag, checkedAt, "all");
     },
   };
 }
@@ -834,11 +855,7 @@ test("(a19) a refused Schnorr history comparison clears the previous result and 
   app.__set.hodlPsbtNonceInspected(true);
   app.__set.hodlPsbtCurrentNonceRecords([{}]);
   app.__set.hodlPsbtCurrentTaprootSkipped(0);
-  try {
-    app.hodlPsbtRenderNonceHistoryComparison();
-  } catch {
-    // Before the fix the comparison-limit throw escaped the renderer.
-  }
+  app.hodlPsbtRenderNonceHistoryComparison();
   assert.equal(result.innerHTML, "");
   assert.equal(app.hodlPsbtNonceHistoryVerdict, "incomplete");
 });
@@ -871,11 +888,7 @@ test("(a20) a refused ECDSA history comparison fails closed under the preview an
   previewApp.__set.hodlPsbtNonceInspected(true);
   previewApp.__set.hodlPsbtCurrentNonceRecords([{}]);
   previewApp.__set.hodlPsbtCurrentTaprootSkipped(0);
-  try {
-    previewApp.hodlPsbtRenderNonceHistoryComparison();
-  } catch {
-    // Before the fix the ECDSA comparison-limit throw escaped the renderer.
-  }
+  previewApp.hodlPsbtRenderNonceHistoryComparison();
   assert.equal(result.innerHTML, "");
   assert.equal(previewApp.hodlPsbtNonceHistoryVerdict, "incomplete");
   // Rock behaviour: with the flag off the refusal reaches the caller.
@@ -885,4 +898,96 @@ test("(a20) a refused ECDSA history comparison fails closed under the preview an
   rockApp.__set.hodlPsbtCurrentNonceRecords([{}]);
   rockApp.__set.hodlPsbtCurrentTaprootSkipped(0);
   assert.throws(() => rockApp.hodlPsbtRenderNonceHistoryComparison(), /Nonce comparison limit exceeded/);
+});
+
+test("(a21) unreadable signature coverage suppresses the single-item history all-clear in preview only", async () => {
+  const earlier = "2026-09-10T20:15:30.000Z", checkedAt = "2026-09-11T20:15:30.000Z";
+  const sourceTag = new Uint8Array(36).fill(0x99);
+  const der = derEncode(Uint8Array.of(...fill(0x70), ...fill(0x41)));
+  const fixture = () => appTapPsbt([
+    [{ type: 2, keydata: PUB, val: Uint8Array.of(...der, 0x01) }],
+    [{ type: 2, keydata: PUB, val: Uint8Array.of(0x01, 0x02, 0x03) }],
+  ]);
+  const inspections = [];
+  const spy = await makeAppHarness({ hodlPsbtRecordNonceInspection: (...args) => inspections.push(args) });
+  spy.renderSingle(fixture(), sourceTag, checkedAt);
+  assert.equal(inspections.length, 1);
+  assert.equal(inspections[0][7], true, "inspectionIncomplete");
+  const runWithHistory = async (preview) => {
+    const harness = await makeAppHarness({ hodlNoncePreview: preview }, true);
+    harness.app.__set.hodlPsbtNonceHistory([nonceHistoryRecord({
+      checkedAt: earlier, pubkey: PUB, r: fill(0x33), sighash: fill(0x88), valid: true,
+    })]);
+    harness.renderSingle(fixture(), sourceTag, checkedAt);
+    return harness;
+  };
+  const preview = await runWithHistory(true);
+  assert.equal(preview.app.hodlPsbtCurrentNonceRecords.length, 1, "fixture: one readable DER signature");
+  assert.equal(preview.historyResult.innerHTML, "", "no psbt-ok history line");
+  assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+  const release = await runWithHistory(false);
+  assert.notEqual(release.historyResult.innerHTML, "", "rock's history line is unchanged");
+  assert.equal(release.app.hodlPsbtNonceHistoryVerdict, "clean");
+});
+
+async function makeHistoryRefusalHarness(comparators) {
+  const result = { innerHTML: "<p class='psbt-ok' data-nonce-history-finding='taproot-clean'>previous green line</p>" };
+  const app = await loadAppFunctions(["hodlPsbtRenderNonceHistoryComparison", "hodlPsbtNonceHistoryVerdict"], {
+    settable: ["hodlPsbtNonceInspected", "hodlPsbtCurrentNonceRecords", "hodlPsbtCurrentTaprootSkipped", "hodlPsbtNonceHistoryVerdict"],
+    stubs: {
+      hodlNoncePreview: true,
+      document: { getElementById: (id) => (id === "psbt-nonce-history-result" ? result : null) },
+      hodlT: interpolate,
+      hodlTText: interpolate,
+      hodlPsbtNonceHistoryPriorRecords: () => [{}],
+      ...comparators,
+    },
+  });
+  app.__set.hodlPsbtNonceInspected(true);
+  app.__set.hodlPsbtCurrentNonceRecords([{}]);
+  app.__set.hodlPsbtCurrentTaprootSkipped(0);
+  return { app, result };
+}
+
+const emptyEcdsaHistory = () => ({ reused: [], possible: [], crossKey: [] });
+const emptyHistoryMatches = () => ({ matches: [] });
+const refuseHistoryComparison = () => { throw new Error("Nonce comparison limit exceeded"); };
+
+test("(a21) a Schnorr history refusal keeps the ECDSA reuse finding", async () => {
+  const { app, result } = await makeHistoryRefusalHarness({
+    compareNonceHistory: () => ({ reused: [{}], possible: [], crossKey: [] }),
+    compareCrossSchemeNonceHistory: emptyHistoryMatches,
+    compareSchnorrNonceHistory: refuseHistoryComparison,
+  });
+  app.hodlPsbtRenderNonceHistoryComparison();
+  // Only the ECDSA comparator has a finding in this fixture.
+  assert.equal((result.innerHTML.match(/<p\b/g) || []).length, 1);
+  assert.doesNotMatch(result.innerHTML, /data-nonce-history-finding=["']taproot-clean["']/);
+  assert.equal(app.hodlPsbtNonceHistoryVerdict, "reuse");
+});
+
+test("(a22) a Schnorr history refusal keeps a completed cross-scheme finding", async () => {
+  const { app, result } = await makeHistoryRefusalHarness({
+    compareNonceHistory: emptyEcdsaHistory,
+    compareCrossSchemeNonceHistory: () => ({ matches: [{
+      present: { scheme: "bip340", verified: true },
+      prior: { verified: true, checkedAt: "2026-09-10T20:15:30.000Z" },
+    }] }),
+    compareSchnorrNonceHistory: refuseHistoryComparison,
+  });
+  app.hodlPsbtRenderNonceHistoryComparison();
+  assert.match(result.innerHTML, /data-nonce-history-finding="cross-scheme"/);
+  assert.equal(app.hodlPsbtNonceHistoryVerdict, "reuse");
+});
+
+// Rock already fails closed here; this controls against a split guard making it clean.
+test("(a23) a refused history comparison with no findings cannot be clean", async () => {
+  const { app, result } = await makeHistoryRefusalHarness({
+    compareNonceHistory: emptyEcdsaHistory,
+    compareCrossSchemeNonceHistory: emptyHistoryMatches,
+    compareSchnorrNonceHistory: refuseHistoryComparison,
+  });
+  app.hodlPsbtRenderNonceHistoryComparison();
+  assert.equal(result.innerHTML, "");
+  assert.equal(app.hodlPsbtNonceHistoryVerdict, "incomplete");
 });

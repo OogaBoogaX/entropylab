@@ -565,6 +565,11 @@ test("nonce history parser rejects malformed and expanded records", () => {
   const { scheme, ...validV1 } = valid;
   assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [valid] })), /unsupported fields/);
   assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 2, records: [validV1] })), /Unsupported/);
+  // The two lines above stop at the version gate (no allowV2). With v2 allowed,
+  // a schemeless or empty v2 file must still be refused by the scheme check
+  // itself (CodeRabbit review of #1721).
+  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 2, records: [validV1] }), { allowV2: true }), /Unsupported/);
+  assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 2, records: [] }), { allowV2: true }), /Unsupported/);
   assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [{ ...validV1, publicKey: "02" + "11".repeat(32) }] })), /unsupported fields/);
   assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [{ ...validV1, checkedAt: "today" }] })), /ISO 8601/);
   assert.throws(() => parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [{ ...validV1, masterFingerprint: "DEADBEEF" }] })), /master fingerprints/);
