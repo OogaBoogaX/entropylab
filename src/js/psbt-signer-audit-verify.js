@@ -49,6 +49,7 @@
 import { sha256 as hodlSha256, hash160 as hodlHash160 } from "./hashes.js";
 import { secp256k1 as hodlSecp256k1 } from "./secp256k1.js";
 import { hex as hodlHex } from "./coders.js";
+import { hodlTapLeafKeys, hodlLooksControlBlock, hodlTapScriptPathSigs } from "./psbt-schnorr.js";
 import { wasmExports as hodlWasm, withInput as hodlWasmIn, withOutput as hodlWasmOut } from "./entropylab-wasm.js";
 
 // One budget per audit run, mirroring the consensus layer's
@@ -933,6 +934,59 @@ export function psbtTaprootVerification(doc) {
     const claim = claims[index];
     return claim && isP2tr(claim.scriptPubKey) ? lower(hodlHex.encode(claim.scriptPubKey.slice(2, 34))) : null;
   };
+  // Reconstruct final script-path fields in a copy, so the ordinary verifier
+  // supplies the digest, budget, caps and signature checks. Without a claim
+  // the leaf still attributes the key, but verification necessarily returns null.
+  const afterInputs = doc.inputs.map((pairs) => pairs.slice());
+  const finalScriptInputs = new Set();
+  const finalScriptPairs = new Set();
+  for (let index = 0; index < doc.inputs.length; index++) {
+    const claim = claims[index];
+    if (claim && !isP2tr(claim.scriptPubKey)) continue;
+    const finals = doc.inputs[index].filter((pair) => pair?.name === "PSBT_IN_FINAL_SCRIPTWITNESS");
+    if (finals.length !== 1 || lower(finals[0].key) !== "08" || finals[0].decodeError) continue;
+    const value = hexBytes(finals[0].value);
+    const stack = value && finalWitnessItems(value);
+    if (!stack || stack.length < 2) continue;
+    const last = stack[stack.length - 1];
+    const annex = last.length > 0 && last[0] === 0x50;
+    const items = annex ? stack.slice(0, -1) : stack;
+    if (items.length < 2) continue;
+    // A multi-item witness is not the final key-path shape. Do not leave a
+    // final-key placeholder when script-path checking declines it below.
+    finalScriptInputs.add(index);
+    const controlBlock = items[items.length - 1];
+    if (!hodlLooksControlBlock(controlBlock)) continue;
+    if (annex) continue; // the annex changes the BIP-341 message
+    const script = items[items.length - 2];
+    if (!hodlTapLeafKeys(script)) continue;
+    const records = hodlTapScriptPathSigs(items);
+    if (!records) continue;
+    // Records are in leaf-key order; the witness carries the signatures in
+    // reverse order, with empty items for keys that did not sign.
+    const signatureItems = items.slice(0, -2).reverse().filter((item) => item.length);
+    if (signatureItems.length !== records.length) continue;
+    const leafHash = taggedHash("TapLeaf", Uint8Array.of(0xc0), varintBytes(script.length), script);
+    const leafHashHex = lower(hodlHex.encode(leafHash));
+    afterInputs[index].push({
+      name: "PSBT_IN_TAP_LEAF_SCRIPT",
+      key: "15" + hodlHex.encode(controlBlock),
+      value: hodlHex.encode(concatBytes([script, Uint8Array.of(0xc0)])),
+      decoded: { script: hodlHex.encode(script), leafVersion: "c0" },
+    });
+    records.forEach((record, at) => {
+      const xonly = lower(hodlHex.encode(record.pubkey));
+      const pair = {
+        name: "PSBT_IN_TAP_SCRIPT_SIG",
+        key: "14" + xonly + leafHashHex,
+        value: hodlHex.encode(signatureItems[at]),
+        decoded: { xonly, leafHash: leafHashHex },
+      };
+      finalScriptPairs.add(pair);
+      afterInputs[index].push(pair);
+    });
+  }
+  const afterDoc = { ...doc, inputs: afterInputs };
   const base = {
     ...doc,
     inputs: doc.inputs.map((pairs, index) => {
@@ -943,20 +997,35 @@ export function psbtTaprootVerification(doc) {
       });
     }),
   };
-  const { complete, signatures } = psbtSignerAuditVerification(base, doc);
+  const { complete, signatures } = psbtSignerAuditVerification(base, afterDoc);
+  // The audit returns pair identities, not object identities. Preserve the
+  // occurrence order so a declared 0x14 with the same key cannot be mistaken
+  // for a synthetic one (and duplicate synthetic keys both remain entries).
+  const finalScriptQueues = new Map();
+  for (let index = 0; index < afterDoc.inputs.length; index++) {
+    const beforeKeys = new Set(mapPairs(base, index).map((pair) => lower(pair?.key)));
+    for (const pair of mapPairs(afterDoc, index)) {
+      if (!pair || pair.name !== "PSBT_IN_TAP_SCRIPT_SIG" || beforeKeys.has(lower(pair.key))) continue;
+      const key = index + ":" + lower(pair.key);
+      const queue = finalScriptQueues.get(key) ?? [];
+      queue.push(finalScriptPairs.has(pair));
+      finalScriptQueues.set(key, queue);
+    }
+  }
   const entries = [];
   for (const signature of signatures) {
+    const finalScript = signature.name === "PSBT_IN_TAP_SCRIPT_SIG" && finalScriptQueues.get(signature.index + ":" + signature.key)?.shift() === true;
     if (signature.name === "PSBT_IN_TAP_KEY_SIG" && signature.key === "13") {
       entries.push({ index: signature.index, kind: "key", xonly: xonlyFor(signature.index), leafHash: null, valid: signature.valid });
     } else if (signature.name === "PSBT_IN_TAP_SCRIPT_SIG" && signature.key?.length === 130) {
       entries.push({
         index: signature.index,
-        kind: "script",
+        kind: finalScript ? "final-script" : "script",
         xonly: signature.key.slice(2, 66),
         leafHash: signature.key.slice(66, 130),
         valid: signature.valid,
       });
-    } else if (signature.name === "PSBT_IN_FINAL_SCRIPTWITNESS" && signature.key === "08" && claims[signature.index] && isP2tr(claims[signature.index].scriptPubKey)) {
+    } else if (signature.name === "PSBT_IN_FINAL_SCRIPTWITNESS" && signature.key === "08" && claims[signature.index] && isP2tr(claims[signature.index].scriptPubKey) && !finalScriptInputs.has(signature.index)) {
       entries.push({ index: signature.index, kind: "final-key", xonly: xonlyFor(signature.index), leafHash: null, valid: signature.valid });
     }
   }

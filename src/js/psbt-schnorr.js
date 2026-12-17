@@ -182,7 +182,7 @@ function hodlTapStack(stack) {
 // A tapscript (leaf version 0xc0) control block: 33 + 32m bytes, m <= 128.
 // No P2WSH witness script starts 0xc0/0xc1 (undefined opcodes in v0), so a
 // v0 witness is never mistaken for a script-path spend.
-function hodlLooksControlBlock(item) {
+export function hodlLooksControlBlock(item) {
   return item.length >= 33 && item.length <= 33 + 32 * 128 && (item.length - 33) % 32 === 0 && (item[0] & 0xfe) === 0xc0;
 }
 
@@ -198,7 +198,7 @@ export function hodlTapWitnessShape(stack) {
 // The keys of the two leaf templates whose signatures can be attributed from
 // the script alone: pk() is <key> OP_CHECKSIG; multi_a (and sortedmulti_a)
 // is <k1> OP_CHECKSIG <k2> OP_CHECKSIGADD … <kn> OP_CHECKSIGADD <m> OP_NUMEQUAL.
-function hodlTapLeafKeys(script) {
+export function hodlTapLeafKeys(script) {
   if (script.length === 34 && script[0] === 0x20 && script[33] === 0xac) return [script.slice(1, 33)];
   const keys = [];
   let at = 0;

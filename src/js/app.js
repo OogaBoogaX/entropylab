@@ -19585,7 +19585,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
         // its own verification result (round 19b).
         if (!tapSignatures.some((tapSig) => sameSignature(tapSig) && tapSig.sighash === record.sighash)) finalTapPolicy.push(record);
         if (tapSignatures.some((tapSig) => sameSignature(tapSig) && (!hodlNoncePreview || (tapSig.sighash === record.sighash && !record.annex)))) return;
-        schnorrRecords.push(Object.assign({ input: index }, record, { origin: "final", verified: record.source === "tap-key" ? tapVerified(index, "final-key", record) : null }));
+        schnorrRecords.push(Object.assign({ input: index }, record, { origin: "final", verified: record.source === "tap-key" ? tapVerified(index, "final-key", record) : tapVerified(index, "final-script", record) }));
         if (record.r) tapSignatureCount++;
       });
       // A finalized input whose fields yield no analyzable signature never
