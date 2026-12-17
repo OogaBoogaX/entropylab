@@ -19,6 +19,16 @@ const app = await loadAppFunctions(["hodlRenderPsbt", "hodlRenderRawTx"], { stub
   hodlPrivForPub: () => null,
   hodlPrivFromPath: () => null,
   hodlPsbtMasterFingerprint: () => null,
+  // Comparator fixtures, not verification fixtures: standard key-path
+  // records carry a verified result. Unchecked coverage has its own
+  // application harness; finalized script-path records stay unattributed.
+  hodlPsbtTaprootVerification: (psbt) => {
+    const xonly = Buffer.from(tapKey).toString("hex");
+    return { complete: true, entries: psbt.inputs.flatMap((_, index) => [
+      { index, kind: "key", xonly, leafHash: null, valid: true },
+      { index, kind: "final-key", xonly, leafHash: null, valid: true },
+    ]) };
+  },
   hodlPsbtRecordNonceInspection: (kind, records, tag, verdict) => recorded.push({ kind, records, verdict }),
 } });
 
@@ -496,8 +506,8 @@ test("finalized script-path signatures join the comparison: a shared R under the
   assert.match(reuse, /Reused Schnorr nonce detected for the same key/);
   assert.equal(recorded.at(-1).verdict, "reuse");
   const distinct = app.hodlRenderPsbt(tapPsbt([[witnessUtxoEntry(), finalScriptPath(rawSig(0xa1, 0x01))], [witnessUtxoEntry(), finalScriptPath(rawSig(0xb2, 0x02))]]), undefined, undefined, "all");
-  assert.match(distinct, /No repeated BIP340 nonces were found among them/);
-  assert.equal(recorded.at(-1).verdict, "clean");
+  assert.doesNotMatch(distinct, /No repeated BIP340 nonces were found among them/);
+  assert.equal(recorded.at(-1).verdict, "incomplete", "unchecked finalized script-path coverage is not clean");
 });
 
 test("a finalized Taproot spend the check cannot read is an unchecked Taproot input, not an ECDSA one", () => {
@@ -551,29 +561,55 @@ const derEncode = (compact) => {
   return Uint8Array.of(0x30, body.length, ...body);
 };
 
-test("raw transaction: two key-path signatures sharing R report reuse with the signer unknown", () => {
-  const html = app.hodlRenderRawTx(rawTx([[tapSigA], [tapSigB]]), undefined, undefined, "nonce");
-  assert.match(html, /Reused Schnorr nonce, signer unknown/);
-  assert.match(html, /could not be verified, because a raw transaction/);
-  assert.equal(recorded.at(-1).verdict, "reuse");
+test("raw transaction: one-item 64-byte witnesses sharing R are unchecked, not reuse", async () => {
+  assert.deepEqual(tapSigA.slice(0, 32), tapSigB.slice(0, 32), "fixture: equal first 32 bytes");
+  const collected = [];
+  const html = app.hodlRenderRawTx(rawTx([[tapSigA], [tapSigB]]), undefined, undefined, "nonce", { collect: (payload) => collected.push(payload) });
+  assert.doesNotMatch(html, /data-nonce-finding=/);
+  assert.equal(collected.length, 1);
+  assert.deepEqual(collected[0].schnorrRecords, []);
+  assert.equal(collected[0].taprootUnread, 2);
+  assert.equal(collected[0].verdict, "incomplete");
+
+  const release = await loadAppFunctions(["hodlRenderRawTx"], { stubs: {
+    hodlNoncePreview: false,
+    document: { getElementById: () => null },
+    hodlSessionOwnership: () => new Map(),
+    hodlRenderOutputHtml: () => "",
+    hodlOwnershipWarning: () => "",
+    hodlPublicInlineHtml: (text) => text,
+    hodlPsbtReferenceVerdict: () => ({ state: "incomplete" }),
+    hodlPrivForPub: () => null,
+    hodlPrivFromPath: () => null,
+    hodlPsbtMasterFingerprint: () => null,
+    hodlPsbtRecordNonceInspection: () => {},
+  } });
+  const releaseCollected = [];
+  const releaseHtml = release.hodlRenderRawTx(rawTx([[tapSigA], [tapSigB]]), undefined, undefined, "nonce", { collect: (payload) => releaseCollected.push(payload) });
+  assert.doesNotMatch(releaseHtml, /data-nonce-finding=/);
+  assert.equal(releaseCollected.length, 1);
+  assert.deepEqual(releaseCollected[0].schnorrRecords, []);
+  assert.equal(releaseCollected[0].taprootUnread, 2);
+  assert.equal(releaseCollected[0].verdict, "incomplete", "rock's release behaviour is unchanged");
 });
 
-test("raw transaction: two key-path signatures with different R are compared and clean", () => {
+test("raw transaction: one-item 64-byte witnesses with different R are unchecked, not clean", () => {
   const html = app.hodlRenderRawTx(rawTx([[tapSigA], [tapSigC]]), undefined, undefined, "nonce");
-  assert.match(html, /This transaction also contains 2 Taproot \/ Schnorr signature\(s\)\. No repeated BIP340 nonces/);
-  assert.equal(recorded.at(-1).verdict, "clean");
+  assert.doesNotMatch(html, /data-nonce-finding=/);
+  assert.doesNotMatch(html, /data-nonce-limit="biased"/);
+  assert.equal(recorded.at(-1).verdict, "incomplete");
 });
 
-test("raw transaction: an identical key-path signature on two inputs is not reuse", () => {
+test("raw transaction: an identical one-item witness on two inputs is still unchecked", () => {
   const html = app.hodlRenderRawTx(rawTx([[tapSigA], [tapSigA]]), undefined, undefined, "nonce");
-  assert.doesNotMatch(html, /Reused Schnorr nonce/);
-  assert.equal(recorded.at(-1).verdict, "clean");
+  assert.doesNotMatch(html, /data-nonce-finding=/);
+  assert.equal(recorded.at(-1).verdict, "incomplete");
 });
 
-test("raw transaction: a key-path witness with an annex is still read", () => {
+test("raw transaction: a one-item witness with an annex is unchecked too", () => {
   const html = app.hodlRenderRawTx(rawTx([[tapSigA, Uint8Array.of(0x50, 0x01)], [tapSigB]]), undefined, undefined, "nonce");
-  assert.match(html, /Reused Schnorr nonce, signer unknown/);
-  assert.equal(recorded.at(-1).verdict, "reuse");
+  assert.doesNotMatch(html, /data-nonce-finding=/);
+  assert.equal(recorded.at(-1).verdict, "incomplete");
 });
 
 test("raw transaction: script-path signatures are compared; a shared R under the leaf key is reuse", () => {
@@ -587,12 +623,15 @@ test("raw transaction: script-path signatures are compared; a shared R under the
   assert.equal(recorded.at(-1).verdict, "incomplete", "one script-path signature cannot be judged");
 });
 
-test("a single Taproot key-path signature cannot be judged, so two clean ECDSA signatures are not a clean result", () => {
+test("a single one-item Taproot-shaped witness is unchecked, so two clean ECDSA signatures are not a clean result", () => {
   app.hodlRenderRawTx(rawTx([], [1, 2]), undefined, undefined, "nonce");
   assert.equal(recorded.at(-1).verdict, "clean", "control: two distinct ECDSA signatures");
-  const html = app.hodlRenderRawTx(rawTx([[rawSig(0xa1, 0x01)]], [1, 2]), undefined, undefined, "nonce");
-  assert.match(html, /With only one Taproot signature, Taproot-to-Taproot nonce reuse cannot be judged/);
-  assert.equal(recorded.at(-1).verdict, "incomplete");
+  const collected = [];
+  const html = app.hodlRenderRawTx(rawTx([[rawSig(0xa1, 0x01)]], [1, 2]), undefined, undefined, "nonce", { collect: (payload) => collected.push(payload) });
+  assert.doesNotMatch(html, /data-nonce-finding=/);
+  assert.deepEqual(collected[0].schnorrRecords, []);
+  assert.equal(collected[0].taprootUnread, 1);
+  assert.equal(collected[0].verdict, "incomplete");
 });
 
 // Kimi K3 (round 9): the muted one-Taproot-signature line must not sit
@@ -603,7 +642,7 @@ test("raw transaction: a cross-scheme finding suppresses the one-Taproot-signatu
     version: 2, locktime: 0, segwit: true,
     inputs: [
       { txid: new Uint8Array(32).fill(0x11), vout: 0, sequence: 0xffffffff, scriptSig: Uint8Array.of(ecdsaDer.length, ...ecdsaDer, 33, ...pubkey), witness: [] },
-      { txid: new Uint8Array(32).fill(0x22), vout: 1, sequence: 0xffffffff, scriptSig: new Uint8Array(), witness: [rawSig(0x31, 0x01)] },
+      { txid: new Uint8Array(32).fill(0x22), vout: 1, sequence: 0xffffffff, scriptSig: new Uint8Array(), witness: [rawSig(0x31, 0x01), pkLeaf, controlBlock] },
     ],
     outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
   };
@@ -627,8 +666,8 @@ test("distinct ECDSA r values do not draw an ECDSA all-clear beside a Taproot re
   assert.match(html, /Reused Schnorr nonce detected for the same key/);
   assert.doesNotMatch(html, /No repeated ECDSA nonce/);
   assert.equal(recorded.at(-1).verdict, "reuse");
-  const txHtml = app.hodlRenderRawTx(rawTx([[tapSigA], [tapSigB]], [1, 2]), undefined, undefined, "nonce");
-  assert.match(txHtml, /Reused Schnorr nonce, signer unknown/);
+  const txHtml = app.hodlRenderRawTx(rawTx([[rawSig(0xa1, 0x01), pkLeaf, controlBlock], [rawSig(0xa1, 0x02), pkLeaf, controlBlock]], [1, 2]), undefined, undefined, "nonce");
+  assert.match(txHtml, /Reused Schnorr nonce detected for the same key/);
   assert.doesNotMatch(txHtml, /No repeated ECDSA nonce/);
 });
 

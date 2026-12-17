@@ -72,7 +72,7 @@ const DECLARED_VARS = [
   "hodlPsbtNonceHistoryVerdict", "hodlPsbtNonceInspected",
   "hodlJournalStateRefreshQueued", "hodlJournalKeys", "hodlJournalDoc", "hodlKeys",
   "hodlRecoverySheetText", "hodlMsigs", "hodlBip85Children", "hodlSpKeys",
-  "hodlPsbtNonceHistory", "hodlJournalSnapshot", "hodlJournalStamp", "hodlJournal",
+  "hodlPsbtNonceHistory", "hodlPsbtNonceSessionVerified", "hodlJournalSnapshot", "hodlJournalStamp", "hodlJournal",
   "hodlPsbtLast", "hodlNonceLast",
 ];
 DECLARED_VARS.forEach((name) => {

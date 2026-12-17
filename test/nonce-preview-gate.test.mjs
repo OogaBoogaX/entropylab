@@ -133,10 +133,14 @@ test("(a) the release build draws no raw key-path Taproot finding and never call
   assert.doesNotMatch(offHtml, /Reused Schnorr nonce/, "with the flag off no Schnorr reuse warning can appear");
   assert.notEqual(recorded.at(-1).verdict, "clean", "key-path witnesses the release build cannot read must keep the verdict from claiming clean");
 
+  // Panel 12-16 (Q3, after CodeRabbit's review of #1721): a raw transaction
+  // has no previous outputs, so a one-item 64-byte witness may be a P2WSH
+  // script rather than a Taproot signature. The preview now treats it as the
+  // release build does: unchecked, never compared, never clean.
   const on = await loadRenderers(true);
   const onHtml = on.hodlRenderRawTx(rawTx([[tapSigA], [tapSigB]]), undefined, undefined, "nonce");
-  assert.match(onHtml, /data-nonce-finding=["']taproot-unknown["']/, "with the flag on the shared R is reported");
-  assert.match(onHtml, /Reused Schnorr nonce, signer unknown/, "with the flag on the pinned reuse warning appears");
+  assert.doesNotMatch(onHtml, /data-nonce-finding=["']taproot-unknown["']/, "with the flag on a raw key-path witness is not compared either");
+  assert.notEqual(recorded.at(-1).verdict, "clean", "with the flag on the unchecked witnesses keep the verdict from claiming clean");
 });
 
 test("(b) the release build never runs Taproot signature verification", async () => {
