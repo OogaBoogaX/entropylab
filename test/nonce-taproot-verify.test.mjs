@@ -328,6 +328,54 @@ test("(m10) flipping one finalized script-path signature byte fails only its ent
   ]);
 });
 
+// One signing, seen both before and after finalizing, so the declared field
+// and the final witness hold the same signature.
+const signedBothWays = () => {
+  const payment = btc.p2tr(TAP_INTERNAL, { script: LEAF_SCRIPT, leafVersion: 0xc0 });
+  const tx = new btc.Transaction();
+  tx.addInput({
+    txid: "ad".repeat(32), index: 0,
+    witnessUtxo: { script: spkOf(payment), amount: 50_000n },
+    tapInternalKey: TAP_INTERNAL,
+    tapLeafScript: payment.tapLeafScript,
+  });
+  tx.addOutput({ script: DEST, amount: 40_000n });
+  tx.sign(LEAF_PRIV);
+  const declared = psbtInspectDoc(tx.toPSBT()).inputs[0].find((pair) => pair.name === "PSBT_IN_TAP_SCRIPT_SIG");
+  assert.ok(declared, "fixture: the signed PSBT declares the script-path signature");
+  tx.finalize();
+  return { declared, doc: psbtInspectDoc(tx.toPSBT()) };
+};
+
+// CodeRabbit on #1747: a finalizer that keeps the declared field must not
+// cost a second check of the same signature.
+test("(m14) a kept declared field holding the final signature is checked once", () => {
+  const { declared, doc } = signedBothWays();
+  doc.inputs[0].push(declared);
+  assert.deepEqual(taprootVerification(doc).entries, [{
+    index: 0,
+    kind: "script",
+    xonly: hexOf(LEAF_XONLY),
+    leafHash: hexOf(leafHashOf(LEAF_SCRIPT)),
+    valid: true,
+  }]);
+});
+
+// CodeRabbit on #1747: the decoder names problems only for fields it saw.
+// A declared signature under another leaf, which JavaScript cannot check
+// (its leaf is not declared) and the decoder rejects, stays invalid; the
+// final witness signature under the same key keeps its own result.
+test("(m15) a synthetic final signature neither dilutes nor inherits a decoder problem", () => {
+  const { declared, doc } = signedBothWays();
+  const otherLeaf = "77".repeat(32), xonly = hexOf(LEAF_XONLY);
+  doc.inputs[0].push({ ...declared, key: "14" + xonly + otherLeaf, decoded: { ...declared.decoded, xonly, leafHash: otherLeaf } });
+  doc.problems = [...(doc.problems ?? []), { scope: "input 0", code: "tap_sig_invalid", message: `script-path signature (xonly ${xonly.slice(0, 16)}…) does not verify` }];
+  assert.deepEqual(taprootVerification(doc).entries.map((entry) => [entry.kind, entry.leafHash, entry.valid]), [
+    ["script", otherLeaf, false],
+    ["final-script", hexOf(leafHashOf(LEAF_SCRIPT)), true],
+  ]);
+});
+
 test("(m11) a finalized script-path signature without its previous output is unchecked", () => {
   const bytes = makeFinalScriptPath(LEAF_SCRIPT, (tx) => tx.sign(LEAF_PRIV));
   const doc = psbtInspectDoc(bytes);

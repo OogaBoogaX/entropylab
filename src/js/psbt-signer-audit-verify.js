@@ -900,7 +900,9 @@ export function psbtSignerAuditVerification(beforeDoc, afterDoc) {
     const beforeKeys = new Set(mapPairs(beforeDoc, index).map((pair) => lower(pair?.key)));
     const sameKeyLeaves = new Map();
     for (const pair of mapPairs(afterDoc, index)) {
-      if (pair?.name !== "PSBT_IN_TAP_SCRIPT_SIG") continue;
+      // A synthetic field (psbtTaprootVerification, preview) is not one the
+      // decoder checked, so it never widens a named problem's scope.
+      if (pair?.name !== "PSBT_IN_TAP_SCRIPT_SIG" || pair.synthetic) continue;
       const xonly = entryPubkey(pair);
       sameKeyLeaves.set(xonly, (sameKeyLeaves.get(xonly) ?? 0) + 1);
     }
@@ -917,7 +919,7 @@ export function psbtSignerAuditVerification(beforeDoc, afterDoc) {
         : pair.name === "PSBT_IN_PARTIAL_SIG" ? verifyPartialSig(ctx, index, pair)
         : pair.name === "PSBT_IN_TAP_KEY_SIG" ? verifyTapKeySig(ctx, index, pair)
         : verifyTapScriptSig(ctx, index, pair);
-      const valid = capped(recomputed, capFor(caps.get(index), pair, sameKeyLeaves), decoderBudget);
+      const valid = capped(recomputed, pair.synthetic ? null : capFor(caps.get(index), pair, sameKeyLeaves), decoderBudget);
       if (ctx.budgetExhausted) complete = false;
       signatures.push({ index, name: pair.name, key: lower(pair.key), pubkey: entryPubkey(pair), valid });
     }
@@ -976,12 +978,13 @@ export function psbtTaprootVerification(doc) {
     });
     records.forEach((record, at) => {
       const xonly = lower(hodlHex.encode(record.pubkey));
-      const pair = {
-        name: "PSBT_IN_TAP_SCRIPT_SIG",
-        key: "14" + xonly + leafHashHex,
-        value: hodlHex.encode(signatureItems[at]),
-        decoded: { xonly, leafHash: leafHashHex },
-      };
+      const key = "14" + xonly + leafHashHex, value = lower(hodlHex.encode(signatureItems[at]));
+      // A finalizer that kept the declared field holds the same signature
+      // there: it is checked once, from the field (CodeRabbit on #1747).
+      if (doc.inputs[index].some((pair) => pair?.name === "PSBT_IN_TAP_SCRIPT_SIG" && lower(pair.key) === key && lower(pair.value ?? "") === value)) return;
+      // synthetic: the decoder never saw this field, so its problems are
+      // never attributed to it (CodeRabbit on #1747).
+      const pair = { name: "PSBT_IN_TAP_SCRIPT_SIG", key, value, decoded: { xonly, leafHash: leafHashHex }, synthetic: true };
       finalScriptPairs.add(pair);
       afterInputs[index].push(pair);
     });
