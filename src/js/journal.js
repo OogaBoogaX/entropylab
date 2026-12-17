@@ -444,7 +444,9 @@ export function snapshotSession(session, privateSpans = null) {
     if (session.psbt.nonce === "reuse") lines.push(`- nonce verdict: reused nonce detected in this ${kind}; see the Nonce Inspector for the affected signatures`);
     else if (session.psbt.nonce === "possible") lines.push(`- nonce verdict: possible reuse in this ${kind}; verification incomplete`);
     else if (session.psbt.nonce === "cross-key") lines.push(`- nonce verdict: same nonce value claimed under different keys in this ${kind}`);
-    else if (noncePreview && session.psbt.nonce === "invalid") lines.push(`- nonce verdict: at least one signature failed verification in this ${kind}; see the Nonce Inspector for the affected signatures`);
+    // Both builds: release reaches "invalid" through a failed ECDSA
+    // signature (panel 12-17), Taproot only in preview.
+    else if (session.psbt.nonce === "invalid") lines.push(`- nonce verdict: at least one signature failed verification in this ${kind}; see the Nonce Inspector for the affected signatures`);
     else if (session.psbt.nonce === "incomplete") lines.push(`- nonce verdict: incomplete coverage in this ${kind}`);
     else if (session.psbt.nonce === "clean") lines.push(`- nonce verdict: no repeated nonce found among the signatures compared in this ${kind}; see the Nonce Inspector for coverage`);
   }

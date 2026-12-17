@@ -6153,7 +6153,10 @@
     await until(() => document.getElementById("psbt-out").textContent.includes("Nonce analysis") || document.getElementById("psbt-error").textContent, "budgeted report");
     equal(document.getElementById("psbt-error").textContent, "", "inspector rejected the many-signature fixture");
     const out = document.getElementById("psbt-out").textContent;
-    assert(out.includes("Nonce analysis — Incomplete"), "past the budget the nonce verdict must be incomplete, not complete");
+    // The fixture's signatures are not valid, so the ones checked within the
+    // budget fail verification and the row is a problem (#1756); either way
+    // it must never read as complete.
+    assert(out.includes("Nonce analysis — Incomplete") || out.includes("Nonce analysis — Problem found"), "past the budget the nonce verdict must be incomplete or a problem, not complete");
     assert(!out.includes("Nonce analysis — Completed"), "an over-budget file reported a completed nonce analysis");
     input(box, "");
     document.getElementById("psbt-wipe").click();

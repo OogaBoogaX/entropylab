@@ -273,6 +273,18 @@ test("a public snapshot names fingerprints and omits secrets unless asked", () =
   assert.match(reuseText, /nonce history: 2 records/);
   assert.match(reuseText, /cross-session comparison: reused ECDSA nonce detected/);
   assert.doesNotMatch(reuseText, /\br=/);
+  // A failed signature ("invalid") is named in the release build too: a
+  // failed ECDSA signature reaches it there (panel 12-17).
+  const invalidText = snapshotSession({
+    capturedAt: "2026-09-02 10:00:00",
+    includePrivate: false,
+    keys: [],
+    msigs: [],
+    bip85: [],
+    sp: { derived: false },
+    psbt: { loaded: true, nonce: "invalid", nonceKind: "psbt", historyCount: 0 },
+  });
+  assert.match(invalidText, /nonce verdict: at least one signature failed verification in this PSBT/);
   // #1721's family-neutral cross-session wording and its cross-key line are
   // preview-gated in journal.js; the same cases run with the flag on.
   globalThis.__ENTROPYLAB_PREVIEW__ = true;
