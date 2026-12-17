@@ -154,9 +154,10 @@ after v1.1.0 should carry a signature from it. Its signature on v1.1.0 still
 checks as good. The `KEYS` file in the v1.1.0 release predates the
 revocation, so GPG only warns that the key is revoked once you also import
 [`keys/MrHodlX-DB19EF73-revoked.asc`](../keys/MrHodlX-DB19EF73-revoked.asc)
-from the repository. Before you rely on it, check that the fingerprint
-`gpg --show-keys` prints for that file matches the interim key's row in the
-table above.
+from the repository. First check that the fingerprint `gpg --show-keys`
+prints for that file matches the interim key's row in the table above. Then
+import it and run the `gpg --verify` step again: a check run before the import
+cannot show the warning.
 
 Portland.HODL and w-s-bitcoin sign with subkeys (`C0AF3AD083D6B40A` and
 `EFBB6C556124B3DE`). GPG shows the subkey and its primary fingerprint, and the
