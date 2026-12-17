@@ -188,7 +188,9 @@ test("Taproot signatures are recorded and compared in nonce history", async (t) 
 
     await t.test("the same signature seen again is not a match, and is not counted as earlier history", () => {
       reset();
-      inspect(earlier, [schnorr(), schnorr({ input: 1, r: bytes(0x66), s: bytes(0x67) })]);
+      // The distinct prior is verified so this keeps testing same-signature
+      // deduplication rather than Q2's unverified-prior block.
+      inspect(earlier, [schnorr(), schnorr({ input: 1, r: bytes(0x66), s: bytes(0x67), valid: true, verified: true })]);
       inspect(later, [schnorr()]);
       assert.deepEqual(finding(result.innerHTML), ["taproot-clean"]);
       assert.match(result.innerHTML, /any of the 1 Taproot signature/);
@@ -258,7 +260,7 @@ test("Taproot signatures are recorded and compared in nonce history", async (t) 
       // the same signature cannot empty the earlier Taproot records: without
       // it, the verdict would read incomplete for lack of comparable history,
       // not for the unreadable witness.
-      inspect(earlier, [schnorr(), schnorr({ input: 1, r: bytes(0x66), s: bytes(0x67) })]);
+      inspect(earlier, [schnorr(), schnorr({ input: 1, r: bytes(0x66), s: bytes(0x67), valid: true, verified: true })]);
       app.hodlPsbtRecordNonceInspection("transaction", [], sourceTag, "clean", later, [schnorr()], 1);
       assert.deepEqual(controlErrors, []);
       assert.equal(app.hodlPsbtNonceHistoryVerdict, "incomplete", "the witness the render could not read is not a clean comparison");
@@ -292,7 +294,7 @@ test("Taproot signatures are recorded and compared in nonce history", async (t) 
     await t.test("a complete inspection keeps both all-clear lines and a clean verdict", () => {
       reset();
       inspectEcdsa(earlier);
-      inspect(earlier, [schnorr({ r: bytes(0x66), s: bytes(0x67) })]);
+      inspect(earlier, [schnorr({ r: bytes(0x66), s: bytes(0x67), valid: true, verified: true })]);
       const pubkey = new Uint8Array(33).fill(0x11);
       pubkey[0] = 0x02;
       app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x70), sighash: bytes(0x88), valid: true }], sourceTag, "clean", later, [schnorr({ r: bytes(0x71), s: bytes(0x72) })]);
@@ -328,6 +330,123 @@ test("Release builds ignore the inspectionIncomplete parameter", async () => {
     app.hodlPsbtRecordNonceInspection("transaction", record(0x70), sourceTag, "clean", later, [{ input: 0, pubkey: bytes(0x11), r: bytes(0x71), s: bytes(0x72) }], 1, true);
     assert.match(result.innerHTML, /class="psbt-ok"/);
     assert.equal(app.hodlPsbtNonceHistoryVerdict, "clean");
+  } finally {
+    globalThis.document = previousDocument;
+  }
+});
+
+test("Nonce history all-clears fail closed without suppressing findings", async (t) => {
+  const result = { innerHTML: "" };
+  const previousDocument = globalThis.document;
+  globalThis.document = { getElementById: () => result };
+  try {
+    const load = async (previewMode) => {
+      const app = await loadAppFunctions(["hodlPsbtRecordNonceInspection", "hodlPsbtNonceHistoryVerdict"], {
+        stubs: {
+          hodlNoncePreview: previewMode,
+          hodlPsbtSyncNonceHistoryControls: () => {},
+        },
+        settable: ["hodlPsbtNonceHistory", "hodlPsbtCurrentNonceRecords", "hodlPsbtNonceHistoryVerdict"],
+      });
+      const reset = () => {
+        app.__set.hodlPsbtNonceHistory([]);
+        app.__set.hodlPsbtCurrentNonceRecords([]);
+        app.__set.hodlPsbtNonceHistoryVerdict("unset");
+        result.innerHTML = "";
+      };
+      const inspectEcdsa = (checkedAt, { r = 0x33, sighash = 0x88, valid = true, key = 0x11 } = {}) => {
+        const pubkey = new Uint8Array(33).fill(key);
+        pubkey[0] = 0x02;
+        app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(r), sighash: bytes(sighash), valid }], sourceTag, "clean", checkedAt);
+      };
+      const inspectTaproot = (checkedAt, overrides = {}) => {
+        app.hodlPsbtRecordNonceInspection("transaction", [], sourceTag, "clean", checkedAt, [{
+          input: 0,
+          pubkey: bytes(0x11),
+          r: bytes(0x33),
+          s: bytes(0x44),
+          valid: true,
+          verified: true,
+          ...overrides,
+        }]);
+      };
+      return { app, reset, inspectEcdsa, inspectTaproot };
+    };
+    const preview = await load(true);
+    const release = await load(false);
+
+    await t.test("release: an invalid current ECDSA signature withholds the all-clear", () => {
+      release.reset();
+      release.inspectEcdsa(earlier);
+      release.inspectEcdsa(later, { r: 0x70, valid: false });
+      assert.equal(release.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+      // The release green line has no data-* hook. This stable count-text
+      // substring is the sole copy assertion and proves that line is absent.
+      assert.equal(result.innerHTML.includes("earlier nonce history record"), false);
+
+      release.reset();
+      release.inspectEcdsa(earlier);
+      release.inspectEcdsa(later, { r: 0x70 });
+      assert.equal(release.app.hodlPsbtNonceHistoryVerdict, "clean");
+    });
+
+    await t.test("preview: an invalid current ECDSA signature withholds the all-clear", () => {
+      preview.reset();
+      preview.inspectEcdsa(earlier);
+      preview.inspectEcdsa(later, { r: 0x70, valid: false });
+      assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+
+      preview.reset();
+      preview.inspectEcdsa(earlier);
+      preview.inspectEcdsa(later, { r: 0x70 });
+      assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "clean");
+    });
+
+    await t.test("preview: an unverified ECDSA prior blocks only a possible matching key", () => {
+      preview.reset();
+      preview.inspectEcdsa(earlier, { valid: false });
+      preview.inspectEcdsa(later, { r: 0x70 });
+      assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+
+      preview.reset();
+      preview.inspectEcdsa(earlier, { valid: false, key: 0x22 });
+      preview.inspectEcdsa(later, { r: 0x70 });
+      assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "clean");
+    });
+
+    await t.test("preview: an unverified Taproot prior blocks only a possible matching key", () => {
+      preview.reset();
+      preview.inspectTaproot(earlier, { pubkey: new Uint8Array(0), valid: false, verified: false });
+      preview.inspectTaproot(later, { r: bytes(0x70), s: bytes(0x72) });
+      assert.equal(finding(result.innerHTML).includes("taproot-clean"), false);
+      assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+
+      preview.reset();
+      preview.inspectTaproot(earlier, { pubkey: bytes(0x22), valid: false, verified: false });
+      preview.inspectTaproot(later, { r: bytes(0x70), s: bytes(0x72) });
+      assert.ok(finding(result.innerHTML).includes("taproot-clean"));
+      assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "clean");
+    });
+
+    await t.test("release: an unverified same-key ECDSA prior does not block", () => {
+      release.reset();
+      release.inspectEcdsa(earlier, { valid: false });
+      release.inspectEcdsa(later, { r: 0x70 });
+      assert.equal(release.app.hodlPsbtNonceHistoryVerdict, "clean");
+    });
+
+    await t.test("an invalid current ECDSA signature does not suppress a reuse finding", () => {
+      preview.reset();
+      const pubkey = new Uint8Array(33).fill(0x11);
+      pubkey[0] = 0x02;
+      const r = bytes(0x33);
+      preview.app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r, sighash: bytes(0x88), valid: true }], sourceTag, "clean", earlier, [{ input: 1, pubkey: bytes(0x11), r, s: bytes(0x44), valid: true, verified: true }]);
+      preview.app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r, sighash: bytes(0x99), valid: false }], sourceTag, "clean", later);
+      // The same-key/r ECDSA pair and the existing cross-scheme data-* hook
+      // pin the reuse finding without relying on copy or CSS.
+      assert.ok(finding(result.innerHTML).includes("cross-scheme"));
+      assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "reuse");
+    });
   } finally {
     globalThis.document = previousDocument;
   }
