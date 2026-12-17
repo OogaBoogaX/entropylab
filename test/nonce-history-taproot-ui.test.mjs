@@ -515,6 +515,27 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       assert.equal(release.app.hodlPsbtNonceHistoryVerdict, "clean");
     });
 
+    await t.test("preview: the reason line is not shown beside a finding", () => {
+      const pubkey = new Uint8Array(33).fill(0x11);
+      pubkey[0] = 0x02;
+      // An ECDSA finding: the unverified same-key record shares r with the
+      // current signature (different digest), and also blocks.
+      preview.reset();
+      preview.app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x33), sighash: bytes(0x88), valid: false }], sourceTag, "clean", earlier);
+      preview.app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x33), sighash: bytes(0x99), valid: true }], sourceTag, "clean", later);
+      // ECDSA history findings carry no data hook; the verdict names them.
+      assert.ok(["reuse", "possible"].includes(preview.app.hodlPsbtNonceHistoryVerdict), "an ECDSA finding is reported");
+      assert.equal(finding(result.innerHTML).includes("unverified-blocked"), false);
+
+      // A cross-scheme finding: the current Taproot R equals the unverified
+      // same-key ECDSA record's r, which also blocks.
+      preview.reset();
+      preview.app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x33), sighash: bytes(0x88), valid: false }], sourceTag, "clean", earlier);
+      preview.app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x70), sighash: bytes(0x88), valid: true }], sourceTag, "clean", later, [{ input: 1, pubkey: bytes(0x11), r: bytes(0x33), s: bytes(0x44), valid: true, verified: true }]);
+      assert.ok(finding(result.innerHTML).includes("cross-scheme"));
+      assert.equal(finding(result.innerHTML).includes("unverified-blocked"), false);
+    });
+
     await t.test("an invalid current ECDSA signature does not suppress a reuse finding", () => {
       preview.reset();
       const pubkey = new Uint8Array(33).fill(0x11);
