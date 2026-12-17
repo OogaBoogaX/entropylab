@@ -14342,8 +14342,7 @@ function hodlPsbtRenderNonceHistoryComparison() {
     hodlPsbtNonceHistoryVerdict = "incomplete";
     return;
   }
-  let identity = (record) => `${record.scheme || "ecdsa"}:${record.keyTag}:${record.r}:${record.sTag ?? ""}:${record.messageTag}`;
-  let sessionVerified = (record) => !hodlNoncePreview || hodlPsbtNonceSessionVerified.has(identity(record));
+  let sessionVerified = (record) => !hodlNoncePreview || hodlPsbtNonceSessionVerified.has(hodlPsbtNonceRecordIdentity(record));
   let comparison, html = [];
   // Computed first: no green no-match line is shown beside a cross-scheme
   // finding (GLM review of part 2c).
@@ -14506,7 +14505,9 @@ function hodlPsbtRecordNonceInspection(kind, rValues, sourceTag, verdict, checke
   try {
     hodlPsbtCurrentNonceRecords = hodlPsbtNonceRecordsFor(rValues, schnorrValues, sourceTag, checkedAt);
     for (const record of hodlPsbtCurrentNonceRecords) {
-      if (record.verified === true) hodlPsbtNonceSessionVerified.add(`${record.scheme || "ecdsa"}:${record.keyTag}:${record.r}:${record.sTag ?? ""}:${record.messageTag}`);
+      // The history's own identity, so a loaded record that merges with one
+      // verified now is found (CodeRabbit on #1742).
+      if (record.verified === true) hodlPsbtNonceSessionVerified.add(hodlPsbtNonceRecordIdentity(record));
     }
     hodlPsbtNonceHistory = mergeNonceHistory(hodlPsbtNonceHistory, hodlPsbtCurrentNonceRecords);
     hodlPsbtSyncNonceHistoryControls();
