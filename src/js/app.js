@@ -20121,7 +20121,10 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   // unauthenticated: a corrupted r or R can hide a real match, so nonce
   // history gives no all-clear beside it (panel 12-17, 5/5, after
   // CodeRabbit's review of #1747).
-  let coverageIncomplete = Boolean(uninspected || schnorrIncomplete || unsupportedNonceChecks || (hodlNoncePreview && (tapInvalid || ecdsaInvalid)));
+  // ecdsaInvalid counts in both builds (panel 12-17, 5/5). Release history
+  // ignores this flag and is gated by hodlPsbtCurrentEcdsaInvalid (#1749);
+  // setting it here too keeps the recorded coverage honest (GLM, Kimi K3).
+  let coverageIncomplete = Boolean(uninspected || schnorrIncomplete || unsupportedNonceChecks || ecdsaInvalid || (hodlNoncePreview && tapInvalid));
   let nonceIncomplete = uninspected || schnorrIncomplete || tapUninspected || unsupportedNonceChecks || nonceKeyMissing || crossKey.length || rValues.length === 1 || schnorrCompared === 1 || rValues.length + schnorrCompared === 0 || ecdsaInvalid;
   // A nonce check that is incomplete only because there is nothing to
   // compare (one comparable signature, or none) is the no-key case's

@@ -514,6 +514,7 @@ test("(l) failed ECDSA verification withholds the in-PSBT green line in release 
     assert.ok(!html.includes(GREEN), `the ${build} build shows no green line beside failed ECDSA verification`);
     assert.match(html, /does not verify against the reconstructed input digest/, `the ${build} build shows the verification failure`);
     assert.equal(result.verdict, "incomplete", `the ${build} nonce verdict is not clean`);
+    assert.equal(result.coverageIncomplete, true, `the ${build} build records the coverage as incomplete`);
   }
   const control = await render(false, false);
   assert.deepEqual(control.result.rValues.map((value) => value.valid), [null, null], "without witness UTXOs the signatures remain unchecked");
