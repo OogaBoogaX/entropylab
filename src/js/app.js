@@ -14479,7 +14479,7 @@ function hodlPsbtRenderNonceHistoryComparison() {
   if (!schnorrComparison.matches.length && !crossSchemeComparison.matches.length && currentTaproot) {
     // No green Taproot all-clear beside an ECDSA finding (GLM, confirmed by
     // Kimi K3): only the muted no-earlier-records note may stay.
-    if (taprootPrior && !ecdsaFinding && !hodlPsbtCurrentTaprootSkipped && !hodlPsbtCurrentInspectionIncomplete && !historyBlocked) {
+    if (taprootPrior && !ecdsaFinding && !hodlPsbtCurrentTaprootSkipped && !hodlPsbtCurrentInspectionIncomplete && !hodlPsbtCurrentEcdsaInvalid && !historyBlocked) {
       html.push(`<p class="psbt-ok" data-nonce-history-finding="taproot-clean">${hodlT("No Taproot nonce (R) in this inspection matches any of the {count} Taproot signature(s) in earlier nonce history.", { count: taprootPrior })}</p>`);
     } else if (!taprootPrior && !comparisonRefused) {
       html.push(`<p class="muted" data-nonce-history-finding="taproot-none">${hodlT("Nonce history has no earlier Taproot signatures to compare against.")}</p>`);

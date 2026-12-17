@@ -412,6 +412,18 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "clean");
     });
 
+    await t.test("preview: an invalid current ECDSA signature also withholds the Taproot line", () => {
+      // Without the coverage flag hodlRenderPsbt passes, the history
+      // comparison itself still withholds taproot-clean (Kimi K3, #1749).
+      const pubkey = new Uint8Array(33).fill(0x11);
+      pubkey[0] = 0x02;
+      preview.reset();
+      preview.app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x33), sighash: bytes(0x88), valid: true }], sourceTag, "clean", earlier, [{ input: 1, pubkey: bytes(0x11), r: bytes(0x34), s: bytes(0x44), valid: true, verified: true }]);
+      preview.app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(0x70), sighash: bytes(0x88), valid: false }], sourceTag, "clean", later, [{ input: 1, pubkey: bytes(0x11), r: bytes(0x71), s: bytes(0x72), valid: true, verified: true }]);
+      assert.equal(finding(result.innerHTML).includes("taproot-clean"), false);
+      assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+    });
+
     await t.test("preview: an unverified ECDSA prior blocks only a possible matching key", () => {
       preview.reset();
       preview.inspectEcdsa(earlier, { valid: false });
