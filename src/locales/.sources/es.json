@@ -3523,8 +3523,6 @@
   "This Taproot signature uses the same nonce as an ECDSA signature in this transaction.": "df9680a19f7552eceb9cda6796d346a40d559bea03149f753af35f1191463dad",
   "Inputs {a} and {b}.": "2e864b3d8bcb915a899bbcd99df1bfd77d28934896455004b39b5ce00f9eb07b",
   "Input {n}: this Taproot signature does not verify against the previous outputs this PSBT lists. The PSBT may list a wrong previous output, or the signature may have been made for a different version of the transaction, or be damaged or crafted. It does not prove that this transaction was signed. Its nonce is still checked for reuse.": "bb880b24b9a468b668f88edeea44c7090352327f1824b399e92ee0683f51ed68",
-  "These signatures could not be verified, because a raw transaction does not include the outputs it spends.": "791cc6a16350c54e8dc5fab4bead884a5922ad7ceb13da7f4b64b394812af76c",
-  "Some Taproot signatures in this transaction could not be checked for a repeated nonce. Only key-path spends and single-key or multi_a script-path spends are read. This is not a clean result.": "292b9cde59ff756ee767998ff26be25aba526ab729735ca744097c0c980378de",
   "This transaction also contains 1 Taproot / Schnorr signature. With only one Taproot signature, Taproot-to-Taproot nonce reuse cannot be judged from this file alone.": "0504e390312f751ebc0c513a44335cd304a5245953ec48f6c1ab29ab47cbd90a",
   "This transaction also contains {count} Taproot / Schnorr signature(s). No repeated BIP340 nonces were found among them.": "daf6c72db20442b733c6804346fb66b777fba1c558970d772d8bc1b636071050",
   "Taproot and mixed signatures": "7a37bce4c236a735ecbc67d500efc8fe5e7709b722e6c02edbb803c1733d826e",
@@ -3532,5 +3530,6 @@
   "If a verified reused nonce is reported, treat that wallet's keys as exposed. Move all its funds now to a wallet made from a new seed on a different device, then stop using the old one. If the match is not verified but your wallet made both signatures, do the same. Never give your seed to anyone offering help.": "8894dea86e8b33dfe18543d6a7f831b8890ad231cb960cb0fb8bf6ac0fafc35b",
   "The tool can verify Taproot signatures only in some PSBTs: not in raw transactions, not when a previous output is missing, and not for unusual sighash types or some script-path spends. An unverified match is a strong warning, not proof. No match is not proof of safety: the tool sees only what you paste or have recorded, and biased nonces can leak a key without ever repeating.": "5f4bd4cc1f2ddec655934cd88972f2e5a7e6afc0e5f23e964b342ec39684125f",
   "Paste up to 20 PSBTs or signed transactions, one per line. ECDSA and Taproot signature nonces are checked for reuse across all pasted items, and against your nonce history if it is turned on. A repeated nonce can expose a private key. Add a key to check RFC 6979, or a Jade transcript to verify anti-exfil.": "6a8f526d24bf6b616596702e8250bce87b33ad438e980a0fa10a25decaeed4e5",
-  "Items below with a finding: {count}. Read each one.": "01a21cdd732fab5ba858bf5fc2f080bb2746330fd74114de431b3b5c4054255f"
+  "Items below with a finding: {count}. Read each one.": "01a21cdd732fab5ba858bf5fc2f080bb2746330fd74114de431b3b5c4054255f",
+  "The earlier signature was marked as verified in the loaded history file; this tool did not check it in this session.": "e64eaea1808ad7e25d3b5b21c3b55ed340b1b4c5873f90ac325db4342c6f41fc"
 }
