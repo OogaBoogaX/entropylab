@@ -14504,12 +14504,16 @@ function hodlPsbtRecordNonceInspection(kind, rValues, sourceTag, verdict, checke
   hodlPsbtCurrentInspectionIncomplete = inspectionIncomplete;
   try {
     hodlPsbtCurrentNonceRecords = hodlPsbtNonceRecordsFor(rValues, schnorrValues, sourceTag, checkedAt);
-    for (const record of hodlPsbtCurrentNonceRecords) {
-      // The history's own identity, so a loaded record that merges with one
-      // verified now is found (CodeRabbit on #1742).
-      if (record.verified === true) hodlPsbtNonceSessionVerified.add(hodlPsbtNonceRecordIdentity(record));
-    }
     hodlPsbtNonceHistory = mergeNonceHistory(hodlPsbtNonceHistory, hodlPsbtCurrentNonceRecords);
+    // Recorded only after the merge succeeds, so the set never holds more
+    // than the capped history does (red team of #1742), and only in preview,
+    // the only build that reads it. The history's own identity, so a loaded
+    // record that merges with one verified now is found (CodeRabbit on #1742).
+    if (hodlNoncePreview) {
+      for (const record of hodlPsbtCurrentNonceRecords) {
+        if (record.verified === true) hodlPsbtNonceSessionVerified.add(hodlPsbtNonceRecordIdentity(record));
+      }
+    }
     hodlPsbtSyncNonceHistoryControls();
     hodlPsbtRenderNonceHistoryComparison();
   } catch (exception) {
