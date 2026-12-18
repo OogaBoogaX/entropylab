@@ -2332,11 +2332,11 @@ li[data-audit-code] > .muted { overflow-wrap: anywhere; }
 .low-entropy-card .switch-toggle { width: auto; }
 /* The two answers carry equal weight in the row, the way the key view's own
    pair of download actions splits its footer. */
-.low-entropy-actions > .btn, .fingerprint-collision-actions > .btn { flex: 1 1 0; }
+.low-entropy-actions > .btn, .fingerprint-collision-actions > .btn, .slip39-made-confirm-actions > .btn { flex: 1 1 0; }
 .low-entropy-recommended { display: block; }
 /* The shortfall states the numbers plainly; the warning beside it is what
    carries the note treatment. */
-.low-entropy-message, .fingerprint-collision-message { margin: 0 0 var(--space-section); color: var(--fg); font-size: var(--text-body); line-height: 1.5; text-align: center; }
+.low-entropy-message, .fingerprint-collision-message, .slip39-made-confirm-message { margin: 0 0 var(--space-section); color: var(--fg); font-size: var(--text-body); line-height: 1.5; text-align: center; }
 .sp-result { margin-top: var(--space-component); }
 /* The address tab opens flush with the card like the other result views. */
 #sp-address-view > .sp-result, #sp-address-view > .sp-result > :first-child > .label:first-child,
@@ -2697,6 +2697,8 @@ li[data-audit-code] > .muted { overflow-wrap: anywhere; }
 #slip39-check .segmented-control, #slip39-check-random-panel > .edge-note, #slip39-check-result > * + * { margin-top: var(--space-component); }
 /* The verdict note's headline, findings and tally keep the gap .edge-note > p + p states. */
 #slip39-check-status > * + * { margin-top: var(--space-control); }
+/* Replace's dice box when no rolls are needed: emptied and locked. */
+#slip39-check-resplit-dice:disabled { cursor: not-allowed; opacity: .52; }
 /* Check a SeedQR copy (Verify tab, preview builds only). The entry grid is a
    copy template on the QR images' fixed ground and ink: numbered edges, a
    heavier rule after every 5th square, and a wrong square on the danger edge. */
