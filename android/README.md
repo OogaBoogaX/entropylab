@@ -4,20 +4,16 @@ This directory is a thin Android wrapper around the **release** file `entropylab
 
 ## Pinned release bytes
 
-The APK embeds the published **v1.1.0** release HTML, vendored at
+The APK embeds the published **v1.1.72** release HTML, vendored at
 `app/src/main/assets/entropylab.html`, with SHA-256
-`8461363a3e238a117246a78d03ad8e0655e7ae126b38aafd0955a1d00b9a93f6`.
-The signed checksum manifest was verified with the keys from the reviewed
-upstream tree, not the release download. The three matching primary
-fingerprints are `3428CBB54C369D8AF14EF600C801EE1D5285101E`
-(Portland.HODL), `542ECCA3B5CB74CEC95729B392C21496202E3774` (w-s-bitcoin)
-and `DB19EF73487443AAEAC2668717ABDC5F9867B54F` (MrHodlX's interim key at the
-time). That interim key was revoked on 2026-12-17 as superseded, not
-compromised, so the v1.1.0 bytes are unchanged, but the
-[pin procedure](#updating-to-a-future-release) no longer accepts v1.1.0: only
-two of its signers are still active. v1.1.0 is no longer a supported release;
-this wrapper needs moving to a current signed release. The old MrHodlX key
-beginning `64434EE4` is revoked and is not trusted. See
+`6c7002fcdc268dcde7301df4d2d0365b05770a373440e6fb8b0d1ca13f0dc92c`.
+The signed checksum manifest was verified with the procedure below, using
+the keys from the reviewed upstream tree, not the release download. The three
+matching primary fingerprints are `3428CBB54C369D8AF14EF600C801EE1D5285101E`
+(Portland.HODL), `C36D9A83B04F79323C6B29B5DC03F3759FF56A26` (MrHodlX,
+YubiKey A) and `542ECCA3B5CB74CEC95729B392C21496202E3774` (w-s-bitcoin).
+MrHodlX's older keys, `64434EE4…` and the interim `DB19EF73…`, are revoked
+and did not sign this release. See
 [Release signing keys](../SECURITY.md#release-signing-keys).
 `ENTROPYLAB_HTML.sha256` pins the digest and `ENTROPYLAB_HTML.version`
 pins its displayed release identity independently of the root package version.
@@ -81,6 +77,8 @@ The build and the app both fail closed on the pin:
 5. Update `ENTROPYLAB_HTML.version`, the release identity and digest in
    `app/src/test/java/online/entropylab/android/HtmlPinTest.java`, and the
    release evidence above and in the repository's README and SECURITY.md.
+   Raise `versionCode` in `app/build.gradle.kts` by one, or Android will not
+   install the new APK over the old one.
 6. Run `HtmlPinTest`, build the unsigned release APK, and run the APK
    verifier below to check the packaged digest and non-debuggable manifest.
 
@@ -125,7 +123,7 @@ javac -d build/pincheck app/src/main/java/online/entropylab/android/HtmlPin.java
 java -cp build/pincheck online.entropylab.android.HtmlPinTest
 ```
 
-`HtmlPinTest` hashes `app/src/main/assets/entropylab.html` and compares it to `ENTROPYLAB_HTML.sha256` and the attested v1.1.0 release digest.
+`HtmlPinTest` hashes `app/src/main/assets/entropylab.html` and compares it to `ENTROPYLAB_HTML.sha256` and the attested v1.1.72 release digest.
 
 ## CI and device acceptance
 
