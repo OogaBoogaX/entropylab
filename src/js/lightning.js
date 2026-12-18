@@ -102,6 +102,7 @@ let hodlLnRun = 0; // derive generation: answers from a stopped or superseded ru
 let hodlLnHsmRun = 0; // hsm_secret load generation, separate from the derive run
 let hodlLnHsmPending = false; // a load is in the worker, its reply still owed
 let hodlLnPendingFormat = "aezeed"; // the in-flight derive's format, for the journal
+let hodlLnOnlineLock = null;
 
 // A 24-word seed phrase is a few hundred characters; past this bound the
 // text is a mispaste (a whole file, not a phrase), refused before any
@@ -596,6 +597,10 @@ function hodlLnPageNetworkAnnounced() {
 // type-2 file, holds the words. The page keeps only a "file loaded" flag.
 // The page's copy of the bytes is zeroed and the input reset in a finally
 // block; the worker zeroes its own copy after reading.
+const hodlLnFileLock = () => {
+  if (typeof __ENTROPYLAB_PREVIEW__ === "undefined" || !__ENTROPYLAB_PREVIEW__) return null;
+  return (hodlLnOnlineLock ?? globalThis.hodlFileLock) || null;
+};
 async function hodlLnReadHsmFile() {
   const input = document.getElementById("ln-hsm-file");
   if (!input) return;
@@ -619,6 +624,19 @@ async function hodlLnReadHsmFile() {
   if (seed) seed.value = "";
   let bytes = null;
   try {
+    // An hsm_secret has no network of its own: it follows the Lightning
+    // network, exactly as ln-seed does. Refuse before reading the file.
+    const lock = hodlLnFileLock();
+    // A preview build without the lock fails closed, as the Journal import does.
+    if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+      let allowed = false;
+      try { allowed = !!lock && lock.fileAllowed({ network: lnInvPageNetwork(), privateMaterial: true }) === true; } catch {}
+      if (!allowed) {
+        let refusal = t("Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe.");
+        try { if (typeof lock?.fileRefusal === "function") refusal = lock.fileRefusal() || refusal; } catch {}
+        throw Object.assign(new Error(refusal), { code: "online-lock" });
+      }
+    }
     // Every Core Lightning hsm_secret is under 1 KiB (32 bytes, 73 encrypted,
     // or 32 bytes plus at most 24 words). A larger file is refused before it
     // is read whole, as every other file input checks its size first
@@ -906,11 +924,12 @@ function hodlRunLnInv() {
 // Wires the Lightning card. `journalLog` is the app's hodlJournalLog; the
 // module takes it as an option instead of importing app.js (same shape as
 // initPsbtEditor's options object).
-export function hodlInitLn({ journalLog, copyIcon = () => "", qrSvg = () => "", pageNetwork = () => "mainnet" } = {}) {
+export function hodlInitLn({ journalLog, copyIcon = () => "", qrSvg = () => "", pageNetwork = () => "mainnet", onlineLock = null } = {}) {
   if (typeof journalLog === "function") hodlLnJournalLog = journalLog;
   hodlLnCopyIcon = copyIcon;
   hodlLnInvQrSvg = typeof qrSvg === "function" ? qrSvg : () => "";
   hodlLnInvPageNetwork = typeof pageNetwork === "function" ? pageNetwork : () => "mainnet";
+  hodlLnOnlineLock = onlineLock;
   const decode = document.getElementById("ln-inv-decode");
   if (decode) decode.onclick = hodlRunLnInv;
   const clear = document.getElementById("ln-inv-clear");

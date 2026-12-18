@@ -34,6 +34,17 @@ const utf8ByteCount = (text) => {
 // wallet.dat files of used wallets carry their transaction history; the cap
 // keeps a hostile or accidental multi-gigabyte file from stalling the tab.
 export const CORE_WALLET_MAX_BYTES = 64 * 1024 * 1024;
+const CORE_WALLET_NETWORKS = ["mainnet", "testnet", "signet", "regtest"];
+// Record names Bitcoin Core writes that never hold a private or encrypted key
+// (walletdb.cpp DBKeys). Every other record (key, wkey, ckey, mkey,
+// walletdescriptorkey, walletdescriptorckey, and any name Core does not
+// write) counts as private material, so an unknown or orphaned record fails
+// closed.
+const CORE_WALLET_PUBLIC_RECORDS = new Set([
+  "acentry", "activeexternalspk", "activeinternalspk", "bestblock", "bestblock_nomerkle", "cscript", "defaultkey",
+  "destdata", "flags", "hdchain", "keymeta", "lockedutxo", "minversion", "name", "orderposnext", "pool", "purpose",
+  "settings", "tx", "version", "walletdescriptor", "walletdescriptorcache", "walletdescriptorlhcache", "watchmeta", "watchs",
+]);
 const OTHER_RECORD_RENDER_LIMIT = 200;
 
 const OUTPUT_TYPE_NAMES = [
@@ -59,7 +70,7 @@ const TONE_VERDICT = {
 };
 const toneVerdict = (tone) => TONE_VERDICT[tone] ?? ["psbt-warn", () => t("Unknown")];
 
-export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon } = {}) => {
+export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon, onlineLock = null } = {}) => {
   const upload = document.getElementById("core-upload");
   if (!upload) return;
   const $ = (id) => document.getElementById(id);
@@ -71,6 +82,25 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
   let doc = null; // parsed wallet document; null when nothing is loaded
   let fileName = "wallet.dat";
   let added = 0; // descriptors appended since upload
+
+  // Unknown chains fail closed. A known mainnet watch-only wallet is not
+  // private material; descriptor and legacy private/encrypted key records are.
+  const privateMaterial = (parsed) => {
+    try {
+      return !CORE_WALLET_NETWORKS.includes(parsed?.network)
+        || parsed.descriptors.some((entry) => entry.keys.length > 0)
+        || parsed.records.some((record) => !CORE_WALLET_PUBLIC_RECORDS.has(record.name));
+    } catch {
+      return true;
+    }
+  };
+  const fileLock = () => {
+    if (typeof __ENTROPYLAB_PREVIEW__ === "undefined" || !__ENTROPYLAB_PREVIEW__) return null;
+    return (onlineLock ?? globalThis.hodlFileLock) || null;
+  };
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    file.hodlWalletInfo = () => doc ? { network: doc.network, privateMaterial: privateMaterial(doc) } : null;
+  }
 
   // The shared overlay's copy button takes the app's icon pair; without it
   // the button is present but blank.
@@ -333,7 +363,23 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
 
   const loadBytes = (bytes, name) => {
     if (bytes.length > CORE_WALLET_MAX_BYTES) throw new Error(t("This wallet file is too large to inspect safely."));
-    doc = hodlCoreWallet.parseWalletDat(bytes);
+    const parsed = hodlCoreWallet.parseWalletDat(bytes);
+    const lock = fileLock();
+    // A preview build without the lock fails closed, as the Journal import does.
+    if (lock || (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__)) {
+      let allowed = false;
+      try {
+        allowed = !!lock && lock.fileAllowed({ network: parsed.network, privateMaterial: privateMaterial(parsed) }) === true;
+      } catch {}
+      if (!allowed) {
+        // The parsed document has not escaped into module state or the DOM.
+        bytes.fill(0);
+        let refusal = t("Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe.");
+        try { if (typeof lock?.fileRefusal === "function") refusal = lock.fileRefusal() || refusal; } catch {}
+        throw Object.assign(new Error(refusal), { code: "online-lock" });
+      }
+    }
+    doc = parsed;
     fileName = name || "wallet.dat";
     added = 0;
   };
@@ -449,6 +495,9 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
     }
     wipe.onclick();
   };
+  // The preview lock's shared wipe uses the same teardown without inventing a
+  // page-leave event. Release builds do not get this additional entry point.
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) file.hodlWipe = teardown;
   addEventListener("pagehide", teardown);
   addEventListener("pageshow", (event) => {
     if (event.persisted) teardown();

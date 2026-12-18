@@ -23976,11 +23976,47 @@ async function hodlKeyManagerImportFile(file, review = false) {
     assertAvailable();
     if (opened.kind !== "key-manager") throw new Error("That encrypted file is not a Key Manager export.");
     let imported = parseKeyVault(opened.content), added = 0, firstImportedId = "", queued = [];
+    // Judge only this file's proposed states, before capacity, review or derivation,
+    // and again after the review dialog: going online while it is open does not
+    // always run the wipe (it runs only when mainnet material is already on the
+    // page), so an import judged offline is judged again before anything is added.
+    // A preview without the lock fails closed; release never consults it.
+    const onlineLockRefuses = () => {
+      if (!(typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__)) return false;
+      const lock = globalThis.hodlFileLock;
+      const proposed = [...imported.keys, ...imported.ignoredKeys];
+      let allowed = false;
+      try { allowed = typeof lock?.journalImportAllowed === "function" && lock.journalImportAllowed(proposed) === true; } catch {}
+      if (!allowed) {
+        for (const state of proposed) {
+          const fields = state?.fields && typeof state.fields === "object" ? state.fields : {};
+          for (const name of Object.keys(fields)) {
+            if (name === "privateKeys") continue;
+            if (ArrayBuffer.isView(fields[name])) fields[name].fill(0);
+            fields[name] = "";
+          }
+          if (fields.privateKeys && typeof fields.privateKeys === "object") {
+            for (const name of Object.keys(fields.privateKeys)) {
+              if (ArrayBuffer.isView(fields.privateKeys[name])) fields.privateKeys[name].fill(0);
+              fields.privateKeys[name] = "";
+            }
+          }
+        }
+        let refusal = hodlTText("Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe.");
+        try { if (typeof lock?.fileRefusal === "function") refusal = lock.fileRefusal() || refusal; } catch {}
+        hodlKeyManagerStatus(refusal, true);
+        hodlJournalLog("key-manager-import-error", "online-lock", "journal");
+        return true;
+      }
+      return false;
+    };
+    if (onlineLockRefuses()) return;
     let capacityError = hodlKeyManagerCapacityError(hodlKeyManagerStates().length + imported.keys.length, hodlKeyManagerIgnored.length + imported.ignoredKeys.length);
     if (capacityError) throw new Error(capacityError);
     if (review && await hodlKeyManagerDecision({ mode: "preview", names: imported.keys.map(entry => entry.name), archivedCount: imported.ignoredKeys.length }) !== (imported.keys.length ? "derive" : "import")) return;
     if (!isCurrent()) return;
     assertAvailable();
+    if (onlineLockRefuses()) return;
     capacityError = hodlKeyManagerCapacityError(hodlKeyManagerStates().length + imported.keys.length, hodlKeyManagerIgnored.length + imported.ignoredKeys.length);
     if (capacityError) throw new Error(capacityError);
     imported.keys.forEach((entry) => {
@@ -24111,8 +24147,41 @@ function hodlInitJournalToolTabs() {
   let keyManagerFile = document.getElementById("journal-keymanager-file"), keyManagerUpload = document.getElementById("journal-keymanager-upload");
   if (keyManagerUpload && keyManagerFile) keyManagerUpload.onclick = () => keyManagerFile.click();
   if (keyManagerFile) keyManagerFile.onchange = async () => {
-    await hodlKeyManagerImportFile(keyManagerFile.files?.[0], true);
-    keyManagerFile.value = "";
+    const file = keyManagerFile.files?.[0];
+    if (typeof __ENTROPYLAB_PREVIEW__ === "undefined" || !__ENTROPYLAB_PREVIEW__) {
+      await hodlKeyManagerImportFile(file, true);
+      keyManagerFile.value = "";
+      return;
+    }
+    const buffers = [];
+    let importFile = file;
+    // Track the importer's readable byte copies so they can be zeroed after
+    // the import. The Proxy preserves File's prototype and method receivers.
+    if (file && typeof file.arrayBuffer === "function") {
+      importFile = new Proxy(file, {
+        get(target, property) {
+          if (property === "arrayBuffer") return async () => {
+            const buffer = await target.arrayBuffer();
+            buffers.push(new Uint8Array(buffer));
+            return buffer;
+          };
+          if (property === "text") return async () => {
+            const buffer = await target.arrayBuffer();
+            const bytes = new Uint8Array(buffer);
+            buffers.push(bytes);
+            return new TextDecoder().decode(bytes);
+          };
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    }
+    try {
+      await hodlKeyManagerImportFile(importFile, true);
+    } finally {
+      for (const bytes of buffers) bytes.fill(0);
+      keyManagerFile.value = "";
+    }
   };
   let reportFile = document.getElementById("journal-report-file"), reportOpen = document.getElementById("journal-report-open");
   if (reportFile && reportOpen) {
@@ -26948,6 +27017,7 @@ function hodlInitOnlineLock() {
   const state = hodlOnlineLockCreateState();
   const byId = (id) => document.getElementById(id);
   const online = () => hodlOnlineLockIsOnline(globalThis.navigator);
+  const fileRefusal = () => hodlTText("Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe.");
   const valueOf = (field) => typeof field?.value === "string" ? field.value : "";
   // A new Journal's notepad page can hold only the starter timestamp written
   // by hodlJournalStartPage. That app text is not user text; any mismatch or
@@ -27372,9 +27442,25 @@ function hodlInitOnlineLock() {
       return true;
     }
   };
+  const hasCoreWalletSecrets = () => {
+    try {
+      const info = byId("core-file")?.hodlWalletInfo?.();
+      return info ? info.privateMaterial !== false : false;
+    } catch {
+      return true;
+    }
+  };
   const hasAnything = () => fields().some((field) => hasValue(field)) || hasDerivedResult()
-    || hasDraftSecrets(parkedVanityDraft()) || hasDerivedSpResult() || hasDerivedBip47Result() || hasBip85Parent() || hasDerivedBip85Result() || hasStoredJournalText() || hasPsbtState() || hasVanitySecrets();
+    || hasDraftSecrets(parkedVanityDraft()) || hasDerivedSpResult() || hasDerivedBip47Result() || hasBip85Parent() || hasDerivedBip85Result() || hasStoredJournalText() || hasPsbtState() || hasVanitySecrets() || hasCoreWalletSecrets();
   const mainnetRelevance = () => {
+    // A parsed wallet.dat is module state, not a registered field. Its own
+    // recorded chain decides; unknown chains and read failures fail closed.
+    try {
+      const info = byId("core-file")?.hodlWalletInfo?.();
+      if (info && info.privateMaterial !== false && !["testnet", "signet", "regtest"].includes(info.network)) return true;
+    } catch {
+      return true;
+    }
     // Vanity matches and Inspector text need their own network checks too.
     try {
       const matches = typeof hodlVanityMatches === "undefined" ? [] : hodlVanityMatches;
@@ -27924,6 +28010,52 @@ function hodlInitOnlineLock() {
       return false;
     }
   };
+  // File loaders have no registered text field to pass through decision().
+  // Give them the same live online/opt-in decision, with the file key's own
+  // network supplied by the loader. Unknown networks fail closed as mainnet.
+  const fileAllowed = ({ network, privateMaterial = true } = {}) => {
+    if (ended) return false;
+    if (privateMaterial === false) return true;
+    const isOn = online();
+    if (!isOn || state.getOptIn()) return true;
+    const fieldNetwork = ["mainnet", "testnet", "signet", "regtest"].includes(network) ? network : "mainnet";
+    return hodlOnlineLockDecision({ online: isOn, optIn: false, fieldNetwork, value: "" }) !== "lock";
+  };
+  const journalImportAllowed = (states) => {
+    if (ended || !Array.isArray(states)) return false;
+    if (!online() || state.getOptIn()) return true;
+    const pageNetwork = typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet";
+    try {
+      for (const state of states) {
+        const saved = state?.fields && typeof state.fields === "object" ? state.fields : {};
+        const keyValues = Object.values(saved);
+        if (saved.privateKeys && typeof saved.privateKeys === "object") {
+          for (const value of Object.values(saved.privateKeys)) keyValues.push(value);
+        }
+        // As with Journal text and inactive drafts, a mainnet key's own
+        // version wins over any network metadata beside it.
+        if (keyValues.some(isMainnetDraftValue)) return false;
+        if (!draftHasSecret(state)) continue;
+        let keyNetwork = saved.network;
+        if (keyNetwork == null || keyNetwork === "") {
+          if (saved.coinType != null && saved.coinType !== "") {
+            const coinType = hodlParseDerivationIndexText(saved.coinType ?? "0'")?.value ?? 0;
+            keyNetwork = hodlNetworkFromCoinType(coinType);
+          } else {
+            keyNetwork = pageNetwork;
+          }
+        }
+        if (!fileAllowed({ network: keyNetwork })) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  scanAllowed.fileAllowed = fileAllowed;
+  scanAllowed.fileRefusal = fileRefusal;
+  scanAllowed.journalImportAllowed = journalImportAllowed;
+  globalThis.hodlFileLock = scanAllowed;
   return scanAllowed;
 }
 let hodlClearSecretFields = null;
@@ -27977,6 +28109,9 @@ function hodlInitSecretFieldAutoClear() {
     try { hodlSpWipeMem(); } catch {}
     try { hodlBip47WipeMem(); } catch {}
     try { hodlLnWipeMem(); } catch {}
+    // A parsed Core wallet is module state, not a field or a pagehide-only
+    // session. The preview lock must drop it without stopping page listeners.
+    try { if (__ENTROPYLAB_PREVIEW__) document.getElementById("core-file")?.hodlWipe?.(); } catch {}
     try { hodlCodex32Wipe(); } catch {}
     try { if (__ENTROPYLAB_PREVIEW__) seedXorWipeMem(); } catch {}
     // Every derived wallet's row key bytes, shared results included: the

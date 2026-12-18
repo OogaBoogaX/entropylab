@@ -1,0 +1,510 @@
+// Preview private-material file loaders (#1411 phase 2a). The loaders and the
+// real Journal importer run from source with spec-faithful collaborators;
+// policy outcomes come from the issue's online/offline/network/opt-in matrix.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const read = (path) => readFileSync(join(root, path), "utf8");
+const appSource = read("src/js/app.js");
+const lightningSource = read("src/js/lightning.js");
+const coreSource = read("src/js/core-wallet-ui.js");
+const TEST_NETWORKS = ["testnet", "signet", "regtest"];
+const MAINNET_WIF = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
+const TESTNET_WIF = "cMahea7zqjxrtgAbB7LSGbcQUr1uX1ojuat9jZodMN87JcbXMTcA";
+const REFUSAL = "refusal sentinel";
+
+const closingBrace = (source, start) => {
+  const open = source.indexOf("{", start);
+  assert.ok(open >= 0);
+  let depth = 0;
+  for (let index = open; index < source.length; index++) {
+    if (source[index] === "{") depth++;
+    else if (source[index] === "}") {
+      depth--;
+      if (depth === 0) return index;
+    }
+  }
+  throw new Error("unclosed source slice");
+};
+const functionSlice = (source, name) => {
+  let start = source.indexOf(`async function ${name}(`);
+  if (start < 0) start = source.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, name);
+  return source.slice(start, closingBrace(source, start) + 1);
+};
+const constSlice = (source, name, required = true) => {
+  const start = source.indexOf(`const ${name} =`);
+  if (start < 0) {
+    assert.equal(required, false, name);
+    return "";
+  }
+  const end = closingBrace(source, start);
+  return source.slice(start, source.indexOf(";", end) + 1);
+};
+const assignmentSlice = (source, marker) => {
+  const start = source.indexOf(marker);
+  assert.ok(start >= 0, marker);
+  const end = closingBrace(source, start);
+  return source.slice(start, source.indexOf(";", end) + 1);
+};
+const keyManagerBody = (() => {
+  const marker = "if (keyManagerFile) keyManagerFile.onchange = async () => {";
+  const start = appSource.indexOf(marker);
+  assert.ok(start >= 0);
+  return appSource.slice(appSource.indexOf("{", start) + 1, closingBrace(appSource, start));
+})();
+
+const policy = ({ online = true, optIn = false } = {}) => ({
+  fileAllowed: ({ network, privateMaterial } = {}) => privateMaterial === false || !online || optIn || TEST_NETWORKS.includes(network),
+  fileRefusal: () => REFUSAL,
+});
+
+function hsmHarness({ online = true, optIn = false, network = "mainnet", preview = true, lockPresent = true } = {}) {
+  const input = { value: "chosen", files: [] };
+  const error = { textContent: "", dataset: {} };
+  const session = { textContent: "" };
+  const seed = { value: "typed words" };
+  const elements = { "ln-hsm-file": input, "ln-error": error, "ln-session": session, "ln-seed": seed };
+  const posted = [];
+  let reads = 0;
+  input.files = [{
+    size: 32,
+    arrayBuffer: async () => {
+      reads++;
+      return Uint8Array.from({ length: 32 }, (_, index) => index + 1).buffer;
+    },
+  }];
+  const context = vm.createContext({
+    __ENTROPYLAB_PREVIEW__: preview,
+    hodlLnOnlineLock: lockPresent ? policy({ online, optIn }) : null,
+    document: { getElementById: (id) => elements[id] ?? null },
+    hodlLnHsmRun: 0,
+    hodlLnHsmPending: false,
+    hodlLnHsmReading: false,
+    hodlLnHsmDeriveQueued: false,
+    hodlLnHsmLoaded: false,
+    hodlLnWorker: null,
+    hodlLnEnsureWorker: () => ({ postMessage: (message) => posted.push(message) }),
+    hodlLnClearResult() {},
+    hodlLnRender() {},
+    hodlLnShowError: (element, exception) => {
+      element.textContent = exception.message;
+      element.dataset.code = exception.code || "";
+    },
+    hodlLnJournalLog() {},
+    lnInvPageNetwork: () => network,
+    t: (text) => text,
+  });
+  vm.runInContext([
+    constSlice(lightningSource, "hodlLnFileLock", false),
+    functionSlice(lightningSource, "hodlLnReadHsmFile"),
+    "this.readHsm = hodlLnReadHsmFile;",
+  ].join("\n"), context);
+  return { context, input, error, posted, reads: () => reads, run: () => context.readHsm() };
+}
+
+test("hsm_secret refuses online mainnet before reading; allowed and release loads read as today", async () => {
+  const refused = hsmHarness();
+  await refused.run();
+  assert.equal(refused.reads(), 0, "a locked hsm_secret was read");
+  assert.equal(refused.posted.length, 0, "a locked hsm_secret reached the worker");
+  assert.equal(refused.error.dataset.code, "online-lock");
+  assert.equal(refused.error.textContent, REFUSAL);
+  assert.equal(refused.input.value, "");
+
+  for (const options of [
+    { network: "testnet" },
+    { online: false },
+    { optIn: true },
+    { preview: false },
+  ]) {
+    const loaded = hsmHarness(options);
+    await loaded.run();
+    assert.equal(loaded.reads(), 1, JSON.stringify(options));
+    assert.equal(loaded.posted[0]?.type, "load-hsm", JSON.stringify(options));
+    assert.equal(loaded.error.textContent, "", JSON.stringify(options));
+    assert.notEqual(loaded.error.dataset.code, "online-lock", JSON.stringify(options));
+  }
+
+  // A preview build without the lock fails closed before reading, even on a
+  // test network; a release build never consults it.
+  const noLock = hsmHarness({ network: "testnet", lockPresent: false });
+  await noLock.run();
+  assert.equal(noLock.reads(), 0, "a preview hsm_secret was read with no lock");
+  assert.equal(noLock.error.dataset.code, "online-lock");
+  const releaseNoLock = hsmHarness({ preview: false, lockPresent: false });
+  await releaseNoLock.run();
+  assert.equal(releaseNoLock.reads(), 1);
+});
+
+const walletDoc = (network, { privateKeys = false, encrypted = false, records = null } = {}) => ({
+  network,
+  descriptors: privateKeys ? [{ keys: [{}] }] : [],
+  records: records ?? (encrypted ? [{ name: "walletdescriptorcryptedkey" }] : []),
+});
+function coreLoadHarness(fixture, { online = true, optIn = false, preview = true, lockPresent = true } = {}) {
+  const bytes = Uint8Array.from([1, 2, 3, 4]);
+  const context = vm.createContext({
+    __ENTROPYLAB_PREVIEW__: preview,
+    CORE_WALLET_MAX_BYTES: 1024,
+    onlineLock: lockPresent ? policy({ online, optIn }) : null,
+    hodlCoreWallet: { parseWalletDat: () => fixture },
+    doc: null,
+    fileName: "wallet.dat",
+    added: 0,
+    t: (text) => text,
+  });
+  const networks = coreSource.match(/const CORE_WALLET_NETWORKS = \[[^\n]+\];/)?.[0] ?? "";
+  const records = coreSource.match(/const CORE_WALLET_PUBLIC_RECORDS = new Set\(\[[\s\S]*?\]\);/)?.[0] ?? "";
+  vm.runInContext([
+    networks,
+    records,
+    constSlice(coreSource, "privateMaterial", false),
+    constSlice(coreSource, "fileLock", false),
+    constSlice(coreSource, "loadBytes"),
+    "this.loadBytes = loadBytes;",
+  ].join("\n"), context);
+  return { context, bytes, run: () => context.loadBytes(bytes, "wallet.dat") };
+}
+
+test("wallet.dat follows its recorded chain, wipes refused bytes, and preserves watch-only/release loads", () => {
+  for (const fixture of [
+    walletDoc("mainnet", { privateKeys: true }),
+    walletDoc("mainnet", { encrypted: true }),
+    // An encrypted descriptor key whose descriptor is missing never attaches
+    // to a descriptor; its record name alone must refuse it (Bitcoin Core
+    // writes "walletdescriptorckey").
+    walletDoc("mainnet", { records: [{ name: "walletdescriptorckey", orphan: true }] }),
+    walletDoc("mainnet", { records: [{ name: "ckey" }] }),
+    // A record name Core does not write fails closed.
+    walletDoc("mainnet", { records: [{ name: "somethingelse" }] }),
+    walletDoc(undefined),
+  ]) {
+    const refused = coreLoadHarness(fixture);
+    assert.throws(refused.run, (error) => {
+      assert.equal(error?.code, "online-lock");
+      assert.equal(error?.message, REFUSAL);
+      return true;
+    });
+    assert.ok(refused.bytes.every((byte) => byte === 0), "the refused file bytes were not zeroed");
+    assert.equal(refused.context.doc, null);
+  }
+
+  const watchOnly = coreLoadHarness(walletDoc("mainnet", { records: [{ name: "walletdescriptor" }, { name: "walletdescriptorcache" }, { name: "bestblock" }, { name: "name" }, { name: "tx" }] }));
+  watchOnly.run();
+  assert.equal(watchOnly.context.doc.network, "mainnet");
+
+  // A preview build without the lock fails closed, even for a test network.
+  const noLock = coreLoadHarness(walletDoc("testnet", { privateKeys: true }), { lockPresent: false });
+  assert.throws(noLock.run, (error) => error?.code === "online-lock");
+  assert.equal(noLock.context.doc, null);
+  const releaseNoLock = coreLoadHarness(walletDoc("mainnet", { privateKeys: true }), { lockPresent: false, preview: false });
+  releaseNoLock.run();
+  assert.equal(releaseNoLock.context.doc.network, "mainnet");
+
+  for (const [fixture, options] of [
+    [walletDoc("testnet", { privateKeys: true }), {}],
+    [walletDoc("mainnet", { privateKeys: true }), { online: false }],
+    [walletDoc("mainnet", { privateKeys: true }), { optIn: true }],
+    [walletDoc("mainnet", { privateKeys: true }), { preview: false }],
+  ]) {
+    const loaded = coreLoadHarness(fixture, options);
+    loaded.run();
+    assert.equal(loaded.context.doc, fixture);
+  }
+});
+
+test("the shared preview wipe calls the Core teardown without a pagehide", () => {
+  const core = vm.createContext({
+    doc: walletDoc("mainnet", { privateKeys: true }),
+    added: 1,
+    addText: { value: "private descriptor" },
+    reveal: { checked: true },
+    setError() {},
+    render() {},
+    wipe: {},
+  });
+  vm.runInContext([
+    assignmentSlice(coreSource, "wipe.onclick ="),
+    constSlice(coreSource, "teardown"),
+    "this.teardown = teardown;",
+  ].join("\n"), core);
+  const coreFile = { hodlWipe: core.teardown };
+  const context = vm.createContext({
+    __ENTROPYLAB_PREVIEW__: true,
+    document: {
+      getElementById: (id) => id === "core-file" ? coreFile : null,
+      querySelectorAll: () => [],
+    },
+    addEventListener() {},
+    hodlWalletResult: null,
+    hodlKeys: [],
+    hodlKeyManagerPending: [],
+    hodlCommittedResults: new Set(),
+  });
+  vm.runInContext(`${functionSlice(appSource, "hodlInitSecretFieldAutoClear")}\nhodlInitSecretFieldAutoClear();\nhodlClearSecretFields();`, context);
+  assert.equal(core.doc, null, "the parsed wallet survived the shared wipe");
+  assert.equal(core.added, 0);
+  assert.equal(core.addText.value, "");
+  assert.equal(core.reveal.checked, false);
+  assert.match(coreSource, /file\.hodlWipe = teardown;/);
+  assert.match(coreSource, /file\.hodlWalletInfo = \(\) =>/);
+});
+
+function journalHarness({ online = true, optIn = false, preview = true, lockPresent = true, kind = "mainnet", goOnlineDuringDialog = false } = {}) {
+  let isOnline = online;
+  const status = [], logs = [], judged = [], derived = [];
+  let decisionCalls = 0, deriveCalls = 0, capacityCalls = 0, renderCalls = 0, sharedWipes = 0, refusalCalls = 0;
+  const secretBytes = Uint8Array.from([7, 8, 9]);
+  const mainnetEntry = {
+    name: "mainnet-import",
+    fields: { seed: MAINNET_WIF, network: "mainnet", pass: secretBytes, privateKeys: { wif: MAINNET_WIF } },
+  };
+  const archivedEntry = {
+    name: "mainnet-archived",
+    fields: { seed: MAINNET_WIF, network: "mainnet", privateKeys: { wif: MAINNET_WIF } },
+  };
+  const testnetEntry = {
+    name: "testnet-import",
+    fields: { seed: TESTNET_WIF, network: "testnet", privateKeys: { wif: TESTNET_WIF } },
+  };
+  const proposed = kind === "testnet"
+    ? { keys: [testnetEntry], ignoredKeys: [] }
+    : { keys: [mainnetEntry], ignoredKeys: [archivedEntry] };
+  const pendingBefore = {
+    name: "pending-before",
+    fields: { seed: TESTNET_WIF, network: "testnet", privateKeys: { wif: TESTNET_WIF } },
+  };
+  const stationBefore = {
+    name: "station-before",
+    fields: { seed: TESTNET_WIF, network: "testnet", privateKeys: { wif: TESTNET_WIF } },
+    result: { network: "testnet" },
+  };
+  const ignoredBefore = {
+    name: "ignored-before",
+    fields: { seed: TESTNET_WIF, network: "testnet", privateKeys: { wif: TESTNET_WIF } },
+  };
+  const context = vm.createContext({
+    __ENTROPYLAB_PREVIEW__: preview,
+    hodlJournalGeneration: 7,
+    hodlKeyManagerFileRequest: 0,
+    hodlActiveDerivation: null,
+    hodlJournalKeyDerivation: null,
+    hodlJournalMaxFileLength: 1024,
+    hodlJournalUnlocked: () => true,
+    hodlJournalKeys: {},
+    hodlJournalOpenExport: async () => ({ kind: "key-manager", content: "vault" }),
+    parseKeyVault: () => proposed,
+    hodlKeyManagerCapacityError: () => {
+      capacityCalls++;
+      return null;
+    },
+    hodlKeyManagerDecision: async () => {
+      decisionCalls++;
+      if (goOnlineDuringDialog) isOnline = true;
+      return "derive";
+    },
+    hodlKeyManagerPending: [pendingBefore],
+    hodlKeyManagerIgnored: [ignoredBefore],
+    hodlKeys: [stationBefore],
+    hodlKeyManagerIds: new Set(["existing"]),
+    hodlKeyManagerActiveId: "existing",
+    hodlKeyManagerStates: () => [stationBefore, pendingBefore],
+    hodlKeyManagerImportedState: (entry) => entry,
+    keyVaultIdentity: (state) => state.name,
+    hodlKeyManagerRender: () => { renderCalls++; },
+    hodlKeyManagerStatus: (message, isError) => status.push({ message, isError }),
+    hodlJournalLog: (...entry) => logs.push(entry),
+    hodlKeyManagerDeriveInputs: async (states) => {
+      deriveCalls++;
+      derived.push([...states]);
+    },
+    hodlClearSecretFields: () => { sharedWipes++; },
+    hodlTText: (text) => text,
+  });
+  if (lockPresent) {
+    context.hodlFileLock = {
+      journalImportAllowed: (states) => {
+        judged.push([...states]);
+        if (!isOnline || optIn) return true;
+        return states.every((state) => {
+          const fields = state?.fields && typeof state.fields === "object" ? state.fields : {};
+          const values = Object.values(fields);
+          if (fields.privateKeys && typeof fields.privateKeys === "object") values.push(...Object.values(fields.privateKeys));
+          if (values.includes(MAINNET_WIF)) return false;
+          return !fields.seed || TEST_NETWORKS.includes(fields.network);
+        });
+      },
+      fileRefusal: () => {
+        refusalCalls++;
+        return REFUSAL;
+      },
+    };
+  }
+  vm.runInContext(`${functionSlice(appSource, "hodlKeyManagerImportFile")}\nthis.importFile = hodlKeyManagerImportFile;`, context);
+  const file = { size: 4, text: async () => "encrypted export" };
+  return {
+    context, proposed, pendingBefore, stationBefore, ignoredBefore, secretBytes,
+    status, logs, judged, derived,
+    counts: () => ({ decisionCalls, deriveCalls, capacityCalls, renderCalls, sharedWipes, refusalCalls }),
+    run: () => context.importFile(file, true),
+  };
+}
+
+test("a refused Journal import adds nothing, never derives, and leaves the existing session untouched", async () => {
+  const harness = journalHarness();
+  await harness.run();
+  const mainnetEntry = harness.proposed.keys[0], archivedEntry = harness.proposed.ignoredKeys[0];
+  assert.equal(harness.context.hodlKeyManagerPending.length, 1);
+  assert.strictEqual(harness.context.hodlKeyManagerPending[0], harness.pendingBefore);
+  assert.equal(harness.context.hodlKeyManagerIgnored.length, 1);
+  assert.strictEqual(harness.context.hodlKeyManagerIgnored[0], harness.ignoredBefore);
+  assert.strictEqual(harness.context.hodlKeys[0], harness.stationBefore);
+  assert.equal(harness.judged.length, 1);
+  assert.deepEqual(harness.judged[0], [mainnetEntry, archivedEntry]);
+  assert.equal(harness.counts().capacityCalls, 0, "the capacity check ran before the refusal");
+  assert.equal(harness.counts().decisionCalls, 0, "the preview decision dialog opened");
+  assert.equal(harness.counts().deriveCalls, 0, "the refused import derived keys");
+  assert.equal(harness.counts().renderCalls, 0);
+  assert.equal(harness.counts().sharedWipes, 0, "the import called the shared session wipe");
+  assert.equal(harness.context.hodlKeyManagerActiveId, "existing");
+  assert.deepEqual([...harness.context.hodlKeyManagerIds], ["existing"]);
+  assert.equal(harness.status.length, 1);
+  assert.equal(harness.status[0].message, REFUSAL);
+  assert.equal(harness.status[0].isError, true);
+  assert.equal(harness.counts().refusalCalls, 1);
+  assert.deepEqual(harness.logs, [["key-manager-import-error", "online-lock", "journal"]]);
+  assert.equal(mainnetEntry.fields.seed, "");
+  assert.equal(mainnetEntry.fields.privateKeys.wif, "");
+  assert.equal(mainnetEntry.fields.pass, "");
+  assert.ok(harness.secretBytes.every((byte) => byte === 0), "an imported byte field was not zeroed");
+  assert.equal(archivedEntry.fields.seed, "");
+  assert.equal(archivedEntry.fields.privateKeys.wif, "");
+  assert.equal(harness.pendingBefore.fields.seed, TESTNET_WIF);
+  assert.equal(harness.pendingBefore.fields.privateKeys.wif, TESTNET_WIF);
+  assert.equal(harness.stationBefore.fields.seed, TESTNET_WIF);
+  assert.equal(harness.stationBefore.result.network, "testnet");
+  assert.equal(harness.ignoredBefore.fields.privateKeys.wif, TESTNET_WIF);
+});
+
+test("a testnet-only Journal file imports through the real importer", async () => {
+  const harness = journalHarness({ kind: "testnet" });
+  await harness.run();
+  const entry = harness.proposed.keys[0];
+  assert.equal(harness.judged.length, 2, "judged before and after the review dialog");
+  assert.deepEqual(harness.judged[0], [entry]);
+  assert.deepEqual(harness.judged[1], [entry]);
+  assert.equal(harness.context.hodlKeyManagerPending.length, 2);
+  assert.strictEqual(harness.context.hodlKeyManagerPending[0], harness.pendingBefore);
+  assert.strictEqual(harness.context.hodlKeyManagerPending[1], entry);
+  assert.equal(harness.context.hodlKeyManagerIgnored.length, 1);
+  assert.equal(harness.counts().decisionCalls, 1);
+  assert.equal(harness.counts().deriveCalls, 1);
+  assert.equal(harness.counts().capacityCalls, 2);
+  assert.strictEqual(harness.derived[0][0], entry);
+  assert.equal(entry.fields.seed, TESTNET_WIF);
+  assert.notEqual(harness.status.at(-1).isError, true);
+  assert.equal(harness.counts().sharedWipes, 0);
+});
+
+test("going online during the Journal review dialog refuses the import before anything is added", async () => {
+  // Offline at the first check; the computer goes online while the dialog is
+  // open. The going-online wipe runs only when mainnet material is already on
+  // the page, so the importer must judge the file again after the dialog.
+  const harness = journalHarness({ online: false, goOnlineDuringDialog: true });
+  await harness.run();
+  assert.equal(harness.judged.length, 2, "the file was judged again after the dialog");
+  assert.equal(harness.counts().decisionCalls, 1);
+  assert.equal(harness.counts().deriveCalls, 0, "a file refused after the dialog was derived");
+  assert.equal(harness.counts().capacityCalls, 1);
+  assert.deepEqual(harness.context.hodlKeyManagerPending, [harness.pendingBefore]);
+  assert.deepEqual(harness.context.hodlKeyManagerIgnored, [harness.ignoredBefore]);
+  assert.deepEqual([...harness.context.hodlKeyManagerIds], ["existing"]);
+  assert.equal(harness.status.at(-1).message, REFUSAL);
+  assert.equal(harness.status.at(-1).isError, true);
+  assert.equal(harness.proposed.keys[0].fields.seed, "");
+  assert.equal(harness.counts().sharedWipes, 0);
+});
+
+test("Journal mainnet files import offline or with opt-in", async () => {
+  for (const options of [{ online: false }, { optIn: true }]) {
+    const harness = journalHarness(options);
+    await harness.run();
+    assert.equal(harness.judged.length, 2, JSON.stringify(options));
+    assert.equal(harness.context.hodlKeyManagerPending.length, 2, JSON.stringify(options));
+    assert.equal(harness.context.hodlKeyManagerIgnored.length, 2, JSON.stringify(options));
+    assert.equal(harness.proposed.keys[0].fields.seed, MAINNET_WIF, JSON.stringify(options));
+    assert.equal(harness.counts().decisionCalls, 1, JSON.stringify(options));
+    assert.equal(harness.counts().deriveCalls, 1, JSON.stringify(options));
+    assert.notEqual(harness.status.at(-1).isError, true, JSON.stringify(options));
+  }
+});
+
+test("a missing preview Journal lock fails closed", async () => {
+  const harness = journalHarness({ kind: "testnet", lockPresent: false });
+  await harness.run();
+  assert.equal(harness.context.hodlKeyManagerPending.length, 1);
+  assert.strictEqual(harness.context.hodlKeyManagerPending[0], harness.pendingBefore);
+  assert.equal(harness.judged.length, 0);
+  assert.equal(harness.counts().capacityCalls, 0);
+  assert.equal(harness.counts().decisionCalls, 0);
+  assert.equal(harness.counts().deriveCalls, 0);
+  assert.equal(harness.counts().sharedWipes, 0);
+  assert.equal(harness.status.at(-1).isError, true);
+  assert.deepEqual(harness.logs, [["key-manager-import-error", "online-lock", "journal"]]);
+  assert.equal(harness.proposed.keys[0].fields.seed, "");
+  assert.equal(harness.pendingBefore.fields.seed, TESTNET_WIF);
+});
+
+test("release Journal imports never consult the preview lock", async () => {
+  const harness = journalHarness({ preview: false });
+  await harness.run();
+  assert.equal(harness.judged.length, 0);
+  assert.equal(harness.counts().refusalCalls, 0);
+  assert.equal(harness.context.hodlKeyManagerPending.length, 2);
+  assert.equal(harness.context.hodlKeyManagerIgnored.length, 2);
+  assert.equal(harness.proposed.keys[0].fields.seed, MAINNET_WIF);
+  assert.ok(harness.secretBytes.some((byte) => byte !== 0));
+  assert.equal(harness.counts().decisionCalls, 1);
+  assert.equal(harness.counts().deriveCalls, 1);
+  assert.notEqual(harness.status.at(-1).isError, true);
+});
+
+const runKeyManagerOnchange = async (preview) => {
+  const bytes = Uint8Array.from([118, 97, 117, 108, 116]);
+  let seenText = null;
+  const file = {
+    size: bytes.length,
+    arrayBuffer: async () => bytes.buffer,
+    text: async () => new TextDecoder().decode(bytes),
+  };
+  const keyManagerFile = { files: [file], value: "chosen" };
+  const context = vm.createContext({
+    __ENTROPYLAB_PREVIEW__: preview,
+    TextDecoder,
+    keyManagerFile,
+    hodlKeyManagerImportFile: async (picked) => {
+      seenText = await picked.text();
+    },
+  });
+  vm.runInContext(`this.onchange = async () => {${keyManagerBody}\n};`, context);
+  await context.onchange();
+  return { bytes, seenText, keyManagerFile };
+};
+
+test("the Journal onchange zeroes preview byte copies and leaves release reads as today", async () => {
+  const preview = await runKeyManagerOnchange(true);
+  assert.equal(preview.seenText, "vault");
+  assert.ok(preview.bytes.every((byte) => byte === 0), "the preview byte copy was not zeroed");
+  assert.equal(preview.keyManagerFile.value, "");
+
+  const release = await runKeyManagerOnchange(false);
+  assert.equal(release.seenText, "vault");
+  assert.ok(release.bytes.some((byte) => byte !== 0), "the release handler changed the file bytes");
+  assert.equal(release.keyManagerFile.value, "");
+});

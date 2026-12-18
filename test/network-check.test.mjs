@@ -1942,3 +1942,74 @@ test("reconnect and opt-in withdrawal clear a held mainnet WIF but preserve a te
     panel.destroy();
   }
 });
+
+test("private-material file loads reuse the live online lock decision", () => {
+  const state = createOnlineLockState();
+  const page = onlineLockPageHarness({
+    network: "mainnet", onLine: true, keyNetwork: "mainnet", fields: [],
+    globals: { hodlOnlineLockCreateState: () => state },
+  });
+  const lock = page.context.scanAllowed;
+  assert.equal(typeof lock.fileAllowed, "function");
+  assert.equal(lock.fileAllowed({ network: "mainnet" }), false);
+  assert.equal(lock.fileAllowed({ network: "testnet" }), true);
+  assert.equal(lock.fileAllowed({ network: "signet" }), true);
+  assert.equal(lock.fileAllowed({ network: "regtest" }), true);
+  assert.equal(lock.fileAllowed({ network: "unknown" }), false, "an unknown chain did not fail closed");
+  assert.equal(lock.fileAllowed({ network: "mainnet", privateMaterial: false }), true, "watch-only material was refused");
+  state.setOptIn(true);
+  assert.equal(lock.fileAllowed({ network: "mainnet" }), true);
+  state.setOptIn(false);
+  assert.equal(lock.fileAllowed({ network: "mainnet" }), false);
+
+  const offline = onlineLockPageHarness({ network: "mainnet", onLine: false, keyNetwork: "mainnet", fields: [] });
+  assert.equal(offline.context.scanAllowed.fileAllowed({ network: "mainnet" }), true);
+});
+
+test("Journal key-manager imports judge each key's own network and the live opt-in", () => {
+  const state = createOnlineLockState();
+  const page = onlineLockPageHarness({
+    network: "testnet", onLine: true, keyNetwork: "testnet", fields: [],
+    globals: { hodlOnlineLockCreateState: () => state },
+  });
+  const lock = page.context.scanAllowed;
+  assert.equal(typeof lock.journalImportAllowed, "function");
+  const mainnet = { fields: { seed: ONLINE_LOCK_MAINNET_COMPRESSED, network: "mainnet" } };
+  const testnet = { fields: { seed: ONLINE_LOCK_TESTNET_WIF, network: "testnet" } };
+  assert.equal(lock.journalImportAllowed([testnet]), true);
+  assert.equal(lock.journalImportAllowed([mainnet]), false);
+  assert.equal(lock.journalImportAllowed([{ fields: { seed: "retained secret", network: "unknown" } }]), false);
+  state.setOptIn(true);
+  assert.equal(lock.journalImportAllowed([mainnet]), true);
+  state.setOptIn(false);
+  assert.equal(lock.journalImportAllowed([mainnet]), false);
+
+  const offline = onlineLockPageHarness({ network: "testnet", onLine: false, keyNetwork: "testnet", fields: [] });
+  assert.equal(offline.context.scanAllowed.journalImportAllowed([mainnet]), true);
+});
+
+test("a parsed wallet.dat is reconnect-relevant by its own chain and private material", () => {
+  const pageWithWallet = (info) => {
+    const coreFile = onlineLockField("core-file");
+    coreFile.hodlWalletInfo = () => info;
+    return onlineLockPageHarness({
+      network: "testnet", onLine: false, keyNetwork: "testnet", fields: [coreFile],
+    });
+  };
+  for (const info of [
+    { network: "mainnet", privateMaterial: true },
+    { network: undefined, privateMaterial: true },
+  ]) {
+    const page = pageWithWallet(info);
+    page.goOnline();
+    assert.equal(page.wipes.length, 1, "a mainnet or unknown-chain private wallet was not wiped on reconnect");
+  }
+  for (const info of [
+    { network: "mainnet", privateMaterial: false },
+    { network: "testnet", privateMaterial: true },
+  ]) {
+    const page = pageWithWallet(info);
+    page.goOnline();
+    assert.equal(page.wipes.length, 0, "watch-only mainnet or testnet material caused a reconnect wipe");
+  }
+});
