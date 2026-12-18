@@ -355,10 +355,14 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
         app.__set.hodlPsbtNonceHistoryVerdict("unset");
         result.innerHTML = "";
       };
-      const inspectEcdsa = (checkedAt, { r = 0x33, sighash = 0x88, valid = true, key = 0x11 } = {}) => {
+      const inspectEcdsa = (checkedAt, { r = 0x33, sighash = 0x88, valid = true, key = 0x11, strictDer } = {}) => {
         const pubkey = new Uint8Array(33).fill(key);
         pubkey[0] = 0x02;
-        app.hodlPsbtRecordNonceInspection("transaction", [{ input: 0, pubkey, r: bytes(r), sighash: bytes(sighash), valid }], sourceTag, "clean", checkedAt);
+        // strictDer is set only by the PSBT renderer; left out, as for a raw
+        // transaction, the record has no such field.
+        const value = { input: 0, pubkey, r: bytes(r), sighash: bytes(sighash), valid };
+        if (strictDer !== undefined) value.strictDer = strictDer;
+        app.hodlPsbtRecordNonceInspection("transaction", [value], sourceTag, "clean", checkedAt);
       };
       const inspectTaproot = (checkedAt, overrides = {}) => {
         app.hodlPsbtRecordNonceInspection("transaction", [], sourceTag, "clean", checkedAt, [{
@@ -399,6 +403,22 @@ test("Nonce history all-clears fail closed without suppressing findings", async 
       assert.ok(finding(result.innerHTML).includes("ecdsa-clean"));
       assert.equal(release.app.hodlPsbtNonceHistoryVerdict, "clean");
     });
+
+    for (const [name, mode] of [["release", release], ["preview", preview]]) {
+      await t.test(`${name}: a non-strict DER current ECDSA signature withholds the all-clear (panel 12-18)`, () => {
+        mode.reset();
+        mode.inspectEcdsa(earlier);
+        mode.inspectEcdsa(later, { r: 0x70, valid: null, strictDer: false });
+        assert.equal(finding(result.innerHTML).includes("ecdsa-clean"), false);
+        assert.equal(mode.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+        // Control: the same signature in strict DER keeps the all-clear.
+        mode.reset();
+        mode.inspectEcdsa(earlier);
+        mode.inspectEcdsa(later, { r: 0x70, valid: null, strictDer: true });
+        assert.ok(finding(result.innerHTML).includes("ecdsa-clean"));
+        assert.equal(mode.app.hodlPsbtNonceHistoryVerdict, "clean");
+      });
+    }
 
     await t.test("preview: an invalid current ECDSA signature withholds the all-clear", () => {
       preview.reset();
