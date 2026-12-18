@@ -857,25 +857,27 @@ test("release builds keep the existing status text and have no address-check QR 
   assert.ok(miss.status.textContent.includes("0–1000"));
 });
 
-const ADDRESS_MATCH_NOTE = "Paste an address shown by another wallet. A match means that wallet computed the same selected branch and derivation, even if the index is beyond the table above.";
-const ADDRESS_DEVICE_NOTE = "A match only counts if this page runs on a different device from the wallet that showed the address; on the same device, malware can change what both show.";
-const ADDRESS_MSIG_NOTE = "For multisig, first check every cosigner key and the policy loaded here against each signer's own record, not only a copy from that wallet.";
+// The cautions are checked through their data-* hooks and ids, never by
+// their copy (AGENTS.md). Keyed translations show each line's text came
+// through hodlT (keyedTranslate appends "|{}").
+const noteText = (markup, hook) => markup.match(new RegExp(`<p [^>]*${hook}[^>]*>([^<]*)</p>`))?.[1];
+const describedBy = (markup) => markup.match(/id="address-match" [^>]*aria-describedby="([^"]*)"/)?.[1].split(" ");
 
 for (const preview of [false, true]) {
   const build = preview ? "preview" : "release";
 
   test(`${build} HD address check shows the device caution without a multisig caution`, () => {
-    const markup = setup({ preview }).markup();
-    assert.ok(markup.includes(`id="address-match-note">${ADDRESS_MATCH_NOTE}</p>`));
-    assert.ok(markup.includes(`data-address-device-note>${ADDRESS_DEVICE_NOTE}</p>`));
+    const markup = setup({ preview, keyedTranslations: true }).markup();
+    assert.ok(noteText(markup, 'id="address-match-note"')?.endsWith("|{}"), "the existing note is still translated text");
+    assert.ok(noteText(markup, "data-address-device-note")?.endsWith("|{}"), "the device caution goes through hodlT");
     assert.ok(!markup.includes("data-address-msig-note"));
+    assert.deepEqual(describedBy(markup), ["address-match-note", "address-match-device-note"], "the input is described by the note and the caution");
   });
 
   test(`${build} multisig address check shows both cautions in order`, () => {
-    const markup = setup({ preview, wallet: multisigWallet("p2wsh") }).markup();
-    assert.ok(markup.includes(`id="address-match-note">${ADDRESS_MATCH_NOTE}</p>`));
-    assert.ok(markup.includes(`data-address-device-note>${ADDRESS_DEVICE_NOTE}</p>`));
-    assert.ok(markup.includes(`data-address-msig-note>${ADDRESS_MSIG_NOTE}</p>`));
+    const markup = setup({ preview, keyedTranslations: true, wallet: multisigWallet("p2wsh") }).markup();
+    assert.ok(noteText(markup, "data-address-device-note")?.endsWith("|{}"));
+    assert.ok(noteText(markup, "data-address-msig-note")?.endsWith("|{}"), "the multisig caution goes through hodlT");
     const note = markup.indexOf('id="address-match-note"');
     const device = markup.indexOf("data-address-device-note");
     const msig = markup.indexOf("data-address-msig-note");
@@ -883,5 +885,7 @@ for (const preview of [false, true]) {
     assert.ok(note >= 0 && note < device, "the device caution follows the existing note");
     assert.ok(device < msig, "the multisig caution follows the device caution");
     assert.ok(msig < input, "both cautions precede the address input");
+    assert.deepEqual(describedBy(markup), ["address-match-note", "address-match-device-note", "address-match-msig-note"]);
+    for (const id of describedBy(markup)) assert.ok(markup.includes(`id="${id}"`), `${id} exists`);
   });
 }
