@@ -126,6 +126,103 @@ test("a revoked signer whose key file lacks the revocation is caught, even besid
   }
 });
 
+// The reason in each revocation decides what it voids. 0x00 (no reason) and
+// 0x02 (compromised) are hard: every signature the key ever made is void.
+// 0x01 (superseded) and 0x03 (retired) are soft: OpenPGP tools that honour
+// the reason keep signatures made before the revocation. A compromised key
+// must never carry a soft reason, so each revoked key's reason is pinned
+// here; revoking another key means adding its row with the reason chosen.
+const EXPECTED_REVOCATION_REASON = new Map([
+  // Revoked after the 2026-10-30 machine compromise: hard (no reason given).
+  ["64434EE48A96C38E78B7875F4E7E416EE17D237C", "00"],
+  // The interim key, retired 2026-12-17 for the YubiKey keys: superseded.
+  ["DB19EF73487443AAEAC2668717ABDC5F9867B54F", "01"],
+]);
+
+// Key revocation reasons (sigclass 0x20, subpacket 29) per primary
+// fingerprint, from every committed key file. Subkey revocations (0x28)
+// are not read.
+const revocationReasons = (keysDir) => {
+  const reasons = new Map();
+  for (const name of readdirSync(keysDir).filter((file) => file.endsWith(".asc"))) {
+    const home = mkdtempSync(join(tmpdir(), "signer-reason-"));
+    try {
+      const gpg = (...args) => execFileSync("gpg", ["--batch", "--homedir", home, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      gpg("--import", join(keysDir, name));
+      const lines = gpg("--with-colons", "--fingerprint", "--list-keys").split("\n");
+      const fprs = lines.flatMap((line, i) => line.startsWith("pub:") ? [lines.slice(i + 1).find((next) => next.startsWith("fpr:"))?.split(":")[9]].filter(Boolean) : []);
+      const found = [];
+      let current = null;
+      for (const line of gpg("--list-packets", join(keysDir, name)).split("\n")) {
+        if (/^:\S/.test(line)) current = line.startsWith(":signature packet:") ? { keyRevocation: false } : null;
+        else if (current && /\bsigclass 0x20\b/.test(line)) current.keyRevocation = true;
+        else if (current?.keyRevocation) {
+          const reason = line.match(/revocation reason 0x([0-9a-f]{2})/);
+          if (reason) found.push(reason[1]);
+        }
+      }
+      for (const fpr of fprs) reasons.set(fpr, [...(reasons.get(fpr) ?? []), ...found.map((reason) => [name, reason])]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+  return reasons;
+};
+
+// Problems with the revocation reasons: a revoked row with no pinned reason,
+// a key file revoked with a reason other than the pinned one, a revoked row
+// whose key carries no reason, and a pin with no revoked row.
+const revocationReasonProblems = (keysDir, signers, expected) => {
+  const reasons = revocationReasons(keysDir);
+  const problems = [], revoked = new Set();
+  for (const line of signers.split("\n")) {
+    const match = line.match(/^([0-9A-F]{40}) (\S+) revoked$/);
+    if (!match) continue;
+    revoked.add(match[1]);
+    const pinned = expected.get(match[1]);
+    if (!pinned) { problems.push(`${match[2]}'s revoked key ${match[1]} has no pinned reason`); continue; }
+    const found = reasons.get(match[1]) ?? [];
+    if (!found.length) problems.push(`${match[2]}'s key ${match[1]} has no revocation reason`);
+    for (const [name, reason] of found) if (reason !== pinned) problems.push(`${name}: ${match[1]} is revoked with reason 0x${reason}, pinned 0x${pinned}`);
+  }
+  for (const fpr of expected.keys()) if (!revoked.has(fpr)) problems.push(`${fpr} is pinned but not a revoked row`);
+  return problems;
+};
+
+test("each revoked signer's key carries the revocation reason pinned for it", { skip: !tools && "needs bash and gpg" }, () => {
+  assert.deepEqual(revocationReasonProblems(join(root, "keys"), read(".github/release-signers.txt"), EXPECTED_REVOCATION_REASON), []);
+});
+
+test("a revocation reason other than the pinned one is caught", { skip: !tools && "needs bash and gpg" }, () => {
+  const keyHome = mkdtempSync(join(tmpdir(), "signer-reason-src-"));
+  const keysDir = mkdtempSync(join(tmpdir(), "signer-reason-keys-"));
+  try {
+    const gpg = (...args) => execFileSync("gpg", ["--batch", "--homedir", keyHome, "--pinentry-mode", "loopback", "--passphrase", "", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    gpg("--quick-gen-key", "S <s@example.invalid>", "ed25519", "sign", "never");
+    const fpr = gpg("--with-colons", "--fingerprint", "--list-keys").split("\n").find((line) => line.startsWith("fpr:")).split(":")[9];
+    const signers = `${fpr} S revoked\n`;
+    // Not yet revoked: the row has a pin but the key carries no reason.
+    writeFileSync(join(keysDir, "S.asc"), gpg("--armor", "--export", fpr));
+    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map([[fpr, "00"]])), [`S's key ${fpr} has no revocation reason`]);
+    // gpg's automatic certificate carries reason 0x00 (no reason): hard.
+    const cert = readFileSync(join(keyHome, "openpgp-revocs.d", `${fpr}.rev`), "utf8").replace(/^:/m, "");
+    writeFileSync(join(keyHome, "cert.rev"), cert);
+    gpg("--import", join(keyHome, "cert.rev"));
+    writeFileSync(join(keysDir, "S.asc"), gpg("--armor", "--export", fpr));
+    // Accepted: the pinned reason matches.
+    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map([[fpr, "00"]])), []);
+    // Rejected: a soft pin does not match a hard revocation (or the reverse).
+    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map([[fpr, "01"]])), [`S.asc: ${fpr} is revoked with reason 0x00, pinned 0x01`]);
+    // Rejected: a revoked row with no pin.
+    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map()), [`S's revoked key ${fpr} has no pinned reason`]);
+    // Rejected: a pin whose key is not a revoked row.
+    assert.deepEqual(revocationReasonProblems(keysDir, "", new Map([[fpr, "00"]])), [`${fpr} is pinned but not a revoked row`]);
+  } finally {
+    rmSync(keyHome, { recursive: true, force: true });
+    rmSync(keysDir, { recursive: true, force: true });
+  }
+});
+
 test("a KEYS asset with an extra key cannot add a signer", { skip: !tools && "needs bash and gpg" }, () => {
   const temp = mkdtempSync(join(tmpdir(), "release-sigs-"));
   try {
