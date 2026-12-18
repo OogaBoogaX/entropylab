@@ -140,8 +140,11 @@ const EXPECTED_REVOCATION_REASON = new Map([
 ]);
 
 // Key revocation reasons (sigclass 0x20, subpacket 29) per primary
-// fingerprint, from every committed key file. Subkey revocations (0x28)
-// are not read.
+// fingerprint, from every committed key file. A reason counts only for the
+// key whose ID issued the revocation, so one key's reason is never credited
+// to another key in the same file. A key revocation without a reason
+// subpacket is recorded as "none", which matches no pin. Subkey revocations
+// (0x28) are not read: revoking the primary covers its subkeys.
 const revocationReasons = (keysDir) => {
   const reasons = new Map();
   for (const name of readdirSync(keysDir).filter((file) => file.endsWith(".asc"))) {
@@ -153,15 +156,23 @@ const revocationReasons = (keysDir) => {
       const fprs = lines.flatMap((line, i) => line.startsWith("pub:") ? [lines.slice(i + 1).find((next) => next.startsWith("fpr:"))?.split(":")[9]].filter(Boolean) : []);
       const found = [];
       let current = null;
+      const close = () => { if (current?.keyRevocation) found.push([current.issuer, current.reason ?? "none"]); };
       for (const line of gpg("--list-packets", join(keysDir, name)).split("\n")) {
-        if (/^:\S/.test(line)) current = line.startsWith(":signature packet:") ? { keyRevocation: false } : null;
-        else if (current && /\bsigclass 0x20\b/.test(line)) current.keyRevocation = true;
-        else if (current?.keyRevocation) {
+        if (/^:\S/.test(line)) {
+          close();
+          const signature = line.match(/^:signature packet:.*\bkeyid ([0-9A-F]{16})\b/i);
+          current = signature ? { issuer: signature[1].toUpperCase(), keyRevocation: false, reason: null } : null;
+        } else if (current && /\bsigclass 0x20\b/.test(line)) current.keyRevocation = true;
+        else if (current) {
           const reason = line.match(/revocation reason 0x([0-9a-f]{2})/);
-          if (reason) found.push(reason[1]);
+          if (reason) current.reason = reason[1];
         }
       }
-      for (const fpr of fprs) reasons.set(fpr, [...(reasons.get(fpr) ?? []), ...found.map((reason) => [name, reason])]);
+      close();
+      for (const fpr of fprs) {
+        const own = found.filter(([issuer]) => fpr.endsWith(issuer)).map(([, reason]) => [name, reason]);
+        if (own.length) reasons.set(fpr, [...(reasons.get(fpr) ?? []), ...own]);
+      }
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -171,7 +182,7 @@ const revocationReasons = (keysDir) => {
 
 // Problems with the revocation reasons: a revoked row with no pinned reason,
 // a key file revoked with a reason other than the pinned one, a revoked row
-// whose key carries no reason, and a pin with no revoked row.
+// whose key carries no revocation, and a pin with no revoked row.
 const revocationReasonProblems = (keysDir, signers, expected) => {
   const reasons = revocationReasons(keysDir);
   const problems = [], revoked = new Set();
@@ -183,7 +194,7 @@ const revocationReasonProblems = (keysDir, signers, expected) => {
     if (!pinned) { problems.push(`${match[2]}'s revoked key ${match[1]} has no pinned reason`); continue; }
     const found = reasons.get(match[1]) ?? [];
     if (!found.length) problems.push(`${match[2]}'s key ${match[1]} has no revocation reason`);
-    for (const [name, reason] of found) if (reason !== pinned) problems.push(`${name}: ${match[1]} is revoked with reason 0x${reason}, pinned 0x${pinned}`);
+    for (const [name, reason] of found) if (reason !== pinned) problems.push(`${name}: ${match[1]} is revoked with reason ${reason === "none" ? "none" : `0x${reason}`}, pinned 0x${pinned}`);
   }
   for (const fpr of expected.keys()) if (!revoked.has(fpr)) problems.push(`${fpr} is pinned but not a revoked row`);
   return problems;
@@ -193,30 +204,50 @@ test("each revoked signer's key carries the revocation reason pinned for it", { 
   assert.deepEqual(revocationReasonProblems(join(root, "keys"), read(".github/release-signers.txt"), EXPECTED_REVOCATION_REASON), []);
 });
 
-test("a revocation reason other than the pinned one is caught", { skip: !tools && "needs bash and gpg" }, () => {
+test("a revocation reason other than the pinned one is caught, and each key's reason is its own", { skip: !tools && "needs bash and gpg" }, () => {
   const keyHome = mkdtempSync(join(tmpdir(), "signer-reason-src-"));
   const keysDir = mkdtempSync(join(tmpdir(), "signer-reason-keys-"));
   try {
     const gpg = (...args) => execFileSync("gpg", ["--batch", "--homedir", keyHome, "--pinentry-mode", "loopback", "--passphrase", "", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-    gpg("--quick-gen-key", "S <s@example.invalid>", "ed25519", "sign", "never");
-    const fpr = gpg("--with-colons", "--fingerprint", "--list-keys").split("\n").find((line) => line.startsWith("fpr:")).split(":")[9];
-    const signers = `${fpr} S revoked\n`;
-    // Not yet revoked: the row has a pin but the key carries no reason.
-    writeFileSync(join(keysDir, "S.asc"), gpg("--armor", "--export", fpr));
-    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map([[fpr, "00"]])), [`S's key ${fpr} has no revocation reason`]);
-    // gpg's automatic certificate carries reason 0x00 (no reason): hard.
-    const cert = readFileSync(join(keyHome, "openpgp-revocs.d", `${fpr}.rev`), "utf8").replace(/^:/m, "");
-    writeFileSync(join(keyHome, "cert.rev"), cert);
-    gpg("--import", join(keyHome, "cert.rev"));
-    writeFileSync(join(keysDir, "S.asc"), gpg("--armor", "--export", fpr));
-    // Accepted: the pinned reason matches.
-    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map([[fpr, "00"]])), []);
-    // Rejected: a soft pin does not match a hard revocation (or the reverse).
-    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map([[fpr, "01"]])), [`S.asc: ${fpr} is revoked with reason 0x00, pinned 0x01`]);
-    // Rejected: a revoked row with no pin.
-    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map()), [`S's revoked key ${fpr} has no pinned reason`]);
-    // Rejected: a pin whose key is not a revoked row.
-    assert.deepEqual(revocationReasonProblems(keysDir, "", new Map([[fpr, "00"]])), [`${fpr} is pinned but not a revoked row`]);
+    const newKey = (uid) => {
+      gpg("--quick-gen-key", uid, "ed25519", "sign", "never");
+      return gpg("--with-colons", "--fingerprint", "--list-keys", uid).split("\n").find((line) => line.startsWith("fpr:")).split(":")[9];
+    };
+    // gpg's revocation menu: 0 no reason (0x00), 1 compromised (0x02),
+    // 2 superseded (0x01), 3 no longer used (0x03). It asks on the command
+    // fd, so this call leaves out --batch.
+    const revoke = (fpr, menu) => {
+      const out = join(keyHome, `${fpr}-${menu}.rev`);
+      execFileSync("gpg", ["--homedir", keyHome, "--pinentry-mode", "loopback", "--passphrase", "", "--yes", "--command-fd", "0", "--output", out, "--gen-revoke", fpr], { input: `y\n${menu}\n\ny\n`, stdio: ["pipe", "ignore", "ignore"] });
+      gpg("--import", out);
+    };
+    const soft = newKey("S <s@example.invalid>"), hard = newKey("H <h@example.invalid>");
+    const signers = `${soft} S revoked\n`;
+    // Not yet revoked: the row has a pin but the key carries no revocation.
+    writeFileSync(join(keysDir, "S.asc"), gpg("--armor", "--export", soft));
+    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map([[soft, "01"]])), [`S's key ${soft} has no revocation reason`]);
+    revoke(soft, 2);
+    revoke(hard, 1);
+    writeFileSync(join(keysDir, "S.asc"), gpg("--armor", "--export", soft));
+    // Accepted: the pinned soft reason matches.
+    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map([[soft, "01"]])), []);
+    // Rejected: a hard pin does not match a soft revocation.
+    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map([[soft, "00"]])), [`S.asc: ${soft} is revoked with reason 0x01, pinned 0x00`]);
+    // Rejected: a revoked row with no pin, and a pin with no revoked row.
+    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map()), [`S's revoked key ${soft} has no pinned reason`]);
+    assert.deepEqual(revocationReasonProblems(keysDir, "", new Map([[soft, "01"]])), [`${soft} is pinned but not a revoked row`]);
+    // Two keys in one file: each key gets only its own reason.
+    rmSync(join(keysDir, "S.asc"));
+    writeFileSync(join(keysDir, "both.asc"), gpg("--armor", "--export", soft, hard));
+    const reasons = revocationReasons(keysDir);
+    assert.deepEqual(reasons.get(soft), [["both.asc", "01"]]);
+    assert.deepEqual(reasons.get(hard), [["both.asc", "02"]]);
+    // gpg's automatic certificate reads as 0x00 (no reason).
+    const auto = newKey("A <a@example.invalid>");
+    writeFileSync(join(keyHome, "auto.rev"), readFileSync(join(keyHome, "openpgp-revocs.d", `${auto}.rev`), "utf8").replace(/^:/m, ""));
+    gpg("--import", join(keyHome, "auto.rev"));
+    writeFileSync(join(keysDir, "A.asc"), gpg("--armor", "--export", auto));
+    assert.deepEqual(revocationReasons(keysDir).get(auto), [["A.asc", "00"]]);
   } finally {
     rmSync(keyHome, { recursive: true, force: true });
     rmSync(keysDir, { recursive: true, force: true });
