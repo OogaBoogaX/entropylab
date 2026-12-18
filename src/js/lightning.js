@@ -626,17 +626,20 @@ async function hodlLnReadHsmFile() {
   try {
     // An hsm_secret has no network of its own: it follows the Lightning
     // network, exactly as ln-seed does. Refuse before reading the file.
-    const lock = hodlLnFileLock();
-    // A preview build without the lock fails closed, as the Journal import does.
-    if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
-      let allowed = false;
-      try { allowed = !!lock && lock.fileAllowed({ network: lnInvPageNetwork(), privateMaterial: true }) === true; } catch {}
-      if (!allowed) {
-        let refusal = t("Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe.");
-        try { if (typeof lock?.fileRefusal === "function") refusal = lock.fileRefusal() || refusal; } catch {}
-        throw Object.assign(new Error(refusal), { code: "online-lock" });
+    const checkLock = () => {
+      const lock = hodlLnFileLock();
+      // A preview build without the lock fails closed, as the Journal import does.
+      if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+        let allowed = false;
+        try { allowed = !!lock && lock.fileAllowed({ network: lnInvPageNetwork(), privateMaterial: true }) === true; } catch {}
+        if (!allowed) {
+          let refusal = t("Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe.");
+          try { if (typeof lock?.fileRefusal === "function") refusal = lock.fileRefusal() || refusal; } catch {}
+          throw Object.assign(new Error(refusal), { code: "online-lock" });
+        }
       }
-    }
+    };
+    checkLock();
     // Every Core Lightning hsm_secret is under 1 KiB (32 bytes, 73 encrypted,
     // or 32 bytes plus at most 24 words). A larger file is refused before it
     // is read whole, as every other file input checks its size first
@@ -653,6 +656,9 @@ async function hodlLnReadHsmFile() {
       bytes = null;
       return;
     }
+    // The computer can come online while arrayBuffer() is pending. Judge the
+    // live lock again before the bytes are transferred to the worker.
+    checkLock();
     hodlLnHsmReading = false;
     hodlLnEnsureWorker().postMessage({ type: "load-hsm", run, bytes }, [bytes.buffer]);
   } catch (exception) {

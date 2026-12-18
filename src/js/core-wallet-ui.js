@@ -10,6 +10,7 @@
 import { t, tAttr, tHtml } from "./i18n.js";
 import { expandableHtml, initExpandable } from "./expandable.js";
 import { base58checkDecode } from "./base58.js";
+import { isMainnetPrivateKeyText } from "./online-lock.js";
 
 const escapeHtml = (text) =>
   String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -85,21 +86,88 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
 
   // Unknown chains fail closed. A known mainnet watch-only wallet is not
   // private material; descriptor and legacy private/encrypted key records are.
-  const privateMaterial = (parsed) => {
+  // A descriptor can also carry the key in its text, with no key record.
+  // Every long letter-and-digit run in the text must be shown to be public;
+  // anything else counts as a private key (GLM 5.3 on #1771: a boundary-based
+  // pattern let a key with a character glued on, such as a trailing "h",
+  // through). Public runs: an extended public key of exactly 111 characters,
+  // a run of hex (descriptors take public keys and scripts in hex; their
+  // private keys are WIF or extended), or a bech32 address.
+  const CORE_WALLET_PUBLIC_EXTENDED = /^(?:[xyztuv]pub|[XYZTUV]pub)[1-9A-HJ-NP-Za-km-z]{107}$/;
+  const CORE_WALLET_TESTNET_PUBLIC_EXTENDED = /^(?:[tuv]pub|[TUV]pub)/;
+  const CORE_WALLET_BECH32_ADDRESS = /^(?:bc|tb|bcrt)1[02-9ac-hj-np-z]{8,87}$/i;
+  // A private run is testnet only when it is plainly test-shaped: a tprv-family
+  // extended key, or a WIF that starts with c or 9 at its exact length.
+  const CORE_WALLET_TESTNET_PRIVATE = /^(?:[tuv]prv|[TUV]prv)[1-9A-HJ-NP-Za-km-z]{107}$|^c[1-9A-HJ-NP-Za-km-z]{51}$|^9[1-9A-HJ-NP-Za-km-z]{50}$/;
+  const descriptorTextKeys = (text) => {
+    let holdsPrivate = false, mainnetPrivate = false, mainnetPublic = false;
+    for (const run of text.match(/[A-Za-z0-9]{40,}/g) ?? []) {
+      if (/^[0-9a-fA-F]+$/.test(run) || CORE_WALLET_BECH32_ADDRESS.test(run)) continue;
+      if (CORE_WALLET_PUBLIC_EXTENDED.test(run)) {
+        if (!CORE_WALLET_TESTNET_PUBLIC_EXTENDED.test(run)) mainnetPublic = true;
+        continue;
+      }
+      holdsPrivate = true;
+      if (!CORE_WALLET_TESTNET_PRIVATE.test(run)) mainnetPrivate = true;
+    }
+    return { holdsPrivate, mainnetPrivate, mainnetPublic };
+  };
+  const descriptorInfo = (entry) => {
+    if (typeof entry?.descriptor !== "string") throw new TypeError();
+    const texts = [entry.descriptor];
+    if (entry.privateDescriptor != null) {
+      if (typeof entry.privateDescriptor !== "string") throw new TypeError();
+      texts.push(entry.privateDescriptor);
+    }
+    const keyRecords = entry.keys.length > 0;
+    let holdsPrivate = keyRecords;
+    let mainnet = false;
+    for (const text of texts) {
+      const keys = descriptorTextKeys(text);
+      const mainnetText = keys.mainnetPrivate || isMainnetPrivateKeyText(text);
+      if (mainnetText || keys.holdsPrivate) holdsPrivate = true;
+      // A DER key record has no network of its own. Its descriptor's extended
+      // public key can establish one; otherwise the wallet's chain decides.
+      if (mainnetText || (keyRecords && keys.mainnetPublic)) mainnet = true;
+    }
+    return { privateMaterial: holdsPrivate, mainnet };
+  };
+  const privateMaterial = (parsed, details = null) => {
     try {
-      return !CORE_WALLET_NETWORKS.includes(parsed?.network)
-        || parsed.descriptors.some((entry) => entry.keys.length > 0)
-        || parsed.records.some((record) => !CORE_WALLET_PUBLIC_RECORDS.has(record.name));
+      let mainnet = false;
+      let holdsPrivate = !CORE_WALLET_NETWORKS.includes(parsed?.network);
+      for (const record of parsed.records) {
+        if (!CORE_WALLET_PUBLIC_RECORDS.has(record.name)) holdsPrivate = true;
+        // A walletdescriptor record that could not be decoded has no text to
+        // scan; its contents and key network are unknown, so fail closed.
+        if (record.name === "walletdescriptor" && record.error) {
+          holdsPrivate = true;
+          mainnet = true;
+        }
+      }
+      for (const entry of parsed.descriptors) {
+        const info = descriptorInfo(entry);
+        if (info.privateMaterial) holdsPrivate = true;
+        if (info.mainnet) mainnet = true;
+      }
+      if (details) details.network = mainnet ? "mainnet" : parsed.network;
+      return holdsPrivate;
     } catch {
+      if (details) details.network = "mainnet";
       return true;
     }
+  };
+  const walletLockInfo = (parsed) => {
+    const info = { network: null, privateMaterial: true };
+    info.privateMaterial = privateMaterial(parsed, info);
+    return info;
   };
   const fileLock = () => {
     if (typeof __ENTROPYLAB_PREVIEW__ === "undefined" || !__ENTROPYLAB_PREVIEW__) return null;
     return (onlineLock ?? globalThis.hodlFileLock) || null;
   };
   if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
-    file.hodlWalletInfo = () => doc ? { network: doc.network, privateMaterial: privateMaterial(doc) } : null;
+    file.hodlWalletInfo = () => doc ? walletLockInfo(doc) : null;
   }
 
   // The shared overlay's copy button takes the app's icon pair; without it
@@ -369,7 +437,7 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
     if (lock || (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__)) {
       let allowed = false;
       try {
-        allowed = !!lock && lock.fileAllowed({ network: parsed.network, privateMaterial: privateMaterial(parsed) }) === true;
+        allowed = !!lock && lock.fileAllowed(walletLockInfo(parsed)) === true;
       } catch {}
       if (!allowed) {
         // The parsed document has not escaped into module state or the DOM.
@@ -414,6 +482,32 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
         { internal: addInternal.checked, active: addActive.checked },
         deps,
       );
+      const lock = fileLock();
+      // The added unit is new material: its own key can be mainnet even when
+      // the loaded wallet is on a test chain. No preview lock fails closed.
+      if (lock || (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__)) {
+        let allowed = false;
+        try {
+          const info = walletLockInfo({
+            network: doc.network,
+            descriptors: [
+              { descriptor: unit.descriptor, privateDescriptor: unit.privateDescriptor, keys: [] },
+              // Also scan the paste itself, before canonicalization or
+              // neutering can remove the only remaining private-key text.
+              { descriptor: addText.value, keys: [] },
+            ],
+            records: [],
+          });
+          allowed = !!lock && lock.fileAllowed(info) === true;
+        } catch {}
+        if (!allowed) {
+          addText.value = "";
+          syncAddGo();
+          let refusal = t("Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe.");
+          try { if (typeof lock?.fileRefusal === "function") refusal = lock.fileRefusal() || refusal; } catch {}
+          throw Object.assign(new Error(refusal), { code: "online-lock" });
+        }
+      }
       const rows = hodlCoreWallet.appendDescriptorRows(doc, unit, deps, Math.floor(Date.now() / 1000));
       // Rebuild and re-read the file, so what renders next is exactly what
       // the download contains — a failed round-trip surfaces here, not in Core.

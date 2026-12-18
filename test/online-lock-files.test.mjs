@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { isMainnetPrivateKeyText, lockDecision } from "../src/js/online-lock.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -16,6 +17,12 @@ const coreSource = read("src/js/core-wallet-ui.js");
 const TEST_NETWORKS = ["testnet", "signet", "regtest"];
 const MAINNET_WIF = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
 const TESTNET_WIF = "cMahea7zqjxrtgAbB7LSGbcQUr1uX1ojuat9jZodMN87JcbXMTcA";
+// BIP-32 test vector 1's master private and public keys.
+const MAINNET_XPRV = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
+const MAINNET_XPUB = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
+const XPRV_DESCRIPTOR = `wpkh(${MAINNET_XPRV}/0/*)`;
+const XPUB_DESCRIPTOR = `wpkh(${MAINNET_XPUB}/0/*)`;
+const WIF_DESCRIPTOR = `wpkh(${MAINNET_WIF})`;
 const REFUSAL = "refusal sentinel";
 
 const closingBrace = (source, start) => {
@@ -52,6 +59,14 @@ const assignmentSlice = (source, marker) => {
   const end = closingBrace(source, start);
   return source.slice(start, source.indexOf(";", end) + 1);
 };
+const arrowSlice = (source, name) => {
+  const start = source.indexOf(`const ${name} =`);
+  assert.ok(start >= 0, name);
+  const arrow = source.indexOf("=> {", start);
+  assert.ok(arrow >= 0, name);
+  const end = closingBrace(source, arrow);
+  return source.slice(start, source.indexOf(";", end) + 1);
+};
 const keyManagerBody = (() => {
   const marker = "if (keyManagerFile) keyManagerFile.onchange = async () => {";
   const start = appSource.indexOf(marker);
@@ -64,7 +79,20 @@ const policy = ({ online = true, optIn = false } = {}) => ({
   fileRefusal: () => REFUSAL,
 });
 
-function hsmHarness({ online = true, optIn = false, network = "mainnet", preview = true, lockPresent = true } = {}) {
+// Run the real app.js fileAllowed with the real lockDecision, rather than
+// reimplementing the policy in the wallet-classifier tests.
+const realFileLock = ({ online = true, optIn = false } = {}) => {
+  const context = vm.createContext({
+    ended: false,
+    online: () => online,
+    state: { getOptIn: () => optIn },
+    hodlOnlineLockDecision: lockDecision,
+  });
+  vm.runInContext(`${arrowSlice(appSource, "fileAllowed")}\nthis.fileAllowed = fileAllowed;`, context);
+  return { fileAllowed: context.fileAllowed, fileRefusal: () => REFUSAL };
+};
+
+function hsmHarness({ online = true, optIn = false, network = "mainnet", preview = true, lockPresent = true, goOnlineDuringRead = false } = {}) {
   const input = { value: "chosen", files: [] };
   const error = { textContent: "", dataset: {} };
   const session = { textContent: "" };
@@ -72,16 +100,24 @@ function hsmHarness({ online = true, optIn = false, network = "mainnet", preview
   const elements = { "ln-hsm-file": input, "ln-error": error, "ln-session": session, "ln-seed": seed };
   const posted = [];
   let reads = 0;
+  let liveOnline = online;
+  let readBytes = null;
+  const liveLock = {
+    fileAllowed: (info) => policy({ online: liveOnline, optIn }).fileAllowed(info),
+    fileRefusal: () => REFUSAL,
+  };
   input.files = [{
     size: 32,
     arrayBuffer: async () => {
       reads++;
-      return Uint8Array.from({ length: 32 }, (_, index) => index + 1).buffer;
+      if (goOnlineDuringRead) liveOnline = true;
+      readBytes = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
+      return readBytes.buffer;
     },
   }];
   const context = vm.createContext({
     __ENTROPYLAB_PREVIEW__: preview,
-    hodlLnOnlineLock: lockPresent ? policy({ online, optIn }) : null,
+    hodlLnOnlineLock: lockPresent ? liveLock : null,
     document: { getElementById: (id) => elements[id] ?? null },
     hodlLnHsmRun: 0,
     hodlLnHsmPending: false,
@@ -105,7 +141,7 @@ function hsmHarness({ online = true, optIn = false, network = "mainnet", preview
     functionSlice(lightningSource, "hodlLnReadHsmFile"),
     "this.readHsm = hodlLnReadHsmFile;",
   ].join("\n"), context);
-  return { context, input, error, posted, reads: () => reads, run: () => context.readHsm() };
+  return { context, input, error, posted, reads: () => reads, bytes: () => readBytes, run: () => context.readHsm() };
 }
 
 test("hsm_secret refuses online mainnet before reading; allowed and release loads read as today", async () => {
@@ -142,34 +178,62 @@ test("hsm_secret refuses online mainnet before reading; allowed and release load
   assert.equal(releaseNoLock.reads(), 1);
 });
 
-const walletDoc = (network, { privateKeys = false, encrypted = false, records = null } = {}) => ({
+test("hsm_secret is judged again after the read, before anything reaches the worker", async () => {
+  const harness = hsmHarness({ online: false, goOnlineDuringRead: true });
+  await harness.run();
+  assert.equal(harness.reads(), 1);
+  assert.equal(harness.posted.length, 0, "the late-online hsm_secret reached the worker");
+  assert.equal(harness.error.dataset.code, "online-lock");
+  assert.equal(harness.error.textContent, REFUSAL);
+  assert.equal(harness.input.value, "");
+  assert.ok(harness.bytes().every((byte) => byte === 0), "the refused hsm_secret bytes were not zeroed");
+});
+
+const coreLockSource = () => [
+  coreSource.match(/const CORE_WALLET_NETWORKS = \[[^\n]+\];/)?.[0] ?? "",
+  coreSource.match(/const CORE_WALLET_PUBLIC_RECORDS = new Set\(\[[\s\S]*?\]\);/)?.[0] ?? "",
+  ...["CORE_WALLET_PUBLIC_EXTENDED", "CORE_WALLET_TESTNET_PUBLIC_EXTENDED", "CORE_WALLET_BECH32_ADDRESS", "CORE_WALLET_TESTNET_PRIVATE"]
+    .map((name) => coreSource.match(new RegExp(`const ${name} = [^\\n]+;`))?.[0] ?? ""),
+  constSlice(coreSource, "descriptorTextKeys", false),
+  constSlice(coreSource, "descriptorInfo", false),
+  constSlice(coreSource, "privateMaterial", false),
+  constSlice(coreSource, "walletLockInfo", false),
+];
+const walletDoc = (network, { privateKeys = false, encrypted = false, records = null, descriptors = null } = {}) => ({
   network,
-  descriptors: privateKeys ? [{ keys: [{}] }] : [],
+  descriptors: descriptors ?? (privateKeys ? [{ descriptor: "", keys: [{}] }] : []),
   records: records ?? (encrypted ? [{ name: "walletdescriptorcryptedkey" }] : []),
 });
-function coreLoadHarness(fixture, { online = true, optIn = false, preview = true, lockPresent = true } = {}) {
+const descriptorWallet = (network, descriptor, keys = []) => walletDoc(network, {
+  descriptors: [{ descriptor, keys }],
+  records: [{ name: "walletdescriptor" }],
+});
+function coreLoadHarness(fixture, { online = true, optIn = false, preview = true, lockPresent = true, lock = undefined } = {}) {
   const bytes = Uint8Array.from([1, 2, 3, 4]);
   const context = vm.createContext({
     __ENTROPYLAB_PREVIEW__: preview,
     CORE_WALLET_MAX_BYTES: 1024,
-    onlineLock: lockPresent ? policy({ online, optIn }) : null,
+    onlineLock: lock === undefined ? (lockPresent ? policy({ online, optIn }) : null) : lock,
+    isMainnetPrivateKeyText,
     hodlCoreWallet: { parseWalletDat: () => fixture },
     doc: null,
+    file: {},
     fileName: "wallet.dat",
     added: 0,
     t: (text) => text,
   });
-  const networks = coreSource.match(/const CORE_WALLET_NETWORKS = \[[^\n]+\];/)?.[0] ?? "";
-  const records = coreSource.match(/const CORE_WALLET_PUBLIC_RECORDS = new Set\(\[[\s\S]*?\]\);/)?.[0] ?? "";
   vm.runInContext([
-    networks,
-    records,
-    constSlice(coreSource, "privateMaterial", false),
+    ...coreLockSource(),
     constSlice(coreSource, "fileLock", false),
     constSlice(coreSource, "loadBytes"),
     "this.loadBytes = loadBytes;",
   ].join("\n"), context);
-  return { context, bytes, run: () => context.loadBytes(bytes, "wallet.dat") };
+  if (preview) {
+    const assignment = coreSource.match(/file\.hodlWalletInfo = [^\n]+;/)?.[0];
+    assert.ok(assignment);
+    vm.runInContext(assignment, context);
+  }
+  return { context, bytes, file: context.file, run: () => context.loadBytes(bytes, "wallet.dat") };
 }
 
 test("wallet.dat follows its recorded chain, wipes refused bytes, and preserves watch-only/release loads", () => {
@@ -216,6 +280,128 @@ test("wallet.dat follows its recorded chain, wipes refused bytes, and preserves 
     const loaded = coreLoadHarness(fixture, options);
     loaded.run();
     assert.equal(loaded.context.doc, fixture);
+  }
+});
+
+test("wallet.dat descriptor text and key networks use the real fileAllowed decision", () => {
+  for (const [label, fixture] of [
+    ["an xprv only in the descriptor text", descriptorWallet("mainnet", XPRV_DESCRIPTOR)],
+    ["a WIF only in the descriptor text", descriptorWallet("mainnet", WIF_DESCRIPTOR)],
+    ["a mainnet xprv in a testnet-chain wallet", descriptorWallet("testnet", XPRV_DESCRIPTOR)],
+    ["a mainnet xpub naming the network of a key record", descriptorWallet("testnet", XPUB_DESCRIPTOR, [{}])],
+    ["a walletdescriptor record whose text could not be read", walletDoc("testnet", { records: [{ name: "walletdescriptor", error: "truncated" }] })],
+    // GLM 5.3 on #1771: a character glued to a key must not hide it.
+    ["a WIF with a trailing character in a testnet wallet", descriptorWallet("testnet", `wpkh(${MAINNET_WIF}h)`)],
+    ["an xprv with a leading character in a testnet wallet", descriptorWallet("testnet", `wpkh(1${MAINNET_XPRV}/0/*)`)],
+    ["an xprv hidden behind an xpub prefix", descriptorWallet("testnet", `wpkh(xpub${MAINNET_XPRV}/0/*)`)],
+  ]) {
+    const refused = coreLoadHarness(fixture, { lock: realFileLock() });
+    assert.throws(refused.run, (error) => {
+      assert.equal(error?.code, "online-lock", label);
+      assert.equal(error?.message, REFUSAL, label);
+      return true;
+    }, label);
+    assert.ok(refused.bytes.every((byte) => byte === 0), label);
+    assert.equal(refused.context.doc, null, label);
+  }
+
+  // Public shapes still load online: an xpub with an origin and checksum,
+  // addr() with a bech32 address, raw() hex, and hex public keys.
+  for (const descriptor of [
+    `wpkh([d34db33f/84h/0h/0h]${MAINNET_XPUB}/0/*)#qwer1234`,
+    "addr(bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4)#abcdefgh",
+    "raw(6a0b68656c6c6f20776f726c64deadbeefdeadbeefdeadbeefdeadbeefdeadbeef)",
+    "multi(1,0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798,79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798)",
+  ]) {
+    const publicOnly = coreLoadHarness(descriptorWallet("mainnet", descriptor), { lock: realFileLock() });
+    publicOnly.run();
+    assert.equal(publicOnly.context.doc.network, "mainnet", descriptor);
+  }
+
+  const watchOnly = coreLoadHarness(descriptorWallet("mainnet", XPUB_DESCRIPTOR), { lock: realFileLock() });
+  watchOnly.run();
+  assert.equal(watchOnly.context.doc.network, "mainnet");
+  const watchInfo = watchOnly.file.hodlWalletInfo();
+  // Compare primitives: hodlWalletInfo returns an object from the vm realm,
+  // whose prototype is intentionally not the test realm's Object.prototype.
+  assert.equal(watchInfo.network, "mainnet");
+  assert.equal(watchInfo.privateMaterial, false);
+
+  const mixed = coreLoadHarness(descriptorWallet("testnet", XPRV_DESCRIPTOR), { lock: realFileLock({ online: false }) });
+  mixed.run();
+  const mixedInfo = mixed.file.hodlWalletInfo();
+  assert.equal(mixedInfo.network, "mainnet");
+  assert.equal(mixedInfo.privateMaterial, true);
+});
+
+function coreAddHarness(unit, { online = true, optIn = false, preview = true, lockPresent = true, network = "testnet" } = {}) {
+  const appended = [];
+  const error = { textContent: "" };
+  const addText = { value: unit.privateDescriptor || unit.descriptor };
+  const addGo = {};
+  const initialDoc = { network };
+  const context = vm.createContext({
+    __ENTROPYLAB_PREVIEW__: preview,
+    onlineLock: lockPresent ? realFileLock({ online, optIn }) : null,
+    isMainnetPrivateKeyText,
+    doc: initialDoc,
+    added: 0,
+    addText,
+    addInternal: { checked: false },
+    addActive: { checked: false },
+    addGo,
+    deps: {},
+    hodlCoreWallet: {
+      unitFromDescriptor: () => unit,
+      appendDescriptorRows: (current, addedUnit) => {
+        appended.push({ doc: current, unit: addedUnit });
+        return [["appended"]];
+      },
+      buildWalletDat: (current, rows) => ({ current, rows }),
+      parseWalletDat: (built) => ({ network: built.current.network, rows: built.rows }),
+    },
+    setError: (message) => { error.textContent = message || ""; },
+    syncAddGo() {},
+    render() {},
+    t: (text) => text,
+  });
+  vm.runInContext([
+    ...coreLockSource(),
+    constSlice(coreSource, "fileLock", false),
+    assignmentSlice(coreSource, "addGo.onclick ="),
+  ].join("\n"), context);
+  return { context, appended, error, addText, initialDoc, run: () => addGo.onclick() };
+}
+
+test("Add descriptor applies the live lock to the new unit before appending", () => {
+  const privateUnit = { descriptor: XPUB_DESCRIPTOR, privateDescriptor: XPRV_DESCRIPTOR };
+  const refused = coreAddHarness(privateUnit);
+  refused.run();
+  assert.equal(refused.appended.length, 0, "a mainnet private descriptor was appended online");
+  assert.strictEqual(refused.context.doc, refused.initialDoc);
+  assert.equal(refused.context.added, 0);
+  assert.equal(refused.error.textContent, REFUSAL);
+  assert.equal(refused.addText.value, "");
+
+  const noLock = coreAddHarness(privateUnit, { lockPresent: false });
+  noLock.run();
+  assert.equal(noLock.appended.length, 0, "a preview add without the lock was not refused");
+  assert.strictEqual(noLock.context.doc, noLock.initialDoc);
+  assert.equal(noLock.addText.value, "");
+  assert.notEqual(noLock.error.textContent, "");
+
+  const watchOnly = coreAddHarness({ descriptor: XPUB_DESCRIPTOR, privateDescriptor: null }, { network: "mainnet" });
+  watchOnly.run();
+  assert.equal(watchOnly.appended.length, 1);
+  assert.equal(watchOnly.context.added, 1);
+  assert.equal(watchOnly.error.textContent, "");
+
+  for (const options of [{ online: false }, { optIn: true }, { preview: false, lockPresent: false }]) {
+    const loaded = coreAddHarness(privateUnit, options);
+    loaded.run();
+    assert.equal(loaded.appended.length, 1, JSON.stringify(options));
+    assert.equal(loaded.context.added, 1, JSON.stringify(options));
+    assert.equal(loaded.error.textContent, "", JSON.stringify(options));
   }
 });
 
