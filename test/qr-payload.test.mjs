@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { classifyQrPayload } from "../src/js/qr-payload.js";
+import { classifyQrPayload, classifyExtendedKeyPayload } from "../src/js/qr-payload.js";
 import { bip39English, indicesFromEntropy } from "../src/js/bip39.js";
 import { randomBytes } from "node:crypto";
 
@@ -296,4 +296,145 @@ test("16 or 32 bytes of text ending in a line break are not read as a CompactSee
     assert.ok([16, 32].includes(bytes.length), `fixture length ${bytes.length}`);
     assert.notEqual(classifyQrPayload(bytes).format, "compact-seedqr", JSON.stringify(text));
   }
+});
+
+// Extended keys (#1672). The Key Station's seed field takes a single-signature
+// extended key as typed text; a scanned one is offered only when it is one of
+// those keys, as its exact base58 string. Fixtures: BIP-32 test vector 1 (the
+// master xprv/xpub) and BIP-84 (the account-0 zprv/zpub). The other SLIP-132
+// versions re-wrap test vector 1's payload with the independent encoder above,
+// using the version bytes SLIP-132 publishes.
+const TV1_XPRV = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
+const TV1_XPUB = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
+const BIP84_ZPRV = "zprvAdG4iTXWBoARxkkzNpNh8r6Qag3irQB8PzEMkAFeTRXxHpbF9z4QgEvBRmfvqWvGp42t42nvgGpNgYSJA9iefm1yYNZKEm7z6qUWCroSQnE";
+const BIP84_ZPUB = "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs";
+
+const B58_INDEX = new Map([...B58].map((character, index) => [character, index]));
+const base58Decode = (text) => {
+  let value = 0n;
+  for (const character of text) value = value * 58n + BigInt(B58_INDEX.get(character));
+  const bytes = [];
+  while (value > 0n) {
+    bytes.unshift(Number(value & 0xffn));
+    value >>= 8n;
+  }
+  for (const character of text) {
+    if (character !== "1") break;
+    bytes.unshift(0);
+  }
+  return Uint8Array.from(bytes);
+};
+// The 78-byte payload of a key string, checksum dropped.
+const xkeyBody = (text) => base58Decode(text).subarray(0, 78);
+const withChecksum = (body) => base58Encode(Buffer.concat([Buffer.from(body), sha256(sha256(body)).subarray(0, 4)]));
+const reversion = (text, version) => {
+  const body = Uint8Array.from(xkeyBody(text));
+  new DataView(body.buffer).setUint32(0, version, false);
+  return withChecksum(body);
+};
+
+// SLIP-132 version bytes for the single-signature keys the Key Station's
+// field accepts.
+const SLIP132 = [
+  ["xpub", 0x0488b21e, false, "mainnet"], ["xprv", 0x0488ade4, true, "mainnet"],
+  ["ypub", 0x049d7cb2, false, "mainnet"], ["yprv", 0x049d7878, true, "mainnet"],
+  ["zpub", 0x04b24746, false, "mainnet"], ["zprv", 0x04b2430c, true, "mainnet"],
+  ["tpub", 0x043587cf, false, "testnet"], ["tprv", 0x04358394, true, "testnet"],
+  ["upub", 0x044a5262, false, "testnet"], ["uprv", 0x044a4e28, true, "testnet"],
+  ["vpub", 0x045f1cf6, false, "testnet"], ["vprv", 0x045f18bc, true, "testnet"],
+];
+
+test("the extended-key fixtures decode with their published version and checksum", () => {
+  assert.equal(withChecksum(xkeyBody(TV1_XPRV)), TV1_XPRV);
+  assert.equal(withChecksum(xkeyBody(TV1_XPUB)), TV1_XPUB);
+  assert.equal(withChecksum(xkeyBody(BIP84_ZPUB)), BIP84_ZPUB);
+  assert.equal(new DataView(xkeyBody(BIP84_ZPRV).slice().buffer).getUint32(0, false), 0x04b2430c);
+});
+
+test("a published xprv and xpub are classified as extended keys, as their exact bytes", () => {
+  for (const [text, isPrivate, prefix] of [[TV1_XPRV, true, "xprv"], [TV1_XPUB, false, "xpub"], [BIP84_ZPRV, true, "zprv"], [BIP84_ZPUB, false, "zpub"]]) {
+    const input = bytesOf(text);
+    const result = classifyExtendedKeyPayload(input);
+    assert.equal(result.format, "xkey", prefix);
+    assert.equal(result.isPrivate, isPrivate, prefix);
+    assert.equal(result.prefix, prefix);
+    assert.equal(result.network, "mainnet");
+    assert.ok(result.bytes instanceof Uint8Array);
+    assert.deepEqual([...result.bytes], [...bytesOf(text)], `${prefix}: the offered bytes are not the key's`);
+    assert.notEqual(result.bytes.buffer, input.buffer, "the result must be the caller's own copy");
+    assert.deepEqual([...input], [...bytesOf(text)], "the caller's payload must be left for the caller to wipe");
+  }
+});
+
+test("every single-signature SLIP-132 version is classified with its prefix and network", () => {
+  for (const [prefix, version, isPrivate, network] of SLIP132) {
+    const text = reversion(isPrivate ? TV1_XPRV : TV1_XPUB, version);
+    assert.ok(text.startsWith(prefix), `fixture ${prefix}: ${text.slice(0, 4)}`);
+    const result = classifyExtendedKeyPayload(bytesOf(text));
+    assert.equal(result.format, "xkey", prefix);
+    assert.equal(result.prefix, prefix);
+    assert.equal(result.isPrivate, isPrivate, prefix);
+    assert.equal(result.network, network, prefix);
+  }
+});
+
+test("ASCII whitespace around the key is dropped, as the typed field trims it", () => {
+  for (const text of [`${TV1_XPUB}\n`, `${TV1_XPUB}\r\n`, ` ${TV1_XPRV}\t`, `\n${BIP84_ZPUB} `]) {
+    const result = classifyExtendedKeyPayload(bytesOf(text));
+    assert.equal(result.format, "xkey", JSON.stringify(text.slice(0, 6)));
+    assert.deepEqual([...result.bytes], [...bytesOf(text.trim())]);
+  }
+});
+
+test("anything the typed field would not take as a single-signature key is unknown", () => {
+  const flip = (text) => text.slice(0, -1) + (text.endsWith("1") ? "2" : "1");
+  const refused = {
+    "bad checksum": flip(TV1_XPUB),
+    "bad checksum, private": flip(TV1_XPRV),
+    "truncated by one": TV1_XPUB.slice(0, -1),
+    "truncated": TV1_XPRV.slice(0, 100),
+    "one character too many": TV1_XPUB + "1",
+    "space inside": TV1_XPUB.slice(0, 50) + " " + TV1_XPUB.slice(50),
+    "line break inside": TV1_XPRV.slice(0, 50) + "\n" + TV1_XPRV.slice(50),
+    "key-origin prefix": `[3442193e/84h/0h/0h]${BIP84_ZPUB}`,
+    "key-origin prefix, apostrophes": `[3442193e/84'/0'/0']${BIP84_ZPUB}`,
+    "descriptor": `wpkh(${TV1_XPUB}/0/*)`,
+    "derivation suffix": `${TV1_XPUB}/0/*`,
+    "quoted": `"${TV1_XPUB}"`,
+    "multisig Zpub (SLIP-132 0x02aa7ed3)": reversion(TV1_XPUB, 0x02aa7ed3),
+    "multisig Ypub (SLIP-132 0x0295b43f)": reversion(TV1_XPUB, 0x0295b43f),
+    "multisig Vprv (SLIP-132 0x02575048)": reversion(TV1_XPRV, 0x02575048),
+    "Litecoin Ltub (0x019da462)": reversion(TV1_XPUB, 0x019da462),
+    "unknown version": reversion(TV1_XPUB, 0x01020304),
+    "xprv version on a public key": reversion(TV1_XPUB, 0x0488ade4),
+    "xpub version on a private key": reversion(TV1_XPRV, 0x0488b21e),
+    "a WIF": "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn",
+    "a Standard SeedQR": "0000".repeat(11) + "0003",
+    "seed words": ABANDON_12,
+    "plain text": "hello world",
+    "empty": "",
+    "only whitespace": " \n ",
+  };
+  for (const [name, text] of Object.entries(refused)) {
+    const result = classifyExtendedKeyPayload(bytesOf(text));
+    assert.equal(result.format, "unknown", name);
+    assert.equal(result.bytes, undefined, `${name}: a refusal must not carry the payload`);
+  }
+});
+
+test("an oversized or non-ASCII payload is unknown, and the classifier refuses a non-buffer", () => {
+  assert.equal(classifyExtendedKeyPayload(bytesOf(TV1_XPUB.repeat(40))).format, "unknown");
+  assert.equal(classifyExtendedKeyPayload(bytesOf(TV1_XPUB + " ".repeat(4096))).format, "unknown");
+  assert.equal(classifyExtendedKeyPayload(new Uint8Array(4096).fill(0x31)).format, "unknown");
+  const wide = bytesOf(TV1_XPUB);
+  wide[10] = 0xc3;
+  assert.equal(classifyExtendedKeyPayload(wide).format, "unknown");
+  assert.deepEqual(classifyExtendedKeyPayload(TV1_XPUB), { format: "unknown", length: 0 });
+  assert.deepEqual(classifyExtendedKeyPayload(null), { format: "unknown", length: 0 });
+});
+
+// The seed and WIF scans keep their classifier: an extended key is still
+// unknown there, so neither panel starts offering one.
+test("the shared classifier still reports an extended key as unknown", () => {
+  for (const text of [TV1_XPRV, TV1_XPUB, BIP84_ZPUB]) assert.equal(classifyQrPayload(bytesOf(text)).format, "unknown");
 });

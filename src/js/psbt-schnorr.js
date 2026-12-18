@@ -90,12 +90,13 @@ function hodlSchnorrRHex(bytes) {
 // without a parsed R cannot be compared and one without a 32-byte x-only key
 // cannot be attributed: both count in `incomplete`, never silently skipped,
 // and a keyless record with an R still joins the comparison.
-export function hodlCompareSchnorrNonces(records, hodlEq) {
+export function hodlCompareSchnorrNonces(records, hodlEq, options = {}) {
   const reused = [];
-  let incomplete = 0;
+  let incomplete = 0, unreadable = 0;
   const comparable = [];
   for (const record of records) {
     const readable = record.r && record.r.length === 32;
+    if (!readable) unreadable++;
     if (!readable || !record.pubkey || record.pubkey.length !== 32) incomplete++;
     if (readable) comparable.push(record);
   }
@@ -119,13 +120,56 @@ export function hodlCompareSchnorrNonces(records, hodlEq) {
     for (let first = 0; first < group.length; first++)
       for (let second = first + 1; second < group.length; second++) {
         const a = group[first], b = group[second];
-        if (a.s && b.s && hodlEq(a.s, b.s)) continue; // the same signature twice
+        // The same signature twice: equal s under the same key, or where one
+        // key is unknown. Equal s under two known, different keys is not a
+        // duplicate: with tweak-related keys it still exposes the key (Kimi K3
+        // red team of the Taproot branch).
+        const bothKeys = a.pubkey?.length === 32 && b.pubkey?.length === 32;
+        // The cross-key equal-s rule is preview-only: it runs when the caller
+        // passes { crossKeySameS: true } (every app.js caller passes
+        // { crossKeySameS: hodlNoncePreview }). Without the option rock's
+        // skip stands: any pair with equal s is the same signature twice.
+        if (a.s && b.s && hodlEq(a.s, b.s) && (!options.crossKeySameS || !bothKeys || hodlEq(a.pubkey, b.pubkey))) continue;
         const pair = [a, b];
         pair.sameKey = Boolean(a.pubkey?.length === 32 && b.pubkey?.length === 32 && hodlEq(a.pubkey, b.pubkey));
+        pair.keysKnown = Boolean(a.pubkey?.length === 32 && b.pubkey?.length === 32);
         reused.push(pair);
       }
   }
-  return { reused, incomplete };
+  return { reused, incomplete, unreadable };
+}
+
+// ECDSA r is x(kG) modulo the group order, while BIP340 serializes x(kG)
+// as R. The signing equations differ, so every cross-scheme match counts.
+export function hodlCrossSchemeNonceMatches(ecdsaValues, schnorrRecords) {
+  const order = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141n;
+  const byR = new Map();
+  for (const record of schnorrRecords) {
+    if (!record.r || record.r.length !== 32) continue;
+    const tag = (BigInt("0x" + hodlSchnorrRHex(record.r)) % order).toString(16).padStart(64, "0");
+    let group = byR.get(tag);
+    if (!group) byR.set(tag, (group = []));
+    group.push(record);
+  }
+  const comparable = [];
+  for (const value of ecdsaValues) {
+    let at = 0;
+    while (at < value.r.length && value.r[at] === 0) at++;
+    if (value.r.length - at > 32) continue;
+    comparable.push({ input: value.input, tag: hodlSchnorrRHex(value.r.slice(at)).padStart(64, "0"), valid: value.valid });
+  }
+  let candidates = 0;
+  for (const value of comparable) {
+    candidates += (byR.get(value.tag) || []).length;
+    if (candidates > 32768) throw new Error("Nonce comparison limit exceeded: too many signatures share the same r value.");
+  }
+  const matches = [];
+  for (const value of comparable) {
+    for (const record of byR.get(value.tag) || []) {
+      matches.push({ ecdsaInput: value.input, taprootInput: record.input, taprootVerified: record.verified === true, ecdsaVerified: value.valid === true });
+    }
+  }
+  return matches;
 }
 
 // BIP341 witness shapes. With at least two elements, a last element starting
@@ -138,7 +182,7 @@ function hodlTapStack(stack) {
 // A tapscript (leaf version 0xc0) control block: 33 + 32m bytes, m <= 128.
 // No P2WSH witness script starts 0xc0/0xc1 (undefined opcodes in v0), so a
 // v0 witness is never mistaken for a script-path spend.
-function hodlLooksControlBlock(item) {
+export function hodlLooksControlBlock(item) {
   return item.length >= 33 && item.length <= 33 + 32 * 128 && (item.length - 33) % 32 === 0 && (item[0] & 0xfe) === 0xc0;
 }
 
@@ -154,7 +198,7 @@ export function hodlTapWitnessShape(stack) {
 // The keys of the two leaf templates whose signatures can be attributed from
 // the script alone: pk() is <key> OP_CHECKSIG; multi_a (and sortedmulti_a)
 // is <k1> OP_CHECKSIG <k2> OP_CHECKSIGADD … <kn> OP_CHECKSIGADD <m> OP_NUMEQUAL.
-function hodlTapLeafKeys(script) {
+export function hodlTapLeafKeys(script) {
   if (script.length === 34 && script[0] === 0x20 && script[33] === 0xac) return [script.slice(1, 33)];
   const keys = [];
   let at = 0;

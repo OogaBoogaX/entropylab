@@ -1,3 +1,5 @@
+import { isOnline as hodlOnlineLockIsOnline, isMainnetPrivateKeyText as hodlOnlineLockIsMainnetKey, isMainnetPrivateKeyBytes as hodlOnlineLockIsMainnetKeyBytes, lockDecision as hodlOnlineLockDecision, createOnlineLockState as hodlOnlineLockCreateState } from "./online-lock.js";
+import { createModal as hodlOnlineLockCreateModal } from "./modal.js";
 import { sha256 as hodlSha256, hash160 as hodlHash160 } from "./hashes.js";
 import { workspaceItemCounts, syncWorkspaceCounts } from "./workspace-counts.js";
 // secp256k1 operations run in the libsecp256k1 WebAssembly module; the facade
@@ -47,7 +49,7 @@ import { psbtWasmReady, psbtInspectDoc, psbtLoaderHeap as hodlPsbtLoaderHeap, re
 import { indexHdKey, indexSingleKey, matchOwnership, pathLabel } from "./ownership.js";
 import { hex as hodlHex } from "./coders.js";
 import { addressFor, addressFromScript, descriptorDerive, p2pkhScript, p2shP2wpkhScript, p2shScript, p2trKeyScript, p2wpkhScript, p2wshScript } from "./addresses.js";
-import { base58checkDecode, base58checkEncode } from "./base58.js";
+import { base58checkDecode, base58checkDecodeBytes, base58checkEncode } from "./base58.js";
 import { HDKey as hodlHDKey } from "./hdkey.js";
 // The unified anti-exfil reader (preview builds) and the AEXB-v1 verifier.
 import { readAntiExfil } from "./anti-exfil.js";
@@ -63,8 +65,9 @@ import { initDescriptorReuseCheck } from "./descriptor-reuse-ui.js";
 import { initOtsVerifier } from "./ots-verifier-ui.js";
 
 import { auditSigner as hodlAuditSigner } from "./psbt-signer-audit.js";
-import { psbtSignerAuditVerification as hodlPsbtSignerAuditVerify } from "./psbt-signer-audit-verify.js";
+import { psbtSignerAuditVerification as hodlPsbtSignerAuditVerify, psbtTaprootVerification as hodlPsbtTaprootVerify } from "./psbt-signer-audit-verify.js";
 import { psbtSignerAuditErrorHtml as hodlPsbtSignerAuditErrorHtml, psbtSignerAuditHtml as hodlPsbtSignerAuditHtml } from "./psbt-signer-audit-view.js";
+import { tapCommitmentBodyHtml as hodlTapCommitmentBodyHtml, tapCommitmentOmittedHtml as hodlTapCommitmentOmittedHtml, tapCommitmentRetiredHtml as hodlTapCommitmentRetiredHtml, tapCommitmentStepsHtml as hodlTapCommitmentStepsHtml } from "./psbt-tap-commitment-view.js";
 import { checkRbfReplacement as hodlCheckRbfReplacement } from "./psbt-rbf-check.js";
 // The Lightning node key tool (its own workspace tab): aezeed deciphering
 // and the LND/LDK node identity derivations live in lightning.js/aezeed.js.
@@ -72,7 +75,7 @@ import { hodlInitLn, hodlLnWipeMem } from "./lightning.js";
 import { hodlInitCodex32, hodlCodex32Retranslate, hodlCodex32Wipe } from "./codex32.js";
 import { initSeedXor, seedXorWipeMem } from "./seed-xor.js";
 import { initPreviewGate } from "./preview-gate.js";
-import { hodlCompareSchnorrNonces, hodlParseSchnorr, hodlTapKeySigs, hodlTapScriptPathSigs, hodlTapScriptSigs, hodlTapSighashProblems, hodlTapWitnessShape } from "./psbt-schnorr.js";
+import { hodlCompareSchnorrNonces, hodlCrossSchemeNonceMatches, hodlParseSchnorr, hodlTapKeySigs, hodlTapScriptPathSigs, hodlTapScriptSigs, hodlTapSighashProblems, hodlTapWitnessShape } from "./psbt-schnorr.js";
 import {
   buildDeriveAddressesCommands,
   buildImportDescriptorsJson,
@@ -104,7 +107,7 @@ import { initJournalClearConfirm } from "./journal-clear-confirm.js";
 import { initJournalPageDeleteConfirm } from "./journal-page-delete-confirm.js";
 import { initJournalKeyImportConfirm } from "./journal-key-import-confirm.js";
 import { initJournalReportViewer } from "./journal-report-viewer.js";
-import { NONCE_HISTORY_ENCRYPTED_MAX_TEXT, compareNonceHistory, decryptNonceHistory, encryptNonceHistory, isEncryptedNonceHistory, mergeNonceHistory, nonceHistoryRecord, parseNonceHistory } from "./nonce-history.js";
+import { NONCE_HISTORY_ENCRYPTED_MAX_TEXT, compareCrossSchemeNonceHistory, compareNonceHistory, compareNonceItems, compareSchnorrNonceHistory, decryptNonceHistory, encryptNonceHistory, isEncryptedNonceHistory, mergeNonceHistory, nonceHistoryRecord, parseNonceHistory, schnorrNonceHistoryRecord } from "./nonce-history.js";
 import { initNonceHistoryConfirm } from "./nonce-history-confirm.js";
 import { renderSVG as hodlUqrRenderSvg } from "uqr";
 import { BIP39_LANGUAGE_ENGLISH, BIP85_APPS, bip85Path, bip85SecretLength, deriveApplication, parseChildIndex, wipeBip85Result, wipeBytes as hodlWipeBytes } from "./bip85.js";
@@ -7417,6 +7420,9 @@ function hodlSetSeedLength(words) {
 // no flag, so the host is never rendered and the module is never imported.
 var hodlKeyScan = null, hodlKeyScanModule = null, hodlKeyScanImport = null, hodlKeyScanOpenAfterMount = false;
 var hodlSeedScan = null, hodlSeedScanOpenAfterMount = false;
+// The seed form's extended-key scan (#1672) is preview-only: a release build
+// folds the flag, so its host is never rendered and the panel never mounted.
+var hodlXkeyScan = null, hodlXkeyScanAllowed = null;
 var hodlSeedPicker = null, hodlSeedPickerImport = null, hodlSeedPickerFocusOnMount = false;
 var hodlSecureDicePad = null, hodlSecureDicePadImport = null;
 var hodlSecureCardsPad = null, hodlSecureCardsPadImport = null;
@@ -7548,6 +7554,7 @@ function hodlBindAddressCheck() {
       onClear: () => hodlResetTextScans("address-check"),
         translate: hodlTText,
         qrButtonHtml: (address) => hodlAddressQrButton(address, hodlTText("Address QR")),
+        network: () => hodlNetworkChoice,
       });
       try { if (typeof hodlBindTextScans === "function") hodlBindTextScans(); } catch {}
     }).catch(() => {});
@@ -7572,6 +7579,9 @@ function hodlKeyScanHostMarkup() {
 function hodlSeedScanHostMarkup() {
   return '<div id="seed-scan-host"></div>';
 }
+function hodlXkeyScanHostMarkup() {
+  return typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__ ? '<div id="xkey-scan-host"></div>' : "";
+}
 function hodlRenderKeyForm() {
   // The form and its on-screen keyboards are replaced: the listeners they
   // added outside the form go with them (#546 B3).
@@ -7580,6 +7590,8 @@ function hodlRenderKeyForm() {
   hodlKeyScan = null;
   try { hodlSeedScan?.destroy(); } catch {}
   hodlSeedScan = null;
+  try { hodlXkeyScan?.destroy(); } catch {}
+  hodlXkeyScan = null;
   try { hodlSeedPicker?.destroy(); } catch {}
   hodlSeedPicker = null;
   hodlSeedPickerFocusOnMount = false;
@@ -7933,7 +7945,7 @@ function hodlRenderKeyForm() {
       hodlRenderPassphraseKeyboard();
       return;
     }
-    hodlFormEl.innerHTML = `${choices}<p class="label">${hodlT("Your {words}-word seed phrase", { words: config.words })}</p>${hodlSeedMetaRowMarkup("seed-meta", true)}<div class="passphrase-keyboard-tools">${hodlSwitchRowMarkup("seed-autocomplete", hodlT("Autocomplete BIP39 words"), { checked: autocompleteEnabled })}${hodlSeedKeyboardToggleMarkup()}</div><div class="dice-input-shell seed-input-shell"><pre class="dice-input-highlight" id="seed-highlight" translate="no" aria-hidden="true"></pre><textarea id="seed" placeholder="${hodlTAttr("Enter exactly {words} BIP39 words", { words: config.words })}" aria-describedby="seed-meta" autocomplete="off" spellcheck="false" autocapitalize="off"></textarea></div>${hodlSeedKeyboardMarkup()}<div id="last-words" translate="no" class="row last-word-options"></div>${hodlSeedScanHostMarkup()}`;
+    hodlFormEl.innerHTML = `${choices}<p class="label">${hodlT("Your {words}-word seed phrase", { words: config.words })}</p>${hodlSeedMetaRowMarkup("seed-meta", true)}<div class="passphrase-keyboard-tools">${hodlSwitchRowMarkup("seed-autocomplete", hodlT("Autocomplete BIP39 words"), { checked: autocompleteEnabled })}${hodlSeedKeyboardToggleMarkup()}</div><div class="dice-input-shell seed-input-shell"><pre class="dice-input-highlight" id="seed-highlight" translate="no" aria-hidden="true"></pre><textarea id="seed" placeholder="${hodlTAttr("Enter exactly {words} BIP39 words", { words: config.words })}" aria-describedby="seed-meta" autocomplete="off" spellcheck="false" autocapitalize="off"></textarea></div>${hodlSeedKeyboardMarkup()}<div id="last-words" translate="no" class="row last-word-options"></div>${hodlSeedScanHostMarkup()}${hodlXkeyScanHostMarkup()}`;
     hodlBindSeedScan();
     let input = document.getElementById("seed"), update = () => {
       let rawValue = input.value, value = rawValue.trim(), meta = hodlElement("#seed-meta"), picker = hodlElement("#last-words"), analysis = hodlRenderSeedInputState(input, config.words);
@@ -8303,6 +8315,7 @@ function hodlBindKeyScan() {
         accept: "wif",
         privateValue: (value, revealed) => hodlPrivateValue(value, "mono private-field-value", revealed),
         beforeOpen: hodlKeyScanBeforeOpen,
+        allowKey: hodlKeyScanHeldKeyAllowed,
         onKey: hodlKeyScanLoad,
         replacesKey: hodlKeyScanReplaces,
         afterLoad: () => { try { document.getElementById("secure-key")?.focus(); } catch {} },
@@ -8316,6 +8329,15 @@ function hodlBindKeyScan() {
   }).catch(() => {});
 }
 
+// The WIF scan panel's held-key check. Release builds have no online lock
+// (#1411 runs in preview builds only), so a scan is allowed there as before. A
+// preview build fails closed while the lock is missing: not created yet, or
+// torn down (red team, #1730).
+function hodlKeyScanHeldKeyAllowed(bytes) {
+  if (typeof __ENTROPYLAB_PREVIEW__ === "undefined" || !__ENTROPYLAB_PREVIEW__) return true;
+  return typeof hodlXkeyScanAllowed === "function" && typeof hodlXkeyScanAllowed.heldKeyAllowed === "function"
+    && hodlXkeyScanAllowed.heldKeyAllowed(bytes) === true;
+}
 async function hodlKeyScanBeforeOpen() {
   if (document.getElementById("secure-key")) return true;
   if (hodlKeyMode === "key" && !hodlSecureEntryOn) {
@@ -8418,6 +8440,7 @@ function hodlBindSeedScan() {
   }).catch(() => {});
 }
 async function hodlSeedScanBeforeOpen() {
+  hodlXkeyScan?.close();
   if (hodlSecureSeedActive()) return true;
   if (hodlKeyMode === "seed" && hodlSeedMethod === "words" && !hodlSecureEntryOn) {
     hodlSeedScanOpenAfterMount = true;
@@ -8523,6 +8546,75 @@ function hodlSeedScanLoad(indices, count) {
   } finally {
     try { indices.fill(0); } catch {}
   }
+}
+// The seed form's extended-key scan (#1672, preview builds). The field takes an
+// extended key only as text (Secure entry holds seed words, not keys), so a
+// scanned key goes in as the text a paste would put there, after the field's
+// own parser has accepted it: the scan never loads what the field refuses.
+function hodlBindXkeyScan() {
+  if (typeof __ENTROPYLAB_PREVIEW__ === "undefined" || !__ENTROPYLAB_PREVIEW__) return;
+  let host = document.getElementById("xkey-scan-host");
+  if (!host) return;
+  if (!hodlKeyScanImport) {
+    hodlKeyScanImport = import("./qr-key-scan.js").then((module) => {
+      hodlKeyScanModule = module;
+      return module;
+    }).catch(() => null);
+  }
+  hodlKeyScanImport.then((module) => {
+    if (!module || hodlXkeyScan || !host.isConnected || host.childNodes.length) return;
+    try {
+      hodlXkeyScan = module.mountKeyScan(host, {
+        accept: "xkey",
+        idPrefix: "xkey-scan",
+        privateValue: (value, revealed) => hodlPrivateValue(value, "mono private-field-value", revealed),
+        beforeOpen: hodlXkeyScanBeforeOpen,
+        allowKey: hodlXkeyScanCanLoad,
+        onKey: hodlXkeyScanLoad,
+        replacesKey: hodlXkeyScanReplaces,
+        afterLoad: () => { try { document.getElementById("seed")?.focus(); } catch {} },
+      });
+    } catch {}
+  }).catch(() => {});
+}
+function hodlXkeyScanBeforeOpen() {
+  if (!hodlXkeyScanCanLoad()) return false;
+  hodlSeedScan?.close();
+  return true;
+}
+function hodlXkeyScanCanLoad(bytes) {
+  let field = document.getElementById("seed");
+  return hodlKeyMode === "seed" && hodlSeedMethod === "words" && !!field
+    && !field.readOnly && !field.disabled && hodlXkeyScanAllowed?.(bytes) === true;
+}
+function hodlXkeyScanReplaces() {
+  return Boolean(String(document.getElementById("seed")?.value ?? "").trim());
+}
+function hodlXkeyScanLoad(bytes) {
+  // A load that cannot happen throws, so the panel says nothing was loaded.
+  if (hodlKeyMode !== "seed" || hodlSeedMethod !== "words") throw new Error("The seed field is not on screen.");
+  let input = document.getElementById("seed");
+  if (!input) throw new Error("The seed field is not on screen.");
+  if (!(bytes instanceof Uint8Array)) throw new Error("Bad key bytes.");
+  if (!hodlXkeyScanCanLoad(bytes)) throw new Error("The seed field is locked.");
+  let text = "";
+  for (const byte of bytes) {
+    if (byte >= 0x80) throw new Error("The key is not ASCII.");
+    text += String.fromCharCode(byte);
+  }
+  let parsed = hodlParseExtendedKey(text);
+  try {
+    if (parsed.scope !== "singlesig") throw new Error("Not a single-signature extended key.");
+  } finally {
+    parsed.node?.wipePrivateData?.();
+  }
+  hodlInvalidateLiveKeyResult();
+  input.value = text;
+  // The field's own input handlers run as for a paste: the filter, the
+  // status line, the address estimate and the Journal's draft mark.
+  input.dispatchEvent(typeof InputEvent === "function" ? new InputEvent("input", { bubbles: true, inputType: "insertReplacementText", data: null }) : new Event("input", { bubbles: true }));
+  if (document.getElementById("seed") !== input || input.value !== text) throw new Error("The key was not retained.");
+  try { hodlQueueMasterFingerprintPreview(0); } catch {}
 }
 // A teardown bumps the epoch, so a mount still waiting on the import when the
 // panels were torn down (End Session, a language switch) mounts nothing.
@@ -8807,6 +8899,7 @@ function hodlBindKeyFields() {
   }
   hodlBindKeyScan();
   hodlBindSeedScan();
+  hodlBindXkeyScan();
   hodlDecorateAppPaste();
 }
 function hodlSelectedEntropy(targetWords = hodlTargetWordCount) {
@@ -12896,8 +12989,9 @@ function hodlMsigBip138Reset() {
 // hodlPsbtLast and hodlNonceLast hold each inspector's last run (what was
 // parsed, and the network and transcript it was read with) so a language
 // switch can paint the same analysis again. A session change drops both.
-var hodlPsbtPriv = null, hodlPsbtHd = null, hodlPsbtSource = "", hodlPsbtSessionSpec = { key: "No session key. Inspect-only mode." }, hodlPsbtLast = null, hodlNonceLast = null, hodlPsbtErrorSpec = null;
-var hodlPsbtNonceHistory = [], hodlPsbtCurrentNonceRecords = [], hodlPsbtNonceVerdict = "", hodlPsbtNonceVerdictKind = "", hodlPsbtNonceHistoryVerdict = "", hodlPsbtNonceInspected = false;
+var hodlPsbtPriv = null, hodlPsbtHd = null, hodlPsbtKeyNetwork = null, hodlPsbtSource = "", hodlPsbtSessionSpec = { key: "No session key. Inspect-only mode." }, hodlPsbtLast = null, hodlNonceLast = null, hodlPsbtErrorSpec = null;
+var hodlPsbtNonceHistory = [], hodlPsbtCurrentNonceRecords = [], hodlPsbtCurrentTaprootSkipped = 0, hodlPsbtCurrentInspectionIncomplete = false, hodlPsbtCurrentEcdsaInvalid = false, hodlPsbtNonceVerdict = "", hodlPsbtNonceVerdictKind = "", hodlPsbtNonceHistoryVerdict = "", hodlPsbtNonceInspected = false;
+var hodlPsbtNonceSessionVerified = new Set();
 function hodlPsbtSessionText() {
   return hodlTText(hodlPsbtSessionSpec.key, hodlPsbtSessionSpec.vars);
 }
@@ -13122,11 +13216,12 @@ function hodlParsePsbt(bytes) {
 // with the reference layer (rust-bitcoin through the PSBT WASM module) and
 // surface its error-severity verdict. Memoized on the parsed object so a
 // locale re-render does not re-run the analysis.
-function hodlPsbtReferenceVerdict(psbt) {
+function hodlPsbtReferenceVerdict(psbt, showSteps = false) {
   if (psbt.referenceVerdict) return psbt.referenceVerdict;
   let verdict;
   try {
-    let doc = psbtInspectDoc(psbt.raw),
+    let taprootCommitments = showSteps && typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__,
+      doc = psbtInspectDoc(psbt.raw, { taprootCommitments }),
       problems = [];
     if (doc.rustBitcoinError) problems.push("rust-bitcoin: " + doc.rustBitcoinError);
     for (let problem of doc.problems || []) if (problem.severity === "error") problems.push(problem.scope + ": " + problem.message);
@@ -13147,6 +13242,13 @@ function hodlPsbtReferenceVerdict(psbt) {
       unlisted = 0;
     }
     verdict = errorTotal || problems.length ? { state: "problem", problems, unlisted } : { state: "complete", problems: [], unlisted: 0 };
+    // The verifier's step-by-step Taproot commitment checks, by input: the
+    // same computation its control-block verdict above is read from (#1674).
+    // The list is capped; the inputs past its last entry are counted only.
+    let traces = Array.isArray(doc.taprootCommitments) ? doc.taprootCommitments : [];
+    verdict.tapCommitments = new Map(traces.map((trace) => [trace.input, trace]));
+    verdict.tapOmitted = Number(doc.taprootCommitmentsOmitted) || 0;
+    verdict.tapLastInput = traces.length ? traces[traces.length - 1].input : -1;
   } catch (exception) {
     let message = exception instanceof Error ? exception.message : String(exception);
     verdict = /not initialized/.test(message)
@@ -13755,11 +13857,13 @@ function hodlLooksSignature(item) {
 }
 // The Schnorr signature of a finalized P2TR key-path input: the final
 // scriptWitness stack is exactly one element, or two with an annex (starting
-// with 0x50) second, which the key-path message does not commit to. The
-// record's key is the previous output's P2TR output key Q, exactly as for a
-// 0x13 record. Any other finalized Taproot witness (script path, odd stack
-// shapes, an unparseable signature) is not a key-path spend and stays
-// uninspected.
+// with 0x50) second. BIP341's key-path message commits to the annex (the
+// spend_type annex bit and sha_annex), so the same signature bytes over an
+// annexed witness are a different message than a 0x13 field's and never its
+// duplicate. The record's key is the previous output's P2TR output key Q,
+// exactly as for a 0x13 record. Any other finalized Taproot witness (script
+// path, odd stack shapes, an unparseable signature) is not a key-path spend
+// and stays uninspected.
 function hodlFinalTapKeySig(entries, prevout) {
   if (!prevout || !isP2tr(prevout.script)) return null;
   let finals = hodlFind(entries, 8);
@@ -13777,8 +13881,8 @@ function hodlFinalTapKeySig(entries, prevout) {
   // parse under BIP341 (an undefined sighash byte, a wrong length) is kept with
   // r null: a policy problem, as the same bytes in a 0x13 field are (#1479
   // gate, Gemini, MiniMax).
-  if (!parsed) return { pubkey: prevout.script.slice(2), r: null, s: null, sighash: null, source: "tap-key" };
-  return { pubkey: prevout.script.slice(2), r: parsed.r, s: parsed.s, sighash: parsed.sighash, source: "tap-key" };
+  if (!parsed) return { pubkey: prevout.script.slice(2), r: null, s: null, sighash: null, source: "tap-key", annex: stack.length === 2 };
+  return { pubkey: prevout.script.slice(2), r: parsed.r, s: parsed.s, sighash: parsed.sighash, source: "tap-key", annex: stack.length === 2 };
 }
 // The Schnorr signatures of a finalized P2TR script-path input whose leaf is
 // pk() or multi_a (psbt-schnorr.js reads the witness); null for any other
@@ -13803,6 +13907,32 @@ function hodlFinalIsTaproot(entries, prevout) {
   if (finals.length !== 1 || finals[0].keydata.length) return false;
   try {
     return Boolean(hodlTapWitnessShape(hodlWitnessStackItems(finals[0].val)));
+  } catch {
+    return false;
+  }
+}
+// Whether a finalized input is a spend the verifier traces (#1674): a P2TR
+// previous output and a final witness of two or more items once an annex
+// is set aside (BIP-341), as verify.rs reads it. A key-path spend has no
+// control block, so it is never one. The nonce reader's 100-item limit does
+// not apply: verify.rs traces a stack of any size. The scan copies nothing:
+// it reads each item's length, keeps only the last item's start, and still
+// refuses a truncated or over-long field (#1719 review).
+function hodlFinalIsTapScriptPath(entries, prevout) {
+  if (!prevout || !isP2tr(prevout.script)) return false;
+  let finals = hodlFind(entries, 8);
+  if (finals.length !== 1 || finals[0].keydata.length) return false;
+  try {
+    let value = finals[0].val, [count, offset] = hodlVarInt(value, 0), lastStart = -1, lastLength = 0;
+    for (let index = 0; index < count; index++) {
+      let [length, start] = hodlVarInt(value, offset);
+      hodlPsbtNeed(value, start, length, "A final witness item is truncated.");
+      lastStart = start;
+      lastLength = length;
+      offset = start + length;
+    }
+    if (offset !== value.length) return false;
+    return count - (count >= 2 && lastLength && value[lastStart] === 0x50 ? 1 : 0) >= 2;
   } catch {
     return false;
   }
@@ -14118,6 +14248,9 @@ function hodlCompareNonces(rValues) {
 
 function hodlPsbtResetNonceInspection() {
   hodlPsbtCurrentNonceRecords = [];
+  hodlPsbtCurrentTaprootSkipped = 0;
+  hodlPsbtCurrentInspectionIncomplete = false;
+  hodlPsbtCurrentEcdsaInvalid = false;
   hodlPsbtNonceVerdict = "";
   hodlPsbtNonceVerdictKind = "";
   hodlPsbtNonceHistoryVerdict = "";
@@ -14127,6 +14260,10 @@ function hodlPsbtResetNonceInspection() {
   hodlScheduleJournalStateRefresh();
 }
 function hodlPsbtNonceRecordIdentity(record) {
+  // A Taproot record is one signature: R alone, or key and R, would hide an
+  // earlier signature that reused R with a different s. Same identity as
+  // nonce-history.js.
+  if (record.scheme === "bip340") return `bip340:${record.keyTag || "-"}:${record.r}:${record.sTag}`;
   return `${record.keyTag}:${record.r}:${record.messageTag || ""}`;
 }
 function hodlPsbtNonceContext(sourceTag, input) {
@@ -14208,9 +14345,57 @@ function hodlPsbtRenderNonceHistoryComparison() {
     hodlPsbtNonceHistoryVerdict = "incomplete";
     return;
   }
-  let comparison = compareNonceHistory(hodlPsbtCurrentNonceRecords, prior), html = [];
+  let sessionVerified = (record) => !hodlNoncePreview || hodlPsbtNonceSessionVerified.has(hodlPsbtNonceRecordIdentity(record));
+  let comparison, html = [];
+  // Computed first: no green no-match line is shown beside a cross-scheme
+  // finding (GLM review of part 2c).
+  // Release builds write no Taproot history of their own, but a loaded file
+  // may still hold bip340 records: with the flag off both comparisons run on
+  // empty inputs, so no finding appears and the ECDSA verdict is unchanged.
+  // A refused comparison (the nonce comparison limit) must not leave the
+  // previous result on screen: clear it and fail the verdict closed (Kimi
+  // K3, round 26). Each comparison has its own guard so a later refusal
+  // cannot erase a completed finding; with the flag off the refusal reaches
+  // the caller, as in rock (Kimi K3, round 26b).
+  let crossSchemeComparison, schnorrComparison, comparisonRefused = false;
+  try {
+    comparison = compareNonceHistory(hodlPsbtCurrentNonceRecords, prior);
+  } catch (exception) {
+    if (!hodlNoncePreview) throw exception;
+    comparison = { reused: [], possible: [], crossKey: [] };
+    comparisonRefused = true;
+  }
+  try {
+    crossSchemeComparison = hodlNoncePreview ? compareCrossSchemeNonceHistory(hodlPsbtCurrentNonceRecords, prior) : compareCrossSchemeNonceHistory([], []);
+  } catch (exception) {
+    if (!hodlNoncePreview) throw exception;
+    crossSchemeComparison = { matches: [] };
+    comparisonRefused = true;
+  }
+  try {
+    schnorrComparison = hodlNoncePreview ? compareSchnorrNonceHistory(hodlPsbtCurrentNonceRecords, prior) : compareSchnorrNonceHistory([], []);
+  } catch (exception) {
+    if (!hodlNoncePreview) throw exception;
+    schnorrComparison = { matches: [] };
+    comparisonRefused = true;
+  }
+  if (comparisonRefused) {
+    // Keep completed matches. With no finding, clear rather than show an
+    // all-clear; findings below keep their verdict and suppress green lines.
+    if (!Array.isArray(crossSchemeComparison?.matches)) crossSchemeComparison = { matches: [] };
+    if (!Array.isArray(schnorrComparison?.matches)) schnorrComparison = { matches: [] };
+    if (!comparison.reused.length && !comparison.possible.length && !comparison.crossKey.length && !crossSchemeComparison.matches.length && !schnorrComparison.matches.length) {
+      result.innerHTML = "";
+      hodlPsbtNonceHistoryVerdict = "incomplete";
+      return;
+    }
+  }
+  let ecdsaFinding = comparison.reused.length || comparison.possible.length || comparison.crossKey.length;
   if (comparison.reused.length) {
     html.push(`<p class="psbt-bad"><strong>${hodlT("Cross-session nonce reuse detected.")}</strong> ${hodlT("The same ECDSA key and r value appeared with a different verified message digest. The private key may be recoverable. Do not sign or broadcast.")}</p>`);
+    if (hodlNoncePreview && comparison.reused.some((pair) => pair[1] && !sessionVerified(pair[1]))) {
+      html.push(`<p class="muted" data-nonce-history-claim="file">${hodlT("The earlier signature was marked as verified in the loaded history file; this tool did not check it in this session.")}</p>`);
+    }
     hodlPsbtNonceHistoryVerdict = "reuse";
   }
   if (comparison.possible.length) {
@@ -14221,23 +14406,147 @@ function hodlPsbtRenderNonceHistoryComparison() {
     html.push(`<p class="psbt-warn"><strong>${hodlT("The same r value appears under different public keys in nonce history.")}</strong> ${hodlT("This is not proof of nonce reuse, but a mislabeled key can hide a real match. Verify the signatures independently.")}</p>`);
     if (!hodlPsbtNonceHistoryVerdict) hodlPsbtNonceHistoryVerdict = "cross-key";
   }
-  if (!html.length) {
-    html.push(`<p class="psbt-ok">${hodlT("No matching ECDSA key and r pair was found in {count} earlier nonce history record(s).", { count: prior.length })}</p>`);
-    hodlPsbtNonceHistoryVerdict = "clean";
+  // Each no-match line counts only the records of its own kind: ECDSA and
+  // Taproot records are never compared with each other (panel 12-10).
+  let ecdsaPrior = prior.filter((record) => record.scheme !== "bip340").length, taprootPrior = prior.length - ecdsaPrior;
+  let currentTaproot = hodlPsbtCurrentNonceRecords.some((record) => record.scheme === "bip340");
+  let currentEcdsa = hodlPsbtCurrentNonceRecords.some((record) => record.scheme !== "bip340");
+  // Preview only (panel 12-17, round 2, 5/5 D): an earlier record that is
+  // not verified (failed, or never checkable) withholds the all-clear when it
+  // could be the same key as a current signature of its kind, or has no key.
+  // A record under an unrelated key is still compared but does not block.
+  // A current signature with no key could be under any key, so then every
+  // unverified earlier record of its kind blocks (DeepSeek, #1749).
+  let currentKeys = { ecdsa: new Set(), taproot: new Set() }, currentKeyless = { ecdsa: false, taproot: false };
+  for (const current of hodlPsbtCurrentNonceRecords) {
+    let kind = current.scheme === "bip340" ? "taproot" : "ecdsa";
+    if (current.keyTag) currentKeys[kind].add(current.keyTag);
+    else currentKeyless[kind] = true;
   }
+  let unverifiedBlocks = (record, kind) => record.verified !== true && (!record.keyTag || currentKeyless[kind] || currentKeys[kind].has(record.keyTag));
+  let ecdsaBlocked = hodlNoncePreview && currentEcdsa && prior.some((record) => record.scheme !== "bip340" && unverifiedBlocks(record, "ecdsa"));
+  let taprootBlocked = hodlNoncePreview && currentTaproot && prior.some((record) => record.scheme === "bip340" && unverifiedBlocks(record, "taproot"));
+  // As for the other incomplete reasons, a block makes the whole verdict
+  // "incomplete", so neither green line shows beside it (round 27's rule).
+  let historyBlocked = ecdsaBlocked || taprootBlocked;
+  if (!ecdsaFinding && !crossSchemeComparison.matches.length && !schnorrComparison.matches.length && (!hodlNoncePreview || currentEcdsa)) {
+    // As for Taproot: no earlier ECDSA records means nothing was compared,
+    // which is never a clean result (Kimi K3 red team of the Taproot branch).
+    // The release build keeps rock's line and rock's count for every input a
+    // rock build could receive.
+    if (!hodlNoncePreview) {
+      if (!hodlPsbtCurrentEcdsaInvalid) {
+        html.push(`<p class="psbt-ok" data-nonce-history-finding="ecdsa-clean">${hodlT("No matching ECDSA key and r pair was found in {count} earlier nonce history record(s).", { count: prior.length })}</p>`);
+        hodlPsbtNonceHistoryVerdict = "clean";
+      } else {
+        hodlPsbtNonceHistoryVerdict = "incomplete";
+      }
+    }
+    // An incomplete comparison is no all-clear: no green ECDSA line beside an
+    // "incomplete" verdict (DeepSeek, round 27). The muted ecdsa-none note is
+    // not an all-clear and stays.
+    else if (ecdsaPrior && (hodlPsbtCurrentTaprootSkipped || hodlPsbtCurrentInspectionIncomplete || hodlPsbtCurrentEcdsaInvalid || historyBlocked)) {
+      // Push nothing.
+    }
+    else html.push(ecdsaPrior
+      ? `<p class="psbt-ok" data-nonce-history-finding="ecdsa-clean">${hodlT("No matching ECDSA key and r pair was found in {count} earlier nonce history record(s).", { count: ecdsaPrior })}</p>`
+      : `<p class="muted" data-nonce-history-finding="ecdsa-none">${hodlT("Nonce history has no earlier ECDSA signatures to compare against.")}</p>`);
+  }
+  let schnorrGroups = new Map();
+  for (const match of schnorrComparison.matches) {
+    if (!schnorrGroups.has(match.keys)) schnorrGroups.set(match.keys, []);
+    schnorrGroups.get(match.keys).push(match);
+  }
+  for (const keys of ["same", "unknown", "different"]) {
+    let matches = schnorrGroups.get(keys);
+    if (!matches) continue;
+    let firm = keys === "same" ? matches.find((match) => match.present.verified === true && match.prior.verified === true && sessionVerified(match.prior)) : null;
+    let checkedAt = firm ? firm.prior.checkedAt : matches[0].prior.checkedAt;
+    let firstSentence = hodlT("This Taproot signature uses the same nonce (R) as one recorded on {checkedAt}.", { checkedAt });
+    if (keys === "same") {
+      html.push(`<p class="psbt-bad" data-nonce-history-finding="taproot-same"${firm ? ' data-nonce-verified="both"' : ""}><strong>${firstSentence}</strong> ${firm ? hodlT("Both signatures verify and are from the same key: its private key is exposed. Move the funds now to a wallet made from a new seed.") : hodlT("Not verified by this tool: if your wallet made both signatures, its private key is exposed. Move the funds.")}</p>`);
+      hodlPsbtNonceHistoryVerdict = "reuse";
+    } else if (keys === "unknown") {
+      html.push(`<p class="psbt-warn" data-nonce-history-finding="taproot-unknown"><strong>${firstSentence}</strong> ${hodlT("Signer unknown: if both are valid and came from the same address, that key is exposed.")}</p>`);
+      if (!hodlPsbtNonceHistoryVerdict) hodlPsbtNonceHistoryVerdict = "possible";
+    } else {
+      html.push(`<p class="psbt-warn" data-nonce-history-finding="taproot-different"><strong>${firstSentence}</strong> ${hodlT("The keys differ, but related keys leak too: if your wallet made both, treat both as exposed.")}</p>`);
+      if (!hodlPsbtNonceHistoryVerdict) hodlPsbtNonceHistoryVerdict = "cross-key";
+    }
+  }
+  if (crossSchemeComparison.matches.length) {
+    let match = crossSchemeComparison.matches.find((m) => m.present.verified === true && m.prior.verified === true && sessionVerified(m.prior)) || crossSchemeComparison.matches.find((m) => m.present.verified === true && m.prior.verified === true) || crossSchemeComparison.matches[0];
+    let bothVerified = match.present.verified === true && match.prior.verified === true && sessionVerified(match.prior);
+    let checkedAt = match.prior.checkedAt;
+    let firstSentence = match.present.scheme === "bip340"
+      ? hodlT("This Taproot signature uses the same nonce as an ECDSA signature recorded on {checkedAt}.", { checkedAt })
+      : hodlT("This ECDSA signature uses the same nonce as a Taproot signature recorded on {checkedAt}.", { checkedAt });
+    html.push(`<p class="psbt-bad" data-nonce-history-finding="cross-scheme"${bothVerified ? ' data-nonce-verified="both"' : ""}><strong>${firstSentence}</strong> ${bothVerified ? hodlT("Both signatures verify, but that does not prove one wallet made both. If your wallet made both signatures, treat both keys as exposed and move the funds now.") : hodlT("Not verified by this tool: if your wallet made both signatures, treat both keys as exposed and move the funds.")}</p>`);
+    hodlPsbtNonceHistoryVerdict = "reuse";
+  }
+  if (!schnorrComparison.matches.length && !crossSchemeComparison.matches.length && currentTaproot) {
+    // No green Taproot all-clear beside an ECDSA finding (GLM, confirmed by
+    // Kimi K3): only the muted no-earlier-records note may stay.
+    if (taprootPrior && !ecdsaFinding && !hodlPsbtCurrentTaprootSkipped && !hodlPsbtCurrentInspectionIncomplete && !hodlPsbtCurrentEcdsaInvalid && !historyBlocked) {
+      html.push(`<p class="psbt-ok" data-nonce-history-finding="taproot-clean">${hodlT("No Taproot nonce (R) in this inspection matches any of the {count} Taproot signature(s) in earlier nonce history.", { count: taprootPrior })}</p>`);
+    } else if (!taprootPrior && !comparisonRefused) {
+      html.push(`<p class="muted" data-nonce-history-finding="taproot-none">${hodlT("Nonce history has no earlier Taproot signatures to compare against.")}</p>`);
+    }
+  }
+  // Say why the history check is incomplete when unverified earlier records
+  // could share a key (panel 12-17, 3-2; wording panel 3-2). Muted, never an
+  // all-clear, and it names and counts no records: a count nudges users to
+  // delete single records to get a green line. Preview only, like the block.
+  if (historyBlocked && !ecdsaFinding && !schnorrComparison.matches.length && !crossSchemeComparison.matches.length) {
+    html.push(`<p class="muted" data-nonce-history-finding="unverified-blocked">${hodlT("Some earlier nonce history records could not be verified and may use a key from this inspection, so the history check is incomplete.")}</p>`);
+  }
+  // Nothing compared for the Taproot signatures is not a clean result.
+  if (hodlNoncePreview && !ecdsaFinding && !schnorrComparison.matches.length && !crossSchemeComparison.matches.length) hodlPsbtNonceHistoryVerdict = (currentTaproot && !taprootPrior) || (currentEcdsa && !ecdsaPrior) || hodlPsbtCurrentTaprootSkipped || hodlPsbtCurrentInspectionIncomplete || hodlPsbtCurrentEcdsaInvalid || historyBlocked ? "incomplete" : "clean";
   result.innerHTML = html.join("");
 }
-function hodlPsbtRecordNonceInspection(kind, rValues, sourceTag, verdict, checkedAt) {
+function hodlPsbtNonceRecordsFor(rValues, schnorrValues, sourceTag, checkedAt) {
+  let schnorrReadable = schnorrValues.filter((value) => value?.r instanceof Uint8Array && value.r.length === 32 && value?.s instanceof Uint8Array && value.s.length === 32);
+  return mergeNonceHistory(rValues.map((value) => nonceHistoryRecord({
+    ...value,
+    checkedAt,
+    context: hodlPsbtNonceContext(value.sourceTag ?? sourceTag, value.input),
+  })), schnorrReadable.map((value) => schnorrNonceHistoryRecord({
+    checkedAt,
+    pubkey: value.pubkey && value.pubkey.length === 32 ? value.pubkey : null,
+    r: value.r,
+    s: value.s,
+    context: hodlPsbtNonceContext(value.sourceTag ?? sourceTag, value.input),
+    valid: value.verified === true,
+  })));
+}
+function hodlPsbtRecordNonceInspection(kind, rValues, sourceTag, verdict, checkedAt, schnorrValues = [], taprootUnread = 0, inspectionIncomplete = false) {
+  // Release builds record no Taproot nonce history of their own; a history
+  // file loaded from a preview build keeps its bip340 records untouched.
+  if (!hodlNoncePreview) { schnorrValues = []; taprootUnread = 0; inspectionIncomplete = false; }
   hodlPsbtNonceInspected = true;
   hodlPsbtNonceVerdictKind = kind;
   hodlPsbtNonceVerdict = verdict;
+  // A Taproot signature with no readable R and s is not recorded, but it
+  // keeps the history result from being clean (DeepSeek red team).
+  let schnorrReadable = schnorrValues.filter((value) => value?.r instanceof Uint8Array && value.r.length === 32 && value?.s instanceof Uint8Array && value.s.length === 32);
+  // A finalized Taproot witness that yielded no record at all counts as
+  // unread too (taprootUnread), or the cross-session verdict can read clean
+  // (GLM).
+  hodlPsbtCurrentTaprootSkipped = schnorrValues.length - schnorrReadable.length + taprootUnread;
+  hodlPsbtCurrentInspectionIncomplete = inspectionIncomplete;
+  hodlPsbtCurrentEcdsaInvalid = rValues.some((value) => value?.valid === false);
   try {
-    hodlPsbtCurrentNonceRecords = mergeNonceHistory(rValues.map((value) => nonceHistoryRecord({
-      ...value,
-      checkedAt,
-      context: hodlPsbtNonceContext(sourceTag, value.input),
-    })));
+    hodlPsbtCurrentNonceRecords = hodlPsbtNonceRecordsFor(rValues, schnorrValues, sourceTag, checkedAt);
     hodlPsbtNonceHistory = mergeNonceHistory(hodlPsbtNonceHistory, hodlPsbtCurrentNonceRecords);
+    // Recorded only after the merge succeeds, so the set never holds more
+    // than the capped history does (red team of #1742), and only in preview,
+    // the only build that reads it. The history's own identity, so a loaded
+    // record that merges with one verified now is found (CodeRabbit on #1742).
+    if (hodlNoncePreview) {
+      for (const record of hodlPsbtCurrentNonceRecords) {
+        if (record.verified === true) hodlPsbtNonceSessionVerified.add(hodlPsbtNonceRecordIdentity(record));
+      }
+    }
     hodlPsbtSyncNonceHistoryControls();
     hodlPsbtRenderNonceHistoryComparison();
   } catch (exception) {
@@ -14315,6 +14624,7 @@ function hodlPsbtWipeMem() {
   } catch {
   }
   hodlPsbtHd = null;
+  hodlPsbtKeyNetwork = null;
   hodlPsbtSource = "";
   hodlPsbtSessionSpec = { key: "No session key. Inspect-only mode." };
   // A stored run was read with the old session's key; painting it again
@@ -14344,15 +14654,24 @@ function hodlLoadPsbtKey(text, passphrase) {
     // hodlPsbtPriv, so the session line went red over "No session key" and
     // every later Inspect threw (red-team sweep 0eed735, part07 #12).
     hodlPsbtAcceptKey(decoded.priv);
+    hodlPsbtKeyNetwork = decoded.network;
     hodlPsbtSessionSpec = hodlNote("Session key: {network} WIF. Kept in page memory only.", { network: decoded.network });
   } else if (/^[0-9a-fA-F]{64}$/.test(hex)) {
     hodlPsbtAcceptKey(hodlHex.decode(hex.toLowerCase()));
+    // A hex key names no network of its own: the network in force when it
+    // was loaded is the one it was loaded for, so a later header switch must
+    // not re-read the session key's network as the header's current one.
+    hodlPsbtKeyNetwork = (typeof hodlNetworkChoice === "string" && hodlNetworkChoice) ? hodlNetworkChoice : "mainnet";
     hodlPsbtSessionSpec = hodlNote("Session key: 32-byte private key. Kept in page memory only.");
   } else {
     try {
       let parsed = hodlParseExtendedKey(value);
       if (parsed && parsed.isPrivate && parsed.node) {
         hodlPsbtHd = parsed.node;
+        // SLIP-132 names the network in the prefix: t, u and v (and the
+        // uppercase U and V) are its testnet private prefixes; any other
+        // prefix fails closed as mainnet.
+        hodlPsbtKeyNetwork = ["tprv", "uprv", "vprv", "Uprv", "Vprv"].includes(parsed.prefix) ? "testnet" : "mainnet";
         hodlPsbtSessionSpec = hodlNote("Session key: {prefix}. Kept in page memory only.", { prefix: parsed.prefix || "xprv" });
         hodlPsbtSource = "manual";
         return;
@@ -14375,6 +14694,9 @@ function hodlLoadPsbtKey(text, passphrase) {
     } finally {
       seed.fill(0);
     }
+    // As with a hex key: the seed was loaded for the network in force at
+    // load time, and a later header switch must not re-read it.
+    hodlPsbtKeyNetwork = (typeof hodlNetworkChoice === "string" && hodlNetworkChoice) ? hodlNetworkChoice : "mainnet";
     hodlPsbtSessionSpec = hodlNote(passphrase ? "Session key: BIP39 seed + passphrase. Kept in page memory only." : "Session key: BIP39 seed. Kept in page memory only.");
   }
   hodlPsbtSource = "manual";
@@ -14386,6 +14708,11 @@ function hodlUseActiveKeyForPsbt(state = hodlKeys[hodlActiveKey]) {
   }
   let result = state.result;
   hodlPsbtWipeMem();
+  // Recorded before the branches: a branch that rejects mid-way can leave a
+  // session key assigned, and its network is the result's own. A result
+  // without a network is mainnet, failing closed, as the result loop below
+  // already treats it.
+  hodlPsbtKeyNetwork = result.network || "mainnet";
   if (result.kind === "hd" && hodlResultHasSeed(result)) hodlPsbtHd = hodlSeedSessionRoot(result, state.fields.pass || "");
   else if (result.kind === "hd" && hodlResultHasRoot(result)) hodlPsbtHd = hodlResultRootNode(result);
   else if (result.kind === "hd" && hodlResultHasImportedPrivate(result)) {
@@ -14416,6 +14743,7 @@ var hodlPsbtNonceHistoryGeneration = 0;
 function hodlPsbtClearNonceHistory(all = false) {
   hodlPsbtNonceHistoryGeneration += 1;
   hodlPsbtNonceHistory = [];
+  hodlPsbtNonceSessionVerified.clear();
   if (all) hodlPsbtResetNonceInspection();
   hodlPsbtSyncNonceHistoryControls();
   hodlPsbtRenderNonceHistoryComparison();
@@ -14567,10 +14895,51 @@ function hodlRunNonce() {
     // said: an "ended" confirmation belongs to the session that ended.
     if (!hodlPsbtPriv && !hodlPsbtHd) hodlPsbtSessionSpec = { key: "No session key. Inspect-only mode." };
     hodlPaintPsbtSession();
-    let bytes = hodlPsbtBytes(document.getElementById("nonce-text").value);
-    let kind = isPsbtMagic(bytes) ? "psbt" : "transaction";
+    let text = document.getElementById("nonce-text").value;
+    let bytes, kind, parsed, singleError, singleFailed = false;
+    try {
+      bytes = hodlPsbtBytes(text);
+      kind = isPsbtMagic(bytes) ? "psbt" : "transaction";
+      parsed = kind === "psbt" ? hodlParsePsbt(bytes) : parseRawTx(bytes);
+    } catch (exception) {
+      singleFailed = true;
+      singleError = exception;
+    }
+    if (singleFailed) {
+      if (!hodlNoncePreview || text.length > 7e6) throw singleError;
+      // Lines are collected one at a time and the scan stops at 21, enough
+      // for the 20-item cap: a huge failed paste must not build a
+      // multi-million-entry array first (Kimi K3).
+      let lines = [], lineScan = /[^\r\n]+/g, lineMatch;
+      while ((lineMatch = lineScan.exec(text)) !== null) {
+        let line = lineMatch[0].trim();
+        if (line) lines.push(line);
+        if (lines.length === 21) break;
+      }
+      if (hodlNoncePreview && lines.length >= 2 && !/^(?:ur:|B\$)/i.test(text.trim())) {
+        // A single payload wrapped over several lines (base64 at 64 or 76
+        // columns, say) parses as none of its lines: keep the whole-paste
+        // error instead of one unreadable-item error per line (Kimi K3).
+        let anyItemParses = false;
+        for (let index = 0; !anyItemParses && index < lines.length; index++) {
+          try {
+            let itemBytes = hodlPsbtBytes(lines[index]);
+            if (isPsbtMagic(itemBytes)) hodlParsePsbt(itemBytes);
+            else parseRawTx(itemBytes);
+            anyItemParses = true;
+          } catch (exception) {}
+        }
+        if (anyItemParses) {
+          hodlPsbtErrorSpec = prior;
+          hodlRunNonceItems(lines, output, new Date().toISOString());
+          hodlPsbtErrorSpec = prior;
+          return;
+        }
+      }
+      throw singleError;
+    }
     let sourceTag = hodlSha256(bytes), checkedAt = new Date().toISOString();
-    let parsed = kind === "psbt" ? hodlParsePsbt(bytes) : parseRawTx(bytes), network = hodlInspectorNetwork(), transcript = document.getElementById("psbt-ax-transcript")?.value || "";
+    let network = hodlInspectorNetwork(), transcript = document.getElementById("psbt-ax-transcript")?.value || "";
     output.innerHTML = kind === "psbt" ? hodlRenderPsbt(parsed, sourceTag, checkedAt, "nonce", { network, transcript }) : hodlRenderRawTx(parsed, sourceTag, checkedAt, "nonce", { network });
     hodlNonceLast = { kind, parsed, sourceTag, checkedAt, network, transcript };
     hodlJournalLog("inspect-nonces", kind, "psbt");
@@ -14582,6 +14951,267 @@ function hodlRunNonce() {
     hodlJournalLog("inspect-error", "", "psbt");
   }
 }
+// One ECDSA signature's identity across pasted items: key, r and s.
+function hodlEcdsaSignatureKey(value) {
+  if (!(value?.pubkey instanceof Uint8Array && value.r instanceof Uint8Array && value.s instanceof Uint8Array)) return "";
+  return hodlHex.encode(value.pubkey) + ":" + hodlHex.encode(value.r) + ":" + hodlHex.encode(value.s);
+}
+function hodlRunNonceItems(lines, output, checkedAt) {
+  // The whole paste keeps the single-item size limit, so twenty lines cannot
+  // add up to twenty times the work (GLM review of part 3).
+  if (lines.reduce((sum, line) => sum + line.length, 0) > 7e6) {
+    output.innerHTML = "";
+    hodlSetNonceError(hodlNote("This file is too large to inspect safely."));
+    hodlJournalLog("inspect-error", "batch", "psbt");
+    return;
+  }
+  if (lines.length > 20) {
+    output.innerHTML = "";
+    hodlSetNonceError(hodlNote("Paste at most 20 items at once."));
+    hodlJournalLog("inspect-error", "batch", "psbt");
+    return;
+  }
+  if (document.getElementById("psbt-ax-transcript")?.value.trim()) {
+    output.innerHTML = "";
+    hodlSetNonceError(hodlNote("A Jade transcript belongs to one signing. Paste one item when you add a transcript."));
+    hodlJournalLog("inspect-error", "batch", "psbt");
+    return;
+  }
+  // The language-change re-render covers single items only, so batches stay null.
+  hodlNonceLast = null;
+  let network = hodlInspectorNetwork(), items = [], unreadable = 0, acrossIncomplete = false, tooMany = false;
+  for (let index = 0; index < lines.length; index++) {
+    let n = index + 1, bytes, kind, parsed, parseError, parseFailed = false;
+    try {
+      bytes = hodlPsbtBytes(lines[index]);
+      kind = isPsbtMagic(bytes) ? "psbt" : "transaction";
+      parsed = kind === "psbt" ? hodlParsePsbt(bytes) : parseRawTx(bytes);
+    } catch (exception) {
+      parseFailed = true;
+      parseError = exception;
+    }
+    if (parseFailed) {
+      items.push({ n, failed: true, reason: parseError instanceof Error ? parseError.message : String(parseError) });
+      unreadable++;
+      continue;
+    }
+    let item = { n, kind, sourceTag: hodlSha256(bytes), rValues: [], schnorrRecords: [], verdict: "incomplete", records: [], html: "" };
+    let collect = (collected) => {
+      item.rValues = collected.rValues;
+      item.schnorrRecords = collected.schnorrRecords;
+      item.verdict = collected.verdict || "incomplete";
+      item.sourceTag = collected.sourceTag ?? item.sourceTag;
+      // "invalid" outranks "incomplete" in the verdict word, so coverage is
+      // carried on its own (review of part 2d-a).
+      item.incomplete = collected.incomplete === true;
+      item.taprootUnread = collected.taprootUnread || 0;
+      item.coverageIncomplete = collected.coverageIncomplete === true;
+    };
+    try {
+      item.html = kind === "psbt"
+        ? hodlRenderPsbt(parsed, item.sourceTag, checkedAt, "nonce", { network, collect })
+        : hodlRenderRawTx(parsed, item.sourceTag, checkedAt, "nonce", { network, collect });
+    } catch (exception) {
+      // A failed render is an unreadable item, not a failed batch. It keeps
+      // its own error section, so the count above names a real item, but not
+      // the single-line hint, which is about parsing (CodeRabbit on #1741).
+      items.push({ n, failed: true, renderFailed: true, reason: exception instanceof Error ? exception.message : String(exception) });
+      unreadable++;
+      continue;
+    }
+    try {
+      item.records = hodlPsbtNonceRecordsFor(item.rValues, item.schnorrRecords, item.sourceTag, checkedAt);
+    } catch {
+      // One item's records failing leaves the run incomplete, not refused.
+      item.records = [];
+      item.recordsFailed = true;
+      acrossIncomplete = true;
+      if (item.verdict === "clean") item.verdict = "incomplete";
+    }
+    items.push(item);
+  }
+  let readable = items.filter((item) => !item.failed);
+  // An ECDSA signature already seen in an earlier item (a PSBT and its
+  // finalized transaction) is one signature, not reuse: it is left out of
+  // the comparison between items. History records carry no s, so this is
+  // the only place it can be told apart (GLM review of part 3). The copy
+  // kept for each signature is the first verified one when there is one,
+  // else the first one, so a later verified copy is never dropped in favour
+  // of an earlier unverified copy (Kimi K3). Two copies are one signature
+  // only when no two verified digests differ (Kimi K3 red team of part 3).
+  // A copy from an item whose records failed to build never wins the slot:
+  // that item contributes no records, so the healthy item's copy must stay
+  // to be compared (Kimi K3, round 26).
+  let keepEcdsa = new Map(), keepEcdsaFailed = new Map();
+  for (let item of readable) {
+    for (let value of item.rValues) {
+      let key = hodlEcdsaSignatureKey(value);
+      if (!key) continue;
+      let failed = Boolean(item.recordsFailed);
+      if (!keepEcdsa.has(key) || (keepEcdsaFailed.get(key) && !failed) || (keepEcdsaFailed.get(key) === failed && keepEcdsa.get(key).valid !== true && value.valid === true)) {
+        keepEcdsa.set(key, value);
+        keepEcdsaFailed.set(key, failed);
+      }
+    }
+  }
+  for (let item of readable) {
+    item.acrossValues = item.rValues.filter((value) => {
+      let kept = hodlEcdsaSignatureKey(value) && keepEcdsa.get(hodlEcdsaSignatureKey(value));
+      if (!kept) return true;
+      return kept === value || (kept.valid === true && value.valid === true && !hodlEq(kept.sighash, value.sighash));
+    });
+    if (item.recordsFailed) {
+      item.acrossRecords = [];
+      continue;
+    }
+    try {
+      item.acrossRecords = hodlPsbtNonceRecordsFor(item.acrossValues, item.schnorrRecords, item.sourceTag, checkedAt);
+    } catch {
+      item.acrossRecords = [];
+      item.recordsFailed = true;
+      acrossIncomplete = true;
+      if (item.verdict === "clean") item.verdict = "incomplete";
+    }
+  }
+  // Every pair of items is compared, so the total is capped like history.
+  if (readable.reduce((sum, item) => sum + item.acrossRecords.length, 0) > 10000) {
+    acrossIncomplete = true;
+    tooMany = true;
+  }
+  let across = { ecdsa: [], taproot: [], crossScheme: [] };
+  if (!tooMany) {
+    try {
+      across = compareNonceItems(readable.map((item) => ({ n: item.n, records: item.acrossRecords })));
+    } catch {
+      // The comparators' candidate limit: too many signatures share one value
+      // (Kimi K3 and DeepSeek red teams of part 3).
+      acrossIncomplete = true;
+      tooMany = true;
+    }
+  }
+  let ecdsaReused = across.ecdsa.some((finding) => finding.kind === "reused");
+  let ecdsaPossible = across.ecdsa.some((finding) => finding.kind === "possible");
+  let ecdsaCrossKey = across.ecdsa.some((finding) => finding.kind === "crossKey");
+  let runVerdict = readable.some((item) => item.verdict === "reuse") || across.taproot.length || across.crossScheme.length || ecdsaReused
+    ? "reuse"
+    : readable.some((item) => item.verdict === "cross-key") || ecdsaCrossKey
+      ? "cross-key"
+      : readable.some((item) => item.verdict === "possible") || ecdsaPossible
+        ? "possible"
+        : readable.some((item) => item.verdict === "invalid")
+          ? "invalid"
+          : readable.some((item) => item.verdict === "incomplete") || unreadable || acrossIncomplete
+            ? "incomplete"
+            : "clean";
+  let seenAcrossSignatures = new Set(), contributingItems = 0;
+  let acrossHex = (value) => value instanceof Uint8Array ? hodlHex.encode(value) : "";
+  for (let item of readable) {
+    if (item.recordsFailed) continue;
+    let identities = [];
+    for (let value of item.acrossValues) {
+      let identity = value?.s instanceof Uint8Array
+        ? hodlEcdsaSignatureKey(value)
+        : "ecdsa-loose:" + acrossHex(value?.pubkey) + ":" + acrossHex(value?.r);
+      if (identity) identities.push(identity);
+    }
+    for (let value of item.schnorrRecords) {
+      identities.push("bip340:" + acrossHex(value?.pubkey) + ":" + acrossHex(value?.r) + ":" + acrossHex(value?.s));
+    }
+    if (identities.some((identity) => !seenAcrossSignatures.has(identity))) contributingItems++;
+    for (let identity of identities) seenAcrossSignatures.add(identity);
+  }
+  let findings = [];
+  for (let finding of across.ecdsa) {
+    let sentence = finding.kind === "reused"
+      ? hodlT("The same ECDSA key and r value appeared with a different verified message digest. The private key may be recoverable. Do not sign or broadcast.")
+      : finding.kind === "possible"
+        ? hodlT("The same ECDSA key and r value appeared in another record, but one or both message digests could not be verified. Check the signatures independently.")
+        : hodlT("This is not proof of nonce reuse, but a mislabeled key can hide a real match. Verify the signatures independently.");
+    findings.push(`<p class="${finding.kind === "reused" ? "psbt-bad" : "psbt-warn"}" data-nonce-across-finding="ecdsa"><strong>` + hodlT("Items {a} and {b} contain ECDSA signatures that share a nonce (r).", { a: finding.a, b: finding.b }) + `</strong> ` + sentence + `</p>`);
+  }
+  for (let finding of across.taproot) {
+    let sentence = finding.verified
+      ? hodlT("Both signatures verify: treat every key that made them as exposed. Move the funds now to a wallet made from a new seed.")
+      : finding.differentKeys
+        ? hodlT("Both signatures verify, but that does not prove one wallet made both. If your wallet made both signatures, treat both keys as exposed and move the funds now.")
+        : hodlT("Not verified by this tool: if your wallet made both signatures, treat the key as exposed and move the funds.");
+    findings.push(`<p class="psbt-bad" data-nonce-across-finding="taproot"${finding.verified ? ' data-nonce-verified="both"' : ""}${finding.differentKeys ? ' data-nonce-keys="different"' : ""}><strong>` + hodlT("Items {a} and {b} contain Taproot signatures that share a nonce (R).", { a: finding.a, b: finding.b }) + `</strong> ` + sentence + `</p>`);
+  }
+  for (let finding of across.crossScheme) {
+    let sentence = finding.verified
+      ? hodlT("Both signatures verify, but that does not prove one wallet made both. If your wallet made both signatures, treat both keys as exposed and move the funds now.")
+      : hodlT("Not verified by this tool: if your wallet made both signatures, treat both keys as exposed and move the funds.");
+    findings.push(`<p class="psbt-bad" data-nonce-across-finding="cross-scheme"${finding.verified ? ' data-nonce-verified="both"' : ""}><strong>` + hodlT("Item {a} has a Taproot signature and item {b} has an ECDSA signature that share a nonce.", { a: finding.taproot, b: finding.ecdsa }) + `</strong> ` + sentence + `</p>`);
+  }
+  let acrossHtml = [`<section class="nonce-across" data-nonce-across><h3>` + hodlT("Across the pasted items") + `</h3>`];
+  let findingCount = readable.filter((item) => item.verdict !== "clean").length + unreadable;
+  if (findingCount) acrossHtml.push(`<p class="field-note" data-nonce-across-count="${findingCount}">` + hodlT("Items below with a finding: {count}. Read each one.", { count: findingCount }) + `</p>`);
+  if (findings.length) {
+    // Problems before warnings, so reuse findings come first (DeepSeek).
+    let ordered = findings.filter((html) => html.startsWith('<p class="psbt-bad"')).concat(findings.filter((html) => !html.startsWith('<p class="psbt-bad"')));
+    // A paste of many items sharing nonces must not render thousands of
+    // finding paragraphs (GLM review of 519bb796): cap the list and name
+    // every affected item in one closing paragraph.
+    const HODL_NONCE_ACROSS_SHOWN = 50;
+    let involved = new Set();
+    for (let finding of across.ecdsa) { involved.add(finding.a); involved.add(finding.b); }
+    for (let finding of across.taproot) { involved.add(finding.a); involved.add(finding.b); }
+    for (let finding of across.crossScheme) { involved.add(finding.taproot); involved.add(finding.ecdsa); }
+    let involvedItems = [...involved].sort((a, b) => a - b).join(", ");
+    let hidden = findings.length - HODL_NONCE_ACROSS_SHOWN;
+    for (let finding of ordered.slice(0, HODL_NONCE_ACROSS_SHOWN)) acrossHtml.push(finding);
+    if (hidden > 0) acrossHtml.push(`<p class="psbt-bad" data-nonce-across-truncated="${hidden}">` + hodlT("Only the first {shown} shared nonces between items are listed; {count} more were found. Items that share a nonce with another item: {items}. Treat the keys in each of these items as exposed.", { shown: HODL_NONCE_ACROSS_SHOWN, count: hidden, items: involvedItems }) + `</p>`);
+  } else if (tooMany) {
+    acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="incomplete">` + hodlT("Too many signatures to compare between items. A nonce may be shared, so this is not a clean result.") + `</p>`);
+  } else if (unreadable || acrossIncomplete) {
+    acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="incomplete">` + hodlT("At least one item could not be read, so this is not a clean result.") + `</p>`);
+  } else if (contributingItems < 2) {
+    acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="too-few">` + hodlT("A check between items needs at least two items with signatures.") + `</p>`);
+  } else if (readable.some((item) => item.verdict === "incomplete" || item.incomplete)) {
+    // An item that left signatures unchecked was not fully compared either
+    // (Kimi K3 red team of part 3).
+    acrossHtml.push(`<p class="edge-note is-muted" data-nonce-across-clean="incomplete">` + hodlT("Some signatures could not be compared between items, so this is not a clean result.") + `</p>`);
+  } else if (readable.some((item) => item.verdict !== "clean")) {
+    // An item's own finding already says what to do; no between-items
+    // all-clear may sit beside it (Kimi K3, DeepSeek red team X2).
+  } else {
+    acrossHtml.push(`<p class="psbt-ok" data-nonce-across-clean="clean">` + hodlT("No shared nonce was found between the {total} pasted items. This covers reuse between items only.", { total: lines.length }) + `</p>`);
+    if (readable.some((item) => item.records.some((record) => record.scheme === "bip340"))) {
+      acrossHtml.push(`<p class="field-note">` + hodlT("A weak random generator can still leak a key through biased nonces that never repeat, and this check cannot see that.") + `</p>`);
+    }
+  }
+  acrossHtml.push(`</section>`);
+  let sections = [], firstBad = true;
+  for (let item of items) {
+    if (item.failed) {
+      sections.push(`<section class="nonce-item"><p class="psbt-warn" data-nonce-item-error="${item.n}">` + hodlT("Item {n} could not be read: {reason}", { n: item.n, reason: item.reason }) + `</p>` + (firstBad && !item.renderFailed ? `<p class="field-note" data-nonce-item-hint>` + hodlT("Each PSBT or transaction must be on a single line.") + `</p>` : "") + `</section>`);
+      if (!item.renderFailed) firstBad = false;
+    } else {
+      sections.push(`<section class="nonce-item" data-nonce-item="${item.n}"><h3 class="nonce-item-title">` + hodlT(item.kind === "psbt" ? "Item {n} of {total} · PSBT" : "Item {n} of {total} · transaction", { n: item.n, total: lines.length }) + `</h3>` + item.html + `</section>`);
+    }
+  }
+  output.innerHTML = acrossHtml.join("") + sections.join("");
+  if (readable.length) {
+    let rValues = [], schnorrValues = [];
+    for (let item of readable) {
+      if (item.recordsFailed) continue;
+      // A finalized copy of an earlier item's signature is not recorded again,
+      // or a later run would read it as possible reuse (red teams of part 3).
+      for (let value of item.acrossValues ?? item.rValues) rValues.push({ ...value, sourceTag: item.sourceTag });
+      for (let value of item.schnorrRecords) schnorrValues.push({ ...value, sourceTag: item.sourceTag });
+    }
+    let kind = readable.some((item) => item.kind === "psbt") ? "psbt" : "transaction";
+    let taprootUnread = readable.reduce((sum, item) => (item.recordsFailed ? sum : sum + (item.taprootUnread || 0)), 0);
+    hodlPsbtRecordNonceInspection(kind, rValues, readable[0].sourceTag, runVerdict, checkedAt, schnorrValues, taprootUnread, Boolean(unreadable || acrossIncomplete || readable.some((item) => item.coverageIncomplete)));
+  } else {
+    hodlPsbtNonceInspected = true;
+    hodlPsbtNonceVerdictKind = "psbt";
+    hodlPsbtNonceVerdict = runVerdict;
+    if (unreadable) hodlPsbtNonceHistoryVerdict = "incomplete";
+  }
+  if ((unreadable || acrossIncomplete || readable.some((item) => item.coverageIncomplete)) && hodlPsbtNonceHistoryVerdict === "clean") hodlPsbtNonceHistoryVerdict = "incomplete";
+  hodlJournalLog(readable.length ? "inspect-nonces" : "inspect-error", "batch", "psbt");
+}
 // A count in the page language ("2,000", "2.000"), for the Inspector's
 // "Show more" buttons.
 function hodlFormatCount(n) {
@@ -14592,6 +15222,18 @@ function hodlFormatCount(n) {
   } catch {
     return String(n);
   }
+}
+// A capture listener also handles the fresh disclosures after a repaint.
+// Read only the current inspection. End Session drops its cached verdict.
+function hodlPsbtExpandTapTrace(event) {
+  let details = event.target, index = details?.dataset?.tapCommitment;
+  if (!details?.open || index == null || !event.currentTarget.contains(details)) return;
+  let body = details.querySelector("[data-tap-body]");
+  if (!body || body.childNodes.length) return;
+  let trace = hodlPsbtLast?.parsed?.referenceVerdict?.tapCommitments?.get(Number(index));
+  // A changed session key wipes the cached run (hodlPsbtWipeMem) while the
+  // result stays on screen: say so rather than open an empty body.
+  body.innerHTML = trace ? hodlTapCommitmentBodyHtml(trace) : hodlTapCommitmentRetiredHtml();
 }
 // "Show 2,000 more inputs/outputs": grows the Inspector's window for the
 // last run by one step and adds that block; focus moves to the same list's
@@ -14665,8 +15307,17 @@ function hodlPsbtShowMore(event) {
   }
 }
 // Preview builds define __ENTROPYLAB_PREVIEW__; release builds leave it
-// undeclared, so the typeof guard keeps them working.
+// undeclared, so the typeof guard keeps them working. The hodlNoncePreview
+// alias carries the same value under a hodl* name the app-slice test
+// harness can load; with the define absent it is false, so a context that
+// lost the define never runs the preview features.
 var PREVIEW = typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__;
+var hodlNoncePreview = typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__;
+// Preview builds hide the Nonce Inspector's release intro note (marked
+// data-nonce-intro="release" in src/shell.html) and show the preview note.
+// The document guard keeps module-scope slices without a DOM quiet; in the
+// built page document always exists, so the note is hidden as before.
+if (hodlNoncePreview && typeof document !== "undefined" && document) document.querySelector?.('[data-nonce-intro="release"]')?.setAttribute("hidden", "");
 // Secure entry (secure-entry.js): one session-wide switch, never persisted,
 // off on every load. Its entries live in hodlSecureSession, keyed by key id.
 var hodlSecureEntryOn = false, hodlSecureSession = createSecureSession();
@@ -16104,6 +16755,9 @@ function hodlInitPsbt() {
     hodlSyncPsbtControls();
   };
   document.getElementById("psbt-out")?.addEventListener("click", hodlPsbtShowMore);
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    document.getElementById("psbt-out")?.addEventListener("toggle", hodlPsbtExpandTapTrace, true);
+  }
   document.getElementById("psbt-wipe").onclick = hodlEndPsbtSession;
   document.getElementById("nonce-wipe").onclick = hodlEndPsbtSession;
   document.getElementById("nonce-go").onclick = () => {
@@ -16210,7 +16864,7 @@ function hodlInitPsbt() {
           if (passphrase === null) return;
           let imported;
           try {
-            imported = await decryptNonceHistory(text, passphrase);
+            imported = await decryptNonceHistory(text, passphrase, { allowV2: hodlNoncePreview });
           } catch (exception) {
             if (exception?.code === "NONCE_HISTORY_WRONG_KEY") {
               hodlPsbtSyncNonceHistoryControls(hodlTText("Nonce history was not loaded: the passphrase is wrong, or the file is damaged."), true);
@@ -16227,7 +16881,7 @@ function hodlInitPsbt() {
           hodlPsbtSyncNonceHistoryControls(hodlTText("Loaded {loaded} nonce history record(s); {total} record(s) are now in memory.", { loaded: imported.length, total: hodlPsbtNonceHistory.length }));
           hodlPsbtRenderNonceHistoryComparison();
         } else {
-          const imported = parseNonceHistory(text);
+          const imported = parseNonceHistory(text, { allowV2: hodlNoncePreview });
           if (generation !== hodlPsbtNonceHistoryGeneration) return;
           hodlPsbtNonceHistory = mergeNonceHistory(hodlPsbtNonceHistory, imported);
           hodlPsbtSyncNonceHistoryControls(hodlTText("Loaded {loaded} nonce history record(s); {total} record(s) are now in memory.", { loaded: imported.length, total: hodlPsbtNonceHistory.length }) + hodlTText(" This file was not encrypted: download the history again to save an encrypted copy, and delete the plain file."), true);
@@ -16788,7 +17442,7 @@ function hodlInitBip85() {
 // either. An error names the PSBT it is about: a raw transaction inspected
 // above is never blamed on the PSBT you sent (TC's review of #1118).
 function hodlPsbtSignerAuditMarkup(audit) {
-  return audit.error !== undefined ? hodlPsbtSignerAuditErrorHtml(audit.error) : hodlPsbtSignerAuditHtml(audit.report, audit.beforeDoc, audit.afterDoc, audit.network, { changeNote: audit.changeNote === true });
+  return audit.error !== undefined ? hodlPsbtSignerAuditErrorHtml(audit.error) : hodlPsbtSignerAuditHtml(audit.report, audit.beforeDoc, audit.afterDoc, audit.network, { changeNote: audit.changeNote === true, inputNote: audit.inputNote === true });
 }
 // The one-line overall verdict above the signer audit. It reads the audit's
 // own tier from the rendered section and the analysis's overall state from
@@ -17137,8 +17791,10 @@ function hodlPsbtPrependSignerAudit(output, returnedBytes, kind, network) {
         let sources = [], wallet;
         try {
           wallet = hodlSignerInventoryPreview ? hodlPsbtSignerAuditWallet(sources) : null;
-          const report = hodlAuditSigner(beforeDoc, afterDoc, { verification, ...(wallet ? { wallet } : {}) });
-          audit = { report, beforeDoc, afterDoc, network, changeNote: Boolean(hodlSignerInventoryPreview && !wallet) };
+          // The input check (#1676) shares the wallet and its work budget.
+          const report = hodlAuditSigner(beforeDoc, afterDoc, { verification, ...(wallet ? { wallet, checkInputs: true } : {}) });
+          const noKey = Boolean(hodlSignerInventoryPreview && !wallet);
+          audit = { report, beforeDoc, afterDoc, network, changeNote: noKey, inputNote: noKey };
         } finally {
           try { wallet?.dispose(); } catch {}
           for (let source of sources) try { source.node?.wipePrivateData(); } catch {}
@@ -18639,14 +19295,38 @@ function hodlPsbtAnalysisSummary(checks) {
 // The Taproot nonce-reuse warning: the same key, or different keys (a
 // reused nonce leaks related keys; DeepSeek's red-team of #1051, F1).
 function hodlSchnorrReuseHtml(schnorrReused) {
-  return schnorrReused.some((pair) => pair.sameKey)
-    ? "<p class='psbt-bad'><strong>" + hodlT("Reused Schnorr nonce detected for the same key.") + "</strong> " + hodlT("The same R value appears on two Taproot signatures that sign different messages. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.") + "</p>"
-    : "<p class='psbt-bad'><strong>" + hodlT("Reused Schnorr nonce across different keys.") + "</strong> " + hodlT("The same R value appears on Taproot signatures under different keys, so their nonce was reused. If the keys are related, as a Taproot output key is to its internal key or as keys from one wallet are, the private key can be recovered. Do not broadcast this transaction.") + "</p>";
+  // The release build returns rock's output exactly; the per-kind paragraphs
+  // and the signer-unknown wording are preview-only.
+  if (!hodlNoncePreview) {
+    return schnorrReused.some((pair) => pair.sameKey)
+      ? "<p class='psbt-bad'><strong>" + hodlT("Reused Schnorr nonce detected for the same key.") + "</strong> " + hodlT("The same R value appears on two Taproot signatures that sign different messages. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.") + "</p>"
+      : "<p class='psbt-bad'><strong>" + hodlT("Reused Schnorr nonce across different keys.") + "</strong> " + hodlT("The same R value appears on Taproot signatures under different keys, so their nonce was reused. If the keys are related, as a Taproot output key is to its internal key or as keys from one wallet are, the private key can be recovered. Do not broadcast this transaction.") + "</p>";
+  }
+  let unknown = schnorrReused.find((pair) => !pair.sameKey && !pair.keysKnown);
+  const parts = [];
+  if (schnorrReused.some((pair) => pair.sameKey)) parts.push(schnorrReused.some((pair) => pair.sameKey && pair[0].verified === true && pair[1].verified === true)
+    ? "<p class='psbt-bad' data-nonce-finding='taproot-same' data-nonce-verified='both'><strong>" + hodlT("Reused Schnorr nonce detected for the same key.") + "</strong> " + hodlT("The same R value appears on two Taproot signatures from the same key for different messages, and both signatures verify. The private key can be recovered. Do not broadcast this transaction, and move the funds now to a wallet made from a new seed.") + "</p>"
+    : "<p class='psbt-bad' data-nonce-finding='taproot-same'><strong>" + hodlT("Reused Schnorr nonce detected for the same key.") + "</strong> " + hodlT("The same R value appears on two Taproot signatures that sign different messages. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.") + "</p>");
+  if (unknown) parts.push("<p class='psbt-bad' data-nonce-finding='taproot-unknown'><strong>" + hodlT("Reused Schnorr nonce, signer unknown.") + "</strong> " + hodlT("Two Taproot signatures (inputs {a} and {b}) share the same R with different s. If both are genuine and the same key made both, anyone can compute that private key. If your wallet made both, stop signing with that device and move the funds, using a different wallet or fixed firmware, to a wallet made from a new seed.", { a: unknown[0].input, b: unknown[1].input }) + "</p>");
+  if (schnorrReused.some((pair) => !pair.sameKey && pair.keysKnown)) parts.push("<p class='psbt-bad' data-nonce-finding='taproot-different'><strong>" + hodlT("Reused Schnorr nonce across different keys.") + "</strong> " + hodlT("The same R value appears on Taproot signatures under different keys, so their nonce was reused. If the keys are related, as a Taproot output key is to its internal key or as keys from one wallet are, the private key can be recovered. Do not broadcast this transaction.") + "</p>");
+  return parts.join("");
 }
-function hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused = [], ecdsaCompared = 2, schnorrCompared = 0, rfc6979Note = "", incompleteReason = "") {
+function hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused = [], ecdsaCompared = 2, schnorrCompared = 0, rfc6979Note = "", incompleteReason = "", crossScheme = [], tapInvalid = 0, ecdsaInvalid = false) {
   let label = hodlTText("Nonce analysis"), row;
   if (reused.length) row = { label, state: "problem", detail: hodlTText("A repeated ECDSA nonce was detected; open the Nonce Inspector for the affected signatures.") };
-  else if (schnorrReused.length) row = { label, state: "problem", detail: schnorrReused.some((pair) => pair.sameKey) ? hodlTText("Two Taproot signatures reuse a nonce under the same key, which can reveal the private key. Open the Nonce Inspector to see which ones.") : hodlTText("Two Taproot signatures share a nonce under different keys, which can reveal a private key. Open the Nonce Inspector to see which ones.") };
+  else if (schnorrReused.length) row = { label, state: "problem", detail: schnorrReused.some((pair) => pair.sameKey) ? hodlTText("Two Taproot signatures reuse a nonce under the same key, which can reveal the private key. Open the Nonce Inspector to see which ones.") : hodlNoncePreview && schnorrReused.some((pair) => !pair.keysKnown) ? hodlTText("Two Taproot signatures share a nonce, and at least one signer is unknown. If both are valid and spent from the same address, its private key is exposed. Open the Nonce Inspector to see which ones.") : hodlTText("Two Taproot signatures share a nonce under different keys, which can reveal a private key. Open the Nonce Inspector to see which ones.") };
+  else if (crossScheme.length) row = { label, state: "problem", detail: hodlTText("A Taproot signature and an ECDSA signature share a nonce. If both are valid and from the same or related keys, a private key is exposed. Open the Nonce Inspector to see which ones.") };
+  // A signature that fails verification is a finding, not a coverage gap
+  // (panel 12-17, 5/5). ECDSA verification runs in both builds; Taproot
+  // verification only in preview, so tapInvalid is 0 in release. Every
+  // finding present is named so one does not mask another (Fable): both
+  // failures, and a possible reuse, which this branch would otherwise hide
+  // (GLM 5.3, #1756).
+  else if (tapInvalid || ecdsaInvalid) row = { label, state: "problem", detail: [
+    possible.length ? hodlTText("A possible repeated ECDSA nonce for the same public key could not be confirmed from this file; open the Nonce Inspector and verify the signatures independently.") : "",
+    ecdsaInvalid ? hodlTText("An ECDSA signature does not verify against the reconstructed input digest. Open the Nonce Inspector to see which one.") : "",
+    tapInvalid ? hodlTText("A Taproot signature does not verify against the previous outputs this PSBT lists. Open the Nonce Inspector to see which one.") : "",
+  ].filter(Boolean).join(" ") };
   else if (possible.length) row = { label, state: "incomplete", detail: hodlTText("A possible repeated ECDSA nonce for the same public key could not be confirmed from this file; open the Nonce Inspector and verify the signatures independently.") };
   else if (nonceIncomplete) row = { label, state: "incomplete", detail: hodlTText("Coverage is partial: unreadable signatures, fewer than two comparable ECDSA signatures, missing key/digest data, unsupported scripts, or Taproot/Schnorr signatures prevented one or more nonce checks."), incompleteReason: incompleteReason || undefined };
   // The completed line names the signatures that were compared (DeepSeek's
@@ -18661,10 +19341,46 @@ function hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused = [
 // "nonce" is the Nonce Inspector: that detail alone. "all" is both, in the
 // original order. The computation is identical in every view; only what is
 // emitted differs, so a verdict can never depend on which tab asked.
+function hodlPsbtTaprootVerification(psbt) {
+  if (psbt && Object.hasOwn(psbt, "taprootVerification")) return psbt.taprootVerification;
+  let result = null;
+  try {
+    if (hodlNoncePreview && psbt?.raw instanceof Uint8Array) result = hodlPsbtTaprootVerify(psbtInspectDoc(psbt.raw));
+  } catch {
+    result = null;
+  }
+  if (psbt && typeof psbt === "object") psbt.taprootVerification = result;
+  return result;
+}
+
 // A repaint after a language switch passes `options` from the run it repeats:
 // that run's network and Jade transcript, and record: false, so the nonce
 // history is not written twice.
 function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt = new Date().toISOString(), view = "all", options) {
+  // One lookup table per verification result, so a PSBT with thousands of
+  // Taproot fields is not scanned once per record (review of part 2d-a).
+  let tapVerifiedIndex = null;
+  const tapVerified = (index, kind, record) => {
+    if (kind === "script" && !record.leafHash?.length) return null;
+    if (!tapVerifiedIndex) {
+      tapVerifiedIndex = new Map();
+      for (const entry of hodlPsbtTaprootVerification(psbt)?.entries ?? []) {
+        const key = entry.index + ":" + entry.kind + ":" + (entry.xonly ?? "") + ":" + (entry.kind === "script" ? entry.leafHash : "");
+        const seen = tapVerifiedIndex.get(key);
+        tapVerifiedIndex.set(key, seen ? { count: seen.count + 1, valid: null } : { count: 1, valid: entry.valid });
+      }
+    }
+    // A key-path record whose previous output is missing or is not a P2TR
+    // script has no key to attribute the signature to: only a known failure
+    // (exactly false, with no other entry sharing the key) is ever reported
+    // for it; a valid or unchecked result still needs the key (round 19b).
+    const xonly = record.pubkey?.length ? hodlHex.encode(record.pubkey) : "";
+    if (!xonly && kind !== "key" && kind !== "final-key") return null;
+    const key = index + ":" + kind + ":" + xonly + ":" + (kind === "script" ? hodlHex.encode(record.leafHash) : "");
+    const found = tapVerifiedIndex.get(key);
+    if (!found || found.count !== 1) return null;
+    return xonly ? found.valid : (found.valid === false ? false : null);
+  };
   // The inspector follows the header network picker (mainnet/testnet); there
   // is no per-tool network control.
   let network = options?.network ?? hodlInspectorNetwork(),
@@ -18796,7 +19512,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
     transcriptError = exception.message || String(exception);
   }
   html.push("<hr class='result-divider'>");
-  let referenceVerdict = hodlPsbtReferenceVerdict(psbt);
+  let referenceVerdict = hodlPsbtReferenceVerdict(psbt, view !== "nonce");
   if (referenceVerdict.state === "problem") {
     let shown = referenceVerdict.problems.slice(0, 5), more = referenceVerdict.problems.length - shown.length + referenceVerdict.unlisted;
     html.push("<p class='psbt-bad'><strong>" + hodlT("Not a valid PSBT.") + "</strong> " + hodlT("The reference layer (rust-bitcoin) reports error-severity BIP-174 / consensus problems; treat every field below with suspicion:") + "<br>" + shown.map(hodlEscapeHtml).join("<br>") + (more > 0 ? "<br>" + hodlT("…and {n} more.", { n: more }) : "") + "</p>");
@@ -18905,10 +19621,14 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
         // The witness's own sighash byte is policy-checked unless a field
         // holds the same signature with the same byte: a field with the same
         // r and s but a harmless byte hid a SIGHASH_NONE suffix in the final
-        // witness (#1479 gate, Gemini).
+        // witness (#1479 gate, Gemini). The final signature is a duplicate
+        // of the field's only when the sighash byte matches too: BIP341
+        // commits to the sighash type, so the same r and s with a different
+        // byte is a different signature that cannot verify, and it must keep
+        // its own verification result (round 19b).
         if (!tapSignatures.some((tapSig) => sameSignature(tapSig) && tapSig.sighash === record.sighash)) finalTapPolicy.push(record);
-        if (tapSignatures.some(sameSignature)) return;
-        schnorrRecords.push(Object.assign({ input: index }, record));
+        if (tapSignatures.some((tapSig) => sameSignature(tapSig) && (!hodlNoncePreview || (tapSig.sighash === record.sighash && !record.annex)))) return;
+        schnorrRecords.push(Object.assign({ input: index }, record, { origin: "final", verified: record.source === "tap-key" ? tapVerified(index, "final-key", record) : tapVerified(index, "final-script", record) }));
         if (record.r) tapSignatureCount++;
       });
       // A finalized input whose fields yield no analyzable signature never
@@ -19025,14 +19745,14 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
     // disagree, the key is missing and the record cannot be compared.
     tapSignatures.forEach((tapSig) => {
       let schnorrKey = tapSig.source === "tap-script" ? tapSig.pubkey : claim && isP2tr(claim.script) ? claim.script.slice(2) : new Uint8Array();
-      schnorrRecords.push({ input: index, source: tapSig.source, pubkey: schnorrKey, r: tapSig.r, s: tapSig.s, leafHash: tapSig.leafHash });
+      schnorrRecords.push({ input: index, source: tapSig.source, pubkey: schnorrKey, r: tapSig.r, s: tapSig.s, leafHash: tapSig.leafHash, origin: "field", sighash: tapSig.sighash, verified: tapSig.r ? tapVerified(index, tapSig.source === "tap-key" ? "key" : "script", { ...tapSig, pubkey: schnorrKey }) : null });
     });
     // A 0x13 with keydata or a 0x14 whose keydata is not key + leaf hash is
     // no signature field the collectors accept, but it may still carry a
     // signature: it counts as incomplete, never silently dropped (Kimi K3's
     // review of #1051).
     let oddTapFields = hodlFind(entries, 19).filter((entry) => entry.keydata.length).length + hodlFind(entries, 20).filter((entry) => entry.keydata.length !== 64).length;
-    for (let odd = 0; odd < oddTapFields; odd++) schnorrRecords.push({ input: index, source: "tap-malformed", pubkey: new Uint8Array(), r: null, s: null });
+    for (let odd = 0; odd < oddTapFields; odd++) schnorrRecords.push({ input: index, source: "tap-malformed", pubkey: new Uint8Array(), r: null, s: null, origin: "field", verified: null });
     // A partial ECDSA signature beside finalized material says nothing about
     // that material. A decoy one made the row read complete over a finalized
     // Taproot spend, read or not, and over final ECDSA signatures this check
@@ -19105,7 +19825,8 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
             pubkey: hodlCompressedPubkey(signature.pubkey),
             masterFingerprint: hodlPsbtMasterFingerprint(entries, signature.pubkey, Boolean(privateKey && hodlPsbtHd), derivationFingerprints),
             sighash,
-            valid: parts ? signatureValid : null
+            valid: parts ? signatureValid : null,
+            s: parts ? parts.s : null
           });
           if (sighashProblems.length) {
             // An unsafe or conflicting sighash policy blocks every other check.
@@ -19222,8 +19943,15 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
     // The section is built last, once every finding above has set this
     // input's problem flag, so data-problem reflects its own state.
     if (!inputSigned && signingExpected) inputHasProblem = true;
+    // Preview builds: the optional step-by-step view of this input's Taproot
+    // control block check (#1674), from the reference verifier's own trace.
+    // A failed check also opens the inputs block, so it is never folded away.
+    const tapTrace = referenceVerdict.tapCommitments?.get(index);
+    const tapStepsHtml = tapTrace ? hodlTapCommitmentStepsHtml(tapTrace, { defer: true })
+      : referenceVerdict.tapOmitted && index > referenceVerdict.tapLastInput && hodlFinalIsTapScriptPath(entries, claim) ? hodlTapCommitmentOmittedHtml() : "";
+    if (tapStepsHtml && tapTrace && tapTrace.verified !== true) inputHasProblem = true;
     if (inputHasProblem) anyInputProblem = true;
-    const sectionHtml = "<p class='psbt-kv'" + (inputHasProblem ? " data-problem='true'" : "") + "><strong>" + hodlT("Input {n}", { n: index }) + "</strong> \xB7 " + hodlHexRev(previous.txid) + " : " + previous.vout + (claim ? "<br><span class='psbt-amount'>" + hodlT("{amount} BTC claimed", { amount: hodlSats(claim.amount) }) + "</span><br>" + destinationHtml : "<br>" + destinationHtml) + "<br>" + (signatures.length + parsedTapSignatures ? "<span class='psbt-sig-present'>" + hodlT("{count} signature(s) present", { count: signatures.length + parsedTapSignatures }) + "</span>" : finalized ? "<span class='psbt-sig-finalized'>" + hodlT("Finalized input data present") + "</span>" : "<span class='psbt-sig-unsigned'>" + hodlT("Not signed yet") + "</span>") + "<br><span class='psbt-sig-policy'>" + (declaredSighashError ? hodlT("Declared sighash policy unreadable: {error}", { error: declaredSighashError }) : hodlT("Signature policy: {policy}", { policy: declaredLabel })) + "</span></p>";
+    const sectionHtml = "<p class='psbt-kv'" + (inputHasProblem ? " data-problem='true'" : "") + "><strong>" + hodlT("Input {n}", { n: index }) + "</strong> \xB7 " + hodlHexRev(previous.txid) + " : " + previous.vout + (claim ? "<br><span class='psbt-amount'>" + hodlT("{amount} BTC claimed", { amount: hodlSats(claim.amount) }) + "</span><br>" + destinationHtml : "<br>" + destinationHtml) + "<br>" + (signatures.length + parsedTapSignatures ? "<span class='psbt-sig-present'>" + hodlT("{count} signature(s) present", { count: signatures.length + parsedTapSignatures }) + "</span>" : finalized ? "<span class='psbt-sig-finalized'>" + hodlT("Finalized input data present") + "</span>" : "<span class='psbt-sig-unsigned'>" + hodlT("Not signed yet") + "</span>") + "<br><span class='psbt-sig-policy'>" + (declaredSighashError ? hodlT("Declared sighash policy unreadable: {error}", { error: declaredSighashError }) : hodlT("Signature policy: {policy}", { policy: declaredLabel })) + "</span></p>" + tapStepsHtml;
     const own = warnings.splice(warningsBefore);
     // The section needs one unit; as many of its own warnings as the budget
     // then holds render inline under it, and the rest join the collected
@@ -19346,24 +20074,42 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   let {
     reused: schnorrReused,
     incomplete: schnorrIncomplete
-  } = hodlCompareSchnorrNonces(schnorrRecords, hodlEq);
+  } = hodlCompareSchnorrNonces(schnorrRecords, hodlEq, { crossKeySameS: hodlNoncePreview });
+  // Computed first, so no all-clear line is shown beside a cross-scheme
+  // finding (DeepSeek red team of the Taproot branch).
+  let crossScheme = hodlNoncePreview ? hodlCrossSchemeNonceMatches(rValues, schnorrRecords) : [];
+  let tapInvalid = schnorrRecords.filter((record) => record.verified === false).length;
+  let ecdsaInvalid = rValues.some((value) => value?.valid === false);
+  // A keyed signature the verifier could not check is missing coverage too.
+  // Keyless records are already counted by hodlCompareSchnorrNonces.
+  if (hodlNoncePreview) schnorrIncomplete += schnorrRecords.filter((record) => record.pubkey?.length > 0 && record.verified === null).length;
   if (reused.length) nonceHtml.push("<p class='psbt-bad'><strong>" + hodlT("Reused nonce detected for the same public key.") + "</strong> " + hodlT("The same r value appears on different message digests. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.") + "</p>");
   else if (possible.length) nonceHtml.push("<p class='psbt-warn'><strong>" + hodlT("Possible repeated nonce for the same public key.") + "</strong> " + hodlT("The message digests could not both be reconstructed, so verify these signatures independently before treating this as a key leak.") + "</p>");
   if (crossKey.length) nonceHtml.push("<p class='psbt-bad'><strong>" + hodlT("Same r value claimed under different public keys.") + "</strong> " + hodlT("{count} pair(s) share an r value but name different keys — a mislabeled signature field can hide real nonce reuse this way. Verify every signature against its input's key independently before signing or broadcasting.", { count: crossKey.length }) + "</p>");
   else if (uninspected) nonceHtml.push("<p class='psbt-warn'><strong>" + hodlT("Incomplete nonce coverage.") + "</strong> " + hodlT("Some ECDSA signatures could not be inspected, so this is not a clean verdict.") + "</p>");
   else if (rValues.length >= 2) {
-    if (!reused.length && !possible.length) nonceHtml.push("<p class='psbt-ok'>" + hodlT("No repeated ECDSA nonce r values were found for the same public key in this PSBT.") + "</p>");
+    if (!reused.length && !possible.length && !ecdsaInvalid && (!hodlNoncePreview || (!crossScheme.length && !schnorrReused.length && !tapInvalid))) nonceHtml.push("<p class='psbt-ok'>" + hodlT("No repeated ECDSA nonce r values were found for the same public key in this PSBT.") + "</p>");
   }
   else if (rValues.length === 1) nonceHtml.push("<p class='muted'>" + hodlT("Only one ECDSA signature with a readable r is present. Nonce reuse cannot be judged from this file alone.") + "</p>");
   else nonceHtml.push("<p class='muted'>" + hodlT("No ECDSA signatures with a readable r value are present, so there is no nonce to compare yet.") + "</p>");
   if (schnorrReused.length) nonceHtml.push(hodlSchnorrReuseHtml(schnorrReused));
+  if (crossScheme.length) {
+    let match = crossScheme.find((m) => m.taprootVerified && m.ecdsaVerified) || crossScheme[0];
+    let crossVerified = match.taprootVerified && match.ecdsaVerified;
+    nonceHtml.push(`<p class="psbt-bad" data-nonce-finding="cross-scheme"` + (crossVerified ? ` data-nonce-verified="both"` : "") + `><strong>` + hodlT("This Taproot signature uses the same nonce as an ECDSA signature in this transaction.") + `</strong> ` + (crossVerified ? hodlT("Both signatures verify, but that does not prove one wallet made both. If your wallet made both signatures, treat both keys as exposed and move the funds now.") : hodlT("Not verified by this tool: if your wallet made both signatures, treat both keys as exposed and move the funds.")) + ` ` + hodlT("Inputs {a} and {b}.", { a: match.taprootInput, b: match.ecdsaInput }) + `</p>`);
+  }
+  let tapInvalidInputs = [...new Set(schnorrRecords.filter((record) => record.verified === false).map((record) => record.input))].sort((a, b) => a - b);
+  for (const n of tapInvalidInputs.slice(0, 20)) {
+    nonceHtml.push("<p class='psbt-bad' data-nonce-invalid='" + n + "'>" + hodlT("Input {n}: this Taproot signature does not verify against the previous outputs this PSBT lists. The PSBT may list a wrong previous output, or the signature may have been made for a different version of the transaction, or be damaged or crafted. It does not prove that this transaction was signed. Its nonce is still checked for reuse.", { n }) + "</p>");
+  }
+  if (tapInvalidInputs.length > 20) nonceHtml.push("<p class='field-note'>" + hodlT("…and {n} more rows (not rendered).", { n: tapInvalidInputs.length - 20 }) + "</p>");
   if (rValues.length) nonceHtml.push("<p class='psbt-kv'>" + hodlT("r values:") + cappedHtml(rValues, (value) => "<br>" + hodlEscapeHtml(value.hex) + " " + hodlT("(input {n})", { n: value.input }), "rows", (n) => hodlT("…and {n} more rows (not rendered).", { n }), budget) + "</p>");
   nonceHtml.push(cappedHtml(rows, (row) => "<p class='psbt-kv'" + (row.aexbVerdict ? " data-aexb-verdict='" + row.aexbVerdict + "'" : "") + "><strong>" + hodlT("Input {n}", { n: row.input }) + "</strong><br>" + hodlPublicInlineHtml(row.pubkey, { label: hodlTText("Public key"), preview: row.pubkey.slice(0, 18) + "…", className: "psbt-address" }) + "<br><span class='" + row.className + "'>" + hodlEscapeHtml(row.message) + "</span></p>", "rows", (n) => hodlT("…and {n} more rows (not rendered).", { n }), budget));
   // The Taproot total counts parseable signatures only (issue #333); an
   // unreadable one still makes the result incomplete. A single comparable
   // signature has nothing to be compared with, like a single ECDSA r
   // (DeepSeek's red-team of #1051, F5).
-  if (!schnorrReused.length && (schnorrRecords.length || tapUninspected)) nonceHtml.push("<p class='edge-note is-muted'>" + (tapUninspected
+  if (!schnorrReused.length && !crossScheme.length && (schnorrRecords.length || tapUninspected) && !(tapInvalid && !tapUninspected && !schnorrIncomplete && tapSignatureCount !== 1)) nonceHtml.push("<p class='edge-note is-muted'>" + (tapUninspected
     ? hodlT("Some finalized Taproot inputs could not be read, so their signatures could not be checked for a repeated nonce. This check reads key-path spends and single-key or multi_a script-path spends. This is not a clean result.")
     : schnorrIncomplete && !tapSignatureCount
     ? hodlT("Taproot / Schnorr signature data in this PSBT could not be read, so it could not be checked for a repeated nonce. This is not a clean result.")
@@ -19372,6 +20118,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
       : tapSignatureCount === 1
         ? hodlT("This PSBT also contains 1 Taproot / Schnorr signature. Its sighash policy is checked above. Only one Taproot signature is present, so nonce reuse cannot be judged from this file alone.")
         : hodlT("This PSBT also contains {count} Taproot / Schnorr signature(s). Their sighash policies are checked above. No repeated BIP340 nonces were found among them.", { count: tapSignatureCount })) + "</p>");
+  if (hodlNoncePreview && !schnorrReused.length && !crossScheme.length && schnorrRecords.length && !tapUninspected && !schnorrIncomplete && tapSignatureCount >= 2 && !tapInvalid) nonceHtml.push(`<p class="field-note" data-nonce-limit="biased">` + hodlT("A weak random generator can still leak a key through biased nonces that never repeat, and this check cannot see that.") + `</p>`);
   let rfc6979Note = "";
   if (rfcTotal > 0) {
     rfc6979Note = rfcChecked === 0 && !rfcKeyFound
@@ -19389,7 +20136,15 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   // so each family needs two comparable signatures of its own: one of each
   // is not a clean result (DeepSeek's red-team of #1051, F1).
   let schnorrCompared = schnorrRecords.length - schnorrIncomplete;
-  let nonceIncomplete = uninspected || schnorrIncomplete || tapUninspected || unsupportedNonceChecks || nonceKeyMissing || crossKey.length || rValues.length === 1 || schnorrCompared === 1 || rValues.length + schnorrCompared === 0;
+  // A failed ECDSA or Taproot verification leaves the nonce
+  // unauthenticated: a corrupted r or R can hide a real match, so nonce
+  // history gives no all-clear beside it (panel 12-17, 5/5, after
+  // CodeRabbit's review of #1747).
+  // ecdsaInvalid counts in both builds (panel 12-17, 5/5). Release history
+  // ignores this flag and is gated by hodlPsbtCurrentEcdsaInvalid (#1749);
+  // setting it here too keeps the recorded coverage honest (GLM, Kimi K3).
+  let coverageIncomplete = Boolean(uninspected || schnorrIncomplete || unsupportedNonceChecks || ecdsaInvalid || (hodlNoncePreview && tapInvalid));
+  let nonceIncomplete = uninspected || schnorrIncomplete || tapUninspected || unsupportedNonceChecks || nonceKeyMissing || crossKey.length || rValues.length === 1 || schnorrCompared === 1 || rValues.length + schnorrCompared === 0 || ecdsaInvalid;
   // A nonce check that is incomplete only because there is nothing to
   // compare (one comparable signature, or none) is the no-key case's
   // sibling: the row still reads Incomplete, but the overall line does not
@@ -19398,9 +20153,14 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   // is not such a cause: its r was compared, and the missing key is the
   // no-key case the overall line already ignores. It still makes the row
   // Incomplete, so a PSBT with two or more signatures and no key stays amber.
-  let nonceNothingToCompare = !possible.length && !uninspected && !schnorrIncomplete && !tapUninspected && !unsupportedNonceChecks && !crossKey.length && (rValues.length === 1 || schnorrCompared === 1 || rValues.length + schnorrCompared === 0);
-  let nonceVerdict = reused.length || schnorrReused.length ? "reuse" : crossKey.length ? "cross-key" : possible.length ? "possible" : nonceIncomplete ? "incomplete" : "clean";
-  if (view !== "inspect" && options?.record !== false) hodlPsbtRecordNonceInspection("psbt", rValues, nonceSourceTag, nonceVerdict, nonceCheckedAt);
+  // A failed Taproot verification or a cross-scheme finding is itself a
+  // problem, so it keeps the check counting (Kimi K3, round 26).
+  let nonceNothingToCompare = !possible.length && !uninspected && !schnorrIncomplete && !tapUninspected && !unsupportedNonceChecks && !crossKey.length && !crossScheme.length && !tapInvalid && !ecdsaInvalid && (rValues.length === 1 || schnorrCompared === 1 || rValues.length + schnorrCompared === 0);
+  let nonceVerdict = reused.length || schnorrReused.length || crossScheme.length ? "reuse" : crossKey.length ? "cross-key" : possible.length ? "possible" : tapInvalid || ecdsaInvalid ? "invalid" : nonceIncomplete ? "incomplete" : "clean";
+  if (view !== "inspect" && options?.record !== false) {
+    if (typeof options?.collect === "function") options.collect({ kind: "psbt", rValues, schnorrRecords, verdict: nonceVerdict, sourceTag: nonceSourceTag, incomplete: Boolean(nonceIncomplete), taprootUnread: tapUninspected, coverageIncomplete });
+    else hodlPsbtRecordNonceInspection("psbt", rValues, nonceSourceTag, nonceVerdict, nonceCheckedAt, schnorrRecords, tapUninspected, coverageIncomplete);
+  }
   let checks = [
     {
       label: hodlTText("Previous outputs and fee"),
@@ -19429,7 +20189,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
         ? hodlTText("Compared with the loaded session key only within accounts 0–2, 50 receive and 50 change addresses, and four supported script types; outputs outside that range remain unclassified.")
         : hodlTText("No session key was loaded, so output ownership and change derivation were not checked."),
     },
-    hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused, rValues.length, schnorrCompared, rfc6979Note, nonceNothingToCompare ? "nothing-to-compare" : ""),
+    hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused, rValues.length, schnorrCompared, rfc6979Note, nonceNothingToCompare ? "nothing-to-compare" : "", crossScheme, tapInvalid, ecdsaInvalid),
     {
       label: hodlTText("BIP-174 / consensus cross-check"),
       state: referenceVerdict.state,
@@ -19546,41 +20306,60 @@ function hodlRenderRawTx(tx, nonceSourceTag = new Uint8Array(), nonceCheckedAt =
       pubkey: hodlCompressedPubkey(signature.pubkey),
       masterFingerprint: null,
       sighash: null,
-      valid: null
+      valid: null,
+      s: parts ? parts.s : null
     });
   });
   let { reused, possible, crossKey } = hodlCompareNonces(rValues);
   // Taproot: a script-path spend names its keys in the leaf, so pk() and
   // multi_a signatures are compared as in a PSBT. A key-path signature's key
-  // is in the previous output, which a raw transaction does not carry, so it
-  // and any other Taproot spend count as unchecked: never a clean result.
+  // is in the previous output, which a raw transaction does not carry, and a
+  // one-item witness cannot be distinguished from a P2WSH witness script, so
+  // it is unchecked. An unreadable script-path spend still counts as
+  // unchecked: never a clean result.
   let schnorrRecords = [], tapUnchecked = 0;
   tx.inputs.forEach((input, index) => {
     let stack = input.witness || [], records = hodlTapScriptPathSigs(stack);
     if (records) records.forEach((record) => schnorrRecords.push(Object.assign({ input: index }, record)));
     else if (hodlTapWitnessShape(stack)) tapUnchecked++;
   });
-  let { reused: schnorrReused, incomplete: schnorrIncomplete } = hodlCompareSchnorrNonces(schnorrRecords, hodlEq);
-  let schnorrCompared = schnorrRecords.length - schnorrIncomplete, tapCount = schnorrRecords.filter((record) => record.r).length;
+  let { reused: schnorrReused, unreadable } = hodlCompareSchnorrNonces(schnorrRecords, hodlEq, { crossKeySameS: hodlNoncePreview });
+  let crossScheme = hodlNoncePreview ? hodlCrossSchemeNonceMatches(rValues, schnorrRecords) : [];
+  let schnorrCompared = schnorrRecords.length - unreadable, tapCount = schnorrRecords.filter((record) => record.r).length;
   if (reused.length || possible.length) verdictHtml.push("<p class='psbt-bad'><strong>" + hodlT("Repeated nonce r for the same public key.") + "</strong> " + hodlT("Message digests cannot be rebuilt from a raw transaction without prevouts, so treat this as a warning and do not broadcast until the signatures are checked independently.") + "</p>");
   if (crossKey.length) verdictHtml.push("<p class='psbt-warn'><strong>" + hodlT("Same r value claimed under different public keys.") + "</strong> " + hodlT("A key association in a raw transaction is read from the script, not verified; verify these signatures independently before broadcast.") + "</p>");
   else if (uninspected) verdictHtml.push("<p class='psbt-warn'><strong>" + hodlT("Incomplete nonce coverage.") + "</strong> " + hodlT("Some ECDSA signatures could not be inspected.") + "</p>");
   else if (rValues.length >= 2) {
-    if (!reused.length && !possible.length) verdictHtml.push("<p class='psbt-ok'>" + hodlT("No repeated ECDSA nonce r values were found for the same public key in this transaction.") + "</p>");
+    if (!reused.length && !possible.length && (!hodlNoncePreview || (!crossScheme.length && !schnorrReused.length))) verdictHtml.push("<p class='psbt-ok'>" + hodlT("No repeated ECDSA nonce r values were found for the same public key in this transaction.") + "</p>");
   }
   else if (rValues.length === 1) verdictHtml.push("<p class='muted'>" + hodlT("Only one ECDSA signature with a readable r is present. Nonce reuse cannot be judged from this file alone.") + "</p>");
   else verdictHtml.push("<p class='muted'>" + hodlT("No ECDSA signatures with a readable r and public key were found.") + "</p>");
   if (schnorrReused.length) verdictHtml.push(hodlSchnorrReuseHtml(schnorrReused));
-  else if (tapUnchecked || schnorrIncomplete) verdictHtml.push("<p class='edge-note is-muted'>" + hodlT("Some Taproot signatures in this transaction could not be checked for a repeated nonce. A key-path signature's key is in the previous output, which a raw transaction does not include, and only single-key and multi_a script-path spends are read. This is not a clean result.") + "</p>");
-  else if (tapCount === 1) verdictHtml.push("<p class='edge-note is-muted'>" + hodlT("This transaction also contains 1 Taproot / Schnorr signature in a script-path spend. Only one Taproot signature is present, so nonce reuse cannot be judged from this transaction alone.") + "</p>");
-  else if (tapCount) verdictHtml.push("<p class='edge-note is-muted'>" + hodlT("This transaction also contains {count} Taproot / Schnorr signature(s) in script-path spends. No repeated BIP340 nonces were found among them.", { count: tapCount }) + "</p>");
+  else if (tapUnchecked || unreadable) verdictHtml.push("<p class='edge-note is-muted'>" + hodlT("Some Taproot signatures in this transaction could not be checked for a repeated nonce. A key-path signature's key is in the previous output, which a raw transaction does not include, and only single-key and multi_a script-path spends are read. This is not a clean result.") + "</p>");
+  else if (tapCount === 1 && !crossScheme.length) verdictHtml.push("<p class='edge-note is-muted'>" + (hodlNoncePreview
+    ? hodlT("This transaction also contains 1 Taproot / Schnorr signature. With only one Taproot signature, Taproot-to-Taproot nonce reuse cannot be judged from this file alone.")
+    : hodlT("This transaction also contains 1 Taproot / Schnorr signature in a script-path spend. Only one Taproot signature is present, so nonce reuse cannot be judged from this transaction alone.")) + "</p>");
+  else if (tapCount >= 2 && !crossScheme.length) {
+    verdictHtml.push("<p class='edge-note is-muted'>" + (hodlNoncePreview
+      ? hodlT("This transaction also contains {count} Taproot / Schnorr signature(s). No repeated BIP340 nonces were found among them.", { count: tapCount })
+      : hodlT("This transaction also contains {count} Taproot / Schnorr signature(s) in script-path spends. No repeated BIP340 nonces were found among them.", { count: tapCount })) + "</p>");
+    if (hodlNoncePreview) verdictHtml.push(`<p class="field-note" data-nonce-limit="biased">` + hodlT("A weak random generator can still leak a key through biased nonces that never repeat, and this check cannot see that.") + `</p>`);
+  }
+  if (crossScheme.length) {
+    let match = crossScheme[0];
+    verdictHtml.push(`<p class="psbt-bad" data-nonce-finding="cross-scheme"><strong>` + hodlT("This Taproot signature uses the same nonce as an ECDSA signature in this transaction.") + `</strong> ` + hodlT("Not verified by this tool: if your wallet made both signatures, treat both keys as exposed and move the funds.") + ` ` + hodlT("Inputs {a} and {b}.", { a: match.taprootInput, b: match.ecdsaInput }) + `</p>`);
+  }
   nonceHtml.push(...verdictHtml);
   if (rValues.length) nonceHtml.push("<p class='psbt-kv'>" + hodlT("r values:") + cappedHtml(rValues, (value) => "<br>" + hodlEscapeHtml(value.hex) + " " + hodlT("(input {n})", { n: value.input }), "rows", (n) => hodlT("…and {n} more rows (not rendered).", { n })) + "</p>");
   nonceHtml.push("<p class='field-note'>" + hodlT("Raw-transaction inspect does not reconstruct sighashes. Paste the PSBT when you still can; use this path for a fully signed hex dump from a hardware wallet or Bitcoin Core.") + "</p>");
   // Each family needs two comparable signatures of its own, as in a PSBT.
-  let nonceIncomplete = uninspected || crossKey.length || schnorrIncomplete || tapUnchecked || rValues.length === 1 || schnorrCompared === 1 || rValues.length + schnorrCompared === 0;
-  let nonceVerdict = schnorrReused.length ? "reuse" : crossKey.length ? "cross-key" : possible.length ? "possible" : nonceIncomplete ? "incomplete" : "clean";
-  if (view !== "inspect" && options?.record !== false) hodlPsbtRecordNonceInspection("transaction", rValues, nonceSourceTag, nonceVerdict, nonceCheckedAt);
+  let coverageIncomplete = Boolean(uninspected || unreadable);
+  let nonceIncomplete = uninspected || crossKey.length || tapUnchecked || unreadable || rValues.length === 1 || schnorrCompared === 1 || rValues.length + schnorrCompared === 0;
+  let nonceVerdict = schnorrReused.length || crossScheme.length ? "reuse" : crossKey.length ? "cross-key" : possible.length ? "possible" : nonceIncomplete ? "incomplete" : "clean";
+  if (view !== "inspect" && options?.record !== false) {
+    if (typeof options?.collect === "function") options.collect({ kind: "transaction", rValues, schnorrRecords, verdict: nonceVerdict, sourceTag: nonceSourceTag, taprootUnread: tapUnchecked, coverageIncomplete });
+    else hodlPsbtRecordNonceInspection("transaction", rValues, nonceSourceTag, nonceVerdict, nonceCheckedAt, schnorrRecords, tapUnchecked, coverageIncomplete);
+  }
   if (view === "nonce") return nonceHtml.join("");
   // Commentary, last in the result and never read by a check; a throw adds
   // nothing.
@@ -20866,6 +21645,8 @@ function hodlSyncSelect(select, value) {
 function hodlSelectedNetwork(select) {
   return hodlNetworkFromCoinType(hodlReadCoinType(select, false));
 }
+
+
 function hodlSelectedKeyNetwork() {
   return hodlSelectedNetwork(document.getElementById("network"));
 }
@@ -21574,6 +22355,10 @@ function hodlCloneDerivedMsig(source, existing) {
     createdPolicy: source.createdPolicy,
     createdScript: source.createdScript,
     createdNetwork: source.createdNetwork,
+    // The co-signer list is part of the summary snapshot: without it an
+    // updated tab kept naming the previous co-signers beside the new keys'
+    // addresses (v111 red team, app.js part12 #25).
+    createdCosigners: Array.isArray(source.createdCosigners) ? source.createdCosigners.slice() : undefined,
     fields: { ...source.fields, xpubs: (source.fields.xpubs || []).slice(), specs: (source.fields.specs || []).slice() }
   });
   let skip = existing ? hodlMsigs.indexOf(existing) : -1;
@@ -21634,7 +22419,7 @@ function hodlFillMsigLabFromWallet(source) {
   let labIndex = hodlMsigs.findIndex((state) => state.isLab);
   let existing = labIndex >= 0 ? hodlMsigs[labIndex] : hodlNewMsigLabState();
   let lab = hodlCloneDerivedMsig(source, existing);
-  Object.assign(lab, { isLab: true, editSourceId: source.id, name: "MS Station", result: null, error: "", createdPolicy: "", createdScript: "", createdNetwork: "" });
+  Object.assign(lab, { isLab: true, editSourceId: source.id, name: "MS Station", result: null, error: "", createdPolicy: "", createdScript: "", createdNetwork: "", createdCosigners: undefined });
   if (labIndex < 0) {
     hodlMsigs.unshift(lab);
     labIndex = 0;
@@ -23843,11 +24628,37 @@ function hodlJournalSessionSnapshot(includePrivate, privateSpans = null, compact
   }, privateSpans);
   return text;
 }
+// Whether a revealed report's private material includes a mainnet value. The
+// report's private values come only from live key results (recovery sheets)
+// and BIP-85 children, whose own networks are known; a missing network is
+// mainnet, failing closed, and so is any lookup failure.
+function hodlJournalSnapshotHasMainnetPrivate() {
+  try {
+    for (let state of hodlKeys || []) {
+      if (!state?.result) continue;
+      if (!["testnet", "signet", "regtest"].includes(state.result.network || "mainnet")) return true;
+    }
+    for (let state of hodlBip85Children || []) {
+      if (!state || state.isLab || !state.result || !state.result.secret) continue;
+      let network = state.result.network || state.network || "mainnet";
+      if (!["testnet", "signet", "regtest"].includes(network)) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
 function hodlJournalRefreshSessionState() {
   let includePrivate = Boolean(document.getElementById("journal-state-private")?.checked);
   let privateSpans = [];
   let currentText = hodlJournalSessionSnapshot(includePrivate, privateSpans);
   hodlJournal.stateText = currentText;
+  // The report is never empty, even with every private value omitted, so
+  // its presence alone must not read as retained secret text: record whether
+  // it carries private material for the online lock's relevance check. A
+  // revealed report whose every private source is on a test network is
+  // testnet-only material: the sources' own networks decide.
+  hodlJournal.stateTextPrivate = Boolean(includePrivate && privateSpans.length > 0 && hodlJournalSnapshotHasMainnetPrivate());
   // Historical reports are untrusted text. Their imported privacy flag never
   // grants visibility, and revealing the live session cannot expose them.
   let saved = hodlJournal.backup?.snapshot;
@@ -25513,6 +26324,7 @@ async function hodlVanityApplyMatch(index) {
   // Fail closed on the record itself (audit B5): the address the key will
   // derive for the match is recomputed from the key's own material and must
   // equal the address the grind recorded before anything is written.
+  const wipeCount = typeof hodlSecretWipeCount === "undefined" ? 0 : hodlSecretWipeCount;
   let recomputed;
   try {
     recomputed = hodlVanityMatchAddress(match, run, state);
@@ -25545,7 +26357,17 @@ async function hodlVanityApplyMatch(index) {
     hodlRenderKeyTabs();
     hodlRestoreKey();
     document.getElementById("calc-card").hidden = hodlWorkspace !== "calc";
-    await hodlDeriveWithProgress("key", (progress) => hodlCalculateKey(progress, "update"));
+    try {
+      hodlVanityParkedLab = lab;
+      await hodlDeriveWithProgress("key", (progress) => hodlCalculateKey(progress, "update"));
+    } finally {
+      // This is the only await after the lab is parked. If a wipe ran, the
+      // restore below is skipped; scrub the detached lab before dropping it.
+      if (lab && typeof hodlSecretWipeCount !== "undefined" && hodlSecretWipeCount !== wipeCount) {
+        hodlScrubParkedVanityLab(lab);
+      }
+      hodlVanityParkedLab = null;
+    }
     // Selecting another key cancels the derive but lets this await return
     // normally. A new result object or fingerprint on the source id proves
     // the commit; account-only updates can keep the same fingerprint.
@@ -25586,7 +26408,7 @@ async function hodlVanityApplyMatch(index) {
   } catch (exception) {
     hodlSetVanityError(hodlErrorSpecFrom(exception));
   } finally {
-    if (lab) {
+    if (lab && (typeof hodlSecretWipeCount === "undefined" || hodlSecretWipeCount === wipeCount)) {
       let current = hodlKeys.findIndex((candidate) => candidate.isLab);
       if (current >= 0 && hodlKeys[current] !== lab) hodlKeys[current] = lab;
     }
@@ -26110,8 +26932,1040 @@ function hodlConcealPrivateValues(options) {
   // including the idle-timer path that fires no blur or print event.
   document.dispatchEvent(new CustomEvent("hodl:conceal", { detail: { reason: options?.reason } }));
 }
+function hodlInitOnlineLock() {
+  if (typeof __ENTROPYLAB_PREVIEW__ === "undefined" || !__ENTROPYLAB_PREVIEW__) return;
+  const registered = new Set([
+    "dice", "cards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "seed-numbers", "seed", "key", "secure-key", "pass",
+    "psbt-key", "psbt-pass", "nonce-key", "nonce-pass", "bip85-key", "sp-key", "sp-pass", "bip47-key", "bip47-pass", "ln-seed", "ln-pass", "journal-input", "journal-phrase", "journal-notes-text", "journal-create-password", "journal-create-confirm", "journal-open-password",
+    "codex32-shares", "seedxor-part-a", "seedxor-part-b", "seedxor-part-c", "seedxor-part-d", "seedxor-original", "slip39-check-pass", "seedqr-check-text", "seedqr-check-pass", "recovery-eq-phrase", "recovery-eq-passphrase",
+  ]);
+  const keyStation = new Set(["dice", "cards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "seed-numbers", "seed", "key", "secure-key", "pass"]);
+  const journalFields = new Set(["journal-input", "journal-phrase", "journal-notes-text", "journal-create-password", "journal-create-confirm", "journal-open-password"]);
+  const versionedKeys = new Set(["key", "secure-key", "seed", "psbt-key", "nonce-key", "bip85-key", "sp-key", "bip47-key"]);
+  const stationPickerByField = new Map([
+    ["sp-key", "sp-network"], ["sp-pass", "sp-network"],
+    ["bip47-key", "bip47-network"], ["bip47-pass", "bip47-network"],
+  ]);
+  const chosenStationPickers = new Set();
+  const state = hodlOnlineLockCreateState();
+  const byId = (id) => document.getElementById(id);
+  const online = () => hodlOnlineLockIsOnline(globalThis.navigator);
+  const valueOf = (field) => typeof field?.value === "string" ? field.value : "";
+  // A new Journal's notepad page can hold only the starter timestamp written
+  // by hodlJournalStartPage. That app text is not user text; any mismatch or
+  // lookup failure leaves the field or stored page counted, failing closed.
+  const untouchedJournalPage = (page) => {
+    const pending = page?.pendingStamp;
+    return pending?.start === 0 && page.notesText === pending.stamp + "  ";
+  };
+  const untouchedJournalStarter = (field) => {
+    if (field?.id !== "journal-notes-text") return false;
+    try {
+      const page = hodlJournalActivePage();
+      return untouchedJournalPage(page) && valueOf(field) === page.notesText;
+    } catch {
+      return false;
+    }
+  };
+  // Secure Entry's masked value is not the key. Presence comes from the
+  // vault's length, and its version from a zeroed byte copy: text() would
+  // leave the whole private key in an immutable string. The #pass and
+  // station passphrase vaults use their own byte helpers here; every byte
+  // copy is zeroed, and the key checks never decode a temporary string.
+  const vaultPassphraseFields = new Set(["pass", "sp-pass", "psbt-pass", "nonce-pass", "bip47-pass"]);
+  // A vault-bound field shows a mask of U+2022 bullets while the vault holds
+  // the real value, so DOM text over an empty or missing vault is restored
+  // text only when it holds a character the mask never shows. Whitespace
+  // alone is not user text either.
+  const restoredVaultText = (field) => {
+    const text = valueOf(field);
+    return [...text].some((char) => char !== "\u2022") && text.trim() !== "";
+  };
+  const passphraseHasValue = (field) => {
+    try {
+      // DOM text over an empty vault is browser-restored text (bfcache or
+      // form restore, no input event); it must be cleared, not kept.
+      if (field.id === "pass") {
+        const boundToVault = typeof hodlPassphraseVaultField !== "undefined" && hodlPassphraseVaultField;
+        if (boundToVault && hodlPassphraseVaultActive()) return hodlPassphraseVault.length > 0 || restoredVaultText(field);
+      } else {
+        const bound = typeof hodlStationPassphraseFields === "undefined" ? null : hodlStationPassphraseFields?.[field.id];
+        if (bound) return bound.vault.length > 0 || restoredVaultText(field);
+      }
+      return valueOf(field) !== "";
+    } catch {
+      return true;
+    }
+  };
+  const passphraseBytes = (field) => {
+    const bytes = field.id === "pass" ? hodlPassphraseFieldBytes() : hodlStationPassphraseBytes(field.id);
+    if (bytes === "") return null;
+    if (!ArrayBuffer.isView(bytes) || typeof bytes.fill !== "function") throw new TypeError("Invalid passphrase vault bytes.");
+    return bytes;
+  };
+  const passphraseIsMainnetKey = (field) => {
+    let bytes = null;
+    try {
+      bytes = passphraseBytes(field);
+      if (bytes === null) return false;
+      return hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes);
+    } catch {
+      return true;
+    } finally {
+      bytes?.fill(0);
+    }
+  };
+  const hasValue = (field) => {
+    if (untouchedJournalStarter(field)) return false;
+    if (vaultPassphraseFields.has(field?.id)) return passphraseHasValue(field);
+    if (field?.id === "secure-key") {
+      try {
+        const vault = hodlSecureKeyEntry(false)?.vault;
+        // DOM text over an existing but empty vault, or with no vault at
+        // all, is browser-restored text (bfcache, form restore or a
+        // password manager, no input event); it must be cleared, not kept
+        // because the vault holds nothing or is missing. Secure Entry's
+        // mask of U+2022 bullets is preview only, never key text, and an
+        // empty field with no vault is Secure Entry's normal empty case.
+        if (!vault) return restoredVaultText(field);
+        if (typeof vault.length === "number") return vault.length > 0 || restoredVaultText(field);
+        const bytes = vault.bytes();
+        try { return bytes.length > 0 || restoredVaultText(field); } finally { bytes.fill(0); }
+      } catch { return true; }
+    }
+    return valueOf(field) !== "";
+  };
+  const mainnetPrivatePayload = (payload) => {
+    if (payload.length === 33) return payload[0] === 0x80;
+    if (payload.length === 34) return payload[0] === 0x80 && payload[33] === 0x01;
+    if (payload.length !== 78) return false;
+    const version = new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0, false);
+    const extended = hodlExtendedKeyVersions.mainnet;
+    const versions = [extended.x.prv, extended.y.prv, extended.z.prv];
+    for (const entry of hodlMultisigKeyVersions) {
+      if (entry.network === "mainnet" && entry.private) versions.push(entry.ver);
+    }
+    return versions.includes(version);
+  };
+  const mainnetPrivateChecksum = (decode, value) => {
+    let payload = null;
+    try {
+      payload = decode(value);
+    } catch (error) {
+      // base58.js uses this failure for malformed input and a bad checksum.
+      // Any other decoder failure (notably unavailable WASM) fails closed.
+      return error?.message === "Invalid Base58Check string." ? false : true;
+    }
+    try { return mainnetPrivatePayload(payload); } catch { return true; } finally { payload?.fill(0); }
+  };
+  const checksumText = (text) => mainnetPrivateChecksum(base58checkDecode, text);
+  const checksumBytes = (bytes) => mainnetPrivateChecksum(base58checkDecodeBytes, bytes);
+  const isMainnetKey = (field) => {
+    if (vaultPassphraseFields.has(field?.id)) return passphraseIsMainnetKey(field);
+    if (field?.id === "secure-key") {
+      try {
+        const vault = hodlSecureKeyEntry(false)?.vault;
+        if (vault && typeof vault.length !== "number") {
+          let bytes = null;
+          try {
+            bytes = vault.bytes();
+            if (bytes.length === 0 && restoredVaultText(field)) {
+              return hodlOnlineLockIsMainnetKey(valueOf(field), checksumText);
+            }
+            return hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes);
+          } catch {
+            return true;
+          } finally {
+            bytes?.fill(0);
+          }
+        }
+        if (!vault || vault.length === 0) {
+          // bfcache or form restore can put a complete mainnet key back into
+          // the field's DOM text without the vault ever seeing it; classify
+          // that text like any other field's. The U+2022 mask is never
+          // restored text, so it never reaches here.
+          if (!restoredVaultText(field)) return false;
+          try {
+            return hodlOnlineLockIsMainnetKey(valueOf(field), checksumText);
+          } catch {
+            return true;
+          }
+        }
+        const bytes = vault.bytes();
+        try { return hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes); } finally { bytes.fill(0); }
+      } catch { return true; }
+    }
+    return hodlOnlineLockIsMainnetKey(valueOf(field), checksumText);
+  };
+
+  let lastFieldId = null;
+  let noteSignature = null;
+  let wipeNotice = false;
+  let lastActive = false;
+  let lastOnline = null;
+  let lastScopeNetworks = null;
+  let firstEvaluation = true;
+  let applying = false;
+  let redispatching = false;
+  let ended = false;
+  let modal = null;
+  let allowButton = null;
+  let cancelButton = null;
+
+  const isRegistered = (field) => {
+    if (!field?.id) return false;
+    const id = field.id;
+    if (!registered.has(id) && !(id.startsWith("slip39-check-") && id.includes("-share-"))) return false;
+    const tag = String(field.tagName || "").toUpperCase();
+    if (tag === "TEXTAREA") return true;
+    if (tag !== "INPUT") return false;
+    return !["hidden", "checkbox", "radio", "button", "submit", "reset", "file", "image", "range", "color"].includes(String(field.type || "text").toLowerCase());
+  };
+  // Always resolve fields again. The key form and the preview stations replace
+  // their inputs, so retaining an element here would leave an unlocked clone.
+  const fields = () => [...document.querySelectorAll("input, textarea")].filter(isRegistered);
+  const targetField = (target) => {
+    let element = target?.nodeType === 3 ? target.parentElement : target;
+    while (element && element !== document) {
+      if (isRegistered(element)) return element;
+      element = element.parentElement;
+    }
+    return null;
+  };
+  const selectedNetwork = (field) => {
+    const id = field.id;
+    if (journalFields.has(id)) return "mainnet";
+    if (keyStation.has(id)) {
+      try { return hodlSelectedKeyNetwork() || "mainnet"; } catch { return "mainnet"; }
+    }
+    // The stations derive on their picker's real value, even an untouched
+    // shell default. Only mainnetRelevance() exempts an untouched picker's
+    // empty fields.
+    const stationPicker = stationPickerByField.get(id);
+    if (stationPicker) return byId(stationPicker)?.value || "mainnet";
+    return typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet";
+  };
+  const isVersionedKeyField = (field) => versionedKeys.has(field.id);
+  const fieldNetwork = (field, selected = selectedNetwork(field)) => {
+    if (isVersionedKeyField(field) && isMainnetKey(field)) return "mainnet";
+    return selected;
+  };
+  const decision = (field) => {
+    const isOn = online();
+    if (isOn === false) return "allow";
+    const optIn = state.getOptIn(), selected = selectedNetwork(field);
+    if (optIn === true && selected === "mainnet") return "allow";
+    // Secure Entry's mask is not key text. Ordinary field text is screened
+    // for a complete mainnet key; passphrase vaults are screened from bytes.
+    const keyValue = field.id !== "secure-key" ? valueOf(field) : "";
+    // On a test network a complete mainnet key is removed rather than left in
+    // a read-only field. The key's own version wins only in versioned fields.
+    if (isOn && !optIn && selected !== "mainnet" && isVersionedKeyField(field) && isMainnetKey(field)) return "clear-key";
+    if (isOn && !optIn && selected !== "mainnet" && vaultPassphraseFields.has(field.id) && isMainnetKey(field)) return "clear-key";
+    return hodlOnlineLockDecision({ online: isOn, optIn, fieldNetwork: fieldNetwork(field, selected), value: keyValue, checksumOk: checksumText });
+  };
+  const setLocked = (field, locked) => {
+    if (locked) {
+      if (!field.readOnly) {
+        field.readOnly = true;
+        field.dataset.onlineLockReadonly = "1";
+      }
+      if (field.getAttribute("aria-readonly") !== "true") {
+        field.dataset.onlineLockAria = field.getAttribute("aria-readonly") ?? "";
+        field.setAttribute("aria-readonly", "true");
+      }
+      return;
+    }
+    if (field.dataset.onlineLockReadonly === "1") {
+      field.readOnly = false;
+      delete field.dataset.onlineLockReadonly;
+    }
+    if (field.dataset.onlineLockAria !== undefined) {
+      const previous = field.dataset.onlineLockAria;
+      if (previous) field.setAttribute("aria-readonly", previous);
+      else field.removeAttribute("aria-readonly");
+      delete field.dataset.onlineLockAria;
+    }
+  };
+  const clearField = (field) => {
+    field.value = "";
+    delete field.dataset.previousValue;
+  };
+  const clearPassphraseVault = (field) => {
+    if (!vaultPassphraseFields.has(field.id)) return;
+    if (field.id === "pass") {
+      try { hodlPassphraseVaultField?.clear(); } catch {}
+      try { hodlPassphraseVault.clear(); } catch {}
+      return;
+    }
+    let bound = null;
+    try { bound = hodlStationPassphraseFields?.[field.id] ?? null; } catch {}
+    try { bound?.api?.clear(); } catch {}
+    try { bound?.vault?.clear(); } catch {}
+  };
+  const clearKeyField = (field) => {
+    clearPassphraseVault(field);
+    clearField(field);
+    if (field.id !== "secure-key") return;
+    try {
+      const entry = hodlSecureKeyEntry(false);
+      if (entry?.vault) entry.vault.clear();
+    } catch {}
+    try { hodlSetMode(hodlKeyMode); } catch {}
+  };
+  const clearKeyAndRefresh = (field) => {
+    clearKeyField(field);
+    if (typeof field.dispatchEvent === "function") {
+      redispatching = true;
+      try {
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      } finally {
+        redispatching = false;
+      }
+    }
+    // Only the rejected field was emptied. A full conceal would also reset
+    // unrelated tools' transcripts and result panels.
+    if (wipeNotice !== "online" && wipeNotice !== "page") wipeNotice = "key";
+  };
+  const applyFields = () => {
+    const lockedWithText = [];
+    for (const field of fields()) {
+      const result = decision(field);
+      if (result === "clear-key") clearKeyAndRefresh(field);
+      // Every locked field with text is cleared. Reconnect relevance alone
+      // exempts an untouched station picker's empty fields.
+      if (result === "lock" && hasValue(field)) lockedWithText.push(field);
+      setLocked(field, result === "lock");
+    }
+    if (!lockedWithText.length) return;
+    if (wipeNotice !== "online") wipeNotice = "page";
+    try {
+      try { hodlConcealPrivateValues(); } catch {}
+      if (typeof hodlClearSecretFields === "function") hodlClearSecretFields();
+      try { hodlBindRecoveryEq(); } catch {}
+      try { hodlSyncKeyResultView(); } catch {}
+    } catch {
+      // The per-field clears below still fail closed if the shared wipe throws.
+    }
+    // The shared wipe normally clears these already. Keep the invariant even
+    // if it is unavailable or throws, without recursively calling reevaluate.
+    for (const field of lockedWithText) clearKeyField(field);
+  };
+  const hasDerivedResult = () => {
+    if (typeof hodlWalletResult !== "undefined" && hodlWalletResult) return true;
+    if (typeof hodlKeys !== "undefined" && Array.isArray(hodlKeys) && hodlKeys.some((key) => !!key?.result)) return true;
+    if (typeof hodlCommittedResults !== "undefined" && hodlCommittedResults?.size > 0) return true;
+    return typeof hodlKeyManagerPending !== "undefined" && Array.isArray(hodlKeyManagerPending) && hodlKeyManagerPending.some((key) => !!key?.result);
+  };
+  const draftFields = ["seed", "seedNumbers", "seed-numbers", "dice", "colemanDice", "bitboxDice", "dplusDice", "cards", "directCards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "key", "pass"];
+  // A saved passphrase can already be UTF-8 bytes rather than text.
+  const hasDraftValue = (value) => typeof value === "string" ? value !== "" : ArrayBuffer.isView(value) && value.byteLength > 0;
+  // Classify saved passphrase bytes without rebuilding them as an immutable
+  // string. Other saved values keep the text classifier; failures fail closed.
+  const isMainnetDraftValue = (value) => {
+    try {
+      return ArrayBuffer.isView(value)
+        ? hodlOnlineLockIsMainnetKeyBytes(value, checksumBytes)
+        : hodlOnlineLockIsMainnetKey(value, checksumText);
+    } catch {
+      return true;
+    }
+  };
+  const draftHasSecret = (state) => {
+    const saved = state?.fields && typeof state.fields === "object" ? state.fields : {};
+    let hasSecret = draftFields.some((name) => hasDraftValue(saved[name]));
+    if (!hasSecret && saved.privateKeys && typeof saved.privateKeys === "object") {
+      hasSecret = ["wif", "hex-key", "minikey", "brain"].some((name) => hasDraftValue(saved.privateKeys[name]));
+    }
+    if (!hasSecret && typeof hodlSecureEntryHasData === "function" && typeof hodlSecureKeyOf === "function") {
+      return hodlSecureEntryHasData(hodlSecureKeyOf(state));
+    }
+    return hasSecret;
+  };
+  const hasDraftSecrets = (additionalDrafts = null) => {
+    const draftGroups = [
+      typeof hodlKeys !== "undefined" ? hodlKeys : null,
+      typeof hodlKeyManagerPending !== "undefined" ? hodlKeyManagerPending : null,
+      typeof hodlKeyManagerIgnored !== "undefined" ? hodlKeyManagerIgnored : null,
+      additionalDrafts,
+    ];
+    try {
+      for (const states of draftGroups) {
+        if (Array.isArray(states) && states.some((state) => draftHasSecret(state))) return true;
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  // Inactive Journal pages and the parked Vanity lab can hold secrets without
+  // rendered inputs. Share these lookups with mainnetRelevance(); only each
+  // Journal page's own starter is exempt, and lookup failures fail closed.
+  const hasStoredJournalText = () => {
+    // The session snapshot and an open notebook are retained Journal text too.
+    try {
+      const journal = typeof hodlJournal === "undefined" ? null : hodlJournal;
+      // A report the refresh marked as carrying no private material is not
+      // retained secret text (its live sources are counted by the other
+      // relevance checks); a report from before the flag existed still is.
+      if (journal && journal.stateText && journal.stateTextPrivate !== false) return true;
+      // A saved report is never re-rendered, so its imported privacy flag
+      // cannot vouch for it. Non-empty text or a non-object snapshot counts.
+      if (journal) {
+        const saved = journal.backup?.snapshot;
+        if (saved != null && (typeof saved !== "object" || (typeof saved.text === "string" && saved.text !== ""))) return true;
+      }
+      const doc = typeof hodlJournalDoc === "undefined" ? null : hodlJournalDoc;
+      if (doc) {
+        if (!Array.isArray(doc.entries)) return true;
+        if (doc.entries.some((entry) => entry && (entry.input || entry.phrase || entry.label || entry.notes))) return true;
+      }
+    } catch {
+      return true;
+    }
+    try {
+      const pages = typeof hodlJournal !== "undefined" ? hodlJournal?.pages : null;
+      if (pages != null && !Array.isArray(pages)) return true;
+      for (const page of pages ?? []) {
+        if (!untouchedJournalPage(page) && hasDraftValue(page?.notesText)) return true;
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  const parkedVanityDraft = () => typeof hodlVanityParkedLab !== "undefined" && hodlVanityParkedLab
+    ? [hodlVanityParkedLab]
+    : null;
+  // Retained BIP-85, SP and BIP-47 keys are wiped too; keyless labs/benches are not results.
+  const hasBip85Parent = () => {
+    try {
+      return typeof hodlBip85Root !== "undefined" && !!hodlBip85Root;
+    } catch {
+      return true;
+    }
+  };
+  const hasDerivedBip85Result = () => typeof hodlBip85Children !== "undefined" && Array.isArray(hodlBip85Children)
+    && hodlBip85Children.some((state) => !!state?.result);
+  const hasDerivedSpResult = () => typeof hodlSpAddresses !== "undefined" && Array.isArray(hodlSpAddresses)
+    && hodlSpAddresses.some((state) => !!state?.keys);
+  const hasDerivedBip47Result = () => typeof hodlBip47Addresses !== "undefined" && Array.isArray(hodlBip47Addresses)
+    && hodlBip47Addresses.some((state) => !!state?.keys);
+  // The shared wipe also clears PSBT Inspector state outside the registered
+  // lock fields. Count it for the notice; a read failure fails closed.
+  const hasPsbtState = () => {
+    try {
+      return valueOf(byId("psbt-text")) !== ""
+        || (typeof hodlPsbtLast !== "undefined" && !!hodlPsbtLast)
+        || (typeof hodlPsbtPriv !== "undefined" && !!hodlPsbtPriv)
+        || (typeof hodlPsbtHd !== "undefined" && !!hodlPsbtHd);
+    } catch {
+      return true;
+    }
+  };
+  // An unsaved Vanity match holds the passphrase that derived a wallet, and
+  // the shared wipe clears the match table; count it here too. The table is
+  // an array in every page state, and a missing, null or empty one holds
+  // nothing; a read failure fails closed.
+  const hasVanitySecrets = () => {
+    try {
+      return typeof hodlVanityMatches !== "undefined" && Array.isArray(hodlVanityMatches) && hodlVanityMatches.length > 0;
+    } catch {
+      return true;
+    }
+  };
+  const hasAnything = () => fields().some((field) => hasValue(field)) || hasDerivedResult()
+    || hasDraftSecrets(parkedVanityDraft()) || hasDerivedSpResult() || hasDerivedBip47Result() || hasBip85Parent() || hasDerivedBip85Result() || hasStoredJournalText() || hasPsbtState() || hasVanitySecrets();
+  const mainnetRelevance = () => {
+    // Vanity matches and Inspector text need their own network checks too.
+    try {
+      const matches = typeof hodlVanityMatches === "undefined" ? [] : hodlVanityMatches;
+      // Vanity matching is Bitcoin mainnet only (its input check refuses a key
+      // whose coin type is not 0, and every match address is mainnet-encoded),
+      // so any unsaved match is mainnet material.
+      if (matches.some((match) => !!match && !match.savedTo)) return true;
+      if (hodlOnlineLockIsMainnetKey(valueOf(byId("psbt-text")), checksumText)) return true;
+    } catch {
+      return true;
+    }
+    const network = typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet";
+    if (network === "mainnet") return true;
+    for (const field of fields()) {
+      if (isMainnetKey(field)) return true;
+      // Only reconnect relevance treats an untouched station picker as a
+      // shell default, and only its empty fields do not count. Its text uses
+      // the picker's real value; only a mainnet key's version can override it.
+      const stationPicker = stationPickerByField.get(field.id);
+      const untouchedStation = stationPicker && !chosenStationPickers.has(stationPicker);
+      if (untouchedStation && !hasValue(field)) continue;
+      const relevanceNetwork = fieldNetwork(field);
+      // Journal fields have no network of their own, so only their text counts.
+      if (relevanceNetwork === "mainnet" && (!journalFields.has(field.id) || hasValue(field))) return true;
+    }
+    if (hasStoredJournalText()) return true;
+    // Not every key state is rendered: inactive drafts have no inputs, and
+    // the active key's mode can remove its inputs too. Saved names: seed,
+    // seedNumbers/seed-numbers, dice, colemanDice/bitboxDice/dplusDice,
+    // cards, directCards/direct-cards, hex, bin, base4, base8, base32,
+    // base64, key and pass; fields.privateKeys holds wif, hex-key, minikey
+    // and brain. Secure Entry uses its own vault.
+    const draftGroups = [
+      typeof hodlKeys !== "undefined" ? hodlKeys : null,
+      typeof hodlKeyManagerPending !== "undefined" ? hodlKeyManagerPending : null,
+      typeof hodlKeyManagerIgnored !== "undefined" ? hodlKeyManagerIgnored : null,
+      parkedVanityDraft(),
+    ];
+    for (const states of draftGroups) {
+      if (!Array.isArray(states)) continue;
+      for (let index = 0; index < states.length; index++) {
+        const state = states[index];
+        const saved = state?.fields && typeof state.fields === "object" ? state.fields : {};
+        let hasSecret;
+        try {
+          hasSecret = draftHasSecret(state);
+        } catch {
+          return true;
+        }
+        // The vault's own key version wins over the draft's saved network too.
+        // Read a zeroed byte copy, never text(); any read failure is mainnet.
+        if (typeof sessionGet === "function" && typeof hodlSecureKeyOf === "function") {
+          try {
+            const keyId = hodlSecureKeyOf(state);
+            const vault = keyId == null ? null : sessionGet(hodlSecureSession, keyId, "key")?.vault;
+            if (vault) {
+              const bytes = vault.bytes();
+              try {
+                if (hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes)) return true;
+              } finally {
+                bytes.fill(0);
+              }
+            }
+          } catch {
+            return true;
+          }
+        }
+        // A draft's own key version wins over its saved network, wherever in
+        // its saved text the key was stored. This does not depend on the usual
+        // secret fields being present.
+        const keyValues = Object.values(saved);
+        if (saved.privateKeys && typeof saved.privateKeys === "object") {
+          for (const value of Object.values(saved.privateKeys)) keyValues.push(value);
+        }
+        if (keyValues.some(isMainnetDraftValue)) return true;
+        if (!hasSecret) continue;
+        let stateNetwork = saved.network;
+        if (stateNetwork == null || stateNetwork === "") {
+          if (saved.coinType != null && saved.coinType !== "") {
+            try {
+              const coinType = hodlParseDerivationIndexText(saved.coinType ?? "0'")?.value ?? 0;
+              stateNetwork = hodlNetworkFromCoinType(coinType);
+            } catch {
+              return true;
+            }
+          } else {
+            stateNetwork = network;
+          }
+        }
+        // Only recognised test networks are safe; missing/unknown is mainnet.
+        if (!["testnet", "signet", "regtest"].includes(stateNetwork)) return true;
+      }
+    }
+    // SP/BIP-47 tabs retain derived keys after their input fields are emptied.
+    // Use each result's own network or coin type; missing/unknown metadata is
+    // mainnet. A lab/bench without derived keys retains no key material.
+    for (const states of [
+      typeof hodlSpAddresses !== "undefined" ? hodlSpAddresses : null,
+      typeof hodlBip47Addresses !== "undefined" ? hodlBip47Addresses : null,
+    ]) {
+      if (!Array.isArray(states)) continue;
+      for (const state of states) {
+        if (!state?.keys) continue;
+        let stateNetwork = state.network;
+        if ((stateNetwork == null || stateNetwork === "") && state.coinType != null && state.coinType !== "") {
+          try {
+            const coinType = hodlParseDerivationIndexText(state.coinType)?.value ?? 0;
+            stateNetwork = hodlNetworkFromCoinType(coinType);
+          } catch {
+            return true;
+          }
+        }
+        if (!["testnet", "signet", "regtest"].includes(stateNetwork)) return true;
+      }
+    }
+    // A loaded BIP-85 parent retains its root even with no children or input.
+    // Only an explicitly testnet parent is testnet-only; unknown is mainnet.
+    if (hasBip85Parent()) {
+      try {
+        if (hodlBip85Testnet !== true) return true;
+      } catch {
+        return true;
+      }
+    }
+    // BIP-85 children retain their derived secret in result. Missing, unknown
+    // or conflicting network metadata is mainnet, failing closed.
+    if (typeof hodlBip85Children !== "undefined" && Array.isArray(hodlBip85Children)) {
+      for (const state of hodlBip85Children) {
+        if (!state?.result) continue;
+        if (state.network && state.result?.network && state.network !== state.result.network) return true;
+        let stateNetwork = state.result?.network || state.network;
+        const savedCoinType = state.coinType ?? state.result?.coinType;
+        if ((stateNetwork == null || stateNetwork === "") && savedCoinType != null && savedCoinType !== "") {
+          try {
+            const coinType = hodlParseDerivationIndexText(savedCoinType)?.value ?? 0;
+            stateNetwork = hodlNetworkFromCoinType(coinType);
+          } catch {
+            return true;
+          }
+        }
+        if (!["testnet", "signet", "regtest"].includes(stateNetwork)) return true;
+      }
+    }
+    // The PSBT Inspector can retain its session key after #psbt-key is
+    // cleared. The network recorded where the key was loaded decides: the
+    // WIF's decoded network, the extended prefix's network, or the active
+    // key's result network. A loader that cannot know it (hex key, seed
+    // phrase) uses the Inspector's own current network; a missing or unknown
+    // network is mainnet, failing closed. hodlPsbtPriv is raw bytes, so a
+    // session key that is not a byte view is a shape no loader of ours
+    // produced: mainnet unless it names a test network.
+    try {
+      if ((typeof hodlPsbtPriv !== "undefined" && hodlPsbtPriv)
+        || (typeof hodlPsbtHd !== "undefined" && hodlPsbtHd)) {
+        let sessionKeyNetwork = typeof hodlPsbtKeyNetwork !== "undefined" ? hodlPsbtKeyNetwork : null;
+        if (sessionKeyNetwork == null && typeof hodlPsbtPriv !== "undefined" && hodlPsbtPriv
+          && !ArrayBuffer.isView(hodlPsbtPriv)) {
+          sessionKeyNetwork = typeof hodlPsbtPriv.network === "string" ? hodlPsbtPriv.network : "mainnet";
+        }
+        if (sessionKeyNetwork == null) sessionKeyNetwork = network;
+        if (!["testnet", "signet", "regtest"].includes(sessionKeyNetwork)) return true;
+      }
+    } catch {
+      return true;
+    }
+    if (hasDerivedResult()) {
+      try {
+        const results = [];
+        if (typeof hodlWalletResult !== "undefined" && hodlWalletResult) results.push(hodlWalletResult);
+        if (typeof hodlKeys !== "undefined" && Array.isArray(hodlKeys)) {
+          for (const key of hodlKeys) if (key?.result) results.push(key.result);
+        }
+        if (typeof hodlKeyManagerPending !== "undefined" && Array.isArray(hodlKeyManagerPending)) {
+          for (const key of hodlKeyManagerPending) if (key?.result) results.push(key.result);
+        }
+        if (typeof hodlCommittedResults !== "undefined" && hodlCommittedResults) {
+          for (const result of hodlCommittedResults) results.push(result);
+        }
+        for (const result of results) {
+          const resultNetwork = result?.network;
+          // Missing and unknown result networks count as mainnet, fail closed.
+          if (resultNetwork == null || resultNetwork === "") return true;
+          if (!["mainnet", "testnet", "signet", "regtest"].includes(resultNetwork)) return true;
+          if (hodlNetworkFamily(result.network) !== "testnet") return true;
+        }
+        const keyNetwork = hodlSelectedKeyNetwork();
+        return keyNetwork == null || keyNetwork === "" || keyNetwork === "mainnet";
+      } catch { return true; }
+    }
+    return false;
+  };
+  // The page-wide relevance flag cannot see a station switching from a test
+  // network to mainnet while another, already-mainnet scope keeps the flag
+  // true. The network each scope's picker selects is tracked separately, so
+  // a scope turning mainnet wipes whatever the page holds, whatever the
+  // page-wide state says.
+  const scopeNetworks = () => [
+    typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet",
+    (() => { try { return hodlSelectedKeyNetwork() || "mainnet"; } catch { return "mainnet"; } })(),
+    byId("sp-network")?.value || "mainnet",
+    byId("bip47-network")?.value || "mainnet",
+  ];
+  const newlyMainnetScope = (current, previous) => previous != null
+    && current.some((network, index) => network === "mainnet" && previous[index] !== "mainnet");
+  const ensureNote = () => {
+    let note = byId("online-lock-note");
+    if (!note) {
+      note = document.createElement("div");
+      note.id = "online-lock-note";
+      note.setAttribute("role", "status");
+      note.hidden = true;
+      document.body.append(note);
+      noteSignature = null;
+    }
+    return note;
+  };
+  const placeNote = () => {
+    const note = ensureNote();
+    const field = lastFieldId ? byId(lastFieldId) : null;
+    if (isRegistered(field)) {
+      if (note.previousElementSibling !== field) field.after(note);
+    } else if (!note.isConnected) document.body.append(note);
+  };
+  const renderNote = () => {
+    const note = ensureNote();
+    const isOn = online();
+    const field = lastFieldId ? byId(lastFieldId) : null;
+    const network = isRegistered(field)
+      ? fieldNetwork(field)
+      : (typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet");
+    const optedIn = isOn && state.getOptIn();
+    const kind = !isOn ? "offline" : network === "mainnet" ? (optedIn ? "opt-in" : "locked") : "test";
+    // A locale switch must rebuild the note's lines: the signature carries
+    // the locale code, which changes with the catalog in force. A translated
+    // probe string would not: a catalog can leave that one string
+    // untranslated while translating the note's lines. The page always
+    // loads the i18n module; sliced-test contexts run without it, and the
+    // marker is only a rebuild trigger, so a missing helper leaves it
+    // constant rather than throwing inside every reevaluate.
+    const locale = typeof hodlGetLocale === "function" ? hodlGetLocale() : "";
+    const signature = `${kind}:${optedIn}:${wipeNotice}:${locale}`;
+    note.hidden = !isOn;
+    note.dataset.state = kind;
+    note.dataset.network = network;
+    const oldCheckbox = note.querySelector("#online-lock-opt-in");
+    if (oldCheckbox) oldCheckbox.checked = state.getOptIn();
+    if (signature !== noteSignature) {
+      noteSignature = signature;
+      note.replaceChildren();
+      const line = (text, className, onlineLock, reason) => {
+        const paragraph = document.createElement("p");
+        paragraph.className = className;
+        if (onlineLock) paragraph.dataset.onlineLock = onlineLock;
+        if (reason) paragraph.dataset.onlineLockReason = reason;
+        paragraph.textContent = text;
+        note.append(paragraph);
+      };
+      if (wipeNotice) {
+        const text = wipeNotice === "key"
+          ? hodlTText("That was a mainnet key, so it was removed because this computer is online.")
+          : wipeNotice === "page"
+            ? hodlTText("Mainnet seeds and private keys on this page were cleared because this computer is online.")
+            : hodlTText("You went online. Mainnet seeds and private keys on this page were cleared.");
+        line(text, "edge-note is-private", "cleared", wipeNotice);
+      }
+      if (kind === "locked") {
+        line(hodlTText("Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe."), "edge-note is-private");
+      } else if (optedIn) {
+        line(hodlTText("Online: other software on this computer can read the secrets on this page."), "edge-note is-private");
+      }
+      if (kind === "test") {
+        line(hodlTText("You're online: use test keys only. A real seed is exposed the same way on any network."), "edge-note is-info");
+      }
+      if (kind === "locked" || optedIn) {
+        const row = document.createElement("div");
+        row.className = "switch-row";
+        const label = document.createElement("label");
+        label.className = "switch-toggle";
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.id = "online-lock-opt-in";
+        checkbox.dataset.onlineLockOptIn = "";
+        checkbox.checked = state.getOptIn();
+        const text = document.createElement("span");
+        text.className = "label";
+        text.textContent = hodlTText("Allow mainnet seeds and private keys while online (less safe)");
+        label.append(checkbox, text);
+        row.append(label);
+        note.append(row);
+      }
+    }
+  };
+  function reevaluate({ wipe = false } = {}) {
+    if (applying || ended) return;
+    applying = true;
+    try {
+      const isOn = online();
+      const active = isOn && !state.getOptIn() && mainnetRelevance();
+      if (wipe) {
+        const entering = active && !lastActive;
+        // A network scope that newly turns mainnet wipes too, whatever the
+        // page-wide flag says: an already-mainnet scope must not mask a
+        // station holding retained secrets switching from a test network.
+        const scopes = scopeNetworks();
+        const scopeEntering = !firstEvaluation && isOn && !state.getOptIn()
+          && newlyMainnetScope(scopes, lastScopeNetworks) && hasAnything();
+        // Boot wipes only when a field whose own decision is "lock" holds
+        // text. Later entries always wipe because hasAnything() cannot see
+        // every retained store, orphaned vaults included.
+        const bootWipe = firstEvaluation && entering && fields().some((field) => hasValue(field) && decision(field) === "lock");
+        if (bootWipe || (!firstEvaluation && (entering || scopeEntering))) {
+          const hadAnything = hasAnything();
+          // "online" tells the user the computer reconnected. An opt-in
+          // lifted or a scope newly mainnet while it was already online is
+          // a page wipe, not a reconnect.
+          const wentOnline = isOn && lastOnline === false;
+          if (typeof hodlClearSecretFields === "function") {
+            // This is the page-leave wipe itself, not a synthetic pagehide: the
+            // security log and clipboard listeners must not be stopped here.
+            try {
+              try { hodlConcealPrivateValues(); } catch {}
+              hodlClearSecretFields();
+              try { hodlBindRecoveryEq(); } catch {}
+              try { hodlSyncKeyResultView(); } catch {}
+              wipeNotice = (bootWipe || hadAnything) ? (bootWipe || wentOnline ? "online" : "page") : false;
+            } catch {
+              // The lock below still fails closed if an unexpected wipe throws.
+            }
+          }
+        }
+      }
+      firstEvaluation = false;
+      if (!isOn) wipeNotice = false;
+      applyFields();
+      // A key held for review in the extended-key scan panel is not a field,
+      // so mainnetRelevance() cannot see it: the panel re-checks it against
+      // the live policy and drops it if the lock now refuses it (#1718 review).
+      try { if (typeof hodlXkeyScan !== "undefined") hodlXkeyScan?.recheck?.(); } catch {}
+      try { if (typeof hodlKeyScan !== "undefined") hodlKeyScan?.recheck?.(); } catch {}
+      if (wipe) {
+        lastActive = isOn && !state.getOptIn() && mainnetRelevance();
+        lastOnline = isOn;
+        lastScopeNetworks = scopeNetworks();
+      }
+      placeNote();
+      renderNote();
+    } finally {
+      applying = false;
+    }
+  }
+  const ensureModal = () => {
+    if (modal) return modal;
+    modal = hodlOnlineLockCreateModal({
+      id: "online-lock-overlay",
+      className: "online-lock-overlay",
+      card: `<div class="modal-card is-warning" id="online-lock-dialog" role="dialog" aria-modal="true" aria-labelledby="online-lock-title" aria-describedby="online-lock-message">
+        <p class="modal-warning-title" id="online-lock-title"></p>
+        <div><p id="online-lock-message"></p></div>
+        <div class="row tool-actions">
+          <button class="btn red" id="online-lock-allow" type="button"></button>
+          <button class="btn secondary" id="online-lock-cancel" type="button"></button>
+        </div>
+      </div>`,
+      focusables: () => [allowButton, cancelButton],
+      onDismiss: () => {
+        modal.hide();
+        renderNote();
+      },
+    });
+    allowButton = modal.overlay.querySelector("#online-lock-allow");
+    cancelButton = modal.overlay.querySelector("#online-lock-cancel");
+    cancelButton.addEventListener("click", () => {
+      modal.hide();
+      renderNote();
+    });
+    allowButton.addEventListener("click", () => {
+      modal.hide();
+      wipeNotice = false;
+      state.setOptIn(true);
+    });
+    return modal;
+  };
+  function openOptIn(opener) {
+    ensureModal();
+    // The dialog's text is refilled on every opening: a locale switch after
+    // creation would otherwise leave it in the old language.
+    modal.overlay.querySelector("#online-lock-title").textContent = hodlTText("Allow while online");
+    modal.overlay.querySelector("#online-lock-message").textContent = hodlTText("While this computer is online, browser extensions, spellcheck and translation services, clipboard sync and screen-watching malware can read whatever you type or see here and send it elsewhere. Anyone who gets a seed or private key can take the funds, and that cannot be undone. This stays on until you turn it off, reload or end the session. Signing stays offline-only.");
+    allowButton.textContent = hodlTText("Allow while online");
+    cancelButton.textContent = hodlTText("Cancel");
+    // Cancel is the safe default and receives focus on every opening.
+    modal.show(cancelButton, opener);
+  }
+  const onChange = (event) => {
+    const target = event.target;
+    if (target?.id === "online-lock-opt-in") {
+      if (target.checked) {
+        // Checking never opts in by itself. Only the dialog's Allow button does.
+        target.checked = false;
+        openOptIn(target);
+      } else state.setOptIn(false);
+      return;
+    }
+    // enhanced-inputs.js's custom dropdown dispatches a synthetic change for
+    // a real pick. The header sync is synthetic too, but runs with journal
+    // setting audits suppressed; it must not count as a station choice.
+    if ((target?.id === "sp-network" || target?.id === "bip47-network") && !hodlJournalSuppressSettingAudit) {
+      chosenStationPickers.add(target.id);
+    }
+    if (["network", "sp-network", "bip47-network"].includes(target?.id)) reevaluate({ wipe: true });
+  };
+  const onBlockedInput = (event) => {
+    if (redispatching) return;
+    const field = targetField(event.target);
+    if (!field || decision(field) !== "lock") return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  const onInput = (event) => {
+    if (redispatching) return;
+    const field = targetField(event.target);
+    if (!field) return;
+    const result = decision(field);
+    if (result !== "lock" && result !== "clear-key") {
+      if (wipeNotice) {
+        wipeNotice = false;
+        renderNote();
+      }
+      return;
+    }
+    event.stopImmediatePropagation();
+    if (result === "clear-key") {
+      clearKeyAndRefresh(field);
+    } else {
+      clearKeyField(field);
+      redispatching = true;
+      try {
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      } finally {
+        redispatching = false;
+      }
+    }
+    reevaluate();
+  };
+  // On-screen helpers write without beforeinput, and the field a helper
+  // writes to need not be the last focused field. Resolve that binding from
+  // the helper itself. Every helper here is a Key Station control, so an
+  // unresolved binding fails closed on any locked Key Station field.
+  const helperFieldIds = new Map([
+    ["seed-keyboard", "seed"],
+    ["passphrase-keyboard", "pass"],
+    ["private-keyboard", "key"],
+    ["base64-keyboard", "base64"],
+    ["base32-keyboard", "base32"],
+    ["last-words", "seed"],
+  ]);
+  const onHelperActivation = (event) => {
+    const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
+    const helper = target?.closest?.("[data-on-screen-keyboard], #last-words");
+    if (!helper) return;
+    const fieldId = helperFieldIds.get(helper.id);
+    const field = fieldId ? byId(fieldId) : null;
+    const locked = isRegistered(field)
+      ? decision(field) === "lock"
+      : fields().some((candidate) => keyStation.has(candidate.id) && decision(candidate) === "lock");
+    if (!locked) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  const onFocusIn = (event) => {
+    const field = targetField(event.target);
+    if (!field) return;
+    lastFieldId = field.id;
+    reevaluate();
+  };
+  const onConnectivity = () => reevaluate({ wipe: true });
+  const onPageHide = () => {
+    try {
+      if (modal) {
+        // The Cancel path: a bfcache restore must not offer the old Allow.
+        modal.hide();
+        renderNote();
+      }
+    } finally {
+      ended = true;
+      state.setOptIn(false);
+    }
+  };
+  const onPageShow = (event) => {
+    ended = false;
+    if (event.persisted) {
+      state.setOptIn(false);
+      reevaluate({ wipe: true });
+      return;
+    }
+    reevaluate();
+  };
+  state.subscribe(() => reevaluate({ wipe: true }));
+  document.addEventListener("pointerdown", onHelperActivation, true);
+  document.addEventListener("click", onHelperActivation, true);
+  document.addEventListener("beforeinput", onBlockedInput, true);
+  document.addEventListener("paste", onBlockedInput, true);
+  document.addEventListener("drop", onBlockedInput, true);
+  document.addEventListener("input", onInput, true);
+  document.addEventListener("focusin", onFocusIn, true);
+  document.addEventListener("change", onChange);
+  document.addEventListener("hodl:network-default", onConnectivity);
+  window.addEventListener("online", onConnectivity);
+  window.addEventListener("offline", onConnectivity);
+  window.addEventListener("load", () => reevaluate());
+  window.addEventListener("pagehide", onPageHide);
+  window.addEventListener("pageshow", onPageShow);
+  if (typeof MutationObserver === "function") {
+    let reevaluatePending = false;
+    const observer = new MutationObserver(() => {
+      if (reevaluatePending) return;
+      reevaluatePending = true;
+      queueMicrotask(() => {
+        reevaluatePending = false;
+        reevaluate({ wipe: true });
+      });
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+  reevaluate({ wipe: true });
+  setTimeout(reevaluate, 1000);
+  // Check a proposed scan before it displaces the draft. Reuse the live
+  // lock state and the same byte classifier as Secure entry.
+  const scanAllowed = (bytes) => {
+    const field = byId("seed");
+    if (ended || !field || field.readOnly || field.disabled) return false;
+    if (!online() || state.getOptIn()) return true;
+    return selectedNetwork(field) !== "mainnet" && (!bytes || !hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes));
+  };
+  scanAllowed.heldKeyAllowed = (bytes) => {
+    if (ended) return false;
+    if (!online() || state.getOptIn()) return true;
+    if (!ArrayBuffer.isView(bytes)) return false;
+    // As scanAllowed does: online with no opt-in, a scanned WIF is kept only
+    // on a test-network Key Station, and only when it is not shaped like a
+    // mainnet key. The shape alone decides, with no checksum, so a mainnet
+    // WIF with one character changed is refused too.
+    if (selectedNetwork({ id: "secure-key" }) === "mainnet") return false;
+    try {
+      return hodlOnlineLockIsMainnetKeyBytes(bytes) === false;
+    } catch {
+      return false;
+    }
+  };
+  return scanAllowed;
+}
+let hodlClearSecretFields = null;
+let hodlSecretWipeCount = 0;
+let hodlVanityParkedLab = null;
+function hodlScrubParkedVanityLab(lab) {
+  if (!lab) return;
+  // The parked lab is detached from hodlKeys, so the lifecycle's result
+  // sweep never sees the wallet it still holds: wipe it here the same way
+  // clearSecretFields wipes every other result. Each wipe sits in its own
+  // try so a throw cannot skip the rest of the scrub.
+  try { hodlWipeWalletKeys(lab.result); } catch {}
+  try { hodlZeroWalletRows(lab.result); } catch {}
+  lab.result = null;
+  const fields = lab.fields && typeof lab.fields === "object" ? lab.fields : {};
+  for (const name of ["seed", "seedNumbers", "seed-numbers", "dice", "colemanDice", "bitboxDice", "dplusDice", "cards", "directCards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "key", "pass"]) {
+    if (ArrayBuffer.isView(fields[name])) fields[name].fill(0);
+    fields[name] = "";
+  }
+  if (fields.privateKeys && typeof fields.privateKeys === "object") {
+    for (const kind of Object.keys(fields.privateKeys)) {
+      const value = fields.privateKeys[kind];
+      if (ArrayBuffer.isView(value)) value.fill(0);
+      fields.privateKeys[kind] = "";
+    }
+  }
+  fields.privateKeys = {};
+  lab.lastWord = "";
+  lab.dplusLastWord = "";
+  if (Array.isArray(lab.diceCoinPositions)) lab.diceCoinPositions.length = 0;
+  try {
+    const keyId = hodlSecureKeyOf(lab);
+    const entry = keyId == null ? null : sessionGet(hodlSecureSession, keyId, "key");
+    if (entry?.vault) entry.vault.clear();
+  } catch {}
+}
 function hodlInitSecretFieldAutoClear() {
   let clearSecretFields = () => {
+    hodlSecretWipeCount = (typeof hodlSecretWipeCount === "undefined" ? 0 : hodlSecretWipeCount) + 1;
+    try { if (hodlVanityParkedLab) hodlScrubParkedVanityLab(hodlVanityParkedLab); } catch {}
     // One failing wipe must not skip the rest. Each of these touches state
     // that can be mid-update (a cancelled derivation, a half-built session),
     // and a throw here would leave every later secret in place.
@@ -26328,6 +28182,8 @@ function hodlInitSecretFieldAutoClear() {
       // before they are retired too.
       try { hodlSeedScan?.destroy(); } catch {}
       hodlSeedScan = null;
+      try { hodlXkeyScan?.destroy(); } catch {}
+      hodlXkeyScan = null;
       try { hodlSecureCardsPad?.destroy(); } catch {}
       hodlSecureCardsPad = null;
       let secureCardsHost = document.getElementById("secure-cards-host");
@@ -26349,6 +28205,7 @@ function hodlInitSecretFieldAutoClear() {
       // The form outlives the wipe: give it a fresh, closed panel.
       try { hodlBindKeyScan(); } catch {}
       try { hodlBindSeedScan(); } catch {}
+      try { hodlBindXkeyScan(); } catch {}
       // The PSBT hosts are static: give them fresh, closed panels too.
       try { hodlBindPsbtScans(); } catch {}
       try { hodlBindTextScans(); } catch {}
@@ -26364,6 +28221,7 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlSyncWorkspaceCounts(); } catch {}
     } catch {}
   };
+  hodlClearSecretFields = clearSecretFields;
   addEventListener("pagehide", clearSecretFields);
   addEventListener("pageshow", (event) => {
     if (event.persisted) clearSecretFields();
@@ -26501,6 +28359,7 @@ async function hodlBoot() {
   hodlInitSecretFieldAutoClear();
   hodlInitNetworkPicker();
   hodlInitTheme();
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) hodlXkeyScanAllowed = hodlInitOnlineLock();
   hodlInitBetaWarningDismiss();
   hodlInitIntroDismiss();
   hodlInitRememberedDisclosures();

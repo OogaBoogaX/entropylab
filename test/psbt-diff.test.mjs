@@ -698,3 +698,42 @@ test("each map change is listed only under its own input", () => {
     assert.ok(rows[0].textContent.includes(was) && rows[0].textContent.includes(now), `input ${index}'s row does not show ${was} → ${now}`);
   }
 });
+
+test("input UTXO and spend data changes get their own summary line, not metadata (v111 red team psbt-diff #1)", () => {
+  const spendFields = [
+    ["01", "PSBT_IN_WITNESS_UTXO"],
+    ["00", "PSBT_IN_NON_WITNESS_UTXO"],
+    ["04", "PSBT_IN_REDEEM_SCRIPT"],
+    ["05", "PSBT_IN_WITNESS_SCRIPT"],
+    ["17", "PSBT_IN_TAP_INTERNAL_KEY"],
+    ["18", "PSBT_IN_TAP_MERKLE_ROOT"],
+    ["15aa", "PSBT_IN_TAP_LEAF_SCRIPT"],
+  ];
+  for (const [key, name] of spendFields) {
+    const before = doc({ inputs: [[{ key, value: "cc", name }]] });
+    for (const after of [doc({ inputs: [[{ key, value: "dd", name }]] }), doc({ inputs: [[]] })]) {
+      const result = comparePsbtDocs(before, after);
+      assert.equal(result.transactionChanged, false);
+      assert.equal(result.signingChanged, false);
+      assert.equal(result.metadataChanged, false, `${name} change must not read as metadata`);
+      assert.equal(result.spendDataChanged, true, `${name} change must read as spend data`);
+      assert.equal(result.changes[0].category, "spend");
+      const html = psbtDiffHtml(result, before, after, "mainnet");
+      assert.match(html, /⚠ Input UTXO and spend data changed \(amounts, scripts, Taproot keys and script trees\) — review signatures and the fee before use\./);
+      assert.match(html, /PSBT metadata unchanged\./);
+      assert.doesNotMatch(html, /Input UTXO and spend data unchanged/);
+    }
+  }
+  // A metadata-only change leaves the spend line in its muted unchanged form.
+  const metaAfter = doc({ globals: [doc().globals[0], { key: "01", value: "changed", name: "PSBT_GLOBAL_XPUB" }] });
+  const metaResult = comparePsbtDocs(doc(), metaAfter);
+  assert.equal(metaResult.spendDataChanged, false);
+  const metaHtml = psbtDiffHtml(metaResult, doc(), metaAfter, "mainnet");
+  assert.match(metaHtml, /Input UTXO and spend data unchanged\./);
+  assert.doesNotMatch(metaHtml, /Input UTXO and spend data changed/);
+  // An invalid document cannot have its spend data confirmed unchanged.
+  const invalid = { ...metaAfter, rustBitcoinError: "bad" };
+  const blockedHtml = psbtDiffHtml(comparePsbtDocs(doc(), invalid), doc(), invalid, "mainnet");
+  assert.match(blockedHtml, /⚠ Input UTXO and spend data cannot be confirmed unchanged — equality cannot be claimed for an invalid document\./);
+  assert.doesNotMatch(blockedHtml, /Input UTXO and spend data unchanged/);
+});

@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn inspect_carries_the_payjoin_shape() {
         let bytes = psbt(&proposal_tx(), &[vec![], receiver_map()], &[]);
-        let doc: Value = serde_json::from_str(&crate::inspect(&bytes).unwrap()).unwrap();
+        let doc: Value = serde_json::from_str(&crate::inspect(&bytes, false).unwrap()).unwrap();
         assert_eq!(doc["payjoin"]["proposalShape"], true);
         assert_eq!(doc["payjoin"]["candidateReceiverInputs"], json!([1]));
     }

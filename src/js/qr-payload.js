@@ -9,6 +9,7 @@
 
 import { bip39English, entropyFromWordIndices, indicesFromEntropy } from "./bip39.js";
 import { parsePrivateKeyBytes } from "./key-bytes.js";
+import { base58checkDecodeBytes } from "./base58.js";
 
 const STANDARD_LENGTHS = new Set([48, 96]);
 const COMPACT_LENGTHS = new Set([16, 32]);
@@ -193,4 +194,61 @@ export function classifyQrPayload(bytes, { network } = {}) {
     classifyWif(bytes) ??
     classifyWords(bytes) ?? { format: "unknown", length: bytes.length }
   );
+}
+
+// Extended keys (#1672), for the Key Station's seed field, which takes a
+// single-signature extended key as typed text. Security contract: a payload
+// is reported as an extended key only when, with ASCII whitespace removed from
+// its two ends (the field trims its text), every byte is base58, its base58
+// checksum holds, the payload is 78 bytes, its version is one of the twelve
+// single-signature SLIP-132 versions the field accepts, and its key byte
+// agrees with that version (0x00 private, 0x02 or 0x03 public). Anything else
+// is "unknown" with its length alone: a key-origin prefix, a descriptor,
+// whitespace inside, a multisig or foreign version, a seed or a WIF. The
+// result's bytes are the trimmed payload, the caller's to zero; the decoded
+// payload is zeroed here. The app's own parser still checks the key at load.
+const EXTENDED_KEY_VERSIONS = new Map([
+  [0x0488b21e, { prefix: "xpub", isPrivate: false, network: "mainnet" }],
+  [0x0488ade4, { prefix: "xprv", isPrivate: true, network: "mainnet" }],
+  [0x049d7cb2, { prefix: "ypub", isPrivate: false, network: "mainnet" }],
+  [0x049d7878, { prefix: "yprv", isPrivate: true, network: "mainnet" }],
+  [0x04b24746, { prefix: "zpub", isPrivate: false, network: "mainnet" }],
+  [0x04b2430c, { prefix: "zprv", isPrivate: true, network: "mainnet" }],
+  [0x043587cf, { prefix: "tpub", isPrivate: false, network: "testnet" }],
+  [0x04358394, { prefix: "tprv", isPrivate: true, network: "testnet" }],
+  [0x044a5262, { prefix: "upub", isPrivate: false, network: "testnet" }],
+  [0x044a4e28, { prefix: "uprv", isPrivate: true, network: "testnet" }],
+  [0x045f1cf6, { prefix: "vpub", isPrivate: false, network: "testnet" }],
+  [0x045f18bc, { prefix: "vprv", isPrivate: true, network: "testnet" }],
+]);
+// 82 bytes (payload and checksum) led by 0x04 encode to 111 or 112
+// characters; the cap on the raw payload bounds the work before the trim.
+const EXTENDED_KEY_TEXT_LENGTHS = new Set([111, 112]);
+const EXTENDED_KEY_PAYLOAD_CAP = 256;
+const isAsciiSpace = (byte) => byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d;
+
+export function classifyExtendedKeyPayload(bytes) {
+  if (!(bytes instanceof Uint8Array)) return { format: "unknown", length: 0 };
+  const unknown = { format: "unknown", length: bytes.length };
+  if (bytes.length > EXTENDED_KEY_PAYLOAD_CAP) return unknown;
+  let start = 0, end = bytes.length;
+  while (start < end && isAsciiSpace(bytes[start])) start += 1;
+  while (end > start && isAsciiSpace(bytes[end - 1])) end -= 1;
+  const text = bytes.subarray(start, end);
+  if (!EXTENDED_KEY_TEXT_LENGTHS.has(text.length) || !allBytes(text, isBase58)) return unknown;
+  let payload = null;
+  try {
+    payload = base58checkDecodeBytes(text);
+    if (payload.length !== 78) return unknown;
+    const version = ((payload[0] << 24) | (payload[1] << 16) | (payload[2] << 8) | payload[3]) >>> 0;
+    const entry = EXTENDED_KEY_VERSIONS.get(version);
+    if (!entry) return unknown;
+    const keyByte = payload[45];
+    if (entry.isPrivate ? keyByte !== 0x00 : keyByte !== 0x02 && keyByte !== 0x03) return unknown;
+    return { format: "xkey", prefix: entry.prefix, isPrivate: entry.isPrivate, network: entry.network, bytes: text.slice() };
+  } catch {
+    return unknown;
+  } finally {
+    if (payload) wipe(payload);
+  }
 }
