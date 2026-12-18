@@ -126,6 +126,189 @@ test("a revoked signer whose key file lacks the revocation is caught, even besid
   }
 });
 
+// The reason in each revocation decides what it voids. 0x00 (no reason) and
+// 0x02 (compromised) are hard: every signature the key ever made is void.
+// 0x01 (superseded) and 0x03 (retired) are soft: OpenPGP tools that honour
+// the reason keep signatures made before the revocation. A compromised key
+// must never carry a soft reason, so each revoked key's reason is pinned
+// here; revoking another key means adding its row with the reason chosen.
+const EXPECTED_REVOCATION_REASON = new Map([
+  // Revoked after the 2026-10-30 machine compromise: hard (no reason given).
+  ["64434EE48A96C38E78B7875F4E7E416EE17D237C", "00"],
+  // The interim key, retired 2026-12-17 for the YubiKey keys: superseded.
+  ["DB19EF73487443AAEAC2668717ABDC5F9867B54F", "01"],
+]);
+
+// The key revocations (sigclass 0x20) in `gpg --list-packets` output, as
+// [issuer key ID, reason] pairs. Only a reason in the signature's HASHED
+// area counts: the unhashed area is not covered by the signature, so anyone
+// can append a reason there. A key revocation with no hashed reason reads
+// "none"; one with several hashed reasons gives each, so any that differs
+// from the pin is caught.
+const keyRevocationReasons = (listing) => {
+  const found = [];
+  let current = null;
+  // A key revocation (sigclass 0x20) follows the primary key packet it
+  // revokes, so its reason belongs to that key, not to whoever signed it:
+  // a designated revoker, or this key revoking another one in the same
+  // file, must not lend its reason (GLM 5.3, DeepSeek Flash on #1764).
+  let primary = null, readingPrimary = false;
+  const close = () => {
+    if (!current?.keyRevocation) return;
+    const key = current.revoked ?? "NO PRIMARY KEY";
+    if (!current.reasons.length) found.push([key, "none"]);
+    for (const reason of current.reasons) found.push([key, reason]);
+  };
+  for (const line of listing.split("\n")) {
+    if (/^:\S/.test(line)) {
+      close();
+      readingPrimary = /^:public key packet:/.test(line);
+      if (readingPrimary) primary = null;
+      const signature = line.match(/^:signature packet:.*\bkeyid ([0-9A-F]{16})\b/i);
+      current = signature ? { revoked: primary, keyRevocation: false, reasons: [] } : null;
+    } else if (readingPrimary && /^\s*keyid: ([0-9A-F]{16})\s*$/i.test(line)) {
+      primary = line.trim().slice("keyid: ".length).toUpperCase();
+    } else if (current && /^\s*version \d+, created \d+, md5len \d+, sigclass 0x20\b/.test(line)) current.keyRevocation = true;
+    else if (current) {
+      const reason = line.match(/^\s*(?:critical )?hashed subpkt 29 len \d+ \(revocation reason 0x([0-9a-f]{2}) /);
+      if (reason) current.reasons.push(reason[1]);
+    }
+  }
+  close();
+  return found;
+};
+
+test("only a hashed revocation reason counts", () => {
+  const key = (id) => [":public key packet:", "\tversion 4, algo 22, created 1790690000, expires 0", "\tpkey[0]: [263 bits]", `\tkeyid: ${id}`];
+  const sig = (lines) => [...key("4E7E416EE17D237C"), ":signature packet: algo 22, keyid 4E7E416EE17D237C", "\tversion 4, created 1790690536, md5len 0, sigclass 0x20", ...lines, "\tdigest algo 10, begin of digest 1f 2e"].join("\n");
+  // gpg prints hashed subpackets, then unhashed ones without "hashed".
+  assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 1 (revocation reason 0x01 ())", "\tsubpkt 29 len 1 (revocation reason 0x00 ())", "\tsubpkt 16 len 8 (issuer key ID 4E7E416EE17D237C)"])), [["4E7E416EE17D237C", "01"]], "an appended unhashed 0x00 does not hide a hashed 0x01");
+  assert.deepEqual(keyRevocationReasons(sig(["\tsubpkt 29 len 1 (revocation reason 0x00 ())"])), [["4E7E416EE17D237C", "none"]], "an unhashed reason alone is no reason");
+  // The code is the one gpg prints first; the free-text description after
+  // it cannot supply another code.
+  assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 30 (revocation reason 0x01 (see revocation reason 0x00 ))"])), [["4E7E416EE17D237C", "01"]], "a code inside the description is not read");
+  // A reason belongs to the key the revocation follows, not to its signer.
+  // P is revoked by a designated revoker Q (hard, 0x02) and P itself revokes
+  // X (soft, 0x01): P must read 02 and X 01. Crediting the signer would give
+  // P the soft 01 and pass a hard-revoked key pinned 0x01.
+  const revocation = (issuer, code) => [`:signature packet: algo 22, keyid ${issuer}`, "\tversion 4, created 1790690536, md5len 0, sigclass 0x20", `\thashed subpkt 29 len 1 (revocation reason 0x${code} ())`, "\tdigest algo 10, begin of digest 1f 2e"];
+  const P = "1111111111111111", Q = "2222222222222222", X = "3333333333333333";
+  assert.deepEqual(keyRevocationReasons([...key(P), ...revocation(Q, "02"), ":user ID packet: \"P\"", ...key(X), ...revocation(P, "01")].join("\n")), [[P, "02"], [X, "01"]], "a reason went to the signer, not the revoked key");
+  // A revocation with no primary key packet before it is credited to no key.
+  assert.deepEqual(keyRevocationReasons(revocation(P, "00").join("\n")), [["NO PRIMARY KEY", "00"]]);
+  // gpg marks a subpacket with the critical bit as "critical hashed subpkt"
+  // (CodeRabbit on #1764); an unhashed one stays ignored even when critical.
+  assert.deepEqual(keyRevocationReasons(sig(["\tcritical hashed subpkt 29 len 1 (revocation reason 0x01 ())"])), [["4E7E416EE17D237C", "01"]], "a critical hashed reason is read");
+  assert.deepEqual(keyRevocationReasons(sig(["\tcritical subpkt 29 len 1 (revocation reason 0x00 ())"])), [["4E7E416EE17D237C", "none"]], "a critical unhashed reason is not read");
+  assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 1 (revocation reason 0x00 ())", "\thashed subpkt 29 len 1 (revocation reason 0x01 ())"])), [["4E7E416EE17D237C", "00"], ["4E7E416EE17D237C", "01"]], "two hashed reasons are both reported");
+  // Only gpg's header line sets the class: description text cannot.
+  assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 20 (revocation reason 0x02 (not sigclass 0x20 ))"]).replace("sigclass 0x20", "sigclass 0x13")), [], "a class named in a description does not make a key revocation");
+  // A certification (not a key revocation) is ignored, reason or not.
+  assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 1 (revocation reason 0x02 ())"]).replace("sigclass 0x20", "sigclass 0x13")), []);
+});
+
+// Key revocation reasons (sigclass 0x20, subpacket 29) per primary
+// fingerprint, from every committed key file. A reason counts only for the
+// key whose ID issued the revocation, so one key's reason is never credited
+// to another key in the same file. A key revocation without a hashed reason
+// is recorded as "none", which matches no pin. Subkey revocations
+// (0x28) are not read: revoking the primary covers its subkeys.
+const revocationReasons = (keysDir) => {
+  const reasons = new Map();
+  for (const name of readdirSync(keysDir).filter((file) => file.endsWith(".asc"))) {
+    const home = mkdtempSync(join(tmpdir(), "signer-reason-"));
+    try {
+      const gpg = (...args) => execFileSync("gpg", ["--batch", "--homedir", home, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      gpg("--import", join(keysDir, name));
+      const lines = gpg("--with-colons", "--fingerprint", "--list-keys").split("\n");
+      const fprs = lines.flatMap((line, i) => line.startsWith("pub:") ? [lines.slice(i + 1).find((next) => next.startsWith("fpr:"))?.split(":")[9]].filter(Boolean) : []);
+      const found = keyRevocationReasons(gpg("--list-packets", join(keysDir, name)));
+      for (const fpr of fprs) {
+        const own = found.filter(([issuer]) => fpr.endsWith(issuer)).map(([, reason]) => [name, reason]);
+        if (own.length) reasons.set(fpr, [...(reasons.get(fpr) ?? []), ...own]);
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+  return reasons;
+};
+
+// Problems with the revocation reasons: a revoked row with no pinned reason,
+// a key file revoked with a reason other than the pinned one, a revoked row
+// whose key carries no revocation, and a pin with no revoked row.
+const revocationReasonProblems = (keysDir, signers, expected) => {
+  const reasons = revocationReasons(keysDir);
+  const problems = [], revoked = new Set();
+  for (const line of signers.split("\n")) {
+    const match = line.match(/^([0-9A-F]{40}) (\S+) revoked$/);
+    if (!match) continue;
+    revoked.add(match[1]);
+    const pinned = expected.get(match[1]);
+    if (!pinned) { problems.push(`${match[2]}'s revoked key ${match[1]} has no pinned reason`); continue; }
+    const found = reasons.get(match[1]) ?? [];
+    if (!found.length) problems.push(`${match[2]}'s key ${match[1]} has no revocation reason`);
+    for (const [name, reason] of found) if (reason !== pinned) problems.push(`${name}: ${match[1]} is revoked with reason ${reason === "none" ? "none" : `0x${reason}`}, pinned 0x${pinned}`);
+  }
+  for (const fpr of expected.keys()) if (!revoked.has(fpr)) problems.push(`${fpr} is pinned but not a revoked row`);
+  return problems;
+};
+
+test("each revoked signer's key carries the revocation reason pinned for it", { skip: !tools && "needs bash and gpg" }, () => {
+  assert.deepEqual(revocationReasonProblems(join(root, "keys"), read(".github/release-signers.txt"), EXPECTED_REVOCATION_REASON), []);
+});
+
+test("a revocation reason other than the pinned one is caught, and each key's reason is its own", { skip: !tools && "needs bash and gpg" }, () => {
+  const keyHome = mkdtempSync(join(tmpdir(), "signer-reason-src-"));
+  const keysDir = mkdtempSync(join(tmpdir(), "signer-reason-keys-"));
+  try {
+    const gpg = (...args) => execFileSync("gpg", ["--batch", "--homedir", keyHome, "--pinentry-mode", "loopback", "--passphrase", "", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const newKey = (uid) => {
+      gpg("--quick-gen-key", uid, "ed25519", "sign", "never");
+      return gpg("--with-colons", "--fingerprint", "--list-keys", uid).split("\n").find((line) => line.startsWith("fpr:")).split(":")[9];
+    };
+    // gpg's revocation menu: 0 no reason (0x00), 1 compromised (0x02),
+    // 2 superseded (0x01), 3 no longer used (0x03). It asks on the command
+    // fd, so this call leaves out --batch; --no-tty keeps it working on a
+    // runner with no terminal (CI).
+    const revoke = (fpr, menu) => {
+      const out = join(keyHome, `${fpr}-${menu}.rev`);
+      execFileSync("gpg", ["--homedir", keyHome, "--pinentry-mode", "loopback", "--passphrase", "", "--no-tty", "--yes", "--command-fd", "0", "--output", out, "--gen-revoke", fpr], { input: `y\n${menu}\n\ny\n`, stdio: ["pipe", "ignore", "ignore"] });
+      gpg("--import", out);
+    };
+    const soft = newKey("S <s@example.invalid>"), hard = newKey("H <h@example.invalid>");
+    const signers = `${soft} S revoked\n`;
+    // Not yet revoked: the row has a pin but the key carries no revocation.
+    writeFileSync(join(keysDir, "S.asc"), gpg("--armor", "--export", soft));
+    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map([[soft, "01"]])), [`S's key ${soft} has no revocation reason`]);
+    revoke(soft, 2);
+    revoke(hard, 1);
+    writeFileSync(join(keysDir, "S.asc"), gpg("--armor", "--export", soft));
+    // Accepted: the pinned soft reason matches.
+    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map([[soft, "01"]])), []);
+    // Rejected: a hard pin does not match a soft revocation.
+    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map([[soft, "00"]])), [`S.asc: ${soft} is revoked with reason 0x01, pinned 0x00`]);
+    // Rejected: a revoked row with no pin, and a pin with no revoked row.
+    assert.deepEqual(revocationReasonProblems(keysDir, signers, new Map()), [`S's revoked key ${soft} has no pinned reason`]);
+    assert.deepEqual(revocationReasonProblems(keysDir, "", new Map([[soft, "01"]])), [`${soft} is pinned but not a revoked row`]);
+    // Two keys in one file: each key gets only its own reason.
+    rmSync(join(keysDir, "S.asc"));
+    writeFileSync(join(keysDir, "both.asc"), gpg("--armor", "--export", soft, hard));
+    const reasons = revocationReasons(keysDir);
+    assert.deepEqual(reasons.get(soft), [["both.asc", "01"]]);
+    assert.deepEqual(reasons.get(hard), [["both.asc", "02"]]);
+    // gpg's automatic certificate reads as 0x00 (no reason).
+    const auto = newKey("A <a@example.invalid>");
+    writeFileSync(join(keyHome, "auto.rev"), readFileSync(join(keyHome, "openpgp-revocs.d", `${auto}.rev`), "utf8").replace(/^:/m, ""));
+    gpg("--import", join(keyHome, "auto.rev"));
+    writeFileSync(join(keysDir, "A.asc"), gpg("--armor", "--export", auto));
+    assert.deepEqual(revocationReasons(keysDir).get(auto), [["A.asc", "00"]]);
+  } finally {
+    rmSync(keyHome, { recursive: true, force: true });
+    rmSync(keysDir, { recursive: true, force: true });
+  }
+});
+
 test("a KEYS asset with an extra key cannot add a signer", { skip: !tools && "needs bash and gpg" }, () => {
   const temp = mkdtempSync(join(tmpdir(), "release-sigs-"));
   try {

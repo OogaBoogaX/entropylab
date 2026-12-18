@@ -571,3 +571,69 @@ test("(k) the release build loads no version 2 nonce history file", () => {
   const ungated = [...app.matchAll(/(?:parseNonceHistory|decryptNonceHistory)\(([^()]*)\)/g)].filter((call) => !call[1].includes("allowV2"));
   assert.deepEqual(ungated.map((call) => call[0]), [], "every nonce history load in app.js passes the allowV2 gate");
 });
+
+const nonStrictDerEncode = (compact) => {
+  const strict = derEncode(compact);
+  // These fixtures have a 32-byte r below 0x80, so the added zero is
+  // unnecessary padding: BIP66 rejects it, but the loose reader keeps r.
+  return Uint8Array.of(0x30, strict[1] + 1, 0x02, 0x21, 0x00, ...strict.slice(4));
+};
+const nonStrictDerPsbt = (nonStrict) => {
+  const ecdsaSig = (r, s, padR = false) => {
+    const der = padR ? nonStrictDerEncode(rawSig(r, s)) : derEncode(rawSig(r, s));
+    return { type: 2, keydata: pubkey, val: Uint8Array.of(...der, 0x01) };
+  };
+  return appTapPsbt([
+    [ecdsaSig(0x51, 0x12)],
+    [ecdsaSig(0x52, 0x13, nonStrict)],
+  ]);
+};
+
+test("(m) non-strict DER withholds the ECDSA all-clear in release and preview", async () => {
+  const make = (on) => loadAppFunctions(["hodlRenderPsbt"], {
+    stubs: {
+      ...(on ? { hodlNoncePreview: true } : {}),
+      document: { getElementById: () => null },
+      hodlSessionOwnership: () => new Map(),
+      hodlRenderOutputHtml: () => "",
+      hodlOwnershipWarning: () => "",
+      hodlPublicInlineHtml: (text) => text,
+      hodlPsbtReferenceVerdict: () => ({ state: "incomplete" }),
+      hodlPrivForPub: () => null,
+      hodlPrivFromPath: () => null,
+      hodlPsbtMasterFingerprint: () => null,
+      hodlPsbtRecordNonceInspection: () => {},
+      psbtInspectDoc: (raw) => ({ raw }),
+      hodlPsbtTaprootVerify: () => ({ complete: true, entries: [] }),
+    },
+  });
+  const render = async (on, nonStrict) => {
+    const app = await make(on);
+    const values = [];
+    const html = app.hodlRenderPsbt(nonStrictDerPsbt(nonStrict), undefined, undefined, "all", { collect: (value) => values.push(value) });
+    return { html, result: values[0] };
+  };
+  const GREEN = "No repeated ECDSA nonce r values were found for the same public key in this PSBT.";
+  for (const on of [false, true]) {
+    const { html, result } = await render(on, true);
+    const build = on ? "preview" : "release";
+    assert.match(html, /Signature is not strict DER/, `the ${build} fixture takes the loose-r branch`);
+    assert.ok(!html.includes(GREEN), `the ${build} build shows no green line beside a non-strict signature`);
+    // The fixture has no keys or witness UTXOs, so the verdict, the summary
+    // row and the recorded coverage read incomplete with or without this
+    // change: here the green line is what discriminates (checked against the
+    // all-strict control below). The history all-clear is discriminated in
+    // test/nonce-history-taproot-ui.test.mjs. GLM 5.3, DeepSeek Flash on #1766.
+    assert.equal(result.verdict, "incomplete", `the ${build} nonce verdict is incomplete`);
+    assert.equal(result.incomplete, true, `the ${build} inspection is collected as incomplete`);
+    assert.equal(result.coverageIncomplete, true, `the ${build} coverage is recorded as incomplete`);
+  }
+  // (m-control): without witness UTXOs both strict signatures remain
+  // unchecked, exactly as in test (l)'s control, and keep today's green line.
+  for (const on of [false, true]) {
+    const control = await render(on, false);
+    const build = on ? "preview" : "release";
+    assert.deepEqual(control.result.rValues.map((value) => value.valid), [null, null], `the ${build} control signatures remain unchecked`);
+    assert.ok(control.html.includes(GREEN), `the ${build} all-strict control keeps the green line`);
+  }
+});
