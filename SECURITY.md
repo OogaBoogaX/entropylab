@@ -9,8 +9,8 @@ always use the latest version, available from the
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 1.1.0   | :white_check_mark: |
-| < 1.1.0 | :x:                |
+| 1.1.72   | :white_check_mark: |
+| < 1.1.72 | :x:                |
 
 ## Security Considerations
 
@@ -1039,7 +1039,7 @@ MrHodlX's interim key):
 | MrHodlX | `6443 4EE4 8A96 C38E 78B7 875F 4E7E 416E E17D 237C` | **revoked** (announced 2026-10-30) |
 | MrHodlX (YubiKey A) | `C36D 9A83 B04F 7932 3C6B 29B5 DC03 F375 9FF5 6A26` | expires 2028-11-18 |
 | MrHodlX (YubiKey B, spare) | `1354 C347 92FC 6C93 D5D1 B4A7 3C42 D062 7648 C3B5` | expires 2028-11-18 |
-| MrHodlX (interim) | `DB19 EF73 4874 43AA EAC2 6687 17AB DC5F 9867 B54F` | retiring: signed v1.1.0; retired after the next release |
+| MrHodlX (interim) | `DB19 EF73 4874 43AA EAC2 6687 17AB DC5F 9867 B54F` | **revoked** (superseded, 2026-12-17) |
 
 **MrHodlX's key 64434EE4… is revoked.** It was kept on a computer later found
 to be compromised. Treat any signature from it as untrusted, including its
@@ -1055,12 +1055,19 @@ hardware: YubiKey A `C36D 9A83 B04F 7932 3C6B 29B5 DC03 F375 9FF5 6A26`
 ([`keys/MrHodlX-C36D9A83.asc`](keys/MrHodlX-C36D9A83.asc)) and the spare,
 YubiKey B `1354 C347 92FC 6C93 D5D1 B4A7 3C42 D062 7648 C3B5`
 ([`keys/MrHodlX-1354C347.asc`](keys/MrHodlX-1354C347.asc)), both expiring
-2028-11-18. The interim key
-`DB19 EF73 4874 43AA EAC2 6687 17AB DC5F 9867 B54F`
-([`keys/MrHodlX-DB19EF73.asc`](keys/MrHodlX-DB19EF73.asc)) signed v1.1.0 and
-stays listed until the next release is signed with a YubiKey key; it is then
-revoked (reason: superseded), and this file and the key file are updated. A
-person counts once toward the required number of signers however many of
+2028-11-18.
+
+**MrHodlX's interim key DB19EF73… is revoked (reason: superseded).** It
+signed v1.1.0. v1.1.72 is the first release signed with YubiKey A, so the interim key was
+retired on 2026-12-17, as planned. It was not compromised. Import
+[`keys/MrHodlX-DB19EF73-revoked.asc`](keys/MrHodlX-DB19EF73-revoked.asc) so
+GnuPG marks the key as revoked. GnuPG still reports its signature on v1.1.0
+as good, with a warning that the key is revoked; that signature was made
+before the revocation. The release check no longer counts it, so v1.1.0 now
+has two counting signatures and cannot be deployed again. Use a current
+release instead.
+
+A person counts once toward the required number of signers however many of
 their keys sign. Before trusting any new key, confirm its fingerprint with the
 maintainers through more than one channel.
 
