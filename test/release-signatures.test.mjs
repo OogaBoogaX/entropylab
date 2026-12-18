@@ -215,10 +215,11 @@ test("a revocation reason other than the pinned one is caught, and each key's re
     };
     // gpg's revocation menu: 0 no reason (0x00), 1 compromised (0x02),
     // 2 superseded (0x01), 3 no longer used (0x03). It asks on the command
-    // fd, so this call leaves out --batch.
+    // fd, so this call leaves out --batch; --no-tty keeps it working on a
+    // runner with no terminal (CI).
     const revoke = (fpr, menu) => {
       const out = join(keyHome, `${fpr}-${menu}.rev`);
-      execFileSync("gpg", ["--homedir", keyHome, "--pinentry-mode", "loopback", "--passphrase", "", "--yes", "--command-fd", "0", "--output", out, "--gen-revoke", fpr], { input: `y\n${menu}\n\ny\n`, stdio: ["pipe", "ignore", "ignore"] });
+      execFileSync("gpg", ["--homedir", keyHome, "--pinentry-mode", "loopback", "--passphrase", "", "--no-tty", "--yes", "--command-fd", "0", "--output", out, "--gen-revoke", fpr], { input: `y\n${menu}\n\ny\n`, stdio: ["pipe", "ignore", "ignore"] });
       gpg("--import", out);
     };
     const soft = newKey("S <s@example.invalid>"), hard = newKey("H <h@example.invalid>");
