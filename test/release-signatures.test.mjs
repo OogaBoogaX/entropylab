@@ -160,7 +160,7 @@ const keyRevocationReasons = (listing) => {
       current = signature ? { issuer: signature[1].toUpperCase(), keyRevocation: false, reasons: [] } : null;
     } else if (current && /\bsigclass 0x20\b/.test(line)) current.keyRevocation = true;
     else if (current) {
-      const reason = line.match(/^\s*hashed subpkt 29 .*\brevocation reason 0x([0-9a-f]{2})/);
+      const reason = line.match(/^\s*hashed subpkt 29 len \d+ \(revocation reason 0x([0-9a-f]{2}) /);
       if (reason) current.reasons.push(reason[1]);
     }
   }
@@ -173,6 +173,9 @@ test("only a hashed revocation reason counts", () => {
   // gpg prints hashed subpackets, then unhashed ones without "hashed".
   assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 1 (revocation reason 0x01 ())", "\tsubpkt 29 len 1 (revocation reason 0x00 ())", "\tsubpkt 16 len 8 (issuer key ID 4E7E416EE17D237C)"])), [["4E7E416EE17D237C", "01"]], "an appended unhashed 0x00 does not hide a hashed 0x01");
   assert.deepEqual(keyRevocationReasons(sig(["\tsubpkt 29 len 1 (revocation reason 0x00 ())"])), [["4E7E416EE17D237C", "none"]], "an unhashed reason alone is no reason");
+  // The code is the one gpg prints first; the free-text description after
+  // it cannot supply another code.
+  assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 30 (revocation reason 0x01 (see revocation reason 0x00 ))"])), [["4E7E416EE17D237C", "01"]], "a code inside the description is not read");
   assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 1 (revocation reason 0x00 ())", "\thashed subpkt 29 len 1 (revocation reason 0x01 ())"])), [["4E7E416EE17D237C", "00"], ["4E7E416EE17D237C", "01"]], "two hashed reasons are both reported");
   // A certification (not a key revocation) is ignored, reason or not.
   assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 1 (revocation reason 0x02 ())"]).replace("sigclass 0x20", "sigclass 0x13")), []);
