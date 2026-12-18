@@ -140,7 +140,7 @@ matches this list:
 | Portland.HODL (russeree) | `3428 CBB5 4C36 9D8A F14E  F600 C801 EE1D 5285 101E` |
 | MrHodlX (YubiKey A) | `C36D 9A83 B04F 7932 3C6B  29B5 DC03 F375 9FF5 6A26` |
 | MrHodlX (YubiKey B, spare) | `1354 C347 92FC 6C93 D5D1  B4A7 3C42 D062 7648 C3B5` |
-| MrHodlX (interim, signed v1.1.0) | `DB19 EF73 4874 43AA EAC2  6687 17AB DC5F 9867 B54F` |
+| MrHodlX (interim, signed v1.1.0; revoked, superseded) | `DB19 EF73 4874 43AA EAC2  6687 17AB DC5F 9867 B54F` |
 | MrHodlX (revoked) | `6443 4EE4 8A96 C38E 78B7  875F 4E7E 416E E17D 237C` |
 | w-s-bitcoin | `542E CCA3 B5CB 74CE C957  29B3 92C2 1496 202E 3774` |
 | timechainb | `63EF 760E E641 A585 16D5  4930 F0B7 D606 C6FD 9D52` |
@@ -148,7 +148,16 @@ matches this list:
 MrHodlX's old key `6443 4EE4 …` is revoked: treat any signature from it as
 untrusted, including its block on v1.0.0. MrHodlX signed v1.1.0 with the
 interim key above, and signs later releases with a YubiKey key (A, or the
-spare B); one signature per signer is expected.
+spare B); one signature per signer is expected. The interim key was retired on
+2026-12-17 (revoked, reason superseded; it was not compromised). No release
+after v1.1.0 should carry a signature from it. Its signature on v1.1.0 still
+checks as good. The `KEYS` file in the v1.1.0 release predates the
+revocation, so GPG only warns that the key is revoked once you also import
+[`keys/MrHodlX-DB19EF73-revoked.asc`](../keys/MrHodlX-DB19EF73-revoked.asc)
+from the repository. First check that the fingerprint `gpg --show-keys`
+prints for that file matches the interim key's row in the table above. Then
+import it and run the `gpg --verify` step again: a check run before the import
+cannot show the warning.
 
 Portland.HODL and w-s-bitcoin sign with subkeys (`C0AF3AD083D6B40A` and
 `EFBB6C556124B3DE`). GPG shows the subkey and its primary fingerprint, and the

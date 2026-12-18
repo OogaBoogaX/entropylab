@@ -3,6 +3,14 @@
 Release notes for EntropyLab. Each release is a single self-contained
 `entropylab.html`; verify it against the signed `SHA256SUMS.txt` before use.
 
+## Unreleased
+
+- **Release signing: MrHodlX's interim key `DB19EF73…B54F` is revoked**
+  (reason: superseded, 2026-12-17). It was retired on schedule, now that
+  releases are signed with YubiKey A; it was not compromised. Its signature
+  on v1.1.0 still checks as good, with a "key revoked" warning. See
+  [SECURITY.md → Release signing keys](SECURITY.md#release-signing-keys).
+
 ## v1.1.72 — 2026-12-10
 
 A fix release. New features merged since v1.1.0 stay in preview builds

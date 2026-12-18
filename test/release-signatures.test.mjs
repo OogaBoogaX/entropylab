@@ -57,6 +57,75 @@ test("every active signer in release-signers.txt has a committed key", { skip: !
   }
 });
 
+// A key marked revoked in the signer list must carry its revocation in the
+// committed key file, so a user who imports it as SECURITY.md says sees
+// GnuPG mark it revoked (red team of #1757). Each file is imported into its
+// own keyring, as a user importing just that file would, so a revoked copy
+// in one file cannot mask an unrevoked one. Returns the problems found and
+// how many revoked rows were checked.
+const revokedSignerProblems = (keysDir, signers) => {
+  const validity = new Map();
+  for (const name of readdirSync(keysDir).filter((file) => file.endsWith(".asc"))) {
+    const home = mkdtempSync(join(tmpdir(), "signer-revoked-"));
+    try {
+      const gpg = (...args) => execFileSync("gpg", ["--batch", "--homedir", home, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      gpg("--import", join(keysDir, name));
+      const lines = gpg("--with-colons", "--fingerprint", "--list-keys").split("\n");
+      lines.forEach((line, i) => {
+        if (!line.startsWith("pub:")) return;
+        const fpr = lines.slice(i + 1).find((next) => next.startsWith("fpr:"))?.split(":")[9];
+        if (fpr) validity.set(fpr, [...(validity.get(fpr) ?? []), [name, line.split(":")[1]]]);
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+  const problems = [];
+  let checked = 0;
+  for (const line of signers.split("\n")) {
+    const match = line.match(/^([0-9A-F]{40}) (\S+) revoked$/);
+    if (!match) continue;
+    checked++;
+    if (!validity.has(match[1])) problems.push(`${match[2]} (${match[1]}) has no key file`);
+    for (const [name, state] of validity.get(match[1]) ?? []) if (state !== "r") problems.push(`${match[2]}'s key ${match[1]} is not revoked in ${name}`);
+  }
+  return { problems, checked };
+};
+
+test("every revoked signer's committed key carries its revocation", { skip: !tools && "needs bash and gpg" }, () => {
+  const { problems, checked } = revokedSignerProblems(join(root, "keys"), read(".github/release-signers.txt"));
+  assert.deepEqual(problems, []);
+  assert.ok(checked >= 1, "the signer list marks at least one key revoked");
+});
+
+test("a revoked signer whose key file lacks the revocation is caught, even beside a revoked copy", { skip: !tools && "needs bash and gpg" }, () => {
+  const keyHome = mkdtempSync(join(tmpdir(), "signer-revoked-src-"));
+  const keysDir = mkdtempSync(join(tmpdir(), "signer-revoked-keys-"));
+  try {
+    const gpg = (...args) => execFileSync("gpg", ["--batch", "--homedir", keyHome, "--pinentry-mode", "loopback", "--passphrase", "", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    gpg("--quick-gen-key", "R <r@example.invalid>", "ed25519", "sign", "never");
+    const fpr = gpg("--with-colons", "--fingerprint", "--list-keys").split("\n").find((line) => line.startsWith("fpr:")).split(":")[9];
+    const signers = `${fpr} R revoked\n`;
+    writeFileSync(join(keysDir, "R.asc"), gpg("--armor", "--export", fpr));
+    // Rejected: the listed key file is not revoked.
+    assert.deepEqual(revokedSignerProblems(keysDir, signers).problems, [`R's key ${fpr} is not revoked in R.asc`]);
+    // Rejected: a revoked copy in another file does not mask it.
+    const cert = readFileSync(join(keyHome, "openpgp-revocs.d", `${fpr}.rev`), "utf8").replace(/^:/m, "");
+    writeFileSync(join(keyHome, "cert.rev"), cert);
+    gpg("--import", join(keyHome, "cert.rev"));
+    writeFileSync(join(keysDir, "zz-R-revoked-copy.asc"), gpg("--armor", "--export", fpr));
+    assert.deepEqual(revokedSignerProblems(keysDir, signers).problems, [`R's key ${fpr} is not revoked in R.asc`]);
+    // Accepted: once the listed file carries the revocation too.
+    writeFileSync(join(keysDir, "R.asc"), gpg("--armor", "--export", fpr));
+    assert.deepEqual(revokedSignerProblems(keysDir, signers), { problems: [], checked: 1 });
+    // Rejected: a revoked row with no key file at all.
+    assert.deepEqual(revokedSignerProblems(keysDir, `${"0".repeat(40)} Z revoked\n`).problems, [`Z (${"0".repeat(40)}) has no key file`]);
+  } finally {
+    rmSync(keyHome, { recursive: true, force: true });
+    rmSync(keysDir, { recursive: true, force: true });
+  }
+});
+
 test("a KEYS asset with an extra key cannot add a signer", { skip: !tools && "needs bash and gpg" }, () => {
   const temp = mkdtempSync(join(tmpdir(), "release-sigs-"));
   try {
