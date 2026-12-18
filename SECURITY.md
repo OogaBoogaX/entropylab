@@ -9,8 +9,8 @@ always use the latest version, available from the
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 1.1.0   | :white_check_mark: |
-| < 1.1.0 | :x:                |
+| 1.1.72   | :white_check_mark: |
+| < 1.1.72 | :x:                |
 
 ## Security Considerations
 

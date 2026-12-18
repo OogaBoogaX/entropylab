@@ -76,6 +76,8 @@ The build and the app both fail closed on the pin:
 5. Update `ENTROPYLAB_HTML.version`, the release identity and digest in
    `app/src/test/java/online/entropylab/android/HtmlPinTest.java`, and the
    release evidence above and in the repository's README and SECURITY.md.
+   Raise `versionCode` in `app/build.gradle.kts` by one, or Android will not
+   install the new APK over the old one.
 6. Run `HtmlPinTest`, build the unsigned release APK, and run the APK
    verifier below to check the packaged digest and non-debuggable manifest.
 
