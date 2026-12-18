@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { isMainnetPrivateKeyText, lockDecision } from "../src/js/online-lock.js";
+import { base58checkDecode } from "../src/js/base58.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -17,6 +18,8 @@ const coreSource = read("src/js/core-wallet-ui.js");
 const TEST_NETWORKS = ["testnet", "signet", "regtest"];
 const MAINNET_WIF = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
 const TESTNET_WIF = "cMahea7zqjxrtgAbB7LSGbcQUr1uX1ojuat9jZodMN87JcbXMTcA";
+// Private key 1, uncompressed: 51 characters, so "c" + it is testnet-WIF-shaped.
+const MAINNET_UNCOMPRESSED_WIF = "5HpHagT65TZzG1PH3CSu63k8DbpvD8s5ip4nEB3kEsreAnchuDf";
 // BIP-32 test vector 1's master private and public keys.
 const MAINNET_XPRV = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
 const MAINNET_XPUB = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
@@ -194,6 +197,9 @@ const coreLockSource = () => [
   coreSource.match(/const CORE_WALLET_PUBLIC_RECORDS = new Set\(\[[\s\S]*?\]\);/)?.[0] ?? "",
   ...["CORE_WALLET_PUBLIC_EXTENDED", "CORE_WALLET_TESTNET_PUBLIC_EXTENDED", "CORE_WALLET_BECH32_ADDRESS", "CORE_WALLET_TESTNET_PRIVATE"]
     .map((name) => coreSource.match(new RegExp(`const ${name} = [^\\n]+;`))?.[0] ?? ""),
+  constSlice(coreSource, "coreWalletDecodes", false),
+  constSlice(coreSource, "coreWalletIsPublicExtended", false),
+  constSlice(coreSource, "coreWalletIsTestnetPrivate", false),
   constSlice(coreSource, "descriptorTextKeys", false),
   constSlice(coreSource, "descriptorInfo", false),
   constSlice(coreSource, "privateMaterial", false),
@@ -215,6 +221,7 @@ function coreLoadHarness(fixture, { online = true, optIn = false, preview = true
     CORE_WALLET_MAX_BYTES: 1024,
     onlineLock: lock === undefined ? (lockPresent ? policy({ online, optIn }) : null) : lock,
     isMainnetPrivateKeyText,
+    base58checkDecode,
     hodlCoreWallet: { parseWalletDat: () => fixture },
     doc: null,
     file: {},
@@ -283,6 +290,24 @@ test("wallet.dat follows its recorded chain, wipes refused bytes, and preserves 
   }
 });
 
+test("a wallet.dat read that settles after a wipe loads and clears nothing", () => {
+  // CodeRabbit on #1771: every wipe bumps the generation, and the change
+  // handler compares it after the await, before loadBytes and in its catch.
+  const handler = coreSource.slice(coreSource.indexOf('file.addEventListener("change"'));
+  const body = handler.slice(0, handler.indexOf("\n  });") + 6);
+  const captured = body.indexOf("const generation = loadGeneration;");
+  const read = body.indexOf("await chosen.arrayBuffer()");
+  const stale = body.indexOf("if (generation !== loadGeneration) {");
+  const load = body.indexOf("loadBytes(bytes, chosen.name)");
+  assert.ok(captured >= 0 && captured < read && read < stale && stale < load, "the generation is not checked between the read and the load");
+  assert.match(body.slice(stale, load), /bytes\.fill\(0\);\s*return;/);
+  assert.match(body.slice(body.indexOf("catch (exception)")), /^catch \(exception\) \{\s*if \(generation !== loadGeneration\) return;\s*doc = null;/);
+  for (const name of ["wipe.onclick = () => {", "const teardown = () => {"]) {
+    const start = coreSource.indexOf(name);
+    assert.match(coreSource.slice(start, start + 200), /loadGeneration \+= 1;/, name);
+  }
+});
+
 test("wallet.dat descriptor text and key networks use the real fileAllowed decision", () => {
   for (const [label, fixture] of [
     ["an xprv only in the descriptor text", descriptorWallet("mainnet", XPRV_DESCRIPTOR)],
@@ -294,6 +319,9 @@ test("wallet.dat descriptor text and key networks use the real fileAllowed decis
     ["a WIF with a trailing character in a testnet wallet", descriptorWallet("testnet", `wpkh(${MAINNET_WIF}h)`)],
     ["an xprv with a leading character in a testnet wallet", descriptorWallet("testnet", `wpkh(1${MAINNET_XPRV}/0/*)`)],
     ["an xprv hidden behind an xpub prefix", descriptorWallet("testnet", `wpkh(xpub${MAINNET_XPRV}/0/*)`)],
+    // CodeRabbit on #1771: an xpub-shaped run must decode as one.
+    ["a WIF inside an xpub-shaped run", descriptorWallet("testnet", `wpkh(xpub${MAINNET_WIF}${"a".repeat(55)}/0/*)`)],
+    ["a mainnet WIF inside a testnet-WIF-shaped run", descriptorWallet("testnet", `wpkh(c${MAINNET_UNCOMPRESSED_WIF})`)],
   ]) {
     const refused = coreLoadHarness(fixture, { lock: realFileLock() });
     assert.throws(refused.run, (error) => {
@@ -317,6 +345,12 @@ test("wallet.dat descriptor text and key networks use the real fileAllowed decis
     publicOnly.run();
     assert.equal(publicOnly.context.doc.network, "mainnet", descriptor);
   }
+
+  // A real test-network WIF still decodes as one and loads online.
+  const testnetKey = coreLoadHarness(descriptorWallet("testnet", `wpkh(${TESTNET_WIF})`), { lock: realFileLock() });
+  testnetKey.run();
+  assert.equal(testnetKey.file.hodlWalletInfo().network, "testnet");
+  assert.equal(testnetKey.file.hodlWalletInfo().privateMaterial, true);
 
   const watchOnly = coreLoadHarness(descriptorWallet("mainnet", XPUB_DESCRIPTOR), { lock: realFileLock() });
   watchOnly.run();
@@ -344,6 +378,7 @@ function coreAddHarness(unit, { online = true, optIn = false, preview = true, lo
     __ENTROPYLAB_PREVIEW__: preview,
     onlineLock: lockPresent ? realFileLock({ online, optIn }) : null,
     isMainnetPrivateKeyText,
+    base58checkDecode,
     doc: initialDoc,
     added: 0,
     addText,
@@ -409,6 +444,7 @@ test("the shared preview wipe calls the Core teardown without a pagehide", () =>
   const core = vm.createContext({
     doc: walletDoc("mainnet", { privateKeys: true }),
     added: 1,
+    loadGeneration: 0,
     addText: { value: "private descriptor" },
     reveal: { checked: true },
     setError() {},

@@ -81,6 +81,9 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
   const addActive = $("core-add-active"), addGo = $("core-add-go");
 
   let doc = null; // parsed wallet document; null when nothing is loaded
+  // Bumped by every wipe: a file read still awaiting its bytes when a wipe
+  // runs must not load (or clear) anything once it settles (CodeRabbit, #1771).
+  let loadGeneration = 0;
   let fileName = "wallet.dat";
   let added = 0; // descriptors appended since upload
 
@@ -99,16 +102,41 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
   // A private run is testnet only when it is plainly test-shaped: a tprv-family
   // extended key, or a WIF that starts with c or 9 at its exact length.
   const CORE_WALLET_TESTNET_PRIVATE = /^(?:[tuv]prv|[TUV]prv)[1-9A-HJ-NP-Za-km-z]{107}$|^c[1-9A-HJ-NP-Za-km-z]{51}$|^9[1-9A-HJ-NP-Za-km-z]{50}$/;
+  // A shape match alone is not enough for either exemption (CodeRabbit on
+  // #1771: "xpub" + a WIF + filler is 111 Base58 characters). The run must
+  // also decode as Base58Check to the key it looks like: an extended key of
+  // 78 bytes whose key byte is 02/03 (public) or 00 (private), or a WIF with
+  // the test-network version byte. A run that fails stays private and mainnet.
+  const coreWalletDecodes = (run, check) => {
+    let payload = null;
+    try {
+      payload = base58checkDecode(run);
+      return check(payload) === true;
+    } catch {
+      return false;
+    } finally {
+      payload?.fill?.(0);
+    }
+  };
+  const coreWalletIsPublicExtended = (run) => {
+    if (!CORE_WALLET_PUBLIC_EXTENDED.test(run)) return false;
+    return coreWalletDecodes(run, (payload) => payload.length === 78 && (payload[45] === 2 || payload[45] === 3));
+  };
+  const coreWalletIsTestnetPrivate = (run) => {
+    if (!CORE_WALLET_TESTNET_PRIVATE.test(run)) return false;
+    if (run.length === 111) return coreWalletDecodes(run, (payload) => payload.length === 78 && payload[45] === 0);
+    return coreWalletDecodes(run, (payload) => payload[0] === 0xef && (payload.length === 33 || (payload.length === 34 && payload[33] === 1)));
+  };
   const descriptorTextKeys = (text) => {
     let holdsPrivate = false, mainnetPrivate = false, mainnetPublic = false;
     for (const run of text.match(/[A-Za-z0-9]{40,}/g) ?? []) {
       if (/^[0-9a-fA-F]+$/.test(run) || CORE_WALLET_BECH32_ADDRESS.test(run)) continue;
-      if (CORE_WALLET_PUBLIC_EXTENDED.test(run)) {
+      if (coreWalletIsPublicExtended(run)) {
         if (!CORE_WALLET_TESTNET_PUBLIC_EXTENDED.test(run)) mainnetPublic = true;
         continue;
       }
       holdsPrivate = true;
-      if (!CORE_WALLET_TESTNET_PRIVATE.test(run)) mainnetPrivate = true;
+      if (!coreWalletIsTestnetPrivate(run)) mainnetPrivate = true;
     }
     return { holdsPrivate, mainnetPrivate, mainnetPublic };
   };
@@ -457,15 +485,22 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
     const chosen = file.files?.[0];
     file.value = "";
     if (!chosen) return;
+    const generation = loadGeneration;
     (async () => {
       try {
         setError(null);
         // Check the reported size before materialising an oversized file:
         // arrayBuffer() has already read it all by the time loadBytes runs.
         if (chosen.size > CORE_WALLET_MAX_BYTES) throw new Error(t("This wallet file is too large to inspect safely."));
-        loadBytes(new Uint8Array(await chosen.arrayBuffer()), chosen.name);
+        const bytes = new Uint8Array(await chosen.arrayBuffer());
+        if (generation !== loadGeneration) {
+          bytes.fill(0);
+          return;
+        }
+        loadBytes(bytes, chosen.name);
         render();
       } catch (exception) {
+        if (generation !== loadGeneration) return;
         doc = null;
         render();
         setError(exception.message || String(exception));
@@ -538,6 +573,7 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
   };
 
   wipe.onclick = () => {
+    loadGeneration += 1;
     doc = null;
     added = 0;
     addText.value = "";
@@ -580,6 +616,7 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
   };
   document.addEventListener("hodl:conceal", concealing);
   const teardown = () => {
+    loadGeneration += 1;
     // A pasted descriptor (possibly an xprv) can sit in the field before any
     // wallet is loaded, so clear it even when there is no document to wipe.
     if (!doc) {
