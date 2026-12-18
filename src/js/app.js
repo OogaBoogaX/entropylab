@@ -1709,6 +1709,8 @@ function hodlAddressMatchMarkup(){
   const label = (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) ? hodlT("Find in this wallet") : hodlT("Check an address");
   return `<div class="address-match-field"><p class="label" id="address-match-label">${label}</p>
     <p class="muted label-description address-match-note" id="address-match-note">${hodlT("Paste an address shown by another wallet. A match means that wallet computed the same selected branch and derivation, even if the index is beyond the table above.")}</p>
+    <p class="edge-note is-private" data-address-device-note>${hodlT("A match only counts if this page runs on a different device from the wallet that showed the address; on the same device, malware can change what both show.")}</p>
+    ${hodlWalletResult?.kind === "msig" ? `<p class="edge-note is-private" data-address-msig-note>${hodlT("For multisig, first check every cosigner key and the policy loaded here against each signer's own record, not only a copy from that wallet.")}</p>` : ""}
     <input id="address-match" aria-labelledby="address-match-label" aria-describedby="address-match-note" autocomplete="off" spellcheck="false" placeholder="${hodlTAttr("Paste bc1\u2026 or a 1\u2026 / 3\u2026 address")}">
     <span class="hint" id="address-match-status" role="status"></span>${preview ? `
     <span class="hint" id="address-match-qr"></span>` : ""}
