@@ -148,16 +148,26 @@ const EXPECTED_REVOCATION_REASON = new Map([
 const keyRevocationReasons = (listing) => {
   const found = [];
   let current = null;
+  // A key revocation (sigclass 0x20) follows the primary key packet it
+  // revokes, so its reason belongs to that key, not to whoever signed it:
+  // a designated revoker, or this key revoking another one in the same
+  // file, must not lend its reason (GLM 5.3, DeepSeek Flash on #1764).
+  let primary = null, readingPrimary = false;
   const close = () => {
     if (!current?.keyRevocation) return;
-    if (!current.reasons.length) found.push([current.issuer, "none"]);
-    for (const reason of current.reasons) found.push([current.issuer, reason]);
+    const key = current.revoked ?? "NO PRIMARY KEY";
+    if (!current.reasons.length) found.push([key, "none"]);
+    for (const reason of current.reasons) found.push([key, reason]);
   };
   for (const line of listing.split("\n")) {
     if (/^:\S/.test(line)) {
       close();
+      readingPrimary = /^:public key packet:/.test(line);
+      if (readingPrimary) primary = null;
       const signature = line.match(/^:signature packet:.*\bkeyid ([0-9A-F]{16})\b/i);
-      current = signature ? { issuer: signature[1].toUpperCase(), keyRevocation: false, reasons: [] } : null;
+      current = signature ? { revoked: primary, keyRevocation: false, reasons: [] } : null;
+    } else if (readingPrimary && /^\s*keyid: ([0-9A-F]{16})\s*$/i.test(line)) {
+      primary = line.trim().slice("keyid: ".length).toUpperCase();
     } else if (current && /^\s*version \d+, created \d+, md5len \d+, sigclass 0x20\b/.test(line)) current.keyRevocation = true;
     else if (current) {
       const reason = line.match(/^\s*(?:critical )?hashed subpkt 29 len \d+ \(revocation reason 0x([0-9a-f]{2}) /);
@@ -169,13 +179,23 @@ const keyRevocationReasons = (listing) => {
 };
 
 test("only a hashed revocation reason counts", () => {
-  const sig = (lines) => [":signature packet: algo 22, keyid 4E7E416EE17D237C", "\tversion 4, created 1790690536, md5len 0, sigclass 0x20", ...lines, "\tdigest algo 10, begin of digest 1f 2e"].join("\n");
+  const key = (id) => [":public key packet:", "\tversion 4, algo 22, created 1790690000, expires 0", "\tpkey[0]: [263 bits]", `\tkeyid: ${id}`];
+  const sig = (lines) => [...key("4E7E416EE17D237C"), ":signature packet: algo 22, keyid 4E7E416EE17D237C", "\tversion 4, created 1790690536, md5len 0, sigclass 0x20", ...lines, "\tdigest algo 10, begin of digest 1f 2e"].join("\n");
   // gpg prints hashed subpackets, then unhashed ones without "hashed".
   assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 1 (revocation reason 0x01 ())", "\tsubpkt 29 len 1 (revocation reason 0x00 ())", "\tsubpkt 16 len 8 (issuer key ID 4E7E416EE17D237C)"])), [["4E7E416EE17D237C", "01"]], "an appended unhashed 0x00 does not hide a hashed 0x01");
   assert.deepEqual(keyRevocationReasons(sig(["\tsubpkt 29 len 1 (revocation reason 0x00 ())"])), [["4E7E416EE17D237C", "none"]], "an unhashed reason alone is no reason");
   // The code is the one gpg prints first; the free-text description after
   // it cannot supply another code.
   assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 30 (revocation reason 0x01 (see revocation reason 0x00 ))"])), [["4E7E416EE17D237C", "01"]], "a code inside the description is not read");
+  // A reason belongs to the key the revocation follows, not to its signer.
+  // P is revoked by a designated revoker Q (hard, 0x02) and P itself revokes
+  // X (soft, 0x01): P must read 02 and X 01. Crediting the signer would give
+  // P the soft 01 and pass a hard-revoked key pinned 0x01.
+  const revocation = (issuer, code) => [`:signature packet: algo 22, keyid ${issuer}`, "\tversion 4, created 1790690536, md5len 0, sigclass 0x20", `\thashed subpkt 29 len 1 (revocation reason 0x${code} ())`, "\tdigest algo 10, begin of digest 1f 2e"];
+  const P = "1111111111111111", Q = "2222222222222222", X = "3333333333333333";
+  assert.deepEqual(keyRevocationReasons([...key(P), ...revocation(Q, "02"), ":user ID packet: \"P\"", ...key(X), ...revocation(P, "01")].join("\n")), [[P, "02"], [X, "01"]], "a reason went to the signer, not the revoked key");
+  // A revocation with no primary key packet before it is credited to no key.
+  assert.deepEqual(keyRevocationReasons(revocation(P, "00").join("\n")), [["NO PRIMARY KEY", "00"]]);
   // gpg marks a subpacket with the critical bit as "critical hashed subpkt"
   // (CodeRabbit on #1764); an unhashed one stays ignored even when critical.
   assert.deepEqual(keyRevocationReasons(sig(["\tcritical hashed subpkt 29 len 1 (revocation reason 0x01 ())"])), [["4E7E416EE17D237C", "01"]], "a critical hashed reason is read");
