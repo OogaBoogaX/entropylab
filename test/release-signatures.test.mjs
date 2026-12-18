@@ -160,7 +160,7 @@ const keyRevocationReasons = (listing) => {
       current = signature ? { issuer: signature[1].toUpperCase(), keyRevocation: false, reasons: [] } : null;
     } else if (current && /^\s*version \d+, created \d+, md5len \d+, sigclass 0x20\b/.test(line)) current.keyRevocation = true;
     else if (current) {
-      const reason = line.match(/^\s*hashed subpkt 29 len \d+ \(revocation reason 0x([0-9a-f]{2}) /);
+      const reason = line.match(/^\s*(?:critical )?hashed subpkt 29 len \d+ \(revocation reason 0x([0-9a-f]{2}) /);
       if (reason) current.reasons.push(reason[1]);
     }
   }
@@ -176,6 +176,10 @@ test("only a hashed revocation reason counts", () => {
   // The code is the one gpg prints first; the free-text description after
   // it cannot supply another code.
   assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 30 (revocation reason 0x01 (see revocation reason 0x00 ))"])), [["4E7E416EE17D237C", "01"]], "a code inside the description is not read");
+  // gpg marks a subpacket with the critical bit as "critical hashed subpkt"
+  // (CodeRabbit on #1764); an unhashed one stays ignored even when critical.
+  assert.deepEqual(keyRevocationReasons(sig(["\tcritical hashed subpkt 29 len 1 (revocation reason 0x01 ())"])), [["4E7E416EE17D237C", "01"]], "a critical hashed reason is read");
+  assert.deepEqual(keyRevocationReasons(sig(["\tcritical subpkt 29 len 1 (revocation reason 0x00 ())"])), [["4E7E416EE17D237C", "none"]], "a critical unhashed reason is not read");
   assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 1 (revocation reason 0x00 ())", "\thashed subpkt 29 len 1 (revocation reason 0x01 ())"])), [["4E7E416EE17D237C", "00"], ["4E7E416EE17D237C", "01"]], "two hashed reasons are both reported");
   // Only gpg's header line sets the class: description text cannot.
   assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 20 (revocation reason 0x02 (not sigclass 0x20 ))"]).replace("sigclass 0x20", "sigclass 0x13")), [], "a class named in a description does not make a key revocation");
