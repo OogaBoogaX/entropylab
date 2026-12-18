@@ -139,11 +139,50 @@ const EXPECTED_REVOCATION_REASON = new Map([
   ["DB19EF73487443AAEAC2668717ABDC5F9867B54F", "01"],
 ]);
 
+// The key revocations (sigclass 0x20) in `gpg --list-packets` output, as
+// [issuer key ID, reason] pairs. Only a reason in the signature's HASHED
+// area counts: the unhashed area is not covered by the signature, so anyone
+// can append a reason there. A key revocation with no hashed reason reads
+// "none"; one with several hashed reasons gives each, so any that differs
+// from the pin is caught.
+const keyRevocationReasons = (listing) => {
+  const found = [];
+  let current = null;
+  const close = () => {
+    if (!current?.keyRevocation) return;
+    if (!current.reasons.length) found.push([current.issuer, "none"]);
+    for (const reason of current.reasons) found.push([current.issuer, reason]);
+  };
+  for (const line of listing.split("\n")) {
+    if (/^:\S/.test(line)) {
+      close();
+      const signature = line.match(/^:signature packet:.*\bkeyid ([0-9A-F]{16})\b/i);
+      current = signature ? { issuer: signature[1].toUpperCase(), keyRevocation: false, reasons: [] } : null;
+    } else if (current && /\bsigclass 0x20\b/.test(line)) current.keyRevocation = true;
+    else if (current) {
+      const reason = line.match(/^\s*hashed subpkt 29 .*\brevocation reason 0x([0-9a-f]{2})/);
+      if (reason) current.reasons.push(reason[1]);
+    }
+  }
+  close();
+  return found;
+};
+
+test("only a hashed revocation reason counts", () => {
+  const sig = (lines) => [":signature packet: algo 22, keyid 4E7E416EE17D237C", "\tversion 4, created 1790690536, md5len 0, sigclass 0x20", ...lines, "\tdigest algo 10, begin of digest 1f 2e"].join("\n");
+  // gpg prints hashed subpackets, then unhashed ones without "hashed".
+  assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 1 (revocation reason 0x01 ())", "\tsubpkt 29 len 1 (revocation reason 0x00 ())", "\tsubpkt 16 len 8 (issuer key ID 4E7E416EE17D237C)"])), [["4E7E416EE17D237C", "01"]], "an appended unhashed 0x00 does not hide a hashed 0x01");
+  assert.deepEqual(keyRevocationReasons(sig(["\tsubpkt 29 len 1 (revocation reason 0x00 ())"])), [["4E7E416EE17D237C", "none"]], "an unhashed reason alone is no reason");
+  assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 1 (revocation reason 0x00 ())", "\thashed subpkt 29 len 1 (revocation reason 0x01 ())"])), [["4E7E416EE17D237C", "00"], ["4E7E416EE17D237C", "01"]], "two hashed reasons are both reported");
+  // A certification (not a key revocation) is ignored, reason or not.
+  assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 1 (revocation reason 0x02 ())"]).replace("sigclass 0x20", "sigclass 0x13")), []);
+});
+
 // Key revocation reasons (sigclass 0x20, subpacket 29) per primary
 // fingerprint, from every committed key file. A reason counts only for the
 // key whose ID issued the revocation, so one key's reason is never credited
-// to another key in the same file. A key revocation without a reason
-// subpacket is recorded as "none", which matches no pin. Subkey revocations
+// to another key in the same file. A key revocation without a hashed reason
+// is recorded as "none", which matches no pin. Subkey revocations
 // (0x28) are not read: revoking the primary covers its subkeys.
 const revocationReasons = (keysDir) => {
   const reasons = new Map();
@@ -154,21 +193,7 @@ const revocationReasons = (keysDir) => {
       gpg("--import", join(keysDir, name));
       const lines = gpg("--with-colons", "--fingerprint", "--list-keys").split("\n");
       const fprs = lines.flatMap((line, i) => line.startsWith("pub:") ? [lines.slice(i + 1).find((next) => next.startsWith("fpr:"))?.split(":")[9]].filter(Boolean) : []);
-      const found = [];
-      let current = null;
-      const close = () => { if (current?.keyRevocation) found.push([current.issuer, current.reason ?? "none"]); };
-      for (const line of gpg("--list-packets", join(keysDir, name)).split("\n")) {
-        if (/^:\S/.test(line)) {
-          close();
-          const signature = line.match(/^:signature packet:.*\bkeyid ([0-9A-F]{16})\b/i);
-          current = signature ? { issuer: signature[1].toUpperCase(), keyRevocation: false, reason: null } : null;
-        } else if (current && /\bsigclass 0x20\b/.test(line)) current.keyRevocation = true;
-        else if (current) {
-          const reason = line.match(/revocation reason 0x([0-9a-f]{2})/);
-          if (reason) current.reason = reason[1];
-        }
-      }
-      close();
+      const found = keyRevocationReasons(gpg("--list-packets", join(keysDir, name)));
       for (const fpr of fprs) {
         const own = found.filter(([issuer]) => fpr.endsWith(issuer)).map(([, reason]) => [name, reason]);
         if (own.length) reasons.set(fpr, [...(reasons.get(fpr) ?? []), ...own]);
