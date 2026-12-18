@@ -158,7 +158,7 @@ const keyRevocationReasons = (listing) => {
       close();
       const signature = line.match(/^:signature packet:.*\bkeyid ([0-9A-F]{16})\b/i);
       current = signature ? { issuer: signature[1].toUpperCase(), keyRevocation: false, reasons: [] } : null;
-    } else if (current && /\bsigclass 0x20\b/.test(line)) current.keyRevocation = true;
+    } else if (current && /^\s*version \d+, created \d+, md5len \d+, sigclass 0x20\b/.test(line)) current.keyRevocation = true;
     else if (current) {
       const reason = line.match(/^\s*hashed subpkt 29 len \d+ \(revocation reason 0x([0-9a-f]{2}) /);
       if (reason) current.reasons.push(reason[1]);
@@ -177,6 +177,8 @@ test("only a hashed revocation reason counts", () => {
   // it cannot supply another code.
   assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 30 (revocation reason 0x01 (see revocation reason 0x00 ))"])), [["4E7E416EE17D237C", "01"]], "a code inside the description is not read");
   assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 1 (revocation reason 0x00 ())", "\thashed subpkt 29 len 1 (revocation reason 0x01 ())"])), [["4E7E416EE17D237C", "00"], ["4E7E416EE17D237C", "01"]], "two hashed reasons are both reported");
+  // Only gpg's header line sets the class: description text cannot.
+  assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 20 (revocation reason 0x02 (not sigclass 0x20 ))"]).replace("sigclass 0x20", "sigclass 0x13")), [], "a class named in a description does not make a key revocation");
   // A certification (not a key revocation) is ignored, reason or not.
   assert.deepEqual(keyRevocationReasons(sig(["\thashed subpkt 29 len 1 (revocation reason 0x02 ())"]).replace("sigclass 0x20", "sigclass 0x13")), []);
 });
