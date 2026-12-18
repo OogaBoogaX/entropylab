@@ -904,7 +904,7 @@ deleting it cannot undo exposure that already happened.
 
 ### Android wrapper (experimental)
 
-The `android/` directory builds an unsigned, non-debuggable release APK that embeds the pinned v1.1.0
+The `android/` directory builds an unsigned, non-debuggable release APK that embeds the pinned v1.1.72
 release `entropylab.html` (vendored at `android/app/src/main/assets/`, SHA-256
 checked against `android/ENTROPYLAB_HTML.sha256` at build time and again
 before the calculator opens). The app requests no Android permissions —
