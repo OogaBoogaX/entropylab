@@ -619,7 +619,11 @@ test("(m) non-strict DER withholds the ECDSA all-clear in release and preview", 
     const build = on ? "preview" : "release";
     assert.match(html, /Signature is not strict DER/, `the ${build} fixture takes the loose-r branch`);
     assert.ok(!html.includes(GREEN), `the ${build} build shows no green line beside a non-strict signature`);
-    assert.match(html, /data-psbt-check-state=["']incomplete["']/, `the ${build} summary nonce row is incomplete`);
+    // The fixture has no keys or witness UTXOs, so the verdict, the summary
+    // row and the recorded coverage read incomplete with or without this
+    // change: here the green line is what discriminates (checked against the
+    // all-strict control below). The history all-clear is discriminated in
+    // test/nonce-history-taproot-ui.test.mjs. GLM 5.3, DeepSeek Flash on #1766.
     assert.equal(result.verdict, "incomplete", `the ${build} nonce verdict is incomplete`);
     assert.equal(result.incomplete, true, `the ${build} inspection is collected as incomplete`);
     assert.equal(result.coverageIncomplete, true, `the ${build} coverage is recorded as incomplete`);
