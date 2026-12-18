@@ -3533,5 +3533,7 @@
   "Paste up to 20 PSBTs or signed transactions, one per line. ECDSA and Taproot signature nonces are checked for reuse across all pasted items, and against your nonce history if it is turned on. A repeated nonce can expose a private key. Add a key to check RFC 6979, or a Jade transcript to verify anti-exfil.": "6a8f526d24bf6b616596702e8250bce87b33ad438e980a0fa10a25decaeed4e5",
   "The earlier signature was marked as verified in the loaded history file; this tool did not check it in this session.": "e64eaea1808ad7e25d3b5b21c3b55ed340b1b4c5873f90ac325db4342c6f41fc",
   "Some earlier nonce history records could not be verified and may use a key from this inspection, so the history check is incomplete.": "07085df112604878d77e60e07c86bfd80ac0bf8598a9603dee06bd91b01f7a66",
-  "An ECDSA signature does not verify against the reconstructed input digest. Open the Nonce Inspector to see which one.": "6f938d2377689c5eefd8beca486d8f47124bc743e6dfd4c4394314dcf315229d"
+  "An ECDSA signature does not verify against the reconstructed input digest. Open the Nonce Inspector to see which one.": "6f938d2377689c5eefd8beca486d8f47124bc743e6dfd4c4394314dcf315229d",
+  "A match only counts if this page runs on a different device from the wallet that showed the address; on the same device, malware can change what both show.": "7c02db3748695abc9cf7820278d6273379ea4385021e771d2655c77621e3ebce",
+  "For multisig, first check every cosigner key and the policy loaded here against each signer's own record, not only a copy from that wallet.": "b68b90caa7a7028d556672fb26905847b586a4c1bb321d25c13883ffc7a7136c"
 }
