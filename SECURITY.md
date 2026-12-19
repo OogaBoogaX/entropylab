@@ -237,6 +237,18 @@ following model:
   used to construct an output.
 - Inscription envelope detection is a parser of witness/tap-leaf scripts. It
   does not render inscription media, assign sat numbers, or contact an indexer.
+- The preview [PSBT Inspector](src/js/app.js) routes PSBTv2 Silent Payments
+  to a [keyless BIP375 check](src/js/sp-psbt-check.js) and flags BIP375
+  fields in v0. It checks BIP374 proofs and compares BIP352 scripts using
+  the supplied recipient and input data. A coordinator can change that
+  recipient and supply a consistent script. Compare the address and amount
+  against an independent request. Witness-only previous outputs are claims.
+  The [report](src/js/sp-psbt-view.js) does not establish ownership, fee,
+  signature validity, chain state or the safety of signing. It does not run
+  the v0 signer or fee-bump comparisons. Missing scripts, unchecked proofs
+  or exceeding the Inspector limits cannot produce a successful verdict.
+  See [Inspector cases](test/sp-psbt-inspector.test.mjs) and
+  [proof and transaction vectors](test/sp-psbt-check.test.mjs).
 - PSBT analysis is explicitly bounded. EntropyLab does not independently fetch
   or verify previous outputs, its output-ownership search covers only the
   displayed account/address range and supported script types, RFC 6979 replay

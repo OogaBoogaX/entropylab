@@ -39,6 +39,8 @@ import {
   parseRecipientLines,
 } from "./bip321.js";
 import { inspectPsbtInscriptions, describeEnvelope } from "./inscription.js";
+import { hasSilentPaymentFields, inspectSilentPaymentPsbt } from "./sp-psbt-check.js";
+import { silentPaymentHtml } from "./sp-psbt-view.js";
 import { parseOpReturn, describeOpReturn } from "./opreturn.js";
 import { parseRawTx, extractEcdsaSignatures, inscriptionHints, isPsbtMagic, serializeTx } from "./tx.js";
 import { retireWasm as hodlRetireWasm, wasmExports as hodlWasm, withInput as hodlWasmIn, withOutput as hodlWasmOut } from "./entropylab-wasm.js";
@@ -13018,6 +13020,10 @@ function hodlRefreshPsbtLocale() {
     if (!last || !output) continue;
     let options = { network: last.network, transcript: last.transcript, record: false, ...(last.limits ? { limits: last.limits } : {}) };
     try {
+      if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__ && last.kind === "silent-payment") {
+        output.innerHTML = silentPaymentHtml(last.parsed, last.network, hodlSats);
+        continue;
+      }
       output.innerHTML = last.kind === "psbt" ? hodlRenderPsbt(last.parsed, last.sourceTag, last.checkedAt, view, options) : hodlRenderRawTx(last.parsed, last.sourceTag, last.checkedAt, view, options);
       // The signer audit is painted again too, in the same answer-first
       // order as a fresh render: a "Do not broadcast" verdict must not
@@ -16763,6 +16769,7 @@ function hodlInitPsbt() {
   document.getElementById("psbt-out")?.addEventListener("click", hodlPsbtShowMore);
   if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
     document.getElementById("psbt-out")?.addEventListener("toggle", hodlPsbtExpandTapTrace, true);
+    document.addEventListener("hodl:network-default", hodlPsbtSpNetworkChanged);
   }
   document.getElementById("psbt-wipe").onclick = hodlEndPsbtSession;
   document.getElementById("nonce-wipe").onclick = hodlEndPsbtSession;
@@ -18127,6 +18134,11 @@ function hodlPsbtClearSignerAudit() {
   hodlSyncPsbtControls();
 }
 
+// A PSBT carries keys, not a network. Never leave the last network's
+// recipient address on screen or block reinspection of the same bytes.
+function hodlPsbtSpNetworkChanged() {
+  if (hodlPsbtLast?.kind === "silent-payment" && hodlPsbtLast.network !== hodlInspectorNetwork()) hodlPsbtRetireResult();
+}
 function hodlPsbtRetireResult() {
   let output = document.getElementById("psbt-out");
   hodlPsbtClearSignerAudit();
@@ -18153,12 +18165,31 @@ function hodlPsbtCardEdited() {
   hodlSyncPsbtControls();
 }
 function hodlRunPsbt() {
-  let output = document.getElementById("psbt-out"), manual = document.getElementById("psbt-key").value;
+  let output = document.getElementById("psbt-out");
   hodlSetPsbtError(null);
   hodlPsbtLast = null;
   hodlPsbtSignerInventoryShown = undefined;
   output.innerHTML = "";
   try {
+    // PSBTv2 has no v0 unsigned transaction. Keep its keyless, BIP375-only
+    // report out of the v0 ownership, nonce, signer and replacement paths.
+    let bytes;
+    if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+      bytes = hodlPsbtBytes(document.getElementById("psbt-text").value);
+      if (isPsbtMagic(bytes) && hodlReadMap(bytes, 5).entries.some((e) =>
+        e.type === 0xfb && !e.keydata.length && e.val.length === 4 && hodlR32(e.val, 0) === 2)) {
+        const parsed = inspectSilentPaymentPsbt(bytes), network = hodlInspectorNetwork();
+        if (!parsed.applies) {
+          hodlSetPsbtError({ key: "This PSBTv2 has no Silent Payment fields. Open it in the PSBT editor." });
+          return;
+        }
+        output.innerHTML = silentPaymentHtml(parsed, network, hodlSats);
+        hodlPsbtLast = { kind: "silent-payment", parsed, network };
+        hodlJournalLog("inspect", "psbt", "psbt");
+        return;
+      }
+    }
+    let manual = document.getElementById("psbt-key").value;
     if (manual.trim()) {
       let pass = hodlStationPassphraseBytes("psbt-pass");
       try {
@@ -18173,7 +18204,7 @@ function hodlRunPsbt() {
     // said: an "ended" confirmation belongs to the session that ended.
     if (!hodlPsbtPriv && !hodlPsbtHd) hodlPsbtSessionSpec = { key: "No session key. Inspect-only mode." };
     hodlPaintPsbtSession();
-    let bytes = hodlPsbtBytes(document.getElementById("psbt-text").value);
+    bytes ??= hodlPsbtBytes(document.getElementById("psbt-text").value);
     let kind = isPsbtMagic(bytes) ? "psbt" : "transaction";
     let sourceTag = hodlSha256(bytes), checkedAt = new Date().toISOString();
     let parsed = kind === "psbt" ? hodlParsePsbt(bytes) : parseRawTx(bytes), network = hodlInspectorNetwork();
@@ -19275,6 +19306,15 @@ function hodlPsbtOverallLine(checks) {
     html: "<p class='" + className + "'><strong>" + text + "</strong></p>",
   };
 }
+// SP fields are forbidden in v0. Count that in the ordinary Inspector
+// verdict, independently of its signer audit and the Nonce Inspector.
+function hodlPsbtSpWarning(psbt, checks) {
+  if (typeof __ENTROPYLAB_PREVIEW__ === "undefined" || !__ENTROPYLAB_PREVIEW__) return "";
+  if (!hasSilentPaymentFields(psbt.global, psbt.inputs, psbt.outputs)) return "";
+  const detail = hodlTText("PSBT v0 cannot contain Silent Payment fields. Do not sign. Request a PSBTv2 file.");
+  checks.unshift({ label: hodlTText("Silent Payments"), state: "problem", detail });
+  return "<p class='edge-note is-private' data-sp-verdict='fail' data-sp-problem='sp-field-in-v0'>" + hodlEscapeHtml(detail) + "</p>";
+}
 function hodlPsbtAnalysisSummary(checks) {
   // A completed check's detail is coverage, not a problem: it moves into the
   // one collapsed block below the list. A problem or an incomplete check
@@ -20217,11 +20257,12 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
     },
   ];
   if (view === "nonce") return nonceHtml.join("");
+  let spWarning = view === "inspect" && typeof hodlPsbtSpWarning === "function" ? hodlPsbtSpWarning(psbt, checks) : "";
   // The answer block comes first: the section band, the overall status line
   // and the glance line, in one block.
   let overallLine = hodlPsbtOverallLine(checks);
   let answerBlock = "<section class='psbt-analysis-summary' data-psbt-answer data-psbt-analysis-overall='" + overallLine.state + "' aria-label='" + hodlTAttr("PSBT security analysis status") + "'><p class='label psbt-section-label'>" + hodlT("PSBT security analysis") + "</p>" + overallLine.html + glance + "</section>";
-  html.unshift(answerBlock, hodlPsbtAnalysisSummary(checks));
+  html.unshift(answerBlock, spWarning, hodlPsbtAnalysisSummary(checks));
   // The signer availability report (preview builds only). Read only: no check reads it, and a throw adds nothing.
   let signerReport = "";
   try { signerReport = hodlSignerReportSection(psbt, network); } catch {}

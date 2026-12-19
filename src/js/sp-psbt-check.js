@@ -312,7 +312,7 @@ const parseTransaction = (bytes, { psbtUnsigned = false } = {}) => {
   return { inputs, outputs, txid: sha256(sha256(nonWitnessBytes)) };
 };
 
-const readPsbt = (bytes) => {
+const readPsbt = (bytes, inspector = false) => {
   if (!(bytes instanceof Uint8Array)) throw new Error("PSBT must be a Uint8Array.");
   const magic = Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff);
   if (bytes.length < magic.length || !equalBytes(bytes.slice(0, 5), magic)) throw new Error("Invalid PSBT magic.");
@@ -346,6 +346,7 @@ const readPsbt = (bytes) => {
   }
 
   const remaining = bytes.length - state.offset;
+  if (inspector && (inputCount > 256 || outputCount > 256)) invalid("inspection-limit", "Too many PSBT maps.");
   if (inputCount > remaining || outputCount > remaining - inputCount) {
     throw new Error("PSBT map counts exceed the remaining bytes.");
   }
@@ -1265,16 +1266,20 @@ const readSpFieldMaps = (map, where = {}) => {
   return { shares, proofs };
 };
 
-const checkPsbt = (bytes) => {
+export const hasSilentPaymentFields = (globals, inputs, outputs) =>
+  globals.some((entry) => entry.type === 0x07 || entry.type === 0x08)
+  || inputs.some((map) => map.some((entry) => entry.type === 0x1d || entry.type === 0x1e))
+  || outputs.some((map) => map.some((entry) => entry.type === 0x09 || entry.type === 0x0a));
+
+const checkPsbt = (bytes, inspection) => {
   let psbt;
   try {
-    psbt = readPsbt(bytes);
+    psbt = readPsbt(bytes, !!inspection);
   } catch (error) {
+    if (error.code === "inspection-limit") throw error;
     invalid("psbt-structure", error instanceof Error ? error.message : "The PSBT could not be parsed.");
   }
-  const applies = psbt.globals.some((entry) => entry.type === 0x07 || entry.type === 0x08)
-    || psbt.inputs.some((map) => map.some((entry) => entry.type === 0x1d || entry.type === 0x1e))
-    || psbt.outputs.some((map) => map.some((entry) => entry.type === 0x09 || entry.type === 0x0a));
+  const applies = hasSilentPaymentFields(psbt.globals, psbt.inputs, psbt.outputs);
   if (!applies) return { applies: false, overall: "ok", outputs: [], problems: [], unprovenPrevouts: [] };
 
   const problems = [];
@@ -1364,6 +1369,17 @@ const checkPsbt = (bytes) => {
   // a failure; do not accidentally validate it under v2 rules.
   if (psbt.version === 0) return finish();
 
+  if (inspection) {
+    inspection.outputCount = psbt.outputs.length;
+    let fields = psbt.globals.filter((e) => e.type === 0x07 || e.type === 0x08).length;
+    for (const map of psbt.inputs) fields += map.filter((e) => e.type === 0x1d || e.type === 0x1e).length;
+    if (fields > 512) invalid("inspection-limit", "Too many share and proof fields.");
+    for (const output of outputs) {
+      const value = readSingleton(psbt.outputs[output.index], 0x03, "PSBT_OUT_AMOUNT");
+      output.amount = new DataView(value.buffer, value.byteOffset, 8).getBigUint64(0, true);
+    }
+  }
+
   const globalSp = readSpFieldMaps(psbt.globals);
   const inputSp = psbt.inputs.map((map, input) => {
     const shares = new Map();
@@ -1383,6 +1399,29 @@ const checkPsbt = (bytes) => {
     }
     return { shares, proofs };
   });
+
+  // Pair by scope and scan key. Track the exact proof byte arrays checked
+  // below, never infer verification from a share's presence or an output.
+  const byProof = new Map();
+  if (inspection) {
+    const collect = ({ shares, proofs }, input) => {
+      for (const scanKey of new Set([...shares.keys(), ...proofs.keys()])) {
+        const share = shares.get(scanKey), proof = proofs.get(scanKey);
+        const row = { input, scanKey, share: share ? bytesToHex(share.value) : null,
+          proof: proof ? bytesToHex(proof) : null, status: proof ? "unchecked" : "missing" };
+        inspection.proofs.push(row);
+        if (proof) byProof.set(proof, row);
+      }
+    };
+    collect(globalSp, null);
+    inputSp.forEach(collect);
+  }
+  const verify = (args, listed = false) => {
+    const valid = verifyDleqProof(args);
+    // Failure against a partial list of candidate keys is inconclusive.
+    if (inspection && (valid || !listed)) byProof.get(args.proof).status = valid ? "verified" : "invalid";
+    return valid;
+  };
 
   const groups = new Map();
   for (const output of spOutputs) {
@@ -1488,7 +1527,7 @@ const checkPsbt = (bytes) => {
     if (!proof) continue;
     const sum = requireKeySum();
     if (!sum) continue;
-    if (!verifyDleqProof({ A: sum.A.toBytes(true), B: share.scan, C: share.value, proof })) {
+    if (!verify({ A: sum.A.toBytes(true), B: share.scan, C: share.value, proof })) {
       fail("invalid-dleq-proof", "The global DLEQ proof is invalid for its ECDH share.");
     } else {
       verifiedGlobalShares.add(scanHex);
@@ -1540,7 +1579,7 @@ const checkPsbt = (bytes) => {
       if (info.eligible !== true) {
         if (info.eligible !== false) continue;
         if (info.key) {
-          if (!verifyDleqProof({
+          if (!verify({
             A: info.key.toBytes(true), B: share.scan, C: share.value, proof,
           })) {
             fail("invalid-dleq-proof", "A per-input DLEQ proof is invalid for its ECDH share.", { input: info.index });
@@ -1563,9 +1602,9 @@ const checkPsbt = (bytes) => {
             } else {
               matches = keysToCheck.some((point) => {
                 listedKeyProofBudget -= 1;
-                return verifyDleqProof({
+                return verify({
                   A: point.toBytes(true), B: share.scan, C: share.value, proof,
-                });
+                }, true);
               });
             }
             if (!matches) {
@@ -1592,7 +1631,7 @@ const checkPsbt = (bytes) => {
         fail("input-key-unavailable", "The input public key needed to verify its DLEQ proof is unavailable.", { input: info.index });
         continue;
       }
-      if (!verifyDleqProof({ A: info.key.toBytes(true), B: share.scan, C: share.value, proof })) {
+      if (!verify({ A: info.key.toBytes(true), B: share.scan, C: share.value, proof })) {
         fail("invalid-dleq-proof", "A per-input DLEQ proof is invalid for its ECDH share.", { input: info.index });
       } else {
         verifiedInputShares[info.index].add(scanHex);
@@ -1687,9 +1726,9 @@ const checkPsbt = (bytes) => {
   return finish();
 };
 
-export function checkSilentPaymentPsbt(bytes) {
+function runCheck(bytes, inspection) {
   try {
-    return checkPsbt(bytes);
+    return checkPsbt(bytes, inspection);
   } catch (error) {
     const where = error && error.where ? error.where : {};
     return {
@@ -1704,4 +1743,25 @@ export function checkSilentPaymentPsbt(bytes) {
       unprovenPrevouts: [],
     };
   }
+}
+
+export function checkSilentPaymentPsbt(bytes) {
+  return runCheck(bytes);
+}
+
+// Preview report only. Keep the independent checker's contract intact,
+// including its informational treatment of unused shares. An Inspector
+// match additionally requires actual outputs and complete proof coverage.
+export function inspectSilentPaymentPsbt(bytes) {
+  const inspection = { outputCount: 0, proofs: [] };
+  if (bytes.length > 262144) return { ...inspection, applies: true, overall: "incomplete",
+    problems: [{ code: "inspection-limit" }], outputs: [], unprovenPrevouts: [] };
+  const report = runCheck(bytes, inspection);
+  if (report.problems.some((p) => p.code === "inspection-limit")) report.overall = "incomplete";
+  if (report.applies && report.overall === "ok" && (!report.outputs.length || !inspection.proofs.length
+    || inspection.proofs.some((p) => p.status !== "verified")
+    || report.outputs.some((o) => o.matches !== true || !o.expectedScript || o.actualScript !== o.expectedScript))) {
+    report.overall = "incomplete";
+  }
+  return { ...report, ...inspection };
 }
