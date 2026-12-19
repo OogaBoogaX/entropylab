@@ -462,6 +462,7 @@ test("the detector joins key pieces only across whitespace and invisible separat
     ["a WIF split by a newline inside prose", `public transcript\n${MAINNET_WIF.slice(0, 26)}\n${MAINNET_WIF.slice(26)}\npublic suffix`],
     ["a WIF split by a zero-width space", `notes ${MAINNET_WIF.slice(0, 26)}\u200B${MAINNET_WIF.slice(26)}`],
     ["a WIF split across three lines inside prose", `public header\n${threeLineWif}\npublic suffix`],
+    ["an xprv split across lines inside prose", `public header\n${XPRV.slice(0, 47)}\n${XPRV.slice(47)}\npublic suffix`],
     ["an xprv split by a space inside a descriptor", `wpkh(${XPRV.slice(0, 47)} ${XPRV.slice(47)}/0/*)`],
   ]) assert.equal(contains(text, checksumText), true, label);
 
@@ -480,6 +481,56 @@ test("the detector joins key pieces only across whitespace and invisible separat
   // Documented limit: glued Base58 characters make one longer run; the
   // detector does not search every substring of that run.
   assert.equal(contains(`a${MAINNET_WIF}`, checksumText), false);
+});
+
+const PROSE_PARAGRAPH = "The quick brown fox jumps over the dog and runs through the green grass near the river and a soft wind moves the trees as birds sing above the quiet water and this ordinary paragraph is about a warm day with no secret or key inside it\n";
+const repeatedProse = (size) => PROSE_PARAGRAPH.repeat(Math.ceil(size / PROSE_PARAGRAPH.length));
+const markedProse = (size) => {
+  let text = "";
+  // Same-width unique markers keep de-duplication from hiding a missing shape gate.
+  for (let index = 0; text.length < size; index++) {
+    const marker = `${ALPHABET[Math.floor(index / 58) % 58]}${ALPHABET[index % 58]}1`;
+    text += PROSE_PARAGRAPH.replace(/^The/, marker);
+  }
+  return text;
+};
+
+test("run-dense text stays within the joined-run screening time budget", () => {
+  const text = "5 ".repeat(250000).trim();
+  const started = Date.now();
+  assert.equal(contains(text, checksumText), false);
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 1500, `run-dense screening took ${elapsed} ms`);
+});
+
+test("200 KB of ordinary prose stays within the joined-run screening time budget", () => {
+  const text = repeatedProse(200 * 1024);
+  assert.ok(text.length >= 200 * 1024);
+  const started = Date.now();
+  assert.equal(contains(text, checksumText), false);
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 1500, `prose screening took ${elapsed} ms`);
+});
+
+test("joined prose decodes are shape-gated; removing the shape gate fails this counting test", () => {
+  const text = markedProse(20 * 1024);
+  assert.ok(text.length >= 20 * 1024);
+  let calls = 0;
+  const countingValidator = () => {
+    calls += 1;
+    return false;
+  };
+  assert.equal(contains(text, countingValidator), false);
+  assert.ok(calls < 50, `the validator was called ${calls} times`);
+});
+
+test("the joined loop shape-gates 111-character candidates that the validator accepts", () => {
+  const acceptXpub = (text) => text === XPUB;
+  assert.equal(XPUB.length, 111);
+  assert.ok(!/^[xyzYZ]prv/.test(XPUB));
+  assert.equal(contains(XPUB, acceptXpub), true, "the whole-run wide candidate check changed");
+  const split = `${XPUB.slice(0, 47)} ${XPUB.slice(47)}`;
+  assert.equal(contains(split, acceptXpub), false, "a joined candidate without an xprv-family prefix was reported");
 });
 
 // Mutation pin: removing the capture-phase screening call lets the target

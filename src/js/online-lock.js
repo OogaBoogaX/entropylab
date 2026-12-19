@@ -36,7 +36,8 @@ export const isMainnetPrivateKeyText = (text, checksumOk) => {
 
 // Find complete keys embedded in otherwise public text. Whitespace and other
 // characters the key classifier compacts away may separate pieces of a key;
-// any visible ASCII character between runs keeps them apart. This is
+// joined pieces must carry a WIF or xprv-family prefix, and any visible ASCII
+// character between runs keeps them apart. This is
 // deliberately only a Base58-run floor: it does not establish that the
 // remaining text is safe. A key glued to other Base58 characters is not split
 // out of the resulting longer run.
@@ -52,17 +53,28 @@ export const containsMainnetPrivateKey = (text, checksumOk) => {
       return true;
     }
   }
+  const pureSeparators = new Array(runs.length);
+  for (let index = 1; index < runs.length; index++) {
+    const previous = runs[index - 1];
+    const gap = text.slice(previous.index + previous[0].length, runs[index].index);
+    pureSeparators[index] = !/[\x21-\x7E]/.test(gap);
+  }
+  const checkedJoined = new Set();
   for (let start = 0; start < runs.length; start++) {
     let joined = runs[start][0];
     if (joined.length >= 111) continue;
     for (let end = start + 1; end < runs.length; end++) {
-      const previous = runs[end - 1];
-      const gap = text.slice(previous.index + previous[0].length, runs[end].index);
-      if (/[\x21-\x7E]/.test(gap)) break;
+      if (!pureSeparators[end]) break;
       const run = runs[end][0];
       if (joined.length + run.length > 111) break;
       joined += run;
-      if (![51, 52, 111].includes(joined.length)) continue;
+      if (joined.length !== 51 && joined.length !== 52 && joined.length !== 111) continue;
+      if (checkedJoined.has(joined)) continue;
+      checkedJoined.add(joined);
+      const shaped = (joined.length === 51 || joined.length === 52)
+        ? MAINNET_WIF.test(joined)
+        : MAINNET_EXTENDED_PRIVATE.test(joined);
+      if (!shaped) continue;
       try {
         if (isMainnetPrivateKeyText(joined, checksumOk)) return true;
       } catch {
