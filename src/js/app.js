@@ -27020,6 +27020,10 @@ function hodlInitOnlineLock() {
   const keyStation = new Set(["dice", "cards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "seed-numbers", "seed", "key", "secure-key", "pass"]);
   const journalFields = new Set(["journal-input", "journal-phrase", "journal-notes-text", "journal-create-password", "journal-create-confirm", "journal-open-password"]);
   const versionedKeys = new Set(["key", "secure-key", "seed", "psbt-key", "nonce-key", "bip85-key", "sp-key", "bip47-key"]);
+  // These fields must remain usable online. Only a recognizable mainnet
+  // private key is refused, independent of the selected network.
+  const publicInspector = new Set(["psbt-text", "nonce-text", "psbt-rbf-original", "psbt-ax-transcript",
+    "psbt-audit-before", "psbted-text", "psbted-compare-text"]);
   const stationPickerByField = new Map([
     ["sp-key", "sp-network"], ["sp-pass", "sp-network"],
     ["bip47-key", "bip47-network"], ["bip47-pass", "bip47-network"],
@@ -27138,6 +27142,13 @@ function hodlInitOnlineLock() {
     try { return mainnetPrivatePayload(payload); } catch { return true; } finally { payload?.fill(0); }
   };
   const checksumText = (text) => mainnetPrivateChecksum(base58checkDecode, text);
+  const inspectorKey = (text) => {
+    // Avoid splitting multi-megabyte transactions into words. The longest
+    // recognized Base58Check value is 112 characters without whitespace.
+    if (text.length < 51) return false;
+    if (text.length > 112) text = text.replace(/\s/g, "");
+    return text.length <= 112 && hodlOnlineLockIsMainnetKey(text, checksumText);
+  };
   const checksumBytes = (bytes) => mainnetPrivateChecksum(base58checkDecodeBytes, bytes);
   const isMainnetKey = (field) => {
     if (vaultPassphraseFields.has(field?.id)) return passphraseIsMainnetKey(field);
@@ -27307,6 +27318,12 @@ function hodlInitOnlineLock() {
     if (wipeNotice !== "online" && wipeNotice !== "page") wipeNotice = "key";
   };
   const applyFields = () => {
+    if (online() && !state.getOptIn()) {
+      for (const id of publicInspector) {
+        const field = byId(id);
+        if (inspectorKey(valueOf(field))) clearKeyAndRefresh(field);
+      }
+    }
     const lockedWithText = [];
     for (const field of fields()) {
       const result = decision(field);
@@ -27434,7 +27451,7 @@ function hodlInitOnlineLock() {
   // lock fields. Count it for the notice; a read failure fails closed.
   const hasPsbtState = () => {
     try {
-      return valueOf(byId("psbt-text")) !== ""
+      return Array.from(publicInspector).some((id) => valueOf(byId(id)) !== "")
         || (typeof hodlPsbtLast !== "undefined" && !!hodlPsbtLast)
         || (typeof hodlPsbtPriv !== "undefined" && !!hodlPsbtPriv)
         || (typeof hodlPsbtHd !== "undefined" && !!hodlPsbtHd);
@@ -27479,7 +27496,7 @@ function hodlInitOnlineLock() {
       // whose coin type is not 0, and every match address is mainnet-encoded),
       // so any unsaved match is mainnet material.
       if (matches.some((match) => !!match && !match.savedTo)) return true;
-      if (hodlOnlineLockIsMainnetKey(valueOf(byId("psbt-text")), checksumText)) return true;
+      for (const id of publicInspector) if (inspectorKey(valueOf(byId(id)))) return true;
     } catch {
       return true;
     }
@@ -27691,7 +27708,7 @@ function hodlInitOnlineLock() {
   const placeNote = () => {
     const note = ensureNote();
     const field = lastFieldId ? byId(lastFieldId) : null;
-    if (isRegistered(field)) {
+    if (isRegistered(field) || publicInspector.has(field?.id)) {
       if (note.previousElementSibling !== field) field.after(note);
     } else if (!note.isConnected) document.body.append(note);
   };
@@ -27712,8 +27729,9 @@ function hodlInitOnlineLock() {
     // marker is only a rebuild trigger, so a missing helper leaves it
     // constant rather than throwing inside every reevaluate.
     const locale = typeof hodlGetLocale === "function" ? hodlGetLocale() : "";
-    const signature = `${kind}:${optedIn}:${wipeNotice}:${locale}`;
-    note.hidden = !isOn;
+    const publicBox = publicInspector.has(field?.id);
+    const signature = `${kind}:${optedIn}:${wipeNotice}:${locale}:${publicBox}`;
+    note.hidden = !isOn || (publicBox && !wipeNotice);
     note.dataset.state = kind;
     note.dataset.network = network;
     const oldCheckbox = note.querySelector("#online-lock-opt-in");
@@ -27730,13 +27748,18 @@ function hodlInitOnlineLock() {
         note.append(paragraph);
       };
       if (wipeNotice) {
-        const text = wipeNotice === "key"
+        const text = wipeNotice === "paste"
+          ? hodlTText("A mainnet private key was blocked. Go offline before entering private keys.")
+          : wipeNotice === "key"
           ? hodlTText("That was a mainnet key, so it was removed because this computer is online.")
           : wipeNotice === "page"
             ? hodlTText("Mainnet seeds and private keys on this page were cleared because this computer is online.")
             : hodlTText("You went online. Mainnet seeds and private keys on this page were cleared.");
         line(text, "edge-note is-private", "cleared", wipeNotice);
       }
+      // The public box is still editable. Leave the opt-in and private
+      // input instructions at the private fields.
+      if (publicBox) return;
       if (kind === "locked") {
         line(hodlTText("Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe."), "edge-note is-private");
       } else if (optedIn) {
@@ -27885,6 +27908,18 @@ function hodlInitOnlineLock() {
   };
   const onBlockedInput = (event) => {
     if (redispatching) return;
+    if (publicInspector.has(event.target?.id)) {
+      if (!online() || state.getOptIn()) return;
+      const transfer = event.clipboardData || event.dataTransfer;
+      if (!inspectorKey(transfer?.getData("text/plain") || event.data || "")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      lastFieldId = event.target.id;
+      wipeNotice = "paste";
+      placeNote();
+      renderNote();
+      return;
+    }
     const field = targetField(event.target);
     if (!field || decision(field) !== "lock") return;
     event.preventDefault();
@@ -27892,6 +27927,20 @@ function hodlInitOnlineLock() {
   };
   const onInput = (event) => {
     if (redispatching) return;
+    if (publicInspector.has(event.target?.id)) {
+      const field = event.target;
+      if (online() && !state.getOptIn() && inspectorKey(valueOf(field))) {
+        event.stopImmediatePropagation();
+        lastFieldId = field.id;
+        clearKeyAndRefresh(field);
+        placeNote();
+        renderNote();
+      } else if (lastFieldId === field.id && wipeNotice) {
+        wipeNotice = false;
+        renderNote();
+      }
+      return;
+    }
     const field = targetField(event.target);
     if (!field) return;
     const result = decision(field);

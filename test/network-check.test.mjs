@@ -937,6 +937,17 @@ function onlineLockPageHarness({ network = "mainnet", onLine = false, fields = [
       context.hodlNetworkChoice = value;
       documentListeners.get("change")({ target: { id: "network" } });
     },
+    insert: (field, type, text) => {
+      let blocked = false;
+      const transfer = { getData: () => text };
+      documentListeners.get(type)({
+        target: field, data: type === "beforeinput" ? text : null,
+        clipboardData: type === "paste" ? transfer : null,
+        dataTransfer: type === "drop" ? transfer : null,
+        preventDefault() { blocked = true; }, stopImmediatePropagation() {},
+      });
+      return blocked;
+    },
     input: (field) => documentListeners.get("input")({
       target: field,
       preventDefault() {},
@@ -947,6 +958,7 @@ function onlineLockPageHarness({ network = "mainnet", onLine = false, fields = [
 }
 const onlineLockField = (id, value = "") => ({
   id, tagName: "INPUT", type: "text", value, readOnly: false, dataset: {}, attributes: {},
+  after(node) { node.previousElementSibling = this; },
   dispatchEvent() { return true; },
   getAttribute(name) { return this.attributes[name] ?? null; },
   setAttribute(name, value) { this.attributes[name] = value; },
@@ -1571,6 +1583,55 @@ function onlineLockBase64Psbt() {
   ]);
   return Buffer.from(psbt).toString("base64");
 }
+
+const publicInspectorFields = ["psbt-text", "nonce-text", "psbt-rbf-original", "psbt-ax-transcript",
+  "psbt-audit-before", "psbted-text", "psbted-compare-text"];
+
+test("online Inspectors refuse a pasted mainnet key before insertion while keeping public data editable", () => {
+  for (const network of ["mainnet", "signet"]) for (const id of publicInspectorFields) {
+    const field = onlineLockField(id, onlineLockBase64Psbt());
+    const state = createOnlineLockState();
+    const h = onlineLockPageHarness({ network, keyNetwork: network, onLine: true, fields: [field],
+      globals: { hodlOnlineLockCreateState: () => state } });
+    assert.equal(field.readOnly, false);
+    for (const type of ["paste", "drop", "beforeinput"]) {
+      for (const key of [ONLINE_LOCK_MAINNET_COMPRESSED, ONLINE_LOCK_XPRV, ONLINE_LOCK_XPRV.slice(0, 50) + "\n" + ONLINE_LOCK_XPRV.slice(50)]) {
+        assert.ok(h.insert(field, type, key), id + " " + type);
+      }
+      for (const text of [onlineLockBase64Psbt(), ONLINE_LOCK_TESTNET_WIF, "00".repeat(32), "{}", ""]) {
+        assert.equal(h.insert(field, type, text), false);
+      }
+    }
+    assert.equal(field.value, onlineLockBase64Psbt());
+    state.setOptIn(true);
+    assert.equal(h.insert(field, "paste", ONLINE_LOCK_XPRV), false);
+    field.value = ONLINE_LOCK_XPRV;
+    h.input(field);
+    assert.equal(field.value, ONLINE_LOCK_XPRV);
+    state.setOptIn(false);
+    assert.equal(field.value, "");
+  }
+});
+
+test("Inspector input fallback, restore and reconnect cover all public transaction fields", () => {
+  for (const id of publicInspectorFields) {
+    const field = onlineLockField(id, ONLINE_LOCK_XPRV);
+    const h = onlineLockPageHarness({ network: "testnet", keyNetwork: "testnet", onLine: true, fields: [field] });
+    assert.equal(field.value, "", id + " restored");
+    field.value = ONLINE_LOCK_MAINNET_COMPRESSED;
+    h.input(field);
+    assert.equal(field.value, "", id + " input");
+    assert.deepEqual(h.wipes, []);
+    const offline = onlineLockPageHarness({ network: "testnet", keyNetwork: "testnet", fields: [field] });
+    assert.equal(offline.insert(field, "paste", ONLINE_LOCK_MAINNET_COMPRESSED), false);
+    field.value = ONLINE_LOCK_MAINNET_COMPRESSED;
+    offline.input(field);
+    assert.equal(field.value, ONLINE_LOCK_MAINNET_COMPRESSED);
+    offline.goOnline();
+    assert.equal(field.value, "");
+    assertOnlineLockReconnectWipe(offline);
+  }
+});
 
 test("a mainnet WIF in #psbt-text is relevant on reconnect, testnet WIF and PSBT text are not", () => {
   const mainnet = onlineLockPageHarness({

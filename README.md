@@ -174,6 +174,10 @@ an explicit error before those pairs are allocated.
   if your seeds are lost. BIP-138 is still a draft standard, so keep a plain
   copy of the descriptor somewhere you trust as well, and check that a saved
   copy opens.
+- In preview, the online lock also catches a complete mainnet WIF or
+  extended private key pasted into transaction and transcript boxes, even
+  on a test network. Public transactions stay editable. The same explicit
+  online opt-in applies. Stay offline when handling real private material.
 - Inspects PSBT v0 transactions (paste, or upload a binary .psbt / hex or
   base64 text export; the loaded bytes download as .psbt or .txn), reports
   PSBT-provided amounts and fees, checks

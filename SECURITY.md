@@ -237,6 +237,13 @@ following model:
   used to construct an output.
 - Inscription envelope detection is a parser of witness/tap-leaf scripts. It
   does not render inscription media, assign sat numbers, or contact an indexer.
+- In preview, the [online lock](src/js/app.js) checks complete mainnet
+  WIFs and extended private keys in PSBT, nonce, fee replacement, signer
+  audit, editor, comparison and anti-exfil transcript text fields. Unless
+  opted in, it blocks recognized pastes and drops and clears keys on input,
+  restore and reconnect. It does not detect arbitrary seeds, raw hex keys
+  or keys embedded in other data. Browser connectivity cannot prove an
+  air gap. See the [event and reconnect tests](test/network-check.test.mjs).
 - PSBT analysis is explicitly bounded. EntropyLab does not independently fetch
   or verify previous outputs, its output-ownership search covers only the
   displayed account/address range and supported script types, RFC 6979 replay
