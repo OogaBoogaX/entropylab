@@ -162,7 +162,11 @@ export function initFeatureGuide({ t: hodlTText, availableTools, onOpenTool, win
             item.append(element("p", station.line));
             stations.append(item);
           }
-          body.append(stations);
+          if (step.id === "seedqr-paper") {
+            const directory = element("details");
+            directory.append(element("summary", hodlTText("Tool overview")), stations);
+            body.append(directory);
+          } else body.append(stations);
         }
         body.append(element("p", step.body));
         if (step.topics) {
