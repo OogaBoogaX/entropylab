@@ -1183,6 +1183,12 @@ test("field help accessible names never contain the field's value", () => {
   }
 });
 
+test("the dice help names no die size, since D++ rolls D8 and D16 hexadice", () => {
+  // The dice label already names each method's dice. A fixed "six-sided, 1-6" note told
+  // D++ users to enter only 1-6 in D16 positions, silently cutting the entropy.
+  assert.doesNotMatch(fieldHelpRegistry.dice.note, /six-sided|\b1\s*[–-]\s*6\b|\bD6\b|\bD8\b|\bD16\b/i);
+});
+
 test("the Key Station controls name their visible labels, so their help mounts", () => {
   // The test page above copies this markup; if the app stops linking a field to its
   // label, findLabel finds nothing and that field silently loses its help.

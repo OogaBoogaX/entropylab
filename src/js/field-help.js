@@ -21,7 +21,7 @@ export const fieldHelpRegistry = {
   dice: {
     controls: ["dice"],
     label: t("Dice rolls"),
-    note: t("Roll a physical six-sided die and enter each result, 1–6, in order. The tool tracks estimated bits and flags input patterns; it cannot prove that your rolls are random."),
+    note: t("Roll the physical dice named in the label above and enter every result, in order. The tool tracks estimated bits and flags input patterns; it cannot prove that your rolls are random."),
   },
   "script-type": {
     controls: ["script-type"],
