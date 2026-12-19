@@ -115,6 +115,7 @@ import { VANITY_HARDENED, VANITY_MAX_INDEX, VANITY_METHODS, VANITY_SCRIPTS, Vani
 import { tHtml as hodlT, t as hodlTText, tAttr as hodlTAttr, hodlInitLocale, hodlFillLocaleSelect, hodlGetLocale } from "./i18n.js";
 import { hodlSanitizeCatalogHtml } from "./i18n-sanitize.js";
 import hodlShellHtml from "../shell.html";
+import { mountLnFrame } from "./ln-frame-host.js";
 import { hodlKeyModeLabels, hodlKeySummarySubmethodLabels, hodlMsigSpecLabels, hodlNetworkNames, hodlHexFormatLabels, hodlScriptBeginnerTexts, hodlFairnessVerdictLabels } from "./i18n-labels.js";
 import {
   entryMethodLabel as hodlJournalEntryMethodLabel,
@@ -827,6 +828,10 @@ if (__ENTROPYLAB_TEST_HOOKS__ && globalThis.__entropyLabTest) globalThis.__entro
 var hodlRootEl = document.getElementById("btc-calc");
 if (!hodlRootEl) throw new Error("#app missing");
 hodlRootEl.innerHTML = hodlShellHtml;if (/^(www\.)?entropylab\.online$/i.test(location.hostname)) document.getElementById("online-warning")?.removeAttribute("hidden");
+let hodlLnFrame = null;
+if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+  hodlLnFrame = mountLnFrame(document.getElementById("ln-frame-host"), hodlTText, () => hodlNetworkChoice);
+}
 initTextServiceOptOuts();
 var hodlSecurityLog = initSecurityLog();
 initTranslationWarning(document, () => hodlSecurityLog?.record("page-translated"));
@@ -28451,6 +28456,7 @@ function hodlApplyLocale() {
   hodlRenderStationTabs(hodlSpTabs);
   hodlPaintKeySummary();
   hodlApplyTheme(hodlReadThemeMode());
+  try { hodlLnFrame?.settings(); } catch {}
   hodlRefreshWorkspaceErrors();
   hodlSecurityLog?.refresh();
   document.querySelectorAll("#msig-keys textarea").forEach((ta) => {

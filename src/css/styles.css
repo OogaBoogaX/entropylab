@@ -2911,6 +2911,7 @@ li[data-audit-code] > .muted { overflow-wrap: anywhere; }
   .msig-threshold-labels label { font-size: var(--text-caption); }
   .msig-threshold-labels input.msig-threshold-number { flex: 0 0 auto; width: 56px !important; min-width: 56px; height: 40px; min-height: 40px !important; }
 }
+#ln-frame-host iframe { display: block; width: 100%; border: 0; }
 .bip85-grid, .ln-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--space-component); margin-top: var(--space-component); }
 :is(.bip85-grid, .ln-grid) .field[hidden] { display: none !important; }
 @media (min-width: 720px) {

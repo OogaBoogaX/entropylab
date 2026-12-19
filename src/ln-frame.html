@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<style>/*FRAME_CSS*/
+body { margin: 0; background: var(--surface); }
+</style>
+</head>
+<body>
+<main id="inputs">
+  <label class="field"><span id="format-label"></span>
+    <select id="format" disabled><option value="bip39">BIP-39 · LDK</option><option value="aezeed">aezeed · LND</option></select>
+  </label>
+  <label class="field"><span id="seed-label"></span>
+    <textarea id="words" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" translate="no" disabled></textarea>
+  </label>
+  <label class="field"><span id="pass-label"></span>
+    <input id="pass" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" disabled>
+  </label>
+  <div class="row tool-actions">
+    <button type="button" id="derive" class="btn primary" disabled></button>
+    <button type="button" id="clear" class="btn"></button>
+  </div>
+  <p class="field-note" id="status" role="status"></p>
+</main>
+<script>/*FRAME_JS*/</script>
+</body>
+</html>
