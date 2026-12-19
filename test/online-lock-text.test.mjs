@@ -546,7 +546,7 @@ const base58Marker = (index, width) => {
   return marker;
 };
 
-test("a 5 MB run-dense paste completes without materializing every Base58 run", () => {
+test("a 5 MB run-dense paste completes (bounded by the join-step cap)", () => {
   const text = "5 ".repeat((5 * 1024 * 1024) / 2);
   assert.equal(text.length, 5 * 1024 * 1024);
   // The old scan retains 2,621,440 matches before either joined-work cap applies.
