@@ -5,49 +5,41 @@ const t = (text) => text;
 export const fieldHelpRegistry = {
   modes: {
     controls: ["modes"],
-    labels: ["key-method-label"],
     label: t("Derivation method"),
     note: t("Choose where this key's material comes from: dice, cards, hex text, seed words, or an existing private key. The fields below change to match."),
   },
   seed: {
     controls: ["seed"],
-    labels: ["seed-label", "seed-words-label", "seed-input-label"],
     label: t("Seed words"),
     note: t("Enter your BIP39 seed words in their original order. The word count and checksum show whether the phrase is a valid BIP39 mnemonic; they do not show that this is the phrase from a wallet you already use."),
   },
   pass: {
     controls: ["pass"],
-    labels: ["pass-label", "passphrase-label"],
     label: t("Passphrase (optional)"),
     note: t("An optional extra secret combined with your BIP39 seed words, exact down to case and spaces. Leave it blank if you do not use one; any different text opens a completely different wallet."),
   },
   dice: {
     controls: ["dice"],
-    labels: ["dice-label"],
     label: t("Dice rolls"),
     note: t("Roll a physical six-sided die and enter each result, 1–6, in order. The tool tracks estimated bits and flags input patterns; it cannot prove that your rolls are random."),
   },
   "script-type": {
     controls: ["script-type"],
-    labels: ["script-type-field"],
     label: t("Script type"),
     note: t("This selects the address type: Legacy, Nested SegWit, Native SegWit or Taproot. To find existing addresses, match the type used by your wallet."),
   },
   "derivation-path": {
     controls: ["derivation-path"],
-    labels: ["derivation-path-field"],
     label: t("Derivation path"),
     note: t("This path selects an account within your wallet. To find an existing account, match the path used by the wallet that created it."),
   },
   "address-start": {
     controls: ["address-start"],
-    labels: ["address-start-label"],
     label: t("Starting address index"),
     note: t("Addresses are numbered from 0; this sets where the list starts. Leave it at 0 unless you are looking for addresses further along."),
   },
   "secure-key": {
-    controls: ["secure-key", "private-key", "key"],
-    labels: ["secure-key-label", "private-key-label", "key-label", "key-input-label"],
+    controls: ["secure-key"],
     label: t("Private key"),
     note: t("Enter an existing private key in WIF, 64-character hexadecimal or Casascius mini-key format. WIF and mini-key have a built-in check that catches most typing errors; hexadecimal has none, so a mistyped character gives a different key with no error."),
   },
@@ -79,11 +71,7 @@ const insertAfter = (reference, node) => {
   else if (typeof reference.after === "function") reference.after(node);
   else parent.appendChild(node);
 };
-const findLabel = (root, control, entry) => {
-  for (const id of entry.labels) {
-    const label = byId(root, id);
-    if (label) return label;
-  }
+const findLabel = (root, control) => {
   const wrapping = control.closest("label");
   if (wrapping) return wrapping;
   const labelledBy = control.getAttribute("aria-labelledby") || "";
@@ -97,7 +85,7 @@ const findField = (root, entry) => {
   for (const id of entry.controls) {
     const control = byId(root, id);
     if (!control) continue;
-    const label = findLabel(root, control, entry);
+    const label = findLabel(root, control);
     if (label) return { control, label };
   }
   return null;
@@ -129,8 +117,7 @@ const setAllFieldHelp = (root, open) => {
 };
 const placeFieldHelp = (control, label, button, note) => {
   const wrapping = control.closest("label");
-  if (wrapping === label && parentOf(control) === label) insertBefore(label, button, control);
-  else label.appendChild(button);
+  insertAfter(label, button);
 
   if (control.id === "modes") {
     control.appendChild(note);
@@ -143,7 +130,7 @@ const placeFieldHelp = (control, label, button, note) => {
     return;
   }
   if (wrapping) {
-    insertAfter(wrapping, note);
+    insertAfter(button, note);
     return;
   }
   const shell = control.closest(".dice-input-shell") || control.closest(".derivation-index-control");
@@ -155,6 +142,10 @@ export function mountFieldHelp(root, { T = (text, params) => text.replace(/\{(\w
   const state = stateFor(root);
   state.T = T;
   const doc = docFor(root);
+  if (state.header) {
+    const text = T("Show all help");
+    if (state.header.textContent !== text) state.header.textContent = text;
+  }
   for (const [id, entry] of Object.entries(fieldHelpRegistry)) {
     const field = findField(root, entry);
     if (!field) continue;
@@ -175,7 +166,7 @@ export function mountFieldHelp(root, { T = (text, params) => text.replace(/\{(\w
 
     const note = doc.createElement("p");
     note.id = `field-help-note-${id}`;
-    note.setAttribute("class", "field-note field-help-note edge-note is-muted");
+    note.setAttribute("class", "field-note field-help-note");
     note.setAttribute("data-field-help-note", id);
     note.textContent = T(entry.note);
     note.hidden = !open;
