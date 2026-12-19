@@ -31,8 +31,14 @@ fun hashToken(text: String, label: String): String {
 
 // Release identity moves with the digest, independently of root package.json.
 val releaseVersion = rootProject.projectDir.resolve("ENTROPYLAB_HTML.version").readText().trim()
-if (!Regex("[0-9]+\\.[0-9]+\\.[0-9]+[A-Za-z0-9.-]*").matches(releaseVersion)) {
+val components = releaseVersion.split('.')
+if (components.size != 3 || components.any { !Regex("0|[1-9][0-9]{0,3}").matches(it) }) {
     throw GradleException("Invalid embedded release version")
+}
+val (major, minor, patch) = components.map { it.toLong() }
+val releaseCode = major * 1_000_000 + minor * 1_000 + patch
+if (minor >= 1000 || patch >= 1000 || releaseCode !in 1L..2_100_000_000L) {
+    throw GradleException("Embedded release is outside the Android versionCode range")
 }
 
 val pinnedHash = hashToken(pinFile.readText(), "pin file")
@@ -57,7 +63,7 @@ android {
         applicationId = "online.entropylab.android"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2
+        versionCode = releaseCode.toInt()
         versionName = releaseVersion
         buildConfigField("String", "HTML_SHA256", "\"$pinnedHash\"")
         buildConfigField("String", "ENTROPYLAB_VERSION", "\"$releaseVersion\"")
