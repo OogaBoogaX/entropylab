@@ -231,6 +231,16 @@ const CLEARING_PATHS = [
     },
   },
   {
+    ids: ["watch-policy-text", "watch-policy-owner", "watch-policy-recovery", "watch-policy-blocks"],
+    why: "Public keys and policies can link addresses",
+    probe: (id) => {
+      assert.ok(lifecycle.includes("hodlWatchPolicy?.clear()"));
+      const view = read("src/js/watch-policy-view.js");
+      assert.ok(view.includes('"' + id.slice(13) + '"'));
+      assert.match(view, /for \(const \w+ of \w+\) \w+\.value = ""/);
+    },
+  },
+  {
     ids: ["core-add-text"],
     why: "Core Wallet: the add-descriptor paste may carry an xprv",
     probe: () => assert.match(coreWallet, /wipe\.onclick[\s\S]*?addText\.value = ""/, "the Core Wallet wipe must empty #core-add-text"),

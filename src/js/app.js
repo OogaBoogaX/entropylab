@@ -7550,6 +7550,15 @@ function hodlBindRecoveryEq() {
 // Check an address (Verify tab) is preview-only the same way: release
 // builds fold the flag, so the module is never imported and there is no host.
 var hodlAddressCheck = null;
+var hodlWatchPolicy = null;
+function hodlBindWatchPolicy() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./watch-policy-view.js").then(({ mountWatchPolicy }) => {
+      const host = document.getElementById("watch-policy");
+      if (host && !hodlWatchPolicy) hodlWatchPolicy = mountWatchPolicy(host, hodlTText, () => hodlNetworkChoice);
+    }).catch(() => {});
+  }
+}
 function hodlBindAddressCheck() {
   if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
     import("./address-check-view.js").then((module) => {
@@ -28346,6 +28355,7 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlRecoveryEq?.destroy(); } catch {}
       hodlRecoveryEq = null;
       try { hodlAddressCheck?.clear(); } catch {}
+      try { hodlWatchPolicy?.clear(); } catch {}
       // The form outlives the wipe: give it a fresh, closed panel.
       try { hodlBindKeyScan(); } catch {}
       try { hodlBindSeedScan(); } catch {}
@@ -28469,6 +28479,7 @@ function hodlApplyLocale() {
   try { hodlRecoveryEq?.retranslate(); } catch {}
   // Check an address relabels in place: re-mounting would drop the address.
   try { hodlAddressCheck?.retranslate(); } catch {}
+  try { hodlWatchPolicy?.invalidate(); } catch {}
   // Relabel Codex32 in place: re-mounting would drop the shares.
   try { hodlCodex32Retranslate(); } catch {}
   try { hodlDestroyTextScans(); } catch {}
@@ -28490,6 +28501,7 @@ async function hodlBoot() {
   hodlBindSeedQrCheck();
   hodlBindRecoveryEq();
   hodlBindAddressCheck();
+  hodlBindWatchPolicy();
   hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames, imageActions: PREVIEW });
   hodlLowEntropyConfirm = initLowEntropyConfirm();
   hodlFingerprintCollisionConfirm = initFingerprintCollisionConfirm();
