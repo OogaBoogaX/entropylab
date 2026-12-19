@@ -732,6 +732,10 @@ export function slip39ResplitFromDice(shares, text, { threshold, count } = {}) {
     if (!check.ok || !equalBytes(check.ems, ems)) throw new Error("The new shares do not carry the same encrypted secret.");
     return { ok: true, shares: made, identifier, keptIdentifier: !extendable, length, rolls };
   } finally {
+    // Wiped on success too. The result holds only the new mnemonics and
+    // plain numbers, none of the arrays wiped here: ems and the old set's
+    // values belong to this call's recover alone. The shares passed in are
+    // the caller's to wipe.
     dice?.all?.fill(0);
     pool?.fill(0);
     old?.fill(0);
@@ -889,7 +893,6 @@ export function testSlip39Randomness(sharesA, sharesB) {
   }
 }
 
-// Zeroes what a result or a share holds.
 // One share as a 32-byte digest of every field it carries, so a share typed
 // back can be matched against a set just made without keeping its words.
 export function slip39ShareDigest({ identifier, extendable, iterationExponent, groupIndex, groupThreshold, groupCount, memberIndex, memberThreshold, value }) {
@@ -903,6 +906,7 @@ export function slip39ShareDigest({ identifier, extendable, iterationExponent, g
   }
 }
 
+// Zeroes what a result or a share holds.
 export function wipeSlip39(result) {
   if (!result) return;
   result.masterSecret?.fill(0);

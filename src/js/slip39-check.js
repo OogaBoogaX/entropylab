@@ -19,6 +19,8 @@
 // addresses; status text names shares by number and never repeats a
 // typed word. The passphrase field shows bullets only (PassphraseVault).
 // conceal() takes every typed share off the page until Show my shares;
+// hideShown() (leaving the Verify workspace) puts shown shares back to
+// bullets and keeps what was typed;
 // clear() (the panel's Clear, Clear Fields, End Session and pagehide)
 // empties every field and the result.
 
@@ -141,7 +143,7 @@ const MADE_CONFIRM_CARD = `
 const MADE_CONFIRM_LINE = {
   make: "Checking hides the shares just made and clears the rolls and passphrases. If a card is missing or wrong, these shares can only be made again from the same rolls, settings and passphrase.",
   replace: "Checking hides the new shares and clears the rolls, passphrases and original shares. Keep the original cards until the new ones pass this check: the new shares can only be made again from the original set with the same rolls and settings.",
-  "replace-no-rolls": "Checking hides the new share and clears the passphrases and original shares. Keep the original cards until it passes. It matches any earlier single share of this backup, so the check confirms the words you wrote, not that the card is new.",
+  "replace-no-rolls": "Checking hides the new share and clears the passphrases, the original shares and any rolls left in a dice box. Keep the original cards until it passes. It matches any earlier single share of this backup, so the check confirms the words you wrote, not that the card is new.",
 };
 const PATTERN_TEXT = {
   zero: "{value} in {set} is all zero bytes.",
@@ -758,7 +760,11 @@ export function mountSlip39Check(host, {
       // A backup entered whole is re-split from the shares its check combined.
       const checked = checkAllShares(read.shares);
       if (!checked.ok) return setResplitStatus(refusalText(checked, read.numbers), checked.reason);
-      outcome = slip39ResplitFromDice(checked.shares, resplitDice.value, { threshold, count });
+      // With no rolls needed the locked box is emptied again and never read,
+      // so text a script put there is neither used nor left behind.
+      const need = resplitRollsNeeded();
+      if (need === 0) countResplit();
+      outcome = slip39ResplitFromDice(checked.shares, need === 0 ? "" : resplitDice.value, { threshold, count });
       if (!outcome.ok) {
         const vars = { ...outcome, bits: restored.shape.length * 8 }, text = MAKE_FAILURE[outcome.reason] ?? SET_FAILURE[outcome.reason] ?? SET_FAILURE.digest;
         return setResplitStatus(() => `${say(text, vars)} ${say("No shares were made.")}`, outcome.reason);
@@ -796,7 +802,8 @@ export function mountSlip39Check(host, {
   };
 
   function runMake() {
-    if (destroyed || concealed) return;
+    // Only in Make shares from dice: elsewhere its button is hidden.
+    if (destroyed || concealed || current !== "make") return;
     resetResult();
     const threshold = Number(thresholdChoice.select.value), count = Number(countChoice.select.value);
     let passphrase = null, outcome = null;
@@ -906,15 +913,20 @@ export function mountSlip39Check(host, {
   };
 
   const holdsShares = () => diceInput.value !== "" || resplitDice.value !== "" || Object.values(lists).some((list) => list.entries.some((entry) => entry.field.value !== ""));
+  // Shown shares go back to bullets and nothing else changes. Leaving the
+  // Verify workspace calls this, as the other stations hide what they show
+  // when left; what was typed stays on the page.
+  const hideShown = () => {
+    if (destroyed || !madeShown) return;
+    madeShown = false;
+    renderMade();
+  };
   const conceal = () => {
     if (destroyed) return;
     // The panel goes out of sight, so the question closes unanswered.
     closeConfirm({ restoreFocus: false });
     // Made shares go back to bullets on every trigger, typed or not.
-    if (madeShown) {
-      madeShown = false;
-      renderMade();
-    }
+    hideShown();
     if (concealed || !holdsShares()) return;
     concealed = true;
     for (const [set, list] of Object.entries(lists)) {
@@ -1099,6 +1111,7 @@ export function mountSlip39Check(host, {
   return {
     clear,
     conceal,
+    hideShown,
     // A language switch sets every label again; what was typed, combined
     // and hidden stays as it was.
     retranslate() {
