@@ -390,9 +390,9 @@ export function mountSlip39Check(host, {
 
   // These button actions make or restore secrets without an input event. A
   // panel mounted on its own has no lock to ask; a policy failure fails closed.
-  const onlineLocked = () => {
+  const onlineLocked = (fieldId) => {
     try {
-      return globalThis.hodlFileLock?.panelLocked?.() === true;
+      return globalThis.hodlFileLock?.panelLocked?.(fieldId) === true;
     } catch {
       return true;
     }
@@ -782,7 +782,7 @@ export function mountSlip39Check(host, {
   function runResplit() {
     if (destroyed || concealed || current !== "backup" || !restored || made || expected) return;
     clearOnlineRefusal();
-    if (onlineLocked()) return setResplitStatus(onlineRefusal, "online-lock");
+    if (onlineLocked("slip39-check-resplit-dice")) return setResplitStatus(onlineRefusal, "online-lock");
     setResplitStatus(null);
     const threshold = Number(resplitThresholdChoice.select.value), count = Number(resplitSharesChoice.select.value);
     const read = readList("backup");
@@ -832,7 +832,7 @@ export function mountSlip39Check(host, {
   function runMake() {
     if (destroyed || concealed) return;
     clearOnlineRefusal();
-    if (onlineLocked()) {
+    if (onlineLocked("slip39-check-make-dice")) {
       resetResult();
       return fail(onlineRefusal, "online-lock");
     }
@@ -969,7 +969,10 @@ export function mountSlip39Check(host, {
   const unconceal = () => {
     if (destroyed || !concealed) return;
     clearOnlineRefusal();
-    if (onlineLocked()) {
+    const anchor = current === "make"
+      ? "slip39-check-make-dice"
+      : lists[current === "randomness" ? "a" : "backup"].entries[0]?.field.id;
+    if (onlineLocked(anchor)) {
       // Do not put the held text back into locked fields. Forget it and both
       // passphrase vaults instead; the ordinary offline restore is unchanged.
       for (const set of Object.keys(held)) delete held[set];
@@ -1046,7 +1049,7 @@ export function mountSlip39Check(host, {
   madeReveal.onclick = () => {
     if (destroyed || concealed || !made) return;
     clearOnlineRefusal();
-    if (onlineLocked()) {
+    if (onlineLocked("slip39-check-make-dice")) {
       madeShown = false;
       renderMade();
       return fail(onlineRefusal, "online-lock");

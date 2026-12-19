@@ -249,7 +249,7 @@ export function mountSeedQrCheck(host, {
   // panel mounted on its own has no lock to ask; a policy failure fails closed.
   const onlineLocked = () => {
     try {
-      return globalThis.hodlFileLock?.panelLocked?.() === true;
+      return globalThis.hodlFileLock?.panelLocked?.("seedqr-check-text") === true;
     } catch {
       return true;
     }
@@ -513,6 +513,8 @@ export function mountSeedQrCheck(host, {
   };
 
   const runText = () => {
+    clearOnlineRefusal();
+    if (onlineLocked()) return refuseOnline();
     resetResult();
     const parsed = parseSeedQrText(textInput.value);
     if (!parsed) {

@@ -28285,7 +28285,16 @@ function hodlInitOnlineLock() {
   scanAllowed.fileRefusal = fileRefusal;
   scanAllowed.journalImportAllowed = journalImportAllowed;
   // Panel buttons can make or restore secrets without an input event to screen.
-  scanAllowed.panelLocked = screenedLockActive;
+  // Their anchor is a registered field, so its own network decision applies;
+  // an unknown anchor or a failed decision fails closed.
+  scanAllowed.panelLocked = (id) => {
+    try {
+      const field = byId(id);
+      return field ? decision(field) === "lock" : screenedLockActive();
+    } catch {
+      return true;
+    }
+  };
   globalThis.hodlFileLock = scanAllowed;
   return scanAllowed;
 }

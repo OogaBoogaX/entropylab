@@ -452,15 +452,19 @@ test("the copy grid shows the mask its code uses and numbers every row and colum
 
 // The app's lock is a function with properties; the panel needs only these
 // two. Tests drive the same live transitions without asserting refusal copy.
-const withPanelLock = (run) => {
+const withPanelLock = (run, network = "mainnet") => {
   const previous = globalThis.hodlFileLock;
   let active = true;
+  const anchors = [];
   globalThis.hodlFileLock = {
-    panelLocked: () => active,
+    panelLocked: (id) => {
+      anchors.push(id);
+      return active && (network === "mainnet" || !id);
+    },
     fileRefusal: () => "Go offline to enter mainnet seeds or private keys.",
   };
   try {
-    run((value) => { active = value; });
+    run((value) => { active = value; }, anchors);
   } finally {
     if (previous === undefined) delete globalThis.hodlFileLock;
     else globalThis.hodlFileLock = previous;
@@ -631,6 +635,73 @@ test("a conceal caused by the panel lock forgets the tapped grid", () => {
     assert.deepEqual(ui.pressed(), []);
     assert.equal(ui.state(), "empty");
   });
+});
+
+test("on a test network the panel's actions run online with its seed field unlocked", () => {
+  withPanelLock((_setActive, anchors) => {
+    const v = vector("vector 4 standard");
+    const ui = mount({ network: () => "testnet" });
+    ui.$("seedqr-check-fixed").click();
+    assert.ok(ui.pressed().length > 0, "Fill in the fixed patterns was refused");
+    ui.enter(v.rows);
+    ui.$("seedqr-check-run").click();
+    assert.equal(ui.state(), "exact");
+    ui.$("seedqr-check-reveal").click();
+    assert.equal(ui.$("seedqr-check-reveal").getAttribute("aria-pressed"), "true");
+    assert.ok(ui.$("seedqr-check-words-value").textContent.includes(v.words));
+    const pasted = vector("vector 2 standard");
+    ui.choose("seedqr-check-mode", "text");
+    ui.$("seedqr-check-text").value = pasted.digits;
+    ui.$("seedqr-check-text-run").click();
+    assert.equal(ui.state(), "parsed");
+    assert.equal(ui.$("seedqr-check-status").getAttribute("data-seedqr-reason"), null);
+    assert.ok(anchors.length > 0);
+    assert.ok(anchors.every((id) => id === "seedqr-check-text"));
+  }, "testnet");
+});
+
+test("Check digits refuses the panel lock like Check copy, then works when it lifts", () => {
+  withPanelLock((setActive) => {
+    const v = vector("vector 2 standard");
+    const ui = mount();
+    ui.choose("seedqr-check-mode", "text");
+    ui.$("seedqr-check-text").value = v.digits;
+    ui.$("seedqr-check-text-run").click();
+    assert.equal(ui.state(), "failed");
+    assert.equal(ui.$("seedqr-check-status").getAttribute("data-seedqr-reason"), "online-lock");
+    assert.equal(ui.$("seedqr-check-seed").hidden, true);
+    assert.equal(ui.$("seedqr-check-fingerprint").textContent, "");
+    setActive(false);
+    ui.$("seedqr-check-text-run").click();
+    assert.equal(ui.state(), "parsed");
+    assert.equal(ui.$("seedqr-check-status").getAttribute("data-seedqr-reason"), null);
+    assert.equal(ui.$("seedqr-check-fingerprint").textContent, reference(v.words).fingerprint);
+  });
+});
+
+test("an idle conceal on a test network restores the grid, digits and passphrase on Show my copy", () => {
+  withPanelLock((setActive) => {
+    const v = vector("vector 4 standard"), pasted = vector("vector 2 standard");
+    setActive(false);
+    const ui = mount({ network: () => "testnet" });
+    ui.choose("seedqr-check-mode", "text");
+    ui.$("seedqr-check-text").value = pasted.digits;
+    ui.choose("seedqr-check-mode", "grid");
+    ui.enter(v.rows);
+    ui.$("seedqr-check-run").click();
+    ui.typePassphrase("TREZOR");
+    const before = ui.pressed(), picture = ui.$("seedqr-check-picture").innerHTML;
+    setActive(true);
+    ui.panel.conceal();
+    ui.$("seedqr-check-unconceal").click();
+    assert.equal(ui.$("seedqr-check-concealed").hidden, true);
+    assert.deepEqual(ui.pressed(), before);
+    assert.equal(ui.$("seedqr-check-text").value, pasted.digits);
+    assert.equal(ui.$("seedqr-check-pass").value, VAULT_MASK.repeat(6));
+    assert.equal(ui.$("seedqr-check-picture").innerHTML, picture);
+    assert.equal(ui.state(), "exact");
+    assert.equal(ui.$("seedqr-check-status").getAttribute("data-seedqr-reason"), null);
+  }, "testnet");
 });
 
 test("the panel's modules use no storage, console, clipboard or network API", () => {

@@ -2074,6 +2074,32 @@ test("the panel action lock follows connectivity and the opt-in", () => {
   assert.equal(lock.panelLocked(), true, "withdrawing opt-in did not lock panel actions");
 });
 
+test("the panel action lock follows its anchor field's network and fails closed", () => {
+  const state = createOnlineLockState();
+  const fields = ["seedqr-check-text", "slip39-check-make-dice", "slip39-check-resplit-dice", "slip39-check-backup-share-1"]
+    .map((id) => onlineLockField(id));
+  const page = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields,
+    globals: { hodlOnlineLockCreateState: () => state },
+  });
+  const lock = page.context.scanAllowed;
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), false, `${field.id}: offline`);
+  page.goOnline();
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), false, `${field.id}: a test-network field was locked online`);
+  assert.equal(lock.panelLocked("no-such-panel-field"), true, "an unregistered anchor did not fail closed");
+  state.setOptIn(true);
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), false, `${field.id}: the opt-in did not unlock the field`);
+  state.setOptIn(false);
+  page.switchHeaderNetwork("mainnet");
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), true, `${field.id}: a mainnet field was not locked`);
+  state.setOptIn(true);
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), false, `${field.id}: mainnet opt-in`);
+  state.setOptIn(false);
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), true, `${field.id}: withdrawing mainnet opt-in`);
+  page.context.hodlOnlineLockDecision = () => { throw new Error("decision failed"); };
+  assert.equal(lock.panelLocked(fields[0].id), true, "a decision failure did not fail closed");
+});
+
 test("the SLIP-39 dice boxes are registered, locked and wiped with mainnet fields", () => {
   const fields = ["slip39-check-make-dice", "slip39-check-resplit-dice"]
     .map((id) => onlineLockField(id, "123456"));
