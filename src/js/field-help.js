@@ -164,12 +164,16 @@ export function mountFieldHelp(root, { T = (text, params) => text.replace(/\{(\w
       continue;
     }
 
-    const note = doc.createElement(field.control.closest("label") ? "span" : "p");
+    const insideLabel = Boolean(field.control.closest("label"));
+    const note = doc.createElement(insideLabel ? "span" : "p");
     note.id = `field-help-note-${id}`;
     note.setAttribute("class", "field-note field-help-note");
     note.setAttribute("data-field-help-note", id);
     note.textContent = T(entry.note);
     note.hidden = !open;
+    // Inside a wrapping <label>, a click on the note text would focus or open the
+    // control (label activation); reading the help should not do that.
+    if (insideLabel) note.addEventListener("click", (event) => event.preventDefault());
 
     const button = doc.createElement("button");
     button.setAttribute("type", "button");

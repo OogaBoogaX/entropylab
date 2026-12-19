@@ -995,6 +995,25 @@ test("field help remounting is idempotent and preserves only open disclosures", 
   assert.equal(doc.querySelector('[data-field-help="dice"]').getAttribute("aria-expanded"), "false");
 });
 
+test("a click on a help note inside a wrapping label does not activate the labelled control", () => {
+  const doc = fieldHelpPage();
+  mountFieldHelp(doc, { T: fieldHelpT });
+  const click = () => ({ type: "click", defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } });
+  for (const id of ["script-type", "derivation-path"]) {
+    const note = doc.getElementById(doc.querySelector(`[data-field-help="${id}"]`).getAttribute("aria-controls"));
+    assert.ok(note.closest("label"), id);
+    const event = click();
+    note.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true, id);
+  }
+  // A note outside a label keeps ordinary clicks.
+  const seedNote = doc.getElementById(doc.querySelector('[data-field-help="seed"]').getAttribute("aria-controls"));
+  assert.equal(seedNote.closest("label"), null);
+  const event = click();
+  seedNote.dispatchEvent(event);
+  assert.equal(event.defaultPrevented, false);
+});
+
 test("the field-help observer settles: a remount after a form render makes no further child-list changes", () => {
   const { MiniElement } = miniDom;
   const proto = MiniElement.prototype;
