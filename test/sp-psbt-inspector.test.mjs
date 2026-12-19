@@ -106,6 +106,28 @@ test("BIP375 label zero survives, ordinary outputs are counted and proofs keep t
   assert.equal(out().querySelector("[data-sp-other]").getAttribute("data-sp-other"), "1");
 });
 
+test("the Inspector enforces Bitcoin Core's output money range including ordinary change", () => {
+  // BIP375 mixed-output vector. Change only the two PSBT_OUT_AMOUNT
+  // values, leaving the shares, proofs, and scripts intact.
+  const bytes = Buffer.from(pick(valid, "two mixed outputs"), "base64");
+  const fields = [...bytes.toString("hex").matchAll(/010308(.{16})/g)];
+  assert.deepEqual(fields.map((m) => m[1]), ["a086010000000000", "70f3050000000000"]);
+  const inspect = (payment, change) => {
+    bytes.writeBigInt64LE(payment, fields[0].index / 2 + 3);
+    bytes.writeBigInt64LE(change, fields[1].index / 2 + 3);
+    run(bytes.toString("base64"));
+  };
+  const max = 2_100_000_000_000_000n;
+  inspect(max, 0n);
+  assert.equal(verdict(), "ok");
+  for (const [payment, change] of [[-1n, 0n], [max + 1n, 0n], [max, 1n], [1n, -1n]]) {
+    inspect(payment, change);
+    assert.equal(verdict(), "fail", `payment ${payment}, change ${change}`);
+    assert.ok(out().querySelector('[data-sp-problem="output-amount-range"]'));
+    assert.equal(out().querySelector("[data-sp-output]"), null);
+  }
+});
+
 test("proofs identify outputs by scan key rather than by share position or label", () => {
   run(pick(valid, "three sp outputs (same scan key) - output 0 uses label=1"));
   for (const proof of out().querySelectorAll("[data-sp-proof]")) {

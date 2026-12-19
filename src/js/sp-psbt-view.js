@@ -12,6 +12,7 @@ function explanation(code) {
     case "invalid-sp-field": return hodlT("A Silent Payment field has an invalid key or value.");
     case "label-without-sp-info": return hodlT("A label is present without the Silent Payment recipient keys.");
     case "missing-output-script": return hodlT("An ordinary output has no script.");
+    case "output-amount-range": return hodlT("An output is negative or the total exceeds 21 million BTC.");
     case "outputs-not-computed": return hodlT("The wallet has not supplied the output script yet.");
     case "output-mismatch": return hodlT("The supplied script pays a different destination from the one derived for this recipient.");
     case "output-derivation-failed": return hodlT("The output could not be derived from the supplied shares.");

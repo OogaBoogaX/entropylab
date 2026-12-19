@@ -242,7 +242,9 @@ following model:
   fields in v0. It checks BIP374 proofs and compares BIP352 scripts using
   the supplied recipient and input data. A coordinator can change that
   recipient and supply a consistent script. Compare the address and amount
-  against an independent request. Witness-only previous outputs are claims.
+  against an independent request. The Inspector rejects negative amounts
+  and totals above 21 million BTC across all outputs, including change.
+  Witness-only previous outputs are claims.
   The [report](src/js/sp-psbt-view.js) does not establish ownership, fee,
   signature validity, chain state or the safety of signing. It does not run
   the v0 signer or fee-bump comparisons. Missing scripts, unchecked proofs

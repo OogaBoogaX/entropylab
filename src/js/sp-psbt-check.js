@@ -1315,7 +1315,19 @@ const checkPsbt = (bytes, inspection) => {
 
   if (psbt.version === 0) fail("sp-field-in-v0", "BIP375 fields are excluded from PSBTv0.");
 
+  let outputTotal = 0n;
   for (const [index, map] of psbt.outputs.entries()) {
+    let amount;
+    if (inspection && psbt.version === 2) {
+      // BIP370 amounts are signed. Include ordinary change in Core's
+      // cumulative MoneyRange check before displaying any recipient.
+      const value = readSingleton(map, 0x03, "PSBT_OUT_AMOUNT");
+      amount = new DataView(value.buffer, value.byteOffset, 8).getBigInt64(0, true);
+      outputTotal += amount;
+      if (amount < 0n || outputTotal > 2_100_000_000_000_000n) {
+        invalid("output-amount-range", "Output amounts are outside Bitcoin's money range.", { output: index });
+      }
+    }
     const infoValue = readSingleton(map, 0x09, "PSBT_OUT_SP_V0_INFO");
     const labelValue = readSingleton(map, 0x0a, "PSBT_OUT_SP_V0_LABEL");
     let actualScript = readSingleton(map, 0x04, "PSBT_OUT_SCRIPT");
@@ -1344,6 +1356,7 @@ const checkPsbt = (bytes, inspection) => {
       actualScript: actualScript === null ? null : bytesToHex(actualScript),
       matches: null,
     };
+    if (amount !== undefined) entry.amount = amount;
     outputs.push(entry);
     spOutputs.push({
       entry,
@@ -1374,10 +1387,6 @@ const checkPsbt = (bytes, inspection) => {
     let fields = psbt.globals.filter((e) => e.type === 0x07 || e.type === 0x08).length;
     for (const map of psbt.inputs) fields += map.filter((e) => e.type === 0x1d || e.type === 0x1e).length;
     if (fields > 512) invalid("inspection-limit", "Too many share and proof fields.");
-    for (const output of outputs) {
-      const value = readSingleton(psbt.outputs[output.index], 0x03, "PSBT_OUT_AMOUNT");
-      output.amount = new DataView(value.buffer, value.byteOffset, 8).getBigUint64(0, true);
-    }
   }
 
   const globalSp = readSpFieldMaps(psbt.globals);
