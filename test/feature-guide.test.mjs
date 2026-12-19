@@ -883,10 +883,10 @@ const fieldHelpPage = () => {
   const doc = new MiniDocument();
   doc.body.innerHTML = `
     <div id="calc-card">
-      <div id="modes" aria-labelledby="key-method-label"><p id="key-method-label">Derivation method</p></div>
+      <div id="modes" role="group" aria-labelledby="key-method-label"><p id="key-method-label">Derivation method</p></div>
       <div id="form">
         <p class="label" id="seed-label">Your 24-word seed phrase</p><textarea id="seed" aria-labelledby="seed-label"></textarea>
-        <p class="label" id="dice-label">Dice rolls</p><div class="dice-input-shell"><textarea id="dice" aria-labelledby="dice-label"></textarea></div>
+        <p class="label" id="dice-label">Dice rolls</p><div class="dice-input-shell"><pre class="dice-input-highlight" id="dice-highlight" translate="no" aria-hidden="true"></pre><textarea id="dice" placeholder="415263415263…" aria-describedby="dice-meta" aria-labelledby="dice-label"></textarea></div>
         <p class="label" id="private-key-input-label">Private key</p><div class="dice-input-shell private-key-input-shell"><input id="secure-key" type="text" aria-labelledby="private-key-input-label"></div>
       </div>
       <div class="passphrase-field">
@@ -894,8 +894,10 @@ const fieldHelpPage = () => {
         <div class="dice-input-shell"><input id="pass"></div>
         <p id="passphrase-length-note"></p>
       </div>
-      <label class="field" id="script-type-field">Script type<select id="script-type"></select></label>
-      <label class="field" id="derivation-path-field">Derivation path<input id="derivation-path"></label>
+      <div class="key-settings-row">
+        <label class="field" id="script-type-field"><span id="script-type-label">Script type</span><select id="script-type" aria-labelledby="script-type-label"></select></label>
+        <label class="field derivation-path-field" id="derivation-path-field"><span id="derivation-path-label">Derivation path</span><input id="derivation-path" type="text" aria-describedby="derivation-path-help" aria-labelledby="derivation-path-label"><span class="field-note" id="derivation-path-help">BIP-88 full path template · edit directly to use a custom path</span></label>
+      </div>
       <div class="field">
         <label for="address-start" id="address-start-label">Starting address index</label>
         <div class="derivation-index-control"><input id="address-start"></div>
@@ -906,7 +908,7 @@ const fieldHelpPage = () => {
 };
 const fieldHelpDynamicForm = `
   <p class="label" id="seed-label">Your 24-word seed phrase</p><textarea id="seed" aria-labelledby="seed-label"></textarea>
-  <p class="label" id="dice-label">Dice rolls</p><div class="dice-input-shell"><textarea id="dice" aria-labelledby="dice-label"></textarea></div>
+  <p class="label" id="dice-label">Dice rolls</p><div class="dice-input-shell"><pre class="dice-input-highlight" id="dice-highlight" translate="no" aria-hidden="true"></pre><textarea id="dice" placeholder="415263415263…" aria-describedby="dice-meta" aria-labelledby="dice-label"></textarea></div>
   <p class="label" id="private-key-input-label">Private key</p><div class="dice-input-shell private-key-input-shell"><input id="secure-key" type="text" aria-labelledby="private-key-input-label"></div>`;
 
 test("field help registry has one non-empty note for each confirmed Key Station control", () => {
@@ -940,17 +942,17 @@ test("field help mounts one named disclosure per present field", () => {
   }
 });
 
-test("field help buttons follow their labels without changing accessible names", () => {
+test("field help buttons follow non-wrapping labels without changing accessible names", () => {
   const doc = fieldHelpPage();
   const fields = Object.entries(fieldHelpRegistry).map(([id, entry]) => {
     const control = doc.getElementById(entry.controls[0]);
-    const wrapping = control.closest("label");
+    if (control.closest("label")) return null;
     const labelledBy = control.getAttribute("aria-labelledby") || "";
-    const label = wrapping || labelledBy.split(/\s+/).filter(Boolean).map((part) => doc.getElementById(part)).find(Boolean) ||
+    const label = labelledBy.split(/\s+/).filter(Boolean).map((part) => doc.getElementById(part)).find(Boolean) ||
       doc.querySelector(`label[for="${control.id}"]`);
     assert.ok(label, id);
     return { id, label, name: label.textContent };
-  });
+  }).filter(Boolean);
   mountFieldHelp(doc, { T: fieldHelpT });
   for (const { id, label, name } of fields) {
     const button = doc.querySelector(`[data-field-help="${id}"]`);
@@ -1091,27 +1093,44 @@ test("field help accessible names never contain the field's value", () => {
   }
 });
 
-test("the Key Station's seed, dice and private-key fields name their visible labels, so their help mounts", () => {
+test("the Key Station controls name their visible labels, so their help mounts", () => {
   // The test page above copies this markup; if the app stops linking a field to its
   // label, findLabel finds nothing and that field silently loses its help.
   const app = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
   const shell = readFileSync(new URL("../src/shell.html", import.meta.url), "utf8");
+  assert.match(shell, /<div class="key-mode-select" id="modes" role="group" aria-labelledby="key-method-label">/);
+  assert.match(shell, /<span id="script-type-label">/);
+  assert.match(shell, /<select id="script-type" aria-labelledby="script-type-label">/);
+  assert.match(shell, /<span id="derivation-path-label">/);
+  assert.match(shell, /<input id="derivation-path"[^>]*aria-labelledby="derivation-path-label"/);
   assert.match(app, /<p class="label" id="seed-label">/);
   assert.match(app, /<textarea id="seed" aria-labelledby="seed-label"/);
-  assert.match(shell, /<p class="label" id="dice-label">/);
-  assert.match(shell, /<textarea id="dice" aria-labelledby="dice-label"/);
+  assert.match(app, /<p class="label" id="dice-label">/);
+  assert.match(app, /<textarea id="dice"[^>]*aria-labelledby="dice-label"/);
   assert.match(app, /<input id="secure-key"[^>]*aria-labelledby="private-key-input-label"/);
 });
 
-test("help for a field the app hides is hidden with it (CSS follows the label)", () => {
+test("wrapping-label help keeps the accessible name and hides with its field", () => {
   const css = readFileSync(new URL("../src/css/styles.css", import.meta.url), "utf8");
+  // Sibling-mounted fields keep this rule; wrapping fields hide their help descendants with the label.
   assert.match(css, /\[hidden\] \+ \.field-help-button, \[hidden\] \+ \.field-help-button \+ \.field-help-note \{ display: none !important; \}/);
   const doc = fieldHelpPage();
+  const fields = ["script-type", "derivation-path"].map((id) => {
+    const control = doc.getElementById(id);
+    const nameSource = doc.getElementById(control.getAttribute("aria-labelledby"));
+    assert.ok(nameSource, id);
+    return { id, control, label: control.closest("label"), nameSource, name: nameSource.textContent };
+  });
   mountFieldHelp(doc, { T: fieldHelpT });
-  for (const id of ["script-type", "derivation-path"]) {
+  for (const { id, control, label, nameSource, name } of fields) {
     const button = doc.querySelector(`[data-field-help="${id}"]`);
-    const label = doc.getElementById(`${id}-field`);
-    assert.equal(button.previousElementSibling, label, `${id}: the "?" must follow its label so the hidden rule applies`);
-    assert.equal(doc.getElementById(button.getAttribute("aria-controls")).previousElementSibling, button, `${id}: the note must follow its "?"`);
+    const note = doc.getElementById(button.getAttribute("aria-controls"));
+    assert.equal(button.closest("label"), label, `${id}: the "?" stays inside its wrapping label`);
+    assert.equal(note.closest("label"), label, `${id}: the note stays inside its wrapping label`);
+    assert.equal(button.previousElementSibling, nameSource, `${id}: the "?" follows the label text inline`);
+    assert.equal(note.previousElementSibling, control, `${id}: the note follows the control`);
+    assert.equal(note.tagName, "SPAN", `${id}: a label cannot contain a paragraph note`);
+    assert.equal(control.getAttribute("aria-labelledby"), nameSource.id, id);
+    assert.equal(nameSource.textContent, name, `${id} accessible name is unchanged`);
   }
 });

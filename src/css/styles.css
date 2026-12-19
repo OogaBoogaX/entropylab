@@ -2647,6 +2647,7 @@ li[data-audit-code] > .muted { overflow-wrap: anywhere; }
 }
 .field-help-note[hidden] { display: none; }
 /* A field the app hides takes its help with it (the "?" and note follow the label). */
+label.field > span + .field-help-button { display: inline-flex; margin-inline-start: 0.35rem; vertical-align: middle; }
 [hidden] + .field-help-button, [hidden] + .field-help-button + .field-help-note { display: none !important; }
 .address-estimate { color: var(--accent); }
 /* Until the key can be derived the estimate is not advice to act on, so it

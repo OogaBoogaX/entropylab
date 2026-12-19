@@ -72,13 +72,13 @@ const insertAfter = (reference, node) => {
   else parent.appendChild(node);
 };
 const findLabel = (root, control) => {
-  const wrapping = control.closest("label");
-  if (wrapping) return wrapping;
   const labelledBy = control.getAttribute("aria-labelledby") || "";
   for (const id of labelledBy.split(/\s+/).filter(Boolean)) {
     const label = byId(root, id);
     if (label) return label;
   }
+  const wrapping = control.closest("label");
+  if (wrapping) return wrapping;
   return Array.from(root.querySelectorAll("label")).find((label) => label.getAttribute("for") === control.id) || null;
 };
 const findField = (root, entry) => {
@@ -130,7 +130,7 @@ const placeFieldHelp = (control, label, button, note) => {
     return;
   }
   if (wrapping) {
-    insertAfter(button, note);
+    insertAfter(control, note);
     return;
   }
   const shell = control.closest(".dice-input-shell") || control.closest(".derivation-index-control");
@@ -164,7 +164,7 @@ export function mountFieldHelp(root, { T = (text, params) => text.replace(/\{(\w
       continue;
     }
 
-    const note = doc.createElement("p");
+    const note = doc.createElement(field.control.closest("label") ? "span" : "p");
     note.id = `field-help-note-${id}`;
     note.setAttribute("class", "field-note field-help-note");
     note.setAttribute("data-field-help-note", id);

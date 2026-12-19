@@ -80,7 +80,7 @@
       <div class="key-tab-strip"><div class="key-tabs" id="key-tabs" role="tablist" aria-label="Keys"></div><div class="add-item-control"><button class="add-key" id="add-key" type="button" aria-label="Open Key Station to derive another key" aria-describedby="add-key-tooltip" disabled>+</button><span class="add-item-tooltip" id="add-key-tooltip" role="tooltip">Open Key Station to derive another key</span></div><div class="add-item-control"><button class="add-key remove-key" id="delete-key" type="button" aria-label="Delete current key" aria-describedby="delete-key-tooltip" disabled>−</button><span class="add-item-tooltip" id="delete-key-tooltip" role="tooltip">Delete this key</span></div></div>
     </div>
     <div class="card no-print tool-card" id="calc-card" role="tabpanel" hidden>
-      <div class="key-mode-select" id="modes"><p class="label" id="key-method-label">Derivation method</p></div>
+      <div class="key-mode-select" id="modes" role="group" aria-labelledby="key-method-label"><p class="label" id="key-method-label">Derivation method</p></div>
       <div class="key-summary" id="key-summary" hidden>
         <img class="key-summary-lifehash" id="key-summary-lifehash" width="72" height="72" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" hidden>
         <div class="key-summary-text">
@@ -159,11 +159,11 @@ words, pick one of the checksum words.</span></span>
       </div>
       <div class="key-settings" id="key-settings">
         <div class="key-settings-row">
-          <label class="field" id="script-type-field">Script type
-            <select id="script-type"><option value="bip44">Legacy</option><option value="bip49">Nested SegWit</option><option value="bip84" selected>Native SegWit</option><option value="bip86">Taproot</option></select>
+          <label class="field" id="script-type-field"><span id="script-type-label">Script type</span>
+            <select id="script-type" aria-labelledby="script-type-label"><option value="bip44">Legacy</option><option value="bip49">Nested SegWit</option><option value="bip84" selected>Native SegWit</option><option value="bip86">Taproot</option></select>
           </label>
-          <label class="field derivation-path-field" id="derivation-path-field">Derivation path
-            <input id="derivation-path" type="text" value="m/84'/0'/0'/{0-1}/{0-9}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="derivation-path-help">
+          <label class="field derivation-path-field" id="derivation-path-field"><span id="derivation-path-label">Derivation path</span>
+            <input id="derivation-path" type="text" value="m/84'/0'/0'/{0-1}/{0-9}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="derivation-path-help" aria-labelledby="derivation-path-label">
             <span class="field-note" id="derivation-path-help">BIP-88 full path template · edit directly to use a custom path</span>
           </label>
         </div>
