@@ -23,6 +23,17 @@ def attribute(name):
     if len(found) != 1:
         raise SystemExit(f"Merged manifest has {len(found)} android:{name} attributes, expected 1")
     return found[0].strip()
+
+version = (root / "ENTROPYLAB_HTML.version").read_text().strip()
+if not re.fullmatch(r"(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,2})){2}", version):
+    raise SystemExit("Expected a stable embedded release version")
+major, minor, patch = map(int, version.split("."))
+expected_code = major * 1_000_000 + minor * 1_000 + patch
+if not 1 <= expected_code <= 2_100_000_000 or attribute("versionCode") != f"(type 0x10){expected_code:#x}":
+    raise SystemExit(f"Merged manifest versionCode must be {expected_code}")
+if attribute("versionName") not in (f'"{version}"', f'"{version}" (Raw: "{version}")'):
+    raise SystemExit(f"Merged manifest versionName must be {version}")
+
 # With no attribute Android defaults to false. Reject an explicit true, a
 # malformed value, or multiple declarations rather than assuming a release build.
 debuggable = re.findall(r"android:debuggable\(0x[0-9a-f]+\)=(.*)$", manifest, re.M)
