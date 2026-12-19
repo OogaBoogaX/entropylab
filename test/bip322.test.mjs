@@ -160,3 +160,27 @@ test("reject extra bytes, incorrect key commitments and forced simple legacy sig
   assert.equal((await result(LEGACY_MESSAGE + " ", LEGACY_ADDRESS, LEGACY_SIGNATURE)).state, "invalid");
   assert.equal((await result("x", "5220" + "01".repeat(32), "smpAQA=")).state, "inconclusive");
 });
+
+// Public fields only, flattened from bitcoin/bips bip-0322/{basic,generated}-test-vectors.json.
+// Each signature is a case. Key-generation material is deliberately omitted.
+import { readFileSync } from "node:fs";
+const examples = JSON.parse(readFileSync(new URL("./fixtures/bip322-messages.json", import.meta.url), "utf8"));
+for (const [i, v] of examples.entries()) test("BIP322 vector " + i + " " + v.variant + " " + v.type, () => {
+  const checked = verifyBip322(v.message, v.address, v.signature);
+  if (v.variant === "error") return assert.equal(checked.state, "invalid");
+  if (v.variant === "simple") return assert.equal(checked.state, "valid");
+  assert.equal(checked.state, "inconclusive");
+  assert.deepEqual(checked.time_locks, { active: true, T: v.lock, S: v.seq });
+  if (v.variant === "proof_of_funds") assert.ok(checked.claims.length);
+});
+
+test("BIP322 CSV paths bind the control parity, selected key and signature", () => {
+  for (const v of examples.filter(v => v.variant === "full" && v.type.endsWith("-time-lock"))) {
+    const raw = Buffer.from(v.signature.slice(3), "base64");
+    for (const offset of v.type.startsWith("p2tr") ? [65, raw.length - 37] : [67]) {
+      const damaged = Buffer.from(raw);
+      damaged[offset] ^= 1;
+      assert.equal(verifyBip322(v.message, v.address, "ful" + damaged.toString("base64")).state, "invalid");
+    }
+  }
+});
