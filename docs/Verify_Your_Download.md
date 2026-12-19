@@ -7,6 +7,9 @@ use it. It takes a few minutes, and you only need to do it once per copy.
 of EntropyLab could show you a fake "all good", so never use a copy to check
 itself.
 
+Already checked the download? [Verify the Calculations](#verify-the-calculations)
+shows how to compare addresses using public test data.
+
 ## Which file to get
 
 - **A signed release** (strongest): the
@@ -227,3 +230,53 @@ rebuilds are listed in [Reproductions](Reproductions.md).
 Don't use the file. Download it again from the release page. If it still
 doesn't match, report it privately as [SECURITY.md](../SECURITY.md)
 describes.
+
+## Verify the Calculations
+
+The checksum, signatures, build attestation, timestamp and independent
+rebuild check the file and its history. This optional sixth check asks
+whether two independently written tools calculate the same result.
+
+**Use only public test data.** Anyone can spend funds sent to these
+addresses. Never fund this example or enter a real seed in a second tool
+for this exercise.
+
+1. Choose a separate offline Bitcoin tool that supports BIP39 seed phrases
+   and BIP84 addresses. Verify its download using its publisher's instructions.
+   Save the [BIP84 test vectors](https://github.com/bitcoin/bips/blob/master/bip-0084.mediawiki#test-vectors)
+   for reference. Disconnect from the network and open both tools offline.
+2. In EntropyLab, open **Keys** and choose **Seed phrase** and **12 words**.
+   Enter the English word `abandon` eleven times followed by `about`.
+   Leave the BIP39 passphrase empty.
+3. Select **Mainnet** and **Native SegWit** (BIP84, single key). Use account
+   0, branch 0 (Receive) and starting address index 0. Choose **Derive Key**
+   and write down the first two receive addresses.
+4. In the other tool, start from the same words and empty passphrase.
+   Match the network, script type and full paths below. For each row, both
+   tools should give the exact address shown, from the first character to
+   the last.
+
+| Receive index | Derivation path | Expected address |
+| --- | --- | --- |
+| 0 | `m/84'/0'/0'/0/0` | `bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu` |
+| 1 | `m/84'/0'/0'/0/1` | `bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g` |
+
+**Try a second example.** If both tools convert hexadecimal entropy
+to English BIP39 words, start a fresh key in **Keys**. Choose **Number bases**,
+**Hexadecimal (Base 16)** and **12 words**. In both tools, enter
+`ffffffffffffffffffffffffffffffff` (32 f's).
+The [BIP39 test vectors](https://github.com/trezor/python-mnemonic/blob/master/vectors.json)
+give eleven copies of `zoo` followed by `wrong`. This checks the words only.
+For other examples, compare only operations that both tools support.
+
+**Using practice dice rolls?** Identical rolls can produce different words.
+Both tools must agree on the number and order of rolls, how faces are
+encoded, which results are discarded (rejection sampling) and any hashing.
+If those rules differ, start both tools from the same resulting entropy
+or use a published example above.
+
+**If results differ, stop.** Check the input, conversion method, passphrase
+(including spaces), network, script type and every path component. Check
+that you used Receive instead of Change. Avoid assuming either tool is
+right. A match gives confidence in these examples only. Other inputs can
+still expose bugs, and a compromised machine can display expected results.

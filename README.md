@@ -926,6 +926,11 @@ signed release also carries `SHA256SUMS.asc` and `KEYS`: run
 `gpg --import KEYS` and `gpg --verify SHA256SUMS.asc SHA256SUMS.txt`, and
 compare each signer's fingerprint with the guide's list.
 
+For a sixth check, [Verify the Calculations](docs/Verify_Your_Download.md#verify-the-calculations)
+walks you through comparing two receiving addresses with an independent
+offline tool. Use the public example only. This checks wallet math separately
+from checking which file you downloaded.
+
 Every merge to `rock` publishes a `SHA256SUMS.txt` checksum manifest for
 `entropylab.html` (committed next to it in this repository), a matching
 `CID.txt` (CIDv1 raw sha2-256 of those same bytes), a
