@@ -206,6 +206,16 @@ const CLEARING_PATHS = [
     },
   },
   {
+    ids: ["wallet-labels-file"],
+    why: "wallet labels can contain private scan keys, including in a pending file read",
+    probe: () => {
+      const panel = read("src/js/bip329-view.js");
+      assert.match(around(panel, 'file.addEventListener("change"'), /reset\(\);/);
+      assert.match(around(panel, "function reset("), /file\.value = ""/);
+      assert.match(lifecycle, /hodlWalletLabels\?\.wipe\(\)/);
+    },
+  },
+  {
     // File inputs hold no content once consumed, but the reset is what lets
     // "pick the same file again" work AND keeps the fake path off screen.
     ids: ["psbt-file", "psbt-audit-file", "psbt-rbf-file", "nonce-file", "psbt-nonce-history-file", "journal-notes-file", "journal-keymanager-file", "msig-backup-file"],
