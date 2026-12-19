@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MiniDocument } from "./mini-dom.mjs";
+import * as miniDom from "./mini-dom.mjs";
 import { collectSources } from "../scripts/i18n-sources.mjs";
 
 // The preview-only guide steps sit behind __ENTROPYLAB_PREVIEW__: this suite
@@ -992,6 +993,69 @@ test("field help remounting is idempotent and preserves only open disclosures", 
   remounted.dispatchEvent({ type: "click" });
   mountFieldHelp(doc, { T: fieldHelpT });
   assert.equal(doc.querySelector('[data-field-help="dice"]').getAttribute("aria-expanded"), "false");
+});
+
+test("the field-help observer settles: a remount after a form render makes no further child-list changes", () => {
+  const { MiniElement } = miniDom;
+  const proto = MiniElement.prototype;
+  const saved = {
+    appendChild: proto.appendChild,
+    append: proto.append,
+    replaceChildren: proto.replaceChildren,
+    text: Object.getOwnPropertyDescriptor(proto, "textContent"),
+    html: Object.getOwnPropertyDescriptor(proto, "innerHTML"),
+    observer: globalThis.MutationObserver,
+  };
+  let changes = 0, callback = null, observed = null;
+  proto.appendChild = function (node) { changes += 1; return saved.appendChild.call(this, node); };
+  proto.append = function (...nodes) { changes += 1; return saved.append.apply(this, nodes); };
+  proto.replaceChildren = function (...nodes) { changes += 1; return saved.replaceChildren.apply(this, nodes); };
+  Object.defineProperty(proto, "textContent", { configurable: true, get: saved.text.get, set(value) { changes += 1; saved.text.set.call(this, value); } });
+  Object.defineProperty(proto, "innerHTML", { configurable: true, get: saved.html.get, set(value) { changes += 1; saved.html.set.call(this, value); } });
+  globalThis.MutationObserver = class {
+    constructor(fn) { callback = fn; }
+    observe(target, options) { observed = { target, options }; }
+    disconnect() {}
+  };
+  try {
+    const doc = fieldHelpPage();
+    initFieldHelp(doc, { T: fieldHelpT, themeToggle: doc.getElementById("theme-toggle") });
+    assert.ok(callback, "initFieldHelp watches the Key Station for re-rendered forms");
+    assert.deepEqual(observed.options, { childList: true, subtree: true });
+    doc.getElementById("field-help-toggle").dispatchEvent({ type: "click" });
+
+    // Each child-list change would queue the observer again; replay it until a pass changes nothing.
+    const settle = () => {
+      let rounds = 0;
+      while (changes > 0) {
+        assert.ok(rounds < 3, `the observer kept re-triggering itself (${rounds} rounds)`);
+        changes = 0;
+        callback([]);
+        rounds += 1;
+      }
+      return rounds;
+    };
+    changes = 0;
+    doc.getElementById("form").innerHTML = fieldHelpDynamicForm;
+    assert.ok(settle() <= 2);
+    assert.equal(doc.querySelectorAll('[data-field-help="dice"]').length, 1);
+    // The header stays in step with the notes after the form is rebuilt.
+    assert.equal(doc.getElementById("field-help-toggle").getAttribute("aria-pressed"), "true");
+    for (const button of doc.querySelectorAll("[data-field-help]")) assert.equal(button.getAttribute("aria-expanded"), "true");
+
+    // A remount with nothing to change makes no child-list change at all.
+    changes = 0;
+    callback([]);
+    assert.equal(changes, 0);
+  } finally {
+    proto.appendChild = saved.appendChild;
+    proto.append = saved.append;
+    proto.replaceChildren = saved.replaceChildren;
+    Object.defineProperty(proto, "textContent", saved.text);
+    Object.defineProperty(proto, "innerHTML", saved.html);
+    if (saved.observer === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = saved.observer;
+  }
 });
 
 test("field help remount translates the header, accessible names and notes after a locale switch", () => {
