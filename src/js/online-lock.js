@@ -5,6 +5,7 @@ import { wordlist } from "./bip39-english.js";
 const MAINNET_WIF = /^[5KL][1-9A-HJ-NP-Za-km-z]{50,51}$/;
 const MAINNET_EXTENDED_PRIVATE = /^[xyzYZ]prv[1-9A-HJ-NP-Za-km-z]{107}$/;
 const BASE58_EXTENDED_CANDIDATE = /^[1-9A-HJ-NP-Za-km-z]{110,112}$/;
+const JOINED_CHECK_LIMIT = 256;
 const BIP39_WORDS = new Set(wordlist);
 const BIP39_PREFIXES = new Set(wordlist.filter((word) => word.length >= 4).map((word) => word.slice(0, 4)));
 
@@ -37,10 +38,11 @@ export const isMainnetPrivateKeyText = (text, checksumOk) => {
 // Find complete keys embedded in otherwise public text. Whitespace and other
 // characters the key classifier compacts away may separate pieces of a key;
 // joined pieces must carry a WIF or xprv-family prefix, and any visible ASCII
-// character between runs keeps them apart. This is
-// deliberately only a Base58-run floor: it does not establish that the
-// remaining text is safe. A key glued to other Base58 characters is not split
-// out of the resulting longer run.
+// character between runs keeps them apart. The joined loop is a best-effort
+// Base58-run floor: very run-dense text gets only the first 256 shaped joins
+// checked, and a clean result does not establish that the remaining text is
+// safe. A key glued to other Base58 characters is not split out of the
+// resulting longer run.
 export const containsMainnetPrivateKey = (text, checksumOk) => {
   if (typeof text !== "string") return false;
   const runs = [...text.matchAll(/[1-9A-HJ-NP-Za-km-z]+/g)];
@@ -60,6 +62,7 @@ export const containsMainnetPrivateKey = (text, checksumOk) => {
     pureSeparators[index] = !/[\x21-\x7E]/.test(gap);
   }
   const checkedJoined = new Set();
+  let joinedChecks = 0;
   for (let start = 0; start < runs.length; start++) {
     let joined = runs[start][0];
     if (joined.length >= 111) continue;
@@ -69,18 +72,20 @@ export const containsMainnetPrivateKey = (text, checksumOk) => {
       if (joined.length + run.length > 111) break;
       joined += run;
       if (joined.length !== 51 && joined.length !== 52 && joined.length !== 111) continue;
-      if (checkedJoined.has(joined)) continue;
-      checkedJoined.add(joined);
       const shaped = (joined.length === 51 || joined.length === 52)
         ? MAINNET_WIF.test(joined)
         : MAINNET_EXTENDED_PRIVATE.test(joined);
       if (!shaped) continue;
+      if (checkedJoined.has(joined)) continue;
+      checkedJoined.add(joined);
+      joinedChecks += 1;
       try {
         if (isMainnetPrivateKeyText(joined, checksumOk)) return true;
       } catch {
         // A classifier failure is not evidence that the text is safe.
         return true;
       }
+      if (joinedChecks >= JOINED_CHECK_LIMIT) return false;
     }
   }
   return false;

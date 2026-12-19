@@ -524,6 +524,55 @@ test("joined prose decodes are shape-gated; removing the shape gate fails this c
   assert.ok(calls < 50, `the validator was called ${calls} times`);
 });
 
+const base58Marker = (index, width) => {
+  let value = index;
+  let marker = "";
+  for (let position = 0; position < width; position++) {
+    marker = ALPHABET[value % 58] + marker;
+    value = Math.floor(value / 58);
+  }
+  assert.equal(value, 0, "the Base58 marker width is too small");
+  return marker;
+};
+
+// Mutation note: removing the joined-check cap makes this repro exceed its
+// time budget and lets the counting validator observe far more than 256 calls.
+test("60,000 distinct WIF-shaped joins are capped at 256 checks per call", () => {
+  const runs = Array.from({ length: 60000 }, (_, index) => `K${base58Marker(index, 3)}`);
+  assert.equal(new Set(runs).size, 60000);
+  const text = runs.join(" ");
+  const started = Date.now();
+  assert.equal(contains(text, checksumText), false);
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 1500, `60,000-run screening took ${elapsed} ms`);
+
+  // No run is 51, 52 or 111 characters, so these are joined-loop calls only.
+  let calls = 0;
+  const countingValidator = () => {
+    calls += 1;
+    return false;
+  };
+  assert.equal(contains(text, countingValidator), false);
+  assert.equal(calls, 256, "the joined loop did not stop at its per-call cap");
+});
+
+test("a split WIF in ordinary prose is still found below the joined-run cap", () => {
+  const text = `ordinary public notes\n${MAINNET_WIF.slice(0, 26)}\n${MAINNET_WIF.slice(26)}\nmore ordinary notes`;
+  assert.equal(contains(text, checksumText), true);
+});
+
+test("a split WIF after 300 shaped decoy joins is intentionally not reported (cap floor)", () => {
+  const decoys = Array.from({ length: 300 }, (_, index) => {
+    const candidate = `${MAINNET_WIF.slice(0, 45)}${base58Marker(index, 3)}${MAINNET_WIF.slice(48)}`;
+    return badChecksum(candidate);
+  });
+  assert.equal(new Set(decoys).size, 300);
+  // Printable punctuation isolates each decoy, so each contributes one join.
+  const decoyText = decoys.map((decoy) => `${decoy.slice(0, 26)} ${decoy.slice(26)}`).join(".");
+  const text = `${decoyText}.${MAINNET_WIF.slice(0, 26)} ${MAINNET_WIF.slice(26)}`;
+  assert.equal(contains(text, checksumText), false);
+});
+
 test("the joined loop shape-gates 111-character candidates that the validator accepts", () => {
   const acceptXpub = (text) => text === XPUB;
   assert.equal(XPUB.length, 111);
@@ -795,4 +844,11 @@ test("a release build has no screened-input or reconnect behaviour", () => {
   assert.equal(field.value, MAINNET_WIF);
   assert.equal(harness.wipes.length, 0);
   assert.equal(harness.note(), null);
+});
+
+test("repeated decoy joins do not use up the joined-run cap (only distinct decodes count)", () => {
+  const bad = badChecksum(MAINNET_WIF);
+  const group = `${bad.slice(0, 26)} ${bad.slice(26)}`;
+  const text = `${Array(300).fill(group).join(".")}.${MAINNET_WIF.slice(0, 26)} ${MAINNET_WIF.slice(26)}`;
+  assert.equal(contains(text, checksumText), true);
 });
