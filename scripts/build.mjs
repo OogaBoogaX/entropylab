@@ -233,6 +233,18 @@ const ur2License = readFileSync(join(root, "src/licenses/ur2.txt"), "utf8");
 if (/\*\/|<\/script|<!--/i.test(ur2License)) {
   throw new Error("src/licenses/ur2.txt holds */, </script or <!--, which would break out of the bundle's license comment");
 }
+const lnWorker = await (await import("./ln-worker-source.mjs")).buildLnWorkerSource();
+let lnFrame = "";
+if (preview) {
+  // Static srcdoc. No runtime templating, parent-provided code or network loads.
+  const script = (await build({
+    entryPoints: [join(SRC, "js/ln-frame.js")], bundle: true, minify: true, write: false,
+    format: "iife", platform: "browser", target: "es2022", legalComments: "none",
+    define: { __LN_WORKER_SOURCE__: JSON.stringify(lnWorker) },
+  })).outputFiles[0].text;
+  if (/<\/script/i.test(script)) throw new Error("Lightning frame bundle contains an unsafe script terminator");
+  lnFrame = read("ln-frame.html").replace("/*FRAME_CSS*/", () => css).replace("/*FRAME_JS*/", () => script);
+}
 const jsMain = (await build({
   entryPoints: [join(SRC, "js/app.js")],
   bundle: true,
@@ -247,7 +259,8 @@ const jsMain = (await build({
   banner: { js: wasmAezNotice + "\n/*! QR capture: Foundation Devices ur2-derived fragment selection, BSD-2-Clause-Patent.\n" + ur2License + "\n*/\n" },
   plugins: [previewHtml],
   define: {
-    __ENTROPYLAB_TEST_HOOKS__: testHooks ? "true" : "false", __LN_WORKER_SOURCE__: JSON.stringify(await (await import("./ln-worker-source.mjs")).buildLnWorkerSource()),
+    __ENTROPYLAB_TEST_HOOKS__: testHooks ? "true" : "false", __LN_WORKER_SOURCE__: JSON.stringify(lnWorker),
+    __LN_FRAME_SOURCE__: JSON.stringify(lnFrame),
     __QR_WORKER_SOURCE__: JSON.stringify(await (await import("./qr-worker-source.mjs")).buildQrWorkerSource()),
     __OTS_WORKER_SOURCE__: JSON.stringify(await (await import("./ots-worker-source.mjs")).buildOtsWorkerSource()),
     __ENTROPYLAB_PREVIEW__: preview ? "true" : "false",
