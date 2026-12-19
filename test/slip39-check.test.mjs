@@ -1558,3 +1558,87 @@ test("Check my written shares passes only when every share just made is typed ba
   restores(ui, entry.masterSecret);
   assert.deepEqual(shareStates(ui, 5), ["ok", "ok", "ok", "ok", "ok"]);
 });
+
+// The app's lock is a function with properties; the panel needs only these
+// two. Tests drive the same live transitions without changing user-facing copy.
+const withPanelLock = (run) => {
+  const previous = globalThis.hodlFileLock;
+  let active = true;
+  globalThis.hodlFileLock = {
+    panelLocked: () => active,
+    fileRefusal: () => "Go offline to enter mainnet seeds or private keys.",
+  };
+  try {
+    run((value) => { active = value; });
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+};
+
+test("Show my shares restores nothing while the panel lock is active and forgets the held text", () => {
+  withPanelLock((setActive) => {
+    const v = vector(4);
+    const ui = mount();
+    ui.fill("backup", v.mnemonics);
+    ui.typePassphrase(VECTOR_PASSPHRASE);
+    ui.panel.conceal();
+    setActive(true);
+    ui.$("slip39-check-unconceal").click();
+    assert.equal(ui.$("slip39-check-concealed").hidden, false, "the locked panel was unconcealed");
+    assert.ok(ui.fields("backup").every((field) => field.value === ""), "a held share was restored while locked");
+    assert.equal(ui.$("slip39-check-pass").value, "", "the passphrase vault was not cleared");
+    assert.match(ui.$("slip39-check-status").textContent, /Go offline/);
+
+    // Lifting the lock must not bring back the copy forgotten by the refusal.
+    setActive(false);
+    ui.$("slip39-check-unconceal").click();
+    assert.ok(ui.fields("backup").every((field) => field.value === ""), "the held shares came back after the lock lifted");
+
+    // With no active lock, the existing restore is unchanged.
+    const offline = mount();
+    offline.fill("backup", v.mnemonics);
+    offline.typePassphrase(VECTOR_PASSPHRASE);
+    offline.panel.conceal();
+    offline.$("slip39-check-unconceal").click();
+    assert.deepEqual(offline.fields("backup").map((field) => field.value), v.mnemonics);
+    assert.equal(offline.$("slip39-check-pass").value, VAULT_MASK.repeat(VECTOR_PASSPHRASE.length));
+  });
+});
+
+test("Make shares is refused while the panel lock is active and works when it is not", () => {
+  withPanelLock((setActive) => {
+    const entry = diceSet("dice 2-of-3, 128-bit");
+    const ui = mount();
+    makeShares(ui, entry);
+    assert.equal(ui.state(), "failed");
+    assert.equal(madeShares(ui).length, 0);
+    assert.equal(ui.fingerprint(), "");
+    assert.match(ui.$("slip39-check-status").textContent, /Go offline/);
+    setActive(false);
+    makeShares(ui, entry);
+    assert.equal(ui.state(), "made");
+    assert.equal(madeShares(ui).length, 3);
+  });
+});
+
+test("re-split is refused while the panel lock is active and works when it is not", () => {
+  withPanelLock((setActive) => {
+    const entry = resplitSet("re-split 5-of-8");
+    setActive(false);
+    const ui = mount();
+    combineOld(ui, entry);
+    const fingerprint = ui.fingerprint();
+    setActive(true);
+    resplit(ui, entry);
+    assert.equal(ui.state(), "restored");
+    assert.equal(madeShares(ui).length, 0);
+    assert.equal(ui.fingerprint(), fingerprint);
+    assert.equal(ui.$("slip39-check-resplit-status").getAttribute("data-slip39-reason"), "online-lock");
+    assert.match(ui.$("slip39-check-resplit-status").textContent, /Go offline/);
+    setActive(false);
+    resplit(ui, entry);
+    assert.equal(ui.state(), "made");
+    assert.ok(madeShares(ui).length > 0);
+  });
+});

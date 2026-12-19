@@ -416,7 +416,7 @@ export const bindVaultField = (field, vault, { active = () => true } = {}) => {
   // indices to the new contents (mask bullets into the vault).
 
 
-  return {
+  const api = {
     // The on-screen keyboard: insert at the caret, or delete before it.
     insert: (text) => {
       abandonComposition();
@@ -468,4 +468,8 @@ export const bindVaultField = (field, vault, { active = () => true } = {}) => {
       render(vault.length);
     },
   };
+  // The preview online lock reads presence and bytes from the vault itself,
+  // and wipes through this binding; it never needs the passphrase as text.
+  field.hodlPassphraseVault = { vault, api };
+  return api;
 };

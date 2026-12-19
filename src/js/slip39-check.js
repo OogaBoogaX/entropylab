@@ -388,6 +388,23 @@ export function mountSlip39Check(host, {
     }
   }
 
+  // These button actions make or restore secrets without an input event. A
+  // panel mounted on its own has no lock to ask; a policy failure fails closed.
+  const onlineLocked = () => {
+    try {
+      return globalThis.hodlFileLock?.panelLocked?.() === true;
+    } catch {
+      return true;
+    }
+  };
+  const onlineRefusal = () => {
+    try {
+      return globalThis.hodlFileLock?.fileRefusal?.() ?? "";
+    } catch {
+      return "";
+    }
+  };
+
   // ── Share fields ─────────────────────────────────────────────────────────
   function addField(set) {
     const list = lists[set];
@@ -749,6 +766,7 @@ export function mountSlip39Check(host, {
 
   function runResplit() {
     if (destroyed || concealed || current !== "backup" || !restored || made || expected) return;
+    if (onlineLocked()) return setResplitStatus(onlineRefusal, "online-lock");
     setResplitStatus(null);
     const threshold = Number(resplitThresholdChoice.select.value), count = Number(resplitSharesChoice.select.value);
     const read = readList("backup");
@@ -797,6 +815,10 @@ export function mountSlip39Check(host, {
 
   function runMake() {
     if (destroyed || concealed) return;
+    if (onlineLocked()) {
+      resetResult();
+      return fail(onlineRefusal);
+    }
     resetResult();
     const threshold = Number(thresholdChoice.select.value), count = Number(countChoice.select.value);
     let passphrase = null, outcome = null;
@@ -929,6 +951,15 @@ export function mountSlip39Check(host, {
   };
   const unconceal = () => {
     if (destroyed || !concealed) return;
+    if (onlineLocked()) {
+      // Do not put the held text back into locked fields. Forget it and both
+      // passphrase vaults instead; the ordinary offline restore is unchanged.
+      for (const set of Object.keys(held)) delete held[set];
+      passField.clear();
+      makeField.clear();
+      fail(onlineRefusal);
+      return;
+    }
     concealed = false;
     for (const [set, list] of Object.entries(lists)) {
       for (const [i, entry] of list.entries.entries()) entry.field.value = held[set]?.[i] ?? "";

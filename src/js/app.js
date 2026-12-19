@@ -27015,7 +27015,7 @@ function hodlInitOnlineLock() {
   const registered = new Set([
     "dice", "cards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "seed-numbers", "seed", "key", "secure-key", "pass",
     "psbt-key", "psbt-pass", "nonce-key", "nonce-pass", "bip85-key", "sp-key", "sp-pass", "bip47-key", "bip47-pass", "ln-seed", "ln-pass", "journal-input", "journal-phrase", "journal-notes-text", "journal-create-password", "journal-create-confirm", "journal-open-password",
-    "codex32-shares", "seedxor-part-a", "seedxor-part-b", "seedxor-part-c", "seedxor-part-d", "seedxor-original", "slip39-check-pass", "seedqr-check-text", "seedqr-check-pass", "recovery-eq-phrase", "recovery-eq-passphrase",
+    "codex32-shares", "seedxor-part-a", "seedxor-part-b", "seedxor-part-c", "seedxor-part-d", "seedxor-original", "slip39-check-pass", "slip39-check-make-pass", "slip39-check-make-dice", "slip39-check-resplit-dice", "seedqr-check-text", "seedqr-check-pass", "recovery-eq-phrase", "recovery-eq-passphrase",
   ]);
   const keyStation = new Set(["dice", "cards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "seed-numbers", "seed", "key", "secure-key", "pass"]);
   const journalFields = new Set(["journal-input", "journal-phrase", "journal-notes-text", "journal-create-password", "journal-create-confirm", "journal-open-password"]);
@@ -27051,7 +27051,7 @@ function hodlInitOnlineLock() {
   // leave the whole private key in an immutable string. The #pass and
   // station passphrase vaults use their own byte helpers here; every byte
   // copy is zeroed, and the key checks never decode a temporary string.
-  const vaultPassphraseFields = new Set(["pass", "sp-pass", "psbt-pass", "nonce-pass", "bip47-pass"]);
+  const vaultPassphraseFields = new Set(["pass", "sp-pass", "psbt-pass", "nonce-pass", "bip47-pass", "slip39-check-pass", "slip39-check-make-pass", "seedqr-check-pass"]);
   // A vault-bound field shows a mask of U+2022 bullets while the vault holds
   // the real value, so DOM text over an empty or missing vault is restored
   // text only when it holds a character the mask never shows. Whitespace
@@ -27070,6 +27070,8 @@ function hodlInitOnlineLock() {
       } else {
         const bound = typeof hodlStationPassphraseFields === "undefined" ? null : hodlStationPassphraseFields?.[field.id];
         if (bound) return bound.vault.length > 0 || restoredVaultText(field);
+        const panelBound = field.hodlPassphraseVault;
+        if (panelBound) return panelBound.vault.length > 0 || restoredVaultText(field);
       }
       return valueOf(field) !== "";
     } catch {
@@ -27077,7 +27079,18 @@ function hodlInitOnlineLock() {
     }
   };
   const passphraseBytes = (field) => {
-    const bytes = field.id === "pass" ? hodlPassphraseFieldBytes() : hodlStationPassphraseBytes(field.id);
+    let bytes;
+    if (field.id === "pass") bytes = hodlPassphraseFieldBytes();
+    else if (field.hodlPassphraseVault) {
+      const held = field.hodlPassphraseVault.vault.bytes();
+      if (held.length) bytes = held;
+      else {
+        held.fill(0);
+        // Text restored by the browser never entered the vault. Classify that
+        // DOM text too; the U+2022 mask alone is not restored text.
+        bytes = restoredVaultText(field) ? new TextEncoder().encode(valueOf(field)) : "";
+      }
+    } else bytes = hodlStationPassphraseBytes(field.id);
     if (bytes === "") return null;
     if (!ArrayBuffer.isView(bytes) || typeof bytes.fill !== "function") throw new TypeError("Invalid passphrase vault bytes.");
     return bytes;
@@ -27295,7 +27308,10 @@ function hodlInitOnlineLock() {
       return;
     }
     let bound = null;
-    try { bound = hodlStationPassphraseFields?.[field.id] ?? null; } catch {}
+    try {
+      bound = (typeof hodlStationPassphraseFields === "undefined" ? null : hodlStationPassphraseFields?.[field.id])
+        ?? field.hodlPassphraseVault ?? null;
+    } catch {}
     try { bound?.api?.clear(); } catch {}
     try { bound?.vault?.clear(); } catch {}
   };
@@ -28268,6 +28284,8 @@ function hodlInitOnlineLock() {
   scanAllowed.fileAllowed = fileAllowed;
   scanAllowed.fileRefusal = fileRefusal;
   scanAllowed.journalImportAllowed = journalImportAllowed;
+  // Panel buttons can make or restore secrets without an input event to screen.
+  scanAllowed.panelLocked = screenedLockActive;
   globalThis.hodlFileLock = scanAllowed;
   return scanAllowed;
 }
