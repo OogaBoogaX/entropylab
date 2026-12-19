@@ -546,6 +546,67 @@ const base58Marker = (index, width) => {
   return marker;
 };
 
+test("a 5 MB run-dense paste completes (bounded by the join-step cap)", () => {
+  const text = "5 ".repeat((5 * 1024 * 1024) / 2);
+  assert.equal(text.length, 5 * 1024 * 1024);
+  // The old scan retains 2,621,440 matches before either joined-work cap applies.
+  assert.equal(contains(text, checksumText), false);
+});
+
+test("a split WIF early in a large run-dense paste is still found", () => {
+  const dense = "5 ".repeat(500000);
+  const text = `${MAINNET_WIF.slice(0, 26)} ${MAINNET_WIF.slice(26)}.${dense}`;
+  assert.equal(contains(text, checksumText), true);
+});
+
+test("1,000 repeats of one rejected intact xpub cost one validator call", () => {
+  let calls = 0;
+  const countingValidator = (text) => {
+    calls += 1;
+    return checksumText(text);
+  };
+  const text = Array(1000).fill(XPUB).join("\n");
+  assert.equal(contains(text, countingValidator), false);
+  assert.equal(calls, 1);
+});
+
+test("a real WIF after 300 distinct rejected intact candidates is still found", () => {
+  const decoys = Array.from({ length: 300 }, (_, index) => badChecksum(
+    `xpub${base58Marker(index, 3)}${XPUB.slice(7)}`,
+  ));
+  assert.equal(new Set(decoys).size, 300);
+  assert.ok(decoys.every((decoy) => decoy.length === 111));
+  let calls = 0;
+  const countingValidator = (text) => {
+    calls += 1;
+    return checksumText(text);
+  };
+  const text = `${decoys.join("\n")}\n${MAINNET_WIF}`;
+  assert.equal(contains(text, countingValidator), true);
+  assert.equal(calls, 301, "the rejection-set cap hid an uncached candidate");
+});
+
+test("joined 111-character candidates are shape-gated before validation", () => {
+  let calls = 0;
+  const countingValidator = (text) => {
+    calls += 1;
+    return checksumText(text);
+  };
+  const splitXpub = `${XPUB.slice(0, 47)} ${XPUB.slice(47)}`;
+  assert.equal(contains(splitXpub, countingValidator), false);
+  // Pins the joined private-key shape guard: removing it lets the xpub reach the validator.
+  assert.equal(calls, 0);
+  const splitXprv = `${XPRV.slice(0, 47)} ${XPRV.slice(47)}`;
+  assert.equal(contains(splitXprv, countingValidator), true);
+  assert.equal(calls, 1, "the eligible xprv control was not validated");
+});
+
+test("a split WIF after non-key starts is found before the join-step cap", () => {
+  const text = `${"a ".repeat(250000)}.${MAINNET_WIF.slice(0, 26)} ${MAINNET_WIF.slice(26)}`;
+  // Pins JOINED_KEY_START: without it the "a" runs consume the 200,000-step cap first.
+  assert.equal(contains(text, checksumText), true);
+});
+
 // Mutation note: removing the joined-check cap makes this repro exceed its
 // time budget and lets the counting validator observe far more than 256 calls.
 test("60,000 distinct WIF-shaped joins are capped at 256 checks per call", () => {
@@ -950,4 +1011,14 @@ test("joins start only where a key can start, and the join-step cap bounds run-d
   assert.ok(Date.now() - started < 1500, "the join-step cap did not bound the work");
   // The same split WIF without the dense prefix is found.
   assert.equal(contains(`notes ${MAINNET_WIF.slice(0, 26)}\n${MAINNET_WIF.slice(26)}`, checksumText), true);
+});
+
+test("long whitespace gaps are read once, so gap-dense text stays fast", () => {
+  // 1,500 pieces stay under the 200,000 join steps (each keeps up to 111 joins open).
+  const text = Array(1500).fill("5").join("\n".repeat(5000));
+  const started = Date.now();
+  assert.equal(contains(text, checksumText), false);
+  assert.ok(Date.now() - started < 1500, "gap-dense screening was too slow");
+  // A split WIF after the gap-dense text is still found.
+  assert.equal(contains(`${text}.${MAINNET_WIF.slice(0, 26)}\n\n${MAINNET_WIF.slice(26)}`, checksumText), true);
 });
