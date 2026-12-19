@@ -5,6 +5,11 @@ import { wordlist } from "./bip39-english.js";
 const MAINNET_WIF = /^[5KL][1-9A-HJ-NP-Za-km-z]{50,51}$/;
 const MAINNET_EXTENDED_PRIVATE = /^[xyzYZ]prv[1-9A-HJ-NP-Za-km-z]{107}$/;
 const BASE58_EXTENDED_CANDIDATE = /^[1-9A-HJ-NP-Za-km-z]{110,112}$/;
+const JOINED_CHECK_LIMIT = 256;
+// Total join steps per call, so run-dense text cannot hold the page.
+const JOINED_STEP_LIMIT = 200000;
+// A joined key must start like a WIF (5, K, L) or an xprv-family key.
+const JOINED_KEY_START = /^[5KLxyzYZ]/;
 const BIP39_WORDS = new Set(wordlist);
 const BIP39_PREFIXES = new Set(wordlist.filter((word) => word.length >= 4).map((word) => word.slice(0, 4)));
 
@@ -32,6 +37,66 @@ export const isMainnetPrivateKeyText = (text, checksumOk) => {
   // Without a validator this remains shape-only. A validator failure is not
   // evidence of a test key, so an unexpected one fails closed.
   try { return checksumOk(compact) === true; } catch { return true; }
+};
+
+// Find complete keys embedded in otherwise public text. Whitespace and other
+// characters the key classifier compacts away may separate pieces of a key;
+// joined pieces must carry a WIF or xprv-family prefix, and any visible ASCII
+// character between runs keeps them apart. The joined loop is a best-effort
+// Base58-run floor: joins start only at a piece that can begin a key, very
+// run-dense text gets at most 256 distinct decodes and 200,000 join steps, and a clean result does not establish that the remaining text is
+// safe. A key glued to other Base58 characters is not split out of the
+// resulting longer run.
+export const containsMainnetPrivateKey = (text, checksumOk) => {
+  if (typeof text !== "string") return false;
+  const runs = [...text.matchAll(/[1-9A-HJ-NP-Za-km-z]+/g)];
+  for (const [run] of runs) {
+    if (![51, 52, 111].includes(run.length)) continue;
+    try {
+      if (isMainnetPrivateKeyText(run, checksumOk)) return true;
+    } catch {
+      // A classifier failure is not evidence that the text is safe.
+      return true;
+    }
+  }
+  const pureSeparators = new Array(runs.length);
+  for (let index = 1; index < runs.length; index++) {
+    const previous = runs[index - 1];
+    const gap = text.slice(previous.index + previous[0].length, runs[index].index);
+    pureSeparators[index] = !/[\x21-\x7E]/.test(gap);
+  }
+  const checkedJoined = new Set();
+  let joinedChecks = 0;
+  let joinedSteps = 0;
+  for (let start = 0; start < runs.length; start++) {
+    let joined = runs[start][0];
+    if (!JOINED_KEY_START.test(joined)) continue;
+    if (joined.length >= 111) continue;
+    for (let end = start + 1; end < runs.length; end++) {
+      joinedSteps += 1;
+      if (joinedSteps > JOINED_STEP_LIMIT) return false;
+      if (!pureSeparators[end]) break;
+      const run = runs[end][0];
+      if (joined.length + run.length > 111) break;
+      joined += run;
+      if (joined.length !== 51 && joined.length !== 52 && joined.length !== 111) continue;
+      const shaped = (joined.length === 51 || joined.length === 52)
+        ? MAINNET_WIF.test(joined)
+        : MAINNET_EXTENDED_PRIVATE.test(joined);
+      if (!shaped) continue;
+      if (checkedJoined.has(joined)) continue;
+      checkedJoined.add(joined);
+      joinedChecks += 1;
+      try {
+        if (isMainnetPrivateKeyText(joined, checksumOk)) return true;
+      } catch {
+        // A classifier failure is not evidence that the text is safe.
+        return true;
+      }
+      if (joinedChecks >= JOINED_CHECK_LIMIT) return false;
+    }
+  }
+  return false;
 };
 
 const isBase58Byte = (byte) => (
