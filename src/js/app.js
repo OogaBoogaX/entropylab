@@ -7517,6 +7517,15 @@ function hodlBindMusig2Check() {
 // Check a SeedQR copy (Verify tab) is preview-only the same way: release
 // builds fold the flag, so the module is never imported and there is no host.
 var hodlSeedQrCheck = null, hodlSeedQrModule = null;
+var hodlBip322 = null;
+function hodlBindBip322() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./bip322-view.js").then(({ mountBip322 }) => {
+      const host = document.getElementById("bip322");
+      if (host && !hodlBip322) hodlBip322 = mountBip322(host, hodlTText);
+    }).catch(() => {});
+  }
+}
 function hodlBindSeedQrCheck() {
   if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
     import("./seedqr-check.js").then((module) => {
@@ -28343,6 +28352,7 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlPayjoinCheck?.clear(); } catch {}
       try { hodlMusig2Check?.clear(); } catch {}
       try { hodlSeedQrCheck?.clear(); } catch {}
+      try { hodlBip322?.clear(); } catch {}
       try { hodlRecoveryEq?.destroy(); } catch {}
       hodlRecoveryEq = null;
       try { hodlAddressCheck?.clear(); } catch {}
@@ -28465,6 +28475,7 @@ function hodlApplyLocale() {
   try { hodlMusig2Check?.retranslate(); } catch {}
   // Check a SeedQR copy relabels in place: re-mounting would drop the copy.
   try { hodlSeedQrCheck?.retranslate(); } catch {}
+  try { hodlBip322?.invalidate(); } catch {}
   // Compare recovery details relabels in place: re-mounting would drop the records.
   try { hodlRecoveryEq?.retranslate(); } catch {}
   // Check an address relabels in place: re-mounting would drop the address.
@@ -28488,6 +28499,7 @@ async function hodlBoot() {
   hodlBindPayjoinCheck();
   hodlBindMusig2Check();
   hodlBindSeedQrCheck();
+  hodlBindBip322();
   hodlBindRecoveryEq();
   hodlBindAddressCheck();
   hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames, imageActions: PREVIEW });

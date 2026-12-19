@@ -1063,6 +1063,24 @@ words, pick one of the checksum words.</span></span>
           <div id="slip39-check-host"></div>
         </section>
         <hr class="result-divider">
+        <section class="tool-section" id="bip322" aria-labelledby="bip322-heading">
+          <h3 class="label" id="bip322-heading">Verify a Bitcoin message</h3>
+          <p class="muted label-description">Check a BIP322 signature offline. A signature cannot prove identity or exclusive ownership. A proof of funds can reveal linked addresses and public keys.</p>
+          <p class="edge-note is-private preview-station-note">Preview only. Use public test examples. Never paste a private key.</p>
+          <label class="label" for="bip322-address">Bitcoin address or scriptPubKey in hex</label>
+          <input id="bip322-address" class="field" type="text" maxlength="20000" spellcheck="false" autocomplete="off" autocapitalize="off">
+          <label class="label" for="bip322-message">Exact message</label>
+          <textarea id="bip322-message" class="field" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="bip322-note"></textarea>
+          <p class="field-note" id="bip322-note">Spaces and line breaks matter. Leave blank to use the message in a proof of funds.</p>
+          <label class="label" for="bip322-signature">Signature or finalized proof of funds</label>
+          <textarea id="bip322-signature" class="field" rows="4" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+          <div class="row tool-actions">
+            <button type="button" class="btn primary" id="bip322-verify" disabled>Verify</button>
+            <button type="button" class="btn" id="bip322-clear">Clear</button>
+          </div>
+          <div id="bip322-result" aria-live="polite" data-i18n-skip></div>
+        </section>
+        <hr class="result-divider">
         <section class="tool-section" id="seedqr-check" aria-labelledby="seedqr-check-heading">
           <h3 class="label" id="seedqr-check-heading">Check a SeedQR copy</h3>
           <p class="muted label-description">Checks a SeedQR you copied by hand, square by square, with a QR reader that shares no code with the wallet that made it. It lists every wrong square, even ones a scanner would silently correct. Nothing leaves this page.</p>
