@@ -1588,7 +1588,7 @@ test("Show my shares restores nothing while the panel lock is active and forgets
     assert.equal(ui.$("slip39-check-concealed").hidden, false, "the locked panel was unconcealed");
     assert.ok(ui.fields("backup").every((field) => field.value === ""), "a held share was restored while locked");
     assert.equal(ui.$("slip39-check-pass").value, "", "the passphrase vault was not cleared");
-    assert.match(ui.$("slip39-check-status").textContent, /Go offline/);
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
 
     // Lifting the lock must not bring back the copy forgotten by the refusal.
     setActive(false);
@@ -1614,11 +1614,31 @@ test("Make shares is refused while the panel lock is active and works when it is
     assert.equal(ui.state(), "failed");
     assert.equal(madeShares(ui).length, 0);
     assert.equal(ui.fingerprint(), "");
-    assert.match(ui.$("slip39-check-status").textContent, /Go offline/);
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
     setActive(false);
     makeShares(ui, entry);
     assert.equal(ui.state(), "made");
     assert.equal(madeShares(ui).length, 3);
+  });
+});
+
+test("the made-shares reveal is refused while the panel lock is active and works when it is not", () => {
+  withPanelLock((setActive) => {
+    const entry = diceSet("dice 2-of-3, 128-bit");
+    setActive(false);
+    const ui = mount();
+    makeShares(ui, entry);
+    assert.equal(ui.state(), "made");
+    setActive(true);
+    ui.$("slip39-check-made-reveal").click();
+    assert.equal(ui.$("slip39-check-made-reveal").getAttribute("aria-pressed"), "false");
+    assert.equal(madeShares(ui).length, 3);
+    assert.ok(!showsShareWords(ui, entry.mnemonics[0]));
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+    setActive(false);
+    ui.$("slip39-check-made-reveal").click();
+    assert.equal(ui.$("slip39-check-made-reveal").getAttribute("aria-pressed"), "true");
+    madeShares(ui).forEach((item, i) => assert.ok(item.textContent.includes(entry.mnemonics[0][i]), `share ${i + 1}`));
   });
 });
 
@@ -1635,7 +1655,6 @@ test("re-split is refused while the panel lock is active and works when it is no
     assert.equal(madeShares(ui).length, 0);
     assert.equal(ui.fingerprint(), fingerprint);
     assert.equal(ui.$("slip39-check-resplit-status").getAttribute("data-slip39-reason"), "online-lock");
-    assert.match(ui.$("slip39-check-resplit-status").textContent, /Go offline/);
     setActive(false);
     resplit(ui, entry);
     assert.equal(ui.state(), "made");

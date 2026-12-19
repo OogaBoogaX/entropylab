@@ -245,13 +245,36 @@ export function mountSeedQrCheck(host, {
     }
   }
 
+  // These button actions reveal or restore secrets without an input event. A
+  // panel mounted on its own has no lock to ask; a policy failure fails closed.
+  const onlineLocked = () => {
+    try {
+      return globalThis.hodlFileLock?.panelLocked?.() === true;
+    } catch {
+      return true;
+    }
+  };
+  const onlineRefusal = () => {
+    try {
+      return globalThis.hodlFileLock?.fileRefusal?.() ?? "";
+    } catch {
+      return "";
+    }
+  };
+
   const press = (group, value) => {
     for (const button of group.buttons) button.setAttribute("aria-pressed", String(button.getAttribute("data-value") === value));
   };
 
-  const setStatus = (className, text) => {
+  const setStatus = (className, text, reason = null) => {
     status.className = className;
+    if (reason) status.setAttribute("data-seedqr-reason", reason);
+    else status.removeAttribute("data-seedqr-reason");
     relabel(status, "text", text);
+  };
+  const refuseOnline = () => {
+    result.setAttribute("data-state", "failed");
+    setStatus("edge-note is-private", onlineRefusal, "online-lock");
   };
   const setPictureNote = (text) => {
     pictureNoteText = text ?? null;
@@ -526,6 +549,19 @@ export function mountSeedQrCheck(host, {
   };
   const unconceal = () => {
     if (destroyed || !concealed) return;
+    if (onlineLocked()) {
+      // Do not put the held copy back into locked fields. Forget it and the
+      // passphrase instead; the ordinary offline restore is unchanged.
+      heldText = "";
+      textInput.value = "";
+      grid.fill(0);
+      passField.clear();
+      resetResult();
+      layout();
+      renderGrid();
+      refuseOnline();
+      return;
+    }
     concealed = false;
     textInput.value = heldText;
     heldText = "";
@@ -562,6 +598,12 @@ export function mountSeedQrCheck(host, {
     if (result.getAttribute("data-state") !== "empty") resetResult();
   };
   revealButton.onclick = () => {
+    if (destroyed || concealed || !seed) return;
+    if (onlineLocked()) {
+      revealed = false;
+      renderSeed();
+      return refuseOnline();
+    }
     revealed = !revealed;
     renderSeed();
   };

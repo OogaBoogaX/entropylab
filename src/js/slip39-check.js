@@ -495,8 +495,10 @@ export function mountSlip39Check(host, {
 
   // ── Result ───────────────────────────────────────────────────────────────
   // The headline is bold when findings or a tally follow it in the note.
-  const setStatus = (className, text) => {
+  const setStatus = (className, text, reason = null) => {
     status.className = className;
+    if (reason) status.setAttribute("data-slip39-reason", reason);
+    else status.removeAttribute("data-slip39-reason");
     const detailed = !findingList.hidden || !checkedNote.hidden;
     headline.replaceChildren(detailed ? headlineStrong : headlinePlain);
     relabel(headlinePlain, "text", detailed ? () => "" : text);
@@ -600,9 +602,9 @@ export function mountSlip39Check(host, {
     setStatus("edge-note is-muted", text);
   };
 
-  const fail = (text) => {
+  const fail = (text, reason = null) => {
     setState("failed");
-    setStatus("edge-note is-private", text);
+    setStatus("edge-note is-private", text, reason);
   };
 
   // A refusal as text. `numbers` maps a share's place in the set to its field.
@@ -817,7 +819,7 @@ export function mountSlip39Check(host, {
     if (destroyed || concealed) return;
     if (onlineLocked()) {
       resetResult();
-      return fail(onlineRefusal);
+      return fail(onlineRefusal, "online-lock");
     }
     resetResult();
     const threshold = Number(thresholdChoice.select.value), count = Number(countChoice.select.value);
@@ -957,7 +959,7 @@ export function mountSlip39Check(host, {
       for (const set of Object.keys(held)) delete held[set];
       passField.clear();
       makeField.clear();
-      fail(onlineRefusal);
+      fail(onlineRefusal, "online-lock");
       return;
     }
     concealed = false;
@@ -1027,6 +1029,11 @@ export function mountSlip39Check(host, {
   makePassInput.addEventListener("input", makeChanged);
   madeReveal.onclick = () => {
     if (destroyed || concealed || !made) return;
+    if (onlineLocked()) {
+      madeShown = false;
+      renderMade();
+      return fail(onlineRefusal, "online-lock");
+    }
     madeShown = !madeShown;
     renderMade();
   };

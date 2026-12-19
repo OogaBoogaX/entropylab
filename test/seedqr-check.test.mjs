@@ -450,6 +450,105 @@ test("the copy grid shows the mask its code uses and numbers every row and colum
   assert.equal((svg.match(/<rect x=/g) ?? []).length, 2);
 });
 
+// The app's lock is a function with properties; the panel needs only these
+// two. Tests drive the same live transitions without asserting refusal copy.
+const withPanelLock = (run) => {
+  const previous = globalThis.hodlFileLock;
+  let active = true;
+  globalThis.hodlFileLock = {
+    panelLocked: () => active,
+    fileRefusal: () => "Go offline to enter mainnet seeds or private keys.",
+  };
+  try {
+    run((value) => { active = value; });
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+};
+
+test("Show my copy is refused while the panel lock is active, forgets the held copy, and works offline", () => {
+  withPanelLock((setActive) => {
+    const v = vector("vector 4 standard");
+    setActive(false);
+    const ui = mount();
+    ui.enter(v.rows);
+    ui.$("seedqr-check-run").click();
+    ui.$("seedqr-check-reveal").click();
+    ui.typePassphrase("TREZOR");
+    assert.ok(ui.pressed().length > 0);
+    assert.notEqual(ui.$("seedqr-check-picture").innerHTML, "");
+    ui.panel.conceal();
+    setActive(true);
+    ui.$("seedqr-check-unconceal").click();
+    assert.equal(ui.$("seedqr-check-concealed").hidden, false, "the locked panel was unconcealed");
+    assert.equal(ui.cells().length, 0);
+    assert.equal(ui.$("seedqr-check-picture").innerHTML, "");
+    assert.equal(ui.$("seedqr-check-picture").hidden, true);
+    assert.equal(ui.$("seedqr-check-seed").hidden, true);
+    assert.ok(!ui.host.innerHTML.includes(v.words));
+    assert.equal(ui.$("seedqr-check-pass").value, "", "the passphrase vault was not cleared");
+    assert.equal(ui.$("seedqr-check-status").getAttribute("data-seedqr-reason"), "online-lock");
+
+    // Lifting the lock must not bring back the copy forgotten by the refusal.
+    setActive(false);
+    ui.$("seedqr-check-unconceal").click();
+    assert.deepEqual(ui.pressed(), [], "the held grid came back after the lock lifted");
+    assert.equal(ui.$("seedqr-check-picture").innerHTML, "");
+    assert.equal(ui.$("seedqr-check-seed").hidden, true);
+    assert.ok(!ui.host.innerHTML.includes(v.words));
+
+    // With no active lock, the existing restore and reveal are unchanged.
+    const offline = mount();
+    offline.enter(v.rows);
+    offline.$("seedqr-check-run").click();
+    const before = offline.pressed(), picture = offline.$("seedqr-check-picture").innerHTML;
+    offline.panel.conceal();
+    offline.$("seedqr-check-unconceal").click();
+    assert.deepEqual(offline.pressed(), before);
+    assert.equal(offline.$("seedqr-check-picture").innerHTML, picture);
+    offline.$("seedqr-check-reveal").click();
+    assert.ok(offline.$("seedqr-check-words-value").textContent.includes(v.words));
+  });
+});
+
+test("Show words does nothing after conceal(), offline too", () => {
+  const v = vector("vector 4 standard");
+  const ui = mount();
+  ui.enter(v.rows);
+  ui.$("seedqr-check-run").click();
+  ui.$("seedqr-check-reveal").click();
+  assert.ok(ui.$("seedqr-check-words-value").textContent.includes(v.words));
+  ui.panel.conceal();
+  ui.$("seedqr-check-reveal").click();
+  assert.equal(ui.$("seedqr-check-reveal").getAttribute("aria-pressed"), "false");
+  assert.ok(!ui.host.innerHTML.includes(v.words));
+  assert.equal(ui.state(), "exact");
+  assert.equal(ui.$("seedqr-check-status").getAttribute("data-seedqr-reason"), null);
+  ui.$("seedqr-check-unconceal").click();
+  ui.$("seedqr-check-reveal").click();
+  assert.ok(ui.$("seedqr-check-words-value").textContent.includes(v.words));
+});
+
+test("Show words is refused while the panel lock is active and works when it is not", () => {
+  withPanelLock((setActive) => {
+    const v = vector("vector 4 standard");
+    setActive(false);
+    const ui = mount();
+    ui.enter(v.rows);
+    ui.$("seedqr-check-run").click();
+    setActive(true);
+    ui.$("seedqr-check-reveal").click();
+    assert.equal(ui.$("seedqr-check-reveal").getAttribute("aria-pressed"), "false");
+    assert.ok(!ui.host.innerHTML.includes(v.words));
+    assert.equal(ui.$("seedqr-check-status").getAttribute("data-seedqr-reason"), "online-lock");
+    setActive(false);
+    ui.$("seedqr-check-reveal").click();
+    assert.equal(ui.$("seedqr-check-reveal").getAttribute("aria-pressed"), "true");
+    assert.ok(ui.$("seedqr-check-words-value").textContent.includes(v.words));
+  });
+});
+
 test("the panel's modules use no storage, console, clipboard or network API", () => {
   for (const file of ["src/js/seedqr-check.js", "src/js/seedqr-grid.js"]) {
     const source = readFileSync(join(root, file), "utf8").replace(/^\s*\/\/.*$/gm, "");
