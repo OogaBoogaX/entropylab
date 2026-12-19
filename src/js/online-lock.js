@@ -34,6 +34,23 @@ export const isMainnetPrivateKeyText = (text, checksumOk) => {
   try { return checksumOk(compact) === true; } catch { return true; }
 };
 
+// Find complete keys embedded in otherwise public text. This is deliberately
+// only a Base58-run floor: it does not establish that the remaining text is
+// safe.
+export const containsMainnetPrivateKey = (text, checksumOk) => {
+  if (typeof text !== "string") return false;
+  for (const run of text.match(/[1-9A-HJ-NP-Za-km-z]+/g) ?? []) {
+    if (![51, 52, 111].includes(run.length)) continue;
+    try {
+      if (isMainnetPrivateKeyText(run, checksumOk)) return true;
+    } catch {
+      // A classifier failure is not evidence that the text is safe.
+      return true;
+    }
+  }
+  return false;
+};
+
 const isBase58Byte = (byte) => (
   byte >= 0x31 && byte <= 0x39 ||
   byte >= 0x41 && byte <= 0x48 ||

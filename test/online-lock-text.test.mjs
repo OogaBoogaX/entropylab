@@ -1,0 +1,639 @@
+// Preview screening of non-key text boxes (#1411 phase 2b). The key fixtures
+// are published WIF/BIP-32 vectors; Base58Check below is implemented locally
+// so the expected classifications do not come from the detector under test.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import * as onlineLock from "../src/js/online-lock.js";
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const appSource = readFileSync(join(root, "src/js/app.js"), "utf8");
+const MAINNET_WIF = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
+const MAINNET_UNCOMPRESSED_WIF = "5HpHagT65TZzG1PH3CSu63k8DbpvD8s5ip4nEB3kEsreAnchuDf";
+const TESTNET_WIF = "cMahea7zqjxrtgAbB7LSGbcQUr1uX1ojuat9jZodMN87JcbXMTcA";
+const XPRV = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
+const TPRV = "tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK";
+const XPUB = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
+
+// A namespace import and this probe keep the pre-fix failure behavioural:
+// the old module has no detector, rather than failing test module loading.
+const contains = (text, checksumOk) => typeof onlineLock.containsMainnetPrivateKey === "function"
+  ? onlineLock.containsMainnetPrivateKey(text, checksumOk)
+  : false;
+
+const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const encodeBase58 = (bytes) => {
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) | BigInt(byte);
+  let text = "";
+  while (value > 0n) {
+    text = ALPHABET[Number(value % 58n)] + text;
+    value /= 58n;
+  }
+  for (const byte of bytes) {
+    if (byte !== 0) break;
+    text = `1${text}`;
+  }
+  return text;
+};
+const decodeBase58 = (text) => {
+  let value = 0n;
+  for (const character of text) {
+    const digit = ALPHABET.indexOf(character);
+    if (digit < 0) throw new Error("Invalid Base58Check string.");
+    value = value * 58n + BigInt(digit);
+  }
+  const bytes = [];
+  while (value > 0n) {
+    bytes.unshift(Number(value & 0xffn));
+    value >>= 8n;
+  }
+  for (const character of text) {
+    if (character !== "1") break;
+    bytes.unshift(0);
+  }
+  return Uint8Array.from(bytes);
+};
+const sha256d = (bytes) => {
+  const first = createHash("sha256").update(bytes).digest();
+  const second = createHash("sha256").update(first).digest();
+  first.fill(0);
+  return second;
+};
+const decodeCheck = (text) => {
+  const framed = decodeBase58(text);
+  if (framed.length < 4) {
+    framed.fill(0);
+    throw new Error("Invalid Base58Check string.");
+  }
+  const payload = framed.slice(0, -4);
+  const hash = sha256d(payload);
+  let mismatch = 0;
+  for (let index = 0; index < 4; index++) mismatch |= framed[framed.length - 4 + index] ^ hash[index];
+  framed.fill(0);
+  hash.fill(0);
+  if (mismatch) {
+    payload.fill(0);
+    throw new Error("Invalid Base58Check string.");
+  }
+  return payload;
+};
+const encodeCheck = (payload) => {
+  const hash = sha256d(payload);
+  const framed = Uint8Array.from([...payload, ...hash.subarray(0, 4)]);
+  try {
+    return encodeBase58(framed);
+  } finally {
+    framed.fill(0);
+    hash.fill(0);
+  }
+};
+const mainnetPayload = (payload) => {
+  if (payload.length === 33) return payload[0] === 0x80;
+  if (payload.length === 34) return payload[0] === 0x80 && payload[33] === 0x01;
+  if (payload.length !== 78) return false;
+  const version = new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0, false);
+  return [0x0488ade4, 0x049d7878, 0x04b2430c, 0x0295b005, 0x02aa7a99].includes(version);
+};
+const checksumText = (text) => {
+  let payload = null;
+  try {
+    payload = decodeCheck(text);
+    return mainnetPayload(payload);
+  } catch {
+    return false;
+  } finally {
+    payload?.fill(0);
+  }
+};
+const reversion = (version) => {
+  const payload = decodeCheck(XPRV);
+  try {
+    new DataView(payload.buffer, payload.byteOffset, payload.byteLength).setUint32(0, version, false);
+    return encodeCheck(payload);
+  } finally {
+    payload.fill(0);
+  }
+};
+const SLIP132_PRIVATE = [
+  ["yprv", 0x049d7878],
+  ["zprv", 0x04b2430c],
+  ["Yprv", 0x0295b005],
+  ["Zprv", 0x02aa7a99],
+].map(([prefix, version]) => ({ prefix, text: reversion(version) }));
+const badChecksum = (text) => {
+  for (const last of ["m", "n", "o", "p", "q", "r", "s", "t"]) {
+    const candidate = `${text.slice(0, -1)}${last}`;
+    try {
+      decodeCheck(candidate);
+    } catch {
+      return candidate;
+    }
+  }
+  throw new Error("could not construct a bad-checksum fixture");
+};
+
+function appSlice(name) {
+  const start = appSource.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, name);
+  let depth = 0;
+  let end = -1;
+  for (let index = appSource.indexOf("{", start); index < appSource.length; index++) {
+    if (appSource[index] === "{") depth++;
+    else if (appSource[index] === "}") {
+      depth--;
+      if (depth === 0) {
+        end = index + 1;
+        break;
+      }
+    }
+  }
+  assert.ok(end > start, name);
+  return appSource.slice(start, end);
+}
+
+class TestEvent {
+  constructor(type, options = {}) {
+    this.type = type;
+    this.bubbles = options.bubbles === true;
+    this.defaultPrevented = false;
+    this.propagationStopped = false;
+    this.immediatePropagationStopped = false;
+    this.target = null;
+  }
+  preventDefault() { this.defaultPrevented = true; }
+  stopPropagation() { this.propagationStopped = true; }
+  stopImmediatePropagation() {
+    this.immediatePropagationStopped = true;
+    this.propagationStopped = true;
+  }
+}
+
+// A small live DOM model. Document capture listeners run before target
+// listeners, and a stopped original event never reaches the target. Fields
+// resolve through a fresh querySelectorAll on every lock decision.
+function lockHarness({
+  preview = true,
+  onLine = true,
+  network = "testnet",
+  keyNetwork = network,
+  optIn = false,
+  boxes = [],
+  detector = onlineLock.containsMainnetPrivateKey,
+  decode = decodeCheck,
+} = {}) {
+  const fields = [];
+  const elements = new Map();
+  const documentListeners = [];
+  const windowListeners = new Map();
+  const wipes = [];
+  const navigator = { onLine };
+  const state = onlineLock.createOnlineLockState();
+  if (optIn) state.setOptIn(true);
+
+  const dispatch = (target, event) => {
+    if (!event.target) event.target = target;
+    const documentPhase = (capture) => {
+      for (const entry of [...documentListeners]) {
+        if (entry.type !== event.type || entry.capture !== capture) continue;
+        if (event.immediatePropagationStopped) break;
+        entry.listener(event);
+      }
+    };
+    documentPhase(true);
+    if (!event.propagationStopped) {
+      for (const listener of [...(target._listeners?.get(event.type) ?? [])]) {
+        if (event.immediatePropagationStopped) break;
+        listener(event);
+      }
+    }
+    if (event.bubbles && !event.propagationStopped) documentPhase(false);
+    return !event.defaultPrevented;
+  };
+
+  const element = (tagName = "div") => ({
+    tagName: String(tagName).toUpperCase(),
+    id: "",
+    type: "",
+    value: "",
+    checked: false,
+    readOnly: false,
+    disabled: false,
+    hidden: false,
+    isConnected: false,
+    textContent: "",
+    className: "",
+    children: [],
+    dataset: {},
+    attributes: {},
+    parentElement: null,
+    previousElementSibling: null,
+    setAttribute(name, value) {
+      this.attributes[name] = value;
+      if (name.startsWith("data-")) {
+        this.dataset[name.slice(5).replace(/-([a-z])/g, (_, character) => character.toUpperCase())] = value;
+      }
+    },
+    removeAttribute(name) { delete this.attributes[name]; },
+    getAttribute(name) { return this.attributes[name] ?? null; },
+    replaceChildren(...nodes) {
+      this.children = [];
+      this.append(...nodes);
+    },
+    append(...nodes) {
+      for (const node of nodes) {
+        if (!node) continue;
+        node.parentElement = this;
+        if (this.isConnected) node.isConnected = true;
+        if (node.id) elements.set(node.id, node);
+        this.children.push(node);
+      }
+    },
+    appendChild(node) {
+      this.append(node);
+      return node;
+    },
+    after(node) {
+      node.previousElementSibling = this;
+      node.isConnected = true;
+      this.noteAfter = node;
+    },
+    querySelector(selector) {
+      if (!selector.startsWith("#")) return null;
+      const id = selector.slice(1);
+      const visit = (node) => {
+        if (node.id === id) return node;
+        for (const child of node.children ?? []) {
+          const found = visit(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      for (const child of this.children) {
+        const found = visit(child);
+        if (found) return found;
+      }
+      return null;
+    },
+    addEventListener() {},
+    dispatchEvent() { return true; },
+  });
+
+  const body = element("body");
+  body.isConnected = true;
+  const document = {
+    body,
+    getElementById: (id) => elements.get(id) ?? null,
+    querySelectorAll: () => [...fields],
+    createElement: (tagName) => element(tagName),
+    addEventListener: (type, listener, capture = false) => {
+      documentListeners.push({ type, listener, capture: capture === true });
+    },
+  };
+  const window = {
+    addEventListener: (type, listener) => {
+      const listeners = windowListeners.get(type) ?? [];
+      listeners.push(listener);
+      windowListeners.set(type, listeners);
+    },
+  };
+  const fireWindow = (type) => {
+    for (const listener of [...(windowListeners.get(type) ?? [])]) listener({ type });
+  };
+  const addField = (id, { tagName = "INPUT", value = "" } = {}) => {
+    const field = element(tagName);
+    field.id = id;
+    field.type = tagName === "INPUT" ? "text" : "";
+    field.value = value;
+    field.isConnected = true;
+    field._listeners = new Map();
+    field.addEventListener = (type, listener) => {
+      const listeners = field._listeners.get(type) ?? [];
+      listeners.push(listener);
+      field._listeners.set(type, listeners);
+    };
+    field.dispatchEvent = (event) => dispatch(field, event);
+    fields.push(field);
+    elements.set(id, field);
+    return field;
+  };
+  for (const box of boxes) addField(box.id, box);
+
+  const modalParts = {
+    "#online-lock-title": { textContent: "", addEventListener() {} },
+    "#online-lock-message": { textContent: "", addEventListener() {} },
+    "#online-lock-allow": { textContent: "", addEventListener() {} },
+    "#online-lock-cancel": { textContent: "", addEventListener() {} },
+  };
+  const context = vm.createContext({
+    __ENTROPYLAB_PREVIEW__: preview,
+    document,
+    window,
+    navigator,
+    setTimeout: () => 0,
+    Event: TestEvent,
+    TextEncoder,
+    TextDecoder,
+    hodlOnlineLockCreateState: () => state,
+    hodlOnlineLockIsOnline: onlineLock.isOnline,
+    hodlOnlineLockDecision: onlineLock.lockDecision,
+    hodlOnlineLockIsMainnetKey: onlineLock.isMainnetPrivateKeyText,
+    hodlOnlineLockIsMainnetKeyBytes: onlineLock.isMainnetPrivateKeyBytes,
+    hodlOnlineLockContainsMainnetKey: detector,
+    hodlOnlineLockCreateModal: () => ({
+      overlay: { querySelector: (selector) => modalParts[selector] ?? null },
+      hide() {},
+      show() {},
+    }),
+    base58checkDecode: decode,
+    base58checkDecodeBytes: (bytes) => decode(new TextDecoder().decode(bytes)),
+    hodlExtendedKeyVersions: {
+      mainnet: {
+        x: { prv: 0x0488ade4 },
+        y: { prv: 0x049d7878 },
+        z: { prv: 0x04b2430c },
+      },
+    },
+    hodlMultisigKeyVersions: [
+      { network: "mainnet", private: true, ver: 0x0295b005 },
+      { network: "mainnet", private: true, ver: 0x02aa7a99 },
+    ],
+    hodlTText: (text) => text,
+    hodlGetLocale: () => "en",
+    hodlNetworkChoice: network,
+    hodlSelectedKeyNetwork: () => keyNetwork,
+    hodlJournalSuppressSettingAudit: false,
+    hodlKeys: [],
+    hodlKeyManagerPending: [],
+    hodlKeyManagerIgnored: [],
+    hodlCommittedResults: new Set(),
+    hodlWalletResult: null,
+    hodlPsbtPriv: null,
+    hodlPsbtHd: null,
+    hodlPsbtKeyNetwork: null,
+    hodlPsbtLast: null,
+    hodlVanityMatches: [],
+    hodlBip85Children: [],
+    hodlSpAddresses: [],
+    hodlBip47Addresses: [],
+    hodlClearSecretFields: () => wipes.push("session-wiped"),
+    hodlConcealPrivateValues() {},
+    hodlBindRecoveryEq() {},
+    hodlSyncKeyResultView() {},
+  });
+  vm.runInContext(`${appSlice("hodlInitOnlineLock")}\nthis.scanAllowed = hodlInitOnlineLock();`, context);
+
+  return {
+    context,
+    state,
+    wipes,
+    addField,
+    field: (id) => elements.get(id) ?? null,
+    note: () => elements.get("online-lock-note") ?? null,
+    dispatch: (field, type, init = {}) => {
+      const event = new TestEvent(type, { bubbles: true });
+      Object.assign(event, init);
+      field.dispatchEvent(event);
+      return event;
+    },
+    goOnline: () => {
+      navigator.onLine = true;
+      fireWindow("online");
+    },
+    goOffline: () => {
+      navigator.onLine = false;
+      fireWindow("offline");
+    },
+    endSession: () => fireWindow("pagehide"),
+  };
+}
+
+const lockLine = (harness, kind) => harness.note()?.children.find(
+  (child) => child.dataset?.onlineLock === kind,
+);
+
+test("the detector finds published mainnet private keys embedded in text", () => {
+  for (const text of [
+    MAINNET_WIF,
+    MAINNET_UNCOMPRESSED_WIF,
+    XPRV,
+    ...SLIP132_PRIVATE.map((entry) => entry.text),
+  ]) {
+    assert.equal(contains(text, checksumText), true, text.slice(0, 12));
+  }
+  for (const { prefix, text } of SLIP132_PRIVATE) {
+    assert.ok(text.startsWith(prefix), `SLIP-132 ${prefix} version`);
+    assert.equal(text.length, 111);
+  }
+  const descriptor = `wpkh([d34db33f/84'/0'/0']${XPRV}/0/*)`;
+  assert.equal(contains(descriptor, checksumText), true, "xprv with origin and derivation suffix");
+  assert.equal(contains(`before "${MAINNET_WIF}" after`, checksumText), true, "WIF between quotes");
+  const base64 = Buffer.from("public psbt-like payload").toString("base64");
+  assert.equal(contains(`${base64}\n${MAINNET_WIF}`, checksumText), true, "WIF on a line after base64");
+});
+
+test("the detector rejects test-network, public, malformed and non-string input", () => {
+  for (const text of [TPRV, TESTNET_WIF, XPUB]) {
+    assert.equal(contains(text, checksumText), false, text.slice(0, 12));
+  }
+  const badWif = badChecksum(MAINNET_WIF);
+  assert.throws(() => decodeCheck(badWif));
+  assert.equal(contains(badWif, checksumText), false, "bad-checksum WIF");
+  const xpubShaped = `xpub${MAINNET_WIF}${"a".repeat(55)}`;
+  assert.equal(xpubShaped.length, 111);
+  assert.equal(contains(xpubShaped, checksumText), false, "an xpub-shaped 111-character run");
+  for (const value of ["", null, undefined, 42, {}, [MAINNET_WIF]]) {
+    assert.equal(contains(value, checksumText), false, "empty or non-string input");
+  }
+});
+
+test("a throwing checksum validator fails closed in the detector", () => {
+  assert.equal(contains(MAINNET_WIF, () => { throw new Error("validator unavailable"); }), true);
+});
+
+// Mutation pin: removing the capture-phase screening call lets the target
+// listener observe the pasted key and leaves field.value non-empty.
+for (const id of [
+  "psbt-text",
+  "nonce-text",
+  "msig-descriptor",
+  "core-add-text",
+  "journal-entry-notes",
+  "msig-x-0",
+]) {
+  test(`online input screening clears ${id} before its target listeners`, () => {
+    const dynamic = id === "msig-x-0";
+    const harness = lockHarness({ boxes: dynamic ? [] : [{ id }] });
+    // This box is created after initialization, as the multisig tool creates
+    // msig-x-<n>; the lock must not rely on a cached element list.
+    const field = dynamic ? harness.addField(id, { tagName: "TEXTAREA" }) : harness.field(id);
+    const seen = [];
+    field.addEventListener("input", () => seen.push(field.value));
+    const pasted = `public prefix "${MAINNET_WIF}" public suffix`;
+    field.value = pasted;
+    harness.dispatch(field, "input");
+    assert.equal(field.value, "", "the key-bearing text survived the input event");
+    assert.ok(seen.length > 0, "the empty value was not re-dispatched to application handlers");
+    assert.ok(seen.every((value) => value === ""), "a target listener observed the key text");
+    const refusal = lockLine(harness, "refusal");
+    assert.ok(refusal, "the refusal line is missing");
+    assert.equal(refusal.dataset.onlineLockReason, "key");
+    assert.equal(harness.note().hidden, false);
+  });
+}
+
+test("test-network keys, ordinary text, opt-in, offline and release input remain untouched", () => {
+  for (const [label, value, options] of [
+    ["a tprv online", TPRV, {}],
+    ["ordinary public text online", "ordinary public notes", {}],
+    ["mainnet key with opt-in", MAINNET_WIF, { optIn: true }],
+    ["mainnet key offline", MAINNET_WIF, { onLine: false }],
+    ["mainnet key in a release build", MAINNET_WIF, { preview: false }],
+  ]) {
+    const harness = lockHarness({ ...options, boxes: [{ id: "journal-search" }] });
+    const field = harness.field("journal-search");
+    field.value = value;
+    harness.dispatch(field, "input");
+    assert.equal(field.value, value, label);
+    assert.equal(lockLine(harness, "refusal"), undefined, label);
+    assert.equal(harness.wipes.length, 0, label);
+  }
+});
+
+test("change events are screened at document capture too", () => {
+  const harness = lockHarness({ boxes: [{ id: "nonce-text" }] });
+  const field = harness.field("nonce-text");
+  const seen = [];
+  field.addEventListener("change", () => seen.push(field.value));
+  field.value = MAINNET_WIF;
+  harness.dispatch(field, "change");
+  assert.equal(field.value, "");
+  assert.deepEqual(seen, [], "a target change listener observed the key");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+for (const type of ["paste", "drop"]) {
+  test(`${type} transfer text is refused before a target handler can parse it`, () => {
+    const harness = lockHarness({ boxes: [{ id: "core-add-text", value: "existing text" }] });
+    const field = harness.field("core-add-text");
+    const transferred = `descriptor prefix ${XPRV}/0/*`;
+    const data = {
+      getData(kind) {
+        if (type === "paste" && kind === "text/plain") return transferred;
+        if (type === "drop" && kind === "text") return transferred;
+        return "";
+      },
+    };
+    const seen = [];
+    field.addEventListener(type, () => seen.push(transferred));
+    const event = harness.dispatch(field, type, type === "paste"
+      ? { clipboardData: data }
+      : { dataTransfer: data });
+    assert.deepEqual(seen, [], "the target transfer handler read the key text");
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(field.value, "", "the screened box was not cleared");
+    assert.ok(lockLine(harness, "refusal"));
+  });
+}
+
+test("a screened refusal is removed on a clean edit, when the lock lifts, and on End Session", () => {
+  for (const mode of ["edit", "offline", "opt-in", "end-session"]) {
+    const harness = lockHarness({ boxes: [{ id: "journal-entry-notes" }] });
+    const field = harness.field("journal-entry-notes");
+    field.value = MAINNET_WIF;
+    harness.dispatch(field, "input");
+    assert.ok(lockLine(harness, "refusal"), mode);
+    if (mode === "edit") {
+      field.value = "ordinary notes";
+      harness.dispatch(field, "input");
+      assert.equal(field.value, "ordinary notes");
+    } else if (mode === "offline") {
+      harness.goOffline();
+    } else if (mode === "opt-in") {
+      harness.state.setOptIn(true);
+    } else {
+      harness.endSession();
+    }
+    assert.equal(lockLine(harness, "refusal"), undefined, mode);
+  }
+});
+
+test("a missing or throwing preview detector fails closed", () => {
+  for (const [label, detector] of [
+    ["missing", null],
+    ["throwing", () => { throw new Error("detector unavailable"); }],
+  ]) {
+    const harness = lockHarness({ detector, boxes: [{ id: "journal-search" }] });
+    const field = harness.field("journal-search");
+    field.value = "non-empty text that cannot be vouched for";
+    harness.dispatch(field, "input");
+    assert.equal(field.value, "", label);
+    assert.ok(lockLine(harness, "refusal"), label);
+  }
+
+  const checksum = lockHarness({
+    decode: () => { throw new Error("checksum validator unavailable"); },
+    boxes: [{ id: "nonce-text" }],
+  });
+  const field = checksum.field("nonce-text");
+  field.value = MAINNET_WIF;
+  checksum.dispatch(field, "input");
+  assert.equal(field.value, "", "a checksum-validator failure vouched for a WIF");
+});
+
+// Mutation pin: restoring the old psbt-text-only relevance check leaves the
+// page inactive on reconnect, so wipes remains empty and the key survives.
+test("going online wipes a key-bearing screened box and preserves other screened text", () => {
+  const harness = lockHarness({
+    onLine: false,
+    network: "testnet",
+    boxes: [
+      { id: "nonce-text", value: `public transcript\n${MAINNET_WIF}` },
+      { id: "journal-search", value: "public search text" },
+    ],
+  });
+  harness.goOnline();
+  assert.equal(harness.wipes.length, 1, "the reconnect wipe did not run");
+  assert.equal(harness.field("nonce-text").value, "", "the mainnet key survived reconnect");
+  assert.equal(harness.field("journal-search").value, "public search text");
+  const cleared = lockLine(harness, "cleared");
+  assert.ok(cleared, "the cleared notice is missing");
+  assert.equal(cleared.dataset.onlineLockReason, "online");
+});
+
+test("withdrawing opt-in wipes key-bearing screened boxes by the key's own network", () => {
+  const harness = lockHarness({
+    onLine: true,
+    optIn: true,
+    network: "testnet",
+    boxes: [
+      { id: "msig-descriptor", value: `wpkh(${XPRV}/0/*)` },
+      { id: "journal-search", value: "public search text" },
+    ],
+  });
+  harness.state.setOptIn(false);
+  assert.equal(harness.wipes.length, 1, "opt-in withdrawal did not run the wipe");
+  assert.equal(harness.field("msig-descriptor").value, "");
+  assert.equal(harness.field("journal-search").value, "public search text");
+  const cleared = lockLine(harness, "cleared");
+  assert.ok(cleared, "the cleared notice is missing");
+  assert.equal(cleared.dataset.onlineLockReason, "page");
+});
+
+test("a release build has no screened-input or reconnect behaviour", () => {
+  const harness = lockHarness({
+    preview: false,
+    onLine: false,
+    boxes: [{ id: "nonce-text", value: MAINNET_WIF }],
+  });
+  const field = harness.field("nonce-text");
+  harness.dispatch(field, "input");
+  harness.goOnline();
+  assert.equal(field.value, MAINNET_WIF);
+  assert.equal(harness.wipes.length, 0);
+  assert.equal(harness.note(), null);
+});
