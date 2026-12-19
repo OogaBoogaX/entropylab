@@ -3566,5 +3566,6 @@
   "The rolls or a setting changed. Make the shares again.": "Les lancers ou un paramètre ont changé. Créez à nouveau les parts.",
   "The shares could not be made.": "Les parts n'ont pas pu être créées.",
   "Made {count} shares from {rolls} rolls. Any {threshold} of them restore the wallet below.": "Créé {count} parts à partir de {rolls} lancers. N'importe lesquelles des {threshold} d'entre elles restaurent le portefeuille ci-dessous.",
-  "Have you written every share?": "Avez-vous écrit chaque part ?"
+  "Have you written every share?": "Avez-vous écrit chaque part ?",
+  "No rolls needed: this backup is not extendable, so a single share is determined by the original set.": "Aucun lancer nécessaire : cette sauvegarde n'est pas extensible, donc une seule part est déterminée par l'ensemble d'origine."
 }
