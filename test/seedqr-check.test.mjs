@@ -497,6 +497,9 @@ test("Show my copy is refused while the panel lock is active, forgets the held c
     assert.equal(ui.$("seedqr-check-picture").innerHTML, "");
     assert.equal(ui.$("seedqr-check-seed").hidden, true);
     assert.ok(!ui.host.innerHTML.includes(v.words));
+    assert.equal(ui.$("seedqr-check-status").getAttribute("data-seedqr-reason"), null);
+    assert.equal(ui.$("seedqr-check-status").textContent, "");
+    assert.equal(ui.state(), "empty");
 
     // With no active lock, the existing restore and reveal are unchanged.
     const offline = mount();
@@ -546,6 +549,87 @@ test("Show words is refused while the panel lock is active and works when it is 
     ui.$("seedqr-check-reveal").click();
     assert.equal(ui.$("seedqr-check-reveal").getAttribute("aria-pressed"), "true");
     assert.ok(ui.$("seedqr-check-words-value").textContent.includes(v.words));
+    assert.equal(ui.$("seedqr-check-status").getAttribute("data-seedqr-reason"), null);
+    assert.equal(ui.$("seedqr-check-status").textContent, "");
+    assert.equal(ui.state(), "exact");
+    // Restoring the result state, not just clearing "failed", keeps the next
+    // edit invalidating the checked copy and its seed.
+    ui.tap(0, 0);
+    assert.equal(ui.state(), "stale");
+    assert.equal(ui.$("seedqr-check-seed").hidden, true);
+  });
+});
+
+test("grid taps, fixed patterns and Check copy refuse the panel lock without changing the grid, then work offline", () => {
+  withPanelLock((setActive) => {
+    const v = vector("vector 4 standard");
+    const reason = (ui) => ui.$("seedqr-check-status").getAttribute("data-seedqr-reason");
+
+    setActive(false);
+    const tap = mount();
+    setActive(true);
+    tap.tap(0, 0);
+    assert.deepEqual(tap.pressed(), []);
+    assert.equal(reason(tap), "online-lock");
+    assert.equal(tap.state(), "failed");
+    setActive(false);
+    tap.tap(0, 0);
+    assert.deepEqual(tap.pressed(), ["0"]);
+    assert.equal(reason(tap), null);
+    assert.equal(tap.$("seedqr-check-status").textContent, "");
+    assert.equal(tap.state(), "empty");
+
+    const fill = mount();
+    setActive(true);
+    fill.$("seedqr-check-fixed").click();
+    assert.deepEqual(fill.pressed(), []);
+    assert.equal(reason(fill), "online-lock");
+    assert.equal(fill.state(), "failed");
+    setActive(false);
+    fill.$("seedqr-check-fixed").click();
+    const { regions, fixed } = seedQrLayout(25);
+    for (const cell of fill.cells()) {
+      const index = Number(cell.getAttribute("data-seedqr-cell"));
+      const want = regions[index] >= 1 && regions[index] <= 4 && fixed[index] === 1;
+      assert.equal(cell.getAttribute("aria-pressed") === "true", want, `square ${index}`);
+    }
+    assert.equal(reason(fill), null);
+    assert.equal(fill.$("seedqr-check-status").textContent, "");
+    assert.equal(fill.state(), "empty");
+
+    const check = mount();
+    check.enter(v.rows);
+    const before = check.pressed();
+    setActive(true);
+    check.$("seedqr-check-run").click();
+    assert.deepEqual(check.pressed(), before);
+    assert.equal(reason(check), "online-lock");
+    assert.equal(check.state(), "failed");
+    assert.equal(check.$("seedqr-check-seed").hidden, true);
+    assert.equal(check.$("seedqr-check-fingerprint").textContent, "");
+    setActive(false);
+    check.$("seedqr-check-run").click();
+    assert.equal(check.state(), "exact");
+    assert.equal(reason(check), null);
+    assert.equal(check.$("seedqr-check-fingerprint").textContent, reference(v.words).fingerprint);
+  });
+});
+
+test("a conceal caused by the panel lock forgets the tapped grid", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const ui = mount();
+    ui.tap(0, 0);
+    ui.tap(12, 12);
+    setActive(true);
+    ui.panel.conceal();
+    assert.equal(ui.cells().length, 0);
+    // Going offline before Show my copy must not resurrect a copy that the
+    // lock's page wipe concealed.
+    setActive(false);
+    ui.$("seedqr-check-unconceal").click();
+    assert.deepEqual(ui.pressed(), []);
+    assert.equal(ui.state(), "empty");
   });
 });
 

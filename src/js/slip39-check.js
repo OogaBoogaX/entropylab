@@ -602,9 +602,22 @@ export function mountSlip39Check(host, {
     setStatus("edge-note is-muted", text);
   };
 
+  // Keep the state under an online refusal: clearing it to "empty" over a
+  // made or restored wallet would stop the next edit marking that wallet stale.
+  let stateBeforeOnlineRefusal = null;
   const fail = (text, reason = null) => {
+    if (reason === "online-lock") stateBeforeOnlineRefusal = result.getAttribute("data-state");
     setState("failed");
     setStatus("edge-note is-private", text, reason);
+  };
+  const clearOnlineRefusal = () => {
+    if (status.getAttribute("data-slip39-reason") === "online-lock") {
+      const state = stateBeforeOnlineRefusal ?? "empty";
+      stateBeforeOnlineRefusal = null;
+      setStatus("edge-note", () => "");
+      if (result.getAttribute("data-state") === "failed") setState(state);
+    }
+    if (resplitStatus.getAttribute("data-slip39-reason") === "online-lock") setResplitStatus(null);
   };
 
   // A refusal as text. `numbers` maps a share's place in the set to its field.
@@ -768,6 +781,7 @@ export function mountSlip39Check(host, {
 
   function runResplit() {
     if (destroyed || concealed || current !== "backup" || !restored || made || expected) return;
+    clearOnlineRefusal();
     if (onlineLocked()) return setResplitStatus(onlineRefusal, "online-lock");
     setResplitStatus(null);
     const threshold = Number(resplitThresholdChoice.select.value), count = Number(resplitSharesChoice.select.value);
@@ -817,6 +831,7 @@ export function mountSlip39Check(host, {
 
   function runMake() {
     if (destroyed || concealed) return;
+    clearOnlineRefusal();
     if (onlineLocked()) {
       resetResult();
       return fail(onlineRefusal, "online-lock");
@@ -953,6 +968,7 @@ export function mountSlip39Check(host, {
   };
   const unconceal = () => {
     if (destroyed || !concealed) return;
+    clearOnlineRefusal();
     if (onlineLocked()) {
       // Do not put the held text back into locked fields. Forget it and both
       // passphrase vaults instead; the ordinary offline restore is unchanged.
@@ -1029,6 +1045,7 @@ export function mountSlip39Check(host, {
   makePassInput.addEventListener("input", makeChanged);
   madeReveal.onclick = () => {
     if (destroyed || concealed || !made) return;
+    clearOnlineRefusal();
     if (onlineLocked()) {
       madeShown = false;
       renderMade();

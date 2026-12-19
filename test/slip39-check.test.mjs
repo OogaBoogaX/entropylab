@@ -1594,6 +1594,9 @@ test("Show my shares restores nothing while the panel lock is active and forgets
     setActive(false);
     ui.$("slip39-check-unconceal").click();
     assert.ok(ui.fields("backup").every((field) => field.value === ""), "the held shares came back after the lock lifted");
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), null);
+    assert.equal(ui.$("slip39-check-status").hidden, true);
+    assert.equal(ui.state(), "empty");
 
     // With no active lock, the existing restore is unchanged.
     const offline = mount();
@@ -1639,6 +1642,15 @@ test("the made-shares reveal is refused while the panel lock is active and works
     ui.$("slip39-check-made-reveal").click();
     assert.equal(ui.$("slip39-check-made-reveal").getAttribute("aria-pressed"), "true");
     madeShares(ui).forEach((item, i) => assert.ok(item.textContent.includes(entry.mnemonics[0][i]), `share ${i + 1}`));
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), null);
+    assert.equal(ui.$("slip39-check-status").hidden, true);
+    assert.equal(ui.state(), "made");
+    // The restored state still makes a roll change invalidate these shares.
+    const dice = ui.$("slip39-check-make-dice");
+    dice.value += "1";
+    dice.dispatchEvent({ type: "input" });
+    assert.equal(ui.state(), "stale");
+    assert.equal(madeShares(ui).length, 0);
   });
 });
 
