@@ -18180,7 +18180,7 @@ function hodlRunPsbt() {
         e.type === 0xfb && !e.keydata.length && e.val.length === 4 && hodlR32(e.val, 0) === 2)) {
         const parsed = inspectSilentPaymentPsbt(bytes), network = hodlInspectorNetwork();
         if (!parsed.applies) {
-          hodlSetPsbtError({ key: "This PSBTv2 has no Silent Payment fields. Open it in the PSBT editor." });
+          hodlSetPsbtError(hodlNote("This PSBTv2 has no Silent Payment fields. Open it in the PSBT editor."));
           return;
         }
         output.innerHTML = silentPaymentHtml(parsed, network, hodlSats);
