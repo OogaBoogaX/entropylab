@@ -12865,6 +12865,7 @@ function hodlMsigBip138Pending() {
 function hodlMsigBip138StatusText(code) {
   if (code === "prompt") return hodlTText("Enter one of this wallet's xpubs to open the backup. Never enter a seed or private key.");
   if (code === "labels-locked") return hodlTText("Go offline and reopen the backup. Wallet labels may include private scan keys.");
+  if (code === "labels-damaged") return hodlTText("The descriptor opened. Wallet labels could not be read as UTF-8 and were skipped.");
   if (code === "not-backup") return hodlTText("This isn't a BIP-138 backup. Choose a .bip138 file or its text version. Nothing was imported.");
   if (code === "unsupported") return hodlTText("This backup uses a BIP-138 version EntropyLab doesn't support yet. Nothing was imported.");
   if (code === "wrong-key") return hodlTText("Couldn't open this backup. The xpub may not be one of this wallet's keys, or the file may be damaged or changed. Nothing was imported.");
@@ -12956,7 +12957,7 @@ function hodlMsigBip138TryOpen() {
     parsed.key.fill(0);
   }
   hodlMsigBip138Drop();
-  hodlMsigBip138Status("");
+  hodlMsigBip138Status(opened.labelError || "");
   let descriptor = document.getElementById("msig-descriptor");
   if (!descriptor) return;
   if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__ && opened.labels) {

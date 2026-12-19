@@ -61,9 +61,17 @@ function validReference(type, ref) {
 function validKeypath(path) {
   if (!string(path) || !path || path.length > 4096) return false;
   if (path.startsWith("/")) return path.slice(1).split("/").every((n) => /^\d{1,10}$/.test(n) && Number(n) < 0x80000000);
-  if (!path.includes("(") || !hodlCoreWallet.descriptorIsPublic(path, base58checkDecode)) return false;
-  const [body, checksum] = path.split("#");
-  return checksum === undefined || descriptorChecksum(body) === checksum;
+  const [body, checksum, extra] = path.split("#");
+  if (extra !== undefined || (checksum !== undefined && descriptorChecksum(body) !== checksum)) return false;
+  return hodlCoreWallet.isLabelKeypath(body, base58checkDecode, (x) => validReference("pubkey", x));
+}
+
+function validTime(value) {
+  if (!string(value) || !/^\d{4}-\d\d-\d\dT/.test(value) || !Number.isFinite(Date.parse(value))) return false;
+  // Date.parse rolls February 30 into March. Check the calendar day in
+  // isolation so a valid offset crossing midnight cannot change the date.
+  const day = value.slice(0, 10);
+  return new Date(day + "T00:00:00Z").toISOString().slice(0, 10) === day;
 }
 
 function validField(type, field, value) {
@@ -76,7 +84,7 @@ function validField(type, field, value) {
     case "spendable": return type === "output" && typeof value === "boolean";
     case "height": return (io || type === "tx") && natural(value);
     case "heights": return type === "addr" && Array.isArray(value) && value.every(natural);
-    case "time": return (io || type === "tx") && string(value) && /^\d{4}-\d\d-\d\dT/.test(value) && Number.isFinite(Date.parse(value));
+    case "time": return (io || type === "tx") && validTime(value);
     case "fee": return type === "tx" && natural(value);
     case "value": return type === "tx" ? integer(value) : io && natural(value);
     case "keypath": return (io || type === "addr") && validKeypath(value);

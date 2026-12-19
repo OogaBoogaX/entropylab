@@ -682,19 +682,22 @@ export function bip138OpenDescriptorBackup(bytes, key, { includeLabels = false, 
     const found = items.filter((entry) => entry.type === 1 && entry.bip === 380);
     // Preview can also restore label sets. Keep each item's line boundary,
     // and never return side data from a rejected descriptor (bip329.test.mjs).
-    const labels = [];
-    if (includeLabels) {
-      for (const entry of items) {
-        if (entry.type !== 1 || entry.bip !== 329) continue;
-        if (!labelsAllowed) fail("labels-locked");
-        try {
-          labels.push(textDecoder.decode(entry.content));
-        } catch {
-          fail("damaged");
-        }
+    const labelItems = includeLabels ? items.filter((entry) => entry.type === 1 && entry.bip === 329) : [];
+    const restoreLabels = (descriptor) => {
+      const result = descriptor ? { descriptor } : {};
+      if (!labelItems.length) return result;
+      if (!labelsAllowed) {
+        if (!descriptor) fail("labels-locked");
+        return { descriptor, labelError: "labels-locked" };
       }
-    }
-    if (!found.length && labels.length) return { labels };
+      try {
+        return { ...result, labels: labelItems.map((entry) => textDecoder.decode(entry.content)) };
+      } catch {
+        if (!descriptor) fail("damaged");
+        return { descriptor, labelError: "labels-damaged" };
+      }
+    };
+    if (!found.length && labelItems.length) return restoreLabels();
     if (found.length !== 1) fail("unsupported-content");
     const item = found[0];
     let text;
@@ -722,7 +725,7 @@ export function bip138OpenDescriptorBackup(bytes, key, { includeLabels = false, 
     // At the least its descriptor must name the key that opened it (Claude,
     // from the Kaitiaki review, 11-01).
     if (!bip138DescriptorNamesKey(result, key)) fail("wrong-key");
-    return labels.length ? { descriptor: result, labels } : { descriptor: result };
+    return restoreLabels(result);
   } finally {
     payload.fill(0);
     // Each item holds its own copy of the plaintext (K3.1, round 1).

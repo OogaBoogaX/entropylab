@@ -36,7 +36,12 @@ test("a mixed restore retains every BIP329 item alongside the matching descripto
   assert.deepEqual(backup.bip138OpenDescriptorBackup(bytes, key), { descriptor });
   assert.throws(() => open(make(desc, label, desc), key), { code: "unsupported-content" });
   assert.throws(() => open(hex(mixed.expected), hex(mixed.keys[0].slice(2))), { code: "wrong-key" });
-  assert.throws(() => open(make(desc, { ...label, content: hex("ff") }), key), { code: "damaged" });
+  const damaged = { ...label, content: hex("ff") };
+  assert.throws(() => open(make(damaged), key), { code: "damaged" });
+  assert.deepEqual(open(make(desc, label, damaged), key), { descriptor, labelError: "labels-damaged" });
+  const locked = { includeLabels: true, labelsAllowed: false };
+  assert.deepEqual(backup.bip138OpenDescriptorBackup(bytes, key, locked), { descriptor, labelError: "labels-locked" });
+  assert.throws(() => backup.bip138OpenDescriptorBackup(hex(mixed.expected), hex(mixed.keys[0].slice(2)), locked), { code: "wrong-key" });
 });
 
 test("published labels-only BIP138 backup no longer fails as unsupported content in preview", async () => {
@@ -101,6 +106,31 @@ test("BIP329 additional fields, unicode and empty labels survive export and part
   assert.deepEqual(data.records, extended);
   assert.deepEqual(reviewLabels(data.records, [lines(tx)]).records, extended);
   assert.deepEqual(reviewLabels([], [exportLabels(data.records)]).records, extended);
+});
+
+test("BIP329 time checks the local calendar date before applying the timezone offset", async () => {
+  const { reviewLabels } = await load();
+  const valid = ["2024-02-29T23:30:00-03:00", "2000-02-29T00:15:00+02:00", "2025-02-28T11:40:35Z"];
+  for (const time of valid) {
+    const row = { ...tx, time };
+    assert.deepEqual(reviewLabels([], [lines(row)]).records, [row]);
+  }
+  const invalid = ["2025-02-30", "2025-02-29", "1900-02-29", "2024-04-31", "2025-13-01"];
+  const plan = reviewLabels([], [lines(...invalid.map((date) => ({ ...tx, time: date + "T11:40:35Z" })))]);
+  assert.deepEqual(plan.issues.map((i) => i.line), [1, 2, 3, 4, 5]);
+  assert.deepEqual(plan.records, []);
+});
+
+test("x-only public keys are scoped to Taproot keypath positions, never the wallet display classifier", async () => {
+  const { reviewLabels, exportLabels } = await load();
+  const x = "a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd";
+  for (const keypath of [`tr(${x})`, `tr([12345678/0]${x},pk(${x}))`]) {
+    assert.equal(core.descriptorIsPublic(keypath), false);
+    const row = { ...address, keypath };
+    assert.equal(exportLabels(reviewLabels([], [lines(row)]).records), lines(row) + "\n");
+  }
+  const invalid = [x, `pk(${x})`, `wpkh(${x})`, `tr(${"ff".repeat(32)})`, `tr(${x})#00000000`];
+  assert.deepEqual(reviewLabels([], [lines(...invalid.map((keypath) => ({ ...address, keypath })))]).records, []);
 });
 
 test("report bad records and unsupported types by line, never silently thaw or leak their values", async () => {
@@ -187,6 +217,7 @@ test("preview file review, conflict disclosure, cancel, replace, export and clea
   press("reveal");
   assert.deepEqual(JSON.parse(el("before").textContent), frozen);
   assert.deepEqual(JSON.parse(el("after").textContent), incoming);
+  for (const id of ["before", "after"]) assert.equal(el(id).getAttribute("translate"), "no");
   assert.equal(el("after").querySelector("img"), null);
   doc.dispatchEvent(new Event("hodl:conceal"));
   assert.equal(el("after").textContent, "");
@@ -261,6 +292,38 @@ test("MS Station opens a labels-only encrypted file for review without overwriti
   press("apply");
   press("export");
   assert.deepEqual(JSON.parse(downloads[0].text), frozen);
+});
+
+test("MS Station restores a valid descriptor and reports unavailable labels without staging them", async (t) => {
+  const { doc, panel, el, connect } = await setup();
+  const old = globalThis.document;
+  globalThis.document = doc;
+  globalThis.__ENTROPYLAB_PREVIEW__ = true;
+  t.after(() => { globalThis.document = old; delete globalThis.__ENTROPYLAB_PREVIEW__; });
+  const slice = await loadAppFunctions(["hodlInitMsigBip138Open"], {
+    stubs: { hodlLoadBip138: () => Promise.resolve(backup), hodlWalletLabels: panel },
+  });
+  slice.hodlInitMsigBip138Open();
+  const descriptor = "wpkh(" + xpub.ref + "/0/*)";
+  const field = doc.getElementById("msig-backup-xpub");
+  const file = doc.getElementById("msig-backup-file");
+  const input = doc.getElementById("msig-descriptor");
+  const key = backup.bip138KeyFromXpubText(xpub.ref).key;
+  for (const [code, content] of [["labels-damaged", hex("ff")], ["labels-locked", encode(lines(frozen))]]) {
+    if (code === "labels-locked") connect();
+    input.value = "";
+    const bytes = backup.bip138EncodeBackup({ keys: [key], nonce: hex(mixed.nonce),
+      payload: backup.bip138EncodePayload([{ contentType: hex("010149"), content }, { contentType: hex("01017c"), content: encode(descriptor) }]) });
+    file.files = [{ size: bytes.length, arrayBuffer: async () => bytes.buffer }];
+    file.dispatchEvent(new Event("change"));
+    await tick();
+    field.value = xpub.ref;
+    field.dispatchEvent(new Event("input"));
+    assert.equal(input.value, descriptor);
+    assert.equal(doc.getElementById("msig-backup-status").getAttribute("data-bip138-status"), code);
+    assert.equal(el("review").hidden, true);
+    assert.equal(el("export").disabled, true);
+  }
 });
 
 test("a locked backup leaves labels undecoded while descriptor-only backups still work", () => {

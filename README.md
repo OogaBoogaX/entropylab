@@ -179,7 +179,8 @@ an explicit error before those pairs are allocated.
   practice data in preview. Go offline first. For an encrypted BIP138 file,
   use **Open encrypted backup** and supply a recipient xpub. Labels go to
   review even without a descriptor. A matching descriptor fills the existing
-  import form separately. Opening a backup does not authenticate its author.
+  import form even if labels are locked or unreadable. Check the warning
+  before continuing. Opening a backup does not authenticate its author.
   - Review skipped lines and conflicts. **Cancel** leaves the session
     unchanged. Replacing uses the last supplied value for each field in file
     order. An omitted field keeps its old value. Wallet origins distinguish
