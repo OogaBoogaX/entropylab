@@ -833,7 +833,8 @@ export function mountSlip39Check(host, {
     if (destroyed || concealed) return;
     clearOnlineRefusal();
     if (onlineLocked("slip39-check-make-dice")) {
-      resetResult();
+      // Keep any shares already made: a refusal must not lose a backup that
+      // is not written down yet. Their reveal is refused while locked too.
       return fail(onlineRefusal, "online-lock");
     }
     resetResult();
@@ -972,14 +973,14 @@ export function mountSlip39Check(host, {
     const anchor = current === "make"
       ? "slip39-check-make-dice"
       : lists[current === "randomness" ? "a" : "backup"].entries[0]?.field.id;
-    if (onlineLocked(anchor)) {
+    const locked = onlineLocked(anchor);
+    if (locked) {
       // Do not put the held text back into locked fields. Forget it and both
-      // passphrase vaults instead; the ordinary offline restore is unchanged.
+      // passphrase vaults, then leave the hidden view with empty fields; the
+      // ordinary offline restore is unchanged.
       for (const set of Object.keys(held)) delete held[set];
       passField.clear();
       makeField.clear();
-      fail(onlineRefusal, "online-lock");
-      return;
     }
     concealed = false;
     for (const [set, list] of Object.entries(lists)) {
@@ -994,6 +995,7 @@ export function mountSlip39Check(host, {
     countRolls();
     countResplit();
     layout();
+    if (locked) fail(onlineRefusal, "online-lock");
   };
 
   const clear = () => {

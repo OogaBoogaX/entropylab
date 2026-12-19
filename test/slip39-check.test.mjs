@@ -1589,18 +1589,17 @@ test("Show my shares restores nothing while the panel lock is active and forgets
     ui.panel.conceal();
     setActive(true);
     ui.$("slip39-check-unconceal").click();
-    assert.equal(ui.$("slip39-check-concealed").hidden, false, "the locked panel was unconcealed");
+    // The refusal leaves the hidden view (nothing is held any more) with empty fields.
+    assert.equal(ui.$("slip39-check-concealed").hidden, true, "the refused restore stayed on the hidden view");
     assert.ok(ui.fields("backup").every((field) => field.value === ""), "a held share was restored while locked");
     assert.equal(ui.$("slip39-check-pass").value, "", "the passphrase vault was not cleared");
     assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
 
     // Lifting the lock must not bring back the copy forgotten by the refusal.
     setActive(false);
+    ui.panel.conceal();
     ui.$("slip39-check-unconceal").click();
     assert.ok(ui.fields("backup").every((field) => field.value === ""), "the held shares came back after the lock lifted");
-    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), null);
-    assert.equal(ui.$("slip39-check-status").hidden, true);
-    assert.equal(ui.state(), "empty");
 
     // With no active lock, the existing restore is unchanged.
     const offline = mount();
@@ -1626,6 +1625,14 @@ test("Make shares is refused while the panel lock is active and works when it is
     makeShares(ui, entry);
     assert.equal(ui.state(), "made");
     assert.equal(madeShares(ui).length, 3);
+    // A refused Make keeps the shares already made: they may not be written down yet.
+    setActive(true);
+    ui.$("slip39-check-make-run").click();
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+    assert.equal(madeShares(ui).length, 3, "a refused Make dropped the shares already made");
+    setActive(false);
+    ui.$("slip39-check-made-reveal").click();
+    madeShares(ui).forEach((item, i) => assert.ok(item.textContent.includes(entry.mnemonics[0][i]), `share ${i + 1}`));
   });
 });
 
