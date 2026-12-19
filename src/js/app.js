@@ -27733,6 +27733,7 @@ function hodlInitOnlineLock() {
     return note;
   };
   const placeNote = () => {
+    if (screenedRefusalField?.isConnected === false) dismissScreenedRefusal();
     const note = ensureNote();
     const field = screenedRefusalField || (lastFieldId ? byId(lastFieldId) : null);
     if (isRegistered(field) || (field && field === screenedRefusalField)) {
@@ -27740,6 +27741,7 @@ function hodlInitOnlineLock() {
     } else if (!note.isConnected) document.body.append(note);
   };
   const renderNote = () => {
+    if (screenedRefusalField?.isConnected === false) dismissScreenedRefusal();
     const note = ensureNote();
     const isOn = online();
     const field = lastFieldId ? byId(lastFieldId) : null;
@@ -27825,19 +27827,30 @@ function hodlInitOnlineLock() {
     renderNote();
   };
   const removeScreenedRefusal = (field) => {
-    if (screenedRefusalField !== field) return;
+    if (screenedRefusalField !== field && screenedRefusalField?.isConnected !== false) return;
     dismissScreenedRefusal();
     renderNote();
   };
-  const clearScreenedAndRefresh = (field) => {
+  const clearScreenedAndRefresh = (field, withRefusal = true) => {
     clearField(field);
-    showScreenedRefusal(field);
+    if (withRefusal) showScreenedRefusal(field);
     if (typeof field.dispatchEvent !== "function") return;
     redispatching = true;
     try {
       field.dispatchEvent(new Event("input", { bubbles: true }));
     } finally {
       redispatching = false;
+    }
+  };
+  // A direct value write needs no input event. Reevaluation applies the same
+  // whole-box refusal while the screened lock is active, without a page wipe.
+  const refuseScreenedKeys = () => {
+    if (ended || !online() || state.getOptIn()) return;
+    let first = true;
+    for (const field of screenedFields()) {
+      if (!screenedHasKey(field)) continue;
+      clearScreenedAndRefresh(field, first);
+      first = false;
     }
   };
   function reevaluate({ wipe = false } = {}) {
@@ -27887,6 +27900,7 @@ function hodlInitOnlineLock() {
       firstEvaluation = false;
       if (!isOn) wipeNotice = false;
       applyFields();
+      refuseScreenedKeys();
       // A key held for review in the extended-key scan panel is not a field,
       // so mainnetRelevance() cannot see it: the panel re-checks it against
       // the live policy and drops it if the lock now refuses it (#1718 review).
@@ -27946,8 +27960,8 @@ function hodlInitOnlineLock() {
     // Cancel is the safe default and receives focus on every opening.
     modal.show(cancelButton, opener);
   }
-  const stopScreenedEvent = (event) => {
-    if (typeof event.preventDefault === "function") event.preventDefault();
+  const stopScreenedEvent = (event, cancelableOnly = false) => {
+    if ((!cancelableOnly || event.cancelable) && typeof event.preventDefault === "function") event.preventDefault();
     if (typeof event.stopImmediatePropagation === "function") event.stopImmediatePropagation();
     else if (typeof event.stopPropagation === "function") event.stopPropagation();
   };
@@ -27999,6 +28013,44 @@ function hodlInitOnlineLock() {
     clearScreenedAndRefresh(field);
     return true;
   };
+  const onScreenedBeforeInput = (event) => {
+    if (event.type !== "beforeinput") return false;
+    const field = targetScreenedField(event.target);
+    if (!field) return false;
+    if (!screenedLockActive()) {
+      removeScreenedRefusal(field);
+      return false;
+    }
+    let data = "";
+    let transferred = "";
+    let failed = false;
+    try {
+      data = event.data ?? "";
+      if (typeof data !== "string") failed = true;
+      const transfer = event.dataTransfer;
+      if (transfer != null) {
+        if (typeof transfer.getData !== "function") {
+          failed = true;
+        } else {
+          const first = transfer.getData("text/plain") ?? "";
+          const second = first ? "" : (transfer.getData("text") ?? "");
+          transferred = first || second;
+          if (typeof first !== "string" || typeof second !== "string" || typeof transferred !== "string") {
+            failed = true;
+          }
+        }
+      }
+    } catch {
+      failed = true;
+    }
+    if (!failed && !screenedTextHasKey(data) && !screenedTextHasKey(transferred)) {
+      removeScreenedRefusal(field);
+      return false;
+    }
+    stopScreenedEvent(event, true);
+    clearScreenedAndRefresh(field);
+    return true;
+  };
   const onChange = (event) => {
     if (onScreenedInput(event)) return;
     const target = event.target;
@@ -28020,6 +28072,7 @@ function hodlInitOnlineLock() {
   };
   const onBlockedInput = (event) => {
     if (redispatching) return;
+    if (onScreenedBeforeInput(event)) return;
     if (onScreenedTransfer(event)) return;
     const field = targetField(event.target);
     if (!field || decision(field) !== "lock") return;

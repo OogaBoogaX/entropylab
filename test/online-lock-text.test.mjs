@@ -394,6 +394,7 @@ function lockHarness({
     addField,
     field: (id) => elements.get(id) ?? null,
     note: () => elements.get("online-lock-note") ?? null,
+    reevaluate: () => fireWindow("load"),
     dispatch: (field, type, init = {}) => {
       const event = new TestEvent(type, { bubbles: true });
       Object.assign(event, init);
@@ -453,6 +454,32 @@ test("the detector rejects test-network, public, malformed and non-string input"
 
 test("a throwing checksum validator fails closed in the detector", () => {
   assert.equal(contains(MAINNET_WIF, () => { throw new Error("validator unavailable"); }), true);
+});
+
+test("the detector joins key pieces only across whitespace and invisible separators", () => {
+  const threeLineWif = `${MAINNET_WIF.slice(0, 17)}\n${MAINNET_WIF.slice(17, 34)}\n${MAINNET_WIF.slice(34)}`;
+  for (const [label, text] of [
+    ["a WIF split by a newline inside prose", `public transcript\n${MAINNET_WIF.slice(0, 26)}\n${MAINNET_WIF.slice(26)}\npublic suffix`],
+    ["a WIF split by a zero-width space", `notes ${MAINNET_WIF.slice(0, 26)}\u200B${MAINNET_WIF.slice(26)}`],
+    ["a WIF split across three lines inside prose", `public header\n${threeLineWif}\npublic suffix`],
+    ["an xprv split by a space inside a descriptor", `wpkh(${XPRV.slice(0, 47)} ${XPRV.slice(47)}/0/*)`],
+  ]) assert.equal(contains(text, checksumText), true, label);
+
+  for (const [label, text] of [
+    ["a testnet WIF split by a newline", `${TESTNET_WIF.slice(0, 26)}\n${TESTNET_WIF.slice(26)}`],
+    ["a tprv split by a space", `${TPRV.slice(0, 47)} ${TPRV.slice(47)}`],
+    ["an xpub split by a space", `${XPUB.slice(0, 47)} ${XPUB.slice(47)}`],
+    ["base64 PSBT-like text", Buffer.from("public psbt-like payload").toString("base64")],
+    ["hex", "01".repeat(32)],
+    ["a descriptor with an xpub", `wpkh(${XPUB}/0/*)`],
+    ["ordinary prose", "ordinary public notes\nwith a second line"],
+    ["public xpubs separated by spaces", Array(8).fill(XPUB).join(" ")],
+    ["a WIF split by printable punctuation", `${MAINNET_WIF.slice(0, 26)}/${MAINNET_WIF.slice(26)}`],
+  ]) assert.equal(contains(text, checksumText), false, label);
+
+  // Documented limit: glued Base58 characters make one longer run; the
+  // detector does not search every substring of that run.
+  assert.equal(contains(`a${MAINNET_WIF}`, checksumText), false);
 });
 
 // Mutation pin: removing the capture-phase screening call lets the target
@@ -622,6 +649,87 @@ test("withdrawing opt-in wipes key-bearing screened boxes by the key's own netwo
   const cleared = lockLine(harness, "cleared");
   assert.ok(cleared, "the cleared notice is missing");
   assert.equal(cleared.dataset.onlineLockReason, "page");
+});
+
+test("a no-wipe reevaluation refuses a screened key placed without an input event", () => {
+  const harness = lockHarness({
+    onLine: true,
+    network: "testnet",
+    keyNetwork: "testnet",
+    boxes: [{ id: "nonce-text" }],
+  });
+  const field = harness.field("nonce-text");
+  const seen = [];
+  field.addEventListener("input", () => seen.push(field.value));
+  field.value = MAINNET_WIF;
+  harness.reevaluate();
+  assert.equal(field.value, "", "the silently placed mainnet WIF survived reevaluation");
+  assert.deepEqual(seen, [""], "the empty value was not re-dispatched to application handlers");
+  const refusal = lockLine(harness, "refusal");
+  assert.ok(refusal, "the refusal line is missing");
+  assert.equal(refusal.dataset.onlineLockReason, "key");
+  assert.equal(harness.wipes.length, 0, "the no-wipe reevaluation ran a page wipe");
+});
+
+test("beforeinput screening stops key data and unreadable transfers before target listeners", () => {
+  for (const [label, init] of [
+    ["insertText key data", { inputType: "insertText", data: MAINNET_WIF }],
+    ["key-bearing transfer text", {
+      inputType: "insertFromPaste",
+      data: null,
+      dataTransfer: { getData: (kind) => kind === "text/plain" ? `public ${XPRV}` : "" },
+    }],
+    ["an unreadable transfer", {
+      inputType: "insertFromPaste",
+      data: null,
+      dataTransfer: { getData() { throw new Error("transfer unavailable"); } },
+    }],
+  ]) {
+    const harness = lockHarness({ boxes: [{ id: "journal-entry-notes", value: "existing notes" }] });
+    const field = harness.field("journal-entry-notes");
+    const seen = [];
+    field.addEventListener("beforeinput", (event) => seen.push(event.data));
+    const event = harness.dispatch(field, "beforeinput", { ...init, cancelable: true });
+    assert.deepEqual(seen, [], `${label}: the target beforeinput listener ran`);
+    assert.equal(event.defaultPrevented, true, label);
+    assert.equal(event.immediatePropagationStopped, true, label);
+    assert.equal(field.value, "", `${label}: the screened box was not cleared`);
+    assert.ok(lockLine(harness, "refusal"), `${label}: the refusal line is missing`);
+    assert.equal(harness.wipes.length, 0, label);
+  }
+});
+
+test("clean beforeinput data reaches the target listener untouched", () => {
+  const harness = lockHarness({ boxes: [{ id: "journal-entry-notes", value: "existing notes" }] });
+  const field = harness.field("journal-entry-notes");
+  const seen = [];
+  field.addEventListener("beforeinput", (event) => seen.push(event.data));
+  const event = harness.dispatch(field, "beforeinput", {
+    inputType: "insertText",
+    data: "ordinary addition",
+    cancelable: true,
+  });
+  assert.deepEqual(seen, ["ordinary addition"]);
+  assert.equal(event.defaultPrevented, false);
+  assert.equal(event.immediatePropagationStopped, false);
+  assert.equal(field.value, "existing notes");
+  assert.equal(lockLine(harness, "refusal"), undefined);
+});
+
+test("a clean input elsewhere dismisses a refusal whose field was disconnected", () => {
+  const harness = lockHarness({
+    boxes: [{ id: "journal-entry-notes" }, { id: "journal-search" }],
+  });
+  const refused = harness.field("journal-entry-notes");
+  refused.value = MAINNET_WIF;
+  harness.dispatch(refused, "input");
+  assert.ok(lockLine(harness, "refusal"));
+  refused.isConnected = false;
+  const other = harness.field("journal-search");
+  other.value = "ordinary public search";
+  harness.dispatch(other, "input");
+  assert.equal(other.value, "ordinary public search");
+  assert.equal(lockLine(harness, "refusal"), undefined, "the disconnected field's refusal remained");
 });
 
 test("a release build has no screened-input or reconnect behaviour", () => {

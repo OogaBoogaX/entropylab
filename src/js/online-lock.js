@@ -34,18 +34,41 @@ export const isMainnetPrivateKeyText = (text, checksumOk) => {
   try { return checksumOk(compact) === true; } catch { return true; }
 };
 
-// Find complete keys embedded in otherwise public text. This is deliberately
-// only a Base58-run floor: it does not establish that the remaining text is
-// safe.
+// Find complete keys embedded in otherwise public text. Whitespace and other
+// characters the key classifier compacts away may separate pieces of a key;
+// any visible ASCII character between runs keeps them apart. This is
+// deliberately only a Base58-run floor: it does not establish that the
+// remaining text is safe. A key glued to other Base58 characters is not split
+// out of the resulting longer run.
 export const containsMainnetPrivateKey = (text, checksumOk) => {
   if (typeof text !== "string") return false;
-  for (const run of text.match(/[1-9A-HJ-NP-Za-km-z]+/g) ?? []) {
+  const runs = [...text.matchAll(/[1-9A-HJ-NP-Za-km-z]+/g)];
+  for (const [run] of runs) {
     if (![51, 52, 111].includes(run.length)) continue;
     try {
       if (isMainnetPrivateKeyText(run, checksumOk)) return true;
     } catch {
       // A classifier failure is not evidence that the text is safe.
       return true;
+    }
+  }
+  for (let start = 0; start < runs.length; start++) {
+    let joined = runs[start][0];
+    if (joined.length >= 111) continue;
+    for (let end = start + 1; end < runs.length; end++) {
+      const previous = runs[end - 1];
+      const gap = text.slice(previous.index + previous[0].length, runs[end].index);
+      if (/[\x21-\x7E]/.test(gap)) break;
+      const run = runs[end][0];
+      if (joined.length + run.length > 111) break;
+      joined += run;
+      if (![51, 52, 111].includes(joined.length)) continue;
+      try {
+        if (isMainnetPrivateKeyText(joined, checksumOk)) return true;
+      } catch {
+        // A classifier failure is not evidence that the text is safe.
+        return true;
+      }
     }
   }
   return false;
