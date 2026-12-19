@@ -6,6 +6,10 @@ const MAINNET_WIF = /^[5KL][1-9A-HJ-NP-Za-km-z]{50,51}$/;
 const MAINNET_EXTENDED_PRIVATE = /^[xyzYZ]prv[1-9A-HJ-NP-Za-km-z]{107}$/;
 const BASE58_EXTENDED_CANDIDATE = /^[1-9A-HJ-NP-Za-km-z]{110,112}$/;
 const JOINED_CHECK_LIMIT = 256;
+// Total join steps per call, so run-dense text cannot hold the page.
+const JOINED_STEP_LIMIT = 200000;
+// A joined key must start like a WIF (5, K, L) or an xprv-family key.
+const JOINED_KEY_START = /^[5KLxyzYZ]/;
 const BIP39_WORDS = new Set(wordlist);
 const BIP39_PREFIXES = new Set(wordlist.filter((word) => word.length >= 4).map((word) => word.slice(0, 4)));
 
@@ -39,8 +43,8 @@ export const isMainnetPrivateKeyText = (text, checksumOk) => {
 // characters the key classifier compacts away may separate pieces of a key;
 // joined pieces must carry a WIF or xprv-family prefix, and any visible ASCII
 // character between runs keeps them apart. The joined loop is a best-effort
-// Base58-run floor: very run-dense text gets only the first 256 shaped joins
-// checked, and a clean result does not establish that the remaining text is
+// Base58-run floor: joins start only at a piece that can begin a key, very
+// run-dense text gets at most 256 distinct decodes and 200,000 join steps, and a clean result does not establish that the remaining text is
 // safe. A key glued to other Base58 characters is not split out of the
 // resulting longer run.
 export const containsMainnetPrivateKey = (text, checksumOk) => {
@@ -63,10 +67,14 @@ export const containsMainnetPrivateKey = (text, checksumOk) => {
   }
   const checkedJoined = new Set();
   let joinedChecks = 0;
+  let joinedSteps = 0;
   for (let start = 0; start < runs.length; start++) {
     let joined = runs[start][0];
+    if (!JOINED_KEY_START.test(joined)) continue;
     if (joined.length >= 111) continue;
     for (let end = start + 1; end < runs.length; end++) {
+      joinedSteps += 1;
+      if (joinedSteps > JOINED_STEP_LIMIT) return false;
       if (!pureSeparators[end]) break;
       const run = runs[end][0];
       if (joined.length + run.length > 111) break;

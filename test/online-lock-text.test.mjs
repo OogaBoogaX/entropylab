@@ -173,9 +173,10 @@ class TestEvent {
   }
 }
 
-// A small live DOM model. Document capture listeners run before target
-// listeners, and a stopped original event never reaches the target. Fields
-// resolve through a fresh querySelectorAll on every lock decision.
+// A small live DOM model. Window capture listeners run before document
+// capture listeners, which run before target listeners. A stopped original
+// event never reaches the next phase. Fields resolve through a fresh
+// querySelectorAll on every lock decision.
 function lockHarness({
   preview = true,
   onLine = true,
@@ -185,11 +186,12 @@ function lockHarness({
   boxes = [],
   detector = onlineLock.containsMainnetPrivateKey,
   decode = decodeCheck,
+  beforeInit = null,
 } = {}) {
   const fields = [];
   const elements = new Map();
   const documentListeners = [];
-  const windowListeners = new Map();
+  const windowListeners = [];
   const wipes = [];
   const navigator = { onLine };
   const state = onlineLock.createOnlineLockState();
@@ -197,6 +199,13 @@ function lockHarness({
 
   const dispatch = (target, event) => {
     if (!event.target) event.target = target;
+    const windowPhase = (capture) => {
+      for (const entry of [...windowListeners]) {
+        if (entry.type !== event.type || entry.capture !== capture) continue;
+        if (event.immediatePropagationStopped) break;
+        entry.listener(event);
+      }
+    };
     const documentPhase = (capture) => {
       for (const entry of [...documentListeners]) {
         if (entry.type !== event.type || entry.capture !== capture) continue;
@@ -204,7 +213,8 @@ function lockHarness({
         entry.listener(event);
       }
     };
-    documentPhase(true);
+    windowPhase(true);
+    if (!event.propagationStopped) documentPhase(true);
     if (!event.propagationStopped) {
       for (const listener of [...(target._listeners?.get(event.type) ?? [])]) {
         if (event.immediatePropagationStopped) break;
@@ -295,14 +305,14 @@ function lockHarness({
     },
   };
   const window = {
-    addEventListener: (type, listener) => {
-      const listeners = windowListeners.get(type) ?? [];
-      listeners.push(listener);
-      windowListeners.set(type, listeners);
+    addEventListener: (type, listener, capture = false) => {
+      windowListeners.push({ type, listener, capture: capture === true });
     },
   };
   const fireWindow = (type) => {
-    for (const listener of [...(windowListeners.get(type) ?? [])]) listener({ type });
+    for (const entry of [...windowListeners]) {
+      if (entry.type === type) entry.listener({ type });
+    }
   };
   const addField = (id, { tagName = "INPUT", value = "" } = {}) => {
     const field = element(tagName);
@@ -385,6 +395,7 @@ function lockHarness({
     hodlBindRecoveryEq() {},
     hodlSyncKeyResultView() {},
   });
+  if (beforeInit) beforeInit(document);
   vm.runInContext(`${appSlice("hodlInitOnlineLock")}\nthis.scanAllowed = hodlInitOnlineLock();`, context);
 
   return {
@@ -631,7 +642,62 @@ test("test-network keys, ordinary text, opt-in, offline and release input remain
   }
 });
 
-test("change events are screened at document capture too", () => {
+test("change screening runs before a Journal-style document capture listener registered first", () => {
+  const audited = [];
+  const harness = lockHarness({
+    boxes: [{ id: "purpose" }],
+    beforeInit: (document) => {
+      document.addEventListener("change", (event) => {
+        audited.push(String(event.target.value ?? "").slice(0, 80));
+      }, true);
+    },
+  });
+  const field = harness.field("purpose");
+  field.value = MAINNET_WIF;
+  harness.dispatch(field, "change");
+  assert.equal(audited.some((value) => value.includes(MAINNET_WIF)), false, "the earlier document listener observed the mainnet WIF");
+  assert.equal(field.value, "");
+  const refusal = lockLine(harness, "refusal");
+  assert.ok(refusal, "the refusal line is missing");
+  assert.equal(refusal.dataset.onlineLockReason, "key");
+  assert.equal(harness.note().hidden, false);
+});
+
+for (const type of ["input", "paste", "beforeinput", "drop"]) {
+  test(`${type} screening runs before a document capture listener registered first`, () => {
+    const seen = [];
+    const observe = (event) => {
+      if (type === "paste") return event.clipboardData.getData("text/plain");
+      if (type === "drop") return event.dataTransfer.getData("text");
+      if (type === "beforeinput") return event.data;
+      return event.target.value;
+    };
+    const harness = lockHarness({
+      boxes: [{ id: "purpose", value: "existing text" }],
+      beforeInit: (document) => {
+        document.addEventListener(type, (event) => seen.push(observe(event)), true);
+      },
+    });
+    const field = harness.field("purpose");
+    let init = {};
+    if (type === "input") {
+      field.value = MAINNET_WIF;
+    } else if (type === "paste") {
+      init = { clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" } };
+    } else if (type === "drop") {
+      init = { dataTransfer: { getData: (kind) => kind === "text" ? MAINNET_WIF : "" } };
+    } else {
+      init = { inputType: "insertText", data: MAINNET_WIF, cancelable: true };
+    }
+    harness.dispatch(field, type, init);
+    assert.equal(seen.some((value) => String(value ?? "").includes(MAINNET_WIF)), false, `${type}: the earlier document listener observed the mainnet WIF`);
+    assert.equal(field.value, "", `${type}: the screened box was not cleared`);
+    assert.ok(lockLine(harness, "refusal"), `${type}: the refusal line is missing`);
+    assert.equal(harness.note().hidden, false, type);
+  });
+}
+
+test("change events are screened before target listeners", () => {
   const harness = lockHarness({ boxes: [{ id: "nonce-text" }] });
   const field = harness.field("nonce-text");
   const seen = [];
@@ -666,6 +732,22 @@ for (const type of ["paste", "drop"]) {
     assert.ok(lockLine(harness, "refusal"));
   });
 }
+
+test("an empty change after a refusal keeps the refusal until a non-empty clean edit", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+  const field = harness.field("purpose");
+  field.value = MAINNET_WIF;
+  harness.dispatch(field, "input");
+  assert.ok(lockLine(harness, "refusal"));
+  assert.equal(field.value, "");
+  harness.dispatch(field, "change");
+  assert.ok(lockLine(harness, "refusal"), "the empty blur change dismissed the refusal");
+  assert.equal(harness.note().hidden, false);
+  field.value = "ordinary public notes";
+  harness.dispatch(field, "input");
+  assert.equal(lockLine(harness, "refusal"), undefined);
+  assert.equal(field.value, "ordinary public notes");
+});
 
 test("a screened refusal is removed on a clean edit, when the lock lifts, and on End Session", () => {
   for (const mode of ["edit", "offline", "opt-in", "end-session"]) {
@@ -851,4 +933,21 @@ test("repeated decoy joins do not use up the joined-run cap (only distinct decod
   const group = `${bad.slice(0, 26)} ${bad.slice(26)}`;
   const text = `${Array(300).fill(group).join(".")}.${MAINNET_WIF.slice(0, 26)} ${MAINNET_WIF.slice(26)}`;
   assert.equal(contains(text, checksumText), true);
+});
+
+test("joins start only where a key can start, and the join-step cap bounds run-dense text (documented floor)", () => {
+  // Prose whose pieces cannot begin a key costs no join steps at all.
+  let calls = 0;
+  const counting = (text) => { calls += 1; return checksumText(text); };
+  const prose = "the quick brown fox jumps over the lazy dog ".repeat(2000);
+  assert.equal(contains(prose, counting), false);
+  assert.equal(calls, 0);
+  // A split WIF after more than 200,000 join steps of "5 " pieces is not reported.
+  const dense = "5 ".repeat(250000);
+  const text = `${dense}.${MAINNET_WIF.slice(0, 26)} ${MAINNET_WIF.slice(26)}`;
+  const started = Date.now();
+  assert.equal(contains(text, checksumText), false);
+  assert.ok(Date.now() - started < 1500, "the join-step cap did not bound the work");
+  // The same split WIF without the dense prefix is found.
+  assert.equal(contains(`notes ${MAINNET_WIF.slice(0, 26)}\n${MAINNET_WIF.slice(26)}`, checksumText), true);
 });

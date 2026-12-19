@@ -27966,8 +27966,8 @@ function hodlInitOnlineLock() {
     else if (typeof event.stopPropagation === "function") event.stopPropagation();
   };
   const screenedLockActive = () => !ended && online() && !state.getOptIn();
-  // The existing document capture handlers call these helpers before their
-  // registered-field logic. A true result means the event was stopped.
+  // Window capture runs these helpers before every document listener. A true
+  // result means the event was stopped.
   const onScreenedInput = (event) => {
     if (redispatching) return false;
     const field = targetScreenedField(event.target);
@@ -27977,6 +27977,12 @@ function hodlInitOnlineLock() {
       return false;
     }
     if (!screenedHasKey(field)) {
+      // Blur can fire change after the refusal emptied the box. An empty
+      // input or change is not a non-empty clean edit; only a stale box may
+      // lose its refusal here.
+      if (screenedRefusalField === field && field.isConnected !== false && valueOf(field) === "") {
+        return false;
+      }
       removeScreenedRefusal(field);
       return false;
     }
@@ -28014,7 +28020,7 @@ function hodlInitOnlineLock() {
     return true;
   };
   const onScreenedBeforeInput = (event) => {
-    if (event.type !== "beforeinput") return false;
+    if (redispatching || event.type !== "beforeinput") return false;
     const field = targetScreenedField(event.target);
     if (!field) return false;
     if (!screenedLockActive()) {
@@ -28052,7 +28058,6 @@ function hodlInitOnlineLock() {
     return true;
   };
   const onChange = (event) => {
-    if (onScreenedInput(event)) return;
     const target = event.target;
     if (target?.id === "online-lock-opt-in") {
       if (target.checked) {
@@ -28072,8 +28077,6 @@ function hodlInitOnlineLock() {
   };
   const onBlockedInput = (event) => {
     if (redispatching) return;
-    if (onScreenedBeforeInput(event)) return;
-    if (onScreenedTransfer(event)) return;
     const field = targetField(event.target);
     if (!field || decision(field) !== "lock") return;
     event.preventDefault();
@@ -28081,7 +28084,6 @@ function hodlInitOnlineLock() {
   };
   const onInput = (event) => {
     if (redispatching) return;
-    if (onScreenedInput(event)) return;
     const field = targetField(event.target);
     if (!field) return;
     const result = decision(field);
@@ -28165,6 +28167,11 @@ function hodlInitOnlineLock() {
     reevaluate();
   };
   state.subscribe(() => reevaluate({ wipe: true }));
+  window.addEventListener("beforeinput", onScreenedBeforeInput, true);
+  window.addEventListener("paste", onScreenedTransfer, true);
+  window.addEventListener("drop", onScreenedTransfer, true);
+  window.addEventListener("input", onScreenedInput, true);
+  window.addEventListener("change", onScreenedInput, true);
   document.addEventListener("pointerdown", onHelperActivation, true);
   document.addEventListener("click", onHelperActivation, true);
   document.addEventListener("beforeinput", onBlockedInput, true);
@@ -28172,7 +28179,6 @@ function hodlInitOnlineLock() {
   document.addEventListener("drop", onBlockedInput, true);
   document.addEventListener("input", onInput, true);
   document.addEventListener("focusin", onFocusIn, true);
-  document.addEventListener("change", onScreenedInput, true);
   document.addEventListener("change", onChange);
   document.addEventListener("hodl:network-default", onConnectivity);
   window.addEventListener("online", onConnectivity);
