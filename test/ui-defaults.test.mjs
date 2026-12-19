@@ -1743,7 +1743,7 @@ test("workspace tabs ship every tool, with Lightning after Transactions", () => 
     ["vanity", "Vanity Address", "Vanity", "Vanity"],
     ["journal", "Journal", "Journal", "Journal"],
     ["verify", "Verify", "Verify", "Verify"],
-  ]);
+  ], "Check hodlWorkspaceTabs against the shell and browser suite. See CONTRIBUTING.md → Adding a workspace.");
   // The full name stays the accessible name, and a shortened wide label
   // carries it as the hover title.
   assert.match(appSource, /fullLabel\.textContent = hodlTText\(wide\);/);
