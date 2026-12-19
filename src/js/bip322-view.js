@@ -1,0 +1,59 @@
+import { verifyBip322 } from "./bip322.js";
+import { wasmReady } from "./entropylab-wasm.js";
+import { psbtWasmReady } from "./psbt-wasm.js";
+
+export function mountBip322(host, hodlTText) {
+  const get = name => host.querySelector("#bip322-" + name);
+  const fields = ["message", "address", "signature"].map(get);
+  const result = get("result");
+  let unavailable = false;
+  function invalidate() {
+    result.replaceChildren();
+    delete result.dataset.state;
+    if (unavailable) line(hodlTText("Verification is unavailable. Reload the page and try again."));
+  }
+  function clear() {
+    for (const field of fields) field.value = "";
+    invalidate();
+  }
+  function line(text) {
+    const p = document.createElement("p");
+    p.className = "field-note psbt-kv";
+    p.textContent = text;
+    result.append(p);
+  }
+  for (const field of fields) field.addEventListener("input", invalidate);
+  get("clear").addEventListener("click", clear);
+  Promise.all([wasmReady, psbtWasmReady]).then(() => {
+    get("verify").disabled = false;
+  }, () => {
+    unavailable = true;
+    invalidate();
+  });
+  get("verify").addEventListener("click", () => {
+    invalidate();
+    const [message, address, signature] = fields;
+    const r = verifyBip322(message.value, address.value.trim(), signature.value.trim());
+    result.dataset.state = r.state;
+    if (r.state === "valid") line(hodlTText("Valid signature"));
+    else if (r.time_locks?.active) line(hodlTText("Inconclusive. The signature checks out, but the time locks require chain context."));
+    else if (r.state === "inconclusive") line(hodlTText("Inconclusive. This script, transaction version or proof exceeds what this verifier can check."));
+    else if (r.error === "ASCII") line(hodlTText("Use 2 to 330 printable ASCII characters without outer spaces or three consecutive spaces."));
+    else line(hodlTText("Invalid signature or input. Check the exact message, address and signature."));
+    if (r.challenge_type) line(r.prefix + " · " + r.challenge_type.toUpperCase());
+    if (r.prefix === "legacy") line(hodlTText("Deprecated legacy format. This checks P2PKH only."));
+    if (r.message_hash) line(hodlTText("Message hash") + " · " + r.message_hash);
+    if (r.time_locks) line("T = " + r.time_locks.T + " · S = " + r.time_locks.S);
+    if (r.embedded) line(hodlTText("Embedded message") + " · " + r.embedded);
+    if (r.prefix === "pof") {
+      line(hodlTText("Unverified claims only. This does not check whether outputs exist, remain unspent or represent all holdings."));
+      if (r.claims.some(claim => claim.sequence !== undefined))
+        line(hodlTText("Some claimed outputs have relative time locks. Their age has not been checked against the chain."));
+      for (const claim of r.claims) {
+        const lock = claim.sequence === undefined ? "" : " · nSequence = " + claim.sequence;
+        line(claim.outpoint + " · " + claim.sats + " sat" + lock);
+      }
+    }
+  });
+  return { clear, invalidate };
+}
