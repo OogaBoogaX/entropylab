@@ -1990,7 +1990,6 @@ label.field.journal-format-control { min-width: 0; margin-top: 0; }
 /* A muted note inside a report line keeps the line's own size and rhythm;
    .muted alone would set it at 14px in a 13px line. */
 .psbt-kv .muted { font-size: inherit; line-height: inherit; }
-.tool-section iframe { display: block; width: 100%; border: 0; }
 .psbt-ok { color: var(--ok); }
 .psbt-bad { color: var(--danger); }
 .psbt-warn { color: var(--warn); }
@@ -2912,6 +2911,7 @@ li[data-audit-code] > .muted { overflow-wrap: anywhere; }
   .msig-threshold-labels label { font-size: var(--text-caption); }
   .msig-threshold-labels input.msig-threshold-number { flex: 0 0 auto; width: 56px !important; min-width: 56px; height: 40px; min-height: 40px !important; }
 }
+#ln-frame-host iframe { display: block; width: 100%; border: 0; }
 .bip85-grid, .ln-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--space-component); margin-top: var(--space-component); }
 :is(.bip85-grid, .ln-grid) .field[hidden] { display: none !important; }
 @media (min-width: 720px) {

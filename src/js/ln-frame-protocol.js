@@ -16,6 +16,6 @@ export function settingsEvent({ data, source }, current) {
   if (!["dark", "light"].includes(data.theme) || !["mainnet", "testnet", "regtest", "signet"].includes(data.network)) return null;
   if (typeof data.lang !== "string" || !/^[a-zA-Z-]{2,32}$/.test(data.lang)) return null;
   if (!Array.isArray(data.labels) || data.labels.length !== 8 || Object.keys(data.labels).length !== 8 ||
-      !data.labels.every(label => typeof label === "string" && label.length <= 1024)) return null;
+      !Array.from(data.labels).every(label => typeof label === "string" && label.length <= 1024)) return null;
   return data;
 }

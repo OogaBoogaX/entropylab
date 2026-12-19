@@ -28456,6 +28456,7 @@ function hodlApplyLocale() {
   hodlRenderStationTabs(hodlSpTabs);
   hodlPaintKeySummary();
   hodlApplyTheme(hodlReadThemeMode());
+  try { hodlLnFrame?.settings(); } catch {}
   hodlRefreshWorkspaceErrors();
   hodlSecurityLog?.refresh();
   document.querySelectorAll("#msig-keys textarea").forEach((ta) => {
@@ -28474,7 +28475,6 @@ function hodlApplyLocale() {
   try { hodlRecoveryEq?.retranslate(); } catch {}
   // Check an address relabels in place: re-mounting would drop the address.
   try { hodlAddressCheck?.retranslate(); } catch {}
-  try { hodlLnFrame?.settings(); } catch {}
   // Relabel Codex32 in place: re-mounting would drop the shares.
   try { hodlCodex32Retranslate(); } catch {}
   try { hodlDestroyTextScans(); } catch {}

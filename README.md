@@ -388,6 +388,10 @@ an explicit error before those pairs are allocated.
   wallet birthday are shown alongside the node key; the decoded entropy and
   salt and the BIP32 root xprv (what `chantools showrootkey` prints) sit
   behind a reveal toggle. Decoding only: the tab never creates seeds.
+- **Isolated Lightning test (preview)** accepts public LDK and LND test
+  phrases only while the browser reports offline. The separate form below
+  the standard controls displays only the public node key. It has no file
+  import, private-key reveal or Journal connection. Never use real funds.
 - Completes checksums, recovers secrets, and derives shares for BIP-93
   Codex32 **MS1** strings (a Codex32 tab held back from release navigation
   while its UI is polished). Every result is checksum math and Lagrange
