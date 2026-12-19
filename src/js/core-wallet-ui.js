@@ -10,6 +10,7 @@
 import { t, tAttr, tHtml } from "./i18n.js";
 import { expandableHtml, initExpandable } from "./expandable.js";
 import { base58checkDecode } from "./base58.js";
+import { isMainnetPrivateKeyText } from "./online-lock.js";
 
 const escapeHtml = (text) =>
   String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -34,6 +35,17 @@ const utf8ByteCount = (text) => {
 // wallet.dat files of used wallets carry their transaction history; the cap
 // keeps a hostile or accidental multi-gigabyte file from stalling the tab.
 export const CORE_WALLET_MAX_BYTES = 64 * 1024 * 1024;
+const CORE_WALLET_NETWORKS = ["mainnet", "testnet", "signet", "regtest"];
+// Record names Bitcoin Core writes that never hold a private or encrypted key
+// (walletdb.cpp DBKeys). Every other record (key, wkey, ckey, mkey,
+// walletdescriptorkey, walletdescriptorckey, and any name Core does not
+// write) counts as private material, so an unknown or orphaned record fails
+// closed.
+const CORE_WALLET_PUBLIC_RECORDS = new Set([
+  "acentry", "activeexternalspk", "activeinternalspk", "bestblock", "bestblock_nomerkle", "cscript", "defaultkey",
+  "destdata", "flags", "hdchain", "keymeta", "lockedutxo", "minversion", "name", "orderposnext", "pool", "purpose",
+  "settings", "tx", "version", "walletdescriptor", "walletdescriptorcache", "walletdescriptorlhcache", "watchmeta", "watchs",
+]);
 const OTHER_RECORD_RENDER_LIMIT = 200;
 
 const OUTPUT_TYPE_NAMES = [
@@ -59,7 +71,7 @@ const TONE_VERDICT = {
 };
 const toneVerdict = (tone) => TONE_VERDICT[tone] ?? ["psbt-warn", () => t("Unknown")];
 
-export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon } = {}) => {
+export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon, onlineLock = null } = {}) => {
   const upload = document.getElementById("core-upload");
   if (!upload) return;
   const $ = (id) => document.getElementById(id);
@@ -69,8 +81,122 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
   const addActive = $("core-add-active"), addGo = $("core-add-go");
 
   let doc = null; // parsed wallet document; null when nothing is loaded
+  // Bumped by every wipe: a file read still awaiting its bytes when a wipe
+  // runs must not load (or clear) anything once it settles (CodeRabbit, #1771).
+  let loadGeneration = 0;
   let fileName = "wallet.dat";
   let added = 0; // descriptors appended since upload
+
+  // Unknown chains fail closed. A known mainnet watch-only wallet is not
+  // private material; descriptor and legacy private/encrypted key records are.
+  // A descriptor can also carry the key in its text, with no key record.
+  // Every long letter-and-digit run in the text must be shown to be public;
+  // anything else counts as a private key (GLM 5.3 on #1771: a boundary-based
+  // pattern let a key with a character glued on, such as a trailing "h",
+  // through). Public runs: an extended public key of exactly 111 characters,
+  // a run of hex (descriptors take public keys and scripts in hex; their
+  // private keys are WIF or extended), or a bech32 address.
+  const CORE_WALLET_PUBLIC_EXTENDED = /^(?:[xyztuv]pub|[XYZTUV]pub)[1-9A-HJ-NP-Za-km-z]{107}$/;
+  const CORE_WALLET_TESTNET_PUBLIC_EXTENDED = /^(?:[tuv]pub|[TUV]pub)/;
+  const CORE_WALLET_BECH32_ADDRESS = /^(?:bc|tb|bcrt)1[02-9ac-hj-np-z]{8,87}$/i;
+  // A private run is testnet only when it is plainly test-shaped: a tprv-family
+  // extended key, or a WIF that starts with c or 9 at its exact length.
+  const CORE_WALLET_TESTNET_PRIVATE = /^(?:[tuv]prv|[TUV]prv)[1-9A-HJ-NP-Za-km-z]{107}$|^c[1-9A-HJ-NP-Za-km-z]{51}$|^9[1-9A-HJ-NP-Za-km-z]{50}$/;
+  // A shape match alone is not enough for either exemption (CodeRabbit on
+  // #1771: "xpub" + a WIF + filler is 111 Base58 characters). The run must
+  // also decode as Base58Check to the key it looks like: an extended key of
+  // 78 bytes whose key byte is 02/03 (public) or 00 (private), or a WIF with
+  // the test-network version byte. A run that fails stays private and mainnet.
+  const coreWalletDecodes = (run, check) => {
+    let payload = null;
+    try {
+      payload = base58checkDecode(run);
+      return check(payload) === true;
+    } catch {
+      return false;
+    } finally {
+      payload?.fill?.(0);
+    }
+  };
+  const coreWalletIsPublicExtended = (run) => {
+    if (!CORE_WALLET_PUBLIC_EXTENDED.test(run)) return false;
+    return coreWalletDecodes(run, (payload) => payload.length === 78 && (payload[45] === 2 || payload[45] === 3));
+  };
+  const coreWalletIsTestnetPrivate = (run) => {
+    if (!CORE_WALLET_TESTNET_PRIVATE.test(run)) return false;
+    if (run.length === 111) return coreWalletDecodes(run, (payload) => payload.length === 78 && payload[45] === 0);
+    return coreWalletDecodes(run, (payload) => payload[0] === 0xef && (payload.length === 33 || (payload.length === 34 && payload[33] === 1)));
+  };
+  const descriptorTextKeys = (text) => {
+    let holdsPrivate = false, mainnetPrivate = false, mainnetPublic = false;
+    for (const run of text.match(/[A-Za-z0-9]{40,}/g) ?? []) {
+      if (/^[0-9a-fA-F]+$/.test(run) || CORE_WALLET_BECH32_ADDRESS.test(run)) continue;
+      if (coreWalletIsPublicExtended(run)) {
+        if (!CORE_WALLET_TESTNET_PUBLIC_EXTENDED.test(run)) mainnetPublic = true;
+        continue;
+      }
+      holdsPrivate = true;
+      if (!coreWalletIsTestnetPrivate(run)) mainnetPrivate = true;
+    }
+    return { holdsPrivate, mainnetPrivate, mainnetPublic };
+  };
+  const descriptorInfo = (entry) => {
+    if (typeof entry?.descriptor !== "string") throw new TypeError();
+    const texts = [entry.descriptor];
+    if (entry.privateDescriptor != null) {
+      if (typeof entry.privateDescriptor !== "string") throw new TypeError();
+      texts.push(entry.privateDescriptor);
+    }
+    const keyRecords = entry.keys.length > 0;
+    let holdsPrivate = keyRecords;
+    let mainnet = false;
+    for (const text of texts) {
+      const keys = descriptorTextKeys(text);
+      const mainnetText = keys.mainnetPrivate || isMainnetPrivateKeyText(text);
+      if (mainnetText || keys.holdsPrivate) holdsPrivate = true;
+      // A DER key record has no network of its own. Its descriptor's extended
+      // public key can establish one; otherwise the wallet's chain decides.
+      if (mainnetText || (keyRecords && keys.mainnetPublic)) mainnet = true;
+    }
+    return { privateMaterial: holdsPrivate, mainnet };
+  };
+  const privateMaterial = (parsed, details = null) => {
+    try {
+      let mainnet = false;
+      let holdsPrivate = !CORE_WALLET_NETWORKS.includes(parsed?.network);
+      for (const record of parsed.records) {
+        if (!CORE_WALLET_PUBLIC_RECORDS.has(record.name)) holdsPrivate = true;
+        // A walletdescriptor record that could not be decoded has no text to
+        // scan; its contents and key network are unknown, so fail closed.
+        if (record.name === "walletdescriptor" && record.error) {
+          holdsPrivate = true;
+          mainnet = true;
+        }
+      }
+      for (const entry of parsed.descriptors) {
+        const info = descriptorInfo(entry);
+        if (info.privateMaterial) holdsPrivate = true;
+        if (info.mainnet) mainnet = true;
+      }
+      if (details) details.network = mainnet ? "mainnet" : parsed.network;
+      return holdsPrivate;
+    } catch {
+      if (details) details.network = "mainnet";
+      return true;
+    }
+  };
+  const walletLockInfo = (parsed) => {
+    const info = { network: null, privateMaterial: true };
+    info.privateMaterial = privateMaterial(parsed, info);
+    return info;
+  };
+  const fileLock = () => {
+    if (typeof __ENTROPYLAB_PREVIEW__ === "undefined" || !__ENTROPYLAB_PREVIEW__) return null;
+    return (onlineLock ?? globalThis.hodlFileLock) || null;
+  };
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    file.hodlWalletInfo = () => doc ? walletLockInfo(doc) : null;
+  }
 
   // The shared overlay's copy button takes the app's icon pair; without it
   // the button is present but blank.
@@ -333,7 +459,23 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
 
   const loadBytes = (bytes, name) => {
     if (bytes.length > CORE_WALLET_MAX_BYTES) throw new Error(t("This wallet file is too large to inspect safely."));
-    doc = hodlCoreWallet.parseWalletDat(bytes);
+    const parsed = hodlCoreWallet.parseWalletDat(bytes);
+    const lock = fileLock();
+    // A preview build without the lock fails closed, as the Journal import does.
+    if (lock || (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__)) {
+      let allowed = false;
+      try {
+        allowed = !!lock && lock.fileAllowed(walletLockInfo(parsed)) === true;
+      } catch {}
+      if (!allowed) {
+        // The parsed document has not escaped into module state or the DOM.
+        bytes.fill(0);
+        let refusal = t("Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe.");
+        try { if (typeof lock?.fileRefusal === "function") refusal = lock.fileRefusal() || refusal; } catch {}
+        throw Object.assign(new Error(refusal), { code: "online-lock" });
+      }
+    }
+    doc = parsed;
     fileName = name || "wallet.dat";
     added = 0;
   };
@@ -343,15 +485,22 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
     const chosen = file.files?.[0];
     file.value = "";
     if (!chosen) return;
+    const generation = loadGeneration;
     (async () => {
       try {
         setError(null);
         // Check the reported size before materialising an oversized file:
         // arrayBuffer() has already read it all by the time loadBytes runs.
         if (chosen.size > CORE_WALLET_MAX_BYTES) throw new Error(t("This wallet file is too large to inspect safely."));
-        loadBytes(new Uint8Array(await chosen.arrayBuffer()), chosen.name);
+        const bytes = new Uint8Array(await chosen.arrayBuffer());
+        if (generation !== loadGeneration) {
+          bytes.fill(0);
+          return;
+        }
+        loadBytes(bytes, chosen.name);
         render();
       } catch (exception) {
+        if (generation !== loadGeneration) return;
         doc = null;
         render();
         setError(exception.message || String(exception));
@@ -368,6 +517,32 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
         { internal: addInternal.checked, active: addActive.checked },
         deps,
       );
+      const lock = fileLock();
+      // The added unit is new material: its own key can be mainnet even when
+      // the loaded wallet is on a test chain. No preview lock fails closed.
+      if (lock || (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__)) {
+        let allowed = false;
+        try {
+          const info = walletLockInfo({
+            network: doc.network,
+            descriptors: [
+              { descriptor: unit.descriptor, privateDescriptor: unit.privateDescriptor, keys: [] },
+              // Also scan the paste itself, before canonicalization or
+              // neutering can remove the only remaining private-key text.
+              { descriptor: addText.value, keys: [] },
+            ],
+            records: [],
+          });
+          allowed = !!lock && lock.fileAllowed(info) === true;
+        } catch {}
+        if (!allowed) {
+          addText.value = "";
+          syncAddGo();
+          let refusal = t("Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe.");
+          try { if (typeof lock?.fileRefusal === "function") refusal = lock.fileRefusal() || refusal; } catch {}
+          throw Object.assign(new Error(refusal), { code: "online-lock" });
+        }
+      }
       const rows = hodlCoreWallet.appendDescriptorRows(doc, unit, deps, Math.floor(Date.now() / 1000));
       // Rebuild and re-read the file, so what renders next is exactly what
       // the download contains — a failed round-trip surfaces here, not in Core.
@@ -398,6 +573,7 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
   };
 
   wipe.onclick = () => {
+    loadGeneration += 1;
     doc = null;
     added = 0;
     addText.value = "";
@@ -440,6 +616,7 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
   };
   document.addEventListener("hodl:conceal", concealing);
   const teardown = () => {
+    loadGeneration += 1;
     // A pasted descriptor (possibly an xprv) can sit in the field before any
     // wallet is loaded, so clear it even when there is no document to wipe.
     if (!doc) {
@@ -449,6 +626,9 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
     }
     wipe.onclick();
   };
+  // The preview lock's shared wipe uses the same teardown without inventing a
+  // page-leave event. Release builds do not get this additional entry point.
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) file.hodlWipe = teardown;
   addEventListener("pagehide", teardown);
   addEventListener("pageshow", (event) => {
     if (event.persisted) teardown();
