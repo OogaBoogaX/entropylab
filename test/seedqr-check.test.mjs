@@ -98,6 +98,34 @@ test("the grid starts as an empty 25 by 25 SeedQR and follows the chosen type an
   assert.equal(ui.cells()[0].getAttribute("data-seedqr-cell"), String(11 * 21 + 11));
 });
 
+test("the paper template has two numbered axes and never serializes the copy or passphrase", () => {
+  const files = [];
+  const ui = mount({ download: (bytes, name) => files.push({ svg: new TextDecoder().decode(bytes), name }) });
+  const save = () => {
+    ui.$("seedqr-template").click();
+    return files.pop();
+  };
+  assert.equal(ui.$("seedqr-lesson").getAttribute("data-guide-open"), "seedqr");
+  const previous = new Map();
+  for (const [format, words, size] of [["standard", 12, 25], ["standard", 24, 29], ["compact", 24, 25], ["compact", 12, 21]]) {
+    ui.choose("seedqr-check-kind", format);
+    ui.choose("seedqr-check-words", String(words));
+    const blank = save();
+    assert.equal(blank.name, `seedqr-blank-${size}x${size}.svg`);
+    const page = new MiniDocument();
+    page.body.innerHTML = blank.svg;
+    const numbers = page.querySelectorAll("text").map((n) => Number(n.textContent)).sort((a, b) => a - b);
+    assert.deepEqual(numbers, Array.from({ length: size * 2 }, (_, i) => Math.floor(i / 2) + 1));
+    assert.equal(page.querySelector("script, image, foreignObject, use"), null);
+    if (previous.has(size)) assert.deepEqual(blank, previous.get(size));
+    previous.set(size, blank);
+    ui.tap(1, 1);
+    ui.$("seedqr-check-fixed").click();
+    ui.typePassphrase("never export this text");
+    assert.deepEqual(save(), blank);
+  }
+});
+
 test("phones start on a quarter of the grid", () => {
   const ui = mount({ win: { matchMedia: () => ({ matches: true }) } });
   assert.equal(ui.cells().length, 13 * 13);

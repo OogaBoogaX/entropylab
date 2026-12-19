@@ -31,9 +31,13 @@ const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (character) => ({ 
 // and `wrong` (a Set of row*size+col) outlined. It is a picture to copy from
 // or to compare with, not a code to scan.
 export function seedQrCopyGridSvg(grid, size, { wrong = null, label = "" } = {}) {
-  const margin = 2, side = margin + size + 0.5;
+  // The paper version has no payload. Leave four clear modules between
+  // the hand-drawn code and the numbering on all sides.
+  const paper = grid === null;
+  const margin = paper ? 6 : 2, side = margin + size + (paper ? 4 : 0.5);
+  const axis = paper ? 2 : margin;
   let dark = "", thin = "", heavy = "", labels = "", marks = "";
-  for (let row = 0; row < size; row++) for (let col = 0; col < size; col++) {
+  if (!paper) for (let row = 0; row < size; row++) for (let col = 0; col < size; col++) {
     if (grid[row * size + col]) dark += `M${margin + col} ${margin + row}h1v1h-1z`;
     if (wrong?.has(row * size + col)) marks += `<rect x="${margin + col + 0.1}" y="${margin + row + 0.1}" width="0.8" height="0.8"/>`;
   }
@@ -41,9 +45,11 @@ export function seedQrCopyGridSvg(grid, size, { wrong = null, label = "" } = {})
     const line = `M${margin + i} ${margin}v${size}M${margin} ${margin + i}h${size}`;
     if (i % 5 === 0 || i === size) heavy += line;
     else thin += line;
-    if (i < size) labels += `<text x="${margin - 0.35}" y="${margin + i + 0.5}" text-anchor="end">${i + 1}</text><text x="${margin + i + 0.5}" y="${margin - 0.45}" text-anchor="middle">${i + 1}</text>`;
+    if (i < size) labels += `<text x="${axis - 0.35}" y="${margin + i + 0.5}" text-anchor="end">${i + 1}</text><text x="${margin + i + 0.5}" y="${axis - 0.45}" text-anchor="middle">${i + 1}</text>`;
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${side} ${side}" role="img" aria-label="${escapeHtml(label)}"><rect width="${side}" height="${side}" fill="#ffffff"/><path d="${dark}" fill="#111111"/><path d="${thin}" fill="none" stroke="#9a9a9a" stroke-width="0.04"/><path d="${heavy}" fill="none" stroke="#111111" stroke-width="0.1"/><g fill="#d40000" fill-opacity="0.45" stroke="#d40000" stroke-width="0.16">${marks}</g><g font-family="monospace" font-size="0.55" fill="#111111" dominant-baseline="central">${labels}</g></svg>`;
+  const dimensions = paper ? ' width="165mm" height="165mm"' : "";
+  const guides = paper ? 'stroke="#b0b0b0" stroke-width="0.055"' : 'stroke="#111111" stroke-width="0.1"';
+  return `<svg xmlns="http://www.w3.org/2000/svg"${dimensions} viewBox="0 0 ${side} ${side}" role="img" aria-label="${escapeHtml(label)}"><rect width="${side}" height="${side}" fill="#ffffff"/><path d="${dark}" fill="#111111"/><path d="${thin}" fill="none" stroke="${paper ? "#d5d5d5" : "#9a9a9a"}" stroke-width="0.04"/><path d="${heavy}" fill="none" ${guides}/><g fill="#d40000" fill-opacity="0.45" stroke="#d40000" stroke-width="0.16">${marks}</g><g font-family="monospace" font-size="0.55" fill="#111111" dominant-baseline="central">${labels}</g></svg>`;
 }
 
 // The copy grid for a SeedQR the app displays, with the mask it uses, for
@@ -117,6 +123,7 @@ function defaultDerive(indices, passphrase, network = "mainnet") {
 }
 
 export function mountSeedQrCheck(host, {
+  download,
   translate = (text) => text,
   privateValue = (value) => escapeHtml(value),
   derive = defaultDerive,
@@ -171,6 +178,15 @@ export function mountSeedQrCheck(host, {
   const view = segmented("seedqr-check-view", "Part of the grid to show", [["all", "Whole grid"], ["0", "Top left"], ["1", "Top right"], ["2", "Bottom left"], ["3", "Bottom right"]]);
   const gridPanel = make("div", { id: "seedqr-check-grid-panel" });
   const sizeNote = make("p", { class: "field-note", id: "seedqr-check-size", "aria-live": "polite" });
+  const paperActions = make("div", { class: "row tool-actions" });
+  const template = make("button", { type: "button", class: "btn secondary", id: "seedqr-template", text: T("Save blank grid") });
+  const lesson = make("button", { type: "button", class: "btn secondary", id: "seedqr-lesson", "data-guide-open": "seedqr", text: T("How to draw a SeedQR") });
+  const paperNote = make("p", { class: "field-note", text: T("Open the saved SVG and print it on plain white paper. Only the blank grid is saved. Never print the filled code.") });
+  template.onclick = () => {
+    const svg = seedQrCopyGridSvg(null, size, { label: `SeedQR ${size} × ${size}` });
+    download(new TextEncoder().encode(svg), `seedqr-blank-${size}x${size}.svg`);
+  };
+  paperActions.append(template, lesson);
   const gridNode = make("div", { class: "seedqr-entry-grid", id: "seedqr-check-grid", role: "group" });
   const fixedNote = make("p", { class: "field-note", text: T("The finder, timing and alignment squares and the dark square are the same in every SeedQR of this size, so they can be filled in for you. Check them on your copy anyway: a scanner needs them. The format squares beside the finders depend on the mask, so enter those from your copy.") });
   const gridActions = make("div", { class: "row tool-actions" });
@@ -210,7 +226,7 @@ export function mountSeedQrCheck(host, {
   const finalNote = make("p", { class: "edge-note is-info", id: "seedqr-check-final", text: T(FINAL_CHECK) });
 
   gridActions.append(fixedButton, checkButton);
-  gridPanel.append(kind.group, words.group, sizeNote, view.group, gridNode, fixedNote, gridActions);
+  gridPanel.append(kind.group, words.group, sizeNote, paperActions, paperNote, view.group, gridNode, fixedNote, gridActions);
   textActions.append(textButton);
   textPanel.append(textLabel, textInput, textActions);
   concealedActions.append(unconcealButton);

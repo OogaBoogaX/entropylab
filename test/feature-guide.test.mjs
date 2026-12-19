@@ -206,7 +206,7 @@ const expectedLessonSteps = {
   "journal-session": 2,
   ots: 2,
   slip39: 2,
-  seedqr: 2,
+  seedqr: 5,
   session: 2,
 };
 
@@ -449,7 +449,7 @@ for (const preview of [false, true]) {
       doc.body.innerHTML = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>/gi, "");
       assert.equal(doc.getElementById("guide-basics")?.dataset.guideOpen, preview ? "basics" : undefined);
       assert.equal(!!doc.getElementById("guide-open")?.hasAttribute("data-guide-open"), preview);
-      for (const id of ["guide-basics", "guide-open", "feature-guide-dialog", "guide-contents", "guide-download-verification"]) {
+      for (const id of ["guide-basics", "guide-open", "feature-guide-dialog", "guide-contents", "guide-download-verification", "seedqr-template", "seedqr-lesson"]) {
         assert.equal(bundle.includes(id), preview, `incorrect build exposure for ${id}`);
       }
     } finally {
@@ -799,6 +799,13 @@ test("station lessons navigate only on an available tool's explicit action", () 
     assert.deepEqual(opened, [[tool, id]], id);
     opened.length = 0;
   }
+}));
+
+test("the paper walkthrough keeps the station directory optional on its first step", () => withPage(({ guide, doc, opener }) => {
+  guide.open("seedqr", opener);
+  const directory = doc.getElementById("guide-stations").closest("details");
+  assert.ok(directory && !directory.open);
+  assert.equal(doc.querySelector("#guide-step h3").closest("details"), null);
 }));
 
 test("multi-station first steps list every neighbour and mark only the current station", () => withPage(({ guide, doc, click, opener }) => {
