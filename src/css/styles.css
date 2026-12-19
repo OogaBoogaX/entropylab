@@ -2646,6 +2646,8 @@ li[data-audit-code] > .muted { overflow-wrap: anywhere; }
   display: block; margin-top: var(--space-control); color: var(--muted); font-size: var(--text-note); font-weight: 400; line-height: 1.4;
 }
 .field-help-note[hidden] { display: none; }
+/* A block label (a <p class="label">) followed by its "?" shares one line with it. */
+p.label:has(+ .field-help-button) { display: inline-block; }
 /* A field the app hides takes its help with it (the "?" and note follow the label). */
 label.field > span + .field-help-button { display: inline-flex; margin-inline-start: 0.35rem; vertical-align: middle; }
 [hidden] + .field-help-button, [hidden] + .field-help-button + .field-help-note { display: none !important; }
