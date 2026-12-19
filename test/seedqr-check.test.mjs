@@ -458,3 +458,24 @@ test("the panel's modules use no storage, console, clipboard or network API", ()
     }
   }
 });
+
+// Leaving the Verify workspace calls hideShown(): shown words go back to
+// bullets, and what was entered stays, as the other stations do on leaving.
+test("hideShown() hides shown words and leaves the entered copy on the page", () => {
+  const v = vector("vector 2 standard");
+  const ui = mount();
+  ui.choose("seedqr-check-mode", "text");
+  ui.$("seedqr-check-text").value = v.digits;
+  ui.$("seedqr-check-text-run").click();
+  assert.equal(ui.state(), "parsed");
+  ui.$("seedqr-check-reveal").click();
+  assert.ok(ui.$("seedqr-check-words-value").textContent.includes(v.words));
+  ui.panel.hideShown();
+  assert.ok(!ui.host.innerHTML.includes(v.words));
+  assert.equal(ui.$("seedqr-check-reveal").getAttribute("aria-pressed"), "false");
+  assert.equal(ui.$("seedqr-check-text").value, v.digits);
+  assert.equal(ui.$("seedqr-check-concealed").hidden, true);
+  assert.equal(ui.state(), "parsed");
+  ui.$("seedqr-check-reveal").click();
+  assert.ok(ui.$("seedqr-check-words-value").textContent.includes(v.words));
+});

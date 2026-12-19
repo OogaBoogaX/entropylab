@@ -2013,3 +2013,19 @@ test("a parsed wallet.dat is reconnect-relevant by its own chain and private mat
     assert.equal(page.wipes.length, 0, "watch-only mainnet or testnet material caused a reconnect wipe");
   }
 });
+
+// The SLIP-39 check's Make and Replace boxes hold a new wallet's rolls and
+// passphrase. Online on a mainnet header without the opt-in, each is locked
+// and emptied as the check's own passphrase is; on a test network none is.
+test("the online lock covers the SLIP-39 check's dice boxes and Make passphrase as it covers its passphrase", () => {
+  const boxes = [["slip39-check-pass", "INPUT"], ["slip39-check-make-dice", "TEXTAREA"], ["slip39-check-make-pass", "INPUT"], ["slip39-check-resplit-dice", "TEXTAREA"]];
+  for (const network of ["mainnet", "testnet"]) {
+    const fields = boxes.map(([id, tagName]) => ({ ...onlineLockField(id, "1 2 3 4 5 6"), tagName }));
+    const harness = onlineLockPageHarness({ network, onLine: true, keyNetwork: network, fields });
+    harness.reevaluate();
+    for (const field of fields) {
+      assert.equal(field.readOnly, network === "mainnet", `${field.id} on ${network}: locked`);
+      assert.equal(field.value, network === "mainnet" ? "" : "1 2 3 4 5 6", `${field.id} on ${network}: text`);
+    }
+  }
+});

@@ -363,6 +363,30 @@ test("Replace: the same rolls with another threshold or count, or on the new set
   }
 });
 
+// The digest of the set being replaced covers the random values recover
+// gives, and recover sees only the groups typed. So for a backup of several
+// groups the same rolls give one new set for any members of the same groups,
+// in any order, and another set for other groups; every one is a correct set
+// of the same wallet.
+test("Replace a backup of several groups: the same rolls give another set for other groups, the same set for other members of the same groups", () => {
+  const base = fixture.sets.find((set) => set.name === "2 of 3 groups, 128-bit, not extendable");
+  const { rolls } = fixture.resplit[0];
+  const members = (group, from = 0) => base.mnemonics[group].slice(from, from + base.groups[group][0]);
+  const replace = (mnemonics) => {
+    const made = slip39ResplitFromDice(parse(mnemonics), rolls, { threshold: 2, count: 3 });
+    assert.equal(made.ok, true, made.reason);
+    return made.shares;
+  };
+  const first = replace([...members(0), ...members(1)]);
+  const others = [replace([...members(0), ...members(2)]), replace([...members(1), ...members(2)])];
+  for (const other of others) assert.equal(other.filter((share) => first.includes(share)).length, 0, "other groups gave a share of the same set");
+  assert.deepEqual(replace([...members(1), ...members(0)]), first, "the order the groups were typed in changed the set");
+  assert.deepEqual(replace([...members(0, 1), ...members(1)]), first, "other members of the same groups changed the set");
+  for (const made of [first, ...others]) {
+    assert.equal(hex(combineSlip39(parse(made.slice(0, 2)), ascii(base.passphrase)).masterSecret), base.masterSecret);
+  }
+});
+
 test("Replace refuses a set with no randomness made again as one share: it would hold the same encrypted secret", () => {
   const { rolls } = fixture.resplit[0];
   for (const extendable of [true, false]) {

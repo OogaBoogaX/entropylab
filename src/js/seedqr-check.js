@@ -9,7 +9,8 @@
 // panel's own DOM: nothing goes to storage, the clipboard, the console or
 // the network. The passphrase field shows bullets only (PassphraseVault, as
 // the app's other passphrase fields). Words appear only after Show words.
-// conceal() hides them again and takes the entered squares, the pasted
+// hideShown() (leaving the Verify workspace) hides them again and keeps what
+// was entered; conceal() hides them again and takes the entered squares, the pasted
 // digits, the picture, the list of wrong squares and the mask note off the
 // page until Show my copy. clear() (the panel's Clear, Clear Fields, End
 // Session and pagehide) empties every field and the result and zeroes every
@@ -511,12 +512,17 @@ export function mountSeedQrCheck(host, {
 
   // Something of the copy is on the page: squares, text, a result or its picture.
   const holdsCopy = () => grid.includes(1) || textInput.value !== "" || seed !== null || drawPicture !== null;
+  // Shown words go back to bullets and nothing else changes. Leaving the
+  // Verify workspace calls this, as the other stations hide what they show
+  // when left; what was entered stays on the page.
+  const hideShown = () => {
+    if (destroyed || !revealed) return;
+    revealed = false;
+    renderSeed();
+  };
   const conceal = () => {
     if (destroyed) return;
-    if (revealed) {
-      revealed = false;
-      renderSeed();
-    }
+    hideShown();
     if (concealed || !holdsCopy()) return;
     concealed = true;
     heldText = textInput.value;
@@ -604,6 +610,7 @@ export function mountSeedQrCheck(host, {
   return {
     clear,
     conceal,
+    hideShown,
     // A language switch sets every label again and redraws the grid and the
     // result; what was entered, checked and hidden stays as it was.
     retranslate() {
