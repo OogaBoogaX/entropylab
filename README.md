@@ -1089,6 +1089,13 @@ network. Enter a complete script or type continuous hex. A comparison
 cannot establish who controls the output. For witness v1 the checker
 only accepts the 32-byte Taproot form for address comparison.
 
+**Verify → Inspect a spending policy** in preview shows a tree of supported
+public `wsh()` and `tr()` conditions, the first address and an inactive
+watch-only Bitcoin Core import. For a delayed recovery example, supply two
+different compressed public test keys and a delay in blocks. The owner can
+spend immediately and keeps access when the recovery path opens. Compare
+the result with an independent implementation. Do not fund test examples.
+
 ### How do I know the downloaded HTML is authentic?
 
 Follow [Verifying the download](#verifying-the-download). Check the SHA-256

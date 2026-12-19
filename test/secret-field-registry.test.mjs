@@ -102,16 +102,6 @@ const CLEARING_PATHS = [
     },
   },
   {
-    ids: ["watch-policy-text","watch-policy-owner","watch-policy-recovery","watch-policy-blocks"],
-    why: "Public keys and policies can link addresses",
-    probe: (id) => {
-      assert.ok(lifecycle.includes("hodlWatchPolicy?.clear()"));
-      const view = read("src/js/watch-policy-view.js");
-      assert.ok(view.includes('"' + id.slice(13) + '"'));
-      assert.match(view, /for \(const \w+ of \w+\) \w+\.value = ""/);
-    },
-  },
-  {
     ids: ["ln-seed", "ln-pass", "ln-inv-input"],
     why: "Lightning: aezeed cipher seed and passphrase, and the pasted invoice/offer (a payment request that must not outlive the session)",
     probe: (id) => {
@@ -238,6 +228,16 @@ const CLEARING_PATHS = [
       assert.ok(wipe, "the Clear handler exists");
       assert.ok(wipe[1].includes(`"${id}"`), `#${id} must be reset by the Clear button`);
       assert.match(wipe[1], /field\.value = ""/, `#${id} must be reset by the Clear button`);
+    },
+  },
+  {
+    ids: ["watch-policy-text", "watch-policy-owner", "watch-policy-recovery", "watch-policy-blocks"],
+    why: "Public keys and policies can link addresses",
+    probe: (id) => {
+      assert.ok(lifecycle.includes("hodlWatchPolicy?.clear()"));
+      const view = read("src/js/watch-policy-view.js");
+      assert.ok(view.includes('"' + id.slice(13) + '"'));
+      assert.match(view, /for \(const \w+ of \w+\) \w+\.value = ""/);
     },
   },
   {
