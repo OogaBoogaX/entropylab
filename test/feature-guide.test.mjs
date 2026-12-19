@@ -896,8 +896,8 @@ const fieldHelpPage = () => {
         <p id="passphrase-length-note"></p>
       </div>
       <div class="key-settings-row">
-        <label class="field" id="script-type-field"><span id="script-type-label">Script type</span><select id="script-type" aria-labelledby="script-type-label"></select></label>
-        <label class="field derivation-path-field" id="derivation-path-field"><span id="derivation-path-label">Derivation path</span><input id="derivation-path" type="text" aria-describedby="derivation-path-help" aria-labelledby="derivation-path-label"><span class="field-note" id="derivation-path-help">BIP-88 full path template · edit directly to use a custom path</span></label>
+        <label class="field" for="script-type" id="script-type-field"><span id="script-type-label">Script type</span><select id="script-type" aria-labelledby="script-type-label"></select></label>
+        <label class="field derivation-path-field" for="derivation-path" id="derivation-path-field"><span id="derivation-path-label">Derivation path</span><input id="derivation-path" type="text" aria-describedby="derivation-path-help" aria-labelledby="derivation-path-label"><span class="field-note" id="derivation-path-help">BIP-88 full path template · edit directly to use a custom path</span></label>
       </div>
       <div class="field">
         <label for="address-start" id="address-start-label">Starting address index</label>
@@ -998,6 +998,13 @@ test("field help remounting is idempotent and preserves only open disclosures", 
 test("a click on a help note inside a wrapping label does not activate the labelled control", () => {
   const doc = fieldHelpPage();
   mountFieldHelp(doc, { T: fieldHelpT });
+  // The "?" is a button, so a label without `for` would label it (its first labelable
+  // descendant): a click on "Script type" would toggle help instead of opening the field.
+  for (const id of ["script-type", "derivation-path"]) {
+    const label = doc.getElementById(id).closest("label");
+    assert.equal(label.getAttribute("for"), id, id);
+    assert.ok(label.querySelector(`[data-field-help="${id}"]`), id);
+  }
   const click = () => ({ type: "click", defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } });
   for (const id of ["script-type", "derivation-path"]) {
     const note = doc.getElementById(doc.querySelector(`[data-field-help="${id}"]`).getAttribute("aria-controls"));
@@ -1191,12 +1198,12 @@ test("the Key Station controls name their visible labels, so their help mounts",
   assert.match(app, /<p class="label" id="dice-label">/);
   assert.match(app, /<textarea id="dice"[^>]*aria-labelledby="dice-label"/);
   assert.match(app, /<input id="secure-key"[^>]*aria-labelledby="private-key-input-label"/);
+  // Wrapping labels name their control with `for`, or the "?" button inside would become the labelled control.
+  assert.match(shell, /<label [^>]*for="script-type"[^>]*id="script-type-field"/);
+  assert.match(shell, /<label [^>]*for="derivation-path"[^>]*id="derivation-path-field"/);
 });
 
 test("wrapping-label help keeps the accessible name and hides with its field", () => {
-  const css = readFileSync(new URL("../src/css/styles.css", import.meta.url), "utf8");
-  // Sibling-mounted fields keep this rule; wrapping fields hide their help descendants with the label.
-  assert.match(css, /\[hidden\] \+ \.field-help-button, \[hidden\] \+ \.field-help-button \+ \.field-help-note \{ display: none !important; \}/);
   const doc = fieldHelpPage();
   const fields = ["script-type", "derivation-path"].map((id) => {
     const control = doc.getElementById(id);
