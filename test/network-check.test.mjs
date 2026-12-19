@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { containsMainnetPrivateKey, createOnlineLockState, isMainnetPrivateKeyBytes, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
+import { PassphraseVault, bindVaultField } from "../src/js/passphrase-vault.js";
 import { base58checkDecode as repoBase58checkDecode, base58checkEncode as repoBase58checkEncode } from "../src/js/base58.js";
 import vm from "node:vm";
 import { mountKeyScan } from "../src/js/qr-key-scan.js";
@@ -2012,5 +2013,102 @@ test("a parsed wallet.dat is reconnect-relevant by its own chain and private mat
     const page = pageWithWallet(info);
     page.goOnline();
     assert.equal(page.wipes.length, 0, "watch-only mainnet or testnet material caused a reconnect wipe");
+  }
+});
+
+// The panel passphrase fields use the real vault and binding. The key is the
+// published mainnet WIF above, so reconnect relevance is independently
+// decidable without treating an arbitrary passphrase as a mainnet key.
+const panelVaultField = (id) => {
+  const field = onlineLockField(id);
+  field.addEventListener = () => {};
+  const vault = new PassphraseVault();
+  const api = bindVaultField(field, vault);
+  const bytes = new TextEncoder().encode(ONLINE_LOCK_MAINNET_COMPRESSED);
+  try {
+    api.setBytes(bytes);
+  } finally {
+    bytes.fill(0);
+  }
+  return { field, vault };
+};
+
+for (const id of ["slip39-check-pass", "slip39-check-make-pass", "seedqr-check-pass"]) {
+  test(`reconnect wipes the ${id} vault, while the opt-in keeps it`, () => {
+    const locked = panelVaultField(id);
+    const page = onlineLockPageHarness({
+      network: "testnet", onLine: false, keyNetwork: "testnet", fields: [locked.field],
+    });
+    page.goOnline();
+    assert.ok(page.wipes.length >= 1, `${id}: the mainnet vault value did not trigger the reconnect wipe`);
+    assert.equal(locked.vault.length, 0, `${id}: the wipe cleared only the mask, not the vault`);
+    assert.equal(locked.field.value, "", `${id}: the field was not cleared`);
+
+    const optedIn = createOnlineLockState();
+    optedIn.setOptIn(true);
+    const kept = panelVaultField(id);
+    const allowed = onlineLockPageHarness({
+      network: "testnet", onLine: false, keyNetwork: "testnet", fields: [kept.field],
+      globals: { hodlOnlineLockCreateState: () => optedIn },
+    });
+    allowed.goOnline();
+    assert.equal(kept.vault.length, ONLINE_LOCK_MAINNET_COMPRESSED.length, `${id}: the opt-in did not keep the vault`);
+    assert.equal(allowed.wipes.length, 0, `${id}: the opt-in still wiped the page`);
+  });
+}
+
+test("the panel action lock follows connectivity and the opt-in", () => {
+  const state = createOnlineLockState();
+  const page = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields: [],
+    globals: { hodlOnlineLockCreateState: () => state },
+  });
+  const lock = page.context.scanAllowed;
+  assert.equal(typeof lock.panelLocked, "function");
+  assert.equal(lock.panelLocked(), false, "offline panel actions are locked");
+  page.goOnline();
+  assert.equal(lock.panelLocked(), true, "online panel actions are not locked without opt-in");
+  state.setOptIn(true);
+  assert.equal(lock.panelLocked(), false, "the opt-in did not unlock panel actions");
+  state.setOptIn(false);
+  assert.equal(lock.panelLocked(), true, "withdrawing opt-in did not lock panel actions");
+});
+
+test("the panel action lock follows its anchor field's network and fails closed", () => {
+  const state = createOnlineLockState();
+  const fields = ["seedqr-check-text", "slip39-check-make-dice", "slip39-check-resplit-dice", "slip39-check-backup-share-1"]
+    .map((id) => onlineLockField(id));
+  const page = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields,
+    globals: { hodlOnlineLockCreateState: () => state },
+  });
+  const lock = page.context.scanAllowed;
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), false, `${field.id}: offline`);
+  page.goOnline();
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), false, `${field.id}: a test-network field was locked online`);
+  assert.equal(lock.panelLocked("no-such-panel-field"), true, "an unregistered anchor did not fail closed");
+  state.setOptIn(true);
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), false, `${field.id}: the opt-in did not unlock the field`);
+  state.setOptIn(false);
+  page.switchHeaderNetwork("mainnet");
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), true, `${field.id}: a mainnet field was not locked`);
+  state.setOptIn(true);
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), false, `${field.id}: mainnet opt-in`);
+  state.setOptIn(false);
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), true, `${field.id}: withdrawing mainnet opt-in`);
+  page.context.hodlOnlineLockDecision = () => { throw new Error("decision failed"); };
+  assert.equal(lock.panelLocked(fields[0].id), true, "a decision failure did not fail closed");
+});
+
+test("the SLIP-39 dice boxes are registered, locked and wiped with mainnet fields", () => {
+  const fields = ["slip39-check-make-dice", "slip39-check-resplit-dice"]
+    .map((id) => onlineLockField(id, "123456"));
+  const page = onlineLockPageHarness({
+    network: "mainnet", onLine: true, keyNetwork: "mainnet", fields,
+  });
+  assert.ok(page.wipes.length >= 1, "the dice text did not reach the page wipe");
+  for (const field of fields) {
+    assert.equal(field.value, "", `${field.id}: dice text survived the online lock`);
+    assert.equal(field.readOnly, true, `${field.id}: the dice box was not locked`);
   }
 });
