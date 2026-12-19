@@ -71,6 +71,17 @@ test("tampering with the message invalidates the witness", async () => {
   assert.equal(verified.state, "invalid");
 });
 
+test("exact message hashing rejects unpaired surrogates before UTF-8 replacement", () => {
+  for (const message of ["\ud800", "a\udfff", "\ud800b"]) {
+    const checked = result(message, P2TR, P2TR_SIGNATURE);
+    assert.equal(checked.state, "invalid");
+    assert.equal(checked.message_hash, null);
+  }
+  for (const message of ["\ud83d\udd11", "\ufffd"]) {
+    assert.match(result(message, P2TR, P2TR_SIGNATURE).message_hash, /^[0-9a-f]{64}$/);
+  }
+});
+
 test("BIP-322 simple verifies an official P2WPKH vector", async () => {
   const verified = await result(P2WPKH_MESSAGE, P2WPKH, P2WPKH_SIGNATURE);
   assert.equal(verified.state, "valid");

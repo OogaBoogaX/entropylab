@@ -232,6 +232,8 @@ export function verifyBip322(message, address, signature) {
   const result = { state: "invalid", prefix: prefix || "smp", message_hash: null, claims: [] };
   try {
     check(typeof message === "string" && message.length <= 65536 && signature.length <= 350000);
+    // In Unicode mode only unpaired surrogates match. TextEncoder would replace them.
+    check(!/[\ud800-\udfff]/u.test(message));
     if (/^(?:smp|ful|pof)[:/]/.test(signature) || /^[a-z]{3}\//.test(signature)) {
       result.prefix = "unknown";
       return result;

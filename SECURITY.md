@@ -624,6 +624,16 @@ following model:
   or unhandled recreation starts at the launch screen. Callback tests use
   Android test doubles; real device lifecycle and erasure remain unproven.
 
+### Preview-only BIP322 message verification
+
+The verifier checks the message commitment and signatures for supported
+script templates. It does not execute arbitrary Bitcoin Script. Unsupported
+paths and active time locks cannot return a valid result. The deprecated
+compact signature format checks only P2PKH. A finalized proof of funds
+can include a message, outpoints and amounts provided by its author.
+Verification does not consult the chain, confirm a balance, establish that
+outputs are unspent or prove the signer's identity. No signing key is needed.
+
 ### Released PSBT QR transport
 
 The existing PSBT reader accepts static base64/hex, UR and PSBT-only BBQr
