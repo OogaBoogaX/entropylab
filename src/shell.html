@@ -1101,15 +1101,6 @@ words, pick one of the checksum words.</span></span>
     <p id="ln-inv-error" class="err" role="alert"></p>
     <div id="ln-inv-out" aria-live="polite"></div>
   </section>
-  <!-- preview -->
-  <section class="tool-section" aria-labelledby="ln-frame-heading">
-    <h2 id="ln-frame-heading">Isolated Lightning test</h2>
-    <p class="edge-note is-private preview-station-note">Preview only. Disconnect first and use a public test phrase. The sandbox returns only the public node key. A separate browser process is not guaranteed.</p>
-    <p class="field-note">LND follows the selected network. LDK uses the same path on every network. A different BIP-39 passphrase gives a different key.</p>
-    <div id="ln-frame-host" data-i18n-skip></div>
-    <output id="ln-isolated-result" class="psbt-kv" aria-live="polite" data-i18n-skip></output>
-  </section>
-  <!-- /preview -->
   <h2 id="ln-key-heading">Derive a Lightning node key</h2>
   <div class="row" id="ln-nodekey-tool-intro"></div>
           <button class="btn secondary" id="ln-hsm-upload" type="button">Choose hsm_secret</button>
@@ -1144,6 +1135,15 @@ words, pick one of the checksum words.</span></span>
         <p class="err" id="ln-error" role="alert"></p>
         <div id="ln-out" aria-live="polite"></div>
         <p class="muted">Seeds and derived keys remain in this page only and are never stored or sent. Memory clearing is best-effort because browsers may retain internal copies; close the page before reconnecting the computer.</p>
+  <!-- preview -->
+  <section class="tool-section" aria-labelledby="ln-frame-heading">
+    <h2 id="ln-frame-heading">Isolated Lightning test</h2>
+    <p class="edge-note is-private preview-station-note">Preview only. Disconnect first and use a public test phrase. The sandbox returns only the public node key. A separate browser process is not guaranteed.</p>
+    <p class="field-note">LND follows the selected network. LDK uses the same path on every network. A different BIP-39 passphrase gives a different key.</p>
+    <div id="ln-frame-host" data-i18n-skip></div>
+    <output id="ln-isolated-result" class="psbt-kv" aria-live="polite" data-i18n-skip></output>
+  </section>
+  <!-- /preview -->
       </div>
     <!-- preview -->
     <div class="tool-intro edge-note is-info" id="codex32-tool-intro" hidden>
