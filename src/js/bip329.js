@@ -17,7 +17,7 @@ const object = (value) => value !== null && typeof value === "object" && !Array.
 const string = (value) => typeof value === "string" && !/[\r\n\0\uD800-\uDFFF]/u.test(value);
 
 function validReference(type, ref) {
-  if (!string(ref) || !ref || ref.length > 128) return false;
+  if (!string(ref) || !ref || ref.length > 130) return false; // 65-byte uncompressed pubkey in hex
   switch (type) {
     case "tx": return /^[0-9a-f]{64}$/i.test(ref);
     case "input":

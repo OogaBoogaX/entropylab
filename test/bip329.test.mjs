@@ -61,6 +61,17 @@ test("all seven published BIP329 types round trip, including frozen outputs and 
   assert.deepEqual(reviewLabels([], [output]).records, rows);
 });
 
+test("BIP329 pubkey accepts 32, 33 and 65 bytes and rejects malformed encodings", async () => {
+  const { reviewLabels, exportLabels } = await load();
+  // SEC 2 secp256k1 generator, as in addresses-wasm.test.mjs.
+  const point = "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8";
+  const expected = [pubkey.ref.slice(2), pubkey.ref, point].map((ref) => ({ ...pubkey, ref }));
+  const invalid = [point + "00", "04" + "00".repeat(64)].map((ref) => ({ ...pubkey, ref }));
+  const plan = reviewLabels([], [lines(...expected, ...invalid)]);
+  assert.deepEqual(plan.issues.map((i) => i.line), [4, 5]);
+  assert.deepEqual(exportLabels(plan.records), lines(...expected) + "\n");
+});
+
 test("identity includes wallet origin, type and reference; omissions preserve state", async () => {
   const { reviewLabels } = await load();
   const other = { ...tx, origin: account.origin, label: "Other" };
