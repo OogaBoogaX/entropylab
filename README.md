@@ -174,6 +174,25 @@ an explicit error before those pairs are allocated.
   if your seeds are lost. BIP-138 is still a draft standard, so keep a plain
   copy of the descriptor somewhere you trust as well, and check that a saved
   copy opens.
+- **Wallet labels (BIP329, preview only).** In MS Station, open **Wallet
+  labels** to combine UTF-8 JSON Lines files from any wallet. Use public
+  practice data in preview. Go offline first. For an encrypted BIP138 file,
+  use **Open encrypted backup** and supply a recipient xpub. Labels go to
+  review even without a descriptor. A matching descriptor fills the existing
+  import form separately. Opening a backup does not authenticate its author.
+  - Review skipped lines and conflicts. **Cancel** leaves the session
+    unchanged. Replacing uses the last supplied value for each field in file
+    order. An omitted field keeps its old value. Wallet origins distinguish
+    accounts, and an absent origin stays separate from a specified one.
+  - **Export JSON Lines** saves all accepted records in this session across
+    wallets. Export before leaving. The file is **unencrypted**, may contain
+    private silent-payment scan keys, and can reveal transaction history.
+    A frozen flag is a wallet preference. It cannot enforce a spending rule.
+    Labels are separate from Journal and descriptor backup exports.
+  - Supports the seven [BIP329](https://bips.dev/329/) record types and
+    additional fields. Unsupported or malformed lines are skipped as a whole.
+    Each input and the combined export must fit 1 MiB, 10,000 lines and
+    65,536 UTF-16 code units per line. Use smaller files for larger wallets.
 - Inspects PSBT v0 transactions (paste, or upload a binary .psbt / hex or
   base64 text export; the loaded bytes download as .psbt or .txn), reports
   PSBT-provided amounts and fees, checks

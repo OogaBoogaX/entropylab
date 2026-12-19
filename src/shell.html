@@ -430,6 +430,45 @@ words, pick one of the checksum words.</span></span>
       <div class="key-tab-strip"><div class="key-tabs" id="msig-tabs" role="tablist" aria-label="Multisigs"></div><div class="add-item-control"><button class="add-key" id="add-msig" type="button" aria-label="Open MS Station to derive another multisig" aria-describedby="add-msig-tooltip" disabled>+</button><span class="add-item-tooltip" id="add-msig-tooltip" role="tooltip">Open MS Station</span></div><div class="add-item-control"><button class="add-key remove-key" id="delete-msig" type="button" aria-label="Delete current multisig" aria-describedby="delete-msig-tooltip" disabled>−</button><span class="add-item-tooltip" id="delete-msig-tooltip" role="tooltip">Delete this multisig</span></div></div>
     </div>
     <div class="card no-print tool-card" id="msig-card" role="tabpanel" hidden>
+      <!-- preview -->
+      <details class="msig-import" id="wallet-labels">
+        <summary>Wallet labels (BIP329)</summary>
+        <p class="label-description">Combine JSON Lines files for any wallet in this session. Opening an encrypted backup below also brings its labels here for review.</p>
+        <p class="edge-note is-private">Exports are unencrypted and can include scan keys and transaction history. Keep them offline. A frozen flag records a wallet preference and cannot prevent spending.</p>
+        <div class="row tool-actions">
+          <button class="btn secondary" id="wallet-labels-open" type="button">Open label file</button>
+          <input type="file" id="wallet-labels-file" accept=".jsonl,.ndjson,.json,.txt" hidden>
+          <button class="btn secondary" id="wallet-labels-export" type="button" disabled>Export JSON Lines</button>
+          <button class="btn red" id="wallet-labels-clear" type="button" disabled>Clear labels</button>
+        </div>
+        <p class="field-note" id="wallet-labels-count"></p>
+        <p class="edge-note is-info" role="status" id="wallet-labels-status"></p>
+        <div class="tool-section" id="wallet-labels-review" hidden>
+          <p class="edge-note is-private" id="wallet-labels-issues" hidden></p>
+          <div id="wallet-labels-conflicts" hidden>
+            <p class="edge-note is-private">Some values differ. Replacing applies all changes in file order, including changes to frozen outputs. The last supplied value wins.</p>
+            <p class="edge-note is-private" id="wallet-labels-thaw" hidden></p>
+            <button class="btn secondary" type="button" id="wallet-labels-reveal" aria-controls="wallet-labels-comparison" aria-expanded="false">Show conflicts</button>
+            <div id="wallet-labels-comparison" hidden>
+              <p class="label" id="wallet-labels-position" aria-live="polite"></p>
+              <p class="field-note">Before</p>
+              <div class="mono" id="wallet-labels-before" data-i18n-skip data-private-value></div>
+              <p class="field-note">After</p>
+              <div class="mono" id="wallet-labels-after" data-i18n-skip data-private-value></div>
+              <div class="row tool-actions">
+                <button class="btn secondary" type="button" id="wallet-labels-previous">Previous conflict</button>
+                <button class="btn secondary" type="button" id="wallet-labels-next">Next conflict</button>
+              </div>
+            </div>
+          </div>
+          <div class="row tool-actions">
+            <button class="btn primary" id="wallet-labels-apply" type="button">Import records</button>
+            <button class="btn red" id="wallet-labels-replace" type="button" hidden>Import and replace conflicts</button>
+            <button class="btn secondary" id="wallet-labels-cancel" type="button">Cancel</button>
+          </div>
+        </div>
+      </details>
+      <!-- /preview -->
       <div class="key-summary" id="msig-summary" hidden>
         <div class="key-summary-text">
           <code class="key-summary-fingerprint" id="msig-summary-policy"></code>

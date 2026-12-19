@@ -104,7 +104,7 @@ var hodlCoreWallet = (() => {
   };
 
   // Throws unless the whole body is a public descriptor or a bare key.
-  const readPublicDescriptor = (body, decode) => {
+  const readPublicDescriptor = (body, decode, originsOnly = false) => {
     let at = 0;
     const fail = () => {
       throw NOT_PUBLIC;
@@ -130,7 +130,8 @@ var hodlCoreWallet = (() => {
         need(FINGERPRINT);
         while (skip("/")) step();
         expect("]");
-      }
+        if (originsOnly) return;
+      } else if (originsOnly) fail();
       const extended = take(EXTENDED_PUBLIC);
       if (extended !== null) {
         if (!extendedKeyIsPublic(extended, decode)) fail();
@@ -210,6 +211,16 @@ var hodlCoreWallet = (() => {
     if (FUNCTION_NAME.test(body)) script("top");
     else key(true);
     if (at !== body.length) fail();
+  };
+  // BIP329 omits the key itself at every key position (test/bip329.test.mjs).
+  const isLabelOrigin = (text) => {
+    if (typeof text !== "string" || !text.includes("(") || !text.includes("[")) return false;
+    try {
+      readPublicDescriptor(text, null, true);
+      return true;
+    } catch {
+      return false;
+    }
   };
   const isDescriptorFunction = (name) => DESCRIPTOR_PLACES.has(name);
   // decode: a Base58Check decoder that verifies the checksum (the app's
@@ -1076,6 +1087,7 @@ var hodlCoreWallet = (() => {
     descriptorFunctions,
     bytesToHex,
     descriptorIsPublic,
+    isLabelOrigin,
     isDescriptorFunction,
     recordNamePublic,
     locatorHashPublic,
