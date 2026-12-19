@@ -628,7 +628,8 @@ following model:
 
 The verifier checks the message commitment and signatures for supported
 script templates. It does not execute arbitrary Bitcoin Script. Unsupported
-paths and active time locks cannot return a valid result. The deprecated
+paths and active challenge time locks cannot return a valid result. Relative
+locks on additional proof inputs are advisory. The deprecated
 compact signature format checks only P2PKH. A finalized proof of funds
 can include a message, outpoints and amounts provided by its author.
 Verification does not consult the chain, confirm a balance, establish that

@@ -6,9 +6,11 @@ export function mountBip322(host, hodlTText) {
   const get = name => host.querySelector("#bip322-" + name);
   const fields = ["message", "address", "signature"].map(get);
   const result = get("result");
+  let unavailable = false;
   function invalidate() {
     result.replaceChildren();
     delete result.dataset.state;
+    if (unavailable) line(hodlTText("Verification is unavailable. Reload the page and try again."));
   }
   function clear() {
     for (const field of fields) field.value = "";
@@ -24,7 +26,10 @@ export function mountBip322(host, hodlTText) {
   get("clear").addEventListener("click", clear);
   Promise.all([wasmReady, psbtWasmReady]).then(() => {
     get("verify").disabled = false;
-  }, () => line(hodlTText("Verification is unavailable. Reload the page and try again.")));
+  }, () => {
+    unavailable = true;
+    invalidate();
+  });
   get("verify").addEventListener("click", () => {
     invalidate();
     const [message, address, signature] = fields;
@@ -42,7 +47,12 @@ export function mountBip322(host, hodlTText) {
     if (r.embedded) line(hodlTText("Embedded message") + " · " + r.embedded);
     if (r.prefix === "pof") {
       line(hodlTText("Unverified claims only. This does not check whether outputs exist, remain unspent or represent all holdings."));
-      for (const claim of r.claims) line(claim.outpoint + " · " + claim.sats + " sat");
+      if (r.claims.some(claim => claim.sequence !== undefined))
+        line(hodlTText("Some claimed outputs have relative time locks. Their age has not been checked against the chain."));
+      for (const claim of r.claims) {
+        const lock = claim.sequence === undefined ? "" : " · nSequence = " + claim.sequence;
+        line(claim.outpoint + " · " + claim.sats + " sat" + lock);
+      }
     }
   });
   return { clear, invalidate };

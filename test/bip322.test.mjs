@@ -1,5 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { Transaction, Script, p2wpkh } from "@scure/btc-signer";
+import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { verifyBip322 } from "../src/js/bip322.js";
 
 const P2TR = "bc1pcquvhrqv0q68t4m0hfq6tpn006qrskyc7yrqnp2uyrf2emg3wynsdjyk38";
@@ -24,6 +29,70 @@ const LEGACY_MESSAGE = "Hello World";
 const LEGACY_SIGNATURE = "IPg+QjkJZe3tgZttQ9tb8q3Me93e1VQbu2zYrYRjpWgFyxHArrut7BGI4yNvkywSXxs74wSG1zVF+qsYrj0iLy0=";
 
 const result = (message, address, signature) => verifyBip322(message, address, signature);
+
+// Independent BIP322 fixtures. Use @scure transactions and the public SEC2
+// generator (scalar 1), including freshly signed inconsistent UTXO claims.
+const scalar = Buffer.from("00".repeat(31) + "01", "hex");
+const hash = (name, data) => createHash(name).update(data).digest();
+function messageSpend(script) {
+  const tag = hash("sha256", "BIP0322-signed-message");
+  const digest = hash("sha256", Buffer.concat([tag, tag, Buffer.from("proof")]));
+  const spend = new Transaction({ version: 0, allowUnknownVersion: true });
+  spend.addOutput({ script, amount: 0n });
+  spend.addInput({ txid: new Uint8Array(32), index: 0xffffffff, sequence: 0,
+    finalScriptSig: Script.encode([0, digest]) });
+  return spend.id;
+}
+
+test("full P2PKH enforces STRICTENC even for a correctly signed hybrid key", () => {
+  for (const prefix of [2, 4, 6]) {
+    const pub = secp256k1.getPublicKey(scalar, prefix === 2);
+    pub[0] = prefix;
+    const script = Script.encode(["DUP", "HASH160", hash("ripemd160", hash("sha256", pub)), "EQUALVERIFY", "CHECKSIG"]);
+    const tx = new Transaction({ version: 2, allowUnknownOutputs: true });
+    tx.addInput({ txid: messageSpend(script), index: 0, sequence: 0 });
+    tx.addOutput({ script: Uint8Array.of(0x6a), amount: 0n });
+    const der = secp256k1.sign(tx.preimageLegacy(0, script, 1), scalar, { prehash: false, format: "der" });
+    tx.updateInput(0, { finalScriptSig: Script.encode([Uint8Array.of(...der, 1), pub]) });
+    const checked = result("proof", Buffer.from(script).toString("hex"), "ful" + Buffer.from(tx.hex, "hex").toString("base64"));
+    assert.equal(checked.state, prefix === 6 ? "invalid" : "valid", "prefix " + prefix);
+  }
+});
+
+function sharedProof(claimed, sequence = 0, reverse = false) {
+  const { script, address } = p2wpkh(secp256k1.getPublicKey(scalar));
+  const previous = new Transaction();
+  previous.addInput({ txid: new Uint8Array(32).fill(1), index: 0 });
+  for (const amount of [21000n, 42000n]) previous.addOutput({ script, amount });
+  const tx = new Transaction({ version: 2, allowUnknownOutputs: true });
+  tx.addInput({ txid: messageSpend(script), index: 0, sequence: 0, witnessUtxo: { script, amount: 0n } });
+  const claims = [
+    { txid: previous.id, index: 0, sequence, witnessUtxo: { script, amount: claimed } },
+    { txid: previous.id, index: 1, sequence: 0, nonWitnessUtxo: previous.toBytes(true) },
+  ];
+  for (const input of reverse ? claims.reverse() : claims) tx.addInput(input);
+  tx.addOutput({ script: Uint8Array.of(0x6a), amount: 0n });
+  assert.equal(tx.sign(scalar), 3);
+  tx.finalize();
+  return result("proof", address, "pof" + Buffer.from(tx.toPSBT()).toString("base64"));
+}
+
+test("proof reconciles witness claims with a shared previous transaction in either order", () => {
+  for (const reverse of [false, true]) {
+    assert.equal(sharedProof(21000n, 0, reverse).state, "valid");
+    const conflict = sharedProof(23000n, 0, reverse);
+    assert.equal(conflict.state, "invalid");
+    assert.deepEqual(conflict.claims, []);
+  }
+});
+
+test("later proof sequences are advisory under BIP322 and leave the challenge verdict intact", () => {
+  const checked = sharedProof(21000n, 144);
+  assert.equal(checked.state, "valid");
+  assert.deepEqual(checked.time_locks, { T: 0, S: 0, active: false });
+  assert.equal(checked.claims[0].sequence, 144);
+  assert.equal(sharedProof(21000n, 0x80000001).claims[0].sequence, undefined);
+});
 
 test("BIP-322 simple verifies an official P2TR vector", async () => {
   const verified = await result(P2TR_MESSAGE, P2TR, P2TR_SIGNATURE);
@@ -172,9 +241,36 @@ test("reject extra bytes, incorrect key commitments and forced simple legacy sig
   assert.equal((await result("x", "5220" + "01".repeat(32), "smpAQA=")).state, "inconclusive");
 });
 
+test("failed verifier readiness survives language changes, input and Clear", async () => {
+  const source = readFileSync(new URL("../src/js/bip322-view.js", import.meta.url), "utf8");
+  const mount = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function") + "\nmountBip322", {
+    wasmReady: Promise.resolve(), psbtWasmReady: Promise.reject(new Error("offline")),
+    document: { createElement: () => ({}) },
+  });
+  const controls = new Map();
+  const host = { querySelector(id) {
+    if (!controls.has(id)) controls.set(id, {
+      dataset: {}, disabled: true, addEventListener(type, fn) { this[type] = fn; },
+      replaceChildren() { this.textContent = ""; }, append(node) { this.textContent += node.textContent; },
+    });
+    return controls.get(id);
+  } };
+  let translations = 0;
+  const view = mount(host, () => String(++translations));
+  await new Promise(resolve => setImmediate(resolve));
+  const status = controls.get("#bip322-result");
+  assert.ok(status.textContent);
+  for (const action of [view.invalidate, controls.get("#bip322-message").input, view.clear]) {
+    const previous = status.textContent;
+    action();
+    assert.ok(status.textContent);
+    assert.notEqual(status.textContent, previous);
+    assert.equal(controls.get("#bip322-verify").disabled, true);
+  }
+});
+
 // Public fields only, flattened from bitcoin/bips bip-0322/{basic,generated}-test-vectors.json.
 // Each signature is a case. Key-generation material is deliberately omitted.
-import { readFileSync } from "node:fs";
 const examples = JSON.parse(readFileSync(new URL("./fixtures/bip322-messages.json", import.meta.url), "utf8"));
 for (const [i, v] of examples.entries()) test("BIP322 vector " + i + " " + v.variant + " " + v.type, () => {
   const checked = verifyBip322(v.message, v.address, v.signature);

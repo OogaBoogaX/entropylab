@@ -65,12 +65,16 @@ function txLayout(tx) {
   };
 }
 
+function relativeLock(version, sequence) {
+  return version === 2 && !(sequence & 0x80000000) && (sequence & 0xffff) !== 0;
+}
+
 // Require resolved UTXOs, including the actual previous transaction for
 // non-witness spends. A previous input may already carry that transaction.
 function proofInputs(doc, challenge, result) {
   const previous = new Map(), seen = new Set();
   let total = 0n;
-  return doc.inputs.map((pairs, i) => {
+  const inputs = doc.inputs.map((pairs, i) => {
     const { txid, vout } = doc.tx.inputs[i], outpoint = txid + ":" + vout;
     check(!seen.has(outpoint) && !pairs.some(p => p.decodeError));
     seen.add(outpoint);
@@ -84,10 +88,9 @@ function proofInputs(doc, challenge, result) {
       check(hex.encode(hash256(serializeTx(prior)).reverse()) === txid);
       previous.set(txid, prior.outputs);
     }
-    if (previous.has(txid)) {
+    if (!claim && previous.has(txid)) {
       const output = previous.get(txid)[vout];
-      check(output && (claim || get("01") === undefined));
-      if (claim) check(claim.value === output.amount && eqBytes(claim.scriptPubKey, output.script));
+      check(output && get("01") === undefined);
       claim = { value: output.amount, scriptPubKey: output.script };
     }
     if (!i) {
@@ -98,10 +101,23 @@ function proofInputs(doc, challenge, result) {
       check(claim && (previous.has(txid) || stack.length));
       total += claim.value;
       check(total <= 2100000000000000n);
-      result.claims.push({ outpoint, sats: String(claim.value) });
+      const entry = { outpoint, sats: String(claim.value) };
+      // Only the challenge input contributes S. Later locks are advisory.
+      const { sequence } = doc.tx.inputs[i];
+      if (relativeLock(doc.tx.version, sequence)) entry.sequence = sequence;
+      result.claims.push(entry);
     }
     return { claim, scriptSig, stack };
   });
+  // A later input may supply evidence contradicting an earlier witness
+  // claim. It cannot supply a missing earlier UTXO under BIP322.
+  inputs.forEach(({ claim }, i) => {
+    const { txid, vout } = doc.tx.inputs[i];
+    if (!previous.has(txid)) return;
+    const output = previous.get(txid)[vout];
+    check(output && claim.value === output.amount && eqBytes(claim.scriptPubKey, output.script));
+  });
+  return inputs;
 }
 
 // Exact BIP322 delayed-key shape. Enforce MINIMALIF and CSV (BIP112)
@@ -220,7 +236,7 @@ function verifyInput(ctx, index, { claim, scriptSig, stack }) {
     check(eqBytes(secp.Signature.fromBytes(der, "der").toBytes("der"), der));
     for (;;) {
       const key = keys[k++];
-      check(key && (key.length === 33 || (!segwit && key.length === 65)));
+      check(key && (key.length === 33 || (!segwit && key.length === 65 && key[0] === 4)));
       if (--ctx.budget < 0) throw unsupported;
       if (secp.verify(der, digest, key, { prehash: false, format: "der", lowS: true })) break;
     }
@@ -288,7 +304,7 @@ export function verifyBip322(message, address, signature) {
     if (future) throw unsupported;
     const T = tx.locktime, S = tx.inputs[0].sequence;
     const active = (T !== 0 && tx.inputs.some(i => i.sequence !== 0xffffffff)) ||
-      (tx.version === 2 && !(S & 0x80000000) && (S & 0xffff) !== 0);
+      relativeLock(tx.version, S);
     result.time_locks = { T, S, active };
     result.state = active ? "inconclusive" : "valid";
   } catch (error) {
