@@ -7565,6 +7565,20 @@ function hodlBindAddressCheck() {
     }).catch(() => {});
   }
 }
+// Per-field Key Station help is preview-only the same way: release builds fold
+// the flag, so the module is never imported and no help controls are mounted.
+var hodlFieldHelp = null;
+function hodlBindFieldHelp() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./field-help.js").then((module) => {
+      if (hodlFieldHelp) return;
+      hodlFieldHelp = module.initFieldHelp(document, {
+        T: hodlTText,
+        themeToggle: document.getElementById("theme-toggle"),
+      });
+    }).catch(() => {});
+  }
+}
 // The SeedQR export's numbered copy grid and mask (preview builds, once the
 // module above has loaded); "" otherwise.
 function hodlSeedQrCopyGrid(format, words) {
@@ -28705,6 +28719,7 @@ async function hodlBoot() {
   hodlInitSecretFieldAutoClear();
   hodlInitNetworkPicker();
   hodlInitTheme();
+  hodlBindFieldHelp();
   if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) hodlXkeyScanAllowed = hodlInitOnlineLock();
   hodlInitBetaWarningDismiss();
   hodlInitIntroDismiss();
