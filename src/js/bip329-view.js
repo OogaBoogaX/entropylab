@@ -24,7 +24,7 @@ export function mountWalletLabels({ doc, allowed, download }) {
     index = 0;
     file.value = "";
     conceal();
-    el("review").hidden = true;
+    el("review").hidden = el("backup-warning").hidden = true;
     el("thaw").textContent = el("issues").textContent = el("position").textContent = "";
     el("export").disabled = el("clear").disabled = !current.length;
     el("count").textContent = t("Session records: {n}. Frozen outputs: {frozen}.", {
@@ -41,7 +41,7 @@ export function mountWalletLabels({ doc, allowed, download }) {
     if ((reading || pending || current.length) && !permitted()) locked();
   };
 
-  function offer(sources) {
+  function offer(sources, { labelsOnlyBackup = false } = {}) {
     panel.open = true;
     if (!permitted()) return locked();
     reset();
@@ -68,6 +68,7 @@ export function mountWalletLabels({ doc, allowed, download }) {
     el("conflicts").hidden = el("replace").hidden = !conflicts.length;
     el("apply").hidden = conflicts.length > 0;
     el("apply").disabled = accepted === 0;
+    el("backup-warning").hidden = !labelsOnlyBackup;
     el("review").hidden = false;
   }
 

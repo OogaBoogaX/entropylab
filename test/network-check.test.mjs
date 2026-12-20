@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { createOnlineLockState, isMainnetPrivateKeyBytes, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
+import { containsMainnetPrivateKey, createOnlineLockState, isMainnetPrivateKeyBytes, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
 import { base58checkDecode as repoBase58checkDecode, base58checkEncode as repoBase58checkEncode } from "../src/js/base58.js";
 import vm from "node:vm";
 import { mountKeyScan } from "../src/js/qr-key-scan.js";
@@ -906,6 +906,7 @@ function onlineLockPageHarness({ network = "mainnet", onLine = false, fields = [
     hodlOnlineLockDecision: lockDecision,
     hodlOnlineLockIsMainnetKey: isMainnetPrivateKeyText,
     hodlOnlineLockIsMainnetKeyBytes: isMainnetPrivateKeyBytes,
+    hodlOnlineLockContainsMainnetKey: containsMainnetPrivateKey,
     hodlOnlineLockCreateModal: () => ({ overlay: { querySelector: (selector) => modalParts[selector] ?? null }, hide() {}, show() {} }),
     base58checkDecode,
     base58checkDecodeBytes: (bytes) => base58checkDecode(new TextDecoder().decode(bytes)),

@@ -721,7 +721,8 @@ recipient xpub can write a BIP138 backup. The [reader](src/js/bip138.js)
 still requires the descriptor to name the opening key when present. A rejected
 descriptor withholds every label. Locked or invalid UTF-8 label data does
 not prevent a valid descriptor from opening. Labels alone carry no such
-binding. A label, origin or spendability flag proves
+binding. The [review step](src/js/bip329-view.js) warns about this when
+the backup has no descriptor. A label, origin or spendability flag proves
 neither ownership nor permission to spend.
 
 The [importer](src/js/bip329.js) checks references and metadata, limits

@@ -204,6 +204,7 @@ test("preview file review, conflict disclosure, cancel, replace, export and clea
   choose(data);
   await tick();
   assert.ok(data.every((b) => b === 0));
+  assert.equal(el("backup-warning").hidden, true);
   assert.equal(el("export").disabled, true);
   assert.equal(el("issues").hidden, false);
   assert.equal(el("apply").disabled, false);
@@ -289,13 +290,15 @@ test("MS Station opens a labels-only encrypted file for review without overwriti
   field.dispatchEvent(new Event("input"));
   assert.equal(descriptor.value, "unchanged");
   assert.equal(el("review").hidden, false);
+  assert.equal(el("backup-warning").hidden, false);
   press("apply");
+  assert.equal(el("backup-warning").hidden, true);
   press("export");
   assert.deepEqual(JSON.parse(downloads[0].text), frozen);
 });
 
 test("MS Station restores a valid descriptor and reports unavailable labels without staging them", async (t) => {
-  const { doc, panel, el, connect } = await setup();
+  const { doc, panel, el, connect, press } = await setup();
   const old = globalThis.document;
   globalThis.document = doc;
   globalThis.__ENTROPYLAB_PREVIEW__ = true;
@@ -309,7 +312,7 @@ test("MS Station restores a valid descriptor and reports unavailable labels with
   const file = doc.getElementById("msig-backup-file");
   const input = doc.getElementById("msig-descriptor");
   const key = backup.bip138KeyFromXpubText(xpub.ref).key;
-  for (const [code, content] of [["labels-damaged", hex("ff")], ["labels-locked", encode(lines(frozen))]]) {
+  for (const [code, content] of [["", encode(lines(frozen))], ["labels-damaged", hex("ff")], ["labels-locked", encode(lines(frozen))]]) {
     if (code === "labels-locked") connect();
     input.value = "";
     const bytes = backup.bip138EncodeBackup({ keys: [key], nonce: hex(mixed.nonce),
@@ -320,8 +323,12 @@ test("MS Station restores a valid descriptor and reports unavailable labels with
     field.value = xpub.ref;
     field.dispatchEvent(new Event("input"));
     assert.equal(input.value, descriptor);
-    assert.equal(doc.getElementById("msig-backup-status").getAttribute("data-bip138-status"), code);
-    assert.equal(el("review").hidden, true);
+    if (code) {
+      assert.equal(doc.getElementById("msig-backup-status").getAttribute("data-bip138-status"), code);
+    }
+    assert.equal(el("review").hidden, Boolean(code));
+    assert.equal(el("backup-warning").hidden, true);
+    if (!code) press("cancel");
     assert.equal(el("export").disabled, true);
   }
 });
