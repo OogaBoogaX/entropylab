@@ -27029,7 +27029,7 @@ function hodlInitOnlineLock() {
   const registered = new Set([
     "dice", "cards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "seed-numbers", "seed", "key", "secure-key", "pass",
     "psbt-key", "psbt-pass", "nonce-key", "nonce-pass", "bip85-key", "sp-key", "sp-pass", "bip47-key", "bip47-pass", "ln-seed", "ln-pass", "journal-input", "journal-phrase", "journal-notes-text", "journal-create-password", "journal-create-confirm", "journal-open-password",
-    "codex32-shares", "seedxor-part-a", "seedxor-part-b", "seedxor-part-c", "seedxor-part-d", "seedxor-original", "slip39-check-pass", "seedqr-check-text", "seedqr-check-pass", "recovery-eq-phrase", "recovery-eq-passphrase",
+    "codex32-shares", "seedxor-part-a", "seedxor-part-b", "seedxor-part-c", "seedxor-part-d", "seedxor-original", "slip39-check-pass", "slip39-check-make-pass", "slip39-check-make-dice", "slip39-check-resplit-dice", "seedqr-check-text", "seedqr-check-pass", "recovery-eq-phrase", "recovery-eq-passphrase",
   ]);
   const keyStation = new Set(["dice", "cards", "direct-cards", "hex", "bin", "base4", "base8", "base32", "base64", "seed-numbers", "seed", "key", "secure-key", "pass"]);
   const journalFields = new Set(["journal-input", "journal-phrase", "journal-notes-text", "journal-create-password", "journal-create-confirm", "journal-open-password"]);
@@ -27065,7 +27065,9 @@ function hodlInitOnlineLock() {
   // leave the whole private key in an immutable string. The #pass and
   // station passphrase vaults use their own byte helpers here; every byte
   // copy is zeroed, and the key checks never decode a temporary string.
-  const vaultPassphraseFields = new Set(["pass", "sp-pass", "psbt-pass", "nonce-pass", "bip47-pass"]);
+  const vaultPassphraseFields = new Set(["pass", "sp-pass", "psbt-pass", "nonce-pass", "bip47-pass", "slip39-check-pass", "slip39-check-make-pass", "seedqr-check-pass"]);
+  // A vault emptied by a refusal is not a deliberately blank passphrase.
+  const refusedPassphrases = new Set();
   // A vault-bound field shows a mask of U+2022 bullets while the vault holds
   // the real value, so DOM text over an empty or missing vault is restored
   // text only when it holds a character the mask never shows. Whitespace
@@ -27084,14 +27086,40 @@ function hodlInitOnlineLock() {
       } else {
         const bound = typeof hodlStationPassphraseFields === "undefined" ? null : hodlStationPassphraseFields?.[field.id];
         if (bound) return bound.vault.length > 0 || restoredVaultText(field);
+        const panelBound = field.hodlPassphraseVault;
+        if (panelBound) return panelBound.vault.length > 0 || restoredVaultText(field);
       }
       return valueOf(field) !== "";
     } catch {
       return true;
     }
   };
+  // Whether a passphrase field's vault holds committed text. Only the vault
+  // counts: during an IME composition the field shows raw composing text that
+  // the vault has not taken, and a deletion in an empty field leaves it empty.
+  const vaultHoldsPassphrase = (field) => {
+    try {
+      if (field.id === "pass") return hodlPassphraseVault.length > 0;
+      const bound = (typeof hodlStationPassphraseFields === "undefined" ? null : hodlStationPassphraseFields?.[field.id])
+        ?? field.hodlPassphraseVault ?? null;
+      return (bound?.vault?.length ?? 0) > 0;
+    } catch {
+      return false;
+    }
+  };
   const passphraseBytes = (field) => {
-    const bytes = field.id === "pass" ? hodlPassphraseFieldBytes() : hodlStationPassphraseBytes(field.id);
+    let bytes;
+    if (field.id === "pass") bytes = hodlPassphraseFieldBytes();
+    else if (field.hodlPassphraseVault) {
+      const held = field.hodlPassphraseVault.vault.bytes();
+      if (held.length) bytes = held;
+      else {
+        held.fill(0);
+        // Text restored by the browser never entered the vault. Classify that
+        // DOM text too; the U+2022 mask alone is not restored text.
+        bytes = restoredVaultText(field) ? new TextEncoder().encode(valueOf(field)) : "";
+      }
+    } else bytes = hodlStationPassphraseBytes(field.id);
     if (bytes === "") return null;
     if (!ArrayBuffer.isView(bytes) || typeof bytes.fill !== "function") throw new TypeError("Invalid passphrase vault bytes.");
     return bytes;
@@ -27222,9 +27250,15 @@ function hodlInitOnlineLock() {
   // their inputs, so retaining an element here would leave an unlocked clone.
   const fields = () => [...document.querySelectorAll("input, textarea")].filter(isRegistered);
   const isScreened = (field) => !isRegistered(field) && textLike(field);
+  // These registered panel fields keep the transfer screen whenever their own
+  // registered decision is not the mainnet lock.
+  const transferScreened = new Set(["slip39-check-make-pass", "slip39-check-make-dice", "slip39-check-resplit-dice"]);
   // Screened boxes are resolved afresh too: multisig and other tools create
   // textareas after the lock has been initialized.
-  const screenedFields = () => [...document.querySelectorAll("input, textarea")].filter(isScreened);
+  // The three registered SLIP-39 boxes stay in the reconnect sweep too, as on
+  // rock, while their registered decision is not the mainnet lock.
+  const screenedFields = () => [...document.querySelectorAll("input, textarea")].filter((field) =>
+    isScreened(field) || (transferScreened.has(field.id) && isRegistered(field) && decision(field) !== "lock"));
   const targetField = (target) => {
     let element = target?.nodeType === 3 ? target.parentElement : target;
     while (element && element !== document) {
@@ -27236,7 +27270,9 @@ function hodlInitOnlineLock() {
   const targetScreenedField = (target) => {
     let element = target?.nodeType === 3 ? target.parentElement : target;
     while (element && element !== document) {
-      if (isRegistered(element)) return null;
+      if (isRegistered(element)) {
+        return transferScreened.has(element.id) && decision(element) !== "lock" ? element : null;
+      }
       if (isScreened(element)) return element;
       element = element.parentElement;
     }
@@ -27303,15 +27339,26 @@ function hodlInitOnlineLock() {
   };
   const clearPassphraseVault = (field) => {
     if (!vaultPassphraseFields.has(field.id)) return;
+    // Mark a refusal only when this clear discards a passphrase. A vault a
+    // panel's own reset already emptied (the page wipe's clear() runs first)
+    // holds no choice to refuse, and the panel has resolved it.
+    let held = true;
     if (field.id === "pass") {
+      try { held = hodlPassphraseVault.length > 0 || restoredVaultText(field); } catch {}
       try { hodlPassphraseVaultField?.clear(); } catch {}
       try { hodlPassphraseVault.clear(); } catch {}
+      if (held) refusedPassphrases.add(field.id);
       return;
     }
     let bound = null;
-    try { bound = hodlStationPassphraseFields?.[field.id] ?? null; } catch {}
+    try {
+      bound = (typeof hodlStationPassphraseFields === "undefined" ? null : hodlStationPassphraseFields?.[field.id])
+        ?? field.hodlPassphraseVault ?? null;
+    } catch {}
+    try { held = (bound?.vault?.length ?? 0) > 0 || restoredVaultText(field); } catch {}
     try { bound?.api?.clear(); } catch {}
     try { bound?.vault?.clear(); } catch {}
+    if (bound && held) refusedPassphrases.add(field.id);
   };
   const clearKeyField = (field) => {
     clearPassphraseVault(field);
@@ -27359,7 +27406,10 @@ function hodlInitOnlineLock() {
   const clearScreenedKeyFields = () => {
     for (const field of screenedFields()) {
       if (!screenedHasKey(field)) continue;
-      try { clearField(field); } catch {}
+      try {
+        if (transferScreened.has(field.id) && isRegistered(field)) clearKeyField(field);
+        else clearField(field);
+      } catch {}
     }
   };
   const applyFields = () => {
@@ -27387,6 +27437,8 @@ function hodlInitOnlineLock() {
     // The shared wipe normally clears these already. Keep the invariant even
     // if it is unavailable or throws, without recursively calling reevaluate.
     for (const field of lockedWithText) clearKeyField(field);
+    // A refusal mark outlives the wipe: only an accepted edit or the panel's own
+    // reset (which drops everything the panel held) resolves it.
   };
   const hasDerivedResult = () => {
     if (typeof hodlWalletResult !== "undefined" && hodlWalletResult) return true;
@@ -27846,7 +27898,12 @@ function hodlInitOnlineLock() {
     renderNote();
   };
   const clearScreenedAndRefresh = (field, withRefusal = true) => {
-    clearField(field);
+    if (transferScreened.has(field.id) && isRegistered(field)) {
+      clearKeyField(field);
+      // A refused paste or drop never reached the vault, so clearKeyField saw
+      // nothing to discard; the user's intended passphrase was still refused.
+      if (vaultPassphraseFields.has(field.id)) refusedPassphrases.add(field.id);
+    } else clearField(field);
     if (withRefusal) showScreenedRefusal(field);
     if (typeof field.dispatchEvent !== "function") return;
     redispatching = true;
@@ -28102,6 +28159,11 @@ function hodlInitOnlineLock() {
     if (!field) return;
     const result = decision(field);
     if (result !== "lock" && result !== "clear-key") {
+      // A refusal is resolved by a passphrase the vault accepted, not by any
+      // input event: an empty field stays refused (typing reaches the vault at
+      // beforeinput, so it is already counted here; an edit the vault takes
+      // later is resolved when passphraseRefused next checks the vault).
+      if (refusedPassphrases.has(field.id) && vaultHoldsPassphrase(field)) refusedPassphrases.delete(field.id);
       if (wipeNotice) {
         wipeNotice = false;
         renderNote();
@@ -28164,6 +28226,7 @@ function hodlInitOnlineLock() {
     } finally {
       const hadScreenedRefusal = !!screenedRefusalField;
       dismissScreenedRefusal();
+      refusedPassphrases.clear();
       ended = true;
       state.setOptIn(false);
       if (hadScreenedRefusal) {
@@ -28282,6 +28345,49 @@ function hodlInitOnlineLock() {
   scanAllowed.fileAllowed = fileAllowed;
   scanAllowed.fileRefusal = fileRefusal;
   scanAllowed.journalImportAllowed = journalImportAllowed;
+  // A panel that has reset itself (its Clear, or the page wipe's clear()) drops
+  // its rolls and shares too, so its blank passphrase is now a choice.
+  scanAllowed.resolvePassphraseRefusal = (id) => {
+    refusedPassphrases.delete(id);
+  };
+  // Text a panel puts back from its own hidden copy (Show my shares) never
+  // passes the transfer screen, so the panel asks for it here.
+  scanAllowed.screenRestored = (field) => {
+    if (!field || !screenedLockActive()) return false;
+    try {
+      if (targetScreenedField(field) !== field || !screenedHasKey(field)) return false;
+      clearScreenedAndRefresh(field);
+      return true;
+    } catch {
+      try { field.value = ""; } catch {}
+      return true;
+    }
+  };
+  scanAllowed.passphraseRefused = (id) => {
+    try {
+      // onInput can run before the vault's target-phase listener commits an
+      // input-only edit. Resolve that late commit whenever a panel asks; an
+      // empty vault, including uncommitted composition text, stays refused.
+      if (refusedPassphrases.has(id)) {
+        const field = byId(id);
+        if (field && vaultHoldsPassphrase(field)) refusedPassphrases.delete(id);
+      }
+      return refusedPassphrases.has(id);
+    } catch {
+      return true;
+    }
+  };
+  // Panel buttons can make or restore secrets without an input event to screen.
+  // Their anchor is a registered field, so its own network decision applies;
+  // an unknown anchor or a failed decision fails closed.
+  scanAllowed.panelLocked = (id) => {
+    try {
+      const field = byId(id);
+      return field ? decision(field) === "lock" : screenedLockActive();
+    } catch {
+      return true;
+    }
+  };
   globalThis.hodlFileLock = scanAllowed;
   return scanAllowed;
 }
