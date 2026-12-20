@@ -483,10 +483,10 @@ test("SP session loading refuses a refused or lost passphrase instead of derivin
   const previous = globalThis.hodlFileLock;
   globalThis.hodlFileLock = { fileRefusal: () => "online lock refusal" };
   try {
-    let roots = 0;
+    let roots = 0, wipes = 0;
     const api = await loadAppFunctions(["hodlSpUseKey", ...guards], {
       stubs: {
-        hodlSpWipeKeys: () => {},
+        hodlSpWipeKeys: () => { wipes += 1; },
         hodlResultHasSeed: () => true,
         hodlResultHasRoot: () => false,
         hodlSeedSessionRoot: (_result, passphrase) => {
@@ -513,6 +513,7 @@ test("SP session loading refuses a refused or lost passphrase instead of derivin
       result: { kind: "hd", passphraseUsed: true },
     })), /online lock refusal/);
     assert.equal(roots, 0, "a lost passphrase was retried as blank");
+    assert.equal(wipes, 0, "a refused pick wiped the loaded session");
     api.hodlSpUseKey(state());
     assert.equal(roots, 1, "an intentionally empty, unrefused passphrase must still load");
   } finally {

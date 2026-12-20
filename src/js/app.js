@@ -5378,7 +5378,9 @@ function hodlThrowIfKeyPassphraseUnusable(state) {
   if (!hodlKeyPassphraseUnusable(state)) return;
   let refusal = "";
   try { refusal = globalThis.hodlFileLock?.fileRefusal?.() ?? ""; } catch {}
-  throw hodlError(refusal);
+  // A build without the online lock can still hold a refused input from a
+  // preview backup: it is refused too, with the Journal's own line.
+  throw hodlError(refusal || "These inputs could not be derived. Review them in Key Station.");
 }
 // The run stamp has to change when the passphrase changes, including an edit
 // that keeps the same number of bullets. A hash does that without storing
@@ -11144,8 +11146,9 @@ function hodlBip47LoadKey(text, passphrase) {
 function hodlBip47UseKey(state) {
   if (!state || !state.result) throw hodlError("Derive a key in Key Station first, then return to the BIP-47 station.");
   let result = state.result;
-  hodlBip47WipeKeys();
+  // Refuse before the wipe: a refused pick leaves the loaded session as it was.
   hodlThrowIfKeyPassphraseUnusable(state);
+  hodlBip47WipeKeys();
   if (result.kind === "hd" && hodlResultHasSeed(result)) {
     hodlBip47Hd = hodlSeedSessionRoot(result, state.fields.pass || "");
   } else if (result.kind === "hd" && hodlResultHasRoot(result)) {
@@ -14775,8 +14778,9 @@ function hodlUseActiveKeyForPsbt(state = hodlKeys[hodlActiveKey]) {
     throw new Error(hodlTText("Generate an active key first, then return here."));
   }
   let result = state.result;
-  hodlPsbtWipeMem();
+  // Refuse before the wipe: a refused pick leaves the loaded session as it was.
   hodlThrowIfKeyPassphraseUnusable(state);
+  hodlPsbtWipeMem();
   // Recorded before the branches: a branch that rejects mid-way can leave a
   // session key assigned, and its network is the result's own. A result
   // without a network is mainnet, failing closed, as the result loop below
@@ -17166,8 +17170,9 @@ function hodlBip85LoadXprv(text) {
 function hodlUseKeyForBip85(state) {
   if (!state || !state.result) throw new Error("Derive a key in Key Station first, then return to BIP-85 Station.");
   let result = state.result;
-  hodlBip85WipeParent();
+  // Refuse before the wipe: a refused pick leaves the loaded session as it was.
   hodlThrowIfKeyPassphraseUnusable(state);
+  hodlBip85WipeParent();
   if (result.kind === "hd" && hodlResultHasSeed(result)) {
     hodlBip85Root = hodlSeedSessionRoot(result, state.fields.pass || "");
     // The version bytes follow the session network on every load path: a
@@ -18449,8 +18454,9 @@ function hodlSpLoadKey(text, passphrase) {
 function hodlSpUseKey(state) {
   if (!state || !state.result) throw new Error("Derive a key in Key Station first, then return to SP Station.");
   let result = state.result;
-  hodlSpWipeKeys();
+  // Refuse before the wipe: a refused pick leaves the loaded session as it was.
   hodlThrowIfKeyPassphraseUnusable(state);
+  hodlSpWipeKeys();
   if (result.kind === "hd" && hodlResultHasSeed(result)) {
     hodlSpHd = hodlSeedSessionRoot(result, state.fields.pass || "");
     hodlSpNote = hodlNote("Session key from {name} (BIP39 seed). Kept in page memory only.", { name: state.name || hodlNote("existing key") });

@@ -794,14 +794,32 @@ test("a key whose passphrase was refused or lost is unusable; an intentional bla
   assert.equal(unusable({ fields: { pass: "" }, result: unused }), false, "an intentional blank was refused");
 });
 
+test("a refused key is refused with a readable line in a build without the online lock", async () => {
+  const previous = globalThis.hodlFileLock;
+  delete globalThis.hodlFileLock;
+  try {
+    const api = await load(["hodlThrowIfKeyPassphraseUnusable"], {
+      stubs: { hodlError: (text) => new Error(String(text)) },
+    });
+    assert.throws(() => api.hodlThrowIfKeyPassphraseUnusable({ passphraseRefused: true, fields: { pass: "" }, result: {} }),
+      (error) => error.message !== "", "the refusal had an empty message");
+    assert.doesNotThrow(() => api.hodlThrowIfKeyPassphraseUnusable({ fields: { pass: "" }, result: { passphraseUsed: false } }));
+  } finally {
+    if (previous !== undefined) globalThis.hodlFileLock = previous;
+  }
+});
+
 test("BIP-47 and the PSBT session refuse a refused key before building a session root", async () => {
   const previous = globalThis.hodlFileLock;
   globalThis.hodlFileLock = { fileRefusal: () => "online lock refusal" };
   try {
     const appSource = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
     for (const action of ["hodlBip47UseKey", "hodlUseActiveKeyForPsbt"]) {
-      let roots = 0;
+      let roots = 0, wipes = 0;
       const stubs = {
+        // A refused pick must leave the loaded session as it was.
+        hodlBip47WipeKeys: () => { wipes += 1; },
+        hodlPsbtWipeMem: () => { wipes += 1; },
         document: new Proxy({ getElementById: () => inert, querySelectorAll: () => [] }, {
           get: (target, key) => key in target ? target[key] : inert,
         }),
@@ -816,6 +834,7 @@ test("BIP-47 and the PSBT session refuse a refused key before building a session
       const refused = { id: 3, name: "Refused", fields: { pass: "" }, result: { kind: "hd", passphraseUsed: true }, passphraseRefused: true };
       assert.throws(() => api[action](refused), /online lock refusal/, `${action} took a refused key`);
       assert.equal(roots, 0, `${action} built a session root from a refused key's emptied passphrase`);
+      assert.equal(wipes, 0, `${action} wiped the loaded session before refusing`);
     }
   } finally {
     if (previous === undefined) delete globalThis.hodlFileLock;
