@@ -27317,10 +27317,15 @@ function hodlInitOnlineLock() {
   };
   const clearPassphraseVault = (field) => {
     if (!vaultPassphraseFields.has(field.id)) return;
+    // Mark a refusal only when this clear discards a passphrase. A vault a
+    // panel's own reset already emptied (the page wipe's clear() runs first)
+    // holds no choice to refuse, and the panel has resolved it.
+    let held = true;
     if (field.id === "pass") {
+      try { held = hodlPassphraseVault.length > 0 || restoredVaultText(field); } catch {}
       try { hodlPassphraseVaultField?.clear(); } catch {}
       try { hodlPassphraseVault.clear(); } catch {}
-      refusedPassphrases.add(field.id);
+      if (held) refusedPassphrases.add(field.id);
       return;
     }
     let bound = null;
@@ -27328,9 +27333,10 @@ function hodlInitOnlineLock() {
       bound = (typeof hodlStationPassphraseFields === "undefined" ? null : hodlStationPassphraseFields?.[field.id])
         ?? field.hodlPassphraseVault ?? null;
     } catch {}
+    try { held = (bound?.vault?.length ?? 0) > 0 || restoredVaultText(field); } catch {}
     try { bound?.api?.clear(); } catch {}
     try { bound?.vault?.clear(); } catch {}
-    if (bound) refusedPassphrases.add(field.id);
+    if (bound && held) refusedPassphrases.add(field.id);
   };
   const clearKeyField = (field) => {
     clearPassphraseVault(field);

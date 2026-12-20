@@ -2122,6 +2122,29 @@ test("a page wipe keeps a panel passphrase refusal until the panel itself resets
   assert.equal(lock.passphraseRefused(locked.field.id), false, "the panel's reset did not resolve the refusal");
 });
 
+test("a page wipe whose panel reset emptied the vault first leaves no refusal", () => {
+  // The real wipe calls the panel's clear() before the lock's own per-field
+  // clears; the panel resolves its refusal there, and an already empty vault
+  // must not be marked again.
+  const state = createOnlineLockState();
+  state.setOptIn(true);
+  const locked = panelVaultField("slip39-check-make-pass");
+  const api = locked.field.hodlPassphraseVault.api;
+  let panelReset = 0;
+  const page = onlineLockPageHarness({
+    network: "mainnet", onLine: true, keyNetwork: "mainnet", fields: [locked.field],
+    // The connectivity wipe misses this store (a no-op first call); the lock's
+    // own fallback wipe then resets the panel before its per-field clears run.
+    globals: { hodlOnlineLockCreateState: () => state, hodlClearSecretFields: () => { panelReset += 1; if (panelReset > 1) api.clear(); } },
+  });
+  assert.equal(locked.vault.length > 0, true, "the opt-in fixture did not keep the passphrase");
+  state.setOptIn(false);
+  page.switchHeaderNetwork("mainnet");
+  assert.ok(panelReset > 1, "the lock's fallback wipe did not run");
+  assert.equal(locked.vault.length, 0, "the wipe did not clear the vault");
+  assert.equal(page.context.scanAllowed.passphraseRefused(locked.field.id), false, "an already empty vault was marked refused");
+});
+
 test("a refusal set by the switch-to-mainnet wipe also outlives that wipe", () => {
   const state = createOnlineLockState();
   state.setOptIn(true);
