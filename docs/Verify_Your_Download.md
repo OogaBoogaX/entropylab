@@ -248,9 +248,11 @@ for this exercise.
 2. In EntropyLab, open **Keys** and choose **Seed phrase** and **12 words**.
    Enter the English word `abandon` eleven times followed by `about`.
    Leave the BIP39 passphrase empty.
-3. Select **Mainnet** and **Native SegWit** (BIP84, single key). Use account
-   0, branch 0 (Receive) and starting address index 0. Choose **Derive Key**
-   and write down the first two receive addresses.
+3. Select **Mainnet** and **Native SegWit** (BIP84, single key). Enter `0'`
+   in **Account** and confirm **Harden** is checked. Use branch `0` (Receive)
+   and starting address index `0`, both unhardened. Choose **Derive Key**.
+   Check the first two receive paths against the table and write down the
+   corresponding addresses.
 4. In the other tool, start from the same words and empty passphrase.
    Match the network, script type and full paths below. For each row, both
    tools should give the exact address shown, from the first character to
