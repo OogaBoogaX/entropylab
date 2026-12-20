@@ -242,7 +242,7 @@ if (preview) {
     format: "iife", platform: "browser", target: "es2022", legalComments: "none",
     define: { __LN_WORKER_SOURCE__: JSON.stringify(lnWorker) },
   })).outputFiles[0].text;
-  if (/<\/script/i.test(script)) throw new Error("Lightning frame bundle contains an unsafe script terminator");
+  if (/<\/script|<!--/i.test(script)) throw new Error("Lightning frame bundle contains unsafe inline script markup");
   lnFrame = read("ln-frame.html").replace("/*FRAME_CSS*/", () => css).replace("/*FRAME_JS*/", () => script);
 }
 const jsMain = (await build({

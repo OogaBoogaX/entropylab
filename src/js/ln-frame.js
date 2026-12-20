@@ -1,13 +1,14 @@
 // Runs ONLY in the opaque-origin srcdoc. The parent gets a public node key,
 // never the phrase, passphrase, worker errors or a reveal capability.
 import { settingsEvent } from "./ln-frame-protocol.js";
+import { initConcealOnLeave } from "./conceal-on-leave.js";
 import { ENTROPYLAB_WASM_B64 } from "./entropylab-wasm-b64.js";
 
 const get = id => document.getElementById(id);
 const send = data => parent.postMessage(data, "*");
 const words = get("words"), pass = get("pass"), format = get("format"), derive = get("derive");
 const status = get("status");
-let config, running;
+let config, running, retiring = false;
 function stop() {
   const job = running;
   running = null;
@@ -32,9 +33,12 @@ function reset() {
   send({ type: "reset" });
   sync();
 }
-function clear() {
+function wipeInputs() {
   words.value = pass.value = "";
   reset();
+}
+function clear() {
+  wipeInputs();
   send({ type: "clear" });
 }
 function fail() {
@@ -82,8 +86,13 @@ function start() {
 
 window.addEventListener("message", event => {
   const next = settingsEvent(event, parent);
-  if (!next) return;
-  if (config && config.network !== next.network) return clear();
+  if (!next || retiring) return;
+  if (config && config.network !== next.network) {
+    // This frame must stay locked until the parent replaces it.
+    retiring = true;
+    config = null;
+    return clear();
+  }
   config = next;
   document.documentElement.lang = next.lang;
   document.documentElement.dataset.theme = next.theme;
@@ -97,6 +106,8 @@ format.addEventListener("change", () => {
 });
 derive.addEventListener("click", start);
 get("clear").addEventListener("click", clear);
+// Listen here so activity and focus in the sandbox count, not just parent input.
+initConcealOnLeave({ conceal: wipeInputs, idleMs: 5 * 60 * 1000, win: window, doc: document });
 window.addEventListener("online", clear);
 window.addEventListener("pagehide", () => { words.value = pass.value = ""; stop(); });
 new ResizeObserver(() => send({ type: "size", height: Math.ceil(get("inputs").getBoundingClientRect().height) + 2 })).observe(get("inputs"));

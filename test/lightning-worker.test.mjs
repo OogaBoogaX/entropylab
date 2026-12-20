@@ -19,6 +19,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { frameEvent, settingsEvent } from "../src/js/ln-frame-protocol.js";
+import { initConcealOnLeave } from "../src/js/conceal-on-leave.js";
+import { runInNewContext } from "node:vm";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
@@ -602,6 +604,18 @@ test("a file that cannot be read does not leave the earlier file's read status",
   }
 });
 
+test("the inline Lightning frame rejects both HTML script boundaries", async () => {
+  const source = readFileSync(new URL("../scripts/build.mjs", import.meta.url), "utf8");
+  const frame = source.slice(source.indexOf('let lnFrame ='), source.indexOf('const jsMain ='));
+  const render = text => runInNewContext("(async () => {" + frame + "return lnFrame;})()", {
+    preview: true, SRC: "", join: (_, path) => path, css: "", lnWorker: "",
+    build: async () => ({ outputFiles: [{ text }] }),
+    read: () => "/*FRAME_JS*/",
+  });
+  assert.equal(await render("void 0"), "void 0");
+  for (const text of ["</ScRiPt>", "<!--"]) await assert.rejects(render(text), /unsafe/);
+});
+
 test("scripts/build.mjs injects the bundled worker source as __LN_WORKER_SOURCE__", () => {
   const build = readFileSync(new URL("../scripts/build.mjs", import.meta.url), "utf8");
   assert.match(build, /__LN_WORKER_SOURCE__: JSON\.stringify\(/, "the page bundle must carry the key worker source");
@@ -693,3 +707,63 @@ test("after End Session the Lightning tool refuses to derive and terminates its 
       assert.equal(accept({ ...config, ...diff }), null);
   });
 }
+
+function isolatedFrameFixture() {
+  const messages = [], timers = new Map(), nodes = new Map();
+  let timerId = 0;
+  const window = new EventTarget(), document = new EventTarget();
+  const parent = { postMessage: message => messages.push(message.type) };
+  window.setTimeout = (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; };
+  window.clearTimeout = id => timers.delete(id);
+  document.visibilityState = "visible";
+  document.documentElement = { dataset: {} };
+  document.getElementById = id => {
+    if (!nodes.has(id)) nodes.set(id, Object.assign(new EventTarget(), { value: "", disabled: false, textContent: "" }));
+    return nodes.get(id);
+  };
+  const code = readFileSync(new URL("../src/js/ln-frame.js", import.meta.url), "utf8").replace(/^import .*;$/gm, "");
+  runInNewContext(code, { window, document, parent, navigator: { onLine: false }, settingsEvent, initConcealOnLeave,
+    ResizeObserver: class { observe() {} } });
+  const settings = network => window.dispatchEvent(Object.assign(new Event("message"), {
+    source: parent, data: { type: "settings", network, lang: "en", theme: "dark", labels: Array(8).fill("") },
+  }));
+  settings("mainnet");
+  return { window, document, messages, timers, get: document.getElementById, settings };
+}
+
+test("isolated Lightning input is wiped on blur, tab hide, print and idle", () => {
+  const triggers = [
+    f => f.window.dispatchEvent(new Event("blur")),
+    f => { f.document.visibilityState = "hidden"; f.document.dispatchEvent(new Event("visibilitychange")); },
+    f => f.window.dispatchEvent(new Event("beforeprint")),
+    f => {
+      const timer = [...f.timers.values()].find(timer => timer.ms === 5 * 60 * 1000);
+      assert.ok(timer, "frame idle timer not armed");
+      timer.fn();
+    },
+  ];
+  for (const trigger of triggers) {
+    const f = isolatedFrameFixture();
+    f.get("words").value = "dummy input";
+    f.get("pass").value = "dummy passphrase";
+    const count = f.messages.length;
+    trigger(f);
+    assert.deepEqual([f.get("words").value, f.get("pass").value], ["", ""]);
+    assert.deepEqual(f.messages.slice(count), ["reset"]);
+  }
+});
+
+test("a network change wipes and locks the retiring Lightning frame", () => {
+  const f = isolatedFrameFixture();
+  assert.equal(f.get("derive").disabled, false);
+  f.get("words").value = "dummy input";
+  f.get("pass").value = "dummy passphrase";
+  f.settings("testnet");
+  assert.deepEqual([f.get("words").value, f.get("pass").value], ["", ""]);
+  for (const id of ["words", "pass", "format", "derive"]) assert.equal(f.get(id).disabled, true, id);
+  assert.equal(f.messages.at(-1), "clear");
+  f.settings("testnet");
+  f.get("derive").dispatchEvent(new Event("click"));
+  assert.equal(f.get("derive").disabled, true);
+  assert.ok(!f.messages.includes("node"));
+});
