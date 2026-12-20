@@ -402,6 +402,49 @@ test("a refused key copied into the station draft keeps its refusal there", () =
   assert.equal(again.passphraseRefused, undefined);
 });
 
+test("a backup round trip keeps a refused input refused through Key Station derive", async () => {
+  const { context: c, importFile } = importHarness();
+  const entry = legacyEntry();
+  entry.passphraseRefused = true;
+  entry.fields.pass = "";
+  await importFile(serializeKeyVault([entry]));
+  const restored = c.hodlKeyManagerPending[0];
+  enableBatch(c);
+  const { refused } = enableStationPassphraseRefusal(c);
+  c.hodlActiveKey = c.hodlFillLabFromKey(restored);
+  const draft = c.hodlKeys[c.hodlActiveKey];
+  c.hodlRestoreKey();
+  let planReads = 0;
+  c.hodlReadDerivationPlan = () => { planReads += 1; return { network: "mainnet", coinType: 0 }; };
+  const derived = await c.hodlCalculateKey({});
+  assert.equal(derived, false, "the backup round trip let the emptied passphrase derive as blank");
+  assert.equal(restored.passphraseRefused, true);
+  assert.equal(draft.passphraseRefused, true);
+  assert.equal(refused.has("pass"), true);
+  assert.equal(planReads, 0, "the restored refusal was noticed only after derivation planning");
+  assert.equal(c.hodlKeyManagerPending.length, 1, "a refused input must not be retired as derived");
+});
+
+test("in-session restore carries an archived refusal onto a matching live input", async () => {
+  const { context: c } = importHarness();
+  const live = c.hodlNewKeyState("Live input");
+  live.fields.seed = WORDS;
+  live.result = { masterIdentity: "same-wallet", masterFingerprint: "deadbeef" };
+  const refused = c.hodlNewKeyState("Archived input");
+  refused.id = live.id;
+  refused.fields = { ...live.fields, pass: "" };
+  refused.result = live.result;
+  refused.passphraseRefused = true;
+  const archived = c.hodlKeyManagerEntry(refused);
+  assert.equal(archived.passphraseRefused, true, "the in-session archive entry dropped the refusal");
+  c.hodlKeyManagerPending.push(live);
+  c.hodlKeyManagerIgnored.push(archived);
+  await c.hodlKeyManagerRestoreIgnored(archived);
+  assert.equal(c.hodlKeyManagerPending[0], live);
+  assert.equal(live.passphraseRefused, true, "restoring onto the matching input discarded the archived refusal");
+  assert.equal(c.hodlKeyManagerIgnored.length, 0);
+});
+
 test("Key Station tab switches restore the refused tab's own passphrase refusal", async () => {
   const { context: c } = importHarness();
   enableBatch(c);

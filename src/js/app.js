@@ -5358,6 +5358,28 @@ function hodlThrowIfPassphraseRefused(id) {
   try { refusal = globalThis.hodlFileLock?.fileRefusal?.() ?? ""; } catch {}
   throw hodlError(refusal);
 }
+
+function hodlKeyPassphraseUnusable(state) {
+  try {
+    if (state?.passphraseRefused === true) return true;
+    if (state?.result?.passphraseUsed !== true) return false;
+    let pass = state?.fields?.pass;
+    if (typeof pass === "string") return pass.length === 0;
+    if (ArrayBuffer.isView(pass)) return pass.byteLength === 0;
+    // A result that used a passphrase but has no readable stored text has
+    // lost it; missing or malformed storage is never an intentional blank.
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function hodlThrowIfKeyPassphraseUnusable(state) {
+  if (!hodlKeyPassphraseUnusable(state)) return;
+  let refusal = "";
+  try { refusal = globalThis.hodlFileLock?.fileRefusal?.() ?? ""; } catch {}
+  throw hodlError(refusal);
+}
 // The run stamp has to change when the passphrase changes, including an edit
 // that keeps the same number of bullets. A hash does that without storing
 // the passphrase in the stamp.
@@ -11123,6 +11145,7 @@ function hodlBip47UseKey(state) {
   if (!state || !state.result) throw hodlError("Derive a key in Key Station first, then return to the BIP-47 station.");
   let result = state.result;
   hodlBip47WipeKeys();
+  hodlThrowIfKeyPassphraseUnusable(state);
   if (result.kind === "hd" && hodlResultHasSeed(result)) {
     hodlBip47Hd = hodlSeedSessionRoot(result, state.fields.pass || "");
   } else if (result.kind === "hd" && hodlResultHasRoot(result)) {
@@ -14753,6 +14776,7 @@ function hodlUseActiveKeyForPsbt(state = hodlKeys[hodlActiveKey]) {
   }
   let result = state.result;
   hodlPsbtWipeMem();
+  hodlThrowIfKeyPassphraseUnusable(state);
   // Recorded before the branches: a branch that rejects mid-way can leave a
   // session key assigned, and its network is the result's own. A result
   // without a network is mainnet, failing closed, as the result loop below
@@ -17143,6 +17167,7 @@ function hodlUseKeyForBip85(state) {
   if (!state || !state.result) throw new Error("Derive a key in Key Station first, then return to BIP-85 Station.");
   let result = state.result;
   hodlBip85WipeParent();
+  hodlThrowIfKeyPassphraseUnusable(state);
   if (result.kind === "hd" && hodlResultHasSeed(result)) {
     hodlBip85Root = hodlSeedSessionRoot(result, state.fields.pass || "");
     // The version bytes follow the session network on every load path: a
@@ -18425,6 +18450,7 @@ function hodlSpUseKey(state) {
   if (!state || !state.result) throw new Error("Derive a key in Key Station first, then return to SP Station.");
   let result = state.result;
   hodlSpWipeKeys();
+  hodlThrowIfKeyPassphraseUnusable(state);
   if (result.kind === "hd" && hodlResultHasSeed(result)) {
     hodlSpHd = hodlSeedSessionRoot(result, state.fields.pass || "");
     hodlSpNote = hodlNote("Session key from {name} (BIP39 seed). Kept in page memory only.", { name: state.name || hodlNote("existing key") });
@@ -21074,6 +21100,9 @@ async function hodlKeyManagerRestoreIgnored(entry) {
     state = hodlKeyManagerImportedState(entry);
     hodlKeyManagerPending.push(state);
   }
+  // Restoring onto a matching live input must not discard the archived
+  // refusal; the mark only ever makes the input more restricted.
+  if (entry.passphraseRefused === true) state.passphraseRefused = true;
   hodlKeyManagerIgnored = archived;
   hodlKeyManagerIds.add(keyVaultIdentity(state));
   hodlKeyManagerActiveId = keyVaultIdentity(state);
@@ -25686,6 +25715,17 @@ function hodlPickVanitySessionKey(state) {
   // again releases the key, as a Multi Signature co-signer chip does.
   // Either way, results belong to the key they were ground on.
   let selected = hodlVanitySource === "key:" + state.id;
+  // Selecting a key whose passphrase was lost to a refusal shows the lock's
+  // line here (the chip's click handler catches nothing); releasing it stays
+  // possible.
+  if (!selected) {
+    try {
+      hodlThrowIfKeyPassphraseUnusable(state);
+    } catch (exception) {
+      hodlSetVanityError(hodlErrorSpecFrom(exception));
+      return;
+    }
+  }
   hodlVanityCancel();
   hodlVanityClearResults();
   hodlVanitySource = selected ? "" : "key:" + state.id;
@@ -25921,6 +25961,7 @@ function hodlVanityStopFirstChanged() {
 // coin type must be 0.
 function hodlVanityPlan(state, method, scriptId) {
   if (!state) throw hodlError("Pick a Key Station key first — the grinder searches that key's passphrase or account index.");
+  hodlThrowIfKeyPassphraseUnusable(state);
   let result = state.result || {}, fields = state.fields || {}, label = hodlVanityKeyLabel(state);
   let accountComponents = vanityPathIndexes(fields.derivationAccountPath || "m/84'/0'/0'");
   if (accountComponents.length < 3) throw hodlError("Key {key}'s derivation path needs purpose, coin type, and account components.", { key: label });

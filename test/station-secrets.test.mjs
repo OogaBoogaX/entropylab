@@ -782,6 +782,47 @@ test("Update key takes the refusal of the input it derived, not of the tab it re
   assert.equal(refused.passphraseRefused, true);
 });
 
+test("a key whose passphrase was refused or lost is unusable; an intentional blank is not", async () => {
+  const { hodlKeyPassphraseUnusable: unusable } = await load(["hodlKeyPassphraseUnusable"]);
+  const used = { passphraseUsed: true }, unused = { passphraseUsed: false };
+  assert.equal(unusable({ passphraseRefused: true, fields: { pass: "x" }, result: unused }), true);
+  assert.equal(unusable({ fields: { pass: "" }, result: used }), true, "a lost text passphrase was usable");
+  assert.equal(unusable({ fields: { pass: new Uint8Array(0) }, result: used }), true, "a lost byte passphrase was usable");
+  assert.equal(unusable({ fields: {}, result: used }), true, "a missing passphrase was usable");
+  assert.equal(unusable({ fields: { pass: "kept" }, result: used }), false);
+  assert.equal(unusable({ fields: { pass: new Uint8Array([1]) }, result: used }), false);
+  assert.equal(unusable({ fields: { pass: "" }, result: unused }), false, "an intentional blank was refused");
+});
+
+test("BIP-47 and the PSBT session refuse a refused key before building a session root", async () => {
+  const previous = globalThis.hodlFileLock;
+  globalThis.hodlFileLock = { fileRefusal: () => "online lock refusal" };
+  try {
+    const appSource = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+    for (const action of ["hodlBip47UseKey", "hodlUseActiveKeyForPsbt"]) {
+      let roots = 0;
+      const stubs = {
+        document: new Proxy({ getElementById: () => inert, querySelectorAll: () => [] }, {
+          get: (target, key) => key in target ? target[key] : inert,
+        }),
+        window: inert,
+        hodlError: (text) => new Error(String(text)),
+        hodlSeedSessionRoot: () => { roots += 1; return inert; },
+      };
+      for (const [, name] of appSource.matchAll(/^(?:async )?function (hodl\w+)\(/gm)) {
+        if (![action, "hodlKeyPassphraseUnusable", "hodlThrowIfKeyPassphraseUnusable"].includes(name) && !(name in stubs)) stubs[name] = inert;
+      }
+      const api = await load([action], { stubs });
+      const refused = { id: 3, name: "Refused", fields: { pass: "" }, result: { kind: "hd", passphraseUsed: true }, passphraseRefused: true };
+      assert.throws(() => api[action](refused), /online lock refusal/, `${action} took a refused key`);
+      assert.equal(roots, 0, `${action} built a session root from a refused key's emptied passphrase`);
+    }
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
 test("the Key Station and station passphrase resets resolve their own refusals", async () => {
   const previous = globalThis.hodlFileLock;
   const resolved = [];
