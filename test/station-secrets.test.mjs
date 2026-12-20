@@ -738,6 +738,50 @@ test("Key Station derive refuses a refused #pass before reading derivation input
   }
 });
 
+test("the real tab restore and capture carry each input's passphrase refusal", async () => {
+  const shown = [], stored = [];
+  const stubs = {
+    document: new Proxy({ getElementById: () => inert, querySelectorAll: () => [] }, {
+      get: (target, key) => key in target ? target[key] : inert,
+    }),
+    window: inert,
+    hodlShowStoredPassphrase: (value, refused) => shown.push([value, refused]),
+    hodlStorePassphrase: (state) => stored.push(state),
+  };
+  // Only the two controllers under test stay real; their other collaborators
+  // are inert, so loading the slice runs none of the page's bindings.
+  const appSource = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+  for (const [, name] of appSource.matchAll(/^(?:async )?function (hodl\w+)\(/gm)) {
+    if (name !== "hodlRestoreKey" && name !== "hodlCaptureKey" && !(name in stubs)) stubs[name] = inert;
+  }
+  const station = await load(["hodlRestoreKey", "hodlCaptureKey"], { stubs, settable: ["hodlKeys", "hodlActiveKey"] });
+  const refusedTab = { id: 1, name: "Refused", fields: { pass: "" }, passphraseRefused: true };
+  const plainTab = { id: 2, name: "Plain", fields: { pass: "a passphrase" } };
+  station.__set.hodlKeys([refusedTab, plainTab]);
+  station.__set.hodlActiveKey(0);
+  station.hodlRestoreKey();
+  station.__set.hodlActiveKey(1);
+  station.hodlRestoreKey();
+  assert.deepEqual(shown, [["", true], ["a passphrase", false]], "a restored input did not bring its own refusal");
+  station.__set.hodlActiveKey(0);
+  station.hodlCaptureKey();
+  assert.deepEqual(stored, [refusedTab], "capture did not store the active input's passphrase and refusal");
+});
+
+test("Update key takes the refusal of the input it derived, not of the tab it replaces", async () => {
+  const stubs = { hodlNewKeyState: (name = "") => ({ id: 9, name, fields: {}, result: null }) };
+  const appSource = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+  for (const [, name] of appSource.matchAll(/^(?:async )?function (hodl\w+)\(/gm)) {
+    if (name !== "hodlCloneDerivedKey" && !(name in stubs)) stubs[name] = inert;
+  }
+  const { hodlCloneDerivedKey } = await load(["hodlCloneDerivedKey"], { stubs });
+  const existing = { id: 7, name: "K", fields: { pass: "" }, result: null, passphraseRefused: true };
+  const updated = hodlCloneDerivedKey({ fields: { pass: "" }, result: null }, existing);
+  assert.equal(updated.passphraseRefused, undefined, "the replaced tab's stale refusal survived Update key");
+  const refused = hodlCloneDerivedKey({ fields: { pass: "" }, result: null, passphraseRefused: true }, null);
+  assert.equal(refused.passphraseRefused, true);
+});
+
 test("the Key Station and station passphrase resets resolve their own refusals", async () => {
   const previous = globalThis.hodlFileLock;
   const resolved = [];

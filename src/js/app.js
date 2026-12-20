@@ -21161,6 +21161,10 @@ function hodlKeyManagerReset() {
 function hodlCloneDerivedKey(source, existing) {
   let state = existing ? { ...existing, fields: { ...existing.fields, ...(existing.fields.privateKeys ? { privateKeys: { ...existing.fields.privateKeys } } : {}) } } : hodlNewKeyState();
   let fingerprint = source.result?.masterFingerprint || "";
+  // Update key replaces an existing tab: its refusal follows the input
+  // derived now, not the tab it replaces.
+  if (source.passphraseRefused === true) state.passphraseRefused = true;
+  else delete state.passphraseRefused;
   Object.assign(state, {
     isLab: false,
     name: existing && state.name !== existing.result?.masterFingerprint ? state.name : fingerprint || state.name,
