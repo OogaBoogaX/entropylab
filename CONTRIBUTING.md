@@ -252,6 +252,30 @@ meaningful group, and `tool-actions` separates actions from the content they
 operate on. Compact tables, grids, and visualizations may use tighter local
 spacing internally, but their outer boundary should still follow this rhythm.
 
+### Adding a workspace
+
+Use this checklist for a new top-level tab. A station inside an existing
+workspace can use that tab and its panel switching instead.
+
+1. Add the initial tab to `#workspace-tabs` and a sibling panel in
+   `src/shell.html`. Match `aria-controls` to the panel ID and keep panels
+   out of one another. Check both preview and release markup.
+2. In `src/js/app.js`, add the ID and labels to `hodlWorkspaceTabs`.
+   `hodlInitWorkspace` rebuilds the initial tabs and maps them to panels.
+   Check `hodlShowWorkspace` for visibility and cleanup on navigation,
+   especially for a tab controlling multiple cards. Wire initialization,
+   End Session clearing and any Guide or item-count integration.
+3. Reuse the patterns in `docs/UI_Patterns.md` and `src/css/styles.css`.
+   Check keyboard navigation, narrow screens and both themes.
+4. Import modules from the app entry point. Check `scripts/build.mjs` for
+   assets needing explicit bundling. Keep preview-only markup and imports
+   behind matching preview guards. Never edit the built HTML.
+5. Check the ordered entries in `test/ui-defaults.test.mjs` and the tab
+   count, accessible names and keyboard checks in `test/browser-suite.html`.
+   Update explicit expectations for intentional additions. Check
+   `test/feature-guide.test.mjs` and `test/workspace-counts.test.mjs`
+   if those features apply. Run `npm run build && npm test`.
+
 ## A final sanity check
 
 1. Does this keep EntropyLab a calculator that never invents entropy?
