@@ -239,7 +239,7 @@ test("the mnemonic load path follows the session network like the xprv path", ()
   };
   // Pre-fix sources have no guard to slice; their old loader still runs, so
   // the new refusal test below fails by deriving blank, not by a missing import.
-  const keyPassphraseGuards = ["hodlKeyPassphraseUnusable", "hodlThrowIfKeyPassphraseUnusable"]
+  const keyPassphraseGuards = ["hodlKeyPassphraseUnusable", "hodlThrowIfKeyPassphraseUnusable", "hodlThrowIfSessionPassphraseUnusable"]
     .filter((name) => app.includes(`function ${name}(`))
     .map((name) => slice(name)).join("; ");
   const hodlUseKeyForBip85 = new Function(

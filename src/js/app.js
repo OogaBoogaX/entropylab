@@ -5374,6 +5374,13 @@ function hodlKeyPassphraseUnusable(state) {
   }
 }
 
+// A station session root for a key. A Key Station wallet keeps the root it
+// was derived with, and hodlSeedSessionRoot hands that back without reading
+// the passphrase: only a seed result without one is rebuilt from the stored
+// passphrase, so only that case refuses.
+function hodlThrowIfSessionPassphraseUnusable(state) {
+  if (hodlResultHasSeed(state?.result) && !state.result.rootNode) hodlThrowIfKeyPassphraseUnusable(state);
+}
 function hodlThrowIfKeyPassphraseUnusable(state) {
   if (!hodlKeyPassphraseUnusable(state)) return;
   let refusal = "";
@@ -11146,11 +11153,8 @@ function hodlBip47LoadKey(text, passphrase) {
 function hodlBip47UseKey(state) {
   if (!state || !state.result) throw hodlError("Derive a key in Key Station first, then return to the BIP-47 station.");
   let result = state.result;
-  // A Key Station wallet keeps the root it was derived with, and
-  // hodlSeedSessionRoot hands that root back without reading the passphrase:
-  // only a seed result without one is rebuilt from the stored passphrase.
   // Refuse before the wipe: a refused pick leaves the loaded session as it was.
-  if (hodlResultHasSeed(state.result) && !state.result.rootNode) hodlThrowIfKeyPassphraseUnusable(state);
+  hodlThrowIfSessionPassphraseUnusable(state);
   hodlBip47WipeKeys();
   if (result.kind === "hd" && hodlResultHasSeed(result)) {
     hodlBip47Hd = hodlSeedSessionRoot(result, state.fields.pass || "");
@@ -11170,6 +11174,13 @@ function hodlBip47UseKey(state) {
 function hodlPickBip47SessionKey(state) {
   let error = document.getElementById("bip47-error");
   if (error) error.textContent = "";
+  // A refused pick leaves the loaded session and its results as they were.
+  try {
+    if (state?.result) hodlThrowIfSessionPassphraseUnusable(state);
+  } catch (exception) {
+    if (error) error.textContent = exception.message || String(exception);
+    return;
+  }
   hodlBip47Invalidate();
   try {
     hodlBip47UseKey(state);
@@ -14781,11 +14792,8 @@ function hodlUseActiveKeyForPsbt(state = hodlKeys[hodlActiveKey]) {
     throw new Error(hodlTText("Generate an active key first, then return here."));
   }
   let result = state.result;
-  // A Key Station wallet keeps the root it was derived with, and
-  // hodlSeedSessionRoot hands that root back without reading the passphrase:
-  // only a seed result without one is rebuilt from the stored passphrase.
   // Refuse before the wipe: a refused pick leaves the loaded session as it was.
-  if (hodlResultHasSeed(state.result) && !state.result.rootNode) hodlThrowIfKeyPassphraseUnusable(state);
+  hodlThrowIfSessionPassphraseUnusable(state);
   hodlPsbtWipeMem();
   // Recorded before the branches: a branch that rejects mid-way can leave a
   // session key assigned, and its network is the result's own. A result
@@ -17176,11 +17184,8 @@ function hodlBip85LoadXprv(text) {
 function hodlUseKeyForBip85(state) {
   if (!state || !state.result) throw new Error("Derive a key in Key Station first, then return to BIP-85 Station.");
   let result = state.result;
-  // A Key Station wallet keeps the root it was derived with, and
-  // hodlSeedSessionRoot hands that root back without reading the passphrase:
-  // only a seed result without one is rebuilt from the stored passphrase.
   // Refuse before the wipe: a refused pick leaves the loaded session as it was.
-  if (hodlResultHasSeed(state.result) && !state.result.rootNode) hodlThrowIfKeyPassphraseUnusable(state);
+  hodlThrowIfSessionPassphraseUnusable(state);
   hodlBip85WipeParent();
   if (result.kind === "hd" && hodlResultHasSeed(result)) {
     hodlBip85Root = hodlSeedSessionRoot(result, state.fields.pass || "");
@@ -18463,11 +18468,8 @@ function hodlSpLoadKey(text, passphrase) {
 function hodlSpUseKey(state) {
   if (!state || !state.result) throw new Error("Derive a key in Key Station first, then return to SP Station.");
   let result = state.result;
-  // A Key Station wallet keeps the root it was derived with, and
-  // hodlSeedSessionRoot hands that root back without reading the passphrase:
-  // only a seed result without one is rebuilt from the stored passphrase.
   // Refuse before the wipe: a refused pick leaves the loaded session as it was.
-  if (hodlResultHasSeed(state.result) && !state.result.rootNode) hodlThrowIfKeyPassphraseUnusable(state);
+  hodlThrowIfSessionPassphraseUnusable(state);
   hodlSpWipeKeys();
   if (result.kind === "hd" && hodlResultHasSeed(result)) {
     hodlSpHd = hodlSeedSessionRoot(result, state.fields.pass || "");
@@ -18484,6 +18486,8 @@ function hodlPickSpSessionKey(state) {
   let error = document.getElementById("sp-error");
   if (error) error.textContent = "";
   try {
+    // A refused pick leaves the loaded session and its results as they were.
+    if (state?.result) hodlThrowIfSessionPassphraseUnusable(state);
     // Clear before the swap, so a pick that throws leaves no old results.
     hodlSpClearResults();
     hodlSpUseKey(state);

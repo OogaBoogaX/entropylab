@@ -828,10 +828,10 @@ test("BIP-47 and the PSBT session refuse a refused key before building a session
         hodlSeedSessionRoot: () => { roots += 1; return inert; },
       };
       for (const [, name] of appSource.matchAll(/^(?:async )?function (hodl\w+)\(/gm)) {
-        if (![action, "hodlKeyPassphraseUnusable", "hodlThrowIfKeyPassphraseUnusable"].includes(name) && !(name in stubs)) stubs[name] = inert;
+        if (![action, "hodlKeyPassphraseUnusable", "hodlThrowIfKeyPassphraseUnusable", "hodlThrowIfSessionPassphraseUnusable", "hodlResultHasSeed"].includes(name) && !(name in stubs)) stubs[name] = inert;
       }
       const api = await load([action], { stubs });
-      const refused = { id: 3, name: "Refused", fields: { pass: "" }, result: { kind: "hd", passphraseUsed: true }, passphraseRefused: true };
+      const refused = { id: 3, name: "Refused", fields: { pass: "" }, result: { kind: "hd", entropy: new Uint8Array(16), passphraseUsed: true }, passphraseRefused: true };
       assert.throws(() => api[action](refused), /online lock refusal/, `${action} took a refused key`);
       assert.equal(roots, 0, `${action} built a session root from a refused key's emptied passphrase`);
       assert.equal(wipes, 0, `${action} wiped the loaded session before refusing`);
@@ -841,6 +841,43 @@ test("BIP-47 and the PSBT session refuse a refused key before building a session
       } catch (error) {
         assert.doesNotMatch(String(error?.message), /online lock refusal/, `${action} refused a key with its derived root`);
       }
+    }
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
+test("a refused pick in the BIP-47 and Silent Payments pickers leaves the loaded session and results", async () => {
+  const previous = globalThis.hodlFileLock;
+  globalThis.hodlFileLock = { fileRefusal: () => "online lock refusal" };
+  try {
+    for (const [picker, clearer, loader, errorId] of [
+      ["hodlPickBip47SessionKey", "hodlBip47Invalidate", "hodlBip47UseKey", "bip47-error"],
+      ["hodlPickSpSessionKey", "hodlSpClearResults", "hodlSpUseKey", "sp-error"],
+    ]) {
+      let clears = 0, loads = 0;
+      const errorBox = { textContent: "" };
+      const api = await load([picker], {
+        stubs: {
+          document: { getElementById: (id) => id === errorId ? errorBox : null },
+          hodlError: (text) => new Error(String(text)),
+          hodlResultHasSeed: (result) => Boolean(result?.entropy),
+          [clearer]: () => { clears += 1; },
+          [loader]: () => { loads += 1; },
+          hodlBip47SyncPairsNeeds: () => {},
+          hodlRefreshStationKeyPickers: () => {},
+          hodlPaintSpSession: () => {},
+          hodlSetStationPassphrase: () => {},
+          hodlResultMnemonic: () => "",
+          hodlResultRootXprv: () => "",
+        },
+      });
+      const refused = { id: 9, fields: { pass: "" }, result: { kind: "hd", entropy: new Uint8Array(16), passphraseUsed: true }, passphraseRefused: true };
+      api[picker](refused);
+      assert.equal(clears, 0, `${picker} cleared the loaded session before refusing`);
+      assert.equal(loads, 0);
+      assert.equal(errorBox.textContent, "online lock refusal");
     }
   } finally {
     if (previous === undefined) delete globalThis.hodlFileLock;
