@@ -6,6 +6,7 @@ const MAINNET_WIF = /^[5KL][1-9A-HJ-NP-Za-km-z]{50,51}$/;
 const MAINNET_EXTENDED_PRIVATE = /^[xyzYZ]prv[1-9A-HJ-NP-Za-km-z]{107}$/;
 const BASE58_EXTENDED_CANDIDATE = /^[1-9A-HJ-NP-Za-km-z]{110,112}$/;
 const JOINED_CHECK_LIMIT = 256;
+const REJECTED_INTACT_LIMIT = 256;
 // Total join steps per call, so run-dense text cannot hold the page.
 const JOINED_STEP_LIMIT = 200000;
 // A joined key must start like a WIF (5, K, L) or an xprv-family key.
@@ -49,36 +50,49 @@ export const isMainnetPrivateKeyText = (text, checksumOk) => {
 // resulting longer run.
 export const containsMainnetPrivateKey = (text, checksumOk) => {
   if (typeof text !== "string") return false;
-  const runs = [...text.matchAll(/[1-9A-HJ-NP-Za-km-z]+/g)];
-  for (const [run] of runs) {
+  const rejectedIntact = new Set();
+  const intactRuns = /[1-9A-HJ-NP-Za-km-z]+/g;
+  let intact;
+  while ((intact = intactRuns.exec(text)) !== null) {
+    const run = intact[0];
     if (![51, 52, 111].includes(run.length)) continue;
+    if (rejectedIntact.has(run)) continue;
     try {
       if (isMainnetPrivateKeyText(run, checksumOk)) return true;
     } catch {
       // A classifier failure is not evidence that the text is safe.
       return true;
     }
-  }
-  const pureSeparators = new Array(runs.length);
-  for (let index = 1; index < runs.length; index++) {
-    const previous = runs[index - 1];
-    const gap = text.slice(previous.index + previous[0].length, runs[index].index);
-    pureSeparators[index] = !/[\x21-\x7E]/.test(gap);
+    // A full set stops new insertions, never checks of uncached candidates.
+    if (rejectedIntact.size < REJECTED_INTACT_LIMIT) rejectedIntact.add(run);
   }
   const checkedJoined = new Set();
   let joinedChecks = 0;
   let joinedSteps = 0;
-  for (let start = 0; start < runs.length; start++) {
-    let joined = runs[start][0];
-    if (!JOINED_KEY_START.test(joined)) continue;
-    if (joined.length >= 111) continue;
-    for (let end = start + 1; end < runs.length; end++) {
+  // One pass over the runs. `open` holds the joins still growing: each is
+  // at most 111 characters and every run adds at least one, so it never
+  // holds more than 111 entries, and each gap is read once.
+  const runs = /[1-9A-HJ-NP-Za-km-z]+/g;
+  const printable = /[\x21-\x7E]/g;
+  let open = [];
+  let previousEnd = -1;
+  let current;
+  while ((current = runs.exec(text)) !== null) {
+    const run = current[0];
+    if (previousEnd >= 0 && open.length > 0) {
+      printable.lastIndex = previousEnd;
+      const mark = printable.exec(text);
+      // The gap is pure when its first printable character is the run itself.
+      if (!mark || mark.index < current.index) open = [];
+    }
+    previousEnd = current.index + run.length;
+    const still = [];
+    for (const start of open) {
       joinedSteps += 1;
       if (joinedSteps > JOINED_STEP_LIMIT) return false;
-      if (!pureSeparators[end]) break;
-      const run = runs[end][0];
-      if (joined.length + run.length > 111) break;
-      joined += run;
+      if (start.length + run.length > 111) continue;
+      const joined = start + run;
+      still.push(joined);
       if (joined.length !== 51 && joined.length !== 52 && joined.length !== 111) continue;
       const shaped = (joined.length === 51 || joined.length === 52)
         ? MAINNET_WIF.test(joined)
@@ -95,6 +109,8 @@ export const containsMainnetPrivateKey = (text, checksumOk) => {
       }
       if (joinedChecks >= JOINED_CHECK_LIMIT) return false;
     }
+    open = still;
+    if (run.length < 111 && JOINED_KEY_START.test(run)) open.push(run);
   }
   return false;
 };
