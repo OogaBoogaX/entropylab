@@ -7565,6 +7565,20 @@ function hodlBindAddressCheck() {
     }).catch(() => {});
   }
 }
+// Per-field Key Station help is preview-only the same way: release builds fold
+// the flag, so the module is never imported and no help controls are mounted.
+var hodlFieldHelp = null;
+function hodlBindFieldHelp() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./field-help.js").then((module) => {
+      if (hodlFieldHelp) return;
+      hodlFieldHelp = module.initFieldHelp(document, {
+        T: hodlTText,
+        themeToggle: document.getElementById("theme-toggle"),
+      });
+    }).catch(() => {});
+  }
+}
 // The SeedQR export's numbered copy grid and mask (preview builds, once the
 // module above has loaded); "" otherwise.
 function hodlSeedQrCopyGrid(format, words) {
@@ -7628,7 +7642,7 @@ function hodlRenderKeyForm() {
       <p class="label">${hodlT("Dice roll options")}</p>${hodlDiceMethodChoicesMarkup(config)}
       <p class="label" id="dice-label">${diceLabel}</p>
       ${hodlSeedMetaRowMarkup("dice-meta", true)}
-      <div class="dice-input-shell"><pre class="dice-input-highlight" id="dice-highlight" translate="no" aria-hidden="true"></pre><textarea id="dice" placeholder="${dicePlaceholder}" aria-describedby="dice-meta"></textarea></div>
+      <div class="dice-input-shell"><pre class="dice-input-highlight" id="dice-highlight" translate="no" aria-hidden="true"></pre><textarea id="dice" placeholder="${dicePlaceholder}" aria-describedby="dice-meta" aria-labelledby="dice-label"></textarea></div>
       ${dicePad}
       ${hodlDiceMethod === "bitbox" || hodlDiceMethod === "dplus" ? hodlCalculationsSwitchMarkup("manual", "dice-manual-calculations", hodlT("show how direct word selection produces each BIP39 index"), hodlManualCalculationsOpen) : ""}
       ${hodlDiceFairnessControlsMarkup(hodlDiceMethod, hodlKeys[hodlActiveKey]?.showDiceFairness)}
@@ -7950,7 +7964,7 @@ function hodlRenderKeyForm() {
       hodlRenderPassphraseKeyboard();
       return;
     }
-    hodlFormEl.innerHTML = `${choices}<p class="label">${hodlT("Your {words}-word seed phrase", { words: config.words })}</p>${hodlSeedMetaRowMarkup("seed-meta", true)}<div class="passphrase-keyboard-tools">${hodlSwitchRowMarkup("seed-autocomplete", hodlT("Autocomplete BIP39 words"), { checked: autocompleteEnabled })}${hodlSeedKeyboardToggleMarkup()}</div><div class="dice-input-shell seed-input-shell"><pre class="dice-input-highlight" id="seed-highlight" translate="no" aria-hidden="true"></pre><textarea id="seed" placeholder="${hodlTAttr("Enter exactly {words} BIP39 words", { words: config.words })}" aria-describedby="seed-meta" autocomplete="off" spellcheck="false" autocapitalize="off"></textarea></div>${hodlSeedKeyboardMarkup()}<div id="last-words" translate="no" class="row last-word-options"></div>${hodlSeedScanHostMarkup()}${hodlXkeyScanHostMarkup()}`;
+    hodlFormEl.innerHTML = `${choices}<p class="label" id="seed-label">${hodlT("Your {words}-word seed phrase", { words: config.words })}</p>${hodlSeedMetaRowMarkup("seed-meta", true)}<div class="passphrase-keyboard-tools">${hodlSwitchRowMarkup("seed-autocomplete", hodlT("Autocomplete BIP39 words"), { checked: autocompleteEnabled })}${hodlSeedKeyboardToggleMarkup()}</div><div class="dice-input-shell seed-input-shell"><pre class="dice-input-highlight" id="seed-highlight" translate="no" aria-hidden="true"></pre><textarea id="seed" aria-labelledby="seed-label" placeholder="${hodlTAttr("Enter exactly {words} BIP39 words", { words: config.words })}" aria-describedby="seed-meta" autocomplete="off" spellcheck="false" autocapitalize="off"></textarea></div>${hodlSeedKeyboardMarkup()}<div id="last-words" translate="no" class="row last-word-options"></div>${hodlSeedScanHostMarkup()}${hodlXkeyScanHostMarkup()}`;
     hodlBindSeedScan();
     let input = document.getElementById("seed"), update = () => {
       let rawValue = input.value, value = rawValue.trim(), meta = hodlElement("#seed-meta"), picker = hodlElement("#last-words"), analysis = hodlRenderSeedInputState(input, config.words);
@@ -28600,6 +28614,7 @@ addEventListener("load", hodlInitFooterBuild);
 var hodlFeatureGuide = null;
 function hodlApplyLocale() {
   hodlFeatureGuide?.refresh();
+  if (typeof hodlFieldHelp !== "undefined") hodlFieldHelp?.mount();
   document.querySelectorAll("#workspace-tabs [data-workspace]").forEach((button) => {
     let entry = hodlWorkspaceTabs.find(([id]) => id === button.dataset.workspace);
     if (!entry) return;
@@ -28705,6 +28720,7 @@ async function hodlBoot() {
   hodlInitSecretFieldAutoClear();
   hodlInitNetworkPicker();
   hodlInitTheme();
+  hodlBindFieldHelp();
   if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) hodlXkeyScanAllowed = hodlInitOnlineLock();
   hodlInitBetaWarningDismiss();
   hodlInitIntroDismiss();
