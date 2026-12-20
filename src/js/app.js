@@ -5269,6 +5269,8 @@ function hodlPassphraseText(value) {
 }
 function hodlStorePassphrase(state) {
   if (!state?.fields) return;
+  try { state.passphraseRefused = globalThis.hodlFileLock?.passphraseRefused?.("pass") === true; }
+  catch { state.passphraseRefused = true; }
   const next = hodlPassphraseFieldBytes();
   const current = state.fields.pass;
   if (ArrayBuffer.isView(current) && ArrayBuffer.isView(next) && current.length === next.length) {
@@ -5282,8 +5284,12 @@ function hodlStorePassphrase(state) {
   if (ArrayBuffer.isView(current)) current.fill(0);
   state.fields.pass = next;
 }
-function hodlShowStoredPassphrase(value) {
+function hodlShowStoredPassphrase(value, passphraseRefused = false) {
   hodlPassphraseShown = false;
+  try {
+    if (passphraseRefused === true) globalThis.hodlFileLock?.markPassphraseRefused?.("pass");
+    else globalThis.hodlFileLock?.resolvePassphraseRefusal?.("pass");
+  } catch {}
   let bytes = hodlStoredPassphraseBytes(value);
   try {
     // A stored passphrase with a line break cannot be edited as BIP39 words:
@@ -5313,6 +5319,7 @@ function hodlClearPassphraseField() {
     let field = document.getElementById("pass");
     if (field) field.value = "";
   }
+  try { globalThis.hodlFileLock?.resolvePassphraseRefusal?.("pass"); } catch {}
 }
 // Silent Payments, the PSBT Inspector and the Nonce Inspector each keep a
 // BIP39 passphrase. The field shows bullets; the vault holds the code points.
@@ -5336,6 +5343,20 @@ function hodlStationPassphraseBytes(id) {
   }
   let value = document.getElementById(id)?.value ?? "";
   return value ? new TextEncoder().encode(value) : "";
+}
+// A vault emptied by the online lock is a refusal, not a chosen blank
+// passphrase. Refuse before an action's reader can turn that refusal into "".
+function hodlThrowIfPassphraseRefused(id) {
+  let refused = false;
+  try {
+    refused = globalThis.hodlFileLock?.passphraseRefused?.(id) === true;
+  } catch {
+    refused = true;
+  }
+  if (!refused) return;
+  let refusal = "";
+  try { refusal = globalThis.hodlFileLock?.fileRefusal?.() ?? ""; } catch {}
+  throw hodlError(refusal);
 }
 // The run stamp has to change when the passphrase changes, including an edit
 // that keeps the same number of bullets. A hash does that without storing
@@ -5368,6 +5389,7 @@ function hodlClearStationPassphrase(id) {
     let field = document.getElementById(id);
     if (field) field.value = "";
   }
+  try { globalThis.hodlFileLock?.resolvePassphraseRefusal?.(id); } catch {}
 }
 function hodlStationSessionXprv() {
   return (hodlPsbtHd || hodlSpHd)?.privateExtendedKey || "";
@@ -9355,6 +9377,7 @@ async function hodlCalculateKey(progress, action = "derive", options = {}) {
   };
   let savedNetwork = options.networkChoice ?? (reviewedInput ? lab.importedNetworkChoice ?? importedInput?.fields.network ?? lab.fields.network : undefined);
   try {
+    hodlThrowIfPassphraseRefused("pass");
     // `network` is the encoding family the tool fields settled on (from the
     // coin type); `chain` is the picker's chain identity when it belongs to
     // the same family, so a signet/regtest selection survives into the wallet
@@ -11136,6 +11159,8 @@ function hodlBip47EnsureHd() {
   let manual = document.getElementById("bip47-key")?.value;
   if (manual && manual.trim()) {
     if (!hodlBip47Hd || !hodlBip47Source.startsWith("key:")) {
+      // Every action that loads a typed key comes through here.
+      hodlThrowIfPassphraseRefused("bip47-pass");
       let pass = hodlStationPassphraseBytes("bip47-pass");
       try {
         hodlBip47LoadKey(manual, pass || "");
@@ -14902,6 +14927,7 @@ function hodlRunNonce() {
   let prior = hodlPsbtErrorSpec;
   try {
     if (manual.trim()) {
+      hodlThrowIfPassphraseRefused("nonce-pass");
       let pass = hodlStationPassphraseBytes("nonce-pass");
       try {
         hodlLoadPsbtKey(manual, pass || "");
@@ -18174,6 +18200,7 @@ function hodlRunPsbt() {
   output.innerHTML = "";
   try {
     if (manual.trim()) {
+      hodlThrowIfPassphraseRefused("psbt-pass");
       let pass = hodlStationPassphraseBytes("psbt-pass");
       try {
         hodlLoadPsbtKey(manual, pass || "");
@@ -18429,6 +18456,8 @@ function hodlSpEnsureHd() {
   let manual = document.getElementById("sp-key")?.value;
   if (manual && manual.trim()) {
     if (!hodlSpHd || !hodlSpSource.startsWith("key:")) {
+      // Every action that loads a typed key comes through here.
+      hodlThrowIfPassphraseRefused("sp-pass");
       let pass = hodlStationPassphraseBytes("sp-pass");
       try {
         hodlSpLoadKey(manual, pass || "");
@@ -21132,6 +21161,10 @@ function hodlKeyManagerReset() {
 function hodlCloneDerivedKey(source, existing) {
   let state = existing ? { ...existing, fields: { ...existing.fields, ...(existing.fields.privateKeys ? { privateKeys: { ...existing.fields.privateKeys } } : {}) } } : hodlNewKeyState();
   let fingerprint = source.result?.masterFingerprint || "";
+  // Update key replaces an existing tab: its refusal follows the input
+  // derived now, not the tab it replaces.
+  if (source.passphraseRefused === true) state.passphraseRefused = true;
+  else delete state.passphraseRefused;
   Object.assign(state, {
     isLab: false,
     name: existing && state.name !== existing.result?.masterFingerprint ? state.name : fingerprint || state.name,
@@ -21361,6 +21394,9 @@ function hodlFillLabFromKey(source) {
   // The editor shows no wallet, so a cleared key's mark stays with the key:
   // a copy here would keep refusing backups after that key is cleared.
   delete lab.secureCleared;
+  // A reused lab must carry only its new input's refusal, not the draft's.
+  if (source.passphraseRefused === true) lab.passphraseRefused = true;
+  else delete lab.passphraseRefused;
   if (labIndex < 0) {
     hodlKeys.unshift(lab);
     labIndex = 0;
@@ -21551,6 +21587,7 @@ function hodlWipeActiveKey() {
   hodlReleaseKeyConsumers(state.id);
   // Clear also wipes the key's securely entered words.
   hodlSecureEntryDropKey(hodlSecureKeyOf(state));
+  delete state.passphraseRefused;
   hodlZeroKeyPassphrase(state);
   // Empty the secret fields in place before the form re-renders for the fresh
   // key: the nodes it drops would otherwise keep their text, and its Undo
@@ -21581,6 +21618,7 @@ function hodlWipeActiveKey() {
     let pass = document.getElementById("pass");
     if (pass) pass.value = "";
   }
+  try { globalThis.hodlFileLock?.resolvePassphraseRefusal?.("pass"); } catch {}
   hodlKeys[hodlActiveKey] = state.isLab ? hodlNewLabState() : hodlNewKeyState(state.name, state.id, state.number);
   hodlRestoreKey();
   // Restoring the fresh state re-renders the form; dropping the still-filled
@@ -21744,7 +21782,7 @@ function hodlRestoreKey() {
   hodlRenderKeyForm();
   let pass = document.getElementById("pass");
   if (pass) {
-    hodlShowStoredPassphrase(state.fields.pass);
+    hodlShowStoredPassphrase(state.fields.pass, state.passphraseRefused === true);
     hodlRenderPassphraseInputState(pass, Boolean(state.passphraseBip39Words));
   }
   hodlAccountId = state.accountId || state.fields.script || "bip84";
@@ -28347,6 +28385,9 @@ function hodlInitOnlineLock() {
   scanAllowed.journalImportAllowed = journalImportAllowed;
   // A panel that has reset itself (its Clear, or the page wipe's clear()) drops
   // its rolls and shares too, so its blank passphrase is now a choice.
+  scanAllowed.markPassphraseRefused = (id) => {
+    if (vaultPassphraseFields.has(id)) refusedPassphrases.add(id);
+  };
   scanAllowed.resolvePassphraseRefusal = (id) => {
     refusedPassphrases.delete(id);
   };

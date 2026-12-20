@@ -776,3 +776,132 @@ test("when the other list's tail refresh throws after the block is in, the windo
   assert.throws(() => ui.hodlPsbtShowMore({ target: { closest: () => ({ dataset: { psbtMore: "inputs" } }) } }), /tail render failed/);
   assert.equal(last.limits.inputs, 4000, "the inserted block's window is kept");
 });
+
+test("a refused PSBT passphrase is not loaded as a blank one, and the station clear resolves it", async () => {
+  const previous = globalThis.hodlFileLock;
+  const refusal = "online lock refusal";
+  const continued = "stop after key load";
+  const manual = "01".repeat(32);
+  const fields = new Map();
+  const element = (id) => {
+    if (!fields.has(id)) fields.set(id, { value: "", innerHTML: "" });
+    return fields.get(id);
+  };
+  const errors = [], loads = [], resolved = [];
+  let refused = false, passphraseReads = 0;
+  globalThis.hodlFileLock = {
+    passphraseRefused: (id) => refused && id === "psbt-pass",
+    fileRefusal: () => refusal,
+    resolvePassphraseRefusal: (id) => {
+      resolved.push(id);
+      if (id === "psbt-pass") refused = false;
+    },
+  };
+  try {
+    const handlers = await loadAppFunctions(["hodlRunPsbt", "hodlClearStationPassphrase"], { stubs: {
+      hodlNoncePreview: true,
+      document: { getElementById: element },
+      hodlSetPsbtError: (error) => errors.push(error),
+      hodlSetNonceError: () => {},
+      hodlPsbtResetNonceInspection: () => {},
+      hodlPaintPsbtSession: () => {},
+      hodlLoadPsbtKey: (key, pass) => { loads.push([key, pass]); throw new Error(continued); },
+      hodlStationPassphraseBytes: () => { passphraseReads += 1; return ""; },
+      hodlPsbtBytes: () => new Uint8Array(),
+      isPsbtMagic: () => false,
+      hodlParsePsbt: () => ({}),
+      parseRawTx: () => ({}),
+      serializeTx: () => new Uint8Array(),
+      hodlRenderPsbt: () => "",
+      hodlRenderRawTx: () => "",
+      hodlJournalLog: () => {},
+      hodlError: (text) => new Error(String(text)),
+    } });
+    element("psbt-key").value = manual;
+
+    // Control: an allowed empty passphrase reaches the loader as before.
+    handlers.hodlRunPsbt();
+    assert.deepEqual(loads, [[manual, ""]]);
+    assert.equal(passphraseReads, 1);
+    assert.equal(errors.at(-1).raw, continued);
+
+    refused = true;
+    errors.length = 0;
+    handlers.hodlRunPsbt();
+    assert.equal(loads.length, 1, "a refused passphrase reached the key loader");
+    assert.equal(passphraseReads, 1, "the refused vault was read as a blank passphrase");
+    assert.equal(errors.at(-1).raw, refusal);
+
+    handlers.hodlClearStationPassphrase("psbt-pass");
+    assert.deepEqual(resolved, ["psbt-pass"]);
+    handlers.hodlRunPsbt();
+    assert.equal(loads.length, 2, "the station's own clear did not unblock the action");
+    assert.deepEqual(loads[1], [manual, ""], "the intentionally empty passphrase did not keep its existing meaning");
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
+test("the BIP-47, Silent Payments and Nonce key loaders refuse a refused passphrase, not read it as blank", async () => {
+  const previous = globalThis.hodlFileLock;
+  const refusal = "online lock refusal";
+  const manual = "01".repeat(32);
+  const fields = new Map();
+  const element = (id) => {
+    if (!fields.has(id)) fields.set(id, { value: "", innerHTML: "" });
+    return fields.get(id);
+  };
+  const loads = [], reads = [], nonceErrors = [];
+  let refusedId = null;
+  globalThis.hodlFileLock = {
+    passphraseRefused: (id) => id === refusedId,
+    fileRefusal: () => refusal,
+  };
+  try {
+    const app = await loadAppFunctions(["hodlBip47EnsureHd", "hodlSpEnsureHd", "hodlRunNonce"], { stubs: {
+      hodlNoncePreview: true,
+      document: { getElementById: element },
+      hodlStationPassphraseBytes: (id) => { reads.push(id); return ""; },
+      hodlBip47LoadKey: (key, pass) => loads.push(["bip47", key, pass]),
+      hodlSpLoadKey: (key, pass) => loads.push(["sp", key, pass]),
+      hodlLoadPsbtKey: (key, pass) => { loads.push(["nonce", key, pass]); throw new Error("stop after key load"); },
+      hodlRefreshStationKeyPickers: () => {},
+      hodlNodeHasPrivateKey: () => true,
+      hodlPaintSpSession: () => {},
+      hodlSetNonceError: (spec) => nonceErrors.push(spec),
+      hodlPsbtResetNonceInspection: () => {},
+      hodlPaintPsbtSession: () => {},
+      hodlClearStationPassphrase: () => {},
+      hodlJournalLog: () => {},
+      hodlError: (text) => new Error(String(text)),
+    } });
+    for (const id of ["bip47-key", "sp-key", "nonce-key"]) element(id).value = manual;
+    const loaders = [
+      ["bip47", "bip47-pass", () => app.hodlBip47EnsureHd()],
+      ["sp", "sp-pass", () => app.hodlSpEnsureHd()],
+    ];
+    for (const [tool, id, run] of loaders) {
+      refusedId = id;
+      loads.length = 0; reads.length = 0;
+      assert.throws(run, (error) => error.message === refusal, `${tool}: a refused passphrase did not refuse`);
+      assert.deepEqual(loads, [], `${tool}: the key was loaded with a refused passphrase`);
+      assert.deepEqual(reads, [], `${tool}: the refused vault was read as a blank passphrase`);
+      refusedId = null;
+      run();
+      assert.deepEqual(loads, [[tool, manual, ""]], `${tool}: an allowed empty passphrase lost its meaning`);
+    }
+    refusedId = "nonce-pass";
+    loads.length = 0; reads.length = 0;
+    app.hodlRunNonce();
+    assert.deepEqual(loads, [], "nonce: the key was loaded with a refused passphrase");
+    assert.deepEqual(reads, [], "nonce: the refused vault was read as a blank passphrase");
+    assert.equal(nonceErrors.at(-1)?.raw, refusal);
+    refusedId = null;
+    app.hodlRunNonce();
+    assert.deepEqual(loads, [["nonce", manual, ""]]);
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
