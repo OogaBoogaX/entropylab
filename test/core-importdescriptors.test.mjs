@@ -5,6 +5,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { inspectPolicy, delayedRecovery } from "../src/js/watch-policy.js";
 import vm from "node:vm";
+import { MiniDocument } from "./mini-dom.mjs";
+import { mountWatchPolicy } from "../src/js/watch-policy-view.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "url";
@@ -920,6 +922,34 @@ for (const network of Object.keys(CHAIN_FIXTURES)) {
     assert.equal(r.tree.children[1].op, "{}");
     assert.equal(r.tree.children[1].children[0].children[1].op, "after");
     assert.equal(inspectPolicy(`wsh(thresh(1,pk(${A}),s:pk(${B})))`, "mainnet").tree.children[0].op, "thresh");
+  });
+
+  test("policy inspection clears rejected private keys but keeps editable public input", t => {
+    const doc = new MiniDocument();
+    const saved = globalThis.document;
+    globalThis.document = doc;
+    t.after(() => { if (saved === undefined) delete globalThis.document; else globalThis.document = saved; });
+    doc.body.innerHTML = read("src/shell.html");
+    const host = doc.getElementById("watch-policy");
+    mountWatchPolicy(host, text => text, () => "mainnet");
+    const field = doc.getElementById("watch-policy-text");
+    const inspect = doc.getElementById("watch-policy-inspect");
+    const xprv = HDKey.fromMasterSeed(Buffer.from("000102030405060708090a0b0c0d0e0f", "hex")).privateExtendedKey;
+    for (const key of ["unknown", xprv, "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn"]) {
+      const input = `wsh(pk(${key}))`;
+      field.value = input;
+      inspect.dispatchEvent(new Event("click"));
+      assert.equal(field.value, key === "unknown" ? input : "");
+      assert.equal(doc.getElementById("watch-policy-result").textContent.includes(key), false);
+    }
+  });
+
+  test("reject raw public keys in the wrong script context", () => {
+    for (const invalid of [`wsh(pk(${A.slice(2)}))`, `tr(${A.slice(2)},pk(${B}))`]) {
+      assert.throws(() => inspectPolicy(invalid, "mainnet"), { message: "Unsupported watch-only policy" });
+    }
+    assert.equal(inspectPolicy(`wsh(pk(${A}))`, "mainnet").tree.children[0].children[0].value, A);
+    assert.equal(inspectPolicy(`tr(${A.slice(2)},pk(${B.slice(2)}))`, "mainnet").tree.children[1].children[0].value, B.slice(2));
   });
 
   test("ranged watch-only imports only set a range for wildcard keys", () => {

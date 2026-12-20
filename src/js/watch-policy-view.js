@@ -1,4 +1,4 @@
-import { inspectPolicy, delayedRecovery } from "./watch-policy.js";
+import { inspectPolicy, delayedRecovery, policyHasPrivateKey } from "./watch-policy.js";
 
 export function mountWatchPolicy(host, hodlTText, network) {
   const field = name => host.querySelector("#watch-policy-" + name);
@@ -44,6 +44,7 @@ export function mountWatchPolicy(host, hodlTText, network) {
     try {
       policy = template ? delayedRecovery(owner, recovery, blocks, network()) : inspectPolicy(text, network());
     } catch {
+      if (!template && policyHasPrivateKey(text)) inputs[0].value = "";
       add(result, "p", template
         ? hodlTText("Use two different compressed public keys and a delay from 1 to 65,535 whole blocks.")
         : hodlTText("Check the policy, checksum and selected network. Use public keys and a supported wsh() or tr() policy only."), "edge-note is-private");

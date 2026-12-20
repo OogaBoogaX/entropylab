@@ -5,6 +5,13 @@ import { canonicalizeWatchDescriptor, stripDescriptorChecksum } from "./core-imp
 
 const compressed = /^0[23][0-9a-f]{64}$/i;
 const publicKey = /^(?:\[[0-9a-fA-F]{8}(?:\/\d{1,10}['hH]?)*\])?(?:[0-9a-fA-F]{64}|0[23][0-9a-fA-F]{64}|([xt]pub)[1-9A-HJ-NP-Za-km-z]{107,108}(?:\/\d{1,10})*(?:\/\*)?)$/;
+// Match Base58 private-key forms only. An x-only public key is also 64 hex
+// digits, so hex is classified by descriptor context, not as private material.
+const base58Private = /^(?:(?:[xyztuvYZUV]prv)[1-9A-HJ-NP-Za-km-z]{90,}|[59][1-9A-HJ-NP-Za-km-z]{50}|[KLc][1-9A-HJ-NP-Za-km-z]{51})$/;
+export function policyHasPrivateKey(text) {
+  return text.split(/[^0-9A-Za-z]+/).some(token => base58Private.test(token));
+}
+
 const operations = new Set(["tr", "wsh", "pk", "pkh", "pk_k", "pk_h", "and_v", "and_b", "andor",
   "or_b", "or_c", "or_d", "or_i", "thresh", "older", "after", "multi", "sortedmulti", "multi_a", "sortedmulti_a"]);
 
@@ -14,6 +21,7 @@ function requirePolicy(ok) {
 
 function readTree(body, network) {
   let pos = 0, nodes = 0;
+  const taproot = body.startsWith("tr(");
   function expression(depth) {
     requirePolicy(depth <= 20 && ++nodes <= 128);
     const start = pos;
@@ -24,6 +32,12 @@ function readTree(body, network) {
       const key = publicKey.exec(token);
       requirePolicy(key || /^(0|[1-9]\d{0,9})$/.test(token));
       if (key?.[1]) requirePolicy(key[1] === (network === "mainnet" ? "xpub" : "tpub"));
+      else if (key) {
+        const raw = token.slice(token.lastIndexOf("]") + 1);
+        // Leave the Taproot internal key to rust-miniscript. Raw script keys
+        // must use the encoding for their script context before we draw a tree.
+        requirePolicy(taproot ? depth === 1 || raw.length === 64 : compressed.test(raw));
+      }
       return { value: token };
     }
     if (branch) requirePolicy(!token);
@@ -63,6 +77,7 @@ function readTree(body, network) {
 
 export function inspectPolicy(text, network) {
   requirePolicy(typeof text === "string" && text.length <= 4096 && ["mainnet","testnet","signet","regtest"].includes(network));
+  requirePolicy(!policyHasPrivateKey(text));
   const descriptor = canonicalizeWatchDescriptor(text);
   const body = stripDescriptorChecksum(descriptor);
   const tree = readTree(body, network);
