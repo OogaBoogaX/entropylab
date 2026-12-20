@@ -1237,6 +1237,14 @@ test("vanity planning refuses a refused or lost passphrase before building a roo
     });
     assert.throws(() => api.hodlVanityPlan(state({ passphraseRefused: true }), "derivation", "p2wpkh"), /online lock refusal/);
     assert.equal(roots, 0, "a refused key reached the session-root builder");
+    // The passphrase grind starts from the stored passphrase without building
+    // a root: it must refuse the same keys.
+    assert.throws(() => api.hodlVanityPlan(state({ passphraseRefused: true }), "passphrase", "p2wpkh"), /online lock refusal/,
+      "a refused key's emptied passphrase started a passphrase grind");
+    assert.throws(() => api.hodlVanityPlan(state({
+      fields: { ...fields(), pass: new Uint8Array(0) },
+      result: { masterFingerprint: "73c5da0a", passphraseUsed: true },
+    }), "passphrase", "p2wpkh"), /online lock refusal/, "a lost passphrase started a passphrase grind");
     assert.throws(() => api.hodlVanityPlan(state({
       fields: { ...fields(), pass: new Uint8Array(0) },
       result: { masterFingerprint: "73c5da0a", passphraseUsed: true },
