@@ -5358,6 +5358,62 @@ function hodlThrowIfPassphraseRefused(id) {
   try { refusal = globalThis.hodlFileLock?.fileRefusal?.() ?? ""; } catch {}
   throw hodlError(refusal);
 }
+
+function hodlKeyPassphraseUnusable(state) {
+  try {
+    if (state?.passphraseRefused === true) return true;
+    if (state?.result?.passphraseUsed !== true) return false;
+    let pass = state?.fields?.pass;
+    if (typeof pass === "string") return pass.length === 0;
+    if (ArrayBuffer.isView(pass)) return pass.byteLength === 0;
+    // A result that used a passphrase but has no readable stored text has
+    // lost it; missing or malformed storage is never an intentional blank.
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+// A station session root for a key. A Key Station wallet keeps the root it
+// was derived with, and hodlSeedSessionRoot hands that back without reading
+// the passphrase: only a seed result without one is rebuilt from the stored
+// passphrase, so only that case refuses.
+function hodlThrowIfSessionPassphraseUnusable(state) {
+  if (hodlResultHasSeed(state?.result) && !state.result.rootNode) hodlThrowIfKeyPassphraseUnusable(state);
+}
+// A picker copies the picked key's stored passphrase into the station's own
+// field. A refused key's is the lock's emptied box, not a blank one: the
+// field carries the refusal, so reloading the words from it refuses too.
+// Any other pick replaces the field and lifts an earlier refusal there.
+// If the field cannot be marked (no lock, or the lock fails), the words are
+// taken out of the station's key field instead: the loaded session keeps its
+// derived root, and nothing is left to reload as blank.
+function hodlSyncStationPassphraseRefusal(id, keyFieldId, state) {
+  let unusable = hodlResultHasSeed(state?.result) && hodlKeyPassphraseUnusable(state);
+  try {
+    if (!unusable) {
+      globalThis.hodlFileLock?.resolvePassphraseRefusal?.(id);
+      return;
+    }
+    let lock = globalThis.hodlFileLock;
+    if (typeof lock?.markPassphraseRefused === "function") {
+      lock.markPassphraseRefused(id);
+      return;
+    }
+  } catch {
+    if (!unusable) return;
+  }
+  let field = document.getElementById(keyFieldId);
+  if (field) field.value = "";
+}
+function hodlThrowIfKeyPassphraseUnusable(state) {
+  if (!hodlKeyPassphraseUnusable(state)) return;
+  let refusal = "";
+  try { refusal = globalThis.hodlFileLock?.fileRefusal?.() ?? ""; } catch {}
+  // A build without the online lock can still hold a refused input from a
+  // preview backup: it is refused too, with the Journal's own line.
+  throw hodlError(refusal || "These inputs could not be derived. Review them in Key Station.");
+}
 // The run stamp has to change when the passphrase changes, including an edit
 // that keeps the same number of bullets. A hash does that without storing
 // the passphrase in the stamp.
@@ -11122,6 +11178,8 @@ function hodlBip47LoadKey(text, passphrase) {
 function hodlBip47UseKey(state) {
   if (!state || !state.result) throw hodlError("Derive a key in Key Station first, then return to the BIP-47 station.");
   let result = state.result;
+  // Refuse before the wipe: a refused pick leaves the loaded session as it was.
+  hodlThrowIfSessionPassphraseUnusable(state);
   hodlBip47WipeKeys();
   if (result.kind === "hd" && hodlResultHasSeed(result)) {
     hodlBip47Hd = hodlSeedSessionRoot(result, state.fields.pass || "");
@@ -11141,12 +11199,20 @@ function hodlBip47UseKey(state) {
 function hodlPickBip47SessionKey(state) {
   let error = document.getElementById("bip47-error");
   if (error) error.textContent = "";
+  // A refused pick leaves the loaded session and its results as they were.
+  try {
+    if (state?.result) hodlThrowIfSessionPassphraseUnusable(state);
+  } catch (exception) {
+    if (error) error.textContent = exception.message || String(exception);
+    return;
+  }
   hodlBip47Invalidate();
   try {
     hodlBip47UseKey(state);
     document.getElementById("bip47-key").value = hodlResultMnemonic(state.result) || hodlResultRootXprv(state.result) || "";
     hodlBip47Origin = hodlBip47Source;
     hodlSetStationPassphrase("bip47-pass", hodlResultHasSeed(state.result) ? state.fields?.pass : "");
+    hodlSyncStationPassphraseRefusal("bip47-pass", "bip47-key", state);
   } catch (exception) {
     if (error) error.textContent = exception.message || String(exception);
   }
@@ -14752,6 +14818,8 @@ function hodlUseActiveKeyForPsbt(state = hodlKeys[hodlActiveKey]) {
     throw new Error(hodlTText("Generate an active key first, then return here."));
   }
   let result = state.result;
+  // Refuse before the wipe: a refused pick leaves the loaded session as it was.
+  hodlThrowIfSessionPassphraseUnusable(state);
   hodlPsbtWipeMem();
   // Recorded before the branches: a branch that rejects mid-way can leave a
   // session key assigned, and its network is the result's own. A result
@@ -17142,6 +17210,8 @@ function hodlBip85LoadXprv(text) {
 function hodlUseKeyForBip85(state) {
   if (!state || !state.result) throw new Error("Derive a key in Key Station first, then return to BIP-85 Station.");
   let result = state.result;
+  // Refuse before the wipe: a refused pick leaves the loaded session as it was.
+  hodlThrowIfSessionPassphraseUnusable(state);
   hodlBip85WipeParent();
   if (result.kind === "hd" && hodlResultHasSeed(result)) {
     hodlBip85Root = hodlSeedSessionRoot(result, state.fields.pass || "");
@@ -18424,6 +18494,8 @@ function hodlSpLoadKey(text, passphrase) {
 function hodlSpUseKey(state) {
   if (!state || !state.result) throw new Error("Derive a key in Key Station first, then return to SP Station.");
   let result = state.result;
+  // Refuse before the wipe: a refused pick leaves the loaded session as it was.
+  hodlThrowIfSessionPassphraseUnusable(state);
   hodlSpWipeKeys();
   if (result.kind === "hd" && hodlResultHasSeed(result)) {
     hodlSpHd = hodlSeedSessionRoot(result, state.fields.pass || "");
@@ -18440,12 +18512,15 @@ function hodlPickSpSessionKey(state) {
   let error = document.getElementById("sp-error");
   if (error) error.textContent = "";
   try {
+    // A refused pick leaves the loaded session and its results as they were.
+    if (state?.result) hodlThrowIfSessionPassphraseUnusable(state);
     // Clear before the swap, so a pick that throws leaves no old results.
     hodlSpClearResults();
     hodlSpUseKey(state);
     // The station's key field shows the words, as the user would type them.
     document.getElementById("sp-key").value = hodlResultMnemonic(state.result) || hodlResultRootXprv(state.result) || "";
     hodlSetStationPassphrase("sp-pass", hodlResultHasSeed(state.result) ? state.fields?.pass : "");
+    hodlSyncStationPassphraseRefusal("sp-pass", "sp-key", state);
     hodlPaintSpSession(hodlSpNote);
   } catch (exception) {
     if (error) error.textContent = exception.message || String(exception);
@@ -21074,6 +21149,9 @@ async function hodlKeyManagerRestoreIgnored(entry) {
     state = hodlKeyManagerImportedState(entry);
     hodlKeyManagerPending.push(state);
   }
+  // Restoring onto a matching live input must not discard the archived
+  // refusal; the mark only ever makes the input more restricted.
+  if (entry.passphraseRefused === true) state.passphraseRefused = true;
   hodlKeyManagerIgnored = archived;
   hodlKeyManagerIds.add(keyVaultIdentity(state));
   hodlKeyManagerActiveId = keyVaultIdentity(state);
@@ -25686,6 +25764,18 @@ function hodlPickVanitySessionKey(state) {
   // again releases the key, as a Multi Signature co-signer chip does.
   // Either way, results belong to the key they were ground on.
   let selected = hodlVanitySource === "key:" + state.id;
+  // Selecting a key whose passphrase was lost to a refusal shows the lock's
+  // line here (the chip's click handler catches nothing); releasing it stays
+  // possible. Every grind ends in Update key, which re-derives from the
+  // stored passphrase, so this holds for every method.
+  if (!selected) {
+    try {
+      hodlThrowIfKeyPassphraseUnusable(state);
+    } catch (exception) {
+      hodlSetVanityError(hodlErrorSpecFrom(exception));
+      return;
+    }
+  }
   hodlVanityCancel();
   hodlVanityClearResults();
   hodlVanitySource = selected ? "" : "key:" + state.id;
@@ -25921,6 +26011,10 @@ function hodlVanityStopFirstChanged() {
 // coin type must be 0.
 function hodlVanityPlan(state, method, scriptId) {
   if (!state) throw hodlError("Pick a Key Station key first — the grinder searches that key's passphrase or account index.");
+  // Every grind ends in Update key, which re-derives the key from its words
+  // and stored passphrase (the passphrase grind also extends that passphrase),
+  // so a refused or lost one is refused for every method, kept root or not.
+  hodlThrowIfKeyPassphraseUnusable(state);
   let result = state.result || {}, fields = state.fields || {}, label = hodlVanityKeyLabel(state);
   let accountComponents = vanityPathIndexes(fields.derivationAccountPath || "m/84'/0'/0'");
   if (accountComponents.length < 3) throw hodlError("Key {key}'s derivation path needs purpose, coin type, and account components.", { key: label });
