@@ -5269,6 +5269,8 @@ function hodlPassphraseText(value) {
 }
 function hodlStorePassphrase(state) {
   if (!state?.fields) return;
+  try { state.passphraseRefused = globalThis.hodlFileLock?.passphraseRefused?.("pass") === true; }
+  catch { state.passphraseRefused = true; }
   const next = hodlPassphraseFieldBytes();
   const current = state.fields.pass;
   if (ArrayBuffer.isView(current) && ArrayBuffer.isView(next) && current.length === next.length) {
@@ -5282,8 +5284,12 @@ function hodlStorePassphrase(state) {
   if (ArrayBuffer.isView(current)) current.fill(0);
   state.fields.pass = next;
 }
-function hodlShowStoredPassphrase(value) {
+function hodlShowStoredPassphrase(value, passphraseRefused = false) {
   hodlPassphraseShown = false;
+  try {
+    if (passphraseRefused === true) globalThis.hodlFileLock?.markPassphraseRefused?.("pass");
+    else globalThis.hodlFileLock?.resolvePassphraseRefusal?.("pass");
+  } catch {}
   let bytes = hodlStoredPassphraseBytes(value);
   try {
     // A stored passphrase with a line break cannot be edited as BIP39 words:
@@ -21384,6 +21390,9 @@ function hodlFillLabFromKey(source) {
   // The editor shows no wallet, so a cleared key's mark stays with the key:
   // a copy here would keep refusing backups after that key is cleared.
   delete lab.secureCleared;
+  // A reused lab must carry only its new input's refusal, not the draft's.
+  if (source.passphraseRefused === true) lab.passphraseRefused = true;
+  else delete lab.passphraseRefused;
   if (labIndex < 0) {
     hodlKeys.unshift(lab);
     labIndex = 0;
@@ -21574,6 +21583,7 @@ function hodlWipeActiveKey() {
   hodlReleaseKeyConsumers(state.id);
   // Clear also wipes the key's securely entered words.
   hodlSecureEntryDropKey(hodlSecureKeyOf(state));
+  delete state.passphraseRefused;
   hodlZeroKeyPassphrase(state);
   // Empty the secret fields in place before the form re-renders for the fresh
   // key: the nodes it drops would otherwise keep their text, and its Undo
@@ -21768,7 +21778,7 @@ function hodlRestoreKey() {
   hodlRenderKeyForm();
   let pass = document.getElementById("pass");
   if (pass) {
-    hodlShowStoredPassphrase(state.fields.pass);
+    hodlShowStoredPassphrase(state.fields.pass, state.passphraseRefused === true);
     hodlRenderPassphraseInputState(pass, Boolean(state.passphraseBip39Words));
   }
   hodlAccountId = state.accountId || state.fields.script || "bip84";
@@ -28371,6 +28381,9 @@ function hodlInitOnlineLock() {
   scanAllowed.journalImportAllowed = journalImportAllowed;
   // A panel that has reset itself (its Clear, or the page wipe's clear()) drops
   // its rolls and shares too, so its blank passphrase is now a choice.
+  scanAllowed.markPassphraseRefused = (id) => {
+    if (vaultPassphraseFields.has(id)) refusedPassphrases.add(id);
+  };
   scanAllowed.resolvePassphraseRefusal = (id) => {
     refusedPassphrases.delete(id);
   };

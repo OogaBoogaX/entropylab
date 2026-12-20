@@ -766,8 +766,10 @@ test("the Key Station and station passphrase resets resolve their own refusals",
     resets.hodlClearPassphraseField();
     resets.hodlClearStationPassphrase("psbt-pass");
     resets.__set.hodlActiveKey(0);
-    resets.__set.hodlKeys([{ id: 1, isLab: false, name: "Key 1", number: 1, result: null, fields: {} }]);
+    const active = { id: 1, isLab: false, name: "Key 1", number: 1, result: null, passphraseRefused: true, fields: {} };
+    resets.__set.hodlKeys([active]);
     resets.hodlWipeActiveKey();
+    assert.equal(active.passphraseRefused, undefined, "Clear kept the old state's passphrase refusal");
     assert.deepEqual(resolved, ["pass", "psbt-pass", "pass"]);
   } finally {
     if (previous === undefined) delete globalThis.hodlFileLock;

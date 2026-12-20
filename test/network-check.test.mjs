@@ -2414,3 +2414,18 @@ test("the real lock marks a held #pass refused, not an empty one, and the Key St
   vm.runInContext(`${appSlice("hodlClearPassphraseField")}\nhodlClearPassphraseField();`, held.page.context);
   assert.equal(held.page.context.scanAllowed.passphraseRefused("pass"), false, "the Key Station reset did not resolve the refusal");
 });
+
+test("markPassphraseRefused restores a refusal only for a vault passphrase field", () => {
+  const page = onlineLockPageHarness({ network: "testnet", onLine: false, keyNetwork: "testnet", fields: [] });
+  const lock = page.context.scanAllowed;
+  assert.equal(typeof lock.markPassphraseRefused, "function");
+  lock.markPassphraseRefused("pass");
+  assert.equal(lock.passphraseRefused("pass"), true);
+  assert.equal(lock.passphraseRefused("psbt-pass"), false, "marking #pass marked another vault field");
+  for (const id of ["seed", "not-a-passphrase-field"]) {
+    lock.markPassphraseRefused(id);
+    assert.equal(lock.passphraseRefused(id), false, id);
+  }
+  lock.resolvePassphraseRefusal("pass");
+  assert.equal(lock.passphraseRefused("pass"), false);
+});
