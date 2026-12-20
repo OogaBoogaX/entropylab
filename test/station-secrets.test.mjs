@@ -835,6 +835,12 @@ test("BIP-47 and the PSBT session refuse a refused key before building a session
       assert.throws(() => api[action](refused), /online lock refusal/, `${action} took a refused key`);
       assert.equal(roots, 0, `${action} built a session root from a refused key's emptied passphrase`);
       assert.equal(wipes, 0, `${action} wiped the loaded session before refusing`);
+      // A derived wallet keeps its own root, so the emptied box is never read.
+      try {
+        api[action]({ ...refused, result: { ...refused.result, rootNode: {} } });
+      } catch (error) {
+        assert.doesNotMatch(String(error?.message), /online lock refusal/, `${action} refused a key with its derived root`);
+      }
     }
   } finally {
     if (previous === undefined) delete globalThis.hodlFileLock;

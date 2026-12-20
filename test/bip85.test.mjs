@@ -317,8 +317,12 @@ test("BIP-85 session loading refuses a refused or lost passphrase instead of der
     })), /online lock refusal/);
     assert.equal(roots, 0, "a lost passphrase was retried as blank");
     assert.equal(wipes, 0, "a refused pick wiped the loaded session");
+    // A derived wallet keeps its own root: the stored passphrase is not read,
+    // so a refusal of the emptied box does not block it.
+    api.hodlUseKeyForBip85(state({ passphraseRefused: true, result: { kind: "hd", network: "mainnet", passphraseUsed: true, rootNode: {} } }));
+    assert.equal(roots, 1, "a refused key with its derived root was not loaded");
     api.hodlUseKeyForBip85(state());
-    assert.equal(roots, 1, "an intentionally empty, unrefused passphrase must still load");
+    assert.equal(roots, 2, "an intentionally empty, unrefused passphrase must still load");
   } finally {
     if (previous === undefined) delete globalThis.hodlFileLock;
     else globalThis.hodlFileLock = previous;

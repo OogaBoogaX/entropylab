@@ -11146,8 +11146,11 @@ function hodlBip47LoadKey(text, passphrase) {
 function hodlBip47UseKey(state) {
   if (!state || !state.result) throw hodlError("Derive a key in Key Station first, then return to the BIP-47 station.");
   let result = state.result;
+  // A Key Station wallet keeps the root it was derived with, and
+  // hodlSeedSessionRoot hands that root back without reading the passphrase:
+  // only a seed result without one is rebuilt from the stored passphrase.
   // Refuse before the wipe: a refused pick leaves the loaded session as it was.
-  hodlThrowIfKeyPassphraseUnusable(state);
+  if (hodlResultHasSeed(state.result) && !state.result.rootNode) hodlThrowIfKeyPassphraseUnusable(state);
   hodlBip47WipeKeys();
   if (result.kind === "hd" && hodlResultHasSeed(result)) {
     hodlBip47Hd = hodlSeedSessionRoot(result, state.fields.pass || "");
@@ -14778,8 +14781,11 @@ function hodlUseActiveKeyForPsbt(state = hodlKeys[hodlActiveKey]) {
     throw new Error(hodlTText("Generate an active key first, then return here."));
   }
   let result = state.result;
+  // A Key Station wallet keeps the root it was derived with, and
+  // hodlSeedSessionRoot hands that root back without reading the passphrase:
+  // only a seed result without one is rebuilt from the stored passphrase.
   // Refuse before the wipe: a refused pick leaves the loaded session as it was.
-  hodlThrowIfKeyPassphraseUnusable(state);
+  if (hodlResultHasSeed(state.result) && !state.result.rootNode) hodlThrowIfKeyPassphraseUnusable(state);
   hodlPsbtWipeMem();
   // Recorded before the branches: a branch that rejects mid-way can leave a
   // session key assigned, and its network is the result's own. A result
@@ -17170,8 +17176,11 @@ function hodlBip85LoadXprv(text) {
 function hodlUseKeyForBip85(state) {
   if (!state || !state.result) throw new Error("Derive a key in Key Station first, then return to BIP-85 Station.");
   let result = state.result;
+  // A Key Station wallet keeps the root it was derived with, and
+  // hodlSeedSessionRoot hands that root back without reading the passphrase:
+  // only a seed result without one is rebuilt from the stored passphrase.
   // Refuse before the wipe: a refused pick leaves the loaded session as it was.
-  hodlThrowIfKeyPassphraseUnusable(state);
+  if (hodlResultHasSeed(state.result) && !state.result.rootNode) hodlThrowIfKeyPassphraseUnusable(state);
   hodlBip85WipeParent();
   if (result.kind === "hd" && hodlResultHasSeed(result)) {
     hodlBip85Root = hodlSeedSessionRoot(result, state.fields.pass || "");
@@ -18454,8 +18463,11 @@ function hodlSpLoadKey(text, passphrase) {
 function hodlSpUseKey(state) {
   if (!state || !state.result) throw new Error("Derive a key in Key Station first, then return to SP Station.");
   let result = state.result;
+  // A Key Station wallet keeps the root it was derived with, and
+  // hodlSeedSessionRoot hands that root back without reading the passphrase:
+  // only a seed result without one is rebuilt from the stored passphrase.
   // Refuse before the wipe: a refused pick leaves the loaded session as it was.
-  hodlThrowIfKeyPassphraseUnusable(state);
+  if (hodlResultHasSeed(state.result) && !state.result.rootNode) hodlThrowIfKeyPassphraseUnusable(state);
   hodlSpWipeKeys();
   if (result.kind === "hd" && hodlResultHasSeed(result)) {
     hodlSpHd = hodlSeedSessionRoot(result, state.fields.pass || "");
@@ -25724,7 +25736,7 @@ function hodlPickVanitySessionKey(state) {
   // Selecting a key whose passphrase was lost to a refusal shows the lock's
   // line here (the chip's click handler catches nothing); releasing it stays
   // possible.
-  if (!selected) {
+  if (!selected && (hodlVanityMethod() === "passphrase" || hodlResultHasSeed(state.result) && !state.result?.rootNode)) {
     try {
       hodlThrowIfKeyPassphraseUnusable(state);
     } catch (exception) {
@@ -25967,7 +25979,9 @@ function hodlVanityStopFirstChanged() {
 // coin type must be 0.
 function hodlVanityPlan(state, method, scriptId) {
   if (!state) throw hodlError("Pick a Key Station key first — the grinder searches that key's passphrase or account index.");
-  hodlThrowIfKeyPassphraseUnusable(state);
+  // The passphrase grind extends the stored passphrase. Any other plan reads
+  // it only for a seed result without a kept root (see hodlSeedSessionRoot).
+  if (method === "passphrase" || hodlResultHasSeed(state.result) && !state.result?.rootNode) hodlThrowIfKeyPassphraseUnusable(state);
   let result = state.result || {}, fields = state.fields || {}, label = hodlVanityKeyLabel(state);
   let accountComponents = vanityPathIndexes(fields.derivationAccountPath || "m/84'/0'/0'");
   if (accountComponents.length < 3) throw hodlError("Key {key}'s derivation path needs purpose, coin type, and account components.", { key: label });

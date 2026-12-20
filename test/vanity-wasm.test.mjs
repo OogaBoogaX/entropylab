@@ -1155,7 +1155,7 @@ test("the Vanity key chip refuses selecting a refused key and still releases one
   globalThis.hodlFileLock = { fileRefusal: () => "online lock refusal" };
   try {
     const errors = [];
-    let cancels = 0;
+    let cancels = 0, method = "passphrase";
     const api = await loadAppFunctions(["hodlPickVanitySessionKey"], {
       stubs: {
         hodlError: (text) => new Error(String(text)),
@@ -1165,10 +1165,12 @@ test("the Vanity key chip refuses selecting a refused key and still releases one
         hodlVanityClearResults: () => {},
         hodlVanitySyncSource: () => {},
         hodlRefreshStationKeyPickers: () => {},
+        hodlVanityMethod: () => method,
+        hodlResultHasSeed: (result) => Boolean(result?.entropy),
       },
       settable: ["hodlVanitySource"],
     });
-    const refused = { id: 4, name: "Refused", fields: { pass: "" }, result: { passphraseUsed: true }, passphraseRefused: true };
+    const refused = { id: 4, name: "Refused", fields: { pass: "" }, result: { passphraseUsed: true, entropy: new Uint8Array(16) }, passphraseRefused: true };
     const plain = { id: 5, name: "Plain", fields: { pass: "" }, result: { passphraseUsed: false } };
     // The source itself is module state; a pick that goes ahead always
     // cancels the running grind first, so the cancel count shows the outcome.
@@ -1185,6 +1187,15 @@ test("the Vanity key chip refuses selecting a refused key and still releases one
     api.hodlPickVanitySessionKey(refused);
     assert.equal(cancels, 2, "the refused key could not be released");
     assert.equal(errors.filter(Boolean).length, 0, "releasing showed a refusal");
+    // The derivation grind of a wallet that kept its derived root never reads
+    // the emptied passphrase: selecting it goes ahead.
+    method = "derivation";
+    api.__set.hodlVanitySource("");
+    api.hodlPickVanitySessionKey({ ...refused, id: 6, result: { ...refused.result, rootNode: {} } });
+    assert.equal(cancels, 3, "a refused key with its derived root was not selectable for the derivation grind");
+    // Without a kept root the derivation grind rebuilds it from the passphrase.
+    api.hodlPickVanitySessionKey(refused);
+    assert.equal(cancels, 3, "a refused key without a derived root was selected");
   } finally {
     if (previous === undefined) delete globalThis.hodlFileLock;
     else globalThis.hodlFileLock = previous;
@@ -1250,8 +1261,12 @@ test("vanity planning refuses a refused or lost passphrase before building a roo
       result: { masterFingerprint: "73c5da0a", passphraseUsed: true },
     }), "derivation", "p2wpkh"), /online lock refusal/);
     assert.equal(roots, 0, "a lost passphrase was used as the grind's blank starting passphrase");
+    assert.throws(() => api.hodlVanityPlan(state({ passphraseRefused: true, result: { masterFingerprint: "73c5da0a", rootNode: {} } }), "passphrase", "p2wpkh"),
+      /online lock refusal/, "a kept root let the passphrase grind extend an emptied passphrase");
+    api.hodlVanityPlan(state({ passphraseRefused: true, result: { masterFingerprint: "73c5da0a", rootNode: {} } }), "derivation", "p2wpkh");
+    assert.equal(roots, 1, "a refused key with its derived root could not plan a derivation grind");
     const plan = api.hodlVanityPlan(state(), "derivation", "p2wpkh");
-    assert.equal(roots, 1, "an intentionally empty, unrefused passphrase must still plan");
+    assert.equal(roots, 2, "an intentionally empty, unrefused passphrase must still plan");
     assert.equal(plan.passphrase, "");
     assert.equal(plan.node.length, 64);
   } finally {
