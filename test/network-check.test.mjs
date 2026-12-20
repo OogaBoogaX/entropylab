@@ -2375,3 +2375,42 @@ test("the SLIP-39 dice boxes are registered, locked and wiped with mainnet field
     assert.equal(field.readOnly, true, `${field.id}: the dice box was not locked`);
   }
 });
+
+test("the real lock marks a held #pass refused, not an empty one, and the Key Station reset resolves it", () => {
+  const fixture = (held, withOtherKey = false) => {
+    const field = onlineLockField("pass");
+    field.addEventListener = () => {};
+    const vault = new PassphraseVault();
+    const api = bindVaultField(field, vault);
+    if (held) {
+      const bytes = new TextEncoder().encode(ONLINE_LOCK_MAINNET_COMPRESSED);
+      try { api.setBytes(bytes); } finally { bytes.fill(0); }
+    }
+    const fields = [field];
+    // Let the empty-vault case share a page that really is wiped, rather than
+    // merely proving that an unrelated, inactive lock makes no mark.
+    if (withOtherKey) fields.push(onlineLockField("seed", ONLINE_LOCK_MAINNET_COMPRESSED));
+    const page = onlineLockPageHarness({
+      network: "testnet", onLine: false, keyNetwork: "testnet", fields,
+      globals: {
+        hodlPassphraseVault: vault,
+        hodlPassphraseVaultField: api,
+        hodlPassphraseVaultActive: () => true,
+        hodlPassphraseFieldBytes: () => vault.bytes(),
+        hodlPassphraseShown: false,
+      },
+    });
+    page.goOnline();
+    return { vault, page };
+  };
+
+  const empty = fixture(false, true);
+  assert.ok(empty.page.wipes.length >= 1, "the empty-vault control did not reach the online wipe");
+  assert.equal(empty.page.context.scanAllowed.passphraseRefused("pass"), false, "an already empty vault was marked refused");
+
+  const held = fixture(true);
+  assert.equal(held.vault.length, 0, "the held mainnet-key passphrase was not cleared");
+  assert.equal(held.page.context.scanAllowed.passphraseRefused("pass"), true, "the cleared passphrase was not remembered as refused");
+  vm.runInContext(`${appSlice("hodlClearPassphraseField")}\nhodlClearPassphraseField();`, held.page.context);
+  assert.equal(held.page.context.scanAllowed.passphraseRefused("pass"), false, "the Key Station reset did not resolve the refusal");
+});

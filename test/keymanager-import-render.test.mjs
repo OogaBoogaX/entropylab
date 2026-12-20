@@ -285,7 +285,7 @@ function enableDerivation(c) {
   // No passphrase vault is bound here: the derivation reads the field's text.
   Object.assign(c, { hodlPassphraseVaultField: null, TextEncoder, TextDecoder });
   runInNewContext(app.slice(app.indexOf("class HodlDerivationCancelledError"), app.indexOf("function hodlDerivationButton")), c);
-  for (const name of ["hodlResultHasSeed", "hodlResultHasRoot", "hodlResultHasSingleKey", "hodlResultHasImportedPrivate", "hodlCalculateKey", "hodlPassphraseFieldBytes"])
+  for (const name of ["hodlResultHasSeed", "hodlResultHasRoot", "hodlResultHasSingleKey", "hodlResultHasImportedPrivate", "hodlCalculateKey", "hodlPassphraseFieldBytes", "hodlThrowIfPassphraseRefused"])
     runInNewContext(loadSlice(name), c);
 }
 

@@ -679,8 +679,9 @@ export function mountSeedQrCheck(host, {
     refresh(addressLabel);
     // A copy kept from a test network must not be redrawn as mainnet material
     // while the lock applies: the page wipe cannot see the grid, so forget it here.
-    if (holdsCopy() && onlineLocked()) {
+    if ((holdsCopy() || (concealed && heldText !== "")) && onlineLocked()) {
       revealed = false;
+      concealed = false;
       heldText = "";
       textInput.value = "";
       grid.fill(0);

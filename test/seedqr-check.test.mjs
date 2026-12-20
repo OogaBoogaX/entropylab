@@ -772,3 +772,27 @@ test("the panel's modules use no storage, console, clipboard or network API", ()
     }
   }
 });
+
+test("a locked network switch forgets concealed, unchecked digits instead of restoring them later", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const v = vector("vector 2 standard");
+    const ui = mount();
+    ui.choose("seedqr-check-mode", "text");
+    ui.$("seedqr-check-text").value = v.digits;
+    ui.panel.conceal();
+    assert.equal(ui.$("seedqr-check-text").value, "");
+    assert.equal(ui.$("seedqr-check-concealed").hidden, false);
+
+    setActive(true);
+    ui.doc.dispatchEvent({ type: "hodl:network-default" });
+    assert.equal(ui.$("seedqr-check-concealed").hidden, true, "the forgotten copy left the panel in the concealed view");
+    const reason = ui.$("seedqr-check-status").getAttribute("data-seedqr-reason");
+    setActive(false);
+    ui.$("seedqr-check-unconceal").click();
+    assert.equal(ui.$("seedqr-check-text").value, "", "Show my copy restored digits the locked switch should have forgotten");
+    assert.equal(ui.$("seedqr-check-concealed").hidden, true, "the empty panel stayed in the concealed view");
+    assert.equal(reason, "online-lock");
+    assert.ok(!ui.host.innerHTML.includes(v.digits));
+  });
+});

@@ -642,3 +642,135 @@ test("a masked vanity table sizes its passphrase column by the mask, not the pas
   assert.deepEqual([widthWith("x".repeat(13), false), widthWith("y".repeat(30), false)], ["12ch", "12ch"], "a masked table sized its column by the hidden passphrases");
   assert.equal(widthWith("x".repeat(13), true), "13ch", "the revealed table no longer fits the shown passphrase");
 });
+
+// ---- A refused online-lock passphrase is not a blank one -------------------
+
+test("Key Station derive refuses a refused #pass before reading derivation inputs", async () => {
+  const previous = globalThis.hodlFileLock;
+  const refusal = "online lock refusal";
+  const continued = "derivation continued";
+  const errors = [];
+  let mode = "allow", planReads = 0, passphraseReads = 0;
+  globalThis.hodlFileLock = {
+    passphraseRefused: (id) => {
+      if (mode === "throw") throw new Error("refusal check failed");
+      return mode === "refuse" && id === "pass";
+    },
+    fileRefusal: () => refusal,
+  };
+  try {
+    const stubs = {
+      // The slice's load-time DOM bindings are inert too, including
+      // createElement; only the action and its refusal guard stay real.
+      document: new Proxy({ getElementById: () => inert, querySelectorAll: () => [] }, {
+        get: (target, key) => key in target ? target[key] : inert,
+      }),
+      window: inert,
+      hodlSetWorkspaceError: (where, spec) => { if (spec) errors.push(spec); },
+      hodlReadDerivationPlan: () => { planReads += 1; return null; },
+      hodlReadCoinType: () => 0,
+      hodlNetworkFromCoinType: () => "mainnet",
+      hodlNetworkFamily: () => "mainnet",
+      hodlReadAddressWindow: () => ({ start: 0, range: 1 }),
+      hodlReadBranchWindow: () => ({ start: 0, range: 1 }),
+      hodlPassphraseFieldBytes: () => { passphraseReads += 1; return ""; },
+      hodlSelectedScriptType: () => "bip84",
+      hodlDefaultHardening: () => { throw new Error(continued); },
+      hodlJournalLog: () => {},
+      hodlError: (text) => new Error(String(text)),
+      hodlErrorSpecFrom: (error) => ({ raw: String(error?.message ?? error) }),
+      HodlDerivationCancelledError: class extends Error {},
+    };
+    // The action's whole body names most of the Key Station. Keep those
+    // siblings out of the slice so loading it does not run the page's DOM
+    // bindings; the action itself and the new refusal guard stay real.
+    const appSource = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+    for (const [, name] of appSource.matchAll(/^(?:async )?function (hodl\w+)\(/gm)) {
+      if (name !== "hodlCalculateKey" && name !== "hodlThrowIfPassphraseRefused" && !(name in stubs)) stubs[name] = inert;
+    }
+    const calculate = await load(["hodlCalculateKey"], {
+      stubs,
+      settable: ["hodlKeys", "hodlActiveKey", "hodlKeyManagerPending", "hodlKeyMode", "hodlNetworkChoice", "hodlActiveDerivation"],
+    });
+    calculate.__set.hodlKeys([]);
+    calculate.__set.hodlActiveKey(0);
+    calculate.__set.hodlKeyManagerPending([]);
+    calculate.__set.hodlKeyMode("hex");
+    calculate.__set.hodlNetworkChoice("mainnet");
+    calculate.__set.hodlActiveDerivation(null);
+    const run = async () => {
+      try { await calculate.hodlCalculateKey(null); } catch (error) { errors.push(error); }
+    };
+    const reset = () => { planReads = 0; passphraseReads = 0; errors.length = 0; };
+    // The slice's inert stubs can record placeholder specs too; the shown
+    // error is the last one that carries text.
+    const shownError = () => {
+      for (const spec of [...errors].reverse()) {
+        for (const text of [spec?.raw, spec?.message, spec?.key, spec]) {
+          if (typeof text === "string") return text;
+        }
+      }
+      return undefined;
+    };
+
+    // Control: an allowed passphrase follows the existing derivation path.
+    await run();
+    assert.equal(planReads, 1, "the control never read the derivation plan");
+    assert.equal(passphraseReads, 1, "the control never read the passphrase");
+    assert.equal(shownError(), continued);
+
+    mode = "refuse";
+    reset();
+    await run();
+    assert.equal(planReads, 0, "derivation planning started with a refused passphrase");
+    assert.equal(passphraseReads, 0, "the emptied vault was read as a blank passphrase");
+    assert.equal(shownError(), refusal);
+
+    mode = "throw";
+    reset();
+    await run();
+    assert.equal(planReads, 0, "a failed refusal check did not fail closed");
+    assert.equal(passphraseReads, 0);
+    assert.equal(shownError(), refusal);
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
+test("the Key Station and station passphrase resets resolve their own refusals", async () => {
+  const previous = globalThis.hodlFileLock;
+  const resolved = [];
+  globalThis.hodlFileLock = { resolvePassphraseRefusal: (id) => resolved.push(id) };
+  try {
+    const resets = await load(["hodlClearPassphraseField", "hodlClearStationPassphrase", "hodlWipeActiveKey"], {
+      stubs: {
+        document: { getElementById: () => null, querySelectorAll: () => [] },
+        window: inert,
+        hodlPassphraseVaultField: { clear() {} },
+        hodlInvalidateDerivation: () => {},
+        hodlReleaseKeyConsumers: () => {},
+        hodlSecureEntryDropKey: () => {},
+        hodlSecureKeyOf: () => null,
+        hodlZeroKeyPassphrase: () => {},
+        hodlNewKeyState: () => ({ fields: {} }),
+        hodlNewLabState: () => ({ fields: {} }),
+        hodlRestoreKey: () => {},
+        hodlWipeUnsharedWalletRows: () => {},
+        hodlRefreshStationKeyPickers: () => {},
+        hodlRefreshMsigSessionPickers: () => {},
+        hodlJournalLog: () => {},
+      },
+      settable: ["hodlKeys", "hodlActiveKey"],
+    });
+    resets.hodlClearPassphraseField();
+    resets.hodlClearStationPassphrase("psbt-pass");
+    resets.__set.hodlActiveKey(0);
+    resets.__set.hodlKeys([{ id: 1, isLab: false, name: "Key 1", number: 1, result: null, fields: {} }]);
+    resets.hodlWipeActiveKey();
+    assert.deepEqual(resolved, ["pass", "psbt-pass", "pass"]);
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
