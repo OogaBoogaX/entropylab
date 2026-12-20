@@ -2082,6 +2082,15 @@ test("a refused panel passphrase is remembered until an accepted edit, and only 
     assert.equal(lock.passphraseRefused(make.field.id), true, "the refused make passphrase was not remembered");
     assert.equal(lock.passphraseRefused(backup.field.id), false, "the refusal marked another field");
 
+    // An input event that leaves the vault empty is not a choice: a deletion
+    // in the emptied field, or raw IME composing text the vault has not taken.
+    page.input(make.field);
+    assert.equal(lock.passphraseRefused(make.field.id), true, "an input over an empty vault resolved the refusal");
+    make.field.value = "\u304b";
+    page.input(make.field);
+    assert.equal(lock.passphraseRefused(make.field.id), true, "uncommitted composing text resolved the refusal");
+    make.field.value = "";
+
     make.api.setBytes(accepted);
     page.input(make.field);
     assert.equal(lock.passphraseRefused(make.field.id), false, "an accepted edit did not resolve the refusal");

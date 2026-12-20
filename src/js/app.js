@@ -27080,6 +27080,19 @@ function hodlInitOnlineLock() {
       return true;
     }
   };
+  // Whether a passphrase field's vault holds committed text. Only the vault
+  // counts: during an IME composition the field shows raw composing text that
+  // the vault has not taken, and a deletion in an empty field leaves it empty.
+  const vaultHoldsPassphrase = (field) => {
+    try {
+      if (field.id === "pass") return hodlPassphraseVault.length > 0;
+      const bound = (typeof hodlStationPassphraseFields === "undefined" ? null : hodlStationPassphraseFields?.[field.id])
+        ?? field.hodlPassphraseVault ?? null;
+      return (bound?.vault?.length ?? 0) > 0;
+    } catch {
+      return false;
+    }
+  };
   const passphraseBytes = (field) => {
     let bytes;
     if (field.id === "pass") bytes = hodlPassphraseFieldBytes();
@@ -28110,7 +28123,11 @@ function hodlInitOnlineLock() {
     if (!field) return;
     const result = decision(field);
     if (result !== "lock" && result !== "clear-key") {
-      refusedPassphrases.delete(field.id);
+      // A refusal is resolved by a passphrase the vault accepted, not by any
+      // input event: an empty field stays refused (typing reaches the vault at
+      // beforeinput, so it is already counted here; an edit the vault takes
+      // later resolves on the next one, failing closed meanwhile).
+      if (refusedPassphrases.has(field.id) && vaultHoldsPassphrase(field)) refusedPassphrases.delete(field.id);
       if (wipeNotice) {
         wipeNotice = false;
         renderNote();
