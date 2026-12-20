@@ -2252,6 +2252,21 @@ test("the panel action lock follows its anchor field's network and fails closed"
   assert.equal(lock.panelLocked(fields[0].id), true, "a decision failure did not fail closed");
 });
 
+test("a refused paste into an empty Make passphrase is remembered as a refusal, not a blank", () => {
+  const field = onlineLockField("slip39-check-make-pass");
+  field.after = () => {};
+  field.addEventListener = () => {};
+  const vault = new PassphraseVault();
+  bindVaultField(field, vault);
+  const page = onlineLockPageHarness({
+    network: "testnet", onLine: true, keyNetwork: "testnet", fields: [field],
+  });
+  const allowed = page.transfer("paste", field, `x ${ONLINE_LOCK_MAINNET_COMPRESSED} x`);
+  assert.equal(allowed, false, "the paste was not refused");
+  assert.equal(vault.length, 0);
+  assert.equal(page.context.scanAllowed.passphraseRefused(field.id), true, "a refused paste into an empty box left a usable blank");
+});
+
 test("the registered SLIP-39 make fields keep the embedded-key screen on an online test network", () => {
   const embedded = `rolls 1234 ${ONLINE_LOCK_MAINNET_COMPRESSED} 5612`;
   const ids = ["slip39-check-make-pass", "slip39-check-make-dice", "slip39-check-resplit-dice"];

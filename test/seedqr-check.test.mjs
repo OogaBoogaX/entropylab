@@ -482,6 +482,26 @@ test("the panel's Clear resolves its passphrase refusal", () => {
   });
 });
 
+test("a network change while the panel lock applies forgets the copy instead of redrawing it", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const v = vector("vector 4 standard");
+    const ui = mount();
+    ui.enter(v.rows);
+    ui.$("seedqr-check-run").click();
+    assert.notEqual(ui.$("seedqr-check-fingerprint").textContent, "");
+    setActive(true);
+    ui.doc.dispatchEvent({ type: "hodl:network-default" });
+    assert.equal(ui.$("seedqr-check-fingerprint").textContent, "");
+    assert.deepEqual(ui.addresses(), []);
+    assert.equal(ui.$("seedqr-check-status").getAttribute("data-seedqr-reason"), "online-lock");
+    // Unlocked again, there is no copy left to draw.
+    setActive(false);
+    ui.doc.dispatchEvent({ type: "hodl:network-default" });
+    assert.equal(ui.$("seedqr-check-fingerprint").textContent, "");
+  });
+});
+
 test("a refused passphrase cannot redraw the wallet as a blank-passphrase wallet", () => {
   withPanelLock((setActive) => {
     setActive(false);

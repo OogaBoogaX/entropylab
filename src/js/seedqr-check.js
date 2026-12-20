@@ -677,6 +677,20 @@ export function mountSeedQrCheck(host, {
   const onNetwork = () => {
     if (destroyed) return;
     refresh(addressLabel);
+    // A copy kept from a test network must not be redrawn as mainnet material
+    // while the lock applies: the page wipe cannot see the grid, so forget it here.
+    if (holdsCopy() && onlineLocked()) {
+      revealed = false;
+      heldText = "";
+      textInput.value = "";
+      grid.fill(0);
+      passField.clear();
+      resetResult();
+      layout();
+      renderGrid();
+      refuseOnline();
+      return;
+    }
     renderDerived();
   };
   doc.addEventListener("hodl:network-default", onNetwork);

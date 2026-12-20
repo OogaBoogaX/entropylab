@@ -27884,8 +27884,12 @@ function hodlInitOnlineLock() {
     renderNote();
   };
   const clearScreenedAndRefresh = (field, withRefusal = true) => {
-    if (transferScreened.has(field.id) && isRegistered(field)) clearKeyField(field);
-    else clearField(field);
+    if (transferScreened.has(field.id) && isRegistered(field)) {
+      clearKeyField(field);
+      // A refused paste or drop never reached the vault, so clearKeyField saw
+      // nothing to discard; the user's intended passphrase was still refused.
+      if (vaultPassphraseFields.has(field.id)) refusedPassphrases.add(field.id);
+    } else clearField(field);
     if (withRefusal) showScreenedRefusal(field);
     if (typeof field.dispatchEvent !== "function") return;
     redispatching = true;
