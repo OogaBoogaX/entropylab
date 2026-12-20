@@ -174,19 +174,6 @@ an explicit error before those pairs are allocated.
   if your seeds are lost. BIP-138 is still a draft standard, so keep a plain
   copy of the descriptor somewhere you trust as well, and check that a saved
   copy opens.
-- **Silent Payment verification (preview only).** In Transactions → PSBT
-  Inspector, paste a PSBTv2 in base64 or hex, or upload a .psbt file. No
-  wallet key is needed. Compare the displayed Silent Payment address and
-  amount with the original request, then expand each output to compare
-  scripts and each share to see its proof. A label is wallet metadata and
-  cannot establish that an output is change.
-  - The [report](src/js/sp-psbt-view.js) covers Silent Payment scripts
-    and proofs only. Review other outputs and fees separately. Stop if the
-    check fails or is incomplete. Ask the wallet for a corrected or complete
-    file. Use only practice data in preview.
-  - The [Inspector](src/js/sp-psbt-check.js) accepts up to 256 KiB, 256
-    inputs, 256 outputs and 512 combined share and proof fields for this
-    check. Use the PSBT editor for ordinary PSBTv2 files.
 - Inspects PSBT v0 transactions (paste, or upload a binary .psbt / hex or
   base64 text export; the loaded bytes download as .psbt or .txn), reports
   PSBT-provided amounts and fees, checks
@@ -250,6 +237,19 @@ an explicit error before those pairs are allocated.
   by whitespace. A paste must contain exactly one complete transfer: any
   frame after completion is refused, including a duplicate. An in-progress
   UR or BBQr transfer cannot be replaced by another transport without reset.
+- **Silent Payment verification (preview only).** In Transactions → PSBT
+  Inspector, paste a PSBTv2 in base64 or hex, or upload a .psbt file. No
+  wallet key is needed. Compare the displayed Silent Payment address and
+  amount with the original request, then expand each output to compare
+  scripts and each share to see its proof. A label is wallet metadata and
+  cannot establish that an output is change.
+  - The [report](src/js/sp-psbt-view.js) covers Silent Payment scripts
+    and proofs only. Review other outputs and fees separately. Stop if the
+    check fails or is incomplete. Ask the wallet for a corrected or complete
+    file. Use only practice data in preview.
+  - The [Inspector](src/js/sp-psbt-check.js) accepts up to 256 KiB, 256
+    inputs, 256 outputs and 512 combined share and proof fields for this
+    check. Use the PSBT editor for ordinary PSBTv2 files.
 - Accepts a fully signed raw Bitcoin transaction (hex or base64) in the same
   inspector: outputs, extracted ECDSA nonces, and inscription-envelope hints.
   Fee and RFC 6979 cannot be checked without previous outputs.

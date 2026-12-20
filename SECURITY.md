@@ -249,8 +249,7 @@ following model:
   signature validity, chain state or the safety of signing. It does not run
   the v0 signer or fee-bump comparisons. Missing scripts, unchecked proofs
   or exceeding the Inspector limits cannot produce a successful verdict.
-  See [Inspector cases](test/sp-psbt-inspector.test.mjs) and
-  [proof and transaction vectors](test/sp-psbt-check.test.mjs).
+  See [Inspector cases and transaction vectors](test/sp-psbt-check.test.mjs).
 - PSBT analysis is explicitly bounded. EntropyLab does not independently fetch
   or verify previous outputs, its output-ownership search covers only the
   displayed account/address range and supported script types, RFC 6979 replay

@@ -1,4 +1,4 @@
-import { isOnline as hodlOnlineLockIsOnline, isMainnetPrivateKeyText as hodlOnlineLockIsMainnetKey, isMainnetPrivateKeyBytes as hodlOnlineLockIsMainnetKeyBytes, lockDecision as hodlOnlineLockDecision, createOnlineLockState as hodlOnlineLockCreateState } from "./online-lock.js";
+import { isOnline as hodlOnlineLockIsOnline, isMainnetPrivateKeyText as hodlOnlineLockIsMainnetKey, isMainnetPrivateKeyBytes as hodlOnlineLockIsMainnetKeyBytes, lockDecision as hodlOnlineLockDecision, createOnlineLockState as hodlOnlineLockCreateState, containsMainnetPrivateKey as hodlOnlineLockContainsMainnetKey } from "./online-lock.js";
 import { createModal as hodlOnlineLockCreateModal } from "./modal.js";
 import { sha256 as hodlSha256, hash160 as hodlHash160 } from "./hashes.js";
 import { workspaceItemCounts, syncWorkspaceCounts } from "./workspace-counts.js";
@@ -7567,6 +7567,20 @@ function hodlBindAddressCheck() {
     }).catch(() => {});
   }
 }
+// Per-field Key Station help is preview-only the same way: release builds fold
+// the flag, so the module is never imported and no help controls are mounted.
+var hodlFieldHelp = null;
+function hodlBindFieldHelp() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./field-help.js").then((module) => {
+      if (hodlFieldHelp) return;
+      hodlFieldHelp = module.initFieldHelp(document, {
+        T: hodlTText,
+        themeToggle: document.getElementById("theme-toggle"),
+      });
+    }).catch(() => {});
+  }
+}
 // The SeedQR export's numbered copy grid and mask (preview builds, once the
 // module above has loaded); "" otherwise.
 function hodlSeedQrCopyGrid(format, words) {
@@ -7630,7 +7644,7 @@ function hodlRenderKeyForm() {
       <p class="label">${hodlT("Dice roll options")}</p>${hodlDiceMethodChoicesMarkup(config)}
       <p class="label" id="dice-label">${diceLabel}</p>
       ${hodlSeedMetaRowMarkup("dice-meta", true)}
-      <div class="dice-input-shell"><pre class="dice-input-highlight" id="dice-highlight" translate="no" aria-hidden="true"></pre><textarea id="dice" placeholder="${dicePlaceholder}" aria-describedby="dice-meta"></textarea></div>
+      <div class="dice-input-shell"><pre class="dice-input-highlight" id="dice-highlight" translate="no" aria-hidden="true"></pre><textarea id="dice" placeholder="${dicePlaceholder}" aria-describedby="dice-meta" aria-labelledby="dice-label"></textarea></div>
       ${dicePad}
       ${hodlDiceMethod === "bitbox" || hodlDiceMethod === "dplus" ? hodlCalculationsSwitchMarkup("manual", "dice-manual-calculations", hodlT("show how direct word selection produces each BIP39 index"), hodlManualCalculationsOpen) : ""}
       ${hodlDiceFairnessControlsMarkup(hodlDiceMethod, hodlKeys[hodlActiveKey]?.showDiceFairness)}
@@ -7952,7 +7966,7 @@ function hodlRenderKeyForm() {
       hodlRenderPassphraseKeyboard();
       return;
     }
-    hodlFormEl.innerHTML = `${choices}<p class="label">${hodlT("Your {words}-word seed phrase", { words: config.words })}</p>${hodlSeedMetaRowMarkup("seed-meta", true)}<div class="passphrase-keyboard-tools">${hodlSwitchRowMarkup("seed-autocomplete", hodlT("Autocomplete BIP39 words"), { checked: autocompleteEnabled })}${hodlSeedKeyboardToggleMarkup()}</div><div class="dice-input-shell seed-input-shell"><pre class="dice-input-highlight" id="seed-highlight" translate="no" aria-hidden="true"></pre><textarea id="seed" placeholder="${hodlTAttr("Enter exactly {words} BIP39 words", { words: config.words })}" aria-describedby="seed-meta" autocomplete="off" spellcheck="false" autocapitalize="off"></textarea></div>${hodlSeedKeyboardMarkup()}<div id="last-words" translate="no" class="row last-word-options"></div>${hodlSeedScanHostMarkup()}${hodlXkeyScanHostMarkup()}`;
+    hodlFormEl.innerHTML = `${choices}<p class="label" id="seed-label">${hodlT("Your {words}-word seed phrase", { words: config.words })}</p>${hodlSeedMetaRowMarkup("seed-meta", true)}<div class="passphrase-keyboard-tools">${hodlSwitchRowMarkup("seed-autocomplete", hodlT("Autocomplete BIP39 words"), { checked: autocompleteEnabled })}${hodlSeedKeyboardToggleMarkup()}</div><div class="dice-input-shell seed-input-shell"><pre class="dice-input-highlight" id="seed-highlight" translate="no" aria-hidden="true"></pre><textarea id="seed" aria-labelledby="seed-label" placeholder="${hodlTAttr("Enter exactly {words} BIP39 words", { words: config.words })}" aria-describedby="seed-meta" autocomplete="off" spellcheck="false" autocapitalize="off"></textarea></div>${hodlSeedKeyboardMarkup()}<div id="last-words" translate="no" class="row last-word-options"></div>${hodlSeedScanHostMarkup()}${hodlXkeyScanHostMarkup()}`;
     hodlBindSeedScan();
     let input = document.getElementById("seed"), update = () => {
       let rawValue = input.value, value = rawValue.trim(), meta = hodlElement("#seed-meta"), picker = hodlElement("#last-words"), analysis = hodlRenderSeedInputState(input, config.words);
@@ -27227,27 +27241,44 @@ function hodlInitOnlineLock() {
   let firstEvaluation = true;
   let applying = false;
   let redispatching = false;
+  let screenedRefusalField = null;
   let ended = false;
   let modal = null;
   let allowButton = null;
   let cancelButton = null;
 
-  const isRegistered = (field) => {
-    if (!field?.id) return false;
-    const id = field.id;
-    if (!registered.has(id) && !(id.startsWith("slip39-check-") && id.includes("-share-"))) return false;
-    const tag = String(field.tagName || "").toUpperCase();
+  const textLike = (field) => {
+    const tag = String(field?.tagName || "").toUpperCase();
     if (tag === "TEXTAREA") return true;
     if (tag !== "INPUT") return false;
     return !["hidden", "checkbox", "radio", "button", "submit", "reset", "file", "image", "range", "color"].includes(String(field.type || "text").toLowerCase());
   };
+  const isRegistered = (field) => {
+    if (!field?.id) return false;
+    const id = field.id;
+    if (!registered.has(id) && !(id.startsWith("slip39-check-") && id.includes("-share-"))) return false;
+    return textLike(field);
+  };
   // Always resolve fields again. The key form and the preview stations replace
   // their inputs, so retaining an element here would leave an unlocked clone.
   const fields = () => [...document.querySelectorAll("input, textarea")].filter(isRegistered);
+  const isScreened = (field) => !isRegistered(field) && textLike(field);
+  // Screened boxes are resolved afresh too: multisig and other tools create
+  // textareas after the lock has been initialized.
+  const screenedFields = () => [...document.querySelectorAll("input, textarea")].filter(isScreened);
   const targetField = (target) => {
     let element = target?.nodeType === 3 ? target.parentElement : target;
     while (element && element !== document) {
       if (isRegistered(element)) return element;
+      element = element.parentElement;
+    }
+    return null;
+  };
+  const targetScreenedField = (target) => {
+    let element = target?.nodeType === 3 ? target.parentElement : target;
+    while (element && element !== document) {
+      if (isRegistered(element)) return null;
+      if (isScreened(element)) return element;
       element = element.parentElement;
     }
     return null;
@@ -27347,6 +27378,31 @@ function hodlInitOnlineLock() {
     // unrelated tools' transcripts and result panels.
     if (wipeNotice !== "online" && wipeNotice !== "page") wipeNotice = "key";
   };
+  const screenedTextHasKey = (text) => {
+    if (typeof text !== "string" || text === "") return false;
+    try {
+      // A preview without its detector cannot vouch for non-empty text.
+      if (typeof hodlOnlineLockContainsMainnetKey !== "function") return true;
+      if (hodlOnlineLockContainsMainnetKey(text, checksumText) === true) return true;
+      // Retain the whole-value check as well: phase 1 accepted whitespace
+      // compaction in #psbt-text, which the run detector deliberately misses.
+      return hodlOnlineLockIsMainnetKey(text, checksumText) === true;
+    } catch {
+      return true;
+    }
+  };
+  const screenedHasKey = (field) => {
+    try { return screenedTextHasKey(valueOf(field)); } catch { return true; }
+  };
+  const hasScreenedKey = () => {
+    try { return screenedFields().some(screenedHasKey); } catch { return true; }
+  };
+  const clearScreenedKeyFields = () => {
+    for (const field of screenedFields()) {
+      if (!screenedHasKey(field)) continue;
+      try { clearField(field); } catch {}
+    }
+  };
   const applyFields = () => {
     const lockedWithText = [];
     for (const field of fields()) {
@@ -27359,6 +27415,8 @@ function hodlInitOnlineLock() {
     }
     if (!lockedWithText.length) return;
     if (wipeNotice !== "online") wipeNotice = "page";
+    screenedRefusalField = null;
+    try { clearScreenedKeyFields(); } catch {}
     try {
       try { hodlConcealPrivateValues(); } catch {}
       if (typeof hodlClearSecretFields === "function") hodlClearSecretFields();
@@ -27503,7 +27561,7 @@ function hodlInitOnlineLock() {
     }
   };
   const hasAnything = () => fields().some((field) => hasValue(field)) || hasDerivedResult()
-    || hasDraftSecrets(parkedVanityDraft()) || hasDerivedSpResult() || hasDerivedBip47Result() || hasBip85Parent() || hasDerivedBip85Result() || hasStoredJournalText() || hasPsbtState() || hasVanitySecrets() || hasCoreWalletSecrets();
+    || hasDraftSecrets(parkedVanityDraft()) || hasDerivedSpResult() || hasDerivedBip47Result() || hasBip85Parent() || hasDerivedBip85Result() || hasStoredJournalText() || hasPsbtState() || hasVanitySecrets() || hasCoreWalletSecrets() || hasScreenedKey();
   const mainnetRelevance = () => {
     // A parsed wallet.dat is module state, not a registered field. Its own
     // recorded chain decides; unknown chains and read failures fail closed.
@@ -27520,7 +27578,7 @@ function hodlInitOnlineLock() {
       // whose coin type is not 0, and every match address is mainnet-encoded),
       // so any unsaved match is mainnet material.
       if (matches.some((match) => !!match && !match.savedTo)) return true;
-      if (hodlOnlineLockIsMainnetKey(valueOf(byId("psbt-text")), checksumText)) return true;
+      if (hasScreenedKey()) return true;
     } catch {
       return true;
     }
@@ -27730,13 +27788,15 @@ function hodlInitOnlineLock() {
     return note;
   };
   const placeNote = () => {
+    if (screenedRefusalField?.isConnected === false) dismissScreenedRefusal();
     const note = ensureNote();
-    const field = lastFieldId ? byId(lastFieldId) : null;
-    if (isRegistered(field)) {
+    const field = screenedRefusalField || (lastFieldId ? byId(lastFieldId) : null);
+    if (isRegistered(field) || (field && field === screenedRefusalField)) {
       if (note.previousElementSibling !== field) field.after(note);
     } else if (!note.isConnected) document.body.append(note);
   };
   const renderNote = () => {
+    if (screenedRefusalField?.isConnected === false) dismissScreenedRefusal();
     const note = ensureNote();
     const isOn = online();
     const field = lastFieldId ? byId(lastFieldId) : null;
@@ -27753,7 +27813,8 @@ function hodlInitOnlineLock() {
     // marker is only a rebuild trigger, so a missing helper leaves it
     // constant rather than throwing inside every reevaluate.
     const locale = typeof hodlGetLocale === "function" ? hodlGetLocale() : "";
-    const signature = `${kind}:${optedIn}:${wipeNotice}:${locale}`;
+    const refusal = screenedRefusalField ? (screenedRefusalField.id || "box") : "";
+    const signature = `${kind}:${optedIn}:${wipeNotice}:${locale}:${refusal}`;
     note.hidden = !isOn;
     note.dataset.state = kind;
     note.dataset.network = network;
@@ -27770,6 +27831,9 @@ function hodlInitOnlineLock() {
         paragraph.textContent = text;
         note.append(paragraph);
       };
+      if (screenedRefusalField) {
+        line(fileRefusal(), "edge-note is-private", "refusal", "key");
+      }
       if (wipeNotice) {
         const text = wipeNotice === "key"
           ? hodlTText("That was a mainnet key, so it was removed because this computer is online.")
@@ -27778,7 +27842,7 @@ function hodlInitOnlineLock() {
             : hodlTText("You went online. Mainnet seeds and private keys on this page were cleared.");
         line(text, "edge-note is-private", "cleared", wipeNotice);
       }
-      if (kind === "locked") {
+      if (kind === "locked" && !screenedRefusalField) {
         line(hodlTText("Go offline to enter mainnet seeds or private keys. Offline lowers the risk; it does not make this computer safe."), "edge-note is-private");
       } else if (optedIn) {
         line(hodlTText("Online: other software on this computer can read the secrets on this page."), "edge-note is-private");
@@ -27805,11 +27869,51 @@ function hodlInitOnlineLock() {
       }
     }
   };
+  const dismissScreenedRefusal = () => {
+    if (!screenedRefusalField) return;
+    screenedRefusalField = null;
+    noteSignature = null;
+  };
+  const showScreenedRefusal = (field) => {
+    screenedRefusalField = field;
+    lastFieldId = field.id || null;
+    noteSignature = null;
+    placeNote();
+    renderNote();
+  };
+  const removeScreenedRefusal = (field) => {
+    if (screenedRefusalField !== field && screenedRefusalField?.isConnected !== false) return;
+    dismissScreenedRefusal();
+    renderNote();
+  };
+  const clearScreenedAndRefresh = (field, withRefusal = true) => {
+    clearField(field);
+    if (withRefusal) showScreenedRefusal(field);
+    if (typeof field.dispatchEvent !== "function") return;
+    redispatching = true;
+    try {
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    } finally {
+      redispatching = false;
+    }
+  };
+  // A direct value write needs no input event. Reevaluation applies the same
+  // whole-box refusal while the screened lock is active, without a page wipe.
+  const refuseScreenedKeys = () => {
+    if (ended || !online() || state.getOptIn()) return;
+    let first = true;
+    for (const field of screenedFields()) {
+      if (!screenedHasKey(field)) continue;
+      clearScreenedAndRefresh(field, first);
+      first = false;
+    }
+  };
   function reevaluate({ wipe = false } = {}) {
     if (applying || ended) return;
     applying = true;
     try {
       const isOn = online();
+      if (!isOn || state.getOptIn()) dismissScreenedRefusal();
       const active = isOn && !state.getOptIn() && mainnetRelevance();
       if (wipe) {
         const entering = active && !lastActive;
@@ -27822,9 +27926,13 @@ function hodlInitOnlineLock() {
         // Boot wipes only when a field whose own decision is "lock" holds
         // text. Later entries always wipe because hasAnything() cannot see
         // every retained store, orphaned vaults included.
-        const bootWipe = firstEvaluation && entering && fields().some((field) => hasValue(field) && decision(field) === "lock");
+        const bootWipe = firstEvaluation && entering && (
+          hasScreenedKey() || fields().some((field) => hasValue(field) && decision(field) === "lock")
+        );
         if (bootWipe || (!firstEvaluation && (entering || scopeEntering))) {
           const hadAnything = hasAnything();
+          screenedRefusalField = null;
+          try { clearScreenedKeyFields(); } catch {}
           // "online" tells the user the computer reconnected. An opt-in
           // lifted or a scope newly mainnet while it was already online is
           // a page wipe, not a reconnect.
@@ -27847,6 +27955,7 @@ function hodlInitOnlineLock() {
       firstEvaluation = false;
       if (!isOn) wipeNotice = false;
       applyFields();
+      refuseScreenedKeys();
       // A key held for review in the extended-key scan panel is not a field,
       // so mainnetRelevance() cannot see it: the panel re-checks it against
       // the live policy and drops it if the lock now refuses it (#1718 review).
@@ -27906,6 +28015,103 @@ function hodlInitOnlineLock() {
     // Cancel is the safe default and receives focus on every opening.
     modal.show(cancelButton, opener);
   }
+  const stopScreenedEvent = (event, cancelableOnly = false) => {
+    if ((!cancelableOnly || event.cancelable) && typeof event.preventDefault === "function") event.preventDefault();
+    if (typeof event.stopImmediatePropagation === "function") event.stopImmediatePropagation();
+    else if (typeof event.stopPropagation === "function") event.stopPropagation();
+  };
+  const screenedLockActive = () => !ended && online() && !state.getOptIn();
+  // Window capture runs these helpers before every document listener. A true
+  // result means the event was stopped.
+  const onScreenedInput = (event) => {
+    if (redispatching) return false;
+    const field = targetScreenedField(event.target);
+    if (!field) return false;
+    if (!screenedLockActive()) {
+      removeScreenedRefusal(field);
+      return false;
+    }
+    if (!screenedHasKey(field)) {
+      // Blur can fire change after the refusal emptied the box. An empty
+      // input or change is not a non-empty clean edit; only a stale box may
+      // lose its refusal here.
+      if (screenedRefusalField === field && field.isConnected !== false && valueOf(field) === "") {
+        return false;
+      }
+      removeScreenedRefusal(field);
+      return false;
+    }
+    stopScreenedEvent(event);
+    clearScreenedAndRefresh(field);
+    return true;
+  };
+  const onScreenedTransfer = (event) => {
+    if (redispatching || (event.type !== "paste" && event.type !== "drop")) return false;
+    const field = targetScreenedField(event.target);
+    if (!field) return false;
+    if (!screenedLockActive()) {
+      removeScreenedRefusal(field);
+      return false;
+    }
+    let text = "";
+    let failed = false;
+    try {
+      const data = event.type === "drop" ? event.dataTransfer : event.clipboardData;
+      if (data && typeof data.getData === "function") {
+        const first = data.getData("text/plain") ?? "";
+        const second = first ? "" : (data.getData("text") ?? "");
+        text = first || second;
+        if (typeof text !== "string") failed = true;
+      }
+    } catch {
+      failed = true;
+    }
+    if (!failed && !screenedTextHasKey(text)) {
+      removeScreenedRefusal(field);
+      return false;
+    }
+    stopScreenedEvent(event);
+    clearScreenedAndRefresh(field);
+    return true;
+  };
+  const onScreenedBeforeInput = (event) => {
+    if (redispatching || event.type !== "beforeinput") return false;
+    const field = targetScreenedField(event.target);
+    if (!field) return false;
+    if (!screenedLockActive()) {
+      removeScreenedRefusal(field);
+      return false;
+    }
+    let data = "";
+    let transferred = "";
+    let failed = false;
+    try {
+      data = event.data ?? "";
+      if (typeof data !== "string") failed = true;
+      const transfer = event.dataTransfer;
+      if (transfer != null) {
+        if (typeof transfer.getData !== "function") {
+          failed = true;
+        } else {
+          const first = transfer.getData("text/plain") ?? "";
+          const second = first ? "" : (transfer.getData("text") ?? "");
+          transferred = first || second;
+          if (typeof first !== "string" || typeof second !== "string" || typeof transferred !== "string") {
+            failed = true;
+          }
+        }
+      }
+    } catch {
+      failed = true;
+    }
+    if (!failed && !screenedTextHasKey(data) && !screenedTextHasKey(transferred)) {
+      removeScreenedRefusal(field);
+      return false;
+    }
+    stopScreenedEvent(event, true);
+    clearScreenedAndRefresh(field);
+    return true;
+  };
   const onChange = (event) => {
     const target = event.target;
     if (target?.id === "online-lock-opt-in") {
@@ -27997,8 +28203,13 @@ function hodlInitOnlineLock() {
         renderNote();
       }
     } finally {
+      const hadScreenedRefusal = !!screenedRefusalField;
+      dismissScreenedRefusal();
       ended = true;
       state.setOptIn(false);
+      if (hadScreenedRefusal) {
+        try { renderNote(); } catch {}
+      }
     }
   };
   const onPageShow = (event) => {
@@ -28011,6 +28222,11 @@ function hodlInitOnlineLock() {
     reevaluate();
   };
   state.subscribe(() => reevaluate({ wipe: true }));
+  window.addEventListener("beforeinput", onScreenedBeforeInput, true);
+  window.addEventListener("paste", onScreenedTransfer, true);
+  window.addEventListener("drop", onScreenedTransfer, true);
+  window.addEventListener("input", onScreenedInput, true);
+  window.addEventListener("change", onScreenedInput, true);
   document.addEventListener("pointerdown", onHelperActivation, true);
   document.addEventListener("click", onHelperActivation, true);
   document.addEventListener("beforeinput", onBlockedInput, true);
@@ -28439,6 +28655,7 @@ addEventListener("load", hodlInitFooterBuild);
 var hodlFeatureGuide = null;
 function hodlApplyLocale() {
   hodlFeatureGuide?.refresh();
+  if (typeof hodlFieldHelp !== "undefined") hodlFieldHelp?.mount();
   document.querySelectorAll("#workspace-tabs [data-workspace]").forEach((button) => {
     let entry = hodlWorkspaceTabs.find(([id]) => id === button.dataset.workspace);
     if (!entry) return;
@@ -28544,6 +28761,7 @@ async function hodlBoot() {
   hodlInitSecretFieldAutoClear();
   hodlInitNetworkPicker();
   hodlInitTheme();
+  hodlBindFieldHelp();
   if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) hodlXkeyScanAllowed = hodlInitOnlineLock();
   hodlInitBetaWarningDismiss();
   hodlInitIntroDismiss();

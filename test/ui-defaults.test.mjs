@@ -812,7 +812,7 @@ test("key derivation separates script type from the hardened purpose index", () 
 
 test("one editable derivation path replaces schemes and accepts arbitrary depth", () => {
   for (const markup of [shell]) {
-    assert.match(markup, /id="script-type-field">Script type[\s\S]*?id="derivation-path-field">Derivation path[\s\S]*?id="derivation-path" type="text" value="m\/84'\/0'\/0'\/\{0-1\}\/\{0-9\}"/);
+    assert.match(markup, /id="script-type-field"><span id="script-type-label">Script type<\/span>[\s\S]*?id="derivation-path-field"><span id="derivation-path-label">Derivation path<\/span>[\s\S]*?id="derivation-path" type="text" value="m\/84'\/0'\/0'\/\{0-1\}\/\{0-9\}"/);
     assert.match(markup, /<details class="derivation-advanced" id="derivation-advanced">[\s\S]*?<summary>Advanced entry<\/summary>/);
     assert.doesNotMatch(markup, /id="derivation-scheme"|id="custom-derivation-path"|id="scheme-script-index"/);
   }
@@ -1127,7 +1127,7 @@ test("a disabled add or remove control shows no tooltip", () => {
 test("the Key Station method picker is one dropdown carrying every method's mark", () => {
   for (const markup of [shell]) {
     // #modes hosts the title and the dropdown; the segmented row is gone.
-    assert.match(markup, /<div class="key-mode-select" id="modes"><p class="label" id="key-method-label"[^>]*>Derivation method<\/p><\/div>/);
+    assert.match(markup, /<div class="key-mode-select" id="modes" role="group" aria-labelledby="key-method-label"><p class="label" id="key-method-label"[^>]*>Derivation method<\/p><\/div>/);
     assert.doesNotMatch(markup, /key-mode-control|key-mode-label/);
   }
   // The title is the control's accessible name, so speech input can say it.
@@ -1743,7 +1743,7 @@ test("workspace tabs ship every tool, with Lightning after Transactions", () => 
     ["vanity", "Vanity Address", "Vanity", "Vanity"],
     ["journal", "Journal", "Journal", "Journal"],
     ["verify", "Verify", "Verify", "Verify"],
-  ]);
+  ], "Check hodlWorkspaceTabs against the shell and browser suite. See CONTRIBUTING.md → Adding a workspace.");
   // The full name stays the accessible name, and a shortened wide label
   // carries it as the hover title.
   assert.match(appSource, /fullLabel\.textContent = hodlTText\(wide\);/);
