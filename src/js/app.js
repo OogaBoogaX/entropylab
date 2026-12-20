@@ -27052,6 +27052,8 @@ function hodlInitOnlineLock() {
   // station passphrase vaults use their own byte helpers here; every byte
   // copy is zeroed, and the key checks never decode a temporary string.
   const vaultPassphraseFields = new Set(["pass", "sp-pass", "psbt-pass", "nonce-pass", "bip47-pass", "slip39-check-pass", "slip39-check-make-pass", "seedqr-check-pass"]);
+  // A vault emptied by a refusal is not a deliberately blank passphrase.
+  const refusedPassphrases = new Set();
   // A vault-bound field shows a mask of U+2022 bullets while the vault holds
   // the real value, so DOM text over an empty or missing vault is restored
   // text only when it holds a character the mask never shows. Whitespace
@@ -27305,6 +27307,7 @@ function hodlInitOnlineLock() {
     if (field.id === "pass") {
       try { hodlPassphraseVaultField?.clear(); } catch {}
       try { hodlPassphraseVault.clear(); } catch {}
+      refusedPassphrases.add(field.id);
       return;
     }
     let bound = null;
@@ -27314,6 +27317,7 @@ function hodlInitOnlineLock() {
     } catch {}
     try { bound?.api?.clear(); } catch {}
     try { bound?.vault?.clear(); } catch {}
+    if (bound) refusedPassphrases.add(field.id);
   };
   const clearKeyField = (field) => {
     clearPassphraseVault(field);
@@ -27389,6 +27393,8 @@ function hodlInitOnlineLock() {
     // The shared wipe normally clears these already. Keep the invariant even
     // if it is unavailable or throws, without recursively calling reevaluate.
     for (const field of lockedWithText) clearKeyField(field);
+    // A refusal mark outlives the wipe: only an accepted edit or the panel's own
+    // reset (which drops everything the panel held) resolves it.
   };
   const hasDerivedResult = () => {
     if (typeof hodlWalletResult !== "undefined" && hodlWalletResult) return true;
@@ -28104,6 +28110,7 @@ function hodlInitOnlineLock() {
     if (!field) return;
     const result = decision(field);
     if (result !== "lock" && result !== "clear-key") {
+      refusedPassphrases.delete(field.id);
       if (wipeNotice) {
         wipeNotice = false;
         renderNote();
@@ -28166,6 +28173,7 @@ function hodlInitOnlineLock() {
     } finally {
       const hadScreenedRefusal = !!screenedRefusalField;
       dismissScreenedRefusal();
+      refusedPassphrases.clear();
       ended = true;
       state.setOptIn(false);
       if (hadScreenedRefusal) {
@@ -28284,6 +28292,18 @@ function hodlInitOnlineLock() {
   scanAllowed.fileAllowed = fileAllowed;
   scanAllowed.fileRefusal = fileRefusal;
   scanAllowed.journalImportAllowed = journalImportAllowed;
+  // A panel that has reset itself (its Clear, or the page wipe's clear()) drops
+  // its rolls and shares too, so its blank passphrase is now a choice.
+  scanAllowed.resolvePassphraseRefusal = (id) => {
+    refusedPassphrases.delete(id);
+  };
+  scanAllowed.passphraseRefused = (id) => {
+    try {
+      return refusedPassphrases.has(id);
+    } catch {
+      return true;
+    }
+  };
   // Panel buttons can make or restore secrets without an input event to screen.
   // Their anchor is a registered field, so its own network decision applies;
   // an unknown anchor or a failed decision fails closed.

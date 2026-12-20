@@ -1580,6 +1580,89 @@ const withPanelLock = (run, network = "mainnet") => {
   }
 };
 
+test("Make shares treats a refused passphrase as unresolved, not blank", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const entry = diceSet("dice 2-of-3, 128-bit");
+    const ui = mount();
+    globalThis.hodlFileLock.passphraseRefused = (id) => id === "slip39-check-make-pass";
+    makeShares(ui, entry);
+    assert.equal(ui.state(), "failed");
+    assert.equal(madeShares(ui).length, 0);
+    assert.equal(ui.fingerprint(), "");
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+
+    globalThis.hodlFileLock.passphraseRefused = () => false;
+    ui.$("slip39-check-make-run").click();
+    assert.equal(ui.state(), "made");
+    assert.equal(madeShares(ui).length, 3);
+    assert.equal(ui.fingerprint(), reference(entry.masterSecret).fingerprint);
+
+    globalThis.hodlFileLock.passphraseRefused = () => { throw new Error("policy failed"); };
+    ui.$("slip39-check-make-run").click();
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+    assert.equal(madeShares(ui).length, 3, "a refusal dropped the shares already made");
+  });
+});
+
+test("the panel's Clear resolves both of its passphrase refusals, and only after resetting", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const ui = mount();
+    const resolved = [];
+    globalThis.hodlFileLock.resolvePassphraseRefusal = (id) => {
+      // By the time the lock hears it, nothing the panel held is left.
+      assert.equal(ui.$("slip39-check-make-dice").value, "", "resolved before the rolls were dropped");
+      resolved.push(id);
+    };
+    ui.$("slip39-check-make-dice").value = "123456";
+    ui.$("slip39-check-clear").click();
+    assert.deepEqual(resolved.sort(), ["slip39-check-make-pass", "slip39-check-pass"]);
+    globalThis.hodlFileLock.resolvePassphraseRefusal = () => { throw new Error("lock failed"); };
+    ui.$("slip39-check-clear").click();
+  });
+});
+
+test("the backup check does not combine with a refused passphrase", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const v = vector(4);
+    const ui = mount();
+    ui.fill("backup", v.mnemonics);
+    ui.typePassphrase(VECTOR_PASSPHRASE);
+    globalThis.hodlFileLock.passphraseRefused = (id) => id === "slip39-check-pass";
+    ui.$("slip39-check-run").click();
+    assert.equal(ui.state(), "failed");
+    showsNothing(ui);
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+
+    globalThis.hodlFileLock.passphraseRefused = () => false;
+    ui.$("slip39-check-run").click();
+    restores(ui, v.secret);
+  });
+});
+
+test("a locked Show my shares after a successful check clears each share's ok note", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const v = vector(4);
+    const ui = mount();
+    ui.fill("backup", v.mnemonics);
+    ui.typePassphrase(VECTOR_PASSPHRASE);
+    ui.$("slip39-check-run").click();
+    restores(ui, v.secret);
+    const notes = ui.fields("backup").map((field) => ui.statusOf("backup", field.getAttribute("data-slip39-share")));
+    ui.panel.conceal();
+    setActive(true);
+    ui.$("slip39-check-unconceal").click();
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+    for (const note of notes) {
+      assert.equal(note.getAttribute("data-slip39-share-state"), null);
+      assert.equal(note.hidden, true);
+    }
+  });
+});
+
 test("Show my shares restores nothing while the panel lock is active and forgets the held text", () => {
   withPanelLock((setActive) => {
     const v = vector(4);

@@ -471,6 +471,46 @@ const withPanelLock = (run, network = "mainnet") => {
   }
 };
 
+test("the panel's Clear resolves its passphrase refusal", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const ui = mount();
+    const resolved = [];
+    globalThis.hodlFileLock.resolvePassphraseRefusal = (id) => resolved.push(id);
+    ui.$("seedqr-check-clear").click();
+    assert.deepEqual(resolved, ["seedqr-check-pass"]);
+  });
+});
+
+test("a refused passphrase cannot redraw the wallet as a blank-passphrase wallet", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const v = vector("vector 4 standard");
+    const ui = mount();
+    ui.enter(v.rows);
+    ui.$("seedqr-check-run").click();
+    ui.typePassphrase("TREZOR");
+    const expected = reference(v.words, "TREZOR");
+    assert.equal(ui.$("seedqr-check-fingerprint").textContent, expected.fingerprint);
+
+    globalThis.hodlFileLock.passphraseRefused = (id) => id === "seedqr-check-pass";
+    const field = ui.$("seedqr-check-pass");
+    field.value = "";
+    field.dispatchEvent({ type: "input" });
+    assert.equal(ui.$("seedqr-check-status").getAttribute("data-seedqr-reason"), "online-lock");
+    assert.equal(ui.$("seedqr-check-fingerprint").textContent, "");
+    assert.deepEqual(ui.addresses(), []);
+    assert.equal(ui.state(), "failed");
+
+    globalThis.hodlFileLock.passphraseRefused = () => false;
+    ui.typePassphrase("TREZOR");
+    assert.equal(ui.$("seedqr-check-fingerprint").textContent, expected.fingerprint);
+    assert.deepEqual(ui.addresses(), expected.addresses);
+    assert.equal(ui.$("seedqr-check-status").getAttribute("data-seedqr-reason"), null);
+    assert.equal(ui.state(), "exact");
+  });
+});
+
 test("Show my copy is refused while the panel lock is active, forgets the held copy, and works offline", () => {
   withPanelLock((setActive) => {
     const v = vector("vector 4 standard");

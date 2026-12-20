@@ -254,6 +254,13 @@ export function mountSeedQrCheck(host, {
       return true;
     }
   };
+  const passphraseRefused = (id) => {
+    try {
+      return globalThis.hodlFileLock?.passphraseRefused?.(id) === true;
+    } catch {
+      return true;
+    }
+  };
   const onlineRefusal = () => {
     try {
       return globalThis.hodlFileLock?.fileRefusal?.() ?? "";
@@ -429,6 +436,16 @@ export function mountSeedQrCheck(host, {
 
   const renderDerived = () => {
     if (!seed) return;
+    if (passphraseRefused(passInput.id)) {
+      fingerprintValue.textContent = "";
+      addressList.replaceChildren();
+      addressList.hidden = false;
+      addressLabel.hidden = false;
+      addressTable?.replaceChildren();
+      if (addressTable) addressTable.hidden = true;
+      if (status.getAttribute("data-seedqr-reason") !== "online-lock") refuseOnline();
+      return;
+    }
     let derived, passphrase = null;
     const networkName = currentNetwork();
     try {
@@ -636,7 +653,10 @@ export function mountSeedQrCheck(host, {
     renderSeed();
   };
   // After the vault's own input listener, so the edit is in the vault.
-  passInput.addEventListener("input", renderDerived);
+  passInput.addEventListener("input", () => {
+    if (!passphraseRefused(passInput.id)) clearOnlineRefusal();
+    renderDerived();
+  });
   unconcealButton.onclick = unconceal;
 
   const clear = () => {
@@ -648,6 +668,8 @@ export function mountSeedQrCheck(host, {
     resetResult();
     layout();
     renderGrid();
+    // The seed is gone too, so a blank passphrase is now a choice.
+    try { globalThis.hodlFileLock?.resolvePassphraseRefusal?.(passInput.id); } catch {}
   };
   clearButton.onclick = clear;
 

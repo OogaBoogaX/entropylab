@@ -2057,6 +2057,77 @@ for (const id of ["slip39-check-pass", "slip39-check-make-pass", "seedqr-check-p
   });
 }
 
+test("a refused panel passphrase is remembered until an accepted edit, and only for that field", () => {
+  const emptyVaultField = (id) => {
+    const field = onlineLockField(id);
+    field.addEventListener = () => {};
+    const vault = new PassphraseVault();
+    const api = bindVaultField(field, vault);
+    return { field, vault, api };
+  };
+  const make = emptyVaultField("slip39-check-make-pass");
+  const backup = emptyVaultField("slip39-check-pass");
+  const page = onlineLockPageHarness({
+    network: "testnet", onLine: true, keyNetwork: "testnet",
+    fields: [make.field, backup.field],
+  });
+  const lock = page.context.scanAllowed;
+  const key = new TextEncoder().encode(ONLINE_LOCK_MAINNET_COMPRESSED);
+  const accepted = new TextEncoder().encode("ordinary test passphrase");
+  try {
+    assert.equal(typeof lock.passphraseRefused, "function");
+    make.api.setBytes(key);
+    page.input(make.field);
+    assert.equal(make.vault.length, 0, "the mainnet key was not refused");
+    assert.equal(lock.passphraseRefused(make.field.id), true, "the refused make passphrase was not remembered");
+    assert.equal(lock.passphraseRefused(backup.field.id), false, "the refusal marked another field");
+
+    make.api.setBytes(accepted);
+    page.input(make.field);
+    assert.equal(lock.passphraseRefused(make.field.id), false, "an accepted edit did not resolve the refusal");
+
+    backup.api.setBytes(key);
+    page.input(backup.field);
+    assert.equal(lock.passphraseRefused(backup.field.id), true, "the backup field's own refusal was not remembered");
+    assert.equal(lock.passphraseRefused(make.field.id), false, "the other field's refusal marked the make field again");
+  } finally {
+    key.fill(0);
+    accepted.fill(0);
+  }
+});
+
+test("a page wipe keeps a panel passphrase refusal until the panel itself resets", () => {
+  // The shared wipe stub here does nothing, as if it had thrown: rolls the panel
+  // held could survive, so the refusal must too.
+  const locked = panelVaultField("slip39-check-make-pass");
+  const page = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields: [locked.field],
+  });
+  page.goOnline();
+  assert.equal(locked.vault.length, 0, "the reconnect fixture did not clear the vault");
+  const lock = page.context.scanAllowed;
+  assert.equal(lock.passphraseRefused(locked.field.id), true, "the wipe resolved the refusal itself");
+  lock.resolvePassphraseRefusal("slip39-check-pass");
+  assert.equal(lock.passphraseRefused(locked.field.id), true, "resolving another field resolved this one");
+  lock.resolvePassphraseRefusal(locked.field.id);
+  assert.equal(lock.passphraseRefused(locked.field.id), false, "the panel's reset did not resolve the refusal");
+});
+
+test("a refusal set by the switch-to-mainnet wipe also outlives that wipe", () => {
+  const state = createOnlineLockState();
+  state.setOptIn(true);
+  const locked = panelVaultField("slip39-check-make-pass");
+  const page = onlineLockPageHarness({
+    network: "mainnet", onLine: true, keyNetwork: "mainnet", fields: [locked.field],
+    globals: { hodlOnlineLockCreateState: () => state },
+  });
+  assert.equal(locked.vault.length > 0, true, "the opt-in fixture did not keep the passphrase");
+  state.setOptIn(false);
+  page.switchHeaderNetwork("mainnet");
+  assert.equal(locked.vault.length, 0, "withdrawing the opt-in did not clear the vault");
+  assert.equal(page.context.scanAllowed.passphraseRefused(locked.field.id), true, "the wipe resolved the refusal itself");
+});
+
 test("the panel action lock follows connectivity and the opt-in", () => {
   const state = createOnlineLockState();
   const page = onlineLockPageHarness({
