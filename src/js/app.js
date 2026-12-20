@@ -27236,9 +27236,15 @@ function hodlInitOnlineLock() {
   // their inputs, so retaining an element here would leave an unlocked clone.
   const fields = () => [...document.querySelectorAll("input, textarea")].filter(isRegistered);
   const isScreened = (field) => !isRegistered(field) && textLike(field);
+  // These registered panel fields keep the transfer screen whenever their own
+  // registered decision is not the mainnet lock.
+  const transferScreened = new Set(["slip39-check-make-pass", "slip39-check-make-dice", "slip39-check-resplit-dice"]);
   // Screened boxes are resolved afresh too: multisig and other tools create
   // textareas after the lock has been initialized.
-  const screenedFields = () => [...document.querySelectorAll("input, textarea")].filter(isScreened);
+  // The three registered SLIP-39 boxes stay in the reconnect sweep too, as on
+  // rock, while their registered decision is not the mainnet lock.
+  const screenedFields = () => [...document.querySelectorAll("input, textarea")].filter((field) =>
+    isScreened(field) || (transferScreened.has(field.id) && isRegistered(field) && decision(field) !== "lock"));
   const targetField = (target) => {
     let element = target?.nodeType === 3 ? target.parentElement : target;
     while (element && element !== document) {
@@ -27250,7 +27256,9 @@ function hodlInitOnlineLock() {
   const targetScreenedField = (target) => {
     let element = target?.nodeType === 3 ? target.parentElement : target;
     while (element && element !== document) {
-      if (isRegistered(element)) return null;
+      if (isRegistered(element)) {
+        return transferScreened.has(element.id) && decision(element) !== "lock" ? element : null;
+      }
       if (isScreened(element)) return element;
       element = element.parentElement;
     }
@@ -27384,7 +27392,10 @@ function hodlInitOnlineLock() {
   const clearScreenedKeyFields = () => {
     for (const field of screenedFields()) {
       if (!screenedHasKey(field)) continue;
-      try { clearField(field); } catch {}
+      try {
+        if (transferScreened.has(field.id) && isRegistered(field)) clearKeyField(field);
+        else clearField(field);
+      } catch {}
     }
   };
   const applyFields = () => {
@@ -27873,7 +27884,8 @@ function hodlInitOnlineLock() {
     renderNote();
   };
   const clearScreenedAndRefresh = (field, withRefusal = true) => {
-    clearField(field);
+    if (transferScreened.has(field.id) && isRegistered(field)) clearKeyField(field);
+    else clearField(field);
     if (withRefusal) showScreenedRefusal(field);
     if (typeof field.dispatchEvent !== "function") return;
     redispatching = true;
@@ -28132,7 +28144,7 @@ function hodlInitOnlineLock() {
       // A refusal is resolved by a passphrase the vault accepted, not by any
       // input event: an empty field stays refused (typing reaches the vault at
       // beforeinput, so it is already counted here; an edit the vault takes
-      // later resolves on the next one, failing closed meanwhile).
+      // later is resolved when passphraseRefused next checks the vault).
       if (refusedPassphrases.has(field.id) && vaultHoldsPassphrase(field)) refusedPassphrases.delete(field.id);
       if (wipeNotice) {
         wipeNotice = false;
@@ -28322,6 +28334,13 @@ function hodlInitOnlineLock() {
   };
   scanAllowed.passphraseRefused = (id) => {
     try {
+      // onInput can run before the vault's target-phase listener commits an
+      // input-only edit. Resolve that late commit whenever a panel asks; an
+      // empty vault, including uncommitted composition text, stays refused.
+      if (refusedPassphrases.has(id)) {
+        const field = byId(id);
+        if (field && vaultHoldsPassphrase(field)) refusedPassphrases.delete(id);
+      }
       return refusedPassphrases.has(id);
     } catch {
       return true;

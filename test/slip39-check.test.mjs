@@ -1623,6 +1623,23 @@ test("the panel's Clear resolves both of its passphrase refusals, and only after
   });
 });
 
+test("Check my written shares resolves both old passphrase refusals after emptying the boxes", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const entry = diceSet("dice 3-of-5, 256-bit, passphrase");
+    const ui = mount();
+    makeShares(ui, entry);
+    const resolved = [];
+    globalThis.hodlFileLock.resolvePassphraseRefusal = (id) => {
+      assert.equal(ui.$("slip39-check-pass").value, "", `${id}: the backup passphrase was not cleared first`);
+      assert.equal(ui.$("slip39-check-make-pass").value, "", `${id}: the make passphrase was not cleared first`);
+      resolved.push(id);
+    };
+    checkWritten(ui);
+    assert.deepEqual(resolved.sort(), ["slip39-check-make-pass", "slip39-check-pass"]);
+  });
+});
+
 test("the backup check does not combine with a refused passphrase", () => {
   withPanelLock((setActive) => {
     setActive(false);

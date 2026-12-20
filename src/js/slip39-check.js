@@ -1110,6 +1110,11 @@ export function mountSlip39Check(host, {
     setMode("backup");
     passField.clear();
     makeField.clear();
+    // This is a fresh check from paper, not a continuation of an earlier
+    // refused backup check. Both boxes are already empty.
+    for (const id of [passInput.id, makePassInput.id]) {
+      try { globalThis.hodlFileLock?.resolvePassphraseRefusal?.(id); } catch {}
+    }
     diceInput.value = "";
     resplitDice.value = "";
     countRolls();
