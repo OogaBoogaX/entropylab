@@ -5381,6 +5381,16 @@ function hodlKeyPassphraseUnusable(state) {
 function hodlThrowIfSessionPassphraseUnusable(state) {
   if (hodlResultHasSeed(state?.result) && !state.result.rootNode) hodlThrowIfKeyPassphraseUnusable(state);
 }
+// A picker copies the picked key's stored passphrase into the station's own
+// field. A refused key's is the lock's emptied box, not a blank one: the
+// field carries the refusal, so reloading the words from it refuses too.
+// Any other pick replaces the field and lifts an earlier refusal there.
+function hodlSyncStationPassphraseRefusal(id, state) {
+  try {
+    if (hodlResultHasSeed(state?.result) && hodlKeyPassphraseUnusable(state)) globalThis.hodlFileLock?.markPassphraseRefused?.(id);
+    else globalThis.hodlFileLock?.resolvePassphraseRefusal?.(id);
+  } catch {}
+}
 function hodlThrowIfKeyPassphraseUnusable(state) {
   if (!hodlKeyPassphraseUnusable(state)) return;
   let refusal = "";
@@ -11187,6 +11197,7 @@ function hodlPickBip47SessionKey(state) {
     document.getElementById("bip47-key").value = hodlResultMnemonic(state.result) || hodlResultRootXprv(state.result) || "";
     hodlBip47Origin = hodlBip47Source;
     hodlSetStationPassphrase("bip47-pass", hodlResultHasSeed(state.result) ? state.fields?.pass : "");
+    hodlSyncStationPassphraseRefusal("bip47-pass", state);
   } catch (exception) {
     if (error) error.textContent = exception.message || String(exception);
   }
@@ -18494,6 +18505,7 @@ function hodlPickSpSessionKey(state) {
     // The station's key field shows the words, as the user would type them.
     document.getElementById("sp-key").value = hodlResultMnemonic(state.result) || hodlResultRootXprv(state.result) || "";
     hodlSetStationPassphrase("sp-pass", hodlResultHasSeed(state.result) ? state.fields?.pass : "");
+    hodlSyncStationPassphraseRefusal("sp-pass", state);
     hodlPaintSpSession(hodlSpNote);
   } catch (exception) {
     if (error) error.textContent = exception.message || String(exception);

@@ -850,7 +850,12 @@ test("BIP-47 and the PSBT session refuse a refused key before building a session
 
 test("a refused pick in the BIP-47 and Silent Payments pickers leaves the loaded session and results", async () => {
   const previous = globalThis.hodlFileLock;
-  globalThis.hodlFileLock = { fileRefusal: () => "online lock refusal" };
+  const marks = [];
+  globalThis.hodlFileLock = {
+    fileRefusal: () => "online lock refusal",
+    markPassphraseRefused: (id) => marks.push(["mark", id]),
+    resolvePassphraseRefusal: (id) => marks.push(["resolve", id]),
+  };
   try {
     for (const [picker, clearer, loader, errorId] of [
       ["hodlPickBip47SessionKey", "hodlBip47Invalidate", "hodlBip47UseKey", "bip47-error"],
@@ -860,7 +865,7 @@ test("a refused pick in the BIP-47 and Silent Payments pickers leaves the loaded
       const errorBox = { textContent: "" };
       const api = await load([picker], {
         stubs: {
-          document: { getElementById: (id) => id === errorId ? errorBox : null },
+          document: { getElementById: (id) => id === errorId ? errorBox : { value: "" } },
           hodlError: (text) => new Error(String(text)),
           hodlResultHasSeed: (result) => Boolean(result?.entropy),
           [clearer]: () => { clears += 1; },
@@ -878,6 +883,17 @@ test("a refused pick in the BIP-47 and Silent Payments pickers leaves the loaded
       assert.equal(clears, 0, `${picker} cleared the loaded session before refusing`);
       assert.equal(loads, 0);
       assert.equal(errorBox.textContent, "online lock refusal");
+      // A refused key that kept its derived root loads, and the station's own
+      // passphrase field carries the refusal, so a later reload of the words
+      // from that field cannot derive them as blank.
+      const field = picker === "hodlPickBip47SessionKey" ? "bip47-pass" : "sp-pass";
+      marks.length = 0;
+      api[picker]({ ...refused, result: { ...refused.result, rootNode: {} } });
+      assert.equal(loads, 1, `${picker} did not load a refused key with its derived root`);
+      assert.deepEqual(marks, [["mark", field]], `${picker} left the emptied passphrase in ${field} unrefused`);
+      marks.length = 0;
+      api[picker]({ id: 10, fields: { pass: "" }, result: { kind: "hd", entropy: new Uint8Array(16), passphraseUsed: false, rootNode: {} } });
+      assert.deepEqual(marks, [["resolve", field]], `${picker} kept a stale refusal on ${field}`);
     }
   } finally {
     if (previous === undefined) delete globalThis.hodlFileLock;
