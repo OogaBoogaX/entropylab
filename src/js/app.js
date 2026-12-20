@@ -28336,6 +28336,19 @@ function hodlInitOnlineLock() {
   scanAllowed.resolvePassphraseRefusal = (id) => {
     refusedPassphrases.delete(id);
   };
+  // Text a panel puts back from its own hidden copy (Show my shares) never
+  // passes the transfer screen, so the panel asks for it here.
+  scanAllowed.screenRestored = (field) => {
+    if (!field || !screenedLockActive()) return false;
+    try {
+      if (targetScreenedField(field) !== field || !screenedHasKey(field)) return false;
+      clearScreenedAndRefresh(field);
+      return true;
+    } catch {
+      try { field.value = ""; } catch {}
+      return true;
+    }
+  };
   scanAllowed.passphraseRefused = (id) => {
     try {
       // onInput can run before the vault's target-phase listener commits an

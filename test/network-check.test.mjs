@@ -2252,6 +2252,22 @@ test("the panel action lock follows its anchor field's network and fails closed"
   assert.equal(lock.panelLocked(fields[0].id), true, "a decision failure did not fail closed");
 });
 
+test("screenRestored refuses key text a SLIP-39 panel puts back, only while the screen applies", () => {
+  const embedded = `rolls 1234 ${ONLINE_LOCK_MAINNET_COMPRESSED} 5612`;
+  const run = (network, value) => {
+    const field = onlineLockField("slip39-check-make-dice");
+    field.after = () => {};
+    const page = onlineLockPageHarness({
+      network, onLine: true, keyNetwork: network === "mainnet" ? "mainnet" : "testnet", fields: [field],
+    });
+    // The panel writes the restored text directly, after the page is up.
+    field.value = value;
+    return { refused: page.context.scanAllowed.screenRestored(field), value: field.value };
+  };
+  assert.deepEqual(run("testnet", embedded), { refused: true, value: "" });
+  assert.deepEqual(run("testnet", "1234561234561234"), { refused: false, value: "1234561234561234" });
+});
+
 test("a refused paste into an empty Make passphrase is remembered as a refusal, not a blank", () => {
   const field = onlineLockField("slip39-check-make-pass");
   field.after = () => {};

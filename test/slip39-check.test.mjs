@@ -366,6 +366,33 @@ test("conceal() takes every typed share off the page until Show my shares", () =
   assert.ok(ui.fields("backup").every((field) => field.value === ""));
 });
 
+test("Show my shares sends restored rolls through the online lock's key screen", () => {
+  const entry = diceSet("dice 2-of-3, 128-bit");
+  const previous = globalThis.hodlFileLock;
+  const screened = [];
+  globalThis.hodlFileLock = {
+    panelLocked: () => false,
+    screenRestored: (field) => {
+      screened.push([field.id, field.value]);
+      if (field.id !== "slip39-check-make-dice") return false;
+      field.value = "";
+      return true;
+    },
+  };
+  try {
+    const ui = mount();
+    makeShares(ui, entry);
+    ui.panel.conceal();
+    assert.deepEqual(screened, []);
+    ui.$("slip39-check-unconceal").click();
+    assert.deepEqual(screened, [["slip39-check-make-dice", entry.rolls]]);
+    assert.equal(ui.$("slip39-check-make-dice").value, "", "the refused rolls came back");
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
 test("conceal() also hides the randomness test's sets, typed but not compared", () => {
   const ui = mount();
   ui.choose("randomness");

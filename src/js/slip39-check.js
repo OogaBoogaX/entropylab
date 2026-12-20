@@ -1000,6 +1000,12 @@ export function mountSlip39Check(host, {
     delete held.dice;
     resplitDice.value = held.resplit ?? "";
     delete held.resplit;
+    // Rolls kept while hidden may have been typed offline: screen them as the
+    // lock screens a paste before they are back on an online page.
+    for (const box of [diceInput, resplitDice]) {
+      if (box.value === "") continue;
+      try { globalThis.hodlFileLock?.screenRestored?.(box); } catch {}
+    }
     // The locked restore emptied the fields; their old checksum verdicts are stale.
     if (locked) clearNotes();
     // A language switch while hidden counted the empty boxes.
