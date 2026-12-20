@@ -477,6 +477,27 @@
     }
   };
 
+  if (guidePreview) await test("SeedQR keeps its own lesson label across locale refreshes", async () => {
+    const locale = document.getElementById("locale-select");
+    const lesson = await until(() => document.getElementById("seedqr-lesson"), "SeedQR lesson");
+    const explain = document.querySelector("#calc-tool-intro [data-guide-open]");
+    const label = lesson.textContent;
+    const change = async value => {
+      locale.value = value;
+      locale.dispatchEvent(new Event("change", { bubbles: true }));
+      await wait(0);
+    };
+    assert(label && label !== explain.textContent, "missing custom lesson label");
+    const original = locale.value;
+    try {
+      await change("es");
+      assert(lesson.textContent && lesson.textContent !== explain.textContent, "generic label replaced the lesson");
+    } finally {
+      await change(original);
+    }
+    equal(lesson.textContent, label, "lesson label did not round-trip");
+  });
+
   if (guidePreview) await test("feature guide replays, deep-links and leaves wallet inputs and network untouched", () => {
     const entry = document.getElementById("guide-open");
     const before = [...document.querySelectorAll("#calc-card input, #calc-card textarea, #calc-card select")].map((node) => [node.id, node.value, node.checked]);

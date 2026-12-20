@@ -278,13 +278,18 @@ test("refresh relabels the Guide, Basics and Explain this tool entries through t
   withPage(({ doc, guide, opener }) => {
     const basics = doc.createElement("button");
     basics.dataset.guideOpen = "basics";
-    doc.body.append(basics);
+    const custom = doc.createElement("button");
+    custom.dataset.guideOpen = "seedqr";
+    custom.dataset.guideCustomLabel = "";
+    custom.textContent = "custom";
+    doc.body.append(basics, custom);
     const explain = doc.querySelector('#calc-tool-intro [data-guide-open]');
     assert.ok(explain, "the tool intro gets an Explain this tool entry");
     const seen = [];
     locale = (text) => { seen.push(text); return `[de] ${text}`; };
     guide.refresh();
     for (const label of labels) assert.ok(seen.includes(label), `refresh() looks up ${JSON.stringify(label)}`);
+    assert.equal(custom.textContent, "custom");
     assert.equal(opener.textContent, "[de] Guide");
     assert.equal(basics.textContent, "[de] Basics");
     assert.equal(explain.textContent, "[de] Explain this tool");

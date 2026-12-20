@@ -180,7 +180,7 @@ export function mountSeedQrCheck(host, {
   const sizeNote = make("p", { class: "field-note", id: "seedqr-check-size", "aria-live": "polite" });
   const paperActions = make("div", { class: "row tool-actions" });
   const template = make("button", { type: "button", class: "btn secondary", id: "seedqr-template", text: T("Save blank grid") });
-  const lesson = make("button", { type: "button", class: "btn secondary", id: "seedqr-lesson", "data-guide-open": "seedqr", text: T("How to draw a SeedQR") });
+  const lesson = make("button", { type: "button", class: "btn secondary", id: "seedqr-lesson", "data-guide-open": "seedqr", "data-guide-custom-label": "", text: T("How to draw a SeedQR") });
   const paperNote = make("p", { class: "field-note", text: T("Open the saved SVG and print it on plain white paper. Only the blank grid is saved. Never print the filled code.") });
   template.onclick = () => {
     const svg = seedQrCopyGridSvg(null, size, { label: `SeedQR ${size} × ${size}` });

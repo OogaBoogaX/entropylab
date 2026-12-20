@@ -309,6 +309,7 @@ export function initFeatureGuide({ t: hodlTText, availableTools, onOpenTool, win
     open, isOpen: () => modal?.isOpen() ?? false,
     refresh() {
       for (const entry of document.querySelectorAll("[data-guide-open]")) {
+        if (entry.hasAttribute("data-guide-custom-label")) continue;
         if (entry.dataset.guideOpen === "basics") entry.textContent = hodlTText("Basics");
         else if (entry.dataset.guideOpen) entry.textContent = hodlTText("Explain this tool");
         else entry.textContent = hodlTText("Guide");
