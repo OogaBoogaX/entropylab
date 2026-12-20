@@ -5385,11 +5385,26 @@ function hodlThrowIfSessionPassphraseUnusable(state) {
 // field. A refused key's is the lock's emptied box, not a blank one: the
 // field carries the refusal, so reloading the words from it refuses too.
 // Any other pick replaces the field and lifts an earlier refusal there.
-function hodlSyncStationPassphraseRefusal(id, state) {
+// If the field cannot be marked (no lock, or the lock fails), the words are
+// taken out of the station's key field instead: the loaded session keeps its
+// derived root, and nothing is left to reload as blank.
+function hodlSyncStationPassphraseRefusal(id, keyFieldId, state) {
+  let unusable = hodlResultHasSeed(state?.result) && hodlKeyPassphraseUnusable(state);
   try {
-    if (hodlResultHasSeed(state?.result) && hodlKeyPassphraseUnusable(state)) globalThis.hodlFileLock?.markPassphraseRefused?.(id);
-    else globalThis.hodlFileLock?.resolvePassphraseRefusal?.(id);
-  } catch {}
+    if (!unusable) {
+      globalThis.hodlFileLock?.resolvePassphraseRefusal?.(id);
+      return;
+    }
+    let lock = globalThis.hodlFileLock;
+    if (typeof lock?.markPassphraseRefused === "function") {
+      lock.markPassphraseRefused(id);
+      return;
+    }
+  } catch {
+    if (!unusable) return;
+  }
+  let field = document.getElementById(keyFieldId);
+  if (field) field.value = "";
 }
 function hodlThrowIfKeyPassphraseUnusable(state) {
   if (!hodlKeyPassphraseUnusable(state)) return;
@@ -11197,7 +11212,7 @@ function hodlPickBip47SessionKey(state) {
     document.getElementById("bip47-key").value = hodlResultMnemonic(state.result) || hodlResultRootXprv(state.result) || "";
     hodlBip47Origin = hodlBip47Source;
     hodlSetStationPassphrase("bip47-pass", hodlResultHasSeed(state.result) ? state.fields?.pass : "");
-    hodlSyncStationPassphraseRefusal("bip47-pass", state);
+    hodlSyncStationPassphraseRefusal("bip47-pass", "bip47-key", state);
   } catch (exception) {
     if (error) error.textContent = exception.message || String(exception);
   }
@@ -18505,7 +18520,7 @@ function hodlPickSpSessionKey(state) {
     // The station's key field shows the words, as the user would type them.
     document.getElementById("sp-key").value = hodlResultMnemonic(state.result) || hodlResultRootXprv(state.result) || "";
     hodlSetStationPassphrase("sp-pass", hodlResultHasSeed(state.result) ? state.fields?.pass : "");
-    hodlSyncStationPassphraseRefusal("sp-pass", state);
+    hodlSyncStationPassphraseRefusal("sp-pass", "sp-key", state);
     hodlPaintSpSession(hodlSpNote);
   } catch (exception) {
     if (error) error.textContent = exception.message || String(exception);
@@ -25751,8 +25766,9 @@ function hodlPickVanitySessionKey(state) {
   let selected = hodlVanitySource === "key:" + state.id;
   // Selecting a key whose passphrase was lost to a refusal shows the lock's
   // line here (the chip's click handler catches nothing); releasing it stays
-  // possible.
-  if (!selected && (hodlVanityMethod() === "passphrase" || hodlResultHasSeed(state.result) && !state.result?.rootNode)) {
+  // possible. Every grind ends in Update key, which re-derives from the
+  // stored passphrase, so this holds for every method.
+  if (!selected) {
     try {
       hodlThrowIfKeyPassphraseUnusable(state);
     } catch (exception) {
@@ -25995,9 +26011,10 @@ function hodlVanityStopFirstChanged() {
 // coin type must be 0.
 function hodlVanityPlan(state, method, scriptId) {
   if (!state) throw hodlError("Pick a Key Station key first — the grinder searches that key's passphrase or account index.");
-  // The passphrase grind extends the stored passphrase. Any other plan reads
-  // it only for a seed result without a kept root (see hodlSeedSessionRoot).
-  if (method === "passphrase" || hodlResultHasSeed(state.result) && !state.result?.rootNode) hodlThrowIfKeyPassphraseUnusable(state);
+  // Every grind ends in Update key, which re-derives the key from its words
+  // and stored passphrase (the passphrase grind also extends that passphrase),
+  // so a refused or lost one is refused for every method, kept root or not.
+  hodlThrowIfKeyPassphraseUnusable(state);
   let result = state.result || {}, fields = state.fields || {}, label = hodlVanityKeyLabel(state);
   let accountComponents = vanityPathIndexes(fields.derivationAccountPath || "m/84'/0'/0'");
   if (accountComponents.length < 3) throw hodlError("Key {key}'s derivation path needs purpose, coin type, and account components.", { key: label });

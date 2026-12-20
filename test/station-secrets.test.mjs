@@ -862,10 +862,10 @@ test("a refused pick in the BIP-47 and Silent Payments pickers leaves the loaded
       ["hodlPickSpSessionKey", "hodlSpClearResults", "hodlSpUseKey", "sp-error"],
     ]) {
       let clears = 0, loads = 0;
-      const errorBox = { textContent: "" };
+      const errorBox = { textContent: "" }, boxes = {};
       const api = await load([picker], {
         stubs: {
-          document: { getElementById: (id) => id === errorId ? errorBox : { value: "" } },
+          document: { getElementById: (id) => id === errorId ? errorBox : (boxes[id] ??= { value: "" }) },
           hodlError: (text) => new Error(String(text)),
           hodlResultHasSeed: (result) => Boolean(result?.entropy),
           [clearer]: () => { clears += 1; },
@@ -874,7 +874,7 @@ test("a refused pick in the BIP-47 and Silent Payments pickers leaves the loaded
           hodlRefreshStationKeyPickers: () => {},
           hodlPaintSpSession: () => {},
           hodlSetStationPassphrase: () => {},
-          hodlResultMnemonic: () => "",
+          hodlResultMnemonic: () => "abandon words",
           hodlResultRootXprv: () => "",
         },
       });
@@ -891,9 +891,21 @@ test("a refused pick in the BIP-47 and Silent Payments pickers leaves the loaded
       api[picker]({ ...refused, result: { ...refused.result, rootNode: {} } });
       assert.equal(loads, 1, `${picker} did not load a refused key with its derived root`);
       assert.deepEqual(marks, [["mark", field]], `${picker} left the emptied passphrase in ${field} unrefused`);
+      const keyField = picker === "hodlPickBip47SessionKey" ? "bip47-key" : "sp-key";
+      assert.equal(boxes[keyField].value, "abandon words", "a recorded mark should leave the words in place");
       marks.length = 0;
       api[picker]({ id: 10, fields: { pass: "" }, result: { kind: "hd", entropy: new Uint8Array(16), passphraseUsed: false, rootNode: {} } });
       assert.deepEqual(marks, [["resolve", field]], `${picker} kept a stale refusal on ${field}`);
+      // A lock that cannot record the mark fails closed: the words leave the
+      // station's key field, so nothing is left to reload as blank.
+      const mark = globalThis.hodlFileLock.markPassphraseRefused;
+      globalThis.hodlFileLock.markPassphraseRefused = () => { throw new Error("lock failed"); };
+      try {
+        api[picker]({ ...refused, result: { ...refused.result, rootNode: {} } });
+        assert.equal(boxes[keyField].value, "", `${picker} left the words in ${keyField} with an unrecorded refusal`);
+      } finally {
+        globalThis.hodlFileLock.markPassphraseRefused = mark;
+      }
     }
   } finally {
     if (previous === undefined) delete globalThis.hodlFileLock;
