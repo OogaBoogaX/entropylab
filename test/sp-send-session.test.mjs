@@ -476,3 +476,52 @@ test("an unsigned P2WSH input is passed through without a key", () => {
   assert.equal(passed, p2wsh);
   assert.equal(passed.private_key, undefined);
 });
+
+test("SP session loading refuses a refused or lost passphrase instead of deriving blank", async () => {
+  const guards = ["hodlKeyPassphraseUnusable", "hodlThrowIfKeyPassphraseUnusable"]
+    .filter((name) => app.includes(`function ${name}(`));
+  const previous = globalThis.hodlFileLock;
+  globalThis.hodlFileLock = { fileRefusal: () => "online lock refusal" };
+  try {
+    let roots = 0, wipes = 0;
+    const api = await loadAppFunctions(["hodlSpUseKey", ...guards], {
+      stubs: {
+        hodlSpWipeKeys: () => { wipes += 1; },
+        hodlResultHasSeed: () => true,
+        hodlResultHasRoot: () => false,
+        hodlSeedSessionRoot: (_result, passphrase) => {
+          roots += 1;
+          assert.equal(passphrase, "");
+          return { root: true };
+        },
+        hodlNote: (text) => text,
+        hodlError: (text) => new Error(String(text)),
+      },
+      settable: ["hodlSpHd", "hodlSpNote", "hodlSpSource", "hodlSpParentFingerprint"],
+    });
+    const state = (overrides = {}) => ({
+      id: 7,
+      name: "Session",
+      fields: { pass: "" },
+      result: { kind: "hd", passphraseUsed: false },
+      ...overrides,
+    });
+    assert.throws(() => api.hodlSpUseKey(state({ passphraseRefused: true })), /online lock refusal/);
+    assert.equal(roots, 0, "a refused key reached the session-root builder");
+    assert.throws(() => api.hodlSpUseKey(state({
+      fields: { pass: new Uint8Array(0) },
+      result: { kind: "hd", passphraseUsed: true },
+    })), /online lock refusal/);
+    assert.equal(roots, 0, "a lost passphrase was retried as blank");
+    assert.equal(wipes, 0, "a refused pick wiped the loaded session");
+    // A derived wallet keeps its own root: the stored passphrase is not read,
+    // so a refusal of the emptied box does not block it.
+    api.hodlSpUseKey(state({ passphraseRefused: true, result: { kind: "hd", passphraseUsed: true, rootNode: {} } }));
+    assert.equal(roots, 1, "a refused key with its derived root was not loaded");
+    api.hodlSpUseKey(state());
+    assert.equal(roots, 2, "an intentionally empty, unrefused passphrase must still load");
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});

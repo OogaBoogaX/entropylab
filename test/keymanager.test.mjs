@@ -178,6 +178,22 @@ test("Key Manager payloads round-trip and clear transient UI state", () => {
   assert.equal(keyVaultIdentity(raw.keys[0]), "", "file claims cannot supply a trusted identity");
 });
 
+test("Key Manager backups carry a passphrase refusal only as boolean true", () => {
+  const refused = key({ passphraseRefused: true, fields: { ...key().fields, pass: "" } });
+  const exported = JSON.parse(serializeKeyVault([refused], [refused]));
+  assert.equal(exported.keys[0].passphraseRefused, true);
+  assert.equal(exported.ignoredKeys[0].passphraseRefused, true);
+  assert.equal(parseKeyVault(serializeKeyVault([refused])).keys[0].passphraseRefused, true);
+  for (const passphraseRefused of [false, null, 0, 1, "true", [], {}]) {
+    const state = key({ passphraseRefused });
+    const file = JSON.stringify({ format: KEY_VAULT_FORMAT, version: KEY_VAULT_VERSION, keys: [state], ignoredKeys: [state] });
+    const opened = parseKeyVault(file);
+    assert.equal(opened.keys[0].passphraseRefused, undefined);
+    assert.equal(opened.ignoredKeys[0].passphraseRefused, undefined);
+    assert.equal(JSON.parse(serializeKeyVault([state])).keys[0].passphraseRefused, undefined);
+  }
+});
+
 test("Key Manager payload validation rejects malformed or oversized files", () => {
   assert.throws(() => parseKeyVault("not json"), /not valid Key Manager JSON/);
   assert.throws(() => parseKeyVault('{"format":"other","version":1,"keys":[]}'), /not a supported/);
