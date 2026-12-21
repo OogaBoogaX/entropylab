@@ -3567,5 +3567,7 @@
   "The shares could not be made.": "Les parts n'ont pas pu être créées.",
   "Made {count} shares from {rolls} rolls. Any {threshold} of them restore the wallet below.": "Créé {count} parts à partir de {rolls} lancers. N'importe lesquelles des {threshold} d'entre elles restaurent le portefeuille ci-dessous.",
   "Have you written every share?": "Avez-vous écrit chaque part ?",
-  "No rolls needed: this backup is not extendable, so a single share is determined by the original set.": "Aucun lancer nécessaire : cette sauvegarde n'est pas extensible, donc une seule part est déterminée par l'ensemble d'origine."
+  "No rolls needed: this backup is not extendable, so a single share is determined by the original set.": "Aucun lancer nécessaire : cette sauvegarde n'est pas extensible, donc une seule part est déterminée par l'ensemble d'origine.",
+  "This key's passphrase was cleared. Enter it again before deriving; an empty passphrase would open a different wallet.": "La passphrase de cette clé a été effacée. Entrez-la à nouveau avant de dériver ; une passphrase vide ouvrirait un portefeuille différent.",
+  "Older versions of EntropyLab will not open this file at all (including notes and log) because a key's passphrase was cleared. It opens normally in this version and newer. If an older version needs to open it, re-enter any cleared passphrases in Key Station before downloading.": "Les anciennes versions d'EntropyLab n'ouvriront pas du tout ce fichier (y compris les notes et le journal) car la passphrase d'une clé a été effacée. Il s'ouvre normalement dans cette version et les versions plus récentes. Si une ancienne version doit l'ouvrir, réentrez toutes les passphrases effacées dans Key Station avant de télécharger."
 }
