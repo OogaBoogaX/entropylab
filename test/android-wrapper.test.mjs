@@ -184,7 +184,14 @@ test("APK versionName and versionCode must both identify the pinned release", { 
   refused(verifyApk({ versionName: "1.1.71" }), /versionName/);
 });
 
-test("the Android pin procedure counts active people across primary keys and subkeys", () => {
+test("the Android pin procedure counts active people across primary keys and subkeys", (t) => {
+  const awk = spawnSync("awk", ["BEGIN { exit 0 }"]);
+  if (awk.error?.code === "ENOENT") {
+    t.skip("awk is not installed");
+    return;
+  }
+  assert.ifError(awk.error);
+  assert.equal(awk.status, 0, awk.stderr?.toString());
   const instructions = readFileSync(join(root, "android/README.md"), "utf8");
   const program = instructions.split("awk '")[1].split("' \"$TRUSTED_REPO")[0];
   const dir = mkdtempSync(join(tmpdir(), "el-signers-"));
