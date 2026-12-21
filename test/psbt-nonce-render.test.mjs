@@ -8,6 +8,7 @@ const pubkey = Uint8Array.from(Buffer.from("0279be667ef9dcbbac55a06295ce870b0702
 // fixtures establish a possible repeat, not a verified signature/key leak.
 const signature = (r) => Uint8Array.of(0x30, 6, 2, 1, r, 2, 1, 1, 1);
 const recorded = [];
+const seedWords = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const app = await loadAppFunctions(["hodlRenderPsbt", "hodlRenderRawTx"], { stubs: {
   hodlNoncePreview: true,
   document: { getElementById: () => null },
@@ -781,7 +782,7 @@ test("a refused PSBT passphrase is not loaded as a blank one, and the station cl
   const previous = globalThis.hodlFileLock;
   const refusal = "online lock refusal";
   const continued = "stop after key load";
-  const manual = "01".repeat(32);
+  const manual = seedWords;
   const fields = new Map();
   const element = (id) => {
     if (!fields.has(id)) fields.set(id, { value: "", innerHTML: "" });
@@ -798,7 +799,7 @@ test("a refused PSBT passphrase is not loaded as a blank one, and the station cl
     },
   };
   try {
-    const handlers = await loadAppFunctions(["hodlRunPsbt", "hodlClearStationPassphrase"], { stubs: {
+    const handlers = await loadAppFunctions(["hodlRunPsbt", "hodlClearStationPassphrase", "hodlStationKeyReadsPassphrase"], { stubs: {
       hodlNoncePreview: true,
       document: { getElementById: element },
       hodlSetPsbtError: (error) => errors.push(error),
@@ -807,6 +808,7 @@ test("a refused PSBT passphrase is not loaded as a blank one, and the station cl
       hodlPaintPsbtSession: () => {},
       hodlLoadPsbtKey: (key, pass) => { loads.push([key, pass]); throw new Error(continued); },
       hodlStationPassphraseBytes: () => { passphraseReads += 1; return ""; },
+      hodlParseExtendedKey: () => { throw new Error("not an extended key"); },
       hodlPsbtBytes: () => new Uint8Array(),
       isPsbtMagic: () => false,
       hodlParsePsbt: () => ({}),
@@ -846,7 +848,7 @@ test("a refused PSBT passphrase is not loaded as a blank one, and the station cl
 test("the BIP-47, Silent Payments and Nonce key loaders refuse a refused passphrase, not read it as blank", async () => {
   const previous = globalThis.hodlFileLock;
   const refusal = "online lock refusal";
-  const manual = "01".repeat(32);
+  const manual = seedWords;
   const fields = new Map();
   const element = (id) => {
     if (!fields.has(id)) fields.set(id, { value: "", innerHTML: "" });
@@ -859,10 +861,11 @@ test("the BIP-47, Silent Payments and Nonce key loaders refuse a refused passphr
     fileRefusal: () => refusal,
   };
   try {
-    const app = await loadAppFunctions(["hodlBip47EnsureHd", "hodlSpEnsureHd", "hodlRunNonce"], { stubs: {
+    const app = await loadAppFunctions(["hodlBip47EnsureHd", "hodlSpEnsureHd", "hodlRunNonce", "hodlStationKeyReadsPassphrase"], { stubs: {
       hodlNoncePreview: true,
       document: { getElementById: element },
       hodlStationPassphraseBytes: (id) => { reads.push(id); return ""; },
+      hodlParseExtendedKey: () => { throw new Error("not an extended key"); },
       hodlBip47LoadKey: (key, pass) => loads.push(["bip47", key, pass]),
       hodlSpLoadKey: (key, pass) => loads.push(["sp", key, pass]),
       hodlLoadPsbtKey: (key, pass) => { loads.push(["nonce", key, pass]); throw new Error("stop after key load"); },
@@ -900,6 +903,259 @@ test("the BIP-47, Silent Payments and Nonce key loaders refuse a refused passphr
     refusedId = null;
     app.hodlRunNonce();
     assert.deepEqual(loads, [["nonce", manual, ""]]);
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
+test("station tools bypass the refusal only for key forms that do not read a passphrase", async () => {
+  const previous = globalThis.hodlFileLock;
+  const refusal = "online lock refusal";
+  const continued = "stop after key load";
+  const loaderFailure = "loader rejected key";
+  const wif = "5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ";
+  const hex = "01".repeat(32);
+  // BIP32 test vector 1's root private key.
+  const xprv = "xprv9s21ZrQH143K3GJpoapnV8SFfukcVBSfeCficPSGfubmSFDxo1kuHnLisriDvSnRRuL2Qrg5ggqHKNVpxR86QEC8w35uxmGoggxtQTPvfUu";
+  const spacedXprv = xprv.slice(0, 24) + " \n" + xprv.slice(24);
+  // A valid 15-word phrase spelled with the letters a to f alone: 64 of them,
+  // so it looks like a hex key without its spaces.
+  const hexLetterWords = "fee add decade beef fade beef feed dad decade decade fee fade face beef decade";
+  assert.match(hexLetterWords.replaceAll(" ", ""), /^[0-9a-f]{64}$/);
+  const fields = new Map();
+  const element = (id) => {
+    if (!fields.has(id)) fields.set(id, { value: "", innerHTML: "" });
+    return fields.get(id);
+  };
+  const loads = [], errors = [];
+  let refusedId = null, parsedNodes = 0, wipedNodes = 0;
+  globalThis.hodlFileLock = {
+    passphraseRefused: (id) => id === refusedId,
+    fileRefusal: () => refusal,
+  };
+  try {
+    const tools = await loadAppFunctions(["hodlRunPsbt", "hodlRunNonce", "hodlBip47EnsureHd", "hodlSpEnsureHd", "hodlStationKeyReadsPassphrase"], { stubs: {
+      hodlNoncePreview: true,
+      document: { getElementById: element },
+      hodlSetPsbtError: (error) => errors.push(error),
+      hodlSetNonceError: (error) => errors.push(error),
+      hodlPsbtResetNonceInspection: () => {},
+      hodlPaintPsbtSession: () => {},
+      hodlStationPassphraseBytes: () => "",
+      hodlParseExtendedKey: (text) => {
+        if (text === xprv) {
+          parsedNodes += 1;
+          return { isPrivate: true, node: { depth: 0, wipePrivateData: () => { wipedNodes += 1; } } };
+        }
+        throw new Error("not an extended key");
+      },
+      hodlLoadPsbtKey: (key, pass) => { loads.push([key, pass]); throw new Error(continued); },
+      hodlBip47LoadKey: (key, pass) => {
+        loads.push(["bip47", key, pass]);
+        if (key === wif) throw new Error(loaderFailure);
+      },
+      hodlSpLoadKey: (key, pass) => {
+        loads.push(["sp", key, pass]);
+        if (key === wif) throw new Error(loaderFailure);
+      },
+      hodlRefreshStationKeyPickers: () => {},
+      hodlNodeHasPrivateKey: () => true,
+      hodlPaintSpSession: () => {},
+      hodlClearStationPassphrase: () => {},
+      hodlJournalLog: () => {},
+      hodlError: (text) => new Error(String(text)),
+    } });
+    for (const [station, passId, run] of [
+      ["psbt", "psbt-pass", () => tools.hodlRunPsbt()],
+      ["nonce", "nonce-pass", () => tools.hodlRunNonce()],
+    ]) {
+      refusedId = passId;
+      for (const [label, key] of [
+        ["WIF", `  ${wif}\n`],
+        ["64-hex", `0x${hex.slice(0, 32)}\n${hex.slice(32)}`],
+        ["xprv", xprv],
+      ]) {
+        element(`${station}-key`).value = key;
+        loads.length = 0; errors.length = 0;
+        run();
+        assert.equal(loads.length, 1, `${station}: ${label} did not reach the key loader`);
+        assert.equal(errors.at(-1)?.raw, continued, `${station}: ${label} got the passphrase refusal`);
+      }
+      for (const words of [seedWords, hexLetterWords]) {
+        element(`${station}-key`).value = words;
+        loads.length = 0; errors.length = 0;
+        run();
+        assert.deepEqual(loads, [], `${station}: seed words were loaded while refused`);
+        assert.equal(errors.at(-1)?.raw, refusal);
+      }
+    }
+    for (const [tool, passId, ensure] of [
+      ["bip47", "bip47-pass", () => tools.hodlBip47EnsureHd()],
+      ["sp", "sp-pass", () => tools.hodlSpEnsureHd()],
+    ]) {
+      refusedId = passId;
+      element(`${tool}-key`).value = spacedXprv;
+      loads.length = 0;
+      ensure();
+      assert.deepEqual(loads, [[tool, spacedXprv, ""]], `${tool}: a whitespace-stripped xprv was refused`);
+
+      element(`${tool}-key`).value = wif;
+      loads.length = 0;
+      assert.throws(ensure, (error) => error.message === loaderFailure, `${tool}: WIF did not get the loader's own error`);
+      assert.deepEqual(loads, [[tool, wif, ""]]);
+
+      for (const words of [seedWords, hexLetterWords]) {
+        element(`${tool}-key`).value = words;
+        loads.length = 0;
+        assert.throws(ensure, (error) => error.message === refusal, `${tool}: seed words did not refuse`);
+        assert.deepEqual(loads, [], `${tool}: seed words reached the loader while refused`);
+      }
+    }
+    // Every loader is stubbed here, so each parsed node is the check's own.
+    assert.ok(parsedNodes >= 4, "the extended-key check never ran");
+    assert.equal(wipedNodes, parsedNodes, "the check left a parsed private key in memory");
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
+test("loading a key that uses no passphrase does not lift the refusal for seed words typed next", async () => {
+  const previous = globalThis.hodlFileLock;
+  const refusal = "online lock refusal";
+  const hex = "01".repeat(32);
+  const fields = new Map(), refused = new Set(), loads = [], errors = [];
+  const element = (id) => {
+    if (!fields.has(id)) fields.set(id, { value: "", innerHTML: "" });
+    return fields.get(id);
+  };
+  globalThis.hodlFileLock = {
+    passphraseRefused: (id) => refused.has(id),
+    markPassphraseRefused: (id) => { refused.add(id); },
+    resolvePassphraseRefusal: (id) => { refused.delete(id); },
+    fileRefusal: () => refusal,
+  };
+  try {
+    const handlers = await loadAppFunctions(["hodlRunPsbt", "hodlRunNonce", "hodlClearStationPassphrase"], { stubs: {
+      hodlNoncePreview: true,
+      document: { getElementById: element },
+      hodlSetPsbtError: (error) => errors.push(error),
+      hodlSetNonceError: (error) => errors.push(error),
+      hodlPsbtResetNonceInspection: () => {},
+      hodlPaintPsbtSession: () => {},
+      hodlStationPassphraseBytes: () => "",
+      hodlParseExtendedKey: () => { throw new Error("not an extended key"); },
+      hodlLoadPsbtKey: (key, pass) => { loads.push([key, pass]); },
+      hodlPsbtBytes: () => { throw new Error("bad payload"); },
+      hodlJournalLog: () => {},
+      hodlError: (text) => new Error(String(text)),
+    } });
+    for (const [station, run] of [["psbt", () => handlers.hodlRunPsbt()], ["nonce", () => handlers.hodlRunNonce()]]) {
+      const key = element(`${station}-key`), pass = element(`${station}-pass`), id = `${station}-pass`;
+      loads.length = 0; errors.length = 0;
+      refused.add(id);
+      key.value = hex;
+      run();
+      assert.deepEqual(loads, [[hex, ""]], `${station}: the hex key did not load`);
+      assert.equal(key.value, "");
+      assert.equal(refused.has(id), true, `${station}: loading a hex key lifted the refusal`);
+      key.value = seedWords;
+      run();
+      assert.equal(loads.length, 1, `${station}: seed words loaded with a blank passphrase`);
+      assert.equal(errors.at(-1)?.raw, refusal);
+      // The station's own clear still makes a blank passphrase a choice.
+      handlers.hodlClearStationPassphrase(id);
+      run();
+      assert.deepEqual(loads[1], [seedWords, ""]);
+      // Without a refusal, a typed passphrase is emptied after the load as before.
+      key.value = hex; pass.value = "TREZOR";
+      run();
+      assert.equal(pass.value, "", `${station}: the passphrase stayed in its box`);
+      assert.equal(refused.has(id), false, `${station}: an ordinary load marked the box refused`);
+    }
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
+test("Silent Payments wipes an account key it rejects", async () => {
+  let wiped = 0;
+  const node = { depth: 3, wipePrivateData: () => { wiped += 1; } };
+  const { hodlSpLoadKey } = await loadAppFunctions(["hodlSpLoadKey"], { stubs: {
+    hodlSpWipeKeys: () => {},
+    hodlParseExtendedKey: () => ({ isPrivate: true, node, prefix: "xprv" }),
+  } });
+  assert.throws(() => hodlSpLoadKey("xprv9s21ZrQH143K3GJpoapnV8SFfukcVBSfeCficPSGfubmSFDxo1kuHnLisriDvSnRRuL2Qrg5ggqHKNVpxR86QEC8w35uxmGoggxtQTPvfUu", ""), /depth 0/);
+  assert.equal(wiped, 1, "the rejected account key stayed in memory");
+});
+
+test("refused inspection runs are not stamped, but ordinary failed runs still are", async () => {
+  const previous = globalThis.hodlFileLock;
+  const inspected = {};
+  const fields = new Map();
+  const element = (id) => {
+    if (!fields.has(id)) fields.set(id, { value: "", innerHTML: "" });
+    return fields.get(id);
+  };
+  let refused = true;
+  globalThis.hodlFileLock = {
+    passphraseRefused: (id) => refused && (id === "psbt-pass" || id === "nonce-pass"),
+    fileRefusal: () => "online lock refusal",
+  };
+  try {
+    const handlers = await loadAppFunctions(["hodlRunPsbt", "hodlRunNonce", "hodlPsbtGoClick", "hodlNonceGoClick", "hodlMarkPsbtInspected", "hodlStationKeyReadsPassphrase"], { stubs: {
+      hodlNoncePreview: true,
+      document: { getElementById: element },
+      hodlPsbtInspected: inspected,
+      hodlPsbtCards: [{ go: "psbt-go" }, { go: "nonce-go" }],
+      hodlPsbtRunStamp: (card) => "stamp:" + card.go,
+      hodlSetPsbtError: () => {},
+      hodlSetNonceError: () => {},
+      hodlPsbtResetNonceInspection: () => {},
+      hodlPaintPsbtSession: () => {},
+      hodlStationPassphraseBytes: () => "",
+      hodlParseExtendedKey: () => { throw new Error("not an extended key"); },
+      hodlLoadPsbtKey: () => { throw new Error("unexpected key load"); },
+      hodlClearStationPassphrase: () => {},
+      hodlPsbtBytes: () => { throw new Error("bad payload"); },
+      hodlRefreshStationKeyPickers: () => {},
+      hodlSyncPsbtControls: () => {},
+      hodlJournalLog: () => {},
+      hodlError: (text) => new Error(String(text)),
+    } });
+    element("psbt-key").value = seedWords;
+    element("nonce-key").value = seedWords;
+    handlers.hodlPsbtGoClick();
+    handlers.hodlNonceGoClick();
+    assert.deepEqual(inspected, {}, "a passphrase refusal recorded a run stamp");
+
+    // A refused run clears the last result, so an earlier run's stamp must go
+    // too: otherwise taking the words out again leaves Inspect disabled.
+    inspected["psbt-go"] = "stamp:earlier";
+    inspected["nonce-go"] = "stamp:earlier";
+    handlers.hodlPsbtGoClick();
+    handlers.hodlNonceGoClick();
+    assert.deepEqual(inspected, {}, "a passphrase refusal kept an earlier run's stamp");
+    // A file upload calls the run itself, not the button's handler.
+    inspected["psbt-go"] = "stamp:earlier";
+    inspected["nonce-go"] = "stamp:earlier";
+    handlers.hodlRunPsbt();
+    handlers.hodlRunNonce();
+    assert.deepEqual(inspected, {}, "an upload's refused run kept an earlier run's stamp");
+
+    refused = false;
+    element("psbt-key").value = "";
+    element("nonce-key").value = "";
+    element("psbt-text").value = "bad payload";
+    element("nonce-text").value = "bad payload";
+    handlers.hodlPsbtGoClick();
+    handlers.hodlNonceGoClick();
+    assert.deepEqual(inspected, {
+      "psbt-go": "stamp:psbt-go",
+      "nonce-go": "stamp:nonce-go",
+    }, "ordinary failed runs keep their existing stamps");
   } finally {
     if (previous === undefined) delete globalThis.hodlFileLock;
     else globalThis.hodlFileLock = previous;
