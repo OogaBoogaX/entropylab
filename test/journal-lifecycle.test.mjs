@@ -322,6 +322,16 @@ test("every journal open failure routes to #journal-error, an alert region (plan
   assert.match(unlock.slice(armStart, armEnd), /hodlJournalError\(/, "the passwordless first press must announce through #journal-error");
 });
 
+test("the page has the hidden #journal-refused-note beside the Journal's Download button", () => {
+  // The note's logic is exercised with a stub element in
+  // test/journal-key-ui.test.mjs and test/journal-complete-backup.test.mjs;
+  // this pins that the real page has the element, starting hidden.
+  const intro = shell.slice(shell.indexOf('id="journal-tool-intro"'), shell.indexOf('id="journal-manager"'));
+  const tag = /<p\b[^>]*\bid="journal-refused-note"[^>]*>/.exec(intro)?.[0] || "";
+  assert.ok(tag, "#journal-refused-note must be in the Journal intro beside Download");
+  assert.ok(/\shidden\b/.test(tag), "#journal-refused-note must start hidden");
+});
+
 test("Clear announces through the #journal-status-note live region (plan W5)", () => {
   // Source-level: the region is polite (also pinned in
   // test/journal-view-safety.test.mjs) and Clear writes to it. The executable

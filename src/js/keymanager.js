@@ -2,6 +2,8 @@
 // Entropy Journal so this module never generates salts, nonces, or key data.
 export const KEY_VAULT_FORMAT = "entropylab-key-manager";
 export const KEY_VAULT_VERSION = 2;
+// Version 3 is written when a refusal is present so older readers reject the file.
+export const KEY_VAULT_REFUSED_VERSION = 3;
 export const KEY_VAULT_MAX_KEYS = 100;
 const KEY_NETWORKS = ["mainnet", "testnet", "signet", "regtest"];
 const KEY_SCRIPT_IDS = ["bip44", "bip49", "bip84", "bip86"];
@@ -136,11 +138,14 @@ function vaultEntries(entries, label, exporting = false) {
 }
 
 export function serializeKeyVault(keys, ignoredKeys = []) {
+  const serializedKeys = vaultEntries(keys, "keys", true);
+  const serializedIgnoredKeys = vaultEntries(ignoredKeys, "ignored keys", true);
+  const refused = [...serializedKeys, ...serializedIgnoredKeys].some((entry) => entry.passphraseRefused === true);
   return JSON.stringify({
     format: KEY_VAULT_FORMAT,
-    version: KEY_VAULT_VERSION,
-    keys: vaultEntries(keys, "keys", true),
-    ignoredKeys: vaultEntries(ignoredKeys, "ignored keys", true),
+    version: refused ? KEY_VAULT_REFUSED_VERSION : KEY_VAULT_VERSION,
+    keys: serializedKeys,
+    ignoredKeys: serializedIgnoredKeys,
   }, null, 2) + "\n";
 }
 
@@ -151,7 +156,7 @@ export function parseKeyVault(text) {
   } catch {
     throw new Error("This is not valid Key Manager JSON.");
   }
-  if (!document || document.format !== KEY_VAULT_FORMAT || ![1, KEY_VAULT_VERSION].includes(document.version)) {
+  if (!document || document.format !== KEY_VAULT_FORMAT || ![1, KEY_VAULT_VERSION, KEY_VAULT_REFUSED_VERSION].includes(document.version)) {
     throw new Error("This file is not a supported EntropyLab key file.");
   }
   return {

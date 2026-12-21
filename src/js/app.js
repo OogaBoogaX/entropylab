@@ -5269,9 +5269,12 @@ function hodlPassphraseText(value) {
 }
 function hodlStorePassphrase(state) {
   if (!state?.fields) return;
-  try { state.passphraseRefused = globalThis.hodlFileLock?.passphraseRefused?.("pass") === true; }
-  catch { state.passphraseRefused = true; }
   const next = hodlPassphraseFieldBytes();
+  const empty = ArrayBuffer.isView(next) ? next.byteLength === 0 : !next?.length;
+  try {
+    state.passphraseRefused = globalThis.hodlFileLock?.passphraseRefused?.("pass") === true
+      || (state.passphraseRefused === true && empty);
+  } catch { state.passphraseRefused = true; }
   const current = state.fields.pass;
   if (ArrayBuffer.isView(current) && ArrayBuffer.isView(next) && current.length === next.length) {
     let index = 0;
@@ -9434,6 +9437,15 @@ async function hodlCalculateKey(progress, action = "derive", options = {}) {
   let savedNetwork = options.networkChoice ?? (reviewedInput ? lab.importedNetworkChoice ?? importedInput?.fields.network ?? lab.fields.network : undefined);
   try {
     hodlThrowIfPassphraseRefused("pass");
+    if (lab?.passphraseRefused === true) {
+      let fieldPass = hodlPassphraseFieldBytes();
+      try {
+        let empty = ArrayBuffer.isView(fieldPass) ? fieldPass.byteLength === 0 : !fieldPass?.length;
+        if (empty) throw hodlError("This key's passphrase was cleared. Enter it again before deriving; an empty passphrase would open a different wallet.");
+      } finally {
+        if (ArrayBuffer.isView(fieldPass)) fieldPass.fill(0);
+      }
+    }
     // `network` is the encoding family the tool fields settled on (from the
     // coin type); `chain` is the picker's chain identity when it belongs to
     // the same family, so a signet/regtest selection survives into the wallet
@@ -20578,12 +20590,22 @@ function hodlKeyManagerEntry(state) {
   copy.reveal = false;
   copy.error = "";
   delete copy.errorSpec;
+  // Match hodlKeyPassphraseUnusable at the portable boundary: a used
+  // passphrase with no readable stored value is not an intentional blank.
+  let refused = state.passphraseRefused === true;
+  if (!refused && state.result?.passphraseUsed === true) {
+    let pass = state.fields?.pass;
+    refused = typeof pass === "string" ? pass.length === 0 : !ArrayBuffer.isView(pass) || pass.byteLength === 0;
+  }
+  if (refused) copy.passphraseRefused = true;
   return copy;
 }
 function hodlKeyManagerArchiveEntry(state) {
   // An archive owns portable inputs, not JSON copies of runtime HD nodes.
   // Only a fresh result may establish the saved chain before it is omitted.
-  let entry = hodlKeyManagerEntry({ ...state, result: null });
+  // Preserve only the passphrase-use fact for the lost-passphrase check.
+  let entry = hodlKeyManagerEntry({ ...state, result: state.result?.passphraseUsed === true ? { passphraseUsed: true } : null });
+  entry.result = null;
   if (!state.needsDerivation && ["mainnet", "testnet", "signet", "regtest"].includes(state.result?.network)) entry.fields.network = state.result.network;
   entry.needsDerivation = true;
   return entry;
@@ -20668,6 +20690,7 @@ function hodlKeyManagerRenderIgnored() {
   });
 }
 function hodlKeyManagerRender() {
+  hodlJournalSyncRefusedNote();
   let tabs = document.getElementById("journal-keymanager-tabs"), panel = document.getElementById("journal-keymanager-panel");
   if (!tabs || !panel) return;
   let focused = document.activeElement, ownsFocus = tabs.contains(focused) || panel.contains(focused);
@@ -21142,6 +21165,11 @@ async function hodlKeyManagerRestoreIgnored(entry) {
   if (hodlActiveDerivation || hodlJournalKeyDerivation || !hodlKeyManagerIgnored.includes(entry)) return;
   let generation = hodlJournalGeneration;
   let identity = keyVaultIdentity(entry), state = hodlKeyManagerStates().find((candidate) => keyVaultIdentity(candidate) === identity);
+  let live = Boolean(state), empty = true;
+  if (live) {
+    let pass = state.fields?.pass;
+    empty = typeof pass === "string" ? pass.length === 0 : ArrayBuffer.isView(pass) ? pass.byteLength === 0 : true;
+  }
   let archived = hodlKeyManagerIgnored.filter((candidate) => keyVaultIdentity(candidate) !== identity);
   let capacityError = hodlKeyManagerCapacityError(hodlKeyManagerStates().length + (state ? 0 : 1), archived.length);
   if (capacityError) { hodlKeyManagerStatus(capacityError, true); return; }
@@ -21149,9 +21177,9 @@ async function hodlKeyManagerRestoreIgnored(entry) {
     state = hodlKeyManagerImportedState(entry);
     hodlKeyManagerPending.push(state);
   }
-  // Restoring onto a matching live input must not discard the archived
-  // refusal; the mark only ever makes the input more restricted.
-  if (entry.passphraseRefused === true) state.passphraseRefused = true;
+  // A restored new input keeps the archived refusal. A matching live input
+  // inherits it only while its own stored passphrase is empty.
+  if (entry.passphraseRefused === true && (!live || empty)) state.passphraseRefused = true;
   hodlKeyManagerIgnored = archived;
   hodlKeyManagerIds.add(keyVaultIdentity(state));
   hodlKeyManagerActiveId = keyVaultIdentity(state);
@@ -25118,6 +25146,21 @@ function hodlJournalFillFingerprint(image, fingerprint) {
     image.hidden = true;
   });
 }
+// A complete backup holding a cleared passphrase is written in a format older
+// builds refuse. Say so beside Download whenever the inputs change, not only
+// when the Journal opens: a key file imported here can add such an input.
+function hodlJournalSyncRefusedNote(unlocked = hodlJournalUnlocked()) {
+  let refusedNote = document.getElementById("journal-refused-note");
+  if (!refusedNote) return;
+  let refused = false;
+  if (unlocked) {
+    let draft = hodlKeys.find((state) => state.isLab && hodlKeyManagerHasInputs(state));
+    refused = [...hodlKeyManagerStates(), ...(draft ? [draft] : []), ...hodlKeyManagerIgnored]
+      .some((state) => state?.passphraseRefused === true || hodlKeyPassphraseUnusable(state));
+  }
+  refusedNote.hidden = !refused;
+  refusedNote.textContent = refused ? hodlTText("Older versions of EntropyLab will not open this file at all (including notes and log) because a key's passphrase was cleared. It opens normally in this version and newer. If an older version needs to open it, re-enter any cleared passphrases in Key Station before downloading.") : "";
+}
 function hodlJournalShowWork() {
   let locked = document.getElementById("journal-locked-panel"), work = document.getElementById("journal-work-panel");
   let unlocked = hodlJournalUnlocked();
@@ -25133,6 +25176,7 @@ function hodlJournalShowWork() {
     button.disabled = !unlocked;
     button.setAttribute("aria-disabled", String(!unlocked));
   }
+  hodlJournalSyncRefusedNote(unlocked);
   let note = document.getElementById("journal-status-note");
   if (note) note.textContent = hodlJournalNoteText();
   if (unlocked) {
