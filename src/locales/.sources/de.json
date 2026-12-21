@@ -3567,5 +3567,7 @@
   "Have you written every share?": "9d6b1e0883009a56c28fd6c80ae23376b33130c98dda0d378dffadf190ee58ff",
   "No rolls needed: this backup is not extendable, so a single share is determined by the original set.": "83257111b0098eba5d6266cadfd2157812082f68a8d391fc9806b8692572fc8e",
   "The shares above could not be read again. Combine them again.": "2131760c87dcc01d447cc7fc82cd76b799b0968f48fa09256c7ee7376198c860",
-  "These are not the shares just made: the marked shares are not among them, and they restore a different wallet, master fingerprint {got}, not {want}. Type back the new copies. Destroy nothing until they pass.": "3fc995d3a7b32a1c1f792f8035b532614e81c45fe017543c3bf8ca47dace84fb"
+  "These are not the shares just made: the marked shares are not among them, and they restore a different wallet, master fingerprint {got}, not {want}. Type back the new copies. Destroy nothing until they pass.": "3fc995d3a7b32a1c1f792f8035b532614e81c45fe017543c3bf8ca47dace84fb",
+  "This key's passphrase was cleared. Enter it again before deriving; an empty passphrase would open a different wallet.": "1e768deccad272992e55a961d1205c2a5c1ed8d6390109c1a329d3ba1032a308",
+  "Older versions of EntropyLab will not open this file at all (including notes and log) because a key's passphrase was cleared. It opens normally in this version and newer. If an older version needs to open it, re-enter any cleared passphrases in Key Station before downloading.": "f08f671f48a31305007afd7a4fe4d3cdadb92eca8baf2de2fbf4b82c6d85ae4e"
 }
