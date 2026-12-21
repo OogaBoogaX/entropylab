@@ -5383,7 +5383,10 @@ function hodlStationKeyReadsPassphrase(text) {
   };
   if (/^[5KL9c][1-9A-HJ-NP-Za-km-z]{50,51}$/.test(value)) return false;
   let hex = value.replace(/\s/g, "").replace(/^0x/i, "");
-  if (/^[0-9a-fA-F]{64}$/.test(hex)) return false;
+  // Some BIP39 words use only the letters a to f ("face", "dad"), so a valid
+  // phrase can look like a hex key once its spaces are gone. BIP-47 and Silent
+  // Payments read it as words: it still counts as seed words here.
+  if (/^[0-9a-fA-F]{64}$/.test(hex)) return hodlValidateMnemonic(value).ok;
   if (isPrivateExtended(value)) return false;
   // BIP-47 and Silent Payments strip whitespace inside an xprv/tprv first.
   let compact = value.replace(/\s/g, "");
@@ -5477,6 +5480,15 @@ function hodlClearStationPassphrase(id) {
     if (field) field.value = "";
   }
   try { globalThis.hodlFileLock?.resolvePassphraseRefusal?.(id); } catch {}
+}
+// After a typed key loads, its passphrase box is emptied. A refused box stays
+// refused: only a key that reads no passphrase loads past the refusal, and that
+// is not a choice of a blank one for the seed words typed next.
+function hodlClearLoadedStationPassphrase(id) {
+  let refused = true;
+  try { refused = globalThis.hodlFileLock?.passphraseRefused?.(id) === true; } catch {}
+  hodlClearStationPassphrase(id);
+  if (refused) try { globalThis.hodlFileLock?.markPassphraseRefused?.(id); } catch {}
 }
 function hodlStationSessionXprv() {
   return (hodlPsbtHd || hodlSpHd)?.privateExtendedKey || "";
@@ -15042,6 +15054,9 @@ function hodlRunNonce() {
           hodlThrowIfPassphraseRefused("nonce-pass");
         } catch (exception) {
           passphraseRefusal = true;
+          // The last result is already gone, so its stamp goes too: otherwise
+          // going back to those fields leaves Inspect disabled.
+          delete hodlPsbtInspected["nonce-go"];
           throw exception;
         }
       }
@@ -15052,7 +15067,7 @@ function hodlRunNonce() {
         if (pass) pass.fill(0);
       }
       document.getElementById("nonce-key").value = "";
-      hodlClearStationPassphrase("nonce-pass");
+      hodlClearLoadedStationPassphrase("nonce-pass");
     }
     // A run with no key loaded starts from no session, whatever the last one
     // said: an "ended" confirmation belongs to the session that ended.
@@ -16896,21 +16911,18 @@ function hodlSecureEntryBackupRefusal() {
   if (hodlKeys.some((state) => state?.secureCleared)) return new Error(hodlTText("Journal cannot back up or export keys whose words were cleared by Secure entry. Enter their words again and derive their wallets, or clear those keys, then try again."));
   return null;
 }
-// A run that ended in the passphrase refusal inspected nothing, and it cleared
-// the last result: it records no stamp and drops the earlier run's, so going
-// back to those fields enables Inspect again.
+// A run that ended in the passphrase refusal inspected nothing: it records no
+// stamp, so Inspect works again once the refusal is dealt with.
 function hodlPsbtGoClick() {
   let ran = hodlRunPsbt();
   hodlRefreshStationKeyPickers();
   if (ran) hodlMarkPsbtInspected("psbt-go");
-  else delete hodlPsbtInspected["psbt-go"];
   hodlSyncPsbtControls();
 }
 function hodlNonceGoClick() {
   let ran = hodlRunNonce();
   hodlRefreshStationKeyPickers();
   if (ran) hodlMarkPsbtInspected("nonce-go");
-  else delete hodlPsbtInspected["nonce-go"];
   hodlSyncPsbtControls();
 }
 function hodlInitPsbt() {
@@ -18333,6 +18345,8 @@ function hodlRunPsbt() {
           hodlThrowIfPassphraseRefused("psbt-pass");
         } catch (exception) {
           passphraseRefusal = true;
+          // As in the Nonce card: the cleared result's stamp goes with it.
+          delete hodlPsbtInspected["psbt-go"];
           throw exception;
         }
       }
@@ -18343,7 +18357,7 @@ function hodlRunPsbt() {
         if (pass) pass.fill(0);
       }
       document.getElementById("psbt-key").value = "";
-      hodlClearStationPassphrase("psbt-pass");
+      hodlClearLoadedStationPassphrase("psbt-pass");
     }
     // A run with no key loaded starts from no session, whatever the last one
     // said: an "ended" confirmation belongs to the session that ended.
@@ -18532,7 +18546,11 @@ function hodlSpLoadKey(text, passphrase) {
   if (/^[xt]prv[1-9A-HJ-NP-Za-km-z]+$/.test(value.replace(/\s/g, ""))) {
     let parsed = hodlParseExtendedKey(value.replace(/\s/g, ""));
     if (!parsed.isPrivate) throw new Error("Watch-only extended keys cannot derive BIP-352 scan/spend paths.");
-    if (parsed.node.depth !== 0) throw new Error("Silent Payments needs a BIP32 root private key (depth 0), not an account xprv.");
+    if (parsed.node.depth !== 0) {
+      // A refused account key is still private material: wipe it here.
+      try { parsed.node.wipePrivateData(); } catch {}
+      throw new Error("Silent Payments needs a BIP32 root private key (depth 0), not an account xprv.");
+    }
     hodlSpHd = parsed.node;
     hodlSpSource = "manual";
     hodlSpNote = hodlNote("Session key: root {prefix}. Kept in page memory only.", { prefix: parsed.prefix });
@@ -27324,29 +27342,30 @@ function hodlInitOnlineLock() {
       return true;
     }
   };
-  // Whether a passphrase field holds committed text. Only the vault counts
-  // while one is active: during an IME composition the field shows raw
-  // composing text that the vault has not taken, and a deletion in an empty
-  // field leaves it empty. Word-mode #pass reads its own field bytes instead.
+  // Whether a passphrase field's vault holds committed text. Only the vault
+  // counts: during an IME composition the field shows raw composing text that
+  // the vault has not taken, and a deletion in an empty field leaves it empty.
   const vaultHoldsPassphrase = (field) => {
     try {
-      if (field.id === "pass") {
-        if (typeof hodlPassphraseVaultActive === "function" && !hodlPassphraseVaultActive()) {
-          let bytes;
-          try {
-            bytes = hodlPassphraseFieldBytes();
-            return bytes.length > 0;
-          } finally {
-            if (ArrayBuffer.isView(bytes)) bytes.fill(0);
-          }
-        }
-        return hodlPassphraseVault.length > 0;
-      }
+      if (field.id === "pass") return hodlPassphraseVault.length > 0;
       const bound = (typeof hodlStationPassphraseFields === "undefined" ? null : hodlStationPassphraseFields?.[field.id])
         ?? field.hodlPassphraseVault ?? null;
       return (bound?.vault?.length ?? 0) > 0;
     } catch {
       return false;
+    }
+  };
+  // In BIP39-word mode #pass has no active vault: Derive reads the field's own
+  // text. Text there may still be an uncommitted composition, so it answers
+  // only for as long as it is there and never resolves the refusal for good.
+  const wordModeHoldsPassphrase = (field) => {
+    if (field.id !== "pass" || typeof hodlPassphraseVaultActive !== "function" || hodlPassphraseVaultActive()) return false;
+    let bytes;
+    try {
+      bytes = hodlPassphraseFieldBytes();
+      return bytes.length > 0;
+    } finally {
+      if (ArrayBuffer.isView(bytes)) bytes.fill(0);
     }
   };
   const passphraseBytes = (field) => {
@@ -28616,6 +28635,7 @@ function hodlInitOnlineLock() {
       if (refusedPassphrases.has(id)) {
         const field = byId(id);
         if (field && vaultHoldsPassphrase(field)) refusedPassphrases.delete(id);
+        else if (field && wordModeHoldsPassphrase(field)) return false;
       }
       return refusedPassphrases.has(id);
     } catch {

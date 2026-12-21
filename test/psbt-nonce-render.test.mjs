@@ -919,6 +919,10 @@ test("station tools bypass the refusal only for key forms that do not read a pas
   // BIP32 test vector 1's root private key.
   const xprv = "xprv9s21ZrQH143K3GJpoapnV8SFfukcVBSfeCficPSGfubmSFDxo1kuHnLisriDvSnRRuL2Qrg5ggqHKNVpxR86QEC8w35uxmGoggxtQTPvfUu";
   const spacedXprv = xprv.slice(0, 24) + " \n" + xprv.slice(24);
+  // A valid 15-word phrase spelled with the letters a to f alone: 64 of them,
+  // so it looks like a hex key without its spaces.
+  const hexLetterWords = "fee add decade beef fade beef feed dad decade decade fee fade face beef decade";
+  assert.match(hexLetterWords.replaceAll(" ", ""), /^[0-9a-f]{64}$/);
   const fields = new Map();
   const element = (id) => {
     if (!fields.has(id)) fields.set(id, { value: "", innerHTML: "" });
@@ -978,11 +982,13 @@ test("station tools bypass the refusal only for key forms that do not read a pas
         assert.equal(loads.length, 1, `${station}: ${label} did not reach the key loader`);
         assert.equal(errors.at(-1)?.raw, continued, `${station}: ${label} got the passphrase refusal`);
       }
-      element(`${station}-key`).value = seedWords;
-      loads.length = 0; errors.length = 0;
-      run();
-      assert.deepEqual(loads, [], `${station}: seed words were loaded while refused`);
-      assert.equal(errors.at(-1)?.raw, refusal);
+      for (const words of [seedWords, hexLetterWords]) {
+        element(`${station}-key`).value = words;
+        loads.length = 0; errors.length = 0;
+        run();
+        assert.deepEqual(loads, [], `${station}: seed words were loaded while refused`);
+        assert.equal(errors.at(-1)?.raw, refusal);
+      }
     }
     for (const [tool, passId, ensure] of [
       ["bip47", "bip47-pass", () => tools.hodlBip47EnsureHd()],
@@ -999,10 +1005,12 @@ test("station tools bypass the refusal only for key forms that do not read a pas
       assert.throws(ensure, (error) => error.message === loaderFailure, `${tool}: WIF did not get the loader's own error`);
       assert.deepEqual(loads, [[tool, wif, ""]]);
 
-      element(`${tool}-key`).value = seedWords;
-      loads.length = 0;
-      assert.throws(ensure, (error) => error.message === refusal, `${tool}: seed words did not refuse`);
-      assert.deepEqual(loads, [], `${tool}: seed words reached the loader while refused`);
+      for (const words of [seedWords, hexLetterWords]) {
+        element(`${tool}-key`).value = words;
+        loads.length = 0;
+        assert.throws(ensure, (error) => error.message === refusal, `${tool}: seed words did not refuse`);
+        assert.deepEqual(loads, [], `${tool}: seed words reached the loader while refused`);
+      }
     }
     // Every loader is stubbed here, so each parsed node is the check's own.
     assert.ok(parsedNodes >= 4, "the extended-key check never ran");
@@ -1011,6 +1019,76 @@ test("station tools bypass the refusal only for key forms that do not read a pas
     if (previous === undefined) delete globalThis.hodlFileLock;
     else globalThis.hodlFileLock = previous;
   }
+});
+
+test("loading a key that uses no passphrase does not lift the refusal for seed words typed next", async () => {
+  const previous = globalThis.hodlFileLock;
+  const refusal = "online lock refusal";
+  const hex = "01".repeat(32);
+  const fields = new Map(), refused = new Set(), loads = [], errors = [];
+  const element = (id) => {
+    if (!fields.has(id)) fields.set(id, { value: "", innerHTML: "" });
+    return fields.get(id);
+  };
+  globalThis.hodlFileLock = {
+    passphraseRefused: (id) => refused.has(id),
+    markPassphraseRefused: (id) => { refused.add(id); },
+    resolvePassphraseRefusal: (id) => { refused.delete(id); },
+    fileRefusal: () => refusal,
+  };
+  try {
+    const handlers = await loadAppFunctions(["hodlRunPsbt", "hodlRunNonce", "hodlClearStationPassphrase"], { stubs: {
+      hodlNoncePreview: true,
+      document: { getElementById: element },
+      hodlSetPsbtError: (error) => errors.push(error),
+      hodlSetNonceError: (error) => errors.push(error),
+      hodlPsbtResetNonceInspection: () => {},
+      hodlPaintPsbtSession: () => {},
+      hodlStationPassphraseBytes: () => "",
+      hodlParseExtendedKey: () => { throw new Error("not an extended key"); },
+      hodlLoadPsbtKey: (key, pass) => { loads.push([key, pass]); },
+      hodlPsbtBytes: () => { throw new Error("bad payload"); },
+      hodlJournalLog: () => {},
+      hodlError: (text) => new Error(String(text)),
+    } });
+    for (const [station, run] of [["psbt", () => handlers.hodlRunPsbt()], ["nonce", () => handlers.hodlRunNonce()]]) {
+      const key = element(`${station}-key`), pass = element(`${station}-pass`), id = `${station}-pass`;
+      loads.length = 0; errors.length = 0;
+      refused.add(id);
+      key.value = hex;
+      run();
+      assert.deepEqual(loads, [[hex, ""]], `${station}: the hex key did not load`);
+      assert.equal(key.value, "");
+      assert.equal(refused.has(id), true, `${station}: loading a hex key lifted the refusal`);
+      key.value = seedWords;
+      run();
+      assert.equal(loads.length, 1, `${station}: seed words loaded with a blank passphrase`);
+      assert.equal(errors.at(-1)?.raw, refusal);
+      // The station's own clear still makes a blank passphrase a choice.
+      handlers.hodlClearStationPassphrase(id);
+      run();
+      assert.deepEqual(loads[1], [seedWords, ""]);
+      // Without a refusal, a typed passphrase is emptied after the load as before.
+      key.value = hex; pass.value = "TREZOR";
+      run();
+      assert.equal(pass.value, "", `${station}: the passphrase stayed in its box`);
+      assert.equal(refused.has(id), false, `${station}: an ordinary load marked the box refused`);
+    }
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
+test("Silent Payments wipes an account key it rejects", async () => {
+  let wiped = 0;
+  const node = { depth: 3, wipePrivateData: () => { wiped += 1; } };
+  const { hodlSpLoadKey } = await loadAppFunctions(["hodlSpLoadKey"], { stubs: {
+    hodlSpWipeKeys: () => {},
+    hodlParseExtendedKey: () => ({ isPrivate: true, node, prefix: "xprv" }),
+  } });
+  assert.throws(() => hodlSpLoadKey("xprv9s21ZrQH143K3GJpoapnV8SFfukcVBSfeCficPSGfubmSFDxo1kuHnLisriDvSnRRuL2Qrg5ggqHKNVpxR86QEC8w35uxmGoggxtQTPvfUu", ""), /depth 0/);
+  assert.equal(wiped, 1, "the rejected account key stayed in memory");
 });
 
 test("refused inspection runs are not stamped, but ordinary failed runs still are", async () => {
@@ -1060,6 +1138,12 @@ test("refused inspection runs are not stamped, but ordinary failed runs still ar
     handlers.hodlPsbtGoClick();
     handlers.hodlNonceGoClick();
     assert.deepEqual(inspected, {}, "a passphrase refusal kept an earlier run's stamp");
+    // A file upload calls the run itself, not the button's handler.
+    inspected["psbt-go"] = "stamp:earlier";
+    inspected["nonce-go"] = "stamp:earlier";
+    handlers.hodlRunPsbt();
+    handlers.hodlRunNonce();
+    assert.deepEqual(inspected, {}, "an upload's refused run kept an earlier run's stamp");
 
     refused = false;
     element("psbt-key").value = "";

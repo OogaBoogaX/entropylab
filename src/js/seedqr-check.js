@@ -568,6 +568,10 @@ export function mountSeedQrCheck(host, {
 
   // Something of the copy is on the page: squares, text, a result or its picture.
   const holdsCopy = () => grid.includes(1) || textInput.value !== "" || seed !== null || drawPicture !== null;
+  // Once the panel has forgotten its seed, a blank passphrase is a choice again.
+  const dropPassphraseRefusal = () => {
+    try { globalThis.hodlFileLock?.resolvePassphraseRefusal?.(passInput.id); } catch {}
+  };
   const conceal = () => {
     if (destroyed) return;
     if (revealed) {
@@ -584,8 +588,7 @@ export function mountSeedQrCheck(host, {
       grid.fill(0);
       passField.clear();
       resetResult();
-      // The seed is gone too, so a blank passphrase is now a choice.
-      try { globalThis.hodlFileLock?.resolvePassphraseRefusal?.(passInput.id); } catch {}
+      dropPassphraseRefusal();
     }
     layout();
     renderGrid();
@@ -601,6 +604,7 @@ export function mountSeedQrCheck(host, {
       grid.fill(0);
       passField.clear();
       resetResult();
+      dropPassphraseRefusal();
       layout();
       renderGrid();
       refuseOnline();
@@ -670,8 +674,7 @@ export function mountSeedQrCheck(host, {
     resetResult();
     layout();
     renderGrid();
-    // The seed is gone too, so a blank passphrase is now a choice.
-    try { globalThis.hodlFileLock?.resolvePassphraseRefusal?.(passInput.id); } catch {}
+    dropPassphraseRefusal();
   };
   clearButton.onclick = clear;
 
@@ -689,6 +692,7 @@ export function mountSeedQrCheck(host, {
       grid.fill(0);
       passField.clear();
       resetResult();
+      dropPassphraseRefusal();
       layout();
       renderGrid();
       refuseOnline();

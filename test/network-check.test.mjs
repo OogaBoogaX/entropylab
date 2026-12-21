@@ -2415,7 +2415,7 @@ test("the real lock marks a held #pass refused, not an empty one, and the Key St
   assert.equal(held.page.context.scanAllowed.passphraseRefused("pass"), false, "the Key Station reset did not resolve the refusal");
 });
 
-test("typed BIP-39 words resolve a refused #pass when its vault is inactive", () => {
+test("typed BIP-39 words lift a refused #pass only while they are there, when its vault is inactive", () => {
   const field = onlineLockField("pass");
   field.addEventListener = () => {};
   const vault = new PassphraseVault();
@@ -2436,7 +2436,14 @@ test("typed BIP-39 words resolve a refused #pass when its vault is inactive", ()
   assert.equal(lock.passphraseRefused("pass"), true, "an empty word-mode field resolved its refusal");
   field.value = "abandon abandon about";
   page.input(field);
-  assert.equal(lock.passphraseRefused("pass"), false, "typed words did not resolve the refusal");
+  assert.equal(lock.passphraseRefused("pass"), false, "typed words did not lift the refusal");
+  // The field may show an uncommitted composition: when it is cancelled, or
+  // the words are deleted, the box is the lock's emptied one again.
+  field.value = "";
+  page.input(field);
+  assert.equal(lock.passphraseRefused("pass"), true, "text that is gone again left the refusal lifted");
+  lock.resolvePassphraseRefusal("pass");
+  assert.equal(lock.passphraseRefused("pass"), false, "Clear no longer makes a blank passphrase a choice");
 });
 
 test("markPassphraseRefused restores a refusal only for a vault passphrase field", () => {
