@@ -3567,5 +3567,7 @@
   "The shares could not be made.": "d6c9538bd5f8860af0261723b180355567ae73a27f2b981206f2d58663bce50b",
   "Made {count} shares from {rolls} rolls. Any {threshold} of them restore the wallet below.": "59c1c79cf657b9f90194236410ebd0b16d1eccdaad79a8bb60e8e57da919a58c",
   "Have you written every share?": "9d6b1e0883009a56c28fd6c80ae23376b33130c98dda0d378dffadf190ee58ff",
-  "No rolls needed: this backup is not extendable, so a single share is determined by the original set.": "83257111b0098eba5d6266cadfd2157812082f68a8d391fc9806b8692572fc8e"
+  "No rolls needed: this backup is not extendable, so a single share is determined by the original set.": "83257111b0098eba5d6266cadfd2157812082f68a8d391fc9806b8692572fc8e",
+  "This key's passphrase was cleared. Enter it again before deriving; an empty passphrase would open a different wallet.": "1e768deccad272992e55a961d1205c2a5c1ed8d6390109c1a329d3ba1032a308",
+  "Older versions of EntropyLab will not open this file at all (including notes and log) because a key's passphrase was cleared. It opens normally in this version and newer. If an older version needs to open it, re-enter any cleared passphrases in Key Station before downloading.": "f08f671f48a31305007afd7a4fe4d3cdadb92eca8baf2de2fbf4b82c6d85ae4e"
 }
