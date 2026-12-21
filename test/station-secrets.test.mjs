@@ -642,3 +642,312 @@ test("a masked vanity table sizes its passphrase column by the mask, not the pas
   assert.deepEqual([widthWith("x".repeat(13), false), widthWith("y".repeat(30), false)], ["12ch", "12ch"], "a masked table sized its column by the hidden passphrases");
   assert.equal(widthWith("x".repeat(13), true), "13ch", "the revealed table no longer fits the shown passphrase");
 });
+
+// ---- A refused online-lock passphrase is not a blank one -------------------
+
+test("Key Station derive refuses a refused #pass before reading derivation inputs", async () => {
+  const previous = globalThis.hodlFileLock;
+  const refusal = "online lock refusal";
+  const continued = "derivation continued";
+  const errors = [];
+  let mode = "allow", planReads = 0, passphraseReads = 0;
+  globalThis.hodlFileLock = {
+    passphraseRefused: (id) => {
+      if (mode === "throw") throw new Error("refusal check failed");
+      return mode === "refuse" && id === "pass";
+    },
+    fileRefusal: () => refusal,
+  };
+  try {
+    const stubs = {
+      // The slice's load-time DOM bindings are inert too, including
+      // createElement; only the action and its refusal guard stay real.
+      document: new Proxy({ getElementById: () => inert, querySelectorAll: () => [] }, {
+        get: (target, key) => key in target ? target[key] : inert,
+      }),
+      window: inert,
+      hodlSetWorkspaceError: (where, spec) => { if (spec) errors.push(spec); },
+      hodlReadDerivationPlan: () => { planReads += 1; return null; },
+      hodlReadCoinType: () => 0,
+      hodlNetworkFromCoinType: () => "mainnet",
+      hodlNetworkFamily: () => "mainnet",
+      hodlReadAddressWindow: () => ({ start: 0, range: 1 }),
+      hodlReadBranchWindow: () => ({ start: 0, range: 1 }),
+      hodlPassphraseFieldBytes: () => { passphraseReads += 1; return ""; },
+      hodlSelectedScriptType: () => "bip84",
+      hodlDefaultHardening: () => { throw new Error(continued); },
+      hodlJournalLog: () => {},
+      hodlError: (text) => new Error(String(text)),
+      hodlErrorSpecFrom: (error) => ({ raw: String(error?.message ?? error) }),
+      HodlDerivationCancelledError: class extends Error {},
+    };
+    // The action's whole body names most of the Key Station. Keep those
+    // siblings out of the slice so loading it does not run the page's DOM
+    // bindings; the action itself and the new refusal guard stay real.
+    const appSource = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+    for (const [, name] of appSource.matchAll(/^(?:async )?function (hodl\w+)\(/gm)) {
+      if (name !== "hodlCalculateKey" && name !== "hodlThrowIfPassphraseRefused" && !(name in stubs)) stubs[name] = inert;
+    }
+    const calculate = await load(["hodlCalculateKey"], {
+      stubs,
+      settable: ["hodlKeys", "hodlActiveKey", "hodlKeyManagerPending", "hodlKeyMode", "hodlNetworkChoice", "hodlActiveDerivation"],
+    });
+    calculate.__set.hodlKeys([]);
+    calculate.__set.hodlActiveKey(0);
+    calculate.__set.hodlKeyManagerPending([]);
+    calculate.__set.hodlKeyMode("hex");
+    calculate.__set.hodlNetworkChoice("mainnet");
+    calculate.__set.hodlActiveDerivation(null);
+    const run = async () => {
+      try { await calculate.hodlCalculateKey(null); } catch (error) { errors.push(error); }
+    };
+    const reset = () => { planReads = 0; passphraseReads = 0; errors.length = 0; };
+    // The slice's inert stubs can record placeholder specs too; the shown
+    // error is the last one that carries text.
+    const shownError = () => {
+      for (const spec of [...errors].reverse()) {
+        for (const text of [spec?.raw, spec?.message, spec?.key, spec]) {
+          if (typeof text === "string") return text;
+        }
+      }
+      return undefined;
+    };
+
+    // Control: an allowed passphrase follows the existing derivation path.
+    await run();
+    assert.equal(planReads, 1, "the control never read the derivation plan");
+    assert.equal(passphraseReads, 1, "the control never read the passphrase");
+    assert.equal(shownError(), continued);
+
+    mode = "refuse";
+    reset();
+    await run();
+    assert.equal(planReads, 0, "derivation planning started with a refused passphrase");
+    assert.equal(passphraseReads, 0, "the emptied vault was read as a blank passphrase");
+    assert.equal(shownError(), refusal);
+
+    mode = "throw";
+    reset();
+    await run();
+    assert.equal(planReads, 0, "a failed refusal check did not fail closed");
+    assert.equal(passphraseReads, 0);
+    assert.equal(shownError(), refusal);
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
+test("the real tab restore and capture carry each input's passphrase refusal", async () => {
+  const shown = [], stored = [];
+  const stubs = {
+    document: new Proxy({ getElementById: () => inert, querySelectorAll: () => [] }, {
+      get: (target, key) => key in target ? target[key] : inert,
+    }),
+    window: inert,
+    hodlShowStoredPassphrase: (value, refused) => shown.push([value, refused]),
+    hodlStorePassphrase: (state) => stored.push(state),
+  };
+  // Only the two controllers under test stay real; their other collaborators
+  // are inert, so loading the slice runs none of the page's bindings.
+  const appSource = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+  for (const [, name] of appSource.matchAll(/^(?:async )?function (hodl\w+)\(/gm)) {
+    if (name !== "hodlRestoreKey" && name !== "hodlCaptureKey" && !(name in stubs)) stubs[name] = inert;
+  }
+  const station = await load(["hodlRestoreKey", "hodlCaptureKey"], { stubs, settable: ["hodlKeys", "hodlActiveKey"] });
+  const refusedTab = { id: 1, name: "Refused", fields: { pass: "" }, passphraseRefused: true };
+  const plainTab = { id: 2, name: "Plain", fields: { pass: "a passphrase" } };
+  station.__set.hodlKeys([refusedTab, plainTab]);
+  station.__set.hodlActiveKey(0);
+  station.hodlRestoreKey();
+  station.__set.hodlActiveKey(1);
+  station.hodlRestoreKey();
+  assert.deepEqual(shown, [["", true], ["a passphrase", false]], "a restored input did not bring its own refusal");
+  station.__set.hodlActiveKey(0);
+  station.hodlCaptureKey();
+  assert.deepEqual(stored, [refusedTab], "capture did not store the active input's passphrase and refusal");
+});
+
+test("Update key takes the refusal of the input it derived, not of the tab it replaces", async () => {
+  const stubs = { hodlNewKeyState: (name = "") => ({ id: 9, name, fields: {}, result: null }) };
+  const appSource = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+  for (const [, name] of appSource.matchAll(/^(?:async )?function (hodl\w+)\(/gm)) {
+    if (name !== "hodlCloneDerivedKey" && !(name in stubs)) stubs[name] = inert;
+  }
+  const { hodlCloneDerivedKey } = await load(["hodlCloneDerivedKey"], { stubs });
+  const existing = { id: 7, name: "K", fields: { pass: "" }, result: null, passphraseRefused: true };
+  const updated = hodlCloneDerivedKey({ fields: { pass: "" }, result: null }, existing);
+  assert.equal(updated.passphraseRefused, undefined, "the replaced tab's stale refusal survived Update key");
+  const refused = hodlCloneDerivedKey({ fields: { pass: "" }, result: null, passphraseRefused: true }, null);
+  assert.equal(refused.passphraseRefused, true);
+});
+
+test("a key whose passphrase was refused or lost is unusable; an intentional blank is not", async () => {
+  const { hodlKeyPassphraseUnusable: unusable } = await load(["hodlKeyPassphraseUnusable"]);
+  const used = { passphraseUsed: true }, unused = { passphraseUsed: false };
+  assert.equal(unusable({ passphraseRefused: true, fields: { pass: "x" }, result: unused }), true);
+  assert.equal(unusable({ fields: { pass: "" }, result: used }), true, "a lost text passphrase was usable");
+  assert.equal(unusable({ fields: { pass: new Uint8Array(0) }, result: used }), true, "a lost byte passphrase was usable");
+  assert.equal(unusable({ fields: {}, result: used }), true, "a missing passphrase was usable");
+  assert.equal(unusable({ fields: { pass: "kept" }, result: used }), false);
+  assert.equal(unusable({ fields: { pass: new Uint8Array([1]) }, result: used }), false);
+  assert.equal(unusable({ fields: { pass: "" }, result: unused }), false, "an intentional blank was refused");
+});
+
+test("a refused key is refused with a readable line in a build without the online lock", async () => {
+  const previous = globalThis.hodlFileLock;
+  delete globalThis.hodlFileLock;
+  try {
+    const api = await load(["hodlThrowIfKeyPassphraseUnusable"], {
+      stubs: { hodlError: (text) => new Error(String(text)) },
+    });
+    assert.throws(() => api.hodlThrowIfKeyPassphraseUnusable({ passphraseRefused: true, fields: { pass: "" }, result: {} }),
+      (error) => error.message !== "", "the refusal had an empty message");
+    assert.doesNotThrow(() => api.hodlThrowIfKeyPassphraseUnusable({ fields: { pass: "" }, result: { passphraseUsed: false } }));
+  } finally {
+    if (previous !== undefined) globalThis.hodlFileLock = previous;
+  }
+});
+
+test("BIP-47 and the PSBT session refuse a refused key before building a session root", async () => {
+  const previous = globalThis.hodlFileLock;
+  globalThis.hodlFileLock = { fileRefusal: () => "online lock refusal" };
+  try {
+    const appSource = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+    for (const action of ["hodlBip47UseKey", "hodlUseActiveKeyForPsbt"]) {
+      let roots = 0, wipes = 0;
+      const stubs = {
+        // A refused pick must leave the loaded session as it was.
+        hodlBip47WipeKeys: () => { wipes += 1; },
+        hodlPsbtWipeMem: () => { wipes += 1; },
+        document: new Proxy({ getElementById: () => inert, querySelectorAll: () => [] }, {
+          get: (target, key) => key in target ? target[key] : inert,
+        }),
+        window: inert,
+        hodlError: (text) => new Error(String(text)),
+        hodlSeedSessionRoot: () => { roots += 1; return inert; },
+      };
+      for (const [, name] of appSource.matchAll(/^(?:async )?function (hodl\w+)\(/gm)) {
+        if (![action, "hodlKeyPassphraseUnusable", "hodlThrowIfKeyPassphraseUnusable", "hodlThrowIfSessionPassphraseUnusable", "hodlResultHasSeed"].includes(name) && !(name in stubs)) stubs[name] = inert;
+      }
+      const api = await load([action], { stubs });
+      const refused = { id: 3, name: "Refused", fields: { pass: "" }, result: { kind: "hd", entropy: new Uint8Array(16), passphraseUsed: true }, passphraseRefused: true };
+      assert.throws(() => api[action](refused), /online lock refusal/, `${action} took a refused key`);
+      assert.equal(roots, 0, `${action} built a session root from a refused key's emptied passphrase`);
+      assert.equal(wipes, 0, `${action} wiped the loaded session before refusing`);
+      // A derived wallet keeps its own root, so the emptied box is never read.
+      try {
+        api[action]({ ...refused, result: { ...refused.result, rootNode: {} } });
+      } catch (error) {
+        assert.doesNotMatch(String(error?.message), /online lock refusal/, `${action} refused a key with its derived root`);
+      }
+    }
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
+test("a refused pick in the BIP-47 and Silent Payments pickers leaves the loaded session and results", async () => {
+  const previous = globalThis.hodlFileLock;
+  const marks = [];
+  globalThis.hodlFileLock = {
+    fileRefusal: () => "online lock refusal",
+    markPassphraseRefused: (id) => marks.push(["mark", id]),
+    resolvePassphraseRefusal: (id) => marks.push(["resolve", id]),
+  };
+  try {
+    for (const [picker, clearer, loader, errorId] of [
+      ["hodlPickBip47SessionKey", "hodlBip47Invalidate", "hodlBip47UseKey", "bip47-error"],
+      ["hodlPickSpSessionKey", "hodlSpClearResults", "hodlSpUseKey", "sp-error"],
+    ]) {
+      let clears = 0, loads = 0;
+      const errorBox = { textContent: "" }, boxes = {};
+      const api = await load([picker], {
+        stubs: {
+          document: { getElementById: (id) => id === errorId ? errorBox : (boxes[id] ??= { value: "" }) },
+          hodlError: (text) => new Error(String(text)),
+          hodlResultHasSeed: (result) => Boolean(result?.entropy),
+          [clearer]: () => { clears += 1; },
+          [loader]: () => { loads += 1; },
+          hodlBip47SyncPairsNeeds: () => {},
+          hodlRefreshStationKeyPickers: () => {},
+          hodlPaintSpSession: () => {},
+          hodlSetStationPassphrase: () => {},
+          hodlResultMnemonic: () => "abandon words",
+          hodlResultRootXprv: () => "",
+        },
+      });
+      const refused = { id: 9, fields: { pass: "" }, result: { kind: "hd", entropy: new Uint8Array(16), passphraseUsed: true }, passphraseRefused: true };
+      api[picker](refused);
+      assert.equal(clears, 0, `${picker} cleared the loaded session before refusing`);
+      assert.equal(loads, 0);
+      assert.equal(errorBox.textContent, "online lock refusal");
+      // A refused key that kept its derived root loads, and the station's own
+      // passphrase field carries the refusal, so a later reload of the words
+      // from that field cannot derive them as blank.
+      const field = picker === "hodlPickBip47SessionKey" ? "bip47-pass" : "sp-pass";
+      marks.length = 0;
+      api[picker]({ ...refused, result: { ...refused.result, rootNode: {} } });
+      assert.equal(loads, 1, `${picker} did not load a refused key with its derived root`);
+      assert.deepEqual(marks, [["mark", field]], `${picker} left the emptied passphrase in ${field} unrefused`);
+      const keyField = picker === "hodlPickBip47SessionKey" ? "bip47-key" : "sp-key";
+      assert.equal(boxes[keyField].value, "abandon words", "a recorded mark should leave the words in place");
+      marks.length = 0;
+      api[picker]({ id: 10, fields: { pass: "" }, result: { kind: "hd", entropy: new Uint8Array(16), passphraseUsed: false, rootNode: {} } });
+      assert.deepEqual(marks, [["resolve", field]], `${picker} kept a stale refusal on ${field}`);
+      // A lock that cannot record the mark fails closed: the words leave the
+      // station's key field, so nothing is left to reload as blank.
+      const mark = globalThis.hodlFileLock.markPassphraseRefused;
+      globalThis.hodlFileLock.markPassphraseRefused = () => { throw new Error("lock failed"); };
+      try {
+        api[picker]({ ...refused, result: { ...refused.result, rootNode: {} } });
+        assert.equal(boxes[keyField].value, "", `${picker} left the words in ${keyField} with an unrecorded refusal`);
+      } finally {
+        globalThis.hodlFileLock.markPassphraseRefused = mark;
+      }
+    }
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
+test("the Key Station and station passphrase resets resolve their own refusals", async () => {
+  const previous = globalThis.hodlFileLock;
+  const resolved = [];
+  globalThis.hodlFileLock = { resolvePassphraseRefusal: (id) => resolved.push(id) };
+  try {
+    const resets = await load(["hodlClearPassphraseField", "hodlClearStationPassphrase", "hodlWipeActiveKey"], {
+      stubs: {
+        document: { getElementById: () => null, querySelectorAll: () => [] },
+        window: inert,
+        hodlPassphraseVaultField: { clear() {} },
+        hodlInvalidateDerivation: () => {},
+        hodlReleaseKeyConsumers: () => {},
+        hodlSecureEntryDropKey: () => {},
+        hodlSecureKeyOf: () => null,
+        hodlZeroKeyPassphrase: () => {},
+        hodlNewKeyState: () => ({ fields: {} }),
+        hodlNewLabState: () => ({ fields: {} }),
+        hodlRestoreKey: () => {},
+        hodlWipeUnsharedWalletRows: () => {},
+        hodlRefreshStationKeyPickers: () => {},
+        hodlRefreshMsigSessionPickers: () => {},
+        hodlJournalLog: () => {},
+      },
+      settable: ["hodlKeys", "hodlActiveKey"],
+    });
+    resets.hodlClearPassphraseField();
+    resets.hodlClearStationPassphrase("psbt-pass");
+    resets.__set.hodlActiveKey(0);
+    const active = { id: 1, isLab: false, name: "Key 1", number: 1, result: null, passphraseRefused: true, fields: {} };
+    resets.__set.hodlKeys([active]);
+    resets.hodlWipeActiveKey();
+    assert.equal(active.passphraseRefused, undefined, "Clear kept the old state's passphrase refusal");
+    assert.deepEqual(resolved, ["pass", "psbt-pass", "pass"]);
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
