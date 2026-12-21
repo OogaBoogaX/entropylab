@@ -3565,5 +3565,9 @@
   "The rolls or a setting changed. Make the shares again.": "Las tiradas o una configuración cambiaron. Crea las partes de nuevo.",
   "The shares could not be made.": "Las partes no se pudieron crear.",
   "Made {count} shares from {rolls} rolls. Any {threshold} of them restore the wallet below.": "Se crearon {count} partes a partir de {rolls} tiradas. Cualquiera de {threshold} de ellas restaura la billetera a continuación.",
-  "Have you written every share?": "¿Has escrito todas las partes?"
+  "Have you written every share?": "¿Has escrito todas las partes?",
+  "This key's passphrase was cleared. Enter it again before deriving; an empty passphrase would open a different wallet.": "La frase de contraseña de esta clave se borró. Introdúcela de nuevo antes de derivar; una frase de contraseña vacía abriría una billetera diferente.",
+  "Older versions of EntropyLab will not open this file at all (including notes and log) because a key's passphrase was cleared. It opens normally in this version and newer. If an older version needs to open it, re-enter any cleared passphrases in Key Station before downloading.": "Las versiones anteriores de EntropyLab no abrirán este archivo en absoluto (incluyendo notas y registro) porque la frase de contraseña de una clave se borró. Se abre normalmente en esta versión y versiones posteriores. Si una versión anterior necesita abrirlo, vuelve a introducir cualquier frase de contraseña borrada en Key Station antes de descargar.",
+  "These are not the shares just made: the marked shares are not among them, and they restore a different wallet, master fingerprint {got}, not {want}. Type back the new copies. Destroy nothing until they pass.": "Estas no son las partes recién creadas: las partes marcadas no están entre ellas, y restauran una billetera diferente, huella maestra {got}, no {want}. Vuelve a escribir las nuevas copias. No destruyas nada hasta que pasen.",
+  "No rolls needed: this backup is not extendable, so a single share is determined by the original set.": "No se necesitan tiradas: esta copia de seguridad no es extensible, por lo que una sola parte está determinada por el conjunto original."
 }
