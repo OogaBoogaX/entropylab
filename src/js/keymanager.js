@@ -101,6 +101,9 @@ function vaultEntry(entry, exporting = false) {
   ]) {
     if (Object.prototype.hasOwnProperty.call(entry, field) && entry[field] !== undefined) copy[field] = JSON.parse(JSON.stringify(entry[field]));
   }
+  // A refusal only restricts the restored input; it is not a verification
+  // claim. Export it when set, and accept no file-supplied value but true.
+  if (entry.passphraseRefused === true) copy.passphraseRefused = true;
   const sourceBits = entry.globalSyncSourceBits;
   // A file's digest length or cached assessment does not establish source
   // entropy. Missing metadata must also stay unknown, not fall back to the

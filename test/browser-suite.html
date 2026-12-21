@@ -2434,7 +2434,7 @@
     const strip = document.getElementById("workspace-tabs");
     const tabs = [...strip.querySelectorAll("[data-workspace]")];
     // Verify joined in every build on 2026-10-29 (owner).
-    assert(tabs.length === 10, `Expected ten tool tabs, found ${tabs.length}`);
+    assert(tabs.length === 10, `Expected ten tool tabs, found ${tabs.length} (${tabs.map(tab => tab.dataset.workspace).join(", ")}). Check hodlWorkspaceTabs and hodlInitWorkspace in src/js/app.js. For intentional additions see CONTRIBUTING.md → Adding a workspace and test/ui-defaults.test.mjs.`);
     // The visible label may be abbreviated; the accessible name never is.
     // Which tools exist and how they name themselves is the contract; where
     // they sit in the strip is a design decision that changes freely.

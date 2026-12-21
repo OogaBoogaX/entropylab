@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MiniDocument } from "./mini-dom.mjs";
+import * as miniDom from "./mini-dom.mjs";
 import { collectSources } from "../scripts/i18n-sources.mjs";
 
 // The preview-only guide steps sit behind __ENTROPYLAB_PREVIEW__: this suite
@@ -305,6 +306,7 @@ test("guide entry and app lifecycle wiring belong to the source shell and boot",
   const app = readFileSync(new URL("src/js/app.js", root), "utf8");
   assert.match(app, /hodlFeatureGuide\s*=\s*initFeatureGuide\(/);
   assert.match(app, /hodlFeatureGuide\?\.refresh\(\)/);
+  assert.match(app, /function hodlApplyLocale\(\) \{\s*hodlFeatureGuide\?\.refresh\(\);\s*if \(typeof hodlFieldHelp !== "undefined"\) hodlFieldHelp\?\.mount\(\);/);
 });
 
 // The Guide's Open tool action must land on the lesson's own station: the
@@ -876,5 +878,358 @@ test("basics tour covers every released workspace tab by its shown label", () =>
   assert.deepEqual(stationTabIds, appTabIds, "the station table must cover exactly the app workspace tab ids");
   for (const [id, label, , wide = label] of tabs) {
     assert.equal(stations.find(tab => tab.id === id)?.label, wide, `${id} uses its wide preview tab label`);
+  }
+});
+
+const { fieldHelpRegistry, mountFieldHelp, initFieldHelp } = await import("../src/js/field-help.js");
+const fieldHelpT = (text, params) => text.replace(/\{(\w+)\}/g, (_, key) => params?.[key] ?? "");
+const fieldHelpPage = () => {
+  const doc = new MiniDocument();
+  doc.body.innerHTML = `
+    <div id="calc-card">
+      <div id="modes" role="group" aria-labelledby="key-method-label"><p id="key-method-label">Derivation method</p></div>
+      <div id="form">
+        <p class="label" id="seed-label">Your 24-word seed phrase</p><textarea id="seed" aria-labelledby="seed-label"></textarea>
+        <p class="label" id="dice-label">Dice rolls</p><div class="dice-input-shell"><pre class="dice-input-highlight" id="dice-highlight" translate="no" aria-hidden="true"></pre><textarea id="dice" placeholder="415263415263…" aria-describedby="dice-meta" aria-labelledby="dice-label"></textarea></div>
+        <p class="label" id="private-key-input-label">Private key</p><div class="dice-input-shell private-key-input-shell"><input id="secure-key" type="text" aria-labelledby="private-key-input-label"></div>
+      </div>
+      <div class="passphrase-field">
+        <label for="pass">Passphrase (optional)</label>
+        <div class="dice-input-shell"><input id="pass"></div>
+        <p id="passphrase-length-note"></p>
+      </div>
+      <div class="key-settings-row">
+        <label class="field" for="script-type" id="script-type-field"><span id="script-type-label">Script type</span><select id="script-type" aria-labelledby="script-type-label"></select></label>
+        <label class="field derivation-path-field" for="derivation-path" id="derivation-path-field"><span id="derivation-path-label">Derivation path</span><input id="derivation-path" type="text" aria-describedby="derivation-path-help" aria-labelledby="derivation-path-label"><span class="field-note" id="derivation-path-help">BIP-88 full path template · edit directly to use a custom path</span></label>
+      </div>
+      <div class="field">
+        <label for="address-start" id="address-start-label">Starting address index</label>
+        <div class="derivation-index-control"><input id="address-start"></div>
+      </div>
+    </div>
+    <button id="theme-toggle" type="button"></button>`;
+  return doc;
+};
+const fieldHelpDynamicForm = `
+  <p class="label" id="seed-label">Your 24-word seed phrase</p><textarea id="seed" aria-labelledby="seed-label"></textarea>
+  <p class="label" id="dice-label">Dice rolls</p><div class="dice-input-shell"><pre class="dice-input-highlight" id="dice-highlight" translate="no" aria-hidden="true"></pre><textarea id="dice" placeholder="415263415263…" aria-describedby="dice-meta" aria-labelledby="dice-label"></textarea></div>
+  <p class="label" id="private-key-input-label">Private key</p><div class="dice-input-shell private-key-input-shell"><input id="secure-key" type="text" aria-labelledby="private-key-input-label"></div>`;
+
+test("field help registry has one non-empty note for each confirmed Key Station control", () => {
+  const ids = Object.keys(fieldHelpRegistry);
+  const expected = ["modes", "seed", "pass", "dice", "script-type", "derivation-path", "address-start", "secure-key"];
+  assert.deepEqual(ids.slice().sort(), expected.sort());
+  assert.equal(new Set(ids).size, ids.length);
+  for (const id of ids) {
+    assert.equal(typeof fieldHelpRegistry[id].note, "string", id);
+    assert.ok(fieldHelpRegistry[id].note.trim().length > 0, id);
+  }
+});
+
+test("field help mounts one named disclosure per present field", () => {
+  const doc = fieldHelpPage();
+  mountFieldHelp(doc, { T: fieldHelpT });
+  const entries = Object.entries(fieldHelpRegistry);
+  assert.equal(doc.querySelectorAll("[data-field-help]").length, entries.length);
+  for (const [id, entry] of entries) {
+    const buttons = doc.querySelectorAll(`[data-field-help="${id}"]`);
+    assert.equal(buttons.length, 1, id);
+    const button = buttons[0];
+    assert.equal(button.textContent, "?");
+    assert.equal(button.getAttribute("aria-expanded"), "false");
+    assert.equal(button.getAttribute("aria-label"), fieldHelpT("Help: {label}", { label: entry.label }), id);
+    const note = doc.getElementById(button.getAttribute("aria-controls"));
+    assert.ok(note, id);
+    assert.equal(note.getAttribute("data-field-help-note"), id);
+    assert.equal(note.hidden, true, id);
+    assert.ok(note.textContent.length > 0, id);
+  }
+});
+
+test("field help buttons follow non-wrapping labels without changing accessible names", () => {
+  const doc = fieldHelpPage();
+  const fields = Object.entries(fieldHelpRegistry).map(([id, entry]) => {
+    const control = doc.getElementById(entry.controls[0]);
+    if (control.closest("label")) return null;
+    const labelledBy = control.getAttribute("aria-labelledby") || "";
+    const label = labelledBy.split(/\s+/).filter(Boolean).map((part) => doc.getElementById(part)).find(Boolean) ||
+      doc.querySelector(`label[for="${control.id}"]`);
+    assert.ok(label, id);
+    return { id, label, name: label.textContent };
+  }).filter(Boolean);
+  mountFieldHelp(doc, { T: fieldHelpT });
+  for (const { id, label, name } of fields) {
+    const button = doc.querySelector(`[data-field-help="${id}"]`);
+    assert.equal(button.closest("label"), null, id);
+    assert.equal(label.querySelector("[data-field-help]"), null, `${id} must not name its help button`);
+    assert.equal(label.textContent, name, `${id} accessible name is unchanged`);
+    assert.equal(button.parentElement, label.parentElement, id);
+    const siblings = [...label.parentElement.children];
+    assert.equal(siblings[siblings.indexOf(label) + 1], button, `${id} button immediately follows its label`);
+  }
+});
+
+test("field help remounting is idempotent and preserves only open disclosures", () => {
+  const doc = fieldHelpPage();
+  mountFieldHelp(doc, { T: fieldHelpT });
+  const count = doc.querySelectorAll("[data-field-help]").length;
+  const dice = doc.querySelector('[data-field-help="dice"]');
+  dice.dispatchEvent({ type: "click" });
+  assert.equal(dice.getAttribute("aria-expanded"), "true");
+  assert.equal(doc.getElementById(dice.getAttribute("aria-controls")).hidden, false);
+
+  mountFieldHelp(doc, { T: fieldHelpT });
+  assert.equal(doc.querySelectorAll("[data-field-help]").length, count);
+  assert.equal(doc.querySelectorAll('[data-field-help="dice"]').length, 1);
+  assert.equal(doc.querySelector('[data-field-help="dice"]').getAttribute("aria-expanded"), "true");
+
+  doc.getElementById("form").innerHTML = fieldHelpDynamicForm;
+  mountFieldHelp(doc, { T: fieldHelpT });
+  assert.equal(doc.querySelectorAll("[data-field-help]").length, count);
+  const remounted = doc.querySelector('[data-field-help="dice"]');
+  assert.equal(remounted.getAttribute("aria-expanded"), "true");
+  assert.equal(doc.getElementById(remounted.getAttribute("aria-controls")).hidden, false);
+  for (const id of ["seed", "secure-key"]) {
+    assert.equal(doc.querySelector(`[data-field-help="${id}"]`).getAttribute("aria-expanded"), "false", id);
+  }
+
+  remounted.dispatchEvent({ type: "click" });
+  mountFieldHelp(doc, { T: fieldHelpT });
+  assert.equal(doc.querySelector('[data-field-help="dice"]').getAttribute("aria-expanded"), "false");
+});
+
+test("a click on a help note inside a wrapping label does not activate the labelled control", () => {
+  const doc = fieldHelpPage();
+  mountFieldHelp(doc, { T: fieldHelpT });
+  // The "?" is a button, so a label without `for` would label it (its first labelable
+  // descendant): a click on "Script type" would toggle help instead of opening the field.
+  for (const id of ["script-type", "derivation-path"]) {
+    const label = doc.getElementById(id).closest("label");
+    assert.equal(label.getAttribute("for"), id, id);
+    assert.ok(label.querySelector(`[data-field-help="${id}"]`), id);
+  }
+  const click = () => ({ type: "click", defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } });
+  for (const id of ["script-type", "derivation-path"]) {
+    const note = doc.getElementById(doc.querySelector(`[data-field-help="${id}"]`).getAttribute("aria-controls"));
+    assert.ok(note.closest("label"), id);
+    const event = click();
+    note.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true, id);
+  }
+  // A note outside a label keeps ordinary clicks.
+  const seedNote = doc.getElementById(doc.querySelector('[data-field-help="seed"]').getAttribute("aria-controls"));
+  assert.equal(seedNote.closest("label"), null);
+  const event = click();
+  seedNote.dispatchEvent(event);
+  assert.equal(event.defaultPrevented, false);
+});
+
+test("the field-help observer settles: a remount after a form render makes no further child-list changes", () => {
+  const { MiniElement } = miniDom;
+  const proto = MiniElement.prototype;
+  const saved = {
+    appendChild: proto.appendChild,
+    append: proto.append,
+    replaceChildren: proto.replaceChildren,
+    text: Object.getOwnPropertyDescriptor(proto, "textContent"),
+    html: Object.getOwnPropertyDescriptor(proto, "innerHTML"),
+    observer: globalThis.MutationObserver,
+  };
+  let changes = 0, callback = null, observed = null;
+  proto.appendChild = function (node) { changes += 1; return saved.appendChild.call(this, node); };
+  proto.append = function (...nodes) { changes += 1; return saved.append.apply(this, nodes); };
+  proto.replaceChildren = function (...nodes) { changes += 1; return saved.replaceChildren.apply(this, nodes); };
+  Object.defineProperty(proto, "textContent", { configurable: true, get: saved.text.get, set(value) { changes += 1; saved.text.set.call(this, value); } });
+  Object.defineProperty(proto, "innerHTML", { configurable: true, get: saved.html.get, set(value) { changes += 1; saved.html.set.call(this, value); } });
+  globalThis.MutationObserver = class {
+    constructor(fn) { callback = fn; }
+    observe(target, options) { observed = { target, options }; }
+    disconnect() {}
+  };
+  try {
+    const doc = fieldHelpPage();
+    initFieldHelp(doc, { T: fieldHelpT, themeToggle: doc.getElementById("theme-toggle") });
+    assert.ok(callback, "initFieldHelp watches the Key Station for re-rendered forms");
+    assert.deepEqual(observed.options, { childList: true, subtree: true });
+    doc.getElementById("field-help-toggle").dispatchEvent({ type: "click" });
+
+    // Each child-list change would queue the observer again; replay it until a pass changes nothing.
+    const settle = () => {
+      let rounds = 0;
+      while (changes > 0) {
+        assert.ok(rounds < 3, `the observer kept re-triggering itself (${rounds} rounds)`);
+        changes = 0;
+        callback([]);
+        rounds += 1;
+      }
+      return rounds;
+    };
+    changes = 0;
+    doc.getElementById("form").innerHTML = fieldHelpDynamicForm;
+    assert.ok(settle() <= 2);
+    assert.equal(doc.querySelectorAll('[data-field-help="dice"]').length, 1);
+    // The header stays in step with the notes after the form is rebuilt.
+    assert.equal(doc.getElementById("field-help-toggle").getAttribute("aria-pressed"), "true");
+    for (const button of doc.querySelectorAll("[data-field-help]")) assert.equal(button.getAttribute("aria-expanded"), "true");
+
+    // A remount with nothing to change makes no child-list change at all.
+    changes = 0;
+    callback([]);
+    assert.equal(changes, 0);
+  } finally {
+    proto.appendChild = saved.appendChild;
+    proto.append = saved.append;
+    proto.replaceChildren = saved.replaceChildren;
+    Object.defineProperty(proto, "textContent", saved.text);
+    Object.defineProperty(proto, "innerHTML", saved.html);
+    if (saved.observer === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = saved.observer;
+  }
+});
+
+test("field help remount translates the header, accessible names and notes after a locale switch", () => {
+  let locale = fieldHelpT;
+  const doc = fieldHelpPage();
+  const help = initFieldHelp(doc, {
+    T: (text, params) => locale(text, params),
+    themeToggle: doc.getElementById("theme-toggle"),
+  });
+  locale = (text, params) => `[de] ${fieldHelpT(text, params)}`;
+  help.mount();
+  assert.equal(doc.getElementById("field-help-toggle").textContent, "[de] Show all help");
+  for (const [id, entry] of Object.entries(fieldHelpRegistry)) {
+    const button = doc.querySelector(`[data-field-help="${id}"]`);
+    const expectedName = locale("Help: {label}", { label: locale(entry.label) });
+    assert.equal(button.getAttribute("aria-label"), expectedName, id);
+    assert.equal(doc.getElementById(button.getAttribute("aria-controls")).textContent, locale(entry.note), id);
+  }
+});
+
+test("Show all help toggles every field note and per-field buttons still work", () => {
+  const doc = fieldHelpPage();
+  assert.ok(initFieldHelp(doc, { T: fieldHelpT, themeToggle: doc.getElementById("theme-toggle") }));
+  const toggle = doc.getElementById("field-help-toggle");
+  assert.ok(toggle);
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  const assertNotes = (open) => {
+    for (const button of doc.querySelectorAll("[data-field-help]")) {
+      assert.equal(button.getAttribute("aria-expanded"), String(open));
+      assert.equal(doc.getElementById(button.getAttribute("aria-controls")).hidden, !open);
+    }
+
+  };
+
+  toggle.dispatchEvent({ type: "click" });
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  assertNotes(true);
+  toggle.dispatchEvent({ type: "click" });
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  assertNotes(false);
+
+  const seed = doc.querySelector('[data-field-help="seed"]');
+  seed.dispatchEvent({ type: "click" });
+  assert.equal(seed.getAttribute("aria-expanded"), "true");
+  assert.equal(doc.querySelectorAll("[data-field-help]").filter((button) => button.getAttribute("aria-expanded") === "true").length, 1);
+});
+
+test("field help never hides or moves an existing warning with notes closed or open", () => {
+  const doc = fieldHelpPage();
+  const warning = doc.getElementById("passphrase-length-note");
+  warning.setAttribute("class", "edge-note");
+  warning.textContent = "Existing warning";
+  warning.hidden = false;
+  const parent = warning.parentElement;
+  const before = [...parent.children];
+  const previous = before[before.indexOf(warning) - 1];
+  initFieldHelp(doc, { T: fieldHelpT, themeToggle: doc.getElementById("theme-toggle") });
+  const assertWarning = (open) => {
+    for (const button of doc.querySelectorAll("[data-field-help]")) {
+      assert.equal(button.getAttribute("aria-expanded"), String(open));
+      assert.equal(doc.getElementById(button.getAttribute("aria-controls")).hidden, !open);
+    }
+    assert.equal(warning.hidden, false);
+    assert.equal(warning.hasAttribute("hidden"), false);
+    assert.equal(warning.textContent, "Existing warning");
+    assert.equal(warning.parentElement, parent);
+    assert.equal(warning.closest("[data-field-help-note]"), null, "the warning stays outside every help note");
+    const after = [...parent.children];
+    assert.equal(after[after.indexOf(warning) - 1], previous, "the warning keeps its position after the passphrase control");
+  };
+  assertWarning(false);
+  doc.getElementById("field-help-toggle").dispatchEvent({ type: "click" });
+  assertWarning(true);
+});
+
+test("field help mounts nothing when the preview flag is off", () => {
+  const doc = fieldHelpPage();
+  const saved = globalThis.__ENTROPYLAB_PREVIEW__;
+  delete globalThis.__ENTROPYLAB_PREVIEW__;
+  try {
+    assert.equal(initFieldHelp(doc, { T: fieldHelpT, themeToggle: doc.getElementById("theme-toggle") }), null);
+    assert.equal(doc.getElementById("field-help-toggle"), null);
+    assert.equal(doc.querySelectorAll("[data-field-help]").length, 0);
+    assert.equal(doc.querySelectorAll("[data-field-help-all]").length, 0);
+  } finally {
+    globalThis.__ENTROPYLAB_PREVIEW__ = saved;
+  }
+});
+
+test("field help accessible names never contain the field's value", () => {
+  const doc = fieldHelpPage();
+  const secret = "a-field-value-that-must-not-be-repeated";
+  for (const id of ["seed", "secure-key", "pass", "dice"]) doc.getElementById(id).value = secret;
+  mountFieldHelp(doc, { T: fieldHelpT });
+  for (const button of doc.querySelectorAll("[data-field-help]")) {
+    const name = button.getAttribute("aria-label");
+    assert.ok(name);
+    assert.equal(name.includes(secret), false);
+  }
+});
+
+test("the dice help names no die size, since D++ rolls D8 and D16 hexadice", () => {
+  // The dice label already names each method's dice. A fixed "six-sided, 1-6" note told
+  // D++ users to enter only 1-6 in D16 positions, silently cutting the entropy.
+  assert.doesNotMatch(fieldHelpRegistry.dice.note, /six-sided|\b1\s*[–-]\s*6\b|\bD6\b|\bD8\b|\bD16\b/i);
+});
+
+test("the Key Station controls name their visible labels, so their help mounts", () => {
+  // The test page above copies this markup; if the app stops linking a field to its
+  // label, findLabel finds nothing and that field silently loses its help.
+  const app = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+  const shell = readFileSync(new URL("../src/shell.html", import.meta.url), "utf8");
+  assert.match(shell, /<div class="key-mode-select" id="modes" role="group" aria-labelledby="key-method-label">/);
+  assert.match(shell, /<span id="script-type-label">/);
+  assert.match(shell, /<select id="script-type" aria-labelledby="script-type-label">/);
+  assert.match(shell, /<span id="derivation-path-label">/);
+  assert.match(shell, /<input id="derivation-path"[^>]*aria-labelledby="derivation-path-label"/);
+  assert.match(app, /<p class="label" id="seed-label">/);
+  assert.match(app, /<textarea id="seed" aria-labelledby="seed-label"/);
+  assert.match(app, /<p class="label" id="dice-label">/);
+  assert.match(app, /<textarea id="dice"[^>]*aria-labelledby="dice-label"/);
+  assert.match(app, /<input id="secure-key"[^>]*aria-labelledby="private-key-input-label"/);
+  // Wrapping labels name their control with `for`, or the "?" button inside would become the labelled control.
+  assert.match(shell, /<label [^>]*for="script-type"[^>]*id="script-type-field"/);
+  assert.match(shell, /<label [^>]*for="derivation-path"[^>]*id="derivation-path-field"/);
+});
+
+test("wrapping-label help keeps the accessible name and hides with its field", () => {
+  const doc = fieldHelpPage();
+  const fields = ["script-type", "derivation-path"].map((id) => {
+    const control = doc.getElementById(id);
+    const nameSource = doc.getElementById(control.getAttribute("aria-labelledby"));
+    assert.ok(nameSource, id);
+    return { id, control, label: control.closest("label"), nameSource, name: nameSource.textContent };
+  });
+  mountFieldHelp(doc, { T: fieldHelpT });
+  for (const { id, control, label, nameSource, name } of fields) {
+    const button = doc.querySelector(`[data-field-help="${id}"]`);
+    const note = doc.getElementById(button.getAttribute("aria-controls"));
+    assert.equal(button.closest("label"), label, `${id}: the "?" stays inside its wrapping label`);
+    assert.equal(note.closest("label"), label, `${id}: the note stays inside its wrapping label`);
+    assert.equal(button.previousElementSibling, nameSource, `${id}: the "?" follows the label text inline`);
+    assert.equal(note.previousElementSibling, control, `${id}: the note follows the control`);
+    assert.equal(note.tagName, "SPAN", `${id}: a label cannot contain a paragraph note`);
+    assert.equal(control.getAttribute("aria-labelledby"), nameSource.id, id);
+    assert.equal(nameSource.textContent, name, `${id} accessible name is unchanged`);
   }
 });
