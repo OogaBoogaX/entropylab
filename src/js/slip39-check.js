@@ -388,6 +388,30 @@ export function mountSlip39Check(host, {
     }
   }
 
+  // These button actions make or restore secrets without an input event. A
+  // panel mounted on its own has no lock to ask; a policy failure fails closed.
+  const onlineLocked = (fieldId) => {
+    try {
+      return globalThis.hodlFileLock?.panelLocked?.(fieldId) === true;
+    } catch {
+      return true;
+    }
+  };
+  const passphraseRefused = (id) => {
+    try {
+      return globalThis.hodlFileLock?.passphraseRefused?.(id) === true;
+    } catch {
+      return true;
+    }
+  };
+  const onlineRefusal = () => {
+    try {
+      return globalThis.hodlFileLock?.fileRefusal?.() ?? "";
+    } catch {
+      return "";
+    }
+  };
+
   // ── Share fields ─────────────────────────────────────────────────────────
   function addField(set) {
     const list = lists[set];
@@ -478,8 +502,10 @@ export function mountSlip39Check(host, {
 
   // ── Result ───────────────────────────────────────────────────────────────
   // The headline is bold when findings or a tally follow it in the note.
-  const setStatus = (className, text) => {
+  const setStatus = (className, text, reason = null) => {
     status.className = className;
+    if (reason) status.setAttribute("data-slip39-reason", reason);
+    else status.removeAttribute("data-slip39-reason");
     const detailed = !findingList.hidden || !checkedNote.hidden;
     headline.replaceChildren(detailed ? headlineStrong : headlinePlain);
     relabel(headlinePlain, "text", detailed ? () => "" : text);
@@ -583,9 +609,22 @@ export function mountSlip39Check(host, {
     setStatus("edge-note is-muted", text);
   };
 
-  const fail = (text) => {
+  // Keep the state under an online refusal: clearing it to "empty" over a
+  // made or restored wallet would stop the next edit marking that wallet stale.
+  let stateBeforeOnlineRefusal = null;
+  const fail = (text, reason = null) => {
+    if (reason === "online-lock") stateBeforeOnlineRefusal = result.getAttribute("data-state");
     setState("failed");
-    setStatus("edge-note is-private", text);
+    setStatus("edge-note is-private", text, reason);
+  };
+  const clearOnlineRefusal = () => {
+    if (status.getAttribute("data-slip39-reason") === "online-lock") {
+      const state = stateBeforeOnlineRefusal ?? "empty";
+      stateBeforeOnlineRefusal = null;
+      setStatus("edge-note", () => "");
+      if (result.getAttribute("data-state") === "failed") setState(state);
+    }
+    if (resplitStatus.getAttribute("data-slip39-reason") === "online-lock") setResplitStatus(null);
   };
 
   // A refusal as text. `numbers` maps a share's place in the set to its field.
@@ -630,6 +669,8 @@ export function mountSlip39Check(host, {
 
   function runBackup() {
     if (destroyed || concealed) return;
+    clearOnlineRefusal();
+    if (passphraseRefused(passInput.id)) return fail(onlineRefusal, "online-lock");
     resetResult();
     const read = readList("backup");
     try {
@@ -749,6 +790,8 @@ export function mountSlip39Check(host, {
 
   function runResplit() {
     if (destroyed || concealed || current !== "backup" || !restored || made || expected) return;
+    clearOnlineRefusal();
+    if (onlineLocked("slip39-check-resplit-dice")) return setResplitStatus(onlineRefusal, "online-lock");
     setResplitStatus(null);
     const threshold = Number(resplitThresholdChoice.select.value), count = Number(resplitSharesChoice.select.value);
     const read = readList("backup");
@@ -797,6 +840,12 @@ export function mountSlip39Check(host, {
 
   function runMake() {
     if (destroyed || concealed) return;
+    clearOnlineRefusal();
+    if (onlineLocked("slip39-check-make-dice") || passphraseRefused(makePassInput.id)) {
+      // Keep any shares already made: a refusal must not lose a backup that
+      // is not written down yet. Their reveal is refused while locked too.
+      return fail(onlineRefusal, "online-lock");
+    }
     resetResult();
     const threshold = Number(thresholdChoice.select.value), count = Number(countChoice.select.value);
     let passphrase = null, outcome = null;
@@ -929,6 +978,19 @@ export function mountSlip39Check(host, {
   };
   const unconceal = () => {
     if (destroyed || !concealed) return;
+    clearOnlineRefusal();
+    const anchor = current === "make"
+      ? "slip39-check-make-dice"
+      : lists[current === "randomness" ? "a" : "backup"].entries[0]?.field.id;
+    const locked = onlineLocked(anchor);
+    if (locked) {
+      // Do not put the held text back into locked fields. Forget it and both
+      // passphrase vaults, then leave the hidden view with empty fields; the
+      // ordinary offline restore is unchanged.
+      for (const set of Object.keys(held)) delete held[set];
+      passField.clear();
+      makeField.clear();
+    }
     concealed = false;
     for (const [set, list] of Object.entries(lists)) {
       for (const [i, entry] of list.entries.entries()) entry.field.value = held[set]?.[i] ?? "";
@@ -938,10 +1000,19 @@ export function mountSlip39Check(host, {
     delete held.dice;
     resplitDice.value = held.resplit ?? "";
     delete held.resplit;
+    // Rolls kept while hidden may have been typed offline: screen them as the
+    // lock screens a paste before they are back on an online page.
+    for (const box of [diceInput, resplitDice]) {
+      if (box.value === "") continue;
+      try { globalThis.hodlFileLock?.screenRestored?.(box); } catch {}
+    }
+    // The locked restore emptied the fields; their old checksum verdicts are stale.
+    if (locked) clearNotes();
     // A language switch while hidden counted the empty boxes.
     countRolls();
     countResplit();
     layout();
+    if (locked) fail(onlineRefusal, "online-lock");
   };
 
   const clear = () => {
@@ -961,6 +1032,10 @@ export function mountSlip39Check(host, {
     setSize(16);
     resetResult();
     layout();
+    // Everything the panel held is gone, so a blank passphrase is now a choice.
+    for (const id of [passInput.id, makePassInput.id]) {
+      try { globalThis.hodlFileLock?.resolvePassphraseRefusal?.(id); } catch {}
+    }
   };
 
   // The rolls are the wallet's only randomness, and no private value may reach
@@ -996,6 +1071,12 @@ export function mountSlip39Check(host, {
   makePassInput.addEventListener("input", makeChanged);
   madeReveal.onclick = () => {
     if (destroyed || concealed || !made) return;
+    clearOnlineRefusal();
+    if (onlineLocked("slip39-check-make-dice")) {
+      madeShown = false;
+      renderMade();
+      return fail(onlineRefusal, "online-lock");
+    }
     madeShown = !madeShown;
     renderMade();
   };
@@ -1035,6 +1116,11 @@ export function mountSlip39Check(host, {
     setMode("backup");
     passField.clear();
     makeField.clear();
+    // This is a fresh check from paper, not a continuation of an earlier
+    // refused backup check. Both boxes are already empty.
+    for (const id of [passInput.id, makePassInput.id]) {
+      try { globalThis.hodlFileLock?.resolvePassphraseRefusal?.(id); } catch {}
+    }
     diceInput.value = "";
     resplitDice.value = "";
     countRolls();

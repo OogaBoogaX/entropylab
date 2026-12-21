@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { containsMainnetPrivateKey, createOnlineLockState, isMainnetPrivateKeyBytes, isMainnetPrivateKeyText, isOnline, lockDecision } from "../src/js/online-lock.js";
+import { PassphraseVault, bindVaultField } from "../src/js/passphrase-vault.js";
 import { base58checkDecode as repoBase58checkDecode, base58checkEncode as repoBase58checkEncode } from "../src/js/base58.js";
 import vm from "node:vm";
 import { mountKeyScan } from "../src/js/qr-key-scan.js";
@@ -943,6 +944,33 @@ function onlineLockPageHarness({ network = "mainnet", onLine = false, fields = [
       preventDefault() {},
       stopImmediatePropagation() {},
     }),
+    // Run the window-capture screen first, then the registered document
+    // listener only when the screen did not stop the event.
+    transfer: (type, field, text) => {
+      let allowed = true;
+      const data = { getData: () => text };
+      const event = {
+        type, target: field, cancelable: true,
+        preventDefault() { allowed = false; },
+        stopImmediatePropagation() { allowed = false; },
+      };
+      if (type === "paste") event.clipboardData = data;
+      else event.dataTransfer = data;
+      windowListeners.get(type)(event);
+      if (allowed) documentListeners.get(type)(event);
+      return allowed;
+    },
+    screenedInput: (field) => {
+      let allowed = true;
+      const event = {
+        type: "input", target: field,
+        preventDefault() { allowed = false; },
+        stopImmediatePropagation() { allowed = false; },
+      };
+      windowListeners.get("input")(event);
+      if (allowed) documentListeners.get("input")(event);
+      return allowed;
+    },
     openOptIn: () => documentListeners.get("change")({ target: { id: "online-lock-opt-in", checked: true } }),
   };
 }
@@ -2013,4 +2041,391 @@ test("a parsed wallet.dat is reconnect-relevant by its own chain and private mat
     page.goOnline();
     assert.equal(page.wipes.length, 0, "watch-only mainnet or testnet material caused a reconnect wipe");
   }
+});
+
+// The panel passphrase fields use the real vault and binding. The key is the
+// published mainnet WIF above, so reconnect relevance is independently
+// decidable without treating an arbitrary passphrase as a mainnet key.
+const panelVaultField = (id) => {
+  const field = onlineLockField(id);
+  field.addEventListener = () => {};
+  const vault = new PassphraseVault();
+  const api = bindVaultField(field, vault);
+  const bytes = new TextEncoder().encode(ONLINE_LOCK_MAINNET_COMPRESSED);
+  try {
+    api.setBytes(bytes);
+  } finally {
+    bytes.fill(0);
+  }
+  return { field, vault };
+};
+
+for (const id of ["slip39-check-pass", "slip39-check-make-pass", "seedqr-check-pass"]) {
+  test(`reconnect wipes the ${id} vault, while the opt-in keeps it`, () => {
+    const locked = panelVaultField(id);
+    const page = onlineLockPageHarness({
+      network: "testnet", onLine: false, keyNetwork: "testnet", fields: [locked.field],
+    });
+    page.goOnline();
+    assert.ok(page.wipes.length >= 1, `${id}: the mainnet vault value did not trigger the reconnect wipe`);
+    assert.equal(locked.vault.length, 0, `${id}: the wipe cleared only the mask, not the vault`);
+    assert.equal(locked.field.value, "", `${id}: the field was not cleared`);
+
+    const optedIn = createOnlineLockState();
+    optedIn.setOptIn(true);
+    const kept = panelVaultField(id);
+    const allowed = onlineLockPageHarness({
+      network: "testnet", onLine: false, keyNetwork: "testnet", fields: [kept.field],
+      globals: { hodlOnlineLockCreateState: () => optedIn },
+    });
+    allowed.goOnline();
+    assert.equal(kept.vault.length, ONLINE_LOCK_MAINNET_COMPRESSED.length, `${id}: the opt-in did not keep the vault`);
+    assert.equal(allowed.wipes.length, 0, `${id}: the opt-in still wiped the page`);
+  });
+}
+
+test("a refused panel passphrase is remembered until an accepted edit, and only for that field", () => {
+  const emptyVaultField = (id) => {
+    const field = onlineLockField(id);
+    field.addEventListener = () => {};
+    const vault = new PassphraseVault();
+    const api = bindVaultField(field, vault);
+    return { field, vault, api };
+  };
+  const make = emptyVaultField("slip39-check-make-pass");
+  const backup = emptyVaultField("slip39-check-pass");
+  const page = onlineLockPageHarness({
+    network: "testnet", onLine: true, keyNetwork: "testnet",
+    fields: [make.field, backup.field],
+  });
+  const lock = page.context.scanAllowed;
+  const key = new TextEncoder().encode(ONLINE_LOCK_MAINNET_COMPRESSED);
+  const accepted = new TextEncoder().encode("ordinary test passphrase");
+  try {
+    assert.equal(typeof lock.passphraseRefused, "function");
+    make.api.setBytes(key);
+    page.input(make.field);
+    assert.equal(make.vault.length, 0, "the mainnet key was not refused");
+    assert.equal(lock.passphraseRefused(make.field.id), true, "the refused make passphrase was not remembered");
+    assert.equal(lock.passphraseRefused(backup.field.id), false, "the refusal marked another field");
+
+    // An input event that leaves the vault empty is not a choice: a deletion
+    // in the emptied field, or raw IME composing text the vault has not taken.
+    page.input(make.field);
+    assert.equal(lock.passphraseRefused(make.field.id), true, "an input over an empty vault resolved the refusal");
+    make.field.value = "\u304b";
+    page.input(make.field);
+    assert.equal(lock.passphraseRefused(make.field.id), true, "uncommitted composing text resolved the refusal");
+    make.field.value = "";
+
+    // The capture-phase lock inputs above ran before the vault's target-phase
+    // commit. Committing now, with no further lock input, must still resolve.
+    make.api.setBytes(accepted);
+    assert.equal(lock.passphraseRefused(make.field.id), false, "a late vault commit did not resolve the refusal");
+    page.input(make.field);
+    assert.equal(lock.passphraseRefused(make.field.id), false, "an accepted edit did not resolve the refusal");
+
+    backup.api.setBytes(key);
+    page.input(backup.field);
+    assert.equal(lock.passphraseRefused(backup.field.id), true, "the backup field's own refusal was not remembered");
+    assert.equal(lock.passphraseRefused(make.field.id), false, "the other field's refusal marked the make field again");
+  } finally {
+    key.fill(0);
+    accepted.fill(0);
+  }
+});
+
+test("a page wipe keeps a panel passphrase refusal until the panel itself resets", () => {
+  // The shared wipe stub here does nothing, as if it had thrown: rolls the panel
+  // held could survive, so the refusal must too.
+  const locked = panelVaultField("slip39-check-make-pass");
+  const page = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields: [locked.field],
+  });
+  page.goOnline();
+  assert.equal(locked.vault.length, 0, "the reconnect fixture did not clear the vault");
+  const lock = page.context.scanAllowed;
+  assert.equal(lock.passphraseRefused(locked.field.id), true, "the wipe resolved the refusal itself");
+  lock.resolvePassphraseRefusal("slip39-check-pass");
+  assert.equal(lock.passphraseRefused(locked.field.id), true, "resolving another field resolved this one");
+  lock.resolvePassphraseRefusal(locked.field.id);
+  assert.equal(lock.passphraseRefused(locked.field.id), false, "the panel's reset did not resolve the refusal");
+});
+
+test("a page wipe whose panel reset emptied the vault first leaves no refusal", () => {
+  // The real wipe calls the panel's clear() before the lock's own per-field
+  // clears; the panel resolves its refusal there, and an already empty vault
+  // must not be marked again.
+  const state = createOnlineLockState();
+  state.setOptIn(true);
+  const locked = panelVaultField("slip39-check-make-pass");
+  const api = locked.field.hodlPassphraseVault.api;
+  let panelReset = 0;
+  const page = onlineLockPageHarness({
+    network: "mainnet", onLine: true, keyNetwork: "mainnet", fields: [locked.field],
+    // The connectivity wipe misses this store (a no-op first call); the lock's
+    // own fallback wipe then resets the panel before its per-field clears run.
+    globals: { hodlOnlineLockCreateState: () => state, hodlClearSecretFields: () => { panelReset += 1; if (panelReset > 1) api.clear(); } },
+  });
+  assert.equal(locked.vault.length > 0, true, "the opt-in fixture did not keep the passphrase");
+  state.setOptIn(false);
+  page.switchHeaderNetwork("mainnet");
+  assert.ok(panelReset > 1, "the lock's fallback wipe did not run");
+  assert.equal(locked.vault.length, 0, "the wipe did not clear the vault");
+  assert.equal(page.context.scanAllowed.passphraseRefused(locked.field.id), false, "an already empty vault was marked refused");
+});
+
+test("a refusal set by the switch-to-mainnet wipe also outlives that wipe", () => {
+  const state = createOnlineLockState();
+  state.setOptIn(true);
+  const locked = panelVaultField("slip39-check-make-pass");
+  const page = onlineLockPageHarness({
+    network: "mainnet", onLine: true, keyNetwork: "mainnet", fields: [locked.field],
+    globals: { hodlOnlineLockCreateState: () => state },
+  });
+  assert.equal(locked.vault.length > 0, true, "the opt-in fixture did not keep the passphrase");
+  state.setOptIn(false);
+  page.switchHeaderNetwork("mainnet");
+  assert.equal(locked.vault.length, 0, "withdrawing the opt-in did not clear the vault");
+  assert.equal(page.context.scanAllowed.passphraseRefused(locked.field.id), true, "the wipe resolved the refusal itself");
+});
+
+test("key text pasted offline into a SLIP-39 dice box is swept on reconnect, as on rock", () => {
+  for (const id of ["slip39-check-make-dice", "slip39-check-resplit-dice"]) {
+    const field = onlineLockField(id);
+    field.value = `rolls 1234 ${ONLINE_LOCK_MAINNET_COMPRESSED} 5612`;
+    const page = onlineLockPageHarness({
+      network: "testnet", onLine: false, keyNetwork: "testnet", fields: [field],
+    });
+    page.goOnline();
+    assert.equal(field.value, "", `${id}: embedded key text survived the reconnect`);
+  }
+  const rolls = onlineLockField("slip39-check-make-dice");
+  rolls.value = "1234561234561234";
+  const page = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields: [rolls],
+  });
+  page.goOnline();
+  assert.equal(rolls.value, "1234561234561234", "ordinary rolls were swept");
+});
+
+test("the panel action lock follows connectivity and the opt-in", () => {
+  const state = createOnlineLockState();
+  const page = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields: [],
+    globals: { hodlOnlineLockCreateState: () => state },
+  });
+  const lock = page.context.scanAllowed;
+  assert.equal(typeof lock.panelLocked, "function");
+  assert.equal(lock.panelLocked(), false, "offline panel actions are locked");
+  page.goOnline();
+  assert.equal(lock.panelLocked(), true, "online panel actions are not locked without opt-in");
+  state.setOptIn(true);
+  assert.equal(lock.panelLocked(), false, "the opt-in did not unlock panel actions");
+  state.setOptIn(false);
+  assert.equal(lock.panelLocked(), true, "withdrawing opt-in did not lock panel actions");
+});
+
+test("the panel action lock follows its anchor field's network and fails closed", () => {
+  const state = createOnlineLockState();
+  const fields = ["seedqr-check-text", "slip39-check-make-dice", "slip39-check-resplit-dice", "slip39-check-backup-share-1"]
+    .map((id) => onlineLockField(id));
+  const page = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields,
+    globals: { hodlOnlineLockCreateState: () => state },
+  });
+  const lock = page.context.scanAllowed;
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), false, `${field.id}: offline`);
+  page.goOnline();
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), false, `${field.id}: a test-network field was locked online`);
+  assert.equal(lock.panelLocked("no-such-panel-field"), true, "an unregistered anchor did not fail closed");
+  state.setOptIn(true);
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), false, `${field.id}: the opt-in did not unlock the field`);
+  state.setOptIn(false);
+  page.switchHeaderNetwork("mainnet");
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), true, `${field.id}: a mainnet field was not locked`);
+  state.setOptIn(true);
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), false, `${field.id}: mainnet opt-in`);
+  state.setOptIn(false);
+  for (const field of fields) assert.equal(lock.panelLocked(field.id), true, `${field.id}: withdrawing mainnet opt-in`);
+  page.context.hodlOnlineLockDecision = () => { throw new Error("decision failed"); };
+  assert.equal(lock.panelLocked(fields[0].id), true, "a decision failure did not fail closed");
+});
+
+test("screenRestored refuses key text a SLIP-39 panel puts back, only while the screen applies", () => {
+  const embedded = `rolls 1234 ${ONLINE_LOCK_MAINNET_COMPRESSED} 5612`;
+  const run = (network, value) => {
+    const field = onlineLockField("slip39-check-make-dice");
+    field.after = () => {};
+    const page = onlineLockPageHarness({
+      network, onLine: true, keyNetwork: network === "mainnet" ? "mainnet" : "testnet", fields: [field],
+    });
+    // The panel writes the restored text directly, after the page is up.
+    field.value = value;
+    return { refused: page.context.scanAllowed.screenRestored(field), value: field.value };
+  };
+  assert.deepEqual(run("testnet", embedded), { refused: true, value: "" });
+  assert.deepEqual(run("testnet", "1234561234561234"), { refused: false, value: "1234561234561234" });
+});
+
+test("a refused paste into an empty Make passphrase is remembered as a refusal, not a blank", () => {
+  const field = onlineLockField("slip39-check-make-pass");
+  field.after = () => {};
+  field.addEventListener = () => {};
+  const vault = new PassphraseVault();
+  bindVaultField(field, vault);
+  const page = onlineLockPageHarness({
+    network: "testnet", onLine: true, keyNetwork: "testnet", fields: [field],
+  });
+  const allowed = page.transfer("paste", field, `x ${ONLINE_LOCK_MAINNET_COMPRESSED} x`);
+  assert.equal(allowed, false, "the paste was not refused");
+  assert.equal(vault.length, 0);
+  assert.equal(page.context.scanAllowed.passphraseRefused(field.id), true, "a refused paste into an empty box left a usable blank");
+});
+
+test("the registered SLIP-39 make fields keep the embedded-key screen on an online test network", () => {
+  const embedded = `rolls 1234 ${ONLINE_LOCK_MAINNET_COMPRESSED} 5612`;
+  const ids = ["slip39-check-make-pass", "slip39-check-make-dice", "slip39-check-resplit-dice"];
+  const targetFor = (id) => {
+    const target = { field: onlineLockField(id) };
+    // A screened refusal places its note after the field.
+    target.field.after = () => {};
+    if (id === "slip39-check-make-pass") {
+      target.field.addEventListener = () => {};
+      target.vault = new PassphraseVault();
+      target.api = bindVaultField(target.field, target.vault);
+    }
+    return target;
+  };
+  const pageFor = (target, network = "testnet", state = null) => onlineLockPageHarness({
+    network, onLine: true, keyNetwork: network === "mainnet" ? "mainnet" : "testnet", fields: [target.field],
+    ...(state ? { globals: { hodlOnlineLockCreateState: () => state } } : {}),
+  });
+  const commit = (target, text) => {
+    if (!target.api) {
+      target.field.value = text;
+      return;
+    }
+    const bytes = new TextEncoder().encode(text);
+    try { target.api.setBytes(bytes); } finally { bytes.fill(0); }
+  };
+  const heldText = (target) => target.vault ? target.vault.text() : target.field.value;
+
+  for (const id of ids) {
+    for (const type of ["paste", "drop"]) {
+      const target = targetFor(id), page = pageFor(target);
+      // Also start with committed key-bearing text in the vault: the refusal
+      // must clear that store, not only the visible mask.
+      if (target.api) commit(target, embedded);
+      const allowed = page.transfer(type, target.field, embedded);
+      // An unrefused transfer is committed by the browser and its vault binding.
+      if (allowed) commit(target, embedded);
+      assert.equal(heldText(target), "", `${id}: ${type} committed an embedded mainnet WIF`);
+      assert.equal(target.field.value, "", `${id}: ${type} left text or a mask in the box`);
+      assert.equal(allowed, false, `${id}: ${type} was not refused`);
+      if (target.vault) assert.equal(page.context.scanAllowed.passphraseRefused(id), true, `${id}: ${type} did not remember the refusal`);
+    }
+    const typed = targetFor(id), page = pageFor(typed);
+    typed.field.value = embedded;
+    page.screenedInput(typed.field);
+    assert.equal(heldText(typed), "", `${id}: typed text committed an embedded mainnet WIF`);
+    assert.equal(typed.field.value, "", `${id}: typed key-bearing text stayed in the box`);
+    if (typed.vault) assert.equal(page.context.scanAllowed.passphraseRefused(id), true, `${id}: the typed refusal was not remembered`);
+  }
+
+  for (const id of ids) {
+    const target = targetFor(id), page = pageFor(target);
+    const ordinary = target.vault ? "ordinary test passphrase" : "rolls 1234 5612";
+    const allowed = page.transfer("paste", target.field, ordinary);
+    if (allowed) commit(target, ordinary);
+    assert.equal(allowed, true, `${id}: ordinary text was screened`);
+    assert.equal(heldText(target), ordinary, `${id}: ordinary text was not accepted`);
+  }
+
+  for (const id of ids) {
+    const target = targetFor(id), page = pageFor(target, "mainnet");
+    const allowed = page.transfer("paste", target.field, embedded);
+    if (allowed) commit(target, embedded);
+    assert.equal(allowed, false, `${id}: the mainnet lock allowed the paste`);
+    assert.equal(target.field.readOnly, true, `${id}: the mainnet field was not locked`);
+    assert.equal(heldText(target), "", `${id}: the mainnet lock kept key text`);
+    assert.equal(target.field.value, "", `${id}: the mainnet lock left a value`);
+  }
+
+  for (const id of ids) {
+    const target = targetFor(id), state = createOnlineLockState();
+    state.setOptIn(true);
+    const page = pageFor(target, "testnet", state);
+    const allowed = page.transfer("paste", target.field, embedded);
+    if (allowed) commit(target, embedded);
+    assert.equal(allowed, true, `${id}: the opt-in still screened the paste`);
+    assert.equal(heldText(target), embedded, `${id}: the opt-in did not keep the committed text`);
+  }
+});
+
+test("the SLIP-39 dice boxes are registered, locked and wiped with mainnet fields", () => {
+  const fields = ["slip39-check-make-dice", "slip39-check-resplit-dice"]
+    .map((id) => onlineLockField(id, "123456"));
+  const page = onlineLockPageHarness({
+    network: "mainnet", onLine: true, keyNetwork: "mainnet", fields,
+  });
+  assert.ok(page.wipes.length >= 1, "the dice text did not reach the page wipe");
+  for (const field of fields) {
+    assert.equal(field.value, "", `${field.id}: dice text survived the online lock`);
+    assert.equal(field.readOnly, true, `${field.id}: the dice box was not locked`);
+  }
+});
+
+test("the real lock marks a held #pass refused, not an empty one, and the Key Station reset resolves it", () => {
+  const fixture = (held, withOtherKey = false) => {
+    const field = onlineLockField("pass");
+    field.addEventListener = () => {};
+    const vault = new PassphraseVault();
+    const api = bindVaultField(field, vault);
+    if (held) {
+      const bytes = new TextEncoder().encode(ONLINE_LOCK_MAINNET_COMPRESSED);
+      try { api.setBytes(bytes); } finally { bytes.fill(0); }
+    }
+    const fields = [field];
+    // Let the empty-vault case share a page that really is wiped, rather than
+    // merely proving that an unrelated, inactive lock makes no mark.
+    if (withOtherKey) fields.push(onlineLockField("seed", ONLINE_LOCK_MAINNET_COMPRESSED));
+    const page = onlineLockPageHarness({
+      network: "testnet", onLine: false, keyNetwork: "testnet", fields,
+      globals: {
+        hodlPassphraseVault: vault,
+        hodlPassphraseVaultField: api,
+        hodlPassphraseVaultActive: () => true,
+        hodlPassphraseFieldBytes: () => vault.bytes(),
+        hodlPassphraseShown: false,
+      },
+    });
+    page.goOnline();
+    return { vault, page };
+  };
+
+  const empty = fixture(false, true);
+  assert.ok(empty.page.wipes.length >= 1, "the empty-vault control did not reach the online wipe");
+  assert.equal(empty.page.context.scanAllowed.passphraseRefused("pass"), false, "an already empty vault was marked refused");
+
+  const held = fixture(true);
+  assert.equal(held.vault.length, 0, "the held mainnet-key passphrase was not cleared");
+  assert.equal(held.page.context.scanAllowed.passphraseRefused("pass"), true, "the cleared passphrase was not remembered as refused");
+  vm.runInContext(`${appSlice("hodlClearPassphraseField")}\nhodlClearPassphraseField();`, held.page.context);
+  assert.equal(held.page.context.scanAllowed.passphraseRefused("pass"), false, "the Key Station reset did not resolve the refusal");
+});
+
+test("markPassphraseRefused restores a refusal only for a vault passphrase field", () => {
+  const page = onlineLockPageHarness({ network: "testnet", onLine: false, keyNetwork: "testnet", fields: [] });
+  const lock = page.context.scanAllowed;
+  assert.equal(typeof lock.markPassphraseRefused, "function");
+  lock.markPassphraseRefused("pass");
+  assert.equal(lock.passphraseRefused("pass"), true);
+  assert.equal(lock.passphraseRefused("psbt-pass"), false, "marking #pass marked another vault field");
+  for (const id of ["seed", "not-a-passphrase-field"]) {
+    lock.markPassphraseRefused(id);
+    assert.equal(lock.passphraseRefused(id), false, id);
+  }
+  lock.resolvePassphraseRefusal("pass");
+  assert.equal(lock.passphraseRefused("pass"), false);
 });

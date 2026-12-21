@@ -237,9 +237,14 @@ test("the mnemonic load path follows the session network like the xprv path", ()
     }
     throw new Error(name);
   };
+  // Pre-fix sources have no guard to slice; their old loader still runs, so
+  // the new refusal test below fails by deriving blank, not by a missing import.
+  const keyPassphraseGuards = ["hodlKeyPassphraseUnusable", "hodlThrowIfKeyPassphraseUnusable", "hodlThrowIfSessionPassphraseUnusable"]
+    .filter((name) => app.includes(`function ${name}(`))
+    .map((name) => slice(name)).join("; ");
   const hodlUseKeyForBip85 = new Function(
-    "hodlBip85WipeParent", "hodlMnemonicToSeed", "hodlSeedFromEntropy", "hodlHDKey", "hodlWipeBytes", "hodlNetworkFamily", "hodlParseExtendedKey", "hodlResultRootNode", "hodlEntropyToMnemonic", "hodlBip39Wordlist",
-    `${slice("hodlNetworkFamily")}; ${slice("hodlResultHasSeed")}; ${slice("hodlResultMnemonic")}; ${slice("hodlSeedSessionRoot")}; ${slice("hodlUseKeyForBip85")}; return hodlUseKeyForBip85;`,
+    "hodlBip85WipeParent", "hodlMnemonicToSeed", "hodlSeedFromEntropy", "hodlHDKey", "hodlWipeBytes", "hodlNetworkFamily", "hodlParseExtendedKey", "hodlResultRootNode", "hodlEntropyToMnemonic", "hodlBip39Wordlist", "hodlError",
+    `${slice("hodlNetworkFamily")}; ${slice("hodlResultHasSeed")}; ${slice("hodlResultMnemonic")}; ${slice("hodlSeedSessionRoot")}; ${keyPassphraseGuards}; ${slice("hodlUseKeyForBip85")}; return hodlUseKeyForBip85;`,
   )(
     () => {},
     () => new Uint8Array(64), // a stand-in seed; only the flag is under test
@@ -251,6 +256,7 @@ test("the mnemonic load path follows the session network like the xprv path", ()
     undefined, // hodlResultRootNode is not reached: these results carry seed entropy, not a root node
     entropyToMnemonic,
     bip39English,
+    (text) => new Error(String(text)),
   );
   // A seed key as a station session carries it: its BIP39 entropy as bytes (#546 B3).
   const state = (network) => ({ id: "k1", name: "test", fields: { pass: "" }, result: { kind: "hd", entropy: new Uint8Array(16), network } });
@@ -270,4 +276,55 @@ test("a root path is refused without wiping the caller's root", () => {
   assert.throws(() => deriveBip85Entropy(root, "m"), /root/);
   assert.throws(() => deriveBip85Entropy(root, "m'"), /root/);
   assert.ok(root.privateKey, "the caller-owned root still has its private key");
+});
+
+test("BIP-85 session loading refuses a refused or lost passphrase instead of deriving blank", async () => {
+  const { loadAppFunctions } = await import("./app-slice-harness.mjs");
+  const appSource = readFileSync(join(repoRoot, "src/js/app.js"), "utf8");
+  const guards = ["hodlKeyPassphraseUnusable", "hodlThrowIfKeyPassphraseUnusable"]
+    .filter((name) => appSource.includes(`function ${name}(`));
+  const previous = globalThis.hodlFileLock;
+  globalThis.hodlFileLock = { fileRefusal: () => "online lock refusal" };
+  try {
+    let roots = 0, wipes = 0;
+    const api = await loadAppFunctions(["hodlUseKeyForBip85", ...guards], {
+      stubs: {
+        hodlBip85WipeParent: () => { wipes += 1; },
+        hodlResultHasSeed: () => true,
+        hodlResultHasRoot: () => false,
+        hodlSeedSessionRoot: (_result, passphrase) => {
+          roots += 1;
+          assert.equal(passphrase, "");
+          return { root: true };
+        },
+        hodlNetworkFamily: () => "mainnet",
+        hodlError: (text) => new Error(String(text)),
+      },
+      settable: ["hodlBip85Root", "hodlBip85Testnet", "hodlBip85Note", "hodlBip85Source"],
+    });
+    const state = (overrides = {}) => ({
+      id: 7,
+      name: "Session",
+      fields: { pass: "" },
+      result: { kind: "hd", network: "mainnet", passphraseUsed: false },
+      ...overrides,
+    });
+    assert.throws(() => api.hodlUseKeyForBip85(state({ passphraseRefused: true })), /online lock refusal/);
+    assert.equal(roots, 0, "a refused key reached the session-root builder");
+    assert.throws(() => api.hodlUseKeyForBip85(state({
+      fields: { pass: new Uint8Array(0) },
+      result: { kind: "hd", network: "mainnet", passphraseUsed: true },
+    })), /online lock refusal/);
+    assert.equal(roots, 0, "a lost passphrase was retried as blank");
+    assert.equal(wipes, 0, "a refused pick wiped the loaded session");
+    // A derived wallet keeps its own root: the stored passphrase is not read,
+    // so a refusal of the emptied box does not block it.
+    api.hodlUseKeyForBip85(state({ passphraseRefused: true, result: { kind: "hd", network: "mainnet", passphraseUsed: true, rootNode: {} } }));
+    assert.equal(roots, 1, "a refused key with its derived root was not loaded");
+    api.hodlUseKeyForBip85(state());
+    assert.equal(roots, 2, "an intentionally empty, unrefused passphrase must still load");
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
 });
