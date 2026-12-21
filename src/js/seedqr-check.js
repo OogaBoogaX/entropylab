@@ -584,6 +584,8 @@ export function mountSeedQrCheck(host, {
       grid.fill(0);
       passField.clear();
       resetResult();
+      // The seed is gone too, so a blank passphrase is now a choice.
+      try { globalThis.hodlFileLock?.resolvePassphraseRefusal?.(passInput.id); } catch {}
     }
     layout();
     renderGrid();

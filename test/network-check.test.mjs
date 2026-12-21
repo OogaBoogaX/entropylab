@@ -2415,6 +2415,30 @@ test("the real lock marks a held #pass refused, not an empty one, and the Key St
   assert.equal(held.page.context.scanAllowed.passphraseRefused("pass"), false, "the Key Station reset did not resolve the refusal");
 });
 
+test("typed BIP-39 words resolve a refused #pass when its vault is inactive", () => {
+  const field = onlineLockField("pass");
+  field.addEventListener = () => {};
+  const vault = new PassphraseVault();
+  const api = bindVaultField(field, vault);
+  const page = onlineLockPageHarness({
+    network: "testnet", onLine: false, keyNetwork: "testnet", fields: [field],
+    globals: {
+      hodlPassphraseVault: vault,
+      hodlPassphraseVaultField: api,
+      hodlPassphraseVaultActive: () => false,
+      hodlPassphraseFieldBytes: () => new TextEncoder().encode(field.value),
+      hodlPassphraseShown: false,
+    },
+  });
+  const lock = page.context.scanAllowed;
+  lock.markPassphraseRefused("pass");
+  page.input(field);
+  assert.equal(lock.passphraseRefused("pass"), true, "an empty word-mode field resolved its refusal");
+  field.value = "abandon abandon about";
+  page.input(field);
+  assert.equal(lock.passphraseRefused("pass"), false, "typed words did not resolve the refusal");
+});
+
 test("markPassphraseRefused restores a refusal only for a vault passphrase field", () => {
   const page = onlineLockPageHarness({ network: "testnet", onLine: false, keyNetwork: "testnet", fields: [] });
   const lock = page.context.scanAllowed;
