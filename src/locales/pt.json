@@ -3564,7 +3564,6 @@
   "Made one share for the same wallet. It is determined by the original set and matches any earlier single share of this backup word for word, so the check also passes on an earlier single card. Keep the card that passes the check, and destroy only the other shares of this backup.": "Criada uma parte para a mesma carteira. Ela é determinada pelo conjunto original e corresponde a qualquer parte única anterior deste backup palavra por palavra, então a verificação também passa em uma carta única anterior. Guarde a carta que passa na verificação e destrua apenas as outras partes deste backup.",
   "The rolls or a setting changed. Make the shares again.": "Os lançamentos ou uma configuração mudaram. Crie as partes novamente.",
   "The shares could not be made.": "As partes não puderam ser criadas.",
-  "Made {count} shares from {rolls} rolls. Any {threshold} of them restore the wallet below.": "Criadas {count} partes a partir de {rolls} lançamentos. Qualquer {threshold} delas restaura a carteira abaixo.",
   "Have you written every share?": "Você escreveu todas as partes?",
   "No rolls needed: this backup is not extendable, so a single share is determined by the original set.": "Nenhum lançamento necessário: este backup não é extensível, portanto uma única parte é determinada pelo conjunto original.",
   "This key's passphrase was cleared. Enter it again before deriving; an empty passphrase would open a different wallet.": "A passphrase desta chave foi limpa. Insira-a novamente antes de derivar; uma passphrase vazia abriria uma carteira diferente.",
