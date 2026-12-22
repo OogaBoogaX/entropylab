@@ -224,6 +224,12 @@ export function decodePayjoinUri(text, now = Math.floor(Date.now() / 1000)) {
   const query = match[2] || "";
   const literalFragment = match[3];
   const params = parseQuery(query);
+  const required = params.find((param) => param.key.startsWith("req-"));
+  if (required) {
+    let shown = required.key.replace(/[^a-z0-9._~-]/g, "?");
+    if (shown.length > 40) shown = shown.slice(0, 40) + "...";
+    throw new Error("This payment request requires a feature this tool does not know (" + shown + ").");
+  }
   const pjs = params.filter((param) => param.key === "pj");
   if (pjs.length > 1) throw new Error("A bitcoin: URI carries at most one pj parameter.");
   const pj = pjs[0]?.value;

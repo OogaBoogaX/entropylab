@@ -211,3 +211,71 @@ test("a malformed amount is refused", () => {
   const badAmount = BIP77_EXAMPLE.replace("amount=0.00666666", "amount=0.006666666");
   assert.throws(() => decodePayjoinUri(badAmount, 1736218740));
 });
+
+const V1_EXAMPLE =
+  "bitcoin:12c6DSiU4Rq3P4ZxziKxzrL5LmMBrzjrJX?amount=1&pj=https://example.com/payjoin";
+
+test("unknown req- parameters are refused for v1 and v2 requests", () => {
+  for (const uri of [V1_EXAMPLE, BIP77_EXAMPLE]) {
+    assert.throws(
+      () => decodePayjoinUri(`${uri}&req-foo=1`, 1736218740),
+      /req-foo/
+    );
+  }
+});
+
+test("required parameter names are matched without regard to letter case", () => {
+  assert.throws(
+    () => decodePayjoinUri(`${V1_EXAMPLE}&REQ-Foo=1`, 1736218740),
+    /req-foo/
+  );
+});
+
+test("a required parameter is refused even without pj", () => {
+  assert.throws(
+    () => decodePayjoinUri(
+      "bitcoin:12c6DSiU4Rq3P4ZxziKxzrL5LmMBrzjrJX?amount=0.01&req-foo=1",
+      1736218740
+    ),
+    /req-foo/
+  );
+});
+
+test("a required parameter name is sanitized before it is shown", () => {
+  assert.throws(
+    () => decodePayjoinUri(`${V1_EXAMPLE}&req-%E2%80%AE%0A%3Cb=1`, 1736218740),
+    (error) => {
+      for (const char of error.message) {
+        const codePoint = char.codePointAt(0);
+        assert.ok(codePoint >= 0x20 && codePoint <= 0x7e);
+      }
+      assert.equal(error.message.includes("<"), false);
+      return true;
+    }
+  );
+});
+
+test("a long required parameter name is bounded in the error", () => {
+  const name = `req-${"a".repeat(196)}`;
+  assert.throws(
+    () => decodePayjoinUri(`${V1_EXAMPLE}&${name}=1`, 1736218740),
+    (error) => {
+      assert.ok(error.message.length < 140);
+      return true;
+    }
+  );
+});
+
+test("names and values that merely contain req- are still decoded", () => {
+  for (const uri of [V1_EXAMPLE, BIP77_EXAMPLE]) {
+    const expected = decodePayjoinUri(uri, 1736218740);
+    assert.deepEqual(
+      decodePayjoinUri(`${uri}&xreq-foo=1`, 1736218740),
+      expected
+    );
+    assert.deepEqual(
+      decodePayjoinUri(`${uri}&label=req-foo`, 1736218740),
+      expected
+    );
+  }
+});
