@@ -972,6 +972,98 @@
     }
   });
 
+  if (guidePreview) await test("opaque Lightning frame derives a public node key and keeps it when focus leaves", async () => {
+    // Fixed public BIP39 vector and the independently pinned @scure LDK result
+    // from the regular Lightning browser check below. No production keys.
+    const expected = "027cf7c81dc777e46572ff964f17650a0f6f783319fcc140fb9a69425e2fbdc93c";
+    const host = document.getElementById("ln-frame-host");
+    const out = document.getElementById("ln-isolated-result");
+    const original = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    const messages = [];
+    let frame;
+    const capture = event => {
+      if (event.source === frame?.contentWindow) {
+        messages.push({ origin: event.origin, data: event.data });
+      }
+    };
+    window.addEventListener("message", capture);
+    try {
+      document.querySelector('#workspace [data-workspace="ln"]').click();
+      await until(() => !document.getElementById("ln-card").hidden, "Lightning card");
+      Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+      window.dispatchEvent(new Event("online"));
+      frame = await until(() => host.querySelector("iframe"), "online isolated frame");
+      equal(frame.getAttribute("sandbox"), "allow-scripts");
+      assert(frame.srcdoc.includes('id="words"') && !frame.hasAttribute("src"), "the isolated frame must load its own static document");
+      // Use a real opaque-origin event rather than a synthetic WindowProxy
+      // (Firefox rejects it in the MessageEvent constructor).
+      const onlineDriver = '<script>parent.postMessage({type:"node",pubkey:' +
+        JSON.stringify(expected) + '}, "*");</' + 'script>';
+      frame.srcdoc = frame.srcdoc.replace("<script>", () => onlineDriver + "<script>");
+      await until(() => messages.some(({ data }) => data.type === "node"), "online frame message");
+      equal(out.textContent, "");
+      messages.length = 0;
+      Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+      window.dispatchEvent(new Event("offline"));
+      frame = await until(() => host.querySelector("iframe"), "offline isolated frame");
+      equal(frame.getAttribute("sandbox"), "allow-scripts");
+      // The parent cannot manipulate the sandbox DOM. Inject a fixed test
+      // driver into the existing srcdoc (test page only); leave its actual
+      // sandbox, worker, WASM, protocol and production listeners unchanged.
+      // Browser navigator.onLine does not reliably indicate physical isolation.
+      const driver = `<script>
+        Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+        window.addEventListener("load", () => {
+          const timer = setInterval(() => {
+            const go = document.getElementById("derive");
+            if (go.disabled) return;
+            clearInterval(timer);
+            const words = document.getElementById("words");
+            words.focus();
+            words.value = "abandon ".repeat(11) + "about";
+            words.dispatchEvent(new Event("input", { bubbles: true }));
+            go.click();
+          }, 20);
+        });
+      </` + "script>";
+      frame.srcdoc = frame.srcdoc.replace("<script>", () => driver + "<script>");
+      await until(() => out.textContent === expected, "the isolated worker public key", 30000);
+      assert(!frame.contentDocument, "the parent must not access the opaque frame document");
+      equal(document.activeElement, frame);
+      out.tabIndex = 0;
+      out.focus();
+      out.click();
+      await wait(100);
+      equal(document.activeElement, out);
+      equal(out.textContent, expected);
+      for (const { origin, data: message } of messages) {
+        equal(origin, "null");
+        assert(message && typeof message === "object", "unexpected frame payload");
+        const keys = Object.keys(message).sort().join(",");
+        if (message.type === "node") {
+          equal(keys, "pubkey,type");
+          equal(message.pubkey, expected);
+        } else if (message.type === "size") {
+          equal(keys, "height,type");
+          assert(Number.isInteger(message.height) && message.height > 0 && message.height <= 4096, "invalid size");
+        } else {
+          assert(["ready", "reset", "clear"].includes(message.type), "unexpected lifecycle message");
+          equal(keys, "type");
+        }
+      }
+      assert(messages.some(({ data }) => data.type === "node"), "real frame did not emit a public result");
+      document.getElementById("ln-wipe").click();
+      equal(out.textContent, "");
+      assert(host.querySelector("iframe") !== frame, "Clear must replace the isolated frame");
+    } finally {
+      window.removeEventListener("message", capture);
+      out.removeAttribute("tabindex");
+      if (original) Object.defineProperty(navigator, "onLine", original);
+      else delete navigator.onLine;
+      window.dispatchEvent(new Event(navigator.onLine ? "online" : "offline"));
+    }
+  });
+
   if (guidePreview) {
     await test("offline Guide preview had no network connections or uncaught errors", () => {
       equal(state.network.length, 0);

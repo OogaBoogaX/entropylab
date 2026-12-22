@@ -33,9 +33,14 @@ function reset() {
   send({ type: "reset" });
   sync();
 }
+function concealInputs() {
+  words.value = pass.value = status.textContent = "";
+  stop();
+  sync();
+}
 function wipeInputs() {
-  words.value = pass.value = "";
-  reset();
+  concealInputs();
+  send({ type: "reset" });
 }
 function clear() {
   wipeInputs();
@@ -107,7 +112,7 @@ format.addEventListener("change", () => {
 derive.addEventListener("click", start);
 get("clear").addEventListener("click", clear);
 // Listen here so activity and focus in the sandbox count, not just parent input.
-initConcealOnLeave({ conceal: wipeInputs, idleMs: 5 * 60 * 1000, win: window, doc: document });
+initConcealOnLeave({ conceal: concealInputs, idleMs: 5 * 60 * 1000, win: window, doc: document });
 window.addEventListener("online", clear);
 window.addEventListener("pagehide", () => { words.value = pass.value = ""; stop(); });
 new ResizeObserver(() => send({ type: "size", height: Math.ceil(get("inputs").getBoundingClientRect().height) + 2 })).observe(get("inputs"));

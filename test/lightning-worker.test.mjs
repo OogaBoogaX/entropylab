@@ -712,7 +712,7 @@ function isolatedFrameFixture() {
   const messages = [], timers = new Map(), nodes = new Map();
   let timerId = 0;
   const window = new EventTarget(), document = new EventTarget();
-  const parent = { postMessage: message => messages.push(message.type) };
+  const parent = { postMessage: message => messages.push(JSON.parse(JSON.stringify(message))) };
   window.setTimeout = (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; };
   window.clearTimeout = id => timers.delete(id);
   document.visibilityState = "visible";
@@ -749,7 +749,7 @@ test("isolated Lightning input is wiped on blur, tab hide, print and idle", () =
     const count = f.messages.length;
     trigger(f);
     assert.deepEqual([f.get("words").value, f.get("pass").value], ["", ""]);
-    assert.deepEqual(f.messages.slice(count), ["reset"]);
+    assert.deepEqual(f.messages.slice(count), [], "concealment must not reset the already-public node key");
   }
 });
 
@@ -761,9 +761,20 @@ test("a network change wipes and locks the retiring Lightning frame", () => {
   f.settings("testnet");
   assert.deepEqual([f.get("words").value, f.get("pass").value], ["", ""]);
   for (const id of ["words", "pass", "format", "derive"]) assert.equal(f.get(id).disabled, true, id);
-  assert.equal(f.messages.at(-1), "clear");
+  assert.deepEqual(f.messages.at(-1), { type: "clear" });
   f.settings("testnet");
   f.get("derive").dispatchEvent(new Event("click"));
   assert.equal(f.get("derive").disabled, true);
-  assert.ok(!f.messages.includes("node"));
+  assert.ok(!f.messages.some(message => message.type === "node"));
+  assert.deepEqual(f.messages, [{ type: "ready" }, { type: "reset" }, { type: "clear" }, { type: "reset" }]);
+});
+
+test("isolated Lightning input edits and explicit Clear invalidate the public result", () => {
+  const f = isolatedFrameFixture();
+  f.get("words").dispatchEvent(new Event("input"));
+  f.get("format").dispatchEvent(new Event("change"));
+  f.get("clear").dispatchEvent(new Event("click"));
+  assert.deepEqual(f.messages, [
+    { type: "ready" }, { type: "reset" }, { type: "reset" }, { type: "reset" }, { type: "clear" },
+  ]);
 });

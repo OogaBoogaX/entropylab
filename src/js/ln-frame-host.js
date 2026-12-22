@@ -1,15 +1,26 @@
 import { frameEvent } from "./ln-frame-protocol.js";
+import { hodlNetworkNames } from "./i18n-labels.js";
 
 export function mountLnFrame(host, hodlTText, network) {
   const out = document.getElementById("ln-isolated-result");
+  const label = document.getElementById("ln-isolated-network");
   let frame;
+  function resetResult() {
+    out.textContent = label.textContent = "";
+    label.hidden = true;
+  }
+  function describeResult() {
+    label.textContent = hodlTText("Network") + ": " + hodlTText(hodlNetworkNames[network() || "mainnet"]);
+    label.hidden = false;
+  }
   function dispose() {
     frame?.remove();
     frame = null;
-    out.textContent = "";
+    resetResult();
   }
   function settings() {
     if (!frame) return;
+    if (out.textContent) describeResult();
     frame.title = hodlTText("Isolated Lightning test inputs");
     frame.contentWindow.postMessage({
       type: "settings", network: network() || "mainnet",
@@ -33,8 +44,11 @@ export function mountLnFrame(host, hodlTText, network) {
     if (!message) return;
     if (message.type === "ready") settings();
     if (message.type === "size") frame.height = String(message.height);
-    if (message.type === "node" && navigator.onLine === false) out.textContent = message.pubkey;
-    if (message.type === "reset") out.textContent = "";
+    if (message.type === "node" && navigator.onLine === false) {
+      out.textContent = message.pubkey;
+      describeResult();
+    }
+    if (message.type === "reset") resetResult();
     if (message.type === "clear") replace();
   });
   const refresh = () => { if (frame) replace(); };
