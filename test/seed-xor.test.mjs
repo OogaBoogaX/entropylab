@@ -220,6 +220,24 @@ test("the website's deterministic split reproduces a Coldcard device result", ()
   ]);
 }));
 
+test("changing the split part count retires the revealed result", () => withSeedXorDocument((doc) => {
+  const original = "leisure twenty acoustic better student orient deer negative uniform enforce payment hill";
+  doc.getElementById("seedxor-original").value = original;
+  doc.getElementById("seedxor-split").click();
+  assert.equal(revealSeedXor(doc).length, 2);
+
+  const count = doc.getElementById("seedxor-split-count");
+  count.value = "3";
+  count.dispatchEvent({ type: "change", target: count });
+  assert.equal(doc.getElementById("seedxor-result").hidden, true);
+  assert.equal(doc.querySelectorAll("[data-private-value]").length, 0);
+
+  doc.getElementById("seedxor-split").click();
+  const parts = revealSeedXor(doc);
+  assert.equal(parts.length, 3);
+  assert.equal(seedXorMnemonic(parts), original);
+}));
+
 test("a copied split part pastes into the original and restore fields through the shared controls", () => withSeedXorDocument((doc) => {
   const original = "leisure twenty acoustic better student orient deer negative uniform enforce payment hill";
   const expectedA = "happy lucky goddess element beach rare tackle island sniff melt blame gauge";

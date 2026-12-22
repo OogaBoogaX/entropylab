@@ -243,6 +243,8 @@ export function initSeedXor({ doc = document, copyIcon: icon = () => "" } = {}) 
   }
   const count = element("seedxor-parts");
   if (count) count.addEventListener("change", syncPartCount);
+  const splitCount = element("seedxor-split-count");
+  if (splitCount) splitCount.addEventListener("change", clearResult);
   const restore = element("seedxor-restore");
   if (restore) restore.onclick = () => {
     clearResult();
