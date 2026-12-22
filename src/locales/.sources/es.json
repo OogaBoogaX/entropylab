@@ -2863,7 +2863,6 @@
   "Tool overview": "a5436b3763f02b8ea314bd598f3de154117ed844914ba8c7bf2052ed44d1816f",
   "Verifying the download (online README)": "827026e32da870c77c41352383050cc54f4e573c5634e422eea17df593c53c42",
   "Before real funds: verify your download": "d9d8c5b160ce07fe150f7c17e7ea4177cd74c2f6e850a2bb7abc69efe3cf4935",
-  "For real recovery material, use a trusted computer isolated from all networks, and first verify your copy. A checksum is a fingerprint of the file: matching SHA256SUMS.txt shows the bytes are intact. Build provenance records where the file was built: the GitHub/Sigstore artifact attestation shows the project's CI built these exact bytes. The checksum list alone does not prove who made the file.": "310257eb68411d6a6a9b7f5da1b385e01c78a1bb83621be1f5f70e149880cc79",
   "Opens GitHub in a new tab only when you choose the link. Read the instructions while connected, before moving the verified file to an offline computer. The lesson itself remains available offline.": "a058e4c870b35bd881db7862ad3a2c8e139cc6b06e0b6458f2bf5bf3c78d138d",
   "What to check": "5d4b90accf7ef2da207a0f1232ef3ac27494cf7de900730b433b3bb074600159",
   "Limits": "dffb64dc70011ecf3ef3ad62cdd271f08f1b86601d7c2bc54f91978a32ca8cf4",
@@ -3569,5 +3568,6 @@
   "This key's passphrase was cleared. Enter it again before deriving; an empty passphrase would open a different wallet.": "1e768deccad272992e55a961d1205c2a5c1ed8d6390109c1a329d3ba1032a308",
   "Older versions of EntropyLab will not open this file at all (including notes and log) because a key's passphrase was cleared. It opens normally in this version and newer. If an older version needs to open it, re-enter any cleared passphrases in Key Station before downloading.": "f08f671f48a31305007afd7a4fe4d3cdadb92eca8baf2de2fbf4b82c6d85ae4e",
   "These are not the shares just made: the marked shares are not among them, and they restore a different wallet, master fingerprint {got}, not {want}. Type back the new copies. Destroy nothing until they pass.": "3fc995d3a7b32a1c1f792f8035b532614e81c45fe017543c3bf8ca47dace84fb",
-  "No rolls needed: this backup is not extendable, so a single share is determined by the original set.": "83257111b0098eba5d6266cadfd2157812082f68a8d391fc9806b8692572fc8e"
+  "No rolls needed: this backup is not extendable, so a single share is determined by the original set.": "83257111b0098eba5d6266cadfd2157812082f68a8d391fc9806b8692572fc8e",
+  "For real recovery material, use a trusted computer isolated from all networks, and first verify your copy. A checksum is a fingerprint of the file: matching SHA256SUMS.txt shows the bytes are intact. Build provenance is a record of where the file was built: the GitHub/Sigstore artifact attestation shows the project's CI built these exact bytes. The checksum list alone does not prove who made the file.": "94696c6197398aab21f62f9aa7123c56fecd0ea73aaab62a92c113503faa875f"
 }
