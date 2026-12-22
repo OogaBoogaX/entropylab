@@ -3564,7 +3564,6 @@
   "Made one share for the same wallet. It is determined by the original set and matches any earlier single share of this backup word for word, so the check also passes on an earlier single card. Keep the card that passes the check, and destroy only the other shares of this backup.": "74f029b020825bbf0a82604eeea25aa39a6e622d0f23a8399ac1c56fd613e611",
   "The rolls or a setting changed. Make the shares again.": "aa681ac6135eab93f0402dd8c10adc1c6c71cbab024ba1d9dbfaf8e20949e39f",
   "The shares could not be made.": "d6c9538bd5f8860af0261723b180355567ae73a27f2b981206f2d58663bce50b",
-  "Made {count} shares from {rolls} rolls. Any {threshold} of them restore the wallet below.": "59c1c79cf657b9f90194236410ebd0b16d1eccdaad79a8bb60e8e57da919a58c",
   "Have you written every share?": "9d6b1e0883009a56c28fd6c80ae23376b33130c98dda0d378dffadf190ee58ff",
   "No rolls needed: this backup is not extendable, so a single share is determined by the original set.": "83257111b0098eba5d6266cadfd2157812082f68a8d391fc9806b8692572fc8e",
   "This key's passphrase was cleared. Enter it again before deriving; an empty passphrase would open a different wallet.": "1e768deccad272992e55a961d1205c2a5c1ed8d6390109c1a329d3ba1032a308",
