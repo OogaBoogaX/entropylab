@@ -1996,20 +1996,29 @@ test("a 64 KiB PUSHDATA4 push does not hide the OP_CODESEPARATOR that follows it
     assert.equal(result(P2WPKH_MESSAGE, "004c14" + hexOf(hash), P2WPKH_SIGNATURE).state, "inconclusive");
   });
 
-  test("BIP322 distinguishes future witness addresses from malformed ones", () => {
+  test("BIP322 distinguishes unrecognized witness addresses from malformed ones", () => {
     for (const hrp of ["bc", "tb", "bcrt"]) {
-      for (const version of [2, 16]) {
+      for (const version of [1, 2, 16]) {
         const words = [version, ...bech32m.toWords(Uint8Array.of(1, 2))];
         const address = bech32m.encode(hrp, words);
         assert.equal(result("proof", address, "smpAQA=").state, "inconclusive", address);
         assert.equal(result("proof", address.toUpperCase(), "smpAQA=").state, "inconclusive");
+        const equivalent = hexOf(Script.encode([version, Uint8Array.of(1, 2)]));
+        assert.equal(result("proof", equivalent, "smpAQA=").state, "inconclusive");
         assert.equal(result("proof", bech32.encode(hrp, words), "smpAQA=").state, "invalid");
         assert.equal(result("proof", address[0].toUpperCase() + address.slice(1), "smpAQA=").state, "invalid");
       }
     }
     const words = [2, ...bech32m.toWords(Uint8Array.of(1, 2))];
     assert.equal(result("proof", bech32m.encode("xx", words), "smpAQA=").state, "invalid");
-    assert.equal(result("proof", bech32m.encode("bc", [2, ...bech32m.toWords(Uint8Array.of(1))]), "smpAQA=").state, "invalid");
+    for (const version of [1, 2, 16]) {
+      for (const length of [0, 1, 41]) {
+        const malformed = bech32m.encode("bc", [version, ...bech32m.toWords(new Uint8Array(length))]);
+        assert.equal(result("proof", malformed, "smpAQA=").state, "invalid");
+      }
+      const badPadding = bech32m.encode("bc", [version, 0, 0, 0, 1]);
+      assert.equal(result("proof", badPadding, "smpAQA=").state, "invalid");
+    }
   });
 
   test("BIP322 refuses nonstandard signature flags, high-S and extra witness items", () => {
@@ -2028,15 +2037,30 @@ test("a 64 KiB PUSHDATA4 push does not hide the OP_CODESEPARATOR that follows it
     }
     const [schnorr] = decode(P2TR_SIGNATURE);
     assert.equal(result(P2TR_MESSAGE, P2TR, P2TR_SIGNATURE).state, "valid");
-    for (const flag of [0x00, 0x03]) {
-      assert.equal(result(P2TR_MESSAGE, P2TR, encode([concat(schnorr, Uint8Array.of(flag))])).state,
-        "invalid", "Schnorr flag " + flag);
-    }
+    assert.equal(result(P2TR_MESSAGE, P2TR, encode([concat(schnorr, Uint8Array.of(0))])).state,
+      "invalid", "Schnorr explicit DEFAULT flag");
     const legacy = Buffer.from(LEGACY_SIGNATURE, "base64");
     assert.equal(result(LEGACY_MESSAGE, LEGACY_ADDRESS, LEGACY_SIGNATURE).state, "valid");
     for (let header = 35; header <= 42; header++) {
       legacy[0] = header;
       assert.equal(result(LEGACY_MESSAGE, LEGACY_ADDRESS, legacy.toString("base64")).state, "invalid", "legacy header " + header);
+    }
+  });
+
+  test("BIP322 refuses a valid Taproot Schnorr signature made with SIGHASH_SINGLE", () => {
+    const key = nobleSchnorr.getPublicKey(scalar);
+    const script = Script.encode([1, key]);
+    const tx = new Transaction({ version: 2, allowUnknownOutputs: true });
+    tx.addInput({ txid: messageSpend(script), index: 0, sequence: 0 });
+    tx.addOutput({ script: Uint8Array.of(0x6a), amount: 0n });
+    for (const [flag, state] of [[btc.SigHash.ALL, "valid"], [btc.SigHash.SINGLE, "invalid"]]) {
+      // Reference digest and signature for the same public fixture; SINGLE
+      // is rejected by BIP322 policy, not by a mismatched Schnorr signature.
+      const digest = tx.preimageWitnessV1(0, [script], flag, [0n]);
+      const sig = nobleSchnorr.sign(digest, scalar, new Uint8Array(32));
+      assert.ok(nobleSchnorr.verify(sig, digest, key));
+      tx.updateInput(0, { finalScriptWitness: [concat(sig, Uint8Array.of(flag))] }, true);
+      assert.equal(result("proof", hexOf(script), "ful" + Buffer.from(tx.hex, "hex").toString("base64")).state, state);
     }
   });
 

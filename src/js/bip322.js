@@ -31,16 +31,16 @@ function challengeScript(text) {
   try {
     decoded = Address(net).decode(text);
   } catch (error) {
-    if (isFutureWitnessAddress(text, net.bech32)) throw unsupported;
+    if (isUnrecognizedWitnessAddress(text, net.bech32)) throw unsupported;
     throw error;
   }
   return OutScript.encode(decoded);
 }
 
-function isFutureWitnessAddress(text, hrp) {
+function isUnrecognizedWitnessAddress(text, hrp) {
   try {
     const { prefix, words } = bech32m.decode(text, 90);
-    if (prefix !== hrp || !(words[0] >= 2 && words[0] <= 16)) return false;
+    if (prefix !== hrp || !(words[0] >= 1 && words[0] <= 16)) return false;
     const { length } = bech32m.fromWords(words.slice(1));
     return length >= 2 && length <= 40;
   } catch {
