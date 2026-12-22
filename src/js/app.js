@@ -14778,6 +14778,27 @@ function hodlPrivFromPath(entries, pubkey, budget = null) {
   }
   return null;
 }
+// The PSBT and Nonce cards share the session key, so a result on either one
+// describes the key it was run with. When that key goes, both results go, and
+// both stamps: a stamp holds the session's description, which two keys can share.
+function hodlPsbtRetireSessionResults() {
+  delete hodlPsbtInspected["psbt-go"];
+  delete hodlPsbtInspected["nonce-go"];
+  // The signer audit and the RBF verdict live in the output and in the stored
+  // run, so they go with them.
+  hodlPsbtLast = null;
+  hodlNonceLast = null;
+  hodlPsbtSignerInventoryShown = undefined;
+  for (let id of ["psbt-out", "nonce-out"]) {
+    // One card that fails to clear must not keep the other on screen.
+    try {
+      let output = document.getElementById(id);
+      if (output) output.innerHTML = "";
+    } catch {}
+  }
+  hodlSyncPsbtControls();
+}
+
 function hodlPsbtWipeMem() {
   if (hodlPsbtPriv) try {
     hodlPsbtPriv.fill(0);
@@ -14794,6 +14815,8 @@ function hodlPsbtWipeMem() {
   hodlPsbtSessionSpec = { key: "No session key. Inspect-only mode." };
   // A stored run was read with the old session's key; painting it again
   // under another key would change its analysis, not only its language.
+  // The key is already wiped above, so a page that throws here cannot keep it.
+  try { hodlPsbtRetireSessionResults(); } catch {}
   hodlPsbtLast = null;
   hodlNonceLast = null;
   hodlPsbtResetNonceInspection();

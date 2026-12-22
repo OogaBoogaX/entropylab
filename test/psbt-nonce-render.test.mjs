@@ -1161,3 +1161,205 @@ test("refused inspection runs are not stamped, but ordinary failed runs still ar
     else globalThis.hodlFileLock = previous;
   }
 });
+
+// Both inspectors share one session key. These slices keep the real loaders,
+// click handlers, run stamps and control sync; only payload acquisition,
+// rendering and unrelated station services are substituted.
+const sessionHexA = "01".repeat(32), sessionHexB = "02".repeat(32);
+const freshSessionInspectors = async () => {
+  const fields = new Map();
+  const el = (id) => {
+    if (!fields.has(id)) {
+      const element = {
+        id, value: "", _h: "", disabled: false, hidden: false, textContent: "",
+        dataset: {},
+        classList: { toggle() {}, add() {}, remove() {} },
+        setAttribute() {}, getAttribute() { return null; },
+        querySelector() { return null; }, querySelectorAll() { return []; },
+        replaceChildren() { this._h = ""; },
+        get childElementCount() { return this._h ? 1 : 0; },
+        get innerHTML() { return this._h; },
+        set innerHTML(value) { this._h = value; },
+      };
+      fields.set(id, element);
+    }
+    return fields.get(id);
+  };
+  let app;
+  const bytes = (value) => value ? new TextEncoder().encode(value) : "";
+  const who = () => app.hodlPsbtPriv ? "single:" + app.hodlPsbtPriv[0].toString(16).padStart(2, "0")
+    : app.hodlPsbtHd ? "hd:" + app.hodlPsbtHd.fingerprint.toString(16) : "none";
+  app = await loadAppFunctions([
+    "hodlPsbtGoClick", "hodlNonceGoClick", "hodlRunPsbt", "hodlRunNonce",
+    "hodlLoadPsbtKey", "hodlPsbtWipeMem", "hodlUseActiveKeyForPsbt", "hodlPickPsbtSessionKey",
+    "hodlSyncPsbtControls", "hodlPsbtRunStamp", "hodlMarkPsbtInspected",
+    "hodlPsbtRetireResult", "hodlPsbtClearSignerAudit", "hodlPsbtClearRbfVerdict",
+    "hodlPsbtPriv", "hodlPsbtHd", "hodlPsbtSessionText", "hodlPsbtInspected",
+    "hodlPsbtCards", "hodlPsbtLast", "hodlNonceLast",
+  ], { stubs: {
+    document: { getElementById: el, querySelectorAll: () => [] },
+    hodlRefreshStationKeyPickers() {},
+    hodlJournalLog() {},
+    hodlStationPassphraseBytes: (id) => bytes(el(id).value),
+    hodlClearStationPassphrase: (id) => { el(id).value = ""; },
+    hodlPsbtBytes: (text) => {
+      if (!text) throw new Error("empty");
+      return new Uint8Array([0x70, 0x73, 0x62, 0x74, 0xff, 0]);
+    },
+    hodlParsePsbt: () => ({}),
+    hodlInspectorNetwork: () => "mainnet",
+    hodlRenderPsbt: (_parsed, _tag, _checkedAt, view) => view + ":" + who(),
+    hodlPsbtPrependSignerAudit: () => null,
+    hodlPsbtPrependRbfCheck() {},
+    hodlPsbtSyncNonceHistoryControls() {},
+    hodlPsbtResetNonceInspection() {},
+    hodlSignerInventoryPreview: false,
+    hodlThrowIfSessionPassphraseUnusable() {},
+    hodlResultHasSingleKey: (result) => Boolean(result.privateBytes),
+    hodlSinglePrivateKey: (result) => Uint8Array.from(result.privateBytes),
+  } });
+  el("psbt-text").value = el("nonce-text").value = "payload";
+  return {
+    app, el, who,
+    psbt: (key = "", pass = "") => {
+      el("psbt-key").value = key;
+      el("psbt-pass").value = pass;
+      app.hodlPsbtGoClick();
+    },
+    nonce: (key = "", pass = "") => {
+      el("nonce-key").value = key;
+      el("nonce-pass").value = pass;
+      app.hodlNonceGoClick();
+    },
+    pick: (hex) => app.hodlPickPsbtSessionKey({
+      id: "picked", name: "", fields: { pass: "" },
+      result: { kind: "single", network: "mainnet", privateBytes: Uint8Array.from(Buffer.from(hex, "hex")) },
+    }),
+  };
+};
+
+test("a Nonce run with a new hex key clears the PSBT result and re-arms PSBT Inspect", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(sessionHexA);
+  assert.equal(t.el("psbt-out").innerHTML, "inspect:single:01");
+  t.nonce(sessionHexB);
+  assert.equal(t.el("psbt-out").innerHTML, "");
+  assert.equal(t.el("psbt-go").disabled, false);
+  assert.equal(t.el("nonce-out").innerHTML, "nonce:single:02");
+  assert.equal(t.el("nonce-go").disabled, true);
+  assert.equal(t.app.hodlPsbtInspected["psbt-go"], undefined);
+});
+
+test("a PSBT run with a new hex key clears the Nonce result and re-arms Nonce Inspect", async () => {
+  const t = await freshSessionInspectors();
+  t.nonce(sessionHexA);
+  assert.equal(t.el("nonce-out").innerHTML, "nonce:single:01");
+  t.psbt(sessionHexB);
+  assert.equal(t.el("nonce-out").innerHTML, "");
+  assert.equal(t.el("nonce-go").disabled, false);
+  assert.equal(t.el("psbt-out").innerHTML, "inspect:single:02");
+  assert.equal(t.el("psbt-go").disabled, true);
+  assert.equal(t.app.hodlPsbtInspected["nonce-go"], undefined);
+});
+
+test("equal session descriptions from two passphrases do not preserve the other card's result or stamp", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  const first = t.who();
+  assert.match(first, /^hd:/);
+  t.nonce(seedWords, "two");
+  assert.match(t.who(), /^hd:/);
+  assert.notEqual(t.who(), first, "fixture: the passphrases select different roots");
+  assert.equal(t.el("psbt-out").innerHTML, "");
+  assert.equal(t.el("psbt-go").disabled, false);
+  assert.match(t.el("nonce-out").innerHTML, /^nonce:hd:/);
+  assert.equal(t.el("nonce-go").disabled, true);
+  assert.equal(t.app.hodlPsbtInspected["psbt-go"], undefined);
+});
+
+test("a bad-checksum WIF drops the old session and clears the other card's result", async () => {
+  const t = await freshSessionInspectors();
+  const validWif = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
+  // Same WIF shape, but the changed final character invalidates its checksum.
+  const badWif = validWif.slice(0, -1) + "m";
+  t.psbt(sessionHexA);
+  t.nonce(badWif);
+  assert.equal(t.who(), "none", "the failed typed load dropped the old key");
+  assert.equal(t.el("psbt-out").innerHTML, "");
+  assert.equal(t.el("nonce-out").innerHTML, "");
+  assert.equal(t.el("psbt-go").disabled, false);
+  assert.equal(t.app.hodlPsbtInspected["psbt-go"], undefined);
+});
+
+test("hodlPickPsbtSessionKey clears both cards' results and stamps", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(sessionHexA);
+  t.nonce();
+  assert.equal(t.el("psbt-out").innerHTML, "inspect:single:01");
+  assert.equal(t.el("nonce-out").innerHTML, "nonce:single:01");
+  t.pick(sessionHexB);
+  assert.equal(t.who(), "single:02");
+  assert.equal(t.el("psbt-out").innerHTML, "");
+  assert.equal(t.el("nonce-out").innerHTML, "");
+  assert.equal(t.app.hodlPsbtInspected["psbt-go"], undefined);
+  assert.equal(t.app.hodlPsbtInspected["nonce-go"], undefined);
+  assert.equal(t.el("psbt-go").disabled, false);
+  assert.equal(t.el("nonce-go").disabled, false);
+  assert.equal(t.el("psbt-text").value, "payload");
+  assert.equal(t.el("nonce-text").value, "payload");
+});
+
+test("a run with no typed key keeps the other card's current-session result", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(sessionHexA);
+  t.nonce(sessionHexB);
+  assert.equal(t.el("psbt-out").innerHTML, "", "the key change retired the old-key result first");
+  const kept = t.el("nonce-out").innerHTML;
+  assert.equal(kept, "nonce:single:02");
+  t.psbt();
+  assert.equal(t.el("psbt-out").innerHTML, "inspect:single:02");
+  assert.equal(t.el("nonce-out").innerHTML, kept);
+  assert.equal(t.el("nonce-go").disabled, true, "the unchanged current-session run keeps its stamp");
+});
+
+test("a key change clears the PSBT result even when its audit cleanup fails, and forgets the stored runs", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(sessionHexA);
+  t.nonce();
+  assert.ok(t.app.hodlPsbtLast && t.app.hodlNonceLast, "fixture: both runs are stored");
+  // The signer audit and RBF cleanup read the output through these.
+  t.el("psbt-out").querySelector = t.el("psbt-out").replaceChildren = () => { throw new Error("cleanup failed"); };
+  t.app.hodlPsbtWipeMem();
+  assert.equal(t.el("psbt-out").innerHTML, "", "the old key's result stayed on screen");
+  assert.equal(t.el("nonce-out").innerHTML, "");
+  assert.equal(t.app.hodlPsbtLast, null);
+  assert.equal(t.app.hodlNonceLast, null);
+  // Not every caller refreshes the buttons after a key change.
+  assert.equal(t.el("psbt-go").disabled, false, "PSBT Inspect stayed off after its result was cleared");
+  assert.equal(t.el("nonce-go").disabled, false, "Nonce Inspect stayed off after its result was cleared");
+});
+
+test("hodlPsbtWipeMem wipes the key when retiring the results throws", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(sessionHexA);
+  const held = t.app.hodlPsbtPriv;
+  assert.ok(held.some((byte) => byte !== 0), "fixture: a key is loaded");
+  t.nonce();
+  assert.equal(t.el("nonce-out").innerHTML, "nonce:single:01");
+  let attempts = 0;
+  Object.defineProperty(t.el("psbt-out"), "innerHTML", { get: () => "", set() {
+    attempts += 1;
+    throw new Error("retire failed");
+  } });
+  // The button refresh that follows fails as well.
+  t.el("psbt-go").setAttribute = () => { throw new Error("refresh failed"); };
+  assert.doesNotThrow(() => t.app.hodlPsbtWipeMem());
+  assert.equal(attempts, 1, "the session wipe attempted to retire the rendered result");
+  assert.equal(t.app.hodlPsbtInspected["psbt-go"], undefined, "a page error kept the old run's stamp");
+  assert.equal(t.el("nonce-out").innerHTML, "", "an error in one card kept the other card's result");
+  assert.equal(t.app.hodlPsbtInspected["nonce-go"], undefined);
+  assert.ok(held.every((byte) => byte === 0), "the key's own bytes were not erased");
+  assert.equal(t.app.hodlPsbtPriv, null);
+  assert.equal(t.app.hodlPsbtHd, null);
+  assert.equal(t.who(), "none");
+});
