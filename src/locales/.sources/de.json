@@ -3598,5 +3598,6 @@
   "Bitcoin address or scriptPubKey in hex": "e9b6162f8724c0dd1d1ae349f086f615fe1ef472e6cf041f15201bb59d4a45a7",
   "Exact message": "7354063e756dc9db6e1006ea54c3c2416724dce0baf682f97d3876ed12428bad",
   "Spaces and line breaks matter. The browser changes Windows-style line breaks, so a message signed with them cannot be verified by pasting it here. Leave blank to use the message in a proof of funds.": "d8b849ea920df5ec241b71ce3de026e8f773892052d284fbeec6395ac89784c0",
-  "Signature or finalized proof of funds": "063ddff00f88a418f680159349853ddb8c885e64d330c3ca755a70be8e3fbf67"
+  "Signature or finalized proof of funds": "063ddff00f88a418f680159349853ddb8c885e64d330c3ca755a70be8e3fbf67",
+  "Inconclusive. This preview checks only proof messages of 2 to 330 printable ASCII characters (plain English letters, digits, common keyboard symbols and spaces), with no space at the start or end and no three spaces in a row.": "04e483fe7eae1ecf44d4c8d33861ea26673aaa629b4e5513b812581b2732e64a"
 }
