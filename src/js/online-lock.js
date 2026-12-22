@@ -43,11 +43,12 @@ export const isMainnetPrivateKeyText = (text, checksumOk) => {
 // Find complete keys embedded in otherwise public text. Whitespace and other
 // characters the key classifier compacts away may separate pieces of a key;
 // joined pieces must carry a WIF or xprv-family prefix, and any visible ASCII
-// character between runs keeps them apart. The joined loop is a best-effort
-// Base58-run floor: joins start only at a piece that can begin a key, very
-// run-dense text gets at most 256 distinct decodes and 200,000 join steps, and a clean result does not establish that the remaining text is
-// safe. A key glued to other Base58 characters is not split out of the
-// resulting longer run.
+// character between runs keeps them apart. Joins start only at a piece that
+// can begin a key, and very run-dense text gets at most 256 distinct decodes
+// and 200,000 join steps. If either limit stops the joined pass before every
+// candidate was looked at, the answer is true; false always means the whole
+// text was scanned and no key was found. A key glued to other Base58
+// characters is not split out of the resulting longer run.
 export const containsMainnetPrivateKey = (text, checksumOk) => {
   if (typeof text !== "string") return false;
   const rejectedIntact = new Set();
@@ -89,7 +90,7 @@ export const containsMainnetPrivateKey = (text, checksumOk) => {
     const still = [];
     for (const start of open) {
       joinedSteps += 1;
-      if (joinedSteps > JOINED_STEP_LIMIT) return false;
+      if (joinedSteps > JOINED_STEP_LIMIT) return true;
       if (start.length + run.length > 111) continue;
       const joined = start + run;
       still.push(joined);
@@ -99,6 +100,7 @@ export const containsMainnetPrivateKey = (text, checksumOk) => {
         : MAINNET_EXTENDED_PRIVATE.test(joined);
       if (!shaped) continue;
       if (checkedJoined.has(joined)) continue;
+      if (joinedChecks >= JOINED_CHECK_LIMIT) return true;
       checkedJoined.add(joined);
       joinedChecks += 1;
       try {
@@ -107,7 +109,6 @@ export const containsMainnetPrivateKey = (text, checksumOk) => {
         // A classifier failure is not evidence that the text is safe.
         return true;
       }
-      if (joinedChecks >= JOINED_CHECK_LIMIT) return false;
     }
     open = still;
     if (run.length < 111 && JOINED_KEY_START.test(run)) open.push(run);

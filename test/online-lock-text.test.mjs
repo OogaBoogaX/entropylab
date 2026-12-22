@@ -506,10 +506,10 @@ const markedProse = (size) => {
   return text;
 };
 
-test("run-dense text stays within the joined-run screening time budget", () => {
+test("run-dense text is refused at the join-step cap within the screening time budget", () => {
   const text = "5 ".repeat(250000).trim();
   const started = Date.now();
-  assert.equal(contains(text, checksumText), false);
+  assert.equal(contains(text, checksumText), true);
   const elapsed = Date.now() - started;
   assert.ok(elapsed < 1500, `run-dense screening took ${elapsed} ms`);
 });
@@ -546,11 +546,21 @@ const base58Marker = (index, width) => {
   return marker;
 };
 
-test("a 5 MB run-dense paste completes (bounded by the join-step cap)", () => {
+const shapedDecoyText = (count) => {
+  const decoys = Array.from({ length: count }, (_, index) => {
+    const candidate = `${MAINNET_WIF.slice(0, 45)}${base58Marker(index, 3)}${MAINNET_WIF.slice(48)}`;
+    return badChecksum(candidate);
+  });
+  assert.equal(new Set(decoys).size, count);
+  // Printable punctuation isolates each decoy, so each contributes one join.
+  return decoys.map((decoy) => `${decoy.slice(0, 26)} ${decoy.slice(26)}`).join(".");
+};
+
+test("a 5 MB run-dense paste is refused at the join-step cap", () => {
   const text = "5 ".repeat((5 * 1024 * 1024) / 2);
   assert.equal(text.length, 5 * 1024 * 1024);
   // The old scan retains 2,621,440 matches before either joined-work cap applies.
-  assert.equal(contains(text, checksumText), false);
+  assert.equal(contains(text, checksumText), true);
 });
 
 test("a split WIF early in a large run-dense paste is still found", () => {
@@ -609,12 +619,12 @@ test("a split WIF after non-key starts is found before the join-step cap", () =>
 
 // Mutation note: removing the joined-check cap makes this repro exceed its
 // time budget and lets the counting validator observe far more than 256 calls.
-test("60,000 distinct WIF-shaped joins are capped at 256 checks per call", () => {
+test("60,000 distinct WIF-shaped joins are refused after 256 checks", () => {
   const runs = Array.from({ length: 60000 }, (_, index) => `K${base58Marker(index, 3)}`);
   assert.equal(new Set(runs).size, 60000);
   const text = runs.join(" ");
   const started = Date.now();
-  assert.equal(contains(text, checksumText), false);
+  assert.equal(contains(text, checksumText), true);
   const elapsed = Date.now() - started;
   assert.ok(elapsed < 1500, `60,000-run screening took ${elapsed} ms`);
 
@@ -624,7 +634,7 @@ test("60,000 distinct WIF-shaped joins are capped at 256 checks per call", () =>
     calls += 1;
     return false;
   };
-  assert.equal(contains(text, countingValidator), false);
+  assert.equal(contains(text, countingValidator), true);
   assert.equal(calls, 256, "the joined loop did not stop at its per-call cap");
 });
 
@@ -633,7 +643,7 @@ test("a split WIF in ordinary prose is still found below the joined-run cap", ()
   assert.equal(contains(text, checksumText), true);
 });
 
-test("a split WIF after 300 shaped decoy joins is intentionally not reported (cap floor)", () => {
+test("a split WIF after 300 shaped decoy joins is refused at the check cap", () => {
   const decoys = Array.from({ length: 300 }, (_, index) => {
     const candidate = `${MAINNET_WIF.slice(0, 45)}${base58Marker(index, 3)}${MAINNET_WIF.slice(48)}`;
     return badChecksum(candidate);
@@ -642,7 +652,32 @@ test("a split WIF after 300 shaped decoy joins is intentionally not reported (ca
   // Printable punctuation isolates each decoy, so each contributes one join.
   const decoyText = decoys.map((decoy) => `${decoy.slice(0, 26)} ${decoy.slice(26)}`).join(".");
   const text = `${decoyText}.${MAINNET_WIF.slice(0, 26)} ${MAINNET_WIF.slice(26)}`;
-  assert.equal(contains(text, checksumText), false);
+  assert.equal(contains(text, checksumText), true);
+});
+
+test("more than 256 distinct shaped decoy joins without a key are refused", () => {
+  assert.equal(contains(shapedDecoyText(300), checksumText), true);
+});
+
+test("exactly 256 distinct shaped decoy joins complete a clean scan", () => {
+  let calls = 0;
+  const countingValidator = (text) => {
+    calls += 1;
+    return checksumText(text);
+  };
+  assert.equal(contains(shapedDecoyText(256), countingValidator), false);
+  assert.equal(calls, 256);
+});
+
+test("the 257th distinct shaped decoy join refuses before another validation", () => {
+  let calls = 0;
+  const countingValidator = (text) => {
+    calls += 1;
+    return checksumText(text);
+  };
+  const result = contains(shapedDecoyText(257), countingValidator);
+  assert.equal(calls, 256);
+  assert.equal(result, true);
 });
 
 test("the joined loop shape-gates 111-character candidates that the validator accepts", () => {
@@ -684,6 +719,19 @@ for (const id of [
     assert.equal(harness.note().hidden, false);
   });
 }
+
+test("online input screening refuses text whose joined scan exceeds the check cap", () => {
+  const harness = lockHarness({ boxes: [{ id: "psbt-text" }] });
+  const field = harness.field("psbt-text");
+  const seen = [];
+  field.addEventListener("input", () => seen.push(field.value));
+  field.value = shapedDecoyText(300);
+  harness.dispatch(field, "input");
+  assert.equal(field.value, "", "text that could not be fully screened survived the input event");
+  assert.ok(seen.length > 0, "the empty value was not re-dispatched to application handlers");
+  assert.ok(seen.every((value) => value === ""), "a target listener observed text that was not fully screened");
+  assert.ok(lockLine(harness, "refusal"), "the refusal line is missing");
+});
 
 test("test-network keys, ordinary text, opt-in, offline and release input remain untouched", () => {
   for (const [label, value, options] of [
@@ -996,21 +1044,36 @@ test("repeated decoy joins do not use up the joined-run cap (only distinct decod
   assert.equal(contains(text, checksumText), true);
 });
 
-test("joins start only where a key can start, and the join-step cap bounds run-dense text (documented floor)", () => {
+test("joins start only where a key can start, and the join-step cap refuses run-dense text", () => {
   // Prose whose pieces cannot begin a key costs no join steps at all.
   let calls = 0;
   const counting = (text) => { calls += 1; return checksumText(text); };
   const prose = "the quick brown fox jumps over the lazy dog ".repeat(2000);
   assert.equal(contains(prose, counting), false);
   assert.equal(calls, 0);
-  // A split WIF after more than 200,000 join steps of "5 " pieces is not reported.
+  // More than 200,000 join steps of "5 " pieces stop the scan before the split WIF.
   const dense = "5 ".repeat(250000);
   const text = `${dense}.${MAINNET_WIF.slice(0, 26)} ${MAINNET_WIF.slice(26)}`;
   const started = Date.now();
-  assert.equal(contains(text, checksumText), false);
+  assert.equal(contains(text, checksumText), true);
   assert.ok(Date.now() - started < 1500, "the join-step cap did not bound the work");
   // The same split WIF without the dense prefix is found.
   assert.equal(contains(`notes ${MAINNET_WIF.slice(0, 26)}\n${MAINNET_WIF.slice(26)}`, checksumText), true);
+});
+
+test("the join-step cap refuses an unfinished scan with no key-shaped joins", () => {
+  // Repeated "x" runs can start an extended key, but no join has a WIF
+  // prefix or an xprv-family prefix, so none reaches the validator.
+  const text = "x ".repeat(250000);
+  let calls = 0;
+  const countingValidator = () => {
+    calls += 1;
+    return false;
+  };
+  const started = Date.now();
+  assert.equal(contains(text, countingValidator), true);
+  assert.ok(Date.now() - started < 1500, "the join-step cap did not bound the work");
+  assert.equal(calls, 0);
 });
 
 test("long whitespace gaps are read once, so gap-dense text stays fast", () => {
