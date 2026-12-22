@@ -163,9 +163,10 @@ cannot show the warning.
 
 MrHodlX's keys count as one signer. A signature does not count toward the
 three when its key is marked revoked in the table, when GPG reports the key
-as expired, or when GPG reports the signature itself as expired. The interim
-key's signature on v1.1.0 is one of these: v1.1.0 now has two counting
-signatures, so use a current release instead.
+or its signing subkey as revoked or expired, or when GPG reports the
+signature itself as expired. The interim key's signature on v1.1.0 is one of
+these: v1.1.0 now has two counting signatures, so use a current release
+instead.
 
 Portland.HODL and w-s-bitcoin sign with subkeys (`C0AF3AD083D6B40A` and
 `EFBB6C556124B3DE`). GPG shows the subkey and its primary fingerprint, and the
@@ -173,15 +174,14 @@ primary fingerprint is the one to compare.
 
 **What the results mean**
 
-- **Good signatures from at least three different signers in the table, with
-  matching fingerprints:**
+- **Three or more good signatures that count, each from a different signer
+  in the table, with matching fingerprints:**
   the hash list is genuine. With step 1's matching checksum, your file is the
   one they signed.
 - **`WARNING: This key is not certified with a trusted signature`:** this is
   normal. It only means you haven't personally marked these keys as trusted in
   GPG. What matters is that the fingerprints match the table.
-- **`BAD signature`, or good signatures from fewer than three different
-  signers:** stop.
+- **`BAD signature`, or fewer than three good signatures that count:** stop.
   Don't use the file. Download the release again and recheck, and if it still
   fails, report it.
 
