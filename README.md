@@ -298,6 +298,13 @@ an explicit error before those pairs are allocated.
   The Editor's input label is version-neutral; the decoded report identifies
   the submitted PSBT version. The separate PSBT Inspector and Nonce Inspector
   retain their v0-only input labels and parsing limits.
+- **Verify → Verify a Bitcoin message** in preview checks BIP322 messages
+  offline. Enter the exact message, address or hex scriptPubKey, and signature.
+  Leave the message blank to use one embedded in a finalized proof of funds.
+  Simple, full and proof formats support a limited set of script templates.
+  Legacy signatures are restricted to P2PKH. Active challenge time locks and
+  unsupported paths give an inconclusive result. Other proof inputs show
+  relative lock warnings separately. Proof amounts are unverified claims.
 - Verifies and extends Bitcoin Core descriptor wallets (Bitcoin Core tab):
   upload a SQLite `wallet.dat` (Bitcoin Core 23+; legacy Berkeley DB wallets
   are refused) and every record is decoded — client versions, wallet flags,

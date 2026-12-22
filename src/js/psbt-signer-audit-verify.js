@@ -56,6 +56,9 @@ import { wasmExports as hodlWasm, withInput as hodlWasmIn, withOutput as hodlWas
 // MAX_SIGNATURE_CHECKS (psbt-wasm/src/verify.rs) and the Inspector's
 // per-file check budget: past it, signatures are unverified, never valid.
 export const SIGNER_AUDIT_MAX_SIGNATURE_CHECKS = 256;
+// BIP-322 uses the same audited transaction layout and full-commitment digests.
+export { bip143AllDigest, bip341Digest, bip341Shared, legacyAllDigest, serializeDocTx,
+  taggedHash, varintBytes, concatBytes, eqBytes, inputClaim };
 // And its separate MAX_LEGACY_DIGEST_BYTES: the bytes hashed to resolve
 // scripts and build digests are bounded too, so a few huge scripts cannot
 // stall the page under the check count (Wicked's review of #1118).
