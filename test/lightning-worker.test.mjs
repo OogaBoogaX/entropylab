@@ -604,16 +604,32 @@ test("a file that cannot be read does not leave the earlier file's read status",
   }
 });
 
-test("the inline Lightning frame rejects both HTML script boundaries", async () => {
+function renderInlineLnFrame(text, css = "", template = "<style>/*FRAME_CSS*/</style><script>/*FRAME_JS*/</script>") {
   const source = readFileSync(new URL("../scripts/build.mjs", import.meta.url), "utf8");
   const frame = source.slice(source.indexOf('let lnFrame ='), source.indexOf('const jsMain ='));
-  const render = text => runInNewContext("(async () => {" + frame + "return lnFrame;})()", {
-    preview: true, SRC: "", join: (_, path) => path, css: "", lnWorker: "",
+  return runInNewContext("(async () => {" + frame + "return lnFrame;})()", {
+    preview: true, SRC: "", join: (_, path) => path, css, lnWorker: "",
     build: async () => ({ outputFiles: [{ text }] }),
-    read: () => "/*FRAME_JS*/",
+    read: () => template,
   });
-  assert.equal(await render("void 0"), "void 0");
-  for (const text of ["</ScRiPt>", "<!--"]) await assert.rejects(render(text), /unsafe/);
+}
+
+test("the inline Lightning frame rejects both HTML script boundaries", async () => {
+  assert.equal(await renderInlineLnFrame("void 0"), "<style></style><script>void 0</script>");
+  for (const text of ["</ScRiPt>", "<!--"]) await assert.rejects(renderInlineLnFrame(text), /unsafe/);
+});
+
+test("the inline Lightning frame template requires each marker exactly once and rejects injected markers", async () => {
+  const template = "<style>/*FRAME_CSS*/</style><script>/*FRAME_JS*/</script>";
+  const text = 'void "$&"', css = 'body::after { content: "$&"; }';
+  assert.equal(await renderInlineLnFrame(text, css, template),
+    "<style>" + css + "</style><script>" + text + "</script>");
+  for (const marker of ["/*FRAME_CSS*/", "/*FRAME_JS*/"]) {
+    await assert.rejects(renderInlineLnFrame(text, css, template.replace(marker, "")), /marker/);
+    await assert.rejects(renderInlineLnFrame(text, css, template + marker), /marker/);
+    await assert.rejects(renderInlineLnFrame(text, css + marker, template), /marker/);
+    await assert.rejects(renderInlineLnFrame(text + marker, css, template), /marker/);
+  }
 });
 
 test("scripts/build.mjs injects the bundled worker source as __LN_WORKER_SOURCE__", () => {

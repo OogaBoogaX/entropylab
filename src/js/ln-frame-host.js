@@ -21,7 +21,7 @@ export function mountLnFrame(host, hodlTText, network) {
   function settings() {
     if (!frame) return;
     if (out.textContent) describeResult();
-    frame.title = hodlTText("Isolated Lightning test inputs");
+    frame.title = hodlTText("Sandboxed Lightning test inputs");
     frame.contentWindow.postMessage({
       type: "settings", network: network() || "mainnet",
       lang: document.documentElement.lang || "en",

@@ -244,7 +244,13 @@ if (preview) {
   })).outputFiles[0].text;
   if (/<\/script|<!--/i.test(script)) throw new Error("Lightning frame bundle contains unsafe inline script markup");
   // The shared CSS already passes the closing-style guard above before either inline style is built.
-  lnFrame = read("ln-frame.html").replace("/*FRAME_CSS*/", () => css).replace("/*FRAME_JS*/", () => script);
+  const template = read("ln-frame.html");
+  for (const marker of ["/*FRAME_CSS*/", "/*FRAME_JS*/"]) {
+    if (template.split(marker).length !== 2 || css.includes(marker) || script.includes(marker)) {
+      throw new Error(`Lightning frame template marker ${marker} must occur exactly once and only in the template`);
+    }
+  }
+  lnFrame = template.replace("/*FRAME_CSS*/", () => css).replace("/*FRAME_JS*/", () => script);
 }
 const jsMain = (await build({
   entryPoints: [join(SRC, "js/app.js")],
