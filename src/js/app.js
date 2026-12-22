@@ -9127,6 +9127,8 @@ var hodlLowEntropyConfirm = null, hodlFingerprintCollisionConfirm = null, hodlBl
 // Only whether the last successfully typed seed words used a passphrase. The
 // passphrase itself, its length and its digest are never retained.
 var hodlInspectorPassphraseUsed = false;
+// True only while the one run the user just confirmed is being started.
+var hodlBlankPassphraseAnswered = false;
 // The below-recommendation check for the Derive Key confirmation (#416), kept
 // pure so the unit suite drives it without a DOM. Only the fresh-entropy
 // sources that can actually derive below their recommendation can warn:
@@ -15039,6 +15041,7 @@ function hodlPsbtRetireInspectorUploads() {
 }
 function hodlEndPsbtSession() {
   hodlInspectorPassphraseUsed = false;
+  hodlBlankPassphraseAnswered = false;
   try { hodlBlankPassphraseConfirm?.close({ restoreFocus: false }); } catch {}
   // A camera failure must not skip the wipe below.
   try { hodlNonceQrCapture?.clear(); } catch {}
@@ -15066,6 +15069,12 @@ function hodlEndPsbtSession() {
   hodlPaintPsbtSession();
   hodlRefreshStationKeyPickers();
   hodlSyncPsbtControls();
+}
+function hodlNonceRetireResult() {
+  hodlSetNonceError(null);
+  hodlPsbtResetNonceInspection();
+  hodlNonceLast = null;
+  document.getElementById("nonce-out").innerHTML = "";
 }
 // The Nonce Inspector runs the same analysis as the PSBT Inspector against its
 // own input and the shared session, and shows only the nonce view.
@@ -16949,6 +16958,7 @@ function hodlSecureEntryBackupRefusal() {
 // digest of the key-box text, never the words or any passphrase information.
 function hodlAskBlankPassphrase(card, run) {
   if (!hodlBlankPassphraseConfirm || !hodlInspectorPassphraseUsed) return false;
+  if (hodlBlankPassphraseAnswered) return false;
   let keyId = card + "-key", passId = card + "-pass";
   let text = document.getElementById(keyId)?.value ?? "";
   try {
@@ -16988,8 +16998,12 @@ function hodlAskBlankPassphrase(card, run) {
     if (!proceed) return;
     let currentDigest = digestOf(document.getElementById(keyId)?.value ?? "");
     if (currentDigest !== digest || !blank()) return;
-    hodlInspectorPassphraseUsed = false;
-    run();
+    hodlBlankPassphraseAnswered = true;
+    try {
+      run();
+    } finally {
+      hodlBlankPassphraseAnswered = false;
+    }
   });
   return true;
 }
@@ -17052,6 +17066,7 @@ function hodlInitPsbt() {
           hodlRunNonce();
           hodlSyncPsbtControls();
         });
+        if (asked) hodlNonceRetireResult();
         if (!asked) hodlRunNonce();
       } catch (exception) {
         if (generation !== hodlPsbtInspectorUploadGeneration) return;
@@ -17081,6 +17096,10 @@ function hodlInitPsbt() {
           hodlRunPsbt();
           hodlSyncPsbtControls();
         });
+        if (asked) {
+          hodlPsbtRetireResult();
+          hodlSetPsbtError(null);
+        }
         if (!asked) hodlRunPsbt();
       } catch (exception) {
         if (generation !== hodlPsbtInspectorUploadGeneration) return;
@@ -28794,6 +28813,7 @@ function hodlInitSecretFieldAutoClear() {
     try { hodlInvalidateDerivation(); } catch {}
     try { hodlLowEntropyConfirm?.close({ restoreFocus: false }); } catch {}
     hodlInspectorPassphraseUsed = false;
+    hodlBlankPassphraseAnswered = false;
     try { hodlBlankPassphraseConfirm?.close({ restoreFocus: false }); } catch {}
     try { hodlFingerprintCollisionConfirm?.close({ restoreFocus: false }); } catch {}
     try { hodlJournalKeyImportConfirm?.close({ restoreFocus: false }); } catch {}

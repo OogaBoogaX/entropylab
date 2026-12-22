@@ -1214,7 +1214,7 @@ const freshSessionInspectors = async () => {
     "hodlPsbtRetireResult", "hodlPsbtClearSignerAudit", "hodlPsbtClearRbfVerdict",
     "hodlPsbtPriv", "hodlPsbtHd", "hodlPsbtSessionText", "hodlPsbtInspected",
     "hodlPsbtCards", "hodlPsbtLast", "hodlNonceLast", "hodlInspectorPassphraseUsed",
-  ], { stubs: {
+  ], { settable: ["hodlBlankPassphraseAnswered"], stubs: {
     document: { getElementById: el, querySelectorAll: () => [] },
     hodlBlankPassphraseConfirm: blankPassphrase,
     hodlNonceQrCapture: null,
@@ -1315,6 +1315,29 @@ test("Continue loads and stamps the no-passphrase wallet, and a later no-passphr
   assert.equal(t.app.hodlInspectorPassphraseUsed, false);
   t.psbt(seedWords);
   assert.equal(t.blank.asks.length, 1, "the no-passphrase load must not arm another question");
+});
+
+test("a load that fails after Continue keeps the blank-passphrase question armed", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  t.psbt(seedWords);
+  assert.equal(t.blank.asks.length, 1);
+  const previous = globalThis.hodlFileLock;
+  globalThis.hodlFileLock = {
+    passphraseRefused: (id) => id === "psbt-pass",
+    fileRefusal: () => "online lock refusal",
+  };
+  try {
+    // The lock engages while the question is open, so Continue's run is
+    // refused before the loader can record a successful load.
+    await t.answer(true);
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+  t.psbt(seedWords);
+  assert.equal(t.blank.asks.length, 2, "a failed confirmed load disarmed the next question");
+  await t.answer(false);
 });
 
 test("the blank-passphrase question follows the typed seed words across both inspector cards", async () => {
