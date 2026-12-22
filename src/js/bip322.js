@@ -17,11 +17,18 @@ const unsupported = Symbol("unsupported");
 function check(condition) {
   if (!condition) throw new Error("Invalid proof");
 }
+// Classify only scripts whose original bytes match the supported canonical
+// template. Check before a witness program is expanded into its scriptCode.
+function canonicalProgram(script) {
+  const program = OutScript.decode(script);
+  if (!eqBytes(OutScript.encode(program), script)) throw unsupported;
+  return program;
+}
 function challengeScript(text) {
   check(text && text.length <= 20000);
   if (/^[0-9a-f]+$/i.test(text)) {
     const script = hex.decode(text);
-    if (!eqBytes(OutScript.encode(OutScript.decode(script)), script)) throw unsupported;
+    canonicalProgram(script);
     return script;
   }
   check(text.length <= 90);
@@ -155,14 +162,16 @@ function delayedKey(script, args, tx, index, keySize) {
       sig !== "CHECKSIG" || immediate?.length !== keySize || delayed?.length !== keySize ||
       !(immediate instanceof Uint8Array) || !(delayed instanceof Uint8Array)) throw unsupported;
   check(args.length === 2 && eqBytes(Script.encode(ops), script));
+  // Validate the whole supported template, regardless of the selected arm.
+  if (typeof operand !== "number" && !(operand instanceof Uint8Array)) throw unsupported;
+  const delay = typeof operand === "number" ? operand : Number(ScriptNum(5, true).decode(operand));
+  check(Number.isInteger(delay) && delay >= 0 && delay <= 0x7fffffff);
+  check(delay > 16 || typeof operand === "number");
   const selector = args[1];
   if (selector.length) {
     check(selector.length === 1 && selector[0] === 1);
     return immediate;
   }
-  const delay = typeof operand === "number" ? operand : Number(ScriptNum(5, true).decode(operand));
-  check(Number.isInteger(delay) && delay >= 0 && delay <= 0x7fffffff);
-  check(delay > 16 || typeof operand === "number");
   const sequence = tx.inputs[index].sequence;
   check(tx.version >= 2 && !(sequence & 0x80000000));
   check((delay & 0x400000) === (sequence & 0x400000) && (delay & 0xffff) <= (sequence & 0xffff));
@@ -199,7 +208,7 @@ function strictEcdsaDer(sig) {
 
 function verifyInput(ctx, index, { claim, scriptSig, stack }) {
   let script = claim.scriptPubKey;
-  let program = OutScript.decode(script);
+  let program = canonicalProgram(script);
   const pushes = Script.decode(scriptSig).map(item => item === 0 ? empty : item);
   check(pushes.every(item => item instanceof Uint8Array && item.length <= 520));
   check(eqBytes(Script.encode(pushes.map(item => item.length ? item : 0)), scriptSig));
@@ -207,7 +216,7 @@ function verifyInput(ctx, index, { claim, scriptSig, stack }) {
   if (wrapped) {
     script = pushes.pop();
     check(script && eqBytes(hash160(script), program.hash));
-    program = OutScript.decode(script);
+    program = canonicalProgram(script);
     if (!["wsh", "wpkh", "ms", "pkh", "pk"].includes(program.type)) throw unsupported;
   }
   const segwit = ["wsh", "wpkh", "tr"].includes(program.type);
@@ -236,7 +245,7 @@ function verifyInput(ctx, index, { claim, scriptSig, stack }) {
       check(digest && secp.verify(der, digest, key, { prehash: false, format: "der", lowS: true }));
       return;
     }
-    program = OutScript.decode(script);
+    program = canonicalProgram(script);
     if (!["ms", "pkh", "pk"].includes(program.type)) throw unsupported;
   } else if (program.type === "wpkh") {
     program = { type: "pkh", hash: program.hash };

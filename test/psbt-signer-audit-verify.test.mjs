@@ -1814,6 +1814,54 @@ test("a 64 KiB PUSHDATA4 push does not hide the OP_CODESEPARATOR that follows it
 // 196/198-200/202 boundary mutants (left/len arithmetic, `left < n` -> false or `<=`, `data > left - header` -> false or `>=`): each only turns "break" into "skip past the end" on a truncated or exactly-fitting final push; both end the scan false.
 // 200:134 (`* 16777216` -> `/`): differs only for a push of 16 MiB or more, which no PSBT within the load limits carries.
 
+// Exercise the verifier's script-classification and delayed-template boundaries
+// without constructing any signed proof. The existing public interoperability
+// cases below cover the full verification path.
+test("BIP322 classification requires exact canonical output and redeem scripts", () => {
+  const source = readFileSync(new URL("../src/js/bip322.js", import.meta.url), "utf8");
+  const helpers = source.slice(source.indexOf("function check("), source.indexOf("function challengeScript("));
+  const prefix = source.slice(source.indexOf("function verifyInput("), source.indexOf("  const segwit ="));
+  const unsupported = Symbol("unsupported");
+  const classify = runInNewContext(helpers + prefix + "return program.type; }\nverifyInput", {
+    OutScript: btc.OutScript, Script: btc.Script, Uint8Array,
+    empty: new Uint8Array(), eqBytes: (a,b) => Buffer.from(a).equals(Buffer.from(b)),
+    hash160: hodlHash160, unsupported,
+  });
+  const program = new Uint8Array(20);
+  const canonical = btc.OutScript.encode({ type: "wpkh", hash: program });
+  const nonminimal = Uint8Array.of(0, 0x4c, 20, ...program);
+  const inputs = script => ({ claim: { scriptPubKey: script }, scriptSig: new Uint8Array(), stack: [] });
+  assert.equal(classify({}, 0, inputs(canonical)), "wpkh");
+  assert.throws(() => classify({}, 0, inputs(nonminimal)), error => error === unsupported);
+  for (const redeem of [canonical, nonminimal]) {
+    const wrapped = btc.OutScript.encode({ type: "sh", hash: hodlHash160(redeem) });
+    const input = { ...inputs(wrapped), scriptSig: btc.Script.encode([redeem]) };
+    if (redeem === canonical) assert.equal(classify({}, 0, input), "wpkh");
+    else assert.throws(() => classify({}, 0, input), error => error === unsupported);
+  }
+});
+
+test("BIP322 delayed-key template requires a numeric operand before choosing an arm", () => {
+  const source = readFileSync(new URL("../src/js/bip322.js", import.meta.url), "utf8");
+  const helpers = source.slice(source.indexOf("function check("), source.indexOf("function challengeScript("));
+  const parser = source.slice(source.indexOf("function delayedKey("), source.indexOf("// Route the exact witness"));
+  const unsupported = Symbol("unsupported");
+  const delayedKey = runInNewContext(helpers + parser + "\ndelayedKey", {
+    Script: btc.Script, ScriptNum: btc.ScriptNum, Uint8Array, unsupported,
+    eqBytes: (a,b) => Buffer.from(a).equals(Buffer.from(b)),
+  });
+  for (const width of [32, 33]) {
+    const immediate = new Uint8Array(width).fill(2);
+    const delayed = new Uint8Array(width).fill(3);
+    const template = operand => btc.Script.encode(["IF", immediate, "ELSE", operand,
+      "CHECKSEQUENCEVERIFY", "DROP", delayed, "ENDIF", "CHECKSIG"]);
+    const args = [new Uint8Array(), Uint8Array.of(1)];
+    const tx = { version: 2, inputs: [{ sequence: 10 }] };
+    assert.deepEqual(delayedKey(template(10), args, tx, 0, width), immediate);
+    assert.throws(() => delayedKey(template("NOP"), args, tx, 0, width));
+  }
+});
+
 // BIP322 message verification uses the audit digests. Public vectors and independent proofs.
 {
   const { Transaction, Script, p2wpkh } = btc;
