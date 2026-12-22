@@ -55,8 +55,9 @@ function start() {
   reset();
   if (derive.disabled) return;
   if (!words.value.trim() || words.value.length > 1024 || pass.value.length > 1024) return fail();
-  const url = URL.createObjectURL(new Blob([__LN_WORKER_SOURCE__], { type: "text/javascript" }));
+  let url;
   try {
+    url = URL.createObjectURL(new Blob([__LN_WORKER_SOURCE__], { type: "text/javascript" }));
     const worker = new Worker(url);
     running = { worker, url, timer: setTimeout(fail, 30000) };
     sync();
@@ -84,7 +85,7 @@ function start() {
     const wasm = Uint8Array.from(atob(ENTROPYLAB_WASM_B64), c => c.charCodeAt(0)).buffer;
     worker.postMessage({ type: "init", wasm }, [wasm]);
   } catch {
-    URL.revokeObjectURL(url);
+    if (url && !running) URL.revokeObjectURL(url);
     fail();
   }
 }

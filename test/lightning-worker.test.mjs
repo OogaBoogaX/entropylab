@@ -708,7 +708,7 @@ test("after End Session the Lightning tool refuses to derive and terminates its 
   });
 }
 
-function isolatedFrameFixture() {
+function isolatedFrameFixture({ createObjectURL = () => { throw new Error("unexpected worker creation"); } } = {}) {
   const messages = [], timers = new Map(), nodes = new Map();
   let timerId = 0;
   const window = new EventTarget(), document = new EventTarget();
@@ -723,9 +723,9 @@ function isolatedFrameFixture() {
   };
   const code = readFileSync(new URL("../src/js/ln-frame.js", import.meta.url), "utf8").replace(/^import .*;$/gm, "");
   runInNewContext(code, { window, document, parent, navigator: { onLine: false }, settingsEvent, initConcealOnLeave,
-    ResizeObserver: class { observe() {} } });
+    ResizeObserver: class { observe() {} }, URL: { createObjectURL, revokeObjectURL() {} }, Blob, __LN_WORKER_SOURCE__: "" });
   const settings = network => window.dispatchEvent(Object.assign(new Event("message"), {
-    source: parent, data: { type: "settings", network, lang: "en", theme: "dark", labels: Array(8).fill("") },
+    source: parent, data: { type: "settings", network, lang: "en", theme: "dark", labels: ["", "", "", "", "", "Failed", "", ""] },
   }));
   settings("mainnet");
   return { window, document, messages, timers, get: document.getElementById, settings };
@@ -777,4 +777,14 @@ test("isolated Lightning input edits and explicit Clear invalidate the public re
   assert.deepEqual(f.messages, [
     { type: "ready" }, { type: "reset" }, { type: "reset" }, { type: "reset" }, { type: "clear" },
   ]);
+});
+
+
+test("isolated Lightning reports a worker URL creation failure without a public key", () => {
+  const f = isolatedFrameFixture({ createObjectURL() { throw new Error("blob URL unavailable"); } });
+  f.get("words").value = LDK_WORDS;
+  f.get("derive").dispatchEvent(new Event("click"));
+  assert.equal(f.get("status").textContent, "Failed");
+  assert.equal(f.get("derive").disabled, false);
+  assert.deepEqual(f.messages, [{ type: "ready" }, { type: "reset" }]);
 });
