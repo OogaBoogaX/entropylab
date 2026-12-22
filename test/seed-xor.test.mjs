@@ -291,3 +291,49 @@ test("concealment removes private text and session wipe clears every input", () 
   assert.equal(doc.getElementById("seedxor-result").hidden, true);
   assert.equal(doc.querySelectorAll("[data-private-value]").length, 0);
 }));
+
+test("duplicate restore parts warn without changing the result, and edits clear the warning", () => withSeedXorDocument((doc) => {
+  const warning = doc.getElementById("seedxor-warning");
+  const restore = (parts) => {
+    const count = doc.getElementById("seedxor-parts");
+    count.value = String(parts.length);
+    count.dispatchEvent({ type: "change", target: count });
+    for (const [index, letter] of ["a", "b", "c", "d"].entries()) {
+      doc.getElementById(`seedxor-part-${letter}`).value = parts[index] || "";
+    }
+    doc.getElementById("seedxor-restore").click();
+  };
+
+  restore(COLDCARD_12);
+  assert.deepEqual(revealSeedXor(doc), [COLDCARD_12_RESULT]);
+  assert.equal(warning.hidden, true);
+
+  restore([COLDCARD_12[0], COLDCARD_12[0], COLDCARD_12[2]]);
+  assert.equal(doc.getElementById("seedxor-result").hidden, false);
+  assert.deepEqual(revealSeedXor(doc), [COLDCARD_12[2]]);
+  assert.equal(warning.hidden, false);
+  assert.ok(warning.textContent.length > 0);
+  const duplicateWarning = warning.textContent;
+
+  const respacedDuplicate = COLDCARD_12[0].toUpperCase().replaceAll(" ", "  ");
+  restore([COLDCARD_12[0], respacedDuplicate, COLDCARD_12[2]]);
+  assert.deepEqual(revealSeedXor(doc), [COLDCARD_12[2]]);
+  assert.equal(warning.hidden, false);
+  assert.equal(warning.textContent, duplicateWarning);
+
+  restore([COLDCARD_12[0], COLDCARD_12[0]]);
+  assert.equal(warning.hidden, false);
+  const twoPartWarning = warning.textContent;
+
+  // f0 XOR 0f XOR ff is zero, with three different valid parts.
+  restore([F0_24, OF_24, FF_24]);
+  assert.deepEqual(revealSeedXor(doc), [ZERO_24]);
+  assert.equal(warning.hidden, false);
+  assert.notEqual(warning.textContent, twoPartWarning);
+  assert.equal(twoPartWarning, duplicateWarning);
+
+  const edited = doc.getElementById("seedxor-part-a");
+  edited.value = `${edited.value} `;
+  doc.getElementById("seedxor-card").dispatchEvent({ type: "input", target: edited });
+  assert.equal(warning.hidden, true);
+}));
