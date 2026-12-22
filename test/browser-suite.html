@@ -1013,6 +1013,14 @@
       // Browser navigator.onLine does not reliably indicate physical isolation.
       const driver = `<script>
         Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+        // Headless browser instances can run in background without native
+        // window focus. Exercise the real frame's blur listener explicitly
+        // on request and acknowledge only test-driver completion.
+        window.addEventListener("message", event => {
+          if (event.source !== parent || event.data?.type !== "test-driver-blur") return;
+          window.dispatchEvent(new Event("blur"));
+          parent.postMessage({type: "test-driver-blurred"}, "*");
+        });
         window.addEventListener("load", () => {
           const timer = setInterval(() => {
             const go = document.getElementById("derive");
@@ -1029,18 +1037,23 @@
       frame.srcdoc = frame.srcdoc.replace("<script>", () => driver + "<script>");
       await until(() => out.textContent === expected, "the isolated worker public key", 30000);
       assert(!frame.contentDocument, "the parent must not access the opaque frame document");
-      equal(document.activeElement, frame);
       out.tabIndex = 0;
       out.focus();
       out.click();
-      await wait(100);
-      equal(document.activeElement, out);
+      // A synthetic click alone does not guarantee native focus transfer in
+      // headless Chrome. Deliver blur to the actual opaque document and wait
+      // for its driver acknowledgement, after any production reset message.
+      frame.contentWindow.postMessage({type: "test-driver-blur"}, "*");
+      await until(() => messages.some(({ data }) => data.type === "test-driver-blurred"), "isolated frame blur handled");
       equal(out.textContent, expected);
       for (const { origin, data: message } of messages) {
         equal(origin, "null");
         assert(message && typeof message === "object", "unexpected frame payload");
         const keys = Object.keys(message).sort().join(",");
-        if (message.type === "node") {
+        if (message.type === "test-driver-blurred") {
+          // This is the single explicit test-only acknowledgement above.
+          equal(keys, "type");
+        } else if (message.type === "node") {
           equal(keys, "pubkey,type");
           equal(message.pubkey, expected);
         } else if (message.type === "size") {
