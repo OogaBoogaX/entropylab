@@ -1145,6 +1145,7 @@ words, pick one of the checksum words.</span></span>
       <p class="edge-note is-private preview-station-note">Preview only: not approved for real use. Use a test seed, and do not fund anything made here.</p>
       <p class="edge-note is-private">Shares are private. Anyone with enough shares to meet the threshold can rebuild the secret.</p>
       <p class="edge-note is-private" id="codex32-checksum-note">This does not find typing mistakes. A wrong character still gets a valid checksum, and that share then recovers a wrong secret. Compare every character with your source.</p>
+      <p class="edge-note is-private" id="codex32-set-note" hidden>Codex32 cannot tell whether every share comes from the same set. A share from another set, or a share with a wrong character and a recalculated checksum, gives a wrong result that still has a valid checksum. Check that all shares belong to one set, and compare every character with your source.</p>
       <p class="edge-note is-muted">MS1 only. CW1 and CX1 strings are not supported.</p>
       <p class="label" id="codex32-mode-label">Action</p>
       <div class="row segmented-control is-wide is-half" id="codex32-modes" role="group" aria-labelledby="codex32-mode-label">
