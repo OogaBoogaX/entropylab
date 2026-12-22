@@ -355,7 +355,7 @@ export function mountSlip39Check(host, {
   // ── State ────────────────────────────────────────────────────────────────
   let current = "backup";
   let restored = null; // { fingerprint, addresses: { network: [...] }, shape }
-  let made = null; // { shares: [words], threshold, count, rolls, from: "make" | "replace" | "replace-no-rolls" } while made shares show
+  let made = null; // { shares: [words], threshold, count, rolls, from: "make" | "replace" | "replace-no-rolls", passphrase: boolean (Make only) } while made shares show
   // While the shares just made are checked: the wallet they restore and a
   // digest of each of them, set by Check my written shares. Kept in memory
   // only; wiped when dropped, by a change to another mode, Clear, End session
@@ -549,6 +549,9 @@ export function mountSlip39Check(host, {
     addressesWithheld.hidden = !withheld;
     addressBlock.setAttribute("data-slip39-addresses", withheld ? "withheld" : "shown");
     if (withheld) {
+      relabel(addressesWithheld, "text", T(made?.from === "make"
+        ? "Receive addresses stay hidden until Check my written shares passes."
+        : "Receive addresses are shown only once this check passes."));
       addressBlock.innerHTML = "";
       return;
     }
@@ -857,8 +860,8 @@ export function mountSlip39Check(host, {
         return fail(() => `${say(text, vars)} ${say("No shares were made.")}`);
       }
       const derived = derive(outcome.masterSecret);
-      restored = { fingerprint: derived.fingerprint, addresses: derived.addresses, shape: { identifier: outcome.identifier, extendable: false, iterationExponent: 1, groupThreshold: 1, groupCount: 1, length: size, groups: [{ index: 0, threshold, members: [] }] } };
-      made = { shares: outcome.shares, threshold, count, rolls: outcome.rolls, from: "make" };
+      restored = { fingerprint: derived.fingerprint, addresses: derived.addresses, withheld: true, shape: { identifier: outcome.identifier, extendable: false, iterationExponent: 1, groupThreshold: 1, groupCount: 1, length: size, groups: [{ index: 0, threshold, members: [] }] } };
+      made = { shares: outcome.shares, threshold, count, rolls: outcome.rolls, from: "make", passphrase: passphrase.length > 0 };
     } catch {
       restored = null;
       made = null;
@@ -868,7 +871,9 @@ export function mountSlip39Check(host, {
       outcome?.masterSecret?.fill(0);
     }
     setState("made");
-    setStatus("edge-note is-public", T("Made {count} shares from {rolls} rolls. Any {threshold} of them restore the wallet below.", { count, rolls: made.rolls, threshold }));
+    setStatus("edge-note is-public", made.passphrase
+      ? T("Made {count} shares from {rolls} rolls, with a passphrase. Any {threshold} of them, together with that passphrase, restore the wallet below.", { count, rolls: made.rolls, threshold })
+      : T("Made {count} shares from {rolls} rolls, with no passphrase. Any {threshold} of them restore the wallet below.", { count, rolls: made.rolls, threshold }));
     summary.setAttribute("data-slip39-describes", "made");
     relabel(summary, "text", summaryText(restored.shape));
     renderMade();
