@@ -1474,6 +1474,28 @@ test("editing the words or passphrase while the question is open makes Continue 
   assert.equal(t.app.hodlInspectorPassphraseUsed, true);
 });
 
+test("editing the payload while the question is open makes Continue load nothing", async () => {
+  for (const station of ["psbt", "nonce"]) {
+    const t = await freshSessionInspectors();
+    t[station](seedWords, "one");
+    const before = {
+      who: t.who(),
+      output: t.el(`${station}-out`).innerHTML,
+      stamp: t.app.hodlPsbtInspected[`${station}-go`],
+    };
+    t[station](seedWords);
+    assert.equal(t.blank.asks.length, 1, `${station}: the fixture did not open the question`);
+    t.el(`${station}-text`).value = "changed while the question was open";
+    await t.answer(true);
+    assert.equal(t.who(), before.who, `${station}: Continue loaded another key`);
+    assert.equal(t.el(`${station}-out`).innerHTML, before.output, `${station}: Continue inspected the changed payload`);
+    assert.equal(t.app.hodlPsbtInspected[`${station}-go`], before.stamp, `${station}: the refused Continue was stamped`);
+    assert.equal(t.el(`${station}-key`).value, seedWords, `${station}: a key load cleared the typed words`);
+    assert.equal(t.el(`${station}-text`).value, "changed while the question was open");
+    assert.equal(t.app.hodlInspectorPassphraseUsed, true, `${station}: the refused Continue disarmed the question`);
+  }
+});
+
 test("End session closes the question and switches it off", async () => {
   const t = await freshSessionInspectors();
   t.psbt(seedWords, "one");

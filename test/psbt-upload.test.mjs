@@ -279,6 +279,186 @@ test("inspector uploads wait for a due blank-passphrase decision", async () => {
   }
 });
 
+const inspectorSeedWords = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+// Run the real question module around a minimal modal. The tests can therefore
+// observe replacement, cancellation and Continue without a browser DOM.
+const realBlankPassphraseQuestion = () => {
+  const source = read("src/js/blank-passphrase-confirm.js")
+    .replace(/^import .*$/gm, "")
+    .replaceAll("export const ", "const ");
+  const elements = new Map();
+  let open = false, openings = 0;
+  const overlay = {
+    querySelector(selector) {
+      if (!elements.has(selector)) elements.set(selector, {
+        textContent: "",
+        addEventListener(type, fn) { this[`on${type}`] = fn; },
+      });
+      return elements.get(selector);
+    },
+  };
+  const context = vm.createContext({
+    document: { getElementById: () => null },
+    t: (text) => text,
+    createModal: () => ({
+      overlay,
+      show() { open = true; openings += 1; },
+      hide() { open = false; },
+      isOpen: () => open,
+    }),
+  });
+  vm.runInContext(`${source}\nthis.question = initBlankPassphraseConfirm();`, context);
+  const answers = [];
+  const openQuestion = context.question.open;
+  context.question.open = (...args) => {
+    const decision = openQuestion(...args);
+    decision.then((answer) => answers.push(answer));
+    return decision;
+  };
+  return {
+    question: context.question,
+    answers,
+    openings: () => openings,
+    proceed: () => elements.get("#blank-passphrase-continue").onclick(),
+  };
+};
+
+const blankPassphraseRaceHarness = () => {
+  const harness = inspectorHarness();
+  const { ctx, get } = harness;
+  const source = read("src/js/app.js");
+  const ask = source.slice(
+    source.indexOf("function hodlInspectorKeyIsHex(text)"),
+    source.indexOf("function hodlPsbtGoClick()"),
+  );
+  const psbtClick = source.match(/function hodlPsbtGoClick\(\) \{[\s\S]*?\n\}/)?.[0];
+  const nonceClick = source.match(/function hodlNonceGoClick\(\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(ask && psbtClick && nonceClick, "the real blank-passphrase handlers were not found");
+  vm.runInContext(`${ask}\n${psbtClick}\n${nonceClick}`, ctx);
+
+  const dialog = realBlankPassphraseQuestion();
+  const runs = { psbt: 0, nonce: 0 };
+  let psbtRetirements = 0, syncs = 0;
+  ctx.hodlBlankPassphraseConfirm = dialog.question;
+  ctx.hodlInspectorPassphraseUsed = true;
+  ctx.hodlBlankPassphraseAnswered = false;
+  ctx.TextEncoder = TextEncoder;
+  ctx.hodlSha256 = (bytes) => bytes;
+  ctx.hodlHex = { encode: (bytes) => Buffer.from(bytes).toString("hex") };
+  ctx.hodlValidateMnemonic = (text) => ({ ok: text === inspectorSeedWords });
+  ctx.hodlStationPassphraseBytes = (id) => get(id).value ? new TextEncoder().encode(get(id).value) : "";
+  ctx.hodlRunPsbt = () => { runs.psbt += 1; return true; };
+  ctx.hodlRunNonce = () => { runs.nonce += 1; return true; };
+  ctx.hodlMarkPsbtInspected = () => {};
+  ctx.hodlPsbtRetireResult = () => {
+    psbtRetirements += 1;
+    get("psbt-out").innerHTML = "";
+  };
+  ctx.hodlPsbtResetNonceInspection = () => {};
+  ctx.hodlPsbtInspected = { "psbt-go": "stamp:psbt", "nonce-go": "stamp:nonce" };
+  ctx.hodlNonceLast = { earlier: true };
+  ctx.hodlSyncPsbtControls = () => { syncs += 1; };
+  get("psbt-out").innerHTML = "previous result";
+  get("nonce-out").innerHTML = "previous result";
+
+  const pendingUpload = (prefix) => {
+    let resolve;
+    get(`${prefix}-file`).files = [{
+      size: 2,
+      arrayBuffer: () => new Promise((done) => { resolve = done; }),
+    }];
+    get(`${prefix}-file`).onchange();
+    return async () => {
+      resolve(Uint8Array.of(4, 5).buffer);
+      await new Promise((done) => setTimeout(done, 0));
+    };
+  };
+  return {
+    ...harness, dialog, runs, pendingUpload,
+    psbtRetirements: () => psbtRetirements,
+    syncs: () => syncs,
+  };
+};
+
+test("a PSBT read finishing during its own question goes back, and a fresh Continue runs once", async () => {
+  const harness = blankPassphraseRaceHarness();
+  const finish = harness.pendingUpload("psbt");
+  harness.get("psbt-key").value = inspectorSeedWords;
+  harness.get("psbt-pass").value = "";
+  harness.get("psbt-text").value = "pasted transaction";
+  harness.ctx.hodlPsbtGoClick();
+  assert.equal(harness.dialog.question.isOpen(), true);
+  assert.equal(harness.runs.psbt, 0);
+
+  await finish();
+  assert.equal(harness.dialog.question.isOpen(), false);
+  assert.deepEqual(harness.dialog.answers, [false], "the pending decision was not ended as go back");
+  assert.equal(harness.dialog.openings(), 1, "the upload asked again");
+  assert.equal(harness.runs.psbt, 0, "the finished read answered the pending Inspect");
+  assert.equal(harness.runs.nonce, 0);
+  assert.equal(harness.get("psbt-text").value, "BAU=");
+  assert.equal(harness.psbtRetirements(), 1);
+  assert.equal(harness.get("psbt-out").innerHTML, "");
+  assert.ok(harness.syncs() >= 1, "the finished upload did not sync the controls");
+
+  harness.ctx.hodlPsbtGoClick();
+  assert.equal(harness.dialog.question.isOpen(), true);
+  assert.equal(harness.dialog.openings(), 2);
+  harness.dialog.proceed();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(harness.runs.psbt, 1, "Continue did not run the fresh Inspect exactly once");
+  assert.equal(harness.runs.nonce, 0);
+  assert.equal(harness.dialog.question.isOpen(), false);
+  assert.deepEqual(harness.dialog.answers, [false, true]);
+  assert.equal(harness.get("psbt-text").value, "BAU=");
+});
+
+test("a Nonce read finishing during a PSBT question closes it without either inspector running", async () => {
+  for (const nonceKey of [inspectorSeedWords, ""]) {
+    const harness = blankPassphraseRaceHarness();
+    const finish = harness.pendingUpload("nonce");
+    harness.get("psbt-key").value = inspectorSeedWords;
+    harness.get("psbt-pass").value = "";
+    harness.get("psbt-text").value = "pasted transaction";
+    harness.get("nonce-key").value = nonceKey;
+    harness.get("nonce-pass").value = "";
+    harness.ctx.hodlPsbtGoClick();
+    assert.equal(harness.dialog.question.isOpen(), true);
+
+    await finish();
+    assert.equal(harness.dialog.question.isOpen(), false);
+    assert.deepEqual(harness.dialog.answers, [false]);
+    assert.equal(harness.dialog.openings(), 1, "the Nonce upload replaced or repeated the PSBT question");
+    assert.equal(harness.runs.psbt, 0);
+    assert.equal(harness.runs.nonce, 0, nonceKey ? "the Nonce upload ran its inspection" : "an empty Nonce key box ran behind the dialog");
+    assert.equal(harness.get("nonce-text").value, "BAU=");
+  }
+});
+
+test("a PSBT read finishing during a Nonce question closes it without either inspector running", async () => {
+  for (const psbtKey of [inspectorSeedWords, ""]) {
+    const harness = blankPassphraseRaceHarness();
+    const finish = harness.pendingUpload("psbt");
+    harness.get("nonce-key").value = inspectorSeedWords;
+    harness.get("nonce-pass").value = "";
+    harness.get("nonce-text").value = "pasted transaction";
+    harness.get("psbt-key").value = psbtKey;
+    harness.get("psbt-pass").value = "";
+    harness.ctx.hodlNonceGoClick();
+    assert.equal(harness.dialog.question.isOpen(), true);
+
+    await finish();
+    assert.equal(harness.dialog.question.isOpen(), false);
+    assert.deepEqual(harness.dialog.answers, [false]);
+    assert.equal(harness.dialog.openings(), 1, "the PSBT upload replaced or repeated the Nonce question");
+    assert.equal(harness.runs.psbt, 0, psbtKey ? "the PSBT upload ran its inspection" : "an empty PSBT key box ran behind the dialog");
+    assert.equal(harness.runs.nonce, 0);
+    assert.equal(harness.get("psbt-text").value, "BAU=");
+  }
+});
+
 test("editor Clear retires a pending file read and its error", async () => {
   const { initPsbtEditor } = await import("../src/js/psbt-editor.js");
   for (const reject of [false, true]) {

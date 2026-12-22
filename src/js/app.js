@@ -16962,12 +16962,12 @@ function hodlInspectorKeyIsHex(text) {
   return /^[0-9a-fA-F]{64}$/.test(hex);
 }
 // Ask before replacing a passphrase-backed seed session with the same kind of
-// key material and an empty passphrase box. The pending closure retains only a
-// digest of the key-box text, never the words or any passphrase information.
+// key material and an empty passphrase box. The pending closure retains only
+// digests of the key and payload boxes, never their text or passphrase information.
 function hodlAskBlankPassphrase(card, run) {
   if (!hodlBlankPassphraseConfirm || !hodlInspectorPassphraseUsed) return false;
   if (hodlBlankPassphraseAnswered) return false;
-  let keyId = card + "-key", passId = card + "-pass";
+  let keyId = card + "-key", passId = card + "-pass", payloadId = card + "-text";
   let text = document.getElementById(keyId)?.value ?? "";
   try {
     if (hodlInspectorKeyIsHex(text)) return false;
@@ -17001,12 +17001,13 @@ function hodlAskBlankPassphrase(card, run) {
       bytes.fill(0);
     }
   };
-  let digest = digestOf(text);
+  let digest = digestOf(text), payloadDigest = digestOf(document.getElementById(payloadId)?.value ?? "");
   text = "";
   hodlBlankPassphraseConfirm.open(document.getElementById(passId)).then((proceed) => {
     if (!proceed) return;
     let currentDigest = digestOf(document.getElementById(keyId)?.value ?? "");
-    if (currentDigest !== digest || !blank()) return;
+    let currentPayloadDigest = digestOf(document.getElementById(payloadId)?.value ?? "");
+    if (currentDigest !== digest || currentPayloadDigest !== payloadDigest || !blank()) return;
     hodlBlankPassphraseAnswered = true;
     try {
       run();
@@ -17071,12 +17072,17 @@ function hodlInitPsbt() {
         if (generation !== hodlPsbtInspectorUploadGeneration) return;
         const bytes = hodlPsbtInspectorBytesFromUpload(upload);
         document.getElementById("nonce-text").value = hodlBytesToB64(bytes);
-        const asked = hodlAskBlankPassphrase("nonce", () => {
-          hodlRunNonce();
-          hodlSyncPsbtControls();
-        });
-        if (asked) hodlNonceRetireResult();
-        if (!asked) hodlRunNonce();
+        if (hodlBlankPassphraseConfirm?.isOpen?.()) {
+          hodlBlankPassphraseConfirm.close();
+          hodlNonceRetireResult();
+        } else {
+          const asked = hodlAskBlankPassphrase("nonce", () => {
+            hodlRunNonce();
+            hodlSyncPsbtControls();
+          });
+          if (asked) hodlNonceRetireResult();
+          if (!asked) hodlRunNonce();
+        }
       } catch (exception) {
         if (generation !== hodlPsbtInspectorUploadGeneration) return;
         hodlSetNonceError({ raw: exception.message || String(exception) });
@@ -17101,15 +17107,21 @@ function hodlInitPsbt() {
         if (generation !== hodlPsbtInspectorUploadGeneration) return;
         const bytes = hodlPsbtInspectorBytesFromUpload(upload);
         document.getElementById("psbt-text").value = hodlBytesToB64(bytes);
-        const asked = hodlAskBlankPassphrase("psbt", () => {
-          hodlRunPsbt();
-          hodlSyncPsbtControls();
-        });
-        if (asked) {
+        if (hodlBlankPassphraseConfirm?.isOpen?.()) {
+          hodlBlankPassphraseConfirm.close();
           hodlPsbtRetireResult();
           hodlSetPsbtError(null);
+        } else {
+          const asked = hodlAskBlankPassphrase("psbt", () => {
+            hodlRunPsbt();
+            hodlSyncPsbtControls();
+          });
+          if (asked) {
+            hodlPsbtRetireResult();
+            hodlSetPsbtError(null);
+          }
+          if (!asked) hodlRunPsbt();
         }
-        if (!asked) hodlRunPsbt();
       } catch (exception) {
         if (generation !== hodlPsbtInspectorUploadGeneration) return;
         hodlSetPsbtError({ raw: exception.message || String(exception) });
