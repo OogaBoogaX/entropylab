@@ -1071,7 +1071,7 @@ words, pick one of the checksum words.</span></span>
           <input id="bip322-address" class="field" type="text" maxlength="20000" spellcheck="false" autocomplete="off" autocapitalize="off">
           <label class="label" for="bip322-message">Exact message</label>
           <textarea id="bip322-message" class="field" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="bip322-note"></textarea>
-          <p class="field-note" id="bip322-note">Spaces and line breaks matter. Leave blank to use the message in a proof of funds.</p>
+          <p class="field-note" id="bip322-note">Spaces and line breaks matter. The browser converts CRLF line endings to LF, so a message signed with CRLF cannot be verified by pasting it here. Leave blank to use the message in a proof of funds.</p>
           <label class="label" for="bip322-signature">Signature or finalized proof of funds</label>
           <textarea id="bip322-signature" class="field" rows="4" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
           <div class="row tool-actions">

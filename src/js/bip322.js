@@ -1,5 +1,6 @@
 // BIP-322 v2.1 verifier. Restrict success to exact, fully understood
 // satisfaction templates. A signature match alone is never script execution.
+import { bech32m } from "@scure/base";
 import { Address, NETWORK, TEST_NETWORK, OutScript, RawWitness, Script, ScriptNum } from "@scure/btc-signer";
 import { sha256, hash160 } from "./hashes.js";
 import { secp256k1 as secp } from "./secp256k1.js";
@@ -18,11 +19,33 @@ function check(condition) {
 }
 function challengeScript(text) {
   check(text && text.length <= 20000);
-  if (/^[0-9a-f]+$/i.test(text)) return hex.decode(text);
+  if (/^[0-9a-f]+$/i.test(text)) {
+    const script = hex.decode(text);
+    if (!eqBytes(OutScript.encode(OutScript.decode(script)), script)) throw unsupported;
+    return script;
+  }
   check(text.length <= 90);
   const net = /^bcrt1/i.test(text) ? { ...TEST_NETWORK, bech32: "bcrt" }
     : /^(tb1|[mn2])/i.test(text) ? TEST_NETWORK : NETWORK;
-  return OutScript.encode(Address(net).decode(text));
+  let decoded;
+  try {
+    decoded = Address(net).decode(text);
+  } catch (error) {
+    if (isFutureWitnessAddress(text, net.bech32)) throw unsupported;
+    throw error;
+  }
+  return OutScript.encode(decoded);
+}
+
+function isFutureWitnessAddress(text, hrp) {
+  try {
+    const { prefix, words } = bech32m.decode(text, 90);
+    if (prefix !== hrp || !(words[0] >= 2 && words[0] <= 16)) return false;
+    const { length } = bech32m.fromWords(words.slice(1));
+    return length >= 2 && length <= 40;
+  } catch {
+    return false;
+  }
 }
 
 function legacy(message, script, signature) {
