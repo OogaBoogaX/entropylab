@@ -3562,7 +3562,6 @@
   "Made one share for the same wallet. It is determined by the original set and matches any earlier single share of this backup word for word, so the check also passes on an earlier single card. Keep the card that passes the check, and destroy only the other shares of this backup.": "74f029b020825bbf0a82604eeea25aa39a6e622d0f23a8399ac1c56fd613e611",
   "The rolls or a setting changed. Make the shares again.": "aa681ac6135eab93f0402dd8c10adc1c6c71cbab024ba1d9dbfaf8e20949e39f",
   "The shares could not be made.": "d6c9538bd5f8860af0261723b180355567ae73a27f2b981206f2d58663bce50b",
-  "Made {count} shares from {rolls} rolls. Any {threshold} of them restore the wallet below.": "59c1c79cf657b9f90194236410ebd0b16d1eccdaad79a8bb60e8e57da919a58c",
   "Have you written every share?": "9d6b1e0883009a56c28fd6c80ae23376b33130c98dda0d378dffadf190ee58ff",
   "No rolls needed: this backup is not extendable, so a single share is determined by the original set.": "83257111b0098eba5d6266cadfd2157812082f68a8d391fc9806b8692572fc8e",
   "The shares above could not be read again. Combine them again.": "2131760c87dcc01d447cc7fc82cd76b799b0968f48fa09256c7ee7376198c860",
@@ -3599,5 +3598,8 @@
   "Exact message": "7354063e756dc9db6e1006ea54c3c2416724dce0baf682f97d3876ed12428bad",
   "Spaces and line breaks matter. The browser changes Windows-style line breaks, so a message signed with them cannot be verified by pasting it here. Leave blank to use the message in a proof of funds.": "d8b849ea920df5ec241b71ce3de026e8f773892052d284fbeec6395ac89784c0",
   "Signature or finalized proof of funds": "063ddff00f88a418f680159349853ddb8c885e64d330c3ca755a70be8e3fbf67",
-  "Inconclusive. This preview checks only proof messages of 2 to 330 printable ASCII characters (plain English letters, digits, common keyboard symbols and spaces), with no space at the start or end and no three spaces in a row.": "04e483fe7eae1ecf44d4c8d33861ea26673aaa629b4e5513b812581b2732e64a"
+  "Inconclusive. This preview checks only proof messages of 2 to 330 printable ASCII characters (plain English letters, digits, common keyboard symbols and spaces), with no space at the start or end and no three spaces in a row.": "04e483fe7eae1ecf44d4c8d33861ea26673aaa629b4e5513b812581b2732e64a",
+  "Receive addresses stay hidden until Check my written shares passes.": "42c96bb646a2bc1a6d15d86980d08dfe73a49c4aa6b9b46b22185fb29536956b",
+  "Made {count} shares from {rolls} rolls, with a passphrase. Any {threshold} of them, together with that passphrase, restore the wallet below.": "38ebe771726e8d972259abd77e7cb2108c53e67a4a68fc0e254fc0b76080aebd",
+  "Made {count} shares from {rolls} rolls, with no passphrase. Any {threshold} of them restore the wallet below.": "bf4d6a3d5a570ed2b29f3ff4817bd238f8c31fb0680e555d0e7c3214058cc38e"
 }
