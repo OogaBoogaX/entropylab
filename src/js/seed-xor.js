@@ -257,7 +257,8 @@ export function initSeedXor({ doc = document, copyIcon: icon = () => "" } = {}) 
       if (hasDuplicateSeedXorParts(parts)) {
         const warning = element("seedxor-warning");
         if (warning) {
-          warning.textContent = t("WARNING: two of the parts you entered are identical. The phrase below is not the restored seed. Check that you entered each part only once.");
+          const earlierWarning = warning.hidden ? "" : warning.textContent.trim();
+          warning.textContent = t("WARNING: two of the parts you entered are identical. The phrase below is not the restored seed. Check that you entered each part only once.") + (earlierWarning ? ` ${earlierWarning}` : "");
           warning.hidden = false;
         }
       }

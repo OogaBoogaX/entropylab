@@ -330,7 +330,15 @@ test("duplicate restore parts warn without changing the result, and edits clear 
   assert.deepEqual(revealSeedXor(doc), [ZERO_24]);
   assert.equal(warning.hidden, false);
   assert.notEqual(warning.textContent, twoPartWarning);
-  assert.equal(twoPartWarning, duplicateWarning);
+  const zeroWarning = warning.textContent;
+
+  restore([COLDCARD_12[0], COLDCARD_12[0], COLDCARD_12[1], COLDCARD_12[1]]);
+  assert.equal(warning.hidden, false);
+  assert.ok(warning.textContent.includes(zeroWarning));
+  assert.ok(warning.textContent.length > zeroWarning.length);
+  assert.ok(warning.textContent.includes(duplicateWarning));
+  assert.equal(warning.textContent, `${duplicateWarning} ${zeroWarning}`);
+  assert.ok(twoPartWarning.includes(duplicateWarning) && twoPartWarning.includes(zeroWarning));
 
   const edited = doc.getElementById("seedxor-part-a");
   edited.value = `${edited.value} `;
