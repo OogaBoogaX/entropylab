@@ -62,22 +62,24 @@ function witness(bytes) {
   check(items.length <= 1000 && eqBytes(RawWitness.encode(items), bytes));
   return items;
 }
+// Preview keeps #303's printable-ASCII subset of the COLDCARD PoR
+// signer policy (which also allows tabs and newlines), not a BIP322 rule.
+// https://github.com/coldcard/firmware/blob/8ba875bd8c253572133be3b560c5309b1b1dcafc/docs/proof-of-reserves-bip-322.md
 function proofMessage(message) {
   return /^[ -~]{2,330}$/.test(message) && !/^ | $|   /.test(message);
 }
-function proofDoc(bytes, result, message) {
+function proofDoc(bytes, message) {
   const doc = psbtInspectDoc(bytes);
   check(!doc.rustBitcoinError && !doc.txSanityError && !doc.inputConflicts?.length);
   const field = doc.globals.find(pair => pair.type === 9);
+  let embedded;
   if (field) {
-    check(field.key === "09" && field.value.length <= 660);
-    const raw = hex.decode(field.value);
-    check(raw.every(b => b < 128));
-    result.embedded = new TextDecoder().decode(raw);
-    check(proofMessage(result.embedded) && (!message || result.embedded === message));
+    check(field.key === "09");
+    // BIP322 specifies UTF-8. Preserve BOM bytes as part of the message.
+    embedded = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(hex.decode(field.value));
+    check(!message || embedded === message);
   }
-  check(message || result.embedded);
-  return doc;
+  return { doc, embedded };
 }
 
 function txLayout(tx) {
@@ -188,6 +190,13 @@ function tapLeaf(tx, index, claim, stack) {
   return hex.decode(trace.leafHash);
 }
 
+function strictEcdsaDer(sig) {
+  check(sig.at(-1) === 1 && sig.length <= 73);
+  const der = sig.slice(0, -1);
+  check(eqBytes(secp.Signature.fromBytes(der, "der").toBytes("der"), der));
+  return der;
+}
+
 function verifyInput(ctx, index, { claim, scriptSig, stack }) {
   let script = claim.scriptPubKey;
   let program = OutScript.decode(script);
@@ -222,10 +231,9 @@ function verifyInput(ctx, index, { claim, scriptSig, stack }) {
     check(script && script.length <= 10000 && eqBytes(sha256(script), program.hash));
     if (script[0] === 0x63) {
       const key = delayedKey(script, stack, ctx.tx, index, 33);
-      const sig = stack[0];
+      const der = strictEcdsaDer(stack[0]);
       const digest = bip143AllDigest(ctx.raw, index, script, claim.value);
-      check(digest && sig.at(-1) === 1 && sig.length <= 73);
-      check(secp.verify(sig.slice(0, -1), digest, key, { prehash: false, format: "der", lowS: true }));
+      check(digest && secp.verify(der, digest, key, { prehash: false, format: "der", lowS: true }));
       return;
     }
     program = OutScript.decode(script);
@@ -254,9 +262,7 @@ function verifyInput(ctx, index, { claim, scriptSig, stack }) {
   check(digest);
   let k = 0;
   for (const sig of args) {
-    check(sig.at(-1) === 1 && sig.length <= 73);
-    const der = sig.slice(0, -1);
-    check(eqBytes(secp.Signature.fromBytes(der, "der").toBytes("der"), der));
+    const der = strictEcdsaDer(sig);
     for (;;) {
       const key = keys[k++];
       check(key && (key.length === 33 || (!segwit && key.length === 65 && key[0] === 4)));
@@ -277,10 +283,6 @@ export function verifyBip322(message, address, signature) {
       result.prefix = "unknown";
       return result;
     }
-    if (prefix === "pof" && message && !proofMessage(message)) {
-      result.error = "ASCII";
-      return result;
-    }
     const text = signature.slice(prefix?.length ?? 0);
     const bytes = Uint8Array.from(atob(text), c => c.charCodeAt(0));
     check(bytes.length && base64.encode(bytes) === text);
@@ -293,21 +295,29 @@ export function verifyBip322(message, address, signature) {
       result.state = "valid";
       return result;
     }
-    const doc = prefix === "pof" ? proofDoc(bytes, result, message) : null;
-    const hash = taggedHash("BIP0322-signed-message", utf8.encode(result.embedded ?? message));
-    result.message_hash = hex.encode(hash);
-    const spend = serializeTx({
-      version: 0, locktime: 0,
-      inputs: [{ txid: new Uint8Array(32), vout: 0xffffffff, sequence: 0, scriptSig: concatBytes([Uint8Array.of(0, 32), hash]) }],
-      outputs: [{ amount: 0n, script }],
-    });
-    const txid = hex.encode(hash256(spend).reverse());
+    const { doc, embedded } = prefix === "pof" ? proofDoc(bytes, message) : {};
+    const exactMessage = embedded ?? message;
+    const missingMessage = doc && embedded === undefined && !message;
+    const outsideMessagePolicy = doc && !missingMessage && !proofMessage(exactMessage);
+    if (embedded !== undefined && !outsideMessagePolicy) result.embedded = embedded;
+    let txid;
+    if (!missingMessage) {
+      const hash = taggedHash("BIP0322-signed-message", utf8.encode(exactMessage));
+      result.message_hash = hex.encode(hash);
+      const spend = serializeTx({
+        version: 0, locktime: 0,
+        inputs: [{ txid: new Uint8Array(32), vout: 0xffffffff, sequence: 0, scriptSig: concatBytes([Uint8Array.of(0, 32), hash]) }],
+        outputs: [{ amount: 0n, script }],
+      });
+      txid = hex.encode(hash256(spend).reverse());
+    }
     const full = prefix === "ful" ? parseRawTx(bytes) : null;
     const tx = doc?.tx ?? (full ? txLayout(full) : {
       version: 0, locktime: 0, inputs: [{ txid, vout: 0, sequence: 0, scriptSig: "" }],
       outputs: [{ value: "0", scriptPubKey: "6a" }],
     });
-    check(tx.inputs[0]?.txid === txid && tx.inputs[0].vout === 0 && tx.inputs.length <= 64);
+    check(tx.inputs[0]?.vout === 0 && tx.inputs.length <= 64);
+    if (!missingMessage) check(tx.inputs[0].txid === txid);
     check(tx.outputs.length === 1 && tx.outputs[0].scriptPubKey === "6a" && BigInt(tx.outputs[0].value) === 0n);
     if (!doc) check(tx.inputs.length === 1);
     if (!full && !doc) {
@@ -324,6 +334,12 @@ export function verifyBip322(message, address, signature) {
     if (full && future) throw unsupported;
     const ctx = { tx, raw: serializeDocTx(tx, () => empty), tap: bip341Shared(tx, inputs.map(i => i.claim)), budget: 256 };
     inputs.forEach((input, i) => verifyInput(ctx, i, input));
+    // A missing message prevents checking its commitment. Check the
+    // transaction and available signatures before reporting that limitation.
+    if (missingMessage || outsideMessagePolicy) {
+      result.error = missingMessage ? "MESSAGE_REQUIRED" : "ASCII";
+      throw unsupported;
+    }
     if (future) throw unsupported;
     const T = tx.locktime, S = tx.inputs[0].sequence;
     const active = (T !== 0 && tx.inputs.some(i => i.sequence !== 0xffffffff)) ||

@@ -1844,9 +1844,9 @@ test("a 64 KiB PUSHDATA4 push does not hide the OP_CODESEPARATOR that follows it
   // generator (scalar 1), including freshly signed inconsistent UTXO claims.
   const scalar = Buffer.from("00".repeat(31) + "01", "hex");
   const hash = (name, data) => createHash(name).update(data).digest();
-  function messageSpend(script) {
+  function messageSpend(script, message = "proof") {
     const tag = hash("sha256", "BIP0322-signed-message");
-    const digest = hash("sha256", Buffer.concat([tag, tag, Buffer.from("proof")]));
+    const digest = hash("sha256", Buffer.concat([tag, tag, Buffer.from(message)]));
     const spend = new Transaction({ version: 0, allowUnknownVersion: true });
     spend.addOutput({ script, amount: 0n });
     spend.addInput({ txid: new Uint8Array(32), index: 0xffffffff, sequence: 0,
@@ -1890,13 +1890,13 @@ test("a 64 KiB PUSHDATA4 push does not hide the OP_CODESEPARATOR that follows it
     }
   });
 
-  function sharedProof(claimed, sequence = 0, reverse = false) {
+  function sharedProof(claimed, sequence = 0, reverse = false, message = "proof", input = message, embedded) {
     const { script, address } = p2wpkh(nobleSecp256k1.getPublicKey(scalar));
     const previous = new Transaction();
     previous.addInput({ txid: new Uint8Array(32).fill(1), index: 0 });
     for (const amount of [21000n, 42000n]) previous.addOutput({ script, amount });
     const tx = new Transaction({ version: 2, allowUnknownOutputs: true });
-    tx.addInput({ txid: messageSpend(script), index: 0, sequence: 0, witnessUtxo: { script, amount: 0n } });
+    tx.addInput({ txid: messageSpend(script, message), index: 0, sequence: 0, witnessUtxo: { script, amount: 0n } });
     const claims = [
       { txid: previous.id, index: 0, sequence, witnessUtxo: { script, amount: claimed } },
       { txid: previous.id, index: 1, sequence: 0, nonWitnessUtxo: previous.toBytes(true) },
@@ -1905,7 +1905,8 @@ test("a 64 KiB PUSHDATA4 push does not hide the OP_CODESEPARATOR that follows it
     tx.addOutput({ script: Uint8Array.of(0x6a), amount: 0n });
     assert.equal(tx.sign(scalar), 3);
     tx.finalize();
-    return result("proof", address, "pof" + Buffer.from(tx.toPSBT()).toString("base64"));
+    const proof = Buffer.from(tx.toPSBT());
+    return result(input, address, "pof" + (embedded === undefined ? proof : addMessage(proof, Buffer.from(embedded))).toString("base64"));
   }
 
   test("proof reconciles witness claims with a shared previous transaction in either order", () => {
@@ -2173,11 +2174,11 @@ test("a 64 KiB PUSHDATA4 push does not hide the OP_CODESEPARATOR that follows it
     assert.equal(verified.state, "invalid");
   });
 
-  test("pof rejects a non-ASCII message before PSBT verification", async () => {
+  test("pof stays invalid for malformed input even with an unsupported message", async () => {
     const verified = await result("é", P2TR, "pofnot-a-psbt");
     assert.equal(verified.state, "invalid");
     assert.equal(verified.prefix, "pof");
-    assert.match(verified.error, /ASCII/);
+    assert.equal(verified.error, undefined);
   });
 
   test("pof rejects malformed PSBT input", async () => {
@@ -2191,7 +2192,32 @@ test("a 64 KiB PUSHDATA4 push does not hide the OP_CODESEPARATOR that follows it
   const proof = Buffer.from("cHNidP8BAGYAAAAAAnXoD2fdYTMlZcewtsHSeBizWNxULLXr0D03yPdFAbvkAAAAAAAAAAAAAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEAAAAAAAAAAAABAAAAAAAAAAABagAAAAAAAQEfAAAAAAAAAAAWABR1HnboGZGW1FSUHEXRs6Mj8UM71gEIbAJIMEUCIQCJ/JTpgQyac/fg/NN9oF+97lipIUntrTgVGzz1kSxoSQIgVM+OjY3D8RYc5wfLNdockHlhwc54+HA386zPac738F0BIQJ5vmZ++dy7rFWgYpXOhwsHApv82y3OKNlZ8oFbFvgXmAABAR8IUgAAAAAAABYAFHUedugZkZbUVJQcRdGzoyPxQzvWAQhrAkcwRAIgb+Mhi4zyy51l1swzGpwhD35WivduszAMDYPtJr1KFDUCIA0vaDYv0JEyUtBDeXc0rb2HGmoLQBq7nzUGU1OHtk/OASECeb5mfvncu6xVoGKVzocLBwKb/NstzijZWfKBWxb4F5gAAA==", "base64");
   const challenge = "0014751e76e8199196d454941c45d1b3a323f1433bd6";
   const pof = (raw, m = "proof") => result(m, challenge, "pof" + raw.toString("base64"));
-  const withMessage = (m, at = 5) => Buffer.concat([proof.subarray(0, at), Buffer.from([1, 9, m.length]), Buffer.from(m), proof.subarray(at)]);
+  function addMessage(raw, bytes, at = 5) {
+    const length = bytes.length < 253 ? [bytes.length] : [253, bytes.length & 255, bytes.length >> 8];
+    return Buffer.concat([raw.subarray(0, at), Buffer.from([1, 9, ...length]), bytes, raw.subarray(at)]);
+  }
+  const withMessage = (m, at = 5) => addMessage(proof, Buffer.from(m), at);
+
+  test("pof distinguishes an unsupported or missing message from malformed or mismatched proof data", () => {
+    assert.equal(pof(proof, "").state, "inconclusive");
+    assert.equal(pof(proof, "").error, "MESSAGE_REQUIRED");
+    const broken = Buffer.from(proof);
+    broken[10] ^= 1;
+    assert.equal(pof(broken, "").state, "invalid");
+    assert.equal(pof(addMessage(proof, Buffer.from([0xc3, 0x28])), "").state, "invalid");
+    for (const message of ["Café", " line", "line\nnext", "two   words", "x".repeat(331)]) {
+      const typed = sharedProof(21000n, 0, false, message);
+      assert.equal(typed.state, "inconclusive");
+      assert.equal(typed.error, "ASCII");
+      const embedded = sharedProof(21000n, 0, false, message, "", message);
+      assert.equal(embedded.state, "inconclusive");
+      assert.equal(embedded.error, "ASCII");
+      const mismatch = sharedProof(21000n, 0, false, message, "wrong", message);
+      assert.equal(mismatch.state, "invalid");
+      assert.equal(mismatch.error, undefined);
+      assert.equal(pof(withMessage(message), "").state, "invalid", "embedded message does not match the transaction commitment");
+    }
+  });
 
   test("finalized proof verifies every input and binds optional global 09 independent of map order", async () => {
     for (const raw of [proof, withMessage("proof"), withMessage("proof", 110)]) {

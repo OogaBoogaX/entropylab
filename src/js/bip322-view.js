@@ -37,8 +37,9 @@ export function mountBip322(host, hodlTText) {
     result.dataset.state = r.state;
     if (r.state === "valid") line(hodlTText("Valid signature"));
     else if (r.time_locks?.active) line(hodlTText("Inconclusive. The signature checks out, but the time locks require chain context."));
+    else if (r.error === "ASCII") line(hodlTText("Inconclusive. Preview supports proof messages with 2 to 330 printable ASCII characters, without outer spaces or three consecutive spaces."));
+    else if (r.error === "MESSAGE_REQUIRED") line(hodlTText("Inconclusive. This proof does not include the signed message. Enter the exact message and verify again."));
     else if (r.state === "inconclusive") line(hodlTText("Inconclusive. This script, transaction version or proof exceeds what this verifier can check."));
-    else if (r.error === "ASCII") line(hodlTText("Use 2 to 330 printable ASCII characters without outer spaces or three consecutive spaces."));
     else line(hodlTText("Invalid signature or input. Check the exact message, address and signature."));
     if (r.challenge_type) line(r.prefix + " · " + r.challenge_type.toUpperCase());
     if (r.prefix === "legacy") line(hodlTText("Deprecated legacy format. This checks P2PKH only."));
