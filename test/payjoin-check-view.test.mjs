@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { Address, NETWORK, OutScript } from "@scure/btc-signer";
 import { mountPayjoinCheck } from "../src/js/payjoin-check-view.js";
 
 class FakeElement {
@@ -103,6 +104,8 @@ const PAYMENT_ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
 const TESTNET_PAYMENT_ADDRESS = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
 const REGTEST_PAYMENT_ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 const SENDER_SPK = 0xbb, CHANGE = 0xcc, RECEIVER_SPK = 0xee;
+const ORIGINAL_PAYMENT_SATS = 50_000;
+const UNPAID_ADDRESS = Address(NETWORK).encode(OutScript.decode(spk(RECEIVER_SPK)));
 
 const txin = (txidByte, vout, sequence = 0xfffffffd) =>
   concat([Uint8Array.from(Array(32).fill(txidByte)), le32(vout), varint(0), le32(sequence)]);
@@ -122,7 +125,7 @@ const psbt = (txBytes, inputMaps, outputMaps) =>
   ]);
 
 const originalBytes = psbt(
-  tx([txin(0x11, 0)], [txout(50_000, PAYMENT_SPK), txout(40_000, spk(CHANGE))]),
+  tx([txin(0x11, 0)], [txout(ORIGINAL_PAYMENT_SATS, PAYMENT_SPK), txout(40_000, spk(CHANGE))]),
   [[witnessUtxo(100_000, spk(SENDER_SPK)), finalWitness()]],
   [[], []],
 );
@@ -138,7 +141,7 @@ const droppedOutputBytes = psbt(
 );
 
 const taprootOriginalBytes = psbt(
-  tx([txin(0x11, 0)], [txout(50_000, PAYMENT_SPK), txout(40_000, spk(CHANGE))]),
+  tx([txin(0x11, 0)], [txout(ORIGINAL_PAYMENT_SATS, PAYMENT_SPK), txout(40_000, spk(CHANGE))]),
   [[witnessUtxo(100_000, p2trSpk(SENDER_SPK)), finalWitness()]],
   [[], []],
 );
@@ -212,9 +215,32 @@ test("a good proposal is ok without a claim line", async () => {
   assert.equal(context.field("pjcheck-claim"), undefined);
   assert.ok(context.field("pjcheck-experimental"));
   assert.equal(context.field("pjcheck-closing").getAttribute("data-variant"), "default");
+  const headline = context.field("pjcheck-headline");
+  const paid = context.field("pjcheck-payment");
+  assert.ok(paid);
+  assert.equal(result.children[result.children.indexOf(headline) + 1], paid);
+  assert.ok(paid.textContent.includes(String(ORIGINAL_PAYMENT_SATS)));
   const expectedExtra = (100_000n - 39_000n) - (100_000n - 40_000n);
   const extra = context.field("pjcheck-extra").textContent.match(/\d+/)?.[0];
   assert.equal(extra, expectedExtra.toString());
+});
+
+test("two original outputs to the typed address show their sum", async () => {
+  const first = 30_000, second = 20_000;
+  const splitOriginal = psbt(
+    tx(
+      [txin(0x11, 0)],
+      [txout(first, PAYMENT_SPK), txout(second, PAYMENT_SPK), txout(40_000, spk(CHANGE))],
+    ),
+    [[witnessUtxo(100_000, p2trSpk(SENDER_SPK)), finalWitness()]],
+    [[], [], []],
+  );
+  const context = setup();
+  fill(context, taprootProposalBytes, "2", splitOriginal);
+  await run(context);
+  const paid = context.field("pjcheck-payment");
+  assert.ok(paid);
+  assert.ok(paid.textContent.includes(String(first + second)));
 });
 
 test("a witness-only receiver amount is incomplete and uses the claim closing", async () => {
@@ -253,6 +279,99 @@ test("an older outcome without claimedRules renders without the claim line", asy
   assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "ok");
   assert.equal(context.field("pjcheck-claim"), undefined);
   assert.equal(context.field("pjcheck-closing").getAttribute("data-variant"), "default");
+});
+
+test("an unchecked rule and the same problem rule use different sentences", async (t) => {
+  const linked = await linkView(
+    t,
+    `export { psbtInspectDoc, psbtWasmReady } from ${JSON.stringify(new URL("../src/js/psbt-wasm.js", import.meta.url).href)};\n`,
+    `export let calls = 0;
+export function checkPayjoinProposal() {
+  calls += 1;
+  return {
+    status: calls === 1 ? "incomplete" : "problems",
+    problems: calls === 1 ? [] : [{ code: "fee_decreased" }],
+    unchecked: calls === 1 ? ["fee_decreased"] : [],
+    claimedRules: [],
+    senderInputs: [0],
+    receiverInputs: [1],
+    senderSpendBefore: null,
+    senderSpendAfter: null,
+  };
+}
+`,
+  );
+
+  const uncheckedContext = setup({ mount: linked.mount });
+  fill(uncheckedContext);
+  await run(uncheckedContext);
+  const uncheckedItem = uncheckedContext.field("pjcheck-unchecked").children[0];
+  assert.equal(uncheckedItem.getAttribute("data-code"), "fee_decreased");
+
+  const problemContext = setup({ mount: linked.mount });
+  fill(problemContext);
+  await run(problemContext);
+  const problemItem = problemContext.field("pjcheck-problems").children[0];
+  assert.equal(problemItem.getAttribute("data-code"), "fee_decreased");
+  assert.notEqual(uncheckedItem.textContent, problemItem.textContent);
+});
+
+test("the proposal payment is shown and an allowed decrease gets its own note", async (t) => {
+  const good = setup();
+  fill(good);
+  await run(good);
+  const goodResult = good.field("pjcheck-result");
+  const paid = good.field("pjcheck-payment");
+  const proposalPayment = good.field("pjcheck-proposal-payment");
+  assert.ok(proposalPayment);
+  assert.equal(goodResult.children[goodResult.children.indexOf(paid) + 1], proposalPayment);
+  assert.ok(proposalPayment.textContent.includes(String(80_000)));
+  assert.equal(good.field("pjcheck-payment-less"), undefined);
+
+  const linked = await linkView(
+    t,
+    `export { psbtInspectDoc, psbtWasmReady } from ${JSON.stringify(new URL("../src/js/psbt-wasm.js", import.meta.url).href)};\n`,
+    `export let outcome;
+export function setOutcome(value) { outcome = value; }
+export function checkPayjoinProposal() { return outcome; }
+`,
+  );
+  const baseOutcome = {
+    status: "ok",
+    problems: [],
+    unchecked: [],
+    claimedRules: [],
+    senderInputs: [0],
+    receiverInputs: [1],
+    senderSpendBefore: null,
+    senderSpendAfter: null,
+  };
+  const loweredOutcome = { ...baseOutcome, paymentBefore: "50000", paymentAfter: "40000" };
+  const runOutcome = async (outcome, substitution = "no") => {
+    linked.checker.setOutcome(outcome);
+    const context = setup({ mount: linked.mount });
+    fill(context);
+    if (substitution === "yes") chooseSubstitution(context, "yes");
+    await run(context);
+    return context;
+  };
+
+  const allowed = await runOutcome(loweredOutcome, "yes");
+  const allowedPayment = allowed.field("pjcheck-proposal-payment");
+  const less = allowed.field("pjcheck-payment-less");
+  assert.ok(allowedPayment);
+  assert.ok(allowedPayment.textContent.includes("40000"));
+  assert.ok(less);
+  const allowedResult = allowed.field("pjcheck-result");
+  assert.equal(allowedResult.children[allowedResult.children.indexOf(allowedPayment) + 1], less);
+
+  const refused = await runOutcome(loweredOutcome);
+  assert.ok(refused.field("pjcheck-proposal-payment"));
+  assert.equal(refused.field("pjcheck-payment-less"), undefined);
+
+  const older = await runOutcome(baseOutcome);
+  assert.equal(older.field("pjcheck-proposal-payment"), undefined);
+  assert.equal(older.field("pjcheck-payment-less"), undefined);
 });
 
 test("retranslate redraws the claim note and its closing", async () => {
@@ -314,6 +433,37 @@ export function checkPayjoinProposal() {
   assert.equal(linked.checker.calls, 0);
   assert.equal(context.field("pjcheck-headline"), undefined);
   assert.equal(context.field("pjcheck-error").getAttribute("data-pjcheck-error"), "invalid-psbt");
+});
+
+test("an address the original does not pay is refused before the checker", async (t) => {
+  const linked = await linkView(
+    t,
+    `export { psbtInspectDoc, psbtWasmReady } from ${JSON.stringify(new URL("../src/js/psbt-wasm.js", import.meta.url).href)};\n`,
+    `export let calls = 0;
+export function checkPayjoinProposal() {
+  calls += 1;
+  return {
+    status: "incomplete",
+    problems: [],
+    unchecked: ["payment_output", "sender_spend"],
+    claimedRules: [],
+    senderInputs: [0],
+    receiverInputs: [1],
+    senderSpendBefore: null,
+    senderSpendAfter: null,
+  };
+}
+`,
+  );
+  const context = setup({ mount: linked.mount });
+  fill(context);
+  set(context, "pjcheck-address", UNPAID_ADDRESS);
+  await run(context);
+  const result = context.field("pjcheck-result");
+  assert.equal(result.getAttribute("data-state"), "error");
+  assert.equal(context.field("pjcheck-error").getAttribute("data-pjcheck-error"), "address-not-paid");
+  assert.equal(context.field("pjcheck-headline"), undefined);
+  assert.equal(linked.checker.calls, 0);
 });
 
 test("an unreadable original document with a fee output is refused without a rejection", async (t) => {
@@ -462,6 +612,10 @@ test("retranslate redraws the shown result and keeps its state", async () => {
   assert.notEqual(headline, before);
   assert.ok(headline.startsWith("translated:"));
   assert.ok(context.field("pjcheck-closing").textContent.startsWith("translated:"));
+  const paid = context.field("pjcheck-payment");
+  assert.ok(paid);
+  assert.ok(paid.textContent.startsWith("translated:"));
+  assert.ok(paid.textContent.includes(String(ORIGINAL_PAYMENT_SATS)));
 });
 
 test("Check proposal stays disabled until every required input is present", () => {
@@ -484,9 +638,12 @@ test("an edit clears the result and clear() empties every field", async () => {
   fill(context);
   await run(context);
   assert.notEqual(context.field("pjcheck-result").getAttribute("data-state"), "empty");
+  const paid = context.field("pjcheck-payment");
+  assert.ok(paid);
   set(context, "pjcheck-min-fee-rate", "2");
   assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "empty");
   assert.equal(context.field("pjcheck-result").textContent, "");
+  assert.equal(context.field("pjcheck-result").children.includes(paid), false);
 
   context.view.clear();
   for (const id of ["pjcheck-original", "pjcheck-proposal", "pjcheck-address", "pjcheck-max-fee", "pjcheck-fee-output", "pjcheck-min-fee-rate"]) {
@@ -611,6 +768,21 @@ test("every problem and unchecked code emitted by the checker has view text", ()
     "skipClaimed codes can be read",
   );
   assert.deepEqual([...emittedCodes].filter((code) => !textCodes.has(code)), []);
+
+  const uncheckedText = viewSource.match(/const UNCHECKED_TEXT = \{([\s\S]*?)\n\};/);
+  assert.ok(uncheckedText, "UNCHECKED_TEXT can be read");
+  const uncheckedTextCodes = new Set(
+    [...uncheckedText[1].matchAll(/^  ([a-z_]+):/gm)].map((match) => match[1]),
+  );
+  const skippedCodes = new Set(
+    [...checkerSource.matchAll(/\b(?:skip|skipClaimed)\(\s*"([a-z_]+)"/g)].map((match) => match[1]),
+  );
+  assert.deepEqual(
+    [...skippedCodes].filter(
+      (code) => code !== "sender_spend" && code !== "payment_output" && !uncheckedTextCodes.has(code),
+    ),
+    [],
+  );
 });
 
 test("the view source contains no prohibited assurance wording", () => {
