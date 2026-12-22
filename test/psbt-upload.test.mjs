@@ -216,6 +216,7 @@ test("inspector uploads wait for a due blank-passphrase decision", async () => {
     harness.ctx.hodlPsbtRetireResult = () => { psbtRetirements++; };
     harness.ctx.hodlPsbtResetNonceInspection = () => { nonceRetirements++; };
     harness.ctx.hodlNonceLast = previousNonce;
+    harness.ctx.hodlPsbtInspected = { "psbt-go": "stamp:psbt", "nonce-go": "stamp:nonce" };
     harness.get("nonce-out").innerHTML = "previous result";
     harness.ctx.hodlAskBlankPassphrase = (card, run) => {
       if (!harness.ctx.hodlInspectorPassphraseUsed) return false;
@@ -227,6 +228,7 @@ test("inspector uploads wait for a due blank-passphrase decision", async () => {
     harness.get(`${prefix}-pass`).value = "";
     return {
       ...harness, questions, previousNonce,
+      inspected: () => harness.ctx.hodlPsbtInspected,
       syncs: () => syncs,
       psbtRetirements: () => psbtRetirements,
       nonceRetirements: () => nonceRetirements,
@@ -249,8 +251,12 @@ test("inspector uploads wait for a due blank-passphrase decision", async () => {
         assert.equal(harness.ctx.hodlNonceLast, null, "nonce: the asked upload kept the previous run");
         assert.equal(harness.get("nonce-out").innerHTML, "", "nonce: the asked upload kept the previous result");
         assert.equal(harness.nonceRetirements(), 1, "nonce: the asked upload did not retire its result exactly once");
+        assert.equal("nonce-go" in harness.inspected(), false, "nonce: the asked upload kept the Nonce run stamp");
+        assert.equal(harness.inspected()["psbt-go"], "stamp:psbt", "nonce: the asked upload changed the PSBT run stamp");
+        assert.ok(harness.syncs() >= 1, "nonce: retiring the result did not sync the inspector controls");
       } else {
         assert.equal(harness.psbtRetirements(), 1, "psbt: the asked upload did not retire its result exactly once");
+        assert.equal(harness.inspected()["nonce-go"], "stamp:nonce", "psbt: the asked upload dropped the Nonce run stamp");
       }
       const beforeAnswer = harness.syncs();
       harness.questions[0].answer(proceed);
@@ -268,6 +274,8 @@ test("inspector uploads wait for a due blank-passphrase decision", async () => {
     assert.equal(quiet.nonceRetirements(), 0, `${prefix}: an upload with no question due retired the Nonce result itself`);
     assert.equal(quiet.ctx.hodlNonceLast, quiet.previousNonce, `${prefix}: an upload with no question due cleared the stored Nonce run itself`);
     assert.equal(quiet.get("nonce-out").innerHTML, "previous result", `${prefix}: an upload with no question due cleared the Nonce output itself`);
+    assert.equal(quiet.inspected()["psbt-go"], "stamp:psbt", `${prefix}: an upload with no question due changed the PSBT run stamp`);
+    assert.equal(quiet.inspected()["nonce-go"], "stamp:nonce", `${prefix}: an upload with no question due changed the Nonce run stamp`);
   }
 });
 

@@ -15075,6 +15075,8 @@ function hodlNonceRetireResult() {
   hodlPsbtResetNonceInspection();
   hodlNonceLast = null;
   document.getElementById("nonce-out").innerHTML = "";
+  delete hodlPsbtInspected["nonce-go"];
+  hodlSyncPsbtControls();
 }
 // The Nonce Inspector runs the same analysis as the PSBT Inspector against its
 // own input and the shared session, and shows only the nonce view.
@@ -15102,7 +15104,7 @@ function hodlRunNonce() {
       let pass = hodlStationPassphraseBytes("nonce-pass");
       try {
         hodlLoadPsbtKey(manual, pass || "");
-        if (readsPassphrase) hodlInspectorPassphraseUsed = Boolean(pass && pass.length);
+        if (readsPassphrase && !hodlInspectorKeyIsHex(manual)) hodlInspectorPassphraseUsed = Boolean(pass && pass.length);
       } finally {
         if (pass) pass.fill(0);
       }
@@ -16953,6 +16955,12 @@ function hodlSecureEntryBackupRefusal() {
 }
 // A run that ended in the passphrase refusal inspected nothing: it records no
 // stamp, so Inspect works again once the refusal is dealt with.
+function hodlInspectorKeyIsHex(text) {
+  let value = String(text || "").trim();
+  if (/^[5KL9c][1-9A-HJ-NP-Za-km-z]{50,51}$/.test(value)) return false;
+  let hex = value.replace(/\s/g, "").replace(/^0x/i, "");
+  return /^[0-9a-fA-F]{64}$/.test(hex);
+}
 // Ask before replacing a passphrase-backed seed session with the same kind of
 // key material and an empty passphrase box. The pending closure retains only a
 // digest of the key-box text, never the words or any passphrase information.
@@ -16962,6 +16970,7 @@ function hodlAskBlankPassphrase(card, run) {
   let keyId = card + "-key", passId = card + "-pass";
   let text = document.getElementById(keyId)?.value ?? "";
   try {
+    if (hodlInspectorKeyIsHex(text)) return false;
     if (!hodlValidateMnemonic(text.trim()).ok) return false;
   } catch {
     return false;
@@ -18464,7 +18473,7 @@ function hodlRunPsbt() {
       let pass = hodlStationPassphraseBytes("psbt-pass");
       try {
         hodlLoadPsbtKey(manual, pass || "");
-        if (readsPassphrase) hodlInspectorPassphraseUsed = Boolean(pass && pass.length);
+        if (readsPassphrase && !hodlInspectorKeyIsHex(manual)) hodlInspectorPassphraseUsed = Boolean(pass && pass.length);
       } finally {
         if (pass) pass.fill(0);
       }

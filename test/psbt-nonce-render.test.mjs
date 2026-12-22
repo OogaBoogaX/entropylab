@@ -9,6 +9,9 @@ const pubkey = Uint8Array.from(Buffer.from("0279be667ef9dcbbac55a06295ce870b0702
 const signature = (r) => Uint8Array.of(0x30, 6, 2, 1, r, 2, 1, 1, 1);
 const recorded = [];
 const seedWords = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+// A valid 15-word phrase spelled with the letters a to f alone: 64 of them,
+// so it looks like a hex key without its spaces.
+const hexLetterWords = "fee add decade beef fade beef feed dad decade decade fee fade face beef decade";
 const app = await loadAppFunctions(["hodlRenderPsbt", "hodlRenderRawTx"], { stubs: {
   hodlNoncePreview: true,
   document: { getElementById: () => null },
@@ -919,9 +922,6 @@ test("station tools bypass the refusal only for key forms that do not read a pas
   // BIP32 test vector 1's root private key.
   const xprv = "xprv9s21ZrQH143K3GJpoapnV8SFfukcVBSfeCficPSGfubmSFDxo1kuHnLisriDvSnRRuL2Qrg5ggqHKNVpxR86QEC8w35uxmGoggxtQTPvfUu";
   const spacedXprv = xprv.slice(0, 24) + " \n" + xprv.slice(24);
-  // A valid 15-word phrase spelled with the letters a to f alone: 64 of them,
-  // so it looks like a hex key without its spaces.
-  const hexLetterWords = "fee add decade beef fade beef feed dad decade decade fee fade face beef decade";
   assert.match(hexLetterWords.replaceAll(" ", ""), /^[0-9a-f]{64}$/);
   const fields = new Map();
   const element = (id) => {
@@ -1208,7 +1208,7 @@ const freshSessionInspectors = async () => {
     : app.hodlPsbtHd ? "hd:" + app.hodlPsbtHd.fingerprint.toString(16) : "none";
   app = await loadAppFunctions([
     "hodlPsbtGoClick", "hodlNonceGoClick", "hodlRunPsbt", "hodlRunNonce",
-    "hodlAskBlankPassphrase", "hodlEndPsbtSession",
+    "hodlAskBlankPassphrase", "hodlInspectorKeyIsHex", "hodlEndPsbtSession",
     "hodlLoadPsbtKey", "hodlPsbtWipeMem", "hodlUseActiveKeyForPsbt", "hodlPickPsbtSessionKey",
     "hodlSyncPsbtControls", "hodlPsbtRunStamp", "hodlMarkPsbtInspected",
     "hodlPsbtRetireResult", "hodlPsbtClearSignerAudit", "hodlPsbtClearRbfVerdict",
@@ -1270,6 +1270,32 @@ const freshSessionInspectors = async () => {
     }),
   };
 };
+
+test("a 64-hex key spelled as seed words does not arm the blank-passphrase question", async () => {
+  for (const station of ["psbt", "nonce"]) {
+    const t = await freshSessionInspectors();
+    t[station](hexLetterWords, "one");
+    assert.match(t.who(), /^single:/, `${station}: the all-hex phrase did not load as a single private key`);
+    assert.equal(t.app.hodlInspectorPassphraseUsed, false, `${station}: a raw private key armed the seed-word question`);
+    t[station](seedWords);
+    assert.equal(t.blank.asks.length, 0, `${station}: a raw private key armed the next blank-passphrase question`);
+  }
+});
+
+test("a 64-hex key spelled as seed words does not answer or disarm an armed question", async () => {
+  for (const station of ["psbt", "nonce"]) {
+    const t = await freshSessionInspectors();
+    t[station](seedWords, "one");
+    assert.equal(t.app.hodlInspectorPassphraseUsed, true, `${station}: the fixture did not arm the question`);
+    t[station](hexLetterWords);
+    assert.equal(t.blank.asks.length, 0, `${station}: the all-hex phrase was asked about`);
+    assert.match(t.who(), /^single:/, `${station}: the all-hex phrase did not load as a single private key`);
+    assert.equal(t.app.hodlInspectorPassphraseUsed, true, `${station}: a raw private key disarmed the question`);
+    t[station](seedWords);
+    assert.equal(t.blank.asks.length, 1, `${station}: the next blank-passphrase load was not asked about`);
+    await t.answer(false);
+  }
+});
 
 test("blank passphrase after passphrase seed words does not load or stamp before the answer, and going back changes nothing", async () => {
   const t = await freshSessionInspectors();
