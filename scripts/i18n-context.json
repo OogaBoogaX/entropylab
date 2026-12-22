@@ -2378,10 +2378,10 @@
       "de": " Derselbe R-Wert erscheint auf zwei Taproot-Signaturen desselben Schlüssels für unterschiedliche Nachrichten, und beide Signaturen sind gültig. Der private Schlüssel kann wiederhergestellt werden. Senden Sie diese Transaktion nicht, und verschieben Sie die Gelder jetzt in eine Wallet, die aus einem neuen Seed erstellt wurde."
     },
     "exact": {
-      "de": " Derselbe R-Wert erscheint auf zwei Taproot-Signaturen desselben Schlüssels für unterschiedliche Nachrichten, und beide Signaturen sind gültig. Der private Schlüssel kann berechnet werden. Senden Sie diese Transaktion nicht, und verschieben Sie die Gelder jetzt in eine Wallet, die aus einem neuen Seed erstellt wurde."
+      "de": "Derselbe R-Wert erscheint auf zwei Taproot-Signaturen desselben Schlüssels für unterschiedliche Nachrichten, und beide Signaturen sind gültig. Der private Schlüssel kann berechnet werden. Senden Sie diese Transaktion nicht, und verschieben Sie die Gelder jetzt in eine Wallet, die aus einem neuen Seed erstellt wurde."
     },
     "noteByLanguage": {
-      "de": "Return exactly:  Derselbe R-Wert erscheint auf zwei Taproot-Signaturen desselben Schlüssels für unterschiedliche Nachrichten, und beide Signaturen sind gültig. Der private Schlüssel kann berechnet werden. Senden Sie diese Transaktion nicht, und verschieben Sie die Gelder jetzt in eine Wallet, die aus einem neuen Seed erstellt wurde."
+      "de": "Return exactly: Derselbe R-Wert erscheint auf zwei Taproot-Signaturen desselben Schlüssels für unterschiedliche Nachrichten, und beide Signaturen sind gültig. Der private Schlüssel kann berechnet werden. Senden Sie diese Transaktion nicht, und verschieben Sie die Gelder jetzt in eine Wallet, die aus einem neuen Seed erstellt wurde."
     }
   },
   "Two Taproot signatures (inputs {a} and {b}) share the same R with different s. If both are genuine and the same key made both, anyone can compute that private key. If your wallet made both, stop signing with that device and move the funds, using a different wallet or fixed firmware, to a wallet made from a new seed.": {
