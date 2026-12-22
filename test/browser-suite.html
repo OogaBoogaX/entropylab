@@ -980,7 +980,7 @@
     const out = document.getElementById("ln-isolated-result");
     const original = Object.getOwnPropertyDescriptor(navigator, "onLine");
     const messages = [];
-    let frame;
+    let frame, endConfirmed = false;
     const capture = event => {
       if (event.source === frame?.contentWindow) {
         messages.push({ origin: event.origin, data: event.data });
@@ -1104,25 +1104,32 @@
       frame.srcdoc = frame.srcdoc.replace("<script>", () => driver + "<script>");
       await until(() => out.textContent === expected, "replacement worker public key", 30000);
       const close = window.close;
-      window.close = () => {};
+      let closeCalls = 0;
+      window.close = () => { closeCalls++; };
       try {
         document.getElementById("end-session").click();
         assert(!document.getElementById("end-session-overlay").hidden, "End Session did not ask for confirmation");
-        document.getElementById("end-session-confirm").click();
+        const confirm = document.getElementById("end-session-confirm");
+        assert(confirm, "End Session confirmation is missing");
+        endConfirmed = true;
+        confirm.click();
         // Retained element references verify the actual pagehide teardown,
         // rather than merely checking that the ended screen replaced the DOM.
         assert(!host.querySelector("iframe"), "End Session left the isolated frame mounted");
         equal(out.textContent, "");
-        await until(() => document.querySelector("[data-session-ended]"), "the ended screen");
+        await until(() => closeCalls > 0 && document.querySelector("[data-session-ended]"), "the ended screen and close request");
+        equal(closeCalls, 1);
       } finally {
-        window.close = close;
+        // On a timed-out confirmed End Session, clipboard cleanup may still
+        // finish later. Keep the stub so the harness can report that failure.
+        if (!endConfirmed || closeCalls) window.close = close;
       }
     } finally {
       window.removeEventListener("message", capture);
       out.removeAttribute("tabindex");
       if (original) Object.defineProperty(navigator, "onLine", original);
       else delete navigator.onLine;
-      if (!document.querySelector("[data-session-ended]")) window.dispatchEvent(new Event(navigator.onLine ? "online" : "offline"));
+      if (!endConfirmed) window.dispatchEvent(new Event(navigator.onLine ? "online" : "offline"));
     }
   });
 
