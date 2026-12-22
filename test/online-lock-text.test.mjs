@@ -1041,7 +1041,14 @@ test("repeated decoy joins do not use up the joined-run cap (only distinct decod
   const bad = badChecksum(MAINNET_WIF);
   const group = `${bad.slice(0, 26)} ${bad.slice(26)}`;
   const text = `${Array(300).fill(group).join(".")}.${MAINNET_WIF.slice(0, 26)} ${MAINNET_WIF.slice(26)}`;
-  assert.equal(contains(text, checksumText), true);
+  let calls = 0;
+  const countingValidator = (candidate) => {
+    calls += 1;
+    return checksumText(candidate);
+  };
+  assert.equal(contains(text, countingValidator), true);
+  // Only the one distinct bad-checksum decoy and the trailing real WIF are validated.
+  assert.equal(calls, 2);
 });
 
 test("joins start only where a key can start, and the join-step cap refuses run-dense text", () => {
