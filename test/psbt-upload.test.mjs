@@ -146,11 +146,13 @@ const inspectorHarness = () => {
     document: { getElementById: get }, Uint8Array,
     hodlPsbtInspectorBytesFromUpload: (bytes) => bytes,
     hodlBytesToB64: (bytes) => Buffer.from(bytes).toString("base64"),
+    hodlAskBlankPassphrase: () => false,
     hodlRunPsbt: () => counters.runs++, hodlRunNonce: () => counters.runs++,
     hodlSetPsbtError: (e) => { if (e) counters.errors++; }, hodlSetNonceError: (e) => { if (e) counters.errors++; },
     hodlSyncPsbtControls() {}, hodlPsbtWipeMem() {}, hodlPsbtClearNonceHistory() {},
     hodlPsbtRetireAuditUploads() {}, hodlPsbtRetireRbfUploads() {},
-    hodlPsbtInspectorUploadGeneration: 0, hodlNonceQrCapture: null, hodlNonceHistoryConfirmDialog: null,
+    hodlPsbtInspectorUploadGeneration: 0, hodlBlankPassphraseConfirm: null, hodlInspectorPassphraseUsed: false,
+    hodlNonceQrCapture: null, hodlNonceHistoryConfirmDialog: null,
     hodlNote: () => ({}), hodlClearStationPassphrase() {}, hodlPaintPsbtSession() {}, hodlRefreshStationKeyPickers() {},
   });
   vm.runInContext(`${retire}\n${handlers}\n${end}`, ctx);
@@ -197,6 +199,52 @@ test("inspector rejects an oversized selected file before reading it", async () 
     assert.equal(reads, 1, `${prefix}: a file at the limit must be read`);
     assert.equal(get(`${prefix}-text`).value, "BAU=");
     assert.equal(counters.runs, 1);
+  }
+});
+
+test("inspector uploads wait for a due blank-passphrase decision", async () => {
+  const words = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+  const dueHarness = (prefix, armed) => {
+    const harness = inspectorHarness();
+    const questions = [];
+    let syncs = 0;
+    harness.ctx.hodlInspectorPassphraseUsed = armed;
+    harness.ctx.hodlSyncPsbtControls = () => { syncs++; };
+    harness.ctx.hodlAskBlankPassphrase = (card, run) => {
+      if (!harness.ctx.hodlInspectorPassphraseUsed) return false;
+      if (harness.get(`${card}-key`).value !== words || harness.get(`${card}-pass`).value !== "") return false;
+      questions.push({ card, answer: (proceed) => { if (proceed) run(); } });
+      return true;
+    };
+    harness.get(`${prefix}-key`).value = words;
+    harness.get(`${prefix}-pass`).value = "";
+    return { ...harness, questions, syncs: () => syncs };
+  };
+  const upload = async (harness, prefix) => {
+    harness.get(`${prefix}-file`).files = [{ size: 2, arrayBuffer: async () => Uint8Array.of(4, 5).buffer }];
+    harness.get(`${prefix}-file`).onchange();
+    await new Promise((done) => setTimeout(done, 0));
+  };
+  for (const prefix of ["psbt", "nonce"]) {
+    for (const proceed of [false, true]) {
+      const harness = dueHarness(prefix, true);
+      await upload(harness, prefix);
+      assert.equal(harness.questions.length, 1, `${prefix}: the upload did not ask`);
+      assert.equal(harness.questions[0].card, prefix);
+      assert.equal(harness.counters.runs, 0, `${prefix}: the upload ran before its answer`);
+      assert.equal(harness.get(`${prefix}-text`).value, "BAU=", `${prefix}: the uploaded text did not stay in the payload box`);
+      const beforeAnswer = harness.syncs();
+      harness.questions[0].answer(proceed);
+      await Promise.resolve();
+      assert.equal(harness.counters.runs, proceed ? 1 : 0, `${prefix}: the answer ran the wrong number of inspections`);
+      assert.equal(harness.get(`${prefix}-text`).value, "BAU=", `${prefix}: the answer changed the uploaded payload`);
+      assert.equal(harness.syncs(), beforeAnswer + (proceed ? 1 : 0), `${prefix}: Continue did not refresh the buttons exactly once`);
+    }
+    const quiet = dueHarness(prefix, false);
+    await upload(quiet, prefix);
+    assert.equal(quiet.questions.length, 0, `${prefix}: an upload with no question due asked`);
+    assert.equal(quiet.counters.runs, 1, `${prefix}: an upload with no question due did not run as before`);
+    assert.equal(quiet.get(`${prefix}-text`).value, "BAU=");
   }
 });
 

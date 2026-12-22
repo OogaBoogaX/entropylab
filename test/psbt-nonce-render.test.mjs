@@ -1186,18 +1186,43 @@ const freshSessionInspectors = async () => {
     return fields.get(id);
   };
   let app;
+  const blankPassphrase = {
+    asks: [], pending: null, closes: [],
+    open(field) {
+      blankPassphrase.asks.push(field);
+      let resolve;
+      const decision = new Promise((done) => { resolve = done; });
+      blankPassphrase.pending = { resolve, decision };
+      return decision;
+    },
+    close(options) {
+      blankPassphrase.closes.push(options);
+      const pending = blankPassphrase.pending;
+      if (!pending) return;
+      blankPassphrase.pending = null;
+      pending.resolve(false);
+    },
+  };
   const bytes = (value) => value ? new TextEncoder().encode(value) : "";
   const who = () => app.hodlPsbtPriv ? "single:" + app.hodlPsbtPriv[0].toString(16).padStart(2, "0")
     : app.hodlPsbtHd ? "hd:" + app.hodlPsbtHd.fingerprint.toString(16) : "none";
   app = await loadAppFunctions([
     "hodlPsbtGoClick", "hodlNonceGoClick", "hodlRunPsbt", "hodlRunNonce",
+    "hodlAskBlankPassphrase", "hodlEndPsbtSession",
     "hodlLoadPsbtKey", "hodlPsbtWipeMem", "hodlUseActiveKeyForPsbt", "hodlPickPsbtSessionKey",
     "hodlSyncPsbtControls", "hodlPsbtRunStamp", "hodlMarkPsbtInspected",
     "hodlPsbtRetireResult", "hodlPsbtClearSignerAudit", "hodlPsbtClearRbfVerdict",
     "hodlPsbtPriv", "hodlPsbtHd", "hodlPsbtSessionText", "hodlPsbtInspected",
-    "hodlPsbtCards", "hodlPsbtLast", "hodlNonceLast",
+    "hodlPsbtCards", "hodlPsbtLast", "hodlNonceLast", "hodlInspectorPassphraseUsed",
   ], { stubs: {
     document: { getElementById: el, querySelectorAll: () => [] },
+    hodlBlankPassphraseConfirm: blankPassphrase,
+    hodlNonceQrCapture: null,
+    hodlNonceHistoryConfirmDialog: null,
+    hodlPsbtClearNonceHistory() {},
+    hodlPsbtRetireAuditUploads() {},
+    hodlPsbtRetireRbfUploads() {},
+    hodlPsbtRetireInspectorUploads() {},
     hodlRefreshStationKeyPickers() {},
     hodlJournalLog() {},
     hodlStationPassphraseBytes: (id) => bytes(el(id).value),
@@ -1220,7 +1245,15 @@ const freshSessionInspectors = async () => {
   } });
   el("psbt-text").value = el("nonce-text").value = "payload";
   return {
-    app, el, who,
+    app, el, who, blank: blankPassphrase,
+    answer: async (value) => {
+      const pending = blankPassphrase.pending;
+      assert.ok(pending, "a blank-passphrase decision is pending");
+      blankPassphrase.pending = null;
+      pending.resolve(value);
+      await pending.decision;
+      await Promise.resolve();
+    },
     psbt: (key = "", pass = "") => {
       el("psbt-key").value = key;
       el("psbt-pass").value = pass;
@@ -1237,6 +1270,177 @@ const freshSessionInspectors = async () => {
     }),
   };
 };
+
+test("blank passphrase after passphrase seed words does not load or stamp before the answer, and going back changes nothing", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  const before = {
+    who: t.who(), output: t.el("psbt-out").innerHTML,
+    stamp: t.app.hodlPsbtInspected["psbt-go"], last: t.app.hodlPsbtLast,
+  };
+  assert.notEqual(before.stamp, undefined, "fixture: the first run is stamped");
+  t.el("psbt-key").value = seedWords;
+  t.el("psbt-pass").value = "";
+  t.app.hodlPsbtGoClick();
+  assert.equal(t.blank.asks.length, 1);
+  assert.equal(t.blank.asks[0], t.el("psbt-pass"));
+  const assertUnchanged = () => {
+    assert.equal(t.who(), before.who);
+    assert.equal(t.el("psbt-out").innerHTML, before.output);
+    assert.equal(t.app.hodlPsbtLast, before.last);
+    assert.equal(t.app.hodlPsbtInspected["psbt-go"], before.stamp);
+    assert.equal(t.el("psbt-key").value, seedWords);
+  };
+  assertUnchanged();
+  await t.answer(false);
+  assertUnchanged();
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+});
+
+test("Continue loads and stamps the no-passphrase wallet, and a later no-passphrase load is not asked about", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  const passphraseWallet = t.who();
+  t.app.hodlPsbtInspected["psbt-go"] = "before-confirmation";
+  t.psbt(seedWords);
+  assert.equal(t.blank.asks.length, 1);
+  assert.equal(t.app.hodlPsbtInspected["psbt-go"], "before-confirmation");
+  await t.answer(true);
+  assert.match(t.who(), /^hd:/);
+  assert.notEqual(t.who(), passphraseWallet, "BIP39 without the passphrase selects another root");
+  assert.match(t.el("psbt-out").innerHTML, /^inspect:hd:/);
+  assert.notEqual(t.app.hodlPsbtInspected["psbt-go"], undefined);
+  assert.notEqual(t.app.hodlPsbtInspected["psbt-go"], "before-confirmation");
+  assert.equal(t.el("psbt-go").disabled, true);
+  assert.equal(t.app.hodlInspectorPassphraseUsed, false);
+  t.psbt(seedWords);
+  assert.equal(t.blank.asks.length, 1, "the no-passphrase load must not arm another question");
+});
+
+test("the blank-passphrase question follows the typed seed words across both inspector cards", async () => {
+  for (const [first, second] of [["psbt", "nonce"], ["nonce", "psbt"]]) {
+    const t = await freshSessionInspectors();
+    t[first](seedWords, "one");
+    const firstWallet = t.who(), firstOutput = t.el(`${first}-out`).innerHTML;
+    t[second](seedWords);
+    assert.equal(t.blank.asks.length, 1, `${first} to ${second}`);
+    assert.equal(t.who(), firstWallet);
+    assert.equal(t.el(`${first}-out`).innerHTML, firstOutput);
+    assert.equal(t.el(`${second}-out`).innerHTML, "");
+    assert.equal(t.app.hodlPsbtInspected[`${second}-go`], undefined);
+    await t.answer(true);
+    const view = second === "psbt" ? "inspect" : "nonce";
+    assert.match(t.el(`${second}-out`).innerHTML, new RegExp(`^${view}:hd:`));
+    assert.notEqual(t.who(), firstWallet);
+    assert.notEqual(t.app.hodlPsbtInspected[`${second}-go`], undefined);
+    assert.equal(t.el(`${second}-go`).disabled, true);
+  }
+});
+
+test("first loads, seed words with a passphrase, and words after a no-passphrase load are not asked about", async () => {
+  const noPassphrase = await freshSessionInspectors();
+  noPassphrase.psbt(seedWords);
+  noPassphrase.psbt(seedWords);
+  assert.equal(noPassphrase.blank.asks.length, 0);
+  const withPassphrase = await freshSessionInspectors();
+  withPassphrase.psbt(seedWords, "one");
+  withPassphrase.psbt(seedWords, "two");
+  assert.equal(withPassphrase.blank.asks.length, 0);
+});
+
+test("WIF, hex and xprv loads are not asked about and do not disarm the seed-word question", async () => {
+  const cases = [
+    ["WIF", "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn"],
+    ["hex", sessionHexA],
+    // BIP32 test vector 1, master private key for seed 000102030405060708090a0b0c0d0e0f.
+    ["xprv", "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi"],
+  ];
+  for (const [name, key] of cases) {
+    const t = await freshSessionInspectors();
+    t.psbt(seedWords, "one");
+    t.psbt(key);
+    assert.equal(t.blank.asks.length, 0, name);
+    assert.equal(t.el("psbt-key").value, "", `${name}: fixture key loaded`);
+    assert.equal(t.app.hodlInspectorPassphraseUsed, true, `${name} changed the seed-word flag`);
+    t.psbt(seedWords);
+    assert.equal(t.blank.asks.length, 1, `${name} disarmed the next blank-passphrase question`);
+    await t.answer(false);
+  }
+});
+
+test("bad seed words keep the loader's own error instead of opening the question", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  const badWords = seedWords.replace(/about$/, "abandon");
+  t.psbt(badWords);
+  assert.equal(t.blank.asks.length, 0);
+  assert.equal(t.el("psbt-key").value, badWords, "a failed load must not clear the typed words");
+  assert.equal(t.who(), "none", "the loader reached its own failed-key path");
+  assert.equal(t.el("psbt-out").innerHTML, "");
+  assert.ok(t.el("psbt-error").textContent || t.el("psbt-error").innerHTML, "the loader's error is shown");
+});
+
+test("a refused passphrase box takes the online lock's path instead of opening the question", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  const previous = globalThis.hodlFileLock;
+  let refusals = 0;
+  globalThis.hodlFileLock = {
+    passphraseRefused: (id) => id === "psbt-pass",
+    fileRefusal: () => { refusals++; return "offline lock refusal"; },
+  };
+  try {
+    t.psbt(seedWords);
+    assert.equal(t.blank.asks.length, 0);
+    assert.equal(refusals, 1, "the loader did not obtain its own refusal message");
+    assert.equal(t.el("psbt-key").value, seedWords);
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
+test("editing the words or passphrase while the question is open makes Continue load nothing", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  const wallet = t.who(), output = t.el("psbt-out").innerHTML, stamp = t.app.hodlPsbtInspected["psbt-go"];
+  t.psbt(seedWords);
+  t.el("psbt-key").value = seedWords + " ";
+  await t.answer(true);
+  assert.equal(t.who(), wallet);
+  assert.equal(t.el("psbt-out").innerHTML, output);
+  assert.equal(t.app.hodlPsbtInspected["psbt-go"], stamp);
+  assert.equal(t.el("psbt-key").value, seedWords + " ");
+  t.el("psbt-key").value = seedWords;
+  t.el("psbt-pass").value = "";
+  t.app.hodlPsbtGoClick();
+  assert.equal(t.blank.asks.length, 2);
+  t.el("psbt-pass").value = "changed";
+  await t.answer(true);
+  assert.equal(t.who(), wallet);
+  assert.equal(t.el("psbt-out").innerHTML, output);
+  assert.equal(t.app.hodlPsbtInspected["psbt-go"], stamp);
+  assert.equal(t.el("psbt-key").value, seedWords);
+  assert.equal(t.el("psbt-pass").value, "changed");
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+});
+
+test("End session closes the question and switches it off", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  t.psbt(seedWords);
+  assert.equal(t.blank.asks.length, 1);
+  t.app.hodlEndPsbtSession();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(t.app.hodlInspectorPassphraseUsed, false);
+  assert.deepEqual(t.blank.closes, [{ restoreFocus: false }]);
+  assert.equal(t.el("psbt-key").value, "");
+  t.el("psbt-text").value = "payload";
+  t.psbt(seedWords);
+  assert.equal(t.blank.asks.length, 1, "the ended session armed another question");
+  assert.match(t.el("psbt-out").innerHTML, /^inspect:hd:/);
+});
 
 test("a Nonce run with a new hex key clears the PSBT result and re-arms PSBT Inspect", async () => {
   const t = await freshSessionInspectors();

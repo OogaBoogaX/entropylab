@@ -103,6 +103,7 @@ import { Address as hodlBtcAddress, NETWORK as hodlBtcMainNetwork, TEST_NETWORK 
 import { initFeatureGuide } from "./feature-guide.js";
 import { initLowEntropyConfirm } from "./low-entropy-confirm.js";
 import { initFingerprintCollisionConfirm } from "./fingerprint-collision-confirm.js";
+import { initBlankPassphraseConfirm } from "./blank-passphrase-confirm.js";
 import { initJournalClearConfirm } from "./journal-clear-confirm.js";
 import { initJournalPageDeleteConfirm } from "./journal-page-delete-confirm.js";
 import { initJournalKeyImportConfirm } from "./journal-key-import-confirm.js";
@@ -9122,7 +9123,10 @@ function hodlCanDeriveCurrentKey() {
     return false;
   }
 }
-var hodlLowEntropyConfirm = null, hodlFingerprintCollisionConfirm = null;
+var hodlLowEntropyConfirm = null, hodlFingerprintCollisionConfirm = null, hodlBlankPassphraseConfirm = null;
+// Only whether the last successfully typed seed words used a passphrase. The
+// passphrase itself, its length and its digest are never retained.
+var hodlInspectorPassphraseUsed = false;
 // The below-recommendation check for the Derive Key confirmation (#416), kept
 // pure so the unit suite drives it without a DOM. Only the fresh-entropy
 // sources that can actually derive below their recommendation can warn:
@@ -15034,6 +15038,8 @@ function hodlPsbtRetireInspectorUploads() {
   hodlPsbtInspectorUploadGeneration += 1;
 }
 function hodlEndPsbtSession() {
+  hodlInspectorPassphraseUsed = false;
+  try { hodlBlankPassphraseConfirm?.close({ restoreFocus: false }); } catch {}
   // A camera failure must not skip the wipe below.
   try { hodlNonceQrCapture?.clear(); } catch {}
   hodlPsbtWipeMem();
@@ -15072,7 +15078,8 @@ function hodlRunNonce() {
   let prior = hodlPsbtErrorSpec, passphraseRefusal = false;
   try {
     if (manual.trim()) {
-      if (hodlStationKeyReadsPassphrase(manual)) {
+      let readsPassphrase = hodlStationKeyReadsPassphrase(manual);
+      if (readsPassphrase) {
         try {
           hodlThrowIfPassphraseRefused("nonce-pass");
         } catch (exception) {
@@ -15086,6 +15093,7 @@ function hodlRunNonce() {
       let pass = hodlStationPassphraseBytes("nonce-pass");
       try {
         hodlLoadPsbtKey(manual, pass || "");
+        if (readsPassphrase) hodlInspectorPassphraseUsed = Boolean(pass && pass.length);
       } finally {
         if (pass) pass.fill(0);
       }
@@ -16936,13 +16944,65 @@ function hodlSecureEntryBackupRefusal() {
 }
 // A run that ended in the passphrase refusal inspected nothing: it records no
 // stamp, so Inspect works again once the refusal is dealt with.
+// Ask before replacing a passphrase-backed seed session with the same kind of
+// key material and an empty passphrase box. The pending closure retains only a
+// digest of the key-box text, never the words or any passphrase information.
+function hodlAskBlankPassphrase(card, run) {
+  if (!hodlBlankPassphraseConfirm || !hodlInspectorPassphraseUsed) return false;
+  let keyId = card + "-key", passId = card + "-pass";
+  let text = document.getElementById(keyId)?.value ?? "";
+  try {
+    if (!hodlValidateMnemonic(text.trim()).ok) return false;
+  } catch {
+    return false;
+  }
+  let blank = () => {
+    let bytes;
+    try {
+      bytes = hodlStationPassphraseBytes(passId);
+      return !bytes || bytes.length === 0;
+    } catch {
+      return false;
+    } finally {
+      if (bytes) try { bytes.fill(0); } catch {}
+    }
+  };
+  if (!blank()) return false;
+  // A lock refusal belongs to the loader, whose own message must come first.
+  try {
+    if (globalThis.hodlFileLock?.passphraseRefused?.(passId) === true) return false;
+  } catch {
+    return false;
+  }
+  let digestOf = (value) => {
+    let bytes = new TextEncoder().encode(value);
+    try {
+      return hodlHex.encode(hodlSha256(bytes));
+    } finally {
+      bytes.fill(0);
+    }
+  };
+  let digest = digestOf(text);
+  text = "";
+  hodlBlankPassphraseConfirm.open(document.getElementById(passId)).then((proceed) => {
+    if (!proceed) return;
+    let currentDigest = digestOf(document.getElementById(keyId)?.value ?? "");
+    if (currentDigest !== digest || !blank()) return;
+    hodlInspectorPassphraseUsed = false;
+    run();
+  });
+  return true;
+}
+
 function hodlPsbtGoClick() {
+  if (hodlAskBlankPassphrase("psbt", hodlPsbtGoClick)) return;
   let ran = hodlRunPsbt();
   hodlRefreshStationKeyPickers();
   if (ran) hodlMarkPsbtInspected("psbt-go");
   hodlSyncPsbtControls();
 }
 function hodlNonceGoClick() {
+  if (hodlAskBlankPassphrase("nonce", hodlNonceGoClick)) return;
   let ran = hodlRunNonce();
   hodlRefreshStationKeyPickers();
   if (ran) hodlMarkPsbtInspected("nonce-go");
@@ -16988,7 +17048,11 @@ function hodlInitPsbt() {
         if (generation !== hodlPsbtInspectorUploadGeneration) return;
         const bytes = hodlPsbtInspectorBytesFromUpload(upload);
         document.getElementById("nonce-text").value = hodlBytesToB64(bytes);
-        hodlRunNonce();
+        const asked = hodlAskBlankPassphrase("nonce", () => {
+          hodlRunNonce();
+          hodlSyncPsbtControls();
+        });
+        if (!asked) hodlRunNonce();
       } catch (exception) {
         if (generation !== hodlPsbtInspectorUploadGeneration) return;
         hodlSetNonceError({ raw: exception.message || String(exception) });
@@ -17013,7 +17077,11 @@ function hodlInitPsbt() {
         if (generation !== hodlPsbtInspectorUploadGeneration) return;
         const bytes = hodlPsbtInspectorBytesFromUpload(upload);
         document.getElementById("psbt-text").value = hodlBytesToB64(bytes);
-        hodlRunPsbt();
+        const asked = hodlAskBlankPassphrase("psbt", () => {
+          hodlRunPsbt();
+          hodlSyncPsbtControls();
+        });
+        if (!asked) hodlRunPsbt();
       } catch (exception) {
         if (generation !== hodlPsbtInspectorUploadGeneration) return;
         hodlSetPsbtError({ raw: exception.message || String(exception) });
@@ -18363,7 +18431,8 @@ function hodlRunPsbt() {
   let passphraseRefusal = false;
   try {
     if (manual.trim()) {
-      if (hodlStationKeyReadsPassphrase(manual)) {
+      let readsPassphrase = hodlStationKeyReadsPassphrase(manual);
+      if (readsPassphrase) {
         try {
           hodlThrowIfPassphraseRefused("psbt-pass");
         } catch (exception) {
@@ -18376,6 +18445,7 @@ function hodlRunPsbt() {
       let pass = hodlStationPassphraseBytes("psbt-pass");
       try {
         hodlLoadPsbtKey(manual, pass || "");
+        if (readsPassphrase) hodlInspectorPassphraseUsed = Boolean(pass && pass.length);
       } finally {
         if (pass) pass.fill(0);
       }
@@ -28723,6 +28793,8 @@ function hodlInitSecretFieldAutoClear() {
     try { hodlKeyManagerCancelDerivation({ wipeDraft: true }); } catch {}
     try { hodlInvalidateDerivation(); } catch {}
     try { hodlLowEntropyConfirm?.close({ restoreFocus: false }); } catch {}
+    hodlInspectorPassphraseUsed = false;
+    try { hodlBlankPassphraseConfirm?.close({ restoreFocus: false }); } catch {}
     try { hodlFingerprintCollisionConfirm?.close({ restoreFocus: false }); } catch {}
     try { hodlJournalKeyImportConfirm?.close({ restoreFocus: false }); } catch {}
     try { hodlPsbtWipeMem(); } catch {}
@@ -29104,6 +29176,7 @@ async function hodlBoot() {
   hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames, imageActions: PREVIEW });
   hodlLowEntropyConfirm = initLowEntropyConfirm();
   hodlFingerprintCollisionConfirm = initFingerprintCollisionConfirm();
+  hodlBlankPassphraseConfirm = initBlankPassphraseConfirm();
   hodlInitDefaultTabStates();
   if (__ENTROPYLAB_TEST_HOOKS__) await hodlLoadTestKeys();
   hodlInitKeyManager();
