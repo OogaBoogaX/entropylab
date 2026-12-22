@@ -368,7 +368,11 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       }
     };
     if (verdict === "consistent") {
-      appendText(note, "p", say("Match. These records describe the same wallet."));
+      if (outcome.addressTypeOpen === true) {
+        appendText(note, "p", say("Match. The address comes from this key."));
+      } else {
+        appendText(note, "p", say("Match. These records describe the same wallet."));
+      }
       const items = outcome.items.map((item) => say(RECORD_KINDS[item])).join(", ");
       appendText(note, "p", say("Compared: {items}.", { items }));
     } else if (verdict === "key-not-found") {
@@ -446,6 +450,16 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       appendText(result, "p", say("Address found among the first 20 receive and 20 change addresses."), {
         class: "muted",
         "data-recovery-eq-scope": "first-20",
+      });
+    }
+    if (verdict === "consistent" && outcome.addressTypeOpen === true) {
+      const type = outcome.addressScanScriptType === "p2pkh" ? say("Legacy")
+        : outcome.addressScanScriptType === "p2sh-p2wpkh" ? say("Nested SegWit")
+        : outcome.addressScanScriptType === "p2wpkh" ? say("Native SegWit")
+        : say("Taproot");
+      appendText(result, "p", say("This is a {type} address from this key. The key does not say which address type its wallet uses. Check that your wallet uses {type} addresses. A wallet that uses another type may not show coins sent to this address.", { type }), {
+        class: "muted",
+        "data-recovery-eq-scope": "address-type",
       });
     }
     appendText(result, "p", say("A match does not prove the backup is complete or that coins are there."), { class: "edge-note is-muted" });
@@ -604,6 +618,9 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
     const addressScanChange = Boolean(valid && compared.descriptorUsed !== true && Array.isArray(compared.steps)
       && compared.steps.some((step) => step?.name === "Receive address" && step?.ok === true
         && scanStepBranch(step) === 1));
+    const addressScanScriptType = valid && ["p2pkh", "p2sh-p2wpkh", "p2wpkh", "p2tr"].includes(compared.addressScanScriptType)
+      ? compared.addressScanScriptType : null;
+    const addressTypeOpen = Boolean(valid && compared.addressTypeOpen === true && addressScanScriptType !== null);
     outcome = {
       kind: "verdict",
       signet: appNetwork === "signet",
@@ -617,6 +634,8 @@ export function mountRecoveryEq(host, { translate = (s) => s, network = () => "m
       descriptorGiven: descriptorValue !== "",
       addressScanMatched,
       addressScanChange,
+      addressTypeOpen,
+      addressScanScriptType,
       descriptorUsed: valid && compared.descriptorUsed === true,
       keyPathMiss: valid && compared.keyPathMiss === true,
       keyPathsTried: valid && Array.isArray(compared.keyPathsTried)

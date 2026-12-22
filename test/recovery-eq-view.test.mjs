@@ -152,6 +152,14 @@ function scopeLine(panel, scope) {
   return findByData(panel.byId("recovery-eq-result"), "data-recovery-eq-scope", scope);
 }
 
+function verdictHeadline(panel, verdict = "consistent") {
+  const note = findByData(panel.byId("recovery-eq-result"), "data-recovery-eq-verdict", verdict);
+  assert.ok(note, `missing ${verdict} verdict`);
+  const [headline] = Array.from(note.children ?? note.childNodes ?? []);
+  assert.ok(headline, "missing verdict headline");
+  return headline.textContent;
+}
+
 function errorNote(panel, kind) {
   return findByData(panel.byId("recovery-eq-result"), "data-recovery-eq-error", kind);
 }
@@ -229,6 +237,85 @@ test("a fallback scan match on the receive branch keeps the receive step", () =>
   assert.equal(step.getAttribute("data-recovery-eq-branch"), null);
   assert.equal(findByData(result, "data-recovery-eq-branch", "change"), null);
   assert.ok(scopeLine(panel, "first-20"));
+});
+
+test("a plain-xpub scan match names its address type, unlike a zpub match", () => {
+  const account = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC)).derive("m/44'/0'/0'");
+  const xpub = account.neutered().publicExtendedKey;
+  const address = addressFor("p2wpkh", account.derive("m/0/0").publicKey, "mainnet");
+  const open = mountPanel();
+  fill(open, {
+    "recovery-eq-extended": xpub,
+    "recovery-eq-address": address,
+  });
+  compare(open);
+
+  assert.equal(open.byId("recovery-eq-result").getAttribute("data-state"), "consistent");
+  assert.ok(scopeLine(open, "first-20"));
+  assert.ok(scopeLine(open, "address-type"));
+
+  const closed = mountPanel();
+  fill(closed, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
+  compare(closed);
+
+  assert.equal(closed.byId("recovery-eq-result").getAttribute("data-state"), "consistent");
+  assert.ok(scopeLine(closed, "first-20"));
+  assert.equal(scopeLine(closed, "address-type"), null);
+  assert.notEqual(verdictHeadline(open), verdictHeadline(closed));
+});
+
+test("the address-type line names the matched Legacy or Native SegWit type", () => {
+  const account = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC)).derive("m/44'/0'/0'");
+  const xpub = account.neutered().publicExtendedKey;
+  const publicKey = account.derive("m/0/0").publicKey;
+  const lines = [];
+  for (const [scriptType, typeName] of [["p2pkh", "Legacy"], ["p2wpkh", "Native SegWit"]]) {
+    const panel = mountPanel();
+    fill(panel, {
+      "recovery-eq-extended": xpub,
+      "recovery-eq-address": addressFor(scriptType, publicKey, "mainnet"),
+    });
+    compare(panel);
+
+    const line = scopeLine(panel, "address-type");
+    assert.ok(line, scriptType);
+    assert.ok(line.textContent.includes(typeName), scriptType);
+    lines.push(line.textContent);
+  }
+  assert.notEqual(lines[0], lines[1]);
+});
+
+test("invalid address-type metadata is treated as not open", () => {
+  const baseOutcome = () => ({
+    verdict: "consistent",
+    steps: [{ name: "Receive address", ok: true, detail: "matched xpub/0/0" }],
+  });
+  const records = {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": BIP84_ADDR0,
+  };
+  const ordinary = mountPanel({ compare: baseOutcome });
+  fill(ordinary, records);
+  compare(ordinary);
+  const headline = verdictHeadline(ordinary);
+
+  for (const metadata of [
+    { addressTypeOpen: "yes", addressScanScriptType: "p2wpkh" },
+    { addressTypeOpen: true, addressScanScriptType: "p2wsh" },
+  ]) {
+    const panel = mountPanel({ compare: () => ({ ...baseOutcome(), ...metadata }) });
+    fill(panel, records);
+    compare(panel);
+
+    const label = JSON.stringify(metadata);
+    assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "consistent", label);
+    assert.ok(scopeLine(panel, "first-20"), label);
+    assert.equal(scopeLine(panel, "address-type"), null, label);
+    assert.equal(verdictHeadline(panel), headline, label);
+  }
 });
 
 test("ambiguous scan detail without a path keeps the receive label", () => {

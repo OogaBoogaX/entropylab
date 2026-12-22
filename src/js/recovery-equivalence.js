@@ -581,6 +581,8 @@ export function compareRecoveryArtifacts(artifacts, opts) {
   const seedAccounts = new Map();
   let keyPathMiss = false;
   const keyPathsTried = [];
+  let addressScanScriptType = null;
+  let addressTypeOpen = false;
   for (const seedClaim of seedClaimsList) {
     const perKey = new Map();
     seedAccounts.set(seedClaim, perKey);
@@ -734,7 +736,11 @@ export function compareRecoveryArtifacts(artifacts, opts) {
       const purposes = purposesForPrefix(keyClaim.keyPrefix).filter((p) => seedPurpose == null || p.purpose === seedPurpose);
       for (const { scriptType } of purposes) {
         tried.push(`${keyClaim.source} ${scriptType}`);
-        if (scanAccount(account, scriptType, keyClaim.network, keyClaim.source)) break;
+        if (scanAccount(account, scriptType, keyClaim.network, keyClaim.source)) {
+          addressScanScriptType = scriptType;
+          addressTypeOpen = purposes.length > 1;
+          break;
+        }
       }
     }
     // A supplied key decides where the address must be found: the seed-only
@@ -773,6 +779,8 @@ export function compareRecoveryArtifacts(artifacts, opts) {
     result.descriptorUsed = descriptorClaims !== null;
     result.keyPathMiss = keyPathMiss && !accountKeysDiffer;
     result.keyPathsTried = keyPathsTried;
+    result.addressScanScriptType = addressScanScriptType;
+    result.addressTypeOpen = addressTypeOpen && addressScanScriptType !== null && descriptorClaims === null;
     return withChecksum(result, checksumStatus);
   };
   // A supplied artifact that could not be checked is never a pass.
