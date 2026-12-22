@@ -2468,12 +2468,12 @@
       "pt": "<strong>Página traduzida:</strong> Seu navegador enviou o texto desta página para um serviço de tradução online. EntropyLab retém as palavras-semente, chaves e segredos digitados que exibe, mas não confie nisso: desative a tradução para esta página e use o menu de idioma do EntropyLab em vez disso."
     },
     "exact": {
-      "es": "<strong>Página traducida:</strong> Tu navegador envió el texto de esta página a un servicio de traducción en línea. EntropyLab no envía las palabras semilla, claves y secretos escritos que muestra, pero no confíes en eso: desactiva la traducción para esta página y usa el menú de idioma de EntropyLab en su lugar.",
-      "pt": "<strong>Página traduzida:</strong> Seu navegador enviou o texto desta página para um serviço de tradução online. EntropyLab não envia as palavras-semente, chaves e segredos digitados que exibe, mas não confie nisso: desative a tradução para esta página e use o menu de idioma do EntropyLab em vez disso."
+      "es": "<strong>Página traducida:</strong> Tu navegador envió el texto de esta página a un servicio de traducción en línea. EntropyLab excluye de la traducción las palabras semilla, claves y secretos escritos que muestra, pero no confíes en eso: desactiva la traducción para esta página y usa el menú de idioma de EntropyLab en su lugar.",
+      "pt": "<strong>Página traduzida:</strong> Seu navegador enviou o texto desta página para um serviço de tradução online. EntropyLab exclui da tradução as palavras-semente, chaves e segredos digitados que exibe, mas não confie nisso: desative a tradução para esta página e use o menu de idioma do EntropyLab em vez disso."
     },
     "noteByLanguage": {
-      "es": "Return exactly: <strong>Página traducida:</strong> Tu navegador envió el texto de esta página a un servicio de traducción en línea. EntropyLab no envía las palabras semilla, claves y secretos escritos que muestra, pero no confíes en eso: desactiva la traducción para esta página y usa el menú de idioma de EntropyLab en su lugar.",
-      "pt": "Return exactly: <strong>Página traduzida:</strong> Seu navegador enviou o texto desta página para um serviço de tradução online. EntropyLab não envia as palavras-semente, chaves e segredos digitados que exibe, mas não confie nisso: desative a tradução para esta página e use o menu de idioma do EntropyLab em vez disso."
+      "es": "Return exactly: <strong>Página traducida:</strong> Tu navegador envió el texto de esta página a un servicio de traducción en línea. EntropyLab excluye de la traducción las palabras semilla, claves y secretos escritos que muestra, pero no confíes en eso: desactiva la traducción para esta página y usa el menú de idioma de EntropyLab en su lugar.",
+      "pt": "Return exactly: <strong>Página traduzida:</strong> Seu navegador enviou o texto desta página para um serviço de tradução online. EntropyLab exclui da tradução as palavras-semente, chaves e segredos digitados que exibe, mas não confie nisso: desative a tradução para esta página e use o menu de idioma do EntropyLab em vez disso."
     }
   },
   "Witness-UTXO amounts are unverified PSBT claims; non-witness UTXO amounts are cross-checked against the embedded previous transaction. Neither is checked against the blockchain.": {
