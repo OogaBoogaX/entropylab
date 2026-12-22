@@ -328,14 +328,15 @@ const blankPassphraseRaceHarness = () => {
   const harness = inspectorHarness();
   const { ctx, get } = harness;
   const source = read("src/js/app.js");
+  const cards = source.match(/var hodlPsbtCards = \[[\s\S]*?\n\];/)?.[0];
   const ask = source.slice(
     source.indexOf("function hodlInspectorKeyIsHex(text)"),
     source.indexOf("function hodlPsbtGoClick()"),
   );
   const psbtClick = source.match(/function hodlPsbtGoClick\(\) \{[\s\S]*?\n\}/)?.[0];
   const nonceClick = source.match(/function hodlNonceGoClick\(\) \{[\s\S]*?\n\}/)?.[0];
-  assert.ok(ask && psbtClick && nonceClick, "the real blank-passphrase handlers were not found");
-  vm.runInContext(`${ask}\n${psbtClick}\n${nonceClick}`, ctx);
+  assert.ok(cards && ask && psbtClick && nonceClick, "the real blank-passphrase handlers were not found");
+  vm.runInContext(`${cards}\n${ask}\n${psbtClick}\n${nonceClick}`, ctx);
 
   const dialog = realBlankPassphraseQuestion();
   const runs = { psbt: 0, nonce: 0 };

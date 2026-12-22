@@ -9124,8 +9124,9 @@ function hodlCanDeriveCurrentKey() {
   }
 }
 var hodlLowEntropyConfirm = null, hodlFingerprintCollisionConfirm = null, hodlBlankPassphraseConfirm = null;
-// Only whether the last successfully typed seed words used a passphrase. The
-// passphrase itself, its length and its digest are never retained.
+// Only whether the last successfully loaded seed key, typed or picked from the
+// Key Station, used a passphrase. The passphrase itself, its length and its
+// digest are never retained.
 var hodlInspectorPassphraseUsed = false;
 // True only while the one run the user just confirmed is being started.
 var hodlBlankPassphraseAnswered = false;
@@ -14924,6 +14925,7 @@ function hodlUseActiveKeyForPsbt(state = hodlKeys[hodlActiveKey]) {
   }
   hodlPsbtSource = "key:" + state.id;
   hodlPsbtSessionSpec = state.name ? hodlNote("Session key from {name}. Kept in page memory only.", { name: state.name }) : hodlNote("Session key from the active key. Kept in page memory only.");
+  if (result.kind === "hd" && hodlResultHasSeed(result)) hodlInspectorPassphraseUsed = Boolean(state.fields.pass && state.fields.pass.length);
 }
 function hodlDownloadBytes(bytes, name) {
   const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
@@ -16963,7 +16965,7 @@ function hodlInspectorKeyIsHex(text) {
 }
 // Ask before replacing a passphrase-backed seed session with the same kind of
 // key material and an empty passphrase box. The pending closure retains only
-// digests of the key and payload boxes, never their text or passphrase information.
+// digests of the key and input boxes, never their text or passphrase information.
 function hodlAskBlankPassphrase(card, run) {
   if (!hodlBlankPassphraseConfirm || !hodlInspectorPassphraseUsed) return false;
   if (hodlBlankPassphraseAnswered) return false;
@@ -17001,12 +17003,22 @@ function hodlAskBlankPassphrase(card, run) {
       bytes.fill(0);
     }
   };
-  let digest = digestOf(text), payloadDigest = digestOf(document.getElementById(payloadId)?.value ?? "");
+  let payloadIds = [payloadId];
+  let cardEntry = hodlPsbtCards.find((entry) => entry.text === payloadId);
+  if (cardEntry) payloadIds = [cardEntry.text, ...cardEntry.fields.filter((id) => id !== keyId && id !== passId)];
+  let payloadDigestOf = () => {
+    let values = payloadIds.map((id) => {
+      let value = String(document.getElementById(id)?.value ?? "");
+      return [id, value.length, value];
+    });
+    return digestOf(JSON.stringify(values));
+  };
+  let digest = digestOf(text), payloadDigest = payloadDigestOf();
   text = "";
   hodlBlankPassphraseConfirm.open(document.getElementById(passId)).then((proceed) => {
     if (!proceed) return;
     let currentDigest = digestOf(document.getElementById(keyId)?.value ?? "");
-    let currentPayloadDigest = digestOf(document.getElementById(payloadId)?.value ?? "");
+    let currentPayloadDigest = payloadDigestOf();
     if (currentDigest !== digest || currentPayloadDigest !== payloadDigest || !blank()) return;
     hodlBlankPassphraseAnswered = true;
     try {
