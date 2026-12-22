@@ -3564,7 +3564,6 @@
   "Made one share for the same wallet. It is determined by the original set and matches any earlier single share of this backup word for word, so the check also passes on an earlier single card. Keep the card that passes the check, and destroy only the other shares of this backup.": "Créé une part pour le même portefeuille. Elle est déterminée par l'ensemble d'origine et correspond mot pour mot à toute part unique antérieure de cette sauvegarde, de sorte que la vérification réussit également sur une carte unique antérieure. Conservez la carte qui réussit la vérification et détruisez uniquement les autres parts de cette sauvegarde.",
   "The rolls or a setting changed. Make the shares again.": "Les lancers ou un paramètre ont changé. Créez à nouveau les parts.",
   "The shares could not be made.": "Les parts n'ont pas pu être créées.",
-  "Made {count} shares from {rolls} rolls. Any {threshold} of them restore the wallet below.": "Créé {count} parts à partir de {rolls} lancers. N'importe lesquelles des {threshold} d'entre elles restaurent le portefeuille ci-dessous.",
   "Have you written every share?": "Avez-vous écrit chaque part ?",
   "No rolls needed: this backup is not extendable, so a single share is determined by the original set.": "Aucun lancer nécessaire : cette sauvegarde n'est pas extensible, donc une seule part est déterminée par l'ensemble d'origine.",
   "This key's passphrase was cleared. Enter it again before deriving; an empty passphrase would open a different wallet.": "La passphrase de cette clé a été effacée. Entrez-la à nouveau avant de dériver ; une passphrase vide ouvrirait un portefeuille différent.",
@@ -3599,5 +3598,8 @@
   "Bitcoin address or scriptPubKey in hex": "Adresse Bitcoin ou scriptPubKey en hexadécimal",
   "Exact message": "Message exact",
   "Spaces and line breaks matter. The browser changes Windows-style line breaks, so a message signed with them cannot be verified by pasting it here. Leave blank to use the message in a proof of funds.": "Les espaces et les sauts de ligne sont importants. Le navigateur modifie les sauts de ligne de style Windows, donc un message signé avec eux ne peut pas être vérifié en le collant ici. Laissez vide pour utiliser le message dans une preuve de fonds.",
-  "Signature or finalized proof of funds": "Signature ou preuve de fonds finalisée"
+  "Signature or finalized proof of funds": "Signature ou preuve de fonds finalisée",
+  "Receive addresses stay hidden until Check my written shares passes.": "Les adresses de réception restent cachées jusqu'à ce que Vérifier mes parts écrites réussisse.",
+  "Made {count} shares from {rolls} rolls, with a passphrase. Any {threshold} of them, together with that passphrase, restore the wallet below.": "Créé {count} parts à partir de {rolls} lancers, avec une passphrase. N'importe lesquelles {threshold} d'entre elles, avec cette passphrase, restaurent le portefeuille ci-dessous.",
+  "Made {count} shares from {rolls} rolls, with no passphrase. Any {threshold} of them restore the wallet below.": "Créé {count} parts à partir de {rolls} lancers, sans passphrase. N'importe lesquelles {threshold} d'entre elles restaurent le portefeuille ci-dessous."
 }
