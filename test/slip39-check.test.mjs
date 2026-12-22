@@ -619,6 +619,15 @@ const checkWritten = (ui) => {
   confirmOf(ui, "proceed").click();
 };
 const showsShareWords = (ui, mnemonics) => mnemonics.some((mnemonic) => ui.host.innerHTML.includes(mnemonic.split(" ").slice(0, 3).join(" ")));
+const withheldAfterMake = (ui, why = "after Make") => {
+  assert.equal(ui.state(), "made", why);
+  assert.notEqual(ui.fingerprint(), "", why);
+  assert.equal(ui.$("slip39-check-addresses").innerHTML, "", why);
+  assert.equal(ui.$("slip39-check-addresses").getAttribute("data-slip39-addresses"), "withheld", why);
+  assert.equal(ui.$("slip39-check-addresses-withheld").hidden, false, why);
+  assert.equal(ui.$("slip39-check-address-label").hidden, true, why);
+  assert.equal(ui.$("slip39-check-final").hidden, true, why);
+};
 
 test("make shares from dice: the reference's shares, hidden until shown, and the wallet they restore", () => {
   const entry = diceSet("dice 3-of-5, 256-bit, passphrase");
@@ -634,9 +643,38 @@ test("make shares from dice: the reference's shares, hidden until shown, and the
   // The master secret is the wallet's BIP32 seed; the passphrase only encrypts it in the shares.
   const expected = reference(entry.masterSecret);
   assert.equal(ui.fingerprint(), expected.fingerprint);
-  assert.deepEqual(ui.addresses(), expected.addresses);
+  withheldAfterMake(ui);
   // The passphrase field shows bullets only.
   assert.equal(ui.$("slip39-check-make-pass").value, VAULT_MASK.repeat(entry.passphrase.length));
+  // The written cards and their passphrase pass the check and restore that wallet.
+  checkWritten(ui);
+  ui.fill("backup", entry.mnemonics[0]);
+  ui.typePassphrase(entry.passphrase);
+  ui.$("slip39-check-run").click();
+  assert.equal(ui.$("slip39-check-result").getAttribute("data-slip39-expected"), "match");
+  assert.deepEqual(ui.addresses(), expected.addresses);
+});
+
+test("the Make status says whether a passphrase was used and keeps the share numbers", () => {
+  const entry = diceSet("dice 3-of-5, 256-bit, passphrase");
+  const [threshold, count] = entry.groups[0];
+  const rolls = (entry.rolls.match(/[1-6]/g) ?? []).length;
+  const statusAfter = (run) => {
+    const ui = mount();
+    makeShares(ui, run);
+    assert.equal(ui.state(), "made");
+    return ui.$("slip39-check-status").textContent;
+  };
+  const withPassphrase = statusAfter(entry);
+  const withoutPassphrase = statusAfter({ ...entry, passphrase: "" });
+  const repeatedWithout = statusAfter({ ...entry, passphrase: "" });
+  assert.notEqual(withPassphrase, withoutPassphrase);
+  assert.equal(withoutPassphrase, repeatedWithout);
+  for (const text of [withPassphrase, withoutPassphrase, repeatedWithout]) {
+    for (const value of [count, threshold, rolls]) {
+      assert.match(text, new RegExp(`\\b${value}\\b`), `status is missing ${value}`);
+    }
+  }
 });
 
 test("the roll count follows the secret size; too few rolls or a non-die character makes nothing", () => {
@@ -1512,6 +1550,73 @@ test("a failed check of the shares just made keeps the fingerprint and shows no 
   checkTyped(ui, vector(4).mnemonics, VECTOR_PASSPHRASE);
   restores(ui, vector(4).secret, network);
   assert.equal(addressState(), "shown");
+});
+
+test("Make shares starts withheld, with or without a passphrase", () => {
+  const entry = diceSet("dice 3-of-5, 256-bit, passphrase");
+  for (const passphrase of [entry.passphrase, ""]) {
+    const ui = mount();
+    makeShares(ui, { ...entry, passphrase });
+    withheldAfterMake(ui, passphrase ? "with a passphrase" : "without a passphrase");
+  }
+});
+
+test("the Make withheld line differs from the failed-check line and follows language and network changes", () => {
+  const entry = diceSet("dice 2-of-3, 128-bit");
+  let language = "en", network = "mainnet";
+  const options = { network: () => network, translate: (text) => (language === "en" ? text : `[${language}] ${text}`) };
+  const ui = mount(options);
+  makeShares(ui, entry);
+  const afterMake = ui.$("slip39-check-addresses-withheld").textContent;
+  assert.notEqual(afterMake, "");
+  checkWritten(ui);
+  // Two of the three cards restore the wallet but leave one card unchecked.
+  checkTyped(ui, entry.mnemonics[0].slice(0, 2));
+  assert.equal(expectationOf(ui), "incomplete");
+  assert.equal(ui.$("slip39-check-addresses-withheld").hidden, false);
+  const afterFailedCheck = ui.$("slip39-check-addresses-withheld").textContent;
+  assert.notEqual(afterFailedCheck, "");
+  assert.notEqual(afterFailedCheck, afterMake);
+  // A fresh Make is relabelled and remains withheld across a network change.
+  const other = mount(options);
+  makeShares(other, entry);
+  const line = other.$("slip39-check-addresses-withheld");
+  language = "xx";
+  other.panel.retranslate();
+  assert.ok(line.textContent.startsWith("[xx] "));
+  const fingerprint = other.fingerprint();
+  network = "testnet";
+  other.doc.dispatchEvent({ type: "hodl:network-default" });
+  withheldAfterMake(other, "network change");
+  assert.equal(other.fingerprint(), fingerprint);
+  assert.ok(line.textContent.startsWith("[xx] "));
+});
+
+test("a passed check after Make shows the made wallet's addresses on the current network", () => {
+  const entry = diceSet("dice 3-of-5, 256-bit, passphrase");
+  const ui = mount({ network: () => "testnet" });
+  makeShares(ui, entry);
+  checkWritten(ui);
+  checkTyped(ui, entry.mnemonics[0], entry.passphrase);
+  assert.equal(expectationOf(ui), "match");
+  restores(ui, entry.masterSecret, "testnet");
+  assert.equal(ui.$("slip39-check-addresses").getAttribute("data-slip39-addresses"), "shown");
+  assert.equal(ui.$("slip39-check-addresses-withheld").hidden, true);
+  assert.equal(ui.$("slip39-check-address-label").hidden, false);
+  assert.equal(ui.$("slip39-check-final").hidden, false);
+});
+
+test("Replace these shares keeps the restored backup's addresses shown", () => {
+  const entry = resplitSet("re-split 2-of-3 (extendable, passphrase)");
+  const ui = mount();
+  const base = combineOld(ui, entry);
+  const expected = reference(base.masterSecret);
+  resplit(ui, entry);
+  assert.equal(ui.state(), "made");
+  assert.equal(ui.fingerprint(), expected.fingerprint);
+  assert.deepEqual(ui.addresses(), expected.addresses);
+  assert.equal(ui.$("slip39-check-addresses").getAttribute("data-slip39-addresses"), "shown");
+  assert.equal(ui.$("slip39-check-addresses-withheld").hidden, true);
 });
 
 // ── Eighth review round: the check passes only with every share just made ──
