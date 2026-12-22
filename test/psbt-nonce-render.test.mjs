@@ -1322,17 +1322,43 @@ test("a run with no typed key keeps the other card's current-session result", as
   assert.equal(t.el("nonce-go").disabled, true, "the unchanged current-session run keeps its stamp");
 });
 
+test("a key change clears the PSBT result even when its audit cleanup fails, and forgets the stored runs", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(sessionHexA);
+  t.nonce();
+  assert.ok(t.app.hodlPsbtLast && t.app.hodlNonceLast, "fixture: both runs are stored");
+  // The signer audit and RBF cleanup read the output through these.
+  t.el("psbt-out").querySelector = t.el("psbt-out").replaceChildren = () => { throw new Error("cleanup failed"); };
+  t.app.hodlPsbtWipeMem();
+  assert.equal(t.el("psbt-out").innerHTML, "", "the old key's result stayed on screen");
+  assert.equal(t.el("nonce-out").innerHTML, "");
+  assert.equal(t.app.hodlPsbtLast, null);
+  assert.equal(t.app.hodlNonceLast, null);
+  // Not every caller refreshes the buttons after a key change.
+  assert.equal(t.el("psbt-go").disabled, false, "PSBT Inspect stayed off after its result was cleared");
+  assert.equal(t.el("nonce-go").disabled, false, "Nonce Inspect stayed off after its result was cleared");
+});
+
 test("hodlPsbtWipeMem wipes the key when retiring the results throws", async () => {
   const t = await freshSessionInspectors();
   t.psbt(sessionHexA);
+  const held = t.app.hodlPsbtPriv;
+  assert.ok(held.some((byte) => byte !== 0), "fixture: a key is loaded");
+  t.nonce();
+  assert.equal(t.el("nonce-out").innerHTML, "nonce:single:01");
   let attempts = 0;
-  t.el("psbt-out").replaceChildren = () => {
+  Object.defineProperty(t.el("psbt-out"), "innerHTML", { get: () => "", set() {
     attempts += 1;
     throw new Error("retire failed");
-  };
+  } });
+  // The button refresh that follows fails as well.
+  t.el("psbt-go").setAttribute = () => { throw new Error("refresh failed"); };
   assert.doesNotThrow(() => t.app.hodlPsbtWipeMem());
   assert.equal(attempts, 1, "the session wipe attempted to retire the rendered result");
   assert.equal(t.app.hodlPsbtInspected["psbt-go"], undefined, "a page error kept the old run's stamp");
+  assert.equal(t.el("nonce-out").innerHTML, "", "an error in one card kept the other card's result");
+  assert.equal(t.app.hodlPsbtInspected["nonce-go"], undefined);
+  assert.ok(held.every((byte) => byte === 0), "the key's own bytes were not erased");
   assert.equal(t.app.hodlPsbtPriv, null);
   assert.equal(t.app.hodlPsbtHd, null);
   assert.equal(t.who(), "none");

@@ -14784,10 +14784,19 @@ function hodlPrivFromPath(entries, pubkey, budget = null) {
 function hodlPsbtRetireSessionResults() {
   delete hodlPsbtInspected["psbt-go"];
   delete hodlPsbtInspected["nonce-go"];
-  let output = document.getElementById("nonce-out");
-  if (output) output.innerHTML = "";
-  // The PSBT side last: its control sync then sees both cards clear.
-  hodlPsbtRetireResult();
+  // The signer audit and the RBF verdict live in the output and in the stored
+  // run, so they go with them.
+  hodlPsbtLast = null;
+  hodlNonceLast = null;
+  hodlPsbtSignerInventoryShown = undefined;
+  for (let id of ["psbt-out", "nonce-out"]) {
+    // One card that fails to clear must not keep the other on screen.
+    try {
+      let output = document.getElementById(id);
+      if (output) output.innerHTML = "";
+    } catch {}
+  }
+  hodlSyncPsbtControls();
 }
 
 function hodlPsbtWipeMem() {
