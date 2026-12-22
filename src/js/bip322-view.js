@@ -36,20 +36,20 @@ export function mountBip322(host, hodlTText) {
     const r = verifyBip322(message.value, address.value.trim(), signature.value.trim());
     result.dataset.state = r.state;
     if (r.state === "valid") line(hodlTText("Valid signature"));
-    else if (r.time_locks?.active) line(hodlTText("Inconclusive. The signature checks out, but the time locks require chain context."));
-    else if (r.error === "ASCII") line(hodlTText("Inconclusive. Preview supports proof messages with 2 to 330 printable ASCII characters, without outer spaces or three consecutive spaces."));
+    else if (r.time_locks?.active) line(hodlTText("Inconclusive. The signature checks out, but its time locks cannot be checked offline."));
+    else if (r.error === "ASCII") line(hodlTText("Inconclusive. This preview checks only proof messages of 2 to 330 printable ASCII characters (plain English letters, digits, common keyboard symbols and spaces), with no space at the start or end and no three spaces in a row."));
     else if (r.error === "MESSAGE_REQUIRED") line(hodlTText("Inconclusive. This proof does not include the signed message. Enter the exact message and verify again."));
-    else if (r.state === "inconclusive") line(hodlTText("Inconclusive. This script, transaction version or proof exceeds what this verifier can check."));
+    else if (r.state === "inconclusive") line(hodlTText("Inconclusive. This tool cannot check this script, transaction version or proof."));
     else line(hodlTText("Invalid signature or input. Check the exact message, address and signature."));
     if (r.challenge_type) line(r.prefix + " · " + r.challenge_type.toUpperCase());
-    if (r.prefix === "legacy") line(hodlTText("Deprecated legacy format. This checks P2PKH only."));
+    if (r.prefix === "legacy") line(hodlTText("Older signature format. This check works only for P2PKH addresses (starting with 1 on mainnet)."));
     if (r.message_hash) line(hodlTText("Message hash") + " · " + r.message_hash);
     if (r.time_locks) line("T = " + r.time_locks.T + " · S = " + r.time_locks.S);
     if (r.embedded) line(hodlTText("Embedded message") + " · " + r.embedded);
     if (r.prefix === "pof") {
       line(hodlTText("Unverified claims only. This does not check whether outputs exist, remain unspent or represent all holdings."));
       if (r.claims.some(claim => claim.sequence !== undefined))
-        line(hodlTText("Some claimed outputs have relative time locks. Their age has not been checked against the chain."));
+        line(hodlTText("Some claimed outputs can be spent only after a waiting period. This tool cannot check whether it has passed."));
       for (const claim of r.claims) {
         const lock = claim.sequence === undefined ? "" : " · nSequence = " + claim.sequence;
         line(claim.outpoint + " · " + claim.sats + " sat" + lock);

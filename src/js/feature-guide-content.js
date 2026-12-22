@@ -385,11 +385,11 @@ export function featureGuideLessons(hodlTText = (text, params) => text.replace(/
 
     ...(PREVIEW_FLAG ? [{ id: "bip322", tool: "verify", title: hodlTText("Verify a Bitcoin message"), summary: hodlTText("Read what a BIP-322 signature can and cannot show."), steps: [
       step("bip322-scope", hodlTText("A signature binds one exact message"),
-        hodlTText("A valid result shows that the signature satisfies a supported signing rule for the supplied address and exact message. For a single-key address, it shows control of the signing key when the signature was made."),
+        hodlTText("A valid result means the signature meets a signing rule this tool supports for the supplied address and exact message. For a single-key address, it shows control of the signing key when the signature was made."),
         hodlTText("Check that the address and the message, including spaces and line breaks, match what you expected."),
         hodlTText("This does not prove who signed, who controls the address now, or whether anyone else can sign. Proof-of-funds amounts are unverified claims, not a checked balance. The tool does not check whether outputs exist or remain unspent.")),
       step("bip322-locks", hodlTText("A signature can check out while a time lock remains unverified"),
-        hodlTText("If the challenge has a time lock, the verifier reports an inconclusive result even when the signature checks out. T is the transaction locktime, and S is the sequence for the challenge input."),
+        hodlTText("If a time lock applies, the result is inconclusive even when the signature checks out, because this tool cannot see whether the required time or age has passed. T is the transaction locktime, and S is the sequence of the first input."),
         hodlTText("Read the time-lock message and any separate warning for other proof inputs. Whether a lock is satisfied depends on the Bitcoin chain."),
         hodlTText("This preview runs offline. Use public examples and never paste a private key.")),
     ] }] : []),
