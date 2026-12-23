@@ -184,6 +184,13 @@ export const bip47NotifyHtml = (result = {}, { manual = false } = {}) => {
     `<div data-bip47-fact="${name}"><p class="label">${escape(label)}</p><p class="mono">${escape(value)}</p></div>`;
   const codeRecovered = result?.codeRecovered === true;
   const pays = result?.hasOutputToNotificationAddress === true;
+  // A code is shown only when the payload decoded AND the transaction pays
+  // this key's notification address. With any other key the unblinded bytes
+  // are random and decode about half the time; that "code" is a random curve
+  // point nobody holds the key to, so it must never reach the page (the
+  // engine's own contract treats such a code as unverified).
+  const shown = codeRecovered && pays;
+  const notAddressedNote = t("This transaction has no output to this key's notification address, so it was not made for this key. No payment code is shown.");
   const outpoint = `${String(result?.designatedDisplayTxid ?? "")}:${String(result?.designatedVout ?? "")}`;
   const facts = [
     fact("input", inputName, String(result?.inputIndex ?? "")),
@@ -192,13 +199,16 @@ export const bip47NotifyHtml = (result = {}, { manual = false } = {}) => {
     fact("method", methodName, String(result?.kind ?? "")),
   ].join("");
   const rows = [
-    `<p data-result="code-recovered" data-status="${codeRecovered ? "yes" : "no"}">${escape(recoveredName)}: ${escape(codeRecovered ? yes : no)}</p>`,
+    `<p data-result="code-recovered" data-status="${shown ? "yes" : "no"}">${escape(recoveredName)}: ${escape(shown ? yes : no)}</p>`,
     `<p data-result="pays-notification-address" data-status="${pays ? "present" : "absent"}">${escape(paysName)}: ${escape(pays ? present : absent)}</p>`,
   ].join("");
-  const codeHtml = result?.code
+  const notAddressedHtml = pays
+    ? ""
+    : `<p class="edge-note is-private" data-bip47-notify-not-addressed>${escape(notAddressedNote)}</p>`;
+  const codeHtml = shown && result?.code
     ? `<div data-bip47-notify-code>${publicValueHtml(result.code, { label: codeName, copyIcon: () => "", clipboard: false })}<button class="btn" type="button" data-bip47-use-code>${escape(useName)}</button></div>`
     : "";
-  return wrap(facts + rows + codeHtml + `<p class="field-note">${escape(limit)}</p>`);
+  return wrap(facts + rows + notAddressedHtml + codeHtml + `<p class="field-note">${escape(limit)}</p>`);
 };
 
 // A failed check: an ambiguous payload has its own message, anything else (a

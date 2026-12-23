@@ -430,6 +430,119 @@ var hodlCoreWallet = (() => {
     return names;
   };
 
+  // Skips a quoted stretch starting at text[start] ("…", `…`, […], '…'; a
+  // doubled quote is an escaped quote in the first three, […] has none).
+  // Returns the index of the closing character, or -1 when it never closes.
+  const skipQuoted = (text, start) => {
+    const opener = text[start];
+    const closer = opener === "[" ? "]" : opener;
+    for (let i = start + 1; i < text.length; i++) {
+      if (text[i] !== closer) continue;
+      if (opener !== "[" && text[i + 1] === closer) { i++; continue; }
+      return i;
+    }
+    return -1;
+  };
+
+  // The declared column names of a CREATE TABLE statement, in order and
+  // lower-cased, or null when the text is not a readable CREATE TABLE (no
+  // column list, unbalanced parentheses or quotes, an unreadable name).
+  // The text must read exactly as SQLite reads it; anything this parser
+  // could read differently (a non-ASCII character, a comment, text around
+  // the statement) is refused.
+  const tableColumns = (sql) => {
+    if (typeof sql !== "string") return null;
+    // SQLite's white space is 0x09-0x0D and 0x20, and every character
+    // above 0x7F is an identifier character to it. Refuse any other
+    // character so none of them can be read two ways.
+    for (let i = 0; i < sql.length; i++) {
+      const code = sql.charCodeAt(i);
+      if (code < 0x09 || (code > 0x0d && code < 0x20) || code > 0x7e) return null;
+    }
+    // SQLite reads comments as white space; this parser does not, so
+    // refuse the comment openers anywhere (Core's definition has none).
+    if (sql.includes("/*") || sql.includes("--")) return null;
+    let open = -1;
+    let close = -1;
+    let depth = 0;
+    for (let i = 0; i < sql.length; i++) {
+      const ch = sql[i];
+      if (ch === '"' || ch === "'" || ch === "`" || ch === "[") {
+        i = skipQuoted(sql, i);
+        if (i < 0) return null;
+      } else if (ch === "(") {
+        if (open < 0) open = i;
+        depth++;
+      } else if (ch === ")") {
+        if (open < 0) return null;
+        depth--;
+        if (depth === 0) { close = i; break; }
+      }
+    }
+    if (open < 0 || close < 0) return null;
+    // The statement head must be CREATE TABLE, optionally IF NOT EXISTS,
+    // then exactly one table name, with only white space around it.
+    // ([\t-\r ] is SQLite's white space; \s would also match non-ASCII
+    // spaces.)
+    let head = sql.slice(0, open);
+    const eat = (pattern) => {
+      const found = pattern.exec(head);
+      if (!found) return false;
+      head = head.slice(found[0].length);
+      return true;
+    };
+    if (!eat(/^[\t-\r ]*CREATE[\t-\r ]+TABLE[\t-\r ]+/i)) return null;
+    eat(/^IF[\t-\r ]+NOT[\t-\r ]+EXISTS[\t-\r ]+/i);
+    if (!eat(/^(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]*"|`[^`]*`|\[[^\]]*\])/)) return null;
+    if (!/^[\t-\r ]*$/.test(head)) return null;
+    // Only white space may follow the column list.
+    if (!/^[\t-\r ]*$/.test(sql.slice(close + 1))) return null;
+    const body = sql.slice(open + 1, close);
+    const parts = [];
+    let start = 0;
+    depth = 0;
+    for (let i = 0; i < body.length; i++) {
+      const ch = body[i];
+      if (ch === '"' || ch === "'" || ch === "`" || ch === "[") {
+        i = skipQuoted(body, i);
+        if (i < 0) return null;
+      } else if (ch === "(") {
+        depth++;
+      } else if (ch === ")") {
+        depth--;
+        if (depth < 0) return null;
+      } else if (ch === "," && depth === 0) {
+        parts.push(body.slice(start, i));
+        start = i + 1;
+      }
+    }
+    if (depth !== 0) return null;
+    parts.push(body.slice(start));
+    const columns = [];
+    for (const part of parts) {
+      const text = part.replace(/^[\t-\r ]+/, "").replace(/[\t-\r ]+$/, "");
+      if (!text) return null;
+      const first = text[0];
+      let name = null;
+      if (first === '"' || first === "`" || first === "[") {
+        const end = skipQuoted(text, 0);
+        if (end < 0) return null;
+        if (end + 1 < text.length && !/^[\t-\r ]/.test(text[end + 1])) return null;
+        name = text.slice(1, end);
+        if (first !== "[") name = name.split(first + first).join(first);
+      } else if (first !== "'") {
+        const bare = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(text);
+        if (!bare) return null;
+        if (/^(?:CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN)$/i.test(bare[0])) continue;
+        if (bare[0].length < text.length && !/^[\t-\r ]/.test(text[bare[0].length])) return null;
+        name = bare[0];
+      }
+      if (!name) return null;
+      columns.push(name.toLowerCase());
+    }
+    return columns;
+  };
+
   // Parses a wallet.dat file into the editable document. Throws on anything
   // that is not an SQLite descriptor wallet; per-record decode failures are
   // collected as problem records instead so one corrupt record cannot hide
@@ -438,6 +551,10 @@ var hodlCoreWallet = (() => {
     const db = hodlSqliteReader.readDatabase(bytes);
     const table = db.schema.find((entry) => entry.type === "table" && entry.name === "main");
     if (!table) throw new Error("Not a Bitcoin Core wallet: the database has no `main` table.");
+    const declared = tableColumns(table.sql);
+    if (!declared || declared.length !== 2 || declared[0] !== "key" || declared[1] !== "value") {
+      throw new Error("Not a Bitcoin Core wallet: the `main` table is not key/value BLOBs.");
+    }
     const rawRows = db.readTable("main").map((columns) => {
       if (columns.length !== 2 || !(columns[0] instanceof Uint8Array) || !(columns[1] instanceof Uint8Array)) {
         throw new Error("Not a Bitcoin Core wallet: the `main` table is not key/value BLOBs.");

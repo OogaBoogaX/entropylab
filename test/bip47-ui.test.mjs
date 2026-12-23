@@ -194,6 +194,26 @@ aliceNotifyPriv.fill(0);
 aliceNotifyChild.wipePrivateData();
 aliceNotifyRoot.wipePrivateData();
 
+// A wrong key whose unblinded bytes still decode into a derivable code: the
+// payload has no checksum, and a random x value lands on the curve about
+// half the time. test/bip47.test.mjs's "5b" pins that a small key does this
+// within 64 tries and that the transaction never pays that key's
+// notification address. The recovered code is a random curve point nobody
+// holds the key to, so the view must never show it.
+let decodingWrongKeyResult = null;
+for (let i = 1; i <= 64 && !decodingWrongKeyResult; i++) {
+  const priv = new Uint8Array(32);
+  priv[31] = i;
+  try {
+    const result = bip47DecodeNotificationTx(NOTIFY_TX, priv);
+    if (result.codeRecovered === true && result.hasOutputToNotificationAddress === false) decodingWrongKeyResult = result;
+  } catch {
+    // An out-of-range key is skipped, never retried.
+  } finally {
+    priv.fill(0);
+  }
+}
+
 test("Bob's real notification result shows the recovered code and the matching output", () => {
   assert.equal(bobNotifyResult.status, "ok", "the pinned vector decodes with Bob's notification key");
   const html = bip47NotifyHtml(bobNotifyResult, { manual: false });
@@ -205,6 +225,7 @@ test("Bob's real notification result shows the recovered code and the matching o
   assert.ok(region(html, "data-bip47-fact", "method").includes("p2pkh"), "the extraction method");
   assert.ok(html.includes(ALICE_CODE), "the recovered code is Alice's published code");
   assert.ok(html.includes("data-bip47-use-code"), "the recovered code can be transferred to the contact field");
+  assert.ok(!html.includes("data-bip47-notify-not-addressed"), "a transaction that pays this key's notification address carries no not-addressed note");
   assert.ok(!html.includes("data-bip47-manual"), "an automatic report is not marked manual");
 });
 
@@ -212,6 +233,41 @@ test("a different key recovers no code and offers no transfer", () => {
   const html = bip47NotifyHtml(wrongKeyResult, { manual: false });
   assert.match(html, /data-result="code-recovered" data-status="no"/);
   assert.ok(!html.includes("data-bip47-use-code"), "no code is offered for transfer");
+  assert.ok(html.includes("data-bip47-notify-not-addressed"), "the report says the transaction was not made for this key");
+});
+
+test("a wrong key whose payload still decodes shows no code, no transfer, and says why", () => {
+  assert.ok(decodingWrongKeyResult, "a wrong key whose unblinded bytes decode was found within 64 tries");
+  assert.equal(typeof decodingWrongKeyResult.code, "string", "a decoded result carries its code string");
+  assert.notEqual(decodingWrongKeyResult.code, ALICE_CODE, "the decoded code is not Alice's published code");
+  for (const manual of [false, true]) {
+    const html = bip47NotifyHtml(decodingWrongKeyResult, { manual });
+    assert.match(html, /data-result="code-recovered" data-status="no"/, `the first row reads "No" (manual: ${manual})`);
+    assert.ok(!html.includes("data-bip47-use-code"), "no code is offered for transfer");
+    assert.ok(!html.includes("data-bip47-notify-code"), "no payment code block is rendered");
+    assert.ok(!html.includes(decodingWrongKeyResult.code), "the recovered code string never reaches the page");
+    assert.ok(html.includes("data-bip47-notify-not-addressed"), "the report says the transaction was not made for this key");
+  }
+});
+
+test("a result that does not pay the notification address shows no code even when it claims one", () => {
+  const notAddressed = { ...bobNotifyResult, codeRecovered: true, hasOutputToNotificationAddress: false, code: "PM8TsyntheticCodeNotMadeForThisKey" };
+  const html = bip47NotifyHtml(notAddressed, { manual: false });
+  assert.match(html, /data-result="code-recovered" data-status="no"/);
+  assert.ok(!html.includes("data-bip47-use-code"), "no code is offered for transfer");
+  assert.ok(!html.includes("data-bip47-notify-code"), "no payment code block is rendered");
+  assert.ok(!html.includes(notAddressed.code), "the claimed code string never reaches the page");
+  assert.ok(html.includes("data-bip47-notify-not-addressed"), "the report says the transaction was not made for this key");
+});
+
+test("a result with no recovered code shows no code even when the field carries one", () => {
+  const notRecovered = { ...bobNotifyResult, codeRecovered: false };
+  const html = bip47NotifyHtml(notRecovered, { manual: false });
+  assert.match(html, /data-result="code-recovered" data-status="no"/);
+  assert.ok(!html.includes("data-bip47-use-code"), "no code is offered for transfer");
+  assert.ok(!html.includes("data-bip47-notify-code"), "no payment code block is rendered");
+  assert.ok(!html.includes(ALICE_CODE), "the code string never reaches the page");
+  assert.ok(!html.includes("data-bip47-notify-not-addressed"), "a transaction that pays this key's notification address carries no not-addressed note");
 });
 
 test("the manual input picker lists every input by index with the txid in display order", () => {

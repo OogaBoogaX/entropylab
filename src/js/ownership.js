@@ -119,8 +119,8 @@ export function indexHdKey(root, network, options = {}) {
   // Every derived node holds a live private key; the map only records public
   // strings (a fresh pubkey copy — record() never touches the node), so wipe
   // each child the moment its public data is recorded, on every path.
-  const scanAccountNode = (node, pathPrefix, account) => {
-    for (const definition of SCRIPT_TYPES) {
+  const scanAccountNode = (node, pathPrefix, account, definitions = SCRIPT_TYPES, extra = {}) => {
+    for (const definition of definitions) {
       for (const [chain, role] of [[0, "receive"], [1, "change"]]) {
         for (let index = 0; index < gap; index++) {
           let child;
@@ -138,6 +138,7 @@ export function indexHdKey(root, network, options = {}) {
               index,
               account,
               path: `${pathPrefix}/${chain}/${index}`,
+              ...extra,
             });
           } finally {
             child.wipePrivateData();
@@ -147,7 +148,14 @@ export function indexHdKey(root, network, options = {}) {
     }
   };
   if (root.depth && root.depth !== 0) {
-    scanAccountNode(root, "m", null);
+    // An imported account key: the path below it names no purpose, so the
+    // address family comes from the key itself (a SLIP-132 prefix). A known
+    // family scans that one address type only; any other family value fails
+    // closed to all four types, every record marked familyUnknown so the
+    // caller can demand independent evidence of the address type.
+    const known = SCRIPT_TYPES.find((definition) => definition.scriptType === options.family);
+    if (known) scanAccountNode(root, "m", null, [known]);
+    else scanAccountNode(root, "m", null, SCRIPT_TYPES, { familyUnknown: true });
     return map;
   }
   for (const definition of SCRIPT_TYPES) {

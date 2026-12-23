@@ -183,6 +183,146 @@ test("rejects non-SQLite and non-wallet files with clear errors", () => {
   assert.throws(() => core.parseWalletDat(empty), /no `main` table/);
 });
 
+// A wallet.dat file from the real Core watch-only rows, but with a custom
+// `main` table definition text (the writer stores it verbatim in
+// sqlite_master). swap stores each row value-then-key instead of key-then-value.
+const dbWithSql = (sql, { swap = false, primaryKey = 0 } = {}) =>
+  loadModule().writer.createDatabase({
+    applicationId: REGTEST_APP_ID,
+    tables: [{
+      name: "main",
+      sql,
+      primaryKey,
+      rows: REF_WATCH_ONLY_RECORDS.map(([key, value]) => {
+        const pair = [hexToBytes(key), hexToBytes(value)];
+        return swap ? [pair[1], pair[0]] : pair;
+      }),
+    }],
+  });
+
+test("refuses a main table whose declared columns are not key then value", () => {
+  const { core } = loadModule();
+  // The file from the fault description: the definition declares value first
+  // and key second, and the rows are stored in that same order.
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql(
+      "CREATE TABLE main(value BLOB NOT NULL, key BLOB PRIMARY KEY NOT NULL)",
+      { swap: true, primaryKey: 1 },
+    )),
+    /not key\/value BLOBs/,
+  );
+  // The same swapped definition with the rows stored key-then-value.
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql(
+      "CREATE TABLE main(value BLOB NOT NULL, key BLOB PRIMARY KEY NOT NULL)",
+    )),
+    /not key\/value BLOBs/,
+  );
+  // The key column under another name is not the wallet's key column.
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql(
+      "CREATE TABLE main(k BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL)",
+    )),
+    /not key\/value BLOBs/,
+  );
+  // A third declared column is not the wallet's two-column table. (The writer
+  // stores the definition verbatim and encodes rows as given, so it builds
+  // this file with two-column rows.)
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql(
+      "CREATE TABLE main(key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL, extra BLOB)",
+    )),
+    /not key\/value BLOBs/,
+  );
+  // No readable CREATE TABLE statement at all.
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql("main")),
+    /not key\/value BLOBs/,
+  );
+});
+
+// Definitions the helper could read differently from SQLite must be
+// refused outright: SQLite treats comments as white space, counts only
+// 0x09-0x0D and 0x20 as white space, and reads every character above
+// 0x7F as part of a name.
+test("refuses main table definitions the parser could read differently from SQLite", () => {
+  const { core } = loadModule();
+  // The reviewer's file: SQLite ignores the comment, so its columns are
+  // value then key, and the rows are stored in that same order.
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql(
+      "CREATE TABLE main/*(key BLOB,value BLOB)*/(value BLOB,key BLOB)",
+      { swap: true, primaryKey: 1 },
+    )),
+    /not key\/value BLOBs/,
+  );
+  // The same definition with the rows stored key-then-value.
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql(
+      "CREATE TABLE main/*(key BLOB,value BLOB)*/(value BLOB,key BLOB)",
+    )),
+    /not key\/value BLOBs/,
+  );
+  // A line comment SQLite would strip from the tail.
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql(
+      "CREATE TABLE main(key BLOB, value BLOB) -- (value BLOB, key BLOB)",
+    )),
+    /not key\/value BLOBs/,
+  );
+  // No CREATE TABLE statement head at all.
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql("(key BLOB, value BLOB)")),
+    /not key\/value BLOBs/,
+  );
+  // CREATE TABLE without a table name.
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql("CREATE TABLE (key BLOB, value BLOB)")),
+    /not key\/value BLOBs/,
+  );
+  // U+00A0 is not white space to SQLite, so the first column is not "key".
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql("CREATE TABLE main(\u00a0key BLOB, value BLOB)")),
+    /not key\/value BLOBs/,
+  );
+  // U+00E9 is part of the name to SQLite, so the first column is not "key".
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql("CREATE TABLE main(key\u00e9 BLOB, value BLOB)")),
+    /not key\/value BLOBs/,
+  );
+  // Text after the column list.
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql(
+      "CREATE TABLE main(key BLOB, value BLOB)(value BLOB, key BLOB)",
+    )),
+    /not key\/value BLOBs/,
+  );
+  // Not a CREATE TABLE statement.
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql("CREATE INDEX main(key BLOB, value BLOB)")),
+    /not key\/value BLOBs/,
+  );
+});
+
+test("accepts main table definitions that declare key then value", () => {
+  const reference = parseRecords(REF_WATCH_ONLY_RECORDS);
+  assert.equal(reference.descriptors.length, 8);
+  assert.ok(REF_PUBLIC_DESCRIPTORS.includes(reference.descriptors[0].descriptor));
+  const variants = [
+    'create table "main" ("key" BLOB PRIMARY KEY NOT NULL, "value" BLOB NOT NULL)',
+    "CREATE TABLE main(KEY BLOB NOT NULL, VALUE BLOB NOT NULL, PRIMARY KEY(KEY))",
+    "CREATE TABLE IF NOT EXISTS main (key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL)",
+    "CREATE TABLE `main`(key BLOB NOT NULL,value BLOB NOT NULL)\n",
+    MAIN_SQL,
+  ];
+  for (const sql of variants) {
+    const doc = loadModule().core.parseWalletDat(dbWithSql(sql));
+    assert.equal(doc.rows.length, reference.rows.length);
+    assert.equal(doc.descriptors.length, reference.descriptors.length);
+    assert.equal(doc.descriptors[0].descriptor, reference.descriptors[0].descriptor);
+  }
+});
+
 test("detects a tampered descriptor (checksum and id both trip)", () => {
   const { core } = loadModule();
   // Flip one character inside the first descriptor string of the

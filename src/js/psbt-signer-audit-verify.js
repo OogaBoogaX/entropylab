@@ -60,6 +60,10 @@ export const SIGNER_AUDIT_MAX_SIGNATURE_CHECKS = 256;
 // scripts and build digests are bounded too, so a few huge scripts cannot
 // stall the page under the check count (Wicked's review of #1118).
 export const SIGNER_AUDIT_MAX_DIGEST_BYTES = 32 * 1024 * 1024;
+// Consensus MAX_SCRIPT_SIZE (Bitcoin Core): a legacy scriptCode is an
+// executed script, so one longer than this can never verify. Refusing it
+// up front keeps its length out of the byte search and digest work below.
+const MAX_SCRIPT_SIZE = 10000;
 
 const SIG_NAMES = new Set(["PSBT_IN_PARTIAL_SIG", "PSBT_IN_TAP_KEY_SIG", "PSBT_IN_TAP_SCRIPT_SIG"]);
 // A finalizer moves the signatures out of those records into the final
@@ -373,7 +377,11 @@ const schnorrVerify = (signature, digest, xonly) => {
 
 const verifyPartialSig = (ctx, index, pair) => {
   const value = hexBytes(pair.value);
-  if (!value || value.length < 9) return null; // malformed; the engine names it
+  // A real ECDSA signature with its sighash byte is at most 73 bytes (the
+  // finalized path's looksDerSignature uses the same bound); a longer value
+  // is malformed all the same, and refusing it here — before the budget is
+  // taken — keeps its length out of the legacy script search below.
+  if (!value || value.length < 9 || value.length > 73) return null; // malformed; the engine names it
   const sighash = value[value.length - 1];
   if (sighash !== 1) return null; // only SIGHASH_ALL is reconstructed; weak types are the engine's finding
   const claim = ctx.claims[index];
@@ -384,6 +392,9 @@ const verifyPartialSig = (ctx, index, pair) => {
   if (!ctx.takeBudget()) return null;
   const resolved = ctx.scriptCodeFor(index, claim);
   if (!resolved || resolved.codeSeparator) return null;
+  // A legacy scriptCode past the consensus MAX_SCRIPT_SIZE can never
+  // verify; refuse it before the search and digest work its length costs.
+  if (resolved.kind === "legacy" && resolved.scriptCode.length > MAX_SCRIPT_SIZE) return null;
   if (!ctx.takeDigestBytes(ctx.rawTx.length + resolved.scriptCode.length)) return null;
   const digest = resolved.kind === "bip143"
     ? bip143AllDigest(ctx.rawTx, index, resolved.scriptCode, resolved.amount)
