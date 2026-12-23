@@ -168,6 +168,16 @@ signature itself as expired. The interim key's signature on v1.1.0 is one of
 these: v1.1.0 now has two counting signatures, so use a current release
 instead.
 
+This table is the project's current list. When the project learns that a
+signer's key is revoked or replaced, it marks the row here and updates that
+signer's file under `keys/` in the repository. Read the table on GitHub when
+you check, not in a saved copy of this guide.
+
+A release's `KEYS` file is frozen when the release is made. To let GPG warn
+you as well, import the files from [`keys/`](../keys) in the repository
+before you verify. First check that the fingerprint `gpg --show-keys`
+prints for each file matches its row in the table.
+
 Portland.HODL and w-s-bitcoin sign with subkeys (`C0AF3AD083D6B40A` and
 `EFBB6C556124B3DE`). GPG shows the subkey and its primary fingerprint, and the
 primary fingerprint is the one to compare.
