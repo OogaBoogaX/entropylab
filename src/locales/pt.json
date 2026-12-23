@@ -3255,7 +3255,6 @@
   "Keys {a} and {b} are the same.": "As chaves {a} e {b} são as mesmas.",
   "Tweaks applied: {n}": "Ajustes aplicados: {n}",
   "Calculated Taproot address": "Endereço Taproot calculado",
-  "This does not show who holds these keys. Compare every key with your cosigners' keys from a source you trust.": "Isso não mostra quem detém essas chaves. Compare cada chave com as chaves de seus cosignatários de uma fonte confiável.",
   "Nonces and partial signatures are not checked here.": "Nonces e assinaturas parciais não são verificados aqui.",
   "Original PSBT": "PSBT Original",
   "The PSBT you sent to the receiver.": "O PSBT que você enviou ao destinatário.",
@@ -3598,5 +3597,9 @@
   "Bitcoin address or scriptPubKey in hex": "Endereço Bitcoin ou scriptPubKey em hex",
   "Exact message": "Mensagem exata",
   "Spaces and line breaks matter. The browser changes Windows-style line breaks, so a message signed with them cannot be verified by pasting it here. Leave blank to use the message in a proof of funds.": "Espaços e quebras de linha importam. O navegador altera quebras de linha no estilo Windows, então uma mensagem assinada com elas não pode ser verificada colando-a aqui. Deixe em branco para usar a mensagem em uma prova de fundos.",
-  "Signature or finalized proof of funds": "Assinatura ou prova de fundos finalizada"
+  "Signature or finalized proof of funds": "Assinatura ou prova de fundos finalizada",
+  "This does not show who holds these keys. Check that your own key is in the list. Compare all remaining keys with your cosigners' keys from a source you trust.": "Isso não mostra quem detém essas chaves. Verifique se sua própria chave está na lista. Compare todas as chaves restantes com as chaves de seus cosignatários de uma fonte confiável.",
+  "Receive addresses stay hidden until Check my written shares passes.": "Os endereços de recebimento permanecem ocultos até que 'Verificar minhas cópias escritas' seja aprovado.",
+  "Made {count} shares from {rolls} rolls, with a passphrase. Any {threshold} of them, together with that passphrase, restore the wallet below.": "Feito {count} cópias de {rolls} lançamentos, com uma passphrase. Qualquer {threshold} delas, juntamente com essa passphrase, restaura a carteira abaixo.",
+  "Made {count} shares from {rolls} rolls, with no passphrase. Any {threshold} of them restore the wallet below.": "Feito {count} cópias de {rolls} lançamentos, sem passphrase. Qualquer {threshold} delas restaura a carteira abaixo."
 }
