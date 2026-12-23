@@ -520,7 +520,16 @@ var hodlCoreWallet = (() => {
     parts.push(body.slice(start));
     const columns = [];
     for (const part of parts) {
-      const text = part.replace(/^[\t-\r ]+/, "").replace(/[\t-\r ]+$/, "");
+      // Trim SQLite's white space (0x09-0x0D and 0x20) from both ends by
+      // walking an index from each side: a trailing replace that is not
+      // anchored at its start rescans a long inner run from every position
+      // of it, which is quadratic in the run's length.
+      const space = (code) => (code >= 0x09 && code <= 0x0d) || code === 0x20;
+      let textStart = 0;
+      let textEnd = part.length;
+      while (textStart < textEnd && space(part.charCodeAt(textStart))) textStart++;
+      while (textEnd > textStart && space(part.charCodeAt(textEnd - 1))) textEnd--;
+      const text = part.slice(textStart, textEnd);
       if (!text) return null;
       const first = text[0];
       let name = null;

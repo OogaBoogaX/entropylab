@@ -323,6 +323,80 @@ test("accepts main table definitions that declare key then value", () => {
   }
 });
 
+// The column reader trims SQLite's white space (0x09-0x0D and 0x20) from
+// both ends of each column part. The index-walking trim must read exactly
+// as the anchored replaces it replaced: same columns, same order, same
+// refusals.
+test("the column reader's trim reads white space around names exactly as before", () => {
+  const { core } = loadModule();
+  const reference = parseRecords(REF_WATCH_ONLY_RECORDS);
+  // Tabs, newlines, vertical tabs, form feeds, carriage returns and spaces
+  // before and after the names: the wallet still reads as key then value.
+  const accepted = [
+    "CREATE TABLE main(\tkey\tBLOB PRIMARY KEY NOT NULL,\nvalue\nBLOB NOT NULL)",
+    "CREATE TABLE main(\fkey BLOB PRIMARY KEY NOT NULL\r,\rvalue BLOB NOT NULL\v)",
+    "CREATE TABLE main( \t\r\n key BLOB PRIMARY KEY NOT NULL , value BLOB NOT NULL \n\t)",
+    "\tCREATE TABLE main(key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL)\n",
+    "CREATE TABLE main(key   BLOB   PRIMARY   KEY   NOT   NULL,   value   BLOB   NOT   NULL)",
+  ];
+  for (const sql of accepted) {
+    const doc = core.parseWalletDat(dbWithSql(sql));
+    assert.equal(doc.rows.length, reference.rows.length, sql);
+    assert.equal(doc.descriptors.length, reference.descriptors.length, sql);
+    assert.equal(doc.descriptors[0].descriptor, reference.descriptors[0].descriptor, sql);
+  }
+  // White space around the names does not change the column order: value
+  // then key is still refused.
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql("CREATE TABLE main(\tvalue\tBLOB NOT NULL,\nkey\nBLOB PRIMARY KEY NOT NULL)")),
+    /not key\/value BLOBs/,
+  );
+  // A part that is white space alone trims to nothing, and an empty part
+  // refuses the file.
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql("CREATE TABLE main(key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL, \t\r\n )")),
+    /not key\/value BLOBs/,
+  );
+  // U+00A0 is not SQLite white space: the statement fails the reader's
+  // character check (above 0x7E) before the trim runs, exactly as on the base.
+  assert.throws(
+    () => core.parseWalletDat(dbWithSql("CREATE TABLE main(key BLOB PRIMARY KEY NOT NULL, value\u00a0BLOB NOT NULL)")),
+    /not key\/value BLOBs/,
+  );
+});
+
+// The writer stores the table definition in a single-page schema record,
+// so a definition with a 60,000-space run cannot be built into a wallet
+// file (renderPage runs out of page). The reader is not an exported name,
+// so the cost test evaluates the module with one added line that hands the
+// reader out; the shipped module's exports are unchanged.
+const loadTableColumns = () => {
+  const marker = "  // Parses a wallet.dat file into the editable document.";
+  const source = read("src/js/core-wallet.js");
+  assert.ok(source.includes(marker), "the column reader still sits next to parseWalletDat");
+  let tableColumns = null;
+  new Function(
+    "expose",
+    `${read("src/js/sqlite-writer.js")}\n${read("src/js/sqlite-reader.js")}\n${read("src/js/wallet-export.js")}\n${source.replace(marker, `  expose(tableColumns);\n${marker}`)}`,
+  )((fn) => { tableColumns = fn; });
+  return tableColumns;
+};
+
+// The same definition with six spaces reads the second column as "value";
+// with 60,000 spaces it must read the same way, without the quadratic
+// rescan the unanchored trailing replace performed (several seconds at
+// this length on the base).
+test("a long white-space run inside a column part is trimmed in linear time", () => {
+  const tableColumns = loadTableColumns();
+  const shape = (spaces) => `CREATE TABLE main(key BLOB PRIMARY KEY NOT NULL, value${spaces}BLOB NOT NULL)`;
+  assert.deepEqual(tableColumns(shape(" ".repeat(6))), ["key", "value"]);
+  const start = performance.now();
+  const columns = tableColumns(shape(" ".repeat(60000)));
+  const elapsed = performance.now() - start;
+  assert.deepEqual(columns, ["key", "value"], "the second column still reads as value");
+  assert.ok(elapsed < 1000, `reading the definition took ${elapsed} ms`);
+});
+
 test("detects a tampered descriptor (checksum and id both trip)", () => {
   const { core } = loadModule();
   // Flip one character inside the first descriptor string of the
