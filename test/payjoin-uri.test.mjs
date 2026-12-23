@@ -319,11 +319,14 @@ test("payjoin URI errors contain printable ASCII only", () => {
       `bitcoin:${decodeURIComponent(encoded)}?pj=https://example.com/payjoin`,
     ];
     for (const uri of uris) {
-      try {
-        decodePayjoinUri(uri, 1736218740);
-      } catch (error) {
-        assert.match(error.message, /^[\x20-\x7E]*$/, encoded);
-      }
+      assert.throws(
+        () => decodePayjoinUri(uri, 1736218740),
+        (error) => {
+          assert.match(error.message, /^[\x20-\x7E]*$/, encoded);
+          return true;
+        },
+        encoded,
+      );
     }
   }
 });
