@@ -16973,6 +16973,8 @@ function hodlInspectorKeyIsHex(text) {
 // Ask before replacing a passphrase-backed seed session with the same kind of
 // key material and an empty passphrase box. The pending closure retains only
 // digests of the key and input boxes, never their text or passphrase information.
+// A Continue whose inputs changed or could not be read retires that card's
+// result and says why; going back stays silent.
 function hodlAskBlankPassphrase(card, run) {
   if (!hodlBlankPassphraseConfirm || !hodlInspectorPassphraseUsed) return false;
   if (hodlBlankPassphraseAnswered) return false;
@@ -17031,6 +17033,21 @@ function hodlAskBlankPassphrase(card, run) {
       signerInventoryStampFailed = true;
     }
   }
+  let notRun = (reason) => {
+    try {
+      if (card === "psbt") hodlPsbtRetireResult();
+      else hodlNonceRetireResult();
+    } catch {
+      // A control-refresh failure must not hide that Continue ran nothing.
+    }
+    if (card === "psbt") {
+      hodlSetPsbtError({ ...hodlNote(reason === "signers"
+        ? "Inspect did not run because the app could not read its list of saved signers. Press Inspect to try again."
+        : "Inspect did not run because something this card reads changed while the passphrase question was open. Check the card, then press Inspect to try again."), skipped: reason });
+    } else {
+      hodlSetNonceError({ ...hodlNote("Inspect Nonces did not run because something this card reads changed while the passphrase question was open. Check the card, then press Inspect Nonces to try again."), skipped: reason });
+    }
+  };
   const asking = { card };
   hodlBlankPassphraseAsking = asking;
   hodlBlankPassphraseConfirm.open(document.getElementById(passId)).then((proceed) => {
@@ -17038,17 +17055,17 @@ function hodlAskBlankPassphrase(card, run) {
     if (!proceed) return;
     let currentDigest = digestOf(document.getElementById(keyId)?.value ?? "");
     let currentPayloadDigest = payloadDigestOf();
-    if (currentDigest !== digest || currentPayloadDigest !== payloadDigest || !blank()) return;
-    if (signerInventoryStampFailed) return;
+    if (currentDigest !== digest || currentPayloadDigest !== payloadDigest || !blank()) return notRun("changed");
+    if (signerInventoryStampFailed) return notRun("signers");
     let currentSignerInventoryStamp = null;
     if (hodlSignerInventoryPreview && cardEntry?.go === "psbt-go") {
       try {
         currentSignerInventoryStamp = hodlSignerInventoryStamp();
       } catch {
-        return;
+        return notRun("signers");
       }
     }
-    if (currentSignerInventoryStamp !== signerInventoryStamp) return;
+    if (currentSignerInventoryStamp !== signerInventoryStamp) return notRun("changed");
     hodlBlankPassphraseAnswered = true;
     try {
       run();

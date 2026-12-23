@@ -139,7 +139,14 @@ const inspectorHarness = () => {
   const nonceRetire = source.match(/function hodlNonceRetireResult\(\) \{[^}]*\}/)?.[0] || "";
   const elements = new Map();
   const get = (id) => {
-    if (!elements.has(id)) elements.set(id, { value: "", innerHTML: "", files: [], addEventListener(type, fn) { this[`on${type}`] = fn; } });
+    if (!elements.has(id)) elements.set(id, {
+      value: "", innerHTML: "", files: [],
+      addEventListener(type, fn) { this[`on${type}`] = fn; },
+      replaceChildren() { this.innerHTML = ""; },
+      querySelector() { return null; },
+      get childElementCount() { return this.innerHTML ? 1 : 0; },
+      classList: { toggle() {} },
+    });
     return elements.get(id);
   };
   const counters = { errors: 0, runs: 0 };
@@ -374,7 +381,7 @@ const realBlankPassphraseQuestion = () => {
   };
 };
 
-const blankPassphraseRaceHarness = () => {
+const blankPassphraseRaceHarness = ({ realPsbtRetire = false } = {}) => {
   const harness = inspectorHarness();
   const { ctx, get } = harness;
   const source = read("src/js/app.js");
@@ -387,6 +394,27 @@ const blankPassphraseRaceHarness = () => {
   const nonceClick = source.match(/function hodlNonceGoClick\(\) \{[\s\S]*?\n\}/)?.[0];
   assert.ok(cards && ask && psbtClick && nonceClick, "the real blank-passphrase handlers were not found");
   vm.runInContext(`${cards}\n${ask}\n${psbtClick}\n${nonceClick}`, ctx);
+
+  let retirePsbt = null, syncPsbtControls = null;
+  if (realPsbtRetire) {
+    const syncControls = source.match(/function hodlSyncPsbtControls\(\) \{[\s\S]*?\n\}/)?.[0];
+    const clearSignerAudit = source.match(/function hodlPsbtClearSignerAudit\(\) \{[\s\S]*?\n\}/)?.[0];
+    const retireResult = source.match(/function hodlPsbtRetireResult\(\) \{[\s\S]*?\n\}/)?.[0];
+    assert.ok(syncControls && clearSignerAudit && retireResult, "the real PSBT retirement functions were not found");
+    vm.runInContext(`${syncControls}\n${clearSignerAudit}\n${retireResult}`, ctx);
+    retirePsbt = ctx.hodlPsbtRetireResult;
+    syncPsbtControls = ctx.hodlSyncPsbtControls;
+    ctx.hodlPsbtClearRbfVerdict = () => {};
+    ctx.hodlSetButtonEnabled = () => {};
+    ctx.hodlPsbtBytes = () => new Uint8Array([1]);
+    ctx.hodlPsbtRunStamp = () => "stamp:current";
+    ctx.hodlPsbtPriv = null;
+    ctx.hodlPsbtHd = null;
+    ctx.hodlPsbtSessionSpec = { key: "test session" };
+    ctx.hodlPsbtNonceHistory = [];
+    ctx.hodlPsbtLast = { earlier: true };
+    ctx.hodlPsbtSignerInventoryShown = "shown";
+  }
 
   const dialog = realBlankPassphraseQuestion();
   const runs = { psbt: 0, nonce: 0 };
@@ -420,7 +448,8 @@ const blankPassphraseRaceHarness = () => {
   ctx.hodlPsbtRetireResult = () => {
     psbtRetirements += 1;
     order.push({ card: "psbt", kind: "retire" });
-    get("psbt-out").innerHTML = "";
+    if (realPsbtRetire) retirePsbt();
+    else get("psbt-out").innerHTML = "";
   };
   ctx.hodlNonceRetireResult = () => {
     nonceRetirements += 1;
@@ -430,7 +459,10 @@ const blankPassphraseRaceHarness = () => {
   ctx.hodlPsbtResetNonceInspection = () => {};
   ctx.hodlPsbtInspected = { "psbt-go": "stamp:psbt", "nonce-go": "stamp:nonce" };
   ctx.hodlNonceLast = { earlier: true };
-  ctx.hodlSyncPsbtControls = () => { syncs += 1; };
+  ctx.hodlSyncPsbtControls = () => {
+    syncs += 1;
+    if (realPsbtRetire) syncPsbtControls();
+  };
   get("psbt-out").innerHTML = "previous result";
   get("nonce-out").innerHTML = "previous result";
 
@@ -539,6 +571,25 @@ const assertRaceUploadSkipped = (harness, card) => {
   assert.ok(retire >= 0, `${card}: the result was not retired`);
   assert.ok(message > retire, `${card}: the message preceded the result retirement`);
 };
+
+test("a PSBT upload behind its question really clears the result, stored run and stamp", async () => {
+  const harness = blankPassphraseRaceHarness({ realPsbtRetire: true });
+  const finish = harness.pendingUpload("psbt");
+  harness.get("psbt-key").value = inspectorSeedWords;
+  harness.get("psbt-pass").value = "";
+  harness.get("psbt-text").value = "pasted transaction";
+  assert.ok(harness.ctx.hodlPsbtLast, "fixture: an earlier run is stored");
+  harness.ctx.hodlPsbtGoClick();
+  assert.equal(harness.dialog.question.isOpen(), true);
+  await finish();
+  assertRaceUploadSkipped(harness, "psbt");
+  assert.equal(harness.get("psbt-out").innerHTML, "");
+  assert.equal(harness.ctx.hodlPsbtLast, null);
+  assert.equal("psbt-go" in harness.ctx.hodlPsbtInspected, false);
+  assert.equal(harness.ctx.hodlPsbtInspected["nonce-go"], "stamp:nonce");
+  assert.equal(harness.runs.psbt, 0);
+  assert.equal(harness.runs.nonce, 0);
+});
 
 test("a Nonce read finishing during a PSBT question retires and marks both cards", async () => {
   const harness = blankPassphraseRaceHarness();
