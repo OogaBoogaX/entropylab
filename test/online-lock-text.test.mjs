@@ -1321,6 +1321,78 @@ for (const [label, earlier] of [
   });
 }
 
+for (const type of ["paste", "drop", "beforeinput"]) {
+  test(`a refused ${type} empties oversized separator-only earlier content`, () => {
+    const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+    const field = harness.field("purpose");
+    const earlier = "!".repeat(65537);
+    field.value = earlier;
+    harness.dispatch(field, "input");
+    assert.equal(field.value, earlier, `${type}: the detector removed the premise`);
+    let init;
+    if (type === "paste") {
+      init = { clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" } };
+    } else if (type === "drop") {
+      init = { dataTransfer: { getData: (kind) => kind === "text" ? MAINNET_WIF : "" } };
+    } else {
+      init = { inputType: "insertText", data: MAINNET_WIF, cancelable: true };
+    }
+    const event = harness.dispatch(field, type, init);
+    assert.equal(event.defaultPrevented, true, type);
+    assert.equal(field.value, "", type);
+    assert.ok(lockLine(harness, "refusal"), type);
+  });
+}
+
+test("a refused oversized paste empties an unrelated clean note", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+  const field = harness.field("purpose");
+  field.value = REFUSAL_NOTE;
+  harness.dispatch(field, "input");
+  assert.equal(field.value, REFUSAL_NOTE, "the detector removed the premise");
+  const refused = "!".repeat(65537) + " " + MAINNET_WIF;
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? refused : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+test("a refused paste empties oversized alphanumeric earlier content", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+  const field = harness.field("purpose");
+  const note = REFUSAL_NOTE.replace(/[^0-9A-Za-z]+/g, "");
+  // With no separators, the old stripped-length check also empties this control.
+  const earlier = note.repeat(Math.ceil(65537 / note.length)).slice(0, 65537);
+  assert.equal(earlier.length, 65537);
+  field.value = earlier;
+  harness.dispatch(field, "input");
+  assert.equal(field.value, earlier, "the detector removed the premise");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+test("a refused paste keeps earlier content at the size limit", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+  const field = harness.field("purpose");
+  const earlier = REFUSAL_NOTE.padEnd(65536, " ");
+  assert.equal(earlier.length, 65536);
+  field.value = earlier;
+  harness.dispatch(field, "input");
+  assert.equal(field.value, earlier, "the detector removed the premise");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, earlier);
+  assert.ok(lockLine(harness, "refusal"));
+});
+
 for (const type of ["drop", "beforeinput"]) {
   test(`a refused ${type} empties a short WIF that shares a run`, () => {
     const harness = lockHarness({ boxes: [{ id: "purpose" }] });

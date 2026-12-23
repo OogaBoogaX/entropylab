@@ -27697,11 +27697,12 @@ function hodlInitOnlineLock() {
   const SCREENED_SHARED_RUN_LENGTH = 16;
   // A fragment or glued copy would keep part of the refused key in the box.
   // Treat a shared run as key material across separators, even when the detector admitted it.
+  // Text over 65,536 characters is not compared; the box is emptied.
   const screenedSharesRun = (kept, refused) => {
+    if (kept.length > 65536 || refused.length > 65536) return true;
     const left = kept.replace(/[^0-9A-Za-z]+/g, "").toLowerCase();
     const right = refused.replace(/[^0-9A-Za-z]+/g, "").toLowerCase();
     if (left.length < SCREENED_SHARED_RUN_LENGTH || right.length < SCREENED_SHARED_RUN_LENGTH) return false;
-    if (left.length > 65536 || right.length > 65536) return true;
     const shorter = left.length <= right.length ? left : right;
     const longer = left.length <= right.length ? right : left;
     const windows = new Set();
