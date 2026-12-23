@@ -138,7 +138,10 @@ function parseV2(pjValue, now) {
   const delimiter = hasPlus ? "+" : "-";
   const legacyPlus = hasPlus;
   for (const char of fragment) {
-    if (!/[0-9A-Z+\-]/.test(char)) throw new Error(`The pj fragment contains an invalid character: ${char}`);
+    if (!/[0-9A-Z+\-]/.test(char)) {
+      const codePoint = char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+      throw new Error(`The pj fragment contains an invalid character: U+${codePoint}`);
+    }
   }
   const parts = fragment.split(delimiter);
   const seen = new Set();

@@ -279,3 +279,51 @@ test("names and values that merely contain req- are still decoded", () => {
     );
   }
 });
+
+test("invalid pj fragment characters are named by code point", () => {
+  const cases = [
+    ["%E2%80%AE", "U+202E"],
+    ["%0A", "U+000A"],
+    ["%F0%9F%98%80", "U+1F600"],
+  ];
+  for (const [encoded, codePoint] of cases) {
+    const uri = BIP77_EXAMPLE.replace(
+      "EX1WKV8CEC",
+      `EX1WKV8CEC${encoded}`
+    );
+    assert.throws(
+      () => decodePayjoinUri(uri, 1736218740),
+      (error) => {
+        assert.match(error.message, /^[\x20-\x7E]*$/);
+        assert.ok(error.message.endsWith(codePoint));
+        return true;
+      }
+    );
+  }
+});
+
+test("payjoin URI errors contain printable ASCII only", () => {
+  const hostileInputs = [
+    "%E2%80%AE",
+    "%0A",
+    "%F0%9F%98%80",
+    "a",
+    "%20",
+    "%00",
+    "%E2%81%A6",
+  ];
+  for (const encoded of hostileInputs) {
+    const uris = [
+      BIP77_EXAMPLE.replace("EX1WKV8CEC", `EX1WKV8CEC${encoded}`),
+      `${V1_EXAMPLE}&req-${encoded}=1`,
+      `bitcoin:${decodeURIComponent(encoded)}?pj=https://example.com/payjoin`,
+    ];
+    for (const uri of uris) {
+      try {
+        decodePayjoinUri(uri, 1736218740);
+      } catch (error) {
+        assert.match(error.message, /^[\x20-\x7E]*$/, encoded);
+      }
+    }
+  }
+});
