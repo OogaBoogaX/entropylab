@@ -136,7 +136,11 @@ test("the workspace switcher retains the held-back Lightning implementation", ()
   }
   assert.match(appSource, /getElementById\("ln-card"\)\.hidden = id !== "ln"/);
   assert.match(appSource, /\["bip85", "sp", "msig", "calc", "vanity", "ln", "core"\]\.forEach/);
-  assert.match(appSource, /import \{ hodlInitLn, hodlLnWipeMem \} from "\.\/lightning\.js"/);
+  const lnImport = appSource.match(/import \{([^}]*)\} from "\.\/lightning\.js"/);
+  assert.ok(lnImport, "app.js no longer imports from ./lightning.js");
+  for (const name of ["hodlInitLn", "hodlLnWipeMem", "hodlLnRetireWorker"]) {
+    assert.match(lnImport[1], new RegExp("\\b" + name + "\\b"), "the Lightning import is missing " + name);
+  }
   assert.match(appSource, /hodlInitLn\(\{ journalLog: hodlJournalLog, copyIcon: hodlClipboardIconMarkup, qrSvg: hodlQrSvg, pageNetwork: \(\) => hodlInspectorNetwork\(\) \}\)/);
 });
 

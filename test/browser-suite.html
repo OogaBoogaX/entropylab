@@ -991,8 +991,12 @@
       document.querySelector('#workspace [data-workspace="ln"]').click();
       await until(() => !document.getElementById("ln-card").hidden, "Lightning card");
       Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+      const onlinePrevious = host.querySelector("iframe");
       window.dispatchEvent(new Event("online"));
-      frame = await until(() => host.querySelector("iframe"), "online isolated frame");
+      frame = await until(() => {
+        const current = host.querySelector("iframe");
+        return current && current !== onlinePrevious ? current : null;
+      }, "online isolated frame");
       equal(frame.getAttribute("sandbox"), "allow-scripts");
       assert(frame.srcdoc.includes('id="words"') && !frame.hasAttribute("src"), "the isolated frame must load its own static document");
       // Use a real opaque-origin event rather than a synthetic WindowProxy
@@ -1033,8 +1037,12 @@
       equal(out.textContent, "");
       messages.length = 0;
       Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+      const offlinePrevious = host.querySelector("iframe");
       window.dispatchEvent(new Event("offline"));
-      frame = await until(() => host.querySelector("iframe"), "offline isolated frame");
+      frame = await until(() => {
+        const current = host.querySelector("iframe");
+        return current && current !== offlinePrevious ? current : null;
+      }, "offline isolated frame");
       equal(frame.getAttribute("sandbox"), "allow-scripts");
       // The parent cannot manipulate the sandbox DOM. Inject a fixed test
       // driver into the existing srcdoc (test page only); leave its actual
@@ -1089,18 +1097,22 @@
           equal(keys, "height,type");
           assert(Number.isInteger(message.height) && message.height > 0 && message.height <= 4096, "invalid size");
         } else {
-          assert(["ready", "reset", "clear"].includes(message.type), "unexpected lifecycle message");
+          // Replacement now asks the old frame to retire, so its confirmation is expected too.
+          assert(["ready", "reset", "clear", "retired"].includes(message.type), "unexpected lifecycle message");
           equal(keys, "type");
         }
       }
       assert(messages.some(({ data }) => data.type === "node"), "real frame did not emit a public result");
       document.getElementById("ln-wipe").click();
       equal(out.textContent, "");
-      assert(host.querySelector("iframe") !== frame, "Clear must replace the isolated frame");
+      await until(() => host.querySelector("iframe") !== frame, "Clear must replace the isolated frame");
 
       // Derive again in the replacement frame so End Session starts with a
       // mounted frame and a nonempty, genuinely derived public result.
-      frame = await until(() => host.querySelector("iframe"), "replacement isolated frame");
+      frame = await until(() => {
+        const current = host.querySelector("iframe");
+        return current && current !== frame ? current : null;
+      }, "replacement isolated frame");
       frame.srcdoc = frame.srcdoc.replace("<script>", () => driver + "<script>");
       await until(() => out.textContent === expected, "replacement worker public key", 30000);
       const close = window.close;
@@ -1113,9 +1125,9 @@
         assert(confirm, "End Session confirmation is missing");
         endConfirmed = true;
         confirm.click();
-        // Retained element references verify the actual pagehide teardown,
-        // rather than merely checking that the ended screen replaced the DOM.
-        assert(!host.querySelector("iframe"), "End Session left the isolated frame mounted");
+        // The isolated frame is removed when its retire handshake settles,
+        // not in the confirm click's turn; wait for the actual teardown.
+        await until(() => !host.querySelector("iframe"), "End Session's teardown of the isolated frame");
         equal(out.textContent, "");
         await until(() => closeCalls > 0 && document.querySelector("[data-session-ended]"), "the ended screen and close request");
         equal(closeCalls, 1);
