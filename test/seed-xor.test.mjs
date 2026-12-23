@@ -78,6 +78,14 @@ test("Coldcard's published deterministic 24-word split is reproduced and restore
   assert.equal(seedXorMnemonic(expected), original);
 });
 
+test("the deterministic two-part split of all-zero entropy restores through identical parts", () => {
+  const zero = `${"abandon ".repeat(11)}about`;
+  const parts = splitSeedXorMnemonics(zero, 2);
+  assert.equal(parts.length, 2);
+  assert.equal(parts[0], parts[1]);
+  assert.equal(seedXorMnemonic(parts), zero);
+});
+
 const ZERO_24 = words(repeated("00", 32));
 const FF_24 = words(repeated("ff", 32));
 const F0_24 = words(repeated("f0", 32));
@@ -308,4 +316,61 @@ test("concealment removes private text and session wipe clears every input", () 
   for (const field of doc.querySelectorAll("textarea")) assert.equal(field.value, "");
   assert.equal(doc.getElementById("seedxor-result").hidden, true);
   assert.equal(doc.querySelectorAll("[data-private-value]").length, 0);
+}));
+
+test("duplicate restore parts warn without changing the result, and edits clear the warning", () => withSeedXorDocument((doc) => {
+  const warning = doc.getElementById("seedxor-warning");
+  const restore = (parts) => {
+    const count = doc.getElementById("seedxor-parts");
+    count.value = String(parts.length);
+    count.dispatchEvent({ type: "change", target: count });
+    for (const [index, letter] of ["a", "b", "c", "d"].entries()) {
+      doc.getElementById(`seedxor-part-${letter}`).value = parts[index] || "";
+    }
+    doc.getElementById("seedxor-restore").click();
+  };
+
+  restore(COLDCARD_12);
+  assert.deepEqual(revealSeedXor(doc), [COLDCARD_12_RESULT]);
+  assert.equal(warning.hidden, true);
+
+  restore([COLDCARD_12[0], COLDCARD_12[0], COLDCARD_12[2]]);
+  assert.equal(doc.getElementById("seedxor-result").hidden, false);
+  assert.deepEqual(revealSeedXor(doc), [COLDCARD_12[2]]);
+  assert.equal(warning.hidden, false);
+  assert.ok(warning.textContent.length > 0);
+  const duplicateWarning = warning.textContent;
+  doc.getElementById("seedxor-restore").click();
+  assert.equal(warning.hidden, false);
+  assert.equal(warning.textContent, duplicateWarning);
+
+  const respacedDuplicate = COLDCARD_12[0].toUpperCase().replaceAll(" ", "  ");
+  restore([COLDCARD_12[0], respacedDuplicate, COLDCARD_12[2]]);
+  assert.deepEqual(revealSeedXor(doc), [COLDCARD_12[2]]);
+  assert.equal(warning.hidden, false);
+  assert.equal(warning.textContent, duplicateWarning);
+
+  restore([COLDCARD_12[0], COLDCARD_12[0]]);
+  assert.equal(warning.hidden, false);
+  const twoPartWarning = warning.textContent;
+
+  // f0 XOR 0f XOR ff is zero, with three different valid parts.
+  restore([F0_24, OF_24, FF_24]);
+  assert.deepEqual(revealSeedXor(doc), [ZERO_24]);
+  assert.equal(warning.hidden, false);
+  assert.notEqual(warning.textContent, twoPartWarning);
+  const zeroWarning = warning.textContent;
+
+  restore([COLDCARD_12[0], COLDCARD_12[0], COLDCARD_12[1], COLDCARD_12[1]]);
+  assert.equal(warning.hidden, false);
+  assert.ok(warning.textContent.includes(zeroWarning));
+  assert.ok(warning.textContent.length > zeroWarning.length);
+  assert.ok(warning.textContent.includes(duplicateWarning));
+  assert.equal(warning.textContent, `${duplicateWarning} ${zeroWarning}`);
+  assert.ok(twoPartWarning.includes(duplicateWarning) && twoPartWarning.includes(zeroWarning));
+
+  const edited = doc.getElementById("seedxor-part-a");
+  edited.value = `${edited.value} `;
+  doc.getElementById("seedxor-card").dispatchEvent({ type: "input", target: edited });
+  assert.equal(warning.hidden, true);
 }));

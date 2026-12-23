@@ -61,6 +61,11 @@ export function seedXorMnemonic(parts) {
   }
 }
 
+const hasDuplicateSeedXorParts = (parts) => {
+  const phrases = parts.map((part, index) => canonical(part, index));
+  return new Set(phrases).size !== phrases.length;
+};
+
 const doubleSha256 = (bytes) => {
   const first = sha256(bytes);
   try {
@@ -249,7 +254,16 @@ export function initSeedXor({ doc = document, copyIcon: icon = () => "" } = {}) 
   if (restore) restore.onclick = () => {
     clearResult();
     try {
-      showResult([seedXorMnemonic(activeParts())]);
+      const parts = activeParts();
+      showResult([seedXorMnemonic(parts)]);
+      if (hasDuplicateSeedXorParts(parts)) {
+        const warning = element("seedxor-warning");
+        if (warning) {
+          const earlierWarning = warning.hidden ? "" : warning.textContent.trim();
+          warning.textContent = t("WARNING: two of the parts you entered are identical. Identical parts cancel each other out, so the phrase below is almost certainly not your seed. Check that you entered each part only once.") + (earlierWarning ? ` ${earlierWarning}` : "");
+          warning.hidden = false;
+        }
+      }
     } catch (error) {
       const status = element("seedxor-error");
       if (status) status.textContent = error.message || t("The Seed XOR parts could not be restored.");
