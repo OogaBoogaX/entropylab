@@ -21,12 +21,13 @@ const functionBody = (name) => {
 };
 
 // The seed scan ships with Secure entry (owner 11-04): its host renders in
-// every build and the bind reads no preview flag.
+// every build and the mount is not preview-gated. Only allowSeed's lock
+// fallback reads the preview flag.
 test("the seed scan host ships in every build", () => {
   assert.match(app, /function hodlSeedScanHostMarkup\(\) \{\s*return '<div id="seed-scan-host"><\/div>';\s*\}/);
   const start = app.indexOf("function hodlBindSeedScan()");
   assert.ok(start >= 0, "hodlBindSeedScan is missing");
-  assert.doesNotMatch(app.slice(start, app.indexOf("\n}\n", start)), /__ENTROPYLAB_PREVIEW__/);
+  assert.doesNotMatch(app.slice(start, app.indexOf("allowSeed: ", start)), /__ENTROPYLAB_PREVIEW__/);
 });
 
 test("the words branch renders the seed scan host in both forms", () => {
@@ -209,22 +210,39 @@ test("the seed scan clears Global sync copies of the old words, guarded", () => 
   assert.doesNotMatch(body, /globalSyncSource\)[^\n]*state\.result\?\.kind/);
 });
 
-test("the seed panel's allowSeed follows the online lock", () => {
+test("the seed panel's allowSeed follows the online lock and fails closed in preview", () => {
   const body = functionBody("hodlBindSeedScan");
-  const source = body.match(/allowSeed: (\(\) => globalThis\.hodlFileLock\?\.secureEntryAllowed\?\.\(\) !== false),/)?.[1];
-  assert.ok(source, "the seed panel has no inline allowSeed lock check");
+  const start = body.indexOf("allowSeed: ");
+  const end = body.indexOf("onSeed: hodlSeedScanLoad", start);
+  assert.ok(start >= 0 && end > start, "the seed panel has no inline allowSeed lock check");
+  const source = body.slice(start + "allowSeed: ".length, end).trim().replace(/,$/, "");
+  assert.match(source, /secureEntryAllowed/);
   const allowSeed = Function(`return (${source});`)();
   const previous = globalThis.hodlFileLock;
+  const hadPreview = Object.prototype.hasOwnProperty.call(globalThis, "__ENTROPYLAB_PREVIEW__");
+  const previousPreview = globalThis.__ENTROPYLAB_PREVIEW__;
   try {
+    delete globalThis.__ENTROPYLAB_PREVIEW__;
     globalThis.hodlFileLock = { secureEntryAllowed: () => false };
     assert.equal(allowSeed(), false);
     globalThis.hodlFileLock = { secureEntryAllowed: () => true };
     assert.equal(allowSeed(), true);
     delete globalThis.hodlFileLock;
     assert.equal(allowSeed(), true);
+
+    globalThis.__ENTROPYLAB_PREVIEW__ = true;
+    assert.equal(allowSeed(), false, "a preview build allowed a seed scan without the lock");
+    globalThis.hodlFileLock = {};
+    assert.equal(allowSeed(), false, "a preview build allowed a seed scan without the lock method");
+    globalThis.hodlFileLock = { secureEntryAllowed: () => { throw new Error("lock failed"); } };
+    assert.equal(allowSeed(), false, "a throwing lock did not fail closed in preview");
+    globalThis.hodlFileLock = { secureEntryAllowed: () => true };
+    assert.equal(allowSeed(), true, "an explicit true did not allow the preview seed scan");
   } finally {
     if (previous === undefined) delete globalThis.hodlFileLock;
     else globalThis.hodlFileLock = previous;
+    if (hadPreview) globalThis.__ENTROPYLAB_PREVIEW__ = previousPreview;
+    else delete globalThis.__ENTROPYLAB_PREVIEW__;
   }
 });
 
@@ -257,8 +275,11 @@ test("hodlSeedScanLoad refuses a locked scan before Secure entry is written", as
   };
   const { hodlSeedScanLoad } = await loadAppFunctions(["hodlSeedScanLoad"], { stubs });
   const previous = globalThis.hodlFileLock;
+  const hadPreview = Object.prototype.hasOwnProperty.call(globalThis, "__ENTROPYLAB_PREVIEW__");
+  const previousPreview = globalThis.__ENTROPYLAB_PREVIEW__;
   const expected = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3];
   try {
+    delete globalThis.__ENTROPYLAB_PREVIEW__;
     globalThis.hodlFileLock = { secureEntryAllowed: () => false };
     const refused = new Uint16Array(expected);
     assert.throws(() => hodlSeedScanLoad(refused, 12));
@@ -278,8 +299,34 @@ test("hodlSeedScanLoad refuses a locked scan before Secure entry is written", as
     hodlSeedScanLoad(withoutLock, 12);
     assert.equal(installed.length, 2, "a release build without the lock did not load");
     assert.ok(withoutLock.every((index) => index === 0));
+
+    globalThis.__ENTROPYLAB_PREVIEW__ = true;
+    const assertPreviewRefusal = (lock) => {
+      if (lock === undefined) delete globalThis.hodlFileLock;
+      else globalThis.hodlFileLock = lock;
+      const before = installed.length;
+      const buffer = new Uint16Array(expected);
+      assert.throws(() => hodlSeedScanLoad(buffer, 12), (error) => {
+        assert.equal(error?.message, "The online lock blocked this scan.");
+        return true;
+      });
+      assert.equal(installed.length, before, "a refused preview load wrote to the Secure-entry session");
+      assert.ok(buffer.every((index) => index === 0), "a refused preview caller buffer was not zeroed");
+    };
+    assertPreviewRefusal(undefined);
+    assertPreviewRefusal({});
+    assertPreviewRefusal({ secureEntryAllowed: () => { throw new Error("lock failed"); } });
+
+    globalThis.hodlFileLock = { secureEntryAllowed: () => true };
+    const previewAllowed = new Uint16Array(expected);
+    hodlSeedScanLoad(previewAllowed, 12);
+    assert.equal(installed.length, 3, "an explicit true did not allow the preview load");
+    assert.deepEqual(Array.from(installed[2].indices), expected);
+    assert.ok(previewAllowed.every((index) => index === 0));
   } finally {
     if (previous === undefined) delete globalThis.hodlFileLock;
     else globalThis.hodlFileLock = previous;
+    if (hadPreview) globalThis.__ENTROPYLAB_PREVIEW__ = previousPreview;
+    else delete globalThis.__ENTROPYLAB_PREVIEW__;
   }
 });

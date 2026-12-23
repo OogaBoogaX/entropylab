@@ -38,6 +38,7 @@ class FakeElement {
     this.attributes = new Map();
     this.listeners = new Map();
     this._text = "";
+    this._textWrites = 0;
     this._html = "";
     this.hidden = false;
     this.value = "";
@@ -50,6 +51,7 @@ class FakeElement {
     return this._text;
   }
   set textContent(value) {
+    this._textWrites += 1;
     this.childNodes = [];
     this._text = String(value ?? "");
     this._html = "";
@@ -1449,6 +1451,151 @@ const assertSeedLockedControls = (ctx) => {
   assert.equal(findById(ctx.host, "seed-scan-photo-note").hidden, true, "a locked seed panel still shows the photo note");
   assert.notEqual(findById(ctx.host, "seed-scan-cancel").hidden, true, "a locked seed panel hides Cancel");
 };
+
+test("recheck leaves an idle locked seed panel untouched", () => {
+  const ctx = seedLockSetup({ allowSeed: () => false });
+  openSeedPanel(ctx);
+  assertSeedLockedVisible(ctx);
+  const status = findById(ctx.host, "seed-scan-status");
+  const stops = ctx.scanner.calls.stop;
+  const writes = status._textWrites;
+  const focused = ctx.doc.activeElement;
+  for (let i = 0; i < 3; i += 1) ctx.panel.recheck();
+  assert.equal(ctx.scanner.calls.stop, stops);
+  assert.equal(status._textWrites, writes);
+  assert.equal(stateOfSeed(ctx), "locked");
+  assert.equal(ctx.doc.activeElement, focused);
+  assertSeedLockedVisible(ctx);
+  assertSeedLockedControls(ctx);
+});
+
+test("recheck locks an open seed scan once, then writes nothing more", () => {
+  let allowed = true;
+  const ctx = seedLockSetup({ allowSeed: () => allowed });
+  openSeedPanel(ctx);
+  assert.equal(stateOfSeed(ctx), "scanning");
+  const stopsAtOpen = ctx.scanner.calls.stop;
+  allowed = false;
+  ctx.panel.recheck();
+  assertSeedLockedVisible(ctx);
+  assertSeedLockedControls(ctx);
+  assert.equal(ctx.scanner.calls.stop, stopsAtOpen + 1);
+  const status = findById(ctx.host, "seed-scan-status");
+  const stops = ctx.scanner.calls.stop;
+  const writes = status._textWrites;
+  ctx.panel.recheck();
+  assert.equal(ctx.scanner.calls.stop, stops);
+  assert.equal(status._textWrites, writes);
+  assert.equal(stateOfSeed(ctx), "locked");
+});
+
+test("a refused seed open and locked Cancel invalidate a pending beforeOpen", async () => {
+  let allowed = true;
+  let release;
+  let beforeOpen = 0;
+  const ctx = seedLockSetup({
+    allowSeed: () => allowed,
+    beforeOpen: () => {
+      beforeOpen += 1;
+      return new Promise((resolve) => { release = resolve; });
+    },
+  });
+  openSeedPanel(ctx);
+  assert.equal(beforeOpen, 1);
+  allowed = false;
+  openSeedPanel(ctx);
+  assert.equal(beforeOpen, 1);
+  assertSeedLockedVisible(ctx);
+  const panel = findById(ctx.host, "seed-scan-panel");
+  findById(ctx.host, "seed-scan-cancel").dispatchEvent({ type: "click" });
+  assert.equal(panel.hidden, true);
+  allowed = true;
+  release(true);
+  await tick();
+  assert.equal(ctx.scanner.calls.start, 0);
+  assert.equal(ctx.created.scanners, 0);
+  assert.equal(panel.hidden, true);
+});
+
+test("a late result is zeroed without replacing a locked seed panel", () => {
+  for (const text of [WIF, "SECRETBYTES"]) {
+    let allowed = true;
+    const ctx = seedLockSetup({ allowSeed: () => allowed });
+    openSeedPanel(ctx);
+    allowed = false;
+    ctx.panel.recheck();
+    assertSeedLockedVisible(ctx);
+    assertSeedLockedControls(ctx);
+    const payload = bytesOf(text);
+    ctx.created.scannerArgs.onResult(payload);
+    assert.equal(stateOfSeed(ctx), "locked");
+    assertSeedLockedVisible(ctx);
+    assertSeedLockedControls(ctx);
+    assert.ok(payload.every((byte) => byte === 0), "the late payload was not zeroed");
+  }
+});
+
+test("a late scanner status leaves a locked seed panel untouched", () => {
+  let allowed = true;
+  const ctx = seedLockSetup({ allowSeed: () => allowed });
+  openSeedPanel(ctx);
+  assert.equal(stateOfSeed(ctx), "scanning");
+  allowed = false;
+  ctx.panel.recheck();
+  assertSeedLockedVisible(ctx);
+  assertSeedLockedControls(ctx);
+  const status = findById(ctx.host, "seed-scan-status");
+  const writes = status._textWrites;
+  for (const code of ["timeout", "stopped", "denied", "error"]) {
+    ctx.created.scannerArgs.onStatus(code);
+    assert.equal(stateOfSeed(ctx), "locked", code);
+    assertSeedLockedVisible(ctx);
+    assertSeedLockedControls(ctx);
+    assert.equal(status._textWrites, writes, code);
+  }
+});
+
+test("an unlocked seed panel still shows a scanner status", () => {
+  const ctx = seedLockSetup();
+  openSeedPanel(ctx);
+  const status = findById(ctx.host, "seed-scan-status");
+  const writes = status._textWrites;
+  ctx.created.scannerArgs.onStatus("timeout");
+  assert.equal(stateOfSeed(ctx), "timeout");
+  assert.equal(status._textWrites, writes + 1);
+  assert.equal(findById(ctx.host, "seed-scan-resume").hidden, false);
+});
+
+test("a photo change cannot open a closed seed panel the lock refuses", async () => {
+  const ctx = seedLockSetup({ allowSeed: () => false });
+  const panel = findById(ctx.host, "seed-scan-panel");
+  const status = findById(ctx.host, "seed-scan-status");
+  const input = findById(ctx.host, "seed-scan-photo");
+  const writes = status._textWrites;
+  input.files = [{ size: 10, type: "image/png" }];
+  input.dispatchEvent({ type: "change" });
+  await tick();
+  assert.equal(panel.hidden, true);
+  assert.equal(status._textWrites, writes);
+  assert.deepEqual(ctx.scanner.calls.images, []);
+});
+
+test("recheck after destroy does not write to a detached seed panel", () => {
+  let allowed = true;
+  const ctx = seedLockSetup({ allowSeed: () => allowed });
+  openSeedPanel(ctx);
+  assert.equal(stateOfSeed(ctx), "scanning");
+  const status = findById(ctx.host, "seed-scan-status");
+  // An already locked empty panel would take recheck's idempotent early
+  // return on the base, so destroy while the open scan is still unlocked.
+  allowed = false;
+  ctx.panel.destroy();
+  const writes = status._textWrites;
+  const stops = ctx.scanner.calls.stop;
+  assert.doesNotThrow(() => ctx.panel.recheck());
+  assert.equal(status._textWrites, writes);
+  assert.equal(ctx.scanner.calls.stop, stops);
+});
 
 test("a refusing allowSeed blocks a seed Scan press before beforeOpen", () => {
   let allowed = false;

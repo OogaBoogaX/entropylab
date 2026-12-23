@@ -854,7 +854,7 @@ test("a session key that is not the bytes a loader produced fails closed as main
 // whose runtime-created elements (the note) are findable by id again,
 // captured window/document listeners, a mutable locale behind hodlTText,
 // and the same spec-faithful collaborators as the Inspector harness.
-function onlineLockPageHarness({ network = "mainnet", onLine = false, fields = [], keyNetwork = "mainnet", globals = {} } = {}) {
+function onlineLockPageHarness({ network = "mainnet", onLine = false, fields = [], keyNetwork = "mainnet", selectors = [], globals = {} } = {}) {
   const wipes = [];
   const elements = new Map();
   for (const field of fields) elements.set(field.id, field);
@@ -891,7 +891,8 @@ function onlineLockPageHarness({ network = "mainnet", onLine = false, fields = [
   const context = vm.createContext({
     __ENTROPYLAB_PREVIEW__: true,
     document: {
-      getElementById: (id) => elements.get(id) ?? null,
+      getElementById: (id) => elements.get(id) ?? (selectors.includes(`#${id}`) ? element() : null),
+      querySelector: (selector) => (selectors.includes(selector) ? element() : null),
       querySelectorAll: () => fields,
       createElement: () => element(),
       addEventListener: (type, listener) => documentListeners.set(type, listener),
@@ -1909,6 +1910,21 @@ test("reconnecting with an empty testnet form re-checks a key held in the WIF sc
   assert.ok(rechecks > before, "going online did not re-check the held WIF");
 });
 
+test("each reevaluation re-checks a seed held in the seed scan panel once", () => {
+  let rechecks = 0;
+  const page = onlineLockPageHarness({
+    network: "testnet",
+    keyNetwork: "testnet",
+    fields: [onlineLockField("seed")],
+    globals: { hodlSeedScan: { recheck: () => { rechecks += 1; } } },
+  });
+  const before = rechecks;
+  page.reevaluate();
+  assert.equal(rechecks, before + 1, "a reevaluation did not re-check the held seed exactly once");
+  page.reevaluate();
+  assert.equal(rechecks, before + 2, "the next reevaluation did not re-check the held seed exactly once");
+});
+
 test("reconnect and opt-in withdrawal clear a held mainnet WIF but preserve a testnet scan on an empty testnet form", () => {
   for (const [key, optIn] of [
     [ONLINE_LOCK_MAINNET_COMPRESSED, false],
@@ -2483,23 +2499,26 @@ test("secureEntryAllowed follows the online lock's seed-field rule", () => {
   assert.equal(testnet.context.scanAllowed.secureEntryAllowed(), true, "the header network overrode the testnet Key Station");
 });
 
-const secureEntryLockFixture = (hasData) => {
-  const calls = { end: 0 };
+const secureEntryLockFixture = (hasData, { selectors = [], fields = [], globals = {} } = {}) => {
+  const calls = { end: 0, order: [] };
   let harness;
   harness = onlineLockPageHarness({
     network: "mainnet",
     onLine: true,
     keyNetwork: "testnet",
-    fields: [],
+    fields,
+    selectors,
     globals: {
       hodlSecureEntryOn: true,
       hodlSecureEntryEnd: () => {
         calls.end += 1;
+        calls.order.push("end");
         harness.context.hodlSecureEntryOn = false;
       },
       hodlKeys: [{}],
       hodlSecureKeyOf: () => "secure-entry-key",
       hodlSecureEntryHasData: hasData,
+      ...globals,
     },
   });
   // Start allowed so the fixture is fully built before the lock refuses it.
@@ -2507,6 +2526,113 @@ const secureEntryLockFixture = (hasData) => {
   harness.context.hodlSelectedKeyNetwork = () => "mainnet";
   return { harness, calls };
 };
+
+test("the lock closes the Secure entry confirm dialog before ending Secure entry", () => {
+  const { harness, calls } = secureEntryLockFixture(() => false, {
+    globals: {
+      hodlSecureEntryConfirm: { close: () => calls.order.push("close") },
+    },
+  });
+  harness.reevaluate();
+  assert.deepEqual(calls.order, ["close", "end"], "the confirm dialog was not closed before Secure entry ended");
+});
+
+test("the lock ends Secure entry when no confirm dialog is present", () => {
+  const { harness, calls } = secureEntryLockFixture(() => false);
+  assert.doesNotThrow(() => harness.reevaluate());
+  assert.equal(calls.end, 1, "Secure entry was not ended");
+  assert.equal(harness.context.hodlSecureEntryOn, false, "Secure entry stayed on");
+});
+
+test("the lock redraws a mounted Secure entry seed picker after ending the session", () => {
+  const { harness, calls } = secureEntryLockFixture(() => true, { selectors: ["#seed-picker-host"] });
+  const modes = [];
+  harness.context.hodlKeyMode = "seed";
+  harness.context.hodlSetMode = (mode) => {
+    modes.push(mode);
+    calls.order.push("mode");
+  };
+  harness.reevaluate();
+  assert.equal(calls.end, 1, "Secure entry was not ended");
+  assert.deepEqual(modes, ["seed"], "the seed picker was not redrawn with the current key mode");
+  assert.deepEqual(calls.order, ["end", "mode"], "the seed picker was not redrawn after Secure entry ended");
+});
+
+test("the lock releases and redraws mounted Secure entry key and dice fields", () => {
+  for (const selector of ["[data-secure-key]", "#secure-dice-host"]) {
+    const { harness, calls } = secureEntryLockFixture(() => true, { selectors: [selector] });
+    const modes = [];
+    harness.context.hodlKeyMode = "private-key";
+    harness.context.hodlSetMode = (mode) => {
+      modes.push(mode);
+      calls.order.push("mode");
+    };
+    harness.context.hodlReleaseSecureKeyField = () => calls.order.push("release");
+    harness.reevaluate();
+    assert.deepEqual(modes, ["private-key"], `${selector}: the field was not redrawn with the current key mode`);
+    assert.deepEqual(calls.order, ["end", "release", "mode"], `${selector}: the release or redraw did not follow the end`);
+  }
+});
+
+test("the lock does not redraw the key form without a mounted Secure entry field", () => {
+  const { harness, calls } = secureEntryLockFixture(() => true);
+  const modes = [];
+  harness.context.hodlKeyMode = "seed";
+  harness.context.hodlSetMode = (mode) => modes.push(mode);
+  harness.reevaluate();
+  assert.equal(calls.end, 1, "Secure entry was not ended");
+  assert.deepEqual(modes, [], "a form without Secure entry controls was redrawn");
+});
+
+test("allowed Secure entry is not ended or redrawn", () => {
+  const calls = [];
+  const harness = onlineLockPageHarness({
+    network: "mainnet",
+    onLine: false,
+    keyNetwork: "mainnet",
+    fields: [],
+    selectors: ["#seed-picker-host", "[data-secure-key]", "#secure-dice-host"],
+    globals: {
+      hodlSecureEntryOn: true,
+      hodlKeys: [],
+      hodlKeyMode: "seed",
+      hodlSecureEntryEnd: () => calls.push("end"),
+      hodlSetMode: () => calls.push("mode"),
+      hodlReleaseSecureKeyField: () => calls.push("release"),
+    },
+  });
+  harness.reevaluate();
+  assert.equal(harness.context.hodlSecureEntryOn, true, "allowed Secure entry was ended");
+  assert.deepEqual(calls, [], "allowed Secure entry was ended or redrawn");
+});
+
+test("a throwing Secure entry redraw does not interrupt the lock", () => {
+  const field = onlineLockField("seed", "unsaved draft");
+  const { harness, calls } = secureEntryLockFixture(() => true, {
+    fields: [field],
+    selectors: ["#seed-picker-host"],
+  });
+  harness.context.hodlKeyMode = "seed";
+  harness.context.hodlSetMode = () => { throw new Error("redraw failed"); };
+  assert.doesNotThrow(() => harness.reevaluate());
+  assert.equal(calls.end, 1, "Secure entry was not ended");
+  assert.equal(harness.context.hodlSecureEntryOn, false, "Secure entry stayed on");
+  assert.equal(field.readOnly, true, "the field's locked state was not applied");
+});
+
+test("Secure-entry data in key-manager drafts produces the cleared notice", () => {
+  for (const group of ["hodlKeyManagerPending", "hodlKeyManagerIgnored"]) {
+    const { harness, calls } = secureEntryLockFixture(() => true, {
+      globals: { hodlKeys: [], [group]: [{ id: group }] },
+    });
+    harness.reevaluate();
+    assert.equal(harness.wipes.length, 1, `${group}: the session was not wiped`);
+    assert.equal(calls.end, 1, `${group}: Secure entry was not ended`);
+    assert.equal(harness.context.hodlSecureEntryOn, false, `${group}: Secure entry stayed on`);
+    const cleared = harness.note()?.children.find((child) => child.dataset?.onlineLock === "cleared");
+    assert.ok(cleared, `${group}: the draft's Secure-entry data did not produce the cleared notice line`);
+  }
+});
 
 test("a plain reevaluation wipes Secure entry with held data when the lock refuses it", () => {
   const { harness, calls } = secureEntryLockFixture(() => true);

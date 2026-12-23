@@ -303,6 +303,7 @@ export function mountKeyScan(host, {
   // A lock can take effect while a photo is decoding or a key is awaiting
   // review. Close the acquisition controls and drop the held bytes first.
   const refuseLocked = ({ restoreFocus = true } = {}) => {
+    if (destroyed) return;
     // The WIF and seed status lines sit inside their panels, so closing one
     // would hide the refusal. Keep an open panel open, stop the camera,
     // invalidate pending work and drop anything held. Cancel scan stays
@@ -310,6 +311,7 @@ export function mountKeyScan(host, {
     // A refused seed Scan press opens the same locked panel without beforeOpen
     // or a scanner.
     if (accept === "seed" || (accept === "wif" && open)) {
+      if (accept === "seed") openRequest += 1;
       if (!open) {
         // Mirror openPanel's state without creating or starting a scanner.
         open = true;
@@ -560,12 +562,15 @@ export function mountKeyScan(host, {
   };
 
   const onDiscard = () => endPanel();
-  const onCancel = () => endPanel();
+  const onCancel = () => {
+    if (accept === "seed" && statusLine.getAttribute("data-scan-state") === "locked") openRequest += 1;
+    endPanel();
+  };
 
   const onResult = (payload, source = "camera") => {
-    // A result that arrives after the panel closed (or was destroyed) is
-    // scrubbed and ignored.
-    if (destroyed || !open) {
+    // A result that arrives after the panel closed (or was destroyed), or
+    // while a seed panel is locked, is scrubbed and ignored.
+    if (destroyed || !open || (accept === "seed" && statusLine.getAttribute("data-scan-state") === "locked")) {
       try { payload?.fill?.(0); } catch {}
       return;
     }
@@ -695,7 +700,7 @@ export function mountKeyScan(host, {
   };
 
   const onStatus = (code) => {
-    if (destroyed || !open) return;
+    if (destroyed || !open || (accept === "seed" && statusLine.getAttribute("data-scan-state") === "locked")) return;
     showStatus(code);
   };
 
@@ -728,11 +733,11 @@ export function mountKeyScan(host, {
   };
 
   const runPhoto = async (file) => {
+    if (!open || destroyed) return;
     if (accept === "seed") {
       if (!keyAllowed()) return refuseLocked();
       if (statusLine.getAttribute("data-scan-state") === "locked") return;
     }
-    if (!open || destroyed) return;
     if (!scanner) {
       showStatus("error");
       return;
@@ -826,6 +831,7 @@ export function mountKeyScan(host, {
   });
   photoButton.addEventListener("click", () => {
     if (accept === "seed") {
+      if (!open || destroyed) return;
       if (!keyAllowed()) return refuseLocked();
       if (statusLine.getAttribute("data-scan-state") === "locked") return;
     }
@@ -838,6 +844,7 @@ export function mountKeyScan(host, {
   cancelButton.addEventListener("click", onCancel);
   resumeButton.addEventListener("click", () => {
     if (accept === "seed") {
+      if (!open || destroyed) return;
       if (!keyAllowed()) return refuseLocked();
       if (statusLine.getAttribute("data-scan-state") === "locked") return;
     }
@@ -885,7 +892,9 @@ export function mountKeyScan(host, {
   // lifted). A held key the policy now refuses is dropped and the panel shows
   // the locked state, without moving focus: the user did not act here.
   const recheck = () => {
+    if (destroyed) return;
     if (accept === "seed") {
+      if (statusLine.getAttribute("data-scan-state") === "locked" && !seedIndicesBuffer && !reviewing) return;
       if ((open || seedIndicesBuffer) && !keyAllowed()) refuseLocked({ restoreFocus: false });
       return;
     }
