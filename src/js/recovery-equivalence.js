@@ -326,7 +326,7 @@ function purposesForPrefix(prefix) {
  * @returns {{ steps: Array<{name: string, ok: boolean, detail?: string}>,
  *             verdict: "consistent" | "inconsistent" | "insufficient",
  *             mismatchAt?: string,
- *             descriptorBranch: 0 | 1 | null }}
+ *             descriptorBranch: 0 | 1 | null, addressScanScriptType: string | null, addressTypeOpen: boolean, addressTypeSource: string | null (address metadata is null/false/null unless consistent) }}
  */
 export function compareRecoveryArtifacts(artifacts, opts) {
   const { network = "mainnet", receiveIndex = 0 } = opts ?? {};
@@ -741,7 +741,7 @@ export function compareRecoveryArtifacts(artifacts, opts) {
           addressScanScriptType = scriptType;
           addressTypeSource = "key";
           addressTypeOpen = purposes.length > 1
-            && keyClaims.every((claim) => purposesForPrefix(claim.keyPrefix).length > 1);
+            && keyClaims.every((claim) => !claim.scriptTypeClaim);
           break;
         }
       }
@@ -772,6 +772,15 @@ export function compareRecoveryArtifacts(artifacts, opts) {
       }
     }
     if (matched) {
+      // A naming key that contradicts the matched type restores a wallet
+      // that does not show this address, so it is a Script type mismatch.
+      if (addressTypeSource === "key") {
+        for (const claim of keyClaims) {
+          if (claim.scriptTypeClaim && claim.scriptTypeClaim !== addressScanScriptType) {
+            steps.push(stepFail("Script type", `${claim.source} claims ${claim.scriptTypeClaim}, the address matched as ${addressScanScriptType}`));
+          }
+        }
+      }
       steps.push({ name: "Receive address", ok: true, detail: `matched ${matched}` });
     } else if (tried.length > 0) {
       steps.push(stepFail("Receive address", `address not among the first 20 receive/change addresses of ${tried.join(", ")}`));
@@ -787,8 +796,9 @@ export function compareRecoveryArtifacts(artifacts, opts) {
     result.descriptorUsed = descriptorClaims !== null;
     result.keyPathMiss = keyPathMiss && !accountKeysDiffer;
     result.keyPathsTried = keyPathsTried;
-    result.addressScanScriptType = addressScanScriptType;
-    result.addressTypeOpen = addressTypeOpen && addressScanScriptType !== null && descriptorClaims === null;
+    const consistent = result.verdict === "consistent";
+    result.addressScanScriptType = consistent ? addressScanScriptType : null;
+    result.addressTypeOpen = consistent && addressTypeOpen && addressScanScriptType !== null && descriptorClaims === null;
     result.addressTypeSource = result.addressTypeOpen ? addressTypeSource : null;
     return withChecksum(result, checksumStatus);
   };
