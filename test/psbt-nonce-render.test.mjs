@@ -1634,6 +1634,71 @@ test("a signer inventory stamp failure at Continue runs nothing and does not esc
   assert.equal(t.signerInventory.calls, 2, "Continue did not try to take a fresh signer inventory stamp");
 });
 
+const clickBlankPassphraseWithInventoryFailure = async () => {
+  const t = await freshSessionInspectors();
+  t.app.__set.hodlSignerInventoryPreview(true);
+  t.psbt(seedWords, "one");
+  const before = {
+    who: t.who(), asks: t.blank.asks.length, output: t.el("psbt-out").innerHTML,
+    stamp: t.app.hodlPsbtInspected["psbt-go"],
+  };
+  t.signerInventory.calls = 0;
+  t.signerInventory.throws = true;
+  t.psbt(seedWords);
+  return { t, before };
+};
+
+test("a signer inventory stamp failure before the PSBT question still asks and loads nothing", async () => {
+  const { t, before } = await clickBlankPassphraseWithInventoryFailure();
+  assert.equal(t.blank.asks.length, before.asks + 1, "an opening stamp failure skipped the question");
+  assert.equal(t.blank.asks.at(-1), t.el("psbt-pass"));
+  assert.equal(t.who(), before.who, "the click loaded the no-passphrase wallet without an answer");
+  assert.equal(t.el("psbt-out").innerHTML, before.output);
+  assert.equal(t.app.hodlPsbtInspected["psbt-go"], before.stamp);
+  await t.answer(false);
+});
+
+test("a later readable signer inventory does not forgive an opening stamp failure", async () => {
+  const { t, before } = await clickBlankPassphraseWithInventoryFailure();
+  assert.equal(t.blank.asks.length, before.asks + 1, "an opening stamp failure skipped the question");
+  t.signerInventory.throws = false;
+  await t.answer(true);
+  assert.equal(t.who(), before.who, "Continue ran after the opening stamp failure");
+  assert.equal(t.el("psbt-out").innerHTML, before.output, "Continue inspected after the opening stamp failure");
+  assert.equal(t.app.hodlPsbtInspected["psbt-go"], before.stamp, "the refused Continue was stamped");
+  assert.equal(t.el("psbt-key").value, seedWords, "a key load cleared the typed words");
+});
+
+test("cancelling after an opening signer inventory stamp failure runs nothing and asks again later", async () => {
+  const { t, before } = await clickBlankPassphraseWithInventoryFailure();
+  assert.equal(t.blank.asks.length, before.asks + 1, "an opening stamp failure skipped the question");
+  await t.answer(false);
+  assert.equal(t.who(), before.who);
+  assert.equal(t.el("psbt-out").innerHTML, before.output);
+  assert.equal(t.app.hodlPsbtInspected["psbt-go"], before.stamp);
+  t.signerInventory.throws = false;
+  t.app.hodlPsbtGoClick();
+  assert.equal(t.blank.asks.length, before.asks + 2, "a later ordinary click did not ask again");
+  assert.equal(t.who(), before.who);
+  await t.answer(false);
+});
+
+test("a signer inventory stamp failure does not block Nonce Continue or get read", async () => {
+  const t = await freshSessionInspectors();
+  t.app.__set.hodlSignerInventoryPreview(true);
+  t.nonce(seedWords, "one");
+  t.el("nonce-key").value = seedWords;
+  t.el("nonce-pass").value = "";
+  t.signerInventory.calls = 0;
+  t.signerInventory.throws = true;
+  let runs = 0;
+  assert.equal(t.app.hodlAskBlankPassphrase("nonce", () => { runs += 1; }), true, "the Nonce question did not open");
+  assert.equal(t.blank.asks.length, 1);
+  await t.answer(true);
+  assert.equal(runs, 1, "Nonce Continue did not run exactly once");
+  assert.equal(t.signerInventory.calls, 0, "the Nonce card read the signer inventory");
+});
+
 for (const [station, id] of [
   ["psbt", "psbt-audit-before"],
   ["psbt", "psbt-rbf-original"],

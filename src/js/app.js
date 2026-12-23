@@ -17023,11 +17023,12 @@ function hodlAskBlankPassphrase(card, run) {
   let digest = digestOf(text), payloadDigest = payloadDigestOf();
   text = "";
   let signerInventoryStamp = null;
+  let signerInventoryStampFailed = false;
   if (hodlSignerInventoryPreview && cardEntry?.go === "psbt-go") {
     try {
       signerInventoryStamp = hodlSignerInventoryStamp();
     } catch {
-      return false;
+      signerInventoryStampFailed = true;
     }
   }
   const asking = { card };
@@ -17038,6 +17039,7 @@ function hodlAskBlankPassphrase(card, run) {
     let currentDigest = digestOf(document.getElementById(keyId)?.value ?? "");
     let currentPayloadDigest = payloadDigestOf();
     if (currentDigest !== digest || currentPayloadDigest !== payloadDigest || !blank()) return;
+    if (signerInventoryStampFailed) return;
     let currentSignerInventoryStamp = null;
     if (hodlSignerInventoryPreview && cardEntry?.go === "psbt-go") {
       try {
