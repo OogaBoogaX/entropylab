@@ -1404,3 +1404,62 @@ test("seed helpers refuse punctuation inside a word", async () => {
   assert.equal(slice.hodlTargetLastWords(partial, 12), null);
   assert.equal(slice.hodlLastWordCandidates(partial), null);
 });
+
+test("seed autocomplete completes the last word by the whole-list rule", async () => {
+  const { loadAppFunctions } = await import("./app-slice-harness.mjs");
+  const note = (message, values = {}) => message.replace(/\{(\w+)\}/g, (_, key) => String(values[key] ?? `{${key}}`));
+  const documentStub = { getElementById: (id) => (id === "seed-autocomplete" ? { checked: true } : null) };
+  const slice = await loadAppFunctions(["hodlAutocompleteSeedInput", "hodlSeedFinalWordContext"], {
+    stubs: { document: documentStub, hodlNote: note },
+    settable: ["hodlTargetWordCount"],
+  });
+  slice.__set.hodlTargetWordCount(12);
+  const makeInput = (value) => ({
+    value,
+    selectionStart: value.length,
+    selectionEnd: value.length,
+    setRangeText(replacement, start, end) {
+      this.value = this.value.slice(0, start) + replacement + this.value.slice(end);
+      this.selectionStart = this.selectionEnd = start + replacement.length;
+    },
+  });
+  const type = (value) => {
+    const input = makeInput(value);
+    return { input, completed: slice.hodlAutocompleteSeedInput(input, { inputType: "insertText" }) };
+  };
+  // BIP39 test vector for entropy 0x7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f: a valid
+  // 12-word phrase whose last word is "yellow".
+  const first11 = "legal winner thank year wave sausage worth useful legal winner thank";
+  // One typed letter as the last word: not completed. On the base the
+  // checksum-valid candidates completed it to "yellow " from a single letter.
+  let result = type(first11 + " y");
+  assert.equal(result.completed, false);
+  assert.equal(result.input.value, first11 + " y");
+  // "ye" starts both "year" and "yellow" in the whole BIP39 list: not unique.
+  result = type(first11 + " ye");
+  assert.equal(result.completed, false);
+  assert.equal(result.input.value, first11 + " ye");
+  // "yel" is unique in the whole list: completed, with the trailing space.
+  result = type(first11 + " yel");
+  assert.equal(result.completed, true);
+  assert.equal(result.input.value, first11 + " yellow ");
+  // Words 1 and 2 swapped: every word is still on the list, but the phrase is
+  // wrong. On the base the helper completed the last word from the WRONG
+  // phrase's checksum-valid candidates (whichever of them starts with "y" or
+  // "ye" is fixed by the wrong phrase's checksum bits; not asserted here), and
+  // the field then read "Checksum valid". The whole-list rule refuses.
+  const swapped = "winner legal thank year wave sausage worth useful legal winner thank";
+  result = type(swapped + " y");
+  assert.equal(result.completed, false);
+  assert.equal(result.input.value, swapped + " y");
+  result = type(swapped + " ye");
+  assert.equal(result.completed, false);
+  assert.equal(result.input.value, swapped + " ye");
+  // A non-final word is unchanged: "aban" completes to "abandon ", "a" does not.
+  result = type("aban");
+  assert.equal(result.completed, true);
+  assert.equal(result.input.value, "abandon ");
+  result = type("a");
+  assert.equal(result.completed, false);
+  assert.equal(result.input.value, "a");
+});

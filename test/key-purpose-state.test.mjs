@@ -27,6 +27,7 @@ function harness() {
     hodlCommittedResults: new Set([previous]), hodlWalletDatBirthday: "now",
     HodlDerivationCancelledError: class extends Error {},
     hodlCanMatchPurpose: wallet => Boolean(wallet?.eligible),
+    hodlPathComponent: (value, hardened = false) => `${value}${hardened ? "'" : ""}`,
     hodlParseCustomDerivationPath: () => ({ components: [{ index: 100, hardened: false }] }),
     hodlWalletWithPurposeMatch: async (wallet, enabled, original, tracker) => {
       calls.push({ wallet, enabled, original: clone(original), tracker });
@@ -62,6 +63,51 @@ test("purpose changes commit atomically to the existing key without changing ano
   assert.equal(ui.context.hodlWalletDatBirthday, "now", "purpose matching changed another export's birthday preference");
   assert.deepEqual(clone(ui.other), otherBefore);
   assert.deepEqual(ui.counters(), { restored: 1, disposed: 1, captured: 0 }, "purpose matching must not create a duplicate Journal record");
+});
+
+test("a successful purpose change stores the switch choice on that key only", async () => {
+  for (const enabled of [true, false]) {
+    const ui = harness(), operation = ui.start(enabled);
+    ui.resolve({ ...ui.previous, purposeMatch: enabled, originalPurpose: { index: 100, hardened: false } });
+    assert.equal(await operation, true);
+    // The commit runs inside the vm realm, so its object literals fail
+    // deepStrictEqual's prototype check; compare a JSON clone like the other
+    // state assertions in this file do.
+    assert.deepEqual(clone(ui.state.purposeMatchChoice ?? null), { purpose: "100", enabled });
+    assert.notEqual(ui.state.purposeMatchChoice, ui.state.result.originalPurpose, "the stored choice shares objects with the result");
+    assert.equal(ui.other.purposeMatchChoice, undefined, "purpose matching stored a choice on another key");
+  }
+});
+
+test("failed and cancelled purpose changes leave a stored choice untouched", async () => {
+  const before = { purpose: "100", enabled: true };
+  const failed = harness();
+  failed.state.purposeMatchChoice = { ...before };
+  const failing = failed.start(false);
+  failed.reject(new Error("fixture derivation failed"));
+  assert.equal(await failing, false);
+  assert.deepEqual(failed.state.purposeMatchChoice, before);
+  const cancelled = harness();
+  cancelled.state.purposeMatchChoice = { ...before };
+  const operation = cancelled.start(false);
+  cancelled.control.cancelled = true;
+  assert.throws(() => cancelled.calls[0].tracker.step(), cancelled.context.HodlDerivationCancelledError);
+  cancelled.resolve({ purposeMatch: false, originalPurpose: { index: 100, hardened: false } });
+  await assert.rejects(operation, cancelled.context.HodlDerivationCancelledError);
+  assert.deepEqual(cancelled.state.purposeMatchChoice, before);
+});
+
+test("hodlPurposeMatchAtDerive applies only a stored boolean choice for the same entered purpose", () => {
+  const context = vm.createContext({});
+  vm.runInContext(extract("hodlPurposeMatchAtDerive"), context);
+  const atDerive = context.hodlPurposeMatchAtDerive;
+  assert.equal(atDerive({ purpose: "84'", enabled: false }, "84'", true), false);
+  assert.equal(atDerive({ purpose: "44'", enabled: true }, "44'", false), true);
+  assert.equal(atDerive({ purpose: "84'", enabled: false }, "44'", true), true);
+  assert.equal(atDerive(undefined, "84'", true), true);
+  assert.equal(atDerive(null, "84'", false), false);
+  assert.equal(atDerive({ purpose: "84'", enabled: "no" }, "84'", true), true);
+  assert.equal(atDerive("off", "84'", true), true);
 });
 
 test("unchecking uses the remembered original even though the live path is standard", async () => {

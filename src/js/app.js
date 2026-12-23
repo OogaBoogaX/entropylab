@@ -1416,6 +1416,12 @@ async function hodlRootWalletWithProgress(root, network, count, source, accountI
   if (matchPurpose) Object.assign(result, { purposeMatch: true, originalPurpose });
   return result;
 }
+// A purpose-match choice stored on a key decides later Derives of that key,
+// but only for the entered purpose it was made for; anything else falls back
+// to the default rule from the entered purpose and script type.
+function hodlPurposeMatchAtDerive(choice, entered, initial) {
+  return choice && typeof choice === "object" && choice.purpose === entered && typeof choice.enabled === "boolean" ? choice.enabled : initial;
+}
 function hodlCanMatchPurpose(wallet) {
   return Boolean(wallet?.kind === "hd" && !wallet.imported && wallet.rootNode?.depth === 0 && hodlNodeHasPrivateKey(wallet.rootNode) && wallet.accounts?.length);
 }
@@ -1474,7 +1480,10 @@ async function hodlApplyPurposeMatch(state, enabled, progress) {
     let result = await hodlWalletWithPurposeMatch(previous, enabled, original, { setTotal: (total) => progress.setTotal(total), step: () => { ensureActive(); return progress.step(); } });
     ensureActive();
     // Commit settings and outputs together. The key object/id stays the same,
-    // so other stations keep their selection of this root.
+    // so other stations keep their selection of this root. The switch choice
+    // is part of those settings: it is bound to the entered purpose it was
+    // made for, and later Derives of this key honor it.
+    state.purposeMatchChoice = { purpose: hodlPathComponent(result.originalPurpose.index, result.originalPurpose.hardened), enabled: Boolean(enabled) };
     state.result = result;
     hodlWalletResult = result;
     hodlCommittedResults.add(result);
@@ -3615,14 +3624,24 @@ function hodlUpdateDerivationPathPreview() {
   }
 
 }
-function hodlSyncAdvancedDerivationHardening(input) {
+function hodlSyncAdvancedDerivationHardening(input, event) {
   if (input) input.value = hodlSanitizeDerivationIndexDraft(input.value);
   let parsed = hodlParseDerivationIndexText(input?.value);
   input?.classList.toggle("bad", !parsed);
   input?.setAttribute("aria-invalid", String(!parsed));
   if (!parsed) return false;
-  input.value = `${parsed.value}${parsed.hardened ? "'" : ""}`;
   let checkbox = document.getElementById(`${input.id}-harden`);
+  // Typing over the whole field is not a request to unharden; a numeric keypad has no apostrophe to put the mark back.
+  if (!parsed.hardened && checkbox?.checked && typeof event?.inputType === "string" && event.inputType.startsWith("insert")) {
+    parsed.hardened = true;
+    input.value = `${parsed.value}'`;
+    if (document.activeElement === input) {
+      try {
+        input.setSelectionRange(String(parsed.value).length, String(parsed.value).length);
+      } catch {
+      }
+    }
+  } else input.value = `${parsed.value}${parsed.hardened ? "'" : ""}`;
   if (checkbox) checkbox.checked = parsed.hardened;
   return true;
 }
@@ -3632,7 +3651,7 @@ function hodlInitDerivationControls() {
   hodlSyncDerivationPrimes();
   let advancedIds = ["purpose", "network", "account", "branch-start", "address-start"], advancedInputs = advancedIds.map((id) => document.getElementById(id));
   advancedInputs.forEach((input) => {
-    input?.addEventListener("input", () => hodlSyncAdvancedDerivationHardening(input));
+    input?.addEventListener("input", (event) => hodlSyncAdvancedDerivationHardening(input, event));
     input?.addEventListener("blur", () => hodlRestoreAdvancedDerivationIndex(input));
     input?.addEventListener("keydown", (event) => {
       if (["e", "E", "+", "-", "."].includes(event.key)) event.preventDefault();
@@ -3670,7 +3689,7 @@ function hodlInitDerivationControls() {
         if (hardeningField) state.fields[hardeningField] = target.checked;
         else state.fields[target.id === "network" ? "coinType" : target.id === "branch-start" ? "branchStart" : target.id === "branch-range" ? "branchRange" : target.id === "address-start" ? "addressStart" : target.id === "address-range" ? "addressRange" : target.id] = target.value;
       }
-      if (target.id.endsWith("-harden")) hodlUpdateHardeningHelp();
+      if (target.id.endsWith("-harden") || advancedIds.includes(target.id)) hodlUpdateHardeningHelp();
       if (target.id === "network") {
         hodlUpdateCoinTypeHelp(target);
         try {
@@ -5584,9 +5603,11 @@ function hodlAutocompleteSeedInput(input, event, completeExisting = false, whole
   if (suffix && !/^\s/.test(suffix)) return false;
   let match = input.value.slice(0, caret).match(/([A-Za-z]+)$/);
   if (!match) return false;
-  let prefix = match[1].toLowerCase(), start = caret - match[1].length, finalContext = wholeWordlist ? null : hodlSeedFinalWordContext(input.value, hodlTargetWordCount), isFinalPrefix = Boolean(finalContext?.finalToken && finalContext.finalToken.start === start && finalContext.finalToken.end === caret), options = isFinalPrefix ? finalContext.candidates : hodlBip39Wordlist, minimumLength = isFinalPrefix ? 1 : 2;
-  if (prefix.length < minimumLength) return false;
-  let matches = options.filter((word) => word.startsWith(prefix));
+  // The last word completes like every other word: two typed letters, unique in
+  // the whole BIP39 list. A completion chosen by the checksum hides a wrong earlier word.
+  let prefix = match[1].toLowerCase(), start = caret - match[1].length;
+  if (prefix.length < 2) return false;
+  let matches = hodlBip39Wordlist.filter((word) => word.startsWith(prefix));
   if (matches.length !== 1) return false;
   let replacement = matches[0] + (suffix ? "" : " ");
   input.setRangeText(replacement, start, caret, "end");
@@ -9497,8 +9518,10 @@ async function hodlCalculateKey(progress, action = "derive", options = {}) {
     let derivationPlan = hodlKeyMode === "key" && !hodlBrainHdActive() ? null : hodlReadDerivationPlan(), coinType = derivationPlan?.coinType ?? hodlReadCoinType(document.getElementById("network")), network = derivationPlan?.network ?? hodlNetworkFromCoinType(coinType), chain = savedNetwork ?? (hodlNetworkFamily(hodlNetworkChoice) === network ? hodlNetworkChoice : network), addressWindow = hodlKeyMode === "key" ? { start: 0, range: 1 } : hodlReadAddressWindow(), branchWindow = hodlKeyMode === "key" ? { start: 0, range: 2 } : hodlReadBranchWindow(), count = addressWindow.range, addressStart = addressWindow.start, branchStart = branchWindow.start, branchRange = branchWindow.range, passphrase = (passphraseCopy = hodlPassphraseFieldBytes()), scriptType = hodlSelectedScriptType(), purpose = derivationPlan?.purpose ?? 84, account = derivationPlan?.accountIndex ?? 0, hardening = derivationPlan?.hardening ?? hodlDefaultHardening();
     if (savedNetwork !== undefined && (!["mainnet", "testnet", "signet", "regtest"].includes(chain) || hodlNetworkFamily(chain) !== network)) throw hodlError("The saved network does not match these derivation inputs. Review the network and path in Key Station.");
     // Only the entered purpose decides the initial link; custom suffixes and
-    // a manually unchecked result are never inferred again while rendering.
-    if (derivationPlan) derivationPlan.matchPurpose = hardening.purpose && purpose === hodlScriptDefinition(scriptType).purpose;
+    // a manually unchecked result are never inferred again while rendering. A
+    // switch choice stored on this key for the same entered purpose decides
+    // instead of the default rule.
+    if (derivationPlan) derivationPlan.matchPurpose = hodlPurposeMatchAtDerive(lab?.purposeMatchChoice, hodlPathComponent(purpose, hardening.purpose), hardening.purpose && purpose === hodlScriptDefinition(scriptType).purpose);
     if ((hodlKeyMode !== "key" || hodlBrainHdActive()) && hodlPassphraseBip39Enabled() && passphrase) {
       let passphraseAnalysis = hodlAnalyzeBip39Passphrase(document.getElementById("pass")?.value ?? "");
       if (passphraseAnalysis.invalidRanges.length || passphraseAnalysis.incomplete || passphraseAnalysis.trailingSeparator) throw hodlError("Correct the highlighted BIP39-word passphrase inconsistencies before deriving.");
@@ -10237,6 +10260,17 @@ function hodlSyncMsigDescriptorImport(fromFields = false) {
   status.className = "edge-note is-muted";
   status.hidden = !occupied;
 }
+// A descriptor whose wrapper names one script type while its key origins —
+// read exactly as the form's detection reads the co-signer fields — name
+// another (or several) would import as a different wallet: filling the
+// fields re-detects the type from the keys and overrides the wrapper's
+// selection. Returns the keys' kind ("mixed" included), or null when the
+// wrapper and the keys agree or the keys point to no type.
+function hodlMsigDescriptorTypeConflict(imported) {
+  if (!imported?.kind) return null;
+  let detected = hodlDetectMsigScriptSummary(imported.keys).kind;
+  return detected === null || detected === imported.kind ? null : detected;
+}
 function hodlImportMsigDescriptor() {
   let status = document.getElementById("msig-descriptor-status"), show = (ok, msg) => {
     if (!status) return;
@@ -10248,6 +10282,12 @@ function hodlImportMsigDescriptor() {
   try {
     let imported = hodlParseMsigDescriptor(document.getElementById("msig-descriptor")?.value);
     if (hodlReadMsigXpubs().some((value) => String(value).trim())) throw new Error("Co-signer fields already hold keys. Clear them before importing a descriptor.");
+    // The form takes the script type from the keys: a descriptor whose wrapper
+    // names a different type than its key origins imports as another wallet.
+    let conflict = hodlMsigDescriptorTypeConflict(imported);
+    if (conflict) throw conflict === "mixed"
+      ? hodlError("This descriptor is {script}, but its co-signer keys were exported for different script types. This form takes the script type from the keys, so importing would build a different wallet. Nothing was imported.", { script: hodlMultisigScriptText(imported.kind) })
+      : hodlError("This descriptor is {script}, but its co-signer keys were exported for {other}. This form takes the script type from the keys, so importing would build a different wallet. Nothing was imported.", { script: hodlMultisigScriptText(imported.kind), other: hodlMultisigScriptText(conflict) });
     let keyOrder = document.getElementById("msig-key-order");
     if (imported.kind) {
       hodlSetMsigScript(imported.kind);
@@ -10661,6 +10701,9 @@ function hodlClampMsigThreshold(value, min, max) {
   let number = Number(value);
   return Math.min(max, Math.max(min, Number.isFinite(number) ? Math.round(number) : min));
 }
+function hodlMsigKeyCountWaits(raw, m, limit) {
+  return hodlClampMsigThreshold(raw, 1, limit) < m;
+}
 function hodlSetMsigThresholdLock(locked) {
   let fieldset = document.getElementById("msig-threshold-control"), mNumber = document.getElementById("msig-m-number"), nNumber = document.getElementById("msig-n-number"), hint = document.getElementById("msig-threshold-lock"), m = document.getElementById("msig-m")?.value || "2", n = document.getElementById("msig-n")?.value || "3";
   locked = Boolean(locked);
@@ -10750,6 +10793,10 @@ function hodlBindMsigThresholdSlider() {
         if (commit) hodlRenderMsigThreshold();
         return;
       }
+      // A key count below the signatures needed waits for the box to be
+      // committed: "12" is "1" for a moment, and a 2-of-3 must not become
+      // 1-of-12 mid-keystroke.
+      if (!commit && handle === "n" && hodlMsigKeyCountWaits(raw, Number(mInput.value), hodlMsigSliderLimit)) return;
       hodlChangeMsigThreshold(handle, raw, true);
     };
     input.addEventListener("input", () => apply(false));
@@ -21408,6 +21455,9 @@ function hodlCloneDerivedKey(source, existing) {
     fields: { ...source.fields, ...(source.fields?.privateKeys ? { privateKeys: { ...source.fields.privateKeys } } : {}), pass: hodlStoredPassphraseBytes(source.fields?.pass) }
   });
   if (source.secureCleared) state.secureCleared = true; else delete state.secureCleared;
+  // The purpose-match choice crosses as a fresh object; keys never share one.
+  if (source.purposeMatchChoice) state.purposeMatchChoice = { ...source.purposeMatchChoice };
+  else delete state.purposeMatchChoice;
   return state;
 }
 // The wallet a key tab belongs to: its network-independent master identity
@@ -26200,6 +26250,23 @@ function hodlVanityPlan(state, method, scriptId) {
     root.wipePrivateData();
   }
 }
+// The standard path for an address type is its own purpose, hardened, at
+// account 0' (BIP-44/49/84/86); a Silent Payment search always grinds its
+// fixed BIP-352 purpose, so only the account rule applies to it. The
+// derivation grind puts every match on a searched account index, so no match
+// is on the standard path. An unknown type or a malformed path says more,
+// not less.
+function hodlVanityPathIsNonStandard(scriptId, accountPath, method) {
+  if (method !== "passphrase") return true;
+  if (!Array.isArray(accountPath) || accountPath.length !== 3 || accountPath.some((component) => !Number.isInteger(component))) return true;
+  let purpose = accountPath[0], account = accountPath[2];
+  if (purpose < VANITY_HARDENED || account < VANITY_HARDENED) return true;
+  if ((account & VANITY_MAX_INDEX) !== 0) return true;
+  if (scriptId === "sp") return false;
+  let standard = { p2pkh: 44, "p2sh-p2wpkh": 49, p2wpkh: 84, p2tr: 86 }[scriptId];
+  if (standard === undefined) return true;
+  return (purpose & VANITY_MAX_INDEX) !== standard;
+}
 // The typed settings alone: prefix, counters, and ranges. Cheap and free of
 // key material, so the Start button can re-check it on every keystroke.
 function hodlVanityParseFields() {
@@ -26379,6 +26446,13 @@ function hodlRenderVanityOut() {
     : derivation
     ? hodlT("Each row is a BIP32 account index of key {key} — with its passphrase unchanged, {where} starts with the prefix. Update key sets that account on the key and re-derives it, so the Keys tab, its exports, and the Journal show this wallet.", { key: run.sourceLabel, where })
     : hodlT("Each row is a new BIP39 passphrase for key {key}: the starting passphrase followed by the counter characters. With this key's seed words it derives {where}. Update key writes the passphrase to the key and re-derives it, so the Keys tab, its exports, and the Journal show this wallet. Anyone holding the words and this passphrase holds the coins.", { key: run.sourceLabel, where });
+  // A run whose path is not the standard one for its address type warns that
+  // a wallet restored from the words alone scans the standard path at
+  // account 0 and will not find the match. A BIP-85 child's description
+  // already gives its own rule.
+  let pathNote = run.nonStandardPath && run.sourceKind !== "bip85"
+    ? `<p class="field-note" data-vanity-path-note>${hodlT("This match is not on the standard path for its address type. Keep the full path with every backup of the words: a wallet restoring from the words alone will not find this address.")}</p>`
+    : "";
   // The same privacy switch as the key view, red while passphrases show.
   let reveal = derivation ? "" : `<div class="wallet-data-actions no-print">${hodlPrivacyBarMarkup({ id: "vanity-reveal", revealed: hodlVanityReveal, describedBy: "vanity-matches-description" })}</div>`;
   let actionHeader = run.sourceKind === "bip85" ? hodlTText("Child status") : hodlTText("Update Key");
@@ -26393,6 +26467,7 @@ function hodlRenderVanityOut() {
   let passWidth = hodlVanityReveal ? Math.max(12, ...hodlVanityMatches.map((match) => Array.from(match.passphrase ?? "").length)) : 12;
   box.style.setProperty("--vanity-pass-width", `${passWidth}ch`);
   box.innerHTML = `<p class="muted label-description" id="vanity-matches-description">${description}</p>
+      ${pathNote}
       ${reveal}
       <div class="wallet-address-table"><div class="wallet-table wallet-table-public" role="region" tabindex="0" aria-label="${hodlTAttr("Matching vanity addresses table")}"><table aria-rowcount="${hodlVanityMatches.length + 1}"><caption class="sr-only">${hodlT("Matching vanity addresses")}</caption><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div></div>
       ${overflow}`;
@@ -26511,7 +26586,8 @@ function hodlRunVanity() {
   hodlVanityFound = 0;
   // The run's key, method, and passphrase are fixed at start; snapshot them
   // so the results (and Update key) cannot drift if the form changes mid-grind.
-  hodlVanityRun = { method: inputs.method, script: inputs.script, sourceId: inputs.sourceId, sourceLabel: inputs.sourceLabel, sourceFingerprint: inputs.sourceFingerprint, sourceKind: hodlVanitySourceState()?.isBip85Child ? "bip85" : "key", passphrase: inputs.passphrase, accountHardened: inputs.accountHardened, path: [...inputs.pathPrefix, ...inputs.path], pathText: vanityPathString([...inputs.pathPrefix, ...inputs.path]), logGeneration };
+  let vanityRunPath = [...inputs.pathPrefix, ...inputs.path];
+  hodlVanityRun = { method: inputs.method, script: inputs.script, sourceId: inputs.sourceId, sourceLabel: inputs.sourceLabel, sourceFingerprint: inputs.sourceFingerprint, sourceKind: hodlVanitySourceState()?.isBip85Child ? "bip85" : "key", passphrase: inputs.passphrase, accountHardened: inputs.accountHardened, path: vanityRunPath, pathText: vanityPathString(vanityRunPath), nonStandardPath: hodlVanityPathIsNonStandard(inputs.script, vanityRunPath.slice(0, 3), inputs.method), logGeneration };
   hodlRenderVanityOut();
   hodlVanityRunning = true;
   hodlJournalLog("grind-start", "", "vanity");
@@ -26765,9 +26841,25 @@ async function hodlVanityApplyMatch(index) {
       }
     }
     let changed = run.sourceLabel !== match.savedTo;
-    hodlVanitySetStatus(hodlNote(match.index !== null
-      ? changed ? "Saved to key {key}: account {n} is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it." : "Saved to key {key}: account {n} is now on the key. Open the Keys tab to review and export it."
-      : changed ? "Saved to key {key}: the new passphrase is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it." : "Saved to key {key}: the new passphrase is now on the key. Open the Keys tab to review and export it.", { key: match.savedTo, n: match.index, from: run.sourceLabel }));
+    // One translatable note per shape: when the run's path is not the standard
+    // one for the address type, the warning sentence is part of the note's own
+    // text — never English concatenated after a translated string.
+    let savedNote = match.index !== null
+      ? changed
+        ? run.nonStandardPath
+          ? "Saved to key {key}: account {n} is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it. This match is not on the standard path for its address type. Keep the full path with every backup of the words: a wallet restoring from the words alone will not find this address."
+          : "Saved to key {key}: account {n} is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it."
+        : run.nonStandardPath
+          ? "Saved to key {key}: account {n} is now on the key. Open the Keys tab to review and export it. This match is not on the standard path for its address type. Keep the full path with every backup of the words: a wallet restoring from the words alone will not find this address."
+          : "Saved to key {key}: account {n} is now on the key. Open the Keys tab to review and export it."
+      : changed
+        ? run.nonStandardPath
+          ? "Saved to key {key}: the new passphrase is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it. This match is not on the standard path for its address type. Keep the full path with every backup of the words: a wallet restoring from the words alone will not find this address."
+          : "Saved to key {key}: the new passphrase is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it."
+        : run.nonStandardPath
+          ? "Saved to key {key}: the new passphrase is now on the key. Open the Keys tab to review and export it. This match is not on the standard path for its address type. Keep the full path with every backup of the words: a wallet restoring from the words alone will not find this address."
+          : "Saved to key {key}: the new passphrase is now on the key. Open the Keys tab to review and export it.";
+    hodlVanitySetStatus(hodlNote(savedNote, { key: match.savedTo, n: match.index, from: run.sourceLabel }));
   } catch (exception) {
     hodlSetVanityError(hodlErrorSpecFrom(exception));
   } finally {

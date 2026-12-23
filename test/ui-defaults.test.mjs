@@ -825,11 +825,125 @@ test("one editable derivation path replaces schemes and accepts arbitrary depth"
 test("advanced derivation indexes constrain and restore hardening suffixes", () => {
   assert.match(appSource, /function hodlSanitizeDerivationIndexDraft\(value\)/);
   assert.match(appSource, /function hodlRestoreAdvancedDerivationIndex\(input\)/);
-  assert.match(appSource, /function hodlSyncAdvancedDerivationHardening\(input\)/);
+  assert.match(appSource, /function hodlSyncAdvancedDerivationHardening\(input, event\)/);
   assert.match(appSource, /checkbox\.checked = parsed\.hardened/);
   assert.match(appSource, /input\.value = `\$\{parsed\.value\}\$\{parsed\.hardened \? "'" : ""\}`/);
   assert.match(appSource, /input\?\.addEventListener\("blur", \(\) => hodlRestoreAdvancedDerivationIndex\(input\)\)/);
   assert.match(appSource, /draft === "'" \? "0'" : hodlDefaultAdvancedDerivationIndex\(input\.id\)/);
+});
+
+test("retyping an advanced derivation index keeps its hardening while Harden is ticked", () => {
+  assert.match(appSource, /addEventListener\("input", \(event\) => hodlSyncAdvancedDerivationHardening\(input, event\)\)/);
+  assert.match(appSource, /else if \(advancedIds\.includes\(target\.id\)\) hodlSyncAdvancedDerivationHardening\(target\);/);
+  assert.match(appSource, /if \(target\.id\.endsWith\("-harden"\) \|\| advancedIds\.includes\(target\.id\)\) hodlUpdateHardeningHelp\(\);/);
+  const sliceFunction = (name) => {
+    const start = appSource.indexOf(`function ${name}(`);
+    assert.notEqual(start, -1, `${name} is missing from app.js`);
+    let depth = 0, end = start;
+    for (; end < appSource.length; end += 1) {
+      if (appSource[end] === "{") depth += 1;
+      else if (appSource[end] === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          end += 1;
+          break;
+        }
+      }
+    }
+    return appSource.slice(start, end);
+  };
+  const loadSync = (documentStub) => new Function(
+    "document",
+    `${sliceFunction("hodlParseDerivationIndexText")}\n${sliceFunction("hodlSanitizeDerivationIndexDraft")}\n${sliceFunction("hodlSyncAdvancedDerivationHardening")}\nreturn hodlSyncAdvancedDerivationHardening;`,
+  )(documentStub);
+  const makeField = (value, checked) => {
+    const input = {
+      id: "account",
+      value,
+      selections: [],
+      classList: { toggle() {} },
+      setAttribute() {},
+      setSelectionRange(start, end) {
+        this.selections.push([start, end]);
+      },
+    };
+    const checkbox = { checked };
+    const sync = loadSync({
+      getElementById: (id) => (id === "account-harden" ? checkbox : null),
+      activeElement: null,
+    });
+    return { input, checkbox, sync };
+  };
+  let field = makeField("1", true);
+  assert.equal(field.sync(field.input, { inputType: "insertText" }), true);
+  assert.equal(field.input.value, "1'");
+  assert.equal(field.checkbox.checked, true);
+  field = makeField("12", true);
+  field.sync(field.input, { inputType: "insertFromPaste" });
+  assert.equal(field.input.value, "12'");
+  assert.equal(field.checkbox.checked, true);
+  field = makeField("0", true);
+  field.sync(field.input, { inputType: "deleteContentBackward" });
+  assert.equal(field.input.value, "0");
+  assert.equal(field.checkbox.checked, false);
+  field = makeField("0", true);
+  field.sync(field.input);
+  assert.equal(field.input.value, "0");
+  assert.equal(field.checkbox.checked, false);
+  field = makeField("1", false);
+  field.sync(field.input, { inputType: "insertText" });
+  assert.equal(field.input.value, "1");
+  assert.equal(field.checkbox.checked, false);
+  field = makeField("5h", false);
+  field.sync(field.input, { inputType: "insertText" });
+  assert.equal(field.input.value, "5'");
+  assert.equal(field.checkbox.checked, true);
+  field = makeField("", true);
+  assert.equal(field.sync(field.input, { inputType: "insertText" }), false);
+  assert.equal(field.input.value, "");
+  assert.equal(field.checkbox.checked, true);
+});
+
+test("retyping an advanced derivation index places the caret before the restored mark", () => {
+  const sliceFunction = (name) => {
+    const start = appSource.indexOf(`function ${name}(`);
+    assert.notEqual(start, -1, `${name} is missing from app.js`);
+    let depth = 0, end = start;
+    for (; end < appSource.length; end += 1) {
+      if (appSource[end] === "{") depth += 1;
+      else if (appSource[end] === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          end += 1;
+          break;
+        }
+      }
+    }
+    return appSource.slice(start, end);
+  };
+  const loadSync = (documentStub) => new Function(
+    "document",
+    `${sliceFunction("hodlParseDerivationIndexText")}\n${sliceFunction("hodlSanitizeDerivationIndexDraft")}\n${sliceFunction("hodlSyncAdvancedDerivationHardening")}\nreturn hodlSyncAdvancedDerivationHardening;`,
+  )(documentStub);
+  const input = {
+    id: "account",
+    value: "12",
+    selections: [],
+    classList: { toggle() {} },
+    setAttribute() {},
+    setSelectionRange(start, end) {
+      this.selections.push([start, end]);
+    },
+  };
+  const checkbox = { checked: true };
+  const sync = loadSync({
+    getElementById: (id) => (id === "account-harden" ? checkbox : null),
+    activeElement: input,
+  });
+  sync(input, { inputType: "insertText" });
+  assert.equal(input.value, "12'");
+  assert.equal(checkbox.checked, true);
+  assert.deepEqual(input.selections, [[2, 2]]);
 });
 
 test("derivation indexes title their Harden controls with safe defaults", () => {

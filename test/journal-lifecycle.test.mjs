@@ -23,6 +23,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { addEntry, appendLog, createJournal, emptyDocument, formatStamp, journalNotebookRuns, journalPageNotesText, mergeLogHistory, wipeDocument, wipeJournal } from "../src/js/journal.js";
+import { VANITY_HARDENED, VANITY_MAX_INDEX } from "../src/js/vanity.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const app = readFileSync(join(root, "src/js/app.js"), "utf8");
@@ -889,6 +890,7 @@ function vanityAuditHarness({ rejected = false } = {}) {
     accountHardened: true, pathPrefix: [], path: [0], node: new Uint8Array([1, 2]),
   };
   const context = vm.createContext({
+    VANITY_HARDENED, VANITY_MAX_INDEX,
     hodlJournalGeneration: 0, hodlWorkspace: "vanity", hodlVanityRunning: false,
     hodlVanityGrinder: null, hodlVanityMatches: [], hodlVanityFound: 0,
     hodlVanityDisplayLimit: 100, hodlVanityStopFirst: false, hodlVanityLiveRate: 0,
@@ -907,7 +909,12 @@ function vanityAuditHarness({ rejected = false } = {}) {
       cancel() { this.cancelled = true; }
     },
   });
-  vm.runInContext(["hodlRunVanity", "hodlVanityStop", "hodlVanityCancel"].map(auditSlice).join("\n"), context);
+  // app.js has no top-level declaration of these constants to slice: it
+  // imports them from ./vanity.js, so the harness injects the same bindings
+  // (imported above) rather than retyping their values. Pin the provenance.
+  for (const name of ["VANITY_HARDENED", "VANITY_MAX_INDEX"])
+    assert.match(app, new RegExp(`^import \\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*["']\\./vanity\\.js["'];`, "m"), name + ": app.js must import it from ./vanity.js");
+  vm.runInContext(["hodlVanityPathIsNonStandard", "hodlRunVanity", "hodlVanityStop", "hodlVanityCancel"].map(auditSlice).join("\n"), context);
   return { context, events, runs, input };
 }
 

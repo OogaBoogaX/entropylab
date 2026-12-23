@@ -55,6 +55,11 @@ const source = [
   loadSlice("hodlUnwrapDescriptor"),
   loadSlice("hodlMsigDescriptorKeyText"),
   loadSlice("hodlParseMsigDescriptor"),
+  loadSlice("hodlMultisigOriginScriptKind"),
+  loadSlice("hodlMultisigScriptEvidence"),
+  loadSlice("hodlSummarizeMultisigScriptKinds"),
+  loadSlice("hodlDetectMsigScriptSummary"),
+  loadSlice("hodlMsigDescriptorTypeConflict"),
 ].join("\n");
 // Stub the extended-key decoder: these tests assert which key text the parser
 // hands to it and how keys are counted and refused, not base58check itself.
@@ -66,6 +71,7 @@ assert.ok(charsets, "descriptor checksum charsets");
 const load = (name) => new Function("hodlParseExtendedKey", "hodlDescriptorInputCharset", "hodlBech32Charset", "hodlMsigSliderLimit", `${source}; return ${name};`)(hodlParseExtendedKey, charsets[1], charsets[2], 15);
 const hodlParseMsigDescriptor = load("hodlParseMsigDescriptor");
 const hodlDescriptorWithChecksum = load("hodlDescriptorWithChecksum");
+const hodlMsigDescriptorTypeConflict = load("hodlMsigDescriptorTypeConflict");
 
 const base58check = createBase58check(sha256);
 const seed = mnemonicToSeedSync(
@@ -399,4 +405,45 @@ test("the import button disables while any co-signer field holds text", () => {
   assert.ok(importer.includes("already hold keys"), "the import refuses occupied fields even if the button state is bypassed");
   const fillAt = importer.indexOf("hodlFillKeys(imported.keys)"), pickersAt = importer.indexOf("hodlRefreshMsigSessionPickers()");
   assert.ok(fillAt >= 0 && pickersAt > fillAt, "after the fields fill, the session pickers refresh so a co-signer that matches a Key Lab key shows its lifehash and pressed chip, as if picked by hand");
+});
+
+// A descriptor whose wrapper names one script type while its key origins —
+// read exactly as the form's detection reads the co-signer fields — name
+// another (or several) must conflict: the fill re-detects the type from the
+// keys, so the import would build a different wallet than the descriptor
+// describes while the green status line names the wrapper's type.
+test("a descriptor whose key origins name another script type than its wrapper conflicts", () => {
+  const keyA1 = keyA.replace("/2h]", "/1h]"), keyB1 = keyB.replace("/2h]", "/1h]");
+  const keyA44 = keyA.replace("/48h/0h/0h/2h]", "/44h/0h/0h]"), keyB44 = keyB.replace("/48h/0h/1h/2h]", "/44h/0h/0h]");
+  const keyA87 = keyA.replace("/48h/0h/0h/2h]", "/87h/0h/0h]"), keyB87 = keyB.replace("/48h/0h/1h/2h]", "/87h/0h/0h]");
+  const conflict = (descriptor) => hodlMsigDescriptorTypeConflict(hodlParseMsigDescriptor(descriptor));
+  // Wrapper and key origins agree: nothing to refuse.
+  assert.equal(conflict(`wsh(sortedmulti(2,${keyA}/0/*,${keyB}/0/*))`), null, "Native SegWit wrapper over Native SegWit origins");
+  assert.equal(conflict(`sh(wsh(sortedmulti(2,${keyA1}/0/*,${keyB1}/0/*)))`), null, "Nested SegWit wrapper over Nested SegWit origins");
+  // The wrapper names one type, the keys another: the conflict is the keys' type.
+  assert.equal(conflict(`sh(wsh(sortedmulti(2,${keyA}/0/*,${keyB}/0/*)))`), "p2wsh", "Nested SegWit wrapper over Native SegWit origins");
+  assert.equal(conflict(`wsh(sortedmulti(2,${keyA1}/0/*,${keyB1}/0/*))`), "p2sh-p2wsh", "Native SegWit wrapper over Nested SegWit origins");
+  assert.equal(conflict(`sh(sortedmulti(2,${keyA1}/0/*,${keyB1}/0/*))`), "p2sh-p2wsh", "Legacy wrapper over Nested SegWit origins");
+  assert.equal(conflict(`wsh(sortedmulti(2,${keyA44}/0/*,${keyB44}/0/*))`), "p2sh", "Native SegWit wrapper over BIP44 origins");
+  // Keys exported for two different script types conflict as "mixed".
+  assert.equal(conflict(`wsh(sortedmulti(2,${keyA}/0/*,${keyB1}/0/*))`), "mixed", "Native SegWit wrapper over mixed origins");
+  // BIP87 origins point to no type, so the wrapper stands.
+  assert.equal(conflict(`wsh(sortedmulti(2,${keyA87}/0/*,${keyB87}/0/*))`), null, "BIP87 origins select no script type");
+  // A Taproot wrapper over SegWit-exported keys conflicts the same way.
+  assert.equal(conflict(`tr(${NUMS},multi_a(2,${keyA}/<0;1>/*,${keyB}/<0;1>/*))`), "p2wsh", "Taproot wrapper over Native SegWit origins");
+});
+
+test("the descriptor type conflict is checked before anything in the form changes", () => {
+  const importer = loadSlice("hodlImportMsigDescriptor");
+  const conflictAt = importer.indexOf("hodlMsigDescriptorTypeConflict(imported)");
+  assert.ok(conflictAt >= 0, "the import checks the descriptor's wrapper against its key origins");
+  assert.ok(conflictAt < importer.indexOf("hodlSetMsigScript("), "the conflict check runs before the script type is set");
+  assert.ok(conflictAt < importer.indexOf("hodlFillKeys("), "the conflict check runs before the co-signer fields fill");
+});
+
+test("the descriptor type conflict refusal is one translatable sentence, not concatenated English", () => {
+  const importer = loadSlice("hodlImportMsigDescriptor");
+  assert.ok(importer.includes('hodlError("This descriptor is {script}, but its co-signer keys were exported for {other}.'), "the refusal goes through hodlError with the script names as placeholders");
+  const refusal = importer.slice(importer.indexOf("if (conflict)"), importer.indexOf("let keyOrder"));
+  assert.ok(!refusal.includes('" + hodlMultisigScriptText('), "no English text is joined to a script name inside the conflict branch");
 });
