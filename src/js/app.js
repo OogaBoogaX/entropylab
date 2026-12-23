@@ -5110,6 +5110,16 @@ function hodlSeedNumbersToWords(value, zeroIndexed = hodlSeedZeroIndexed, target
   let parsed = hodlParseSeedNumbers(value, targetWords, zeroIndexed);
   return parsed.entries.length && !parsed.invalidEntries.length && !parsed.extraEntries.length ? parsed.wordSlots.join(" ") : "";
 }
+// A format switch keeps the current text as typed in its own field and stores
+// its conversion in the other: EMPTY when the text does not convert, so a typo
+// can never bring back the last phrase that converted.
+function hodlStoreSeedMethodSwitch(state, fromNumbers, next, currentValue, zeroIndexed, targetWords) {
+  if (fromNumbers) state.fields.seedNumbers = currentValue;
+  else state.fields.seed = currentValue;
+  if (next === "numbers") state.fields.seedNumbers = hodlSeedWordsToNumbers(currentValue, zeroIndexed);
+  else state.fields.seed = hodlSeedNumbersToWords(currentValue, zeroIndexed, targetWords);
+  state.seedMethod = next;
+}
 function hodlTranslateSeedNumberIndex(value, toZeroIndexed) {
   let oldMinimum = toZeroIndexed ? 1 : 0, oldMaximum = toZeroIndexed ? 2048 : 2047;
   return String(value ?? "").replace(/\d+/g, (token) => {
@@ -8028,18 +8038,7 @@ function hodlRenderKeyForm() {
       radio.onchange = () => {
         if (!radio.checked) return;
         let next = hodlNormalizeSeedMethod(radio.value), currentValue = input.value;
-        if (state) {
-          if (numbers) state.fields.seedNumbers = currentValue;
-          else state.fields.seed = currentValue;
-          if (next === "numbers") {
-            let converted = hodlSeedWordsToNumbers(currentValue, hodlSeedZeroIndexed);
-            if (converted || !currentValue.trim()) state.fields.seedNumbers = converted;
-          } else {
-            let converted = hodlSeedNumbersToWords(currentValue, hodlSeedZeroIndexed, config.words);
-            if (converted || !currentValue.trim()) state.fields.seed = converted;
-          }
-          state.seedMethod = next;
-        }
+        if (state) hodlStoreSeedMethodSwitch(state, numbers, next, currentValue, hodlSeedZeroIndexed, config.words);
         hodlSeedMethod = next;
         hodlInvalidateActiveKeyOutput();
         hodlRenderKeyForm();
@@ -14843,6 +14842,14 @@ function hodlPsbtRetireSessionResults() {
   }
   hodlSyncPsbtControls();
 }
+// Conceal-on-leave empties both report panes but keeps the stored runs (a
+// plain blur must not drop them). The run stamps go with the panes: a stamp
+// that still matched the fields would leave Inspect off over an empty pane.
+function hodlPsbtForgetConcealedRuns() {
+  delete hodlPsbtInspected["psbt-go"];
+  delete hodlPsbtInspected["nonce-go"];
+  hodlSyncPsbtControls();
+}
 
 function hodlPsbtWipeMem() {
   if (hodlPsbtPriv) try {
@@ -15015,7 +15022,7 @@ function hodlPsbtRunStamp(card) {
     let text = String(document.getElementById(id)?.value || "").trim();
     return hodlPsbtKeyFields.has(id) && text ? hodlHex.encode(hodlSha256(new TextEncoder().encode(text))) : text;
   };
-  let stamped = [value(card.text), ...card.fields.map(value), hodlPsbtSessionSpec];
+  let stamped = [value(card.text), ...card.fields.map(value), hodlPsbtSessionSpec, hodlInspectorNetwork()];
   if (hodlSignerInventoryPreview && card.go === "psbt-go") stamped.push(hodlSignerInventoryStamp());
   return JSON.stringify(stamped);
 }
@@ -17199,12 +17206,9 @@ function hodlInitPsbt() {
         if (hodlBlankPassphraseConfirm?.isOpen?.()) {
           hodlInspectorUploadSkipped("nonce");
         } else {
-          const asked = hodlAskBlankPassphrase("nonce", () => {
-            hodlRunNonce();
-            hodlSyncPsbtControls();
-          });
+          const asked = hodlAskBlankPassphrase("nonce", hodlNonceGoClick);
           if (asked) hodlNonceRetireResult();
-          if (!asked) hodlRunNonce();
+          if (!asked) hodlNonceGoClick();
         }
       } catch (exception) {
         if (generation !== hodlPsbtInspectorUploadGeneration) return;
@@ -17233,15 +17237,12 @@ function hodlInitPsbt() {
         if (hodlBlankPassphraseConfirm?.isOpen?.()) {
           hodlInspectorUploadSkipped("psbt");
         } else {
-          const asked = hodlAskBlankPassphrase("psbt", () => {
-            hodlRunPsbt();
-            hodlSyncPsbtControls();
-          });
+          const asked = hodlAskBlankPassphrase("psbt", hodlPsbtGoClick);
           if (asked) {
             hodlPsbtRetireResult();
             hodlSetPsbtError(null);
           }
-          if (!asked) hodlRunPsbt();
+          if (!asked) hodlPsbtGoClick();
         }
       } catch (exception) {
         if (generation !== hodlPsbtInspectorUploadGeneration) return;
@@ -17356,6 +17357,16 @@ function hodlInitPsbt() {
   // computed from fields that are no longer there.
   document.getElementById("psbt-card").addEventListener("input", hodlPsbtCardEdited);
   document.getElementById("nonce-card").addEventListener("input", hodlSyncPsbtControls);
+  // The Nonce card retires its report by the Inspector card's rule: once the
+  // fields differ from the stamp the run was made with, the verdict under
+  // them goes, because it was computed from fields that are no longer there.
+  document.getElementById("nonce-card").addEventListener("input", hodlNonceCardEdited);
+  // Both inspectors render with the header network, so a switch retires a
+  // report rendered for the other network and turns Inspect back on.
+  document.addEventListener("hodl:network-default", () => {
+    hodlPsbtCardEdited();
+    hodlNonceCardEdited();
+  });
   hodlPsbtSyncNonceHistoryControls();
   // Page hide ends the whole session: the key bytes, the paste fields, and
   // also the parsed report state and the rendered views — a bfcache restore
@@ -18583,6 +18594,20 @@ function hodlPsbtCardEdited() {
   delete hodlPsbtInspected["psbt-go"];
   hodlSyncPsbtControls();
 }
+// The Nonce card follows the same rule as the Inspector card: while the
+// fields still match the stamp the run was made with, the nonce verdict
+// stays on screen; once they differ it goes, because it was computed from
+// fields that are no longer there.
+function hodlNonceCardEdited() {
+  let output = document.getElementById("nonce-out"), stamp = hodlPsbtInspected["nonce-go"];
+  if (stamp === undefined && !hodlNonceLast && !output?.childElementCount) return;
+  if (stamp !== undefined && stamp === hodlPsbtRunStamp(hodlPsbtCards.find((entry) => entry.go === "nonce-go"))) return;
+  output?.replaceChildren?.();
+  hodlNonceLast = null;
+  delete hodlPsbtInspected["nonce-go"];
+  hodlPsbtResetNonceInspection();
+  hodlSyncPsbtControls();
+}
 function hodlRunPsbt() {
   let output = document.getElementById("psbt-out"), manual = document.getElementById("psbt-key").value;
   hodlSetPsbtError(null);
@@ -18673,6 +18698,21 @@ function hodlSpClearResults() {
   hodlSpSendLast = null;
   let out = document.getElementById("sp-out");
   if (out) out.innerHTML = "";
+}
+// A result belongs to the exact fields it was computed from: once any field
+// of the card changes, the kept result is wrong for what is on screen, so it
+// goes before the buttons sync (BIP-47's station states the same rule).
+// Events from inside the Results frame — the reveal switch and the copy
+// targets — are exempt: they must not clear the result they belong to.
+function hodlSpRetireResult(event) {
+  if (event.target.closest?.("#sp-results")) return;
+  if (hodlSpMode !== "send" && hodlSpMode !== "verify") return;
+  hodlSpVerifyMatches = null;
+  hodlSpSendLast = null;
+  let out = document.getElementById("sp-out");
+  if (out) out.innerHTML = "";
+  let error = document.getElementById("sp-error");
+  if (error) error.textContent = "";
 }
 function hodlSpWipeMem() {
   hodlSpWipeKeys();
@@ -19195,6 +19235,7 @@ function hodlRenderSpSend() {
   hodlSpSendLast = {
     network: hodlSpNetwork(),
     outputs: result.outputs,
+    outputRecipients: result.outputRecipients,
     alternatives: parsed.alternatives,
     lightning: parsed.lightning,
     recipients: parsed.recipients.map((recipient) => ({ address: recipient.address, fallbackAddress: recipient.fallbackAddress, amountSats: recipient.amountSats })),
@@ -19230,13 +19271,26 @@ function hodlPaintSpSend() {
   // BIP352 keeps every generated output, duplicates included (issue #332);
   // say so only when a repeat actually occurs.
   const count = sent.outputs.length, repeated = count - new Set(sent.outputs).size;
+  // outputRecipients[i] is the typed-recipient index outputs[i] pays. The
+  // builder groups by scan key, so this is not always the typed order; a
+  // missing mapping names no recipient and claims no order (fail closed).
+  const outputRecipients = Array.isArray(sent.outputRecipients) ? sent.outputRecipients : [];
+  let outputsOutOfOrder = false;
+  for (let i = 1; i < outputRecipients.length; i++) {
+    if (outputRecipients[i] < outputRecipients[i - 1]) outputsOutOfOrder = true;
+  }
   out.innerHTML = `<p class="psbt-ok">${hodlT(count === 1 ? "{count} taproot output." : "{count} taproot outputs.", { count })}</p>`
+    + (outputsOutOfOrder ? `<p class="psbt-warn" data-sp-output-order>${hodlT("These outputs are not in the order you entered the recipients. Check the recipient named under each output before you fund it.")}</p>` : "")
     + (repeated ? `<p class="muted">${hodlT(repeated === 1 ? "{count} repeated output kept on purpose: every generated BIP352 output belongs in the transaction." : "{count} repeated outputs kept on purpose: every generated BIP352 output belongs in the transaction.", { count: repeated })}</p>` : "")
     + notes
     + (sent.lightning ? `<p class="muted">${hodlT("Lightning parameters in the URI were ignored. This page does not pay invoices or offers.")}</p>` : "")
     + sent.outputs.map((xonly, index) => {
       let address = p2trAddressFromXonly(xonly, network), publicKeyLabel = hodlTText("Output public key"), outputLabel = hodlT("Output {n}", { n: index + 1 });
-      return hodlSpCopyGroupHtml(outputLabel, `sp-out-addr-${index}`, address, `<p>${hodlPublicInlineHtml(xonly, { id: `sp-out-xonly-${index}`, className: "psbt-kv", label: publicKeyLabel })}</p>`, { qrHtml: hodlAddressQrButton(address, outputLabel, { kind: "address", previewOnly: true }) });
+      let recipientIndex = outputRecipients[index], paysRecipient = "";
+      if (Number.isInteger(recipientIndex) && recipientIndex >= 0 && recipientIndex < sent.recipients.length) {
+        paysRecipient = `<p class="muted" data-sp-output-recipient="${recipientIndex + 1}">${hodlT("Pays recipient {n} ({address}…)", { n: recipientIndex + 1, address: sent.recipients[recipientIndex].address.slice(0, 20) })}</p>`;
+      }
+      return hodlSpCopyGroupHtml(outputLabel, `sp-out-addr-${index}`, address, paysRecipient + `<p>${hodlPublicInlineHtml(xonly, { id: `sp-out-xonly-${index}`, className: "psbt-kv", label: publicKeyLabel })}</p>`, { qrHtml: hodlAddressQrButton(address, outputLabel, { kind: "address", previewOnly: true }) });
     }).join("");
 }
 // The last scan's matches, kept so the reveal switch and a language switch
@@ -19351,8 +19405,8 @@ function hodlInitSp() {
   };
   document.getElementById("add-sp").onclick = () => hodlSelectStationBench(hodlSpTabs);
   document.getElementById("delete-sp").onclick = hodlDeleteActiveSp;
-  document.getElementById("sp-card").addEventListener("input", hodlSyncSpControls);
-  document.getElementById("sp-card").addEventListener("change", hodlSyncSpControls);
+  document.getElementById("sp-card").addEventListener("input", (event) => { hodlSpRetireResult(event); hodlSyncSpControls(); });
+  document.getElementById("sp-card").addEventListener("change", (event) => { hodlSpRetireResult(event); hodlSyncSpControls(); });
   document.getElementById("sp-card").addEventListener("click", (event) => {
     let button = event.target.closest?.("[data-sp-copy]");
     if (!button) return;
@@ -23250,6 +23304,9 @@ function hodlDeleteActiveMsig() {
 function hodlShowWorkspace(id) {
   if (id !== "journal" && hodlJournalKeyDerivation) hodlKeyManagerCancelDerivation();
   if (id === hodlWorkspace) return;
+  // Same mid-derivation guard as the tab switch: a Key Station or MultiSig
+  // derive still running must not commit onto the workspace switched to.
+  if (hodlWorkspace === "calc" || hodlWorkspace === "msig") hodlInvalidateDerivation();
   let preservedTop = window.scrollY, preservedLeft = window.scrollX;
   if (hodlWorkspace === "calc") hodlCaptureKey();
   else if (hodlWorkspace === "msig") hodlCaptureMsig();
@@ -27521,6 +27578,9 @@ function hodlConcealPrivateValues(options) {
     let panel = document.getElementById(id);
     if (panel) panel.textContent = "";
   }
+  // The inspector panes were just emptied, so their runs can be made again:
+  // forget both run stamps or Inspect stays off over an empty report.
+  if (typeof hodlPsbtForgetConcealedRuns === "function") hodlPsbtForgetConcealedRuns();
   // Body-level overlays (the expandable window, the address/PSBT QR) are
   // outside every wiped view and listen for this single conceal signal,
   // including the idle-timer path that fires no blur or print event.

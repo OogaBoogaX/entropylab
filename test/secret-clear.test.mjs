@@ -2347,6 +2347,29 @@ test("conceal retires pasted anti-exfil transcript, cache and disclosure",()=>{
  context.hodlConcealPrivateValues();assert.equal(field.value,'');assert.equal(section.open,false);assert.equal(context.hodlNonceLast,null);
 });
 
+test("conceal forgets both inspector run stamps with the emptied panes", () => {
+  for (const reason of ["blur", "hidden"]) {
+    let synced = 0;
+    const nonceRun = { transcript: "public-rho-marker" }, psbtRun = { kind: "psbt" };
+    const context = createContext({
+      hodlKeys: [], hodlBip85Children: [], hodlSpAddresses: [], hodlSpVerifyMatches: null,
+      hodlNonceLast: nonceRun, hodlPsbtLast: psbtRun,
+      hodlPsbtInspected: { "psbt-go": "public-stamp-a", "nonce-go": "public-stamp-b" },
+      hodlSyncPsbtControls: () => { synced += 1; },
+      document: { getElementById: () => null, querySelectorAll: () => [], dispatchEvent: () => {} },
+      Event: class {},
+    });
+    vm.runInContext(functionSource("hodlPsbtForgetConcealedRuns"), context);
+    vm.runInContext(functionSource("hodlConcealPrivateValues"), context);
+    context.hodlConcealPrivateValues({ reason });
+    assert.equal("psbt-go" in context.hodlPsbtInspected, false, `${reason}: the Inspector's run stamp is forgotten with its pane`);
+    assert.equal("nonce-go" in context.hodlPsbtInspected, false, `${reason}: the Nonce Inspector's run stamp is forgotten with its pane`);
+    assert.equal(synced, 1, `${reason}: the controls are synced once`);
+    assert.equal(context.hodlPsbtLast, psbtRun, `${reason}: the stored Inspector run is not the panes`);
+    if (reason === "blur") assert.equal(context.hodlNonceLast, nonceRun, "blur: the stored nonce run stays, as #1261 requires");
+  }
+});
+
 // #1261 maintainer contract: copying between windows must preserve the pasted
 // transcript on plain blur; hidden/idle/print still retire it. Every trigger
 // must continue masking other secrets, clearing result panes and pausing capture.

@@ -719,6 +719,10 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
   const network = networkDefault;
 
   let doc = null; // inspect document being edited; null when nothing is loaded
+  // Set when leaving the page emptied the pane while a document was loaded.
+  // The conceal is for screen captures while the user is away, not to
+  // discard their work, so the first sign they are back draws it again.
+  let concealed = false;
   // Pairs added through the Add Pair form, keyed "kind:mapIndex". In an
   // over-cap map the add lands past the rendered rows; pairRows renders this
   // many of the map's last pairs after the capped rows, so the add is never
@@ -1212,6 +1216,34 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
   window.addEventListener("resize", () => {
     if (doc) drawViz();
   });
+  // A render while the card is hidden leaves the diagram layer empty
+  // (drawViz returns when the layer has no width); the pane growing from
+  // hidden to shown is what draws the connectors then, without a re-render.
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(() => {
+      if (doc) drawViz();
+    }).observe(out);
+  }
+
+  // Leaving the page empties the pane for screen captures while the user is
+  // away (hodl:conceal); it does not discard their work. The first sign the
+  // user is back — the window's focus, or a pointer or key reaching the
+  // document — draws the kept document again, edits and result box included.
+  // The tab merely showing again (visibilitychange) is not yet the user
+  // being back, so it draws nothing.
+  document.addEventListener("hodl:conceal", () => {
+    concealed = doc !== null;
+  });
+  const restoreConcealed = () => {
+    if (!concealed) return;
+    concealed = false;
+    if (!doc || out.firstElementChild) return;
+    render();
+    renderResult();
+  };
+  window.addEventListener("focus", restoreConcealed);
+  document.addEventListener("pointerdown", restoreConcealed, { capture: true, passive: true });
+  document.addEventListener("keydown", restoreConcealed, { capture: true, passive: true });
 
   // Builds + re-inspects the working document. On success the editor is
   // re-rendered from rust-bitcoin's fresh decode; when the rebuild was
@@ -1306,6 +1338,7 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
 
   const loadFromText = () => {
     journalLog("load-request", "editor-text", "psbt");
+    concealed = false; // a load is a fresh state: no concealed draw may follow it
     setError("");
     clearCompareReport(); // a different editor PSBT invalidates an old report
     addedPairs.clear(); // a different document invalidates the add counts
@@ -1626,6 +1659,7 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
   $("psbted-wipe").onclick = () => {
     uploadGeneration += 1;
     doc = null;
+    concealed = false; // nothing is loaded, so there is nothing concealed to draw
     addedPairs.clear();
     resultBytes = null;
     stale = false;

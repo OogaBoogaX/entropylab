@@ -1009,6 +1009,90 @@ test("an edit with nothing inspected and nothing on screen does nothing", () => 
   assert.equal(synced, 0, "the controls are not synced");
 });
 
+test("a Nonce Inspector edit that leaves the fields as inspected clears nothing", () => {
+  const output = { childElementCount: 2, replaced: 0, replaceChildren() { this.replaced += 1; } };
+  let reset = 0, synced = 0;
+  const context = vm.createContext({
+    document: { getElementById: (id) => (id === "nonce-out" ? output : null) },
+    hodlPsbtInspected: { "nonce-go": "STAMP" },
+    hodlNonceLast: { kind: "psbt" },
+    hodlPsbtCards: [{ go: "nonce-go" }],
+    hodlPsbtRunStamp: () => "STAMP",
+    hodlPsbtResetNonceInspection: () => { reset += 1; },
+    hodlSyncPsbtControls: () => { synced += 1; },
+  });
+  vm.runInContext(extract("hodlNonceCardEdited"), context);
+  context.hodlNonceCardEdited();
+  assert.equal(reset, 0, "the nonce verdicts stay");
+  assert.equal(output.replaced, 0, "the report stays on screen");
+  assert.notEqual(context.hodlNonceLast, null, "the cached run stays");
+  assert.equal(context.hodlPsbtInspected["nonce-go"], "STAMP", "the run stamp stays");
+  assert.equal(synced, 0, "the controls are not synced: nothing changed");
+});
+
+test("a Nonce Inspector edit that changes the fields clears the whole report", () => {
+  const output = { childElementCount: 2, replaced: 0, replaceChildren() { this.replaced += 1; } };
+  let reset = 0, synced = 0;
+  const context = vm.createContext({
+    document: { getElementById: (id) => (id === "nonce-out" ? output : null) },
+    hodlPsbtInspected: { "psbt-go": "OTHER", "nonce-go": "STAMP" },
+    hodlNonceLast: { kind: "psbt" },
+    hodlPsbtCards: [{ go: "nonce-go" }],
+    hodlPsbtRunStamp: () => "DIFFERENT",
+    hodlPsbtResetNonceInspection: () => { reset += 1; },
+    hodlSyncPsbtControls: () => { synced += 1; },
+  });
+  vm.runInContext(extract("hodlNonceCardEdited"), context);
+  context.hodlNonceCardEdited();
+  assert.equal(output.replaced, 1, "the whole report is emptied");
+  assert.equal(context.hodlNonceLast, null, "the cached run is dropped");
+  assert.equal("nonce-go" in context.hodlPsbtInspected, false, "the run stamp is forgotten");
+  assert.equal(context.hodlPsbtInspected["psbt-go"], "OTHER", "the Inspector's stamp is untouched");
+  assert.equal(reset, 1, "the nonce inspection state is reset once");
+  assert.equal(synced, 1, "the controls are synced once");
+});
+
+test("a nonce report on screen with no run stamp is cleared too", () => {
+  for (const shown of [{ childElementCount: 3 }, { childElementCount: 0, last: { kind: "psbt" } }]) {
+    const output = { childElementCount: shown.childElementCount, replaced: 0, replaceChildren() { this.replaced += 1; } };
+    let reset = 0, synced = 0;
+    const context = vm.createContext({
+      document: { getElementById: (id) => (id === "nonce-out" ? output : null) },
+      hodlPsbtInspected: {},
+      hodlNonceLast: shown.last ?? null,
+      hodlPsbtCards: [{ go: "nonce-go" }],
+      hodlPsbtRunStamp: () => { throw new Error("nothing was inspected: the stamp must not be read"); },
+      hodlPsbtResetNonceInspection: () => { reset += 1; },
+      hodlSyncPsbtControls: () => { synced += 1; },
+    });
+    vm.runInContext(extract("hodlNonceCardEdited"), context);
+    context.hodlNonceCardEdited();
+    assert.equal(output.replaced, 1, "the report is emptied");
+    assert.equal(context.hodlNonceLast, null, "the cached run is dropped");
+    assert.equal(reset, 1, "the nonce inspection state is reset once");
+    assert.equal(synced, 1, "the controls are synced once");
+  }
+});
+
+test("a nonce edit with nothing inspected and nothing on screen does nothing", () => {
+  const output = { childElementCount: 0, replaced: 0, replaceChildren() { this.replaced += 1; } };
+  let reset = 0, synced = 0;
+  const context = vm.createContext({
+    document: { getElementById: (id) => (id === "nonce-out" ? output : null) },
+    hodlPsbtInspected: {},
+    hodlNonceLast: null,
+    hodlPsbtCards: [{ go: "nonce-go" }],
+    hodlPsbtRunStamp: () => { throw new Error("nothing was inspected: the stamp must not be read"); },
+    hodlPsbtResetNonceInspection: () => { reset += 1; },
+    hodlSyncPsbtControls: () => { synced += 1; },
+  });
+  vm.runInContext(extract("hodlNonceCardEdited"), context);
+  context.hodlNonceCardEdited();
+  assert.equal(reset, 0, "nothing is reset");
+  assert.equal(output.replaced, 0, "nothing is emptied");
+  assert.equal(synced, 0, "the controls are not synced");
+});
+
 test("the Inspector card's input listener clears the result only once the fields differ", () => {
   assert.match(app, /document\.getElementById\("psbt-card"\)\.addEventListener\("input", hodlPsbtCardEdited\);/);
   assert.doesNotMatch(app, /document\.getElementById\("psbt-card"\)\.addEventListener\("input", hodlPsbtClearSignerAudit\);/);
