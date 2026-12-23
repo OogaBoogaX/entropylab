@@ -985,7 +985,8 @@ test("beforeinput screening stops key data and unreadable transfers before targe
     assert.deepEqual(seen, [], `${label}: the target beforeinput listener ran`);
     assert.equal(event.defaultPrevented, true, label);
     assert.equal(event.immediatePropagationStopped, true, label);
-    assert.equal(field.value, "existing notes", `${label}: the refused beforeinput did not keep the existing notes`);
+    const expected = label === "an unreadable transfer" ? "" : "existing notes";
+    assert.equal(field.value, expected, `${label}: the refused beforeinput left the wrong existing content`);
     assert.ok(lockLine(harness, "refusal"), `${label}: the refusal line is missing`);
     assert.equal(harness.wipes.length, 0, label);
   }
@@ -1293,6 +1294,81 @@ test("a second refused paste after a clean edit keeps the new content", () => {
   assert.equal(second.defaultPrevented, true);
   assert.ok(lockLine(harness, "refusal"));
   assert.equal(field.value, "ordinary public notes");
+});
+
+const SHORT = MAINNET_WIF.slice(0, -1);
+const REFUSAL_NOTE = "send the rest to the shop on Friday, thanks";
+
+for (const [label, earlier] of [
+  ["one character short", SHORT],
+  ["glued to another Base58 character", `a${MAINNET_WIF}`],
+  ["grouped by spaces", SHORT.match(/.{1,10}/g).join(" ")],
+  ["grouped by hyphens", SHORT.match(/.{1,13}/g).join("-")],
+  ["grouped by zero-width spaces", SHORT.match(/.{1,13}/g).join("\u200B")],
+]) {
+  test(`a refused paste empties a WIF ${label} that shares a run`, () => {
+    const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+    const field = harness.field("purpose");
+    field.value = earlier;
+    harness.dispatch(field, "input");
+    assert.equal(field.value, earlier, `${label}: the detector removed the premise`);
+    const event = harness.dispatch(field, "paste", {
+      clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+    });
+    assert.equal(event.defaultPrevented, true, label);
+    assert.equal(field.value, "", label);
+    assert.ok(lockLine(harness, "refusal"), label);
+  });
+}
+
+for (const type of ["drop", "beforeinput"]) {
+  test(`a refused ${type} empties a short WIF that shares a run`, () => {
+    const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+    const field = harness.field("purpose");
+    field.value = SHORT;
+    harness.dispatch(field, "input");
+    assert.equal(field.value, SHORT, `${type}: the detector removed the premise`);
+    const init = type === "drop"
+      ? { dataTransfer: { getData: (kind) => kind === "text" ? MAINNET_WIF : "" } }
+      : { inputType: "insertText", data: MAINNET_WIF, cancelable: true };
+    const event = harness.dispatch(field, type, init);
+    assert.equal(event.defaultPrevented, true, type);
+    assert.equal(field.value, "", type);
+    assert.ok(lockLine(harness, "refusal"), type);
+  });
+}
+
+for (const [label, refused] of [
+  ["a WIF", MAINNET_WIF],
+  ["an XPRV", XPRV],
+]) {
+  test(`a refused paste of ${label} keeps an unrelated clean note`, () => {
+    const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+    const field = harness.field("purpose");
+    field.value = REFUSAL_NOTE;
+    harness.dispatch(field, "input");
+    assert.equal(field.value, REFUSAL_NOTE, label);
+    const event = harness.dispatch(field, "paste", {
+      clipboardData: { getData: (kind) => kind === "text/plain" ? refused : "" },
+    });
+    assert.equal(event.defaultPrevented, true, label);
+    assert.equal(field.value, REFUSAL_NOTE, label);
+    assert.ok(lockLine(harness, "refusal"), label);
+  });
+}
+
+test("an unreadable refused paste empties a clean note", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+  const field = harness.field("purpose");
+  field.value = REFUSAL_NOTE;
+  harness.dispatch(field, "input");
+  assert.equal(field.value, REFUSAL_NOTE);
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData() { throw new Error("transfer unavailable"); } },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "");
+  assert.ok(lockLine(harness, "refusal"));
 });
 
 test("long whitespace gaps are read once, so gap-dense text stays fast", () => {

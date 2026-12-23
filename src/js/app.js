@@ -27694,6 +27694,25 @@ function hodlInitOnlineLock() {
   const screenedHasKey = (field) => {
     try { return screenedTextHasKey(valueOf(field)); } catch { return true; }
   };
+  const SCREENED_SHARED_RUN_LENGTH = 16;
+  // A fragment or glued copy would keep part of the refused key in the box.
+  // Treat a shared run as key material across separators, even when the detector admitted it.
+  const screenedSharesRun = (kept, refused) => {
+    const left = kept.replace(/[^0-9A-Za-z]+/g, "").toLowerCase();
+    const right = refused.replace(/[^0-9A-Za-z]+/g, "").toLowerCase();
+    if (left.length < SCREENED_SHARED_RUN_LENGTH || right.length < SCREENED_SHARED_RUN_LENGTH) return false;
+    if (left.length > 65536 || right.length > 65536) return true;
+    const shorter = left.length <= right.length ? left : right;
+    const longer = left.length <= right.length ? right : left;
+    const windows = new Set();
+    for (let index = 0; index + SCREENED_SHARED_RUN_LENGTH <= shorter.length; index++) {
+      windows.add(shorter.slice(index, index + SCREENED_SHARED_RUN_LENGTH));
+    }
+    for (let index = 0; index + SCREENED_SHARED_RUN_LENGTH <= longer.length; index++) {
+      if (windows.has(longer.slice(index, index + SCREENED_SHARED_RUN_LENGTH))) return true;
+    }
+    return false;
+  };
   const hasScreenedKey = () => {
     try { return screenedFields().some(screenedHasKey); } catch { return true; }
   };
@@ -28387,7 +28406,8 @@ function hodlInitOnlineLock() {
       return false;
     }
     stopScreenedEvent(event);
-    if (isScreened(field) && event.defaultPrevented === true && screenedHasKey(field) === false) {
+    if (isScreened(field) && event.defaultPrevented === true && screenedHasKey(field) === false &&
+      failed === false && !screenedSharesRun(valueOf(field), text)) {
       showScreenedRefusal(field);
       screenedRefusalValue = valueOf(field);
     } else {
@@ -28430,7 +28450,9 @@ function hodlInitOnlineLock() {
       return false;
     }
     stopScreenedEvent(event, true);
-    if (isScreened(field) && event.defaultPrevented === true && screenedHasKey(field) === false) {
+    if (isScreened(field) && event.defaultPrevented === true && screenedHasKey(field) === false &&
+      failed === false && !screenedSharesRun(valueOf(field), data) &&
+      !screenedSharesRun(valueOf(field), transferred)) {
       showScreenedRefusal(field);
       screenedRefusalValue = valueOf(field);
     } else {
