@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
 
@@ -9,6 +10,9 @@ const pubkey = Uint8Array.from(Buffer.from("0279be667ef9dcbbac55a06295ce870b0702
 const signature = (r) => Uint8Array.of(0x30, 6, 2, 1, r, 2, 1, 1, 1);
 const recorded = [];
 const seedWords = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+// A valid 15-word phrase spelled with the letters a to f alone: 64 of them,
+// so it looks like a hex key without its spaces.
+const hexLetterWords = "fee add decade beef fade beef feed dad decade decade fee fade face beef decade";
 const app = await loadAppFunctions(["hodlRenderPsbt", "hodlRenderRawTx"], { stubs: {
   hodlNoncePreview: true,
   document: { getElementById: () => null },
@@ -919,9 +923,6 @@ test("station tools bypass the refusal only for key forms that do not read a pas
   // BIP32 test vector 1's root private key.
   const xprv = "xprv9s21ZrQH143K3GJpoapnV8SFfukcVBSfeCficPSGfubmSFDxo1kuHnLisriDvSnRRuL2Qrg5ggqHKNVpxR86QEC8w35uxmGoggxtQTPvfUu";
   const spacedXprv = xprv.slice(0, 24) + " \n" + xprv.slice(24);
-  // A valid 15-word phrase spelled with the letters a to f alone: 64 of them,
-  // so it looks like a hex key without its spaces.
-  const hexLetterWords = "fee add decade beef fade beef feed dad decade decade fee fade face beef decade";
   assert.match(hexLetterWords.replaceAll(" ", ""), /^[0-9a-f]{64}$/);
   const fields = new Map();
   const element = (id) => {
@@ -1168,6 +1169,9 @@ test("refused inspection runs are not stamped, but ordinary failed runs still ar
 const sessionHexA = "01".repeat(32), sessionHexB = "02".repeat(32);
 const freshSessionInspectors = async () => {
   const fields = new Map();
+  const notices = { psbt: null, nonce: null };
+  const renders = [];
+  const signerInventory = { calls: 0, value: "inventory:0", throws: false };
   const el = (id) => {
     if (!fields.has(id)) {
       const element = {
@@ -1186,18 +1190,52 @@ const freshSessionInspectors = async () => {
     return fields.get(id);
   };
   let app;
+  const blankPassphrase = {
+    asks: [], pending: null, closes: [],
+    open(field) {
+      blankPassphrase.asks.push(field);
+      let resolve;
+      const decision = new Promise((done) => { resolve = done; });
+      blankPassphrase.pending = { resolve, decision };
+      return decision;
+    },
+    close(options) {
+      blankPassphrase.closes.push(options);
+      const pending = blankPassphrase.pending;
+      if (!pending) return;
+      blankPassphrase.pending = null;
+      pending.resolve(false);
+    },
+  };
   const bytes = (value) => value ? new TextEncoder().encode(value) : "";
   const who = () => app.hodlPsbtPriv ? "single:" + app.hodlPsbtPriv[0].toString(16).padStart(2, "0")
     : app.hodlPsbtHd ? "hd:" + app.hodlPsbtHd.fingerprint.toString(16) : "none";
   app = await loadAppFunctions([
     "hodlPsbtGoClick", "hodlNonceGoClick", "hodlRunPsbt", "hodlRunNonce",
+    "hodlAskBlankPassphrase", "hodlInspectorKeyIsHex", "hodlEndPsbtSession",
     "hodlLoadPsbtKey", "hodlPsbtWipeMem", "hodlUseActiveKeyForPsbt", "hodlPickPsbtSessionKey",
     "hodlSyncPsbtControls", "hodlPsbtRunStamp", "hodlMarkPsbtInspected",
-    "hodlPsbtRetireResult", "hodlPsbtClearSignerAudit", "hodlPsbtClearRbfVerdict",
+    "hodlPsbtRetireResult", "hodlNonceRetireResult", "hodlPsbtClearSignerAudit", "hodlPsbtClearRbfVerdict",
     "hodlPsbtPriv", "hodlPsbtHd", "hodlPsbtSessionText", "hodlPsbtInspected",
-    "hodlPsbtCards", "hodlPsbtLast", "hodlNonceLast",
-  ], { stubs: {
+    "hodlPsbtCards", "hodlPsbtLast", "hodlNonceLast", "hodlInspectorPassphraseUsed",
+  ], { settable: ["hodlBlankPassphraseAnswered", "hodlBlankPassphraseAsking", "hodlSignerInventoryPreview"], stubs: {
     document: { getElementById: el, querySelectorAll: () => [] },
+    hodlSetPsbtError: (spec) => {
+      notices.psbt = spec;
+      el("psbt-error").textContent = spec ? spec.raw || spec.key || "" : "";
+    },
+    hodlSetNonceError: (spec) => {
+      notices.nonce = spec;
+      el("nonce-error").textContent = spec ? spec.raw || spec.key || "" : "";
+    },
+    hodlNote: (key, vars) => vars == null ? { key } : { key, vars },
+    hodlBlankPassphraseConfirm: blankPassphrase,
+    hodlNonceQrCapture: null,
+    hodlNonceHistoryConfirmDialog: null,
+    hodlPsbtClearNonceHistory() {},
+    hodlPsbtRetireAuditUploads() {},
+    hodlPsbtRetireRbfUploads() {},
+    hodlPsbtRetireInspectorUploads() {},
     hodlRefreshStationKeyPickers() {},
     hodlJournalLog() {},
     hodlStationPassphraseBytes: (id) => bytes(el(id).value),
@@ -1208,19 +1246,36 @@ const freshSessionInspectors = async () => {
     },
     hodlParsePsbt: () => ({}),
     hodlInspectorNetwork: () => "mainnet",
-    hodlRenderPsbt: (_parsed, _tag, _checkedAt, view) => view + ":" + who(),
+    hodlRenderPsbt: (_parsed, _tag, _checkedAt, view) => {
+      renders.push(view);
+      return view + ":" + who();
+    },
     hodlPsbtPrependSignerAudit: () => null,
     hodlPsbtPrependRbfCheck() {},
     hodlPsbtSyncNonceHistoryControls() {},
     hodlPsbtResetNonceInspection() {},
-    hodlSignerInventoryPreview: false,
+    hodlSignerInventoryStamp: () => {
+      signerInventory.calls += 1;
+      if (signerInventory.throws) throw new Error("signer inventory stamp failed");
+      return signerInventory.value;
+    },
     hodlThrowIfSessionPassphraseUnusable() {},
+    hodlResultHasSeed: (result) => Boolean(result.sessionRoot),
+    hodlSeedSessionRoot: (result) => result.sessionRoot,
     hodlResultHasSingleKey: (result) => Boolean(result.privateBytes),
     hodlSinglePrivateKey: (result) => Uint8Array.from(result.privateBytes),
   } });
   el("psbt-text").value = el("nonce-text").value = "payload";
   return {
-    app, el, who,
+    app, el, who, blank: blankPassphrase, signerInventory, notices, renders,
+    answer: async (value) => {
+      const pending = blankPassphrase.pending;
+      assert.ok(pending, "a blank-passphrase decision is pending");
+      blankPassphrase.pending = null;
+      pending.resolve(value);
+      await pending.decision;
+      await Promise.resolve();
+    },
     psbt: (key = "", pass = "") => {
       el("psbt-key").value = key;
       el("psbt-pass").value = pass;
@@ -1231,12 +1286,658 @@ const freshSessionInspectors = async () => {
       el("nonce-pass").value = pass;
       app.hodlNonceGoClick();
     },
+    pickState: (state) => app.hodlPickPsbtSessionKey(state),
+    pickSeed: (root, pass) => app.hodlPickPsbtSessionKey({
+      id: "picked-seed", name: "", fields: { pass },
+      result: { kind: "hd", network: "mainnet", sessionRoot: root },
+    }),
     pick: (hex) => app.hodlPickPsbtSessionKey({
       id: "picked", name: "", fields: { pass: "" },
       result: { kind: "single", network: "mainnet", privateBytes: Uint8Array.from(Buffer.from(hex, "hex")) },
     }),
   };
 };
+
+const inspectorCardState = (t, card) => ({
+  output: t.el(`${card}-out`).innerHTML,
+  stamp: t.app.hodlPsbtInspected[`${card}-go`],
+  last: card === "psbt" ? t.app.hodlPsbtLast : t.app.hodlNonceLast,
+  notice: t.notices[card],
+});
+const assertInspectorCardUnchanged = (t, card, before) => {
+  const after = inspectorCardState(t, card);
+  assert.equal(after.output, before.output, `${card}: the output changed`);
+  assert.equal(after.stamp, before.stamp, `${card}: the run stamp changed`);
+  assert.equal(after.last, before.last, `${card}: the stored run changed`);
+  assert.equal(after.notice, before.notice, `${card}: the notice changed`);
+};
+const assertInspectorSkipped = (t, card, reason) => {
+  assert.equal(t.el(`${card}-out`).innerHTML, "", `${card}: the skipped inspection kept its result`);
+  assert.equal(t.app.hodlPsbtInspected[`${card}-go`], undefined, `${card}: the skipped inspection kept its run stamp`);
+  assert.equal(card === "psbt" ? t.app.hodlPsbtLast : t.app.hodlNonceLast, null, `${card}: the skipped inspection kept its stored run`);
+  const notice = t.notices[card];
+  assert.equal(notice?.skipped, reason, `${card}: wrong skip reason`);
+  assert.ok(typeof notice?.key === "string" && notice.key.length > 0, `${card}: the skip notice has no translation key`);
+};
+
+const pickedSeedRoot = async (pass = "") => {
+  // An independent real session root keeps the picked-seed fixture on the
+  // same HD-session path without sharing the donor's session state.
+  const donor = await freshSessionInspectors();
+  donor.psbt(seedWords, pass);
+  return donor.app.hodlPsbtHd;
+};
+
+test("a seed pick with a passphrase asks before a typed blank-passphrase load", async () => {
+  const t = await freshSessionInspectors();
+  t.pickSeed(await pickedSeedRoot("one"), "one");
+  assert.match(t.who(), /^hd:/, "fixture: the picked seed loaded");
+  const before = {
+    who: t.who(), output: t.el("psbt-out").innerHTML,
+    last: t.app.hodlPsbtLast, stamp: t.app.hodlPsbtInspected["psbt-go"],
+  };
+  t.psbt(seedWords);
+  assert.equal(t.blank.asks.length, 1);
+  assert.equal(t.blank.asks[0], t.el("psbt-pass"));
+  assert.equal(t.who(), before.who);
+  assert.equal(t.el("psbt-out").innerHTML, before.output);
+  assert.equal(t.app.hodlPsbtLast, before.last);
+  assert.equal(t.app.hodlPsbtInspected["psbt-go"], before.stamp);
+  assert.equal(t.el("psbt-key").value, seedWords);
+  await t.answer(false);
+});
+
+test("a seed pick without a passphrase disarms the question left by a typed passphrase load", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true, "fixture: the typed load armed the question");
+  t.pickSeed(await pickedSeedRoot(), "");
+  t.psbt(seedWords);
+  assert.equal(t.blank.asks.length, 0);
+  assert.equal(t.app.hodlInspectorPassphraseUsed, false);
+  assert.equal(t.el("psbt-key").value, "", "the blank typed load completed");
+  assert.match(t.el("psbt-out").innerHTML, /^inspect:hd:/);
+});
+
+test("a single-key pick does not change an armed blank-passphrase question", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  t.pick(sessionHexB);
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+  t.psbt(seedWords);
+  assert.equal(t.blank.asks.length, 1);
+  await t.answer(false);
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+});
+
+test("a pick with no result leaves the blank-passphrase flag exactly as it was", async () => {
+  const unarmed = await freshSessionInspectors();
+  unarmed.pickState({ id: "empty", name: "", fields: { pass: "one" } });
+  assert.equal(unarmed.app.hodlInspectorPassphraseUsed, false);
+
+  const armed = await freshSessionInspectors();
+  armed.psbt(seedWords, "one");
+  const wallet = armed.who();
+  armed.pickState({ id: "empty", name: "", fields: { pass: "" } });
+  assert.equal(armed.app.hodlInspectorPassphraseUsed, true);
+  assert.equal(armed.who(), wallet, "the refused pick replaced the loaded session");
+});
+
+test("a picked seed passphrase is reduced to a boolean length check", async () => {
+  const t = await freshSessionInspectors();
+  const pass = new TextEncoder().encode("one");
+  t.pickSeed(await pickedSeedRoot("one"), pass);
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+  assert.equal(typeof t.app.hodlInspectorPassphraseUsed, "boolean");
+  const source = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+  assert.ok(source.includes('if (result.kind === "hd" && hodlResultHasSeed(result)) hodlInspectorPassphraseUsed = Boolean(state.fields.pass && state.fields.pass.length);'), "the picked passphrase is read only for its length");
+});
+
+test("a 64-hex key spelled as seed words does not arm the blank-passphrase question", async () => {
+  for (const station of ["psbt", "nonce"]) {
+    const t = await freshSessionInspectors();
+    t[station](hexLetterWords, "one");
+    assert.match(t.who(), /^single:/, `${station}: the all-hex phrase did not load as a single private key`);
+    assert.equal(t.app.hodlInspectorPassphraseUsed, false, `${station}: a raw private key armed the seed-word question`);
+    t[station](seedWords);
+    assert.equal(t.blank.asks.length, 0, `${station}: a raw private key armed the next blank-passphrase question`);
+  }
+});
+
+test("a 64-hex key spelled as seed words does not answer or disarm an armed question", async () => {
+  for (const station of ["psbt", "nonce"]) {
+    const t = await freshSessionInspectors();
+    t[station](seedWords, "one");
+    assert.equal(t.app.hodlInspectorPassphraseUsed, true, `${station}: the fixture did not arm the question`);
+    t[station](hexLetterWords);
+    assert.equal(t.blank.asks.length, 0, `${station}: the all-hex phrase was asked about`);
+    assert.match(t.who(), /^single:/, `${station}: the all-hex phrase did not load as a single private key`);
+    assert.equal(t.app.hodlInspectorPassphraseUsed, true, `${station}: a raw private key disarmed the question`);
+    t[station](seedWords);
+    assert.equal(t.blank.asks.length, 1, `${station}: the next blank-passphrase load was not asked about`);
+    await t.answer(false);
+  }
+});
+
+test("blank passphrase after passphrase seed words does not load or stamp before the answer, and going back changes nothing", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  const before = {
+    who: t.who(), output: t.el("psbt-out").innerHTML,
+    stamp: t.app.hodlPsbtInspected["psbt-go"], last: t.app.hodlPsbtLast,
+  };
+  assert.notEqual(before.stamp, undefined, "fixture: the first run is stamped");
+  t.el("psbt-key").value = seedWords;
+  t.el("psbt-pass").value = "";
+  t.app.hodlPsbtGoClick();
+  assert.equal(t.blank.asks.length, 1);
+  assert.equal(t.blank.asks[0], t.el("psbt-pass"));
+  const assertUnchanged = () => {
+    assert.equal(t.who(), before.who);
+    assert.equal(t.el("psbt-out").innerHTML, before.output);
+    assert.equal(t.app.hodlPsbtLast, before.last);
+    assert.equal(t.app.hodlPsbtInspected["psbt-go"], before.stamp);
+    assert.equal(t.el("psbt-key").value, seedWords);
+  };
+  assertUnchanged();
+  await t.answer(false);
+  assertUnchanged();
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+});
+
+test("Continue loads and stamps the no-passphrase wallet, and a later no-passphrase load is not asked about", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  const passphraseWallet = t.who();
+  t.app.hodlPsbtInspected["psbt-go"] = "before-confirmation";
+  t.psbt(seedWords);
+  assert.equal(t.blank.asks.length, 1);
+  assert.equal(t.app.hodlPsbtInspected["psbt-go"], "before-confirmation");
+  await t.answer(true);
+  assert.match(t.who(), /^hd:/);
+  assert.notEqual(t.who(), passphraseWallet, "BIP39 without the passphrase selects another root");
+  assert.match(t.el("psbt-out").innerHTML, /^inspect:hd:/);
+  assert.notEqual(t.app.hodlPsbtInspected["psbt-go"], undefined);
+  assert.notEqual(t.app.hodlPsbtInspected["psbt-go"], "before-confirmation");
+  assert.equal(t.el("psbt-go").disabled, true);
+  assert.equal(t.app.hodlInspectorPassphraseUsed, false);
+  t.psbt(seedWords);
+  assert.equal(t.blank.asks.length, 1, "the no-passphrase load must not arm another question");
+});
+
+test("a load that fails after Continue keeps the blank-passphrase question armed", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  t.psbt(seedWords);
+  assert.equal(t.blank.asks.length, 1);
+  const previous = globalThis.hodlFileLock;
+  globalThis.hodlFileLock = {
+    passphraseRefused: (id) => id === "psbt-pass",
+    fileRefusal: () => "online lock refusal",
+  };
+  try {
+    // The lock engages while the question is open, so Continue's run is
+    // refused before the loader can record a successful load.
+    await t.answer(true);
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+  t.psbt(seedWords);
+  assert.equal(t.blank.asks.length, 2, "a failed confirmed load disarmed the next question");
+  await t.answer(false);
+});
+
+test("the blank-passphrase question follows the typed seed words across both inspector cards", async () => {
+  for (const [first, second] of [["psbt", "nonce"], ["nonce", "psbt"]]) {
+    const t = await freshSessionInspectors();
+    t[first](seedWords, "one");
+    const firstWallet = t.who(), firstOutput = t.el(`${first}-out`).innerHTML;
+    t[second](seedWords);
+    assert.equal(t.blank.asks.length, 1, `${first} to ${second}`);
+    assert.equal(t.who(), firstWallet);
+    assert.equal(t.el(`${first}-out`).innerHTML, firstOutput);
+    assert.equal(t.el(`${second}-out`).innerHTML, "");
+    assert.equal(t.app.hodlPsbtInspected[`${second}-go`], undefined);
+    await t.answer(true);
+    const view = second === "psbt" ? "inspect" : "nonce";
+    assert.match(t.el(`${second}-out`).innerHTML, new RegExp(`^${view}:hd:`));
+    assert.notEqual(t.who(), firstWallet);
+    assert.notEqual(t.app.hodlPsbtInspected[`${second}-go`], undefined);
+    assert.equal(t.el(`${second}-go`).disabled, true);
+  }
+});
+
+test("first loads, seed words with a passphrase, and words after a no-passphrase load are not asked about", async () => {
+  const noPassphrase = await freshSessionInspectors();
+  noPassphrase.psbt(seedWords);
+  noPassphrase.psbt(seedWords);
+  assert.equal(noPassphrase.blank.asks.length, 0);
+  const withPassphrase = await freshSessionInspectors();
+  withPassphrase.psbt(seedWords, "one");
+  withPassphrase.psbt(seedWords, "two");
+  assert.equal(withPassphrase.blank.asks.length, 0);
+});
+
+test("WIF, hex and xprv loads are not asked about and do not disarm the seed-word question", async () => {
+  const cases = [
+    ["WIF", "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn"],
+    ["hex", sessionHexA],
+    // BIP32 test vector 1, master private key for seed 000102030405060708090a0b0c0d0e0f.
+    ["xprv", "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi"],
+  ];
+  for (const [name, key] of cases) {
+    const t = await freshSessionInspectors();
+    t.psbt(seedWords, "one");
+    t.psbt(key);
+    assert.equal(t.blank.asks.length, 0, name);
+    assert.equal(t.el("psbt-key").value, "", `${name}: fixture key loaded`);
+    assert.equal(t.app.hodlInspectorPassphraseUsed, true, `${name} changed the seed-word flag`);
+    t.psbt(seedWords);
+    assert.equal(t.blank.asks.length, 1, `${name} disarmed the next blank-passphrase question`);
+    await t.answer(false);
+  }
+});
+
+test("bad seed words keep the loader's own error instead of opening the question", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  const badWords = seedWords.replace(/about$/, "abandon");
+  t.psbt(badWords);
+  assert.equal(t.blank.asks.length, 0);
+  assert.equal(t.el("psbt-key").value, badWords, "a failed load must not clear the typed words");
+  assert.equal(t.who(), "none", "the loader reached its own failed-key path");
+  assert.equal(t.el("psbt-out").innerHTML, "");
+  assert.ok(t.el("psbt-error").textContent || t.el("psbt-error").innerHTML, "the loader's error is shown");
+});
+
+test("a refused passphrase box takes the online lock's path instead of opening the question", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  const previous = globalThis.hodlFileLock;
+  let refusals = 0;
+  globalThis.hodlFileLock = {
+    passphraseRefused: (id) => id === "psbt-pass",
+    fileRefusal: () => { refusals++; return "offline lock refusal"; },
+  };
+  try {
+    t.psbt(seedWords);
+    assert.equal(t.blank.asks.length, 0);
+    assert.equal(refusals, 1, "the loader did not obtain its own refusal message");
+    assert.equal(t.el("psbt-key").value, seedWords);
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
+test("editing the words or passphrase while the question is open makes Continue load nothing", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  const wallet = t.who(), other = inspectorCardState(t, "nonce");
+  const renders = t.renders.length;
+  t.psbt(seedWords);
+  t.el("psbt-key").value = seedWords + " ";
+  await t.answer(true);
+  assert.equal(t.who(), wallet);
+  assert.equal(t.renders.length, renders);
+  assertInspectorSkipped(t, "psbt", "changed");
+  assertInspectorCardUnchanged(t, "nonce", other);
+  assert.equal(t.el("psbt-key").value, seedWords + " ");
+  t.el("psbt-key").value = seedWords;
+  t.el("psbt-pass").value = "";
+  t.app.hodlPsbtGoClick();
+  assert.equal(t.blank.asks.length, 2);
+  t.el("psbt-pass").value = "changed";
+  await t.answer(true);
+  assert.equal(t.who(), wallet);
+  assert.equal(t.renders.length, renders);
+  assertInspectorSkipped(t, "psbt", "changed");
+  assertInspectorCardUnchanged(t, "nonce", other);
+  assert.equal(t.el("psbt-key").value, seedWords);
+  assert.equal(t.el("psbt-pass").value, "changed");
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+});
+
+test("editing the payload while the question is open makes Continue load nothing", async () => {
+  for (const station of ["psbt", "nonce"]) {
+    const t = await freshSessionInspectors();
+    t[station](seedWords, "one");
+    const otherCard = station === "psbt" ? "nonce" : "psbt";
+    const before = {
+      who: t.who(),
+      other: inspectorCardState(t, otherCard),
+      renders: t.renders.length,
+    };
+    t[station](seedWords);
+    assert.equal(t.blank.asks.length, 1, `${station}: the fixture did not open the question`);
+    t.el(`${station}-text`).value = "changed while the question was open";
+    await t.answer(true);
+    assert.equal(t.who(), before.who, `${station}: Continue loaded another key`);
+    assert.equal(t.renders.length, before.renders, `${station}: Continue rendered another inspection`);
+    assertInspectorSkipped(t, station, "changed");
+    assertInspectorCardUnchanged(t, otherCard, before.other);
+    assert.equal(t.el(`${station}-key`).value, seedWords, `${station}: a key load cleared the typed words`);
+    assert.equal(t.el(`${station}-text`).value, "changed while the question was open");
+    assert.equal(t.app.hodlInspectorPassphraseUsed, true, `${station}: the refused Continue disarmed the question`);
+  }
+});
+
+const openBlankPassphraseInputCheck = async (station, values = {}, signerInventoryPreview = false) => {
+  const t = await freshSessionInspectors();
+  t.app.__set.hodlSignerInventoryPreview(signerInventoryPreview);
+  t[station](seedWords, "one");
+  for (const [id, value] of Object.entries(values)) t.el(id).value = value;
+  t.el(`${station}-key`).value = seedWords;
+  t.el(`${station}-pass`).value = "";
+  t.signerInventory.calls = 0;
+  let runs = 0;
+  assert.equal(t.app.hodlAskBlankPassphrase(station, () => { runs += 1; }), true, `${station}: the fixture did not open the question`);
+  return { t, runs: () => runs };
+};
+
+test("a changed preview signer inventory makes PSBT Continue load nothing", async () => {
+  const { t, runs } = await openBlankPassphraseInputCheck("psbt", {}, true);
+  const calls = t.signerInventory.calls;
+  const wallet = t.who(), other = inspectorCardState(t, "nonce");
+  t.signerInventory.value = "inventory:changed";
+  await t.answer(true);
+  assert.equal(runs(), 0, "Continue ran after the signer inventory changed");
+  assert.ok(t.signerInventory.calls >= calls + 1, "Continue did not take a fresh signer inventory stamp");
+  assert.equal(t.who(), wallet);
+  assertInspectorSkipped(t, "psbt", "changed");
+  assertInspectorCardUnchanged(t, "nonce", other);
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+});
+
+test("an unchanged preview signer inventory lets PSBT Continue run once", async () => {
+  const { t, runs } = await openBlankPassphraseInputCheck("psbt", {}, true);
+  await t.answer(true);
+  assert.equal(runs(), 1, "an unchanged signer inventory blocked Continue");
+});
+
+test("a changed signer inventory does not block Nonce Continue or get read", async () => {
+  const { t, runs } = await openBlankPassphraseInputCheck("nonce", {}, true);
+  t.signerInventory.value = "inventory:changed";
+  await t.answer(true);
+  assert.equal(runs(), 1, "the Nonce card read an input its run does not use");
+  assert.equal(t.signerInventory.calls, 0, "the Nonce card read the signer inventory");
+});
+
+test("a changed signer inventory does not block Continue with the preview off", async () => {
+  const { t, runs } = await openBlankPassphraseInputCheck("psbt");
+  t.signerInventory.value = "inventory:changed";
+  await t.answer(true);
+  assert.equal(runs(), 1, "the release behaviour changed");
+  assert.equal(t.signerInventory.calls, 0, "the preview-only stamp was read with the preview off");
+});
+
+test("a signer inventory stamp failure at Continue runs nothing and does not escape", async () => {
+  const { t, runs } = await openBlankPassphraseInputCheck("psbt", {}, true);
+  const wallet = t.who(), other = inspectorCardState(t, "nonce");
+  t.signerInventory.throws = true;
+  await t.answer(true);
+  assert.equal(runs(), 0, "Continue ran without a readable signer inventory stamp");
+  assert.ok(t.signerInventory.calls >= 2, "Continue did not try to take a fresh signer inventory stamp");
+  assert.equal(t.who(), wallet);
+  assertInspectorSkipped(t, "psbt", "signers");
+  assertInspectorCardUnchanged(t, "nonce", other);
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+});
+
+const clickBlankPassphraseWithInventoryFailure = async () => {
+  const t = await freshSessionInspectors();
+  t.app.__set.hodlSignerInventoryPreview(true);
+  t.psbt(seedWords, "one");
+  const before = {
+    who: t.who(), asks: t.blank.asks.length, output: t.el("psbt-out").innerHTML,
+    stamp: t.app.hodlPsbtInspected["psbt-go"],
+  };
+  t.signerInventory.calls = 0;
+  t.signerInventory.throws = true;
+  t.psbt(seedWords);
+  return { t, before };
+};
+
+test("a signer inventory stamp failure before the PSBT question still asks and loads nothing", async () => {
+  const { t, before } = await clickBlankPassphraseWithInventoryFailure();
+  assert.equal(t.blank.asks.length, before.asks + 1, "an opening stamp failure skipped the question");
+  assert.equal(t.blank.asks.at(-1), t.el("psbt-pass"));
+  assert.equal(t.who(), before.who, "the click loaded the no-passphrase wallet without an answer");
+  assert.equal(t.el("psbt-out").innerHTML, before.output);
+  assert.equal(t.app.hodlPsbtInspected["psbt-go"], before.stamp);
+  await t.answer(false);
+});
+
+test("a later readable signer inventory does not forgive an opening stamp failure", async () => {
+  const { t, before } = await clickBlankPassphraseWithInventoryFailure();
+  assert.equal(t.blank.asks.length, before.asks + 1, "an opening stamp failure skipped the question");
+  const other = inspectorCardState(t, "nonce");
+  t.signerInventory.throws = false;
+  await t.answer(true);
+  assert.equal(t.who(), before.who, "Continue ran after the opening stamp failure");
+  assertInspectorSkipped(t, "psbt", "signers");
+  assertInspectorCardUnchanged(t, "nonce", other);
+  assert.equal(t.el("psbt-key").value, seedWords, "a key load cleared the typed words");
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+});
+
+test("cancelling after an opening signer inventory stamp failure runs nothing and asks again later", async () => {
+  const { t, before } = await clickBlankPassphraseWithInventoryFailure();
+  assert.equal(t.blank.asks.length, before.asks + 1, "an opening stamp failure skipped the question");
+  await t.answer(false);
+  assert.equal(t.who(), before.who);
+  assert.equal(t.el("psbt-out").innerHTML, before.output);
+  assert.equal(t.app.hodlPsbtInspected["psbt-go"], before.stamp);
+  t.signerInventory.throws = false;
+  t.app.hodlPsbtGoClick();
+  assert.equal(t.blank.asks.length, before.asks + 2, "a later ordinary click did not ask again");
+  assert.equal(t.who(), before.who);
+  await t.answer(false);
+});
+
+test("a signer inventory stamp failure does not block Nonce Continue or get read", async () => {
+  const t = await freshSessionInspectors();
+  t.app.__set.hodlSignerInventoryPreview(true);
+  t.nonce(seedWords, "one");
+  t.el("nonce-key").value = seedWords;
+  t.el("nonce-pass").value = "";
+  t.signerInventory.calls = 0;
+  t.signerInventory.throws = true;
+  let runs = 0;
+  assert.equal(t.app.hodlAskBlankPassphrase("nonce", () => { runs += 1; }), true, "the Nonce question did not open");
+  assert.equal(t.blank.asks.length, 1);
+  await t.answer(true);
+  assert.equal(runs, 1, "Nonce Continue did not run exactly once");
+  assert.equal(t.signerInventory.calls, 0, "the Nonce card read the signer inventory");
+});
+
+for (const [station, id] of [
+  ["psbt", "psbt-audit-before"],
+  ["psbt", "psbt-rbf-original"],
+  ["nonce", "psbt-ax-transcript"],
+]) {
+  test(`Continue refuses a ${id} change made while the blank-passphrase question is open`, async () => {
+    const { t, runs } = await openBlankPassphraseInputCheck(station);
+    const wallet = t.who();
+    const otherCard = station === "psbt" ? "nonce" : "psbt";
+    const other = inspectorCardState(t, otherCard);
+    t.el(id).value = "finished upload";
+    await t.answer(true);
+    assert.equal(runs(), 0, `${id}: Continue ran an inspection the user was not asked about`);
+    assert.equal(t.who(), wallet, `${id}: Continue loaded another key`);
+    assertInspectorSkipped(t, station, "changed");
+    assertInspectorCardUnchanged(t, otherCard, other);
+    assert.equal(t.el(id).value, "finished upload");
+    assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+  });
+}
+
+test("Continue runs once on either card when every inspection input is unchanged", async () => {
+  for (const station of ["psbt", "nonce"]) {
+    const { t, runs } = await openBlankPassphraseInputCheck(station);
+    await t.answer(true);
+    assert.equal(runs(), 1, `${station}: Continue did not run exactly once`);
+    assert.equal(t.notices[station], null, `${station}: Continue left a skipped notice`);
+  }
+});
+
+for (const [label, initial, changed] of [
+  [
+    "swapped audit values",
+    { "psbt-audit-before": "ab", "psbt-rbf-original": "" },
+    { "psbt-audit-before": "", "psbt-rbf-original": "ab" },
+  ],
+  [
+    "audit text split differently",
+    { "psbt-audit-before": "ab", "psbt-rbf-original": "" },
+    { "psbt-audit-before": "a", "psbt-rbf-original": "b" },
+  ],
+]) {
+  test(`Continue refuses ${label} while the blank-passphrase question is open`, async () => {
+    const { t, runs } = await openBlankPassphraseInputCheck("psbt", initial);
+    const wallet = t.who(), other = inspectorCardState(t, "nonce");
+    for (const [id, value] of Object.entries(changed)) t.el(id).value = value;
+    await t.answer(true);
+    assert.equal(runs(), 0, `${label}: Continue ran the inspection`);
+    assert.equal(t.who(), wallet, `${label}: Continue loaded another key`);
+    assertInspectorSkipped(t, "psbt", "changed");
+    assertInspectorCardUnchanged(t, "nonce", other);
+    assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+  });
+}
+
+test("a changed PSBT input marks the skipped Continue and a later Continue runs once", async () => {
+  const { t, runs } = await openBlankPassphraseInputCheck("psbt");
+  const wallet = t.who(), other = inspectorCardState(t, "nonce");
+  const renders = t.renders.length;
+  t.el("psbt-audit-before").value = "changed while the question was open";
+  await t.answer(true);
+  assert.equal(runs(), 0);
+  assert.equal(t.renders.length, renders);
+  assert.equal(t.who(), wallet);
+  assertInspectorSkipped(t, "psbt", "changed");
+  assertInspectorCardUnchanged(t, "nonce", other);
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+
+  t.app.hodlPsbtGoClick();
+  assert.equal(t.blank.asks.length, 2, "the later ordinary click did not ask again");
+  await t.answer(true);
+  assert.equal(t.renders.length, renders + 1, "the later Continue did not run exactly one inspection");
+  assert.equal(t.notices.psbt, null, "the successful run did not clear the skip notice");
+  assert.match(t.el("psbt-out").innerHTML, /^inspect:hd:/);
+  assert.notEqual(t.app.hodlPsbtInspected["psbt-go"], undefined);
+});
+
+test("a changed Nonce input marks only the Nonce card and a later Continue runs once", async () => {
+  const { t, runs } = await openBlankPassphraseInputCheck("nonce");
+  const wallet = t.who(), other = inspectorCardState(t, "psbt");
+  const renders = t.renders.length;
+  t.el("psbt-ax-transcript").value = "changed while the question was open";
+  await t.answer(true);
+  assert.equal(runs(), 0);
+  assert.equal(t.renders.length, renders);
+  assert.equal(t.who(), wallet);
+  assertInspectorSkipped(t, "nonce", "changed");
+  assertInspectorCardUnchanged(t, "psbt", other);
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+
+  t.app.hodlNonceGoClick();
+  assert.equal(t.blank.asks.length, 2, "the later ordinary click did not ask again");
+  await t.answer(true);
+  assert.equal(t.renders.length, renders + 1, "the later Continue did not run exactly one inspection");
+  assert.equal(t.notices.nonce, null, "the successful run did not clear the skip notice");
+  assert.match(t.el("nonce-out").innerHTML, /^nonce:hd:/);
+});
+
+test("an opening signer inventory failure retires and marks a confirmed Continue", async () => {
+  const { t, before } = await clickBlankPassphraseWithInventoryFailure();
+  const other = inspectorCardState(t, "nonce");
+  const renders = t.renders.length;
+  await t.answer(true);
+  assert.equal(t.renders.length, renders);
+  assert.equal(t.who(), before.who);
+  assertInspectorSkipped(t, "psbt", "signers");
+  assertInspectorCardUnchanged(t, "nonce", other);
+  assert.equal(t.el("psbt-key").value, seedWords);
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+});
+
+test("a signer inventory failure only at Continue retires and marks the PSBT card", async () => {
+  const { t, runs } = await openBlankPassphraseInputCheck("psbt", {}, true);
+  const wallet = t.who(), other = inspectorCardState(t, "nonce");
+  t.signerInventory.throws = true;
+  await t.answer(true);
+  assert.equal(runs(), 0);
+  assert.equal(t.who(), wallet);
+  assertInspectorSkipped(t, "psbt", "signers");
+  assertInspectorCardUnchanged(t, "nonce", other);
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+});
+
+test("a different signer inventory at Continue retires and marks the PSBT card", async () => {
+  const { t, runs } = await openBlankPassphraseInputCheck("psbt", {}, true);
+  const wallet = t.who(), other = inspectorCardState(t, "nonce");
+  t.signerInventory.value = "inventory:different";
+  await t.answer(true);
+  assert.equal(runs(), 0);
+  assert.equal(t.who(), wallet);
+  assertInspectorSkipped(t, "psbt", "changed");
+  assertInspectorCardUnchanged(t, "nonce", other);
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+});
+
+test("going back after an input change keeps the earlier result and shows no skip notice", async () => {
+  const { t, runs } = await openBlankPassphraseInputCheck("psbt");
+  const before = inspectorCardState(t, "psbt"), other = inspectorCardState(t, "nonce");
+  const renders = t.renders.length;
+  t.el("psbt-audit-before").value = "changed while the question was open";
+  await t.answer(false);
+  assert.equal(runs(), 0);
+  assert.equal(t.renders.length, renders);
+  assertInspectorCardUnchanged(t, "psbt", before);
+  assertInspectorCardUnchanged(t, "nonce", other);
+  assert.equal(t.notices.psbt, null);
+  assert.equal(t.app.hodlInspectorPassphraseUsed, true);
+});
+
+test("changed-input and signer-inventory skip notices have three distinct keys", async () => {
+  const keys = [];
+  const psbt = await openBlankPassphraseInputCheck("psbt");
+  psbt.t.el("psbt-audit-before").value = "changed";
+  await psbt.t.answer(true);
+  keys.push(psbt.t.notices.psbt?.key);
+
+  const nonce = await openBlankPassphraseInputCheck("nonce");
+  nonce.t.el("psbt-ax-transcript").value = "changed";
+  await nonce.t.answer(true);
+  keys.push(nonce.t.notices.nonce?.key);
+
+  const signers = await openBlankPassphraseInputCheck("psbt", {}, true);
+  signers.t.signerInventory.throws = true;
+  await signers.t.answer(true);
+  keys.push(signers.t.notices.psbt?.key);
+
+  for (const key of keys) assert.ok(typeof key === "string" && key.length > 0);
+  assert.equal(new Set(keys).size, 3);
+});
+
+test("End session closes the question and switches it off", async () => {
+  const t = await freshSessionInspectors();
+  t.psbt(seedWords, "one");
+  t.psbt(seedWords);
+  assert.equal(t.blank.asks.length, 1);
+  t.app.hodlEndPsbtSession();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(t.app.hodlInspectorPassphraseUsed, false);
+  assert.deepEqual(t.blank.closes, [{ restoreFocus: false }]);
+  assert.equal(t.el("psbt-key").value, "");
+  t.el("psbt-text").value = "payload";
+  t.psbt(seedWords);
+  assert.equal(t.blank.asks.length, 1, "the ended session armed another question");
+  assert.match(t.el("psbt-out").innerHTML, /^inspect:hd:/);
+});
 
 test("a Nonce run with a new hex key clears the PSBT result and re-arms PSBT Inspect", async () => {
   const t = await freshSessionInspectors();
