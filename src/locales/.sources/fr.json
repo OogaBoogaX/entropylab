@@ -3601,5 +3601,6 @@
   "Receive addresses stay hidden until Check my written shares passes.": "42c96bb646a2bc1a6d15d86980d08dfe73a49c4aa6b9b46b22185fb29536956b",
   "Made {count} shares from {rolls} rolls, with a passphrase. Any {threshold} of them, together with that passphrase, restore the wallet below.": "38ebe771726e8d972259abd77e7cb2108c53e67a4a68fc0e254fc0b76080aebd",
   "Made {count} shares from {rolls} rolls, with no passphrase. Any {threshold} of them restore the wallet below.": "bf4d6a3d5a570ed2b29f3ff4817bd238f8c31fb0680e555d0e7c3214058cc38e",
-  "This does not show who holds these keys. Check that your own key is in the list. Compare all remaining keys with your cosigners' keys from a source you trust.": "22012d859357cbe142b65b1eb4a5164129d54ceb7d581bbbfab2bc17a6d7236e"
+  "This does not show who holds these keys. Check that your own key is in the list. Compare all remaining keys with your cosigners' keys from a source you trust.": "22012d859357cbe142b65b1eb4a5164129d54ceb7d581bbbfab2bc17a6d7236e",
+  "WARNING: two of the parts you entered are identical. Identical parts cancel each other out, so the phrase below is almost certainly not your seed. Check that you entered each part only once.": "96f271f7dfffcda467d68b84cfd4eb10b759605fdbf73744600b91cf064d7902"
 }
