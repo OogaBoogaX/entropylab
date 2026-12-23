@@ -103,16 +103,6 @@ function vaultEntry(entry, exporting = false) {
   ]) {
     if (Object.prototype.hasOwnProperty.call(entry, field) && entry[field] !== undefined) copy[field] = JSON.parse(JSON.stringify(entry[field]));
   }
-  // The purpose-match switch is a stored user choice bound to the entered
-  // purpose it was made for. Rebuild it as exactly { purpose, enabled }; any
-  // other shape is refused, so a file we did not write is not half-accepted.
-  if (entry.purposeMatchChoice !== undefined) {
-    const choice = entry.purposeMatchChoice, purpose = choice?.purpose;
-    if (!choice || typeof choice !== "object" || Array.isArray(choice) || typeof purpose !== "string"
-      || !/^(0|[1-9][0-9]{0,9})'?$/.test(purpose) || Number.parseInt(purpose, 10) > 2147483647
-      || typeof choice.enabled !== "boolean") throw new Error("The key file contains an invalid key.");
-    copy.purposeMatchChoice = { purpose, enabled: choice.enabled };
-  }
   // A refusal only restricts the restored input; it is not a verification
   // claim. Export it when set, and accept no file-supplied value but true.
   if (entry.passphraseRefused === true) copy.passphraseRefused = true;

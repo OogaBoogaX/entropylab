@@ -1416,12 +1416,6 @@ async function hodlRootWalletWithProgress(root, network, count, source, accountI
   if (matchPurpose) Object.assign(result, { purposeMatch: true, originalPurpose });
   return result;
 }
-// A purpose-match choice stored on a key decides later Derives of that key,
-// but only for the entered purpose it was made for; anything else falls back
-// to the default rule from the entered purpose and script type.
-function hodlPurposeMatchAtDerive(choice, entered, initial) {
-  return choice && typeof choice === "object" && choice.purpose === entered && typeof choice.enabled === "boolean" ? choice.enabled : initial;
-}
 function hodlCanMatchPurpose(wallet) {
   return Boolean(wallet?.kind === "hd" && !wallet.imported && wallet.rootNode?.depth === 0 && hodlNodeHasPrivateKey(wallet.rootNode) && wallet.accounts?.length);
 }
@@ -1480,10 +1474,7 @@ async function hodlApplyPurposeMatch(state, enabled, progress) {
     let result = await hodlWalletWithPurposeMatch(previous, enabled, original, { setTotal: (total) => progress.setTotal(total), step: () => { ensureActive(); return progress.step(); } });
     ensureActive();
     // Commit settings and outputs together. The key object/id stays the same,
-    // so other stations keep their selection of this root. The switch choice
-    // is part of those settings: it is bound to the entered purpose it was
-    // made for, and later Derives of this key honor it.
-    state.purposeMatchChoice = { purpose: hodlPathComponent(result.originalPurpose.index, result.originalPurpose.hardened), enabled: Boolean(enabled) };
+    // so other stations keep their selection of this root.
     state.result = result;
     hodlWalletResult = result;
     hodlCommittedResults.add(result);
@@ -9518,10 +9509,8 @@ async function hodlCalculateKey(progress, action = "derive", options = {}) {
     let derivationPlan = hodlKeyMode === "key" && !hodlBrainHdActive() ? null : hodlReadDerivationPlan(), coinType = derivationPlan?.coinType ?? hodlReadCoinType(document.getElementById("network")), network = derivationPlan?.network ?? hodlNetworkFromCoinType(coinType), chain = savedNetwork ?? (hodlNetworkFamily(hodlNetworkChoice) === network ? hodlNetworkChoice : network), addressWindow = hodlKeyMode === "key" ? { start: 0, range: 1 } : hodlReadAddressWindow(), branchWindow = hodlKeyMode === "key" ? { start: 0, range: 2 } : hodlReadBranchWindow(), count = addressWindow.range, addressStart = addressWindow.start, branchStart = branchWindow.start, branchRange = branchWindow.range, passphrase = (passphraseCopy = hodlPassphraseFieldBytes()), scriptType = hodlSelectedScriptType(), purpose = derivationPlan?.purpose ?? 84, account = derivationPlan?.accountIndex ?? 0, hardening = derivationPlan?.hardening ?? hodlDefaultHardening();
     if (savedNetwork !== undefined && (!["mainnet", "testnet", "signet", "regtest"].includes(chain) || hodlNetworkFamily(chain) !== network)) throw hodlError("The saved network does not match these derivation inputs. Review the network and path in Key Station.");
     // Only the entered purpose decides the initial link; custom suffixes and
-    // a manually unchecked result are never inferred again while rendering. A
-    // switch choice stored on this key for the same entered purpose decides
-    // instead of the default rule.
-    if (derivationPlan) derivationPlan.matchPurpose = hodlPurposeMatchAtDerive(lab?.purposeMatchChoice, hodlPathComponent(purpose, hardening.purpose), hardening.purpose && purpose === hodlScriptDefinition(scriptType).purpose);
+    // a manually unchecked result are never inferred again while rendering.
+    if (derivationPlan) derivationPlan.matchPurpose = hardening.purpose && purpose === hodlScriptDefinition(scriptType).purpose;
     if ((hodlKeyMode !== "key" || hodlBrainHdActive()) && hodlPassphraseBip39Enabled() && passphrase) {
       let passphraseAnalysis = hodlAnalyzeBip39Passphrase(document.getElementById("pass")?.value ?? "");
       if (passphraseAnalysis.invalidRanges.length || passphraseAnalysis.incomplete || passphraseAnalysis.trailingSeparator) throw hodlError("Correct the highlighted BIP39-word passphrase inconsistencies before deriving.");
@@ -21455,9 +21444,6 @@ function hodlCloneDerivedKey(source, existing) {
     fields: { ...source.fields, ...(source.fields?.privateKeys ? { privateKeys: { ...source.fields.privateKeys } } : {}), pass: hodlStoredPassphraseBytes(source.fields?.pass) }
   });
   if (source.secureCleared) state.secureCleared = true; else delete state.secureCleared;
-  // The purpose-match choice crosses as a fresh object; keys never share one.
-  if (source.purposeMatchChoice) state.purposeMatchChoice = { ...source.purposeMatchChoice };
-  else delete state.purposeMatchChoice;
   return state;
 }
 // The wallet a key tab belongs to: its network-independent master identity
@@ -26844,7 +26830,7 @@ async function hodlVanityApplyMatch(index) {
     // One translatable note per shape: when the run's path is not the standard
     // one for the address type, the warning sentence is part of the note's own
     // text — never English concatenated after a translated string.
-    let savedNote = match.index !== null
+    hodlVanitySetStatus(hodlNote(match.index !== null
       ? changed
         ? run.nonStandardPath
           ? "Saved to key {key}: account {n} is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it. This match is not on the standard path for its address type. Keep the full path with every backup of the words: a wallet restoring from the words alone will not find this address."
@@ -26858,8 +26844,7 @@ async function hodlVanityApplyMatch(index) {
           : "Saved to key {key}: the new passphrase is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it."
         : run.nonStandardPath
           ? "Saved to key {key}: the new passphrase is now on the key. Open the Keys tab to review and export it. This match is not on the standard path for its address type. Keep the full path with every backup of the words: a wallet restoring from the words alone will not find this address."
-          : "Saved to key {key}: the new passphrase is now on the key. Open the Keys tab to review and export it.";
-    hodlVanitySetStatus(hodlNote(savedNote, { key: match.savedTo, n: match.index, from: run.sourceLabel }));
+          : "Saved to key {key}: the new passphrase is now on the key. Open the Keys tab to review and export it.", { key: match.savedTo, n: match.index, from: run.sourceLabel }));
   } catch (exception) {
     hodlSetVanityError(hodlErrorSpecFrom(exception));
   } finally {

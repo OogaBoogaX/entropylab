@@ -26,6 +26,7 @@ import { NETWORK, p2pkh, p2sh, p2tr, p2wpkh } from "@scure/btc-signer";
 import { VANITY_WASM_B64 } from "../src/js/vanity-wasm-b64.js";
 import { VANITY_WORKER_SOURCE } from "../src/js/vanity-worker.js";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
+import { collectSources } from "../scripts/i18n-sources.mjs";
 import {
   VANITY_ALPHABET,
   VANITY_BENCHMARK_SAMPLES,
@@ -903,7 +904,7 @@ async function vanityApplyHarness({ method, script, address = applyRecordedAddre
     hodlVanityErrorNote: null,
   });
   // The station's real error line: refusals land in #vanity-error as text.
-  vm.runInContext(["hodlNote", "hodlFormatNote", "hodlError", "hodlSetVanityError", "hodlPathComponent", "hodlPurposeMatchAtDerive", "hodlCalculateKey", "hodlThrowIfPassphraseRefused", "hodlVanityApplyMatch", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved"].map(extract).join("\n"), context);
+  vm.runInContext(["hodlNote", "hodlFormatNote", "hodlError", "hodlSetVanityError", "hodlCalculateKey", "hodlThrowIfPassphraseRefused", "hodlVanityApplyMatch", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved"].map(extract).join("\n"), context);
   return { context, elements, match, source, run };
 }
 test("Vanity Update Key preserves the searched script and path across initial purpose matching", async () => {
@@ -1317,8 +1318,21 @@ test("the non-standard-path note is gated on the run's flag in the results and t
   assert.match(app, /\$\{description\}<\/p>\s*\$\{pathNote\}/, "the note paragraph follows the description");
   // The Update Key status is one translatable note per shape; the variants
   // carrying the warning are chosen by the flag, not concatenated English.
-  const savedNote = app.match(/let savedNote = match\.index !== null[^]*?hodlVanitySetStatus\(hodlNote\(savedNote, /);
-  assert.ok(savedNote, "the Update Key status note is built before the call");
+  const savedNote = app.match(/hodlVanitySetStatus\(hodlNote\(match\.index !== null[^]*?\{ key: match\.savedTo, n: match\.index, from: run\.sourceLabel \}\)\);/);
+  assert.ok(savedNote, "the Update Key status note is built inside the translating call");
   assert.match(savedNote[0], /run\.nonStandardPath/, "the Update Key status note refers to the flag");
+});
+
+// The catalog collector (scripts/i18n-sources.mjs) sees only string literals
+// inside a translating call's first argument: the eight Update Key status
+// sentences must stay inside hodlNote(...), or the next catalog sync drops
+// their translations.
+test("the eight vanity Update Key status sentences reach the i18n source collector", async () => {
+  const collected = await collectSources(root);
+  const sources = collected instanceof Map ? [...collected.keys()] : [...collected];
+  const prefix = "Saved to key {key}: ";
+  const sentences = sources.filter((source) => typeof source === "string" && source.startsWith(prefix));
+  assert.equal(sentences.length, 8, "every Update Key status sentence is collected for translation");
+  assert.ok(sources.includes("Saved to key {key}"), "the short 'Saved to key' title is collected too");
 });
 

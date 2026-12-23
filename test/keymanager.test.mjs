@@ -194,29 +194,6 @@ test("Key Manager backups carry a passphrase refusal only as boolean true", () =
   }
 });
 
-test("Key Manager backups carry the purpose-match choice only as a validated pair", () => {
-  const chosen = key({ purposeMatchChoice: { purpose: "84'", enabled: false } });
-  const exported = JSON.parse(serializeKeyVault([chosen], [chosen]));
-  assert.deepEqual(exported.keys[0].purposeMatchChoice, { purpose: "84'", enabled: false });
-  assert.deepEqual(exported.ignoredKeys[0].purposeMatchChoice, { purpose: "84'", enabled: false });
-  const opened = parseKeyVault(serializeKeyVault([chosen]));
-  assert.deepEqual(opened.keys[0].purposeMatchChoice, { purpose: "84'", enabled: false });
-  assert.notEqual(opened.keys[0].purposeMatchChoice, chosen.purposeMatchChoice, "restore shared the live choice object");
-  assert.deepEqual(chosen.purposeMatchChoice, { purpose: "84'", enabled: false }, "export changed the live choice");
-  const extra = key({ purposeMatchChoice: { purpose: "84'", enabled: false, x: 1 } });
-  assert.deepEqual(JSON.parse(serializeKeyVault([extra])).keys[0].purposeMatchChoice, { purpose: "84'", enabled: false });
-  assert.deepEqual(parseKeyVault(serializeKeyVault([extra])).keys[0].purposeMatchChoice, { purpose: "84'", enabled: false });
-  for (const purposeMatchChoice of ["off", [], { purpose: 84, enabled: false }, { purpose: "84h", enabled: false },
-    { purpose: "084'", enabled: false }, { purpose: "4294967296'", enabled: false }, { purpose: "84'", enabled: "no" }, { purpose: "84'" }]) {
-    const state = key({ purposeMatchChoice });
-    const file = JSON.stringify({ format: KEY_VAULT_FORMAT, version: KEY_VAULT_VERSION, keys: [state], ignoredKeys: [state] });
-    assert.throws(() => parseKeyVault(file), /invalid key/, `accepted ${JSON.stringify(purposeMatchChoice)} on import`);
-    assert.throws(() => serializeKeyVault([state]), /invalid key/, `accepted ${JSON.stringify(purposeMatchChoice)} on export`);
-  }
-  const plain = parseKeyVault(serializeKeyVault([key()])).keys[0];
-  assert.ok(!Object.hasOwn(plain, "purposeMatchChoice"), "a key without the field gained a choice");
-});
-
 test("Key Manager version 3 is conditional and versions 1 through 3 remain readable", () => {
   const plain = key(), refused = key({ passphraseRefused: true });
   assert.equal(JSON.parse(serializeKeyVault([plain])).version, 2);

@@ -123,7 +123,7 @@ function raceHarness() {
     "hodlRestoreMsig"])
     context[name] = (...args) => { effects.push([name, ...args]); };
   vm.runInContext('class HodlDerivationCancelledError extends Error {}', context);
-  for (const name of ["hodlNote", "hodlInvalidateDerivation", "hodlAssertDerivationActive", "hodlPathComponent", "hodlPurposeMatchAtDerive", "hodlCalculateKey", "hodlThrowIfPassphraseRefused",
+  for (const name of ["hodlNote", "hodlInvalidateDerivation", "hodlAssertDerivationActive", "hodlCalculateKey", "hodlThrowIfPassphraseRefused",
     "hodlWipeActiveKey", "hodlJournalImportFile", "hodlKeyManagerImportFile", "hodlInitSecretFieldAutoClear",
     "hodlZeroKeyPassphrase", "hodlReleaseKeyConsumers",
     "hodlAccountAddressBranches", ...rowWipeHelpers.filter((name) => app.includes(`function ${name}(`))])
