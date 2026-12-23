@@ -266,6 +266,39 @@ test("preview file review, conflict disclosure, cancel, replace, export and clea
   assert.equal(el("export").disabled, true);
 });
 
+test("marking a frozen output spendable warns across origins without conflating records", async () => {
+  const { panel, el, press, downloads } = await setup();
+  const stored = { ...frozen, origin: tx.origin };
+  const noOrigin = { type: "output", ref: frozen.ref, spendable: true };
+  const otherOrigin = { ...noOrigin, ref: frozen.ref.toUpperCase(), origin: account.origin };
+  const unrelated = { ...noOrigin, ref: frozen.ref.replace(/:1$/, ":2") };
+  panel.offer([lines(stored)]);
+  press("apply");
+  for (const incoming of [noOrigin, otherOrigin]) {
+    panel.offer([lines(incoming)]);
+    assert.equal(el("conflicts").hidden, true);
+    assert.equal(el("thaw").hidden, false);
+    assert.equal(el("thaw").parentElement, el("review"));
+    assert.equal(el("apply").hidden, false);
+    press("cancel");
+  }
+  panel.offer([lines(unrelated)]);
+  assert.equal(el("thaw").hidden, true);
+  press("cancel");
+  panel.offer([lines(noOrigin, otherOrigin, unrelated)]);
+  assert.equal(el("thaw").hidden, false);
+  press("apply");
+  press("export");
+  assert.deepEqual(downloads[0].text.trim().split("\n").map(JSON.parse),
+    [stored, noOrigin, otherOrigin, unrelated]);
+  press("clear");
+  panel.offer([lines(stored, noOrigin)]);
+  assert.equal(el("thaw").hidden, false);
+  assert.equal(el("conflicts").hidden, true);
+  press("cancel");
+  assert.equal(el("review").hidden, true);
+});
+
 test("bad UTF-8, stale reads, session wipe and reconnect cannot commit or revive labels", async () => {
   const { panel, choose, el, connect, press, downloads } = await setup();
   choose(hex("ff"));
@@ -358,7 +391,7 @@ test("MS Station restores a valid descriptor and reports unavailable labels with
       assert.equal(doc.getElementById("msig-backup-status").getAttribute("data-bip138-status"), code);
     }
     assert.equal(el("review").hidden, Boolean(code));
-    assert.equal(el("backup-warning").hidden, true);
+    assert.equal(el("backup-warning").hidden, Boolean(code));
     if (!code) press("cancel");
     assert.equal(el("export").disabled, true);
   }
