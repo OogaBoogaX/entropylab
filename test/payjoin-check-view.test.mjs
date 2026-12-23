@@ -281,6 +281,80 @@ test("an older outcome without claimedRules renders without the claim line", asy
   assert.equal(context.field("pjcheck-closing").getAttribute("data-variant"), "default");
 });
 
+const BAD_DOCUMENT_OUTCOME = {
+  status: "problems",
+  problems: [{ code: "bad_document" }],
+  unchecked: [],
+  claimedRules: [],
+  senderInputs: [],
+  receiverInputs: [],
+  senderSpendBefore: null,
+  senderSpendAfter: null,
+  paymentBefore: null,
+  paymentAfter: null,
+};
+const OUTCOME_CHECKER = `export let outcome;
+export function setOutcome(value) { outcome = value; }
+export function checkPayjoinProposal() { return outcome; }
+`;
+const linkOutcomeView = (t) => linkView(
+  t,
+  `export { psbtInspectDoc, psbtWasmReady } from ${JSON.stringify(new URL("../src/js/psbt-wasm.js", import.meta.url).href)};\n`,
+  OUTCOME_CHECKER,
+);
+const PAYMENT_IDS = ["pjcheck-payment", "pjcheck-proposal-payment", "pjcheck-payment-less"];
+const assertNoPayments = (context) => {
+  for (const id of PAYMENT_IDS) assert.equal(context.field(id), undefined, id);
+};
+
+test("a bad document hides payment figures before and after retranslation", async (t) => {
+  const linked = await linkOutcomeView(t);
+  linked.checker.setOutcome(BAD_DOCUMENT_OUTCOME);
+  const context = setup({ mount: linked.mount });
+  fill(context);
+  await run(context);
+  assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "problems");
+  assert.deepEqual(listedCodes(context, "pjcheck-problems"), ["bad_document"]);
+  assertNoPayments(context);
+  assert.ok(context.field("pjcheck-headline"));
+  assert.ok(context.field("pjcheck-closing"));
+
+  context.view.retranslate();
+  assertNoPayments(context);
+  assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "problems");
+});
+
+test("a bad document hides an allowed proposal decrease", async (t) => {
+  const linked = await linkOutcomeView(t);
+  linked.checker.setOutcome({
+    ...BAD_DOCUMENT_OUTCOME,
+    paymentBefore: "50000",
+    paymentAfter: "40000",
+  });
+  const context = setup({ mount: linked.mount });
+  fill(context);
+  chooseSubstitution(context, "yes");
+  await run(context);
+  assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "problems");
+  assertNoPayments(context);
+});
+
+test("other problems keep the original and proposal payment figures", async (t) => {
+  const linked = await linkOutcomeView(t);
+  linked.checker.setOutcome({
+    ...BAD_DOCUMENT_OUTCOME,
+    problems: [{ code: "sender_output_missing", output: 1 }],
+    paymentBefore: "50000",
+    paymentAfter: "50000",
+  });
+  const context = setup({ mount: linked.mount });
+  fill(context);
+  await run(context);
+  assert.equal(context.field("pjcheck-result").getAttribute("data-state"), "problems");
+  assert.ok(context.field("pjcheck-payment"));
+  assert.ok(context.field("pjcheck-proposal-payment"));
+});
+
 test("an unchecked rule and the same problem rule use different sentences", async (t) => {
   const linked = await linkView(
     t,

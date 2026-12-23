@@ -257,6 +257,7 @@ export function mountPayjoinCheck(host, {
     }
 
     const outcome = shown.outcome;
+    const badDocument = outcome.problems.some((problem) => problem && problem.code === "bad_document");
     const hasClaim = Array.isArray(outcome.claimedRules) && outcome.claimedRules.length > 0;
     const state = outcome.status === "problems" || outcome.problems.length > 0
       ? "problems"
@@ -269,11 +270,13 @@ export function mountPayjoinCheck(host, {
       id: "pjcheck-headline",
       text: say(HEADLINES[state]),
     }));
-    result.append(make("p", {
-      id: "pjcheck-payment",
-      text: say(ADDRESS_PAID, { amount: shown.paid }),
-    }));
-    if (typeof outcome.paymentAfter === "string" && /^\d+$/.test(outcome.paymentAfter)) {
+    if (!badDocument) {
+      result.append(make("p", {
+        id: "pjcheck-payment",
+        text: say(ADDRESS_PAID, { amount: shown.paid }),
+      }));
+    }
+    if (!badDocument && typeof outcome.paymentAfter === "string" && /^\d+$/.test(outcome.paymentAfter)) {
       result.append(make("p", {
         id: "pjcheck-proposal-payment",
         text: say(PROPOSAL_PAID, { amount: outcome.paymentAfter }),
