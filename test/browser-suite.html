@@ -6000,9 +6000,10 @@
     const pathCount = () => document.querySelectorAll("#psbted-out .psbted-viz-svg path").length;
     const svg = await until(() => document.querySelector("#psbted-out .psbted-viz-svg"), "diagram layer");
     if (!svg.clientWidth) {
-      // The suite's frame is narrow enough that the stacked layout hides the
-      // diagram layer; with no width nothing is drawn and there is nothing
-      // to check.
+      // A frame narrow enough for the stacked layout hides the diagram
+      // layer; with no width nothing is drawn and there is nothing to
+      // check. The suite's own browser window is 1280 px wide, where the
+      // checks below do run.
       document.getElementById("psbted-wipe").click();
       input(box, "");
       document.querySelector('#workspace [data-workspace="calc"]').click();
@@ -6016,6 +6017,11 @@
     // leaves the diagram layer empty.
     document.querySelector('#workspace [data-workspace="calc"]').click();
     await until(() => document.getElementById("psbted-card").hidden, "PSBT editor hidden");
+    // Give the hide two rendered frames: the pane's ResizeObserver must see
+    // the hidden size at a rendered frame, as it always does when a person
+    // switches workspace, or the later show has no size change to report.
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
     window.dispatchEvent(new Event("blur"));
     assert(!document.getElementById("psbted-out").firstElementChild, "leaving the page did not empty the editor pane");
     window.dispatchEvent(new Event("focus"));
