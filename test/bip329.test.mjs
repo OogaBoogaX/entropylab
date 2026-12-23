@@ -70,11 +70,42 @@ test("BIP329 pubkey accepts 32, 33 and 65 bytes and rejects malformed encodings"
   const { reviewLabels, exportLabels } = await load();
   // SEC 2 secp256k1 generator, as in addresses-wasm.test.mjs.
   const point = "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8";
-  const expected = [pubkey.ref.slice(2), pubkey.ref, point].map((ref) => ({ ...pubkey, ref }));
+  const expected = [pubkey.ref.slice(2), "03" + pubkey.ref.slice(2), point].map((ref) => ({ ...pubkey, ref }));
   const invalid = [point + "00", "04" + "00".repeat(64)].map((ref) => ({ ...pubkey, ref }));
   const plan = reviewLabels([], [lines(...expected, ...invalid)]);
   assert.deepEqual(plan.issues.map((i) => i.line), [4, 5]);
   assert.deepEqual(exportLabels(plan.records), lines(...expected) + "\n");
+});
+
+test("equivalent public-key encodings require conflict review, but the opposite point stays distinct", async () => {
+  const { reviewLabels } = await load();
+  const x = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483";
+  const uncompressed = "04" + x + "483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8";
+  const stored = { ...pubkey, ref: "02" + x, label: "Original" };
+  const malformed = { ...pubkey, ref: "not-a-point" };
+  for (const ref of [x, uncompressed]) {
+    const incoming = { ...stored, ref, label: "Replacement" };
+    const plan = reviewLabels([stored, malformed], [lines(incoming)]);
+    assert.deepEqual(plan.records, [{ ...stored, label: "Replacement" }, malformed]);
+    assert.equal(plan.conflicts.length, 1);
+  }
+  const opposite = { ...stored, ref: "03" + x, label: "Opposite" };
+  assert.deepEqual(reviewLabels([stored], [lines(opposite)]).records, [stored, opposite]);
+});
+
+test("label descriptor keypaths validate full SEC points without changing wallet display classification", async () => {
+  const { reviewLabels } = await load();
+  const invalid = ["wpkh(02" + "ff".repeat(32) + ")", "pk(04" + "00".repeat(64) + ")"];
+  for (const keypath of invalid) {
+    assert.equal(core.descriptorIsPublic(keypath), true);
+    const plan = reviewLabels([], [lines({ ...address, keypath })]);
+    assert.deepEqual(plan.records, []);
+    assert.deepEqual(plan.issues, [{ line: 1, reason: "invalid" }]);
+  }
+  for (const keypath of ["wpkh(" + pubkey.ref + ")", "pk(0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8)"]) {
+    const row = { ...address, keypath };
+    assert.deepEqual(reviewLabels([], [lines(row)]).records, [row]);
+  }
 });
 
 test("identity includes wallet origin, type and reference; omissions preserve state", async () => {
