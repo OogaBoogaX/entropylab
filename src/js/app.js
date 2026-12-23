@@ -28387,7 +28387,7 @@ function hodlInitOnlineLock() {
       return false;
     }
     stopScreenedEvent(event);
-    if (isScreened(field) && event.defaultPrevented === true) {
+    if (isScreened(field) && event.defaultPrevented === true && screenedHasKey(field) === false) {
       showScreenedRefusal(field);
       screenedRefusalValue = valueOf(field);
     } else {
@@ -28430,7 +28430,7 @@ function hodlInitOnlineLock() {
       return false;
     }
     stopScreenedEvent(event, true);
-    if (isScreened(field) && event.defaultPrevented === true) {
+    if (isScreened(field) && event.defaultPrevented === true && screenedHasKey(field) === false) {
       showScreenedRefusal(field);
       screenedRefusalValue = valueOf(field);
     } else {

@@ -160,12 +160,13 @@ class TestEvent {
   constructor(type, options = {}) {
     this.type = type;
     this.bubbles = options.bubbles === true;
+    this.cancelable = options.cancelable !== false;
     this.defaultPrevented = false;
     this.propagationStopped = false;
     this.immediatePropagationStopped = false;
     this.target = null;
   }
-  preventDefault() { this.defaultPrevented = true; }
+  preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
   stopPropagation() { this.propagationStopped = true; }
   stopImmediatePropagation() {
     this.immediatePropagationStopped = true;
@@ -407,7 +408,7 @@ function lockHarness({
     note: () => elements.get("online-lock-note") ?? null,
     reevaluate: () => fireWindow("load"),
     dispatch: (field, type, init = {}) => {
-      const event = new TestEvent(type, { bubbles: true });
+      const event = new TestEvent(type, { bubbles: true, ...init });
       Object.assign(event, init);
       field.dispatchEvent(event);
       return event;
@@ -1102,6 +1103,101 @@ test("an unfinished paste or drop scan keeps the existing screened text", () => 
     assert.equal(field.value, "existing text", type);
     assert.ok(lockLine(harness, "refusal"), type);
   }
+});
+
+test("a refused paste or drop empties a box that already holds a mainnet key", () => {
+  for (const type of ["paste", "drop"]) {
+    const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+    const field = harness.field("purpose");
+    const data = {
+      getData(kind) {
+        if (type === "paste" && kind === "text/plain") return XPRV;
+        if (type === "drop" && kind === "text") return XPRV;
+        return "";
+      },
+    };
+    field.value = MAINNET_WIF;
+    assert.equal(field.value, MAINNET_WIF, type);
+    const event = harness.dispatch(field, type, type === "paste"
+      ? { clipboardData: data }
+      : { dataTransfer: data });
+    assert.equal(event.defaultPrevented, true, type);
+    assert.equal(field.value, "", type);
+    assert.ok(lockLine(harness, "refusal"), type);
+  }
+});
+
+test("a refused beforeinput empties a box that already holds a mainnet key", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+  const field = harness.field("purpose");
+  field.value = MAINNET_WIF;
+  assert.equal(field.value, MAINNET_WIF);
+  const event = harness.dispatch(field, "beforeinput", {
+    inputType: "insertText",
+    data: XPRV,
+    cancelable: true,
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+test("a refused paste empties existing text whose scan is unfinished", () => {
+  const harness = lockHarness({
+    boxes: [{ id: "purpose" }],
+  });
+  const field = harness.field("purpose");
+  const text = shapedDecoyText(300);
+  field.value = text;
+  assert.equal(field.value, text);
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+test("a refused paste keeps existing clean screened text", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+  const field = harness.field("purpose");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "existing text");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+for (const type of ["paste", "drop"]) {
+  test(`a non-cancelable ${type} refusal empties the screened box`, () => {
+    const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+    const field = harness.field("purpose");
+    const data = {
+      getData(kind) {
+        if (type === "paste" && kind === "text/plain") return MAINNET_WIF;
+        if (type === "drop" && kind === "text") return MAINNET_WIF;
+        return "";
+      },
+    };
+    const event = harness.dispatch(field, type, type === "paste"
+      ? { cancelable: false, clipboardData: data }
+      : { cancelable: false, dataTransfer: data });
+    assert.equal(event.defaultPrevented, false, type);
+    assert.equal(field.value, "", type);
+    assert.ok(lockLine(harness, "refusal"), type);
+  });
+}
+
+test("TestEvent only prevents default on cancelable events", () => {
+  const cancelable = new TestEvent("paste");
+  assert.equal(cancelable.cancelable, true);
+  cancelable.preventDefault();
+  assert.equal(cancelable.defaultPrevented, true);
+  const nonCancelable = new TestEvent("paste", { cancelable: false });
+  assert.equal(nonCancelable.cancelable, false);
+  nonCancelable.preventDefault();
+  assert.equal(nonCancelable.defaultPrevented, false);
 });
 
 test("a non-cancelable beforeinput refusal still empties the screened box", () => {
