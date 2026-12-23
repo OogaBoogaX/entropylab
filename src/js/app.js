@@ -7126,7 +7126,13 @@ function hodlRenderSecureEntryControl() {
     id: "secure-entry-switch",
     checked: on,
     describedBy: "",
-    attributes: hodlJournalKeyDerivation ? "disabled" : "",
+    attributes: hodlJournalKeyDerivation || !(() => {
+      try {
+        const answer = globalThis.hodlFileLock?.secureEntryAllowed?.();
+        if (answer === true || answer === false) return answer;
+      } catch {}
+      return !(typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__);
+    })() ? "disabled" : "",
     state: on ? hodlT("Secure entry: on") : hodlT("Secure entry"),
     hint: on ? hodlT("Limits copies of secrets during entry. Words are entered one at a time; private keys and dice rolls are hidden by default. Secrets still exist in memory. Applies to all keys in this session.") : hodlT("Off — standard text entry."),
     className: "secure-entry-bar",
@@ -8581,6 +8587,13 @@ function hodlBindSeedScan() {
         wordlist: hodlBip39Wordlist,
         privateValue: (value, revealed) => hodlPrivateValue(value, "mono private-field-value", revealed),
         beforeOpen: hodlSeedScanBeforeOpen,
+        allowSeed: () => {
+          try {
+            const answer = globalThis.hodlFileLock?.secureEntryAllowed?.();
+            if (answer === true || answer === false) return answer;
+          } catch {}
+          return !(typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__);
+        },
         onSeed: hodlSeedScanLoad,
         replacesSeed: hodlSeedScanReplaces,
         afterLoad: hodlSeedScanAfterLoad,
@@ -8629,6 +8642,13 @@ function hodlSeedScanAfterLoad() {
 }
 function hodlSeedScanLoad(indices, count) {
   try {
+    if (!(() => {
+      try {
+        const answer = globalThis.hodlFileLock?.secureEntryAllowed?.();
+        if (answer === true || answer === false) return answer;
+      } catch {}
+      return !(typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__);
+    })()) throw new Error("The online lock blocked this scan.");
     // A load that cannot happen throws, so the panel says nothing was loaded
     // instead of closing as if it had (MiniMax, round 4).
     if (!hodlSecureSeedActive()) throw new Error("Secure entry is not active for seed words.");
@@ -15546,6 +15566,17 @@ async function hodlSecureEntryDialog() {
   return hodlSecureEntryConfirm;
 }
 async function hodlSecureEntryToggle(wanted) {
+  const lockAllows = () => {
+    try {
+      const answer = globalThis.hodlFileLock?.secureEntryAllowed?.();
+      if (answer === true || answer === false) return answer;
+    } catch {}
+    return !(typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__);
+  };
+  if (wanted && !hodlSecureEntryOn && !lockAllows()) {
+    hodlRenderSecureEntryControl();
+    return;
+  }
   if (hodlSecureEntryBusy || hodlJournalKeyDerivation) {
     hodlRenderSecureEntryControl();
     return;
@@ -15640,6 +15671,7 @@ async function hodlSecureEntryToggle(wanted) {
         // seed format saves both): Keep empties them too, so the note shows.
         let seedOtherFormats = states.some((state) => String(state.fields?.seedNumbers ?? "").trim());
         let choice = await (await hodlSecureEntryDialog()).open({ mode: "on", names, canKeep: plan.ok, otherFormats: seedOtherFormats || keyStates.some((item) => item.otherFormats) || diceStates.some((item) => item.otherFormats) });
+        if (!lockAllows()) choice = null;
         if (choice === "keep" && plan.ok) {
           commitTurnOn(hodlSecureSession, plan);
           plan = null;
@@ -27710,6 +27742,15 @@ function hodlInitOnlineLock() {
       } catch {}
     }
   };
+  function secureEntryAllowed() {
+    try {
+      if (ended) return false;
+      if (!online() || state.getOptIn()) return true;
+      return selectedNetwork({ id: "seed" }) !== "mainnet";
+    } catch {
+      return false;
+    }
+  }
   const applyFields = () => {
     const lockedWithText = [];
     for (const field of fields()) {
@@ -27720,8 +27761,24 @@ function hodlInitOnlineLock() {
       if (result === "lock" && hasValue(field)) lockedWithText.push(field);
       setLocked(field, result === "lock");
     }
-    if (!lockedWithText.length) return;
-    if (wipeNotice !== "online") wipeNotice = "page";
+    const secureEntryOn = typeof hodlSecureEntryOn !== "undefined" && hodlSecureEntryOn === true;
+    const secureEntryLocked = secureEntryOn && !secureEntryAllowed();
+    let secureEntryHeld = false;
+    if (secureEntryLocked) {
+      try {
+        const secureEntryGroups = [
+          typeof hodlKeys !== "undefined" ? hodlKeys : null,
+          typeof hodlKeyManagerPending !== "undefined" ? hodlKeyManagerPending : null,
+          typeof hodlKeyManagerIgnored !== "undefined" ? hodlKeyManagerIgnored : null,
+        ];
+        secureEntryHeld = secureEntryGroups.some((states) => Array.isArray(states)
+          && states.some((state) => hodlSecureEntryHasData(hodlSecureKeyOf(state))));
+      } catch {
+        secureEntryHeld = true;
+      }
+    }
+    if (!lockedWithText.length && !secureEntryLocked) return;
+    if ((lockedWithText.length || secureEntryHeld) && wipeNotice !== "online") wipeNotice = "page";
     screenedRefusalField = null;
     try { clearScreenedKeyFields(); } catch {}
     try {
@@ -27735,6 +27792,19 @@ function hodlInitOnlineLock() {
     // The shared wipe normally clears these already. Keep the invariant even
     // if it is unavailable or throws, without recursively calling reevaluate.
     for (const field of lockedWithText) clearKeyField(field);
+    if (secureEntryLocked && typeof hodlSecureEntryOn !== "undefined" && hodlSecureEntryOn === true) {
+      try { if (typeof hodlSecureEntryConfirm !== "undefined" && hodlSecureEntryConfirm) hodlSecureEntryConfirm.close({ restoreFocus: false }); } catch {}
+      try { hodlSecureEntryEnd(); } catch {}
+      if (typeof hodlSecureEntryOn !== "undefined" && hodlSecureEntryOn !== true) {
+        // The seed form showed the picker: redraw it as the standard field.
+        try { if (typeof document !== "undefined" && typeof hodlSetMode === "function" && document.getElementById("seed-picker-host")) hodlSetMode(hodlKeyMode); } catch {}
+        try { if (typeof hodlReleaseSecureKeyField === "function") hodlReleaseSecureKeyField(); } catch {}
+        // The masked key field showed the vault: redraw it as the standard field.
+        try { if (typeof document !== "undefined" && typeof hodlSetMode === "function" && document.querySelector("[data-secure-key]")) hodlSetMode(hodlKeyMode); } catch {}
+        try { if (typeof document !== "undefined" && typeof hodlSetMode === "function" && document.getElementById("secure-dice-host")) hodlSetMode(hodlKeyMode); } catch {}
+        try { if (typeof document !== "undefined" && typeof hodlSetMode === "function" && document.getElementById("secure-cards-host")) hodlSetMode(hodlKeyMode); } catch {}
+      }
+    }
     // A refusal mark outlives the wipe: only an accepted edit or the panel's own
     // reset (which drops everything the panel held) resolves it.
   };
@@ -28275,6 +28345,12 @@ function hodlInitOnlineLock() {
       // the live policy and drops it if the lock now refuses it (#1718 review).
       try { if (typeof hodlXkeyScan !== "undefined") hodlXkeyScan?.recheck?.(); } catch {}
       try { if (typeof hodlKeyScan !== "undefined") hodlKeyScan?.recheck?.(); } catch {}
+      try { if (typeof hodlSeedScan !== "undefined") hodlSeedScan?.recheck?.(); } catch {}
+      const secureEntrySwitch = byId("secure-entry-switch");
+      if (secureEntrySwitch) {
+        const disabled = Boolean(typeof hodlJournalKeyDerivation !== "undefined" && hodlJournalKeyDerivation) || !secureEntryAllowed();
+        if (secureEntrySwitch.disabled !== disabled) secureEntrySwitch.disabled = disabled;
+      }
       if (wipe) {
         lastActive = isOn && !state.getOptIn() && mainnetRelevance();
         lastOnline = isOn;
@@ -28583,6 +28659,7 @@ function hodlInitOnlineLock() {
     if (!online() || state.getOptIn()) return true;
     return selectedNetwork(field) !== "mainnet" && (!bytes || !hodlOnlineLockIsMainnetKeyBytes(bytes, checksumBytes));
   };
+  scanAllowed.secureEntryAllowed = secureEntryAllowed;
   scanAllowed.heldKeyAllowed = (bytes) => {
     if (ended) return false;
     if (!online() || state.getOptIn()) return true;

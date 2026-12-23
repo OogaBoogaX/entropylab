@@ -302,8 +302,14 @@ test("turning on drops the last-word cache, and the length lock holds in hodlSet
 
 test("End Session redraws a seed form that showed the picker (GLM)", () => {
   const app = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
-  const end = app.indexOf("try { hodlSecureEntryEnd(); } catch {}");
-  assert.ok(end > 0);
+  const anchorText = "try { hodlSecureEntryConfirm?.close({ restoreFocus: false }); } catch {}";
+  const anchor = app.indexOf(anchorText);
+  assert.ok(anchor > 0);
+  assert.equal(app.indexOf(anchorText, anchor + 1), -1, "the End Session anchor is unique");
+  const endText = "try { hodlSecureEntryEnd(); } catch {}";
+  const end = app.indexOf(endText, anchor);
+  assert.ok(end >= anchor && end < anchor + 200, "End Session ends Secure entry next");
+  assert.equal(app.slice(anchor + anchorText.length, end).trim(), "", "no statement comes between the anchor and End Session");
   assert.match(app.slice(end, end + 300), /try \{ if \(document\.getElementById\("seed-picker-host"\)\) hodlSetMode\(hodlKeyMode\); \} catch \{\}/);
 });
 
