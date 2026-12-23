@@ -6644,6 +6644,60 @@
     assert(!document.getElementById("key-match-purpose"), "An imported account xpub cannot change its ancestral purpose");
   });
 
+  // Runs before the known-wallet case: it types into the Key Station fields, which
+  // retires a derived wallet that the cases after the known-wallet case rely on.
+  await test("retyping an Advanced entry number keeps its hardening", async () => {
+    const advanced = document.getElementById("derivation-advanced");
+    const derivationPath = document.getElementById("derivation-path");
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+    await chooseMode("Seed phrase");
+    const seed = await until(() => document.getElementById("seed"), "seed input");
+    const saved = { seed: seed.value, open: advanced.open, fields: {} };
+    for (const id of ["purpose", "network", "account"]) saved.fields[id] = { value: document.getElementById(id).value, checked: document.getElementById(`${id}-harden`).checked };
+    chooseSeedWords(12);
+    input(seed, "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about");
+    advanced.open = true;
+    const retype = (field) => {
+      field.focus();
+      field.value = "1";
+      field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "1" }));
+    };
+    const account = document.getElementById("account"), accountHarden = document.getElementById("account-harden"), accountHelp = document.getElementById("account-help");
+    retype(account);
+    equal(account.value, "1'", "Retyping the account number dropped its hardening mark");
+    assert(accountHarden.checked, "Retyping the account number unticked its Harden box");
+    assert(derivationPath.value.includes("/1'/"), `The retyped account did not stay hardened in the derivation path (${derivationPath.value})`);
+    const hardenedAccountHelp = accountHelp.textContent;
+    account.value = "1";
+    account.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
+    equal(account.value, "1", "Deleting the account mark did not leave the plain number");
+    assert(!accountHarden.checked, "Deleting the account mark did not untick its Harden box");
+    assert(derivationPath.value.includes("/1/"), `The unhardened account did not reach the derivation path (${derivationPath.value})`);
+    const unhardenedAccountHelp = accountHelp.textContent;
+    assert(unhardenedAccountHelp !== hardenedAccountHelp, "The account help line did not change when the mark was deleted");
+    accountHarden.click();
+    equal(account.value, "1'", "Clicking the account Harden box did not restore the mark");
+    equal(accountHelp.textContent, hardenedAccountHelp, "The account help line did not return to the hardened text");
+    const purpose = document.getElementById("purpose");
+    retype(purpose);
+    equal(purpose.value, "1'", "Retyping the purpose number dropped its hardening mark");
+    assert(document.getElementById("purpose-harden").checked, "Retyping the purpose number unticked its Harden box");
+    assert(derivationPath.value.startsWith("m/1'/"), `The retyped purpose did not stay hardened in the derivation path (${derivationPath.value})`);
+    const network = document.getElementById("network");
+    retype(network);
+    equal(network.value, "1'", "Retyping the network number dropped its hardening mark");
+    assert(document.getElementById("network-harden").checked, "Retyping the network number unticked its Harden box");
+    assert(derivationPath.value.startsWith("m/1'/1'/"), `The retyped network did not stay hardened in the derivation path (${derivationPath.value})`);
+    for (const id of ["purpose", "network", "account"]) {
+      const field = document.getElementById(id);
+      input(field, saved.fields[id].value);
+      const box = document.getElementById(`${id}-harden`);
+      if (box.checked !== saved.fields[id].checked) box.click();
+    }
+    input(seed, saved.seed);
+    advanced.open = saved.open;
+  });
+
   await test("a known BIP39 wallet can be derived through the UI", async () => {
     chooseSeedWords(12);
     await chooseMode("Number bases");
@@ -6798,58 +6852,6 @@
       () => document.querySelectorAll('#acct [data-address-table="hd-receive"] tbody tr').length === 5,
       "restored unhardened wallet result",
     );
-  });
-
-  await test("retyping an Advanced entry number keeps its hardening", async () => {
-    const advanced = document.getElementById("derivation-advanced");
-    const derivationPath = document.getElementById("derivation-path");
-    document.querySelector('#workspace [data-workspace="calc"]').click();
-    await chooseMode("Seed phrase");
-    const seed = await until(() => document.getElementById("seed"), "seed input");
-    const saved = { seed: seed.value, open: advanced.open, fields: {} };
-    for (const id of ["purpose", "network", "account"]) saved.fields[id] = { value: document.getElementById(id).value, checked: document.getElementById(`${id}-harden`).checked };
-    chooseSeedWords(12);
-    input(seed, "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about");
-    advanced.open = true;
-    const retype = (field) => {
-      field.focus();
-      field.value = "1";
-      field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "1" }));
-    };
-    const account = document.getElementById("account"), accountHarden = document.getElementById("account-harden"), accountHelp = document.getElementById("account-help");
-    retype(account);
-    equal(account.value, "1'", "Retyping the account number dropped its hardening mark");
-    assert(accountHarden.checked, "Retyping the account number unticked its Harden box");
-    assert(derivationPath.value.includes("/1'/"), `The retyped account did not stay hardened in the derivation path (${derivationPath.value})`);
-    const hardenedAccountHelp = accountHelp.textContent;
-    account.value = "1";
-    account.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
-    equal(account.value, "1", "Deleting the account mark did not leave the plain number");
-    assert(!accountHarden.checked, "Deleting the account mark did not untick its Harden box");
-    assert(derivationPath.value.includes("/1/"), `The unhardened account did not reach the derivation path (${derivationPath.value})`);
-    const unhardenedAccountHelp = accountHelp.textContent;
-    assert(unhardenedAccountHelp !== hardenedAccountHelp, "The account help line did not change when the mark was deleted");
-    accountHarden.click();
-    equal(account.value, "1'", "Clicking the account Harden box did not restore the mark");
-    equal(accountHelp.textContent, hardenedAccountHelp, "The account help line did not return to the hardened text");
-    const purpose = document.getElementById("purpose");
-    retype(purpose);
-    equal(purpose.value, "1'", "Retyping the purpose number dropped its hardening mark");
-    assert(document.getElementById("purpose-harden").checked, "Retyping the purpose number unticked its Harden box");
-    assert(derivationPath.value.startsWith("m/1'/"), `The retyped purpose did not stay hardened in the derivation path (${derivationPath.value})`);
-    const network = document.getElementById("network");
-    retype(network);
-    equal(network.value, "1'", "Retyping the network number dropped its hardening mark");
-    assert(document.getElementById("network-harden").checked, "Retyping the network number unticked its Harden box");
-    assert(derivationPath.value.startsWith("m/1'/1'/"), `The retyped network did not stay hardened in the derivation path (${derivationPath.value})`);
-    for (const id of ["purpose", "network", "account"]) {
-      const field = document.getElementById(id);
-      input(field, saved.fields[id].value);
-      const box = document.getElementById(`${id}-harden`);
-      if (box.checked !== saved.fields[id].checked) box.click();
-    }
-    input(seed, saved.seed);
-    advanced.open = saved.open;
   });
 
   await test("Journal embeds a Key Station LifeHash and restores it from its structured download", async () => {
@@ -8771,11 +8773,11 @@
     try {
       document.querySelector('#workspace [data-workspace="calc"]').click();
       await until(() => !document.getElementById("key-manager").hidden, "key workspace");
-      const wordsSwitch = document.getElementById("passphrase-bip39-words");
-      wordsChecked = wordsSwitch.checked;
-      if (wordsSwitch.checked) wordsSwitch.click();
       chooseSeedWords(12);
       await chooseMode("Seed phrase");
+      const wordsSwitch = await until(() => document.getElementById("passphrase-bip39-words"), "the passphrase word-mode switch");
+      wordsChecked = wordsSwitch.checked;
+      if (wordsSwitch.checked) wordsSwitch.click();
       input(document.getElementById("seed"), vectors[0].mnemonic);
       input(pass, "");
       typePass(pass, "TREZOR");
@@ -8793,7 +8795,8 @@
     } finally {
       if (psbtFilled) document.getElementById("psbt-wipe").click();
       document.querySelector('#workspace [data-workspace="calc"]').click();
-      if (document.getElementById("passphrase-bip39-words").checked !== wordsChecked) document.getElementById("passphrase-bip39-words").click();
+      const wordsSwitch = document.getElementById("passphrase-bip39-words");
+      if (wordsSwitch && wordsSwitch.checked !== wordsChecked) wordsSwitch.click();
       input(pass, "");
       chooseSeedWords(24);
     }
