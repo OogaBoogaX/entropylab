@@ -17170,9 +17170,7 @@ function hodlInitPsbt() {
       translate: hodlTText,
       onClear: () => {
         document.getElementById("psbt-ax-transcript").value = "";
-        hodlNonceLast = null;
-        document.getElementById("nonce-out").innerHTML = "";
-        hodlPsbtResetNonceInspection();
+        hodlNonceRetireResult();
       }
     });
   });
@@ -18705,6 +18703,8 @@ function hodlSpClearResults() {
 // Events from inside the Results frame — the reveal switch and the copy
 // targets — are exempt: they must not clear the result they belong to.
 function hodlSpRetireResult(event) {
+  if (event.target?.matches?.("input[data-private-reveal]")) return;
+  if (event.composedPath?.().some((node) => node?.id === "sp-results")) return;
   if (event.target.closest?.("#sp-results")) return;
   if (hodlSpMode !== "send" && hodlSpMode !== "verify") return;
   hodlSpVerifyMatches = null;

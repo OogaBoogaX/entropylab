@@ -177,6 +177,20 @@ const inspectorHarness = () => {
   return { ctx, get, counters };
 };
 
+// "Clear Capture" must retire the whole nonce result with its run stamp:
+// onClear empties the transcript box and routes through
+// hodlNonceRetireResult, which clears the stored run, the report pane, the
+// "nonce-go" stamp and syncs the controls. Pinned by source so the wiring
+// cannot drift back to clearing only part of it.
+test("the QR capture's Clear retires the nonce result through hodlNonceRetireResult", () => {
+  const source = read("src/js/app.js");
+  const onClear = source.match(/onClear: \(\) => \{\s*document\.getElementById\("psbt-ax-transcript"\)[^}]*\}/)?.[0];
+  assert.ok(onClear, "the QR capture's onClear callback was not found in app.js");
+  assert.match(onClear, /hodlNonceRetireResult\(\)/, "onClear does not retire the result with its run stamp");
+  assert.doesNotMatch(onClear, /hodlNonceLast\s*=/, "onClear still clears the stored run itself");
+  assert.doesNotMatch(onClear, /nonce-out/, "onClear still writes the report pane itself");
+});
+
 test("pending inspector imports cannot restore a cleared session", async () => {
   for (const prefix of ["psbt", "nonce"]) {
     for (const reject of [false, true]) {

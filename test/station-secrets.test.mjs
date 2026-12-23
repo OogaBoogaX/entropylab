@@ -910,6 +910,58 @@ test("Silent Payments retires a kept send or verify result when a card field cha
   assert.deepEqual([...new Set(asked)].sort(), ["sp-error", "sp-out"], "retiring a result touched another field");
 });
 
+test("Silent Payments keeps a kept result for a reveal switch or a Results-frame event path", async () => {
+  const out = { innerHTML: "" }, error = { textContent: "" };
+  const api = await load(["hodlSpRetireResult", "hodlSpVerifyMatches"], {
+    stubs: {
+      document: { getElementById: (id) => id === "sp-out" ? out : id === "sp-error" ? error : null },
+    },
+    settable: ["hodlSpMode", "hodlSpVerifyMatches"],
+  });
+  const paint = () => { out.innerHTML = "painted result"; error.textContent = "painted error"; };
+  const keep = () => {
+    api.__set.hodlSpMode("verify");
+    api.__set.hodlSpVerifyMatches({ network: "testnet", rows: [{}], reveal: false });
+    paint();
+  };
+  const intact = (what) => {
+    assert.notEqual(api.hodlSpVerifyMatches, null, `${what} cleared the verify matches`);
+    assert.equal(out.innerHTML, "painted result", `${what} cleared the results pane`);
+    assert.equal(error.textContent, "painted error", `${what} cleared the error line`);
+  };
+
+  // The detached reveal switch: its own change listener repainted the pane
+  // first, so closest() finds no Results frame, but matches() still names it.
+  keep();
+  const detachedSwitch = {
+    closest: () => null,
+    matches: (selector) => selector === "input[data-private-reveal]",
+  };
+  api.hodlSpRetireResult({ target: detachedSwitch });
+  intact("the detached reveal switch");
+
+  // A copy target: not a switch and closest() finds no frame, but the event's
+  // dispatch path runs through the Results frame.
+  keep();
+  const copyTarget = { closest: () => null, matches: () => false };
+  api.hodlSpRetireResult({ target: copyTarget, composedPath: () => [copyTarget, { id: "sp-out" }, { id: "sp-results" }, { id: "sp-card" }] });
+  intact("an event path through the Results frame");
+
+  // The same event shape with a path that never enters the Results frame.
+  keep();
+  api.hodlSpRetireResult({ target: copyTarget, composedPath: () => [copyTarget, { id: "sp-card" }] });
+  assert.equal(api.hodlSpVerifyMatches, null, "a path outside the Results frame kept the verify matches");
+  assert.equal(out.innerHTML, "", "a path outside the Results frame kept the results pane");
+  assert.equal(error.textContent, "", "a path outside the Results frame kept the error line");
+
+  // No matches function and no composedPath: nothing exempts a card field.
+  keep();
+  api.hodlSpRetireResult({ target: { closest: () => null } });
+  assert.equal(api.hodlSpVerifyMatches, null, "a bare card field kept the verify matches");
+  assert.equal(out.innerHTML, "", "a bare card field kept the results pane");
+  assert.equal(error.textContent, "", "a bare card field kept the error line");
+});
+
 test("a refused pick in the BIP-47 and Silent Payments pickers leaves the loaded session and results", async () => {
   const previous = globalThis.hodlFileLock;
   const marks = [];
