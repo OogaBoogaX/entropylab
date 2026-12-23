@@ -78,6 +78,14 @@ test("Coldcard's published deterministic 24-word split is reproduced and restore
   assert.equal(seedXorMnemonic(expected), original);
 });
 
+test("the deterministic two-part split of all-zero entropy restores through identical parts", () => {
+  const zero = `${"abandon ".repeat(11)}about`;
+  const parts = splitSeedXorMnemonics(zero, 2);
+  assert.equal(parts.length, 2);
+  assert.equal(parts[0], parts[1]);
+  assert.equal(seedXorMnemonic(parts), zero);
+});
+
 const ZERO_24 = words(repeated("00", 32));
 const FF_24 = words(repeated("ff", 32));
 const F0_24 = words(repeated("f0", 32));
@@ -314,6 +322,9 @@ test("duplicate restore parts warn without changing the result, and edits clear 
   assert.equal(warning.hidden, false);
   assert.ok(warning.textContent.length > 0);
   const duplicateWarning = warning.textContent;
+  doc.getElementById("seedxor-restore").click();
+  assert.equal(warning.hidden, false);
+  assert.equal(warning.textContent, duplicateWarning);
 
   const respacedDuplicate = COLDCARD_12[0].toUpperCase().replaceAll(" ", "  ");
   restore([COLDCARD_12[0], respacedDuplicate, COLDCARD_12[2]]);

@@ -258,7 +258,7 @@ export function initSeedXor({ doc = document, copyIcon: icon = () => "" } = {}) 
         const warning = element("seedxor-warning");
         if (warning) {
           const earlierWarning = warning.hidden ? "" : warning.textContent.trim();
-          warning.textContent = t("WARNING: two of the parts you entered are identical. The phrase below is not the restored seed. Check that you entered each part only once.") + (earlierWarning ? ` ${earlierWarning}` : "");
+          warning.textContent = t("WARNING: two of the parts you entered are identical. Identical parts cancel each other out, so the phrase below is almost certainly not your seed. Check that you entered each part only once.") + (earlierWarning ? ` ${earlierWarning}` : "");
           warning.hidden = false;
         }
       }
