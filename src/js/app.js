@@ -9130,6 +9130,8 @@ var hodlLowEntropyConfirm = null, hodlFingerprintCollisionConfirm = null, hodlBl
 var hodlInspectorPassphraseUsed = false;
 // True only while the one run the user just confirmed is being started.
 var hodlBlankPassphraseAnswered = false;
+// The card that asked, until that exact question settles; never box text.
+var hodlBlankPassphraseAsking = null;
 // The below-recommendation check for the Derive Key confirmation (#416), kept
 // pure so the unit suite drives it without a DOM. Only the fresh-entropy
 // sources that can actually derive below their recommendation can warn:
@@ -13171,6 +13173,8 @@ function hodlSetPsbtError(spec) {
   let error = document.getElementById("psbt-error");
   if (!error) return;
   error.textContent = !spec ? "" : spec.key ? hodlTText(spec.key, spec.vars) : spec.raw || "";
+  if (typeof spec?.skipped === "string") error.setAttribute?.("data-inspect-skipped", spec.skipped);
+  else error.removeAttribute?.("data-inspect-skipped");
 }
 
 function hodlRefreshPsbtLocale() {
@@ -15033,6 +15037,8 @@ function hodlSetNonceError(spec) {
   let error = document.getElementById("nonce-error");
   if (!error) return;
   error.textContent = !spec ? "" : spec.key ? hodlTText(spec.key, spec.vars) : spec.raw || "";
+  if (typeof spec?.skipped === "string") error.setAttribute?.("data-inspect-skipped", spec.skipped);
+  else error.removeAttribute?.("data-inspect-skipped");
 }
 // Ending the session is one act wherever it starts: the shared key goes, and
 // so does everything either card holds.
@@ -15044,6 +15050,7 @@ function hodlPsbtRetireInspectorUploads() {
 function hodlEndPsbtSession() {
   hodlInspectorPassphraseUsed = false;
   hodlBlankPassphraseAnswered = false;
+  hodlBlankPassphraseAsking = null;
   try { hodlBlankPassphraseConfirm?.close({ restoreFocus: false }); } catch {}
   // A camera failure must not skip the wipe below.
   try { hodlNonceQrCapture?.clear(); } catch {}
@@ -17015,11 +17022,31 @@ function hodlAskBlankPassphrase(card, run) {
   };
   let digest = digestOf(text), payloadDigest = payloadDigestOf();
   text = "";
+  let signerInventoryStamp = null;
+  if (hodlSignerInventoryPreview && cardEntry?.go === "psbt-go") {
+    try {
+      signerInventoryStamp = hodlSignerInventoryStamp();
+    } catch {
+      return false;
+    }
+  }
+  const asking = { card };
+  hodlBlankPassphraseAsking = asking;
   hodlBlankPassphraseConfirm.open(document.getElementById(passId)).then((proceed) => {
+    if (hodlBlankPassphraseAsking === asking) hodlBlankPassphraseAsking = null;
     if (!proceed) return;
     let currentDigest = digestOf(document.getElementById(keyId)?.value ?? "");
     let currentPayloadDigest = payloadDigestOf();
     if (currentDigest !== digest || currentPayloadDigest !== payloadDigest || !blank()) return;
+    let currentSignerInventoryStamp = null;
+    if (hodlSignerInventoryPreview && cardEntry?.go === "psbt-go") {
+      try {
+        currentSignerInventoryStamp = hodlSignerInventoryStamp();
+      } catch {
+        return;
+      }
+    }
+    if (currentSignerInventoryStamp !== signerInventoryStamp) return;
     hodlBlankPassphraseAnswered = true;
     try {
       run();
@@ -17028,6 +17055,26 @@ function hodlAskBlankPassphrase(card, run) {
     }
   });
   return true;
+}
+
+// Retire every card affected by a read that finished behind the question,
+// then explain why its inspection did not run.
+function hodlInspectorUploadSkipped(card) {
+  const askingCard = hodlBlankPassphraseAsking?.card;
+  hodlBlankPassphraseConfirm.close();
+  const affectedCards = [card];
+  if ((askingCard === "psbt" || askingCard === "nonce") && askingCard !== card) affectedCards.push(askingCard);
+  for (const affected of affectedCards) {
+    if (affected === "psbt") hodlPsbtRetireResult();
+    else hodlNonceRetireResult();
+  }
+  for (const affected of affectedCards) {
+    if (affected === "psbt") {
+      hodlSetPsbtError({ ...hodlNote("Inspect did not run because a file finished loading while the passphrase question was open. Press Inspect to run it."), skipped: "upload" });
+    } else {
+      hodlSetNonceError({ ...hodlNote("Inspect Nonces did not run because a file finished loading while the passphrase question was open. Press Inspect Nonces to run it."), skipped: "upload" });
+    }
+  }
 }
 
 function hodlPsbtGoClick() {
@@ -17085,8 +17132,7 @@ function hodlInitPsbt() {
         const bytes = hodlPsbtInspectorBytesFromUpload(upload);
         document.getElementById("nonce-text").value = hodlBytesToB64(bytes);
         if (hodlBlankPassphraseConfirm?.isOpen?.()) {
-          hodlBlankPassphraseConfirm.close();
-          hodlNonceRetireResult();
+          hodlInspectorUploadSkipped("nonce");
         } else {
           const asked = hodlAskBlankPassphrase("nonce", () => {
             hodlRunNonce();
@@ -17120,9 +17166,7 @@ function hodlInitPsbt() {
         const bytes = hodlPsbtInspectorBytesFromUpload(upload);
         document.getElementById("psbt-text").value = hodlBytesToB64(bytes);
         if (hodlBlankPassphraseConfirm?.isOpen?.()) {
-          hodlBlankPassphraseConfirm.close();
-          hodlPsbtRetireResult();
-          hodlSetPsbtError(null);
+          hodlInspectorUploadSkipped("psbt");
         } else {
           const asked = hodlAskBlankPassphrase("psbt", () => {
             hodlRunPsbt();

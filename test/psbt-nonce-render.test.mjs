@@ -1169,6 +1169,7 @@ test("refused inspection runs are not stamped, but ordinary failed runs still ar
 const sessionHexA = "01".repeat(32), sessionHexB = "02".repeat(32);
 const freshSessionInspectors = async () => {
   const fields = new Map();
+  const signerInventory = { calls: 0, value: "inventory:0", throws: false };
   const el = (id) => {
     if (!fields.has(id)) {
       const element = {
@@ -1215,7 +1216,7 @@ const freshSessionInspectors = async () => {
     "hodlPsbtRetireResult", "hodlPsbtClearSignerAudit", "hodlPsbtClearRbfVerdict",
     "hodlPsbtPriv", "hodlPsbtHd", "hodlPsbtSessionText", "hodlPsbtInspected",
     "hodlPsbtCards", "hodlPsbtLast", "hodlNonceLast", "hodlInspectorPassphraseUsed",
-  ], { settable: ["hodlBlankPassphraseAnswered"], stubs: {
+  ], { settable: ["hodlBlankPassphraseAnswered", "hodlBlankPassphraseAsking", "hodlSignerInventoryPreview"], stubs: {
     document: { getElementById: el, querySelectorAll: () => [] },
     hodlBlankPassphraseConfirm: blankPassphrase,
     hodlNonceQrCapture: null,
@@ -1239,7 +1240,11 @@ const freshSessionInspectors = async () => {
     hodlPsbtPrependRbfCheck() {},
     hodlPsbtSyncNonceHistoryControls() {},
     hodlPsbtResetNonceInspection() {},
-    hodlSignerInventoryPreview: false,
+    hodlSignerInventoryStamp: () => {
+      signerInventory.calls += 1;
+      if (signerInventory.throws) throw new Error("signer inventory stamp failed");
+      return signerInventory.value;
+    },
     hodlThrowIfSessionPassphraseUnusable() {},
     hodlResultHasSeed: (result) => Boolean(result.sessionRoot),
     hodlSeedSessionRoot: (result) => result.sessionRoot,
@@ -1248,7 +1253,7 @@ const freshSessionInspectors = async () => {
   } });
   el("psbt-text").value = el("nonce-text").value = "payload";
   return {
-    app, el, who, blank: blankPassphrase,
+    app, el, who, blank: blankPassphrase, signerInventory,
     answer: async (value) => {
       const pending = blankPassphrase.pending;
       assert.ok(pending, "a blank-passphrase decision is pending");
@@ -1577,16 +1582,57 @@ test("editing the payload while the question is open makes Continue load nothing
   }
 });
 
-const openBlankPassphraseInputCheck = async (station, values = {}) => {
+const openBlankPassphraseInputCheck = async (station, values = {}, signerInventoryPreview = false) => {
   const t = await freshSessionInspectors();
+  t.app.__set.hodlSignerInventoryPreview(signerInventoryPreview);
   t[station](seedWords, "one");
   for (const [id, value] of Object.entries(values)) t.el(id).value = value;
   t.el(`${station}-key`).value = seedWords;
   t.el(`${station}-pass`).value = "";
+  t.signerInventory.calls = 0;
   let runs = 0;
   assert.equal(t.app.hodlAskBlankPassphrase(station, () => { runs += 1; }), true, `${station}: the fixture did not open the question`);
   return { t, runs: () => runs };
 };
+
+test("a changed preview signer inventory makes PSBT Continue load nothing", async () => {
+  const { t, runs } = await openBlankPassphraseInputCheck("psbt", {}, true);
+  const calls = t.signerInventory.calls;
+  t.signerInventory.value = "inventory:changed";
+  await t.answer(true);
+  assert.equal(runs(), 0, "Continue ran after the signer inventory changed");
+  assert.equal(t.signerInventory.calls, calls + 1, "Continue did not take a fresh signer inventory stamp");
+});
+
+test("an unchanged preview signer inventory lets PSBT Continue run once", async () => {
+  const { t, runs } = await openBlankPassphraseInputCheck("psbt", {}, true);
+  await t.answer(true);
+  assert.equal(runs(), 1, "an unchanged signer inventory blocked Continue");
+});
+
+test("a changed signer inventory does not block Nonce Continue or get read", async () => {
+  const { t, runs } = await openBlankPassphraseInputCheck("nonce", {}, true);
+  t.signerInventory.value = "inventory:changed";
+  await t.answer(true);
+  assert.equal(runs(), 1, "the Nonce card read an input its run does not use");
+  assert.equal(t.signerInventory.calls, 0, "the Nonce card read the signer inventory");
+});
+
+test("a changed signer inventory does not block Continue with the preview off", async () => {
+  const { t, runs } = await openBlankPassphraseInputCheck("psbt");
+  t.signerInventory.value = "inventory:changed";
+  await t.answer(true);
+  assert.equal(runs(), 1, "the release behaviour changed");
+  assert.equal(t.signerInventory.calls, 0, "the preview-only stamp was read with the preview off");
+});
+
+test("a signer inventory stamp failure at Continue runs nothing and does not escape", async () => {
+  const { t, runs } = await openBlankPassphraseInputCheck("psbt", {}, true);
+  t.signerInventory.throws = true;
+  await t.answer(true);
+  assert.equal(runs(), 0, "Continue ran without a readable signer inventory stamp");
+  assert.equal(t.signerInventory.calls, 2, "Continue did not try to take a fresh signer inventory stamp");
+});
 
 for (const [station, id] of [
   ["psbt", "psbt-audit-before"],

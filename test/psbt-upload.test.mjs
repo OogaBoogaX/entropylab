@@ -154,6 +154,7 @@ const inspectorHarness = () => {
     hodlPsbtRetireAuditUploads() {}, hodlPsbtRetireRbfUploads() {},
     hodlPsbtInspectorUploadGeneration: 0, hodlBlankPassphraseConfirm: null, hodlInspectorPassphraseUsed: false,
     hodlBlankPassphraseAnswered: false,
+    hodlBlankPassphraseAsking: null,
     hodlNonceQrCapture: null, hodlNonceHistoryConfirmDialog: null,
     hodlNote: () => ({}), hodlClearStationPassphrase() {}, hodlPaintPsbtSession() {}, hodlRefreshStationKeyPickers() {},
   });
@@ -281,6 +282,55 @@ test("inspector uploads wait for a due blank-passphrase decision", async () => {
 
 const inspectorSeedWords = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
+test("inspector message setters mirror and clear the upload-skip attribute", () => {
+  const source = read("src/js/app.js");
+  const loadSetter = (name) => {
+    const start = source.indexOf(`function ${name}(spec) {`);
+    assert.ok(start >= 0, name);
+    const end = source.indexOf("\n}", start);
+    assert.ok(end > start, name);
+    return source.slice(start, end + 2);
+  };
+  for (const [name, id] of [["hodlSetPsbtError", "psbt-error"], ["hodlSetNonceError", "nonce-error"]]) {
+    const calls = [], attributes = new Map();
+    let element = {
+      textContent: "",
+      setAttribute(attribute, value) {
+        calls.push(["set", attribute, String(value)]);
+        attributes.set(attribute, String(value));
+      },
+      removeAttribute(attribute) {
+        calls.push(["remove", attribute]);
+        attributes.delete(attribute);
+      },
+    };
+    const ctx = vm.createContext({
+      document: { getElementById: (wanted) => wanted === id ? element : null },
+      hodlTText: (key) => key,
+      hodlPsbtErrorSpec: null,
+      hodlNonceErrorSpec: null,
+    });
+    vm.runInContext(loadSetter(name), ctx);
+    ctx[name]({ raw: "x", skipped: "upload" });
+    assert.equal(attributes.get("data-inspect-skipped"), "upload", name);
+    ctx[name](null);
+    assert.equal(attributes.has("data-inspect-skipped"), false, `${name}: null did not clear the mark`);
+    ctx[name]({ raw: "x" });
+    assert.equal(attributes.has("data-inspect-skipped"), false, `${name}: an ordinary message restored the mark`);
+    assert.deepEqual(calls, [
+      ["set", "data-inspect-skipped", "upload"],
+      ["remove", "data-inspect-skipped"],
+      ["remove", "data-inspect-skipped"],
+    ]);
+    element = { textContent: "" };
+    assert.doesNotThrow(() => {
+      ctx[name]({ raw: "x", skipped: "upload" });
+      ctx[name](null);
+      ctx[name]({ raw: "x" });
+    }, `${name}: an element without attribute methods must not throw`);
+  }
+});
+
 // Run the real question module around a minimal modal. The tests can therefore
 // observe replacement, cancellation and Continue without a browser DOM.
 const realBlankPassphraseQuestion = () => {
@@ -340,10 +390,17 @@ const blankPassphraseRaceHarness = () => {
 
   const dialog = realBlankPassphraseQuestion();
   const runs = { psbt: 0, nonce: 0 };
-  let psbtRetirements = 0, syncs = 0;
+  const messages = { psbt: undefined, nonce: undefined };
+  const messageCalls = { psbt: 0, nonce: 0 };
+  const order = [];
+  const retireNonce = ctx.hodlNonceRetireResult;
+  let psbtRetirements = 0, nonceRetirements = 0, syncs = 0;
   ctx.hodlBlankPassphraseConfirm = dialog.question;
   ctx.hodlInspectorPassphraseUsed = true;
   ctx.hodlBlankPassphraseAnswered = false;
+  ctx.hodlBlankPassphraseAsking = null;
+  ctx.hodlSignerInventoryPreview = false;
+  ctx.hodlSignerInventoryStamp = () => "";
   ctx.TextEncoder = TextEncoder;
   ctx.hodlSha256 = (bytes) => bytes;
   ctx.hodlHex = { encode: (bytes) => Buffer.from(bytes).toString("hex") };
@@ -352,9 +409,23 @@ const blankPassphraseRaceHarness = () => {
   ctx.hodlRunPsbt = () => { runs.psbt += 1; return true; };
   ctx.hodlRunNonce = () => { runs.nonce += 1; return true; };
   ctx.hodlMarkPsbtInspected = () => {};
+  const setMessage = (card, spec) => {
+    if (spec) harness.counters.errors += 1;
+    messages[card] = spec;
+    messageCalls[card] += 1;
+    order.push({ card, kind: "message", spec });
+  };
+  ctx.hodlSetPsbtError = (spec) => setMessage("psbt", spec);
+  ctx.hodlSetNonceError = (spec) => setMessage("nonce", spec);
   ctx.hodlPsbtRetireResult = () => {
     psbtRetirements += 1;
+    order.push({ card: "psbt", kind: "retire" });
     get("psbt-out").innerHTML = "";
+  };
+  ctx.hodlNonceRetireResult = () => {
+    nonceRetirements += 1;
+    order.push({ card: "nonce", kind: "retire" });
+    retireNonce();
   };
   ctx.hodlPsbtResetNonceInspection = () => {};
   ctx.hodlPsbtInspected = { "psbt-go": "stamp:psbt", "nonce-go": "stamp:nonce" };
@@ -376,8 +447,9 @@ const blankPassphraseRaceHarness = () => {
     };
   };
   return {
-    ...harness, dialog, runs, pendingUpload,
+    ...harness, dialog, runs, pendingUpload, messages, messageCalls, order,
     psbtRetirements: () => psbtRetirements,
+    nonceRetirements: () => nonceRetirements,
     syncs: () => syncs,
   };
 };
@@ -458,6 +530,102 @@ test("a PSBT read finishing during a Nonce question closes it without either ins
     assert.equal(harness.runs.nonce, 0);
     assert.equal(harness.get("psbt-text").value, "BAU=");
   }
+});
+
+const assertRaceUploadSkipped = (harness, card) => {
+  assert.equal(harness.messages[card]?.skipped, "upload", `${card}: the skipped inspection was not marked`);
+  const retire = harness.order.findIndex((event) => event.card === card && event.kind === "retire");
+  const message = harness.order.findIndex((event) => event.card === card && event.kind === "message" && event.spec?.skipped === "upload");
+  assert.ok(retire >= 0, `${card}: the result was not retired`);
+  assert.ok(message > retire, `${card}: the message preceded the result retirement`);
+};
+
+test("a Nonce read finishing during a PSBT question retires and marks both cards", async () => {
+  const harness = blankPassphraseRaceHarness();
+  const finish = harness.pendingUpload("nonce");
+  harness.get("psbt-key").value = inspectorSeedWords;
+  harness.get("psbt-pass").value = "";
+  harness.get("psbt-text").value = "pasted transaction";
+  harness.ctx.hodlPsbtGoClick();
+  await finish();
+  assertRaceUploadSkipped(harness, "psbt");
+  assertRaceUploadSkipped(harness, "nonce");
+  assert.equal(harness.psbtRetirements(), 1);
+  assert.equal(harness.nonceRetirements(), 1);
+  assert.equal(harness.runs.psbt, 0);
+  assert.equal(harness.runs.nonce, 0);
+});
+
+test("a PSBT read finishing during a Nonce question retires and marks both cards", async () => {
+  const harness = blankPassphraseRaceHarness();
+  const finish = harness.pendingUpload("psbt");
+  harness.get("nonce-key").value = inspectorSeedWords;
+  harness.get("nonce-pass").value = "";
+  harness.get("nonce-text").value = "pasted transaction";
+  harness.ctx.hodlNonceGoClick();
+  await finish();
+  assertRaceUploadSkipped(harness, "psbt");
+  assertRaceUploadSkipped(harness, "nonce");
+  assert.equal(harness.psbtRetirements(), 1);
+  assert.equal(harness.nonceRetirements(), 1);
+  assert.equal(harness.runs.psbt, 0);
+  assert.equal(harness.runs.nonce, 0);
+});
+
+test("a PSBT read finishing during its own question marks only the PSBT card", async () => {
+  const harness = blankPassphraseRaceHarness();
+  const finish = harness.pendingUpload("psbt");
+  harness.get("psbt-key").value = inspectorSeedWords;
+  harness.get("psbt-pass").value = "";
+  harness.get("psbt-text").value = "pasted transaction";
+  harness.ctx.hodlPsbtGoClick();
+  await finish();
+  assertRaceUploadSkipped(harness, "psbt");
+  assert.equal(harness.psbtRetirements(), 1);
+  assert.equal(harness.nonceRetirements(), 0);
+  assert.equal(harness.messageCalls.nonce, 0, "the other card's message was touched");
+  assert.equal(harness.runs.psbt, 0);
+  assert.equal(harness.runs.nonce, 0);
+});
+
+test("a read finishing with no question open runs normally without a skip mark", async () => {
+  const harness = blankPassphraseRaceHarness();
+  const finish = harness.pendingUpload("psbt");
+  await finish();
+  assert.equal(harness.runs.psbt, 1);
+  assert.equal(harness.runs.nonce, 0);
+  assert.equal(harness.dialog.openings(), 0);
+  assert.equal(harness.order.some((event) => event.spec?.skipped), false);
+});
+
+test("a cancelled later question clears the asking card before an ordinary upload", async () => {
+  const harness = blankPassphraseRaceHarness();
+  const finishNonce = harness.pendingUpload("nonce");
+  harness.get("psbt-key").value = inspectorSeedWords;
+  harness.get("psbt-pass").value = "";
+  harness.get("psbt-text").value = "pasted transaction";
+  harness.ctx.hodlPsbtGoClick();
+  const firstAsking = harness.ctx.hodlBlankPassphraseAsking;
+  await finishNonce();
+  assertRaceUploadSkipped(harness, "psbt");
+  assertRaceUploadSkipped(harness, "nonce");
+
+  harness.get("nonce-key").value = inspectorSeedWords;
+  harness.get("nonce-pass").value = "";
+  harness.ctx.hodlNonceGoClick();
+  assert.equal(harness.dialog.question.isOpen(), true);
+  assert.equal(harness.ctx.hodlBlankPassphraseAsking?.card, "nonce");
+  assert.notEqual(harness.ctx.hodlBlankPassphraseAsking, firstAsking, "the later question reused the earlier asking mark");
+  harness.dialog.question.close();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(harness.ctx.hodlBlankPassphraseAsking, null);
+
+  harness.get("psbt-key").value = "";
+  const finishPsbt = harness.pendingUpload("psbt");
+  await finishPsbt();
+  assert.equal(harness.runs.psbt, 1, "the ordinary PSBT upload did not run");
+  assert.equal(harness.dialog.openings(), 2, "the ordinary upload opened another question");
 });
 
 test("editor Clear retires a pending file read and its error", async () => {
