@@ -18,6 +18,10 @@ const CLAIM_CLOSING = "This does not prove the proposal is correct. Sign only if
 const INVALID_PSBT = "This is not a valid PSBT. Nothing was checked.";
 const IDENTICAL_PSBT = "Both fields contain the same PSBT. Nothing was checked.";
 const INVALID_ADDRESS = "This address is not valid for the selected network.";
+const ADDRESS_NOT_PAID = "Your original PSBT does not pay this address. Nothing was checked.";
+const ADDRESS_PAID = "Your original PSBT pays {amount} sats to this address.";
+const PROPOSAL_PAID = "The proposal pays {amount} sats to this address.";
+const PAYMENT_LESS = "The proposal pays this address less than your original. You allowed the receiver to replace its output, so this is not listed as a problem. This tool did not check where the difference goes.";
 const INVALID_FEE_OUTPUT = "Output that may pay the extra fee must be the number of one of your own outputs in the original, counted from 0. Nothing was checked.";
 const MISSING = "Paste both PSBTs, enter the address and the maximum extra fee, and choose the output substitution setting.";
 const HEADLINES = {
@@ -47,21 +51,32 @@ const CODE_TEXT = {
   contribution_over_added_inputs: "The fee taken from you is more than the cost of the inputs the receiver added.",
   receiver_input_no_utxo: "A receiver input has no UTXO data.",
   receiver_input_not_finalized: "A receiver input is not finalized.",
-  input_type_mismatch: "A receiver input uses a different script type from yours.",
-  mixed_input_type: "Your original inputs use mixed script types.",
+  input_type_mismatch: "An input's signature data does not fit the type of the output it spends.",
+  mixed_input_type: "The inputs do not all use the same script type.",
   mixed_sequence: "Inputs use different sequence values.",
   input_keypaths: "An input carries key path data, which a proposal must not contain.",
   output_keypaths: "An output carries key path data, which a proposal must not contain.",
   input_partial_sig: "An input carries a partial signature, which a proposal must not contain.",
   duplicate_input: "An input appears twice.",
   duplicate_key: "A field appears twice.",
-  utxo_mismatch: "A receiver input's UTXO data does not match the transaction output it spends.",
+  utxo_mismatch: "An input's UTXO data does not match the transaction output it spends.",
   locktime_changed: "The locktime changed.",
   version_changed: "The transaction version changed.",
   original_duplicate_script: "Your original PSBT pays the same script twice, so outputs cannot be told apart.",
+  original_field_malformed: "Your original PSBT contains a field that is not formed correctly.",
+  proposal_field_malformed: "The proposal contains a field that is not formed correctly.",
   bad_document: "A PSBT could not be read.",
   payment_output: "The payment output could not be found in your original PSBT.",
   sender_spend: "The amount you would pay could not be calculated.",
+};
+
+const UNCHECKED_TEXT = {
+  fee_decreased: "Could not check whether the fee is lower than in your original.",
+  below_min_fee_rate: "Could not check whether the fee rate is below the minimum you set.",
+  contribution_over_max: "Could not check whether the fee taken from your output is more than you allowed.",
+  contribution_not_fee: "Could not check whether more was taken from your output than was added to the fee.",
+  contribution_over_added_inputs: "Could not check whether the fee taken from you is more than the cost of the inputs the receiver added.",
+  mixed_input_type: "Could not check whether all inputs use the same script type.",
 };
 
 function sayWith(translate) {
@@ -242,6 +257,7 @@ export function mountPayjoinCheck(host, {
     }
 
     const outcome = shown.outcome;
+    const badDocument = outcome.problems.some((problem) => problem && problem.code === "bad_document");
     const hasClaim = Array.isArray(outcome.claimedRules) && outcome.claimedRules.length > 0;
     const state = outcome.status === "problems" || outcome.problems.length > 0
       ? "problems"
@@ -254,20 +270,47 @@ export function mountPayjoinCheck(host, {
       id: "pjcheck-headline",
       text: say(HEADLINES[state]),
     }));
+    if (!badDocument) {
+      result.append(make("p", {
+        id: "pjcheck-payment",
+        text: say(ADDRESS_PAID, { amount: shown.paid }),
+      }));
+    }
+    if (!badDocument && typeof outcome.paymentAfter === "string" && /^\d+$/.test(outcome.paymentAfter)) {
+      result.append(make("p", {
+        id: "pjcheck-proposal-payment",
+        text: say(PROPOSAL_PAID, { amount: outcome.paymentAfter }),
+      }));
+      if (
+        shown.allowSubstitution &&
+        typeof outcome.paymentBefore === "string" &&
+        /^\d+$/.test(outcome.paymentBefore) &&
+        BigInt(outcome.paymentAfter) < BigInt(outcome.paymentBefore)
+      ) {
+        result.append(make("p", {
+          class: "edge-note is-private",
+          id: "pjcheck-payment-less",
+          text: say(PAYMENT_LESS),
+        }));
+      }
+    }
 
-    const addCodes = (title, codes, id) => {
+    const addCodes = (title, codes, id, unchecked = false) => {
       if (!codes.length) return;
       result.append(make("p", { class: "label", text: say(title) }));
       const list = make("ul", { id });
       for (const entry of codes) {
         const code = String(entry);
-        const sentence = Object.prototype.hasOwnProperty.call(CODE_TEXT, code) ? CODE_TEXT[code] : null;
+        let sentence = Object.prototype.hasOwnProperty.call(CODE_TEXT, code) ? CODE_TEXT[code] : null;
+        if (unchecked && Object.prototype.hasOwnProperty.call(UNCHECKED_TEXT, code)) {
+          sentence = UNCHECKED_TEXT[code];
+        }
         list.append(make("li", { "data-code": code, text: sentence === null ? code : `${say(sentence)} [${code}]` }));
       }
       result.append(list);
     };
     addCodes("Problems", outcome.problems.map((problem) => problem.code), "pjcheck-problems");
-    addCodes("Not checked", outcome.unchecked, "pjcheck-unchecked");
+    addCodes("Not checked", outcome.unchecked, "pjcheck-unchecked", true);
     if (hasClaim) {
       result.append(make("p", { class: "edge-note is-private", id: "pjcheck-claim", text: say(CLAIM_NOTE) }));
     }
@@ -371,19 +414,39 @@ export function mountPayjoinCheck(host, {
       return showError(ticket, INVALID_ADDRESS, "invalid-address");
     }
 
+    const outputs = originalDoc?.tx?.outputs;
+    if (
+      !Array.isArray(outputs) ||
+      outputs.some((output) => typeof output?.scriptPubKey !== "string")
+    ) {
+      return showError(ticket, INVALID_PSBT);
+    }
+    const paymentOutputs = outputs.filter(
+      (output) => output.scriptPubKey.toLowerCase() === paymentScript,
+    );
+    if (paymentOutputs.length === 0) {
+      return showError(ticket, ADDRESS_NOT_PAID, "address-not-paid");
+    }
+    let paid;
+    try {
+      if (
+        paymentOutputs.some(
+          (output) => typeof output.value !== "string" || !/^\d+$/.test(output.value),
+        )
+      ) {
+        return showError(ticket, INVALID_PSBT);
+      }
+      paid = paymentOutputs.reduce((sum, output) => sum + BigInt(output.value), 0n).toString();
+    } catch {
+      return showError(ticket, INVALID_PSBT);
+    }
+
     const options = {
       paymentScript,
       maxAdditionalFeeContribution: maxContribution,
       allowOutputSubstitution: allowSubstitution,
     };
     if (feeOutputText !== "") {
-      const outputs = originalDoc?.tx?.outputs;
-      if (
-        !Array.isArray(outputs) ||
-        outputs.some((output) => typeof output?.scriptPubKey !== "string")
-      ) {
-        return showError(ticket, INVALID_PSBT);
-      }
       const feeOutputIndex = /^\d+$/.test(feeOutputText) ? Number(feeOutputText) : Number.NaN;
       if (
         !Number.isInteger(feeOutputIndex) ||
@@ -408,7 +471,7 @@ export function mountPayjoinCheck(host, {
       return showError(ticket, INVALID_PSBT);
     }
     if (ticket !== revision) return;
-    shown = { kind: "result", outcome };
+    shown = { kind: "result", outcome, paid, allowSubstitution };
     renderShown();
   };
 
