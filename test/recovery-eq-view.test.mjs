@@ -267,12 +267,12 @@ test("a plain-xpub scan match names its address type, unlike a zpub match", () =
   assert.notEqual(verdictHeadline(open), verdictHeadline(closed));
 });
 
-test("the address-type line names the matched Legacy or Native SegWit type", () => {
+test("the address-type line carries the matched script type (p2pkh, p2wpkh)", () => {
   const account = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC)).derive("m/44'/0'/0'");
   const xpub = account.neutered().publicExtendedKey;
   const publicKey = account.derive("m/0/0").publicKey;
   const lines = [];
-  for (const [scriptType, typeName] of [["p2pkh", "Legacy"], ["p2wpkh", "Native SegWit"]]) {
+  for (const scriptType of ["p2pkh", "p2wpkh"]) {
     const panel = mountPanel();
     fill(panel, {
       "recovery-eq-extended": xpub,
@@ -282,7 +282,7 @@ test("the address-type line names the matched Legacy or Native SegWit type", () 
 
     const line = scopeLine(panel, "address-type");
     assert.ok(line, scriptType);
-    assert.ok(line.textContent.includes(typeName), scriptType);
+    assert.equal(line.getAttribute("data-recovery-eq-type"), scriptType);
     lines.push(line.textContent);
   }
   assert.notEqual(lines[0], lines[1]);
