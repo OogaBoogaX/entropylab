@@ -1278,6 +1278,78 @@ test("a kept-content refusal survives change and is dismissed by a clean edit", 
   assert.equal(lockLine(harness, "refusal"), undefined);
 });
 
+test("a different clean change keeps a kept-content refusal until input", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+  const field = harness.field("purpose");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "existing text");
+  assert.ok(lockLine(harness, "refusal"));
+  field.value = "different clean text";
+  harness.dispatch(field, "change");
+  assert.ok(lockLine(harness, "refusal"), "a clean change dismissed the refusal");
+  assert.equal(field.value, "different clean text");
+  harness.dispatch(field, "input");
+  assert.equal(lockLine(harness, "refusal"), undefined);
+  assert.equal(field.value, "different clean text");
+});
+
+test("a clean input with the same kept text dismisses the refusal", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+  const field = harness.field("purpose");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "existing text");
+  assert.ok(lockLine(harness, "refusal"));
+  harness.dispatch(field, "input");
+  assert.equal(lockLine(harness, "refusal"), undefined);
+  assert.equal(field.value, "existing text");
+});
+
+test("a cancelled dialog's empty change keeps the refusal until a clean input", () => {
+  const harness = lockHarness({
+    boxes: [{ id: "nonce-history-confirm-passphrase", value: "typed passphrase" }],
+  });
+  const field = harness.field("nonce-history-confirm-passphrase");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "typed passphrase");
+  assert.ok(lockLine(harness, "refusal"));
+  field.value = "";
+  harness.dispatch(field, "change");
+  assert.ok(lockLine(harness, "refusal"), "the empty change dismissed the refusal");
+  assert.equal(field.value, "");
+  field.value = "ordinary public notes";
+  harness.dispatch(field, "input");
+  assert.equal(lockLine(harness, "refusal"), undefined);
+  assert.equal(field.value, "ordinary public notes");
+});
+
+test("a key-bearing change after a kept-content refusal is still refused", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+  const field = harness.field("purpose");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "existing text");
+  assert.ok(lockLine(harness, "refusal"));
+  field.value = MAINNET_WIF;
+  harness.dispatch(field, "change");
+  assert.equal(field.value, "");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+test("the lock source has no screened refusal text copy", () => {
+  assert.equal(appSource.includes("screenedRefusalValue"), false);
+});
+
 test("a second refused paste after a clean edit keeps the new content", () => {
   const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
   const field = harness.field("purpose");

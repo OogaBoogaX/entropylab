@@ -27522,7 +27522,6 @@ function hodlInitOnlineLock() {
   let applying = false;
   let redispatching = false;
   let screenedRefusalField = null;
-  let screenedRefusalValue = null;
   let ended = false;
   let modal = null;
   let allowButton = null;
@@ -27739,7 +27738,6 @@ function hodlInitOnlineLock() {
     if (!lockedWithText.length) return;
     if (wipeNotice !== "online") wipeNotice = "page";
     screenedRefusalField = null;
-    screenedRefusalValue = null;
     try { clearScreenedKeyFields(); } catch {}
     try {
       try { hodlConcealPrivateValues(); } catch {}
@@ -28196,13 +28194,11 @@ function hodlInitOnlineLock() {
     }
   };
   const dismissScreenedRefusal = () => {
-    screenedRefusalValue = null;
     if (!screenedRefusalField) return;
     screenedRefusalField = null;
     noteSignature = null;
   };
   const showScreenedRefusal = (field) => {
-    screenedRefusalValue = null;
     screenedRefusalField = field;
     lastFieldId = field.id || null;
     noteSignature = null;
@@ -28265,7 +28261,6 @@ function hodlInitOnlineLock() {
         if (bootWipe || (!firstEvaluation && (entering || scopeEntering))) {
           const hadAnything = hasAnything();
           screenedRefusalField = null;
-          screenedRefusalValue = null;
           try { clearScreenedKeyFields(); } catch {}
           // "online" tells the user the computer reconnected. An opt-in
           // lifted or a scope newly mainnet while it was already online is
@@ -28366,12 +28361,11 @@ function hodlInitOnlineLock() {
       return false;
     }
     if (!screenedHasKey(field)) {
-      // Blur can fire change after a refusal. An empty value or the value
-      // kept by a refused transfer is not a later clean edit, so either
-      // keeps the refusal; a changed clean value dismisses it below.
-      const value = valueOf(field);
+      // Keep no copy of the box's text. Blur can fire change after a refusal,
+      // so an empty value or any change keeps this box's refusal; input marks
+      // a real edit, and non-empty clean text dismisses the refusal below.
       if (screenedRefusalField === field && field.isConnected !== false &&
-        (value === "" || value === screenedRefusalValue)) {
+        (valueOf(field) === "" || event.type === "change")) {
         return false;
       }
       removeScreenedRefusal(field);
@@ -28410,7 +28404,6 @@ function hodlInitOnlineLock() {
     if (isScreened(field) && event.defaultPrevented === true && screenedHasKey(field) === false &&
       failed === false && !screenedSharesRun(valueOf(field), text)) {
       showScreenedRefusal(field);
-      screenedRefusalValue = valueOf(field);
     } else {
       clearScreenedAndRefresh(field);
     }
@@ -28455,7 +28448,6 @@ function hodlInitOnlineLock() {
       failed === false && !screenedSharesRun(valueOf(field), data) &&
       !screenedSharesRun(valueOf(field), transferred)) {
       showScreenedRefusal(field);
-      screenedRefusalValue = valueOf(field);
     } else {
       clearScreenedAndRefresh(field);
     }
