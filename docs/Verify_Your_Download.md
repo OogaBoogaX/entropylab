@@ -175,8 +175,8 @@ primary fingerprint is the one to compare.
 **What the results mean**
 
 - **Three or more good signatures that count, each from a different signer
-  in the table, with matching fingerprints, and no signature that GPG cannot
-  check:**
+  in the table, with matching fingerprints, no `BAD signature` line, and no
+  signature that GPG cannot check:**
   the hash list is genuine. With step 1's matching checksum, your file is the
   one they signed.
 - **`WARNING: This key is not certified with a trusted signature`:** this is
