@@ -79,7 +79,7 @@ test("BIP329 pubkey accepts 32, 33 and 65 bytes and rejects malformed encodings"
 
 test("equivalent public-key encodings require conflict review, but the opposite point stays distinct", async () => {
   const { reviewLabels } = await load();
-  const x = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483";
+  const x = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
   const uncompressed = "04" + x + "483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8";
   const stored = { ...pubkey, ref: "02" + x, label: "Original" };
   const malformed = { ...pubkey, ref: "not-a-point" };
@@ -102,7 +102,7 @@ test("label descriptor keypaths validate full SEC points without changing wallet
     assert.deepEqual(plan.records, []);
     assert.deepEqual(plan.issues, [{ line: 1, reason: "invalid" }]);
   }
-  for (const keypath of ["wpkh(" + pubkey.ref + ")", "pk(0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8)"]) {
+  for (const keypath of ["wpkh(" + pubkey.ref + ")", "pk(0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8)"]) {
     const row = { ...address, keypath };
     assert.deepEqual(reviewLabels([], [lines(row)]).records, [row]);
   }
