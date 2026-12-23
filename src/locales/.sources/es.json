@@ -3606,5 +3606,12 @@
   "Match. The address comes from this phrase.": "ff65271b18723fe1839be6a58a5780d38ddb78ee6faa8701dfacf9223f68c03b",
   "Match. The address comes from this key.": "ce07f191e3b3b327ceae27897d44a28b37a7a6ccd81f1338416ce1971c72fca9",
   "This is a {type} address from this phrase. A phrase gives addresses of every type. Check that your wallet uses {type} addresses. A wallet that uses another type may not show coins sent to this address.": "be24239b6b89d7df860cfca12fd55b1dc550033bc5fc10a3c824dd1dc116c94d",
-  "This is a {type} address from this key. The key does not say which address type its wallet uses. Check that your wallet uses {type} addresses. A wallet that uses another type may not show coins sent to this address.": "16c697bf29ec438b03ce5e4a80bbb6256c8e0d1f8776441dc7d9a71f7fd0a532"
+  "This is a {type} address from this key. The key does not say which address type its wallet uses. Check that your wallet uses {type} addresses. A wallet that uses another type may not show coins sent to this address.": "16c697bf29ec438b03ce5e4a80bbb6256c8e0d1f8776441dc7d9a71f7fd0a532",
+  "Sandboxed Lightning test inputs": "dda583adba760e04deea67f84006613ac523f1013ac8650ab72556c99a8d544e",
+  "Unable to derive. Check your test inputs.": "5d2c3526b49f70bfaf1be617ec6f09c26a5d7a09e2415708eeb6b189469c806e",
+  "Disconnect from the network before entering test data.": "742f851625def40e7550c883988b5154f113eadadadd19b9883152aaeec2d735",
+  "Working…": "5474eef8d0f179c707cf418e2bbb468c77cc24edc5e9f5f4e137e85e06a8eea0",
+  "Sandboxed Lightning test": "b548dc849f9e5ef66d68391439bc9439aee6645367ce6966cff37042c6c26c11",
+  "Preview only. Disconnect first and use a public test phrase, never a real seed phrase. The sandbox sends this page only the public node key. A separate browser process is not guaranteed.": "bbea892efc2e96ee38ac5ae15f7eab8e34f28e6aac2912056de59744987f5857",
+  "LND's key path depends on the selected network. LDK uses the same path on every network. A different BIP-39 passphrase gives a different key.": "159410e12cb1b36a5684acdda3188400af84d584c10fe6614fee68ad5e439fa9"
 }
