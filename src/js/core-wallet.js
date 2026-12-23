@@ -104,7 +104,7 @@ var hodlCoreWallet = (() => {
   };
 
   // Throws unless the whole body is a public descriptor or a bare key.
-  const readPublicDescriptor = (body, decode, { originsOnly = false, validateXOnly } = {}) => {
+  const readPublicDescriptor = (body, decode, { originsOnly = false, validateLabelKey } = {}) => {
     let at = 0;
     const fail = () => {
       throw NOT_PUBLIC;
@@ -156,14 +156,18 @@ var hodlCoreWallet = (() => {
         }
         return;
       }
-      if (uncompressed && take(UNCOMPRESSED_PUBLIC) !== null) return;
+      if (uncompressed) {
+        const point = take(UNCOMPRESSED_PUBLIC);
+        if (point !== null) return !validateLabelKey || validateLabelKey(point) || fail();
+      }
       // Only the BIP329 keypath reader supplies this check. A raw 32-byte
       // value is still private for every wallet.dat display decision.
-      if (taproot && validateXOnly) {
+      if (taproot && validateLabelKey) {
         const x = take(/[0-9a-fA-F]{64}(?=[,)])/y);
-        if (x !== null) return validateXOnly(x) || fail();
+        if (x !== null) return validateLabelKey(x) || fail();
       }
-      need(COMPRESSED_PUBLIC);
+      const point = need(COMPRESSED_PUBLIC);
+      if (validateLabelKey && !validateLabelKey(point)) fail();
     };
     // A threshold, then its items: at least one, and no fewer than it.
     const counted = (item) => {
@@ -228,10 +232,10 @@ var hodlCoreWallet = (() => {
       return false;
     }
   };
-  const isLabelKeypath = (body, decode, validateXOnly) => {
+  const isLabelKeypath = (body, decode, validateLabelKey) => {
     if (!body.includes("(")) return false;
     try {
-      readPublicDescriptor(body, decode, { validateXOnly });
+      readPublicDescriptor(body, decode, { validateLabelKey });
       return true;
     } catch {
       return false;

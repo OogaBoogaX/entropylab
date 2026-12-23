@@ -133,10 +133,22 @@ function unambiguous(line) {
   return true;
 }
 
+// Compare the SEC point, not the encoding. BIP340's x-only convention
+// selects the even-Y point; the opposite 03 point remains distinct.
+// Preserve the original record's ref when merging and tolerate old rows.
+function pubkeyIdentity(ref) {
+  try {
+    return Array.from(secp256k1.Point.fromHex(ref.length === 64 ? "02" + ref : ref).toBytes(true),
+      (byte) => byte.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return ref.toLowerCase();
+  }
+}
+
 function identity({ type, ref, origin }) {
   const fold = type !== "xpub" && (type !== "addr" || /^(bc|tb|bcrt)1/i.test(ref));
   const wallet = origin?.replace(/\[[\da-fA-F]{8}/g, (fp) => fp.toLowerCase()).replace(/(\d)h/g, "$1'");
-  return JSON.stringify([type, fold ? ref.toLowerCase() : ref, wallet]);
+  return JSON.stringify([type, type === "pubkey" ? pubkeyIdentity(ref) : fold ? ref.toLowerCase() : ref, wallet]);
 }
 
 function checkSize(text) {
