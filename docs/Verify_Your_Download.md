@@ -170,13 +170,19 @@ instead.
 
 This table is the project's current list. When the project learns that a
 signer's key is revoked or replaced, it marks the row here and updates that
-signer's file under `keys/` in the repository. Read the table on GitHub when
-you check, not in a saved copy of this guide.
+signer's file under `keys/` in the repository. Read the table in
+[this guide on the `rock` branch](https://github.com/OogaBoogaX/entropylab/blob/rock/docs/Verify_Your_Download.md)
+when you check, not in a saved copy of this guide or an older copy shown at
+a release tag or commit.
 
 A release's `KEYS` file is frozen when the release is made. To let GPG warn
-you as well, import the files from [`keys/`](../keys) in the repository
-before you verify. First check that the fingerprint `gpg --show-keys`
-prints for each file matches its row in the table.
+you as well, import the files from
+[`keys/` on the `rock` branch](https://github.com/OogaBoogaX/entropylab/tree/rock/keys) before you verify;
+`rock` is the right place for the table and these key files, though not for
+the checksum files. First check that the fingerprint `gpg --show-keys`
+prints for each file matches its row in the table. If you already ran the
+`gpg --verify` step, run it again after the import: a check run before the
+import cannot show the warning.
 
 Portland.HODL and w-s-bitcoin sign with subkeys (`C0AF3AD083D6B40A` and
 `EFBB6C556124B3DE`). GPG shows the subkey and its primary fingerprint, and the
