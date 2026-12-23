@@ -550,6 +550,14 @@ following model:
   that root (the same rule COLDCARD uses). Anyone who has the parent seed,
   the exact passphrase, the application, and the index can reproduce every
   child; protect the parent for the combined value of all derived wallets.
+- The preview Lightning pilot keeps phrase and passphrase inputs inside
+  a static sandboxed frame with an opaque origin. Its disposable worker
+  receives the inputs there. Only a public node key, sizing and lifecycle
+  messages cross back to the page. The host validates the sending window,
+  opaque origin and payload. Clear, network changes and reconnection
+  replace the frame. Page exit and End Session remove it. Offline status
+  is a browser signal. A compromised parent could substitute a different
+  form, and browsers do not guarantee separate processes or memory erasure.
 - The Lightning tab deciphers LND aezeed cipher seeds and derives node
   identity keys in WebAssembly; it never creates seeds. The scrypt KDF runs
   at LND's parameters (N=2^15, r=8, p=1) and both scrypt exports bound the
