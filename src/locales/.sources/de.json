@@ -3255,7 +3255,6 @@
   "Keys {a} and {b} are the same.": "4777a0fd85e1afa4ac04c24abb196fece797bb20666d8f062fdb120b49da065c",
   "Tweaks applied: {n}": "75cbc50474ebf6a06554c2527591f387594939415aaafeec4cac9aedbab45418",
   "Calculated Taproot address": "1380c0e9b4b8d04643d4f9f93134550e69a4c61831024eed6f72289731453df3",
-  "This does not show who holds these keys. Compare every key with your cosigners' keys from a source you trust.": "607663781fd97cccec1829af311b5149d978d9d0e484b1c3810d540627f5a019",
   "Nonces and partial signatures are not checked here.": "e9e4b37b124edceaa2525303e8d8758536486e527e9f823c028517c108c7d7e5",
   "Original PSBT": "242f5bbc3d7eecd249a801f24e9577531adba006c893158b81b5921f7af7f77d",
   "The PSBT you sent to the receiver.": "a84f61a25ac589e4e3f413336fe6da275289f8dd5c5626bb33a8b9b0d2c155e2",
@@ -3601,5 +3600,6 @@
   "Inconclusive. This preview checks only proof messages of 2 to 330 printable ASCII characters (plain English letters, digits, common keyboard symbols and spaces), with no space at the start or end and no three spaces in a row.": "04e483fe7eae1ecf44d4c8d33861ea26673aaa629b4e5513b812581b2732e64a",
   "Receive addresses stay hidden until Check my written shares passes.": "42c96bb646a2bc1a6d15d86980d08dfe73a49c4aa6b9b46b22185fb29536956b",
   "Made {count} shares from {rolls} rolls, with a passphrase. Any {threshold} of them, together with that passphrase, restore the wallet below.": "38ebe771726e8d972259abd77e7cb2108c53e67a4a68fc0e254fc0b76080aebd",
-  "Made {count} shares from {rolls} rolls, with no passphrase. Any {threshold} of them restore the wallet below.": "bf4d6a3d5a570ed2b29f3ff4817bd238f8c31fb0680e555d0e7c3214058cc38e"
+  "Made {count} shares from {rolls} rolls, with no passphrase. Any {threshold} of them restore the wallet below.": "bf4d6a3d5a570ed2b29f3ff4817bd238f8c31fb0680e555d0e7c3214058cc38e",
+  "This does not show who holds these keys. Check that your own key is in the list. Compare all remaining keys with your cosigners' keys from a source you trust.": "22012d859357cbe142b65b1eb4a5164129d54ceb7d581bbbfab2bc17a6d7236e"
 }
