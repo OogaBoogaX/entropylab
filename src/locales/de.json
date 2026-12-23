@@ -3613,5 +3613,9 @@
   "Working…": "Arbeite…",
   "Sandboxed Lightning test": "Sandboxed Lightning Test",
   "Preview only. Disconnect first and use a public test phrase, never a real seed phrase. The sandbox sends this page only the public node key. A separate browser process is not guaranteed.": "Nur Vorschau. Trennen Sie zuerst die Verbindung und verwenden Sie eine öffentliche Testphrase, niemals eine echte Seed-Phrase. Die Sandbox sendet diese Seite nur den öffentlichen Knotenschlüssel. Ein separater Browserprozess ist nicht garantiert.",
-  "LND's key path depends on the selected network. LDK uses the same path on every network. A different BIP-39 passphrase gives a different key.": "Der Schlüsselpfad von LND hängt vom ausgewählten Netzwerk ab. LDK verwendet auf jedem Netzwerk denselben Pfad. Eine andere BIP-39-Passphrase ergibt einen anderen Schlüssel."
+  "LND's key path depends on the selected network. LDK uses the same path on every network. A different BIP-39 passphrase gives a different key.": "Der Schlüsselpfad von LND hängt vom ausgewählten Netzwerk ab. LDK verwendet auf jedem Netzwerk denselben Pfad. Eine andere BIP-39-Passphrase ergibt einen anderen Schlüssel.",
+  "Continue without a passphrase?": "Ohne Passphrase fortfahren?",
+  "Your last key used a passphrase. The passphrase box is empty. Without that passphrase, the same seed words open a different wallet.": "Ihr letzter Schlüssel hat eine Passphrase verwendet. Das Passphrase-Feld ist leer. Ohne diese Passphrase öffnen dieselben Seed-Wörter eine andere Wallet.",
+  "Enter passphrase": "Passphrase eingeben",
+  "Continue without passphrase": "Ohne Passphrase fortfahren"
 }
