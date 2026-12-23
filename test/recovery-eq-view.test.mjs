@@ -152,6 +152,14 @@ function scopeLine(panel, scope) {
   return findByData(panel.byId("recovery-eq-result"), "data-recovery-eq-scope", scope);
 }
 
+function verdictHeadline(panel, verdict = "consistent") {
+  const note = findByData(panel.byId("recovery-eq-result"), "data-recovery-eq-verdict", verdict);
+  assert.ok(note, `missing ${verdict} verdict`);
+  const [headline] = Array.from(note.children ?? note.childNodes ?? []);
+  assert.ok(headline, "missing verdict headline");
+  return headline.textContent;
+}
+
 function errorNote(panel, kind) {
   return findByData(panel.byId("recovery-eq-result"), "data-recovery-eq-error", kind);
 }
@@ -229,6 +237,177 @@ test("a fallback scan match on the receive branch keeps the receive step", () =>
   assert.equal(step.getAttribute("data-recovery-eq-branch"), null);
   assert.equal(findByData(result, "data-recovery-eq-branch", "change"), null);
   assert.ok(scopeLine(panel, "first-20"));
+});
+
+test("a plain-xpub scan match names its address type, unlike a zpub match", () => {
+  const account = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC)).derive("m/44'/0'/0'");
+  const xpub = account.neutered().publicExtendedKey;
+  const address = addressFor("p2wpkh", account.derive("m/0/0").publicKey, "mainnet");
+  const open = mountPanel();
+  fill(open, {
+    "recovery-eq-extended": xpub,
+    "recovery-eq-address": address,
+  });
+  compare(open);
+
+  assert.equal(open.byId("recovery-eq-result").getAttribute("data-state"), "consistent");
+  assert.ok(scopeLine(open, "first-20"));
+  assert.ok(scopeLine(open, "address-type"));
+
+  const closed = mountPanel();
+  fill(closed, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
+  compare(closed);
+
+  assert.equal(closed.byId("recovery-eq-result").getAttribute("data-state"), "consistent");
+  assert.ok(scopeLine(closed, "first-20"));
+  assert.equal(scopeLine(closed, "address-type"), null);
+  assert.notEqual(verdictHeadline(open), verdictHeadline(closed));
+});
+
+test("the address-type line carries the matched script type (p2pkh, p2wpkh)", () => {
+  const account = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC)).derive("m/44'/0'/0'");
+  const xpub = account.neutered().publicExtendedKey;
+  const publicKey = account.derive("m/0/0").publicKey;
+  const lines = [];
+  for (const scriptType of ["p2pkh", "p2wpkh"]) {
+    const panel = mountPanel();
+    fill(panel, {
+      "recovery-eq-extended": xpub,
+      "recovery-eq-address": addressFor(scriptType, publicKey, "mainnet"),
+    });
+    compare(panel);
+
+    const line = scopeLine(panel, "address-type");
+    assert.ok(line, scriptType);
+    assert.equal(line.getAttribute("data-recovery-eq-type"), scriptType);
+    lines.push(line.textContent);
+  }
+  assert.notEqual(lines[0], lines[1]);
+});
+
+test("a phrase-only scan match names its address type and phrase source", () => {
+  const phrase = mountPanel();
+  fill(phrase, {
+    "recovery-eq-phrase": BIP84_MNEMONIC,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
+  compare(phrase);
+
+  assert.equal(phrase.byId("recovery-eq-result").getAttribute("data-state"), "consistent");
+  const line = scopeLine(phrase, "address-type");
+  assert.ok(line);
+  assert.equal(line.getAttribute("data-recovery-eq-type-source"), "seed");
+  assert.equal(line.getAttribute("data-recovery-eq-type"), "p2wpkh");
+
+  const zpub = mountPanel();
+  fill(zpub, {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
+  compare(zpub);
+
+  const xpub = mountPanel();
+  fill(xpub, {
+    "recovery-eq-extended": BIP84_XPUB,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
+  compare(xpub);
+
+  assert.notEqual(verdictHeadline(phrase), verdictHeadline(zpub));
+  assert.notEqual(verdictHeadline(phrase), verdictHeadline(xpub));
+});
+
+test("a plain-xpub address-type line names its key source and script type", () => {
+  const panel = mountPanel();
+  fill(panel, {
+    "recovery-eq-extended": BIP84_XPUB,
+    "recovery-eq-address": BIP84_ADDR0,
+  });
+  compare(panel);
+
+  const line = scopeLine(panel, "address-type");
+  assert.ok(line);
+  assert.equal(line.getAttribute("data-recovery-eq-type-source"), "key");
+  assert.equal(line.getAttribute("data-recovery-eq-type"), "p2wpkh");
+});
+
+test("invalid address-type metadata is treated as not open", () => {
+  const baseOutcome = () => ({
+    verdict: "consistent",
+    steps: [{ name: "Receive address", ok: true, detail: "matched xpub/0/0" }],
+  });
+  const records = {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": BIP84_ADDR0,
+  };
+  const ordinary = mountPanel({ compare: baseOutcome });
+  fill(ordinary, records);
+  compare(ordinary);
+  const headline = verdictHeadline(ordinary);
+
+  for (const metadata of [
+    { addressTypeOpen: "yes", addressScanScriptType: "p2wpkh" },
+    { addressTypeOpen: true, addressScanScriptType: "p2wsh" },
+  ]) {
+    const panel = mountPanel({ compare: () => ({ ...baseOutcome(), ...metadata }) });
+    fill(panel, records);
+    compare(panel);
+
+    const label = JSON.stringify(metadata);
+    assert.equal(panel.byId("recovery-eq-result").getAttribute("data-state"), "consistent", label);
+    assert.ok(scopeLine(panel, "first-20"), label);
+    assert.equal(scopeLine(panel, "address-type"), null, label);
+    assert.equal(verdictHeadline(panel), headline, label);
+  }
+});
+
+test("address-type source metadata fails closed and an older outcome defaults to key", () => {
+  const baseOutcome = () => ({
+    verdict: "consistent",
+    steps: [{ name: "Receive address", ok: true, detail: "matched xpub/0/0" }],
+  });
+  const records = {
+    "recovery-eq-extended": BIP84_ZPUB,
+    "recovery-eq-address": BIP84_ADDR0,
+  };
+  const ordinary = mountPanel({ compare: baseOutcome });
+  fill(ordinary, records);
+  compare(ordinary);
+  const headline = verdictHeadline(ordinary);
+
+  const invalid = mountPanel({
+    compare: () => ({
+      ...baseOutcome(),
+      addressTypeOpen: true,
+      addressScanScriptType: "p2wpkh",
+      addressTypeSource: "other",
+    }),
+  });
+  fill(invalid, records);
+  compare(invalid);
+
+  assert.equal(invalid.byId("recovery-eq-result").getAttribute("data-state"), "consistent");
+  assert.equal(scopeLine(invalid, "address-type"), null);
+  assert.equal(verdictHeadline(invalid), headline);
+
+  const older = mountPanel({
+    compare: () => ({
+      ...baseOutcome(),
+      addressTypeOpen: true,
+      addressScanScriptType: "p2wpkh",
+    }),
+  });
+  fill(older, records);
+  compare(older);
+
+  const line = scopeLine(older, "address-type");
+  assert.ok(line);
+  assert.equal(line.getAttribute("data-recovery-eq-type-source"), "key");
+  assert.equal(line.getAttribute("data-recovery-eq-type"), "p2wpkh");
+  assert.notEqual(verdictHeadline(older), headline);
 });
 
 test("ambiguous scan detail without a path keeps the receive label", () => {

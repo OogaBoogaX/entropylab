@@ -205,6 +205,7 @@ const expectedLessonSteps = {
   notes: 2,
   "journal-keys": 2,
   "journal-session": 2,
+  bip322: 2,
   ots: 2,
   slip39: 2,
   seedqr: 2,
@@ -253,7 +254,7 @@ test("catalog covers released workspaces with complete steps, unique IDs, and ex
   assert.ok(featureGuideEntries.every(([, lesson]) => lessons.some((item) => item.id === lesson)));
 });
 
-test("a release import without the preview define omits the nonce-taproot step", async () => {
+test("a release import without the preview define omits preview guide content", async () => {
   const saved = globalThis.__ENTROPYLAB_PREVIEW__;
   delete globalThis.__ENTROPYLAB_PREVIEW__;
   try {
@@ -261,6 +262,9 @@ test("a release import without the preview define omits the nonce-taproot step",
     const steps = release.featureGuideLessons().find((lesson) => lesson.id === "nonce").steps;
     assert.equal(steps.some((step) => step.id === "nonce-taproot"), false, "without the define the preview-only step is absent");
     assert.equal(steps.length, 2, "the release copy keeps the two released steps");
+    assert.ok(!release.featureGuideLessons().some(({ id }) => id === "bip322"));
+    assert.ok(!release.featureGuideEntries.some(([, id]) => id === "bip322"));
+    assert.ok(!release.featureGuideStations().some(tab => tab.stations.some(station => station.lesson === "bip322")));
     assert.equal(featureGuideLessons().find((lesson) => lesson.id === "nonce").steps.some((step) => step.id === "nonce-taproot"), true, "control: the preview copy keeps the step");
   } finally {
     globalThis.__ENTROPYLAB_PREVIEW__ = saved;
@@ -449,6 +453,8 @@ for (const preview of [false, true]) {
       assert.ok(bundle, "app bundle missing");
       const doc = new MiniDocument();
       doc.body.innerHTML = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>/gi, "");
+      assert.equal(!!doc.getElementById("bip322-tool-intro"), preview);
+      assert.equal(bundle.includes("bip322-tool-intro"), preview);
       assert.equal(doc.getElementById("guide-basics")?.dataset.guideOpen, preview ? "basics" : undefined);
       assert.equal(!!doc.getElementById("guide-open")?.hasAttribute("data-guide-open"), preview);
       for (const id of ["guide-basics", "guide-open", "feature-guide-dialog", "guide-contents", "guide-download-verification"]) {
@@ -695,7 +701,7 @@ const expectedStationTabs = [
   ["sp", ["silent", "bip47"]],
   ["vanity", ["vanity"]],
   ["journal", ["journal", "notes", "journal-keys", "journal-session"]],
-  ["verify", ["ots", "slip39", "seedqr", null, null]],
+  ["verify", ["ots", "slip39", "bip322", "seedqr", null, null]],
 ];
 
 test("Codex32 shares have a lesson and an Explain this tool entry in Seed tools order", () => {
@@ -841,6 +847,7 @@ test("existing and new Explain this tool entries open their own lessons", () => 
     ["journal-tool-intro", "journal"], ["journal-notes-tool-intro", "notes"],
     ["journal-keymanager-tool-intro", "journal-keys"], ["journal-state-tool-intro", "journal-session"],
     ["journal-log-tool-intro", "journal-session"],
+    ["bip322-tool-intro", "bip322"],
   ];
   assert.deepEqual(featureGuideEntries, expected);
   const lessons = featureGuideLessons();

@@ -285,7 +285,7 @@ function enableDerivation(c) {
   // No passphrase vault is bound here: the derivation reads the field's text.
   Object.assign(c, { hodlPassphraseVaultField: null, TextEncoder, TextDecoder });
   runInNewContext(app.slice(app.indexOf("class HodlDerivationCancelledError"), app.indexOf("function hodlDerivationButton")), c);
-  for (const name of ["hodlResultHasSeed", "hodlResultHasRoot", "hodlResultHasSingleKey", "hodlResultHasImportedPrivate", "hodlCalculateKey", "hodlPassphraseFieldBytes", "hodlThrowIfPassphraseRefused"])
+  for (const name of ["hodlResultHasSeed", "hodlResultHasRoot", "hodlResultHasSingleKey", "hodlResultHasImportedPrivate", "hodlBrainHdActive", "hodlCalculateKey", "hodlPassphraseFieldBytes", "hodlThrowIfPassphraseRefused"])
     runInNewContext(loadSlice(name), c);
 }
 
@@ -443,6 +443,126 @@ test("in-session restore carries an archived refusal onto a matching live input"
   assert.equal(c.hodlKeyManagerPending[0], live);
   assert.equal(live.passphraseRefused, true, "restoring onto the matching input discarded the archived refusal");
   assert.equal(c.hodlKeyManagerIgnored.length, 0);
+});
+
+test("capturing keeps an imported refusal while the field is empty, even without the lock", () => {
+  const { context: c } = importHarness();
+  let value = "";
+  c.hodlPassphraseFieldBytes = () => new TextEncoder().encode(value);
+  runInNewContext(loadSlice("hodlStorePassphrase"), c);
+  const state = c.hodlNewKeyState("Refused input");
+  state.passphraseRefused = true;
+  c.hodlStorePassphrase(state);
+  assert.equal(state.passphraseRefused, true);
+  value = "TREZOR";
+  c.hodlStorePassphrase(state);
+  assert.equal(state.passphraseRefused, false);
+  value = "";
+  c.hodlFileLock = { passphraseRefused: () => true };
+  c.hodlStorePassphrase(state);
+  assert.equal(state.passphraseRefused, true);
+});
+
+test("restore copies an archived refusal only onto a live input with an empty passphrase", async () => {
+  for (const pass of ["", "TREZOR"]) {
+    const { context: c } = importHarness();
+    const live = c.hodlNewKeyState("Live input");
+    live.fields.seed = WORDS;
+    live.fields.pass = pass;
+    live.result = { masterIdentity: "same-wallet", masterFingerprint: "deadbeef" };
+    const archived = c.hodlKeyManagerEntry({ ...live, passphraseRefused: true });
+    c.hodlKeyManagerPending.push(live);
+    c.hodlKeyManagerIgnored.push(archived);
+    await c.hodlKeyManagerRestoreIgnored(archived);
+    if (pass) assert.notEqual(live.passphraseRefused, true);
+    else assert.equal(live.passphraseRefused, true);
+  }
+});
+
+test("Key Station refuses a marked empty passphrase without the lock and allows re-entry and intentional blanks", async () => {
+  const setup = async (marked) => {
+    const { context: c, importFile } = importHarness();
+    const entry = legacyEntry();
+    entry.fields.pass = "";
+    if (marked) entry.passphraseRefused = true;
+    await importFile(serializeKeyVault([entry]));
+    enableBatch(c);
+    const station = enableStationPassphraseRefusal(c);
+    delete c.hodlFileLock;
+    c.hodlActiveKey = c.hodlFillLabFromKey(c.hodlKeyManagerPending[0]);
+    c.hodlRestoreKey();
+    return { c, passField: station.passField };
+  };
+  const { c, passField } = await setup(true);
+  let planReads = 0, derivations = 0;
+  const errors = [];
+  c.hodlReadDerivationPlan = () => { planReads += 1; return { network: "mainnet", coinType: 0 }; };
+  const derive = c.hodlMnemonicWalletWithProgress;
+  c.hodlMnemonicWalletWithProgress = async (...args) => { derivations += 1; return derive(...args); };
+  const makeError = c.hodlError;
+  c.hodlError = (text) => { errors.push(String(text)); return makeError(text); };
+  assert.equal(await c.hodlCalculateKey({}), false);
+  assert.equal(planReads, 0);
+  assert.equal(derivations, 0);
+  assert.equal(c.hodlKeyManagerPending.length, 1);
+  assert.ok(errors.some((text) => text.includes("passphrase was cleared")));
+
+  passField.value = "TREZOR";
+  assert.equal(await c.hodlCalculateKey({}), true);
+  assert.equal(derivations, 1);
+  const expectedRoot = HDKey.fromMasterSeed(mnemonicToSeedSync(WORDS, "TREZOR"));
+  const expectedAddress = p2wpkh(expectedRoot.derive("m/84'/0'/0'/0/0").publicKey).address;
+  assert.equal(c.hodlKeys[c.hodlActiveKey].result.address, expectedAddress);
+
+  const blank = await setup(false);
+  assert.equal(await blank.c.hodlCalculateKey({}), true);
+  assert.equal(blank.c.hodlKeys[blank.c.hodlActiveKey].result.address, "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu");
+});
+
+test("Key Station checks a passphrase refusal only when the selected mode reads it", async () => {
+  const setup = async (mode, brainHd = false) => {
+    const { context: c, importFile } = importHarness();
+    const entry = legacyEntry();
+    entry.fields.pass = "";
+    entry.fields.key = brainHd ? "brain wallet input" : WIKI_WIF;
+    entry.passphraseRefused = true;
+    await importFile(serializeKeyVault([entry]));
+    enableBatch(c);
+    const { refused } = enableStationPassphraseRefusal(c);
+    c.hodlActiveKey = c.hodlFillLabFromKey(c.hodlKeyManagerPending[0]);
+    c.hodlRestoreKey();
+    c.hodlKeys[c.hodlActiveKey].passphraseRefused = true;
+    c.hodlKeyMode = mode;
+    c.hodlNormalizePrivateKeyKind = () => brainHd ? "brain" : "wif";
+    c.hodlBrainWalletOutput = () => brainHd ? "hd" : "single";
+    refused.add("pass");
+    return c;
+  };
+
+  const single = await setup("key");
+  single.hodlReadCoinType = () => 0;
+  single.hodlNetworkFromCoinType = () => "mainnet";
+  single.hodlSecureKeyApplies = () => false;
+  single.hodlBrainWalletTrimEnabled = () => false;
+  single.hodlAssertPrivateKeyKind = () => {};
+  // A known-good harness wallet body isolates the refusal gate from the
+  // separately tested single-key cryptography.
+  const singleResult = await single.hodlMnemonicWalletWithProgress(WORDS, "", "mainnet");
+  let singleDerivations = 0;
+  single.hodlSingleKeyWallet = () => {
+    singleDerivations += 1;
+    return singleResult;
+  };
+  assert.equal(await single.hodlCalculateKey({ setTotal() {}, step() {} }), true);
+  assert.equal(singleDerivations, 1);
+
+  for (const [label, mode, brainHd] of [["seed", "seed", false], ["brain-HD", "key", true]]) {
+    const c = await setup(mode, brainHd);
+    let planReads = 0;
+    c.hodlReadDerivationPlan = () => { planReads += 1; return { network: "mainnet", coinType: 0 }; };
+    assert.equal(await c.hodlCalculateKey({}), false, label);
+    assert.equal(planReads, 0, label);
+  }
 });
 
 test("Key Station tab switches restore the refused tab's own passphrase refusal", async () => {

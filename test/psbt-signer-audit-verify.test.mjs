@@ -5,10 +5,14 @@
 // expected verdicts (a genuine signature verifies, a flipped byte cannot,
 // a missing UTXO claim or an exhausted budget fails closed) never come
 // from the code under test. Run with `npm test`.
+import { createHash } from "node:crypto";
+import { runInNewContext } from "node:vm";
+import { verifyBip322 } from "../src/js/bip322.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as btc from "@scure/btc-signer";
+import { bech32, bech32m } from "@scure/base";
 import { secp256k1 as nobleSecp256k1, schnorr as nobleSchnorr } from "@noble/curves/secp256k1.js";
 import { sha256 as hodlSha256, hash160 as hodlHash160 } from "../src/js/hashes.js";
 import { hex as hodlHex } from "../src/js/coders.js";
@@ -1809,3 +1813,533 @@ test("a 64 KiB PUSHDATA4 push does not hide the OP_CODESEPARATOR that follows it
 // 195:10 (`pc < script.length` -> `<=`): one extra loop turn reads op undefined, matches no branch, and the scan ends false.
 // 196/198-200/202 boundary mutants (left/len arithmetic, `left < n` -> false or `<=`, `data > left - header` -> false or `>=`): each only turns "break" into "skip past the end" on a truncated or exactly-fitting final push; both end the scan false.
 // 200:134 (`* 16777216` -> `/`): differs only for a push of 16 MiB or more, which no PSBT within the load limits carries.
+
+// Exercise the verifier's script-classification and delayed-template boundaries
+// without constructing any signed proof. The existing public interoperability
+// cases below cover the full verification path.
+test("BIP322 classification requires exact canonical output and redeem scripts", () => {
+  const source = readFileSync(new URL("../src/js/bip322.js", import.meta.url), "utf8");
+  const helpers = source.slice(source.indexOf("function check("), source.indexOf("function challengeScript("));
+  const prefix = source.slice(source.indexOf("function verifyInput("), source.indexOf("  const segwit ="));
+  const unsupported = Symbol("unsupported");
+  const classify = runInNewContext(helpers + prefix + "return program.type; }\nverifyInput", {
+    OutScript: btc.OutScript, Script: btc.Script, Uint8Array,
+    empty: new Uint8Array(), eqBytes: (a,b) => Buffer.from(a).equals(Buffer.from(b)),
+    hash160: hodlHash160, unsupported,
+  });
+  const program = new Uint8Array(20);
+  const canonical = btc.OutScript.encode({ type: "wpkh", hash: program });
+  const nonminimal = Uint8Array.of(0, 0x4c, 20, ...program);
+  const inputs = script => ({ claim: { scriptPubKey: script }, scriptSig: new Uint8Array(), stack: [] });
+  assert.equal(classify({}, 0, inputs(canonical)), "wpkh");
+  assert.throws(() => classify({}, 0, inputs(nonminimal)), error => error === unsupported);
+  for (const redeem of [canonical, nonminimal]) {
+    const wrapped = btc.OutScript.encode({ type: "sh", hash: hodlHash160(redeem) });
+    const input = { ...inputs(wrapped), scriptSig: btc.Script.encode([redeem]) };
+    if (redeem === canonical) assert.equal(classify({}, 0, input), "wpkh");
+    else assert.throws(() => classify({}, 0, input), error => error === unsupported);
+  }
+});
+
+test("BIP322 delayed-key template requires a numeric operand before choosing an arm", () => {
+  const source = readFileSync(new URL("../src/js/bip322.js", import.meta.url), "utf8");
+  const helpers = source.slice(source.indexOf("function check("), source.indexOf("function challengeScript("));
+  const parser = source.slice(source.indexOf("function delayedKey("), source.indexOf("// Route the exact witness"));
+  const unsupported = Symbol("unsupported");
+  const delayedKey = runInNewContext(helpers + parser + "\ndelayedKey", {
+    Script: btc.Script, ScriptNum: btc.ScriptNum, Uint8Array, unsupported,
+    eqBytes: (a,b) => Buffer.from(a).equals(Buffer.from(b)),
+  });
+  for (const width of [32, 33]) {
+    const immediate = new Uint8Array(width).fill(2);
+    const delayed = new Uint8Array(width).fill(3);
+    const template = operand => btc.Script.encode(["IF", immediate, "ELSE", operand,
+      "CHECKSEQUENCEVERIFY", "DROP", delayed, "ENDIF", "CHECKSIG"]);
+    const args = [new Uint8Array(), Uint8Array.of(1)];
+    const tx = { version: 2, inputs: [{ sequence: 10 }] };
+    assert.deepEqual(delayedKey(template(10), args, tx, 0, width), immediate);
+    assert.throws(() => delayedKey(template("NOP"), args, tx, 0, width));
+  }
+});
+
+// BIP322 message verification uses the audit digests. Public vectors and independent proofs.
+{
+  const { Transaction, Script, p2wpkh } = btc;
+  const P2TR = "bc1pcquvhrqv0q68t4m0hfq6tpn006qrskyc7yrqnp2uyrf2emg3wynsdjyk38";
+  const P2TR_MESSAGE = "PURVOQ544B6HUATVBJZN5EZJUU";
+  const P2TR_SIGNATURE = "AUB6B2Rbupzua8LTQIF06516wzl+cwKy1be8RgoiW0riyXdKwe6GTz/5Hnb37m67pJwIKCh+D5jDueG6KpvYpmu8";
+
+  const P2WPKH = "bc1qqthe0hz8klx90e7stf6shclhsvqd5ly96pn53v";
+  const P2WPKH_MESSAGE = "2V6TUTMSH4VQ3Z7WZWKYD7DFNH";
+  const P2WPKH_SIGNATURE = "AkgwRQIhALC6hdfxNy1n45d7UXSskRBdfZW0Al259E1kDMpipdYkAiAJPfZqb+WurZuf1apU5xeE6Igui9dvt5tihQLDvxlY1AEhAqbnruyo677ktQjio7XOchO3w51Dh9AbRVngha5jtNfT";
+
+  const P2WSH = "bc1qw6g0rgrpuxvj4edkwtvzpmt3c5m08mhp8nuk3mrk4erufvlczp5ssdscjd";
+  const P2WSH_MESSAGE = "G7ZTXXOVJFHGDD6XYJAGBAMT5A";
+  const P2WSH_SIGNATURE = "BABIMEUCIQCKl1f9Cj26k0fFWE48+O4ibhYJYPytbDZWJRaaG9BybwIgCbk+3BViWkpuu2RI+41dwtlQ/m/01G860pTFCzDFfokBSDBFAiEA0O77DJsaM7IO+Ht06sp3umzXB64CNNOwf2isZuPfdmwCIGlggOwRSkXsqlPhE1gMdd5hf7ycL33Orfrr4v/XnMGSAUdSIQNsu/OwZurHvJMoiJoSAmmCHLoqIc5Wblh+rek+7rhASCECgYVkUspeAxwRfM6v4GRBhN/gGxTfpPqZuOlBIYZxTJZSrg==";
+
+  const FULL_ADDRESS = "bc1qrqtlzcq86850yzgsyq9sssawx2qxlx5yq3xpkd";
+  const FULL_MESSAGE = "KLE5MMJBTNF4AVZXIO3GIL5UWF";
+  const FULL_SIGNATURE = "AgAAAAABAUrfzHHOLAKmgCIFSTT3krp+cQxj1BDPBN4GBg3tRmFXAAAAAADgBwAAAQAAAAAAAAAAAWoCSDBFAiEAjYj85zyhQKa9DbMO0reDwdhkNwKJkF3q2qFcijXDgMUCIAaQ75s3fwqrCeYIUJugLvhxZFxQIVquGN90vIKCW3QLASEDMurnDzvc0zABUwVwCADfGXoDx/M3SQnYt7e3IHDoU3PgBwAA";
+  const FUTURE_VERSION_SIGNATURE = "AwAAAAABAUrfzHHOLAKmgCIFSTT3krp+cQxj1BDPBN4GBg3tRmFXAAAAAADgBwAAAQAAAAAAAAAAAWoCSDBFAiEAjYj85zyhQKa9DbMO0reDwdhkNwKJkF3q2qFcijXDgMUCIAaQ75s3fwqrCeYIUJugLvhxZFxQIVquGN90vIKCW3QLASEDMurnDzvc0zABUwVwCADfGXoDx/M3SQnYt7e3IHDoU3PgBwAA";
+
+  const LEGACY_ADDRESS = "14vV3aCHBeStb5bkenkNHbe2YAFinYdXgc";
+  const LEGACY_MESSAGE = "Hello World";
+  const LEGACY_SIGNATURE = "IPg+QjkJZe3tgZttQ9tb8q3Me93e1VQbu2zYrYRjpWgFyxHArrut7BGI4yNvkywSXxs74wSG1zVF+qsYrj0iLy0=";
+
+  const result = (message, address, signature) => verifyBip322(message, address, signature);
+
+  // Independent BIP322 fixtures. Use @scure transactions and the public SEC2
+  // generator (scalar 1), including freshly signed inconsistent UTXO claims.
+  const scalar = Buffer.from("00".repeat(31) + "01", "hex");
+  const hash = (name, data) => createHash(name).update(data).digest();
+  function messageSpend(script, message = "proof") {
+    const tag = hash("sha256", "BIP0322-signed-message");
+    const digest = hash("sha256", Buffer.concat([tag, tag, Buffer.from(message)]));
+    const spend = new Transaction({ version: 0, allowUnknownVersion: true });
+    spend.addOutput({ script, amount: 0n });
+    spend.addInput({ txid: new Uint8Array(32), index: 0xffffffff, sequence: 0,
+      finalScriptSig: Script.encode([0, digest]) });
+    return spend.id;
+  }
+
+  test("BIP322 P2WSH delayed-key template accepts a valid immediate-arm signature", () => {
+    const immediate = nobleSecp256k1.getPublicKey(scalar, true);
+    const delayed = nobleSecp256k1.getPublicKey(Buffer.from("00".repeat(31) + "02", "hex"), true);
+    const witnessScript = Script.encode(["IF", immediate, "ELSE", 6, "CHECKSEQUENCEVERIFY",
+      "DROP", delayed, "ENDIF", "CHECKSIG"]);
+    const script = Script.encode([0, hash("sha256", witnessScript)]);
+    const tx = new Transaction({ version: 2, allowUnknownOutputs: true });
+    tx.addInput({ txid: messageSpend(script), index: 0, sequence: 0 });
+    tx.addOutput({ script: Uint8Array.of(0x6a), amount: 0n });
+    const digest = tx.preimageWitnessV0(0, witnessScript, 1, 0n);
+    const der = nobleSecp256k1.sign(digest, scalar, { prehash: false, format: "der" });
+    const verify = signature => {
+      tx.updateInput(0, { finalScriptWitness: [Uint8Array.of(...signature, 1), Uint8Array.of(1), witnessScript] }, true);
+      return result("proof", Buffer.from(script).toString("hex"), "ful" + Buffer.from(tx.hex, "hex").toString("base64"));
+    };
+    assert.equal(verify(der).state, "valid");
+    // Redundant leading zero on R, with both DER lengths adjusted (BIP66).
+    const padded = Uint8Array.of(0x30, der[1] + 1, 0x02, der[3] + 1, 0, ...der.slice(4));
+    assert.equal(verify(padded).state, "invalid");
+  });
+
+  test("full P2PKH enforces STRICTENC even for a correctly signed hybrid key", () => {
+    for (const prefix of [2, 4, 6]) {
+      const pub = nobleSecp256k1.getPublicKey(scalar, prefix === 2);
+      pub[0] = prefix;
+      const script = Script.encode(["DUP", "HASH160", hash("ripemd160", hash("sha256", pub)), "EQUALVERIFY", "CHECKSIG"]);
+      const tx = new Transaction({ version: 2, allowUnknownOutputs: true });
+      tx.addInput({ txid: messageSpend(script), index: 0, sequence: 0 });
+      tx.addOutput({ script: Uint8Array.of(0x6a), amount: 0n });
+      const der = nobleSecp256k1.sign(tx.preimageLegacy(0, script, 1), scalar, { prehash: false, format: "der" });
+      tx.updateInput(0, { finalScriptSig: Script.encode([Uint8Array.of(...der, 1), pub]) });
+      const checked = result("proof", Buffer.from(script).toString("hex"), "ful" + Buffer.from(tx.hex, "hex").toString("base64"));
+      assert.equal(checked.state, prefix === 6 ? "invalid" : "valid", "prefix " + prefix);
+    }
+  });
+
+  function sharedProof(claimed, sequence = 0, reverse = false, message = "proof", input = message, embedded) {
+    const { script, address } = p2wpkh(nobleSecp256k1.getPublicKey(scalar));
+    const previous = new Transaction();
+    previous.addInput({ txid: new Uint8Array(32).fill(1), index: 0 });
+    for (const amount of [21000n, 42000n]) previous.addOutput({ script, amount });
+    const tx = new Transaction({ version: 2, allowUnknownOutputs: true });
+    tx.addInput({ txid: messageSpend(script, message), index: 0, sequence: 0, witnessUtxo: { script, amount: 0n } });
+    const claims = [
+      { txid: previous.id, index: 0, sequence, witnessUtxo: { script, amount: claimed } },
+      { txid: previous.id, index: 1, sequence: 0, nonWitnessUtxo: previous.toBytes(true) },
+    ];
+    for (const input of reverse ? claims.reverse() : claims) tx.addInput(input);
+    tx.addOutput({ script: Uint8Array.of(0x6a), amount: 0n });
+    assert.equal(tx.sign(scalar), 3);
+    tx.finalize();
+    const proof = Buffer.from(tx.toPSBT());
+    return result(input, address, "pof" + (embedded === undefined ? proof : addMessage(proof, Buffer.from(embedded))).toString("base64"));
+  }
+
+  test("proof reconciles witness claims with a shared previous transaction in either order", () => {
+    for (const reverse of [false, true]) {
+      assert.equal(sharedProof(21000n, 0, reverse).state, "valid");
+      const conflict = sharedProof(23000n, 0, reverse);
+      assert.equal(conflict.state, "invalid");
+      assert.deepEqual(conflict.claims, []);
+    }
+  });
+
+  test("later proof sequences are advisory under BIP322 and leave the challenge verdict intact", () => {
+    const checked = sharedProof(21000n, 144);
+    assert.equal(checked.state, "valid");
+    assert.deepEqual(checked.time_locks, { T: 0, S: 0, active: false });
+    assert.equal(checked.claims[0].sequence, 144);
+    assert.equal(sharedProof(21000n, 0x80000001).claims[0].sequence, undefined);
+  });
+
+  test("BIP-322 simple verifies an official P2TR vector", async () => {
+    const verified = await result(P2TR_MESSAGE, P2TR, P2TR_SIGNATURE);
+    assert.equal(verified.state, "valid");
+    assert.equal(verified.prefix, "smp");
+    assert.equal(verified.challenge_type, "p2tr");
+    assert.match(verified.message_hash, /^[0-9a-f]{64}$/);
+  });
+
+  test("canonical smp prefix verifies the same witness", async () => {
+    const verified = await result(P2TR_MESSAGE, P2TR, `smp${P2TR_SIGNATURE}`);
+    assert.equal(verified.state, "valid");
+    assert.equal(verified.prefix, "smp");
+  });
+
+  test("slash-separated smp prefix is rejected", async () => {
+    const verified = await result(P2TR_MESSAGE, P2TR, `smp/${P2TR_SIGNATURE}`);
+    assert.equal(verified.state, "invalid");
+    assert.equal(verified.prefix, "unknown");
+  });
+
+  test("prefixless signature assumes simple variant", async () => {
+    const verified = await result(P2TR_MESSAGE, P2TR, P2TR_SIGNATURE);
+    assert.equal(verified.prefix, "smp");
+  });
+
+  test("legacy colon prefix is not accepted as a BIP-322 prefix", async () => {
+    const verified = await result(P2TR_MESSAGE, P2TR, `smp:${P2TR_SIGNATURE}`);
+    assert.equal(verified.state, "invalid");
+  });
+
+  test("malformed explicit prefix is rejected", async () => {
+    const verified = await result(P2TR_MESSAGE, P2TR, `wat/${P2TR_SIGNATURE}`);
+    assert.equal(verified.state, "invalid");
+    assert.equal(verified.prefix, "unknown");
+  });
+
+  test("wrong address invalidates a valid witness", async () => {
+    const verified = await result(P2TR_MESSAGE, "bc1p0v6x0v6x0v6x0v6x0v6x0v6x0v6x0v6x0v6x0v6x0v6x0", P2TR_SIGNATURE);
+    assert.equal(verified.state, "invalid");
+  });
+
+  test("tampering with the message invalidates the witness", async () => {
+    const verified = await result(`${P2TR_MESSAGE}!`, P2TR, P2TR_SIGNATURE);
+    assert.equal(verified.state, "invalid");
+  });
+
+  test("exact message hashing rejects unpaired surrogates before UTF-8 replacement", () => {
+    for (const message of ["\ud800", "a\udfff", "\ud800b"]) {
+      const checked = result(message, P2TR, P2TR_SIGNATURE);
+      assert.equal(checked.state, "invalid");
+      assert.equal(checked.message_hash, null);
+    }
+    for (const message of ["\ud83d\udd11", "\ufffd"]) {
+      assert.match(result(message, P2TR, P2TR_SIGNATURE).message_hash, /^[0-9a-f]{64}$/);
+    }
+  });
+
+  test("BIP-322 simple verifies an official P2WPKH vector", async () => {
+    const verified = await result(P2WPKH_MESSAGE, P2WPKH, P2WPKH_SIGNATURE);
+    assert.equal(verified.state, "valid");
+    assert.equal(verified.prefix, "smp");
+    assert.equal(verified.challenge_type, "p2wpkh");
+  });
+
+  test("BIP322 hex challenges require a canonical output template", () => {
+    const { hash } = btc.Address(btc.NETWORK).decode(P2WPKH);
+    assert.equal(result(P2WPKH_MESSAGE, hexOf(Script.encode([0, hash])), P2WPKH_SIGNATURE).state, "valid");
+    // OP_PUSHDATA1 is nonminimal here; the published signature is unchanged.
+    assert.equal(result(P2WPKH_MESSAGE, "004c14" + hexOf(hash), P2WPKH_SIGNATURE).state, "inconclusive");
+  });
+
+  test("BIP322 distinguishes unrecognized witness addresses from malformed ones", () => {
+    for (const hrp of ["bc", "tb", "bcrt"]) {
+      for (const version of [1, 2, 16]) {
+        const words = [version, ...bech32m.toWords(Uint8Array.of(1, 2))];
+        const address = bech32m.encode(hrp, words);
+        assert.equal(result("proof", address, "smpAQA=").state, "inconclusive", address);
+        assert.equal(result("proof", address.toUpperCase(), "smpAQA=").state, "inconclusive");
+        const equivalent = hexOf(Script.encode([version, Uint8Array.of(1, 2)]));
+        assert.equal(result("proof", equivalent, "smpAQA=").state, "inconclusive");
+        assert.equal(result("proof", bech32.encode(hrp, words), "smpAQA=").state, "invalid");
+        assert.equal(result("proof", address[0].toUpperCase() + address.slice(1), "smpAQA=").state, "invalid");
+      }
+    }
+    const words = [2, ...bech32m.toWords(Uint8Array.of(1, 2))];
+    assert.equal(result("proof", bech32m.encode("xx", words), "smpAQA=").state, "invalid");
+    for (const version of [1, 2, 16]) {
+      for (const length of [0, 1, 41]) {
+        const malformed = bech32m.encode("bc", [version, ...bech32m.toWords(new Uint8Array(length))]);
+        assert.equal(result("proof", malformed, "smpAQA=").state, "invalid");
+      }
+      const badPadding = bech32m.encode("bc", [version, 0, 0, 0, 1]);
+      assert.equal(result("proof", badPadding, "smpAQA=").state, "invalid");
+    }
+  });
+
+  test("BIP322 refuses nonstandard signature flags, high-S and extra witness items", () => {
+    const decode = signature => btc.RawWitness.decode(Buffer.from(signature, "base64"));
+    const encode = stack => Buffer.from(btc.RawWitness.encode(stack)).toString("base64");
+    const [ecdsa, pubkey] = decode(P2WPKH_SIGNATURE);
+    const low = nobleSecp256k1.Signature.fromBytes(ecdsa.slice(0, -1), "der");
+    const high = new nobleSecp256k1.Signature(low.r, nobleSecp256k1.Point.CURVE().n - low.s).toBytes("der");
+    assert.equal(result(P2WPKH_MESSAGE, P2WPKH, P2WPKH_SIGNATURE).state, "valid");
+    for (const [label, stack] of [
+      ["high S", [concat(high, Uint8Array.of(1)), pubkey]],
+      ...[0x81, 0x02].map(flag => ["ECDSA flag " + flag, [concat(ecdsa.slice(0, -1), Uint8Array.of(flag)), pubkey]]),
+      ["extra item", [ecdsa, pubkey, Uint8Array.of(1)]],
+    ]) {
+      assert.equal(result(P2WPKH_MESSAGE, P2WPKH, encode(stack)).state, "invalid", label);
+    }
+    const [schnorr] = decode(P2TR_SIGNATURE);
+    assert.equal(result(P2TR_MESSAGE, P2TR, P2TR_SIGNATURE).state, "valid");
+    assert.equal(result(P2TR_MESSAGE, P2TR, encode([concat(schnorr, Uint8Array.of(0))])).state,
+      "invalid", "Schnorr explicit DEFAULT flag");
+    const legacy = Buffer.from(LEGACY_SIGNATURE, "base64");
+    assert.equal(result(LEGACY_MESSAGE, LEGACY_ADDRESS, LEGACY_SIGNATURE).state, "valid");
+    for (let header = 35; header <= 42; header++) {
+      legacy[0] = header;
+      assert.equal(result(LEGACY_MESSAGE, LEGACY_ADDRESS, legacy.toString("base64")).state, "invalid", "legacy header " + header);
+    }
+  });
+
+  test("BIP322 refuses a valid Taproot Schnorr signature made with SIGHASH_SINGLE", () => {
+    const key = nobleSchnorr.getPublicKey(scalar);
+    const script = Script.encode([1, key]);
+    const tx = new Transaction({ version: 2, allowUnknownOutputs: true });
+    tx.addInput({ txid: messageSpend(script), index: 0, sequence: 0 });
+    tx.addOutput({ script: Uint8Array.of(0x6a), amount: 0n });
+    for (const [flag, state] of [[btc.SigHash.ALL, "valid"], [btc.SigHash.SINGLE, "invalid"]]) {
+      // Reference digest and signature for the same public fixture; SINGLE
+      // is rejected by BIP322 policy, not by a mismatched Schnorr signature.
+      const digest = tx.preimageWitnessV1(0, [script], flag, [0n]);
+      const sig = nobleSchnorr.sign(digest, scalar, new Uint8Array(32));
+      assert.ok(nobleSchnorr.verify(sig, digest, key));
+      tx.updateInput(0, { finalScriptWitness: [concat(sig, Uint8Array.of(flag))] }, true);
+      assert.equal(result("proof", hexOf(script), "ful" + Buffer.from(tx.hex, "hex").toString("base64")).state, state);
+    }
+  });
+
+  test("BIP322 refuses malformed multisig stacks and wrapped redeem pushes", () => {
+    const [dummy, first, second, script] = btc.RawWitness.decode(Buffer.from(P2WSH_SIGNATURE, "base64"));
+    assert.equal(dummy.length, 0);
+    assert.equal(result(P2WSH_MESSAGE, P2WSH, P2WSH_SIGNATURE).state, "valid");
+    for (const [label, stack] of [
+      ["order", [dummy, second, first, script]],
+      ["repeat", [dummy, first, first, script]],
+      ["dummy", [Uint8Array.of(1), first, second, script]],
+    ]) {
+      const signature = Buffer.from(btc.RawWitness.encode(stack)).toString("base64");
+      assert.equal(result(P2WSH_MESSAGE, P2WSH, signature).state, "invalid", label);
+    }
+
+    const wrapped = examples.find(v => v.variant === "full" && v.type === "p2sh-p2wpkh");
+    assert.equal(result(wrapped.message, wrapped.address, wrapped.signature).state, "inconclusive");
+    const raw = Buffer.from(wrapped.signature.slice(3), "base64");
+    // Version, witness marker/flag, one input, and its 36-byte outpoint.
+    const at = 4 + 2 + 1 + 36;
+    assert.deepEqual([...raw.subarray(at, at + 4)], [23, 22, 0, 20]);
+    const changed = Buffer.from(raw);
+    changed[at + 4] ^= 1;
+    const nonminimal = Buffer.concat([raw.subarray(0, at), Buffer.from([24, 0x4c, 22]), raw.subarray(at + 2)]);
+    for (const malformed of [changed, nonminimal]) {
+      assert.equal(result(wrapped.message, wrapped.address, "ful" + malformed.toString("base64")).state, "invalid");
+    }
+  });
+
+  test("BIP322 refuses a correctly committed uncompressed witness public key", () => {
+    const key = nobleSecp256k1.getPublicKey(scalar, false);
+    const keyHash = hash("ripemd160", hash("sha256", key));
+    const script = Script.encode([0, keyHash]);
+    const scriptCode = Script.encode(["DUP", "HASH160", keyHash, "EQUALVERIFY", "CHECKSIG"]);
+    const tx = new Transaction({ version: 2, allowUnknownOutputs: true });
+    tx.addInput({ txid: messageSpend(script), index: 0, sequence: 0 });
+    tx.addOutput({ script: Uint8Array.of(0x6a), amount: 0n });
+    const der = nobleSecp256k1.sign(tx.preimageWitnessV0(0, scriptCode, 1, 0n),
+      scalar, { prehash: false, format: "der" });
+    tx.updateInput(0, { finalScriptWitness: [concat(der, Uint8Array.of(1)), key] }, true);
+    assert.equal(result("proof", hexOf(script), "ful" + Buffer.from(tx.hex, "hex").toString("base64")).state, "invalid");
+  });
+
+  test("BIP322 refuses unsupported delayed-key templates and invalid CSV conditions", () => {
+    const immediate = nobleSecp256k1.getPublicKey(scalar, true);
+    const delayedScalar = Buffer.from("00".repeat(31) + "02", "hex");
+    const delayed = nobleSecp256k1.getPublicKey(delayedScalar, true);
+    const template = ["IF", immediate, "ELSE", 6, "CHECKSEQUENCEVERIFY", "DROP", delayed, "ENDIF", "CHECKSIG"];
+    function verify(ops, selector, sequence) {
+      const witnessScript = Script.encode(ops);
+      const script = Script.encode([0, hash("sha256", witnessScript)]);
+      const tx = new Transaction({ version: 2, allowUnknownOutputs: true });
+      tx.addInput({ txid: messageSpend(script), index: 0, sequence });
+      tx.addOutput({ script: Uint8Array.of(0x6a), amount: 0n });
+      const der = nobleSecp256k1.sign(tx.preimageWitnessV0(0, witnessScript, 1, 0n),
+        selector.length ? scalar : delayedScalar, { prehash: false, format: "der" });
+      tx.updateInput(0, { finalScriptWitness: [concat(der, Uint8Array.of(1)), selector, witnessScript] }, true);
+      return result("proof", hexOf(script), "ful" + Buffer.from(tx.hex, "hex").toString("base64"));
+    }
+    const empty = new Uint8Array(0);
+    const supported = verify(template, empty, 6);
+    assert.equal(supported.state, "inconclusive");
+    assert.equal(supported.time_locks?.active, true);
+    assert.equal(verify(template, empty, 5).state, "invalid");
+    assert.equal(verify(template, empty, 0x400006).state, "invalid");
+    assert.equal(verify(template, Uint8Array.of(2), 0).state, "invalid");
+    for (const ops of [[...template, "NOP"], [...template.slice(0, -1), "CHECKSIGVERIFY"]]) {
+      const unsupported = verify(ops, Uint8Array.of(1), 0);
+      assert.equal(unsupported.state, "inconclusive");
+      assert.equal(unsupported.time_locks, undefined);
+    }
+  });
+
+  test("BIP-322 simple verifies an official P2WSH vector", async () => {
+    const verified = await result(P2WSH_MESSAGE, P2WSH, P2WSH_SIGNATURE);
+    assert.equal(verified.state, "valid");
+    assert.equal(verified.prefix, "smp");
+    assert.equal(verified.challenge_type, "p2wsh");
+  });
+
+  test("BIP-322 full verifies an official transaction vector", async () => {
+    const verified = await result(FULL_MESSAGE, FULL_ADDRESS, `ful${FULL_SIGNATURE}`);
+    // This official vector is version 2 with nLockTime=2016 and nSequence=2016 (difficulty interval),
+    // so it is timelocked: "valid at time T and age S" -> inconclusive per BIP-322 spec.
+    assert.equal(verified.state, "inconclusive");
+    assert.equal(verified.prefix, "ful");
+    assert.equal(verified.challenge_type, "p2wpkh");
+    assert.equal(verified.time_locks.active, true);
+    assert.equal(verified.time_locks.T, 2016);
+    assert.equal(verified.time_locks.S, 2016);
+  });
+
+  test("future full transaction version is inconclusive", async () => {
+    const verified = await result(FULL_MESSAGE, FULL_ADDRESS, `ful${FUTURE_VERSION_SIGNATURE}`);
+    assert.equal(verified.state, "inconclusive");
+    assert.equal(verified.prefix, "ful");
+  });
+
+  test("legacy BIP-137 P2PKH signature verifies only through prefixless fallback", async () => {
+    const verified = await result(LEGACY_MESSAGE, LEGACY_ADDRESS, LEGACY_SIGNATURE);
+    assert.equal(verified.state, "valid");
+    assert.equal(verified.prefix, "legacy");
+    assert.equal(verified.challenge_type, "p2pkh");
+    assert.equal(verified.message_hash, null);
+  });
+
+  test("legacy signature cannot be forced through smp", async () => {
+    const verified = await result(LEGACY_MESSAGE, LEGACY_ADDRESS, `smp${LEGACY_SIGNATURE}`);
+    assert.equal(verified.state, "invalid");
+  });
+
+  test("pof stays invalid for malformed input even with an unsupported message", async () => {
+    const verified = await result("é", P2TR, "pofnot-a-psbt");
+    assert.equal(verified.state, "invalid");
+    assert.equal(verified.prefix, "pof");
+    assert.equal(verified.error, undefined);
+  });
+
+  test("pof rejects malformed PSBT input", async () => {
+    const verified = await result("proof", P2TR, "pofnot-a-psbt");
+    assert.equal(verified.state, "invalid");
+    assert.equal(verified.prefix, "pof");
+  });
+
+  // Independent @scure/btc-signer Transaction fixture, Node crypto SHA256,
+  // public test key 1, version 0, sequence 0, OP_RETURN, fictitious 21000 sat input.
+  const proof = Buffer.from("cHNidP8BAGYAAAAAAnXoD2fdYTMlZcewtsHSeBizWNxULLXr0D03yPdFAbvkAAAAAAAAAAAAAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEAAAAAAAAAAAABAAAAAAAAAAABagAAAAAAAQEfAAAAAAAAAAAWABR1HnboGZGW1FSUHEXRs6Mj8UM71gEIbAJIMEUCIQCJ/JTpgQyac/fg/NN9oF+97lipIUntrTgVGzz1kSxoSQIgVM+OjY3D8RYc5wfLNdockHlhwc54+HA386zPac738F0BIQJ5vmZ++dy7rFWgYpXOhwsHApv82y3OKNlZ8oFbFvgXmAABAR8IUgAAAAAAABYAFHUedugZkZbUVJQcRdGzoyPxQzvWAQhrAkcwRAIgb+Mhi4zyy51l1swzGpwhD35WivduszAMDYPtJr1KFDUCIA0vaDYv0JEyUtBDeXc0rb2HGmoLQBq7nzUGU1OHtk/OASECeb5mfvncu6xVoGKVzocLBwKb/NstzijZWfKBWxb4F5gAAA==", "base64");
+  const challenge = "0014751e76e8199196d454941c45d1b3a323f1433bd6";
+  const pof = (raw, m = "proof") => result(m, challenge, "pof" + raw.toString("base64"));
+  function addMessage(raw, bytes, at = 5) {
+    const length = bytes.length < 253 ? [bytes.length] : [253, bytes.length & 255, bytes.length >> 8];
+    return Buffer.concat([raw.subarray(0, at), Buffer.from([1, 9, ...length]), bytes, raw.subarray(at)]);
+  }
+  const withMessage = (m, at = 5) => addMessage(proof, Buffer.from(m), at);
+
+  test("pof distinguishes an unsupported or missing message from malformed or mismatched proof data", () => {
+    assert.equal(pof(proof, "").state, "inconclusive");
+    assert.equal(pof(proof, "").error, "MESSAGE_REQUIRED");
+    const broken = Buffer.from(proof);
+    broken[10] ^= 1;
+    assert.equal(pof(broken, "").state, "invalid");
+    assert.equal(pof(addMessage(proof, Buffer.from([0xc3, 0x28])), "").state, "invalid");
+    for (const message of ["Café", " line", "line\nnext", "two   words", "x".repeat(331)]) {
+      const typed = sharedProof(21000n, 0, false, message);
+      assert.equal(typed.state, "inconclusive");
+      assert.equal(typed.error, "ASCII");
+      const embedded = sharedProof(21000n, 0, false, message, "", message);
+      assert.equal(embedded.state, "inconclusive");
+      assert.equal(embedded.error, "ASCII");
+      const mismatch = sharedProof(21000n, 0, false, message, "wrong", message);
+      assert.equal(mismatch.state, "invalid");
+      assert.equal(mismatch.error, undefined);
+      assert.equal(pof(withMessage(message), "").state, "invalid", "embedded message does not match the transaction commitment");
+    }
+  });
+
+  test("finalized proof verifies every input and binds optional global 09 independent of map order", async () => {
+    for (const raw of [proof, withMessage("proof"), withMessage("proof", 110)]) {
+      const r = await pof(raw);
+      assert.equal(r.state, "valid");
+      assert.deepEqual(r.claims, [{ outpoint: "01".repeat(32) + ":0", sats: "21000" }]);
+    }
+    assert.equal((await pof(withMessage("proof"), "")).state, "valid");
+    for (const m of ["proof ", " proof", "a   b", "p", "wrong", "pro\nof"]) {
+      assert.equal((await pof(withMessage(m))).state, "invalid");
+    }
+    assert.equal((await pof(withMessage("wrong"), "")).state, "invalid");
+    for (const offset of [10, 115, 159, 260, 300, 355]) {
+      const tampered = Buffer.from(proof);
+      tampered[offset] ^= 1;
+      assert.equal((await pof(tampered)).state, "invalid");
+    }
+  });
+
+  test("reject extra bytes, incorrect key commitments and forced simple legacy signatures", async () => {
+    assert.equal((await result(P2WPKH_MESSAGE, challenge, P2WPKH_SIGNATURE)).state, "invalid");
+    assert.equal((await result(P2WPKH_MESSAGE, P2WPKH, P2WPKH_SIGNATURE + "AAAA")).state, "invalid");
+    assert.equal((await result(LEGACY_MESSAGE + " ", LEGACY_ADDRESS, LEGACY_SIGNATURE)).state, "invalid");
+    assert.equal((await result("x", "5220" + "01".repeat(32), "smpAQA=")).state, "inconclusive");
+  });
+
+  test("failed verifier readiness survives language changes, input and Clear", async () => {
+    const source = readFileSync(new URL("../src/js/bip322-view.js", import.meta.url), "utf8");
+    const mount = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function") + "\nmountBip322", {
+      wasmReady: Promise.resolve(), psbtWasmReady: Promise.reject(new Error("offline")),
+      document: { createElement: () => ({}) },
+    });
+    const controls = new Map();
+    const host = { querySelector(id) {
+      if (!controls.has(id)) controls.set(id, {
+        dataset: {}, disabled: true, addEventListener(type, fn) { this[type] = fn; },
+        replaceChildren() { this.textContent = ""; }, append(node) { this.textContent += node.textContent; },
+      });
+      return controls.get(id);
+    } };
+    let translations = 0;
+    const view = mount(host, () => String(++translations));
+    await new Promise(resolve => setImmediate(resolve));
+    const status = controls.get("#bip322-result");
+    assert.ok(status.textContent);
+    for (const action of [view.invalidate, controls.get("#bip322-message").input, view.clear]) {
+      const previous = status.textContent;
+      action();
+      assert.ok(status.textContent);
+      assert.notEqual(status.textContent, previous);
+      assert.equal(controls.get("#bip322-verify").disabled, true);
+    }
+  });
+
+  // Public fields only, flattened from bitcoin/bips bip-0322/{basic,generated}-test-vectors.json.
+  // Each signature is a case. Key-generation material is deliberately omitted.
+  const examples = JSON.parse(readFileSync(new URL("./fixtures/bip322-messages.json", import.meta.url), "utf8"));
+  for (const [i, v] of examples.entries()) test("BIP322 vector " + i + " " + v.variant + " " + v.type, () => {
+    const checked = verifyBip322(v.message, v.address, v.signature);
+    if (v.variant === "error") return assert.equal(checked.state, "invalid");
+    if (v.variant === "simple") return assert.equal(checked.state, "valid");
+    assert.equal(checked.state, "inconclusive");
+    assert.deepEqual(checked.time_locks, { active: true, T: v.lock, S: v.seq });
+    if (v.variant === "proof_of_funds") assert.ok(checked.claims.length);
+  });
+
+  test("BIP322 CSV paths bind the control parity, selected key and signature", () => {
+    for (const v of examples.filter(v => v.variant === "full" && v.type.endsWith("-time-lock"))) {
+      const raw = Buffer.from(v.signature.slice(3), "base64");
+      for (const offset of v.type.startsWith("p2tr") ? [65, raw.length - 37] : [67]) {
+        const damaged = Buffer.from(raw);
+        damaged[offset] ^= 1;
+        assert.equal(verifyBip322(v.message, v.address, "ful" + damaged.toString("base64")).state, "invalid");
+      }
+    }
+  });
+}

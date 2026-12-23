@@ -603,6 +603,225 @@ test("SLIP-132 zpub + first receive address, no descriptor → consistent at Rec
   assert.ok(receive && receive.ok === true);
 });
 
+test("plain BIP-44 xpub + its Native SegWit address marks the matched type as open", () => {
+  const account = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC)).derive("m/44'/0'/0'");
+  const xpub = account.neutered().publicExtendedKey;
+  const address = addressFor("p2wpkh", account.derive("m/0/0").publicKey, "mainnet");
+  const out = compareRecoveryArtifacts(
+    { xpub, address },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "consistent");
+  assert.equal(out.addressTypeOpen, true);
+  assert.equal(out.addressScanScriptType, "p2wpkh");
+});
+
+test("plain BIP-44 xpub + its Legacy address marks the matched type as open", () => {
+  const account = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC)).derive("m/44'/0'/0'");
+  const xpub = account.neutered().publicExtendedKey;
+  const address = addressFor("p2pkh", account.derive("m/0/0").publicKey, "mainnet");
+  const out = compareRecoveryArtifacts(
+    { xpub, address },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "consistent");
+  assert.equal(out.addressTypeOpen, true);
+  assert.equal(out.addressScanScriptType, "p2pkh");
+});
+
+test("SLIP-132 zpub records the matched type without marking it open", () => {
+  const out = compareRecoveryArtifacts(
+    { slip132: BIP84_ZPUB, address: BIP84_ADDR0 },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "consistent");
+  assert.equal(out.addressTypeOpen, false);
+  assert.equal(out.addressScanScriptType, "p2wpkh");
+});
+
+test("a phrase-derived purpose closes a plain xpub's address type", () => {
+  const out = compareRecoveryArtifacts(
+    { mnemonic: BIP84_MNEMONIC, xpub: BIP84_XPUB, address: BIP84_ADDR0 },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "consistent");
+  assert.equal(out.addressTypeOpen, false);
+  assert.equal(out.addressScanScriptType, "p2wpkh");
+});
+
+test("a phrase-only Native SegWit address scan names its type and seed source", () => {
+  const out = compareRecoveryArtifacts(
+    { mnemonic: BIP84_MNEMONIC, address: BIP84_ADDR0 },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "consistent");
+  assert.equal(out.addressTypeOpen, true);
+  assert.equal(out.addressScanScriptType, "p2wpkh");
+  assert.equal(out.addressTypeSource, "seed");
+});
+
+test("a phrase-only Legacy address scan names its type and seed source", () => {
+  const out = compareRecoveryArtifacts(
+    { mnemonic: BIP84_MNEMONIC, address: BIP44_ADDR0 },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "consistent");
+  assert.equal(out.addressTypeOpen, true);
+  assert.equal(out.addressScanScriptType, "p2pkh");
+  assert.equal(out.addressTypeSource, "seed");
+});
+
+test("a plain-xpub address scan names the key as its address-type source", () => {
+  const out = compareRecoveryArtifacts(
+    { xpub: BIP84_XPUB, address: BIP84_ADDR0 },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "consistent");
+  assert.equal(out.addressTypeOpen, true);
+  assert.equal(out.addressScanScriptType, "p2wpkh");
+  assert.equal(out.addressTypeSource, "key");
+});
+
+test("a zpub supplied beside a plain xpub closes the address type", () => {
+  const out = compareRecoveryArtifacts(
+    { xpub: BIP84_XPUB, slip132: BIP84_ZPUB, address: BIP84_ADDR0 },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "consistent");
+  assert.equal(out.addressTypeOpen, false);
+  assert.equal(out.addressTypeSource, null);
+});
+
+test("a ypub that contradicts the matched address type fails at Script type", () => {
+  const out = compareRecoveryArtifacts(
+    { xpub: BIP84_XPUB, slip132: toVersion(BIP84_XPUB, 0x049d7cb2), address: BIP84_ADDR0 },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "inconsistent");
+  assert.equal(out.mismatchAt, "Script type");
+  const scriptType = out.steps.find((s) => s.name === "Script type" && !s.ok);
+  assert.ok(scriptType, "the contradicting ypub adds a failed Script type step");
+  assert.ok(scriptType.detail.includes("claims p2sh-p2wpkh"), scriptType.detail);
+  assert.ok(scriptType.detail.includes("the address matched as p2wpkh"), scriptType.detail);
+  const receive = out.steps.find((s) => s.name === "Receive address");
+  assert.ok(receive && receive.ok, "the address itself still matches");
+  assert.ok(out.steps.indexOf(scriptType) < out.steps.indexOf(receive), "Script type fails before the Receive address ok step");
+  assert.equal(out.addressTypeOpen, false);
+  assert.equal(out.addressScanScriptType, null);
+  assert.equal(out.addressTypeSource, null);
+});
+
+test("a zpub that contradicts a Legacy address match fails at Script type", () => {
+  const account = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC)).derive("m/84'/0'/0'");
+  // This is the Legacy address of the 84' account key, not BIP44_ADDR0.
+  const address = addressFor("p2pkh", account.derive("m/0/0").publicKey, "mainnet");
+  const out = compareRecoveryArtifacts(
+    { xpub: BIP84_XPUB, slip132: BIP84_ZPUB, address },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "inconsistent");
+  assert.equal(out.mismatchAt, "Script type");
+  const scriptType = out.steps.find((s) => s.name === "Script type" && !s.ok);
+  assert.ok(scriptType, "the contradicting zpub adds a failed Script type step");
+  assert.ok(scriptType.detail.includes("claims p2wpkh"), scriptType.detail);
+  assert.ok(scriptType.detail.includes("the address matched as p2pkh"), scriptType.detail);
+});
+
+test("an agreeing zpub beside a plain xpub closes the address type", () => {
+  const out = compareRecoveryArtifacts(
+    { xpub: BIP84_XPUB, slip132: BIP84_ZPUB, address: BIP84_ADDR0 },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "consistent");
+  assert.equal(out.addressTypeOpen, false);
+});
+
+test("a plain xpub alone leaves the published BIP-84 address type open", () => {
+  const out = compareRecoveryArtifacts(
+    { xpub: BIP84_XPUB, address: BIP84_ADDR0 },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "consistent");
+  assert.equal(out.addressTypeOpen, true);
+  assert.equal(out.addressScanScriptType, "p2wpkh");
+  assert.equal(out.addressTypeSource, "key");
+});
+
+test("a plain BIP-44 xpub matches its published Legacy address with the type open", () => {
+  const account = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC)).derive("m/44'/0'/0'");
+  const out = compareRecoveryArtifacts(
+    // Published receive address for m/44'/0'/0'/0/0 of the same mnemonic.
+    { xpub: account.neutered().publicExtendedKey, address: "1LqBGSKuX5yYUonjxT5qGfpUsXKYYWeabA" },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "consistent");
+  assert.equal(out.addressTypeOpen, true);
+  assert.equal(out.addressScanScriptType, "p2pkh");
+});
+
+test("an inconsistent account-key comparison has no address-type match metadata", () => {
+  const master = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC));
+  const account0 = master.derive("m/44'/0'/0'");
+  const account1 = master.derive("m/44'/0'/1'");
+  const address = addressFor("p2wpkh", account0.derive("m/0/0").publicKey, "mainnet");
+  const out = compareRecoveryArtifacts(
+    {
+      xpub: account0.neutered().publicExtendedKey,
+      slip132: account1.neutered().publicExtendedKey,
+      address,
+    },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "inconsistent");
+  assert.equal(out.mismatchAt, "Account key");
+  assert.ok(out.steps.some((s) => s.name === "Account key" && !s.ok));
+  assert.equal(out.addressScanScriptType, null);
+  assert.equal(out.addressTypeOpen, false);
+  assert.equal(out.addressTypeSource, null);
+});
+
+test("a ypub alone with its Native SegWit address keeps the scan miss and adds no Script type step", () => {
+  const account = HDKey.fromMasterSeed(mnemonicToSeedSync(BIP84_MNEMONIC)).derive("m/49'/0'/0'");
+  const address = addressFor("p2wpkh", account.derive("m/0/0").publicKey, "mainnet");
+  const out = compareRecoveryArtifacts(
+    { slip132: BIP49_YPUB, address },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "inconsistent");
+  assert.equal(out.mismatchAt, "Receive address");
+  const receive = out.steps.find((s) => s.name === "Receive address" && !s.ok);
+  assert.ok(receive, "the existing address-scan failure is reported");
+  assert.ok(receive.detail.includes("address not among"), receive.detail);
+  assert.equal(out.steps.some((s) => s.name === "Script type"), false);
+});
+
+test("closed address-type comparisons stay closed with no source", () => {
+  const opts = { network: "mainnet", receiveIndex: 0 };
+  const cases = [
+    { slip132: BIP84_ZPUB, address: BIP84_ADDR0 },
+    { mnemonic: BIP84_MNEMONIC, slip132: BIP84_ZPUB, address: BIP84_ADDR0 },
+    { mnemonic: BIP84_MNEMONIC, descriptor: BIP84_DESC, address: BIP84_ADDR0 },
+  ];
+  for (const artifacts of cases) {
+    const out = compareRecoveryArtifacts(artifacts, opts);
+    const label = Object.keys(artifacts).join("+");
+    assert.equal(out.verdict, "consistent", label);
+    assert.equal(out.addressTypeOpen, false, label);
+    assert.equal(out.addressTypeSource ?? null, null, label);
+  }
+});
+
+test("a key-scan miss has no matched address script type", () => {
+  const out = compareRecoveryArtifacts(
+    { xpub: BIP84_XPUB, address: BIP44_ADDR0 },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "inconsistent");
+  assert.equal(out.mismatchAt, "Receive address");
+  assert.equal(out.addressTypeOpen, false);
+  assert.equal(out.addressScanScriptType, null);
+});
+
 test("BIP-49 ypub + first receive address, no descriptor → consistent at Receive address", () => {
   // BIP-49 spec vector: m/49'/0'/0'/0/0 of the same mnemonic.
   const out = compareRecoveryArtifacts(
