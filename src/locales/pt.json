@@ -3606,5 +3606,12 @@
   "Match. The address comes from this phrase.": "Correspondência. O endereço vem desta frase.",
   "Match. The address comes from this key.": "Correspondência. O endereço vem desta chave.",
   "This is a {type} address from this phrase. A phrase gives addresses of every type. Check that your wallet uses {type} addresses. A wallet that uses another type may not show coins sent to this address.": "Este é um endereço {type} desta frase. Uma frase fornece endereços de todos os tipos. Verifique se sua carteira usa endereços {type}. Uma carteira que usa outro tipo pode não exibir moedas enviadas para este endereço.",
-  "This is a {type} address from this key. The key does not say which address type its wallet uses. Check that your wallet uses {type} addresses. A wallet that uses another type may not show coins sent to this address.": "Este é um endereço {type} desta chave. A chave não informa qual tipo de endereço sua carteira usa. Verifique se sua carteira usa endereços {type}. Uma carteira que usa outro tipo pode não exibir moedas enviadas para este endereço."
+  "This is a {type} address from this key. The key does not say which address type its wallet uses. Check that your wallet uses {type} addresses. A wallet that uses another type may not show coins sent to this address.": "Este é um endereço {type} desta chave. A chave não informa qual tipo de endereço sua carteira usa. Verifique se sua carteira usa endereços {type}. Uma carteira que usa outro tipo pode não exibir moedas enviadas para este endereço.",
+  "Sandboxed Lightning test inputs": "Entradas de teste Lightning em sandbox",
+  "Unable to derive. Check your test inputs.": "Não foi possível derivar. Verifique suas entradas de teste.",
+  "Disconnect from the network before entering test data.": "Desconecte-se da rede antes de inserir dados de teste.",
+  "Working…": "Trabalhando…",
+  "Sandboxed Lightning test": "Teste Lightning em sandbox",
+  "Preview only. Disconnect first and use a public test phrase, never a real seed phrase. The sandbox sends this page only the public node key. A separate browser process is not guaranteed.": "Apenas pré-visualização. Desconecte-se primeiro e use uma frase de teste pública, nunca uma frase-semente real. A sandbox envia para esta página apenas a chave pública do nó. Um processo de navegador separado não é garantido.",
+  "LND's key path depends on the selected network. LDK uses the same path on every network. A different BIP-39 passphrase gives a different key.": "O caminho da chave do LND depende da rede selecionada. O LDK usa o mesmo caminho em todas as redes. Uma passphrase BIP-39 diferente fornece uma chave diferente."
 }
