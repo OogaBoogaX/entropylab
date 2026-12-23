@@ -649,6 +649,65 @@ test("a phrase-derived purpose closes a plain xpub's address type", () => {
   assert.equal(out.addressScanScriptType, "p2wpkh");
 });
 
+test("a phrase-only Native SegWit address scan names its type and seed source", () => {
+  const out = compareRecoveryArtifacts(
+    { mnemonic: BIP84_MNEMONIC, address: BIP84_ADDR0 },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "consistent");
+  assert.equal(out.addressTypeOpen, true);
+  assert.equal(out.addressScanScriptType, "p2wpkh");
+  assert.equal(out.addressTypeSource, "seed");
+});
+
+test("a phrase-only Legacy address scan names its type and seed source", () => {
+  const out = compareRecoveryArtifacts(
+    { mnemonic: BIP84_MNEMONIC, address: BIP44_ADDR0 },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "consistent");
+  assert.equal(out.addressTypeOpen, true);
+  assert.equal(out.addressScanScriptType, "p2pkh");
+  assert.equal(out.addressTypeSource, "seed");
+});
+
+test("a plain-xpub address scan names the key as its address-type source", () => {
+  const out = compareRecoveryArtifacts(
+    { xpub: BIP84_XPUB, address: BIP84_ADDR0 },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "consistent");
+  assert.equal(out.addressTypeOpen, true);
+  assert.equal(out.addressScanScriptType, "p2wpkh");
+  assert.equal(out.addressTypeSource, "key");
+});
+
+test("a zpub supplied beside a plain xpub closes the address type", () => {
+  const out = compareRecoveryArtifacts(
+    { xpub: BIP84_XPUB, slip132: BIP84_ZPUB, address: BIP84_ADDR0 },
+    { network: "mainnet", receiveIndex: 0 },
+  );
+  assert.equal(out.verdict, "consistent");
+  assert.equal(out.addressTypeOpen, false);
+  assert.equal(out.addressTypeSource, null);
+});
+
+test("closed address-type comparisons stay closed with no source", () => {
+  const opts = { network: "mainnet", receiveIndex: 0 };
+  const cases = [
+    { slip132: BIP84_ZPUB, address: BIP84_ADDR0 },
+    { mnemonic: BIP84_MNEMONIC, slip132: BIP84_ZPUB, address: BIP84_ADDR0 },
+    { mnemonic: BIP84_MNEMONIC, descriptor: BIP84_DESC, address: BIP84_ADDR0 },
+  ];
+  for (const artifacts of cases) {
+    const out = compareRecoveryArtifacts(artifacts, opts);
+    const label = Object.keys(artifacts).join("+");
+    assert.equal(out.verdict, "consistent", label);
+    assert.equal(out.addressTypeOpen, false, label);
+    assert.equal(out.addressTypeSource ?? null, null, label);
+  }
+});
+
 test("a key-scan miss has no matched address script type", () => {
   const out = compareRecoveryArtifacts(
     { xpub: BIP84_XPUB, address: BIP44_ADDR0 },

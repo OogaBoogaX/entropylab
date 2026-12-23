@@ -583,6 +583,7 @@ export function compareRecoveryArtifacts(artifacts, opts) {
   const keyPathsTried = [];
   let addressScanScriptType = null;
   let addressTypeOpen = false;
+  let addressTypeSource = null;
   for (const seedClaim of seedClaimsList) {
     const perKey = new Map();
     seedAccounts.set(seedClaim, perKey);
@@ -738,7 +739,9 @@ export function compareRecoveryArtifacts(artifacts, opts) {
         tried.push(`${keyClaim.source} ${scriptType}`);
         if (scanAccount(account, scriptType, keyClaim.network, keyClaim.source)) {
           addressScanScriptType = scriptType;
-          addressTypeOpen = purposes.length > 1;
+          addressTypeSource = "key";
+          addressTypeOpen = purposes.length > 1
+            && keyClaims.every((claim) => purposesForPrefix(claim.keyPrefix).length > 1);
           break;
         }
       }
@@ -759,7 +762,12 @@ export function compareRecoveryArtifacts(artifacts, opts) {
           }
           const label = `${seedClaim.source} m/${purpose}'/${coin}'/0'`;
           tried.push(label);
-          if (scanAccount(account, scriptType, seedNetwork, label)) break;
+          if (scanAccount(account, scriptType, seedNetwork, label)) {
+            addressScanScriptType = scriptType;
+            addressTypeSource = "seed";
+            addressTypeOpen = true;
+            break;
+          }
         }
       }
     }
@@ -781,6 +789,7 @@ export function compareRecoveryArtifacts(artifacts, opts) {
     result.keyPathsTried = keyPathsTried;
     result.addressScanScriptType = addressScanScriptType;
     result.addressTypeOpen = addressTypeOpen && addressScanScriptType !== null && descriptorClaims === null;
+    result.addressTypeSource = result.addressTypeOpen ? addressTypeSource : null;
     return withChecksum(result, checksumStatus);
   };
   // A supplied artifact that could not be checked is never a pass.
