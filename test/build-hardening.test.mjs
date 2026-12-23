@@ -8,6 +8,7 @@
 // Run with `npm test` (part of the default suite).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -309,8 +310,17 @@ test("the Pages release step refuses to publish a committed symbolic link", { sk
     const workspace = join(temp, "workspace");
     mkdirSync(join(workspace, "assets"), { recursive: true });
     mkdirSync(join(workspace, "src"));
+    // The step runs the default branch's worker check, so the workspace
+    // carries the repository's script, and the fake page's version is the one
+    // the check recomputes from this manifest and worker template.
+    mkdirSync(join(workspace, "scripts"));
+    cpSync(join(root, "scripts/release-worker-check.mjs"), join(workspace, "scripts/release-worker-check.mjs"));
     for (const name of ["robots.txt", "sitemap.xml", "llms.txt", "manifest.webmanifest", "assets/favicon.png"]) writeFileSync(join(workspace, name), "x\n");
-    writeFileSync(join(workspace, "src/service-worker.js"), 'const VERSION = "{{PWA_VERSION}}";\n');
+    const template = 'const VERSION = "{{PWA_VERSION}}";\n';
+    writeFileSync(join(workspace, "src/service-worker.js"), template);
+    const preVersionPage = '<script src="service-worker.js?v={{PWA_VERSION}}"></script>';
+    const version = createHash("sha256").update(preVersionPage).update("x\n").update(template).digest("hex").slice(0, 16);
+    const page = preVersionPage.split("{{PWA_VERSION}}").join(version);
     git(temp, "init", "-q", workspace);
     git(workspace, "add", "-A");
     git(workspace, "commit", "-qm", "site");
@@ -332,7 +342,7 @@ test("the Pages release step refuses to publish a committed symbolic link", { sk
     const run = (name, footerCommit) => {
       const runnerTemp = join(temp, name);
       mkdirSync(join(runnerTemp, "release"), { recursive: true });
-      writeFileSync(join(runnerTemp, "release/entropylab.html"), '<script src="service-worker.js?v=0123456789abcdef"></script>');
+      writeFileSync(join(runnerTemp, "release/entropylab.html"), page);
       remove(join(workspace, "_site"));
       const result = spawnSync("bash", ["-c", script], { cwd: runnerTemp, env: { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_WORKSPACE: workspace, FOOTER_COMMIT: footerCommit }, encoding: "utf8" });
       return { status: result.status, log: `${result.stdout}${result.stderr}` };
@@ -346,6 +356,65 @@ test("the Pages release step refuses to publish a committed symbolic link", { sk
     assert.notEqual(top.status, 0, "a top-level link must stop it before cp follows it");
     assert.match(top.log, /title=Symbolic link::/);
     assert.equal(existsSync(join(workspace, "_site/manifest.webmanifest")), false, "nothing was copied");
+  } finally {
+    remove(temp);
+  }
+});
+
+// The step must also refuse a worker template or a manifest that is not the
+// one the signed page's version commits to: the version is recomputed from
+// the verified page and the two archived files before anything is published.
+test("the Pages release step refuses a worker or manifest the signed page was not built with", { skip: !shellTools && "needs bash, git and tar" }, () => {
+  const temp = mkdtempSync(join(tmpdir(), "entropylab-pages-worker-"));
+  try {
+    const workspace = join(temp, "workspace");
+    mkdirSync(join(workspace, "assets"), { recursive: true });
+    mkdirSync(join(workspace, "src"));
+    mkdirSync(join(workspace, "scripts"));
+    cpSync(join(root, "scripts/release-worker-check.mjs"), join(workspace, "scripts/release-worker-check.mjs"));
+    for (const name of ["robots.txt", "sitemap.xml", "llms.txt", "assets/favicon.png"]) writeFileSync(join(workspace, name), "x\n");
+    const manifest = '{"name":"EntropyLab"}\n';
+    writeFileSync(join(workspace, "manifest.webmanifest"), manifest);
+    const template = 'const VERSION = "{{PWA_VERSION}}";\nconst CACHE = "entropylab-offline-" + VERSION;\n';
+    writeFileSync(join(workspace, "src/service-worker.js"), template);
+    // The page's version, computed as the build computes it: the first 16 hex
+    // of SHA-256(pre-version page || manifest || worker template).
+    const preVersionPage = '<script src="service-worker.js?v={{PWA_VERSION}}"></script>\n';
+    const version = createHash("sha256").update(preVersionPage).update(manifest).update(template).digest("hex").slice(0, 16);
+    const page = preVersionPage.split("{{PWA_VERSION}}").join(version);
+    git(temp, "init", "-q", workspace);
+    git(workspace, "add", "-A");
+    git(workspace, "commit", "-qm", "site");
+    const plain = git(workspace, "rev-parse", "HEAD");
+    // One line more in the worker template than the version commits to.
+    writeFileSync(join(workspace, "src/service-worker.js"), `${template}// one line the page was not built with\n`);
+    git(workspace, "add", "-A");
+    git(workspace, "commit", "-qm", "worker drift");
+    const workerDrift = git(workspace, "rev-parse", "HEAD");
+    git(workspace, "checkout", "-q", plain);
+    writeFileSync(join(workspace, "manifest.webmanifest"), '{"name":"Changed"}\n');
+    git(workspace, "add", "-A");
+    git(workspace, "commit", "-qm", "manifest drift");
+    const manifestDrift = git(workspace, "rev-parse", "HEAD");
+
+    const script = stepScript(".github/workflows/pages-release.yml", "Build the site");
+    const run = (name, footerCommit) => {
+      const runnerTemp = join(temp, name);
+      mkdirSync(join(runnerTemp, "release"), { recursive: true });
+      writeFileSync(join(runnerTemp, "release/entropylab.html"), page);
+      remove(join(workspace, "_site"));
+      const result = spawnSync("bash", ["-c", script], { cwd: runnerTemp, env: { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_WORKSPACE: workspace, FOOTER_COMMIT: footerCommit }, encoding: "utf8" });
+      return { status: result.status, log: `${result.stdout}${result.stderr}` };
+    };
+    const good = run("plain", plain);
+    assert.equal(good.status, 0, good.log);
+    for (const [name, commit, what] of [["worker-drift", workerDrift, "a changed worker"], ["manifest-drift", manifestDrift, "a changed manifest"]]) {
+      const bad = run(name, commit);
+      assert.notEqual(bad.status, 0, `${what} must stop the site build\n${bad.log}`);
+      assert.match(bad.log, /title=Service worker::/, what);
+      assert.equal(existsSync(join(workspace, "_site/service-worker.js")), false, `${what}: no worker is published`);
+      assert.equal(existsSync(join(workspace, "_site/manifest.webmanifest")), false, `${what}: no manifest is published`);
+    }
   } finally {
     remove(temp);
   }

@@ -69,6 +69,7 @@ jobs:
           RUN_TAG: ${{ github.event.workflow_run.head_branch }}
           RUN_SHA: ${{ github.event.workflow_run.head_sha }}
           INPUT_TAG: ${{ inputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then TAG=$INPUT_TAG; else TAG=$RUN_TAG; fi
@@ -93,6 +94,14 @@ jobs:
           TAG_COMMIT=$(git rev-parse "refs/tags/$TAG^{commit}")
           if [ "$GITHUB_EVENT_NAME" = workflow_run ] && [ "$TAG_COMMIT" != "$RUN_SHA" ]; then
             echo "::error title=Release tag::the Release assets run checked $RUN_SHA, but $TAG is $TAG_COMMIT"
+            exit 1
+          fi
+          # The release must be reachable from the default branch: a tag cut
+          # on a side branch or a dropped line never deploys, however its
+          # assets check out. The checkout fetched the default branch with
+          # full history, so the remote-tracking ref is already local.
+          if ! git merge-base --is-ancestor "$TAG_COMMIT" "refs/remotes/origin/$DEFAULT_BRANCH"; then
+            echo "::error title=Release tag::$TAG is not on the default branch"
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -293,6 +302,17 @@ jobs:
             echo "::error title=Symbolic link::the site would publish symbolic links: $LINKS"
             exit 1
           fi
+          # The signed page already commits to the manifest and the worker
+          # template it was built with: the service-worker version it embeds
+          # is the first 16 hex of SHA-256(pre-version page || manifest ||
+          # worker template). Recompute it from the verified page and the two
+          # archived files with the default branch's checker, before anything
+          # is written to the site directory: a worker or manifest that is
+          # not the one the signed page names stops the deploy here.
+          if ! PWA_VERSION=$(node "$GITHUB_WORKSPACE/scripts/release-worker-check.mjs" "$RUNNER_TEMP/release/entropylab.html" "$STATIC/manifest.webmanifest" "$STATIC/src/service-worker.js" 2>&1); then
+            echo "::error title=Service worker::$PWA_VERSION"
+            exit 1
+          fi
           SITE="$GITHUB_WORKSPACE/_site"
           mkdir "$SITE"
           cp "$STATIC/robots.txt" "$STATIC/sitemap.xml" "$STATIC/llms.txt" "$STATIC/manifest.webmanifest" "$SITE/"
@@ -309,6 +329,13 @@ jobs:
           COUNT=$(printf '%s\n' "$VERSIONS" | grep -c . || true)
           if [ "$COUNT" != 1 ]; then
             echo "::error title=Service worker version::entropylab.html embeds $COUNT distinct service-worker versions, expected exactly one"
+            exit 1
+          fi
+          # Two readers must agree: the version grep pulled from the published
+          # page is the version the checker recomputed from the archived
+          # manifest and worker template.
+          if [ "$VERSIONS" != "$PWA_VERSION" ]; then
+            echo "::error title=Service worker::grep read $VERSIONS from the page, but the checker recomputed $PWA_VERSION"
             exit 1
           fi
           sed "s/{{PWA_VERSION}}/$VERSIONS/g" "$STATIC/src/service-worker.js" > "$SITE/service-worker.js"
@@ -387,6 +414,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.verify.outputs.tag }}
           TAG_COMMIT: ${{ needs.verify.outputs.tag-commit }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           if ! printf '%s' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
@@ -411,6 +439,17 @@ jobs:
           SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
           if [ "$SHA" != "$TAG_COMMIT" ]; then
             echo "::error title=Release tag::$TAG now points at $SHA, but the verified commit is $TAG_COMMIT"
+            exit 1
+          fi
+          # The default branch may have moved since verify ran: the tag's
+          # commit must still be contained in it. This job has no checkout,
+          # so the compare API answers it: with the commit as BASE and the
+          # branch as HEAD, "ahead" or "identical" means the branch still
+          # contains the commit. Anything else, an empty answer or a failed
+          # call (STATUS is then empty) stops the deploy.
+          STATUS=$(gh api "repos/$GITHUB_REPOSITORY/compare/$TAG_COMMIT...$DEFAULT_BRANCH" --jq .status) || STATUS=""
+          if [ "$STATUS" != "ahead" ] && [ "$STATUS" != "identical" ]; then
+            echo "::error title=Release tag::$TAG is no longer on the default branch"
             exit 1
           fi
       - name: Deploy the verified artifact

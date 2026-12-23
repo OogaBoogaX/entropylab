@@ -4,8 +4,8 @@
 // text-level guards in the style of workflow-ots-supply-chain.test.mjs: they
 // cannot parse YAML, but they fail the moment any of these lines move.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -372,4 +372,145 @@ test("release-assets.yml checks the footer against the tag", () => {
   assert.match(job, /rev-parse "\$TAG\^\{commit\}"/, "the tag's commit is resolved");
   assert.match(job, /scripts\/release-footer\.mjs/, "the footer is read by the shared parser");
   assert.match(job, /TAG: \$\{\{ github\.event\.release\.tag_name \|\| inputs\.tag \}\}/, "the step knows the tag");
+});
+
+test("the deploy recomputes the page's service-worker version before it publishes the worker and the manifest", () => {
+  const build = steps(jobBlock(pagesRelease, "verify")).find((step) => step.startsWith("name: Build the site"));
+  assert.ok(build, "the site is assembled in one step");
+  const call = 'node "$GITHUB_WORKSPACE/scripts/release-worker-check.mjs" "$RUNNER_TEMP/release/entropylab.html" "$STATIC/manifest.webmanifest" "$STATIC/src/service-worker.js"';
+  assert.ok(build.includes(call), "the step recomputes the version from the verified page and the two archived files");
+  assert.ok(build.indexOf(call) > build.indexOf("title=Symbolic link::"), "the check runs after the symbolic-link check");
+  assert.ok(build.indexOf(call) < build.indexOf('mkdir "$SITE"'), "the check runs before anything is written to the site directory");
+  assert.ok(build.indexOf(call) < build.indexOf('sed "s/{{PWA_VERSION}}'), "the check runs before the worker is generated");
+  assert.ok(build.includes("::error title=Service worker::"), "a mismatch stops the deploy");
+  const agree = '[ "$VERSIONS" != "$PWA_VERSION" ]';
+  assert.ok(build.includes(agree), "the version grep read and the version the checker recomputed must agree");
+  assert.ok(build.indexOf(agree) > build.indexOf("COUNT=$(printf"), "the comparison comes after the version count");
+  assert.ok(build.indexOf(agree) < build.indexOf('sed "s/{{PWA_VERSION}}'), "the comparison comes before the worker is generated");
+});
+
+test("the release tag must be on the default branch", () => {
+  const resolve = steps(jobBlock(pagesRelease, "verify")).find((step) => step.startsWith("name: Resolve the release"));
+  assert.ok(resolve, "the release is resolved first");
+  assert.ok(resolve.includes("DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}"), "the branch name reaches the script through env, never interpolated");
+  const check = 'git merge-base --is-ancestor "$TAG_COMMIT" "refs/remotes/origin/$DEFAULT_BRANCH"';
+  assert.ok(resolve.includes(check), "the tag's commit must be an ancestor of the default branch's head");
+  assert.ok(resolve.includes("::error title=Release tag::$TAG is not on the default branch"), "a tag off the default branch is refused");
+  const script = resolve.split("run: |")[1] ?? "";
+  assert.ok(script.indexOf(check) > script.indexOf("TAG_COMMIT=$(git rev-parse"), "the check runs after the tag is resolved");
+  assert.ok(script.indexOf(check) < script.indexOf('echo "tag-commit=$TAG_COMMIT" >> "$GITHUB_OUTPUT"'), "the check runs before the outputs are written");
+  assert.doesNotMatch(script, /\$\{\{/, "the script interpolates no expression");
+});
+
+// The ancestor block of "Resolve the release", run for real in a temporary
+// repository: the gh api calls around it are cut away, so no network is
+// involved. A tag on the default branch passes; a tag on a commit the default
+// branch does not contain fails.
+const gitAvailable = bash && spawnSync("git", ["--version"], { stdio: "ignore" }).status === 0;
+
+test("the ancestor check passes a tag on the default branch and refuses one off it", { skip: !gitAvailable && "needs bash and git" }, () => {
+  const resolve = steps(jobBlock(pagesRelease, "verify")).find((step) => step.startsWith("name: Resolve the release"));
+  const script = resolve.split(/\n +run: \|\n/)[1]?.replace(/^ {10}/gm, "") ?? "";
+  const lines = script.split("\n");
+  const at = lines.findIndex((line) => line.startsWith("if ! git merge-base --is-ancestor"));
+  assert.ok(at >= 0, "the step has the ancestor check");
+  const end = lines.findIndex((line, index) => index > at && line === "fi");
+  assert.ok(end > at, "the ancestor check is a complete if block");
+  const block = `${["set -euo pipefail", ...lines.slice(at, end + 1)].join("\n")}\n`;
+
+  const dir = mkdtempSync(join(tmpdir(), "release-tag-ancestor-"));
+  try {
+    const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+    git("init", "-q");
+    git("symbolic-ref", "HEAD", "refs/heads/rock");
+    writeFileSync(join(dir, "file"), "one\n");
+    git("add", "-A");
+    git("commit", "-qm", "one");
+    git("tag", "v1.0.0");
+    git("checkout", "-q", "-b", "side");
+    writeFileSync(join(dir, "file"), "two\n");
+    git("add", "-A");
+    git("commit", "-qm", "two");
+    git("tag", "v9.9.9");
+    git("checkout", "-q", "rock");
+    // The checkout the job runs leaves the default branch under this ref.
+    git("update-ref", "refs/remotes/origin/rock", "rock");
+    const run = (tag) => {
+      const commit = git("rev-parse", `refs/tags/${tag}^{commit}`);
+      return spawnSync("bash", ["--noprofile", "--norc", "-c", block], { cwd: dir, env: { ...process.env, TAG: tag, TAG_COMMIT: commit, DEFAULT_BRANCH: "rock" }, encoding: "utf8" });
+    };
+    const good = run("v1.0.0");
+    assert.equal(good.status, 0, `a tag on the default branch passes\n${good.stdout}${good.stderr}`);
+    const bad = run("v9.9.9");
+    assert.equal(bad.status, 1, "a tag on a commit the default branch does not contain is refused");
+    assert.match(`${bad.stdout}${bad.stderr}`, /v9\.9\.9 is not on the default branch/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the deploy checks again that the tag is still on the default branch", () => {
+  const deploy = jobBlock(pagesRelease, "deploy");
+  const deploySteps = steps(deploy);
+  const recheck = deploySteps.find((step) => step.startsWith("name: Check the release again"));
+  assert.ok(recheck, "the release is checked again at the last moment");
+  assert.ok(recheck.includes("DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}"), "the branch name reaches the script through env, never interpolated");
+  const check = 'STATUS=$(gh api "repos/$GITHUB_REPOSITORY/compare/$TAG_COMMIT...$DEFAULT_BRANCH" --jq .status)';
+  assert.ok(recheck.includes(check), "the tag commit is compared against the default branch at the last moment");
+  assert.ok(recheck.includes('[ "$STATUS" != "ahead" ] && [ "$STATUS" != "identical" ]'), "only a branch that still contains the tag commit passes");
+  assert.ok(recheck.includes("::error title=Release tag::$TAG is no longer on the default branch"), "a tag no longer on the default branch is refused");
+  const script = recheck.split("run: |")[1] ?? "";
+  assert.ok(script.indexOf(check) > script.indexOf('if [ "$SHA" != "$TAG_COMMIT" ]'), "the branch check runs after the same-commit check");
+  assert.doesNotMatch(script, /\$\{\{/, "the script interpolates no expression");
+  const deployAt = deploySteps.findIndex((step) => step.startsWith("name: Deploy the verified artifact"));
+  assert.ok(deployAt > deploySteps.indexOf(recheck), "the deploy still comes after the recheck");
+});
+
+// The deploy job's whole recheck script, run for real with a stub gh first on
+// PATH: no network, no real gh. The stub answers by the API path it is called
+// with and appends every call to a log; the compare answer is FAKE_STATUS, or
+// a failed call when FAKE_STATUS is "fail".
+test("the deploy's recheck deploys only while the tag stays on the default branch", { skip: !bash && "needs bash" }, () => {
+  const recheck = steps(jobBlock(pagesRelease, "deploy")).find((step) => step.startsWith("name: Check the release again"));
+  assert.ok(recheck, "the release is checked again at the last moment");
+  const script = recheck.split(/\n +run: \|\n/)[1]?.replace(/^ {10}/gm, "");
+  assert.ok(script, "the step runs a script");
+  const tag = "v1.2.3";
+  const commit = "0123456789abcdef0123456789abcdef01234567";
+  const dir = mkdtempSync(join(tmpdir(), "deploy-recheck-"));
+  try {
+    const log = join(dir, "gh-calls.txt");
+    const stub = join(dir, "gh");
+    writeFileSync(stub, [
+      "#!/usr/bin/env bash",
+      'printf \'%s\\n\' "$*" >> "$GH_LOG"',
+      'case "$2" in',
+      '  *releases/tags/*) echo "false false" ;;',
+      '  *releases/latest) echo "$TAG" ;;',
+      '  *commits/*) echo "$TAG_COMMIT" ;;',
+      '  *compare/*) [ "$FAKE_STATUS" = "fail" ] && exit 1; printf \'%s\\n\' "$FAKE_STATUS" ;;',
+      "  *) exit 1 ;;",
+      "esac",
+      "",
+    ].join("\n"));
+    chmodSync(stub, 0o755);
+    const run = (status) =>
+      spawnSync("bash", ["--noprofile", "--norc", "-c", script], {
+        cwd: dir,
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GH_LOG: log, GITHUB_REPOSITORY: "owner/repo", TAG: tag, TAG_COMMIT: commit, DEFAULT_BRANCH: "rock", FAKE_STATUS: status },
+        encoding: "utf8",
+      });
+    for (const status of ["ahead", "identical"]) {
+      const result = run(status);
+      assert.equal(result.status, 0, `compare status ${status}: the deploy proceeds\n${result.stdout}${result.stderr}`);
+    }
+    for (const status of ["behind", "diverged", "", "fail"]) {
+      const result = run(status);
+      assert.equal(result.status, 1, `compare status ${JSON.stringify(status)}: the deploy is refused\n${result.stdout}${result.stderr}`);
+      assert.match(`${result.stdout}${result.stderr}`, /is no longer on the default branch/, `compare status ${JSON.stringify(status)} names the refusal`);
+    }
+    assert.match(readFileSync(log, "utf8"), new RegExp(`compare/${commit}\\.\\.\\.rock`), "gh was asked to compare the tag commit against the default branch");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
