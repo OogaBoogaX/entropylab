@@ -24,7 +24,7 @@ export function mountWalletLabels({ doc, allowed, download }) {
     index = 0;
     file.value = "";
     conceal();
-    el("review").hidden = el("backup-warning").hidden = true;
+    el("review").hidden = el("backup-warning").hidden = el("thaw").hidden = true;
     el("thaw").textContent = el("issues").textContent = el("position").textContent = "";
     el("export").disabled = el("clear").disabled = !current.length;
     el("count").textContent = t("Session records: {n}. Frozen outputs: {frozen}.", {
@@ -41,7 +41,7 @@ export function mountWalletLabels({ doc, allowed, download }) {
     if ((reading || pending || current.length) && !permitted()) locked();
   };
 
-  function offer(sources, { labelsOnlyBackup = false } = {}) {
+  function offer(sources, { fromBackup = false } = {}) {
     panel.open = true;
     if (!permitted()) return locked();
     reset();
@@ -51,7 +51,7 @@ export function mountWalletLabels({ doc, allowed, download }) {
       reset(t("Too much label data. Keep files and the combined export within 1 MiB and 10,000 lines."));
       return;
     }
-    const { accepted, conflicts, issues } = pending;
+    const { accepted, conflicts, issues, thawLines } = pending;
     el("status").textContent = t("Ready to import: {n}. Skipped: {skipped}. Conflicts: {conflicts}.", {
       n: accepted, skipped: issues.length, conflicts: conflicts.length,
     });
@@ -60,15 +60,14 @@ export function mountWalletLabels({ doc, allowed, download }) {
       const lines = issues.slice(0, 20).map(({ line }) => line).join(", ");
       el("issues").textContent = t("Malformed, unsupported or empty records on lines {lines} (first 20 shown).", { lines });
     }
-    const thaw = conflicts.filter(({ before, after }) => before.spendable === false && after.spendable === true);
-    el("thaw").hidden = !thaw.length;
-    el("thaw").textContent = thaw.length ? t("These lines change a frozen output to spendable: {lines} (first 20 shown).", {
-      lines: thaw.slice(0, 20).map(({ line }) => line).join(", "),
+    el("thaw").hidden = !thawLines.length;
+    el("thaw").textContent = thawLines.length ? t("These lines change a frozen output to spendable: {lines} (first 20 shown).", {
+      lines: thawLines.slice(0, 20).join(", "),
     }) : "";
     el("conflicts").hidden = el("replace").hidden = !conflicts.length;
     el("apply").hidden = conflicts.length > 0;
     el("apply").disabled = accepted === 0;
-    el("backup-warning").hidden = !labelsOnlyBackup;
+    el("backup-warning").hidden = !fromBackup;
     el("review").hidden = false;
   }
 

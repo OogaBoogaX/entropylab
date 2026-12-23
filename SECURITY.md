@@ -740,13 +740,19 @@ recipient xpub can write a BIP138 backup. The [reader](src/js/bip138.js)
 still requires the descriptor to name the opening key when present. A rejected
 descriptor withholds every label. Locked or invalid UTF-8 label data does
 not prevent a valid descriptor from opening. Labels alone carry no such
-binding. The [review step](src/js/bip329-view.js) warns about this when
-the backup has no descriptor. A label, origin or spendability flag proves
-neither ownership nor permission to spend.
+binding, and a matching descriptor does not authenticate labels. The
+[review step](src/js/bip329-view.js) warns about this for every backup that
+brings labels. It shows counts and conflicts, not all new records. Import only
+trusted backups and review the exported records offline before trusting them.
+A label, origin or spendability flag proves neither ownership nor permission
+to spend.
 
 The [importer](src/js/bip329.js) checks references and metadata, limits
 input and merged output, skips malformed records and stages changes before
-replacement. See [accepted and rejected examples](test/bip329.test.mjs).
+replacement. It warns when an incoming record marks an output as spendable
+and the session or proposed earlier record marks that same output as frozen,
+regardless of origin. Distinct origin records stay distinct.
+See [accepted and rejected examples](test/bip329.test.mjs).
 A BIP392 scan expression contains a private scan key. The [online
 lock](src/js/app.js) treats the whole label file as potentially private,
 regardless of selected network. The less-safe online override also applies

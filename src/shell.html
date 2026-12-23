@@ -444,11 +444,11 @@ words, pick one of the checksum words.</span></span>
         <p class="field-note" id="wallet-labels-count"></p>
         <p class="edge-note is-info" role="status" id="wallet-labels-status"></p>
         <div class="tool-section" id="wallet-labels-review" hidden>
-          <p class="edge-note is-private" id="wallet-labels-backup-warning" hidden>This backup contains labels but no wallet descriptor to check against your wallet. Opening the backup only shows that its creator knew the extended public key (xpub) you used. It doesn't verify that the labels came from this wallet. Review them before importing.</p>
+          <p class="edge-note is-private" id="wallet-labels-backup-warning" hidden>EntropyLab opened this backup but did not verify who wrote the labels. Anyone who knows the extended public key (xpub) you used can create a backup that opens with it. Even a matching wallet descriptor does not prove who wrote the labels. Before import, you can see only counts and conflicts. Import only a backup you made or trust. Otherwise press Cancel. After import, select "Export JSON Lines" and open the file to review the labels before trusting them.</p>
           <p class="edge-note is-private" id="wallet-labels-issues" hidden></p>
+          <p class="edge-note is-private" id="wallet-labels-thaw" hidden></p>
           <div id="wallet-labels-conflicts" hidden>
             <p class="edge-note is-private">Some values differ. Replacing applies all changes in file order, including changes to frozen outputs. The last supplied value wins.</p>
-            <p class="edge-note is-private" id="wallet-labels-thaw" hidden></p>
             <button class="btn secondary" type="button" id="wallet-labels-reveal" aria-controls="wallet-labels-comparison" aria-expanded="false">Show conflicts</button>
             <div id="wallet-labels-comparison" hidden>
               <p class="label" id="wallet-labels-position" aria-live="polite"></p>

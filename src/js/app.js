@@ -13154,7 +13154,7 @@ function hodlMsigBip138TryOpen() {
   let descriptor = document.getElementById("msig-descriptor");
   if (!descriptor) return;
   if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__ && opened.labels) {
-    hodlWalletLabels.offer(opened.labels, { labelsOnlyBackup: !opened.descriptor });
+    hodlWalletLabels.offer(opened.labels, { fromBackup: true });
     if (!opened.descriptor && held.source !== "text") return;
   }
   descriptor.value = opened.descriptor ?? "";

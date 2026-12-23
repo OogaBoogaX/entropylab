@@ -172,7 +172,10 @@ export function exportLabels(records) {
 
 export function reviewLabels(current, sources) {
   const byKey = new Map(current.map((row) => [identity(row), row]));
-  const issues = [], conflicts = [];
+  // A wallet origin separates label records, not the output they describe.
+  const frozenRefs = new Set(current.filter((row) => row.type === "output" && row.spendable === false)
+    .map((row) => row.ref.toLowerCase()));
+  const issues = [], conflicts = [], thawLines = [];
   let line = 0, accepted = 0;
   checkSize(sources.join("\n"));
   for (const source of sources) {
@@ -203,6 +206,11 @@ export function reviewLabels(current, sources) {
       if (before && Object.keys(row).some((k) => Object.hasOwn(before, k) && JSON.stringify(before[k]) !== JSON.stringify(after[k]))) {
         conflicts.push({ line, before, after });
       }
+      if (row.type === "output") {
+        const ref = row.ref.toLowerCase();
+        if (row.spendable === true && frozenRefs.has(ref)) thawLines.push(line);
+        if (row.spendable === false) frozenRefs.add(ref);
+      }
       byKey.set(key, after);
       accepted++;
     }
@@ -210,5 +218,5 @@ export function reviewLabels(current, sources) {
   const records = Array.from(byKey.values());
   // Enforce the same bounds on the merged export as on the input.
   exportLabels(records);
-  return { records, accepted, issues, conflicts };
+  return { records, accepted, issues, conflicts, thawLines };
 }

@@ -178,14 +178,17 @@ an explicit error before those pairs are allocated.
   labels** to combine UTF-8 JSON Lines files from any wallet. Use public
   practice data in preview. Go offline first. For an encrypted BIP138 file,
   use **Open encrypted backup** and supply a recipient xpub. Labels go to
-  review even without a descriptor. In that case, review warns that anyone
-  who knew the xpub could have supplied the labels. A matching descriptor fills the existing
-  import form even if labels are locked or unreadable. Check the warning
-  before continuing. Opening a backup does not authenticate its author.
+  review even without a descriptor. In both cases, review warns that anyone
+  who knows the xpub could have supplied the labels. A matching descriptor fills the existing
+  import form even if labels are locked or unreadable. Import only a backup
+  you made or trust; the review shows counts and conflicts, not all new records.
+  Export and review the labels offline before trusting them.
   - Review skipped lines and conflicts. **Cancel** leaves the session
     unchanged. Replacing uses the last supplied value for each field in file
     order. An omitted field keeps its old value. Wallet origins distinguish
     accounts, and an absent origin stays separate from a specified one.
+    A spendable output line warns if that output is already marked frozen
+    under any origin, even when there is no record conflict.
   - **Export JSON Lines** saves all accepted records in this session across
     wallets. Export before leaving. The file is **unencrypted**, may contain
     private silent-payment scan keys, and can reveal transaction history.
