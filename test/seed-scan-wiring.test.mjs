@@ -208,3 +208,78 @@ test("the seed scan clears Global sync copies of the old words, guarded", () => 
   assert.ok(body.indexOf("hodlInvalidateLiveKeyResult()") < body.indexOf("previous?.kind"));
   assert.doesNotMatch(body, /globalSyncSource\)[^\n]*state\.result\?\.kind/);
 });
+
+test("the seed panel's allowSeed follows the online lock", () => {
+  const body = functionBody("hodlBindSeedScan");
+  const source = body.match(/allowSeed: (\(\) => globalThis\.hodlFileLock\?\.secureEntryAllowed\?\.\(\) !== false),/)?.[1];
+  assert.ok(source, "the seed panel has no inline allowSeed lock check");
+  const allowSeed = Function(`return (${source});`)();
+  const previous = globalThis.hodlFileLock;
+  try {
+    globalThis.hodlFileLock = { secureEntryAllowed: () => false };
+    assert.equal(allowSeed(), false);
+    globalThis.hodlFileLock = { secureEntryAllowed: () => true };
+    assert.equal(allowSeed(), true);
+    delete globalThis.hodlFileLock;
+    assert.equal(allowSeed(), true);
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
+test("hodlSeedScanLoad refuses a locked scan before Secure entry is written", async () => {
+  const session = {};
+  const installed = [];
+  const state = { fields: { seed: "old words", seedNumbers: "0" }, result: null, globalSync: false };
+  const stubs = {
+    hodlSecureSeedActive: () => true,
+    hodlKeys: [state],
+    hodlActiveKey: 0,
+    hodlSecureKeyOf: () => "k1",
+    hodlSecureSession: session,
+    seedEntry: (length) => ({ kind: "seed", length, indices: new Uint16Array(length), count: 0, wiped: false, rev: 0 }),
+    seedSet: (entry, position, index) => {
+      entry.indices[position] = index;
+      entry.count = Math.max(entry.count, position + 1);
+    },
+    sessionSet: (target, key, method, entry) => {
+      target[key] = { method, entry };
+      installed.push(entry);
+    },
+    hodlInvalidateLiveKeyResult: () => {},
+    hodlClearGlobalSyncCopies: () => {},
+    hodlWipeUnsharedWalletRows: () => {},
+    hodlRenderKeyForm: () => {},
+    hodlRestoreFormFields: () => {},
+    hodlUpdateSeedLengthControl: () => {},
+    hodlSecureSeedChanged: () => {},
+  };
+  const { hodlSeedScanLoad } = await loadAppFunctions(["hodlSeedScanLoad"], { stubs });
+  const previous = globalThis.hodlFileLock;
+  const expected = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3];
+  try {
+    globalThis.hodlFileLock = { secureEntryAllowed: () => false };
+    const refused = new Uint16Array(expected);
+    assert.throws(() => hodlSeedScanLoad(refused, 12));
+    assert.deepEqual(session, {}, "a refused load wrote to the Secure-entry session");
+    assert.equal(installed.length, 0);
+    assert.ok(refused.every((index) => index === 0), "the refused caller buffer was not zeroed");
+
+    globalThis.hodlFileLock = { secureEntryAllowed: () => true };
+    const allowed = new Uint16Array(expected);
+    hodlSeedScanLoad(allowed, 12);
+    assert.equal(installed.length, 1);
+    assert.deepEqual(Array.from(installed[0].indices), expected);
+    assert.ok(allowed.every((index) => index === 0));
+
+    delete globalThis.hodlFileLock;
+    const withoutLock = new Uint16Array(expected);
+    hodlSeedScanLoad(withoutLock, 12);
+    assert.equal(installed.length, 2, "a release build without the lock did not load");
+    assert.ok(withoutLock.every((index) => index === 0));
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});

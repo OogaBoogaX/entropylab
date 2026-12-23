@@ -2460,3 +2460,114 @@ test("markPassphraseRefused restores a refusal only for a vault passphrase field
   lock.resolvePassphraseRefusal("pass");
   assert.equal(lock.passphraseRefused("pass"), false);
 });
+
+test("secureEntryAllowed follows the online lock's seed-field rule", () => {
+  const offline = onlineLockPageHarness({
+    network: "mainnet", onLine: false, keyNetwork: "mainnet", fields: [],
+  });
+  assert.equal(typeof offline.context.scanAllowed.secureEntryAllowed, "function");
+  assert.equal(offline.context.scanAllowed.secureEntryAllowed(), true, "offline Secure entry was refused");
+
+  const state = createOnlineLockState();
+  const mainnet = onlineLockPageHarness({
+    network: "mainnet", onLine: true, keyNetwork: "mainnet", fields: [],
+    globals: { hodlOnlineLockCreateState: () => state },
+  });
+  assert.equal(mainnet.context.scanAllowed.secureEntryAllowed(), false, "an online mainnet Key Station allowed Secure entry");
+  state.setOptIn(true);
+  assert.equal(mainnet.context.scanAllowed.secureEntryAllowed(), true, "the opt-in did not allow Secure entry");
+
+  const testnet = onlineLockPageHarness({
+    network: "mainnet", onLine: true, keyNetwork: "testnet", fields: [],
+  });
+  assert.equal(testnet.context.scanAllowed.secureEntryAllowed(), true, "the header network overrode the testnet Key Station");
+});
+
+const secureEntryLockFixture = (hasData) => {
+  const calls = { end: 0 };
+  let harness;
+  harness = onlineLockPageHarness({
+    network: "mainnet",
+    onLine: true,
+    keyNetwork: "testnet",
+    fields: [],
+    globals: {
+      hodlSecureEntryOn: true,
+      hodlSecureEntryEnd: () => {
+        calls.end += 1;
+        harness.context.hodlSecureEntryOn = false;
+      },
+      hodlKeys: [{}],
+      hodlSecureKeyOf: () => "secure-entry-key",
+      hodlSecureEntryHasData: hasData,
+    },
+  });
+  // Start allowed so the fixture is fully built before the lock refuses it.
+  // The load reevaluation below does not run the network-transition wipe.
+  harness.context.hodlSelectedKeyNetwork = () => "mainnet";
+  return { harness, calls };
+};
+
+test("a plain reevaluation wipes Secure entry with held data when the lock refuses it", () => {
+  const { harness, calls } = secureEntryLockFixture(() => true);
+  harness.reevaluate();
+  assert.equal(harness.wipes.length, 1, "the refused Secure entry did not reach the shared wipe");
+  assert.equal(calls.end, 1, "Secure entry was not ended after the stubbed shared wipe");
+  assert.equal(harness.context.hodlSecureEntryOn, false, "Secure entry stayed on");
+  const cleared = harness.note()?.children.find((child) => child.dataset?.onlineLock === "cleared");
+  assert.ok(cleared, "held Secure-entry data did not produce the cleared notice line");
+});
+
+test("a plain reevaluation ends empty Secure entry without a cleared notice", () => {
+  const { harness, calls } = secureEntryLockFixture(() => false);
+  harness.reevaluate();
+  assert.equal(harness.wipes.length, 1, "empty but refused Secure entry did not reach the shared wipe");
+  assert.equal(calls.end, 1, "empty Secure entry was not ended after the stubbed shared wipe");
+  assert.equal(harness.context.hodlSecureEntryOn, false, "empty Secure entry stayed on");
+  const cleared = harness.note()?.children.find((child) => child.dataset?.onlineLock === "cleared");
+  assert.equal(cleared, undefined, "empty Secure entry produced a cleared notice line");
+});
+
+test("Secure entry stays on without a wipe while the online lock allows it", () => {
+  for (const [label, onLine, keyNetwork, optIn] of [
+    ["offline", false, "mainnet", false],
+    ["online testnet Key Station", true, "testnet", false],
+    ["online after opt-in", true, "mainnet", true],
+  ]) {
+    const state = createOnlineLockState();
+    if (optIn) state.setOptIn(true);
+    const harness = onlineLockPageHarness({
+      network: "mainnet", onLine, keyNetwork, fields: [],
+      globals: {
+        hodlOnlineLockCreateState: () => state,
+        hodlSecureEntryOn: true,
+        hodlKeys: [],
+      },
+    });
+    harness.reevaluate();
+    assert.equal(harness.wipes.length, 0, `${label}: allowed Secure entry was wiped`);
+    assert.equal(harness.context.hodlSecureEntryOn, true, `${label}: allowed Secure entry was ended`);
+  }
+});
+
+test("the Secure entry switch follows the online lock and Journal derivation", () => {
+  const state = createOnlineLockState();
+  const control = { id: "secure-entry-switch", tagName: "INPUT", type: "checkbox", disabled: false };
+  const page = onlineLockPageHarness({
+    network: "mainnet", onLine: true, keyNetwork: "mainnet", fields: [control],
+    globals: { hodlOnlineLockCreateState: () => state },
+  });
+  page.reevaluate();
+  assert.equal(control.disabled, true, "the switch stayed enabled while the lock refused Secure entry");
+  state.setOptIn(true);
+  page.reevaluate();
+  assert.equal(control.disabled, false, "the switch stayed disabled after the opt-in");
+
+  const journalControl = { id: "secure-entry-switch", tagName: "INPUT", type: "checkbox", disabled: false };
+  const journalPage = onlineLockPageHarness({
+    network: "mainnet", onLine: false, keyNetwork: "mainnet", fields: [journalControl],
+    globals: { hodlJournalKeyDerivation: true },
+  });
+  journalPage.reevaluate();
+  assert.equal(journalControl.disabled, true, "Journal key derivation enabled the switch while the lock allowed it");
+});

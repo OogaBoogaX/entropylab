@@ -209,6 +209,7 @@ const setup = (options = {}) => {
     idPrefix: options.idPrefix,
     beforeOpen: options.beforeOpen,
     allowKey: options.allowKey,
+    allowSeed: options.allowSeed,
     replacesSeed: options.replacesSeed,
     onSeed: options.onSeed,
     onKey: options.onKey || ((bytes) => { keys.push({ bytes, seen: Array.from(bytes) }); }),
@@ -1385,6 +1386,7 @@ test("a refusing allowKey blocks a WIF scan, while the default still offers revi
   assert.equal(findById(refused.host, "key-scan-confirm").hidden, true);
   // The status line lives inside the WIF panel: the refusal must stay visible.
   assert.equal(findById(refused.host, "key-scan-panel").hidden, false, "the locked status was hidden with the panel");
+  assert.equal(findById(refused.host, "key-scan-resume").hidden, false, "a locked WIF panel still offers Resume");
   assert.equal(refused.keys.length, 0);
   assert.ok(held.every((byte) => byte === 0), "the refused WIF was not zeroed");
   assert.equal(markupOf(refused.host).includes(WIF), false);
@@ -1430,4 +1432,321 @@ test("recheck drops a held WIF when allowKey starts refusing", () => {
   assert.equal(markupOf(ctx.host).includes(WIF), false);
   assert.ok(held.every((byte) => byte === 0), "the held WIF was not zeroed");
   assert.equal(ctx.keys.length, 0);
+});
+
+const seedLockSetup = (options = {}) => setup({ accept: "seed", idPrefix: "seed-scan", wordlist: bip39English, ...options });
+const assertSeedLockedVisible = (ctx) => {
+  const panel = findById(ctx.host, "seed-scan-panel");
+  const status = findById(ctx.host, "seed-scan-status");
+  assert.notEqual(panel.hidden, true, "the locked seed panel was hidden");
+  assert.ok(status && flatten(panel).includes(status), "the locked status is outside the seed panel");
+  assert.equal(status.getAttribute("data-scan-state"), "locked");
+  assert.notEqual(status.hidden, true, "the locked status line was hidden");
+};
+const assertSeedLockedControls = (ctx) => {
+  assert.equal(findById(ctx.host, "seed-scan-resume").hidden, true, "a locked seed panel still offers Resume");
+  assert.equal(findById(ctx.host, "seed-scan-photo-open").hidden, true, "a locked seed panel still offers a photo");
+  assert.equal(findById(ctx.host, "seed-scan-photo-note").hidden, true, "a locked seed panel still shows the photo note");
+  assert.notEqual(findById(ctx.host, "seed-scan-cancel").hidden, true, "a locked seed panel hides Cancel");
+};
+
+test("a refusing allowSeed blocks a seed Scan press before beforeOpen", () => {
+  let allowed = false;
+  let beforeOpen = 0;
+  const ctx = seedLockSetup({
+    allowSeed: () => allowed,
+    beforeOpen: () => { beforeOpen += 1; return true; },
+  });
+  const panel = findById(ctx.host, "seed-scan-panel");
+  openSeedPanel(ctx);
+  assert.equal(beforeOpen, 0);
+  assert.equal(ctx.created.scanners, 0);
+  assert.equal(ctx.scanner.calls.start, 0);
+  assertSeedLockedVisible(ctx);
+  assert.equal(findById(ctx.host, "seed-scan-video").hidden, true);
+  assert.equal(findById(ctx.host, "seed-scan-canvas").hidden, true);
+  assert.equal(findById(ctx.host, "seed-scan-confirm").hidden, true);
+  const cancel = findById(ctx.host, "seed-scan-cancel");
+  assert.notEqual(cancel.hidden, true);
+  assertSeedLockedControls(ctx);
+  // Cancel first so the programmatic open below reaches openPanel's own gate.
+  cancel.dispatchEvent({ type: "click" });
+  assert.equal(panel.hidden, true);
+  assert.equal(ctx.doc.activeElement, findById(ctx.host, "seed-scan-open"));
+  // The programmatic open used after Secure entry turns on is gated too.
+  ctx.panel.open();
+  assert.equal(beforeOpen, 0);
+  assert.equal(ctx.created.scanners, 0);
+  assert.equal(ctx.scanner.calls.start, 0);
+  assertSeedLockedVisible(ctx);
+
+  cancel.dispatchEvent({ type: "click" });
+  assert.equal(panel.hidden, true);
+  allowed = true;
+  openSeedPanel(ctx);
+  assert.equal(beforeOpen, 1);
+  assert.equal(ctx.created.scanners, 1);
+  assert.equal(ctx.scanner.calls.start, 1);
+  assert.equal(panel.hidden, false);
+  assert.equal(stateOfSeed(ctx), "scanning");
+});
+
+test("a locked seed panel ignores a programmatic Resume click", () => {
+  let beforeOpen = 0;
+  const ctx = seedLockSetup({
+    allowSeed: () => false,
+    beforeOpen: () => { beforeOpen += 1; return true; },
+  });
+  openSeedPanel(ctx);
+  assertSeedLockedVisible(ctx);
+  const status = findById(ctx.host, "seed-scan-status");
+  const lockedText = status.textContent;
+  findById(ctx.host, "seed-scan-resume").dispatchEvent({ type: "click" });
+  assert.equal(beforeOpen, 0);
+  assert.equal(ctx.created.decoders, 0);
+  assert.equal(ctx.created.scanners, 0);
+  assert.equal(ctx.scanner.calls.start, 0);
+  assert.equal(stateOfSeed(ctx), "locked");
+  assert.equal(status.textContent, lockedText);
+});
+
+test("a locked seed panel ignores a photo change and the photo button", async () => {
+  const ctx = seedLockSetup({ allowSeed: () => false });
+  openSeedPanel(ctx);
+  assertSeedLockedVisible(ctx);
+  const status = findById(ctx.host, "seed-scan-status");
+  const lockedText = status.textContent;
+  const input = findById(ctx.host, "seed-scan-photo");
+  let pickerOpened = 0;
+  input.click = () => { pickerOpened += 1; };
+  input.files = [{ size: 10, type: "image/png" }];
+  input.dispatchEvent({ type: "change" });
+  await tick();
+  assert.equal(stateOfSeed(ctx), "locked");
+  assert.equal(status.textContent, lockedText);
+  assert.equal(ctx.created.decoders, 0);
+  assert.equal(ctx.created.scanners, 0);
+  assert.deepEqual(ctx.scanner.calls.images, []);
+  findById(ctx.host, "seed-scan-photo-open").dispatchEvent({ type: "click" });
+  assert.equal(pickerOpened, 0);
+  assert.equal(stateOfSeed(ctx), "locked");
+  assert.equal(status.textContent, lockedText);
+  assert.equal(ctx.scanner.calls.start, 0);
+});
+
+test("a lock during a seed camera scan hides acquisition and ignores Resume", () => {
+  let allowed = true;
+  let beforeOpen = 0;
+  const ctx = seedLockSetup({
+    allowSeed: () => allowed,
+    beforeOpen: () => { beforeOpen += 1; return true; },
+  });
+  openSeedPanel(ctx);
+  assert.equal(beforeOpen, 1);
+  assert.equal(ctx.created.scanners, 1);
+  assert.equal(ctx.scanner.calls.start, 1);
+  allowed = false;
+  ctx.panel.recheck();
+  assertSeedLockedVisible(ctx);
+  assertSeedLockedControls(ctx);
+  const status = findById(ctx.host, "seed-scan-status");
+  const lockedText = status.textContent;
+  findById(ctx.host, "seed-scan-resume").dispatchEvent({ type: "click" });
+  assert.equal(beforeOpen, 1);
+  assert.equal(ctx.created.scanners, 1);
+  assert.equal(ctx.scanner.calls.start, 1);
+  assert.equal(stateOfSeed(ctx), "locked");
+  assert.equal(status.textContent, lockedText);
+});
+
+test("only a Scan retry reopens a locked seed panel after the lock lifts", () => {
+  let allowed = false;
+  let beforeOpen = 0;
+  const ctx = seedLockSetup({
+    allowSeed: () => allowed,
+    beforeOpen: () => { beforeOpen += 1; return true; },
+  });
+  openSeedPanel(ctx);
+  assertSeedLockedVisible(ctx);
+  const status = findById(ctx.host, "seed-scan-status");
+  const lockedText = status.textContent;
+  allowed = true;
+  findById(ctx.host, "seed-scan-resume").dispatchEvent({ type: "click" });
+  assert.equal(beforeOpen, 0);
+  assert.equal(ctx.created.decoders, 0);
+  assert.equal(ctx.created.scanners, 0);
+  assert.equal(ctx.scanner.calls.start, 0);
+  assert.equal(stateOfSeed(ctx), "locked");
+  assert.equal(status.textContent, lockedText);
+  assertSeedLockedVisible(ctx);
+  assertSeedLockedControls(ctx);
+
+  openSeedPanel(ctx);
+  assert.equal(beforeOpen, 1);
+  assert.equal(ctx.created.scanners, 1);
+  assert.equal(ctx.scanner.calls.start, 1);
+  assert.equal(findById(ctx.host, "seed-scan-panel").hidden, false);
+  assert.equal(stateOfSeed(ctx), "scanning");
+  const resume = findById(ctx.host, "seed-scan-resume");
+  const photo = findById(ctx.host, "seed-scan-photo-open");
+  const note = findById(ctx.host, "seed-scan-photo-note");
+  assert.equal(resume.hidden, true);
+  assert.equal(photo.hidden, false);
+  assert.equal(note.hidden, false);
+  ctx.created.scannerArgs.onStatus("timeout");
+  assert.equal(stateOfSeed(ctx), "timeout");
+  assert.equal(resume.hidden, false);
+  assert.equal(photo.hidden, false);
+  assert.equal(note.hidden, false);
+  resume.dispatchEvent({ type: "click" });
+  assert.equal(ctx.scanner.calls.start, 2);
+  assert.equal(stateOfSeed(ctx), "scanning");
+});
+
+test("Scan on a visible locked seed panel retries through beforeOpen once allowed", () => {
+  let allowed = false;
+  let beforeOpen = 0;
+  const ctx = seedLockSetup({
+    allowSeed: () => allowed,
+    beforeOpen: () => { beforeOpen += 1; return true; },
+  });
+  openSeedPanel(ctx);
+  assertSeedLockedVisible(ctx);
+  assert.equal(beforeOpen, 0);
+  assert.equal(ctx.created.scanners, 0);
+  assert.equal(ctx.scanner.calls.start, 0);
+
+  allowed = true;
+  openSeedPanel(ctx);
+  assert.equal(beforeOpen, 1);
+  assert.equal(ctx.created.scanners, 1);
+  assert.equal(ctx.scanner.calls.start, 1);
+  assert.equal(findById(ctx.host, "seed-scan-panel").hidden, false);
+  assert.equal(stateOfSeed(ctx), "scanning");
+});
+
+test("a seed result is wiped and refused when allowSeed changes before it arrives", () => {
+  let allowed = true;
+  let captured = null;
+  let seeds = 0;
+  const ctx = seedLockSetup({
+    allowSeed: () => allowed,
+    classify: (bytes) => {
+      captured = classifyQrPayload(bytes);
+      return captured;
+    },
+    onSeed: () => { seeds += 1; },
+  });
+  openSeedPanel(ctx);
+  allowed = false;
+  ctx.created.scannerArgs.onResult(bytesOf(SEEDQR));
+  assert.equal(stateOfSeed(ctx), "locked");
+  assertSeedLockedVisible(ctx);
+  assert.equal(findById(ctx.host, "seed-scan-confirm").hidden, true);
+  assert.equal(findById(ctx.host, "seed-scan-continue"), null, "a refused seed offers no Continue");
+  assert.equal(seeds, 0);
+  assert.ok(captured.indices.every((index) => index === 0), "the decoded seed indices were not zeroed");
+});
+
+test("recheck drops a held seed when allowSeed starts refusing", () => {
+  let allowed = true;
+  let seeds = 0;
+  const ctx = seedLockSetup({
+    allowSeed: () => allowed,
+    onSeed: (indices) => { seeds += 1; indices.fill(0); },
+  });
+  openSeedPanel(ctx);
+  ctx.created.scannerArgs.onResult(bytesOf(SEEDQR));
+  assert.equal(stateOfSeed(ctx), "seed");
+  const continueButton = findById(ctx.host, "seed-scan-continue");
+  allowed = false;
+  ctx.panel.recheck();
+  assert.equal(stateOfSeed(ctx), "locked");
+  assertSeedLockedVisible(ctx);
+  assert.equal(findById(ctx.host, "seed-scan-confirm").hidden, true);
+  continueButton.dispatchEvent({ type: "click" });
+  assert.equal(seeds, 0, "the dropped seed was still handed over");
+});
+
+test("Continue re-asks allowSeed before handing over a held seed", () => {
+  let allowed = true;
+  let seeds = 0;
+  const ctx = seedLockSetup({
+    allowSeed: () => allowed,
+    onSeed: (indices) => { seeds += 1; indices.fill(0); },
+  });
+  openSeedPanel(ctx);
+  ctx.created.scannerArgs.onResult(bytesOf(SEEDQR));
+  const continueButton = findById(ctx.host, "seed-scan-continue");
+  allowed = false;
+  continueButton.dispatchEvent({ type: "click" });
+  assert.equal(seeds, 0);
+  assert.equal(stateOfSeed(ctx), "locked");
+  assertSeedLockedVisible(ctx);
+  assert.equal(findById(ctx.host, "seed-scan-confirm").hidden, true);
+  continueButton.dispatchEvent({ type: "click" });
+  assert.equal(seeds, 0, "the dropped seed was still handed over");
+});
+
+test("a held seed word is not revealed when allowSeed starts refusing", () => {
+  let allowed = true;
+  let seeds = 0;
+  const ctx = seedLockSetup({
+    allowSeed: () => allowed,
+    onSeed: (indices) => { seeds += 1; indices.fill(0); },
+  });
+  openSeedPanel(ctx);
+  ctx.created.scannerArgs.onResult(bytesOf(SEEDQR));
+  findById(ctx.host, "seed-scan-review").dispatchEvent({ type: "click" });
+  const word = findById(ctx.host, "seed-scan-review-word");
+  const continueButton = findById(ctx.host, "seed-scan-continue");
+  allowed = false;
+  findById(ctx.host, "seed-scan-review-show").dispatchEvent({ type: "click" });
+  assert.equal(markupOf(word).includes("abandon"), false, "the locked review revealed a seed word");
+  assert.equal(stateOfSeed(ctx), "locked");
+  assertSeedLockedVisible(ctx);
+  assert.equal(findById(ctx.host, "seed-scan-confirm").hidden, true);
+  continueButton.dispatchEvent({ type: "click" });
+  assert.equal(seeds, 0, "the dropped seed was still handed over");
+});
+
+test("recheck keeps a refused open empty seed panel visible and a closed one closed", () => {
+  let allowed = true;
+  const refused = seedLockSetup({ allowSeed: () => allowed });
+  openSeedPanel(refused);
+  const stops = refused.scanner.calls.stop;
+  allowed = false;
+  refused.panel.recheck();
+  assert.equal(refused.scanner.calls.stop, stops + 1);
+  assertSeedLockedVisible(refused);
+
+  const permitted = seedLockSetup({ allowSeed: () => true });
+  openSeedPanel(permitted);
+  const permittedStops = permitted.scanner.calls.stop;
+  const state = stateOfSeed(permitted);
+  permitted.panel.recheck();
+  assert.equal(permitted.scanner.calls.stop, permittedStops);
+  assert.equal(findById(permitted.host, "seed-scan-panel").hidden, false);
+  assert.equal(stateOfSeed(permitted), state);
+
+  const closed = seedLockSetup({ allowSeed: () => false });
+  closed.panel.recheck();
+  assert.equal(findById(closed.host, "seed-scan-panel").hidden, true);
+  assert.equal(closed.created.scanners, 0);
+  assert.equal(closed.scanner.calls.start, 0);
+  assert.equal(closed.scanner.calls.stop, 0);
+  assert.equal(stateOfSeed(closed), null);
+});
+
+test("a throwing allowSeed counts as a refusal", () => {
+  let beforeOpen = 0;
+  const ctx = seedLockSetup({
+    allowSeed: () => { throw new Error("lock unavailable"); },
+    beforeOpen: () => { beforeOpen += 1; return true; },
+  });
+  openSeedPanel(ctx);
+  assert.equal(beforeOpen, 0);
+  assert.equal(ctx.created.scanners, 0);
+  assert.equal(ctx.scanner.calls.start, 0);
+  assert.equal(stateOfSeed(ctx), "locked");
 });
