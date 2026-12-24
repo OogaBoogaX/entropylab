@@ -6,6 +6,7 @@
 // the app's guardrails (size caps, the witness-flag rule, the trailing-byte
 // rule) and error strings.
 import { wasmExports as wasm, withInput, withOutput } from "./entropylab-wasm.js";
+import { rawTxFits } from "./tx-fit.js";
 
 const ORD_MAGIC = Uint8Array.of(0x00, 0x63, 0x03, 0x6f, 0x72, 0x64); // OP_FALSE OP_IF "ord"
 
@@ -182,6 +183,11 @@ export function parseRawTx(bytes) {
   // BIP144: a zero marker must be followed by flag 0x01 (kept from the
   // previous parser; rust-bitcoin would decode other flags).
   if (bytes[4] === 0x00 && bytes.length > 5 && bytes[5] !== 0x01) throw new Error("Unknown witness flag.");
+  // FAILS CLOSED: the decoder would either fail with this same error after
+  // preallocating for a count the bytes cannot hold, or, for a 9-byte size
+  // at or above 2^32 (which Bitcoin Core rejects), decode it by keeping the
+  // low 32 bits. Both are refused here before the decoder can allocate.
+  if (!rawTxFits(bytes)) throw new Error("Transaction ended early.");
   // The flat layout can be larger than the wire bytes (every witness item
   // adds a 4-byte length), so size it exactly with a query call instead of an
   // estimate: an estimate can under-allocate a decodable transaction and
