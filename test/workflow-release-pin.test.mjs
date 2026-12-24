@@ -100,6 +100,79 @@ test("both footer checks keep stderr out of the exact source commit", () => {
   }
 });
 
+test("the tag tree's page is the signed page, and differing site files warn and are listed", () => {
+  const footer = steps(jobBlock(pagesRelease, "verify")).find((step) => step.startsWith("name: Check the footer names this release"));
+  assert.ok(footer, "the footer step exists");
+  const cmp = 'cmp -s "$TAG_HTML" entropylab.html';
+  assert.ok(footer.includes(`if ! ${cmp}; then`), "the tag tree's page must be byte-identical to the signed release page");
+  assert.ok(footer.includes("::error title=Footer commit::the tag tree's entropylab.html is not the signed release page"), "a different page in the tag's tree is refused");
+  const diff = 'git -C "$GITHUB_WORKSPACE" diff --quiet "$FOOTER_COMMIT" "$TAG_COMMIT" -- robots.txt sitemap.xml llms.txt manifest.webmanifest assets src/service-worker.js';
+  assert.ok(footer.includes(`if ${diff}; then`), "the site files at the build source are compared with the tagged tree, under if so set -e cannot swallow the exit code");
+  assert.match(
+    footer,
+    /diff --quiet "\$FOOTER_COMMIT" "\$TAG_COMMIT" -- robots\.txt sitemap\.xml llms\.txt manifest\.webmanifest assets src\/service-worker\.js; then\n *:\n *else\n *STATUS=\$\?\n *if \[ "\$STATUS" -eq 1 \]; then/,
+    "the comparison's exit code is read on a line of its own in the failure branch, right before the -eq 1 test",
+  );
+  assert.ok(footer.includes('if [ "$STATUS" -eq 1 ]; then'), "exit 1 means the files differ");
+  assert.ok(footer.includes("::warning title=Site files::the site files at the build source $FOOTER_COMMIT differ from the tagged tree; the deploy publishes the build source's files. Review the list in this step's log before approving the deployment."), "a difference is a warning that sends the reviewer to the step's log");
+  assert.ok(!footer.includes("::error title=Site files::the site files at the build source"), "a difference is no longer refused");
+  assert.ok(footer.includes('echo "  site file list: A = published, not in the tagged tree; D = in the tagged tree, not published; M = published with other content"'), "the list is introduced by a legend that reads from the tagged tree to the published files");
+  const list = `if ! git -C "$GITHUB_WORKSPACE" diff --name-status "$TAG_COMMIT" "$FOOTER_COMMIT" -- robots.txt sitemap.xml llms.txt manifest.webmanifest assets src/service-worker.js | LC_ALL=C tr -c 'A-Za-z0-9._/\\t\\n -' '?' | sed 's/^/  site file: /'; then`;
+  assert.ok(footer.includes(list), "the differing paths are listed from the tagged tree to the build source, every unsafe byte of a name prints as ?, and every line is prefixed so a file name can never start a line at column one");
+  assert.match(
+    footer,
+    /echo "::error title=Site files::the differing site files could not be listed"\n +exit 1\n/,
+    "a listing that fails stops the job and says so",
+  );
+  assert.ok(footer.includes("::error title=Site files::git could not compare the site files at the build source with the tagged tree (exit $STATUS)"), "any other exit code means git could not answer and is refused as such");
+  const script = footer.split("run: |")[1] ?? "";
+  assert.ok(script.indexOf(cmp) > script.indexOf('release-source-check.mjs" "$TAG_HTML"'), "the byte comparison runs after the tag tree's page check");
+  assert.ok(script.indexOf(diff) > script.indexOf("FOOTER_COMMIT=$EXPECTED_COMMIT"), "the site-file comparison runs after the footer commit is known");
+  assert.ok(script.indexOf(diff) < script.indexOf('echo "FOOTER_COMMIT=$FOOTER_COMMIT" >> "$GITHUB_ENV"'), "the site-file comparison runs before the footer commit is handed to the build");
+  assert.ok(script.indexOf("site file list: A = published") > script.indexOf("::warning title=Site files::"), "the legend follows the warning");
+  assert.ok(script.indexOf("site file list: A = published") < script.indexOf("diff --name-status"), "the legend precedes the list");
+});
+
+test("the site-file comparison names exactly the files the site build archives", () => {
+  const verify = jobBlock(pagesRelease, "verify");
+  const footer = steps(verify).find((step) => step.startsWith("name: Check the footer names this release"));
+  const build = steps(verify).find((step) => step.startsWith("name: Build the site"));
+  assert.ok(build, "the site is assembled in one step");
+  const archived = build.match(/archive "\$FOOTER_COMMIT" ([^\n]+?) \\\n/)?.[1]?.trim().split(/\s+/) ?? null;
+  const compared = footer.match(/diff --quiet "\$FOOTER_COMMIT" "\$TAG_COMMIT" -- ([^\n]+?); then/)?.[1]?.trim().split(/\s+/) ?? null;
+  assert.ok(archived, "the build's archive list is readable");
+  assert.ok(compared, "the comparison's path list is readable");
+  assert.deepEqual(compared, archived, "the comparison covers exactly the files the build archives, in the same order");
+  const listed = footer.match(/diff --name-status "\$TAG_COMMIT" "\$FOOTER_COMMIT" -- ([^\n]+?) \| LC_ALL=C tr /)?.[1]?.trim().split(/\s+/) ?? null;
+  assert.ok(listed, "the listing's path list is readable");
+  assert.deepEqual(listed, archived, "the listing covers exactly the files the build archives, in the same order");
+});
+
+// Three refusals stop the job the moment they are reported: pin each error
+// line with the exit right after it, so a refusal cannot quietly turn into a
+// warning or fall through to the next line.
+test("the signed-page, site-file-compare and branch-recheck refusals exit right after their error lines", () => {
+  const footer = steps(jobBlock(pagesRelease, "verify")).find((step) => step.startsWith("name: Check the footer names this release"));
+  assert.ok(footer, "the footer step exists");
+  assert.match(
+    footer,
+    /echo "::error title=Footer commit::the tag tree's entropylab\.html is not the signed release page"\n +exit 1\n/,
+    "a different page in the tag's tree stops the job",
+  );
+  assert.match(
+    footer,
+    /echo "::error title=Site files::git could not compare the site files at the build source with the tagged tree \(exit \$STATUS\)"\n +exit 1\n/,
+    "git failing to compare the site files stops the job",
+  );
+  const recheck = steps(jobBlock(pagesRelease, "deploy")).find((step) => step.startsWith("name: Check the release again"));
+  assert.ok(recheck, "the release is checked again at the last moment");
+  assert.match(
+    recheck,
+    /echo "::error title=Release tag::GitHub could not be asked whether \$TAG is still on the default branch; the job can be run again"\n +exit 1\n/,
+    "an unanswered compare stops the job",
+  );
+});
+
 test("pages-release.yml never builds the app and reads no repository secret", () => {
   assert.doesNotMatch(pagesRelease, /\bnpm\b/, "the release deploy must not run npm");
   assert.doesNotMatch(pagesRelease, /node scripts\/build/, "the release deploy must not run the build");
@@ -389,63 +462,120 @@ test("the deploy recomputes the page's service-worker version before it publishe
   assert.ok(build.indexOf(agree) < build.indexOf('sed "s/{{PWA_VERSION}}'), "the comparison comes before the worker is generated");
 });
 
-test("the release tag must be on the default branch", () => {
+test("the site build keeps the worker checker's stderr out of the version", () => {
+  const build = steps(jobBlock(pagesRelease, "verify")).find((step) => step.startsWith("name: Build the site"));
+  assert.ok(build, "the site is assembled in one step");
+  const capture = 'PWA_VERSION=$(node "$GITHUB_WORKSPACE/scripts/release-worker-check.mjs" "$RUNNER_TEMP/release/entropylab.html" "$STATIC/manifest.webmanifest" "$STATIC/src/service-worker.js" 2>"$CHECK_ERR")';
+  assert.ok(build.includes("CHECK_ERR=$(mktemp)"), "the checker's stderr is captured in a file");
+  assert.ok(build.includes(capture), "stderr goes to that file, not into PWA_VERSION");
+  assert.doesNotMatch(build, /PWA_VERSION=\$\([^\n]*2>&1\)/, "stderr is never merged into the version: a runtime warning would refuse a genuine release");
+  const success = build.slice(build.indexOf(capture));
+  assert.match(
+    success,
+    /if ! \[\[ "\$PWA_VERSION" =~ \^\[0-9a-f\]\{16\}\$ \]\]; then\n\s+echo "::error [^\n]+"\n\s+exit 1/,
+    "a successful check whose output is not exactly 16 lowercase hex characters is refused",
+  );
+  assert.ok(build.includes('::error title=Service worker::$(cat "$CHECK_ERR")'), "a failed check reports the checker's stderr");
+});
+
+test("the release tag must be on the default branch's own line of commits", () => {
   const resolve = steps(jobBlock(pagesRelease, "verify")).find((step) => step.startsWith("name: Resolve the release"));
   assert.ok(resolve, "the release is resolved first");
   assert.ok(resolve.includes("DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}"), "the branch name reaches the script through env, never interpolated");
-  const check = 'git merge-base --is-ancestor "$TAG_COMMIT" "refs/remotes/origin/$DEFAULT_BRANCH"';
-  assert.ok(resolve.includes(check), "the tag's commit must be an ancestor of the default branch's head");
-  assert.ok(resolve.includes("::error title=Release tag::$TAG is not on the default branch"), "a tag off the default branch is refused");
+  const empty = 'if [ -z "$DEFAULT_BRANCH" ]; then';
+  assert.ok(resolve.includes(empty), "an unreadable default branch name is refused before the branch is read");
+  assert.ok(resolve.includes("::error title=Default branch::the workflow could not read the repository's default branch name"), "an empty branch name is named as a branch problem, not a tag problem");
+  const fetch = 'git fetch --no-tags --quiet origin "+refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"';
+  assert.ok(resolve.includes(`if ! ${fetch}; then`), "the default branch is fetched explicitly and a failed fetch stops the job with its own error");
+  const list = 'git rev-list --first-parent "refs/remotes/origin/$DEFAULT_BRANCH"';
+  assert.ok(resolve.includes(list), "the branch's own line of commits is read");
+  const member = 'grep -qxF "$TAG_COMMIT" <<<"$FIRST_PARENT"';
+  assert.ok(resolve.includes(member), "the tag's commit must be on that line");
+  assert.ok(resolve.includes("::error title=Release tag::$TAG is not on the default branch's own line of commits"), "a tag off the branch's own line is refused");
   const script = resolve.split("run: |")[1] ?? "";
-  assert.ok(script.indexOf(check) > script.indexOf("TAG_COMMIT=$(git rev-parse"), "the check runs after the tag is resolved");
-  assert.ok(script.indexOf(check) < script.indexOf('echo "tag-commit=$TAG_COMMIT" >> "$GITHUB_OUTPUT"'), "the check runs before the outputs are written");
+  assert.doesNotMatch(script, /rev-list[^\n|]*\|\s*grep/, "the list is read into a variable first: under pipefail a rev-list piped into grep -q reports failure for a commit that is there");
+  assert.ok(script.indexOf(empty) < script.indexOf(fetch), "the branch name is checked before the fetch");
+  assert.ok(script.indexOf(list) > script.indexOf("TAG_COMMIT=$(git rev-parse"), "the check runs after the tag is resolved");
+  assert.ok(script.indexOf(member) < script.indexOf('echo "tag-commit=$TAG_COMMIT" >> "$GITHUB_OUTPUT"'), "the check runs before the outputs are written");
   assert.doesNotMatch(script, /\$\{\{/, "the script interpolates no expression");
 });
 
-// The ancestor block of "Resolve the release", run for real in a temporary
-// repository: the gh api calls around it are cut away, so no network is
-// involved. A tag on the default branch passes; a tag on a commit the default
-// branch does not contain fails.
+// The default-branch block of "Resolve the release", run for real against a
+// scratch clone whose origin is a local bare repository: the gh api calls
+// around it are cut away, so no network is involved. A tag on the branch's
+// own first-parent line passes; a tag on a side branch or on a commit that
+// reached the branch only inside a merge, an empty branch name and an
+// unreachable origin are all refused.
 const gitAvailable = bash && spawnSync("git", ["--version"], { stdio: "ignore" }).status === 0;
 
-test("the ancestor check passes a tag on the default branch and refuses one off it", { skip: !gitAvailable && "needs bash and git" }, () => {
+test("the first-parent check passes a tag on the default branch's own line and refuses one off it", { skip: !gitAvailable && "needs bash and git" }, () => {
   const resolve = steps(jobBlock(pagesRelease, "verify")).find((step) => step.startsWith("name: Resolve the release"));
   const script = resolve.split(/\n +run: \|\n/)[1]?.replace(/^ {10}/gm, "") ?? "";
   const lines = script.split("\n");
-  const at = lines.findIndex((line) => line.startsWith("if ! git merge-base --is-ancestor"));
-  assert.ok(at >= 0, "the step has the ancestor check");
-  const end = lines.findIndex((line, index) => index > at && line === "fi");
-  assert.ok(end > at, "the ancestor check is a complete if block");
-  const block = `${["set -euo pipefail", ...lines.slice(at, end + 1)].join("\n")}\n`;
+  const at = lines.findIndex((line) => line.startsWith('if [ -z "$DEFAULT_BRANCH" ]; then'));
+  assert.ok(at >= 0, "the step checks the default branch name before it reads the branch");
+  const end = lines.findIndex((line) => line.startsWith('echo "tag=$TAG"'));
+  assert.ok(end > at, "the branch check runs before the outputs are written");
+  const block = `${["set -euo pipefail", ...lines.slice(at, end)].join("\n")}\n`;
 
-  const dir = mkdtempSync(join(tmpdir(), "release-tag-ancestor-"));
+  const base = mkdtempSync(join(tmpdir(), "release-tag-first-parent-"));
   try {
-    const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
-    git("init", "-q");
-    git("symbolic-ref", "HEAD", "refs/heads/rock");
-    writeFileSync(join(dir, "file"), "one\n");
-    git("add", "-A");
-    git("commit", "-qm", "one");
-    git("tag", "v1.0.0");
-    git("checkout", "-q", "-b", "side");
-    writeFileSync(join(dir, "file"), "two\n");
-    git("add", "-A");
-    git("commit", "-qm", "two");
-    git("tag", "v9.9.9");
-    git("checkout", "-q", "rock");
-    // The checkout the job runs leaves the default branch under this ref.
-    git("update-ref", "refs/remotes/origin/rock", "rock");
-    const run = (tag) => {
-      const commit = git("rev-parse", `refs/tags/${tag}^{commit}`);
-      return spawnSync("bash", ["--noprofile", "--norc", "-c", block], { cwd: dir, env: { ...process.env, TAG: tag, TAG_COMMIT: commit, DEFAULT_BRANCH: "rock" }, encoding: "utf8" });
+    const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+    const originDir = join(base, "origin.git");
+    const workDir = join(base, "work");
+    const cloneDir = join(base, "clone");
+    execFileSync("git", ["init", "-q", "--bare", originDir]);
+    execFileSync("git", ["init", "-q", workDir]);
+    git(workDir, "symbolic-ref", "HEAD", "refs/heads/rock");
+    writeFileSync(join(workDir, "file"), "one\n");
+    git(workDir, "add", "-A");
+    git(workDir, "commit", "-qm", "one");
+    git(workDir, "tag", "v1.0.0");
+    // A commit that reaches rock only inside a merge commit: reachable from
+    // the branch, but never on the branch's own line.
+    git(workDir, "checkout", "-q", "-b", "merged");
+    writeFileSync(join(workDir, "file"), "two\n");
+    git(workDir, "add", "-A");
+    git(workDir, "commit", "-qm", "two");
+    git(workDir, "tag", "v2.0.0");
+    git(workDir, "checkout", "-q", "rock");
+    git(workDir, "merge", "-q", "--no-ff", "-m", "merge", "merged");
+    git(workDir, "tag", "v1.1.0");
+    // A commit on a side branch rock never contains.
+    git(workDir, "checkout", "-q", "-b", "side");
+    writeFileSync(join(workDir, "file"), "three\n");
+    git(workDir, "add", "-A");
+    git(workDir, "commit", "-qm", "three");
+    git(workDir, "tag", "v9.9.9");
+    git(workDir, "checkout", "-q", "rock");
+    git(workDir, "remote", "add", "origin", originDir);
+    git(workDir, "push", "-q", "origin", "rock");
+    // The script fetches refs/remotes/origin/rock from this origin itself.
+    execFileSync("git", ["init", "-q", cloneDir]);
+    git(cloneDir, "remote", "add", "origin", originDir);
+    const run = (tag, branch = "rock") => {
+      const commit = git(workDir, "rev-parse", `refs/tags/${tag}^{commit}`);
+      return spawnSync("bash", ["--noprofile", "--norc", "-c", block], { cwd: cloneDir, env: { ...process.env, TAG: tag, TAG_COMMIT: commit, DEFAULT_BRANCH: branch }, encoding: "utf8" });
     };
-    const good = run("v1.0.0");
-    assert.equal(good.status, 0, `a tag on the default branch passes\n${good.stdout}${good.stderr}`);
-    const bad = run("v9.9.9");
-    assert.equal(bad.status, 1, "a tag on a commit the default branch does not contain is refused");
-    assert.match(`${bad.stdout}${bad.stderr}`, /v9\.9\.9 is not on the default branch/);
+    const own = run("v1.0.0");
+    assert.equal(own.status, 0, `a tag on the branch's own line passes\n${own.stdout}${own.stderr}`);
+    const merge = run("v1.1.0");
+    assert.equal(merge.status, 0, `a tag on the merge commit itself passes\n${merge.stdout}${merge.stderr}`);
+    for (const [tag, label] of [["v2.0.0", "a tag on a commit that reached the branch only inside a merge"], ["v9.9.9", "a tag on a side branch"]]) {
+      const result = run(tag);
+      assert.equal(result.status, 1, `${label} is refused\n${result.stdout}${result.stderr}`);
+      assert.match(`${result.stdout}${result.stderr}`, /is not on the default branch's own line of commits/, label);
+    }
+    const empty = run("v1.0.0", "");
+    assert.equal(empty.status, 1, "an empty default branch name is refused");
+    assert.match(`${empty.stdout}${empty.stderr}`, /could not read the repository's default branch name/);
+    assert.doesNotMatch(`${empty.stdout}${empty.stderr}`, /own line of commits/, "an empty branch name gets the branch message, not the tag message");
+    git(cloneDir, "remote", "set-url", "origin", join(base, "missing.git"));
+    const unreachable = run("v1.0.0");
+    assert.equal(unreachable.status, 1, "an unreachable origin is refused");
+    assert.match(`${unreachable.stdout}${unreachable.stderr}`, /the default branch could not be fetched/);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(base, { recursive: true, force: true });
   }
 });
 
@@ -464,12 +594,20 @@ test("the deploy checks again that the tag is still on the default branch", () =
   assert.doesNotMatch(script, /\$\{\{/, "the script interpolates no expression");
   const deployAt = deploySteps.findIndex((step) => step.startsWith("name: Deploy the verified artifact"));
   assert.ok(deployAt > deploySteps.indexOf(recheck), "the deploy still comes after the recheck");
+  assert.ok(recheck.includes('if [ -z "$DEFAULT_BRANCH" ]; then'), "an unreadable default branch name is refused");
+  assert.ok(script.indexOf('if [ -z "$DEFAULT_BRANCH" ]; then') < script.indexOf("STATE=$(gh api"), "the branch name is checked before any API call");
+  assert.ok(recheck.includes("for wait in 0 5 15"), "a failed call is retried twice, waiting 5 and then 15 seconds");
+  assert.ok(recheck.includes('if [ "$wait" -gt 0 ]; then'), "the first try does not wait");
+  assert.ok(recheck.includes("::error title=Release tag::GitHub could not be asked whether $TAG is still on the default branch; the job can be run again"), "three failed calls are named as such");
+  assert.ok(recheck.includes('[[ "$STATUS" =~ ^[a-z]+$ ]]'), "only a lowercase answer is echoed back");
+  assert.ok(recheck.includes("the compare answer was unreadable"), "any other answer is reported as unreadable, never echoed");
 });
 
-// The deploy job's whole recheck script, run for real with a stub gh first on
-// PATH: no network, no real gh. The stub answers by the API path it is called
-// with and appends every call to a log; the compare answer is FAKE_STATUS, or
-// a failed call when FAKE_STATUS is "fail".
+// The deploy job's whole recheck script, run for real with a stub gh and a
+// stub sleep first on PATH: no network, no real gh, no waiting. The stub gh
+// answers by the API path it is called with and appends every call to a log;
+// the compare call fails the first FAKE_FAILS times and then answers
+// FAKE_STATUS. The stub sleep returns at once and logs its argument.
 test("the deploy's recheck deploys only while the tag stays on the default branch", { skip: !bash && "needs bash" }, () => {
   const recheck = steps(jobBlock(pagesRelease, "deploy")).find((step) => step.startsWith("name: Check the release again"));
   assert.ok(recheck, "the release is checked again at the last moment");
@@ -480,6 +618,8 @@ test("the deploy's recheck deploys only while the tag stays on the default branc
   const dir = mkdtempSync(join(tmpdir(), "deploy-recheck-"));
   try {
     const log = join(dir, "gh-calls.txt");
+    const tries = join(dir, "gh-tries.txt");
+    const sleepLog = join(dir, "sleep-calls.txt");
     const stub = join(dir, "gh");
     writeFileSync(stub, [
       "#!/usr/bin/env bash",
@@ -488,29 +628,421 @@ test("the deploy's recheck deploys only while the tag stays on the default branc
       '  *releases/tags/*) echo "false false" ;;',
       '  *releases/latest) echo "$TAG" ;;',
       '  *commits/*) echo "$TAG_COMMIT" ;;',
-      '  *compare/*) [ "$FAKE_STATUS" = "fail" ] && exit 1; printf \'%s\\n\' "$FAKE_STATUS" ;;',
+      '  *compare/*)',
+      '    N=$(cat "$GH_TRIES" 2>/dev/null || printf \'0\\n\')',
+      '    N=$((N + 1))',
+      '    printf \'%s\\n\' "$N" > "$GH_TRIES"',
+      '    if [ "$N" -le "$FAKE_FAILS" ]; then exit 1; fi',
+      '    printf \'%s\\n\' "$FAKE_STATUS"',
+      "    ;;",
       "  *) exit 1 ;;",
       "esac",
       "",
     ].join("\n"));
     chmodSync(stub, 0o755);
-    const run = (status) =>
-      spawnSync("bash", ["--noprofile", "--norc", "-c", script], {
+    const sleepStub = join(dir, "sleep");
+    writeFileSync(sleepStub, ["#!/usr/bin/env bash", 'printf \'%s\\n\' "$*" >> "$SLEEP_LOG"', ""].join("\n"));
+    chmodSync(sleepStub, 0o755);
+    const run = (status, { fails = 0, branch = "rock" } = {}) => {
+      rmSync(log, { force: true });
+      rmSync(tries, { force: true });
+      rmSync(sleepLog, { force: true });
+      const result = spawnSync("bash", ["--noprofile", "--norc", "-c", script], {
         cwd: dir,
-        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GH_LOG: log, GITHUB_REPOSITORY: "owner/repo", TAG: tag, TAG_COMMIT: commit, DEFAULT_BRANCH: "rock", FAKE_STATUS: status },
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GH_LOG: log, GH_TRIES: tries, SLEEP_LOG: sleepLog, GITHUB_REPOSITORY: "owner/repo", TAG: tag, TAG_COMMIT: commit, DEFAULT_BRANCH: branch, FAKE_STATUS: status, FAKE_FAILS: String(fails) },
         encoding: "utf8",
       });
+      const calls = existsSync(log) ? readFileSync(log, "utf8") : "";
+      const compareCalls = calls.split("\n").filter((line) => line.includes("compare/")).length;
+      const sleeps = existsSync(sleepLog) ? readFileSync(sleepLog, "utf8").split("\n").filter(Boolean) : [];
+      return { result, calls, compareCalls, sleeps };
+    };
     for (const status of ["ahead", "identical"]) {
-      const result = run(status);
+      const { result, compareCalls, sleeps } = run(status);
       assert.equal(result.status, 0, `compare status ${status}: the deploy proceeds\n${result.stdout}${result.stderr}`);
+      assert.equal(compareCalls, 1, `compare status ${status}: the first answer stands`);
+      assert.deepEqual(sleeps, [], "an answered call is not retried");
     }
-    for (const status of ["behind", "diverged", "", "fail"]) {
-      const result = run(status);
-      assert.equal(result.status, 1, `compare status ${JSON.stringify(status)}: the deploy is refused\n${result.stdout}${result.stderr}`);
-      assert.match(`${result.stdout}${result.stderr}`, /is no longer on the default branch/, `compare status ${JSON.stringify(status)} names the refusal`);
+    {
+      const { result, compareCalls, sleeps } = run("ahead", { fails: 2 });
+      assert.equal(result.status, 0, `two failed calls, then an answer: the deploy proceeds\n${result.stdout}${result.stderr}`);
+      assert.equal(compareCalls, 3, "the call was tried three times");
+      assert.deepEqual(sleeps, ["5", "15"], "the retries waited 5 and then 15 seconds");
     }
-    assert.match(readFileSync(log, "utf8"), new RegExp(`compare/${commit}\\.\\.\\.rock`), "gh was asked to compare the tag commit against the default branch");
+    {
+      const { result, compareCalls } = run("ahead", { fails: 3 });
+      assert.equal(result.status, 1, "three failed calls: the deploy is refused");
+      assert.equal(compareCalls, 3, "the call was tried three times");
+      assert.match(`${result.stdout}${result.stderr}`, /GitHub could not be asked whether v1\.2\.3 is still on the default branch/, "the refusal says the question could not be asked");
+      assert.match(`${result.stdout}${result.stderr}`, /the job can be run again/, "the refusal says the job can be run again");
+    }
+    for (const status of ["behind", "diverged"]) {
+      const { result, compareCalls, sleeps } = run(status);
+      assert.equal(result.status, 1, `${status}: the deploy is refused`);
+      assert.equal(compareCalls, 1, `${status}: an answer is not retried`);
+      assert.deepEqual(sleeps, [], `${status}: an answer is not retried, so nothing waits`);
+      assert.match(`${result.stdout}${result.stderr}`, new RegExp(`is no longer on the default branch \\(${status}\\)`), `${status}: the answer is named`);
+    }
+    {
+      const { result } = run("");
+      assert.equal(result.status, 1, "an empty answer: the deploy is refused");
+      assert.match(`${result.stdout}${result.stderr}`, /the compare answer was unreadable/, "an empty answer is unreadable");
+    }
+    {
+      const { result } = run("Behind by 2!");
+      assert.equal(result.status, 1, "an answer with other characters: the deploy is refused");
+      assert.match(`${result.stdout}${result.stderr}`, /the compare answer was unreadable/);
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /Behind by 2!/, "the answer's text is never echoed");
+    }
+    {
+      const { result, calls } = run("ahead", { branch: "" });
+      assert.equal(result.status, 1, "an empty default branch name: the deploy is refused");
+      assert.match(`${result.stdout}${result.stderr}`, /could not read the repository's default branch name/);
+      assert.equal(calls, "", "no API call was made");
+    }
+    assert.match(run("ahead").calls, new RegExp(`compare/${commit}\\.\\.\\.rock`), "gh was asked to compare the tag commit against the default branch");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The site-file comparison block of the verify job's "Check the footer names
+// this release" step, cut out of the step's script for the executing tests
+// below: it runs under set -euo pipefail against the scratch repository
+// GITHUB_WORKSPACE points at, with FOOTER_COMMIT and TAG_COMMIT from the
+// environment.
+const siteFilesBlock = () => {
+  const footer = steps(jobBlock(pagesRelease, "verify")).find((step) => step.startsWith("name: Check the footer names this release"));
+  assert.ok(footer, "the footer step exists");
+  const script = footer.split(/\n +run: \|\n/)[1]?.replace(/^ {10}/gm, "") ?? "";
+  const lines = script.split("\n");
+  const at = lines.findIndex((line) => line.startsWith('if git -C "$GITHUB_WORKSPACE" diff --quiet'));
+  assert.ok(at >= 0, "the step compares the site files at the build source with the tagged tree");
+  // The block ends at the first later fi at the if's own indentation; the
+  // inner if ... fi lines are indented deeper and must not end the cut.
+  const indent = lines[at].match(/^ */)[0];
+  const end = lines.findIndex((line, index) => index > at && line === `${indent}fi`);
+  assert.ok(end > at, "the comparison block ends with a fi at the if's indentation");
+  const cut = lines.slice(at, end + 1).join("\n");
+  assert.ok(cut.includes("::warning title=Site files::the site files at the build source $FOOTER_COMMIT differ from the tagged tree"), "the cut block carries the difference warning");
+  assert.ok(cut.includes("| sed 's/^/  site file: /'"), "the cut block prefixes every listed line");
+  assert.ok(cut.includes("::error title=Site files::git could not compare the site files at the build source with the tagged tree (exit $STATUS)"), "the cut block carries the could-not-compare refusal");
+  assert.ok(cut.includes("::error title=Site files::the differing site files could not be listed"), "the cut block carries the could-not-list refusal");
+  return `${["set -euo pipefail", ...lines.slice(at, end + 1)].join("\n")}\n`;
+};
+
+// A rebuild commit (only entropylab.html changes) and an unchanged tree pass
+// silently; a site file the tagged tree no longer carries and a changed site
+// file warn and list the differing paths without stopping the job; a footer
+// commit git cannot resolve is refused.
+test("the site-file comparison warns on a difference and refuses only when git cannot compare", { skip: !gitAvailable && "needs bash and git" }, () => {
+  const block = siteFilesBlock();
+  const base = mkdtempSync(join(tmpdir(), "site-files-compare-"));
+  try {
+    const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+    const repoDir = join(base, "repo");
+    execFileSync("git", ["init", "-q", repoDir]);
+    const write = (name, content) => {
+      mkdirSync(join(repoDir, dirname(name)), { recursive: true });
+      writeFileSync(join(repoDir, name), content);
+    };
+    for (const name of ["robots.txt", "sitemap.xml", "llms.txt", "manifest.webmanifest", "assets/a.txt", "src/service-worker.js", "entropylab.html"]) {
+      write(name, `${name} one\n`);
+    }
+    write("assets/extra.js", "extra\n");
+    git(repoDir, "add", "-A");
+    git(repoDir, "commit", "-qm", "one");
+    const withExtra = git(repoDir, "rev-parse", "HEAD");
+    // The extra file leaves the site: the tagged tree no longer carries it.
+    git(repoDir, "rm", "-q", "assets/extra.js");
+    git(repoDir, "commit", "-qm", "drop the extra file");
+    const withoutExtra = git(repoDir, "rev-parse", "HEAD");
+    write("robots.txt", "robots.txt two\n");
+    git(repoDir, "add", "-A");
+    git(repoDir, "commit", "-qm", "change robots.txt");
+    const changedRobots = git(repoDir, "rev-parse", "HEAD");
+    // What a rebuild commit does: only entropylab.html changes.
+    write("entropylab.html", "entropylab.html two\n");
+    git(repoDir, "add", "-A");
+    git(repoDir, "commit", "-qm", "rebuild");
+    const rebuild = git(repoDir, "rev-parse", "HEAD");
+    const run = (footerCommit, tagCommit) =>
+      spawnSync("bash", ["--noprofile", "--norc", "-c", block], {
+        cwd: repoDir,
+        env: { ...process.env, GITHUB_WORKSPACE: repoDir, FOOTER_COMMIT: footerCommit, TAG_COMMIT: tagCommit },
+        encoding: "utf8",
+      });
+    {
+      const result = run(changedRobots, rebuild);
+      assert.equal(result.status, 0, `a rebuild commit changes only entropylab.html and passes\n${result.stdout}${result.stderr}`);
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /::warning/, "no annotation is reported");
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /::error/, "no error is reported");
+    }
+    {
+      const result = run(rebuild, rebuild);
+      assert.equal(result.status, 0, `the same commit for both passes\n${result.stdout}${result.stderr}`);
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /::warning/, "no annotation is reported");
+    }
+    {
+      const result = run(withExtra, withoutExtra);
+      assert.equal(result.status, 0, `a site file the tagged tree no longer carries warns and does not stop the job\n${result.stdout}${result.stderr}`);
+      assert.match(`${result.stdout}${result.stderr}`, /::warning title=Site files::the site files at the build source [0-9a-f]{40} differ from the tagged tree/, "the warning names the difference");
+      assert.match(`${result.stdout}${result.stderr}`, /^  site file: .*assets\/extra\.js/m, "the differing path is listed on a line that starts with the prefix");
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /::error/, "no error is reported");
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /git could not compare/, "a real difference is not reported as git failing");
+    }
+    {
+      const result = run(withoutExtra, changedRobots);
+      assert.equal(result.status, 0, `a changed site file warns and does not stop the job\n${result.stdout}${result.stderr}`);
+      assert.match(`${result.stdout}${result.stderr}`, /::warning title=Site files::/, "the difference is a warning");
+      assert.match(`${result.stdout}${result.stderr}`, /^  site file: .*robots\.txt/m, "the changed path is listed on a line that starts with the prefix");
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /::error/, "no error is reported");
+    }
+    {
+      const result = run("1".repeat(40), rebuild);
+      assert.equal(result.status, 1, "a footer commit git cannot resolve is refused");
+      assert.match(`${result.stdout}${result.stderr}`, /::error title=Site files::git could not compare the site files at the build source with the tagged tree \(exit [0-9]+\)/, "the refusal says git could not compare");
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /::warning/, "git failing is not reported as a difference");
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+// The list reads from the tagged tree to the files the deploy publishes: a
+// file the build source carries and the tagged tree lacks is A, the reverse
+// pair is D, a content change is M, and the legend comes with the warning
+// exactly once.
+test("the site-file list reads from the tagged tree to the published files, with its legend exactly once", { skip: !gitAvailable && "needs bash and git" }, () => {
+  const block = siteFilesBlock();
+  const legend = "  site file list: A = published, not in the tagged tree; D = in the tagged tree, not published; M = published with other content";
+  const base = mkdtempSync(join(tmpdir(), "site-files-direction-"));
+  try {
+    const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+    const repoDir = join(base, "repo");
+    execFileSync("git", ["init", "-q", repoDir]);
+    const write = (name, content) => {
+      mkdirSync(join(repoDir, dirname(name)), { recursive: true });
+      writeFileSync(join(repoDir, name), content);
+    };
+    for (const name of ["robots.txt", "sitemap.xml", "llms.txt", "manifest.webmanifest", "assets/a.txt", "src/service-worker.js", "entropylab.html"]) {
+      write(name, `${name} one\n`);
+    }
+    write("assets/extra.js", "extra\n");
+    git(repoDir, "add", "-A");
+    git(repoDir, "commit", "-qm", "one");
+    const withExtra = git(repoDir, "rev-parse", "HEAD");
+    git(repoDir, "rm", "-q", "assets/extra.js");
+    git(repoDir, "commit", "-qm", "drop the extra file");
+    const withoutExtra = git(repoDir, "rev-parse", "HEAD");
+    write("robots.txt", "robots.txt two\n");
+    git(repoDir, "add", "-A");
+    git(repoDir, "commit", "-qm", "change robots.txt");
+    const changedRobots = git(repoDir, "rev-parse", "HEAD");
+    const run = (footerCommit, tagCommit) =>
+      spawnSync("bash", ["--noprofile", "--norc", "-c", block], {
+        cwd: repoDir,
+        env: { ...process.env, GITHUB_WORKSPACE: repoDir, FOOTER_COMMIT: footerCommit, TAG_COMMIT: tagCommit },
+        encoding: "utf8",
+      });
+    for (const [label, footerCommit, tagCommit, listed] of [
+      ["the build source carries a file the tagged tree lacks", withExtra, withoutExtra, /^  site file: A\tassets\/extra\.js$/m],
+      ["the tagged tree carries a file the build source lacks", withoutExtra, withExtra, /^  site file: D\tassets\/extra\.js$/m],
+      ["a site file's content changed", withoutExtra, changedRobots, /^  site file: M\trobots\.txt$/m],
+    ]) {
+      const result = run(footerCommit, tagCommit);
+      const output = `${result.stdout}${result.stderr}`;
+      assert.equal(result.status, 0, `${label}: the difference warns and does not stop the job\n${output}`);
+      assert.match(output, /::warning title=Site files::/, `${label}: the difference is a warning`);
+      assert.match(output, listed, `${label}: the differing path is listed with its letter`);
+      assert.equal(output.split("\n").filter((line) => line === legend).length, 1, `${label}: the legend is in the output exactly once`);
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+// A file name that could begin a workflow command, or smuggle the older
+// ##[...] command form into a line, reaches the log with every unsafe byte
+// printed as ?: the output holds neither command form.
+test("the site-file list prints every unsafe byte of a file name as ?", { skip: !gitAvailable && "needs bash and git" }, async (t) => {
+  const block = siteFilesBlock();
+  const base = mkdtempSync(join(tmpdir(), "site-files-names-"));
+  try {
+    const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+    const repoDir = join(base, "repo");
+    execFileSync("git", ["init", "-q", repoDir]);
+    const write = (name, content) => {
+      mkdirSync(join(repoDir, dirname(name)), { recursive: true });
+      writeFileSync(join(repoDir, name), content);
+    };
+    for (const name of ["robots.txt", "sitemap.xml", "llms.txt", "manifest.webmanifest", "assets/a.txt", "src/service-worker.js", "entropylab.html"]) {
+      write(name, `${name} one\n`);
+    }
+    git(repoDir, "add", "-A");
+    git(repoDir, "commit", "-qm", "one");
+    const baseCommit = git(repoDir, "rev-parse", "HEAD");
+    const run = (footerCommit, tagCommit) =>
+      spawnSync("bash", ["--noprofile", "--norc", "-c", block], {
+        cwd: repoDir,
+        env: { ...process.env, GITHUB_WORKSPACE: repoDir, FOOTER_COMMIT: footerCommit, TAG_COMMIT: tagCommit },
+        encoding: "utf8",
+      });
+    for (const name of ["assets/##[warning]x.txt", "assets/::error title=x::y.txt"]) {
+      let namedCommit = null;
+      try {
+        git(repoDir, "reset", "-q", "--hard", baseCommit);
+        write(name, "named\n");
+        git(repoDir, "add", "-A");
+        git(repoDir, "commit", "-qm", "add a file whose name needs sanitising");
+        namedCommit = git(repoDir, "rev-parse", "HEAD");
+      } catch {
+        namedCommit = null;
+      }
+      await t.test(`a differing file named ${name} warns, and its name reaches the log with the unsafe bytes as ?`, { skip: namedCommit === null && "the file system refuses the file name" }, () => {
+        const result = run(namedCommit, baseCommit);
+        const output = `${result.stdout}${result.stderr}`;
+        assert.equal(result.status, 0, `the difference warns and does not stop the job\n${output}`);
+        assert.match(output, /::warning title=Site files::/, "the difference is a warning");
+        assert.doesNotMatch(output, /##\[/, "the older command form never reaches the log");
+        assert.doesNotMatch(output, /::error/, "no :: command reaches the log");
+        const listed = output.split("\n").filter((line) => line.startsWith("  site file: "));
+        assert.equal(listed.length, 1, "the one differing file is listed");
+        assert.match(listed[0], /^  site file: [A-Z]\t[A-Za-z0-9._/? -]+$/, "the listed line holds only the status letter, the tab and safe bytes");
+      });
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+// A listing that cannot be produced must not look like a complete one: with
+// tr failing, the difference is still warned about, and the failed listing is
+// an error that stops the job.
+test("the site-file comparison refuses a listing it cannot produce", { skip: !gitAvailable && "needs bash and git" }, () => {
+  const block = siteFilesBlock();
+  const base = mkdtempSync(join(tmpdir(), "site-files-list-fails-"));
+  try {
+    const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+    const repoDir = join(base, "repo");
+    execFileSync("git", ["init", "-q", repoDir]);
+    const write = (name, content) => {
+      mkdirSync(join(repoDir, dirname(name)), { recursive: true });
+      writeFileSync(join(repoDir, name), content);
+    };
+    for (const name of ["robots.txt", "sitemap.xml", "llms.txt", "manifest.webmanifest", "assets/a.txt", "src/service-worker.js", "entropylab.html"]) {
+      write(name, `${name} one\n`);
+    }
+    git(repoDir, "add", "-A");
+    git(repoDir, "commit", "-qm", "one");
+    const oneCommit = git(repoDir, "rev-parse", "HEAD");
+    write("robots.txt", "robots.txt two\n");
+    git(repoDir, "add", "-A");
+    git(repoDir, "commit", "-qm", "change robots.txt");
+    const twoCommit = git(repoDir, "rev-parse", "HEAD");
+    const bin = join(base, "bin");
+    mkdirSync(bin);
+    const tr = join(bin, "tr");
+    writeFileSync(tr, ["#!/usr/bin/env bash", "exit 1", ""].join("\n"));
+    chmodSync(tr, 0o755);
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-c", block], {
+      cwd: repoDir,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_WORKSPACE: repoDir, FOOTER_COMMIT: twoCommit, TAG_COMMIT: oneCommit },
+      encoding: "utf8",
+    });
+    const output = `${result.stdout}${result.stderr}`;
+    assert.equal(result.status, 1, `a listing that fails stops the job\n${output}`);
+    assert.match(output, /::warning title=Site files::the site files at the build source [0-9a-f]{40} differ from the tagged tree/, "the difference was still warned about");
+    assert.match(output, /::error title=Site files::the differing site files could not be listed/, "the failed listing is named as such");
+    assert.ok(result.stdout.indexOf("::warning title=Site files::") < result.stdout.indexOf("::error title=Site files::the differing site files could not be listed"), "the warning was printed before the listing failed");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("the site-file listing keeps the comparison's order, sanitises before it prefixes, and is never swallowed or truncated", () => {
+  const footer = steps(jobBlock(pagesRelease, "verify")).find((step) => step.startsWith("name: Check the footer names this release"));
+  assert.ok(footer, "the footer step exists");
+  const script = footer.split(/\n +run: \|\n/)[1]?.replace(/^ {10}/gm, "") ?? "";
+  assert.equal(script.split("\n")[0], "set -euo pipefail", "the step's script begins with set -euo pipefail");
+  const quiet = script.split("\n").find((line) => line.includes("diff --quiet")) ?? "";
+  assert.ok(quiet.includes('diff --quiet "$FOOTER_COMMIT" "$TAG_COMMIT"'), "the comparison keeps the build source first, so exit 1 still means the trees differ");
+  const listing = script.split("\n").find((line) => line.includes("diff --name-status")) ?? "";
+  assert.ok(listing, "the listing pipeline is readable");
+  assert.ok(listing.includes('diff --name-status "$TAG_COMMIT" "$FOOTER_COMMIT"'), "the listing reads from the tagged tree to the build source the deploy publishes");
+  assert.doesNotMatch(listing, /\|\| true/, "a failed listing is never swallowed");
+  assert.doesNotMatch(listing, /\bhead\b/, "the list is never truncated");
+  const trAt = listing.indexOf("| LC_ALL=C tr ");
+  assert.ok(trAt >= 0, "the listing's names are sanitised");
+  assert.ok(trAt < listing.indexOf("| sed "), "tr sanitises the names before sed prefixes the lines");
+});
+
+// The worker-version capture of the verify job's "Build the site" step, run
+// for real with a stub node first on PATH whose stdout, stderr and exit code
+// come from the environment. A warning on the checker's stderr stays out of
+// the version; a failed check reports the checker's stderr; a successful
+// check whose output is not exactly 16 lowercase hex characters is refused.
+test("the worker-version capture keeps stderr out of the version and refuses a bad version", { skip: !bash && "needs bash" }, () => {
+  const build = steps(jobBlock(pagesRelease, "verify")).find((step) => step.startsWith("name: Build the site"));
+  assert.ok(build, "the site is assembled in one step");
+  const script = build.split(/\n +run: \|\n/)[1]?.replace(/^ {10}/gm, "") ?? "";
+  const lines = script.split("\n");
+  const at = lines.findIndex((line) => line === "CHECK_ERR=$(mktemp)");
+  assert.ok(at >= 0, "the step captures the checker's stderr in a file");
+  const capture = lines.findIndex((line, index) => index > at && line.startsWith("if PWA_VERSION=$("));
+  assert.ok(capture > at, "the version capture follows the stderr file");
+  // The block ends at the first later fi at the capture's own indentation;
+  // the inner if ... fi is indented deeper and must not end the cut.
+  const indent = lines[capture].match(/^ */)[0];
+  const end = lines.findIndex((line, index) => index > at && line === `${indent}fi`);
+  assert.ok(end > capture, "the capture block ends with a fi at the if's indentation");
+  const cut = lines.slice(at, end + 1).join("\n");
+  assert.ok(cut.includes("::error title=Service worker::release-worker-check returned a version that is not exactly 16 lowercase hex characters"), "the cut block carries the bad-version refusal");
+  assert.ok(cut.includes('::error title=Service worker::$(cat "$CHECK_ERR")'), "the cut block carries the checker-failure refusal");
+  const block = `${["set -euo pipefail", ...lines.slice(at, end + 1), 'printf \'VERSION=%s\\n\' "$PWA_VERSION"'].join("\n")}\n`;
+
+  const base = mkdtempSync(join(tmpdir(), "worker-version-capture-"));
+  try {
+    const bin = join(base, "bin");
+    mkdirSync(bin);
+    const node = join(bin, "node");
+    writeFileSync(node, [
+      "#!/usr/bin/env bash",
+      'printf \'%s\' "$STUB_STDOUT"',
+      'printf \'%s\' "$STUB_STDERR" >&2',
+      'exit "$STUB_EXIT"',
+      "",
+    ].join("\n"));
+    chmodSync(node, 0o755);
+    const workspace = join(base, "workspace");
+    const runnerTemp = join(base, "runner-temp");
+    const staticDir = join(base, "static");
+    mkdirSync(workspace);
+    mkdirSync(runnerTemp);
+    mkdirSync(staticDir);
+    const run = ({ stdout = "", stderr = "", exit = 0 } = {}) =>
+      spawnSync("bash", ["--noprofile", "--norc", "-c", block], {
+        cwd: base,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_WORKSPACE: workspace, RUNNER_TEMP: runnerTemp, STATIC: staticDir, TMPDIR: runnerTemp, STUB_STDOUT: stdout, STUB_STDERR: stderr, STUB_EXIT: String(exit) },
+        encoding: "utf8",
+      });
+    {
+      const result = run({ stdout: "0123456789abcdef", stderr: "(node:1) Warning: something harmless" });
+      assert.equal(result.status, 0, `a good version passes\n${result.stdout}${result.stderr}`);
+      assert.match(result.stdout, /^VERSION=0123456789abcdef$/m, "the version is the checker's stdout alone");
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /Warning/, "the checker's stderr stays in the capture file");
+    }
+    {
+      const result = run({ exit: 1, stderr: "the worker is not the one the page names" });
+      assert.equal(result.status, 1, "a failed check is refused");
+      assert.match(`${result.stdout}${result.stderr}`, /::error title=Service worker::the worker is not the one the page names/, "the refusal reports the checker's stderr");
+    }
+    for (const [label, stdout] of [["uppercase", "0123456789ABCDEF"], ["15 characters", "0123456789abcde"], ["empty stdout", ""]]) {
+      const result = run({ stdout });
+      assert.equal(result.status, 1, `${label}: a version that is not exactly 16 lowercase hex characters is refused`);
+      assert.match(`${result.stdout}${result.stderr}`, /::error title=Service worker::release-worker-check returned a version that is not exactly 16 lowercase hex characters/, label);
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 });

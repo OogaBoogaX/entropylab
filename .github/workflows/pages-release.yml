@@ -96,12 +96,24 @@ jobs:
             echo "::error title=Release tag::the Release assets run checked $RUN_SHA, but $TAG is $TAG_COMMIT"
             exit 1
           fi
-          # The release must be reachable from the default branch: a tag cut
-          # on a side branch or a dropped line never deploys, however its
-          # assets check out. The checkout fetched the default branch with
-          # full history, so the remote-tracking ref is already local.
-          if ! git merge-base --is-ancestor "$TAG_COMMIT" "refs/remotes/origin/$DEFAULT_BRANCH"; then
-            echo "::error title=Release tag::$TAG is not on the default branch"
+          # The tag's commit must be on the default branch's first-parent
+          # line. A commit that reached the branch only as the second
+          # parent's history of a merge is not on that line and is refused,
+          # however its assets check out.
+          if [ -z "$DEFAULT_BRANCH" ]; then
+            echo "::error title=Default branch::the workflow could not read the repository's default branch name"
+            exit 1
+          fi
+          if ! git fetch --no-tags --quiet origin "+refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"; then
+            echo "::error title=Default branch::the default branch could not be fetched"
+            exit 1
+          fi
+          if ! FIRST_PARENT=$(git rev-list --first-parent "refs/remotes/origin/$DEFAULT_BRANCH"); then
+            echo "::error title=Default branch::the default branch's history could not be read"
+            exit 1
+          fi
+          if ! grep -qxF "$TAG_COMMIT" <<<"$FIRST_PARENT"; then
+            echo "::error title=Release tag::$TAG is not on the default branch's own line of commits"
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -281,6 +293,43 @@ jobs:
             echo "::error title=Footer commit::the tag tree's entropylab.html does not name the exact build source; tag after the \"Rebuild site artifact\" commit."
             exit 1
           fi
+          # The tag tree's page must be the signed page byte for byte: a page
+          # that names the right source but differs from the verified release
+          # bytes is refused.
+          if ! cmp -s "$TAG_HTML" entropylab.html; then
+            echo "::error title=Footer commit::the tag tree's entropylab.html is not the signed release page"
+            exit 1
+          fi
+          # The site build archives these files from the footer's commit, and
+          # the deploy publishes the build source's files. They are not all
+          # build inputs, so a commit that edits one of them after the
+          # build-source commit leaves the page's stamp where it is and the
+          # two trees can differ on a genuine release. A difference is a
+          # warning, and the differing paths are listed for the person who
+          # approves the deployment. Exit 1 means they differ; any other exit
+          # means git could not answer and still refuses.
+          if git -C "$GITHUB_WORKSPACE" diff --quiet "$FOOTER_COMMIT" "$TAG_COMMIT" -- robots.txt sitemap.xml llms.txt manifest.webmanifest assets src/service-worker.js; then
+            :
+          else
+            STATUS=$?
+            if [ "$STATUS" -eq 1 ]; then
+              echo "::warning title=Site files::the site files at the build source $FOOTER_COMMIT differ from the tagged tree; the deploy publishes the build source's files. Review the list in this step's log before approving the deployment."
+              echo "  site file list: A = published, not in the tagged tree; D = in the tagged tree, not published; M = published with other content"
+              # Listed from the tagged tree to the build source the deploy
+              # publishes, so the letters describe what the site gets. tr
+              # prints every byte of a name outside the safe set as ?, so no
+              # workflow command (::... or the older ##[...] form) survives
+              # in a name; a failed listing is an error, never a silently
+              # empty or truncated list.
+              if ! git -C "$GITHUB_WORKSPACE" diff --name-status "$TAG_COMMIT" "$FOOTER_COMMIT" -- robots.txt sitemap.xml llms.txt manifest.webmanifest assets src/service-worker.js | LC_ALL=C tr -c 'A-Za-z0-9._/\t\n -' '?' | sed 's/^/  site file: /'; then
+                echo "::error title=Site files::the differing site files could not be listed"
+                exit 1
+              fi
+            else
+              echo "::error title=Site files::git could not compare the site files at the build source with the tagged tree (exit $STATUS)"
+              exit 1
+            fi
+          fi
           # The signed HTML names this commit, so its tree is what the signers
           # released: the site's other files come from it, not from a tag.
           echo "FOOTER_COMMIT=$FOOTER_COMMIT" >> "$GITHUB_ENV"
@@ -309,8 +358,14 @@ jobs:
           # archived files with the default branch's checker, before anything
           # is written to the site directory: a worker or manifest that is
           # not the one the signed page names stops the deploy here.
-          if ! PWA_VERSION=$(node "$GITHUB_WORKSPACE/scripts/release-worker-check.mjs" "$RUNNER_TEMP/release/entropylab.html" "$STATIC/manifest.webmanifest" "$STATIC/src/service-worker.js" 2>&1); then
-            echo "::error title=Service worker::$PWA_VERSION"
+          CHECK_ERR=$(mktemp)
+          if PWA_VERSION=$(node "$GITHUB_WORKSPACE/scripts/release-worker-check.mjs" "$RUNNER_TEMP/release/entropylab.html" "$STATIC/manifest.webmanifest" "$STATIC/src/service-worker.js" 2>"$CHECK_ERR"); then
+            if ! [[ "$PWA_VERSION" =~ ^[0-9a-f]{16}$ ]]; then
+              echo "::error title=Service worker::release-worker-check returned a version that is not exactly 16 lowercase hex characters"
+              exit 1
+            fi
+          else
+            echo "::error title=Service worker::$(cat "$CHECK_ERR")"
             exit 1
           fi
           SITE="$GITHUB_WORKSPACE/_site"
@@ -425,6 +480,10 @@ jobs:
             echo "::error title=Release tag::the verify job passed no 40-hex tag commit"
             exit 1
           fi
+          if [ -z "$DEFAULT_BRANCH" ]; then
+            echo "::error title=Default branch::the workflow could not read the repository's default branch name"
+            exit 1
+          fi
           # A deleted release makes gh api fail, which stops the job.
           STATE=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '"\(.draft) \(.prerelease)"')
           if [ "$STATE" != "false false" ]; then
@@ -445,11 +504,33 @@ jobs:
           # commit must still be contained in it. This job has no checkout,
           # so the compare API answers it: with the commit as BASE and the
           # branch as HEAD, "ahead" or "identical" means the branch still
-          # contains the commit. Anything else, an empty answer or a failed
-          # call (STATUS is then empty) stops the deploy.
-          STATUS=$(gh api "repos/$GITHUB_REPOSITORY/compare/$TAG_COMMIT...$DEFAULT_BRANCH" --jq .status) || STATUS=""
+          # contains the commit. The call can fail while GitHub is briefly
+          # unreachable, so it is tried up to three times, with sleep 5
+          # before the second try and sleep 15 before the third. Only a
+          # failed call is retried: the first call that answers is the
+          # answer, whatever it says, and anything but "ahead" or "identical"
+          # stops the deploy.
+          STATUS=""
+          ANSWERED=""
+          for wait in 0 5 15; do
+            if [ "$wait" -gt 0 ]; then
+              sleep "$wait"
+            fi
+            if STATUS=$(gh api "repos/$GITHUB_REPOSITORY/compare/$TAG_COMMIT...$DEFAULT_BRANCH" --jq .status); then
+              ANSWERED=1
+              break
+            fi
+          done
+          if [ -z "$ANSWERED" ]; then
+            echo "::error title=Release tag::GitHub could not be asked whether $TAG is still on the default branch; the job can be run again"
+            exit 1
+          fi
           if [ "$STATUS" != "ahead" ] && [ "$STATUS" != "identical" ]; then
-            echo "::error title=Release tag::$TAG is no longer on the default branch"
+            if [[ "$STATUS" =~ ^[a-z]+$ ]]; then
+              echo "::error title=Release tag::$TAG is no longer on the default branch ($STATUS)"
+            else
+              echo "::error title=Release tag::$TAG is no longer on the default branch (the compare answer was unreadable)"
+            fi
             exit 1
           fi
       - name: Deploy the verified artifact
