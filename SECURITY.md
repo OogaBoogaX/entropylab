@@ -888,7 +888,12 @@ Station's table (`slip39DiceRollsNeeded`). The info is bound to the new
 settings and to the set being replaced (a digest of its identifier, flags,
 encrypted secret and every random value), so other settings give an
 unrelated set and replacing the new set again with the same rolls gives
-another. An extendable backup gets a new identifier, so an old share cannot
+another. For a backup of several groups the digest covers the random values
+of the groups whose shares were typed, since only those are known: the same
+rolls give the same new set for any members of the same groups, typed in any
+order, and another set when other groups are typed. Every such set is correct
+for the same wallet; only the reproducibility from the rolls depends on the
+groups (`test/slip39-split.test.mjs`). An extendable backup gets a new identifier, so an old share cannot
 be mixed in, and a draw of the old identifier is refused; the original format
 keeps its identifier, which salts the encryption. There, with the same
 threshold and count, an old card and a new one pass every group check, and
@@ -900,7 +905,13 @@ which matches any earlier single share of this backup. The page asks for no
 rolls there and empties and locks the dice box, and its check confirms the
 words written, not that the card is new: since an earlier single card passes
 it too, the page asks to keep the card that passes and to destroy only the
-other shares of the backup. A set with
+other shares of the backup. This also holds after a detour: one card in the original format replaced
+by a set of several, and that set replaced by one share again, gives back the
+first card word for word, whatever rolls the middle step used. So the old card
+can pass this check as well, and the card to type in is the one just written.
+Making that share empties the locked dice box and never reads it, and
+checking clears every dice box as well as the passphrases and the original
+shares, as the question before the check says. A set with
 nothing random in it, made again as one share, is refused: one share is the
 whole encrypted secret, so the new share would hold the same encrypted secret
 (under a new identifier in the extendable format, word for word in the
@@ -916,7 +927,9 @@ Typed shares, the passphrase and everything combined from them live in page
 memory and the panel's DOM only; there are no storage, clipboard or console
 writes (`test/slip39-check.test.mjs`). The master fingerprint and addresses
 are public readouts and copy like the Key Station's. Every conceal trigger takes the typed
-shares off the page until the user asks for them again, and Clear, Clear
+shares off the page until the user asks for them again. Leaving the Verify
+workspace puts shares shown with Show shares back to bullets and leaves what
+was typed, as the other stations hide what they show when left. Clear, Clear
 Fields, End Session and page exit empty the panel. This is best effort, as
 below: the fields' own text and the strings handed to the parser cannot be
 zeroed.
@@ -939,8 +952,9 @@ decodes is still not proof that it is the wallet's seed: a 12-word checksum
 is 4 bits, so the panel asks the user to compare the master fingerprint and
 first address with the wallet. The entered squares, pasted text, passphrase
 and decoded words live in page memory and the panel's DOM only. There are no
-storage, clipboard or console writes. Words show only after Show words and
-are hidden again by every conceal trigger, which also takes the entered
+storage, clipboard or console writes. Words show only after Show words. Leaving
+the Verify workspace hides them again and keeps what was entered, and
+every conceal trigger hides them again and also takes the entered
 squares, the pasted digits, the picture, the list of wrong squares and the
 mask note off the page until the user asks for them again. The passphrase
 field shows bullets only, like the Key Station's (see "What the page can and

@@ -23259,6 +23259,12 @@ function hodlShowWorkspace(id) {
   if (hodlWorkspace === "sp" && typeof hodlBip47Conceal === "function") hodlBip47Conceal();
   if (hodlWorkspace === "bip85" && typeof hodlSeedXorConceal === "function") hodlSeedXorConceal();
   if (hodlWorkspace === "bip85" && typeof hodlCodex32Conceal === "function") hodlCodex32Conceal();
+  // Leaving Verify puts shown SLIP-39 shares and SeedQR words back to
+  // bullets; what was typed there stays.
+  if (hodlWorkspace === "verify") {
+    try { hodlSlip39Check?.hideShown(); } catch {}
+    try { hodlSeedQrCheck?.hideShown(); } catch {}
+  }
   // Leaving the Transactions workspace closes an open scan panel.
   if (hodlWorkspace === "psbt" && typeof hodlResetPsbtScans === "function") hodlResetPsbtScans();
   if (typeof hodlResetTextScans === "function") hodlResetTextScans();

@@ -1383,10 +1383,18 @@ test("a second check from paper wipes what the first one kept", () => {
   checkWritten(ui);
   const first = taken.splice(0);
   assert.ok(first.length > 0 && first.every((digest) => digest.some((byte) => byte !== 0)));
-  // New shares made without leaving the backup check: Make's button runs
-  // on its own, so the second check stores over the first in one mode.
+  // Make's hidden button makes nothing from the backup check, and the first
+  // check's digests stay in use there.
   const dice = ui.$("slip39-check-make-dice");
   dice.value = entry.rolls;
+  ui.$("slip39-check-make-run").click();
+  assert.equal(ui.state(), "empty");
+  assert.equal(madeShares(ui).length, 0);
+  assert.ok(first.every((digest) => digest.some((byte) => byte !== 0)));
+  // New shares are made in Make, and their check stores fresh digests.
+  ui.choose("make");
+  dice.value = entry.rolls;
+  dice.dispatchEvent({ type: "input" });
   ui.$("slip39-check-make-run").click();
   checkWritten(ui);
   assert.ok(first.every((digest) => digest.every((byte) => byte === 0)), "the first check's digests were left in memory");
@@ -1440,6 +1448,15 @@ const chooseResplit = (ui, threshold, count) => {
   }
 };
 const rollState = (ui) => ui.$("slip39-check-resplit-count").getAttribute("data-slip39-rolls-state");
+// Counts the reads of a field's value until stop(); writes go through.
+const countReads = (field) => {
+  let owner = Object.getPrototypeOf(field);
+  while (owner && !Object.getOwnPropertyDescriptor(owner, "value")) owner = Object.getPrototypeOf(owner);
+  const { get, set } = Object.getOwnPropertyDescriptor(owner, "value");
+  const reads = { count: 0, stop: () => delete field.value };
+  Object.defineProperty(field, "value", { configurable: true, get() { reads.count += 1; return get.call(this); }, set(value) { set.call(this, value); } });
+  return reads;
+};
 
 test("Replace by one share of a backup that is not extendable asks for no rolls, reads none, and the earlier card passes the check", () => {
   let language = "en";
@@ -1484,9 +1501,15 @@ test("Replace by one share of a backup that is not extendable asks for no rolls,
   assert.equal(rollState(ui), "not-needed");
   assert.equal(dice.value, "");
   dice.value = "not dice";
+  const reads = countReads(dice);
   ui.$("slip39-check-resplit-run").click();
+  reads.stop();
   assert.equal(ui.$("slip39-check-resplit-status").hidden, true);
   assert.equal(madeShares(ui).length, 1);
+  // The locked box was emptied, not read, for the share.
+  assert.equal(reads.count, 0, "the locked box was read");
+  assert.equal(dice.value, "");
+  assert.equal(rollState(ui), "not-needed");
   askCheck(ui);
   assert.equal(confirmOf(ui, "dialog").getAttribute("data-slip39-made-by"), "replace-no-rolls");
   assert.notEqual(confirmOf(ui, "message").textContent, "");
@@ -1970,4 +1993,65 @@ test("on a test network Show my shares restores Make's rolls online", () => {
     assert.equal(ui.state(), "made");
     assert.deepEqual(anchors, ["slip39-check-make-dice"]);
   }, "testnet");
+});
+
+// ── Follow-ups after #1555 ────────────────────────────────────────────────
+
+test("Make shares does nothing unless Make shares from dice is the mode on screen", () => {
+  const entry = diceSet("dice 2-of-3, 128-bit");
+  const ui = mount();
+  // Rolls and settings typed in Make, then another mode chosen: the hidden
+  // button makes nothing there, even clicked by a script.
+  makeShares(ui, entry);
+  assert.equal(ui.state(), "made");
+  ui.$("slip39-check-clear").click();
+  for (const mode of ["backup", "randomness"]) {
+    ui.choose("make");
+    const dice = ui.$("slip39-check-make-dice");
+    dice.value = entry.rolls;
+    dice.dispatchEvent({ type: "input" });
+    ui.choose(mode);
+    ui.$("slip39-check-make-run").click();
+    assert.equal(ui.state(), "empty", mode);
+    assert.equal(madeShares(ui).length, 0, mode);
+    assert.equal(ui.$("slip39-check-make-panel").hidden, true, mode);
+  }
+  ui.choose("make");
+  ui.$("slip39-check-make-run").click();
+  assert.equal(ui.state(), "made");
+});
+
+test("hideShown() puts shown shares back to bullets and leaves what was typed on the page", () => {
+  const entry = diceSet("dice 2-of-3, 128-bit");
+  const ui = mount();
+  makeShares(ui, entry);
+  const reveal = ui.$("slip39-check-made-reveal");
+  reveal.click();
+  assert.equal(reveal.getAttribute("aria-pressed"), "true");
+  assert.ok(showsShareWords(ui, entry.mnemonics[0]));
+  ui.panel.hideShown();
+  assert.equal(reveal.getAttribute("aria-pressed"), "false");
+  assert.ok(!showsShareWords(ui, entry.mnemonics[0]));
+  // Not a conceal: the rolls stay in their box and the panel stays open.
+  assert.equal(ui.$("slip39-check-make-dice").value, entry.rolls);
+  assert.equal(ui.$("slip39-check-concealed").hidden, true);
+  assert.equal(ui.state(), "made");
+  // Show shares works again, on the same set.
+  reveal.click();
+  assert.equal(reveal.getAttribute("aria-pressed"), "true");
+  assert.ok(showsShareWords(ui, entry.mnemonics[0]));
+  // Typed shares stay too.
+  ui.choose("backup");
+  ui.fill("backup", entry.mnemonics[0].slice(0, 1));
+  ui.panel.hideShown();
+  assert.equal(ui.fields("backup")[0].value, entry.mnemonics[0][0]);
+});
+
+test("leaving the Verify workspace hides the shares and words its checks show", () => {
+  const app = readFileSync(join(root, "src/js/app.js"), "utf8");
+  const start = app.indexOf("function hodlShowWorkspace(");
+  const show = app.slice(start, app.indexOf("\nfunction ", start + 1));
+  assert.match(show, /if \(hodlWorkspace === "verify"\) \{\s*try \{ hodlSlip39Check\?\.hideShown\(\); \} catch \{\}\s*try \{ hodlSeedQrCheck\?\.hideShown\(\); \} catch \{\}\s*\}/);
+  // Before the workspace changes, as the other stations hide theirs.
+  assert.ok(show.indexOf("hodlSlip39Check?.hideShown()") < show.indexOf("hodlWorkspace = id;"));
 });
