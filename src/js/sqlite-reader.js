@@ -26,7 +26,10 @@ var hodlSqliteReader = (() => {
   const TABLE_LEAF = 0x0d;
 
   const utf8 = (text) => new TextEncoder().encode(text);
-  const decodeText = (bytes) => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  // ignoreBOM keeps a leading byte-order mark as U+FEFF: the mark is text,
+  // not an encoding flag, and dropping it would make EF BB BF + "table"
+  // compare equal to "table".
+  const decodeText = (bytes) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 
   // One array argument, never a spread: an overflow chain is as long as the
   // imported file, and a spread of it would exceed the engine argument limit.
@@ -53,6 +56,14 @@ var hodlSqliteReader = (() => {
     throw new Error("sqlite read: unreachable varint state");
   };
 
+  // Shortest-form check: in a varint of more than one byte a first byte of
+  // 0x80 is an all-zero leading group: the value reads the same without
+  // that byte, so the encoding is padded. That one byte is the whole rule:
+  // with a nonzero leading group a multi-byte form is the shortest one for
+  // its value, and a payload length that needs five or more bytes is above
+  // MAX_RECORD_BYTES and refused by the limit check in tableLeafCell anyway.
+  const varintIsPadded = (bytes, offset, next) => next - offset > 1 && bytes[offset] === 0x80;
+
   // --- record (row) decoding ------------------------------------------------
   // Serial types: 0 NULL, 1..4/5/6 signed ints of 1/2/3/4/6/8 bytes, 7 float,
   // 8 = integer 0, 9 = integer 1, 12+2n BLOB of n bytes, 13+2n TEXT of n bytes.
@@ -61,12 +72,14 @@ var hodlSqliteReader = (() => {
 
   const decodeRecord = (payload) => {
     const header = readVarint(payload, 0);
+    if (varintIsPadded(payload, 0, header.next)) throw new Error("sqlite read: record header is not in its shortest form");
     const headerLength = Number(header.value);
     if (headerLength > payload.length) throw new Error("sqlite read: record header overruns payload");
     const types = [];
     let offset = header.next;
     while (offset < headerLength) {
       const type = readVarint(payload, offset);
+      if (varintIsPadded(payload, offset, type.next)) throw new Error("sqlite read: record header is not in its shortest form");
       types.push(type.value);
       offset = type.next;
     }
@@ -103,6 +116,9 @@ var hodlSqliteReader = (() => {
       }
       body += size;
     }
+    // SQLite writes a record that fills its payload exactly; trailing bytes
+    // are the slack that lets a longer reading of the same cell be accepted.
+    if (body !== payload.length) throw new Error("sqlite read: record does not fill its payload");
     return values;
   };
 
@@ -173,6 +189,12 @@ var hodlSqliteReader = (() => {
 
     const tableLeafCell = (page, offset, visited) => {
       const payloadLength = readVarint(page, offset);
+      // SQLite reads this length into 32 bits, taking 7 bits from every
+      // byte; a padded form can split one cell differently between the page
+      // and its overflow chain, so only the shortest form is accepted.
+      if (varintIsPadded(page, offset, payloadLength.next)) {
+        throw new Error("sqlite read: payload length is not in its shortest form");
+      }
       const rowid = readVarint(page, payloadLength.next);
       const length = Number(payloadLength.value);
       if (length > MAX_RECORD_BYTES) throw new Error(`sqlite read: record payload ${length} exceeds the safety limit`);
@@ -219,6 +241,11 @@ var hodlSqliteReader = (() => {
           const rightmost = new DataView(page.buffer, page.byteOffset + start + 8, 4).getUint32(0, false);
           stack.push(rightmost);
           for (let i = pointers.length - 1; i >= 0; i--) {
+            // The DataView spans the whole file, so a pointer at or past the
+            // page end would read the child page number from the next page;
+            // SQLite masks or rejects such a pointer. The four bytes must
+            // end inside the usable size.
+            if (pointers[i] + 4 > usable) throw new Error("sqlite read: cell pointer is outside the page");
             const child = new DataView(page.buffer, page.byteOffset + pointers[i], 4).getUint32(0, false);
             stack.push(child);
           }
@@ -230,8 +257,24 @@ var hodlSqliteReader = (() => {
     };
 
     const schema = walkTable(1).map(({ payload }) => {
-      const [type, name, tableName, rootPage, sql] = decodeRecord(payload);
-      return { type, name, tableName, rootPage: Number(rootPage), sql };
+      const columns = decodeRecord(payload);
+      const [type, name, tableName, rootPage, sql] = columns;
+      if (columns.length !== 5 || typeof type !== "string" || typeof name !== "string" ||
+          typeof tableName !== "string" || (sql !== null && typeof sql !== "string")) {
+        throw new Error("sqlite read: malformed schema row");
+      }
+      // SQLite converts a non-integer rootpage its own way (the one-byte
+      // BLOB x'32' reads as the text digit "2", page 2, not byte value 50),
+      // so only a stored integer reads the same on both sides. decodeRecord
+      // already returns the integer serial types as numbers; a BigInt, a
+      // Uint8Array, a string or null is refused. A REAL with a whole value
+      // (2.0) also passes, because the record decoder returns a JS number
+      // for it; SQLite cannot open such a file at all ("invalid rootpage"),
+      // so no file reads as two wallets.
+      if (typeof rootPage !== "number" || !Number.isSafeInteger(rootPage) || rootPage < 0) {
+        throw new Error("sqlite read: schema row has no integer root page");
+      }
+      return { type, name, tableName, rootPage, sql };
     });
 
     const readTable = (name) => {

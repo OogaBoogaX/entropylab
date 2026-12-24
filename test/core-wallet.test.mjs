@@ -183,6 +183,354 @@ test("rejects non-SQLite and non-wallet files with clear errors", () => {
   assert.throws(() => core.parseWalletDat(empty), /no `main` table/);
 });
 
+// A wallet.dat file with a second table next to `main`.
+const dbWithExtraTable = () =>
+  loadModule().writer.createDatabase({
+    applicationId: REGTEST_APP_ID,
+    tables: [
+      { name: "main", sql: MAIN_SQL, primaryKey: 0, rows: REF_WATCH_ONLY_RECORDS.map(([key, value]) => [hexToBytes(key), hexToBytes(value)]) },
+      { name: "extra", sql: "CREATE TABLE extra(x)", rows: [[1]] },
+    ],
+  });
+
+// The same file with the extra table's schema row re-typed, same length,
+// from "table" to "index" in the file bytes: an index row that carries SQL
+// text, which the automatic index of a primary key never does. (The writer
+// only emits an index row together with its table, so the row is patched.)
+const dbWithExtraIndexRow = () => {
+  const bytes = dbWithExtraTable();
+  const needle = new TextEncoder().encode("tableextraextra"); // the extra row's type, name and table name
+  const at = [];
+  for (let i = 0; i + needle.length <= bytes.length; i++) {
+    if (needle.every((byte, j) => bytes[i + j] === byte)) at.push(i);
+  }
+  assert.equal(at.length, 1, "the extra table's schema record appears exactly once");
+  bytes.set(new TextEncoder().encode("index"), at[0]);
+  return bytes;
+};
+
+// A genuine Core wallet's schema is exactly two rows: the `main` table and
+// the automatic index of its primary key. A file whose schema holds more is
+// not the file the wallet software ends up using (a trigger there would run
+// on the next write to `main`), so it is refused.
+test("refuses a wallet file whose schema holds a second table next to `main`", () => {
+  const { core } = loadModule();
+  assert.throws(() => core.parseWalletDat(dbWithExtraTable()), /holds more than the `main` table/);
+});
+
+// The extra row need not be a table: an index row that is not the automatic
+// index (this one carries SQL text) is refused the same way.
+test("refuses a wallet file whose extra schema row is not the automatic index", () => {
+  const { core } = loadModule();
+  assert.throws(() => core.parseWalletDat(dbWithExtraIndexRow()), /holds more than the `main` table/);
+});
+
+// The two refusal tests above build a schema of THREE rows (`main`, its
+// automatic index, one extra row), so the `rest.length !== 1` half of the
+// schema check refuses them no matter what the automatic-index predicate
+// says: replacing its body with `() => true` passes the whole file. The
+// tests below each build a file with exactly TWO schema rows, so the single
+// extra row is the only thing left to refuse on, and each first asserts the
+// file's shape through the reader, so a helper that silently builds
+// something else fails the test instead of passing for the wrong reason.
+
+// The schema rows of a built file, as [type, name, tableName, sql] tuples.
+const schemaRows = (bytes) =>
+  loadModule().reader.readDatabase(bytes).schema.map((row) => [row.type, row.name, row.tableName, row.sql]);
+
+// The file offsets of the `main` schema row's rootpage serial-type byte and
+// body byte in a writer-built wallet file. The row is the first cell on
+// page 1; the asserts pin the record shape the patch relies on (the TEXT
+// serial types of "table", "main", "main", then the one-byte integer
+// type 1, whose body byte is the root page number).
+const mainRootPageOffsets = (bytes) => {
+  const { reader } = loadModule();
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  assert.equal(bytes[100], 0x0d, "page 1 is a single leaf page");
+  const cellAt = view.getUint16(108, false); // the first cell pointer on page 1
+  const payloadLength = reader.readVarint(bytes, cellAt);
+  const rowid = reader.readVarint(bytes, payloadLength.next);
+  const recordAt = rowid.next;
+  const headerLength = reader.readVarint(bytes, recordAt);
+  const headerAt = headerLength.next;
+  const headerEnd = recordAt + Number(headerLength.value);
+  assert.deepEqual([...bytes.subarray(headerAt, headerAt + 4)], [23, 21, 21, 1], 'the serial types of "table", "main", "main" and the one-byte root page');
+  const rootPageBodyAt = headerEnd + 5 + 4 + 4; // after the bodies of "table", "main", "main"
+  assert.equal(bytes[rootPageBodyAt], 2, "the writer roots the first table at page 2");
+  return { rootPageTypeAt: headerAt + 3, rootPageBodyAt };
+};
+
+// A wallet.dat file whose schema is exactly two rows: `main` and one extra
+// row. sqlite-writer.js writes the automatic index row
+// (sqlite_autoindex_<name>_1, with null sql) only for a table given
+// `primaryKey`: the index tree is built inside `if (table.primaryKey !==
+// undefined && table.primaryKey !== null)` and its schema row is pushed
+// only when that tree exists. So a `main` table passed without `primaryKey`
+// (same definition text, same rows) has no automatic index, and one extra
+// table next to it makes exactly two schema rows.
+const dbMainPlusExtraRow = () =>
+  loadModule().writer.createDatabase({
+    applicationId: REGTEST_APP_ID,
+    tables: [
+      { name: "main", sql: MAIN_SQL, rows: REF_WATCH_ONLY_RECORDS.map(([key, value]) => [hexToBytes(key), hexToBytes(value)]) },
+      { name: "extra", sql: "CREATE TABLE extra(x)", rows: [[1]] },
+    ],
+  });
+
+// The same `main` table alone: a schema of exactly one row.
+const dbMainOnly = () =>
+  loadModule().writer.createDatabase({
+    applicationId: REGTEST_APP_ID,
+    tables: [{ name: "main", sql: MAIN_SQL, rows: REF_WATCH_ONLY_RECORDS.map(([key, value]) => [hexToBytes(key), hexToBytes(value)]) }],
+  });
+
+// Overwrites part of the one occurrence of `needle` in `bytes` with `patch`
+// (which must fit inside the needle's span, so the file's byte length and
+// every record length prefix in it still hold), in the style of
+// dbWithExtraIndexRow: the needle must occur exactly once.
+const patchOnce = (bytes, needle, at, patch) => {
+  const needleBytes = new TextEncoder().encode(needle);
+  const patchBytes = new TextEncoder().encode(patch);
+  assert.ok(at + patchBytes.length <= needleBytes.length, "the patch replaces same-length text inside the needle");
+  const found = [];
+  for (let i = 0; i + needleBytes.length <= bytes.length; i++) {
+    if (needleBytes.every((byte, j) => bytes[i + j] === byte)) found.push(i);
+  }
+  assert.equal(found.length, 1, `"${needle}" appears exactly once in the file`);
+  bytes.set(patchBytes, found[0] + at);
+  return bytes;
+};
+
+// Rewrites one cell of a table leaf page in a writer-built database, growing
+// it downward into the unallocated gap between the cell pointer array and
+// the cell content area: the cells below it move down with it unchanged, and
+// their cell-pointer entries and the content-area field move with them, so
+// no other cell's bytes change. A negative pointerIndex names the lowest
+// cell, the one the content-area field points at. makeNewCell gets the
+// cell's current bytes and returns the (longer) replacement. All offsets
+// below are page-relative except the ones indexing db itself.
+const rewriteLeafCell = (db, pageNumber, pointerIndex, makeNewCell) => {
+  const view = new DataView(db.buffer, db.byteOffset, db.length);
+  const pageSize = view.getUint16(16, false);
+  const base = (pageNumber - 1) * pageSize;
+  const header = pageNumber === 1 ? 100 : 0; // page 1's b-tree header follows the 100-byte database header
+  const cellCount = view.getUint16(base + header + 3, false);
+  const contentStart = view.getUint16(base + header + 5, false);
+  const pointerAt = (index) => view.getUint16(base + header + 8 + 2 * index, false);
+  let index = pointerIndex;
+  if (index < 0) {
+    for (let i = 0; i < cellCount; i++) {
+      if (pointerAt(i) === contentStart) { index = i; break; }
+    }
+  }
+  assert.ok(index >= 0 && index < cellCount, "the named cell exists");
+  const start = pointerAt(index);
+  let end = pageSize; // the cell ends where the next cell up begins
+  for (let i = 0; i < cellCount; i++) {
+    const other = pointerAt(i);
+    if (other > start && other < end) end = other;
+  }
+  const cell = db.slice(base + start, base + end);
+  const replacement = makeNewCell(cell);
+  const shift = replacement.length - cell.length;
+  assert.ok(shift > 0, "the replacement cell is longer");
+  assert.ok(header + 8 + 2 * cellCount < contentStart - shift, "the cell grows into the unallocated gap");
+  db.copyWithin(base + contentStart - shift, base + contentStart, base + start);
+  db.set(replacement, base + start - shift);
+  for (let i = 0; i < cellCount; i++) {
+    if (pointerAt(i) <= start) view.setUint16(base + header + 8 + 2 * i, pointerAt(i) - shift, false);
+  }
+  view.setUint16(base + header + 5, contentStart - shift, false);
+};
+
+// The only other row is a second table.
+test("refuses a wallet file whose only other schema row is a second table", () => {
+  const { core } = loadModule();
+  const bytes = dbMainPlusExtraRow();
+  assert.deepEqual(schemaRows(bytes), [
+    ["table", "main", "main", MAIN_SQL],
+    ["table", "extra", "extra", "CREATE TABLE extra(x)"],
+  ]);
+  assert.throws(() => core.parseWalletDat(bytes), /holds more than the `main` table/);
+});
+
+// The only other row is an index row that carries SQL text (the extra row
+// re-typed from "table" to "index", same length); the automatic index of a
+// primary key never carries SQL text (SQLite stores none for it).
+test("refuses a wallet file whose only other schema row is an index row with SQL text", () => {
+  const { core } = loadModule();
+  const bytes = patchOnce(dbMainPlusExtraRow(), "tableextraextra", 0, "index");
+  assert.deepEqual(schemaRows(bytes), [
+    ["table", "main", "main", MAIN_SQL],
+    ["index", "extra", "extra", "CREATE TABLE extra(x)"],
+  ]);
+  assert.throws(() => core.parseWalletDat(bytes), /holds more than the `main` table/);
+});
+
+// The only other row is the automatic index row with one character of its
+// name changed (same length): type, table name and null sql all match, the
+// name does not.
+test("refuses a wallet file whose only other schema row is the automatic index under another name", () => {
+  const { core } = loadModule();
+  const bytes = patchOnce(dbFromRecords(REF_WATCH_ONLY_RECORDS), "sqlite_autoindex_main_1", 22, "2");
+  assert.deepEqual(schemaRows(bytes), [
+    ["table", "main", "main", MAIN_SQL],
+    ["index", "sqlite_autoindex_main_2", "main", null],
+  ]);
+  assert.throws(() => core.parseWalletDat(bytes), /holds more than the `main` table/);
+});
+
+// The only other row is the automatic index row with its table name changed
+// from "main" to "nain" (same length): type, name and null sql all match,
+// the table name does not. (The needle spans the row's name and table name,
+// which sit next to each other in the record body.)
+test("refuses a wallet file whose only other schema row is the automatic index on another table", () => {
+  const { core } = loadModule();
+  const bytes = patchOnce(dbFromRecords(REF_WATCH_ONLY_RECORDS), "sqlite_autoindex_main_1main", 23, "nain");
+  assert.deepEqual(schemaRows(bytes), [
+    ["table", "main", "main", MAIN_SQL],
+    ["index", "sqlite_autoindex_main_1", "nain", null],
+  ]);
+  assert.throws(() => core.parseWalletDat(bytes), /holds more than the `main` table/);
+});
+
+// The only other row is the automatic index row re-typed from "index" to
+// "table" (the same-length choice: "view" is too short and "trigger" too
+// long for the five bytes): name, table name and null sql all match, the
+// type does not.
+test("refuses a wallet file whose only other schema row is the automatic index entry under another type", () => {
+  const { core } = loadModule();
+  const bytes = patchOnce(dbFromRecords(REF_WATCH_ONLY_RECORDS), "indexsqlite_autoindex_main_1", 0, "table");
+  assert.deepEqual(schemaRows(bytes), [
+    ["table", "main", "main", MAIN_SQL],
+    ["table", "sqlite_autoindex_main_1", "main", null],
+  ]);
+  assert.throws(() => core.parseWalletDat(bytes), /holds more than the `main` table/);
+});
+
+// The negative edge: a `main` table built without `primaryKey` keeps the
+// PRIMARY KEY text in its definition but has no automatic index row, so its
+// schema is the single `main` row. A genuine Core wallet always has the
+// index; without a primary key Core's INSERT or REPLACE adds duplicates
+// instead of replacing, so the file is refused.
+test("refuses a wallet file whose only schema row is the `main` table", () => {
+  const { core } = loadModule();
+  const bytes = dbMainOnly();
+  assert.deepEqual(schemaRows(bytes), [["table", "main", "main", MAIN_SQL]]);
+  assert.throws(() => core.parseWalletDat(bytes), /has no primary-key index/);
+});
+
+// A padded payload-length varint reads as the same length under both the
+// reader's and SQLite's varint loops (a zero leading group changes
+// nothing), so only its form marks it as crafted: the reader must refuse
+// it. Here on the `main` table's root leaf.
+test("refuses a wallet file whose `main` root leaf carries a padded payload length", () => {
+  const { core, reader } = loadModule();
+  const bytes = dbFromRecords(REF_WATCH_ONLY_RECORDS);
+  const db = reader.readDatabase(bytes);
+  const rootPage = db.schema.find((row) => row.type === "table" && row.name === "main").rootPage;
+  assert.equal(bytes[(rootPage - 1) * db.pageSize], 0x0d, "the `main` root is a single leaf page");
+  assert.equal(core.parseWalletDat(bytes).descriptors.length, 8, "the unpatched file parses");
+  rewriteLeafCell(bytes, rootPage, -1, (cell) => {
+    const padded = new Uint8Array(cell.length + 1);
+    padded[0] = 0x80;
+    padded.set(cell, 1);
+    return padded;
+  });
+  assert.throws(() => core.parseWalletDat(bytes), /shortest form/);
+});
+
+// The same patch on the schema page, whose first cell is the `main` row.
+test("refuses a wallet file whose schema row for `main` carries a padded payload length", () => {
+  const { core, reader } = loadModule();
+  const bytes = dbFromRecords(REF_WATCH_ONLY_RECORDS);
+  assert.equal(reader.readDatabase(bytes).schema[0].name, "main", "the schema page's first cell is the `main` row");
+  assert.equal(core.parseWalletDat(bytes).descriptors.length, 8, "the unpatched file parses");
+  rewriteLeafCell(bytes, 1, 0, (cell) => {
+    const padded = new Uint8Array(cell.length + 1);
+    padded[0] = 0x80;
+    padded.set(cell, 1);
+    return padded;
+  });
+  assert.throws(() => core.parseWalletDat(bytes), /shortest form/);
+});
+
+// A rootpage stored as a BLOB reads as a page number under SQLite's own
+// conversion (the byte x'32' is the text digit "2", page 2) but as the byte
+// value 50 under Number(): one file, two wallets. The reader must refuse a
+// rootpage that is not a stored integer.
+test("refuses a wallet file whose `main` rootpage is stored as a BLOB", () => {
+  const { core } = loadModule();
+  const bytes = dbFromRecords(REF_WATCH_ONLY_RECORDS);
+  assert.equal(core.parseWalletDat(bytes).descriptors.length, 8, "the unpatched file parses");
+  const { rootPageTypeAt, rootPageBodyAt } = mainRootPageOffsets(bytes);
+  bytes[rootPageTypeAt] = 14; // a one-byte BLOB, same length as the integer type 1
+  bytes[rootPageBodyAt] = 0x32;
+  assert.throws(() => core.parseWalletDat(bytes), /schema row has no integer root page/);
+});
+
+// Two schema rows can both be named `main`: the reader's find picks the
+// first, but the second is still a row that is not the automatic index, so
+// the file is refused like any other extra row. This file has no automatic
+// index row (`main` is built without primaryKey), so it shows only that the
+// second row is refused -- a filter that dropped every row named `main`
+// would refuse it too; the next test pins that the filter removes only the
+// one row object the find returned.
+test("refuses a wallet file whose schema holds two rows named `main`", () => {
+  const { core } = loadModule();
+  const bytes = loadModule().writer.createDatabase({
+    applicationId: REGTEST_APP_ID,
+    tables: [
+      { name: "main", sql: MAIN_SQL, rows: REF_WATCH_ONLY_RECORDS.map(([key, value]) => [hexToBytes(key), hexToBytes(value)]) },
+      { name: "nain", sql: "CREATE TABLE nain(x)", rows: [[1]] },
+    ],
+  });
+  const patched = patchOnce(bytes, "tablenainnain", 5, "mainmain");
+  assert.deepEqual(schemaRows(patched), [
+    ["table", "main", "main", MAIN_SQL],
+    ["table", "main", "main", "CREATE TABLE nain(x)"],
+  ]);
+  assert.throws(() => core.parseWalletDat(patched), /holds more than the `main` table/);
+});
+
+// The same shape with the automatic index present (three schema rows): a
+// filter that removed every row named `main` instead of only the found row
+// object would leave exactly the automatic index and accept the file.
+test("refuses a wallet file with a second row named `main` next to the automatic index", () => {
+  const { core } = loadModule();
+  const bytes = loadModule().writer.createDatabase({
+    applicationId: REGTEST_APP_ID,
+    tables: [
+      { name: "main", sql: MAIN_SQL, primaryKey: 0, rows: REF_WATCH_ONLY_RECORDS.map(([key, value]) => [hexToBytes(key), hexToBytes(value)]) },
+      { name: "nain", sql: "CREATE TABLE nain(x)", rows: [[1]] },
+    ],
+  });
+  const patched = patchOnce(bytes, "tablenainnain", 5, "mainmain");
+  assert.deepEqual(schemaRows(patched), [
+    ["table", "main", "main", MAIN_SQL],
+    ["index", "sqlite_autoindex_main_1", "main", null],
+    ["table", "main", "main", "CREATE TABLE nain(x)"],
+  ]);
+  assert.throws(() => core.parseWalletDat(patched), /holds more than the `main` table/);
+});
+
+// The positive side of the contract: the helper-built wallet and the tab's
+// own written file both carry exactly `main` plus its automatic index, and
+// both are still accepted.
+test("accepts a wallet whose schema is exactly `main` and its automatic index", () => {
+  const { core, reader } = loadModule();
+  const doc = parseRecords(REF_WATCH_ONLY_RECORDS);
+  assert.equal(doc.descriptors.length, 8);
+  const rebuilt = core.buildWalletDat(doc);
+  assert.deepEqual(
+    reader.readDatabase(rebuilt).schema.map((row) => [row.type, row.name, row.sql === null]),
+    [["table", "main", false], ["index", "sqlite_autoindex_main_1", true]],
+  );
+  const reparsed = core.parseWalletDat(rebuilt);
+  assert.equal(reparsed.descriptors.length, 8);
+  assert.deepEqual(badChecks(core.verifyWalletDoc(reparsed, coreDeps)), []);
+});
+
 // A wallet.dat file from the real Core watch-only rows, but with a custom
 // `main` table definition text (the writer stores it verbatim in
 // sqlite_master). swap stores each row value-then-key instead of key-then-value.
@@ -757,6 +1105,128 @@ test("unknown record types survive a rebuild byte-for-byte", () => {
   assert.equal(doc.others.length, 1);
   const reparsed = core.parseWalletDat(core.buildWalletDat(doc));
   assert.ok(reparsed.rows.some(([key, value]) => bytesToHex(key) === extra[0] && bytesToHex(value) === extra[1]));
+});
+
+// A record name is a byte string Bitcoin Core compares byte-for-byte, so a
+// leading EF BB BF is part of the name, not a mark to strip: a key of
+// CompactSize(19) || EF BB BF || "walletdescriptor" || a 32-byte id is not
+// a walletdescriptor record to Core, and the tab must not file it as one
+// either. The mark stays in the decoded name as U+FEFF and the record is
+// handled like any record of unrecognized type.
+test("a record name that starts with a byte-order mark is not a Core record name", () => {
+  const reference = parseRecords(REF_WATCH_ONLY_RECORDS);
+  assert.equal(reference.descriptors.length, 8);
+  // The value of one of the reference walletdescriptor records.
+  const descriptorValue = REF_WATCH_ONLY_RECORDS.find(([key]) => key.startsWith("1077616c6c657464657363726970746f72"))[1];
+  const marked = ["13" + "efbbbf" + "77616c6c657464657363726970746f72" + "11".repeat(32), descriptorValue];
+  const doc = parseRecords([...REF_WATCH_ONLY_RECORDS, marked]);
+  assert.equal(doc.descriptors.length, 8, "the marked record is not a walletdescriptor record");
+  assert.ok(!doc.descriptors.some((entry) => entry.id === "11".repeat(32)));
+  assert.equal(doc.others.length, 1, "the record is handled like any record of unrecognized type");
+  const record = doc.others.find((candidate) => bytesToHex(candidate.key) === marked[0]);
+  assert.ok(record, "the record is kept with the others");
+  assert.equal(record.name, "\ufeffwalletdescriptor");
+  // Control: the same row without the three mark bytes decodes to the plain
+  // name, so what changed the name above is the mark, not the row's shape.
+  const plain = ["10" + "77616c6c657464657363726970746f72" + "11".repeat(32), descriptorValue];
+  const control = parseRecords([...REF_WATCH_ONLY_RECORDS, plain]);
+  assert.equal(control.records.find((candidate) => bytesToHex(candidate.key) === plain[0]).name, "walletdescriptor");
+});
+
+// Bitcoin Core's ReadCompactSize throws "non-canonical ReadCompactSize()"
+// when a value is written in a longer form than it needs (serialize.h), so
+// Core never reads a record key that starts fd 10 00 + "walletdescriptor"
+// as that record. The tab must not file it as one either: the name fails to
+// decode and the row is a record of unrecognized type.
+test("a record key whose name length is a longer-than-needed CompactSize is not a Core record", () => {
+  const descriptorValue = REF_WATCH_ONLY_RECORDS.find(([key]) => key.startsWith("1077616c6c657464657363726970746f72"))[1]; // a "walletdescriptor" value
+  for (const prefix of ["fd1000", "fe10000000"]) {
+    const crafted = [prefix + "77616c6c657464657363726970746f72" + "11".repeat(32), descriptorValue];
+    const doc = parseRecords([...REF_WATCH_ONLY_RECORDS, crafted]);
+    assert.equal(doc.descriptors.length, 8, `the ${prefix} key is not a walletdescriptor record`);
+    assert.ok(!doc.descriptors.some((entry) => entry.id === "11".repeat(32)));
+    const record = doc.others.find((candidate) => bytesToHex(candidate.key) === crafted[0]);
+    assert.ok(record, "the row is kept with the others");
+    assert.equal(record.name, null);
+  }
+});
+
+// The shadow file from the fault description: one descriptor's canonical
+// walletdescriptorcache record carries another descriptor's cache value,
+// and a row placed before it carries the same key with the name length in
+// the longer fd 15 00 form and the right cache value. Core never reads the
+// longer-form row as that record, so Core watches the wrong subtree; the
+// tab must not let the longer-form row hide that from the wrong-parent
+// check.
+test("a longer-form cache key cannot shadow a wrong canonical cache record", () => {
+  const { core } = loadModule();
+  const records = REF_WATCH_ONLY_RECORDS.map(([key, value]) => [key, value]);
+  const caches = records.filter(([key]) => key.startsWith("1577616c6c657464657363726970746f726361636865")); // "walletdescriptorcache"
+  assert.ok(caches.length >= 2, "the fixture has cache records to swap");
+  const [first, second] = caches;
+  const rightValue = first[1];
+  first[1] = second[1]; // the canonical record now carries another descriptor's cache value
+  const withoutShadow = badChecks(core.verifyWalletDoc(parseRecords(records), coreDeps));
+  assert.ok(withoutShadow.some((check) => check.label === "Descriptor cache"), "the wrong parent is reported on its own");
+  assert.ok(first[0].startsWith("15"), "the canonical name length is the one-byte form");
+  const shadow = ["fd1500" + first[0].slice(2), rightValue];
+  const at = records.indexOf(first);
+  const shadowed = [...records.slice(0, at), shadow, ...records.slice(at)];
+  const withShadow = badChecks(core.verifyWalletDoc(parseRecords(shadowed), coreDeps));
+  assert.ok(withShadow.some((check) => check.label === "Descriptor cache"), "the longer-form row must not hide the wrong parent");
+});
+
+// The same longer form inside a record value: a walletdescriptor value
+// whose descriptor-string length is rewritten from its one-byte form to the
+// fd xx 00 form. Core refuses the value, so the record is undecodable.
+test("a walletdescriptor value whose string length is a longer-than-needed CompactSize is undecodable", () => {
+  const { core } = loadModule();
+  const records = REF_WATCH_ONLY_RECORDS.map(([key, value]) => [key, value]);
+  const row = records.find(([key]) => key.startsWith("1077616c6c657464657363726970746f72")); // "walletdescriptor"
+  const value = hexToBytes(row[1]);
+  assert.ok(value[0] < 253, "the descriptor-string length is the one-byte form");
+  row[1] = bytesToHex(Uint8Array.from([0xfd, value[0], 0x00, ...value.subarray(1)]));
+  const doc = parseRecords(records);
+  assert.equal(doc.descriptors.length, 7, "the record is not among the descriptors");
+  const record = doc.records.find((candidate) => bytesToHex(candidate.key) === row[0]);
+  assert.ok(record.error, "the record carries an error");
+  const bad = badChecks(core.verifyWalletDoc(doc, coreDeps));
+  assert.ok(bad.some((check) => check.label === "Undecodable record"), "the record is reported as undecodable");
+});
+
+// The canonical three-byte form still reads: a 253-byte name needs fd fd 00.
+test("a 253-byte record name in the canonical fd fd 00 form still reads", () => {
+  const name = "q".repeat(253);
+  const key = "fdfd00" + Buffer.from(name).toString("hex");
+  const doc = parseRecords([...REF_WATCH_ONLY_RECORDS, [key, "00"]]);
+  assert.equal(doc.descriptors.length, 8, "the reference descriptors are untouched");
+  const record = doc.records.find((candidate) => bytesToHex(candidate.key) === key);
+  assert.equal(record.error, null);
+  assert.equal(record.name, name);
+  assert.equal(record.name.length, 253);
+});
+
+// Two rows of `main` with byte-identical keys: the table's primary key
+// forbids them in a genuine wallet, and the tab does not walk the index, so
+// with two such rows the tab and SQLite could each use a different one. The
+// file is built with a near-duplicate key (the writer writes the rows it is
+// given) and patched to an exact duplicate.
+test("refuses a wallet file where two rows of the `main` table share one key", () => {
+  const { core, reader } = loadModule();
+  const version = REF_WATCH_ONLY_RECORDS.find(([key]) => key === "0776657273696f6e");
+  assert.ok(version, "the reference wallet has a version record");
+  const nearKey = "0776657273696f6f"; // the version key's length, one byte different
+  const bytes = dbFromRecords([...REF_WATCH_ONLY_RECORDS, [nearKey, version[1]]]);
+  const needle = [...hexToBytes(nearKey), ...hexToBytes(version[1])];
+  const found = [];
+  for (let i = 0; i + needle.length <= bytes.length; i++) {
+    if (needle.every((byte, j) => bytes[i + j] === byte)) found.push(i);
+  }
+  assert.equal(found.length, 1, "the extra row's key and value occur exactly once");
+  bytes.set(hexToBytes(version[0]), found[0]);
+  const keys = reader.readDatabase(bytes).readTable("main").map(([key]) => bytesToHex(key));
+  assert.equal(keys.filter((key) => key === version[0]).length, 2, "two rows now have equal keys");
+  assert.throws(() => core.parseWalletDat(bytes), /share one key/);
 });
 
 // --- Key Station import (stationImports) -------------------------------------

@@ -263,7 +263,9 @@ var hodlCoreWallet = (() => {
   const bytesEqual = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((byte, i) => byte === b[i]);
 
   const utf8 = (text) => new TextEncoder().encode(text);
-  const decodeText = (bytes) => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  // Core compares a record name byte-for-byte, so a leading EF BB BF is name
+  // bytes, not a mark to strip: ignoreBOM keeps it in the string as U+FEFF.
+  const decodeText = (bytes) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 
   const u8 = (value) => Uint8Array.of(value & 0xff);
   const u32le = (value) => {
@@ -303,15 +305,20 @@ var hodlCoreWallet = (() => {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     if (first === 253) {
       if (offset + 3 > bytes.length) throw new Error("truncated CompactSize");
-      return { value: view.getUint16(offset + 1, true), next: offset + 3 };
+      const value = view.getUint16(offset + 1, true);
+      if (value < 253) throw new Error("non-canonical CompactSize");
+      return { value, next: offset + 3 };
     }
     if (first === 254) {
       if (offset + 5 > bytes.length) throw new Error("truncated CompactSize");
-      return { value: view.getUint32(offset + 1, true), next: offset + 5 };
+      const value = view.getUint32(offset + 1, true);
+      if (value < 0x10000) throw new Error("non-canonical CompactSize");
+      return { value, next: offset + 5 };
     }
     if (offset + 9 > bytes.length) throw new Error("truncated CompactSize");
     const wide = view.getBigUint64(offset + 1, true);
     if (wide > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("CompactSize too large");
+    if (wide < 0x100000000n) throw new Error("non-canonical CompactSize");
     return { value: Number(wide), next: offset + 9 };
   };
 
@@ -564,12 +571,42 @@ var hodlCoreWallet = (() => {
     if (!declared || declared.length !== 2 || declared[0] !== "key" || declared[1] !== "value") {
       throw new Error("Not a Bitcoin Core wallet: the `main` table is not key/value BLOBs.");
     }
+    // A Core wallet's schema is exactly the `main` table and the automatic
+    // index of its primary key (SQLite stores no SQL text for it, so the
+    // reader decodes its sql as null). The index is required, not optional:
+    // a genuine wallet always has it, and a `main` without a primary key
+    // makes Core's INSERT or REPLACE add duplicates instead of replacing.
+    // Anything else (a trigger, a view, a second table, a user-made index)
+    // can change what the wallet software writes to `main` after this
+    // check, so the file is refused.
+    const rest = db.schema.filter((entry) => entry !== table);
+    const automaticIndex = (entry) =>
+      entry.type === "index" && entry.name === "sqlite_autoindex_main_1" &&
+      entry.tableName === "main" && entry.sql === null;
+    if (rest.length === 0) {
+      throw new Error("Not a Bitcoin Core wallet: the `main` table has no primary-key index.");
+    }
+    if (rest.length !== 1 || !automaticIndex(rest[0])) {
+      throw new Error("Not a Bitcoin Core wallet: the database holds more than the `main` table.");
+    }
     const rawRows = db.readTable("main").map((columns) => {
       if (columns.length !== 2 || !(columns[0] instanceof Uint8Array) || !(columns[1] instanceof Uint8Array)) {
         throw new Error("Not a Bitcoin Core wallet: the `main` table is not key/value BLOBs.");
       }
       return [columns[0], columns[1]];
     });
+    // `main` has a primary key, so a genuine wallet never holds two rows
+    // with byte-identical keys; the reader does not walk the index, so the
+    // check is made here (with two such rows the tab and SQLite could each
+    // use a different one).
+    const seenKeys = new Set();
+    for (const [key] of rawRows) {
+      const hex = bytesToHex(key);
+      if (seenKeys.has(hex)) {
+        throw new Error("Not a Bitcoin Core wallet: two rows of the `main` table share one key.");
+      }
+      seenKeys.add(hex);
+    }
 
     const doc = {
       pageSize: db.pageSize,
