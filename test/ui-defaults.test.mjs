@@ -832,10 +832,72 @@ test("advanced derivation indexes constrain and restore hardening suffixes", () 
   assert.match(appSource, /draft === "'" \? "0'" : hodlDefaultAdvancedDerivationIndex\(input\.id\)/);
 });
 
+test("restoring an emptied advanced derivation index keeps a ticked Harden box", () => {
+  const sliceFunction = (name) => {
+    const start = appSource.indexOf(`function ${name}(`);
+    assert.notEqual(start, -1, `${name} is missing from app.js`);
+    let depth = 0, end = start;
+    for (; end < appSource.length; end += 1) {
+      if (appSource[end] === "{") depth += 1;
+      else if (appSource[end] === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          end += 1;
+          break;
+        }
+      }
+    }
+    return appSource.slice(start, end);
+  };
+  const loadRestore = (documentStub) => new Function(
+    "document",
+    "Event",
+    "hodlScriptDefinition",
+    "hodlSelectedScriptType",
+    `${sliceFunction("hodlSanitizeDerivationIndexDraft")}\n${sliceFunction("hodlDefaultAdvancedDerivationIndex")}\n${sliceFunction("hodlRestoreAdvancedDerivationIndex")}\nreturn hodlRestoreAdvancedDerivationIndex;`,
+  )(documentStub, class {
+    constructor(type, options) {
+      this.type = type;
+      this.bubbles = options.bubbles;
+    }
+  }, () => ({ purpose: 84 }), () => "bip84");
+  const makeField = (id, value, checked) => {
+    const events = [], checkbox = { checked };
+    const input = { id, value, dispatchEvent: (event) => events.push(event) };
+    const restore = loadRestore({
+      getElementById: (target) => (target === `${id}-harden` ? checkbox : null),
+    });
+    return { input, events, restore };
+  };
+  let field = makeField("address-start", "", true);
+  assert.equal(field.restore(field.input), true);
+  assert.equal(field.input.value, "0'");
+  assert.equal(field.events.length, 1);
+  assert.equal(field.events[0].type, "input");
+  field = makeField("address-start", "", false);
+  assert.equal(field.restore(field.input), true);
+  assert.equal(field.input.value, "0");
+  for (const checked of [false, true]) {
+    field = makeField("purpose", "", checked);
+    assert.equal(field.restore(field.input), true);
+    assert.equal(field.input.value, "84'");
+  }
+  field = makeField("address-start", "'", false);
+  assert.equal(field.restore(field.input), true);
+  assert.equal(field.input.value, "0'");
+  field = makeField("address-start", "7", true);
+  assert.equal(field.restore(field.input), false);
+  assert.equal(field.input.value, "7");
+  assert.equal(field.events.length, 0);
+});
+
 test("retyping an advanced derivation index keeps its hardening while Harden is ticked", () => {
   assert.match(appSource, /addEventListener\("input", \(event\) => hodlSyncAdvancedDerivationHardening\(input, event\)\)/);
   assert.match(appSource, /else if \(advancedIds\.includes\(target\.id\)\) hodlSyncAdvancedDerivationHardening\(target\);/);
   assert.match(appSource, /if \(target\.id\.endsWith\("-harden"\) \|\| advancedIds\.includes\(target\.id\)\) hodlUpdateHardeningHelp\(\);/);
+  assert.match(appSource, /value\.addEventListener\("input", \(event\) => \{/);
+  assert.match(appSource, /event\.inputType\.startsWith\("insert"\) \|\| event\.inputType\.startsWith\("delete"\)/);
+  assert.match(appSource, /value\.value = `\$\{next\.value\}'`;\s*if \(document\.activeElement === value\) \{\s*try \{\s*value\.setSelectionRange/);
   const sliceFunction = (name) => {
     const start = appSource.indexOf(`function ${name}(`);
     assert.notEqual(start, -1, `${name} is missing from app.js`);
@@ -883,6 +945,27 @@ test("retyping an advanced derivation index keeps its hardening while Harden is 
   assert.equal(field.input.value, "12'");
   assert.equal(field.checkbox.checked, true);
   field = makeField("0", true);
+  field.sync(field.input, { inputType: "deleteContentBackward" });
+  assert.equal(field.input.value, "0'");
+  assert.equal(field.checkbox.checked, true);
+  field = makeField("0", true);
+  field.sync(field.input, { inputType: "deleteByCut" });
+  assert.equal(field.input.value, "0'");
+  assert.equal(field.checkbox.checked, true);
+  field = makeField("'", true);
+  assert.equal(field.sync(field.input, { inputType: "deleteContentBackward" }), false);
+  assert.equal(field.input.value, "");
+  assert.equal(field.checkbox.checked, true);
+  field = makeField("'", true);
+  assert.equal(field.sync(field.input), false);
+  assert.equal(field.input.value, "'");
+  assert.equal(field.checkbox.checked, true);
+  field = makeField("'", false);
+  assert.equal(field.sync(field.input, { inputType: "deleteContentBackward" }), false);
+  assert.equal(field.input.value, "'");
+  // The blur restore then makes it "0'" as before.
+  assert.equal(field.checkbox.checked, false);
+  field = makeField("0", false);
   field.sync(field.input, { inputType: "deleteContentBackward" });
   assert.equal(field.input.value, "0");
   assert.equal(field.checkbox.checked, false);

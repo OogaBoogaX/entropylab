@@ -6670,14 +6670,26 @@
     const hardenedAccountHelp = accountHelp.textContent;
     account.value = "1";
     account.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
-    equal(account.value, "1", "Deleting the account mark did not leave the plain number");
-    assert(!accountHarden.checked, "Deleting the account mark did not untick its Harden box");
+    equal(account.value, "1'", "Deleting into the account number dropped its hardening mark");
+    assert(accountHarden.checked, "Deleting into the account number unticked its Harden box");
+    assert(derivationPath.value.includes("/1'/"), `The account did not stay hardened in the derivation path (${derivationPath.value})`);
+    accountHarden.click();
+    equal(account.value, "1", "Clicking the account Harden box did not remove the mark");
     assert(derivationPath.value.includes("/1/"), `The unhardened account did not reach the derivation path (${derivationPath.value})`);
     const unhardenedAccountHelp = accountHelp.textContent;
-    assert(unhardenedAccountHelp !== hardenedAccountHelp, "The account help line did not change when the mark was deleted");
+    assert(unhardenedAccountHelp !== hardenedAccountHelp, "The account help line did not change when the mark was removed");
     accountHarden.click();
     equal(account.value, "1'", "Clicking the account Harden box did not restore the mark");
     equal(accountHelp.textContent, hardenedAccountHelp, "The account help line did not return to the hardened text");
+    account.value = "";
+    account.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
+    equal(account.value, "", "Clearing the account field did not leave it empty");
+    assert(account.classList.contains("bad"), "An empty account field was not marked invalid");
+    account.value = "7";
+    account.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "7" }));
+    equal(account.value, "7'", "Retyping the cleared account number dropped its hardening mark");
+    assert(accountHarden.checked, "Retyping the cleared account number unticked its Harden box");
+    input(account, "1'");
     const purpose = document.getElementById("purpose");
     retype(purpose);
     equal(purpose.value, "1'", "Retyping the purpose number dropped its hardening mark");
@@ -6696,6 +6708,45 @@
     }
     input(seed, saved.seed);
     advanced.open = saved.open;
+  });
+
+  await test("retyping a MultiSig path step keeps its hardening", async () => {
+    document.querySelector('#workspace [data-workspace="msig"]').click();
+    await until(() => !document.getElementById("msig-manager").hidden, "MS Station");
+    let row = document.querySelector("#msig-keys .msig-key-row");
+    assert(row, "MS Station did not show a co-signer row");
+    const keyBox = row.querySelector("textarea");
+    const rememberedKey = keyBox.value;
+    if (rememberedKey !== "") input(keyBox, "");
+    await until(() => {
+      row = document.querySelector("#msig-keys .msig-key-row");
+      return row && [...row.querySelectorAll(".msig-path-component")].some((field) => field.querySelector(".msig-path-component-harden")?.checked);
+    }, "No hardened MultiSig path step was found");
+    const cosignerAdvanced = row.querySelector(".msig-cosigner-advanced");
+    if (cosignerAdvanced && !cosignerAdvanced.open) cosignerAdvanced.open = true;
+    const component = [...row.querySelectorAll(".msig-path-component")].find((field) => field.querySelector(".msig-path-component-harden")?.checked);
+    assert(component, "No hardened MultiSig path step was found");
+    const step = component.querySelector(".msig-path-component-input"), stepHarden = component.querySelector(".msig-path-component-harden"), fullPath = row.querySelector(".msig-full-path");
+    const rememberedPath = fullPath.value, rememberedStep = step.value, stepNumber = rememberedStep.replace(/[^0-9]/g, "");
+    step.value = stepNumber;
+    step.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
+    equal(step.value, `${stepNumber}'`, "Deleting into a hardened MultiSig path step dropped its mark");
+    assert(stepHarden.checked, "Deleting into a hardened MultiSig path step unticked its Harden box");
+    equal(fullPath.value, rememberedPath, "The MultiSig full path changed when a hardened step was edited");
+    step.value = "7";
+    step.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "7" }));
+    equal(step.value, "7'", "Retyping a hardened MultiSig path step dropped its mark");
+    assert(stepHarden.checked, "Retyping a hardened MultiSig path step unticked its Harden box");
+    assert(fullPath.value.includes("/7'"), `The retyped MultiSig step did not reach the full path hardened (${fullPath.value})`);
+    step.value = stepNumber;
+    step.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: stepNumber }));
+    equal(fullPath.value, rememberedPath, "The MultiSig full path was not restored after the step edits");
+    if (cosignerAdvanced) cosignerAdvanced.open = false;
+    if (rememberedKey !== "") {
+      const currentKeyBox = document.querySelector("#msig-keys .msig-key-row").querySelector("textarea");
+      input(currentKeyBox, rememberedKey);
+    }
+    document.querySelector('#workspace [data-workspace="calc"]').click();
   });
 
   await test("a known BIP39 wallet can be derived through the UI", async () => {

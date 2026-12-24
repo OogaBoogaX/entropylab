@@ -392,7 +392,9 @@ function hodlDefaultAdvancedDerivationIndex(id) {
 function hodlRestoreAdvancedDerivationIndex(input) {
   let draft = hodlSanitizeDerivationIndexDraft(input?.value);
   if (!input || draft !== "" && draft !== "'") return false;
-  input.value = draft === "'" ? "0'" : hodlDefaultAdvancedDerivationIndex(input.id);
+  let restored = draft === "'" ? "0'" : hodlDefaultAdvancedDerivationIndex(input.id);
+  if (document.getElementById(`${input.id}-harden`)?.checked && !restored.endsWith("'")) restored += "'";
+  input.value = restored;
   input.dispatchEvent(new Event("input", { bubbles: true }));
   return true;
 }
@@ -3617,13 +3619,16 @@ function hodlUpdateDerivationPathPreview() {
 }
 function hodlSyncAdvancedDerivationHardening(input, event) {
   if (input) input.value = hodlSanitizeDerivationIndexDraft(input.value);
+  let userEdit = typeof event?.inputType === "string" && (event.inputType.startsWith("insert") || event.inputType.startsWith("delete"));
+  let checkbox = document.getElementById(`${input.id}-harden`);
+  // A delete that leaves only the mark clears the field instead: the blur handler would turn the lone mark into "0'", a path the user never chose.
+  if (userEdit && event.inputType.startsWith("delete") && checkbox?.checked && input?.value === "'") input.value = "";
   let parsed = hodlParseDerivationIndexText(input?.value);
   input?.classList.toggle("bad", !parsed);
   input?.setAttribute("aria-invalid", String(!parsed));
   if (!parsed) return false;
-  let checkbox = document.getElementById(`${input.id}-harden`);
-  // Typing over the whole field is not a request to unharden; a numeric keypad has no apostrophe to put the mark back.
-  if (!parsed.hardened && checkbox?.checked && typeof event?.inputType === "string" && event.inputType.startsWith("insert")) {
+  // For a user edit the Harden box is the only control that removes hardening: typing or deleting over a hardened step keeps the mark, since a numeric keypad has no apostrophe to put it back.
+  if (!parsed.hardened && checkbox?.checked && userEdit) {
     parsed.hardened = true;
     input.value = `${parsed.value}'`;
     if (document.activeElement === input) {
@@ -11299,9 +11304,19 @@ function hodlPickBip47SessionKey(state) {
   hodlBip47Invalidate();
   try {
     hodlBip47UseKey(state);
-    document.getElementById("bip47-key").value = hodlResultMnemonic(state.result) || hodlResultRootXprv(state.result) || "";
-    hodlBip47Origin = hodlBip47Source;
-    hodlSetStationPassphrase("bip47-pass", hodlResultHasSeed(state.result) ? state.fields?.pass : "");
+    if (hodlStationKeyTextHidden(state)) {
+      // A Secure-entry key's secret is never drawn as text: the field stays
+      // empty and the loaded session is what derives. The passphrase box is
+      // emptied too, or a seed typed into the empty key box would silently
+      // take the hidden key's passphrase.
+      document.getElementById("bip47-key").value = "";
+      hodlBip47Origin = "";
+      hodlSetStationPassphrase("bip47-pass", "");
+    } else {
+      document.getElementById("bip47-key").value = hodlResultMnemonic(state.result) || hodlResultRootXprv(state.result) || "";
+      hodlBip47Origin = hodlBip47Source;
+      hodlSetStationPassphrase("bip47-pass", hodlResultHasSeed(state.result) ? state.fields?.pass : "");
+    }
     hodlSyncStationPassphraseRefusal("bip47-pass", "bip47-key", state);
   } catch (exception) {
     if (error) error.textContent = exception.message || String(exception);
@@ -12062,7 +12077,7 @@ function hodlRenderMsigPathComponents(row) {
     checkbox.className = "msig-path-component-harden";
     checkbox.checked = component.hardened;
     hardenText.textContent = hodlTText("Harden");
-    value.addEventListener("input", () => {
+    value.addEventListener("input", (event) => {
       let draft = value.value, selectionStart = value.selectionStart, selectionEnd = value.selectionEnd,
         sanitized = hodlSanitizeDerivationIndexDraft(draft);
       if (sanitized !== draft) {
@@ -12072,10 +12087,24 @@ function hodlRenderMsigPathComponents(row) {
           hodlSanitizeDerivationIndexDraft(draft.slice(0, selectionEnd ?? draft.length)).length,
         );
       }
+      let userEdit = typeof event?.inputType === "string" && (event.inputType.startsWith("insert") || event.inputType.startsWith("delete"));
+      // A delete that leaves only the mark clears the field instead, as in Key Station: the existing invalid handling then applies.
+      if (userEdit && event.inputType.startsWith("delete") && checkbox.checked && value.value === "'") value.value = "";
       let next = hodlParseDerivationIndexText(value.value);
       value.classList.toggle("bad", !next);
       value.setAttribute("aria-invalid", String(!next));
       if (!next) return;
+      // For a user edit the Harden box is the only control that removes hardening: typing or deleting over a hardened step keeps the mark.
+      if (!next.hardened && checkbox.checked && userEdit) {
+        next.hardened = true;
+        value.value = `${next.value}'`;
+        if (document.activeElement === value) {
+          try {
+            value.setSelectionRange(String(next.value).length, String(next.value).length);
+          } catch {
+          }
+        }
+      }
       checkbox.checked = next.hardened;
       hodlUpdateMsigFullPathFromComponents(row);
     });
@@ -16963,6 +16992,17 @@ function hodlSecureSeedPickerShown(state) {
 function hodlSecureEntryHeld(state) {
   return Boolean(state?.secureSource) || hodlSecureEntryHasData(hodlSecureKeyOf(state));
 }
+// True when a station key picker must not write the key's secret into its
+// text field: the key holds (or was derived from) securely entered words, or
+// its words were cleared with the secret still in state.result. When the
+// check itself fails the text is not drawn.
+function hodlStationKeyTextHidden(state) {
+  try {
+    return hodlSecureEntryHeld(state) || state?.secureCleared === true;
+  } catch {
+    return true;
+  }
+}
 // Journal cannot hold securely entered words yet (a later backup format will):
 // a backup taken now would keep such a key without its recovery words.
 function hodlSecureEntryBackupRefusal() {
@@ -17361,9 +17401,18 @@ function hodlPickBip85SessionKey(state) {
   if (error) error.textContent = "";
   try {
     hodlUseKeyForBip85(state);
-    let rootXprv = hodlResultRootXprv(state.result) || hodlBip85Root?.privateExtendedKey;
-    if (!rootXprv) throw new Error("This key does not expose a BIP32 root xprv/tprv.");
-    document.getElementById("bip85-key").value = rootXprv;
+    if (hodlStationKeyTextHidden(state)) {
+      // A Secure-entry key's root is never drawn as text: the field stays
+      // empty and the loaded session is what derives. Check for a private
+      // key without copying it out; reading privateExtendedKey would build
+      // the secret string.
+      document.getElementById("bip85-key").value = "";
+      if (!hodlNodeHasPrivateKey(hodlBip85Root)) throw new Error("This key does not expose a BIP32 root xprv/tprv.");
+    } else {
+      let rootXprv = hodlResultRootXprv(state.result) || hodlBip85Root?.privateExtendedKey;
+      if (!rootXprv) throw new Error("This key does not expose a BIP32 root xprv/tprv.");
+      document.getElementById("bip85-key").value = rootXprv;
+    }
   } catch (exception) {
     if (error) error.textContent = exception.message || String(exception);
   }
@@ -18660,9 +18709,18 @@ function hodlPickSpSessionKey(state) {
     // Clear before the swap, so a pick that throws leaves no old results.
     hodlSpClearResults();
     hodlSpUseKey(state);
-    // The station's key field shows the words, as the user would type them.
-    document.getElementById("sp-key").value = hodlResultMnemonic(state.result) || hodlResultRootXprv(state.result) || "";
-    hodlSetStationPassphrase("sp-pass", hodlResultHasSeed(state.result) ? state.fields?.pass : "");
+    if (hodlStationKeyTextHidden(state)) {
+      // A Secure-entry key's secret is never drawn as text: the field stays
+      // empty and the loaded session is what derives. The passphrase box is
+      // emptied too, or a seed typed into the empty key box would silently
+      // take the hidden key's passphrase.
+      document.getElementById("sp-key").value = "";
+      hodlSetStationPassphrase("sp-pass", "");
+    } else {
+      // The station's key field shows the words, as the user would type them.
+      document.getElementById("sp-key").value = hodlResultMnemonic(state.result) || hodlResultRootXprv(state.result) || "";
+      hodlSetStationPassphrase("sp-pass", hodlResultHasSeed(state.result) ? state.fields?.pass : "");
+    }
     hodlSyncStationPassphraseRefusal("sp-pass", "sp-key", state);
     hodlPaintSpSession(hodlSpNote);
   } catch (exception) {
