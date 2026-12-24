@@ -923,6 +923,11 @@ zeroed.
 
 ### Preview-only SeedQR copy check
 
+Save blank grid exports a standalone SVG built solely from the public
+grid size (21, 25 or 29). The file and filename contain no seed, user marks,
+passphrase or wallet details. Print only this blank file. Once filled by
+hand, the paper carries the seed and must be protected like the words.
+
 Check a SeedQR copy (Verify tab) reads a hand-copied Standard or Compact
 SeedQR from squares the user taps, or from pasted digits. It has no camera or
 photo path. Its reader (`src/js/seedqr-grid.js`) is written from ISO/IEC 18004

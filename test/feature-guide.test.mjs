@@ -208,7 +208,7 @@ const expectedLessonSteps = {
   bip322: 2,
   ots: 2,
   slip39: 2,
-  seedqr: 2,
+  seedqr: 5,
   session: 2,
 };
 
@@ -283,13 +283,18 @@ test("refresh relabels the Guide, Basics and Explain this tool entries through t
   withPage(({ doc, guide, opener }) => {
     const basics = doc.createElement("button");
     basics.dataset.guideOpen = "basics";
-    doc.body.append(basics);
+    const custom = doc.createElement("button");
+    custom.dataset.guideOpen = "seedqr";
+    custom.dataset.guideCustomLabel = "";
+    custom.textContent = "custom";
+    doc.body.append(basics, custom);
     const explain = doc.querySelector('#calc-tool-intro [data-guide-open]');
     assert.ok(explain, "the tool intro gets an Explain this tool entry");
     const seen = [];
     locale = (text) => { seen.push(text); return `[de] ${text}`; };
     guide.refresh();
     for (const label of labels) assert.ok(seen.includes(label), `refresh() looks up ${JSON.stringify(label)}`);
+    assert.equal(custom.textContent, "custom");
     assert.equal(opener.textContent, "[de] Guide");
     assert.equal(basics.textContent, "[de] Basics");
     assert.equal(explain.textContent, "[de] Explain this tool");
@@ -457,7 +462,7 @@ for (const preview of [false, true]) {
       assert.equal(bundle.includes("bip322-tool-intro"), preview);
       assert.equal(doc.getElementById("guide-basics")?.dataset.guideOpen, preview ? "basics" : undefined);
       assert.equal(!!doc.getElementById("guide-open")?.hasAttribute("data-guide-open"), preview);
-      for (const id of ["guide-basics", "guide-open", "feature-guide-dialog", "guide-contents", "guide-download-verification"]) {
+      for (const id of ["guide-basics", "guide-open", "feature-guide-dialog", "guide-contents", "guide-download-verification", "seedqr-template", "seedqr-lesson"]) {
         assert.equal(bundle.includes(id), preview, `incorrect build exposure for ${id}`);
       }
     } finally {
@@ -807,6 +812,13 @@ test("station lessons navigate only on an available tool's explicit action", () 
     assert.deepEqual(opened, [[tool, id]], id);
     opened.length = 0;
   }
+}));
+
+test("the paper walkthrough keeps the station directory optional on its first step", () => withPage(({ guide, doc, opener }) => {
+  guide.open("seedqr", opener);
+  const directory = doc.getElementById("guide-stations").closest("details");
+  assert.ok(directory && !directory.open);
+  assert.equal(doc.querySelector("#guide-step h3").closest("details"), null);
 }));
 
 test("multi-station first steps list every neighbour and mark only the current station", () => withPage(({ guide, doc, click, opener }) => {

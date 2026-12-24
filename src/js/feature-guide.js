@@ -162,7 +162,11 @@ export function initFeatureGuide({ t: hodlTText, availableTools, onOpenTool, win
             item.append(element("p", station.line));
             stations.append(item);
           }
-          body.append(stations);
+          if (step.id === "seedqr-paper") {
+            const directory = element("details");
+            directory.append(element("summary", hodlTText("Tool overview")), stations);
+            body.append(directory);
+          } else body.append(stations);
         }
         body.append(element("p", step.body));
         if (step.topics) {
@@ -305,6 +309,7 @@ export function initFeatureGuide({ t: hodlTText, availableTools, onOpenTool, win
     open, isOpen: () => modal?.isOpen() ?? false,
     refresh() {
       for (const entry of document.querySelectorAll("[data-guide-open]")) {
+        if (entry.hasAttribute("data-guide-custom-label")) continue;
         if (entry.dataset.guideOpen === "basics") entry.textContent = hodlTText("Basics");
         else if (entry.dataset.guideOpen) entry.textContent = hodlTText("Explain this tool");
         else entry.textContent = hodlTText("Guide");

@@ -708,6 +708,10 @@ an explicit error before those pairs are allocated.
   already typed asks whether to keep that text or clear it. Keep moves the
   format on screen into Secure entry and clears the key's other saved
   formats. Global sync is unavailable while Secure entry is on.
+- **Draw a SeedQR (preview)** in Verify → Check a SeedQR copy. Choose the
+  format and word count, then save the numbered blank grid. Print the SVG
+  on white paper. **How to draw a SeedQR** walks through copying a practice
+  seed, checking it and scanning it again. Never print a filled code.
 - **Scan QR** in Key Station reads a seed (Standard SeedQR, CompactSeedQR or
   BIP39 words) or a WIF private key from the camera or a photo, straight into
   Secure entry. With Secure entry off, Scan first offers to turn it on. The

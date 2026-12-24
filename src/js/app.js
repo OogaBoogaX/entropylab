@@ -7666,6 +7666,7 @@ function hodlBindSeedQrCheck() {
       let host = document.getElementById("seedqr-check-host");
       if (!host || hodlSeedQrCheck) return;
       hodlSeedQrCheck = module.mountSeedQrCheck(host, {
+        download: hodlDownloadBytes,
         translate: hodlTText,
         privateValue: (value, revealed) => hodlPrivateValue(value, "secret private-field-value", revealed),
         network: () => hodlNetworkChoice,
