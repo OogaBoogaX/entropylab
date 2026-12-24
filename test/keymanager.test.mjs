@@ -178,6 +178,38 @@ test("Key Manager payloads round-trip and clear transient UI state", () => {
   assert.equal(keyVaultIdentity(raw.keys[0]), "", "file claims cannot supply a trusted identity");
 });
 
+test("Key Manager backups carry a passphrase refusal only as boolean true", () => {
+  const refused = key({ passphraseRefused: true, fields: { ...key().fields, pass: "" } });
+  const exported = JSON.parse(serializeKeyVault([refused], [refused]));
+  assert.equal(exported.keys[0].passphraseRefused, true);
+  assert.equal(exported.ignoredKeys[0].passphraseRefused, true);
+  assert.equal(parseKeyVault(serializeKeyVault([refused])).keys[0].passphraseRefused, true);
+  for (const passphraseRefused of [false, null, 0, 1, "true", [], {}]) {
+    const state = key({ passphraseRefused });
+    const file = JSON.stringify({ format: KEY_VAULT_FORMAT, version: KEY_VAULT_VERSION, keys: [state], ignoredKeys: [state] });
+    const opened = parseKeyVault(file);
+    assert.equal(opened.keys[0].passphraseRefused, undefined);
+    assert.equal(opened.ignoredKeys[0].passphraseRefused, undefined);
+    assert.equal(JSON.parse(serializeKeyVault([state])).keys[0].passphraseRefused, undefined);
+  }
+});
+
+test("Key Manager version 3 is conditional and versions 1 through 3 remain readable", () => {
+  const plain = key(), refused = key({ passphraseRefused: true });
+  assert.equal(JSON.parse(serializeKeyVault([plain])).version, 2);
+  assert.equal(JSON.parse(serializeKeyVault([plain], [plain])).version, 2);
+  for (const collection of ["keys", "ignoredKeys"]) {
+    const text = serializeKeyVault(collection === "keys" ? [refused] : [], collection === "ignoredKeys" ? [refused] : []);
+    assert.equal(JSON.parse(text).version, 3);
+    assert.equal(parseKeyVault(text)[collection][0].passphraseRefused, true);
+  }
+  for (const version of [1, 2, 3]) {
+    const opened = parseKeyVault(JSON.stringify({ format: KEY_VAULT_FORMAT, version, keys: [plain], ignoredKeys: [] }));
+    assert.equal(opened.keys.length, 1);
+  }
+  assert.throws(() => parseKeyVault(JSON.stringify({ format: KEY_VAULT_FORMAT, version: 4, keys: [] })), /not a supported/);
+});
+
 test("Key Manager payload validation rejects malformed or oversized files", () => {
   assert.throws(() => parseKeyVault("not json"), /not valid Key Manager JSON/);
   assert.throws(() => parseKeyVault('{"format":"other","version":1,"keys":[]}'), /not a supported/);

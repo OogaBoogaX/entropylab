@@ -246,13 +246,54 @@ export function mountSeedQrCheck(host, {
     }
   }
 
+  // These button actions reveal or restore secrets without an input event. A
+  // panel mounted on its own has no lock to ask; a policy failure fails closed.
+  const onlineLocked = () => {
+    try {
+      return globalThis.hodlFileLock?.panelLocked?.("seedqr-check-text") === true;
+    } catch {
+      return true;
+    }
+  };
+  const passphraseRefused = (id) => {
+    try {
+      return globalThis.hodlFileLock?.passphraseRefused?.(id) === true;
+    } catch {
+      return true;
+    }
+  };
+  const onlineRefusal = () => {
+    try {
+      return globalThis.hodlFileLock?.fileRefusal?.() ?? "";
+    } catch {
+      return "";
+    }
+  };
+
   const press = (group, value) => {
     for (const button of group.buttons) button.setAttribute("aria-pressed", String(button.getAttribute("data-value") === value));
   };
 
-  const setStatus = (className, text) => {
+  const setStatus = (className, text, reason = null) => {
     status.className = className;
+    if (reason) status.setAttribute("data-seedqr-reason", reason);
+    else status.removeAttribute("data-seedqr-reason");
     relabel(status, "text", text);
+  };
+  // A refusal can sit over a completed result. Restore its state when the
+  // next action is allowed, so a later edit still marks that result stale.
+  let stateBeforeOnlineRefusal = null;
+  const refuseOnline = () => {
+    stateBeforeOnlineRefusal = result.getAttribute("data-state");
+    result.setAttribute("data-state", "failed");
+    setStatus("edge-note is-private", onlineRefusal, "online-lock");
+  };
+  const clearOnlineRefusal = () => {
+    if (status.getAttribute("data-seedqr-reason") !== "online-lock") return;
+    const state = stateBeforeOnlineRefusal ?? "empty";
+    stateBeforeOnlineRefusal = null;
+    setStatus("edge-note", () => "");
+    if (result.getAttribute("data-state") === "failed") result.setAttribute("data-state", state);
   };
   const setPictureNote = (text) => {
     pictureNoteText = text ?? null;
@@ -343,6 +384,8 @@ export function mountSeedQrCheck(host, {
         paintCell(button, cell);
         button.onclick = () => {
           if (destroyed || concealed) return;
+          clearOnlineRefusal();
+          if (onlineLocked()) return refuseOnline();
           grid[cell] ^= 1;
           wrong.delete(cell);
           paintCell(button, cell);
@@ -394,6 +437,16 @@ export function mountSeedQrCheck(host, {
 
   const renderDerived = () => {
     if (!seed) return;
+    if (passphraseRefused(passInput.id)) {
+      fingerprintValue.textContent = "";
+      addressList.replaceChildren();
+      addressList.hidden = false;
+      addressLabel.hidden = false;
+      addressTable?.replaceChildren();
+      if (addressTable) addressTable.hidden = true;
+      if (status.getAttribute("data-seedqr-reason") !== "online-lock") refuseOnline();
+      return;
+    }
     let derived, passphrase = null;
     const networkName = currentNetwork();
     try {
@@ -447,6 +500,8 @@ export function mountSeedQrCheck(host, {
   };
 
   const runGrid = () => {
+    clearOnlineRefusal();
+    if (onlineLocked()) return refuseOnline();
     resetResult();
     const outcome = checkSeedQrGrid(grid, size);
     wrong = new Set(outcome.differences.map(({ row, col }) => row * size + col));
@@ -476,6 +531,8 @@ export function mountSeedQrCheck(host, {
   };
 
   const runText = () => {
+    clearOnlineRefusal();
+    if (onlineLocked()) return refuseOnline();
     resetResult();
     const parsed = parseSeedQrText(textInput.value);
     if (!parsed) {
@@ -520,18 +577,45 @@ export function mountSeedQrCheck(host, {
     revealed = false;
     renderSeed();
   };
+  // Once the panel has forgotten its seed, a blank passphrase is a choice again.
+  const dropPassphraseRefusal = () => {
+    try { globalThis.hodlFileLock?.resolvePassphraseRefusal?.(passInput.id); } catch {}
+  };
   const conceal = () => {
     if (destroyed) return;
     hideShown();
     if (concealed || !holdsCopy()) return;
+    const locked = onlineLocked();
     concealed = true;
-    heldText = textInput.value;
+    heldText = locked ? "" : textInput.value;
     textInput.value = "";
+    if (locked) {
+      // The online wipe forgets the copy; only an idle/blur conceal holds it.
+      grid.fill(0);
+      passField.clear();
+      resetResult();
+      dropPassphraseRefusal();
+    }
     layout();
     renderGrid();
   };
   const unconceal = () => {
     if (destroyed || !concealed) return;
+    clearOnlineRefusal();
+    if (onlineLocked()) {
+      // Do not put the held copy back into locked fields. Forget it and the
+      // passphrase instead; the ordinary offline restore is unchanged.
+      heldText = "";
+      textInput.value = "";
+      grid.fill(0);
+      passField.clear();
+      resetResult();
+      dropPassphraseRefusal();
+      layout();
+      renderGrid();
+      refuseOnline();
+      return;
+    }
     concealed = false;
     textInput.value = heldText;
     heldText = "";
@@ -554,6 +638,8 @@ export function mountSeedQrCheck(host, {
     renderGrid();
   };
   fixedButton.onclick = () => {
+    clearOnlineRefusal();
+    if (onlineLocked()) return refuseOnline();
     const { regions, fixed } = seedQrLayout(size);
     for (let cell = 0; cell < grid.length; cell++) if (regions[cell] >= 1 && regions[cell] <= 4) {
       grid[cell] = fixed[cell];
@@ -568,11 +654,21 @@ export function mountSeedQrCheck(host, {
     if (result.getAttribute("data-state") !== "empty") resetResult();
   };
   revealButton.onclick = () => {
+    if (destroyed || concealed || !seed) return;
+    clearOnlineRefusal();
+    if (onlineLocked()) {
+      revealed = false;
+      renderSeed();
+      return refuseOnline();
+    }
     revealed = !revealed;
     renderSeed();
   };
   // After the vault's own input listener, so the edit is in the vault.
-  passInput.addEventListener("input", renderDerived);
+  passInput.addEventListener("input", () => {
+    if (!passphraseRefused(passInput.id)) clearOnlineRefusal();
+    renderDerived();
+  });
   unconcealButton.onclick = unconceal;
 
   const clear = () => {
@@ -584,6 +680,7 @@ export function mountSeedQrCheck(host, {
     resetResult();
     layout();
     renderGrid();
+    dropPassphraseRefusal();
   };
   clearButton.onclick = clear;
 
@@ -591,6 +688,22 @@ export function mountSeedQrCheck(host, {
   const onNetwork = () => {
     if (destroyed) return;
     refresh(addressLabel);
+    // A copy kept from a test network must not be redrawn as mainnet material
+    // while the lock applies: the page wipe cannot see the grid, so forget it here.
+    if ((holdsCopy() || (concealed && heldText !== "")) && onlineLocked()) {
+      revealed = false;
+      concealed = false;
+      heldText = "";
+      textInput.value = "";
+      grid.fill(0);
+      passField.clear();
+      resetResult();
+      dropPassphraseRefusal();
+      layout();
+      renderGrid();
+      refuseOnline();
+      return;
+    }
     renderDerived();
   };
   doc.addEventListener("hodl:network-default", onNetwork);

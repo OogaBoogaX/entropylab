@@ -80,7 +80,7 @@
       <div class="key-tab-strip"><div class="key-tabs" id="key-tabs" role="tablist" aria-label="Keys"></div><div class="add-item-control"><button class="add-key" id="add-key" type="button" aria-label="Open Key Station to derive another key" aria-describedby="add-key-tooltip" disabled>+</button><span class="add-item-tooltip" id="add-key-tooltip" role="tooltip">Open Key Station to derive another key</span></div><div class="add-item-control"><button class="add-key remove-key" id="delete-key" type="button" aria-label="Delete current key" aria-describedby="delete-key-tooltip" disabled>−</button><span class="add-item-tooltip" id="delete-key-tooltip" role="tooltip">Delete this key</span></div></div>
     </div>
     <div class="card no-print tool-card" id="calc-card" role="tabpanel" hidden>
-      <div class="key-mode-select" id="modes"><p class="label" id="key-method-label">Derivation method</p></div>
+      <div class="key-mode-select" id="modes" role="group" aria-labelledby="key-method-label"><p class="label" id="key-method-label">Derivation method</p></div>
       <div class="key-summary" id="key-summary" hidden>
         <img class="key-summary-lifehash" id="key-summary-lifehash" width="72" height="72" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" hidden>
         <div class="key-summary-text">
@@ -129,7 +129,7 @@ words, pick one of the checksum words.</span></span>
       </div>
       <p class="label" id="dice-label">Dice rolls (D6)</p>
       <div class="seed-word-meta label-description"><p class="muted" id="dice-meta" aria-live="polite"><span class="meta-value is-short">0</span> of 100 recommended rolls<br><span class="meta-value is-short">0.0</span> bits estimated</p></div>
-      <div class="dice-input-shell"><pre class="dice-input-highlight" id="dice-highlight" translate="no" aria-hidden="true"></pre><textarea id="dice" placeholder="415263415263…" inputmode="numeric" autocomplete="off" spellcheck="false" aria-describedby="dice-meta"></textarea></div>
+      <div class="dice-input-shell"><pre class="dice-input-highlight" id="dice-highlight" translate="no" aria-hidden="true"></pre><textarea id="dice" aria-labelledby="dice-label" placeholder="415263415263…" inputmode="numeric" autocomplete="off" spellcheck="false" aria-describedby="dice-meta"></textarea></div>
       <div class="dice-input-pad faces-1-6"><button type="button" data-d="1">1</button><button type="button" data-d="2">2</button><button type="button" data-d="3">3</button><button type="button" data-d="4">4</button><button type="button" data-d="5">5</button><button type="button" data-d="6">6</button></div>
       <div class="seed-word-copy-row"><p class="label">Derived seed phrase</p><span class="copy-status" aria-live="polite"></span><button type="button" class="copy-button boxed-copy-button" data-copy-seed-phrase disabled aria-label="Copy seed phrase" title="Copy seed phrase"></button></div>
       <div id="dice-words" translate="no" class="dice-word-grid" role="group" aria-label="24 seed-word slots"></div>
@@ -159,11 +159,11 @@ words, pick one of the checksum words.</span></span>
       </div>
       <div class="key-settings" id="key-settings">
         <div class="key-settings-row">
-          <label class="field" id="script-type-field">Script type
-            <select id="script-type"><option value="bip44">Legacy</option><option value="bip49">Nested SegWit</option><option value="bip84" selected>Native SegWit</option><option value="bip86">Taproot</option></select>
+          <label class="field" for="script-type" id="script-type-field"><span id="script-type-label">Script type</span>
+            <select id="script-type" aria-labelledby="script-type-label"><option value="bip44">Legacy</option><option value="bip49">Nested SegWit</option><option value="bip84" selected>Native SegWit</option><option value="bip86">Taproot</option></select>
           </label>
-          <label class="field derivation-path-field" id="derivation-path-field">Derivation path
-            <input id="derivation-path" type="text" value="m/84'/0'/0'/{0-1}/{0-9}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="derivation-path-help">
+          <label class="field derivation-path-field" for="derivation-path" id="derivation-path-field"><span id="derivation-path-label">Derivation path</span>
+            <input id="derivation-path" type="text" value="m/84'/0'/0'/{0-1}/{0-9}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="derivation-path-help" aria-labelledby="derivation-path-label">
             <span class="field-note" id="derivation-path-help">BIP-88 full path template · edit directly to use a custom path</span>
           </label>
         </div>
@@ -1063,6 +1063,24 @@ words, pick one of the checksum words.</span></span>
           <div id="slip39-check-host"></div>
         </section>
         <hr class="result-divider">
+        <section class="tool-section" id="bip322" aria-labelledby="bip322-heading">
+          <h3 class="label" id="bip322-heading">Verify a Bitcoin message</h3>
+          <p class="muted label-description" id="bip322-tool-intro">Check a BIP-322 signature offline. A signature cannot prove identity or exclusive ownership. A proof of funds can reveal linked addresses and public keys.</p>
+          <p class="edge-note is-private preview-station-note">Preview only. Use public test examples. Never paste a private key.</p>
+          <label class="label" for="bip322-address">Bitcoin address or scriptPubKey in hex</label>
+          <input id="bip322-address" class="field" type="text" maxlength="20000" spellcheck="false" autocomplete="off" autocapitalize="off">
+          <label class="label" for="bip322-message">Exact message</label>
+          <textarea id="bip322-message" class="field" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="bip322-note"></textarea>
+          <p class="field-note" id="bip322-note">Spaces and line breaks matter. The browser changes Windows-style line breaks, so a message signed with them cannot be verified by pasting it here. Leave blank to use the message in a proof of funds.</p>
+          <label class="label" for="bip322-signature">Signature or finalized proof of funds</label>
+          <textarea id="bip322-signature" class="field" rows="4" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+          <div class="row tool-actions">
+            <button type="button" class="btn primary" id="bip322-verify" disabled>Verify</button>
+            <button type="button" class="btn" id="bip322-clear">Clear</button>
+          </div>
+          <div id="bip322-result" aria-live="polite" data-i18n-skip translate="no"></div>
+        </section>
+        <hr class="result-divider">
         <section class="tool-section" id="seedqr-check" aria-labelledby="seedqr-check-heading">
           <h3 class="label" id="seedqr-check-heading">Check a SeedQR copy</h3>
           <p class="muted label-description">Checks a SeedQR you copied by hand, square by square, with a QR reader that shares no code with the wallet that made it. It lists every wrong square, even ones a scanner would silently correct. Nothing leaves this page.</p>
@@ -1135,6 +1153,16 @@ words, pick one of the checksum words.</span></span>
         <p class="err" id="ln-error" role="alert"></p>
         <div id="ln-out" aria-live="polite"></div>
         <p class="muted">Seeds and derived keys remain in this page only and are never stored or sent. Memory clearing is best-effort because browsers may retain internal copies; close the page before reconnecting the computer.</p>
+  <!-- preview -->
+  <section class="tool-section" aria-labelledby="ln-frame-heading">
+    <h3 class="label" id="ln-frame-heading">Sandboxed Lightning test</h3>
+    <p class="edge-note is-private preview-station-note">Preview only. Disconnect first and use a public test phrase, never a real seed phrase. The sandbox sends this page only the public node key. A separate browser process is not guaranteed.</p>
+    <p class="field-note">LND's key path depends on the selected network. LDK uses the same path on every network. A different BIP-39 passphrase gives a different key.</p>
+    <div id="ln-frame-host" data-i18n-skip></div>
+    <p id="ln-isolated-network" class="label" hidden></p>
+    <output id="ln-isolated-result" class="psbt-kv" aria-live="polite" data-i18n-skip></output>
+  </section>
+  <!-- /preview -->
       </div>
     <!-- preview -->
     <div class="tool-intro edge-note is-info" id="codex32-tool-intro" hidden>
@@ -1145,6 +1173,7 @@ words, pick one of the checksum words.</span></span>
       <p class="edge-note is-private preview-station-note">Preview only: not approved for real use. Use a test seed, and do not fund anything made here.</p>
       <p class="edge-note is-private">Shares are private. Anyone with enough shares to meet the threshold can rebuild the secret.</p>
       <p class="edge-note is-private" id="codex32-checksum-note">This does not find typing mistakes. A wrong character still gets a valid checksum, and that share then recovers a wrong secret. Compare every character with your source.</p>
+      <p class="edge-note is-private" id="codex32-set-note" hidden>Codex32 cannot tell whether every share comes from the same set. A share from another set, or a share with a wrong character and a recalculated checksum, gives a wrong result that still has a valid checksum. Check that all shares belong to one set, and compare every character with your source.</p>
       <p class="edge-note is-muted">MS1 only. CW1 and CX1 strings are not supported.</p>
       <p class="label" id="codex32-mode-label">Action</p>
       <div class="row segmented-control is-wide is-half" id="codex32-modes" role="group" aria-labelledby="codex32-mode-label">
@@ -1271,6 +1300,7 @@ words, pick one of the checksum words.</span></span>
           </div>
           <button class="btn red clear-current-action" id="journal-global-clear" type="button" disabled>Clear journal</button>
         </div>
+        <p class="field-note" id="journal-refused-note" hidden></p>
         <p class="err" id="journal-error" role="alert"></p>
       </div>
     <div class="key-manager no-print" id="journal-manager" hidden>

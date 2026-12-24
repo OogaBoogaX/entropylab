@@ -366,6 +366,33 @@ test("conceal() takes every typed share off the page until Show my shares", () =
   assert.ok(ui.fields("backup").every((field) => field.value === ""));
 });
 
+test("Show my shares sends restored rolls through the online lock's key screen", () => {
+  const entry = diceSet("dice 2-of-3, 128-bit");
+  const previous = globalThis.hodlFileLock;
+  const screened = [];
+  globalThis.hodlFileLock = {
+    panelLocked: () => false,
+    screenRestored: (field) => {
+      screened.push([field.id, field.value]);
+      if (field.id !== "slip39-check-make-dice") return false;
+      field.value = "";
+      return true;
+    },
+  };
+  try {
+    const ui = mount();
+    makeShares(ui, entry);
+    ui.panel.conceal();
+    assert.deepEqual(screened, []);
+    ui.$("slip39-check-unconceal").click();
+    assert.deepEqual(screened, [["slip39-check-make-dice", entry.rolls]]);
+    assert.equal(ui.$("slip39-check-make-dice").value, "", "the refused rolls came back");
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+});
+
 test("conceal() also hides the randomness test's sets, typed but not compared", () => {
   const ui = mount();
   ui.choose("randomness");
@@ -592,6 +619,15 @@ const checkWritten = (ui) => {
   confirmOf(ui, "proceed").click();
 };
 const showsShareWords = (ui, mnemonics) => mnemonics.some((mnemonic) => ui.host.innerHTML.includes(mnemonic.split(" ").slice(0, 3).join(" ")));
+const withheldAfterMake = (ui, why = "after Make") => {
+  assert.equal(ui.state(), "made", why);
+  assert.notEqual(ui.fingerprint(), "", why);
+  assert.equal(ui.$("slip39-check-addresses").innerHTML, "", why);
+  assert.equal(ui.$("slip39-check-addresses").getAttribute("data-slip39-addresses"), "withheld", why);
+  assert.equal(ui.$("slip39-check-addresses-withheld").hidden, false, why);
+  assert.equal(ui.$("slip39-check-address-label").hidden, true, why);
+  assert.equal(ui.$("slip39-check-final").hidden, true, why);
+};
 
 test("make shares from dice: the reference's shares, hidden until shown, and the wallet they restore", () => {
   const entry = diceSet("dice 3-of-5, 256-bit, passphrase");
@@ -607,9 +643,38 @@ test("make shares from dice: the reference's shares, hidden until shown, and the
   // The master secret is the wallet's BIP32 seed; the passphrase only encrypts it in the shares.
   const expected = reference(entry.masterSecret);
   assert.equal(ui.fingerprint(), expected.fingerprint);
-  assert.deepEqual(ui.addresses(), expected.addresses);
+  withheldAfterMake(ui);
   // The passphrase field shows bullets only.
   assert.equal(ui.$("slip39-check-make-pass").value, VAULT_MASK.repeat(entry.passphrase.length));
+  // The written cards and their passphrase pass the check and restore that wallet.
+  checkWritten(ui);
+  ui.fill("backup", entry.mnemonics[0]);
+  ui.typePassphrase(entry.passphrase);
+  ui.$("slip39-check-run").click();
+  assert.equal(ui.$("slip39-check-result").getAttribute("data-slip39-expected"), "match");
+  assert.deepEqual(ui.addresses(), expected.addresses);
+});
+
+test("the Make status says whether a passphrase was used and keeps the share numbers", () => {
+  const entry = diceSet("dice 3-of-5, 256-bit, passphrase");
+  const [threshold, count] = entry.groups[0];
+  const rolls = (entry.rolls.match(/[1-6]/g) ?? []).length;
+  const statusAfter = (run) => {
+    const ui = mount();
+    makeShares(ui, run);
+    assert.equal(ui.state(), "made");
+    return ui.$("slip39-check-status").textContent;
+  };
+  const withPassphrase = statusAfter(entry);
+  const withoutPassphrase = statusAfter({ ...entry, passphrase: "" });
+  const repeatedWithout = statusAfter({ ...entry, passphrase: "" });
+  assert.notEqual(withPassphrase, withoutPassphrase);
+  assert.equal(withoutPassphrase, repeatedWithout);
+  for (const text of [withPassphrase, withoutPassphrase, repeatedWithout]) {
+    for (const value of [count, threshold, rolls]) {
+      assert.match(text, new RegExp(`\\b${value}\\b`), `status is missing ${value}`);
+    }
+  }
 });
 
 test("the roll count follows the secret size; too few rolls or a non-die character makes nothing", () => {
@@ -1510,6 +1575,73 @@ test("a failed check of the shares just made keeps the fingerprint and shows no 
   assert.equal(addressState(), "shown");
 });
 
+test("Make shares starts withheld, with or without a passphrase", () => {
+  const entry = diceSet("dice 3-of-5, 256-bit, passphrase");
+  for (const passphrase of [entry.passphrase, ""]) {
+    const ui = mount();
+    makeShares(ui, { ...entry, passphrase });
+    withheldAfterMake(ui, passphrase ? "with a passphrase" : "without a passphrase");
+  }
+});
+
+test("the Make withheld line differs from the failed-check line and follows language and network changes", () => {
+  const entry = diceSet("dice 2-of-3, 128-bit");
+  let language = "en", network = "mainnet";
+  const options = { network: () => network, translate: (text) => (language === "en" ? text : `[${language}] ${text}`) };
+  const ui = mount(options);
+  makeShares(ui, entry);
+  const afterMake = ui.$("slip39-check-addresses-withheld").textContent;
+  assert.notEqual(afterMake, "");
+  checkWritten(ui);
+  // Two of the three cards restore the wallet but leave one card unchecked.
+  checkTyped(ui, entry.mnemonics[0].slice(0, 2));
+  assert.equal(expectationOf(ui), "incomplete");
+  assert.equal(ui.$("slip39-check-addresses-withheld").hidden, false);
+  const afterFailedCheck = ui.$("slip39-check-addresses-withheld").textContent;
+  assert.notEqual(afterFailedCheck, "");
+  assert.notEqual(afterFailedCheck, afterMake);
+  // A fresh Make is relabelled and remains withheld across a network change.
+  const other = mount(options);
+  makeShares(other, entry);
+  const line = other.$("slip39-check-addresses-withheld");
+  language = "xx";
+  other.panel.retranslate();
+  assert.ok(line.textContent.startsWith("[xx] "));
+  const fingerprint = other.fingerprint();
+  network = "testnet";
+  other.doc.dispatchEvent({ type: "hodl:network-default" });
+  withheldAfterMake(other, "network change");
+  assert.equal(other.fingerprint(), fingerprint);
+  assert.ok(line.textContent.startsWith("[xx] "));
+});
+
+test("a passed check after Make shows the made wallet's addresses on the current network", () => {
+  const entry = diceSet("dice 3-of-5, 256-bit, passphrase");
+  const ui = mount({ network: () => "testnet" });
+  makeShares(ui, entry);
+  checkWritten(ui);
+  checkTyped(ui, entry.mnemonics[0], entry.passphrase);
+  assert.equal(expectationOf(ui), "match");
+  restores(ui, entry.masterSecret, "testnet");
+  assert.equal(ui.$("slip39-check-addresses").getAttribute("data-slip39-addresses"), "shown");
+  assert.equal(ui.$("slip39-check-addresses-withheld").hidden, true);
+  assert.equal(ui.$("slip39-check-address-label").hidden, false);
+  assert.equal(ui.$("slip39-check-final").hidden, false);
+});
+
+test("Replace these shares keeps the restored backup's addresses shown", () => {
+  const entry = resplitSet("re-split 2-of-3 (extendable, passphrase)");
+  const ui = mount();
+  const base = combineOld(ui, entry);
+  const expected = reference(base.masterSecret);
+  resplit(ui, entry);
+  assert.equal(ui.state(), "made");
+  assert.equal(ui.fingerprint(), expected.fingerprint);
+  assert.deepEqual(ui.addresses(), expected.addresses);
+  assert.equal(ui.$("slip39-check-addresses").getAttribute("data-slip39-addresses"), "shown");
+  assert.equal(ui.$("slip39-check-addresses-withheld").hidden, true);
+});
+
 // ── Eighth review round: the check passes only with every share just made ──
 test("Check my written shares passes only when every share just made is typed back: 3 of 5 is not a pass, 5 of 5 is", () => {
   const entry = diceSet("dice 3-of-5, 256-bit, passphrase");
@@ -1580,6 +1712,287 @@ test("Check my written shares passes only when every share just made is typed ba
   assert.ok(status.classList.contains("is-public"));
   restores(ui, entry.masterSecret);
   assert.deepEqual(shareStates(ui, 5), ["ok", "ok", "ok", "ok", "ok"]);
+});
+
+// The app's lock is a function with properties; the panel needs only these
+// two. Tests drive the same live transitions without changing user-facing copy.
+const withPanelLock = (run, network = "mainnet") => {
+  const previous = globalThis.hodlFileLock;
+  let active = true;
+  const anchors = [];
+  globalThis.hodlFileLock = {
+    panelLocked: (id) => {
+      anchors.push(id);
+      return active && (network === "mainnet" || !id);
+    },
+    fileRefusal: () => "Go offline to enter mainnet seeds or private keys.",
+  };
+  try {
+    run((value) => { active = value; }, anchors);
+  } finally {
+    if (previous === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previous;
+  }
+};
+
+test("Make shares treats a refused passphrase as unresolved, not blank", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const entry = diceSet("dice 2-of-3, 128-bit");
+    const ui = mount();
+    globalThis.hodlFileLock.passphraseRefused = (id) => id === "slip39-check-make-pass";
+    makeShares(ui, entry);
+    assert.equal(ui.state(), "failed");
+    assert.equal(madeShares(ui).length, 0);
+    assert.equal(ui.fingerprint(), "");
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+
+    globalThis.hodlFileLock.passphraseRefused = () => false;
+    ui.$("slip39-check-make-run").click();
+    assert.equal(ui.state(), "made");
+    assert.equal(madeShares(ui).length, 3);
+    assert.equal(ui.fingerprint(), reference(entry.masterSecret).fingerprint);
+
+    globalThis.hodlFileLock.passphraseRefused = () => { throw new Error("policy failed"); };
+    ui.$("slip39-check-make-run").click();
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+    assert.equal(madeShares(ui).length, 3, "a refusal dropped the shares already made");
+  });
+});
+
+test("the panel's Clear resolves both of its passphrase refusals, and only after resetting", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const ui = mount();
+    const resolved = [];
+    globalThis.hodlFileLock.resolvePassphraseRefusal = (id) => {
+      // By the time the lock hears it, nothing the panel held is left.
+      assert.equal(ui.$("slip39-check-make-dice").value, "", "resolved before the rolls were dropped");
+      resolved.push(id);
+    };
+    ui.$("slip39-check-make-dice").value = "123456";
+    ui.$("slip39-check-clear").click();
+    assert.deepEqual(resolved.sort(), ["slip39-check-make-pass", "slip39-check-pass"]);
+    globalThis.hodlFileLock.resolvePassphraseRefusal = () => { throw new Error("lock failed"); };
+    ui.$("slip39-check-clear").click();
+  });
+});
+
+test("Check my written shares resolves both old passphrase refusals after emptying the boxes", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const entry = diceSet("dice 3-of-5, 256-bit, passphrase");
+    const ui = mount();
+    makeShares(ui, entry);
+    const resolved = [];
+    globalThis.hodlFileLock.resolvePassphraseRefusal = (id) => {
+      assert.equal(ui.$("slip39-check-pass").value, "", `${id}: the backup passphrase was not cleared first`);
+      assert.equal(ui.$("slip39-check-make-pass").value, "", `${id}: the make passphrase was not cleared first`);
+      resolved.push(id);
+    };
+    checkWritten(ui);
+    assert.deepEqual(resolved.sort(), ["slip39-check-make-pass", "slip39-check-pass"]);
+  });
+});
+
+test("the backup check does not combine with a refused passphrase", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const v = vector(4);
+    const ui = mount();
+    ui.fill("backup", v.mnemonics);
+    ui.typePassphrase(VECTOR_PASSPHRASE);
+    globalThis.hodlFileLock.passphraseRefused = (id) => id === "slip39-check-pass";
+    ui.$("slip39-check-run").click();
+    assert.equal(ui.state(), "failed");
+    showsNothing(ui);
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+
+    globalThis.hodlFileLock.passphraseRefused = () => false;
+    ui.$("slip39-check-run").click();
+    restores(ui, v.secret);
+  });
+});
+
+test("a locked Show my shares after a successful check clears each share's ok note", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const v = vector(4);
+    const ui = mount();
+    ui.fill("backup", v.mnemonics);
+    ui.typePassphrase(VECTOR_PASSPHRASE);
+    ui.$("slip39-check-run").click();
+    restores(ui, v.secret);
+    const notes = ui.fields("backup").map((field) => ui.statusOf("backup", field.getAttribute("data-slip39-share")));
+    ui.panel.conceal();
+    setActive(true);
+    ui.$("slip39-check-unconceal").click();
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+    for (const note of notes) {
+      assert.equal(note.getAttribute("data-slip39-share-state"), null);
+      assert.equal(note.hidden, true);
+    }
+  });
+});
+
+test("Show my shares restores nothing while the panel lock is active and forgets the held text", () => {
+  withPanelLock((setActive) => {
+    const v = vector(4);
+    const ui = mount();
+    ui.fill("backup", v.mnemonics);
+    ui.typePassphrase(VECTOR_PASSPHRASE);
+    ui.panel.conceal();
+    setActive(true);
+    ui.$("slip39-check-unconceal").click();
+    // The refusal leaves the hidden view (nothing is held any more) with empty fields.
+    assert.equal(ui.$("slip39-check-concealed").hidden, true, "the refused restore stayed on the hidden view");
+    assert.ok(ui.fields("backup").every((field) => field.value === ""), "a held share was restored while locked");
+    assert.equal(ui.$("slip39-check-pass").value, "", "the passphrase vault was not cleared");
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+
+    // Lifting the lock must not bring back the copy forgotten by the refusal.
+    setActive(false);
+    ui.panel.conceal();
+    ui.$("slip39-check-unconceal").click();
+    assert.ok(ui.fields("backup").every((field) => field.value === ""), "the held shares came back after the lock lifted");
+
+    // With no active lock, the existing restore is unchanged.
+    const offline = mount();
+    offline.fill("backup", v.mnemonics);
+    offline.typePassphrase(VECTOR_PASSPHRASE);
+    offline.panel.conceal();
+    offline.$("slip39-check-unconceal").click();
+    assert.deepEqual(offline.fields("backup").map((field) => field.value), v.mnemonics);
+    assert.equal(offline.$("slip39-check-pass").value, VAULT_MASK.repeat(VECTOR_PASSPHRASE.length));
+  });
+});
+
+test("Make shares is refused while the panel lock is active and works when it is not", () => {
+  withPanelLock((setActive) => {
+    const entry = diceSet("dice 2-of-3, 128-bit");
+    const ui = mount();
+    makeShares(ui, entry);
+    assert.equal(ui.state(), "failed");
+    assert.equal(madeShares(ui).length, 0);
+    assert.equal(ui.fingerprint(), "");
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+    setActive(false);
+    makeShares(ui, entry);
+    assert.equal(ui.state(), "made");
+    assert.equal(madeShares(ui).length, 3);
+    // A refused Make keeps the shares already made: they may not be written down yet.
+    setActive(true);
+    ui.$("slip39-check-make-run").click();
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+    assert.equal(madeShares(ui).length, 3, "a refused Make dropped the shares already made");
+    setActive(false);
+    ui.$("slip39-check-made-reveal").click();
+    madeShares(ui).forEach((item, i) => assert.ok(item.textContent.includes(entry.mnemonics[0][i]), `share ${i + 1}`));
+  });
+});
+
+test("the made-shares reveal is refused while the panel lock is active and works when it is not", () => {
+  withPanelLock((setActive) => {
+    const entry = diceSet("dice 2-of-3, 128-bit");
+    setActive(false);
+    const ui = mount();
+    makeShares(ui, entry);
+    assert.equal(ui.state(), "made");
+    setActive(true);
+    ui.$("slip39-check-made-reveal").click();
+    assert.equal(ui.$("slip39-check-made-reveal").getAttribute("aria-pressed"), "false");
+    assert.equal(madeShares(ui).length, 3);
+    assert.ok(!showsShareWords(ui, entry.mnemonics[0]));
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+    setActive(false);
+    ui.$("slip39-check-made-reveal").click();
+    assert.equal(ui.$("slip39-check-made-reveal").getAttribute("aria-pressed"), "true");
+    madeShares(ui).forEach((item, i) => assert.ok(item.textContent.includes(entry.mnemonics[0][i]), `share ${i + 1}`));
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), null);
+    assert.equal(ui.$("slip39-check-status").hidden, true);
+    assert.equal(ui.state(), "made");
+    // The restored state still makes a roll change invalidate these shares.
+    const dice = ui.$("slip39-check-make-dice");
+    dice.value += "1";
+    dice.dispatchEvent({ type: "input" });
+    assert.equal(ui.state(), "stale");
+    assert.equal(madeShares(ui).length, 0);
+  });
+});
+
+test("re-split is refused while the panel lock is active and works when it is not", () => {
+  withPanelLock((setActive) => {
+    const entry = resplitSet("re-split 5-of-8");
+    setActive(false);
+    const ui = mount();
+    combineOld(ui, entry);
+    const fingerprint = ui.fingerprint();
+    setActive(true);
+    resplit(ui, entry);
+    assert.equal(ui.state(), "restored");
+    assert.equal(madeShares(ui).length, 0);
+    assert.equal(ui.fingerprint(), fingerprint);
+    assert.equal(ui.$("slip39-check-resplit-status").getAttribute("data-slip39-reason"), "online-lock");
+    setActive(false);
+    resplit(ui, entry);
+    assert.equal(ui.state(), "made");
+    assert.ok(madeShares(ui).length > 0);
+  });
+});
+
+test("on a test network Make shares, the made reveal and re-split run online", () => {
+  withPanelLock((_setActive, anchors) => {
+    const entry = diceSet("dice 2-of-3, 128-bit");
+    const ui = mount({ network: () => "testnet" });
+    makeShares(ui, entry);
+    assert.equal(ui.state(), "made");
+    assert.equal(madeShares(ui).length, 3);
+    ui.$("slip39-check-made-reveal").click();
+    assert.equal(ui.$("slip39-check-made-reveal").getAttribute("aria-pressed"), "true");
+    assert.ok(showsShareWords(ui, entry.mnemonics[0]));
+    const replacement = resplitSet("re-split 5-of-8");
+    const other = mount({ network: () => "testnet" });
+    combineOld(other, replacement);
+    resplit(other, replacement);
+    assert.equal(other.state(), "made");
+    assert.ok(madeShares(other).length > 0);
+    assert.deepEqual(anchors.slice(0, 2), ["slip39-check-make-dice", "slip39-check-make-dice"]);
+    assert.equal(anchors.at(-1), "slip39-check-resplit-dice");
+  }, "testnet");
+});
+
+test("on a test network Show my shares restores typed shares and the passphrase online", () => {
+  withPanelLock((_setActive, anchors) => {
+    const v = vector(4);
+    const ui = mount({ network: () => "testnet" });
+    ui.fill("backup", v.mnemonics);
+    ui.typePassphrase(VECTOR_PASSPHRASE);
+    ui.panel.conceal();
+    ui.$("slip39-check-unconceal").click();
+    assert.equal(ui.$("slip39-check-concealed").hidden, true);
+    assert.deepEqual(ui.fields("backup").map((field) => field.value), v.mnemonics);
+    assert.equal(ui.$("slip39-check-pass").value, VAULT_MASK.repeat(VECTOR_PASSPHRASE.length));
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), null);
+    assert.deepEqual(anchors, ["slip39-check-backup-share-1"]);
+  }, "testnet");
+});
+
+test("on a test network Show my shares restores Make's rolls online", () => {
+  withPanelLock((setActive, anchors) => {
+    const entry = diceSet("dice 2-of-3, 128-bit");
+    setActive(false);
+    const ui = mount({ network: () => "testnet" });
+    makeShares(ui, entry);
+    assert.equal(ui.state(), "made");
+    anchors.length = 0;
+    setActive(true);
+    ui.panel.conceal();
+    ui.$("slip39-check-unconceal").click();
+    assert.equal(ui.$("slip39-check-concealed").hidden, true);
+    assert.equal(ui.$("slip39-check-make-dice").value, entry.rolls);
+    assert.equal(ui.state(), "made");
+    assert.deepEqual(anchors, ["slip39-check-make-dice"]);
+  }, "testnet");
 });
 
 // ── Follow-ups after #1555 ────────────────────────────────────────────────

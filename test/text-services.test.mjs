@@ -68,6 +68,19 @@ test("every text field in the shell opts out of Grammarly and of form restore", 
   }
 });
 
+test("the isolated Lightning frame has text-service opt-outs before script runs", () => {
+  const html = readFileSync(join(root, "src/ln-frame.html"), "utf8");
+  const doc = new MiniDocument();
+  doc.body.innerHTML = html;
+  const page = doc.body.querySelector("html");
+  assert.equal(page?.getAttribute("writingsuggestions"), "false");
+  for (const id of ["words", "pass"]) {
+    const field = doc.getElementById(id);
+    assert.ok(field, id);
+    assertAttrs(field, { ...GRAMMARLY, ...PASSWORD_MANAGERS, autocomplete: "off", translate: "no" }, id);
+  }
+});
+
 test("the fields that lacked autocomplete now have it off", () => {
   // These had no autocomplete attribute, so Chrome's session restore saved
   // what they held. The Journal notepad is private text too.

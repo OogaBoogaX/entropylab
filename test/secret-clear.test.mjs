@@ -19,6 +19,7 @@ import { KEY_VAULT_MAX_KEYS, keyVaultIdentity } from "../src/js/keymanager.js";
 import { hodlInitLn } from "../src/js/lightning.js";
 import { initLowEntropyConfirm } from "../src/js/low-entropy-confirm.js";
 import { initFingerprintCollisionConfirm } from "../src/js/fingerprint-collision-confirm.js";
+import { initBlankPassphraseConfirm } from "../src/js/blank-passphrase-confirm.js";
 import { initConcealOnLeave } from "../src/js/conceal-on-leave.js";
 
 // The helpers that zero address-row key bytes (#546 B2). The lifecycle
@@ -52,6 +53,7 @@ function createContext(sandbox) {
     hodlJournalClearConfirm: null, hodlJournalPageDeleteConfirm: null,
     hodlJournalKeyDerivation: null, hodlJournalKeyImportConfirm: null, hodlKeyManagerFileRequest: 0,
     hodlLowEntropyConfirm: null, hodlFingerprintCollisionConfirm: null,
+    hodlBlankPassphraseConfirm: null, hodlInspectorPassphraseUsed: false,
     hodlKeyManagerCancelDerivation() {},
     hodlSyncWorkspaceCounts() {},
     // Secure entry stays off here; its wiring is covered in secure-entry-wiring.test.mjs.
@@ -123,7 +125,7 @@ function raceHarness() {
     "hodlRestoreMsig"])
     context[name] = (...args) => { effects.push([name, ...args]); };
   vm.runInContext('class HodlDerivationCancelledError extends Error {}', context);
-  for (const name of ["hodlNote", "hodlInvalidateDerivation", "hodlAssertDerivationActive", "hodlCalculateKey",
+  for (const name of ["hodlNote", "hodlInvalidateDerivation", "hodlAssertDerivationActive", "hodlCalculateKey", "hodlThrowIfPassphraseRefused",
     "hodlWipeActiveKey", "hodlJournalImportFile", "hodlKeyManagerImportFile", "hodlInitSecretFieldAutoClear",
     "hodlZeroKeyPassphrase", "hodlReleaseKeyConsumers",
     "hodlAccountAddressBranches", ...rowWipeHelpers.filter((name) => app.includes(`function ${name}(`))])
@@ -145,6 +147,7 @@ async function withDerivationWarnings(run) {
     warnings.push(
       { name: "low entropy", global: "hodlLowEntropyConfirm", prefix: "low-entropy", dialog: initLowEntropyConfirm(), payload: { bits: "25.8", recommended: 256, words: 24 } },
       { name: "fingerprint collision", global: "hodlFingerprintCollisionConfirm", prefix: "fingerprint-collision", dialog: initFingerprintCollisionConfirm(), payload: "deadbeef" },
+      { name: "blank passphrase", global: "hodlBlankPassphraseConfirm", prefix: "blank-passphrase", dialog: initBlankPassphraseConfirm(), payload: null, proceed: "continue" },
     );
     for (const node of document.querySelectorAll("button, input")) {
       node.focus = () => { document.activeElement = node; focused.push(node); };
@@ -200,21 +203,23 @@ for (const event of ["pagehide", "pageshow"]) {
     assert.equal(fields.get("pass").value, "");
   });
 
-  test(`${event} settles both derivation warnings once without restoring focus`, async () => {
+  test(`${event} settles the derivation warnings once without restoring focus`, async () => {
     await withDerivationWarnings(async ({ document, warnings, open, focused }) => {
       const { context, events } = raceHarness();
       for (const warning of warnings) {
         context[warning.global] = warning.dialog;
         open(warning);
       }
+      context.hodlInspectorPassphraseUsed = true;
       focused.length = 0;
       events[event]({ persisted: true });
       await Promise.resolve();
+      assert.equal(context.hodlInspectorPassphraseUsed, false, "teardown left the inspector passphrase question armed");
       for (const warning of warnings) {
         assert.equal(warning.outcome, false, `${warning.name}: teardown left a suspended decision`);
         assert.equal(warning.dialog.isOpen(), false);
         assert.deepEqual(warning.calls, [false]);
-        document.getElementById(`${warning.prefix}-proceed`).click();
+        document.getElementById(`${warning.prefix}-${warning.proceed || "proceed"}`).click();
         warning.dialog.close();
         assert.deepEqual(warning.calls, [false], "a late click cannot restart a wiped derivation");
       }
@@ -245,7 +250,7 @@ test("an ordinary pageshow preserves the batch and its pending warning decisions
     for (const warning of warnings) {
       assert.equal(warning.outcome, undefined);
       assert.equal(warning.dialog.isOpen(), true);
-      document.getElementById(`${warning.prefix}-proceed`).click();
+      document.getElementById(`${warning.prefix}-${warning.proceed || "proceed"}`).click();
       assert.equal(await warning.decision, true, "only explicit Proceed accepts the live request");
     }
   });

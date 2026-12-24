@@ -550,6 +550,14 @@ following model:
   that root (the same rule COLDCARD uses). Anyone who has the parent seed,
   the exact passphrase, the application, and the index can reproduce every
   child; protect the parent for the combined value of all derived wallets.
+- The preview Lightning pilot keeps phrase and passphrase inputs inside
+  a static sandboxed frame with an opaque origin. Its disposable worker
+  receives the inputs there. Only a public node key, sizing and lifecycle
+  messages cross back to the page. The host validates the sending window,
+  opaque origin and payload. Clear, network changes and reconnection
+  replace the frame. Page exit and End Session remove it. Offline status
+  is a browser signal. A compromised parent could substitute a different
+  form, and browsers do not guarantee separate processes or memory erasure.
 - The Lightning tab deciphers LND aezeed cipher seeds and derives node
   identity keys in WebAssembly; it never creates seeds. The scrypt KDF runs
   at LND's parameters (N=2^15, r=8, p=1) and both scrypt exports bound the
@@ -623,6 +631,17 @@ following model:
   the process; destruction detaches and destroys the WebView. Process death
   or unhandled recreation starts at the launch screen. Callback tests use
   Android test doubles; real device lifecycle and erasure remain unproven.
+
+### Preview-only BIP322 message verification
+
+The verifier checks the message commitment and signatures for supported
+script templates. It does not execute arbitrary Bitcoin Script. Unsupported
+paths and active challenge time locks cannot return a valid result. Relative
+locks on additional proof inputs are advisory. The deprecated
+compact signature format checks only P2PKH. A finalized proof of funds
+can include a message, outpoints and amounts provided by its author.
+Verification does not consult the chain, confirm a balance, establish that
+outputs are unspent or prove the signer's identity. No signing key is needed.
 
 ### Released PSBT QR transport
 
