@@ -27915,6 +27915,26 @@ function hodlInitOnlineLock() {
   const screenedHasKey = (field) => {
     try { return screenedTextHasKey(valueOf(field)); } catch { return true; }
   };
+  const SCREENED_SHARED_RUN_LENGTH = 16;
+  // A fragment or glued copy would keep part of the refused key in the box.
+  // Treat a shared run as key material across separators, even when the detector admitted it.
+  // Text over 65,536 characters is not compared; the box is emptied.
+  const screenedSharesRun = (kept, refused) => {
+    if (kept.length > 65536 || refused.length > 65536) return true;
+    const left = kept.replace(/[^0-9A-Za-z]+/g, "").toLowerCase();
+    const right = refused.replace(/[^0-9A-Za-z]+/g, "").toLowerCase();
+    if (left.length < SCREENED_SHARED_RUN_LENGTH || right.length < SCREENED_SHARED_RUN_LENGTH) return false;
+    const shorter = left.length <= right.length ? left : right;
+    const longer = left.length <= right.length ? right : left;
+    const windows = new Set();
+    for (let index = 0; index + SCREENED_SHARED_RUN_LENGTH <= shorter.length; index++) {
+      windows.add(shorter.slice(index, index + SCREENED_SHARED_RUN_LENGTH));
+    }
+    for (let index = 0; index + SCREENED_SHARED_RUN_LENGTH <= longer.length; index++) {
+      if (windows.has(longer.slice(index, index + SCREENED_SHARED_RUN_LENGTH))) return true;
+    }
+    return false;
+  };
   const hasScreenedKey = () => {
     try { return screenedFields().some(screenedHasKey); } catch { return true; }
   };
@@ -28607,10 +28627,11 @@ function hodlInitOnlineLock() {
       return false;
     }
     if (!screenedHasKey(field)) {
-      // Blur can fire change after the refusal emptied the box. An empty
-      // input or change is not a non-empty clean edit; only a stale box may
-      // lose its refusal here.
-      if (screenedRefusalField === field && field.isConnected !== false && valueOf(field) === "") {
+      // Keep no copy of the box's text. Blur can fire change after a refusal,
+      // so an empty value or any change keeps this box's refusal; input marks
+      // a real edit, and non-empty clean text dismisses the refusal below.
+      if (screenedRefusalField === field && field.isConnected !== false &&
+        (valueOf(field) === "" || event.type === "change")) {
         return false;
       }
       removeScreenedRefusal(field);
@@ -28646,7 +28667,12 @@ function hodlInitOnlineLock() {
       return false;
     }
     stopScreenedEvent(event);
-    clearScreenedAndRefresh(field);
+    if (isScreened(field) && event.defaultPrevented === true && screenedHasKey(field) === false &&
+      failed === false && !screenedSharesRun(valueOf(field), text)) {
+      showScreenedRefusal(field);
+    } else {
+      clearScreenedAndRefresh(field);
+    }
     return true;
   };
   const onScreenedBeforeInput = (event) => {
@@ -28684,7 +28710,13 @@ function hodlInitOnlineLock() {
       return false;
     }
     stopScreenedEvent(event, true);
-    clearScreenedAndRefresh(field);
+    if (isScreened(field) && event.defaultPrevented === true && screenedHasKey(field) === false &&
+      failed === false && !screenedSharesRun(valueOf(field), data) &&
+      !screenedSharesRun(valueOf(field), transferred)) {
+      showScreenedRefusal(field);
+    } else {
+      clearScreenedAndRefresh(field);
+    }
     return true;
   };
   const onChange = (event) => {
