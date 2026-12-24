@@ -104,7 +104,7 @@ var hodlCoreWallet = (() => {
   };
 
   // Throws unless the whole body is a public descriptor or a bare key.
-  const readPublicDescriptor = (body, decode) => {
+  const readPublicDescriptor = (body, decode, { originsOnly = false, validateLabelKey } = {}) => {
     let at = 0;
     const fail = () => {
       throw NOT_PUBLIC;
@@ -125,12 +125,13 @@ var hodlCoreWallet = (() => {
     const step = () => {
       if (Number.parseInt(need(PATH_STEP), 10) > 0x7fffffff) fail();
     };
-    const key = (uncompressed) => {
+    const key = (uncompressed, taproot = false) => {
       if (skip("[")) {
         need(FINGERPRINT);
         while (skip("/")) step();
         expect("]");
-      }
+        if (originsOnly) return;
+      } else if (originsOnly) fail();
       const extended = take(EXTENDED_PUBLIC);
       if (extended !== null) {
         if (!extendedKeyIsPublic(extended, decode)) fail();
@@ -155,8 +156,18 @@ var hodlCoreWallet = (() => {
         }
         return;
       }
-      if (uncompressed && take(UNCOMPRESSED_PUBLIC) !== null) return;
-      need(COMPRESSED_PUBLIC);
+      if (uncompressed) {
+        const point = take(UNCOMPRESSED_PUBLIC);
+        if (point !== null) return !validateLabelKey || validateLabelKey(point) || fail();
+      }
+      // Only the BIP329 keypath reader supplies this check. A raw 32-byte
+      // value is still private for every wallet.dat display decision.
+      if (taproot && validateLabelKey) {
+        const x = take(/[0-9a-fA-F]{64}(?=[,)])/y);
+        if (x !== null) return validateLabelKey(x) || fail();
+      }
+      const point = need(COMPRESSED_PUBLIC);
+      if (validateLabelKey && !validateLabelKey(point)) fail();
     };
     // A threshold, then its items: at least one, and no fewer than it.
     const counted = (item) => {
@@ -181,9 +192,9 @@ var hodlCoreWallet = (() => {
       expect("(");
       if (name === "sh" || name === "wsh") script(name);
       else if (name === "tr") {
-        key(false);
+        key(false, true);
         if (skip(",")) tree();
-      } else if (COUNTED_KEYS.has(name)) counted(() => key(uncompressed));
+      } else if (COUNTED_KEYS.has(name)) counted(() => key(uncompressed, place === "tr"));
       else if (name === "thresh") counted(() => script(place, true));
       else if (name === "older" || name === "after") {
         const time = Number(need(NUMBER));
@@ -196,7 +207,7 @@ var hodlCoreWallet = (() => {
           expect(",");
           script(place, true);
         }
-      } else key(uncompressed);
+      } else key(uncompressed, place === "tr");
       expect(")");
     };
     const tree = () => {
@@ -210,6 +221,25 @@ var hodlCoreWallet = (() => {
     if (FUNCTION_NAME.test(body)) script("top");
     else key(true);
     if (at !== body.length) fail();
+  };
+  // BIP329 omits the key itself at every key position (test/bip329.test.mjs).
+  const isLabelOrigin = (text) => {
+    if (typeof text !== "string" || !text.includes("(") || !text.includes("[")) return false;
+    try {
+      readPublicDescriptor(text, null, { originsOnly: true });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const isLabelKeypath = (body, decode, validateLabelKey) => {
+    if (!body.includes("(")) return false;
+    try {
+      readPublicDescriptor(body, decode, { validateLabelKey });
+      return true;
+    } catch {
+      return false;
+    }
   };
   const isDescriptorFunction = (name) => DESCRIPTOR_PLACES.has(name);
   // decode: a Base58Check decoder that verifies the checksum (the app's
@@ -1076,6 +1106,8 @@ var hodlCoreWallet = (() => {
     descriptorFunctions,
     bytesToHex,
     descriptorIsPublic,
+    isLabelOrigin,
+    isLabelKeypath,
     isDescriptorFunction,
     recordNamePublic,
     locatorHashPublic,

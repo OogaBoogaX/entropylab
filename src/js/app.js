@@ -1,5 +1,6 @@
 import { isOnline as hodlOnlineLockIsOnline, isMainnetPrivateKeyText as hodlOnlineLockIsMainnetKey, isMainnetPrivateKeyBytes as hodlOnlineLockIsMainnetKeyBytes, lockDecision as hodlOnlineLockDecision, createOnlineLockState as hodlOnlineLockCreateState, containsMainnetPrivateKey as hodlOnlineLockContainsMainnetKey } from "./online-lock.js";
 import { createModal as hodlOnlineLockCreateModal } from "./modal.js";
+import { mountWalletLabels } from "./bip329-view.js";
 import { sha256 as hodlSha256, hash160 as hodlHash160 } from "./hashes.js";
 import { workspaceItemCounts, syncWorkspaceCounts } from "./workspace-counts.js";
 // secp256k1 operations run in the libsecp256k1 WebAssembly module; the facade
@@ -12739,6 +12740,13 @@ function hodlInitMsig() {
     hodlSyncMsigDescriptorImport();
     hodlSyncMsigClearButton(true);
   });
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__ && document.getElementById("wallet-labels")) {
+    hodlWalletLabels = mountWalletLabels({
+      doc: document,
+      allowed: () => globalThis.hodlFileLock?.fileAllowed?.() === true,
+      download: hodlDownloadBytes,
+    });
+  }
   if (typeof hodlInitMsigBip138Open === "function") hodlInitMsigBip138Open();
 }
 // The multisig script type is a button group, not a field to read: the choice
@@ -12993,6 +13001,7 @@ function hodlShowMsig() {
 }
 // BIP-138 encrypted backups of the multisig descriptor. The module (and its
 // cipher) is imported on first use, not at load.
+var hodlWalletLabels = null;
 var hodlBip138Import = null, hodlMsigBip138Backup = null, hodlMsigBip138Open = null, hodlMsigBip138Epoch = 0, hodlMsigBip138OpenEpoch = 0;
 function hodlLoadBip138() {
   if (!hodlBip138Import) hodlBip138Import = import("./bip138.js").catch(() => null);
@@ -13057,6 +13066,8 @@ function hodlMsigBip138Pending() {
 }
 function hodlMsigBip138StatusText(code) {
   if (code === "prompt") return hodlTText("Enter one of this wallet's xpubs to open the backup. Never enter a seed or private key.");
+  if (code === "labels-locked") return hodlTText("Go offline and reopen the backup. Wallet labels may include private scan keys.");
+  if (code === "labels-damaged") return hodlTText("The descriptor opened. Wallet labels could not be read as UTF-8 and were skipped.");
   if (code === "not-backup") return hodlTText("This isn't a BIP-138 backup. Choose a .bip138 file or its text version. Nothing was imported.");
   if (code === "unsupported") return hodlTText("This backup uses a BIP-138 version EntropyLab doesn't support yet. Nothing was imported.");
   if (code === "wrong-key") return hodlTText("Couldn't open this backup. The xpub may not be one of this wallet's keys, or the file may be damaged or changed. Nothing was imported.");
@@ -13066,7 +13077,7 @@ function hodlMsigBip138StatusText(code) {
 function hodlMsigBip138StatusCode(errorCode) {
   if (errorCode === "magic" || errorCode === "too-large") return "not-backup";
   if (errorCode === "unsupported-version" || errorCode === "unsupported-encryption" || errorCode === "unsupported-content") return "unsupported";
-  if (errorCode === "wrong-key" || errorCode === "private-key") return errorCode;
+  if (errorCode === "wrong-key" || errorCode === "private-key" || errorCode === "labels-locked") return errorCode;
   return "damaged";
 }
 // The status line carries its state in data-bip138-status for tests.
@@ -13136,7 +13147,9 @@ function hodlMsigBip138TryOpen() {
   }
   let opened = null;
   try {
-    opened = held.module.bip138OpenDescriptorBackup(held.bytes, parsed.key);
+    const includeLabels = typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__;
+    const labelsAllowed = includeLabels && hodlWalletLabels?.permitted() === true;
+    opened = held.module.bip138OpenDescriptorBackup(held.bytes, parsed.key, { includeLabels, labelsAllowed });
   } catch (error) {
     let code = hodlMsigBip138StatusCode(error?.code);
     if (code !== "wrong-key") hodlMsigBip138Drop();
@@ -13146,10 +13159,14 @@ function hodlMsigBip138TryOpen() {
     parsed.key.fill(0);
   }
   hodlMsigBip138Drop();
-  hodlMsigBip138Status("");
+  hodlMsigBip138Status(opened.labelError || "");
   let descriptor = document.getElementById("msig-descriptor");
   if (!descriptor) return;
-  descriptor.value = opened.descriptor;
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__ && opened.labels) {
+    hodlWalletLabels.offer(opened.labels, { fromBackup: true });
+    if (!opened.descriptor && held.source !== "text") return;
+  }
+  descriptor.value = opened.descriptor ?? "";
   descriptor.dispatchEvent(new Event("input", { bubbles: true }));
 }
 function hodlInitMsigBip138Open() {
@@ -28528,6 +28545,7 @@ function hodlInitOnlineLock() {
       // A key held for review in the extended-key scan panel is not a field,
       // so mainnetRelevance() cannot see it: the panel re-checks it against
       // the live policy and drops it if the lock now refuses it (#1718 review).
+      try { if (typeof hodlWalletLabels !== "undefined") hodlWalletLabels?.recheck(); } catch {}
       try { if (typeof hodlXkeyScan !== "undefined") hodlXkeyScan?.recheck?.(); } catch {}
       try { if (typeof hodlKeyScan !== "undefined") hodlKeyScan?.recheck?.(); } catch {}
       try { if (typeof hodlSeedScan !== "undefined") hodlSeedScan?.recheck?.(); } catch {}
@@ -29012,6 +29030,8 @@ function hodlInitSecretFieldAutoClear() {
     // A parsed Core wallet is module state, not a field or a pagehide-only
     // session. The preview lock must drop it without stopping page listeners.
     try { if (__ENTROPYLAB_PREVIEW__) document.getElementById("core-file")?.hodlWipe?.(); } catch {}
+    try { if (__ENTROPYLAB_PREVIEW__) hodlWalletLabels?.wipe(); } catch {}
+    try { if (__ENTROPYLAB_PREVIEW__) hodlMsigBip138Drop(); } catch {}
     try { hodlCodex32Wipe(); } catch {}
     try { if (__ENTROPYLAB_PREVIEW__) seedXorWipeMem(); } catch {}
     // Every derived wallet's row key bytes, shared results included: the

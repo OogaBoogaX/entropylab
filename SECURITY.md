@@ -732,6 +732,40 @@ Clearing remains best-effort.
 Coverage counts/indexes retained in the result are transaction metadata, not
 cryptographic secrets; Clear Capture retires that result too.
 
+### Preview-only wallet labels
+
+[Wallet labels](src/js/bip329-view.js) are session data shared across MS
+Station tabs. Treat files as private and untrusted. Anyone who knows the
+recipient xpub can write a BIP138 backup. The [reader](src/js/bip138.js)
+still requires the descriptor to name the opening key when present. A rejected
+descriptor withholds every label. Locked or invalid UTF-8 label data does
+not prevent a valid descriptor from opening. Labels alone carry no such
+binding, and a matching descriptor does not authenticate labels. The
+[review step](src/js/bip329-view.js) warns about this for every backup that
+brings labels. It shows counts and conflicts, not all new records. Import only
+trusted backups and review the exported records offline before trusting them.
+A label, origin or spendability flag proves neither ownership nor permission
+to spend.
+
+The [importer](src/js/bip329.js) checks references and metadata, limits
+input and merged output, skips malformed records and stages changes before
+replacement. It warns when an incoming record marks an output as spendable
+and the session or proposed earlier record marks that same output as frozen,
+regardless of origin. Distinct origin records stay distinct.
+See [accepted and rejected examples](test/bip329.test.mjs).
+A BIP392 scan expression contains a private scan key. The [online
+lock](src/js/app.js) treats the whole label file as potentially private,
+regardless of selected network. The less-safe online override also applies
+here. The panel clears on session wipe or when the lock refuses access.
+Conflict details use text nodes, request no browser translation, mask scan
+references and clear on conceal. Label keypaths accept validated x-only
+keys in Taproot descriptors without changing wallet.dat disclosure rules.
+Free-form labels can themselves contain secrets. Never put secrets in labels.
+
+File buffers and temporary export bytes are cleared on a best-effort basis.
+JavaScript strings, parsed objects, browser-managed copies and downloaded
+JSON Lines files cannot be erased by the page. Exports are unencrypted.
+
 ### Preview-only Seed XOR
 
 The preview Seed XOR tab restores checksum-valid English BIP39 parts of the same
