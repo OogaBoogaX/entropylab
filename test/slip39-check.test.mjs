@@ -2036,16 +2036,15 @@ test("hideShown() puts shown shares back to bullets and leaves what was typed on
   assert.equal(ui.$("slip39-check-make-dice").value, entry.rolls);
   assert.equal(ui.$("slip39-check-concealed").hidden, true);
   assert.equal(ui.state(), "made");
+  // Show shares works again, on the same set.
+  reveal.click();
+  assert.equal(reveal.getAttribute("aria-pressed"), "true");
+  assert.ok(showsShareWords(ui, entry.mnemonics[0]));
   // Typed shares stay too.
   ui.choose("backup");
   ui.fill("backup", entry.mnemonics[0].slice(0, 1));
   ui.panel.hideShown();
   assert.equal(ui.fields("backup")[0].value, entry.mnemonics[0][0]);
-  // Show shares works again afterwards.
-  ui.choose("make");
-  ui.$("slip39-check-make-run").click();
-  ui.$("slip39-check-made-reveal").click();
-  assert.ok(showsShareWords(ui, entry.mnemonics[0]));
 });
 
 test("leaving the Verify workspace hides the shares and words its checks show", () => {
