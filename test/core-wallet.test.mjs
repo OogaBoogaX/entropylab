@@ -775,6 +775,161 @@ test("detects a wrong cache parent (Core would watch the wrong subtree)", () => 
   assert.ok(bad.some((check) => check.label === "Descriptor cache"), JSON.stringify(bad));
 });
 
+// --- cache records numbered the way Bitcoin Core numbers key expressions ---
+//
+// Core gives every key expression of a descriptor the next key_exp_index in
+// parse order (a raw hex key, an x-only key, a WIF key and an extended key
+// alike), and only extended keys write a cache record, under their own
+// index. In wsh(multi(1,<raw key>,<tpub>/0/*)) the tpub's parent is
+// therefore cached under provider 1, not 0.
+const RAW_PUBKEY = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+const u32leHex = (value) => {
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
+  return bytesToHex(bytes);
+};
+// The DescriptorID Core recomputes at load: sha256 of the compat form with
+// its checksum, as the module's own record builder computes it.
+const descriptorId = (body) => {
+  const compat = loadModule().export.toCompatForm(body);
+  return bytesToHex(sha256(new TextEncoder().encode(`${compat}#${descriptorChecksum(compat)}`)));
+};
+// A walletdescriptor row for an ASCII descriptor: streamString, then
+// creation time 0, next index 0, range [0, 1000].
+const descriptorRecord = (body) => {
+  const descriptor = `${body}#${descriptorChecksum(body)}`;
+  const text = Buffer.from(descriptor, "utf8").toString("hex");
+  assert.ok(descriptor.length <= 0xffff, "a one- or three-byte CompactSize length");
+  const length = descriptor.length < 253
+    ? descriptor.length.toString(16).padStart(2, "0")
+    : "fd" + u32leHex(descriptor.length).slice(0, 4);
+  const value = length + text + "0000000000000000" + "00000000" + "00000000" + "e8030000";
+  return ["10" + "77616c6c657464657363726970746f72" + descriptorId(body), value];
+};
+// A walletdescriptorcache row: a serialized node under a provider number.
+const cacheRecord = (id, keyExpIndex, nodeHex) => [
+  "15" + "77616c6c657464657363726970746f726361636865" + id + u32leHex(keyExpIndex),
+  (nodeHex.length / 2).toString(16).padStart(2, "0") + nodeHex,
+];
+
+test("a cache record under Core's key expression index verifies when a raw key precedes the xpub", () => {
+  const { core } = loadModule();
+  const body = `wsh(multi(1,${RAW_PUBKEY},${REF_ACCOUNT_TPUB}/0/*))`;
+  const id = descriptorId(body);
+  const parent = bytesToHex(coreDeps.deriveBranchBody(REF_ACCOUNT_TPUB, 0));
+  const records = [...REF_WATCH_ONLY_RECORDS, descriptorRecord(body), cacheRecord(id, 1, parent)];
+  const checks = core.verifyWalletDoc(parseRecords(records), coreDeps);
+  assert.deepEqual(badChecks(checks), [], JSON.stringify(badChecks(checks), null, 2));
+  assert.ok(
+    checks.some((check) => check.tone === "ok" && check.label === "Descriptor cache" && /cache 1 matches/.test(check.detail)),
+    JSON.stringify(checks.filter((check) => check.label === "Descriptor cache")),
+  );
+});
+
+test("a wrong parent under Core's index is reported even with the right parent under the tool's old index", () => {
+  const { core } = loadModule();
+  const body = `wsh(multi(1,${RAW_PUBKEY},${REF_ACCOUNT_TPUB}/0/*))`;
+  const id = descriptorId(body);
+  const parent = bytesToHex(coreDeps.deriveBranchBody(REF_ACCOUNT_TPUB, 0));
+  const wrong = hexToBytes(parent);
+  wrong[wrong.length - 1] ^= 0x01; // not the descriptor's wildcard parent
+  const records = [
+    ...REF_WATCH_ONLY_RECORDS,
+    descriptorRecord(body),
+    cacheRecord(id, 0, parent), // a decoy: the right parent, but not at the key's index
+    cacheRecord(id, 1, bytesToHex(wrong)),
+  ];
+  const bad = badChecks(core.verifyWalletDoc(parseRecords(records), coreDeps));
+  assert.ok(bad.some((check) => check.label === "Descriptor cache"), JSON.stringify(bad));
+});
+
+test("a cache record under a provider number the descriptor does not use is reported", () => {
+  const { core } = loadModule();
+  const descriptorRow = REF_WATCH_ONLY_RECORDS.find(([key]) => key.startsWith("1077616c6c657464657363726970746f72")); // "walletdescriptor"
+  const id = descriptorRow[0].slice(-64);
+  const cachePrefix = "1577616c6c657464657363726970746f726361636865" + id; // "walletdescriptorcache" + id
+  const genuine = REF_WATCH_ONLY_RECORDS.find(([key]) => key.startsWith(cachePrefix));
+  assert.ok(genuine, "the descriptor has its cache record");
+  const extra = [cachePrefix + "07000000", genuine[1]]; // provider 7: no such key expression
+  const bad = badChecks(core.verifyWalletDoc(parseRecords([...REF_WATCH_ONLY_RECORDS, extra]), coreDeps));
+  assert.ok(bad.some((check) => check.label === "Descriptor cache" && /provider 7, which is not an extended key/.test(check.detail)), JSON.stringify(bad));
+});
+
+test("a descriptor whose cache numbering this tool does not model refuses its caches instead of warning", () => {
+  const { core } = loadModule();
+  const otherTpub = EXTRA_ACCOUNT.public.match(/tpub[1-9A-HJ-NP-Za-km-z]{90,}/)[0];
+  const body = `tr(musig(${REF_ACCOUNT_TPUB},${otherTpub})/0/*)`;
+  const id = descriptorId(body);
+  const parent = bytesToHex(coreDeps.deriveBranchBody(REF_ACCOUNT_TPUB, 0));
+  const records = [...REF_WATCH_ONLY_RECORDS, descriptorRecord(body), cacheRecord(id, 0, parent)];
+  const cacheChecks = core.verifyWalletDoc(parseRecords(records), coreDeps).filter((check) => check.label === "Descriptor cache");
+  const unmodeled = cacheChecks.filter((check) => check.tone === "bad" && /cache numbering this tool does not model/.test(check.detail) && /cannot be checked/.test(check.detail));
+  assert.equal(unmodeled.length, 1, JSON.stringify(cacheChecks));
+  assert.equal(cacheChecks.filter((check) => check.tone === "bad").length, 1, "the unmodelled descriptor fails closed exactly once");
+  assert.equal(cacheChecks.filter((check) => check.tone === "ok").length, 8, "only the eight reference descriptors' caches verify");
+  assert.ok(!cacheChecks.some((check) => check.tone === "warn" && /cache numbering this tool does not model/.test(check.detail)), JSON.stringify(cacheChecks));
+});
+
+test("an unmodelled descriptor with a wrong cache parent is refused, not only warned about", () => {
+  const { core } = loadModule();
+  const body = `tr(${REF_ACCOUNT_TPUB}/0/*,pk(musig(${RAW_PUBKEY},${RAW_PUBKEY})))`;
+  const id = descriptorId(body);
+  const wrong = coreDeps.deriveBranchBody(REF_ACCOUNT_TPUB, 0).slice();
+  wrong[wrong.length - 1] ^= 0x01; // still 74 bytes, but not the wildcard parent
+  assert.equal(wrong.length, 74, "the wrong cache body has the serialized node size");
+  const records = [...REF_WATCH_ONLY_RECORDS, descriptorRecord(body), cacheRecord(id, 0, bytesToHex(wrong))];
+  const checks = core.verifyWalletDoc(parseRecords(records), coreDeps);
+  const unmodeled = badChecks(checks).filter((check) => check.label === "Descriptor cache" && /cache numbering this tool does not model/.test(check.detail) && /cannot be checked/.test(check.detail));
+  assert.equal(unmodeled.length, 1, JSON.stringify(checks.filter((check) => check.label === "Descriptor cache")));
+});
+
+test("a key the cache-numbering walk misses makes the descriptor's cache records fail closed", () => {
+  const { core } = loadModule();
+  const body = `wpkh( ${REF_ACCOUNT_TPUB}/0/*)`;
+  const id = descriptorId(body);
+  const parent = bytesToHex(coreDeps.deriveBranchBody(REF_ACCOUNT_TPUB, 0));
+  const records = [...REF_WATCH_ONLY_RECORDS, descriptorRecord(body), cacheRecord(id, 0, parent)];
+  const checks = core.verifyWalletDoc(parseRecords(records), coreDeps);
+  // Its checksum, id and network checks pass, so this is the cache refusal.
+  assert.deepEqual(badChecks(checks).filter((check) => check.label !== "Descriptor cache"), [], JSON.stringify(badChecks(checks), null, 2));
+  const unmodeled = badChecks(checks).filter((check) => check.label === "Descriptor cache" && /cache numbering this tool does not model/.test(check.detail) && /cannot be checked/.test(check.detail));
+  assert.equal(unmodeled.length, 1, JSON.stringify(checks.filter((check) => check.label === "Descriptor cache")));
+});
+
+test("a hardened branch step is not verified against the unhardened child", () => {
+  const { core } = loadModule();
+  const body = `wpkh(${REF_ACCOUNT_TPUB}/0h/*)`;
+  const id = descriptorId(body);
+  const unhardened = coreDeps.deriveBranchBody(REF_ACCOUNT_TPUB, 0);
+  const arbitrary = unhardened.slice();
+  arbitrary[arbitrary.length - 1] ^= 0x01;
+  assert.equal(arbitrary.length, 74, "the arbitrary cache body has the serialized node size");
+  const verifyCache = (node) => {
+    const records = [...REF_WATCH_ONLY_RECORDS, descriptorRecord(body), cacheRecord(id, 0, bytesToHex(node))];
+    const checks = core.verifyWalletDoc(parseRecords(records), coreDeps);
+    const cacheChecks = checks.filter((check) => check.label === "Descriptor cache");
+    return {
+      own: cacheChecks.filter((check) => check.detail.startsWith(body.slice(0, 21))),
+      cacheChecks,
+    };
+  };
+  for (const node of [unhardened, arbitrary]) {
+    const { own, cacheChecks } = verifyCache(node);
+    assert.equal(own.length, 1, JSON.stringify(cacheChecks));
+    assert.equal(own[0].tone, "bad", JSON.stringify(own));
+    assert.match(own[0].detail, /sits behind a hardened step/);
+    assert.ok(!own.some((check) => check.tone === "ok" || check.tone === "warn"), JSON.stringify(own));
+    assert.equal(cacheChecks.filter((check) => check.tone === "ok").length, 8, "only the eight reference descriptors' caches verify");
+  }
+  const { own } = verifyCache(unhardened.slice(0, 73));
+  assert.ok(
+    own.length === 1 && own[0].tone === "bad" &&
+      /not a 74-byte serialized node/.test(own[0].detail) &&
+      !/sits behind a hardened step/.test(own[0].detail),
+    JSON.stringify(own),
+  );
+});
+
 test("detects an active record whose type does not match the descriptor wrapper", () => {
   const { core } = loadModule();
   const doc = parseRecords(REF_WATCH_ONLY_RECORDS);

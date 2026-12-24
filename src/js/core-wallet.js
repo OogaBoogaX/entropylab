@@ -884,23 +884,49 @@ var hodlCoreWallet = (() => {
           ? check("bad", `Descriptor network`, `${label} has ${foreign} extended key(s) that are not ${prefix} — Bitcoin Core would not load it on ${doc.network}`)
           : check("ok", `Descriptor network`, `${label} keys are ${prefix}, matching ${doc.network}`));
       }
+      // Core numbers a cache record by its key expression's parse-order
+      // index, not by the extended key's place among the extended keys.
+      // cacheKeyExpIndex throws for a shape whose numbering this tool does
+      // not model (a musig() aggregate, or a walk that numbers fewer
+      // extended keys than the page's own list): fail closed with a bad
+      // check, because records that cannot be checked must block Import and
+      // Download. The per-key checks and the unused-record check stay
+      // skipped.
+      let keyExpIndexes = null;
+      try {
+        keyExpIndexes = pubs.map((_, index) => hodlWalletExport.cacheKeyExpIndex(text.split("#")[0], index));
+      } catch {
+        keyExpIndexes = null;
+      }
+      if (keyExpIndexes === null) {
+        checks.push(check("bad", "Descriptor cache", `${label} has a shape whose cache numbering this tool does not model: its cache records cannot be checked`));
+      }
       pubs.forEach((xpub, index) => {
+        if (keyExpIndexes === null) return;
         let expected = null;
+        let hardenedTail = false;
         try {
           const body = text.split("#")[0];
           const tail = hodlWalletExport.descriptorKeyTail(body, xpub, pubs.slice(0, index).filter((key) => key === xpub).length);
-          expected = tail.branch === null
-            ? hodlWalletExport.extendedKeyBody(xpub, deps)
-            : deps.deriveBranchBody(xpub, tail.branch);
+          // A hardened child cannot be derived from a public key, so its
+          // cache record is refused below, not checked against a public derivation.
+          hardenedTail = tail.hardened;
+          if (!hardenedTail) {
+            expected = tail.branch === null
+              ? hodlWalletExport.extendedKeyBody(xpub, deps)
+              : deps.deriveBranchBody(xpub, tail.branch);
+          }
         } catch {
           expected = null; // shape the export does not support either; reported as unverifiable below
         }
-        const keyExpIndex = hodlWalletExport.cacheKeyExpIndex(text.split("#")[0], index);
+        const keyExpIndex = keyExpIndexes[index];
         const cache = entry.caches.find((candidate) => candidate.keyExpIndex === keyExpIndex);
         if (!cache) {
           checks.push(check("bad", `Descriptor cache`, `${label} has no cache record for provider ${keyExpIndex} — Core cannot derive its addresses`));
         } else if (cache.body.length !== 74) {
           checks.push(check("bad", `Descriptor cache`, `${label} cache ${keyExpIndex} is ${cache.body.length} bytes, not a 74-byte serialized node`));
+        } else if (hardenedTail) {
+          checks.push(check("bad", "Descriptor cache", `${label} cache ${keyExpIndex} sits behind a hardened step that a public key cannot re-derive: it cannot be checked`));
         } else if (expected && !bytesEqual(cache.body, expected)) {
           checks.push(check("bad", `Descriptor cache`, `${label} cache ${keyExpIndex} is not the descriptor's wildcard parent — Core would watch the wrong subtree`));
         } else if (expected) {
@@ -911,6 +937,14 @@ var hodlCoreWallet = (() => {
           checks.push(check("warn", `Descriptor cache`, `${label} cache ${keyExpIndex} is present but its descriptor shape is outside what this tool re-derives`));
         }
       });
+
+      // A cache record numbered where the descriptor has no extended key is
+      // a record Core would not have written for this descriptor.
+      for (const cache of entry.caches) {
+        if (keyExpIndexes !== null && !keyExpIndexes.includes(cache.keyExpIndex)) {
+          checks.push(check("bad", "Descriptor cache", `${label} has a cache record for provider ${cache.keyExpIndex}, which is not an extended key of the descriptor`));
+        }
+      }
 
       for (const keyRecord of entry.keys) {
         // Bitcoin Core CPrivKey DER form: 3081d3 020101 0420 <32-byte secret> …
