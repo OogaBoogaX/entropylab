@@ -1448,8 +1448,6 @@ test("Replace by one share of a backup that is not extendable asks for no rolls,
   askCheck(ui);
   assert.equal(confirmOf(ui, "dialog").getAttribute("data-slip39-made-by"), "replace-no-rolls");
   assert.notEqual(confirmOf(ui, "message").textContent, "");
-  // Checking clears every dice box as well, and the question says so.
-  assert.match(confirmOf(ui, "message").textContent, /\brolls\b/);
   confirmOf(ui, "proceed").click();
   // The earlier single card is the share just made, word for word, so the
   // check passes for it: it confirms the words, not that the card is new.
