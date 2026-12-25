@@ -307,7 +307,14 @@ test("an ambiguous payload gets its own message and any other failure the generi
 test("a manual report is marked unverified", () => {
   const html = bip47NotifyHtml(bobNotifyResult, { manual: true });
   assert.ok(html.includes("data-bip47-manual"), "every manual report carries the marker");
-  assert.match(html, /data-result="code-recovered"/);
+  const row = region(html, "data-result", "code-recovered");
+  assert.match(row, /data-status="yes"/, "the result status is unchanged");
+  assert.match(row, /Unverified/);
+  assert.doesNotMatch(row, /Yes/);
+  assert.ok(html.includes("data-bip47-use-code"), "the transfer control is unchanged");
+
+  const automatic = bip47NotifyHtml(bobNotifyResult, { manual: false });
+  assert.match(region(automatic, "data-result", "code-recovered"), /: Yes</);
 });
 
 test("no report echoes the raw transaction", () => {

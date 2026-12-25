@@ -177,7 +177,7 @@ export const bip47NotifyHtml = (result = {}, { manual = false } = {}) => {
   const codeName = t("Payment code");
   const recoveredName = t("Valid code recovered");
   const paysName = t("Output to this notification address");
-  const yes = t("Yes"), no = t("No"), present = t("Present"), absent = t("Absent");
+  const yes = manual ? t("Unverified") : t("Yes"), no = t("No"), present = t("Present"), absent = t("Absent");
   const useName = t("Use as contact");
   const limit = t("These results describe the pasted transaction only. They do not establish ownership, the intended recipient, confirmation or transaction validity.");
   const fact = (name, label, value) =>
