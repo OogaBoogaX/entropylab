@@ -4670,30 +4670,35 @@ test("Round 42: duplicate outpoints in a v0 unsigned transaction are malformed",
   const el = (id) => doc.getElementById("psbt-" + id);
   const out = () => el("out");
   const verdict = () => out().querySelector("[data-sp-verdict]")?.getAttribute("data-sp-verdict");
-  let keyReads = 0, network = "mainnet";
+  let keyReads = 0, passReads = 0, network = "mainnet";
   const app = await loadAppFunctions(["hodlRunPsbt", "hodlRefreshPsbtLocale", "hodlPsbtRetireResult", "hodlPsbtSpNetworkChanged"], {
     stubs: {
       document: doc, hodlInspectorNetwork: () => network, hodlPaintPsbtSession() {},
-      hodlLoadPsbtKey() { keyReads++; }, hodlStationPassphraseBytes: () => null, hodlClearStationPassphrase() {},
+      hodlLoadPsbtKey() { keyReads++; }, hodlStationPassphraseBytes() { passReads++; return null; },
+      hodlStationPassphraseFields: { "psbt-pass": { api: { clear() { el("pass").value = ""; } } } },
       hodlJournalLog() {}, hodlPaintPsbtKeyNotes() {}, hodlPsbtSyncNonceHistoryControls() {},
       hodlPsbtClearSignerAudit() {}, hodlSyncPsbtControls() {},
       hodlPsbtPrependSignerAudit() {}, hodlPsbtPrependRbfCheck() {},
       hodlRenderRawTx: () => "", hodlSetNonceError() {},
     },
   });
-  function run(text, preview = true, key = "") {
+  function run(text, preview = true, key = "", pass = "") {
     globalThis.__ENTROPYLAB_PREVIEW__ = preview;
     doc.body.innerHTML = applyPreviewBlocks(shell, preview);
     el("text").value = text;
     el("key").value = key;
+    el("pass").value = pass;
     app.hodlRunPsbt();
   }
   test.after(() => { delete globalThis.__ENTROPYLAB_PREVIEW__; });
 
   test("the real Inspect action displays a keyless report, retains it on repaint and retires it on edits", () => {
-    run(globalShare, true, "unused");
+    run(globalShare, true, "unused", "unused passphrase");
     assert.equal(verdict(), "ok", el("error").textContent);
     assert.equal(keyReads, 0);
+    assert.equal(passReads, 0);
+    assert.equal(el("key").value, "");
+    assert.equal(el("pass").value, "");
     assert.equal(out().querySelectorAll("[data-sp-proof]").length, 1);
     assert.equal(out().querySelector("[data-sp-proof]").getAttribute("data-sp-scope"), "global");
     assert.ok(out().querySelector("[data-sp-output] [data-sp-recipient]").textContent.startsWith("sp1"));
@@ -4705,6 +4710,67 @@ test("Round 42: duplicate outpoints in a v0 unsigned transaction are malformed",
     app.hodlPsbtRetireResult();
     app.hodlRefreshPsbtLocale();
     assert.equal(verdict(), undefined);
+  });
+
+  test("every preview keyless early return and failed decode clears both manual secret fields", () => {
+    for (const text of [v2, "not base64!", "70736274ff01fb", Buffer.from(globalShare, "base64").subarray(0, -1).toString("base64")]) {
+      const before = [keyReads, passReads];
+      run(text, true, "unused", "unused passphrase");
+      assert.deepEqual([keyReads, passReads], before);
+      assert.equal(el("key").value, "", text.slice(0, 20));
+      assert.equal(el("pass").value, "", text.slice(0, 20));
+    }
+  });
+
+  test("ordinary v0 inspection still loads and clears manual secret fields", () => {
+    const before = [keyReads, passReads];
+    run(ordinary, true, "unused", "unused passphrase");
+    assert.deepEqual([keyReads, passReads], [before[0] + 1, before[1] + 1]);
+    assert.equal(el("key").value, "");
+    assert.equal(el("pass").value, "");
+    assert.equal(verdict(), undefined);
+    assert.ok(out().querySelector("[data-psbt-answer]"), el("error").textContent);
+  });
+
+  test("witness-only Inspector results require an all-Taproot ALL or DEFAULT policy", () => {
+    // In BIP341 a signature without ANYONECANPAY commits to every spent
+    // output script and amount. The published mixed-input vector instead
+    // allows a SegWit v0 signer to sign while another input's script is false.
+    for (const description of ["two mixed input types - only eligible inputs contribute ECDH shares (NUMS internal key excluded)",
+      "large PSBT with nine mixed inputs"]) {
+      run(pick(valid, description));
+      assert.equal(verdict(), "incomplete", description);
+      assert.ok(out().querySelector('[data-sp-prevouts="unproven"]'));
+      assert.ok(out().querySelector('[data-sp-comparison="match"]'));
+    }
+    // The published all-P2WPKH vector carries both UTXO records for each
+    // input. Removing just the first previous transaction keeps the script
+    // and proof comparison unchanged, but makes its previous output a claim.
+    const witnessOnly = readPsbtMaps(Buffer.from(globalShare, "base64"));
+    witnessOnly.inputs[0] = witnessOnly.inputs[0].filter((entry) => entry.type !== 0x00);
+    const witnessOnlyBytes = serializeTestPsbt(witnessOnly);
+    assert.equal(checkSilentPaymentPsbt(witnessOnlyBytes).overall, "ok");
+    run(Buffer.from(witnessOnlyBytes).toString("base64"));
+    assert.equal(verdict(), "incomplete");
+    assert.ok(out().querySelector('[data-sp-prevouts="unproven"]'));
+    for (const description of ["one P2TR input signed with SIGHASH_DEFAULT", "two P2TR inputs, neither is signed"]) {
+      run(pick(valid, description));
+      assert.equal(verdict(), "ok", description);
+      assert.ok(out().querySelector('[data-sp-prevouts="taproot"]'));
+    }
+    // Without a declaration or a signature on an unsigned input, do not
+    // assume a particular signing policy. A declared SINGLE is rejected.
+    const bytes = Buffer.from(pick(valid, "two P2TR inputs, neither is signed"), "base64");
+    const unknown = readPsbtMaps(bytes);
+    unknown.inputs[0] = unknown.inputs[0].filter((entry) => entry.type !== 0x03);
+    run(Buffer.from(serializeTestPsbt(unknown)).toString("base64"));
+    assert.equal(verdict(), "incomplete");
+    assert.ok(out().querySelector('[data-sp-prevouts="unproven"]'));
+    const single = readPsbtMaps(bytes);
+    setTestPsbtField(single.inputs[0], 0x03, Uint8Array.of(3, 0, 0, 0));
+    run(Buffer.from(serializeTestPsbt(single)).toString("base64"));
+    assert.equal(verdict(), "fail");
+    assert.ok(out().querySelector('[data-sp-problem="sighash-not-all"]'));
   });
 
   test("changing networks retires the previous address before checking the same PSBT again", () => {
@@ -4835,7 +4901,8 @@ test("Round 42: duplicate outpoints in a v0 unsigned transaction are malformed",
         assert.deepEqual(report.proofs.map((p) => [p.input, p.status]), [[0, "verified"], [1, "unchecked"]]);
         assert.equal(report.outputs[0].matches, true);
       }
-      const expected = excluded || description.includes("PSBT_OUT_SCRIPT field is not set") ? "incomplete" : "ok";
+      const unprovenMixedInputs = /NUMS internal key excluded|large PSBT with nine mixed inputs/.test(description);
+      const expected = excluded || unprovenMixedInputs || description.includes("PSBT_OUT_SCRIPT field is not set") ? "incomplete" : "ok";
       assert.equal(report.overall, expected, description);
       if (expected === "ok") {
         assert.ok(report.outputs.length && report.outputs.every((o) => o.matches === true && o.actualScript === o.expectedScript));

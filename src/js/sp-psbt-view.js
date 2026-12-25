@@ -108,7 +108,9 @@ export function silentPaymentHtml(report, network, sats) {
     ${outputs.length || proofs.length ? `<p class="field-note">${counts.join(" · ")}</p>` : ""}
     ${notes.length ? `<ul>${notes.map(finding).join("")}</ul>` : ""}
     <p class="edge-note ${failed ? "is-private" : "is-info"}">${action}</p>
-    ${unprovenPrevouts.length ? `<p class="psbt-warn" data-sp-prevouts>${hodlT("Only witness UTXO claims are available for input(s) {inputs}. Check the previous transactions independently.", { inputs: unprovenPrevouts.join(", ") })}</p>` : ""}
+    ${unprovenPrevouts.length ? `<p class="psbt-warn" data-sp-prevouts="${report.taprootPrevoutCommitment ? "taproot" : "unproven"}">${report.taprootPrevoutCommitment
+      ? hodlT("Only witness UTXO claims are available for input(s) {inputs}. The match relies on every input being Taproot and signing with SIGHASH_DEFAULT or SIGHASH_ALL, which commits to every previous script and amount. Check the previous transactions independently.", { inputs: unprovenPrevouts.join(", ") })
+      : hodlT("Only witness UTXO claims are available for input(s) {inputs}. The signing policy does not establish an all-Taproot commitment to every previous script and amount. Check the previous transactions independently.", { inputs: unprovenPrevouts.join(", ") })}</p>` : ""}
     ${outputs.length ? `<p class="label psbt-section-label">${hodlT("Recipients")}</p><ul>${outputs.map((row) => outputRow(row, network, sats)).join("")}</ul>` : ""}
     ${other > 0 && outputs.length ? `<p class="psbt-warn" data-sp-other="${other}">${hodlT("Other outputs outside this check: {n}. Review them separately.", { n: other })}</p>` : ""}
     ${proofs.length ? `<p class="label psbt-section-label">${hodlT("ECDH shares and DLEQ proofs")}</p><p class="field-note">${hodlT("Each proof is listed with the outputs that share its scan key.")}</p>${proofs.map((row) => proofRow(row, outputs)).join("")}` : ""}

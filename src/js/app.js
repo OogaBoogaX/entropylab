@@ -18285,9 +18285,20 @@ function hodlRunPsbt() {
     // report out of the v0 ownership, nonce, signer and replacement paths.
     let bytes;
     if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
-      bytes = hodlPsbtBytes(document.getElementById("psbt-text").value);
-      if (isPsbtMagic(bytes) && hodlReadMap(bytes, 5).entries.some((e) =>
-        e.type === 0xfb && !e.keydata.length && e.val.length === 4 && hodlR32(e.val, 0) === 2)) {
+      // A failed early decode also never reaches manual key loading. Clear
+      // both fields in either keyless path, including the passphrase vault.
+      let keyless = true;
+      try {
+        bytes = hodlPsbtBytes(document.getElementById("psbt-text").value);
+        keyless = isPsbtMagic(bytes) && hodlReadMap(bytes, 5).entries.some((e) =>
+          e.type === 0xfb && !e.keydata.length && e.val.length === 4 && hodlR32(e.val, 0) === 2);
+      } finally {
+        if (keyless) {
+          document.getElementById("psbt-key").value = "";
+          hodlClearStationPassphrase("psbt-pass");
+        }
+      }
+      if (keyless) {
         const parsed = inspectSilentPaymentPsbt(bytes), network = hodlInspectorNetwork();
         if (!parsed.applies) {
           hodlSetPsbtError(hodlNote("This PSBTv2 has no Silent Payment fields. Open it in the PSBT editor."));

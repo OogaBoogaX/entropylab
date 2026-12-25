@@ -244,7 +244,13 @@ following model:
   recipient and supply a consistent script. Compare the address and amount
   against an independent request. The Inspector rejects negative amounts
   and totals above 21 million BTC across all outputs, including change.
-  Witness-only previous outputs are claims.
+  Witness-only previous outputs are claims. They prevent a complete
+  Inspector verdict unless every input is Taproot with a known
+  SIGHASH_DEFAULT or SIGHASH_ALL policy: BIP341 signatures without
+  ANYONECANPAY commit to all previous scripts and amounts. That exception
+  depends on actual Taproot signing and is not proof of the previous
+  outputs. The keyless PSBTv2 path and a failed early decode clear both
+  manual secret fields without loading the supplied key or passphrase.
   The [report](src/js/sp-psbt-view.js) does not establish ownership, fee,
   signature validity, chain state or the safety of signing. It does not run
   the v0 signer or fee-bump comparisons. Missing scripts, unchecked proofs

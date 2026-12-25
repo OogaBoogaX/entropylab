@@ -246,7 +246,12 @@ an explicit error before those pairs are allocated.
   - The [report](src/js/sp-psbt-view.js) covers Silent Payment scripts
     and proofs only. Review other outputs and fees separately. Stop if the
     check fails or is incomplete. Ask the wallet for a corrected or complete
-    file. Use only practice data in preview.
+    file. Witness-only previous output claims make the report incomplete
+    unless every input is Taproot with a known DEFAULT or ALL sighash policy.
+    Even then, the match rests on Taproot signing; verify the previous
+    transactions independently. The keyless path and failed early decode
+    clear the manual key and passphrase fields. Use only practice data in
+    preview.
   - The [Inspector](src/js/sp-psbt-check.js) accepts up to 256 KiB, 256
     inputs, 256 outputs and 512 combined share and proof fields for this
     check. Use the PSBT editor for ordinary PSBTv2 files.

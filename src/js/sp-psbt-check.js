@@ -1482,6 +1482,19 @@ const checkPsbt = (bytes, inspection) => {
   }
   const signatureTypes = new Set([0x02, 0x07, 0x08, 0x13, 0x14]);
   const missingSpScript = spOutputs.some((output) => output.actualScript === null);
+  // BIP341 DEFAULT/ALL (without ANYONECANPAY) commits to every input's
+  // previous script and amount. This is only a signing assumption, not
+  // proof of the claimed prevouts. Require evidence of a policy on each
+  // Taproot input and let checkSighash reject conflicting/unknown policies.
+  let taprootPrevoutCommitment = infos.length > 0 && infos.every((info) => {
+    const map = psbt.inputs[info.index];
+    return info.isTaproot && !map.some((entry) => entry.type === 0x02)
+      && map.some((entry) => [0x03, 0x08, 0x13, 0x14].includes(entry.type));
+  });
+  const failSighash = (...args) => {
+    taprootPrevoutCommitment = false;
+    fail(...args);
+  };
   for (const info of infos) {
     if (info.future) fail("future-segwit-input", "An input spends a SegWit version greater than one while SP outputs exist.", { input: info.index });
     // Partial/taproot signatures and finalization fields are all prohibited
@@ -1489,7 +1502,8 @@ const checkPsbt = (bytes, inspection) => {
     if (missingSpScript && psbt.inputs[info.index].some((entry) => signatureTypes.has(entry.type))) {
       fail("signed-before-sp-output", "An input is signed while a silent-payment output script is still missing.", { input: info.index });
     }
-    if (checkSighash(psbt, info, fail)) {
+    if (checkSighash(psbt, info, failSighash)) {
+      taprootPrevoutCommitment = false;
       incomplete = true;
       problems.push({
         code: "sighash-unverified",
@@ -1497,6 +1511,15 @@ const checkPsbt = (bytes, inspection) => {
         input: info.index,
       });
     }
+  }
+
+  // The independent BIP375 checker deliberately remains informational
+  // about witness-only claims. The keyless Inspector cannot know which
+  // input a user will sign, so a mixed (or unknown-policy) transaction
+  // cannot have a complete verdict even if its scripts match those claims.
+  if (inspection && unprovenPrevouts.length) {
+    inspection.taprootPrevoutCommitment = taprootPrevoutCommitment;
+    if (!taprootPrevoutCommitment) incomplete = true;
   }
 
   const eligibleInputs = infos.filter((info) => info.eligible === true);
