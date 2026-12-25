@@ -238,8 +238,7 @@ rebuild check the file and its history. This optional sixth check asks
 whether two independently written tools calculate the same result.
 
 **Use only public test data.** Anyone can spend funds sent to these
-addresses. Never fund this example or enter a real seed in a second tool
-for this exercise.
+addresses. Never fund this example or enter a real seed in a second tool.
 
 1. Choose a separate offline Bitcoin tool that supports BIP39 seed phrases
    and BIP84 addresses. Verify its download using its publisher's instructions.
@@ -248,9 +247,10 @@ for this exercise.
 2. In EntropyLab, open **Keys** and choose **Seed phrase** and **12 words**.
    Enter the English word `abandon` eleven times followed by `about`.
    Leave the BIP39 passphrase empty.
-3. Select **Mainnet** and **Native SegWit** (BIP84, single key). Enter `0'`
-   in **Account** and confirm **Harden** is checked. Use branch `0` (Receive)
-   and starting address index `0`, both unhardened. Choose **Derive Key**.
+3. Select **Bitcoin** in the network picker and **Native SegWit** (BIP84,
+   single key). Expand **Advanced entry**, enter `0'` in **Account**, and
+   confirm **Harden** is checked. Use branch `0` (Receive) and starting
+   address index `0`, both unhardened. Choose **Derive Key**.
    Check the first two receive paths against the table and write down the
    corresponding addresses.
 4. In the other tool, start from the same words and empty passphrase.
