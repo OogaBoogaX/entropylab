@@ -35,7 +35,10 @@ The build and the app both fail closed on the pin:
    downloaded files. Check the list against
    [Release signing keys](../SECURITY.md#release-signing-keys). Run the
    following in Bash from the download directory, setting `TRUSTED_REPO`
-   to the absolute path of that checkout. Stop if any command fails:
+   to the absolute path of that checkout. Stop if any command fails. Like the
+   release workflow, the roster check uses the first valid `min-signers` line,
+   the first active name for a primary fingerprint, and skips any primary
+   listed as revoked, even if it also has an active row:
 
    ```sh
    (
@@ -51,13 +54,18 @@ The build and the app both fail closed on the pin:
        --status-fd 1 --verify SHA256SUMS.asc SHA256SUMS.txt > "$GNUPGHOME/status"
      awk '
        FNR == NR {
-         if ($1 == "min-signers") minimum = $2
-         if ($3 == "active") active[$1] = $2
+         if (!minimumSeen && $0 ~ /^min-signers [0-9]+$/) {
+           minimum = $2
+           minimumSeen = 1
+         }
+         if ($3 == "revoked") revoked[$1] = 1
+         if ($3 == "active" && !($1 in active)) active[$1] = $2
          next
        }
        $1 == "[GNUPG:]" && $2 ~ /^(BADSIG|ERRSIG|REVKEYSIG|EXPKEYSIG|EXPSIG)$/ { bad = 1 }
        $1 == "[GNUPG:]" && $2 == "VALIDSIG" {
          primary = ($12 == "" ? $3 : $12)
+         if (primary in revoked) next
          if (!(primary in active)) bad = 1
          else if (!seen[active[primary]]++) {
            print "Verified signer:", active[primary], primary

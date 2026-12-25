@@ -184,7 +184,7 @@ test("APK versionName and versionCode must both identify the pinned release", { 
   refused(verifyApk({ versionName: "1.1.71" }), /versionName/);
 });
 
-test("the Android pin procedure counts active people across primary keys and subkeys", (t) => {
+test("the Android pin procedure counts active people across primary keys and subkeys", async (t) => {
   const awk = spawnSync("awk", ["BEGIN { exit 0 }"]);
   if (awk.error?.code === "ENOENT") {
     t.skip("awk is not installed");
@@ -198,14 +198,44 @@ test("the Android pin procedure counts active people across primary keys and sub
   try {
     const list = join(dir, "signers");
     const print = letter => letter.repeat(40);
-    writeFileSync(list, "min-signers 3\n" + ["A Alice active", "B Bob active", "C Bob active", "D Dave active", "E Eve revoked"]
-      .map(row => print(row[0]) + row.slice(1) + "\n").join(""));
-    const run = letters => spawnSync("awk", [program, list, "-"], {
-      input: [...letters].map(k => "[GNUPG:] VALIDSIG " + print("F") + " 2026-01-01 1 0 4 0 1 10 00 " + print(k) + "\n").join(""),
-    }).status;
-    assert.equal(run("ABD"), 0);
-    assert.equal(run("ABCD"), 0);
-    for (const group of ["ABC", "ABA", "ABDE", "ABDF", ""]) assert.equal(run(group), 1, group);
+    const rows = ["A Alice active", "B Bob active", "C Bob active", "D Dave active", "E Eve revoked"];
+    const roster = (minimums, entries) => minimums + entries
+      .map(row => print(row[0]) + row.slice(1) + "\n").join("");
+    const run = (letters, entries = rows, minimums = "min-signers 3\n") => {
+      writeFileSync(list, roster(minimums, entries));
+      const result = spawnSync("awk", [program, list, "-"], {
+        input: [...letters].map(k => "[GNUPG:] VALIDSIG " + print("F") + " 2026-01-01 1 0 4 0 1 10 00 " + print(k) + "\n").join(""),
+      });
+      assert.ifError(result.error);
+      return result.status;
+    };
+    await t.test("three distinct, non-revoked people must count", () => {
+      assert.equal(run("ABD"), 0);
+      assert.equal(run("ABCD"), 0);
+      // The release workflow skips a known, roster-revoked primary instead
+      // of counting it or letting it defeat three otherwise eligible people.
+      assert.equal(run("ABDE"), 0);
+      for (const group of ["ABC", "ABA", "ABE", "ABDF", ""]) assert.equal(run(group), 1, group);
+    });
+    await t.test("roster revocation wins in either row order", () => {
+      const revoked = "A Alice revoked";
+      for (const entries of [[revoked, ...rows], [...rows, revoked]]) {
+        assert.equal(run("ABD", entries), 1);
+        assert.equal(run("ABDG", [...entries, "G Gina active"]), 0);
+      }
+    });
+    await t.test("the first valid min-signers line sets the threshold", () => {
+      assert.equal(run("AB", rows, "min-signers 3\nmin-signers 2\n"), 1);
+      assert.equal(run("AB", rows, "min-signers 2\nmin-signers 3\n"), 0);
+      assert.equal(run("AB", rows, "min-signers 2 invalid\nmin-signers 3\n"), 1);
+      assert.equal(run("AB", rows, "min-signers 3\nmin-signers 2 invalid\n"), 1);
+      assert.equal(run("ABD", rows, "min-signers 0\nmin-signers 3\n"), 1);
+    });
+    await t.test("the first active name identifies a primary", () => {
+      const duplicate = "A Bob active";
+      assert.equal(run("ABD", [...rows, duplicate]), 0);
+      assert.equal(run("ABD", [duplicate, ...rows]), 1);
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
