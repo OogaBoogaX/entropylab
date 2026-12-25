@@ -319,6 +319,57 @@ test("the kept preference key is the locale key i18n.js writes", async () => {
   assert.equal(match[1], hodlLocaleStorageKey);
 });
 
+test("End Session confirm blocks a second run and unlocks after either kind of failure", async () => {
+  const previousDocument = globalThis.document;
+  const doc = new MiniDocument();
+  globalThis.document = doc;
+  try {
+    let calls = 0;
+    let mode = "pending";
+    let rejectFirst;
+    const first = new Promise((resolve, reject) => { rejectFirst = reject; });
+    // Keep the expected rejection from becoming an unhandled derived promise.
+    const finallyOn = first.finally.bind(first);
+    first.finally = (onFinally) => {
+      const followed = finallyOn(onFinally);
+      followed.catch(() => {});
+      return followed;
+    };
+    const dialog = endSessionModule.initEndSessionConfirm(() => {
+      calls += 1;
+      if (mode === "pending") return first;
+      if (mode === "throw") throw new Error("sync end failure");
+      return undefined;
+    });
+    assert.ok(dialog);
+    const confirm = doc.getElementById("end-session-confirm");
+    assert.ok(confirm);
+    const click = () => confirm.dispatchEvent({ type: "click" });
+
+    click();
+    click();
+    assert.equal(calls, 1, "a confirm during the pending run only hides the dialog");
+
+    mode = "return";
+    const rejection = assert.rejects(first, /async end failure/);
+    rejectFirst(new Error("async end failure"));
+    await rejection;
+    await Promise.resolve();
+    click();
+    assert.equal(calls, 2, "a rejected run can be retried");
+
+    mode = "throw";
+    assert.throws(click, /sync end failure/);
+    assert.equal(calls, 3);
+    mode = "return";
+    click();
+    assert.equal(calls, 4, "a synchronous throw and a non-promise return leave no lock");
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+});
+
 // Key workers (the Lightning tool's): End session gives each worker it is
 // told about a bounded chance to confirm its own wipe, and the ended screen
 // claims a complete wipe only when every one confirmed.

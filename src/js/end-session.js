@@ -212,10 +212,23 @@ export const initEndSessionConfirm = (onEnd) => {
   confirmButton.textContent = t("End Session");
   cancelButton.textContent = t("Cancel");
   const focusables = [confirmButton, cancelButton];
+  let ending = false;
   cancelButton.addEventListener("click", () => modal.hide());
   confirmButton.addEventListener("click", () => {
     modal.hide({ restoreFocus: false });
-    onEnd();
+    if (ending) return;
+    ending = true;
+    try {
+      const result = onEnd();
+      if (result && typeof result.finally === "function") {
+        result.finally(() => { ending = false; });
+      } else {
+        ending = false;
+      }
+    } catch (error) {
+      ending = false;
+      throw error;
+    }
   });
   return { open: (opener) => modal.show(cancelButton, opener), isOpen: modal.isOpen };
 };
