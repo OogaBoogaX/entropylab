@@ -829,6 +829,18 @@
         assert(descriptor.value === "", "refused private input remained in the field");
         assert(result.childElementCount > 0 && !result.textContent.includes(fixture), "refusal must not repeat private input");
       }
+      const owner = document.getElementById("watch-policy-owner");
+      const recovery = document.getElementById("watch-policy-recovery");
+      const blocks = document.getElementById("watch-policy-blocks");
+      const build = document.getElementById("watch-policy-build");
+      input(descriptor, `wsh(pk(${fixtures[0]}))`);
+      input(owner, fixtures[1]);
+      input(recovery, fixtures[0]);
+      input(blocks, "144");
+      build.click();
+      assert([descriptor, owner, recovery].every(field => field.value === ""), "Build must clear all refused private input");
+      assert(blocks.value === "144", "Build leaves the editable public delay");
+      assert(fixtures.every(fixture => !result.textContent.includes(fixture)), "Build refusal must not echo private input");
       host.querySelector("[data-guide-open]").click();
       equal(document.getElementById("guide-step")?.dataset.guideStep, "watch-policy-conditions");
       document.getElementById("guide-close").click();

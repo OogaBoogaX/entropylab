@@ -944,6 +944,59 @@ for (const network of Object.keys(CHAIN_FIXTURES)) {
     }
   });
 
+  test("policy refusal clears every private-key field on Inspect and Build", t => {
+    const doc = new MiniDocument();
+    const saved = globalThis.document;
+    globalThis.document = doc;
+    t.after(() => { if (saved === undefined) delete globalThis.document; else globalThis.document = saved; });
+    doc.body.innerHTML = read("src/shell.html");
+    const mounted = mountWatchPolicy(doc.getElementById("watch-policy"), text => text, () => "mainnet");
+    const [descriptor, owner, recovery, blocks] = ["text", "owner", "recovery", "blocks"].map(name => doc.getElementById("watch-policy-" + name));
+    const build = doc.getElementById("watch-policy-build");
+    const inspect = doc.getElementById("watch-policy-inspect");
+    const result = doc.getElementById("watch-policy-result");
+    // BIP32 vector 1 and the public SEC2 generator-key WIF fixture.
+    const fixtures = [
+      HDKey.fromMasterSeed(Buffer.from("000102030405060708090a0b0c0d0e0f", "hex")).privateExtendedKey,
+      "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn"
+    ];
+    const safe = [body, A, B];
+    const fields = [descriptor, owner, recovery];
+    for (const trigger of [build, inspect]) {
+      for (const [i, field] of fields.entries()) {
+        for (const key of fixtures) {
+          fields.forEach((input, j) => { input.value = safe[j]; });
+          // Force refusal on either path even if the pasted field is not used.
+          descriptor.value = "wsh(unknown(7))";
+          blocks.value = "0";
+          const before = fields.map(input => input.value);
+          field.value = i === 0 ? `wsh(pk(${key}))` : key;
+          trigger.dispatchEvent(new Event("click"));
+          fields.forEach((input, j) => assert.equal(input.value, j === i ? "" : before[j]));
+          assert.equal(blocks.value, "0");
+          assert.match(result.textContent, /private key/i);
+          assert.equal(result.textContent.includes(key), false);
+        }
+      }
+    }
+    descriptor.value = `wsh(pk(${fixtures[0]}))`;
+    owner.value = fixtures[1];
+    recovery.value = fixtures[0];
+    blocks.value = "144";
+    build.dispatchEvent(new Event("click"));
+    assert.deepEqual(fields.map(input => input.value), ["", "", ""]);
+    assert.equal(blocks.value, "144");
+    for (const key of fixtures) assert.equal(result.textContent.includes(key), false);
+    descriptor.value = body;
+    owner.value = A;
+    recovery.value = B;
+    build.dispatchEvent(new Event("click"));
+    assert.ok(doc.getElementById("watch-policy-json"), "public example still builds");
+    mounted.clear();
+    assert.deepEqual([descriptor, owner, recovery, blocks].map(input => input.value), ["", "", "", ""]);
+    assert.equal(result.textContent, "");
+  });
+
   test("reject raw public keys in the wrong script context", () => {
     for (const invalid of [`wsh(pk(${A.slice(2)}))`, `tr(${A.slice(2)},pk(${B}))`]) {
       assert.throws(() => inspectPolicy(invalid, "mainnet"), { message: "Unsupported watch-only policy" });
