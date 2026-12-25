@@ -19051,6 +19051,7 @@ function hodlDeriveSpAddress() {
   let labeled = String(labelField ?? "").trim() !== "";
   let m = labeled ? Number(labelField) : null;
   if (labeled && (!Number.isInteger(m) || m < 0 || m > 0xffffffff)) throw new Error("Label m must be an integer between 0 and 4294967295.");
+  bip353Lookup(document.getElementById("sp-payname")?.value || "");
   let fingerprint = hodlSpKeys.fingerprint, account = hodlSpAccount(), network = hodlSpNetwork();
   // "This address" means these scan/spend keys on this network with this
   // label — never the root fingerprint, which is 4 display bytes and can be

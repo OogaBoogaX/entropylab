@@ -608,3 +608,56 @@ test("SP send without a mapping, or with an out-of-range index, names no recipie
   assert.ok(html.includes('data-sp-output-recipient="2"'));
   assert.equal((html.match(/data-sp-output-recipient="/g) || []).length, 2, "the out-of-range output names no recipient");
 });
+
+test("SP address derivation checks the payment name before moving keys or resetting", async () => {
+  const addresses = [];
+  const fields = {
+    "sp-label": { value: "" },
+    "sp-payname": { value: "not a payment name" },
+  };
+  const keys = { fingerprint: "73c5da0a", scanPub: Uint8Array.of(2), spendPub: Uint8Array.of(3) };
+  let lookupError = new Error("bad payment name");
+  let lookups = 0, resets = 0, selections = 0;
+  const api = await loadAppFunctions(["hodlDeriveSpAddress"], {
+    stubs: {
+      document: { getElementById: (id) => fields[id] ?? null },
+      bip353Lookup: (name) => {
+        lookups += 1;
+        assert.equal(name, fields["sp-payname"].value);
+        if (lookupError) throw lookupError;
+        return null;
+      },
+      hodlSpDeriveSessionKeys: () => {},
+      hodlSpAccount: () => 0,
+      hodlSpNetwork: () => "mainnet",
+      hodlSpAddresses: addresses,
+      hodlEq: () => false,
+      hodlSpSource: "manual",
+      hodlSpParentFingerprint: null,
+      hodlSpHd: { chainCode: new Uint8Array(), publicKey: new Uint8Array() },
+      hodlHex: { encode: () => "00" },
+      hodlSpResetStation: () => { resets += 1; },
+      hodlSpNote: null,
+      hodlSelectSp: () => { selections += 1; },
+    },
+    settable: ["hodlSpKeys"],
+  });
+  api.__set.hodlSpKeys(keys);
+
+  assert.throws(() => api.hodlDeriveSpAddress(), /bad payment name/);
+  assert.equal(lookups, 1);
+  assert.deepEqual(addresses, [], "a refused name adds no tab");
+  assert.equal(resets, 0, "a refused name does not reset the station");
+  assert.equal(selections, 0);
+
+  // The same keys still derive a tab once the name is accepted.
+  fields["sp-payname"].value = "good.name";
+  lookupError = null;
+  api.hodlDeriveSpAddress();
+  assert.equal(lookups, 2);
+  assert.equal(addresses.length, 1);
+  assert.equal(addresses[0].payname, "good.name");
+  assert.equal(addresses[0].keys, keys);
+  assert.equal(resets, 1);
+  assert.equal(selections, 1);
+});
