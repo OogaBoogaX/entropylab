@@ -19438,8 +19438,8 @@ function hodlForeignSingleKeyScript(entries, script) {
 // key would watch the coins: the path must be one the wallet scans, paid with
 // the address type that belongs to the path's purpose (BIP 44/49/84/86). A
 // coordinator holding the account xpub can otherwise pay the user's own key
-// where no wallet looks — a Legacy address for a BIP-84 path, an index past
-// the gap limit, a stray branch — and a green "verified" row would bless it.
+// where no wallet looks — a Legacy address for a BIP-84 path, an index of
+// 1,000,000 or more, a stray branch — and a green "verified" row would bless it.
 // Mirrors the scan in indexHdKey (ownership.js): a master key watches
 // m/purpose'/coin'/account'/0|1/index with the purpose's type; any other key
 // (an imported account key) watches 0|1/index below it, where the path names
@@ -19747,11 +19747,18 @@ function hodlSchnorrReuseHtml(schnorrReused) {
   if (schnorrReused.some((pair) => !pair.sameKey && pair.keysKnown)) parts.push("<p class='psbt-bad' data-nonce-finding='taproot-different'><strong>" + hodlT("Reused Schnorr nonce across different keys.") + "</strong> " + hodlT("The same R value appears on Taproot signatures under different keys, so their nonce was reused. If the keys are related, as a Taproot output key is to its internal key or as keys from one wallet are, the private key can be recovered. Do not broadcast this transaction.") + "</p>");
   return parts.join("");
 }
-function hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused = [], ecdsaCompared = 2, schnorrCompared = 0, rfc6979Note = "", incompleteReason = "", crossScheme = [], tapInvalid = 0, ecdsaInvalid = false) {
+function hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused = [], ecdsaCompared = 2, schnorrCompared = 0, rfc6979Note = "", incompleteReason = "", crossScheme = [], tapInvalid = 0, ecdsaInvalid = false, crossKey = []) {
   let label = hodlTText("Nonce analysis"), row;
   if (reused.length) row = { label, state: "problem", detail: hodlTText("A repeated ECDSA nonce was detected; open the Nonce Inspector for the affected signatures.") };
   else if (schnorrReused.length) row = { label, state: "problem", detail: schnorrReused.some((pair) => pair.sameKey) ? hodlTText("Two Taproot signatures reuse a nonce under the same key, which can reveal the private key. Open the Nonce Inspector to see which ones.") : hodlNoncePreview && schnorrReused.some((pair) => !pair.keysKnown) ? hodlTText("Two Taproot signatures share a nonce, and at least one signer is unknown. If both are valid and spent from the same address, its private key is exposed. Open the Nonce Inspector to see which ones.") : hodlTText("Two Taproot signatures share a nonce under different keys, which can reveal a private key. Open the Nonce Inspector to see which ones.") };
   else if (crossScheme.length) row = { label, state: "problem", detail: hodlTText("A Taproot signature and an ECDSA signature share a nonce. If both are valid and from the same or related keys, a private key is exposed. Open the Nonce Inspector to see which ones.") };
+  else if (crossKey.length) row = { label, state: "problem", detail: [
+    hodlTText("Same r value claimed under different public keys."),
+    hodlTText("{count} pair(s) share an r value but name different keys \u2014 a mislabeled signature field can hide real nonce reuse this way. Verify every signature against its input's key independently before signing or broadcasting.", { count: crossKey.length }),
+    possible.length ? hodlTText("A possible repeated ECDSA nonce for the same public key could not be confirmed from this file; open the Nonce Inspector and verify the signatures independently.") : "",
+    ecdsaInvalid ? hodlTText("An ECDSA signature does not verify against the reconstructed input digest. Open the Nonce Inspector to see which one.") : "",
+    tapInvalid ? hodlTText("A Taproot signature does not verify against the previous outputs this PSBT lists. Open the Nonce Inspector to see which one.") : "",
+  ].filter(Boolean).join(" ") };
   // A signature that fails verification is a finding, not a coverage gap
   // (panel 12-17, 5/5). ECDSA verification runs in both builds; Taproot
   // verification only in preview, so tapInvalid is 0 in release. Every
@@ -20628,7 +20635,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
         ? hodlTText("Compared with the loaded session key only within accounts 0–2, 50 receive and 50 change addresses, and four supported script types; outputs outside that range remain unclassified.")
         : hodlTText("No session key was loaded, so output ownership and change derivation were not checked."),
     },
-    hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused, rValues.length, schnorrCompared, rfc6979Note, nonceNothingToCompare ? "nothing-to-compare" : "", crossScheme, tapInvalid, ecdsaInvalid),
+    hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused, rValues.length, schnorrCompared, rfc6979Note, nonceNothingToCompare ? "nothing-to-compare" : "", crossScheme, tapInvalid, ecdsaInvalid, crossKey),
     {
       label: hodlTText("BIP-174 / consensus cross-check"),
       state: referenceVerdict.state,
