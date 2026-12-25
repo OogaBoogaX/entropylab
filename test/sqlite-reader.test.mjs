@@ -316,6 +316,35 @@ print(json.dumps(result))
   }
 });
 
+test("repeated cell pointers cannot copy more record bytes than the file holds", () => {
+  const { reader } = loadModules();
+  const normal = makeDb(BIG_ROWS);
+  assert.deepEqual(
+    readMainHex(normal),
+    BIG_ROWS.map(([key, value]) => [hex(key), hex(value)]),
+    "a sound file whose rows fill most of its pages still reads",
+  );
+
+  const valueBytes = 300;
+  const db = makeDb([[fromHex("036b6579"), new Uint8Array(valueBytes).fill(0x61)]]);
+  const view = new DataView(db.buffer, db.byteOffset, db.length);
+  const pageSize = view.getUint16(16, false);
+  const base = pageSize; // Page 2 is the one-page main table.
+  assert.equal(db[base], 0x0d);
+  const cell = view.getUint16(base + 8, false);
+  const cellCount = Math.floor(db.length / valueBytes) + 1;
+  assert.ok(8 + 2 * cellCount < view.getUint16(base + 5, false), "the pointer array fits before the cell");
+  view.setUint16(base + 3, cellCount, false);
+  for (let i = 0; i < cellCount; i++) view.setUint16(base + 8 + 2 * i, cell, false);
+  assert.throws(
+    () => reader.readDatabase(db).readTable("main"),
+    (error) => {
+      assert.equal(error.message, "sqlite read: the records are larger than the file (corrupt page)");
+      return true;
+    },
+  );
+});
+
 test("rejects files that are not SQLite databases", () => {
   const { reader } = loadModules();
   assert.throws(() => reader.readDatabase(new Uint8Array(100)), /too small/);

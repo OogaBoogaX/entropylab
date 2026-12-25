@@ -218,6 +218,7 @@ var hodlSqliteReader = (() => {
     const walkTable = (rootPage) => {
       const rows = [];
       const visited = new Set();
+      let payloadBytes = 0;
       const stack = [rootPage];
       // Interior pages list their children left-to-right followed by the
       // rightmost pointer; pushing reversed onto a stack visits in order.
@@ -236,7 +237,12 @@ var hodlSqliteReader = (() => {
           pointers.push(new DataView(page.buffer, page.byteOffset + pointerBase + 2 * i, 2).getUint16(0, false));
         }
         if (type === TABLE_LEAF) {
-          for (const pointer of pointers) rows.push(tableLeafCell(page, pointer, visited));
+          for (const pointer of pointers) {
+            const row = tableLeafCell(page, pointer, visited);
+            payloadBytes += row.payload.length;
+            if (payloadBytes > bytes.length) throw new Error("sqlite read: the records are larger than the file (corrupt page)");
+            rows.push(row);
+          }
         } else if (type === TABLE_INTERIOR) {
           const rightmost = new DataView(page.buffer, page.byteOffset + start + 8, 4).getUint32(0, false);
           stack.push(rightmost);
