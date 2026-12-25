@@ -918,6 +918,23 @@ function vanityAuditHarness({ rejected = false } = {}) {
   return { context, events, runs, input };
 }
 
+test("a Vanity run judges its whole path against the standard path", () => {
+  const H = VANITY_HARDENED;
+  const run = (script, pathPrefix, path) => {
+    const h = vanityAuditHarness();
+    Object.assign(h.input, { method: "passphrase", script, pathPrefix, path });
+    h.context.hodlRunVanity();
+    return vm.runInContext("hodlVanityRun", h.context);
+  };
+
+  const standard = run("p2wpkh", [84 + H, H, H], [0, 0]);
+  assert.equal(standard.nonStandardPath, false);
+  assert.equal(standard.path.length, 5);
+  assert.equal(run("p2wpkh", [84 + H, H, H], [0, 20]).nonStandardPath, true);
+  assert.equal(run("p2wpkh", [84 + H, H, H], [2, 0]).nonStandardPath, true);
+  assert.equal(run("sp", [352 + H, H, H], [0 + H, 0]).nonStandardPath, false);
+});
+
 test("Debug Vanity lifecycle records bounded outcomes without candidate, input or error text", () => {
   const h = vanityAuditHarness();
   h.context.hodlRunVanity();

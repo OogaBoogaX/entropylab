@@ -26326,22 +26326,28 @@ function hodlVanityPlan(state, method, scriptId) {
     root.wipePrivateData();
   }
 }
-// The standard path for an address type is its own purpose, hardened, at
-// account 0' (BIP-44/49/84/86); a Silent Payment search always grinds its
-// fixed BIP-352 purpose, so only the account rule applies to it. The
-// derivation grind puts every match on a searched account index, so no match
-// is on the standard path. An unknown type or a malformed path says more,
-// not less.
+// The standard address path has exactly five steps: the type's own hardened
+// BIP-44/49/84/86 purpose, coin type 0' or 1', account 0', branch 0 or 1,
+// and an unhardened index below 20. Silent Payments judge only the first
+// three steps: a hardened purpose, coin type 0' or 1', and account 0'; a
+// longer path is allowed. The derivation grind puts every match on a
+// searched account index, so no match is on the standard path. An unknown
+// type or a malformed path says more, not less.
 function hodlVanityPathIsNonStandard(scriptId, accountPath, method) {
   if (method !== "passphrase") return true;
-  if (!Array.isArray(accountPath) || accountPath.length !== 3 || accountPath.some((component) => !Number.isInteger(component))) return true;
-  let purpose = accountPath[0], account = accountPath[2];
+  if (!Array.isArray(accountPath) || accountPath.length < 3) return true;
+  for (let component of accountPath) if (!Number.isInteger(component)) return true;
+  let purpose = accountPath[0], coinType = accountPath[1], account = accountPath[2];
   if (purpose < VANITY_HARDENED || account < VANITY_HARDENED) return true;
   if ((account & VANITY_MAX_INDEX) !== 0) return true;
+  if (coinType !== VANITY_HARDENED && coinType !== VANITY_HARDENED + 1) return true;
   if (scriptId === "sp") return false;
   let standard = { p2pkh: 44, "p2sh-p2wpkh": 49, p2wpkh: 84, p2tr: 86 }[scriptId];
-  if (standard === undefined) return true;
-  return (purpose & VANITY_MAX_INDEX) !== standard;
+  if (standard === undefined || accountPath.length !== 5) return true;
+  if ((purpose & VANITY_MAX_INDEX) !== standard) return true;
+  let branch = accountPath[3], index = accountPath[4];
+  if (branch !== 0 && branch !== 1) return true;
+  return index < 0 || index >= 20;
 }
 // The typed settings alone: prefix, counters, and ranges. Cheap and free of
 // key material, so the Start button can re-check it on every keystroke.
@@ -26663,7 +26669,7 @@ function hodlRunVanity() {
   // The run's key, method, and passphrase are fixed at start; snapshot them
   // so the results (and Update key) cannot drift if the form changes mid-grind.
   let vanityRunPath = [...inputs.pathPrefix, ...inputs.path];
-  hodlVanityRun = { method: inputs.method, script: inputs.script, sourceId: inputs.sourceId, sourceLabel: inputs.sourceLabel, sourceFingerprint: inputs.sourceFingerprint, sourceKind: hodlVanitySourceState()?.isBip85Child ? "bip85" : "key", passphrase: inputs.passphrase, accountHardened: inputs.accountHardened, path: vanityRunPath, pathText: vanityPathString(vanityRunPath), nonStandardPath: hodlVanityPathIsNonStandard(inputs.script, vanityRunPath.slice(0, 3), inputs.method), logGeneration };
+  hodlVanityRun = { method: inputs.method, script: inputs.script, sourceId: inputs.sourceId, sourceLabel: inputs.sourceLabel, sourceFingerprint: inputs.sourceFingerprint, sourceKind: hodlVanitySourceState()?.isBip85Child ? "bip85" : "key", passphrase: inputs.passphrase, accountHardened: inputs.accountHardened, path: vanityRunPath, pathText: vanityPathString(vanityRunPath), nonStandardPath: hodlVanityPathIsNonStandard(inputs.script, vanityRunPath, inputs.method), logGeneration };
   hodlRenderVanityOut();
   hodlVanityRunning = true;
   hodlJournalLog("grind-start", "", "vanity");
@@ -26818,6 +26824,12 @@ async function hodlVanityApplyMatch(index) {
     hodlSetVanityError(hodlNote("A derivation is already running on the Keys tab — wait for it to finish."));
     return;
   }
+  // A hidden Secure-entry seed key with no stored words cannot be rebuilt.
+  // Other input modes keep their existing update path.
+  if (state.mode === "seed" && !String(state.fields?.seed ?? "").trim() && hodlStationKeyTextHidden(state)) {
+    hodlSetVanityError(hodlNote("Key {key} was made with Secure entry, so its words are not on this page and Update key cannot rebuild it. Enter the words in Key Station, set this match there and derive again.", { key: hodlVanityKeyLabel(state) }));
+    return;
+  }
   // The key can be re-derived in place since the grind (same fingerprint,
   // same tab). Plan it as it is now: a passphrase match needs its seed words,
   // and every path component the match does not set must be the one the run
@@ -26945,6 +26957,7 @@ async function hodlVanityApplyMatch(index) {
     hodlVanityApplying = false;
     hodlRenderKeyTabs();
     hodlRestoreKey();
+    if (hodlWorkspace === "msig") hodlWalletResult = hodlMsigs[hodlActiveMsig]?.result ?? null;
     // Only now, with the Key Station's own tab back: the wallet the key had.
     hodlDisposeDroppedWallets();
     // The Keys panel opened for the derive; this tab stays where it is.

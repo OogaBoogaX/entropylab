@@ -1818,7 +1818,8 @@ test("saving a vanity passphrase match restores a parked draft and zeroes the wa
     hodlScriptTypes: applyParts.hodlScriptTypes,
     hodlVanityMatchAddress: applyParts.hodlVanityMatchAddress,
     hodlVanityMatches: [{ passphrase: "vanity passphrase", index: null, address: honestAddress, savedTo: "" }], hodlVanityRun: run, hodlVanityApplying: false,
-    hodlVanityPlan: () => ({ node: null, pathPrefix: [], path: run.path }), hodlWorkspace: "vanity", hodlSpSource: "", hodlBip85Source: "", hodlPsbtSource: "",
+    hodlVanityPlan: () => ({ node: null, pathPrefix: [], path: run.path }), hodlWorkspace: "vanity", hodlMsigs: [], hodlActiveMsig: -1, hodlSpSource: "", hodlBip85Source: "", hodlPsbtSource: "",
+    hodlStationKeyTextHidden: (state) => Boolean(state?.secureSource) || state?.secureCleared === true,
     hodlRenderVanityOut() {}, hodlVanitySyncControls() {}, hodlVanityKeyLabel: () => "key", hodlVanitySetStatus() {}, hodlVanitySyncSource() {},
     hodlPickSpSessionKey() {}, hodlPickBip85SessionKey() {},
     // The station's error line keeps a note; here it shows the note's English key.
@@ -1850,11 +1851,99 @@ test("saving a vanity passphrase match restores a parked draft and zeroes the wa
   assert.equal(parkedLab.fields.hex, "parked hex draft", "without a wipe, Update Key lost the parked lab's hex draft");
 });
 
+test("vanity Update key keeps the active multisig wallet when MultiSig is open", async () => {
+  const { context, derive, setIdentity, driveUntil } = await stationHarness();
+  await derive("before-vanity-msig");
+  const source = context.hodlKeys[context.hodlActiveKey];
+  const honestAddress = p2wpkh(ScureHDKey.fromMasterSeed(mnemonicToSeedSync(seedVector.words, "vanity passphrase")).derive("m/84/0/0/0/0").publicKey, NETWORK).address;
+  source.result.entropy = hex.decode(seedVector.entropy);
+  const run = { sourceKind: "key", sourceId: source.id, sourceLabel: "key", sourceFingerprint: source.result.masterFingerprint, method: "passphrase", script: "p2wpkh", path: [84, 0, 0, 0, 0], pathText: "m/84'/0'/0'/0/0" };
+  const inert = new Proxy(function () {}, { get: (_, key) => key === Symbol.toPrimitive ? () => "" : key === "then" ? undefined : inert, apply: () => inert, construct: () => inert });
+  Object.assign(globalThis, { __ENTROPYLAB_TEST_HOOKS__: false, document: inert, window: inert });
+  let applyParts;
+  try {
+    applyParts = await loadAppFunctions(["hodlScriptTypes", "hodlVanityMatchAddress"]);
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+  }
+  const msigResult = { marker: "active multisig" };
+  Object.assign(context, {
+    hodlScriptTypes: applyParts.hodlScriptTypes,
+    hodlVanityMatchAddress: applyParts.hodlVanityMatchAddress,
+    hodlVanityMatches: [{ passphrase: "vanity passphrase", index: null, address: honestAddress, savedTo: "" }], hodlVanityRun: run, hodlVanityApplying: false,
+    hodlVanityPlan: () => ({ node: null, pathPrefix: [], path: run.path }), hodlWorkspace: "vanity", hodlMsigs: [{ result: msigResult }], hodlActiveMsig: 0, hodlSpSource: "", hodlBip85Source: "", hodlPsbtSource: "",
+    hodlStationKeyTextHidden: (state) => Boolean(state?.secureSource) || state?.secureCleared === true,
+    hodlRenderVanityOut() {}, hodlVanitySyncControls() {}, hodlVanityKeyLabel: () => "key", hodlVanitySetStatus() {}, hodlVanitySyncSource() {},
+    hodlPickSpSessionKey() {}, hodlPickBip85SessionKey() {},
+    hodlNote: (key, vars) => (vars == null ? { key } : { key, vars }),
+    hodlErrorSpecFrom: (error) => ({ raw: error?.message ?? String(error) }),
+    hodlSetVanityError: (note) => { page["vanity-error"].textContent = !note ? "" : note.key ?? note.raw ?? ""; },
+  });
+  const page = { "calc-card": { hidden: false }, "vanity-error": { textContent: "" } }, byId = context.document.getElementById;
+  context.document.getElementById = (id) => page[id] ?? byId(id);
+  for (const name of ["hodlVanityApplyMatch", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved", "hodlFillLabFromKey"]) vm.runInContext(functionSource(name), context);
+  setIdentity("after-vanity-msig");
+  let settled = false;
+  const applied = context.hodlVanityApplyMatch(0).finally(() => { settled = true; });
+  context.hodlWorkspace = "msig";
+  await driveUntil(() => settled);
+  await applied;
+  const saved = context.hodlKeys.find((state) => state.id === source.id);
+  assert.equal(page["vanity-error"].textContent, "", "saving the match failed");
+  assert.equal(saved?.result?.masterIdentity, "after-vanity-msig", "the update did not finish");
+  assert.equal(context.hodlWalletResult, msigResult, "the key update displaced the active multisig wallet");
+});
+
+test("vanity Update key refuses a Secure-entry key without stored words", async () => {
+  const { context, derive } = await stationHarness();
+  await derive("before-secure-vanity");
+  const source = context.hodlKeys[context.hodlActiveKey], result = source.result;
+  source.mode = "seed";
+  source.fields.seed = "";
+  source.secureSource = true;
+  const run = { sourceKind: "key", sourceId: source.id, sourceLabel: "key", sourceFingerprint: result.masterFingerprint, method: "passphrase", script: "p2wpkh", path: [84, 0, 0, 0, 0], pathText: "m/84'/0'/0'/0/0" };
+  let planCalls = 0;
+  const page = { "vanity-error": { textContent: "" } }, byId = context.document.getElementById;
+  Object.assign(context, {
+    hodlVanityMatches: [{ passphrase: "vanity passphrase", index: null, address: "unused", savedTo: "" }], hodlVanityRun: run, hodlVanityApplying: false, hodlActiveDerivation: false,
+    hodlVanityPlan: () => { planCalls += 1; throw new Error("plan reached"); },
+    hodlWorkspace: "vanity", hodlMsigs: [], hodlActiveMsig: -1,
+    hodlStationKeyTextHidden: (state) => Boolean(state?.secureSource) || state?.secureCleared === true,
+    hodlVanityKeyLabel: () => "key",
+    hodlNote: (key, vars) => (vars == null ? { key } : { key, vars }),
+    hodlErrorSpecFrom: (error) => ({ raw: error?.message ?? String(error) }),
+    hodlSetVanityError: (note) => { page["vanity-error"].textContent = !note ? "" : note.key ?? note.raw ?? ""; },
+  });
+  context.document.getElementById = (id) => page[id] ?? byId(id);
+  vm.runInContext(functionSource("hodlVanityApplyMatch"), context);
+  await context.hodlVanityApplyMatch(0);
+  assert.match(page["vanity-error"].textContent, /Secure entry/);
+  assert.equal(planCalls, 0, "the Secure-entry key reached the update planner");
+  assert.equal(source.result, result, "the refusal changed the key's wallet");
+  delete source.secureSource;
+  await context.hodlVanityApplyMatch(0);
+  assert.equal(planCalls, 1, "without the Secure-entry mark the key did not follow the old update path");
+  assert.match(page["vanity-error"].textContent, /plan reached/);
+  assert.equal(source.result, result, "the unmarked key's wallet changed");
+  source.secureSource = true;
+  source.fields.seed = seedVector.words;
+  page["vanity-error"].textContent = "";
+  await context.hodlVanityApplyMatch(0);
+  assert.equal(planCalls, 2, "a Secure-entry key with stored words did not reach the update planner");
+  assert.match(page["vanity-error"].textContent, /plan reached/);
+  assert.doesNotMatch(page["vanity-error"].textContent, /Secure entry/);
+  assert.equal(source.result, result, "the Secure-entry key with stored words changed its wallet");
+});
+
 test("a shared wipe during Vanity Update Key scrubs the parked lab and skips its restore", async () => {
   // Execute the real apply and shared wipe rather than pinning source shapes:
   // the detached lab is exactly what the page-wide field sweep cannot reach.
   const { context, events, pauses, derive, driveUntil } = await stationHarness();
   await derive("before-vanity-wipe");
+  context.hodlStationKeyTextHidden = (state) => Boolean(state?.secureSource) || state?.secureCleared === true;
+  context.hodlMsigs = [];
+  context.hodlActiveMsig = -1;
   const source = context.hodlKeys[context.hodlActiveKey];
   const honestAddress = p2wpkh(ScureHDKey.fromMasterSeed(mnemonicToSeedSync(seedVector.words, "vanity passphrase")).derive("m/84/0/0/0/0").publicKey, NETWORK).address;
   source.result.entropy = hex.decode(seedVector.entropy);

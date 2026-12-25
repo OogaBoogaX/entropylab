@@ -1277,33 +1277,56 @@ test("vanity planning refuses a refused or lost passphrase before building a roo
 });
 
 // The non-standard-path flag: the pure classifier decides from the script id,
-// the three account path numbers (hardened bit included), and the method.
+// the whole run path (hardened bits included), and the method.
 // Expected values are the contract's own rules, written out by hand — the
-// type's own BIP-44/49/84/86 purpose, hardened, at account 0'; Silent
-// Payments keep their fixed BIP-352 purpose, so only the account rule
-// applies; the derivation grind's matches all sit on searched accounts.
+// type's own BIP-44/49/84/86 purpose, coin type 0' or 1', account 0',
+// branch 0 or 1, and an index below 20; Silent Payments judge the first
+// three steps; the derivation grind's matches all sit on searched accounts.
 test("hodlVanityPathIsNonStandard flags every path a restore from the words alone will not scan", async () => {
   const { hodlVanityPathIsNonStandard } = await loadAppFunctions(["hodlVanityPathIsNonStandard"]);
-  // Each address type on its own purpose, hardened, account 0': standard.
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H], "passphrase"), false);
-  assert.equal(hodlVanityPathIsNonStandard("p2tr", [86 + H, H, H], "passphrase"), false);
-  assert.equal(hodlVanityPathIsNonStandard("p2pkh", [44 + H, H, H], "passphrase"), false);
-  assert.equal(hodlVanityPathIsNonStandard("p2sh-p2wpkh", [49 + H, H, H], "passphrase"), false);
+  // Each address type on its own purpose, coin type 0', account 0', branch 0, index 0.
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0], "passphrase"), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2tr", [86 + H, H, H, 0, 0], "passphrase"), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2pkh", [44 + H, H, H, 0, 0], "passphrase"), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2sh-p2wpkh", [49 + H, H, H, 0, 0], "passphrase"), false);
+  // Test networks use coin type 1'; branch 1 and index 19 are also scanned.
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, 1 + H, H, 0, 0], "passphrase"), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 1, 19], "passphrase"), false);
   // A Taproot match sitting on the Native SegWit purpose.
-  assert.equal(hodlVanityPathIsNonStandard("p2tr", [84 + H, H, H], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2tr", [84 + H, H, H, 0, 0], "passphrase"), true);
   // Account index other than 0', or a hardened bit lost on purpose or account.
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, 1 + H], "passphrase"), true);
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84, H, H], "passphrase"), true);
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, 0], "passphrase"), true);
-  // Silent Payments: the purpose is fixed by BIP-352; only the account rule applies.
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, 1 + H, 0, 0], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84, H, H, 0, 0], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, 0, 0, 0], "passphrase"), true);
+  // Coin type, branch, and index all take part in the decision.
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, 0, H, 0, 0], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, 2 + H, H, 0, 0], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 7, 0], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, H, 0], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 5000], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 19], "passphrase"), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 20], "passphrase"), true);
+  // An address path must have exactly five steps.
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0, 0], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H], "passphrase"), true);
+  // Silent Payments judge three steps and allow a longer path.
   assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, H], "passphrase"), false);
   assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, 3 + H], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, 0, H], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, H, 0, 0], "passphrase"), false);
   // The derivation grind puts every match on a searched account index.
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H], "derivation"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0], "derivation"), true);
   assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, H], "derivation"), true);
   // Unknown type or malformed path: say more, not less.
-  assert.equal(hodlVanityPathIsNonStandard("p2unknown", [84 + H, H, H], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2unknown", [84 + H, H, H, 0, 0], "passphrase"), true);
   assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H], "passphrase"), true);
+});
+
+test("the masked vanity passphrase text cannot be selected", () => {
+  const css = readFileSync(join(root, "src/css/styles.css"), "utf8");
+  const rule = css.match(/\.vanity-pass-text\s*\{[^}]*\}/);
+  assert.ok(rule, "the masked passphrase rule is missing");
+  assert.match(rule[0], /user-select: none; -webkit-user-select: none;/);
 });
 
 // Source checks: the note reaches the screen only under the run's flag.
