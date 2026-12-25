@@ -301,19 +301,18 @@ jobs:
             exit 1
           fi
           # The site build archives these files from the footer's commit, and
-          # the deploy publishes the build source's files. They are not all
-          # build inputs, so a commit that edits one of them after the
-          # build-source commit leaves the page's stamp where it is and the
-          # two trees can differ on a genuine release. A difference is a
-          # warning, and the differing paths are listed for the person who
-          # approves the deployment. Exit 1 means they differ; any other exit
-          # means git could not answer and still refuses.
+          # the deploy publishes the build source's files. Every one of these
+          # files is a build input (scripts/build-commit.mjs), so the stamped
+          # commit and the tagged tree hold the same ones on a genuine
+          # release. A difference is refused and listed. Exit 1 means they
+          # differ; any other exit means git could not answer, and both
+          # refuse.
           if git -C "$GITHUB_WORKSPACE" diff --quiet "$FOOTER_COMMIT" "$TAG_COMMIT" -- robots.txt sitemap.xml llms.txt manifest.webmanifest assets src/service-worker.js; then
             :
           else
             STATUS=$?
             if [ "$STATUS" -eq 1 ]; then
-              echo "::warning title=Site files::the site files at the build source $FOOTER_COMMIT differ from the tagged tree; the deploy publishes the build source's files. Review the list in this step's log before approving the deployment."
+              echo "::error title=Site files::the site files at the build source $FOOTER_COMMIT differ from the tagged tree; every published file is a build input, so a genuine release has no difference. The list is in this step's log."
               echo "  site file list: A = published, not in the tagged tree; D = in the tagged tree, not published; M = published with other content"
               # Listed from the tagged tree to the build source the deploy
               # publishes, so the letters describe what the site gets. tr
@@ -325,6 +324,7 @@ jobs:
                 echo "::error title=Site files::the differing site files could not be listed"
                 exit 1
               fi
+              exit 1
             else
               echo "::error title=Site files::git could not compare the site files at the build source with the tagged tree (exit $STATUS)"
               exit 1
@@ -336,6 +336,20 @@ jobs:
       - name: Build the site
         run: |
           set -euo pipefail
+          # git and tar can quote committed names and attribute lines in their
+          # own messages. Whatever a tool prints on the step's error stream is
+          # printed behind a fixed prefix with unsafe bytes replaced, so it
+          # cannot start a workflow command. The filtered lines stay on the
+          # error stream, apart from the lines this step prints itself, and
+          # the step waits for the filter before it ends: no line of the step
+          # is glued to a tool message, and no tool message is left behind.
+          # The worker checker below is the exception: its error text is
+          # captured and printed by this step, and it holds the checker's
+          # fixed wording, counts and versions, or the system's own error text
+          # for the fixed paths of this step.
+          exec 2> >(LC_ALL=C tr -c 'A-Za-z0-9._/\n -' '?' | sed 's/^/  tool message: /' >&2)
+          TOOL_MESSAGES=$!
+          trap 'exec 2>&-; wait "$TOOL_MESSAGES" || true' EXIT
           STATIC="$RUNNER_TEMP/static"
           mkdir -p "$STATIC"
           # Every file besides the page comes from the commit the signed HTML
@@ -346,9 +360,49 @@ jobs:
           # would follow one and publish its target's bytes. The site carries
           # none (red-team sweep 0eed735, verify-site #2; checked before any
           # copy, #1477 gate: Kimi, MiniMax, DeepSeek).
-          LINKS=$(find "$STATIC" -type l)
+          LINKS=$(cd "$STATIC" && find . -type l | LC_ALL=C tr -c 'A-Za-z0-9._/\n -' '?')
           if [ -n "$LINKS" ]; then
-            echo "::error title=Symbolic link::the site would publish symbolic links: $LINKS"
+            printf '%s\n' "$LINKS" | sed 's/^/  symbolic link: /'
+            echo "::error title=Symbolic link::the site would publish symbolic links. The list is in this step's log."
+            exit 1
+          fi
+          # Archive attributes can change or omit files, so compare the
+          # extracted bytes with the committed blobs before copying anything.
+          SITE_TREE="$RUNNER_TEMP/site-tree"
+          git -C "$GITHUB_WORKSPACE" ls-tree -r -z "$FOOTER_COMMIT" -- robots.txt sitemap.xml llms.txt manifest.webmanifest assets src/service-worker.js > "$SITE_TREE"
+          SITE_FILES_COUNT=0
+          SITE_FILES_BAD=0
+          while IFS= read -r -d '' ENTRY; do
+            SITE_FILES_COUNT=$((SITE_FILES_COUNT + 1))
+            HEADER=${ENTRY%%$'\t'*}
+            NAME=${ENTRY#*$'\t'}
+            MODE=
+            TYPE=
+            ID=
+            if ! read -r MODE TYPE ID <<< "$HEADER"; then
+              TYPE=
+            fi
+            HASH=
+            if [ "$TYPE" = blob ] && { [ "$MODE" = 100644 ] || [ "$MODE" = 100755 ]; } && [ -f "$STATIC/$NAME" ] && HASH=$(git -C "$GITHUB_WORKSPACE" hash-object --no-filters -- "$STATIC/$NAME") && [ "$HASH" = "$ID" ]; then
+              :
+            else
+              printf '  site file: %s\n' "$(printf '%s' "$NAME" | LC_ALL=C tr -c 'A-Za-z0-9._/ -' '?')"
+              SITE_FILES_BAD=1
+            fi
+          done < "$SITE_TREE"
+          if [ "$SITE_FILES_COUNT" -eq 0 ]; then
+            echo "::error title=Site files::the build source $FOOTER_COMMIT lists no published site files"
+            exit 1
+          fi
+          if [ "$SITE_FILES_BAD" -ne 0 ]; then
+            echo "::error title=Site files::a published site file is not the committed file at the build source $FOOTER_COMMIT. The list is in this step's log."
+            exit 1
+          fi
+          # The counts prove every listed record was checked and no extra file was extracted.
+          SITE_TREE_COUNT=$(LC_ALL=C tr -cd '\0' < "$SITE_TREE" | wc -c)
+          SITE_STATIC_COUNT=$(find "$STATIC" -type f -print0 | LC_ALL=C tr -cd '\0' | wc -c)
+          if [ "$SITE_FILES_COUNT" -ne "$SITE_TREE_COUNT" ] || [ "$SITE_FILES_COUNT" -ne "$SITE_STATIC_COUNT" ]; then
+            echo "::error title=Site files::the site file counts differ at the build source $FOOTER_COMMIT (listed $SITE_TREE_COUNT, checked $SITE_FILES_COUNT, extracted $SITE_STATIC_COUNT)"
             exit 1
           fi
           # The signed page already commits to the manifest and the worker

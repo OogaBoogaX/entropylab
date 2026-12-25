@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { BUILD_INPUTS } from "../scripts/build-commit.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -21,6 +22,8 @@ const workflows = readdirSync(join(root, ".github/workflows"))
 const jobBlock = (workflow, name) =>
   workflow.match(new RegExp(`^  ${name}:\\n[\\s\\S]*?(?=^  [a-z0-9_-]+:\\n|(?![\\s\\S]))`, "m"))?.[0] ?? "";
 const steps = (job) => job.split(/^ {6}- /m).slice(1);
+// A step line that names exec or trap, or redirects, closes or merges a stream.
+const STREAM_LINE = /\b(exec|trap)\b|[0-9][<>]|[<>]&|&>|\|&/;
 
 const pagesRelease = read(".github/workflows/pages-release.yml");
 const cicd = read(".github/workflows/ci-cd.yml");
@@ -100,7 +103,7 @@ test("both footer checks keep stderr out of the exact source commit", () => {
   }
 });
 
-test("the tag tree's page is the signed page, and differing site files warn and are listed", () => {
+test("the tag tree's page is the signed page, and differing site files are refused and listed", () => {
   const footer = steps(jobBlock(pagesRelease, "verify")).find((step) => step.startsWith("name: Check the footer names this release"));
   assert.ok(footer, "the footer step exists");
   const cmp = 'cmp -s "$TAG_HTML" entropylab.html';
@@ -114,8 +117,8 @@ test("the tag tree's page is the signed page, and differing site files warn and 
     "the comparison's exit code is read on a line of its own in the failure branch, right before the -eq 1 test",
   );
   assert.ok(footer.includes('if [ "$STATUS" -eq 1 ]; then'), "exit 1 means the files differ");
-  assert.ok(footer.includes("::warning title=Site files::the site files at the build source $FOOTER_COMMIT differ from the tagged tree; the deploy publishes the build source's files. Review the list in this step's log before approving the deployment."), "a difference is a warning that sends the reviewer to the step's log");
-  assert.ok(!footer.includes("::error title=Site files::the site files at the build source"), "a difference is no longer refused");
+  assert.ok(footer.includes("::error title=Site files::the site files at the build source $FOOTER_COMMIT differ from the tagged tree"), "a difference is refused and the error names the differing trees");
+  assert.ok(!footer.includes("::warning title=Site files"), "the step has no site-file warning");
   assert.ok(footer.includes('echo "  site file list: A = published, not in the tagged tree; D = in the tagged tree, not published; M = published with other content"'), "the list is introduced by a legend that reads from the tagged tree to the published files");
   const list = `if ! git -C "$GITHUB_WORKSPACE" diff --name-status "$TAG_COMMIT" "$FOOTER_COMMIT" -- robots.txt sitemap.xml llms.txt manifest.webmanifest assets src/service-worker.js | LC_ALL=C tr -c 'A-Za-z0-9._/\\t\\n -' '?' | sed 's/^/  site file: /'; then`;
   assert.ok(footer.includes(list), "the differing paths are listed from the tagged tree to the build source, every unsafe byte of a name prints as ?, and every line is prefixed so a file name can never start a line at column one");
@@ -124,13 +127,171 @@ test("the tag tree's page is the signed page, and differing site files warn and 
     /echo "::error title=Site files::the differing site files could not be listed"\n +exit 1\n/,
     "a listing that fails stops the job and says so",
   );
+  assert.match(
+    footer,
+    /echo "::error title=Site files::the differing site files could not be listed"\n {16}exit 1\n {14}fi\n {14}exit 1\n {12}else\n {14}echo "::error title=Site files::git could not compare/,
+    "a difference exits 1 after the complete listing, at the difference branch's own level",
+  );
   assert.ok(footer.includes("::error title=Site files::git could not compare the site files at the build source with the tagged tree (exit $STATUS)"), "any other exit code means git could not answer and is refused as such");
   const script = footer.split("run: |")[1] ?? "";
   assert.ok(script.indexOf(cmp) > script.indexOf('release-source-check.mjs" "$TAG_HTML"'), "the byte comparison runs after the tag tree's page check");
   assert.ok(script.indexOf(diff) > script.indexOf("FOOTER_COMMIT=$EXPECTED_COMMIT"), "the site-file comparison runs after the footer commit is known");
   assert.ok(script.indexOf(diff) < script.indexOf('echo "FOOTER_COMMIT=$FOOTER_COMMIT" >> "$GITHUB_ENV"'), "the site-file comparison runs before the footer commit is handed to the build");
-  assert.ok(script.indexOf("site file list: A = published") > script.indexOf("::warning title=Site files::"), "the legend follows the warning");
+  assert.ok(script.indexOf("site file list: A = published") > script.indexOf("::error title=Site files::the site files at the build source"), "the legend follows the difference error");
   assert.ok(script.indexOf("site file list: A = published") < script.indexOf("diff --name-status"), "the legend precedes the list");
+});
+
+test("the stream pin flags every way a step line can touch a stream", () => {
+  for (const line of [
+    "exec 3>&1 2>&3",
+    "builtin trap - EXIT",
+    "trap '' EXIT",
+    "exec 2<&-",
+    "exec >/dev/null",
+    'git archive "$FOOTER_COMMIT" |& tee "$RUNNER_TEMP/archive.log"',
+    "git status 2>/dev/null",
+    "git status 2> /dev/null",
+    "git status 2>>log",
+    "git status 2>&1",
+    "git status >&2",
+    "git status &>/dev/null",
+    "git status &>>log",
+    "{ git status; } 2>/dev/null",
+  ]) assert.ok(STREAM_LINE.test(line), `flagged: ${line}`);
+  for (const line of [
+    'git archive "$FOOTER_COMMIT" | tar -x -C "$STATIC"',
+    'if [ "$SITE_TREE_COUNT" != "$SITE_FILE_COUNT" ]; then',
+    'cmp -s "$A" "$B" || exit 1',
+    `SITE_TREE_COUNT=$(LC_ALL=C tr -cd '\\0' < "$SITE_TREE" | wc -c)`,
+    'git ls-tree -r -z "$FOOTER_COMMIT" > "$SITE_TREE"',
+    'echo "::error title=Site files::the site file counts differ"',
+    "# tool messages stay on the error stream",
+    'cp "$STATIC/robots.txt" "$SITE/" && echo done',
+  ]) assert.ok(!STREAM_LINE.test(line), `not flagged: ${line}`);
+});
+
+test("the site build checks file types, counts and printable names", () => {
+  const build = steps(jobBlock(pagesRelease, "verify")).find((step) => step.startsWith("name: Build the site"));
+  assert.ok(build, "the site is assembled in one step");
+  const buildLines = build.split("\n");
+  const setIndex = buildLines.findIndex((line) => line.trim() === "set -euo pipefail");
+  const execLine = `exec 2> >(LC_ALL=C tr -c 'A-Za-z0-9._/\\n -' '?' | sed 's/^/  tool message: /' >&2)`;
+  const execIndex = buildLines.findIndex((line) => line.trim() === execLine);
+  const archiveIndex = buildLines.findIndex((line) => line.includes('archive "$FOOTER_COMMIT"'));
+  assert.ok(setIndex >= 0 && execIndex > setIndex, "the tool message redirect follows the shell settings");
+  assert.ok(
+    buildLines.slice(setIndex + 1, execIndex).every((line) => line.trim() === "" || line.trim().startsWith("#")),
+    "only comments stand between the shell settings and the tool message redirect",
+  );
+  assert.ok(archiveIndex >= 0 && execIndex < archiveIndex, "the redirect is installed before the archive runs");
+  assert.equal(buildLines[execIndex + 1].trim(), "TOOL_MESSAGES=$!", "the filter process is saved");
+  assert.equal(
+    buildLines[execIndex + 2].trim(),
+    'trap \'exec 2>&-; wait "$TOOL_MESSAGES" || true\' EXIT',
+    "the step waits for the filter before it ends",
+  );
+  assert.equal(
+    buildLines.filter((line) => line.trim().startsWith("exec 2>")).length,
+    1,
+    "the error stream is redirected once",
+  );
+  assert.equal(
+    buildLines.filter((line) => line.trim().startsWith("trap ")).length,
+    1,
+    "the step has one exit trap",
+  );
+  assert.ok(
+    buildLines.every((line) => !line.includes("2>&1")),
+    "nothing merges the error stream back into the output",
+  );
+  const streamLines = buildLines
+    .filter((line) => STREAM_LINE.test(line))
+    .map((line) => line.trim());
+  assert.equal(streamLines.length, 3, `only the redirect, the trap and the checker's capture touch a stream: ${JSON.stringify(streamLines)}`);
+  assert.equal(streamLines[0], execLine, "the first is the tool message redirect");
+  assert.equal(streamLines[1], 'trap \'exec 2>&-; wait "$TOOL_MESSAGES" || true\' EXIT', "the second is the exit trap");
+  assert.ok(
+    streamLines[2].startsWith("if PWA_VERSION=$(node ") && streamLines[2].endsWith('2>"$CHECK_ERR"); then'),
+    "the third is the worker checker's captured error text",
+  );
+  assert.ok(
+    build.includes(`SITE_TREE_COUNT=$(LC_ALL=C tr -cd '\\0' < "$SITE_TREE" | wc -c)`),
+    "the listed count is counted from the list file",
+  );
+  assert.ok(
+    build.includes('[ "$TYPE" = blob ] && { [ "$MODE" = 100644 ] || [ "$MODE" = 100755 ]; }'),
+    "only committed blobs with a regular file mode are accepted",
+  );
+  assert.match(
+    build,
+    /echo "::error title=Site files::the site file counts differ at the build source \$FOOTER_COMMIT \(listed \$SITE_TREE_COUNT, checked \$SITE_FILES_COUNT, extracted \$SITE_STATIC_COUNT\)"\n +exit 1\n/,
+    "a count difference stops the job before anything is copied",
+  );
+  assert.ok(
+    build.includes(`printf '  site file: %s\\n' "$(printf '%s' "$NAME" | LC_ALL=C tr -c 'A-Za-z0-9._/ -' '?')"`),
+    "a bad file name prints on one line with every unsafe byte replaced",
+  );
+  assert.doesNotMatch(build, /-printf|head -z|sed -u/, "the step avoids GNU-only find, head and sed options");
+  const linkAssignment = `LINKS=$(cd "$STATIC" && find . -type l | LC_ALL=C tr -c 'A-Za-z0-9._/\\n -' '?')`;
+  assert.ok(
+    build.includes(linkAssignment),
+    "symbolic link names are made printable before they are listed",
+  );
+  assert.ok(
+    build.includes('if [ "$SITE_FILES_COUNT" -ne "$SITE_TREE_COUNT" ] || [ "$SITE_FILES_COUNT" -ne "$SITE_STATIC_COUNT" ]; then'),
+    "both count comparisons guard the copy",
+  );
+  assert.ok(
+    build.includes(`SITE_STATIC_COUNT=$(find "$STATIC" -type f -print0 | LC_ALL=C tr -cd '\\0' | wc -c)`),
+    "the extracted file count also works with BSD find",
+  );
+  assert.deepEqual(
+    build.split("\n").filter((line) => line.includes("LINKS")).map((line) => line.trim()),
+    [
+      linkAssignment,
+      'if [ -n "$LINKS" ]; then',
+      `printf '%s\\n' "$LINKS" | sed 's/^/  symbolic link: /'`,
+    ],
+    "link names are only assigned, tested and printed with a prefix",
+  );
+  const empty = build.indexOf("lists no published site files");
+  const different = build.indexOf("is not the committed file");
+  const counts = build.indexOf("site file counts differ");
+  assert.ok(empty >= 0 && different > empty && counts > different, "the empty-list, content and count refusals run in that order");
+});
+
+const archivePaths = (build) => {
+  const lines = build.split("\n");
+  const start = lines.findIndex((line) => line.trim().startsWith('git -C "$GITHUB_WORKSPACE" archive "$FOOTER_COMMIT"'));
+  if (start < 0) return null;
+  const command = [];
+  for (let index = start; index < lines.length; index += 1) {
+    const line = lines[index].trim();
+    const continued = /\\\s*$/.test(line);
+    command.push(continued ? line.replace(/\\\s*$/, "") : line);
+    if (!continued) break;
+  }
+  const argumentsText = command.join(" ").match(/archive "\$FOOTER_COMMIT" (.*?)\s*\|/)?.[1];
+  return argumentsText?.trim().split(/\s+/).filter(Boolean) ?? null;
+};
+
+test("every path the site build archives from the stamped commit is a build input", () => {
+  const build = steps(jobBlock(pagesRelease, "verify")).find((step) => step.startsWith("name: Build the site"));
+  assert.ok(build, "the site is assembled in one step");
+  const archiveLines = build.split("\n").filter((line) => {
+    const trimmed = line.trim();
+    return !trimmed.startsWith("#") && /\barchive\b/.test(trimmed);
+  });
+  assert.equal(archiveLines.length, 1, "the step has exactly one non-comment archive command line");
+  const paths = archivePaths(build);
+  assert.ok(paths, "the archive command is readable");
+  assert.ok(paths.length >= 6, "at least six published paths are read from the archive command");
+  for (const path of paths) {
+    assert.ok(
+      BUILD_INPUTS.some((input) => path === input || path.startsWith(`${input}/`)),
+      `${path} is archived for publication but is not covered by BUILD_INPUTS`,
+    );
+  }
 });
 
 test("the site-file comparison names exactly the files the site build archives", () => {
@@ -138,7 +299,7 @@ test("the site-file comparison names exactly the files the site build archives",
   const footer = steps(verify).find((step) => step.startsWith("name: Check the footer names this release"));
   const build = steps(verify).find((step) => step.startsWith("name: Build the site"));
   assert.ok(build, "the site is assembled in one step");
-  const archived = build.match(/archive "\$FOOTER_COMMIT" ([^\n]+?) \\\n/)?.[1]?.trim().split(/\s+/) ?? null;
+  const archived = archivePaths(build);
   const compared = footer.match(/diff --quiet "\$FOOTER_COMMIT" "\$TAG_COMMIT" -- ([^\n]+?); then/)?.[1]?.trim().split(/\s+/) ?? null;
   assert.ok(archived, "the build's archive list is readable");
   assert.ok(compared, "the comparison's path list is readable");
@@ -146,14 +307,27 @@ test("the site-file comparison names exactly the files the site build archives",
   const listed = footer.match(/diff --name-status "\$TAG_COMMIT" "\$FOOTER_COMMIT" -- ([^\n]+?) \| LC_ALL=C tr /)?.[1]?.trim().split(/\s+/) ?? null;
   assert.ok(listed, "the listing's path list is readable");
   assert.deepEqual(listed, archived, "the listing covers exactly the files the build archives, in the same order");
+  const tree = build.match(/ls-tree -r -z "\$FOOTER_COMMIT" -- ([^\n]+?) > "\$SITE_TREE"/)?.[1]?.trim().split(/\s+/) ?? null;
+  assert.ok(tree, "the tree listing's path list is readable");
+  assert.deepEqual(tree, archived, "the tree listing covers exactly the files the build archives, in the same order");
 });
 
-// Three refusals stop the job the moment they are reported: pin each error
+// Five refusals stop the job the moment they are reported: pin each error
 // line with the exit right after it, so a refusal cannot quietly turn into a
 // warning or fall through to the next line.
 test("the signed-page, site-file-compare and branch-recheck refusals exit right after their error lines", () => {
   const footer = steps(jobBlock(pagesRelease, "verify")).find((step) => step.startsWith("name: Check the footer names this release"));
   assert.ok(footer, "the footer step exists");
+  assert.match(
+    footer,
+    /echo "::error title=Footer commit::the tag tree's entropylab\.html does not name the exact build source;[^\n]*\n +exit 1\n/,
+    "a tag tree page that names the wrong build source stops the job",
+  );
+  assert.match(
+    footer,
+    /echo "::error title=Footer commit::\$TAG's tree has no entropylab\.html;[^\n]*\n +exit 1\n/,
+    "a tag tree without the page stops the job",
+  );
   assert.match(
     footer,
     /echo "::error title=Footer commit::the tag tree's entropylab\.html is not the signed release page"\n +exit 1\n/,
@@ -724,7 +898,7 @@ const siteFilesBlock = () => {
   const end = lines.findIndex((line, index) => index > at && line === `${indent}fi`);
   assert.ok(end > at, "the comparison block ends with a fi at the if's indentation");
   const cut = lines.slice(at, end + 1).join("\n");
-  assert.ok(cut.includes("::warning title=Site files::the site files at the build source $FOOTER_COMMIT differ from the tagged tree"), "the cut block carries the difference warning");
+  assert.ok(cut.includes("::error title=Site files::the site files at the build source $FOOTER_COMMIT differ from the tagged tree"), "the cut block carries the difference refusal");
   assert.ok(cut.includes("| sed 's/^/  site file: /'"), "the cut block prefixes every listed line");
   assert.ok(cut.includes("::error title=Site files::git could not compare the site files at the build source with the tagged tree (exit $STATUS)"), "the cut block carries the could-not-compare refusal");
   assert.ok(cut.includes("::error title=Site files::the differing site files could not be listed"), "the cut block carries the could-not-list refusal");
@@ -733,9 +907,9 @@ const siteFilesBlock = () => {
 
 // A rebuild commit (only entropylab.html changes) and an unchanged tree pass
 // silently; a site file the tagged tree no longer carries and a changed site
-// file warn and list the differing paths without stopping the job; a footer
-// commit git cannot resolve is refused.
-test("the site-file comparison warns on a difference and refuses only when git cannot compare", { skip: !gitAvailable && "needs bash and git" }, () => {
+// file are refused and list the differing paths; a footer commit git cannot
+// resolve is refused.
+test("the site-file comparison refuses a difference and a comparison failure", { skip: !gitAvailable && "needs bash and git" }, () => {
   const block = siteFilesBlock();
   const base = mkdtempSync(join(tmpdir(), "site-files-compare-"));
   try {
@@ -782,21 +956,23 @@ test("the site-file comparison warns on a difference and refuses only when git c
       const result = run(rebuild, rebuild);
       assert.equal(result.status, 0, `the same commit for both passes\n${result.stdout}${result.stderr}`);
       assert.doesNotMatch(`${result.stdout}${result.stderr}`, /::warning/, "no annotation is reported");
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /::error/, "no error is reported");
     }
     {
       const result = run(withExtra, withoutExtra);
-      assert.equal(result.status, 0, `a site file the tagged tree no longer carries warns and does not stop the job\n${result.stdout}${result.stderr}`);
-      assert.match(`${result.stdout}${result.stderr}`, /::warning title=Site files::the site files at the build source [0-9a-f]{40} differ from the tagged tree/, "the warning names the difference");
+      assert.equal(result.status, 1, `a site file the tagged tree no longer carries is refused\n${result.stdout}${result.stderr}`);
+      assert.match(`${result.stdout}${result.stderr}`, /::error title=Site files::the site files at the build source [0-9a-f]{40} differ from the tagged tree/, "the difference error names the build source");
       assert.match(`${result.stdout}${result.stderr}`, /^  site file: .*assets\/extra\.js/m, "the differing path is listed on a line that starts with the prefix");
-      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /::error/, "no error is reported");
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /::warning/, "no warning is reported");
       assert.doesNotMatch(`${result.stdout}${result.stderr}`, /git could not compare/, "a real difference is not reported as git failing");
     }
     {
       const result = run(withoutExtra, changedRobots);
-      assert.equal(result.status, 0, `a changed site file warns and does not stop the job\n${result.stdout}${result.stderr}`);
-      assert.match(`${result.stdout}${result.stderr}`, /::warning title=Site files::/, "the difference is a warning");
+      assert.equal(result.status, 1, `a changed site file is refused\n${result.stdout}${result.stderr}`);
+      assert.match(`${result.stdout}${result.stderr}`, /::error title=Site files::the site files at the build source [0-9a-f]{40} differ from the tagged tree/, "the difference error names the build source");
       assert.match(`${result.stdout}${result.stderr}`, /^  site file: .*robots\.txt/m, "the changed path is listed on a line that starts with the prefix");
-      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /::error/, "no error is reported");
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /::warning/, "no warning is reported");
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /git could not compare/, "a real difference is not reported as git failing");
     }
     {
       const result = run("1".repeat(40), rebuild);
@@ -811,8 +987,8 @@ test("the site-file comparison warns on a difference and refuses only when git c
 
 // The list reads from the tagged tree to the files the deploy publishes: a
 // file the build source carries and the tagged tree lacks is A, the reverse
-// pair is D, a content change is M, and the legend comes with the warning
-// exactly once.
+// pair is D, a content change is M, and the legend comes with the difference
+// error exactly once.
 test("the site-file list reads from the tagged tree to the published files, with its legend exactly once", { skip: !gitAvailable && "needs bash and git" }, () => {
   const block = siteFilesBlock();
   const legend = "  site file list: A = published, not in the tagged tree; D = in the tagged tree, not published; M = published with other content";
@@ -852,8 +1028,9 @@ test("the site-file list reads from the tagged tree to the published files, with
     ]) {
       const result = run(footerCommit, tagCommit);
       const output = `${result.stdout}${result.stderr}`;
-      assert.equal(result.status, 0, `${label}: the difference warns and does not stop the job\n${output}`);
-      assert.match(output, /::warning title=Site files::/, `${label}: the difference is a warning`);
+      assert.equal(result.status, 1, `${label}: the difference is refused\n${output}`);
+      assert.match(output, /::error title=Site files::the site files at the build source [0-9a-f]{40} differ from the tagged tree/, `${label}: the difference is an error`);
+      assert.doesNotMatch(output, /::warning/, `${label}: no warning is reported`);
       assert.match(output, listed, `${label}: the differing path is listed with its letter`);
       assert.equal(output.split("\n").filter((line) => line === legend).length, 1, `${label}: the legend is in the output exactly once`);
     }
@@ -864,7 +1041,7 @@ test("the site-file list reads from the tagged tree to the published files, with
 
 // A file name that could begin a workflow command, or smuggle the older
 // ##[...] command form into a line, reaches the log with every unsafe byte
-// printed as ?: the output holds neither command form.
+// printed as ?: no file name can add a command to the known difference error.
 test("the site-file list prints every unsafe byte of a file name as ?", { skip: !gitAvailable && "needs bash and git" }, async (t) => {
   const block = siteFilesBlock();
   const base = mkdtempSync(join(tmpdir(), "site-files-names-"));
@@ -899,13 +1076,17 @@ test("the site-file list prints every unsafe byte of a file name as ?", { skip: 
       } catch {
         namedCommit = null;
       }
-      await t.test(`a differing file named ${name} warns, and its name reaches the log with the unsafe bytes as ?`, { skip: namedCommit === null && "the file system refuses the file name" }, () => {
+      await t.test(`a differing file named ${name} is refused, and its name reaches the log with the unsafe bytes as ?`, { skip: namedCommit === null && "the file system refuses the file name" }, () => {
         const result = run(namedCommit, baseCommit);
         const output = `${result.stdout}${result.stderr}`;
-        assert.equal(result.status, 0, `the difference warns and does not stop the job\n${output}`);
-        assert.match(output, /::warning title=Site files::/, "the difference is a warning");
+        assert.equal(result.status, 1, `the difference is refused\n${output}`);
+        assert.match(output, /::error title=Site files::the site files at the build source [0-9a-f]{40} differ from the tagged tree/, "the difference is refused with the known error");
         assert.doesNotMatch(output, /##\[/, "the older command form never reaches the log");
-        assert.doesNotMatch(output, /::error/, "no :: command reaches the log");
+        const errorStart = "::error title=Site files::the site files at the build source";
+        const lines = output.split("\n");
+        assert.equal(lines.filter((line) => line.startsWith(errorStart)).length, 1, "the known difference error is printed once");
+        const remaining = lines.filter((line) => !line.startsWith(errorStart)).join("\n");
+        assert.doesNotMatch(remaining, /::error|::warning/, "the known difference error is the only :: command in the output");
         const listed = output.split("\n").filter((line) => line.startsWith("  site file: "));
         assert.equal(listed.length, 1, "the one differing file is listed");
         assert.match(listed[0], /^  site file: [A-Z]\t[A-Za-z0-9._/? -]+$/, "the listed line holds only the status letter, the tab and safe bytes");
@@ -917,8 +1098,8 @@ test("the site-file list prints every unsafe byte of a file name as ?", { skip: 
 });
 
 // A listing that cannot be produced must not look like a complete one: with
-// tr failing, the difference is still warned about, and the failed listing is
-// an error that stops the job.
+// tr failing, the difference error is still printed, and the failed listing
+// is an error that stops the job.
 test("the site-file comparison refuses a listing it cannot produce", { skip: !gitAvailable && "needs bash and git" }, () => {
   const block = siteFilesBlock();
   const base = mkdtempSync(join(tmpdir(), "site-files-list-fails-"));
@@ -952,9 +1133,10 @@ test("the site-file comparison refuses a listing it cannot produce", { skip: !gi
     });
     const output = `${result.stdout}${result.stderr}`;
     assert.equal(result.status, 1, `a listing that fails stops the job\n${output}`);
-    assert.match(output, /::warning title=Site files::the site files at the build source [0-9a-f]{40} differ from the tagged tree/, "the difference was still warned about");
+    assert.match(output, /::error title=Site files::the site files at the build source [0-9a-f]{40} differ from the tagged tree/, "the difference error is still printed");
     assert.match(output, /::error title=Site files::the differing site files could not be listed/, "the failed listing is named as such");
-    assert.ok(result.stdout.indexOf("::warning title=Site files::") < result.stdout.indexOf("::error title=Site files::the differing site files could not be listed"), "the warning was printed before the listing failed");
+    assert.doesNotMatch(output, /::warning/, "no warning is reported");
+    assert.ok(result.stdout.indexOf("::error title=Site files::the site files at the build source") < result.stdout.indexOf("::error title=Site files::the differing site files could not be listed"), "the difference error was printed before the listing failed");
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

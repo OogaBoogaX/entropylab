@@ -95,7 +95,7 @@ if (!/^(?:[0-9a-f]{40}|unknown)$/.test(commit)) {
 }
 if (commit !== "unknown" && commit !== resolved.commit) {
   if (resolved.dev) throw new Error("The development version and footer commit disagree");
-  throw new Error("rock's content is not the release commit; the dev bump must land before building the release");
+  throw new Error(`rock's content is not the release commit; the dev bump must land before building the release (build inputs last changed in ${commit}, the release commit is ${resolved.commit})`);
 }
 
 // Both templates that reach the artifact take the same preview-block pass.
