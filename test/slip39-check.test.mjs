@@ -426,6 +426,33 @@ test("clear() leaves no share, passphrase or result, and two fields per set", ()
   assert.equal(ui.host.childNodes.length, 0);
 });
 
+test("clear() syncs the four number selects and never dispatches change", () => {
+  const ui = mount();
+  const ids = [
+    "slip39-check-make-threshold",
+    "slip39-check-make-shares",
+    "slip39-check-resplit-threshold",
+    "slip39-check-resplit-shares",
+  ];
+  const events = new Map(ids.map((id) => [id, []]));
+  for (const id of ids) {
+    const select = ui.$(id);
+    const dispatch = select.dispatchEvent.bind(select);
+    select.dispatchEvent = (event) => {
+      events.get(id).push(event);
+      return dispatch(event);
+    };
+  }
+  ui.panel.clear();
+  for (const id of ids) {
+    const recorded = events.get(id);
+    const sync = recorded.filter((event) => event.type === "entropylab:sync-select");
+    assert.equal(sync.length, 1, `${id}: sync events`);
+    assert.equal(sync[0].bubbles, true, `${id}: the sync event does not bubble`);
+    assert.equal(recorded.filter((event) => event.type === "change").length, 0, `${id}: change events`);
+  }
+});
+
 test("the addresses follow the page's network and change with it", () => {
   const v = vector(4);
   let network = "testnet";

@@ -1029,6 +1029,9 @@ export function mountSlip39Check(host, {
     resplitDice.value = "";
     resplitThresholdChoice.select.value = "2";
     resplitSharesChoice.select.value = "3";
+    for (const select of [thresholdChoice.select, countChoice.select, resplitThresholdChoice.select, resplitSharesChoice.select]) {
+      select.dispatchEvent(new Event("entropylab:sync-select", { bubbles: true }));
+    }
     setSize(16);
     resetResult();
     layout();

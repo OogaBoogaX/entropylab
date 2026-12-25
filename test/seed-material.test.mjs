@@ -386,6 +386,55 @@ test("a refused hidden BIP-85 pick clears the stale key field", async () => {
   assert.equal(fields.get("bip85-key").value, "");
 });
 
+test("a refused BIP-85 pick clears stale root text only after the parent wipe", async () => {
+  const vector = VECTORS[1], wallet = await fromWords(vector);
+  const hd = { id: 7, name: "Key 7", fields: { pass: vector.pass }, result: wallet };
+  const single = { id: 8, name: "Key 8", fields: { pass: "" }, result: { kind: "single" } };
+  const setup = async (stubs = {}) => {
+    const fields = new Map(["bip85-error", "bip85-key"].map((id) => [id, { value: "", textContent: "" }]));
+    const page = new Proxy(inert, { get: (target, key) => key === "getElementById" ? (id) => fields.get(id) ?? inert : inert[key] });
+    const bip85 = await load(["hodlPickBip85SessionKey", "hodlBip85Root"], {
+      document: page,
+      hodlElement: () => inert,
+      hodlRefreshStationKeyPickers() {},
+      ...stubs,
+    });
+    return { bip85, fields };
+  };
+
+  const afterWipe = await setup();
+  afterWipe.bip85.hodlPickBip85SessionKey(hd);
+  assert.ok(afterWipe.bip85.hodlBip85Root, "the first HD pick loaded no parent");
+  const rootText = afterWipe.fields.get("bip85-key").value;
+  assert.notEqual(rootText, "", "the first HD pick left the key field empty");
+  afterWipe.bip85.hodlPickBip85SessionKey(single);
+  assert.ok(!afterWipe.bip85.hodlBip85Root, "the refused pick left a parent loaded");
+  assert.notEqual(afterWipe.fields.get("bip85-error").textContent, "", "the refused pick shows no error");
+  assert.equal(afterWipe.fields.get("bip85-key").value, "", "the refused pick left the previous root as text");
+
+  const beforeWipe = await setup({
+    hodlThrowIfSessionPassphraseUnusable(state) {
+      if (state === single) throw new Error("refused passphrase");
+    },
+  });
+  beforeWipe.bip85.hodlPickBip85SessionKey(hd);
+  assert.ok(beforeWipe.bip85.hodlBip85Root, "the first HD pick loaded no parent");
+  const keptText = beforeWipe.fields.get("bip85-key").value;
+  assert.notEqual(keptText, "", "the first HD pick left the key field empty");
+  beforeWipe.bip85.hodlPickBip85SessionKey(single);
+  assert.ok(beforeWipe.bip85.hodlBip85Root, "the early refusal wiped the parent");
+  assert.notEqual(beforeWipe.fields.get("bip85-error").textContent, "", "the early refusal shows no error");
+  assert.equal(beforeWipe.fields.get("bip85-key").value, keptText, "an early refusal cleared the loaded root text");
+
+  const noParent = await setup();
+  assert.ok(!noParent.bip85.hodlBip85Root, "the fresh picker started with a parent");
+  noParent.fields.get("bip85-key").value = "typed but not loaded";
+  noParent.bip85.hodlPickBip85SessionKey(single);
+  assert.ok(!noParent.bip85.hodlBip85Root, "the refused pick loaded a parent");
+  assert.notEqual(noParent.fields.get("bip85-error").textContent, "", "the refused pick shows no error");
+  assert.equal(noParent.fields.get("bip85-key").value, "typed but not loaded", "a refusal without a parent cleared typed text");
+});
+
 test("the BIP-85 picker builds no secret string for a Secure-entry key", async () => {
   const vector = VECTORS[1], wallet = await fromWords(vector), expected = rootOf(vector.words, vector.pass);
   const fields = new Map(["bip85-error", "bip85-key"].map((id) => [id, { value: "", textContent: "" }]));

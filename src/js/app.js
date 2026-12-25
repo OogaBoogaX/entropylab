@@ -17431,6 +17431,7 @@ function hodlUseKeyForBip85(state) {
 function hodlPickBip85SessionKey(state) {
   let error = document.getElementById("bip85-error");
   if (error) error.textContent = "";
+  let hadParent = Boolean(hodlBip85Root);
   try {
     hodlUseKeyForBip85(state);
     if (hodlStationKeyTextHidden(state)) {
@@ -17447,6 +17448,10 @@ function hodlPickBip85SessionKey(state) {
     }
   } catch (exception) {
     if (error) error.textContent = exception.message || String(exception);
+    if (hadParent && !hodlBip85Root) {
+      let field = document.getElementById("bip85-key");
+      if (field) field.value = "";
+    }
   }
   hodlSyncBip85Parent();
   hodlRefreshStationKeyPickers();
