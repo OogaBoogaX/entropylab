@@ -319,6 +319,76 @@ test("the wallet.dat private-child derivation wipes the parent and child nodes i
   assert.ok(created.every((node) => node.privateKey === null), "a failed derivation left the parent's private key live");
 });
 
+test("wallet.dat path bodies match scure and wipe every private node", async () => {
+  const created = [];
+  let failOn = null;
+  const track = (node) => {
+    created.push(node);
+    const deriveChild = node.deriveChild.bind(node);
+    node.deriveChild = (index) => {
+      if (failOn === index) throw new Error("later step failed");
+      const child = deriveChild(index);
+      track(child);
+      return child;
+    };
+  };
+  class TrackedHDKey extends HDKey {
+    constructor(options) {
+      super(options);
+      track(this);
+    }
+  }
+  const api = await load(["hodlWalletDatDeps"], {
+    hodlHDKey: TrackedHDKey,
+    hodlSecp256k1: { getPublicKey: () => { throw new Error("not under test"); } },
+    canonicalizeWatchDescriptor: () => { throw new Error("not under test"); },
+  });
+  const derive = api.hodlWalletDatDeps().derivePathBodies;
+  const pack = (node) => {
+    const body = new Uint8Array(74);
+    const view = new DataView(body.buffer);
+    body[0] = node.depth;
+    view.setUint32(1, node.parentFingerprint >>> 0, false);
+    view.setUint32(5, node.index >>> 0, false);
+    body.set(node.chainCode, 9);
+    body.set(node.publicKey, 41);
+    return body;
+  };
+  const expectedFor = (steps) => {
+    let node = scureRoot;
+    let lastHardened = null;
+    for (const step of steps) {
+      node = node.deriveChild(step);
+      if (step >= 0x80000000) lastHardened = pack(node);
+    }
+    return { parent: pack(node), lastHardened };
+  };
+  const rootBody = pack(scureRoot);
+  const hardened = 0x80000000;
+  for (const [steps, withSecret] of [
+    [[hardened + 84, hardened + 1, hardened, 0], true],
+    [[3, hardened + 7, 2, 5], true],
+    [[hardened + 7], true],
+    [[], true],
+    [[0, 5], false],
+  ]) {
+    created.length = 0;
+    const actual = derive(rootBody, steps, withSecret ? scureRoot.privateKey : null);
+    assert.deepEqual(actual, expectedFor(steps));
+    assert.ok(created.length > 0);
+    assert.ok(created.every((node) => node.privateKey === null), "a derived private node was not wiped");
+  }
+  created.length = 0;
+  failOn = 5;
+  assert.throws(() => derive(rootBody, [hardened + 7, 5], scureRoot.privateKey), /later step failed/);
+  failOn = null;
+  assert.ok(created.length >= 2);
+  assert.ok(created.every((node) => node.privateKey === null), "a failed path left a private node live");
+  created.length = 0;
+  assert.throws(() => derive(rootBody, [hardened + 7]), /hardened/i);
+  assert.ok(created.every((node) => node.privateKey === null));
+});
+
 test("an address search on hardened branches derives from a wiped copy of the account key", async () => {
   const created = [];
   class TrackedHDKey extends HDKey {

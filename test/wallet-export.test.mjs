@@ -751,6 +751,26 @@ test("cacheKeyExpIndex numbers key expressions the way Bitcoin Core does", () =>
   assert.throws(() => cacheKeyExpIndex(`wpkh(${A}/0/*)`, 1), /unsupported descriptor shape/);
 });
 
+test("cacheKeyExpIndexes numbers every extended key in one walk", () => {
+  const { cacheKeyExpIndex, cacheKeyExpIndexes } = loadModule();
+  const A = REF_ACCOUNT_TPUB;
+  const B = XPUB_TAIL_4H;
+  const RAW = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+  const cases = [
+    [`wpkh(${A}/0/*)`, [0]],
+    [`wsh(sortedmulti(2,${A}/0/*,${B}/0/*))`, [0, 1]],
+    [`tr(${NUMS},sortedmulti_a(2,${A}/0/*,${B}/0/*))`, [1, 2]],
+    [`wsh(multi(1,${RAW},${A}/0/*))`, [1]],
+  ];
+  for (const [descriptor, expected] of cases) {
+    const single = expected.map((_, index) => cacheKeyExpIndex(descriptor, index));
+    assert.deepEqual(single, expected);
+    assert.deepEqual(cacheKeyExpIndexes(descriptor), single);
+    assert.throws(() => cacheKeyExpIndex(descriptor, expected.length), /unsupported descriptor shape/);
+  }
+  assert.throws(() => cacheKeyExpIndexes(`tr(musig(${A},${B})/0/*)`), /unsupported descriptor shape/);
+});
+
 test("msig Zpub is rewritten to xpub before it is stored", () => {
   const { buildWalletRecords } = loadModule();
   const raw = b58checkDecode(msigNode(0).publicExtendedKey);

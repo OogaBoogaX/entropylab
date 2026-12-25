@@ -23,7 +23,10 @@ import {
   GENERATED_ROWS,
   GENERATED_SEED,
   buildGeneratedUnitRecords,
+  buildGeneratedWalletRecords,
+  derForSecret,
 } from "./core-generated-fixture.mjs";
+import { CORE_ENCRYPTED_CACHE } from "./core-created-descriptors.mjs";
 import {
   PYTHON_SQLITE,
   b58checkDecode,
@@ -812,6 +815,64 @@ const cacheRecord = (id, keyExpIndex, nodeHex) => [
   (nodeHex.length / 2).toString(16).padStart(2, "0") + nodeHex,
 ];
 
+const corePathRecordPrefix = (name) => {
+  const bytes = new TextEncoder().encode(name);
+  return bytesToHex(Uint8Array.from([bytes.length, ...bytes]));
+};
+const corePathDescriptorWithId = (descriptor, id) => {
+  const text = Buffer.from(descriptor, "utf8").toString("hex");
+  const length = descriptor.length < 253
+    ? descriptor.length.toString(16).padStart(2, "0")
+    : "fd" + u32leHex(descriptor.length).slice(0, 4);
+  return [corePathRecordPrefix("walletdescriptor") + id, length + text + "0000000000000000" + "00000000" + "00000000" + "e8030000"];
+};
+const corePathRawDescriptor = (body) => {
+  const descriptor = `${body}#${descriptorChecksum(body)}`;
+  return corePathDescriptorWithId(descriptor, bytesToHex(sha256(new TextEncoder().encode(descriptor))));
+};
+const corePathRowName = (row) => {
+  const key = hexToBytes(row[0]);
+  return new TextDecoder().decode(key.slice(1, 1 + key[0]));
+};
+const corePathMetaRecords = REF_WATCH_ONLY_RECORDS.filter((row) =>
+  ["version", "minversion", "flags", "bestblock", "bestblock_nomerkle"].includes(corePathRowName(row)));
+const corePathGeneratedRecords = (options) =>
+  buildGeneratedWalletRecords(options).map(([key, value]) => [bytesToHex(key), bytesToHex(value)]);
+const corePathLastHardened = (id, keyExpIndex, nodeHex) => [
+  corePathRecordPrefix("walletdescriptorlhcache") + id + u32leHex(keyExpIndex),
+  (nodeHex.length / 2).toString(16).padStart(2, "0") + nodeHex,
+];
+const corePathEncryptedKey = (id, pubkeyHex) => [
+  corePathRecordPrefix("walletdescriptorckey") + id + "21" + pubkeyHex,
+  "30" + "00".repeat(48),
+];
+const corePathPrivateKey = (id, secret) => {
+  const pubkey = publicKeyForPrivate(secret);
+  const der = derForSecret(secret);
+  const keyHash = sha256(sha256(Uint8Array.from([...pubkey, ...der])));
+  return [
+    corePathRecordPrefix("walletdescriptorkey") + id + "21" + bytesToHex(pubkey),
+    "d6" + bytesToHex(der) + bytesToHex(keyHash),
+  ];
+};
+const corePathMkey = ["046d6b657901000000", "30" + "aa".repeat(48) + "08" + "bb".repeat(8) + "00000000" + "a0860100" + "00"];
+const corePathRootBody = (xpub) => b58checkDecode(xpub).slice(4);
+const corePathParent = (xpub, steps, secret = null) => coreDeps.derivePathBodies(corePathRootBody(xpub), steps, secret).parent;
+const corePathFlipBody = (row, bodyIndex) => {
+  const value = hexToBytes(row[1]);
+  value[bodyIndex + 1] ^= 1;
+  return [row[0], bytesToHex(value)];
+};
+const corePathFlipKey = (rows, key, bodyIndex) => {
+  const copy = rows.map(([rowKey, value]) => [rowKey, value]);
+  const at = copy.findIndex(([rowKey]) => rowKey === key);
+  assert.ok(at >= 0, "the record to tamper with exists");
+  copy[at] = corePathFlipBody(copy[at], bodyIndex);
+  return copy;
+};
+const corePathCacheLines = (checks) => checks.filter((check) => check.label === "Descriptor cache");
+const corePathOwnCacheLines = (checks, body) => corePathCacheLines(checks).filter((check) => check.detail.startsWith(body.slice(0, 21)));
+
 test("a cache record under Core's key expression index verifies when a raw key precedes the xpub", () => {
   const { core } = loadModule();
   const body = `wsh(multi(1,${RAW_PUBKEY},${REF_ACCOUNT_TPUB}/0/*))`;
@@ -883,6 +944,61 @@ test("an unmodelled descriptor with a wrong cache parent is refused, not only wa
   assert.equal(unmodeled.length, 1, JSON.stringify(checks.filter((check) => check.label === "Descriptor cache")));
 });
 
+test("a musig() of plain keys without cache records has nothing to check", () => {
+  const { core } = loadModule();
+  const body = `tr(musig(${RAW_PUBKEY},${"03" + RAW_PUBKEY.slice(2)}))`;
+  const records = [...REF_WATCH_ONLY_RECORDS, descriptorRecord(body)];
+  const checks = core.verifyWalletDoc(parseRecords(records), coreDeps);
+  assert.deepEqual(badChecks(checks), [], JSON.stringify(checks, null, 2));
+  assert.ok(!checks.some((check) => /cache numbering this tool does not model/.test(check.detail)), JSON.stringify(checks));
+});
+
+test("a musig() of plain keys with a cache record or a last-hardened record is still refused", () => {
+  const { core } = loadModule();
+  const body = `tr(musig(${RAW_PUBKEY},${"03" + RAW_PUBKEY.slice(2)}))`;
+  const id = descriptorId(body);
+  const records = [...REF_WATCH_ONLY_RECORDS, descriptorRecord(body)];
+  const extras = [
+    cacheRecord(id, 0, "00".repeat(74)),
+    corePathLastHardened(id, 0, "00".repeat(74)),
+  ];
+  for (const extra of extras) {
+    const checks = core.verifyWalletDoc(parseRecords([...records, extra]), coreDeps);
+    const cacheLines = checks.filter((check) => check.label === "Descriptor cache");
+    const bad = badChecks(cacheLines);
+    assert.equal(bad.length, 1, JSON.stringify(cacheLines));
+    assert.match(bad[0].detail, /cache numbering this tool does not model/);
+    assert.match(bad[0].detail, /cannot be checked/);
+  }
+});
+
+test("a musig() of plain keys with a derivation is refused even without a cache record", () => {
+  const { core } = loadModule();
+  const other = "03" + RAW_PUBKEY.slice(2);
+  for (const body of [
+    `tr(musig(${RAW_PUBKEY},${other})/0/*)`,
+    `tr(musig(${RAW_PUBKEY},${other})/<0;1>/*)`,
+    `tr(${RAW_PUBKEY},pk(musig(${RAW_PUBKEY},${other})/0/*))`,
+  ]) {
+    const checks = core.verifyWalletDoc(parseRecords([...REF_WATCH_ONLY_RECORDS, descriptorRecord(body)]), coreDeps);
+    const bad = badChecks(checks);
+    assert.equal(bad.length, 1, JSON.stringify(bad));
+    assert.equal(bad[0].label, "Descriptor cache");
+    assert.match(bad[0].detail, /cache numbering this tool does not model/);
+  }
+});
+
+test("a musig() of extended keys without cache records is refused by the shape line alone", () => {
+  const { core } = loadModule();
+  const otherTpub = EXTRA_ACCOUNT.public.match(/tpub[1-9A-HJ-NP-Za-km-z]{90,}/)[0];
+  const body = `tr(musig(${REF_ACCOUNT_TPUB},${otherTpub}))`;
+  const checks = core.verifyWalletDoc(parseRecords([...REF_WATCH_ONLY_RECORDS, descriptorRecord(body)]), coreDeps);
+  const bad = badChecks(checks);
+  assert.equal(bad.length, 1, JSON.stringify(bad));
+  assert.match(bad[0].detail, /cache numbering this tool does not model/);
+  assert.ok(!checks.some((check) => /undefined|has no cache record/.test(check.detail)), JSON.stringify(bad));
+});
+
 test("a key the cache-numbering walk misses makes the descriptor's cache records fail closed", () => {
   const { core } = loadModule();
   const body = `wpkh( ${REF_ACCOUNT_TPUB}/0/*)`;
@@ -928,6 +1044,815 @@ test("a hardened branch step is not verified against the unhardened child", () =
       !/sits behind a hardened step/.test(own[0].detail),
     JSON.stringify(own),
   );
+});
+
+test("generated wallet cache parents are recomputed through every fixed step", () => {
+  const { core } = loadModule();
+  const checks = core.verifyWalletDoc(parseRecords(GENERATED_ROWS), coreDeps);
+  const lines = corePathCacheLines(checks);
+  assert.equal(lines.length, 6);
+  assert.ok(lines.every((check) => check.tone === "ok"), JSON.stringify(lines));
+  assert.equal(lines.filter((check) => check.tone === "warn").length, 0);
+  assert.deepEqual(badChecks(checks), [], JSON.stringify(badChecks(checks), null, 2));
+});
+
+test("generated last hardened cache records verify too", () => {
+  const { core } = loadModule();
+  const checks = core.verifyWalletDoc(parseRecords(corePathGeneratedRecords({ lastHardened: true })), coreDeps);
+  const lines = corePathCacheLines(checks);
+  assert.equal(lines.length, 12);
+  assert.ok(lines.every((check) => check.tone === "ok"), JSON.stringify(lines));
+  assert.equal(lines.filter((check) => /last hardened key/.test(check.detail)).length, 6);
+  assert.deepEqual(badChecks(checks), [], JSON.stringify(badChecks(checks), null, 2));
+});
+
+test("generated cache tampering is detected for every node field", () => {
+  const { core } = loadModule();
+  const base = corePathGeneratedRecords({ lastHardened: true });
+  const cacheIndexes = base.map(([key], index) => key.startsWith(corePathRecordPrefix("walletdescriptorcache")) ? index : -1).filter((index) => index >= 0);
+  const swapped = base.map(([key, value]) => [key, value]);
+  const firstValue = swapped[cacheIndexes[0]][1];
+  swapped[cacheIndexes[0]][1] = swapped[cacheIndexes[1]][1];
+  swapped[cacheIndexes[1]][1] = firstValue;
+  assert.ok(badChecks(core.verifyWalletDoc(parseRecords(swapped), coreDeps)).some((check) => check.label === "Descriptor cache"));
+
+  const other = buildGeneratedUnitRecords(new Uint8Array(32).fill(77), { lastHardened: true })
+    .map(([key, value]) => [bytesToHex(key), bytesToHex(value)]);
+  const otherParent = other.find(([key]) => key.startsWith(corePathRecordPrefix("walletdescriptorcache")));
+  const replaced = base.map(([key, value]) => [key, value]);
+  replaced[cacheIndexes[0]][1] = otherParent[1];
+  assert.ok(badChecks(core.verifyWalletDoc(parseRecords(replaced), coreDeps)).some((check) => check.label === "Descriptor cache"));
+
+  for (const bodyIndex of [0, 1, 5, 9, 41]) {
+    const rows = corePathFlipKey(base, base[cacheIndexes[0]][0], bodyIndex);
+    const bad = badChecks(core.verifyWalletDoc(parseRecords(rows), coreDeps));
+    assert.ok(bad.some((check) => check.label === "Descriptor cache" && /wildcard parent/.test(check.detail)), `cache byte ${bodyIndex}`);
+  }
+  const otherLast = other.find(([key]) => key.startsWith(corePathRecordPrefix("walletdescriptorlhcache")));
+  const lastRows = base.map(([key, value]) => [key, value]);
+  const lastAt = lastRows.findIndex(([key]) => key.startsWith(corePathRecordPrefix("walletdescriptorlhcache")));
+  lastRows[lastAt][1] = otherLast[1];
+  assert.ok(badChecks(core.verifyWalletDoc(parseRecords(lastRows), coreDeps)).some((check) => /last hardened key 0 is not/.test(check.detail)));
+});
+
+test("removing generated key records makes every hardened cache fail closed", () => {
+  const { core } = loadModule();
+  const rows = GENERATED_ROWS.filter(([key]) => !key.startsWith(corePathRecordPrefix("walletdescriptorkey")));
+  const lines = corePathCacheLines(core.verifyWalletDoc(parseRecords(rows), coreDeps));
+  assert.equal(lines.length, 6);
+  assert.ok(lines.every((check) => check.tone === "bad" && /sits behind a hardened step/.test(check.detail)), JSON.stringify(lines));
+  assert.ok(!lines.some((check) => check.tone === "ok" || check.tone === "warn"));
+});
+
+test("a key record with the right pubkey but the wrong secret cannot verify a cache", () => {
+  const { core } = loadModule();
+  const rows = GENERATED_ROWS.map(([key, value]) => [key, value]);
+  const at = rows.findIndex(([key]) => key.startsWith(corePathRecordPrefix("walletdescriptorkey")));
+  const otherDer = bytesToHex(derForSecret(new Uint8Array(32).fill(7)));
+  const pubkey = hexToBytes(rows[at][0].slice(-66));
+  const keyHash = sha256(sha256(Uint8Array.from([...pubkey, ...hexToBytes(otherDer)])));
+  rows[at][1] = rows[at][1].slice(0, 2) + otherDer + bytesToHex(keyHash);
+  const checks = core.verifyWalletDoc(parseRecords(rows), coreDeps);
+  const lines = corePathCacheLines(checks);
+  assert.equal(lines.length, 6, JSON.stringify(lines));
+  const bad = lines.filter((check) => check.tone === "bad");
+  assert.equal(bad.length, 1, JSON.stringify(lines));
+  assert.match(bad[0].detail, /sits behind a hardened step/);
+  assert.equal(lines.filter((check) => check.tone === "ok").length, 5, JSON.stringify(lines));
+});
+
+test("a file that needs too many key derivations is refused, not computed", () => {
+  const { core } = loadModule();
+  const doc = parseRecords(corePathMetaRecords);
+  const ids = [];
+  // Small scratch databases stay within the writer's one-level B-tree limit.
+  for (let first = 0; first < 3000; first += 50) {
+    const records = [];
+    for (let i = first; i < Math.min(first + 50, 3000); i++) {
+      const body = `wpkh(${REF_ACCOUNT_TPUB}/${i}/1/2/3/4/5/6/7/8/9/10/11/12/13/14/15/*)`;
+      const descriptor = `${body}#${descriptorChecksum(body)}`;
+      const id = bytesToHex(sha256(new TextEncoder().encode(descriptor)));
+      ids.push(id);
+      records.push(corePathDescriptorWithId(descriptor, id), cacheRecord(id, 0, "00".repeat(74)));
+    }
+    const part = parseRecords(records);
+    doc.rows.push(...part.rows);
+    doc.records.push(...part.records);
+    doc.descriptors.push(...part.descriptors);
+  }
+  const order = new Map(ids.map((id, index) => [id, index]));
+  doc.descriptors.sort((a, b) => order.get(a.id) - order.get(b.id));
+  let derivedSteps = 0;
+  const derivePathBodies = (rootBody, steps) => {
+    derivedSteps += steps.length;
+    return { parent: new Uint8Array(74), lastHardened: null };
+  };
+  const checks = core.verifyWalletDoc(doc, { ...coreDeps, derivePathBodies });
+  const lines = corePathCacheLines(checks);
+  assert.equal(lines.length, 3000);
+  assert.ok(derivedSteps <= 50000, `derived ${derivedSteps} steps`);
+  const last = lines[lines.length - 1];
+  assert.equal(last.tone, "bad");
+  assert.match(last.detail, /too many key derivations/);
+  assert.doesNotMatch(lines[0].detail, /too many key derivations/);
+});
+
+test("the budget covers a wallet of many descriptors", () => {
+  const { core } = loadModule();
+  const doc = parseRecords(corePathMetaRecords);
+  const ids = [];
+  // Small scratch databases stay within the writer's one-level B-tree limit.
+  for (let first = 0; first < 700; first += 50) {
+    const records = [];
+    for (let i = first; i < Math.min(first + 50, 700); i++) {
+      const body = `wpkh(${REF_ACCOUNT_TPUB}/${i}/1/2/3/4/5/6/7/8/9/10/11/12/13/14/15/*)`;
+      const descriptor = `${body}#${descriptorChecksum(body)}`;
+      const id = bytesToHex(sha256(new TextEncoder().encode(descriptor)));
+      ids.push(id);
+      records.push(corePathDescriptorWithId(descriptor, id), cacheRecord(id, 0, "00".repeat(74)));
+    }
+    const part = parseRecords(records);
+    doc.rows.push(...part.rows);
+    doc.records.push(...part.records);
+    doc.descriptors.push(...part.descriptors);
+  }
+  const order = new Map(ids.map((id, index) => [id, index]));
+  doc.descriptors.sort((a, b) => order.get(a.id) - order.get(b.id));
+  let derivedSteps = 0;
+  const derivePathBodies = (rootBody, steps) => {
+    derivedSteps += steps.length;
+    return { parent: new Uint8Array(74), lastHardened: null };
+  };
+  const checks = core.verifyWalletDoc(doc, { ...coreDeps, derivePathBodies });
+  const lines = corePathCacheLines(checks);
+  assert.equal(lines.length, 700);
+  for (const line of lines) {
+    assert.doesNotMatch(line.detail, /too many key derivations/);
+  }
+});
+
+test("a hardened provider past the budget does not read its private key", () => {
+  const { core } = loadModule();
+  const doc = parseRecords(corePathMetaRecords);
+  // Small scratch databases stay within the writer's one-level B-tree limit.
+  // At 17 units each, 2941 fillers leave three units; the target needs five.
+  for (let first = 0; first < 2941; first += 50) {
+    const records = [];
+    for (let i = first; i < Math.min(first + 50, 2941); i++) {
+      const body = `wpkh(${REF_ACCOUNT_TPUB}/${i}/1/2/3/4/5/6/7/8/9/10/11/12/13/14/15/*)`;
+      const descriptor = `${body}#${descriptorChecksum(body)}`;
+      const id = bytesToHex(sha256(new TextEncoder().encode(descriptor)));
+      records.push(corePathDescriptorWithId(descriptor, id), cacheRecord(id, 0, "00".repeat(74)));
+    }
+    const part = parseRecords(records);
+    doc.rows.push(...part.rows);
+    doc.records.push(...part.records);
+    doc.descriptors.push(...part.descriptors);
+  }
+  const secret = b58checkDecode(GENERATED_ROOT_TPRV).slice(46, 78);
+  const body = `wpkh(${neuterExtendedKey(GENERATED_ROOT_TPRV)}/0h/1/2/3/*)`;
+  const descriptorRow = descriptorRecord(body);
+  const id = descriptorRow[0].slice(-64);
+  const target = parseRecords([
+    descriptorRow,
+    cacheRecord(id, 0, "00".repeat(74)),
+    corePathPrivateKey(id, secret),
+  ]);
+  doc.rows.push(...target.rows);
+  doc.records.push(...target.records);
+  doc.descriptors.push(...target.descriptors);
+  let publicKeyCalls = 0;
+  const countingPublicKeyForPrivate = (key) => {
+    publicKeyCalls++;
+    return publicKeyForPrivate(key);
+  };
+  const derivePathBodies = (rootBody, steps) => ({
+    parent: new Uint8Array(74),
+    lastHardened: steps.some((step) => step >= 0x80000000) ? new Uint8Array(74) : null,
+  });
+  const checks = core.verifyWalletDoc(doc, {
+    ...coreDeps,
+    derivePathBodies,
+    publicKeyForPrivate: countingPublicKeyForPrivate,
+  });
+  // The key record makes one later call; a provider secret lookup would make two.
+  assert.equal(publicKeyCalls, 1);
+  const lines = corePathCacheLines(checks);
+  const last = lines[lines.length - 1];
+  assert.equal(last.tone, "bad");
+  assert.match(last.detail, /too many key derivations/);
+});
+
+test("private key records past the budget are refused without elliptic-curve work", () => {
+  const { core } = loadModule();
+  const doc = parseRecords(corePathMetaRecords);
+  // Small scratch databases stay within the writer's one-level B-tree limit.
+  // At 17 units each, 2941 fillers leave three units for six key records.
+  for (let first = 0; first < 2941; first += 50) {
+    const records = [];
+    for (let i = first; i < Math.min(first + 50, 2941); i++) {
+      const body = `wpkh(${REF_ACCOUNT_TPUB}/${i}/1/2/3/4/5/6/7/8/9/10/11/12/13/14/15/*)`;
+      const descriptor = `${body}#${descriptorChecksum(body)}`;
+      const id = bytesToHex(sha256(new TextEncoder().encode(descriptor)));
+      records.push(corePathDescriptorWithId(descriptor, id), cacheRecord(id, 0, "00".repeat(74)));
+    }
+    const part = parseRecords(records);
+    doc.rows.push(...part.rows);
+    doc.records.push(...part.records);
+    doc.descriptors.push(...part.descriptors);
+  }
+  const body = `wpkh(${neuterExtendedKey(GENERATED_ROOT_TPRV)}/0h/1/2/3/*)`;
+  const descriptorRow = descriptorRecord(body);
+  const id = descriptorRow[0].slice(-64);
+  const keyRecords = [];
+  for (let i = 1; i <= 6; i++) {
+    const secret = new Uint8Array(32);
+    secret[31] = i;
+    keyRecords.push(corePathPrivateKey(id, secret));
+  }
+  const target = parseRecords([descriptorRow, ...keyRecords]);
+  doc.rows.push(...target.rows);
+  doc.records.push(...target.records);
+  doc.descriptors.push(...target.descriptors);
+  let publicKeyCalls = 0;
+  const countingPublicKeyForPrivate = (key) => {
+    publicKeyCalls++;
+    return publicKeyForPrivate(key);
+  };
+  const derivePathBodies = (rootBody, steps) => ({
+    parent: new Uint8Array(74),
+    lastHardened: steps.some((step) => step >= 0x80000000) ? new Uint8Array(74) : null,
+  });
+  const checks = core.verifyWalletDoc(doc, {
+    ...coreDeps,
+    derivePathBodies,
+    publicKeyForPrivate: countingPublicKeyForPrivate,
+  });
+  assert.equal(publicKeyCalls, 3);
+  const lines = checks.filter((check) => check.label === "Private key record").slice(-6);
+  assert.equal(lines.length, 6, JSON.stringify(lines));
+  assert.equal(lines.filter((check) => check.tone === "ok").length, 3, JSON.stringify(lines));
+  const refused = lines.filter((check) => check.tone === "bad");
+  assert.equal(refused.length, 3, JSON.stringify(lines));
+  for (const line of refused) {
+    assert.match(line.detail, /too many key derivations/);
+  }
+});
+
+const noKey = (checks) => corePathCacheLines(checks).filter((check) => check.tone === "bad" && /sits behind a hardened step and the file holds no private key for it/.test(check.detail)).length;
+
+test("the encrypted-key look-up does not walk every record for every provider", () => {
+  const { core } = loadModule();
+  const keyText = neuterExtendedKey(GENERATED_ROOT_TPRV);
+  const body = "wsh(multi(1," + Array.from({ length: 3000 }, (_, i) => keyText + "/" + i + "h/*").join(",") + "))";
+  const placeholderBody = "wsh(multi(1," + keyText + "/0h/*))";
+  const records = [...corePathMetaRecords, descriptorRecord(placeholderBody), corePathMkey];
+  const doc = parseRecords(records);
+  const entry = doc.descriptors.find((item) => item.id === descriptorId(placeholderBody));
+  assert.ok(entry);
+  // The test writer cannot store a row this large: parse a small row, then
+  // give the entry the large descriptor and one cache record per provider.
+  entry.descriptor = body + "#" + descriptorChecksum(body);
+  entry.id = descriptorId(body);
+  for (let i = 0; i < 3000; i++) entry.caches.push({ keyExpIndex: i, body: new Uint8Array(74) });
+  const verifyDeps = {
+    ...coreDeps,
+    derivePathBodies: () => ({ parent: new Uint8Array(74), lastHardened: new Uint8Array(74) }),
+  };
+  const plainStarted = Date.now();
+  const plainChecks = core.verifyWalletDoc(doc, verifyDeps);
+  const plain = Date.now() - plainStarted;
+  const providerPubkey = b58checkDecode(keyText).slice(45, 78);
+  entry.encryptedPubkeys ??= [];
+  for (let i = 0; entry.encryptedPubkeys.length < 15000; i++) {
+    const copy = providerPubkey.slice();
+    copy[31] = i >> 8;
+    copy[32] = i & 255;
+    if (copy[31] === providerPubkey[31] && copy[32] === providerPubkey[32]) continue;
+    entry.encryptedPubkeys.push(copy);
+  }
+  const loadedStarted = Date.now();
+  const checks = core.verifyWalletDoc(doc, verifyDeps);
+  const loaded = Date.now() - loadedStarted;
+  assert.ok(loaded - plain < 3000, "the look-up walked every record for every provider");
+  assert.equal(noKey(plainChecks), 3000);
+  assert.equal(noKey(checks), 3000);
+});
+
+test("the key-record look-up does not walk every record for every provider", () => {
+  const { core } = loadModule();
+  const keyText = neuterExtendedKey(GENERATED_ROOT_TPRV);
+  const body = "wsh(multi(1," + Array.from({ length: 3000 }, (_, i) => keyText + "/" + i + "h/*").join(",") + "))";
+  const placeholderBody = "wsh(multi(1," + keyText + "/0h/*))";
+  const records = [...corePathMetaRecords, descriptorRecord(placeholderBody)];
+  const doc = parseRecords(records);
+  const entry = doc.descriptors.find((item) => item.id === descriptorId(placeholderBody));
+  assert.ok(entry);
+  // The test writer cannot store a row this large: parse a small row, then
+  // give the entry the large descriptor and one cache record per provider.
+  entry.descriptor = body + "#" + descriptorChecksum(body);
+  entry.id = descriptorId(body);
+  for (let i = 0; i < 3000; i++) entry.caches.push({ keyExpIndex: i, body: new Uint8Array(74) });
+  const verifyDeps = {
+    ...coreDeps,
+    derivePathBodies: () => ({ parent: new Uint8Array(74), lastHardened: new Uint8Array(74) }),
+  };
+  const plainStarted = Date.now();
+  const plainChecks = core.verifyWalletDoc(doc, verifyDeps);
+  const plain = Date.now() - plainStarted;
+  const providerPubkey = b58checkDecode(keyText).slice(45, 78);
+  const shaped = new Uint8Array(214); shaped[0] = 0x30; shaped[6] = 0x04; shaped[7] = 0x20;
+  for (let i = 0; entry.keys.length < 15000; i++) {
+    const copy = providerPubkey.slice();
+    copy[31] = i >> 8;
+    copy[32] = i & 255;
+    if (copy[31] === providerPubkey[31] && copy[32] === providerPubkey[32]) continue;
+    entry.keys.push({ pubkey: copy, der: shaped, keyHash: new Uint8Array(32) });
+  }
+  let publicKeyCalls = 0;
+  const loadedStarted = Date.now();
+  const checks = core.verifyWalletDoc(doc, {
+    ...verifyDeps,
+    publicKeyForPrivate: () => {
+      publicKeyCalls++;
+      return new Uint8Array(33);
+    },
+  });
+  const loaded = Date.now() - loadedStarted;
+  assert.ok(loaded - plain < 3000, "the look-up walked every record for every provider");
+  assert.equal(noKey(plainChecks), 3000);
+  assert.equal(noKey(checks), 3000);
+  assert.equal(publicKeyCalls, 15000, "one check for each record, none for each provider");
+});
+
+test("encrypted generated caches use the last hardened record and warn without plaintext keys", () => {
+  const { core } = loadModule();
+  const rows = [...corePathGeneratedRecords({ encrypted: true, lastHardened: true }), corePathMkey];
+  const checks = core.verifyWalletDoc(parseRecords(rows), coreDeps);
+  const lines = corePathCacheLines(checks);
+  assert.equal(lines.length, 6);
+  assert.ok(lines.every((check) => check.tone === "warn" && /is encrypted in this file/.test(check.detail)), JSON.stringify(lines));
+  assert.deepEqual(badChecks(checks), [], JSON.stringify(badChecks(checks), null, 2));
+
+  const parentKey = rows.find(([key]) => key.startsWith(corePathRecordPrefix("walletdescriptorcache")))[0];
+  const lastKey = rows.find(([key]) => key.startsWith(corePathRecordPrefix("walletdescriptorlhcache")))[0];
+  for (const changed of [
+    corePathFlipKey(rows, parentKey, 41),
+    corePathFlipKey(rows, lastKey, 0),
+    corePathFlipKey(rows, lastKey, 5),
+  ]) {
+    assert.ok(badChecks(core.verifyWalletDoc(parseRecords(changed), coreDeps)).some((check) => /does not agree/.test(check.detail)));
+  }
+  const noMkey = rows.filter(([key]) => !key.startsWith(corePathRecordPrefix("mkey")));
+  assert.ok(badChecks(core.verifyWalletDoc(parseRecords(noMkey), coreDeps)).some((check) => /sits behind a hardened step/.test(check.detail)));
+  const noLast = rows.filter(([key]) => !key.startsWith(corePathRecordPrefix("walletdescriptorlhcache")));
+  const noLastLines = corePathCacheLines(core.verifyWalletDoc(parseRecords(noLast), coreDeps));
+  assert.ok(noLastLines.every((check) => check.tone === "warn" && /is encrypted in this file/.test(check.detail)));
+});
+
+test("the real Core encrypted cache records agree and detect flipped bits", () => {
+  const { core } = loadModule();
+  const body = CORE_ENCRYPTED_CACHE.descriptor.split("#")[0];
+  const parentRow = cacheRecord(CORE_ENCRYPTED_CACHE.id, 0, CORE_ENCRYPTED_CACHE.parent);
+  const lastRow = corePathLastHardened(CORE_ENCRYPTED_CACHE.id, 0, CORE_ENCRYPTED_CACHE.lastHardened);
+  const rows = [
+    ...REF_WATCH_ONLY_RECORDS,
+    corePathDescriptorWithId(CORE_ENCRYPTED_CACHE.descriptor, CORE_ENCRYPTED_CACHE.id),
+    parentRow,
+    lastRow,
+    corePathEncryptedKey(CORE_ENCRYPTED_CACHE.id, CORE_ENCRYPTED_CACHE.rootPubkey),
+    corePathMkey,
+  ];
+  const own = corePathOwnCacheLines(core.verifyWalletDoc(parseRecords(rows), coreDeps), body);
+  assert.equal(own.length, 1);
+  assert.equal(own[0].tone, "warn");
+  assert.match(own[0].detail, /is encrypted in this file/);
+  for (const changed of [corePathFlipKey(rows, parentRow[0], 41), corePathFlipKey(rows, lastRow[0], 9)]) {
+    const lines = corePathOwnCacheLines(core.verifyWalletDoc(parseRecords(changed), coreDeps), body);
+    assert.ok(lines.some((check) => check.tone === "bad" && /does not agree/.test(check.detail)), JSON.stringify(lines));
+  }
+});
+
+test("a signing wallet cannot move one descriptor onto the encrypted route", () => {
+  const { core } = loadModule();
+  const prefix = corePathRecordPrefix("walletdescriptorkey");
+  const keyRow = GENERATED_ROWS.find(([key]) => key.startsWith(prefix));
+  assert.ok(keyRow, "the fixture has a plain key record");
+  const id = keyRow[0].slice(prefix.length, prefix.length + 64);
+  const pubkey = keyRow[0].slice(-66);
+  const rows = GENERATED_ROWS.filter(([key]) => key !== keyRow[0]);
+  rows.push(corePathEncryptedKey(id, pubkey), corePathMkey);
+  const checks = core.verifyWalletDoc(parseRecords(rows), coreDeps);
+  const walletKeys = checks.find((check) => check.label === "Wallet keys");
+  assert.ok(walletKeys, "the mixed key records are reported");
+  assert.equal(walletKeys.tone, "bad");
+  assert.match(walletKeys.detail, /both plain and encrypted/);
+
+  const encryptedRows = [...corePathGeneratedRecords({ encrypted: true, lastHardened: true }), corePathMkey];
+  const encryptedChecks = core.verifyWalletDoc(parseRecords(encryptedRows), coreDeps);
+  assert.ok(!encryptedChecks.some((check) => check.label === "Wallet keys"));
+  assert.deepEqual(badChecks(encryptedChecks), [], JSON.stringify(badChecks(encryptedChecks), null, 2));
+});
+
+test("encrypted key and master key records must decode before they select the encrypted route", () => {
+  const { core } = loadModule();
+  const rows = [...corePathGeneratedRecords({ encrypted: true, lastHardened: true }), corePathMkey];
+  const assertBrokenMasterKey = (brokenRows) => {
+    const checks = core.verifyWalletDoc(parseRecords(brokenRows), coreDeps);
+    assert.ok(checks.some((check) => check.label === "Undecodable record" && check.tone === "bad"), JSON.stringify(checks));
+    const lines = corePathCacheLines(checks);
+    assert.equal(lines.length, 6, JSON.stringify(lines));
+    assert.ok(lines.every((check) => check.tone === "bad"), JSON.stringify(lines));
+    assert.ok(!lines.some((check) => check.tone === "warn"));
+  };
+  assertBrokenMasterKey(rows.map(([key, value]) => [key, key === corePathMkey[0] ? "00" : value]));
+  assertBrokenMasterKey(rows.map(([key, value]) => [key === corePathMkey[0] ? "046d6b6579" : key, value]));
+
+  const ckeyAt = rows.findIndex(([key]) => key.startsWith(corePathRecordPrefix("walletdescriptorckey")));
+  assert.ok(ckeyAt >= 0, "the fixture has an encrypted key record");
+  const brokenCkey = rows.map(([key, value]) => [key, value]);
+  brokenCkey[ckeyAt][1] = "00";
+  const ckeyChecks = core.verifyWalletDoc(parseRecords(brokenCkey), coreDeps);
+  assert.ok(ckeyChecks.some((check) => check.label === "Undecodable record" && check.tone === "bad"));
+  assert.ok(corePathCacheLines(ckeyChecks).some((check) => check.tone === "bad"), JSON.stringify(ckeyChecks));
+
+  const descriptorRow = rows.find(([key]) => key.startsWith(corePathRecordPrefix("walletdescriptor")));
+  assert.ok(descriptorRow, "the fixture has a descriptor");
+  const id = descriptorRow[0].slice(-64);
+  const uncompressedCkey = [
+    corePathRecordPrefix("walletdescriptorckey") + id + "41" + "04" + "00".repeat(64),
+    "30" + "00".repeat(48),
+  ];
+  const uncompressedChecks = core.verifyWalletDoc(parseRecords([...rows, uncompressedCkey]), coreDeps);
+  assert.ok(!uncompressedChecks.some((check) => check.label === "Undecodable record"), JSON.stringify(uncompressedChecks));
+});
+
+test("a last hardened record and its parent with the same wrong depth are refused", () => {
+  const { core } = loadModule();
+  const rows = [...corePathGeneratedRecords({ encrypted: true, lastHardened: true }), corePathMkey];
+  const lastHardenedPrefix = corePathRecordPrefix("walletdescriptorlhcache");
+  const lastHardened = rows.find(([key]) => key.startsWith(lastHardenedPrefix));
+  assert.ok(lastHardened, "the fixture has a last hardened record");
+  const id = lastHardened[0].slice(lastHardenedPrefix.length, lastHardenedPrefix.length + 64);
+  const parent = rows.find(([key]) => key.startsWith(corePathRecordPrefix("walletdescriptorcache") + id));
+  assert.ok(parent, "the fixture has the parent cache record with the same id");
+  const bumpDepth = (source, rowKey) => {
+    const copy = source.map(([key, value]) => [key, value]);
+    const at = copy.findIndex(([key]) => key === rowKey);
+    assert.ok(at >= 0, "the record whose depth changes exists");
+    const value = hexToBytes(copy[at][1]);
+    value[1] += 1;
+    copy[at][1] = bytesToHex(value);
+    return copy;
+  };
+  for (const [label, keys] of [
+    ["both records", [lastHardened[0], parent[0]]],
+    ["last hardened record only", [lastHardened[0]]],
+    ["parent cache record only", [parent[0]]],
+  ]) {
+    let changed = rows;
+    for (const key of keys) changed = bumpDepth(changed, key);
+    const lines = corePathCacheLines(core.verifyWalletDoc(parseRecords(changed), coreDeps));
+    assert.equal(lines.length, 6, label + ": " + JSON.stringify(lines));
+    const bad = lines.filter((check) => check.tone === "bad");
+    assert.equal(bad.length, 1, label + ": " + JSON.stringify(lines));
+    assert.match(bad[0].detail, /does not agree with the file's last hardened key/, label);
+    assert.equal(lines.filter((check) => check.tone === "warn").length, 5, label + ": " + JSON.stringify(lines));
+  }
+});
+
+test("the encrypted route needs an encrypted key record of the provider's own key", () => {
+  const { core } = loadModule();
+  const rows = [...corePathGeneratedRecords({ encrypted: true, lastHardened: true }), corePathMkey];
+  const prefix = corePathRecordPrefix("walletdescriptorckey");
+  let changedKeys = 0;
+  const changed = rows.map(([key, value]) => {
+    if (!key.startsWith(prefix)) return [key, value];
+    changedKeys += 1;
+    return [key.slice(0, -66) + "02" + "11".repeat(32), value];
+  });
+  assert.equal(changedKeys, 6, "all six encrypted key records change");
+  const lines = corePathCacheLines(core.verifyWalletDoc(parseRecords(changed), coreDeps));
+  assert.equal(lines.length, 6, JSON.stringify(lines));
+  assert.ok(lines.every((check) => check.tone === "bad" && /sits behind a hardened step and the file holds no private key for it/.test(check.detail)), JSON.stringify(lines));
+  assert.ok(!lines.some((check) => check.tone === "warn"), JSON.stringify(lines));
+});
+
+test("a key decoder that returns a plain list fails every cache line", () => {
+  const { core } = loadModule();
+  const listDeps = { ...coreDeps, base58Decode: (text) => Array.from(coreDeps.base58Decode(text)) };
+  const encryptedRows = [...corePathGeneratedRecords({ encrypted: true, lastHardened: true }), corePathMkey];
+  const plainRows = corePathGeneratedRecords({ lastHardened: true });
+  for (const rows of [encryptedRows, plainRows]) {
+    const lines = corePathCacheLines(core.verifyWalletDoc(parseRecords(rows), listDeps));
+    assert.equal(lines.length, 6, JSON.stringify(lines));
+    assert.ok(lines.every((check) => check.tone === "bad" && /could not be recomputed from the descriptor's key/.test(check.detail)), JSON.stringify(lines));
+  }
+  const usual = corePathCacheLines(core.verifyWalletDoc(parseRecords(encryptedRows), coreDeps));
+  assert.equal(usual.length, 6);
+  assert.ok(usual.every((check) => check.tone === "warn"), "the usual decoder still gives the six warnings");
+});
+
+test("each rule of the master key record is checked on its own", () => {
+  const { core } = loadModule();
+  const rows = [...corePathGeneratedRecords({ encrypted: true, lastHardened: true }), corePathMkey];
+  const crypted = "30" + "aa".repeat(48);
+  const salt = "08" + "bb".repeat(8);
+  const method = "00000000";
+  const rounds = "a0860100";
+  const parameters = "00";
+  const mkeyValue = crypted + salt + method + rounds + parameters;
+  assert.equal(mkeyValue, corePathMkey[1], "the named parts reproduce the fixture");
+  const cases = [
+    ["3-byte id", "046d6b6579" + "010000", mkeyValue],
+    ["5-byte id", "046d6b6579" + "0100000000", mkeyValue],
+    ["47-byte crypted key", corePathMkey[0], "2f" + "aa".repeat(47) + salt + method + rounds + parameters],
+    ["49-byte crypted key", corePathMkey[0], "31" + "aa".repeat(49) + salt + method + rounds + parameters],
+    ["7-byte salt", corePathMkey[0], crypted + "07" + "bb".repeat(7) + method + rounds + parameters],
+    ["9-byte salt", corePathMkey[0], crypted + "09" + "bb".repeat(9) + method + rounds + parameters],
+    ["method 1", corePathMkey[0], crypted + salt + "01000000" + rounds + parameters],
+    ["rounds 0", corePathMkey[0], crypted + salt + method + "00000000" + parameters],
+    ["extra byte", corePathMkey[0], mkeyValue + "00"],
+    ["missing parameter byte", corePathMkey[0], crypted + salt + method + rounds + "01"],
+  ];
+  for (const [label, key, value] of cases) {
+    const changed = rows.map(([rowKey, rowValue]) => rowKey === corePathMkey[0] ? [key, value] : [rowKey, rowValue]);
+    const checks = core.verifyWalletDoc(parseRecords(changed), coreDeps);
+    assert.ok(checks.some((check) => check.label === "Undecodable record" && check.tone === "bad"), label + ": " + JSON.stringify(checks));
+    const lines = corePathCacheLines(checks);
+    assert.equal(lines.length, 6, label + ": " + JSON.stringify(lines));
+    assert.ok(lines.every((check) => check.tone === "bad"), label + ": " + JSON.stringify(lines));
+    assert.ok(!lines.some((check) => check.tone === "warn"), label + ": a warning survived");
+  }
+
+  const acceptedValue = crypted + salt + method + rounds + "01cc";
+  const acceptedRows = rows.map(([key, value]) => [key, key === corePathMkey[0] ? acceptedValue : value]);
+  const acceptedChecks = core.verifyWalletDoc(parseRecords(acceptedRows), coreDeps);
+  assert.ok(!acceptedChecks.some((check) => check.label === "Undecodable record"), JSON.stringify(acceptedChecks));
+  const acceptedLines = corePathCacheLines(acceptedChecks);
+  assert.equal(acceptedLines.length, 6, JSON.stringify(acceptedLines));
+  assert.ok(acceptedLines.every((check) => check.tone === "warn"), JSON.stringify(acceptedLines));
+  assert.deepEqual(badChecks(acceptedChecks), [], JSON.stringify(badChecks(acceptedChecks), null, 2));
+});
+
+test("an encrypted key record must hold whole cipher blocks and nothing else", () => {
+  const { core } = loadModule();
+  const rows = [...corePathGeneratedRecords({ encrypted: true, lastHardened: true }), corePathMkey];
+  const ckeyAt = rows.findIndex(([key]) => key.startsWith(corePathRecordPrefix("walletdescriptorckey")));
+  assert.ok(ckeyAt >= 0, "the fixture has an encrypted key record");
+  const ckeyKey = rows[ckeyAt][0];
+  for (const [label, brokenValue] of [
+    ["24 byte payload", "18" + "00".repeat(24)],
+    ["47 byte payload", "30" + "00".repeat(47)],
+    ["49 byte payload", "30" + "00".repeat(49)],
+  ]) {
+    const changed = rows.map(([key, value]) => [key, key === ckeyKey ? brokenValue : value]);
+    const checks = core.verifyWalletDoc(parseRecords(changed), coreDeps);
+    assert.ok(checks.some((check) => check.label === "Undecodable record" && check.tone === "bad"), label + ": " + JSON.stringify(checks));
+    const lines = corePathCacheLines(checks);
+    assert.equal(lines.length, 6, label + ": " + JSON.stringify(lines));
+    const bad = lines.filter((check) => check.tone === "bad");
+    assert.equal(bad.length, 1, label + ": " + JSON.stringify(lines));
+    assert.match(bad[0].detail, /sits behind a hardened step/, label);
+    assert.equal(lines.filter((check) => check.tone === "warn").length, 5, label + ": " + JSON.stringify(lines));
+  }
+});
+
+test("malformed cache and key values are undecodable records, not attached entries", async (t) => {
+  const { core } = loadModule();
+  const descriptorRow = GENERATED_ROWS.find(([key]) => key.startsWith(corePathRecordPrefix("walletdescriptor")));
+  assert.ok(descriptorRow, "the fixture has a descriptor");
+  const id = descriptorRow[0].slice(-64);
+  const malformedValue = "4b" + "00".repeat(74);
+  const undecodable = (checks) => checks.some((check) => check.label === "Undecodable record" && check.tone === "bad");
+
+  const lastRows = [...GENERATED_ROWS, [
+    corePathRecordPrefix("walletdescriptorlhcache") + id + u32leHex(7),
+    malformedValue,
+  ]];
+  const lastDoc = parseRecords(lastRows);
+  assert.ok(lastDoc.descriptors.every((entry) => entry.lastHardened.every((item) => item.body instanceof Uint8Array)));
+  assert.ok(undecodable(core.verifyWalletDoc(lastDoc, coreDeps)));
+  const { out } = await loadReport(t, lastRows);
+  assert.match(out.innerHTML, /data-core-checks/);
+
+  const cacheRows = [...GENERATED_ROWS, [
+    corePathRecordPrefix("walletdescriptorcache") + id + u32leHex(8),
+    malformedValue,
+  ]];
+  const cacheDoc = parseRecords(cacheRows);
+  assert.ok(cacheDoc.descriptors.every((entry) => entry.caches.every((item) => item.body instanceof Uint8Array)));
+  assert.ok(undecodable(core.verifyWalletDoc(cacheDoc, coreDeps)));
+
+  const cutKey = corePathPrivateKey(id, new Uint8Array(32).fill(7));
+  cutKey[1] = cutKey[1].slice(0, -2);
+  const keyDoc = parseRecords([...GENERATED_ROWS, cutKey]);
+  assert.ok(keyDoc.descriptors.every((entry) => entry.keys.every((item) => item.der instanceof Uint8Array && item.keyHash instanceof Uint8Array)));
+  assert.ok(undecodable(core.verifyWalletDoc(keyDoc, coreDeps)));
+});
+
+test("a descriptor with more than one hash mark is refused", () => {
+  const { core } = loadModule();
+  const a = REF_ACCOUNT_TPUB;
+  let account = hdMasterFromSeed(GENERATED_SEED);
+  for (const index of [84, 1, 0]) account = hdDeriveHardened(account, index);
+  const b = serializeExtendedKey(account, 0x043587cf, false);
+  assert.notEqual(a, b);
+  const body = `wpkh(${a}/0/*)#wpkh(${b}/0/*)`;
+  const row = descriptorRecord(body);
+  const id = row[0].slice(-64);
+  const parent = bytesToHex(corePathParent(a, [0]));
+  const doc = parseRecords([...corePathMetaRecords, row, cacheRecord(id, 0, parent)]);
+  const checks = core.verifyWalletDoc(doc, coreDeps);
+  const checksum = checks.find((check) => check.label === "Descriptor checksum");
+  assert.ok(checksum, JSON.stringify(checks));
+  assert.equal(checksum.tone, "bad");
+  assert.match(checksum.detail, /more than one/);
+  assert.notEqual(doc.descriptors[0].shownPublic, true);
+});
+
+test("an unconfirmed key cache never reads as all checks passed", async (t) => {
+  const { core } = loadModule();
+  const encryptedRows = [...corePathGeneratedRecords({ encrypted: true, lastHardened: true }), corePathMkey];
+  const checks = core.verifyWalletDoc(parseRecords(encryptedRows), coreDeps);
+  assert.ok(corePathCacheLines(checks).some((check) => check.tone === "warn"));
+  for (const check of checks) {
+    assert.equal(check.unconfirmed === true, check.label === "Descriptor cache" && check.tone === "warn", JSON.stringify(check));
+  }
+  await t.test("encrypted wallet report", async (t) => {
+    const { out } = await loadReport(t, encryptedRows);
+    assert.match(out.innerHTML, /NOT FULLY CHECKED/);
+    assert.doesNotMatch(out.innerHTML, /ALL CHECKS PASSED/);
+  });
+  await t.test("plain wallet report", async (t) => {
+    const { out } = await loadReport(t, GENERATED_ROWS);
+    assert.match(out.innerHTML, /ALL CHECKS PASSED/);
+    assert.doesNotMatch(out.innerHTML, /NOT FULLY/);
+  });
+});
+
+test("public cache derivation covers empty, fixed, and wildcard paths", () => {
+  const { core } = loadModule();
+  const cases = [
+    ["", [], [0]],
+    ["/0/5", [0, 5], [0, 6]],
+    ["/*", [], [0]],
+    ["/0/0/*", [0, 0], [0, 1]],
+    ["/1/2/3/*", [1, 2, 3], [1, 2, 4]],
+  ];
+  for (const [tail, steps, wrongSteps] of cases) {
+    const body = `wpkh(${REF_ACCOUNT_TPUB}${tail})`;
+    const id = descriptorId(body);
+    const parent = bytesToHex(corePathParent(REF_ACCOUNT_TPUB, steps));
+    const good = corePathOwnCacheLines(core.verifyWalletDoc(parseRecords([...REF_WATCH_ONLY_RECORDS, descriptorRecord(body), cacheRecord(id, 0, parent)]), coreDeps), body);
+    assert.equal(good.length, 1, body);
+    assert.equal(good[0].tone, "ok", body);
+    const wrong = bytesToHex(corePathParent(REF_ACCOUNT_TPUB, wrongSteps));
+    const bad = corePathOwnCacheLines(core.verifyWalletDoc(parseRecords([...REF_WATCH_ONLY_RECORDS, descriptorRecord(body), cacheRecord(id, 0, wrong)]), coreDeps), body);
+    assert.equal(bad.length, 1, body);
+    assert.equal(bad[0].tone, "bad", body);
+  }
+});
+
+test("last hardened records are refused for public providers and unknown numbers", () => {
+  const { core } = loadModule();
+  const body = `wpkh(${REF_ACCOUNT_TPUB}/0/*)`;
+  const id = descriptorId(body);
+  const parent = bytesToHex(corePathParent(REF_ACCOUNT_TPUB, [0]));
+  const base = [...corePathMetaRecords, descriptorRecord(body), cacheRecord(id, 0, parent)];
+  const noHardened = corePathCacheLines(core.verifyWalletDoc(parseRecords([...base, corePathLastHardened(id, 0, parent)]), coreDeps));
+  assert.ok(noHardened.some((check) => check.tone === "bad" && /last hardened key for provider 0/.test(check.detail)));
+  const unknown = corePathCacheLines(core.verifyWalletDoc(parseRecords([...base, corePathLastHardened(id, 7, parent)]), coreDeps));
+  assert.ok(unknown.some((check) => check.tone === "bad" && /last hardened key for provider 7/.test(check.detail)));
+});
+
+test("cache key expression numbers are collected in one walk", () => {
+  const source = read("src/js/core-wallet.js");
+  assert.match(source, /cacheKeyExpIndexes\(/);
+  assert.doesNotMatch(source, /cacheKeyExpIndex\(/);
+});
+
+test("a seventeen-step plain path is checked against its cache parent", () => {
+  const { core } = loadModule();
+  const steps = Array.from({ length: 17 }, (_, index) => index);
+  const body = `wpkh(${REF_ACCOUNT_TPUB}/${steps.join("/")}/*)`;
+  const descriptorRow = corePathRawDescriptor(body);
+  const id = descriptorRow[0].slice(-64);
+  const parent = corePathParent(REF_ACCOUNT_TPUB, steps);
+  const rows = [...corePathMetaRecords, descriptorRow, cacheRecord(id, 0, bytesToHex(parent))];
+  const good = corePathCacheLines(core.verifyWalletDoc(parseRecords(rows), coreDeps));
+  assert.equal(good.length, 1);
+  assert.equal(good[0].tone, "ok");
+  const wrongParent = Uint8Array.from(parent);
+  wrongParent[0] ^= 1;
+  const wrongRows = [...corePathMetaRecords, descriptorRow, cacheRecord(id, 0, bytesToHex(wrongParent))];
+  const wrong = corePathCacheLines(core.verifyWalletDoc(parseRecords(wrongRows), coreDeps));
+  assert.equal(wrong.length, 1);
+  assert.equal(wrong[0].tone, "bad");
+  assert.match(wrong[0].detail, /wildcard parent/);
+});
+
+test("path shapes Core never writes have exactly one bad cache line", () => {
+  const { core } = loadModule();
+  const shapes = ["/<0;1>/*", " /0/*", "/00/*", "/0H/*", "/2147483648/*", "/0/*h"];
+  for (const shape of shapes) {
+    const body = `wpkh(${REF_ACCOUNT_TPUB}${shape})`;
+    const descriptorRow = corePathRawDescriptor(body);
+    const id = descriptorRow[0].slice(-64);
+    const rows = [...corePathMetaRecords, descriptorRow, cacheRecord(id, 0, bytesToHex(corePathRootBody(REF_ACCOUNT_TPUB)))];
+    const lines = corePathCacheLines(core.verifyWalletDoc(parseRecords(rows), coreDeps));
+    assert.equal(lines.length, 1, body);
+    assert.equal(lines[0].tone, "bad", body);
+    assert.match(lines[0].detail, shape === "/0/*h" ? /ends in a hardened wildcard/ : /has a key path Bitcoin Core does not write/);
+  }
+});
+
+test("a multisig needs a private key only for its hardened provider", () => {
+  const { core } = loadModule();
+  const masterA = hdMasterFromSeed(new Uint8Array(32).fill(31));
+  const masterB = hdMasterFromSeed(new Uint8Array(32).fill(32));
+  const a = serializeExtendedKey(masterA, 0x043587cf, false);
+  const b = serializeExtendedKey(masterB, 0x043587cf, false);
+  const body = `wsh(sortedmulti(1,${a}/48h/0/*,${b}/0/*))`;
+  const id = descriptorId(body);
+  const parentA = bytesToHex(corePathParent(a, [0x80000000 + 48, 0], masterA.secret));
+  const parentB = bytesToHex(corePathParent(b, [0]));
+  const base = [...corePathMetaRecords, descriptorRecord(body), cacheRecord(id, 0, parentA), cacheRecord(id, 1, parentB)];
+  const withA = corePathCacheLines(core.verifyWalletDoc(parseRecords([...base, corePathPrivateKey(id, masterA.secret)]), coreDeps));
+  assert.equal(withA.length, 2);
+  assert.ok(withA.every((check) => check.tone === "ok"), JSON.stringify(withA));
+  const withB = corePathCacheLines(core.verifyWalletDoc(parseRecords([...base, corePathPrivateKey(id, masterB.secret)]), coreDeps));
+  assert.ok(withB.some((check) => /cache 0 /.test(check.detail) && check.tone === "bad" && /sits behind a hardened step/.test(check.detail)));
+  assert.ok(withB.some((check) => /cache 1 /.test(check.detail) && check.tone === "ok"));
+});
+
+test("a missing parent behind a hardened step is reported as missing", () => {
+  const { core } = loadModule();
+  const master = hdMasterFromSeed(new Uint8Array(32).fill(41));
+  const a = serializeExtendedKey(master, 0x043587cf, false);
+  const body = `wpkh(${a}/48h/0/*)`;
+  const id = descriptorId(body);
+  const rows = [...corePathMetaRecords, descriptorRecord(body), corePathPrivateKey(id, master.secret)];
+  const lines = corePathCacheLines(core.verifyWalletDoc(parseRecords(rows), coreDeps));
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].tone, "bad");
+  assert.match(lines[0].detail, /has no cache record/);
+});
+
+test("a derived-key cache record with a 40 byte tail is refused", () => {
+  const { core } = loadModule();
+  const body = `wpkh(${REF_ACCOUNT_TPUB}/0/*)`;
+  const id = descriptorId(body);
+  const good = cacheRecord(id, 0, bytesToHex(corePathParent(REF_ACCOUNT_TPUB, [0])));
+  const malformed = [good[0] + "00000000", good[1]];
+  const bad = badChecks(core.verifyWalletDoc(parseRecords([...corePathMetaRecords, descriptorRecord(body), good, malformed]), coreDeps));
+  assert.ok(bad.some((check) => /walletdescriptorcache key must end in id \+ key index/.test(check.detail)), JSON.stringify(bad));
+});
+
+test("a last-hardened cache record with a 40 byte tail is refused", () => {
+  const { core } = loadModule();
+  const body = `wpkh(${REF_ACCOUNT_TPUB}/0/*)`;
+  const id = descriptorId(body);
+  const good = cacheRecord(id, 0, bytesToHex(corePathParent(REF_ACCOUNT_TPUB, [0])));
+  const lastHardened = corePathLastHardened(id, 0, "00".repeat(74));
+  const malformed = [lastHardened[0] + "00000000", lastHardened[1]];
+  const bad = badChecks(core.verifyWalletDoc(parseRecords([...corePathMetaRecords, descriptorRecord(body), good, malformed]), coreDeps));
+  assert.ok(bad.some((check) => /walletdescriptorlhcache key must end in id \+ key index/.test(check.detail)), JSON.stringify(bad));
+});
+
+test("a private extended key in descriptor text is bad without printing the key", () => {
+  const { core } = loadModule();
+  const body = EXTRA_ACCOUNT.private.split("#")[0];
+  const checks = core.verifyWalletDoc(parseRecords([...corePathMetaRecords, corePathRawDescriptor(body)]), coreDeps);
+  const line = checks.find((check) => check.label === "Descriptor key");
+  assert.ok(line && line.tone === "bad", JSON.stringify(checks));
+  const secretText = body.match(/tprv[1-9A-HJ-NP-Za-km-z]+/)[0];
+  assert.ok(!line.detail.includes(secretText));
+});
+
+test("recent Core version records without minversion are accepted", () => {
+  const { core } = loadModule();
+  const withoutMin = REF_WATCH_ONLY_RECORDS.filter(([key]) => !key.startsWith(corePathRecordPrefix("minversion")));
+  const checks = core.verifyWalletDoc(parseRecords(withoutMin), coreDeps);
+  const client = checks.find((check) => check.label === "Client version");
+  assert.equal(client.tone, "ok");
+  assert.match(client.detail, /no minversion record \(recent Bitcoin Core versions do not write one\)/);
+  const low = REF_WATCH_ONLY_RECORDS.map(([key, value]) => [key, key.startsWith(corePathRecordPrefix("version")) ? "00000000" : value]);
+  assert.ok(badChecks(core.verifyWalletDoc(parseRecords(low), coreDeps)).some((check) => check.label === "Client version" && /below minversion/.test(check.detail)));
+});
+
+test("ckey records mark encryption for imports and private descriptor appends", () => {
+  const { core } = loadModule();
+  assert.equal(core.isEncryptedKeyRecord({ name: "walletdescriptorckey" }), true);
+  assert.equal(core.isEncryptedKeyRecord({ name: "walletdescriptorcryptedkey" }), true);
+  assert.equal(core.isEncryptedKeyRecord({ name: "walletdescriptorkey" }), false);
+  const descriptorRow = REF_PRIVATE_RECORDS.find(([key]) => key.startsWith(corePathRecordPrefix("walletdescriptor")));
+  const id = descriptorRow[0].slice(-64);
+  const pubkey = bytesToHex(b58checkDecode(REF_ACCOUNT_TPUB).slice(45));
+  const doc = parseRecords([...REF_PRIVATE_RECORDS, corePathEncryptedKey(id, pubkey)]);
+  const unit = core.unitFromDescriptor(EXTRA_ACCOUNT.private, { internal: false }, coreDeps);
+  assert.throws(() => core.appendDescriptorRows(doc, unit, coreDeps, REF_CREATION_TIME), /encrypted/);
+  assert.equal(core.stationImports(doc, coreDeps).reason, "encrypted");
 });
 
 test("detects an active record whose type does not match the descriptor wrapper", () => {
@@ -1450,6 +2375,83 @@ test("a Core-generated wallet imports as exactly one root key", () => {
   assert.equal(item.fingerprint.length, 8, "the displayed fingerprint is the BIP32 4-byte head");
 });
 
+test("the import scan does key work only for the record that names the descriptor's key", () => {
+  const { core } = loadModule();
+  const doc = parseHex(GENERATED_ROWS);
+  const expectedCalls = doc.descriptors.filter((entry) => entry.keys.length).length;
+  const entry = doc.descriptors.find((entry) => entry.keys.length);
+  const genuine = entry.keys[0];
+  for (const mask of [1, 2, 3, 4, 5]) {
+    const changed = new Uint8Array(genuine.pubkey);
+    changed[changed.length - 1] ^= mask;
+    entry.keys.push({ ...genuine, pubkey: changed });
+  }
+  let calls = 0;
+  const countingDeps = {
+    ...importDeps,
+    publicKeyForPrivate: (secret) => {
+      calls++;
+      return importDeps.publicKeyForPrivate(secret);
+    },
+  };
+  const result = core.stationImports(doc, countingDeps);
+  assert.equal(calls, expectedCalls);
+  assert.equal(result.skipped, 5);
+  assert.equal(result.imports.length, 1);
+  assert.equal(result.imports[0].xprv, GENERATED_ROOT_TPRV);
+});
+
+test("the import scan stops its key work at the limit", () => {
+  const { core } = loadModule();
+  const doc = parseHex(GENERATED_ROWS);
+  const e = doc.descriptors.find((entry) => entry.keys.length);
+  for (let i = 0; i < 10001; i++) doc.descriptors.push(e);
+  const scanned = doc.descriptors.reduce((total, entry) => total + entry.keys.length, 0);
+  let calls = 0;
+  const result = core.stationImports(doc, {
+    ...importDeps,
+    publicKeyForPrivate: () => {
+      calls++;
+      return e.keys[0].pubkey;
+    },
+    base58Encode: () => GENERATED_ROOT_TPRV,
+    hash160: () => new Uint8Array(20),
+  });
+  assert.equal(calls, 10000);
+  assert.equal(result.imports.length, 1);
+  assert.equal(result.skipped, scanned - 10000);
+});
+
+test("the import scan reads a text full of brackets in linear time", () => {
+  const { core } = loadModule();
+  const scan = (count) => {
+    const doc = parseHex(GENERATED_ROWS);
+    const entry = doc.descriptors.find((entry) => entry.keys.length && entry.descriptor.startsWith("wpkh("));
+    assert.ok(entry, "the generated wallet has a private wpkh descriptor");
+    entry.descriptor = entry.descriptor.replace(/tpub[1-9A-HJ-NP-Za-km-z]{90,}/, (key) => "[".repeat(count) + key);
+    const started = Date.now();
+    const result = core.stationImports(doc, importDeps);
+    const elapsed = Date.now() - started;
+    assert.equal(result.imports.length, 1);
+    return elapsed;
+  };
+  const base = scan(1000);
+  const loaded = scan(200000);
+  assert.ok(loaded - base < 3000, "the scan grew with the number of brackets");
+});
+
+test("an origin with a second opening bracket is not importable", () => {
+  const { core } = loadModule();
+  const doc = parseHex(GENERATED_ROWS);
+  const entry = doc.descriptors.find((entry) => entry.keys.length && entry.descriptor.startsWith("wpkh("));
+  assert.ok(entry, "the generated wallet has a private wpkh descriptor");
+  entry.descriptor = entry.descriptor.replace(/tpub[1-9A-HJ-NP-Za-km-z]{90,}/, (key) => "[00000000[" + GENERATED_MASTER_FINGERPRINT + "]" + key);
+  doc.descriptors = [entry];
+  const result = core.stationImports(doc, importDeps);
+  assert.equal(result.imports.length, 0);
+  assert.equal(result.skipped, entry.keys.length);
+});
+
 test("import and verification zero their secret temporaries", () => {
   const { core } = loadModule();
   const doc = parseHex(GENERATED_ROWS);
@@ -1463,6 +2465,36 @@ test("import and verification zero their secret temporaries", () => {
   for (const bytes of seen) assert.ok(bytes.every((byte) => byte === 0), "a secret or xprv buffer was left populated");
   // The parsed records themselves stay intact: they are the wallet's data.
   assert.ok(doc.descriptors.some((entry) => entry.keys.some((key) => key.der.some((byte) => byte !== 0))));
+});
+
+test("a private key record that does not open its public key leaves no secret behind", () => {
+  const { core } = loadModule();
+  const prefix = corePathRecordPrefix("walletdescriptorkey");
+  const keyRow = GENERATED_ROWS.find(([key]) => key.startsWith(prefix));
+  assert.ok(keyRow, "the fixture has a private key record");
+  const changedValue = hexToBytes(keyRow[1]);
+  changedValue.fill(7, 9, 41);
+  const changedRows = GENERATED_ROWS.map(([key, value]) => [key, key === keyRow[0] ? bytesToHex(changedValue) : value]);
+  for (const [label, shouldThrow] of [["real public key", false], ["throwing spy", true]]) {
+    const seen = [];
+    let sawTampered = false;
+    const spy = (bytes) => {
+      seen.push(bytes);
+      const isTampered = bytes.length === 32 && bytes.every((byte) => byte === 7);
+      if (isTampered) {
+        sawTampered = true;
+        if (shouldThrow) throw new Error("no key");
+      }
+      return coreDeps.publicKeyForPrivate(bytes);
+    };
+    const checks = core.verifyWalletDoc(parseRecords(changedRows), { ...coreDeps, publicKeyForPrivate: spy });
+    assert.ok(seen.length > 0, label + ": the spy was called");
+    assert.ok(sawTampered, label + ": the changed secret reached the spy");
+    for (const bytes of seen) assert.ok(bytes.every((byte) => byte === 0), label + ": a secret buffer was left populated");
+    assert.ok(checks.some((check) => check.label === "Private key record" && check.tone === "bad"), label + ": " + JSON.stringify(checks));
+    const cacheLines = corePathCacheLines(checks);
+    assert.ok(cacheLines.some((check) => check.tone === "bad" && /sits behind a hardened step and the file holds no private key for it/.test(check.detail)), label + ": " + JSON.stringify(cacheLines));
+  }
 });
 
 test("an imported account-key wallet imports as one account xprv per script type", () => {

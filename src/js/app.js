@@ -2484,6 +2484,41 @@ function hodlWalletDatDeps() {
       body.set(node.publicKey, 41);
       return body;
     },
+    derivePathBodies: (rootBody, steps, secret = null) => {
+      if (!(rootBody instanceof Uint8Array) || rootBody.length !== 74) throw new Error("wallet.dat cache node must be 74 bytes");
+      const view = new DataView(rootBody.buffer, rootBody.byteOffset, rootBody.byteLength);
+      const nodes = [];
+      const pack = (node) => {
+        const body = new Uint8Array(74), view = new DataView(body.buffer);
+        body[0] = node.depth;
+        view.setUint32(1, node.parentFingerprint >>> 0, false);
+        view.setUint32(5, node.index >>> 0, false);
+        body.set(node.chainCode, 9);
+        body.set(node.publicKey, 41);
+        return body;
+      };
+      let lastHardened = null;
+      try {
+        const options = {
+          depth: rootBody[0],
+          parentFingerprint: view.getUint32(1, false),
+          index: view.getUint32(5, false),
+          chainCode: rootBody.slice(9, 41),
+        };
+        if (secret !== null) options.privateKey = secret;
+        else options.publicKey = rootBody.slice(41, 74);
+        let node = new hodlHDKey(options);
+        nodes.push(node);
+        for (const step of steps) {
+          node = node.deriveChild(step);
+          nodes.push(node);
+          if (step >= 0x80000000) lastHardened = pack(node);
+        }
+        return { parent: pack(node), lastHardened };
+      } finally {
+        for (const node of nodes) node.wipePrivateData();
+      }
+    },
     // Hardened-branch private key records are derived from the account xprv.
     deriveExtendedPrivateChild: (extendedKeyText, index) => {
       let parent, child;

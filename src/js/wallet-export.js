@@ -231,15 +231,14 @@ var hodlWalletExport = (() => {
   // number of key expressions in front of it: in
   // wsh(multi(1,<raw key>,<xpub>/0/*)) the xpub's parent is cached under 1.
   const CACHE_SHAPE_UNSUPPORTED = "wallet.dat export: unsupported descriptor shape";
-  const cacheKeyExpIndex = (descriptor, xpubIndex) => {
+  const cacheKeyExpIndexes = (descriptor) => {
     const body = stripChecksum(descriptor);
     // musig() gives its aggregate key an index of its own, which this walk
     // does not model: fail closed rather than number a cache record wrong.
     if (body.includes("musig(")) throw new Error(CACHE_SHAPE_UNSUPPORTED);
     const stack = []; // enclosing function names, outermost first
     let keyExpressions = 0;
-    let extendedKeys = 0;
-    let result = null;
+    const indexes = [];
     let start = 0;
     for (let at = 0; at <= body.length; at++) {
       const ch = body[at];
@@ -266,16 +265,21 @@ var hodlWalletExport = (() => {
           || /^[5KL9c][1-9A-HJ-NP-Za-km-z]{50,51}$/.test(arg);
         if (key) {
           if (extended) {
-            if (extendedKeys === xpubIndex) result = keyExpressions;
-            extendedKeys++;
+            indexes.push(keyExpressions);
           }
           keyExpressions++;
         }
       }
       if (ch === ")") stack.pop();
     }
-    if (result === null) throw new Error(CACHE_SHAPE_UNSUPPORTED);
-    return result;
+    return indexes;
+  };
+  const cacheKeyExpIndex = (descriptor, xpubIndex) => {
+    const indexes = cacheKeyExpIndexes(descriptor);
+    if (!Number.isInteger(xpubIndex) || xpubIndex < 0 || xpubIndex >= indexes.length) {
+      throw new Error(CACHE_SHAPE_UNSUPPORTED);
+    }
+    return indexes[xpubIndex];
   };
 
   // One descriptor export unit per account branch: the watch-only descriptor
@@ -812,6 +816,7 @@ var hodlWalletExport = (() => {
     descriptorKeyTail,
     extendedKeyBody,
     cacheKeyExpIndex,
+    cacheKeyExpIndexes,
     assertDescriptorShape,
     FLAG_DISABLE_PRIVATE_KEYS,
   };
