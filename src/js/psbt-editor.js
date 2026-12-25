@@ -13,6 +13,7 @@
 // is never edited directly.
 import { addressQrButtonHtml } from "./address-qr.js";
 import { addressFromScript } from "./addresses.js";
+import { t } from "./i18n.js";
 import { hodlNeutralizeControls } from "./i18n-sanitize.js";
 import { psbtInspectDoc, psbtBuildBytes, psbtWasmReady } from "./psbt-wasm.js";
 import { comparePsbtDocs } from "./psbt-diff.js";
@@ -758,6 +759,7 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
     for (const [key, count] of shifted) addedPairs.set(key, count);
   };
   let resultBytes = null; // last successfully built PSBT
+  let firstBuildBytes = null; // bytes of the first successful build after the last load
   let stale = false; // true while the current fields do not build; resultBytes is then the last valid build
   let pristineTx = null; // signingAnchor of the document the current signing pairs commit to; null while unknown
   let insane = $("psbted-insane")?.checked ?? false; // insane editing: the consensus layer reports but does not gate
@@ -1236,10 +1238,13 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
   });
   const restoreConcealed = () => {
     if (!concealed) return;
-    concealed = false;
-    if (!doc || out.firstElementChild) return;
+    if (!doc || out.firstElementChild) {
+      concealed = false;
+      return;
+    }
     render();
     renderResult();
+    concealed = false;
   };
   window.addEventListener("focus", restoreConcealed);
   document.addEventListener("pointerdown", restoreConcealed, { capture: true, passive: true });
@@ -1338,6 +1343,8 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
 
   const loadFromText = () => {
     journalLog("load-request", "editor-text", "psbt");
+    const hadEdits = doc !== null && (stale || (firstBuildBytes !== null &&
+      (resultBytes === null || bytesToHex(resultBytes) !== bytesToHex(firstBuildBytes))));
     concealed = false; // a load is a fresh state: no concealed draw may follow it
     setError("");
     clearCompareReport(); // a different editor PSBT invalidates an old report
@@ -1349,6 +1356,7 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
       resultBytes = null;
       stale = false;
       pristineTx = null;
+      firstBuildBytes = null;
       render();
       setError(exception.message || String(exception));
       journalLog("load-error", "editor-text", "psbt");
@@ -1361,8 +1369,14 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
     // without an extra click.
     try {
       rebuild();
+      firstBuildBytes = resultBytes;
+      if (hadEdits) {
+        const status = document.getElementById("psbted-status");
+        if (status) status.textContent = t("Your edits were replaced by the PSBT above.");
+      }
       journalLog("load", "editor-text", "psbt");
     } catch (exception) {
+      firstBuildBytes = null;
       render();
       showBuildError(exception);
       journalLog("load-error", "editor-text", "psbt");
@@ -1662,6 +1676,7 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
     concealed = false; // nothing is loaded, so there is nothing concealed to draw
     addedPairs.clear();
     resultBytes = null;
+    firstBuildBytes = null;
     stale = false;
     pristineTx = null;
     text.value = "";
