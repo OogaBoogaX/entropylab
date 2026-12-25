@@ -1487,6 +1487,34 @@ test("encrypted key and master key records must decode before they select the en
   assert.ok(!uncompressedChecks.some((check) => check.label === "Undecodable record"), JSON.stringify(uncompressedChecks));
 });
 
+test("an encrypted key record with a public key of another length than 33 or 65 bytes is refused", () => {
+  const { core } = loadModule();
+  const rows = [...corePathGeneratedRecords({ encrypted: true, lastHardened: true }), corePathMkey];
+  const descriptorRow = rows.find(([key]) => key.startsWith(corePathRecordPrefix("walletdescriptor")));
+  assert.ok(descriptorRow, "the fixture has a descriptor");
+  const id = descriptorRow[0].slice(-64);
+  const undecodable = (lengthByte, body) => {
+    const row = [corePathRecordPrefix("walletdescriptorckey") + id + lengthByte + body, "30" + "00".repeat(48)];
+    return core.verifyWalletDoc(parseRecords([...rows, row]), coreDeps).filter((check) => check.label === "Undecodable record");
+  };
+  assert.deepEqual(undecodable("21", "02" + "11".repeat(32)), [], "33 bytes are taken");
+  assert.deepEqual(undecodable("41", "04" + "00".repeat(64)), [], "65 bytes are taken");
+  const wrong = [
+    ["20", "02" + "11".repeat(31)],
+    ["22", "02" + "11".repeat(33)],
+    ["40", "04" + "00".repeat(63)],
+    ["42", "04" + "00".repeat(65)],
+    ["01", "02"],
+    ["00", ""],
+  ];
+  for (const [lengthByte, body] of wrong) {
+    const lines = undecodable(lengthByte, body);
+    assert.equal(lines.length, 1, lengthByte + ": " + JSON.stringify(lines));
+    assert.equal(lines[0].tone, "bad", lengthByte);
+    assert.match(lines[0].detail, /walletdescriptorckey key length mismatch/, lengthByte);
+  }
+});
+
 test("a last hardened record and its parent with the same wrong depth are refused", () => {
   const { core } = loadModule();
   const rows = [...corePathGeneratedRecords({ encrypted: true, lastHardened: true }), corePathMkey];
