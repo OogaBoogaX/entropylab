@@ -10239,8 +10239,10 @@ function hodlParseMsigDescriptor(raw) {
 // The Import button only runs on a fresh form: it stays disabled while any
 // co-signer field holds text (importing would have to overwrite it) or the
 // descriptor field is empty. A green/red import result keeps showing until
-// the user edits the descriptor or a co-signer field; the neutral "clear the
-// fields" hint is the only message this sync writes itself.
+// the user edits the descriptor, a co-signer field, the script type, the key
+// order, the BIP87 accounts switch, the branch window, a card's spec or the
+// card order; the neutral "clear the fields" hint is the only message this
+// sync writes itself.
 function hodlSyncMsigDescriptorImport(fromFields = false) {
   let button = document.getElementById("msig-descriptor-import"), field = document.getElementById("msig-descriptor"), status = document.getElementById("msig-descriptor-status");
   if (!button) return;
@@ -10276,6 +10278,15 @@ function hodlImportMsigDescriptor() {
   try {
     let imported = hodlParseMsigDescriptor(document.getElementById("msig-descriptor")?.value);
     if (hodlReadMsigXpubs().some((value) => String(value).trim())) throw new Error("Co-signer fields already hold keys. Clear them before importing a descriptor.");
+    for (let [index, key] of imported.keys.entries()) {
+      if (!key.startsWith("[")) continue;
+      let parsed = hodlParseMultisigCosigner(key);
+      if (parsed.origin) {
+        let originError = hodlOriginMatchesParsedKey(parsed.origin, parsed);
+        if (originError) throw hodlError("Co-signer {n}: {reason}", { n: index + 1, reason: hodlFormatNote(originError) });
+      }
+    }
+    if (!imported.kind && hodlDetectMsigScriptSummary(imported.keys).mixed) throw hodlError("Co-signer keys indicate different script types. Export every key for the same multisig script type before deriving.");
     // The form takes the script type from the keys: a descriptor whose wrapper
     // names a different type than its key origins imports as another wallet.
     let conflict = hodlMsigDescriptorTypeConflict(imported);
@@ -10302,15 +10313,17 @@ function hodlImportMsigDescriptor() {
     }
     let branchHarden = document.getElementById("msig-branch-start-harden");
     if (branchHarden?.checked) branchHarden.click();
+    let selectedKind = hodlScriptKind();
     hodlFillKeys(imported.keys);
+    let filledKind = hodlScriptKind(), resultKind = imported.kind || (filledKind === selectedKind ? null : filledKind);
     hodlSetMsigThresholdLock(true);
     // A co-signer whose fingerprint matches a Key Lab session key shows its
     // lifehash and pressed chip, exactly as if the key was picked by hand.
     hodlRefreshMsigSessionPickers();
     hodlValidatedMsigInputs();
     // Whole sentences, so a translation can place the script and key order.
-    let vars = { m: imported.m, n: imported.n, script: imported.kind ? hodlMultisigScriptText(imported.kind) : "" };
-    show(true, imported.kind
+    let vars = { m: imported.m, n: imported.n, script: resultKind ? hodlMultisigScriptText(resultKind) : "" };
+    show(true, resultKind
       ? (imported.sorted ? hodlTText("Imported a {m}-of-{n} descriptor: {script}, sorted key order. Review the co-signers, then derive.", vars) : hodlTText("Imported a {m}-of-{n} descriptor: {script}, as listed key order. Review the co-signers, then derive.", vars))
       : (imported.sorted ? hodlTText("Imported a {m}-of-{n} descriptor: kept the selected script type, sorted key order. Review the co-signers, then derive.", vars) : hodlTText("Imported a {m}-of-{n} descriptor: kept the selected script type, as listed key order. Review the co-signers, then derive.", vars)));
     hodlSyncMsigClearButton(true);
@@ -10919,6 +10932,7 @@ function hodlMoveMsigKeyRow(row, offset) {
   hodlRefreshMsigSessionPickers();
   hodlInvalidateMsig();
   hodlSyncMsigClearButton(!0)
+  hodlSyncMsigDescriptorImport(true);
 }
 
 function hodlBindMsigKeyReorder(box) {
@@ -12082,10 +12096,15 @@ function hodlRenderMsigPathComponents(row) {
         sanitized = hodlSanitizeDerivationIndexDraft(draft);
       if (sanitized !== draft) {
         value.value = sanitized;
-        value.setSelectionRange(
-          hodlSanitizeDerivationIndexDraft(draft.slice(0, selectionStart ?? draft.length)).length,
-          hodlSanitizeDerivationIndexDraft(draft.slice(0, selectionEnd ?? draft.length)).length,
-        );
+        if (document.activeElement === value) {
+          try {
+            value.setSelectionRange(
+              hodlSanitizeDerivationIndexDraft(draft.slice(0, selectionStart ?? draft.length)).length,
+              hodlSanitizeDerivationIndexDraft(draft.slice(0, selectionEnd ?? draft.length)).length,
+            );
+          } catch {
+          }
+        }
       }
       let userEdit = typeof event?.inputType === "string" && (event.inputType.startsWith("insert") || event.inputType.startsWith("delete"));
       // A delete that leaves only the mark clears the field instead, as in Key Station: the existing invalid handling then applies.
@@ -12149,6 +12168,7 @@ function hodlSyncMsigRowPathFromKey(row) {
     try {
       let { parts, bip45 } = hodlMsigFieldParts(row, ta.value, hodlMsigRowSpec(row));
       let parsed = hodlParseMultisigCosigner(parts.origin ? ta.value : parts.key, bip45 ? "bip45" : "custom");
+      if (parts.origin && parts.origin.path.split("/").filter(Boolean).length !== parsed.node.depth) return;
       row.dataset.msigOriginDepth = String(parsed.node.depth);
       if (parts.origin) {
         fingerprint.value = parts.origin.fingerprint;
@@ -12406,7 +12426,10 @@ function hodlFillKeys(values, specs) {
     content.append(chips, keyStatus, lab, scanHost, specLabel, originFields, advanced);
     box.appendChild(row);
     hodlSyncMsigRowSpec(row, specs?.[i] || previousSpecs.get(ta.value.trim()) || hodlMsigSpecForValue(ta.value));
-    specSelect.addEventListener("change", () => hodlApplyMsigRowSpec(row));
+    specSelect.addEventListener("change", () => {
+      hodlApplyMsigRowSpec(row);
+      hodlSyncMsigDescriptorImport(true);
+    });
     ta.oninput = () => {
       ta.value = hodlFilterXpub(ta.value);
       // A newly arrived key's origin pre-selects the card's spec, once the
@@ -12443,10 +12466,15 @@ function hodlFillKeys(values, specs) {
         sanitized = draft.replace(/[^0-9a-f]/gi, "").slice(0, 8).toLowerCase();
       if (sanitized !== draft) {
         fingerprintInput.value = sanitized;
-        fingerprintInput.setSelectionRange(
-          draft.slice(0, selectionStart ?? draft.length).replace(/[^0-9a-f]/gi, "").slice(0, 8).length,
-          draft.slice(0, selectionEnd ?? draft.length).replace(/[^0-9a-f]/gi, "").slice(0, 8).length,
-        );
+        if (document.activeElement === fingerprintInput) {
+          try {
+            fingerprintInput.setSelectionRange(
+              draft.slice(0, selectionStart ?? draft.length).replace(/[^0-9a-f]/gi, "").slice(0, 8).length,
+              draft.slice(0, selectionEnd ?? draft.length).replace(/[^0-9a-f]/gi, "").slice(0, 8).length,
+            );
+          } catch {
+          }
+        }
       }
       row.dataset.msigPathUpdate = "true";
       try {
@@ -12681,6 +12709,7 @@ function hodlInitMsig() {
       let kind = button.dataset.msigScript;
       hodlSetMsigScript(kind);
       hodlSetMsigPurpose(hodlStandardMsigPurpose(kind));
+      hodlSyncMsigDescriptorImport(true);
       recheck();
     });
   });
@@ -12717,10 +12746,12 @@ function hodlInitMsig() {
     hodlInvalidateMsig();
     document.querySelectorAll("#msig-keys textarea").forEach(hodlCheckXpub);
     hodlSyncMsigClearButton(true);
+    hodlSyncMsigDescriptorImport(true);
   });
   if (keyOrder) keyOrder.addEventListener("change", () => {
     hodlFillKeys();
     hodlInvalidateMsig();
+    hodlSyncMsigDescriptorImport(true);
     hodlSyncMsigClearButton(!0)
   });
   coinType?.addEventListener("input", () => {
@@ -12741,6 +12772,7 @@ function hodlInitMsig() {
     // A new window can accept or refuse a key that names a branch, so every
     // row is re-checked instead of waiting for its key field to be touched.
     document.querySelectorAll("#msig-keys textarea").forEach((ta) => hodlCheckXpub(ta));
+    hodlSyncMsigDescriptorImport(true);
   }));
   ["msig-address-start", "msig-address-range"].forEach((id) => document.getElementById(id)?.addEventListener("input", () => {
     hodlSyncAddressRangeLimit("msig-");
