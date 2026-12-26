@@ -15084,6 +15084,9 @@ function hodlSetNonceError(spec) {
 // so does everything either card holds.
 var hodlNonceQrCapture = null;
 var hodlPsbtInspectorUploadGeneration = 0;
+// Preview's keyless verdict must belong to the latest PSBT card intent.
+// Keep this separate from the shared session-reset generation used by Nonce.
+var hodlPsbtPreviewUploadGeneration = 0;
 function hodlPsbtRetireInspectorUploads() {
   hodlPsbtInspectorUploadGeneration += 1;
 }
@@ -17149,8 +17152,13 @@ function hodlInspectorUploadSkipped(card) {
 }
 
 function hodlPsbtGoClick() {
-  if (hodlAskBlankPassphrase("psbt", hodlPsbtGoClick)) return;
-  let ran = hodlRunPsbt();
+  let prepared;
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    hodlPsbtPreviewUploadGeneration++;
+    prepared = hodlPsbtPreparePreview();
+  }
+  if (!prepared?.keyless && hodlAskBlankPassphrase("psbt", hodlPsbtGoClick)) return;
+  let ran = hodlRunPsbt(prepared);
   hodlRefreshStationKeyPickers();
   if (ran) hodlMarkPsbtInspected("psbt-go");
   hodlSyncPsbtControls();
@@ -17230,17 +17238,22 @@ function hodlInitPsbt() {
     file.value = "";
     if (!chosen) return;
     const generation = hodlPsbtInspectorUploadGeneration;
+    const preview = typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__;
+    const intent = preview ? ++hodlPsbtPreviewUploadGeneration : null;
+    const stale = () => generation !== hodlPsbtInspectorUploadGeneration
+      || (preview && intent !== hodlPsbtPreviewUploadGeneration);
     (async () => {
       try {
         if (chosen.size > 5e6) throw new Error("This file is too large to inspect safely.");
         const upload = new Uint8Array(await chosen.arrayBuffer());
-        if (generation !== hodlPsbtInspectorUploadGeneration) return;
+        if (stale()) return;
         const bytes = hodlPsbtInspectorBytesFromUpload(upload);
         document.getElementById("psbt-text").value = hodlBytesToB64(bytes);
         if (hodlBlankPassphraseConfirm?.isOpen?.()) {
           hodlInspectorUploadSkipped("psbt");
         } else {
-          const asked = hodlAskBlankPassphrase("psbt", () => {
+          const prepared = preview ? hodlPsbtPreparePreview(bytes) : undefined;
+          const asked = !prepared?.keyless && hodlAskBlankPassphrase("psbt", () => {
             hodlRunPsbt();
             hodlSyncPsbtControls();
           });
@@ -17248,10 +17261,10 @@ function hodlInitPsbt() {
             hodlPsbtRetireResult();
             hodlSetPsbtError(null);
           }
-          if (!asked) hodlRunPsbt();
+          if (!asked) hodlRunPsbt(prepared);
         }
       } catch (exception) {
-        if (generation !== hodlPsbtInspectorUploadGeneration) return;
+        if (stale()) return;
         hodlSetPsbtError({ raw: exception.message || String(exception) });
       }
       hodlSyncPsbtControls();
@@ -17362,6 +17375,9 @@ function hodlInitPsbt() {
   // stays on screen; once they differ the whole result goes, because it was
   // computed from fields that are no longer there.
   document.getElementById("psbt-card").addEventListener("input", hodlPsbtCardEdited);
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    document.getElementById("psbt-card").addEventListener("input", () => { hodlPsbtPreviewUploadGeneration++; });
+  }
   document.getElementById("nonce-card").addEventListener("input", hodlSyncPsbtControls);
   hodlPsbtSyncNonceHistoryControls();
   // Page hide ends the whole session: the key bytes, the paste fields, and
@@ -18595,7 +18611,20 @@ function hodlPsbtCardEdited() {
   delete hodlPsbtInspected["psbt-go"];
   hodlSyncPsbtControls();
 }
-function hodlRunPsbt() {
+// A synchronous classification shared by the callers and the run, before
+// any key-dependent preflight. An ordinary or unreadable input still takes
+// the legacy path. Never keep the prepared bytes across a dialog wait.
+function hodlPsbtPreparePreview(bytes) {
+  try {
+    bytes ??= hodlPsbtBytes(document.getElementById("psbt-text").value);
+    const keyless = isPsbtMagic(bytes) && hodlReadMap(bytes, 5).entries.some((e) =>
+      e.type === 0xfb && !e.keydata.length && e.val.length === 4 && hodlR32(e.val, 0) === 2);
+    return { bytes, keyless };
+  } catch {
+    return { bytes: undefined, keyless: false };
+  }
+}
+function hodlRunPsbt(prepared) {
   let output = document.getElementById("psbt-out");
   hodlSetPsbtError(null);
   hodlPsbtLast = null;
@@ -18610,21 +18639,11 @@ function hodlRunPsbt() {
       // Clear both fields, including the passphrase vault, only after a
       // decoded global map identifies PSBTv2. Other inputs follow the
       // ordinary path, including its manual key and error handling.
-      let keyless = true;
-      try {
-        bytes = hodlPsbtBytes(document.getElementById("psbt-text").value);
-        keyless = isPsbtMagic(bytes) && hodlReadMap(bytes, 5).entries.some((e) =>
-          e.type === 0xfb && !e.keydata.length && e.val.length === 4 && hodlR32(e.val, 0) === 2);
-      } catch {
-        keyless = false;
-        bytes = undefined;
-      } finally {
-        if (keyless) {
-          document.getElementById("psbt-key").value = "";
-          hodlClearStationPassphrase("psbt-pass");
-        }
-      }
-      if (keyless) {
+      const preview = prepared ?? hodlPsbtPreparePreview();
+      bytes = preview.bytes;
+      if (preview.keyless) {
+        document.getElementById("psbt-key").value = "";
+        hodlClearStationPassphrase("psbt-pass");
         const parsed = inspectSilentPaymentPsbt(bytes), network = hodlInspectorNetwork();
         if (!parsed.applies) {
           hodlSetPsbtError(hodlNote("This PSBTv2 has no Silent Payment fields. Open it in the PSBT editor."));

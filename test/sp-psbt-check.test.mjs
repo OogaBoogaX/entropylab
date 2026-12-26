@@ -4671,7 +4671,7 @@ test("Round 42: duplicate outpoints in a v0 unsigned transaction are malformed",
   const out = () => el("out");
   const verdict = () => out().querySelector("[data-sp-verdict]")?.getAttribute("data-sp-verdict");
   let keyReads = 0, passReads = 0, network = "mainnet";
-  const app = await loadAppFunctions(["hodlRunPsbt", "hodlRefreshPsbtLocale", "hodlPsbtRetireResult", "hodlPsbtSpNetworkChanged", "hodlPsbtWipeMem"], {
+  const app = await loadAppFunctions(["hodlPsbtPreparePreview", "hodlRunPsbt", "hodlRefreshPsbtLocale", "hodlPsbtRetireResult", "hodlPsbtSpNetworkChanged", "hodlPsbtWipeMem"], {
     stubs: {
       document: doc, hodlInspectorNetwork: () => network, hodlPaintPsbtSession() {},
       hodlLoadPsbtKey() { keyReads++; }, hodlStationPassphraseBytes() { passReads++; return null; },
