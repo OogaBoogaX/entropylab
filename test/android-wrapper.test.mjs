@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, copyFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,8 +57,10 @@ const skipApk = process.platform === "win32" ? "POSIX stand-in aapt" : !PYTHON &
 // aapt dump xmltree of the merged manifest, as the CI workflow's build-tools
 // 35.0.0 aapt prints it. configChanges 0xdb0 is the six changes MainActivity
 // handles.
-const manifestDump = (rulesRef, debuggable) => `N: android=http://schemas.android.com/apk/res/android
+const manifestDump = (rulesRef, debuggable, versionCode, versionName) => `N: android=http://schemas.android.com/apk/res/android
   E: manifest (line=2)
+    A: android:versionCode(0x0101021b)=(type 0x10)${versionCode}
+    A: android:versionName(0x0101021c)="${versionName}" (Raw: "${versionName}")
     A: android:compileSdkVersion(0x01010572)=(type 0x10)0x24
     A: package="online.entropylab.android" (Raw: "online.entropylab.android")
     E: application (line=3)
@@ -116,7 +118,7 @@ esac
 
 // Runs android/verify-apk.py on an APK holding the pinned HTML, with the
 // stand-in aapt answering from these dumps.
-const verifyApk = ({ rulesRef = "@0x7f040000", rules = rulesDump(), debuggable, rulesPath = "res/4j.xml", packagedPath = rulesPath } = {}) => {
+const verifyApk = ({ rulesRef = "@0x7f040000", rules = rulesDump(), debuggable, rulesPath = "res/4j.xml", packagedPath = rulesPath, versionCode = "0xf4670", versionName = "1.1.72" } = {}) => {
   const dir = mkdtempSync(join(tmpdir(), "entropylab-verify-apk-"));
   try {
     const apk = join(dir, "app-release-unsigned.apk");
@@ -125,7 +127,7 @@ const verifyApk = ({ rulesRef = "@0x7f040000", rules = rulesDump(), debuggable, 
     writeFileSync(join(dir, "permissions.txt"), "package: online.entropylab.android\n");
     writeFileSync(join(dir, "resources.txt"), resourcesDump(rulesPath));
     writeFileSync(join(dir, "rules-path.txt"), rulesPath);
-    writeFileSync(join(dir, "manifest.txt"), manifestDump(rulesRef, debuggable));
+    writeFileSync(join(dir, "manifest.txt"), manifestDump(rulesRef, debuggable, versionCode, versionName));
     writeFileSync(join(dir, "rules.txt"), rules);
     writeFileSync(join(dir, "aapt"), STAND_IN_AAPT);
     chmodSync(join(dir, "aapt"), 0o755);
@@ -174,4 +176,67 @@ test("verify-apk.py rejects a debuggable APK", { skip: skipApk }, () => {
   accepted(verifyApk());
   accepted(verifyApk({ debuggable: "0x0" }));
   refused(verifyApk({ debuggable: "0xffffffff" }), /debuggable/);
+});
+
+test("APK versionName and versionCode must both identify the pinned release", { skip: skipApk }, () => {
+  accepted(verifyApk());
+  refused(verifyApk({ versionCode: "0x2" }), /versionCode/);
+  refused(verifyApk({ versionName: "1.1.71" }), /versionName/);
+});
+
+test("the Android pin procedure counts active people across primary keys and subkeys", async (t) => {
+  const awk = spawnSync("awk", ["BEGIN { exit 0 }"]);
+  if (awk.error?.code === "ENOENT") {
+    t.skip("awk is not installed");
+    return;
+  }
+  assert.ifError(awk.error);
+  assert.equal(awk.status, 0, awk.stderr?.toString());
+  const instructions = readFileSync(join(root, "android/README.md"), "utf8");
+  const program = instructions.split("awk '")[1].split("' \"$TRUSTED_REPO")[0];
+  const dir = mkdtempSync(join(tmpdir(), "el-signers-"));
+  try {
+    const list = join(dir, "signers");
+    const print = letter => letter.repeat(40);
+    const rows = ["A Alice active", "B Bob active", "C Bob active", "D Dave active", "E Eve revoked"];
+    const roster = (minimums, entries) => minimums + entries
+      .map(row => print(row[0]) + row.slice(1) + "\n").join("");
+    const run = (letters, entries = rows, minimums = "min-signers 3\n") => {
+      writeFileSync(list, roster(minimums, entries));
+      const result = spawnSync("awk", [program, list, "-"], {
+        input: [...letters].map(k => "[GNUPG:] VALIDSIG " + print("F") + " 2026-01-01 1 0 4 0 1 10 00 " + print(k) + "\n").join(""),
+      });
+      assert.ifError(result.error);
+      return result.status;
+    };
+    await t.test("three distinct, non-revoked people must count", () => {
+      assert.equal(run("ABD"), 0);
+      assert.equal(run("ABCD"), 0);
+      // The release workflow skips a known, roster-revoked primary instead
+      // of counting it or letting it defeat three otherwise eligible people.
+      assert.equal(run("ABDE"), 0);
+      for (const group of ["ABC", "ABA", "ABE", "ABDF", ""]) assert.equal(run(group), 1, group);
+    });
+    await t.test("roster revocation wins in either row order", () => {
+      const revoked = "A Alice revoked";
+      for (const entries of [[revoked, ...rows], [...rows, revoked]]) {
+        assert.equal(run("ABD", entries), 1);
+        assert.equal(run("ABDG", [...entries, "G Gina active"]), 0);
+      }
+    });
+    await t.test("the first valid min-signers line sets the threshold", () => {
+      assert.equal(run("AB", rows, "min-signers 3\nmin-signers 2\n"), 1);
+      assert.equal(run("AB", rows, "min-signers 2\nmin-signers 3\n"), 0);
+      assert.equal(run("AB", rows, "min-signers 2 invalid\nmin-signers 3\n"), 1);
+      assert.equal(run("AB", rows, "min-signers 3\nmin-signers 2 invalid\n"), 1);
+      assert.equal(run("ABD", rows, "min-signers 0\nmin-signers 3\n"), 1);
+    });
+    await t.test("the first active name identifies a primary", () => {
+      const duplicate = "A Bob active";
+      assert.equal(run("ABD", [...rows, duplicate]), 0);
+      assert.equal(run("ABD", [duplicate, ...rows]), 1);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

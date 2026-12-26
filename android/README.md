@@ -35,7 +35,10 @@ The build and the app both fail closed on the pin:
    downloaded files. Check the list against
    [Release signing keys](../SECURITY.md#release-signing-keys). Run the
    following in Bash from the download directory, setting `TRUSTED_REPO`
-   to the absolute path of that checkout. Stop if any command fails:
+   to the absolute path of that checkout. Stop if any command fails. Like the
+   release workflow, the roster check uses the first valid `min-signers` line,
+   the first active name for a primary fingerprint, and skips any primary
+   listed as revoked, even if it also has an active row:
 
    ```sh
    (
@@ -51,16 +54,21 @@ The build and the app both fail closed on the pin:
        --status-fd 1 --verify SHA256SUMS.asc SHA256SUMS.txt > "$GNUPGHOME/status"
      awk '
        FNR == NR {
-         if ($1 == "min-signers") minimum = $2
-         if ($3 == "active") active[$1] = 1
+         if (!minimumSeen && $0 ~ /^min-signers [0-9]+$/) {
+           minimum = $2
+           minimumSeen = 1
+         }
+         if ($3 == "revoked") revoked[$1] = 1
+         if ($3 == "active" && !($1 in active)) active[$1] = $2
          next
        }
        $1 == "[GNUPG:]" && $2 ~ /^(BADSIG|ERRSIG|REVKEYSIG|EXPKEYSIG|EXPSIG)$/ { bad = 1 }
        $1 == "[GNUPG:]" && $2 == "VALIDSIG" {
          primary = ($12 == "" ? $3 : $12)
+         if (primary in revoked) next
          if (!(primary in active)) bad = 1
-         else if (!seen[primary]++) {
-           print "Verified primary signer:", primary
+         else if (!seen[active[primary]]++) {
+           print "Verified signer:", active[primary], primary
            count++
          }
        }
@@ -77,8 +85,12 @@ The build and the app both fail closed on the pin:
 5. Update `ENTROPYLAB_HTML.version`, the release identity and digest in
    `app/src/test/java/online/entropylab/android/HtmlPinTest.java`, and the
    release evidence above and in the repository's README and SECURITY.md.
-   Raise `versionCode` in `app/build.gradle.kts` by one, or Android will not
-   install the new APK over the old one.
+   Update the release fixture in `test/android-wrapper.test.mjs`.
+   Gradle computes `versionCode` as major × 1,000,000 + minor × 1,000 + patch
+   (1.1.72 gives 1,001,072). Use stable releases only, with minor and patch
+   below 1,000. The APK verifier checks both version fields independently.
+   Compare with the last published APK before signing. A wrapper-only update
+   at the same pin needs a versioning decision before distribution.
 6. Run `HtmlPinTest`, build the unsigned release APK, and run the APK
    verifier below to check the packaged digest and non-debuggable manifest.
 
@@ -142,3 +154,29 @@ Device acceptance still requires opening the calculator, backgrounding and
 returning (a cold launch), rotation, screenshot and recents protection, and
 attempted external/file/content navigation. Record the device/API and actual
 observations; source-text checks are not device evidence.
+
+### Release rehearsal
+
+Use a disposable test signing identity on dedicated phones. Record the
+APK digest, device model, Android API level, WebView version, date and tester.
+Use public fixtures only. Mark each row pass, fail or untested and record
+what actually happened.
+
+| Action | Expected observation |
+| --- | --- |
+| Open offline, enter a public example | The pinned calculator opens and responds |
+| Rotate twice | The disposable input survives rotation |
+| Go Home, then return from Recents | No readable preview, cold launch, old input absent |
+| Request a screenshot | Calculator contents are absent from the capture |
+| Try HTTPS, external file and content links in a test harness | No navigation or external app opens |
+| Install a higher version with the same test key | Update succeeds and the new pin is shown |
+
+For discussion before the first public APK, keep zero permissions, compare
+unsigned builds on two clean builders, and designate an offline signing
+custodian with a tested backup and a documented recovery procedure. Record
+the signing certificate fingerprint separately. Verify the signed APK with
+`apksigner verify --verbose --print-certs` and repeat the packaged checks
+above. Include its digest in the release manifest before collecting the
+distinct signers' attestations. A GitHub release could serve direct installs
+and Obtainium. Evaluate F-Droid separately for build and signing identity
+compatibility. No production signing key or publication channel is selected here.
