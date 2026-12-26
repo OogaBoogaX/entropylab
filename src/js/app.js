@@ -28586,6 +28586,11 @@ function hodlInitSecretFieldAutoClear() {
     try { hodlSpWipeMem(); } catch {}
     try { hodlBip47WipeMem(); } catch {}
     try { hodlLnWipeMem(); } catch {}
+    // The static Watch Policy fields can outlive a pending or failed view import.
+    for (const id of ["watch-policy-text", "watch-policy-owner", "watch-policy-recovery", "watch-policy-blocks"]) {
+      try { const field = document.getElementById(id); if (field) field.value = ""; } catch {}
+    }
+    try { hodlWatchPolicy?.clear(); } catch {}
     // A parsed Core wallet is module state, not a field or a pagehide-only
     // session. The preview lock must drop it without stopping page listeners.
     try { if (__ENTROPYLAB_PREVIEW__) document.getElementById("core-file")?.hodlWipe?.(); } catch {}
@@ -28812,7 +28817,6 @@ function hodlInitSecretFieldAutoClear() {
       try { hodlRecoveryEq?.destroy(); } catch {}
       hodlRecoveryEq = null;
       try { hodlAddressCheck?.clear(); } catch {}
-      try { hodlWatchPolicy?.clear(); } catch {}
       // The form outlives the wipe: give it a fresh, closed panel.
       try { hodlBindKeyScan(); } catch {}
       try { hodlBindSeedScan(); } catch {}
