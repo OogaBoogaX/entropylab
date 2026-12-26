@@ -3,11 +3,15 @@ import { inspectPolicy, delayedRecovery, policyHasPrivateKey } from "./watch-pol
 export function mountWatchPolicy(host, hodlTText, network) {
   const field = name => host.querySelector("#watch-policy-" + name);
   const result = field("result");
+  const template = field("template");
   const inputs = ["text", "owner", "recovery", "blocks"].map(field);
+  const [clearButton, inspectButton, buildButton] = ["clear", "inspect", "build"].map(field);
+  const controls = [...inputs, clearButton, inspectButton, buildButton];
+  if (![result, template, ...controls].every(Boolean)) throw new Error("Incomplete Watch Policy view");
   const invalidate = () => result.replaceChildren();
   function clear() {
     for (const input of inputs) input.value = "";
-    field("template").open = false;
+    template.open = false;
     invalidate();
   }
   function add(parent, tag, text, style) {
@@ -76,8 +80,10 @@ export function mountWatchPolicy(host, hodlTText, network) {
   }
   for (const input of inputs) input.addEventListener("input", invalidate);
   document.addEventListener("hodl:network-default", invalidate);
-  field("clear").addEventListener("click", clear);
-  field("inspect").addEventListener("click", () => show(false));
-  field("build").addEventListener("click", () => show(true));
+  clearButton.addEventListener("click", clear);
+  inspectButton.addEventListener("click", () => show(false));
+  buildButton.addEventListener("click", () => show(true));
+  // The static controls stay disabled until every clearing and action listener is bound.
+  for (const control of controls) control.disabled = false;
   return { clear, invalidate };
 }

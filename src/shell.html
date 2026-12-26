@@ -1089,22 +1089,22 @@ words, pick one of the checksum words.</span></span>
           <p class="edge-note is-private preview-station-note">Preview only. Use public test keys. Do not fund these addresses.</p>
           <button type="button" class="btn secondary guide-explain" data-guide-open="watch-policy">Explain this tool</button>
           <label class="label" for="watch-policy-text">Public descriptor</label>
-          <textarea class="field" id="watch-policy-text" rows="4" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+          <textarea class="field" id="watch-policy-text" disabled rows="4" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
           <div class="row tool-actions">
-            <button type="button" id="watch-policy-inspect" class="btn primary">Inspect policy</button>
-            <button type="button" id="watch-policy-clear" class="btn">Clear</button>
+            <button type="button" id="watch-policy-inspect" disabled class="btn primary">Inspect policy</button>
+            <button type="button" id="watch-policy-clear" disabled class="btn">Clear</button>
           </div>
           <details id="watch-policy-template">
             <summary class="label">Build a delayed recovery example</summary>
             <p class="field-note">The owner can spend immediately. The recovery key can spend after the output has aged by the chosen number of blocks. The owner keeps access after the delay.</p>
             <label class="label" for="watch-policy-owner">Owner compressed public key</label>
-            <input class="field" id="watch-policy-owner" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <input class="field" id="watch-policy-owner" disabled type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
             <label class="label" for="watch-policy-recovery">Recovery compressed public key</label>
-            <input class="field" id="watch-policy-recovery" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <input class="field" id="watch-policy-recovery" disabled type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
             <label class="label" for="watch-policy-blocks">Delay in blocks (1 to 65,535)</label>
-            <input class="field" id="watch-policy-blocks" type="text" inputmode="numeric" autocomplete="off">
+            <input class="field" id="watch-policy-blocks" disabled type="text" inputmode="numeric" autocomplete="off">
             <div class="row tool-actions">
-              <button type="button" id="watch-policy-build" class="btn">Build example</button>
+              <button type="button" id="watch-policy-build" disabled class="btn">Build example</button>
             </div>
           </details>
           <div id="watch-policy-result" aria-live="polite" data-i18n-skip></div>

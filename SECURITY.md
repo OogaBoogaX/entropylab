@@ -758,8 +758,10 @@ Browser/OS copies and camera buffers remain outside reliable erasure.
 The policy viewer accepts a bounded public descriptor grammar and checks
 the descriptor with rust-miniscript before displaying an address. It
 refuses unknown operations, hardened public derivation, WIF and extended
-private keys. Before parsing on either inspection or example build, it clears
-each descriptor, owner, recovery or delay field containing a recognized WIF
+private keys. The preview input and action controls stay disabled until the
+view has bound all clearing and action listeners; a failed import or mount
+leaves them disabled. Before parsing on either inspection or example build,
+it clears each descriptor, owner, recovery or delay field containing a recognized WIF
 or extended private-key token and stops without showing a policy result or
 repeating the input. This is not a general secret detector or a guarantee of
 browser memory erasure. It cannot determine whether

@@ -924,6 +924,41 @@ for (const network of Object.keys(CHAIN_FIXTURES)) {
     assert.equal(inspectPolicy(`wsh(thresh(1,pk(${A}),s:pk(${B})))`, "mainnet").tree.children[0].op, "thresh");
   });
 
+  test("Watch Policy controls stay disabled until every listener is bound", t => {
+    const saved = globalThis.document;
+    t.after(() => { if (saved === undefined) delete globalThis.document; else globalThis.document = saved; });
+    for (const failure of ["missing result", "listener setup", null]) {
+      const doc = new MiniDocument();
+      globalThis.document = doc;
+      doc.body.innerHTML = read("src/shell.html");
+      const host = doc.getElementById("watch-policy");
+      const field = name => doc.getElementById("watch-policy-" + name);
+      const inputs = ["text", "owner", "recovery", "blocks"].map(field);
+      const [clear, inspect, build] = ["clear", "inspect", "build"].map(field);
+      const controls = [...inputs, clear, inspect, build];
+      // Before any mount (including a rejected import), the browser cannot accept pasted input.
+      for (const control of controls) assert.equal(control.disabled, true, control.id);
+      if (failure) {
+        if (failure === "missing result") field("result").remove();
+        else build.addEventListener = () => { throw new Error("listener setup failed"); };
+        assert.throws(() => mountWatchPolicy(host, text => text, () => "mainnet"));
+        for (const control of controls) assert.equal(control.disabled, true, control.id + " after failed mount");
+      } else {
+        mountWatchPolicy(host, text => text, () => "mainnet");
+        for (const control of controls) assert.equal(control.disabled, false, control.id + " after successful mount");
+        [body, A, B, "144"].forEach((value, i) => { inputs[i].value = value; });
+        inspect.dispatchEvent(new Event("click"));
+        assert.ok(field("json"), "the mounted Inspect listener works");
+        inputs[3].value = "145";
+        build.dispatchEvent(new Event("click"));
+        assert.equal(inputs[0].value.split("#")[0], body.replace("older(144)", "older(145)"), "the mounted Build listener works");
+        clear.dispatchEvent(new Event("click"));
+        assert.deepEqual(inputs.map(input => input.value), ["", "", "", ""]);
+        assert.equal(field("result").textContent, "");
+      }
+    }
+  });
+
   test("policy inspection clears rejected private keys but keeps editable public input", t => {
     const doc = new MiniDocument();
     const saved = globalThis.document;
