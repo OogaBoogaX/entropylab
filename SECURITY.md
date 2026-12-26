@@ -758,10 +758,11 @@ Browser/OS copies and camera buffers remain outside reliable erasure.
 The policy viewer accepts a bounded public descriptor grammar and checks
 the descriptor with rust-miniscript before displaying an address. It
 refuses unknown operations, hardened public derivation, WIF and extended
-private keys. On a refused inspection or example build it clears each public
-descriptor, owner or recovery field containing a recognized WIF or extended
-private-key token without repeating the input. This is not a general secret
-detector or a guarantee of browser memory erasure. It cannot determine whether
+private keys. Before parsing on either inspection or example build, it clears
+each descriptor, owner, recovery or delay field containing a recognized WIF
+or extended private-key token and stops without showing a policy result or
+repeating the input. This is not a general secret detector or a guarantee of
+browser memory erasure. It cannot determine whether
 a lock has expired or prove control of a key. Exported descriptors and addresses can link transactions.
 The Core import is inactive and requests a rescan from genesis. The page
 never connects to Core and cannot sign from the displayed tree.

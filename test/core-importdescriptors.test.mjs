@@ -997,6 +997,45 @@ for (const network of Object.keys(CHAIN_FIXTURES)) {
     assert.equal(result.textContent, "");
   });
 
+  for (const [name, action, positions] of [
+    ["Inspect clears private material from unused example fields before rendering", "inspect", [1, 2]],
+    ["Build clears private material from the descriptor before replacing it", "build", [0]],
+    ["Inspect clears private material from the delay field before rendering", "inspect", [3]],
+    ["Build clears private material from the delay field before rendering", "build", [3]]
+  ]) {
+    test(name, t => {
+      const doc = new MiniDocument();
+      const saved = globalThis.document;
+      globalThis.document = doc;
+      t.after(() => { if (saved === undefined) delete globalThis.document; else globalThis.document = saved; });
+      doc.body.innerHTML = read("src/shell.html");
+      mountWatchPolicy(doc.getElementById("watch-policy"), text => text, () => "mainnet");
+      const fields = ["text", "owner", "recovery", "blocks"].map(name => doc.getElementById("watch-policy-" + name));
+      const trigger = doc.getElementById("watch-policy-" + action);
+      const result = doc.getElementById("watch-policy-result");
+      // BIP32 vector 1 and the public SEC2 generator-key WIF fixture.
+      const fixtures = [
+        HDKey.fromMasterSeed(Buffer.from("000102030405060708090a0b0c0d0e0f", "hex")).privateExtendedKey,
+        "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn"
+      ];
+      const safe = [body, A, B, "144"];
+      for (const position of positions) {
+        for (const key of fixtures) {
+          fields.forEach((input, i) => { input.value = safe[i]; });
+          trigger.dispatchEvent(new Event("click"));
+          assert.ok(doc.getElementById("watch-policy-json"), "public-only action succeeds");
+          const before = fields.map(input => input.value);
+          fields[position].value = key;
+          trigger.dispatchEvent(new Event("click"));
+          fields.forEach((input, i) => assert.equal(input.value, i === position ? "" : before[i]));
+          assert.match(result.textContent, /private key/i);
+          assert.equal(result.textContent.includes(key), false);
+          assert.equal(doc.getElementById("watch-policy-json"), null, "no result alongside the refusal");
+        }
+      }
+    });
+  }
+
   test("reject raw public keys in the wrong script context", () => {
     for (const invalid of [`wsh(pk(${A.slice(2)}))`, `tr(${A.slice(2)},pk(${B}))`]) {
       assert.throws(() => inspectPolicy(invalid, "mainnet"), { message: "Unsupported watch-only policy" });

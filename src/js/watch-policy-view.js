@@ -39,22 +39,25 @@ export function mountWatchPolicy(host, hodlTText, network) {
   }
   function show(template) {
     invalidate();
+    let removed = false;
+    for (const input of inputs) {
+      if (policyHasPrivateKey(input.value)) {
+        input.value = "";
+        removed = true;
+      }
+    }
+    if (removed) {
+      add(result, "p", hodlTText("Private key material removed from the input fields."), "edge-note is-private");
+      return;
+    }
     const [text, owner, recovery, blocks] = inputs.map(input => input.value.trim());
     let policy;
     try {
       policy = template ? delayedRecovery(owner, recovery, blocks, network()) : inspectPolicy(text, network());
     } catch {
-      let removed = false;
-      for (const input of inputs.slice(0, 3)) {
-        if (policyHasPrivateKey(input.value)) {
-          input.value = "";
-          removed = true;
-        }
-      }
       add(result, "p", template
         ? hodlTText("Use two different compressed public keys and a delay from 1 to 65,535 whole blocks.")
         : hodlTText("Check the policy, checksum and selected network. Use public keys and a supported wsh() or tr() policy only."), "edge-note is-private");
-      if (removed) add(result, "p", hodlTText("Private key material removed from the input fields."), "edge-note is-private");
       return;
     }
     if (template) field("text").value = policy.descriptor;
