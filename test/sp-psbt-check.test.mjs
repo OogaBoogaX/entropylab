@@ -4671,13 +4671,14 @@ test("Round 42: duplicate outpoints in a v0 unsigned transaction are malformed",
   const out = () => el("out");
   const verdict = () => out().querySelector("[data-sp-verdict]")?.getAttribute("data-sp-verdict");
   let keyReads = 0, passReads = 0, network = "mainnet";
-  const app = await loadAppFunctions(["hodlRunPsbt", "hodlRefreshPsbtLocale", "hodlPsbtRetireResult", "hodlPsbtSpNetworkChanged"], {
+  const app = await loadAppFunctions(["hodlRunPsbt", "hodlRefreshPsbtLocale", "hodlPsbtRetireResult", "hodlPsbtSpNetworkChanged", "hodlPsbtWipeMem"], {
     stubs: {
       document: doc, hodlInspectorNetwork: () => network, hodlPaintPsbtSession() {},
       hodlLoadPsbtKey() { keyReads++; }, hodlStationPassphraseBytes() { passReads++; return null; },
       hodlStationPassphraseFields: { "psbt-pass": { api: { clear() { el("pass").value = ""; } } } },
       hodlJournalLog() {}, hodlPaintPsbtKeyNotes() {}, hodlPsbtSyncNonceHistoryControls() {},
       hodlPsbtClearSignerAudit() {}, hodlSyncPsbtControls() {},
+      hodlPsbtResetNonceInspection() {},
       hodlPsbtPrependSignerAudit() {}, hodlPsbtPrependRbfCheck() {},
       hodlRenderRawTx: () => "", hodlSetNonceError() {},
     },
@@ -4775,6 +4776,24 @@ test("Round 42: duplicate outpoints in a v0 unsigned transaction are malformed",
 
   test("changing networks retires the previous address before checking the same PSBT again", () => {
     run(globalShare);
+    network = "testnet";
+    try {
+      app.hodlPsbtSpNetworkChanged();
+      assert.equal(verdict(), undefined);
+      app.hodlRefreshPsbtLocale();
+      assert.equal(verdict(), undefined);
+      app.hodlRunPsbt();
+      assert.ok(out().querySelector("[data-sp-recipient]").textContent.startsWith("tsp1"));
+    } finally {
+      network = "mainnet";
+    }
+  });
+
+  test("network change retires a visible Silent Payment report even after the session key wipe", () => {
+    run(globalShare);
+    assert.equal(verdict(), "ok");
+    assert.ok(out().querySelector("[data-sp-recipient]").textContent.startsWith("sp1"));
+    app.hodlPsbtWipeMem();
     network = "testnet";
     try {
       app.hodlPsbtSpNetworkChanged();
