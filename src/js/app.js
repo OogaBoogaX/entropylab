@@ -7692,6 +7692,15 @@ function hodlBindRecoveryEq() {
 // Check an address (Verify tab) is preview-only the same way: release
 // builds fold the flag, so the module is never imported and there is no host.
 var hodlAddressCheck = null;
+var hodlWatchPolicy = null;
+function hodlBindWatchPolicy() {
+  if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
+    import("./watch-policy-view.js").then(({ mountWatchPolicy }) => {
+      const host = document.getElementById("watch-policy");
+      if (host && !hodlWatchPolicy) hodlWatchPolicy = mountWatchPolicy(host, hodlTText, () => hodlNetworkChoice);
+    }).catch(() => {});
+  }
+}
 function hodlBindAddressCheck() {
   if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
     import("./address-check-view.js").then((module) => {
@@ -29009,6 +29018,11 @@ function hodlInitSecretFieldAutoClear() {
     try { hodlSpWipeMem(); } catch {}
     try { hodlBip47WipeMem(); } catch {}
     try { hodlLnWipeMem(); } catch {}
+    // The static Watch Policy fields can outlive a pending or failed view import.
+    for (const id of ["watch-policy-text", "watch-policy-owner", "watch-policy-recovery", "watch-policy-blocks"]) {
+      try { const field = document.getElementById(id); if (field) field.value = ""; } catch {}
+    }
+    try { hodlWatchPolicy?.clear(); } catch {}
     // A parsed Core wallet is module state, not a field or a pagehide-only
     // session. The preview lock must drop it without stopping page listeners.
     try { if (__ENTROPYLAB_PREVIEW__) document.getElementById("core-file")?.hodlWipe?.(); } catch {}
@@ -29362,6 +29376,7 @@ function hodlApplyLocale() {
   try { hodlRecoveryEq?.retranslate(); } catch {}
   // Check an address relabels in place: re-mounting would drop the address.
   try { hodlAddressCheck?.retranslate(); } catch {}
+  try { hodlWatchPolicy?.invalidate(); } catch {}
   // Relabel Codex32 in place: re-mounting would drop the shares.
   try { hodlCodex32Retranslate(); } catch {}
   try { hodlDestroyTextScans(); } catch {}
@@ -29384,6 +29399,7 @@ async function hodlBoot() {
   hodlBindBip322();
   hodlBindRecoveryEq();
   hodlBindAddressCheck();
+  hodlBindWatchPolicy();
   hodlInitAddressQr(hodlQrSvg, { copy: hodlClipboardIconMarkup, copied: hodlCopiedIconMarkup }, { frames: hodlPsbtQrFrames, imageActions: PREVIEW });
   hodlLowEntropyConfirm = initLowEntropyConfirm();
   hodlFingerprintCollisionConfirm = initFingerprintCollisionConfirm();

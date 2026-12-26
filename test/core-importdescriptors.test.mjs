@@ -3,13 +3,16 @@
 // Run with: node --test test/core-importdescriptors.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { inspectPolicy, delayedRecovery } from "../src/js/watch-policy.js";
 import vm from "node:vm";
+import { MiniDocument } from "./mini-dom.mjs";
+import { mountWatchPolicy } from "../src/js/watch-policy-view.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "url";
 import { HDKey } from "@scure/bip32";
 import { mnemonicToSeedSync } from "@scure/bip39";
-import { NETWORK, TEST_NETWORK, p2pkh, p2sh, p2tr, p2wpkh } from "@scure/btc-signer";
+import { NETWORK, TEST_NETWORK, Script, p2pkh, p2sh, p2tr, p2wpkh, p2wsh } from "@scure/btc-signer";
 import { BITCOIND, CHAIN_FIXTURES, withChainNode } from "./bitcoind-harness.mjs";
 import {
   CORE_IMPORT_RANGE_END,
@@ -889,6 +892,225 @@ for (const network of Object.keys(CHAIN_FIXTURES)) {
           assert.deepEqual(rpc("deriveaddresses", descriptor, range), Array.from({ length: branch + 3 }, (_, index) => expectedAddress(branch, index)));
         });
       }
+    });
+  });
+}
+
+// Public Miniscript policy inspection and fixed Core imports.
+{
+  // SEC2 generator and its double. Miniscript or_d(pk(A),and_v(v:older(144),pk(B)))
+  // compiled directly per BIP379, encoded independently by @scure/btc-signer.
+  const A = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+  const B = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+  const X = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
+  const body = `wsh(or_d(pk(${A}),and_v(v:older(144),pk(${B}))))`;
+
+  test("immediate owner or delayed recovery gives a fixed inactive Core import and independent script", () => {
+    const r = delayedRecovery(A, B, "144", "mainnet");
+    const script = Script.encode([Buffer.from(A,"hex"),"CHECKSIG","IFDUP","NOTIF",144,"CHECKSEQUENCEVERIFY","VERIFY",Buffer.from(B,"hex"),"CHECKSIG","ENDIF"]);
+    assert.equal(r.address, p2wsh({ script }).address);
+    assert.equal(r.descriptor.split("#")[0], body);
+    assert.deepEqual(JSON.parse(r.json), [{ desc: r.descriptor, timestamp: 0, active: false, internal: false }]);
+    assert.deepEqual(inspectPolicy(r.descriptor, "mainnet"), r);
+    assert.equal(r.tree.children[0].children[1].children[0].op, "v:older");
+    assert.match(delayedRecovery(A,B,"65535","regtest").address, /^bcrt1/);
+  });
+
+  test("Taproot branches retain internal key, nesting, relative and absolute locks", () => {
+    const r = inspectPolicy(`tr(${A.slice(2)},{and_v(v:pk(${B.slice(2)}),after(500000)),and_v(v:pk(${A.slice(2)}),older(5))})`, "testnet");
+    assert.match(r.address, /^tb1p/);
+    assert.equal(r.tree.children[1].op, "{}");
+    assert.equal(r.tree.children[1].children[0].children[1].op, "after");
+    assert.equal(inspectPolicy(`wsh(thresh(1,pk(${A}),s:pk(${B})))`, "mainnet").tree.children[0].op, "thresh");
+  });
+
+  test("Watch Policy controls stay disabled until every listener is bound", t => {
+    const saved = globalThis.document;
+    t.after(() => { if (saved === undefined) delete globalThis.document; else globalThis.document = saved; });
+    for (const failure of ["missing result", "listener setup", null]) {
+      const doc = new MiniDocument();
+      globalThis.document = doc;
+      doc.body.innerHTML = read("src/shell.html");
+      const host = doc.getElementById("watch-policy");
+      const field = name => doc.getElementById("watch-policy-" + name);
+      const inputs = ["text", "owner", "recovery", "blocks"].map(field);
+      const [clear, inspect, build] = ["clear", "inspect", "build"].map(field);
+      const controls = [...inputs, clear, inspect, build];
+      // Before any mount (including a rejected import), the browser cannot accept pasted input.
+      for (const control of controls) assert.equal(control.disabled, true, control.id);
+      if (failure) {
+        if (failure === "missing result") field("result").remove();
+        else build.addEventListener = () => { throw new Error("listener setup failed"); };
+        assert.throws(() => mountWatchPolicy(host, text => text, () => "mainnet"));
+        for (const control of controls) assert.equal(control.disabled, true, control.id + " after failed mount");
+      } else {
+        mountWatchPolicy(host, text => text, () => "mainnet");
+        for (const control of controls) assert.equal(control.disabled, false, control.id + " after successful mount");
+        [body, A, B, "144"].forEach((value, i) => { inputs[i].value = value; });
+        inspect.dispatchEvent(new Event("click"));
+        assert.ok(field("json"), "the mounted Inspect listener works");
+        inputs[3].value = "145";
+        build.dispatchEvent(new Event("click"));
+        assert.equal(inputs[0].value.split("#")[0], body.replace("older(144)", "older(145)"), "the mounted Build listener works");
+        clear.dispatchEvent(new Event("click"));
+        assert.deepEqual(inputs.map(input => input.value), ["", "", "", ""]);
+        assert.equal(field("result").textContent, "");
+      }
+    }
+  });
+
+  test("policy inspection clears rejected private keys but keeps editable public input", t => {
+    const doc = new MiniDocument();
+    const saved = globalThis.document;
+    globalThis.document = doc;
+    t.after(() => { if (saved === undefined) delete globalThis.document; else globalThis.document = saved; });
+    doc.body.innerHTML = read("src/shell.html");
+    const host = doc.getElementById("watch-policy");
+    mountWatchPolicy(host, text => text, () => "mainnet");
+    const field = doc.getElementById("watch-policy-text");
+    const inspect = doc.getElementById("watch-policy-inspect");
+    const xprv = HDKey.fromMasterSeed(Buffer.from("000102030405060708090a0b0c0d0e0f", "hex")).privateExtendedKey;
+    for (const key of ["unknown", xprv, "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn"]) {
+      const input = `wsh(pk(${key}))`;
+      field.value = input;
+      inspect.dispatchEvent(new Event("click"));
+      assert.equal(field.value, key === "unknown" ? input : "");
+      assert.equal(doc.getElementById("watch-policy-result").textContent.includes(key), false);
+    }
+  });
+
+  test("policy refusal clears every private-key field on Inspect and Build", t => {
+    const doc = new MiniDocument();
+    const saved = globalThis.document;
+    globalThis.document = doc;
+    t.after(() => { if (saved === undefined) delete globalThis.document; else globalThis.document = saved; });
+    doc.body.innerHTML = read("src/shell.html");
+    const mounted = mountWatchPolicy(doc.getElementById("watch-policy"), text => text, () => "mainnet");
+    const [descriptor, owner, recovery, blocks] = ["text", "owner", "recovery", "blocks"].map(name => doc.getElementById("watch-policy-" + name));
+    const build = doc.getElementById("watch-policy-build");
+    const inspect = doc.getElementById("watch-policy-inspect");
+    const result = doc.getElementById("watch-policy-result");
+    // BIP32 vector 1 and the public SEC2 generator-key WIF fixture.
+    const fixtures = [
+      HDKey.fromMasterSeed(Buffer.from("000102030405060708090a0b0c0d0e0f", "hex")).privateExtendedKey,
+      "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn"
+    ];
+    const safe = [body, A, B];
+    const fields = [descriptor, owner, recovery];
+    for (const trigger of [build, inspect]) {
+      for (const [i, field] of fields.entries()) {
+        for (const key of fixtures) {
+          fields.forEach((input, j) => { input.value = safe[j]; });
+          // Force refusal on either path even if the pasted field is not used.
+          descriptor.value = "wsh(unknown(7))";
+          blocks.value = "0";
+          const before = fields.map(input => input.value);
+          field.value = i === 0 ? `wsh(pk(${key}))` : key;
+          trigger.dispatchEvent(new Event("click"));
+          fields.forEach((input, j) => assert.equal(input.value, j === i ? "" : before[j]));
+          assert.equal(blocks.value, "0");
+          assert.match(result.textContent, /private key/i);
+          assert.equal(result.textContent.includes(key), false);
+        }
+      }
+    }
+    descriptor.value = `wsh(pk(${fixtures[0]}))`;
+    owner.value = fixtures[1];
+    recovery.value = fixtures[0];
+    blocks.value = "144";
+    build.dispatchEvent(new Event("click"));
+    assert.deepEqual(fields.map(input => input.value), ["", "", ""]);
+    assert.equal(blocks.value, "144");
+    for (const key of fixtures) assert.equal(result.textContent.includes(key), false);
+    descriptor.value = body;
+    owner.value = A;
+    recovery.value = B;
+    build.dispatchEvent(new Event("click"));
+    assert.ok(doc.getElementById("watch-policy-json"), "public example still builds");
+    mounted.clear();
+    assert.deepEqual([descriptor, owner, recovery, blocks].map(input => input.value), ["", "", "", ""]);
+    assert.equal(result.textContent, "");
+  });
+
+  for (const [name, action, positions] of [
+    ["Inspect clears private material from unused example fields before rendering", "inspect", [1, 2]],
+    ["Build clears private material from the descriptor before replacing it", "build", [0]],
+    ["Inspect clears private material from the delay field before rendering", "inspect", [3]],
+    ["Build clears private material from the delay field before rendering", "build", [3]]
+  ]) {
+    test(name, t => {
+      const doc = new MiniDocument();
+      const saved = globalThis.document;
+      globalThis.document = doc;
+      t.after(() => { if (saved === undefined) delete globalThis.document; else globalThis.document = saved; });
+      doc.body.innerHTML = read("src/shell.html");
+      mountWatchPolicy(doc.getElementById("watch-policy"), text => text, () => "mainnet");
+      const fields = ["text", "owner", "recovery", "blocks"].map(name => doc.getElementById("watch-policy-" + name));
+      const trigger = doc.getElementById("watch-policy-" + action);
+      const result = doc.getElementById("watch-policy-result");
+      // BIP32 vector 1 and the public SEC2 generator-key WIF fixture.
+      const fixtures = [
+        HDKey.fromMasterSeed(Buffer.from("000102030405060708090a0b0c0d0e0f", "hex")).privateExtendedKey,
+        "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn"
+      ];
+      const safe = [body, A, B, "144"];
+      for (const position of positions) {
+        for (const key of fixtures) {
+          fields.forEach((input, i) => { input.value = safe[i]; });
+          trigger.dispatchEvent(new Event("click"));
+          assert.ok(doc.getElementById("watch-policy-json"), "public-only action succeeds");
+          const before = fields.map(input => input.value);
+          fields[position].value = key;
+          trigger.dispatchEvent(new Event("click"));
+          fields.forEach((input, i) => assert.equal(input.value, i === position ? "" : before[i]));
+          assert.match(result.textContent, /private key/i);
+          assert.equal(result.textContent.includes(key), false);
+          assert.equal(doc.getElementById("watch-policy-json"), null, "no result alongside the refusal");
+        }
+      }
+    });
+  }
+
+  test("reject raw public keys in the wrong script context", () => {
+    for (const invalid of [`wsh(pk(${A.slice(2)}))`, `tr(${A.slice(2)},pk(${B}))`]) {
+      assert.throws(() => inspectPolicy(invalid, "mainnet"), { message: "Unsupported watch-only policy" });
+    }
+    assert.equal(inspectPolicy(`wsh(pk(${A}))`, "mainnet").tree.children[0].children[0].value, A);
+    assert.equal(inspectPolicy(`tr(${A.slice(2)},pk(${B.slice(2)}))`, "mainnet").tree.children[1].children[0].value, B.slice(2));
+  });
+
+  test("ranged watch-only imports only set a range for wildcard keys", () => {
+    const r = inspectPolicy(`wsh(pk([1234abcd/84h/0h/0h]${X}/0/*))`, "mainnet");
+    assert.deepEqual(JSON.parse(r.json)[0].range, [0, 1000]);
+    assert.throws(() => inspectPolicy(`wsh(pk(${X}/0/*))`, "testnet"));
+  });
+
+  test("refuse private material, invalid checksum, injection, deep, malformed or ill-typed policies", () => {
+    for (const input of [body+"#qqqqqqqq",body+",",body+"()", "wsh(older(5))", "wsh(pk(KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn))",
+      "wsh(pk(xprv123))", "wsh("+"and_v(".repeat(800)+"x", "wsh(unknown(7))", "tr()", "wsh(pk("+X+"/2h))"])
+      assert.throws(() => inspectPolicy(input,"mainnet"));
+    for (const delay of ["0","65536","1.1","1e3"," 1","-1","1),pk("]) assert.throws(() => delayedRecovery(A,B,delay,"mainnet"));
+    for (const key of [A, A.toUpperCase(), "02"+"ff".repeat(32), B+"),pk("+A]) assert.throws(() => delayedRecovery(A,key,"12","mainnet"));
+  });
+
+  test("BIP68 units, reserved bits and the consensus locktime threshold are unambiguous", () => {
+    const lock = (op, n) => inspectPolicy(`wsh(and_v(v:pk(${A}),${op}(${n})))`, "mainnet").tree.children[0].children[1].lock;
+    assert.deepEqual(lock("after", 499999999), { kind: "height", value: 499999999 });
+    assert.deepEqual(lock("after", 500000000), { kind: "timestamp", value: 500000000 });
+    assert.deepEqual(lock("older", 144), { kind: "blocks", value: 144 });
+    assert.deepEqual(lock("older", 4194307), { kind: "seconds", value: 1536 });
+    assert.throws(() => lock("older", 65536));
+    assert.throws(() => lock("older", 2147483648));
+  });
+
+  test("Bitcoin Core imports the delayed recovery policy and derives the same address", { skip: !BITCOIND, timeout: 120000 }, async () => {
+    const example = delayedRecovery(A, B, "144", "regtest");
+    await withChainNode("regtest", cli => {
+      const rpc = (...args) => JSON.parse(cli(args).stdout);
+      rpc("-named", "createwallet", "wallet_name=recovery", "disable_private_keys=true", "blank=true");
+      const [result] = rpc("-rpcwallet=recovery", "importdescriptors", example.json);
+      assert.equal(result.success, true, result.error?.message);
+      assert.deepEqual(rpc("deriveaddresses", example.descriptor), [example.address]);
     });
   });
 }

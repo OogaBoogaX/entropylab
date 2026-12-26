@@ -67,6 +67,7 @@ export function featureGuideStations(hodlTText = (text) => text) {
       { name: hodlTText("Check a SeedQR copy"), lesson: "seedqr", line: hodlTText("Check a hand-copied SeedQR square by square and list every wrong square.") },
       { name: hodlTText("Compare recovery details"), lesson: null, line: hodlTText("Check that a recovery phrase, an extended public key, a descriptor and an address describe the same wallet.") },
       { name: hodlTText("Check an address"), lesson: null, line: hodlTText("See an address's type, network and QR, or compare it with a scriptPubKey in hex. Nothing is compared with any key.") },
+      ...(PREVIEW_FLAG ? [{ name: hodlTText("Inspect a spending policy"), lesson: "watch-policy", line: hodlTText("Read the conditions for each spending path without connecting a wallet.") }] : []),
     ] },
   ];
 }
@@ -423,6 +424,17 @@ export function featureGuideLessons(hodlTText = (text, params) => text.replace(/
         hodlTText("Store the copy as safely as the seed words."),
         hodlTText("Preview only: not approved for real use. Use a test seed.")),
     ] },
+    ...(PREVIEW_FLAG ? [{ id: "watch-policy", tool: "verify", title: hodlTText("Inspect a spending policy"),
+      summary: hodlTText("Read the conditions for each spending path without connecting a wallet."), steps: [
+        step("watch-policy-conditions", hodlTText("Read the spending paths"),
+          hodlTText("A policy tree shows which signatures and waits each spending path requires. Some branches give you a choice; others require several conditions together."),
+          hodlTText("Use a public test descriptor to compare the owner path with the delayed recovery path."),
+          hodlTText("The tree shows rules, not whether a lock has expired. It does not check the current chain or the age of an output.")),
+        step("watch-policy-examples", hodlTText("Keep examples separate from real funds"),
+          hodlTText("The example shows how delayed recovery works. It is not a wallet setup, a backup, or proof that you control the keys."),
+          hodlTText("Use public test keys to explore the example."),
+          hodlTText("Preview only. Do not fund these addresses. You may not control the keys needed to spend from them.")),
+      ] }] : []),
     { id: "session", title: hodlTText("Session and safety controls"), summary: hodlTText("Understand reveal, clear, End Session, and local signals."), steps: [
       step("session-controls", hodlTText("Keep secrets out of unnecessary places"),
         hodlTText("Reveal exposes private information. On-screen keyboards offer another entry method; theme and language change presentation. Offline reference links open as QR codes for another device, keeping this computer from navigating online."),

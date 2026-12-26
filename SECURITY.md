@@ -772,6 +772,22 @@ permission-prompt exception. Supersession and destruction leave the capture
 stopped, and activation callbacks that stop it cannot allocate a stale timer.
 Browser/OS copies and camera buffers remain outside reliable erasure.
 
+### Preview-only spending policy inspection
+
+The policy viewer accepts a bounded public descriptor grammar and checks
+the descriptor with rust-miniscript before displaying an address. It
+refuses unknown operations, hardened public derivation, WIF and extended
+private keys. The preview input and action controls stay disabled until the
+view has bound all clearing and action listeners; a failed import or mount
+leaves them disabled. Before parsing on either inspection or example build,
+it clears each descriptor, owner, recovery or delay field containing a recognized WIF
+or extended private-key token and stops without showing a policy result or
+repeating the input. This is not a general secret detector or a guarantee of
+browser memory erasure. It cannot determine whether
+a lock has expired or prove control of a key. Exported descriptors and addresses can link transactions.
+The Core import is inactive and requests a rescan from genesis. The page
+never connects to Core and cannot sign from the displayed tree.
+
 ### Preview-only SLIP-39 backup check
 
 Check a SLIP-39 backup (Verify tab, `src/js/slip39-check.js`) reads the

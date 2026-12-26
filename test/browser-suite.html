@@ -807,6 +807,49 @@
     element.dispatchEvent(new Event("input", { bubbles: true }));
   };
 
+  if (guidePreview) await test("policy inspection discards refused private input and opens its own lesson", async () => {
+    const host = document.getElementById("watch-policy");
+    const descriptor = document.getElementById("watch-policy-text");
+    const inspect = document.getElementById("watch-policy-inspect");
+    const result = document.getElementById("watch-policy-result");
+    // Existing public test vectors only. Never put wallet keys in a fixture.
+    const fixtures = [vectors[0].xprv, "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn"];
+    const original = document.querySelector('#workspace-tabs [data-workspace][aria-selected="true"]');
+    try {
+      document.querySelector('#workspace-tabs [data-workspace="verify"]').click();
+      await until(() => {
+        input(descriptor, "wsh(unknown(7))");
+        inspect.click();
+        return result.childElementCount > 0;
+      }, "the policy view to mount");
+      assert(descriptor.value === "wsh(unknown(7))", "ordinary errors should leave the descriptor available to fix");
+      for (const fixture of fixtures) {
+        input(descriptor, `wsh(pk(${fixture}))`);
+        inspect.click();
+        assert(descriptor.value === "", "refused private input remained in the field");
+        assert(result.childElementCount > 0 && !result.textContent.includes(fixture), "refusal must not repeat private input");
+      }
+      const owner = document.getElementById("watch-policy-owner");
+      const recovery = document.getElementById("watch-policy-recovery");
+      const blocks = document.getElementById("watch-policy-blocks");
+      const build = document.getElementById("watch-policy-build");
+      input(descriptor, `wsh(pk(${fixtures[0]}))`);
+      input(owner, fixtures[1]);
+      input(recovery, fixtures[0]);
+      input(blocks, "144");
+      build.click();
+      assert([descriptor, owner, recovery].every(field => field.value === ""), "Build must clear all refused private input");
+      assert(blocks.value === "144", "Build leaves the editable public delay");
+      assert(fixtures.every(fixture => !result.textContent.includes(fixture)), "Build refusal must not echo private input");
+      host.querySelector("[data-guide-open]").click();
+      equal(document.getElementById("guide-step")?.dataset.guideStep, "watch-policy-conditions");
+      document.getElementById("guide-close").click();
+    } finally {
+      document.getElementById("watch-policy-clear")?.click();
+      original?.click();
+    }
+  });
+
   if (guidePreview) await test("vanity match QRs follow their rows and leave the active key unchanged", async () => {
     // The test derives a mainnet wallet; the online lock refuses mainnet
     // seeds while online, so the test runs offline for its duration.

@@ -210,6 +210,7 @@ const expectedLessonSteps = {
   slip39: 2,
   seedqr: 2,
   session: 2,
+  "watch-policy": 2,
 };
 
 test("the recovery route keeps the original session safety lesson", () => {
@@ -703,6 +704,8 @@ const expectedStationTabs = [
   ["journal", ["journal", "notes", "journal-keys", "journal-session"]],
   ["verify", ["ots", "slip39", "bip322", "seedqr", null, null]],
 ];
+// The policy viewer is the final preview station in Verify.
+expectedStationTabs.find(([id]) => id === "verify")[1].push("watch-policy");
 
 test("Codex32 shares have a lesson and an Explain this tool entry in Seed tools order", () => {
   const seedStations = featureGuideStations().find((tab) => tab.id === "bip85")?.stations;

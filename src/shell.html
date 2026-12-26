@@ -1100,6 +1100,33 @@ words, pick one of the checksum words.</span></span>
           <p class="muted label-description">Paste an address to see its type, network, and QR. Add a scriptPubKey in hex to see what it decodes to and compare it with the address. Nothing here is compared with any key.</p>
           <div id="address-check-host"></div>
         </section>
+        <hr class="result-divider">
+        <section class="tool-section" id="watch-policy" aria-labelledby="watch-policy-heading">
+          <h3 class="label" id="watch-policy-heading">Inspect a spending policy</h3>
+          <p class="muted label-description">Explore a public wsh() or tr() descriptor as a tree. Each branch shows the original Miniscript conditions. No signing or wallet connection.</p>
+          <p class="edge-note is-private preview-station-note">Preview only. Use public test keys. Do not fund these addresses.</p>
+          <button type="button" class="btn secondary guide-explain" data-guide-open="watch-policy">Explain this tool</button>
+          <label class="label" for="watch-policy-text">Public descriptor</label>
+          <textarea class="field" id="watch-policy-text" disabled rows="4" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+          <div class="row tool-actions">
+            <button type="button" id="watch-policy-inspect" disabled class="btn primary">Inspect policy</button>
+            <button type="button" id="watch-policy-clear" disabled class="btn">Clear</button>
+          </div>
+          <details id="watch-policy-template">
+            <summary class="label">Build a delayed recovery example</summary>
+            <p class="field-note">The owner can spend immediately. The recovery key can spend after the output has aged by the chosen number of blocks. The owner keeps access after the delay.</p>
+            <label class="label" for="watch-policy-owner">Owner compressed public key</label>
+            <input class="field" id="watch-policy-owner" disabled type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <label class="label" for="watch-policy-recovery">Recovery compressed public key</label>
+            <input class="field" id="watch-policy-recovery" disabled type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <label class="label" for="watch-policy-blocks">Delay in blocks (1 to 65,535)</label>
+            <input class="field" id="watch-policy-blocks" disabled type="text" inputmode="numeric" autocomplete="off">
+            <div class="row tool-actions">
+              <button type="button" id="watch-policy-build" disabled class="btn">Build example</button>
+            </div>
+          </details>
+          <div id="watch-policy-result" aria-live="polite" data-i18n-skip></div>
+        </section>
         <!-- /preview -->
       </section>
       <div class="tool-intro edge-note is-info" id="ln-tool-intro" hidden>

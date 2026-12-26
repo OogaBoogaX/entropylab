@@ -241,6 +241,19 @@ const CLEARING_PATHS = [
     },
   },
   {
+    ids: ["watch-policy-text", "watch-policy-owner", "watch-policy-recovery", "watch-policy-blocks"],
+    why: "Public keys and policies can link addresses",
+    probe: (id) => {
+      assert.ok(lifecycle.includes("hodlWatchPolicy?.clear()"));
+      const sweep = lifecycle.match(/for \(const id of \[("watch-policy-text"[^\]]*)\]\) \{\s*try \{ const field = document\.getElementById\(id\); if \(field\) field\.value = ""; \} catch \{\}/);
+      assert.ok(sweep?.[1].includes('"' + id + '"'), "#" + id + " must clear without a mounted view");
+      const view = read("src/js/watch-policy-view.js");
+      const inputs = view.match(/const inputs = \[([^\]]*)\]\.map\(field\);/);
+      assert.ok(inputs?.[1].includes('"' + id.slice(13) + '"'), "#" + id + " must be in the mounted view's input array");
+      assert.match(view, /function clear\(\) \{\s*for \(const input of inputs\) input\.value = ""/);
+    },
+  },
+  {
     ids: ["core-add-text"],
     why: "Core Wallet: the add-descriptor paste may carry an xprv",
     probe: () => assert.match(coreWallet, /wipe\.onclick[\s\S]*?addText\.value = ""/, "the Core Wallet wipe must empty #core-add-text"),
