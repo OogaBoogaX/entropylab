@@ -18607,13 +18607,17 @@ function hodlRunPsbt() {
     // report out of the v0 ownership, nonce, signer and replacement paths.
     let bytes;
     if (typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__) {
-      // A failed early decode also never reaches manual key loading. Clear
-      // both fields in either keyless path, including the passphrase vault.
+      // Clear both fields, including the passphrase vault, only after a
+      // decoded global map identifies PSBTv2. Other inputs follow the
+      // ordinary path, including its manual key and error handling.
       let keyless = true;
       try {
         bytes = hodlPsbtBytes(document.getElementById("psbt-text").value);
         keyless = isPsbtMagic(bytes) && hodlReadMap(bytes, 5).entries.some((e) =>
           e.type === 0xfb && !e.keydata.length && e.val.length === 4 && hodlR32(e.val, 0) === 2);
+      } catch {
+        keyless = false;
+        bytes = undefined;
       } finally {
         if (keyless) {
           document.getElementById("psbt-key").value = "";
@@ -18624,12 +18628,12 @@ function hodlRunPsbt() {
         const parsed = inspectSilentPaymentPsbt(bytes), network = hodlInspectorNetwork();
         if (!parsed.applies) {
           hodlSetPsbtError(hodlNote("This PSBTv2 has no Silent Payment fields. Open it in the PSBT editor."));
-          return;
+          return true;
         }
         output.innerHTML = silentPaymentHtml(parsed, network, hodlSats);
         hodlPsbtLast = { kind: "silent-payment", parsed, network };
         hodlJournalLog("inspect", "psbt", "psbt");
-        return;
+        return true;
       }
     }
     let manual = document.getElementById("psbt-key").value;

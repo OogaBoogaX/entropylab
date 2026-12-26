@@ -4689,7 +4689,7 @@ test("Round 42: duplicate outpoints in a v0 unsigned transaction are malformed",
     el("text").value = text;
     el("key").value = key;
     el("pass").value = pass;
-    app.hodlRunPsbt();
+    return app.hodlRunPsbt();
   }
   test.after(() => { delete globalThis.__ENTROPYLAB_PREVIEW__; });
 
@@ -4713,13 +4713,30 @@ test("Round 42: duplicate outpoints in a v0 unsigned transaction are malformed",
     assert.equal(verdict(), undefined);
   });
 
-  test("every preview keyless early return and failed decode clears both manual secret fields", () => {
-    for (const text of [v2, "not base64!", "70736274ff01fb", Buffer.from(globalShare, "base64").subarray(0, -1).toString("base64")]) {
+  test("every decoded preview PSBTv2 keyless run clears both manual secret fields and returns true", () => {
+    for (const text of [v2, globalShare, Buffer.from(globalShare, "base64").subarray(0, -1).toString("base64")]) {
       const before = [keyReads, passReads];
-      run(text, true, "unused", "unused passphrase");
+      assert.equal(run(text, true, "unused", "unused passphrase"), true);
       assert.deepEqual([keyReads, passReads], before);
       assert.equal(el("key").value, "", text.slice(0, 20));
       assert.equal(el("pass").value, "", text.slice(0, 20));
+    }
+  });
+
+  test("failed early decode follows ordinary key handling and reports the same error as release", () => {
+    for (const text of ["not base64!", "70736274ff01fb"]) {
+      let error;
+      for (const preview of [false, true]) {
+        const before = [keyReads, passReads];
+        assert.equal(run(text, preview, "unused", "unused passphrase"), true);
+        assert.deepEqual([keyReads, passReads], [before[0] + 1, before[1] + 1]);
+        assert.equal(el("key").value, "");
+        assert.equal(el("pass").value, "");
+        assert.equal(verdict(), undefined);
+        assert.ok(el("error").textContent);
+        if (preview) assert.equal(el("error").textContent, error);
+        else error = el("error").textContent;
+      }
     }
   });
 

@@ -249,8 +249,9 @@ following model:
   SIGHASH_DEFAULT or SIGHASH_ALL policy: BIP341 signatures without
   ANYONECANPAY commit to all previous scripts and amounts. That exception
   depends on actual Taproot signing and is not proof of the previous
-  outputs. The keyless PSBTv2 path and a failed early decode clear both
-  manual secret fields without loading the supplied key or passphrase.
+  outputs. The keyless path requires a decoded global map identifying
+  PSBTv2 and clears both manual secret fields without loading the supplied
+  key or passphrase. A failed early decode follows ordinary key handling.
   The [report](src/js/sp-psbt-view.js) does not establish ownership, fee,
   signature validity, chain state or the safety of signing. It does not run
   the v0 signer or fee-bump comparisons. Missing scripts, unchecked proofs
