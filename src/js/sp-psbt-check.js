@@ -1491,9 +1491,9 @@ const checkPsbt = (bytes, inspection) => {
     return info.isTaproot && !map.some((entry) => entry.type === 0x02)
       && map.some((entry) => [0x03, 0x08, 0x13, 0x14].includes(entry.type));
   });
-  const failSighash = (...args) => {
+  const failSighash = (code, message, where) => {
     taprootPrevoutCommitment = false;
-    fail(...args);
+    fail(code, message, where);
   };
   for (const info of infos) {
     if (info.future) fail("future-segwit-input", "An input spends a SegWit version greater than one while SP outputs exist.", { input: info.index });
