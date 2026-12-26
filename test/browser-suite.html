@@ -972,6 +972,189 @@
     }
   });
 
+  // Published BIP375 vector, valid / can finalize: two inputs single-signer using global ECDH share.
+  const spInspectorVector = "cHNidP8BAgQCAAAAAQQBAgEFAQEBBgEAIgcDQ5/CMBgrRv8iAyynri3/MpWMmg0XfHtwlt8NS3FB6yEhAtuTiCVcxC0hejKRqj2s3Wc5NRVsLPRYXPnAbS15vtFGIggDQ5/CMBgrRv8iAyynri3/MpWMmg0XfHtwlt8NS3FB6yFAL80MYwa335fnsxaHIaQuXiGJ7+BF8piQAsQa12WIeKD6s0/rUERqr+Z2RxuigUJT8mKAkY2Mz1eEJOJBotUEVgH7BAIAAAAAAQBxAgAAAAEYpxdmOwurFLEqGncTI/8eQHndUy5d0T4o6hCBxwCYSgAAAAAA/v///wKwrQEAAAAAABYAFO042wmbVTk7R4lPSQigQEJdfdeboIYBAAAAAAAWABTQxKPvCemXtumeOX5Rj+PkGhGMoQAAAAABAR+ghgEAAAAAABYAFNDEo+8J6Ze26Z45flGP4+QaEYyhIgIC56slN7XUnpcDCargbp5J82zhyf671E7I4NHMoLT5wxlHMEQCIDycoVnzpSXQVrtJGOSAm/eFjVaLNk0BxKlRo/cCZQ39AiBtE7/0IZEeakhCPUdGYDyj3HyveUoeHR0Dtmms+CcJ1QEiBgLnqyU3tdSelwMJquBunknzbOHJ/rvUTsjg0cygtPnDGRhzxdoKVAAAgAEAAIAAAACAAAAAAAAAAAABDiAkFXwceWU4/706ePjnH2/PPCgeanyza3vUa3Hx4EYJzwEPBAEAAAABEAT+////AAEAcQIAAAABvp1lyDkV+wkkirvfyoyj7ubONQxVT2Xo1Sbl31J6tSIAAAAAAP7///8CsK0BAAAAAAAWABSjQiLi1vPTJX21PvPFK8ogpMg5KqCGAQAAAAAAFgAUb6AWUAo8anN+uyYOLdyni6kjRVgAAAAAAQEfoIYBAAAAAAAWABRvoBZQCjxqc367Jg4t3KeLqSNFWCICA+7tIFppAi/tSmKgJFfzaZsZwGv3S/gBrMbZroS8FqnhRzBEAiBfVCwcz+hGazH9yeuaox8hNS6INxJ3Zy/dbw9X8xPYcAIgf5smn9rpbiSfe4Ta7NE3alj7FpXELI0AdwWaObrPbysBIgYD7u0gWmkCL+1KYqAkV/NpmxnAa/dL+AGsxtmuhLwWqeEYc8XaClQAAIABAACAAAAAgAAAAAABAAAAAQ4gl7ZSWz2eDisJsu7cZRQXXs/WJBxoEQ/c9ippvbZv6PoBDwQBAAAAARAE/v///wABAwgYcwEAAAAAAAEEIlEgrTXl2wE272Ksium6Igf+S8fp9kwdXBuDxN6vzO+G2LQBCUIDQ5/CMBgrRv8iAyynri3/MpWMmg0XfHtwlt8NS3FB6yECgzCFyacW02tGdVLADWqovULjmtvpiwW8IDEQF3GS9wIA";
+  if (guidePreview) await test("Silent Payment Inspector stamps both PSBTv2 exits and retires the report on the real network event", async () => {
+    const vector = spInspectorVector;
+    const ordinaryV2 = "70736274ff01fb040200000001020402000000010401010105010100010e20" + "11".repeat(32)
+      + "010f04000000000001030801000000000000000104015100";
+    const picker = document.getElementById("network-picker");
+    const originalNetwork = picker.dataset.network || "mainnet";
+    const chooseNetwork = (network) => {
+      document.getElementById("network-picker-button").click();
+      document.querySelector(`#network-picker-menu [data-network="${network}"]`).click();
+    };
+    document.querySelector('#workspace [data-workspace="psbt"]').click();
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
+    await until(() => !document.getElementById("psbt-card").hidden, "PSBT Inspector tab");
+    const box = document.getElementById("psbt-text"), go = document.getElementById("psbt-go");
+    const report = () => document.querySelector("#psbt-out [data-sp-verdict]");
+    try {
+      chooseNetwork("mainnet");
+      input(box, vector);
+      assert(!go.disabled, "a new PSBT must be inspectable");
+      go.click();
+      await until(() => report(), "Silent Payment inspection");
+      equal(report().dataset.spVerdict, "ok");
+      assert(go.disabled, "a completed keyless run must be marked");
+      input(box, vector + " ");
+      equal(report()?.dataset.spVerdict, "ok");
+      assert(go.disabled, "a whitespace-only edit must not retire the stamp");
+      assert(report().querySelector("[data-sp-recipient]").textContent.startsWith("sp1"));
+      chooseNetwork("testnet");
+      equal(report(), null);
+      assert(!go.disabled, "network change must permit rechecking the same input");
+      go.click();
+      await until(() => report(), "Silent Payment reinspection");
+      assert(report().querySelector("[data-sp-recipient]").textContent.startsWith("tsp1"));
+      input(box, ordinaryV2);
+      go.click();
+      assert(document.getElementById("psbt-error").textContent, "ordinary v2 must be redirected to the editor");
+      assert(go.disabled, "the ordinary v2 exit must also be marked");
+    } finally {
+      input(box, "");
+      if (picker.dataset.network !== originalNetwork) chooseNetwork(originalNetwork);
+    }
+  });
+
+  if (guidePreview) await test("Silent Payment Inspector ignores a superseded upload and its stale result", async () => {
+    const vector = spInspectorVector;
+    const ordinaryV2 = "70736274ff01fb040200000001020402000000010401010105010100010e20" + "11".repeat(32)
+      + "010f04000000000001030801000000000000000104015100";
+
+    document.querySelector('#workspace [data-workspace="psbt"]').click();
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
+    await until(() => !document.getElementById("psbt-card").hidden, "PSBT Inspector tab");
+    const box = document.getElementById("psbt-text"), fileInput = document.getElementById("psbt-file");
+    const bytes = (text) => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+    const plain = Uint8Array.from(ordinaryV2.match(/../g), h => parseInt(h, 16));
+    const plainB64 = btoa(String.fromCharCode(...plain));
+    const report = () => document.querySelector("#psbt-out [data-sp-verdict]");
+    const upload = (data, deferred) => {
+      const file = new File([data], "public-vector.psbt");
+      if (deferred) Object.defineProperty(file, "arrayBuffer", { value: () => deferred });
+      Object.defineProperty(fileInput, "files", { configurable: true, value: [file] });
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    let finish;
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    window.dispatchEvent(new Event("offline"));
+    try {
+      upload(bytes(vector), new Promise(resolve => { finish = resolve; }));
+      upload(plain);
+      await until(() => box.value === plainB64 && document.getElementById("psbt-error").textContent, "newer ordinary PSBTv2 result");
+      equal(report(), null);
+      finish(bytes(vector).buffer);
+      await wait(50);
+      equal(box.value, plainB64, "the superseded upload replaced the newer file");
+      equal(report(), null, "the superseded file published a match");
+      // Editing the card while a read is pending also supersedes that read.
+      upload(bytes(vector), new Promise(resolve => { finish = resolve; }));
+      input(box, ordinaryV2);
+      input(document.getElementById("psbt-key"), "newer entry");
+      finish(bytes(vector).buffer);
+      await wait(50);
+      equal(box.value, ordinaryV2, "pending upload replaced newer typed input");
+      equal(document.getElementById("psbt-key").value, "newer entry", "pending upload cleared newer credentials");
+    } finally {
+      delete fileInput.files;
+      document.getElementById("psbt-wipe").click();
+      if (originalOnLine) Object.defineProperty(navigator, "onLine", originalOnLine);
+      else delete navigator.onLine;
+      window.dispatchEvent(new Event(navigator.onLine ? "online" : "offline"));
+    }
+  });
+
+  if (guidePreview) for (const method of ["click", "upload"]) await test("Silent Payment Inspector bypasses an unused blank-passphrase question on " + method, async () => {
+    const vector = spInspectorVector;
+    document.querySelector('#workspace [data-workspace="psbt"]').click();
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
+    await until(() => !document.getElementById("psbt-card").hidden, "PSBT Inspector tab");
+    const box = document.getElementById("psbt-text"), key = document.getElementById("psbt-key");
+    const pass = document.getElementById("psbt-pass"), go = document.getElementById("psbt-go");
+    const fileInput = document.getElementById("psbt-file");
+    const dialog = () => !document.getElementById("blank-passphrase-overlay").hidden;
+    const report = () => document.querySelector("#psbt-out [data-sp-verdict]");
+    const mnemonic = vectors[0].mnemonic;
+    // Public mainnet fixtures run inside the disconnected test VM. Mirror
+    // the existing browser tests' offline flag for the preview online lock.
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    window.dispatchEvent(new Event("offline"));
+    try {
+      document.getElementById("psbt-wipe").click();
+      input(box, "0000000000");
+      input(key, mnemonic);
+      pass.focus();
+      for (const character of "TREZOR") pass.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data: character, cancelable: true, bubbles: true }));
+      assert(!go.disabled, "public fixture must be inspectable");
+      go.click();
+      await until(() => document.getElementById("psbt-session").textContent.includes("passphrase"), "public passphrase-backed Inspector session");
+      equal(window.__entropyLabStationRoot(), vectors[0].xprv);
+      input(key, mnemonic);
+      if (method === "click") {
+        input(box, vector);
+        go.click();
+      } else {
+        const data = Uint8Array.from(atob(vector), c => c.charCodeAt(0));
+        Object.defineProperty(fileInput, "files", { configurable: true, value: [new File([data], "public-vector.psbt")] });
+        fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      await until(() => report() || dialog(), "keyless report or erroneous question");
+      assert(!dialog(), "a keyless run asked for an unused passphrase");
+      equal(report()?.dataset.spVerdict, "ok");
+      equal(key.value, "");
+      equal(pass.value, "");
+      equal(window.__entropyLabStationRoot(), vectors[0].xprv, "keyless run replaced the existing session");
+      input(box, "0000000000");
+      input(key, mnemonic);
+      go.click();
+      assert(dialog(), "the ordinary key-dependent inspection no longer asks");
+    } finally {
+      if (dialog()) document.getElementById("blank-passphrase-enter").click();
+      delete fileInput.files;
+      document.getElementById("psbt-wipe").click();
+      if (originalOnLine) Object.defineProperty(navigator, "onLine", originalOnLine);
+      else delete navigator.onLine;
+      window.dispatchEvent(new Event(navigator.onLine ? "online" : "offline"));
+    }
+  });
+
+  if (guidePreview) await test("Silent Payment Inspector retains the online-lock passphrase refusal", async () => {
+    document.querySelector('#workspace [data-workspace="psbt"]').click();
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
+    await until(() => !document.getElementById("psbt-card").hidden, "PSBT Inspector tab");
+    const box = document.getElementById("psbt-text"), key = document.getElementById("psbt-key");
+    const pass = document.getElementById("psbt-pass"), go = document.getElementById("psbt-go");
+    const lock = window.hodlFileLock;
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    window.dispatchEvent(new Event("offline"));
+    try {
+      document.getElementById("psbt-wipe").click();
+      input(box, spInspectorVector);
+      // Model the lock's recorded refusal with its actual public panel API.
+      lock.markPassphraseRefused(pass.id);
+      assert(lock.passphraseRefused(pass.id), "fixture did not record a refused passphrase");
+      go.click();
+      await until(() => document.querySelector("#psbt-out [data-sp-verdict]"), "keyless report");
+      equal(pass.value, "");
+      assert(lock.passphraseRefused(pass.id), "keyless inspection lifted the refusal");
+      input(box, "0000000000");
+      input(key, vectors[0].mnemonic);
+      go.click();
+      assert(document.getElementById("psbt-error").textContent, "ordinary run did not refuse");
+      equal(window.__entropyLabStationRoot(), "", "a refused blank passphrase loaded a key");
+      assert(lock.passphraseRefused(pass.id));
+    } finally {
+      document.getElementById("psbt-wipe").click();
+      if (originalOnLine) Object.defineProperty(navigator, "onLine", originalOnLine);
+      else delete navigator.onLine;
+      window.dispatchEvent(new Event(navigator.onLine ? "online" : "offline"));
+    }
+  });
+
   if (guidePreview) await test("opaque Lightning frame enforces the online lock, retains a public result on blur, and tears down on End Session", async () => {
     // Fixed public BIP39 vector and the independently pinned @scure LDK result
     // from the regular Lightning browser check below. No production keys.
