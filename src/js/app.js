@@ -18247,11 +18247,7 @@ function hodlPsbtClearSignerAudit() {
 // A PSBT carries keys, not a network. Never leave the last network's
 // recipient address on screen or block reinspection of the same bytes.
 function hodlPsbtSpNetworkChanged() {
-  // Selecting a session key can retire the cache without clearing its DOM.
-  // Without the cached network, conservatively retire only a visible Silent
-  // Payment report. Legacy Inspector output is unaffected.
-  const retiredReport = !hodlPsbtLast && document.getElementById("psbt-out")?.querySelector("[data-sp-verdict]");
-  if (retiredReport || (hodlPsbtLast?.kind === "silent-payment" && hodlPsbtLast.network !== hodlInspectorNetwork())) hodlPsbtRetireResult();
+  if (hodlPsbtLast?.kind === "silent-payment" && hodlPsbtLast.network !== hodlInspectorNetwork()) hodlPsbtRetireResult();
 }
 function hodlPsbtRetireResult() {
   let output = document.getElementById("psbt-out");
