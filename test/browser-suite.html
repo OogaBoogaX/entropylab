@@ -1121,6 +1121,40 @@
     }
   });
 
+  if (guidePreview) await test("Silent Payment Inspector retains the online-lock passphrase refusal", async () => {
+    document.querySelector('#workspace [data-workspace="psbt"]').click();
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
+    await until(() => !document.getElementById("psbt-card").hidden, "PSBT Inspector tab");
+    const box = document.getElementById("psbt-text"), key = document.getElementById("psbt-key");
+    const pass = document.getElementById("psbt-pass"), go = document.getElementById("psbt-go");
+    const lock = window.hodlFileLock;
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    window.dispatchEvent(new Event("offline"));
+    try {
+      document.getElementById("psbt-wipe").click();
+      input(box, spInspectorVector);
+      // Model the lock's recorded refusal with its actual public panel API.
+      lock.markPassphraseRefused(pass.id);
+      assert(lock.passphraseRefused(pass.id), "fixture did not record a refused passphrase");
+      go.click();
+      await until(() => document.querySelector("#psbt-out [data-sp-verdict]"), "keyless report");
+      equal(pass.value, "");
+      assert(lock.passphraseRefused(pass.id), "keyless inspection lifted the refusal");
+      input(box, "0000000000");
+      input(key, vectors[0].mnemonic);
+      go.click();
+      assert(document.getElementById("psbt-error").textContent, "ordinary run did not refuse");
+      equal(window.__entropyLabStationRoot(), "", "a refused blank passphrase loaded a key");
+      assert(lock.passphraseRefused(pass.id));
+    } finally {
+      document.getElementById("psbt-wipe").click();
+      if (originalOnLine) Object.defineProperty(navigator, "onLine", originalOnLine);
+      else delete navigator.onLine;
+      window.dispatchEvent(new Event(navigator.onLine ? "online" : "offline"));
+    }
+  });
+
   if (guidePreview) await test("opaque Lightning frame enforces the online lock, retains a public result on blur, and tears down on End Session", async () => {
     // Fixed public BIP39 vector and the independently pinned @scure LDK result
     // from the regular Lightning browser check below. No production keys.

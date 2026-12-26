@@ -18643,7 +18643,8 @@ function hodlRunPsbt(prepared) {
       bytes = preview.bytes;
       if (preview.keyless) {
         document.getElementById("psbt-key").value = "";
-        hodlClearStationPassphrase("psbt-pass");
+        // Keyless inspection is not a choice of a blank passphrase.
+        hodlClearLoadedStationPassphrase("psbt-pass");
         const parsed = inspectSilentPaymentPsbt(bytes), network = hodlInspectorNetwork();
         if (!parsed.applies) {
           hodlSetPsbtError(hodlNote("This PSBTv2 has no Silent Payment fields. Open it in the PSBT editor."));

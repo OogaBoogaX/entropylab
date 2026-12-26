@@ -4723,6 +4723,40 @@ test("Round 42: duplicate outpoints in a v0 unsigned transaction are malformed",
     }
   });
 
+  test("keyless PSBTv2 inspection preserves an online-lock passphrase refusal", () => {
+    const previous = globalThis.hodlFileLock;
+    const refused = new Set();
+    const refusal = "online lock refusal";
+    globalThis.hodlFileLock = {
+      passphraseRefused: (id) => refused.has(id),
+      markPassphraseRefused: (id) => refused.add(id),
+      resolvePassphraseRefusal: (id) => refused.delete(id),
+      fileRefusal: () => refusal,
+    };
+    try {
+      for (const text of [v2, globalShare, Buffer.from(globalShare, "base64").subarray(0, -1).toString("base64")]) {
+        refused.add("psbt-pass");
+        const before = [keyReads, passReads];
+        assert.equal(run(text, true, "unused", ""), true);
+        assert.deepEqual([keyReads, passReads], before);
+        assert.equal(el("key").value, "");
+        assert.equal(el("pass").value, "");
+        assert.equal(refused.has("psbt-pass"), true, "keyless inspection lifted the refusal");
+        const mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        assert.equal(run(ordinary, true, mnemonic, ""), false);
+        assert.deepEqual([keyReads, passReads], before, "a refused empty passphrase reached the key loader");
+        assert.equal(el("error").textContent, refusal);
+        assert.equal(refused.has("psbt-pass"), true);
+      }
+      refused.clear();
+      assert.equal(run(globalShare, true, "unused", "unused passphrase"), true);
+      assert.equal(refused.has("psbt-pass"), false, "an ordinary clear invented a refusal");
+    } finally {
+      if (previous === undefined) delete globalThis.hodlFileLock;
+      else globalThis.hodlFileLock = previous;
+    }
+  });
+
   test("failed early decode follows ordinary key handling and reports the same error as release", () => {
     for (const text of ["not base64!", "70736274ff01fb"]) {
       let error;
