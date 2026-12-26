@@ -188,7 +188,7 @@ const expectedLessonSteps = {
   exports: 3,
   multisig: 2,
   musig2: 2,
-  inspect: 2,
+  inspect: 3,
   edit: 2,
   nonce: 3,
   pjcheck: 2,
@@ -253,11 +253,15 @@ test("catalog covers released workspaces with complete steps, unique IDs, and ex
   assert.ok(featureGuideEntries.every(([, lesson]) => lessons.some((item) => item.id === lesson)));
 });
 
-test("a release import without the preview define omits the nonce-taproot step", async () => {
+test("a release import without the preview define omits preview-only PSBT guide steps", async () => {
   const saved = globalThis.__ENTROPYLAB_PREVIEW__;
   delete globalThis.__ENTROPYLAB_PREVIEW__;
   try {
     const release = await import("../src/js/feature-guide-content.js?release");
+    const releaseInspect = release.featureGuideLessons().find((lesson) => lesson.id === "inspect");
+    const previewInspect = featureGuideLessons().find((lesson) => lesson.id === "inspect");
+    assert.deepEqual(releaseInspect.steps.map((step) => step.id), ["inspect-worksheet", "inspect-verdict"]);
+    assert.deepEqual(previewInspect.steps.map((step) => step.id), ["inspect-worksheet", "inspect-silent-payments", "inspect-verdict"]);
     const steps = release.featureGuideLessons().find((lesson) => lesson.id === "nonce").steps;
     assert.equal(steps.some((step) => step.id === "nonce-taproot"), false, "without the define the preview-only step is absent");
     assert.equal(steps.length, 2, "the release copy keeps the two released steps");
