@@ -4794,6 +4794,7 @@ test("Round 42: duplicate outpoints in a v0 unsigned transaction are malformed",
     assert.equal(verdict(), "ok");
     assert.ok(out().querySelector("[data-sp-recipient]").textContent.startsWith("sp1"));
     app.hodlPsbtWipeMem();
+    assert.equal(verdict(), undefined, "session-key change retires the report before switching network");
     network = "testnet";
     try {
       app.hodlPsbtSpNetworkChanged();

@@ -127,6 +127,7 @@ function codex32Dom(t, options) {
   const names = [
     "shares", "index", "size", "out", "result", "readout", "reveal", "copy", "error", "run", "clear",
     "mode-checksum", "mode-recover", "mode-derive", "shares-label", "size-field", "index-field", "checksum-note",
+    "set-note",
   ];
   const nodes = new Map(names.map((name) => {
     const node = Object.assign(new EventTarget(), {
@@ -288,6 +289,7 @@ test("mode switching shows the active fields, clears the result and error, and k
   assert.equal(field("size-field").hidden, false);
   assert.equal(field("index-field").hidden, true);
   assert.equal(field("checksum-note").hidden, false);
+  assert.equal(field("set-note").hidden, true);
   assert.equal(field("mode-checksum").getAttribute("aria-pressed"), "true");
   field("shares").value = v1.slice(0, -13);
   field("size").value = "16";
@@ -304,16 +306,19 @@ test("mode switching shows the active fields, clears the result and error, and k
   assert.equal(field("size-field").hidden, true);
   assert.equal(field("index-field").hidden, true);
   assert.equal(field("checksum-note").hidden, true);
+  assert.equal(field("set-note").hidden, false);
   assert.equal(field("mode-recover").getAttribute("aria-pressed"), "true");
   assert.equal(field("mode-checksum").getAttribute("aria-pressed"), "false");
   click("mode-derive");
   assert.equal(field("size-field").hidden, true);
   assert.equal(field("index-field").hidden, false);
   assert.equal(field("checksum-note").hidden, true);
+  assert.equal(field("set-note").hidden, false);
   click("mode-checksum");
   assert.equal(field("size-field").hidden, false);
   assert.equal(field("index-field").hidden, true);
   assert.equal(field("checksum-note").hidden, false);
+  assert.equal(field("set-note").hidden, true);
   assert.equal(field("shares").value, v1.slice(0, -13));
 });
 
@@ -326,6 +331,7 @@ test("wiping the station restores the fresh-load checksum mode", (t) => {
   assert.equal(field("mode-derive").getAttribute("aria-pressed"), "false");
   assert.equal(field("index-field").hidden, true);
   assert.equal(field("size-field").hidden, false);
+  assert.equal(field("set-note").hidden, true);
 });
 
 test("the primary button runs all three BIP-93 calculations", (t) => {
@@ -477,6 +483,8 @@ test("the calculator does not generate entropy or accept other prefixes as tools
   const shell = read("src/shell.html");
   assert.match(shell, /id="codex32-card"/);
   assert.match(shell, /data-codex32-mode="checksum"/);
+  const setNoteOpening = /<[a-z][a-z0-9]*\b[^>]*\sid="codex32-set-note"[^>]*>/i.exec(shell);
+  assert.ok(setNoteOpening && /\shidden(?:\s|=|>)/.test(setNoteOpening[0]), "codex32-set-note must start hidden");
   const app = read("src/js/app.js");
   assert.match(app, /hodlInitCodex32\(\{/);
   assert.doesNotMatch(app, /getElementById\("codex32-card"\)\.hidden/);

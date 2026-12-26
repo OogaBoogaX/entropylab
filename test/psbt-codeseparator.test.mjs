@@ -58,6 +58,9 @@ const DECLARED = new Set([
   // The signer availability report (preview only) is stubbed out: this suite
   // pins OP_CODESEPARATOR handling, and the report's own suites cover it.
   "hodlSignerReportSection",
+  // Clearing both cards when the session key changes is a page action, covered
+  // in psbt-nonce-render: this suite has no page and keeps its own session.
+  "hodlPsbtRetireSessionResults",
   // Harness seams from the prelude below (no browser chrome; controllable session).
   "document", "hodlNetworkDefault", "hodlNetworkChoice", "hodlPsbtPriv", "hodlPsbtHd", "hodlPsbtKeyNetwork", "hodlPsbtRecordNonceInspection",
 ]);
@@ -144,6 +147,7 @@ const hodlPsbtRecordNonceInspection = () => {};
 var hodlNoncePreview = false;
 const hodlPrivateCopyButtonHtml = () => "";
 const hodlSignerReportSection = () => "";
+const hodlPsbtRetireSessionResults = () => {};
 const hodlBip32Parsed = new WeakMap();
 ${DECLARED_VARS.map((name) => `var ${name};`).join("\n")}
 export function hodlTestSetPriv(key) { hodlPsbtPriv = key; }

@@ -32,7 +32,7 @@ async function keyUi(t, { pending = [], keys = [], archived = [] } = {}) {
     ["journal-keymanager-derive", "button"], ["journal-keymanager-download", "button"],
     ["journal-keymanager-add-all", "button"],
     ["journal-keymanager-upload", "button"], ["journal-keymanager-file", "input"],
-    ["journal-keymanager-ignored-list", "div"], ["outside", "button"],
+    ["journal-keymanager-ignored-list", "div"], ["journal-refused-note", "p"], ["outside", "button"],
   ]) {
     const element = page.createElement(tag);
     element.id = id;
@@ -54,6 +54,7 @@ async function keyUi(t, { pending = [], keys = [], archived = [] } = {}) {
       hodlResetDerivationProgress() {}, hodlSetDerivationButtonState() {}, hodlSyncDeriveButton() {},
       hodlSyncMsigDeriveButton() {}, hodlSyncPurposeMatchControls() {}, hodlSettleDerivationKeys() {},
       hodlDerivationPause: async () => {}, hodlCreateDerivationTracker: () => ({ complete() {} }),
+      hodlJournalUnlocked: () => true,
       HodlDerivationCancelledError: class extends Error {},
     }, settable: variables,
   });
@@ -86,6 +87,25 @@ test("Keys toolbar availability follows pending work and exportable inventory", 
     assert.equal(el("download").disabled, downloadDisabled);
     assert.equal(el("upload").disabled, Boolean(running || other));
     assert.equal(el("file").disabled, Boolean(running || other));
+  }
+});
+
+test("a Key Manager render shows the Journal note only while an input's passphrase was cleared", async (t) => {
+  const refused = { ...inputState(1), passphraseRefused: true };
+  const lost = { ...inputState(2), needsDerivation: false, result: { passphraseUsed: true }, fields: { ...inputState(2).fields, pass: "" } };
+  const { api, page } = await keyUi(t);
+  const note = page.getElementById("journal-refused-note");
+  for (const { pending = [], archived = [], shown } of [
+    { pending: [inputState(1)], shown: false },
+    { pending: [refused], shown: true },
+    { archived: [refused], shown: true },
+    { pending: [lost], shown: true },
+    { pending: [{ ...lost, fields: { ...lost.fields, pass: "TREZOR" } }], shown: false },
+  ]) {
+    api.__set.hodlKeyManagerPending(pending);
+    api.__set.hodlKeyManagerIgnored(archived);
+    api.hodlKeyManagerRender();
+    assert.equal(note.hidden, !shown);
   }
 });
 

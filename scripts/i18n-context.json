@@ -1408,15 +1408,19 @@
   "RFC 6979 comparison currently covers SegWit v0 P2WPKH and P2WSH signatures using SIGHASH_ALL, including Bitcoin Core-style low-r grinding; a signature on a script containing OP_CODESEPARATOR is reported as unverifiable instead of compared. Anti-exfil reads a Jade or BitBox02 host nonce plus the signer opening (secp256k1-zkp sign-to-contract), or the AEXB/AEXT messages of one session; QR / sign_psbt Jade does not run it yet. Nonce reuse detection compares r values for the same secp256k1 point, including signatures carried by finalized scriptSig/witness fields, compressed and uncompressed encodings, and recoverable non-strict DER; the same r value claimed under two different public keys is flagged as a mislabeled field rather than skipped. A clean verdict is not issued when a signature cannot be inspected. Inscription detection reads OP_FALSE OP_IF \"ord\" envelopes in tap-leaf scripts and finalized witnesses; it does not number sats. Output ownership is derived from the session key: accounts 0–2, 50 receive + 50 change, all four script types. It does not talk to the chain.": {
     "note": "\"Low-r grinding\" is Bitcoin Core's term of art: it signs again until the signature's r value is low, which saves one byte. It is not milling or crushing. Its words stay English (\"low-r\", \"grind\"), and the note for each language gives the exact form this catalog uses, articles and word order included; that form is the English term kept, not a translation of it.",
     "noteByLanguage": {
+      "de": "German writes the term \"Low-r-Grinding\", as in \"mit Low-r-Grinding im Stil von Bitcoin Core\". The session key is \"Sitzungsschlüssel\" and an output \"Ausgabe\", as elsewhere in this catalog. Bitcoin's change is \"Wechsel\" in this catalog, as in \"0 ist Empfang · 1 ist Wechsel\" and \"Wechseladressen\"; \"Wechselgeld\" is not used for it. Return exactly: Der RFC 6979-Vergleich deckt derzeit SegWit v0 P2WPKH- und P2WSH-Signaturen mit SIGHASH_ALL ab, einschließlich Low-r-Grinding im Stil von Bitcoin Core; eine Signatur auf einem Skript, das OP_CODESEPARATOR enthält, wird als nicht verifizierbar gemeldet anstatt verglichen. Anti-Exfil liest eine Jade- oder BitBox02-Host-Nonce plus die Eröffnung des Signierers (secp256k1-zkp sign-to-contract) oder die AEXB/AEXT-Nachrichten einer Sitzung; QR / sign_psbt Jade führt dies noch nicht aus. Die Nonce-Wiederverwendungs-Erkennung vergleicht r-Werte für denselben secp256k1-Punkt, einschließlich Signaturen, die von finalisierten scriptSig/witness-Feldern getragen werden, komprimierte und unkomprimierte Kodierungen sowie wiederherstellbare non-strict DER; derselbe r-Wert, der unter zwei verschiedenen öffentlichen Schlüsseln beansprucht wird, wird als falsch beschriftetes Feld gekennzeichnet, anstatt übersprungen zu werden. Ein eindeutiges Urteil wird nicht abgegeben, wenn eine Signatur nicht inspiziert werden kann. Die Inschriften-Erkennung liest OP_FALSE OP_IF „ord“-Umschläge in Tap-Leaf-Skripten und finalisierten Witnesses; sie nummeriert keine Sats. Der Ausgabe-Besitz wird vom Sitzungsschlüssel abgeleitet: Konten 0–2, 50 Empfang + 50 Wechsel, alle vier Skripttypen. Sie kommuniziert nicht mit der Kette.",
+      "es": "This English sentence says \"low-r grinding\"; Spanish writes the term \"el low-r grind\", as its other low-r strings do (\"comprobar RFC 6979 y el low-r grind\"). \"molienda\" means milling. Return exactly: La comparación RFC 6979 cubre actualmente firmas SegWit v0 P2WPKH y P2WSH usando SIGHASH_ALL, incluyendo el low-r grind estilo Bitcoin Core; una firma en un script que contiene OP_CODESEPARATOR se reporta como no verificable en lugar de comparada. El anti-exfil lee un nonce del host de Jade o BitBox02 más la apertura del firmante (secp256k1-zkp sign-to-contract), o los mensajes AEXB/AEXT de una sesión; QR / sign_psbt Jade aún no lo ejecuta. La detección de reutilización de nonce compara valores r para el mismo punto secp256k1, incluyendo firmas transportadas por campos scriptSig/witness finalizados, codificaciones comprimidas y no comprimidas, y DER recuperable no estricto; el mismo valor r declarado bajo dos claves públicas diferentes se marca como un campo mal etiquetado en lugar de omitirse. No se emite un veredicto limpio cuando una firma no puede ser inspeccionada. La detección de inscripciones lee sobres OP_FALSE OP_IF \"ord\" en scripts tap-leaf y witnesses finalizados; no numera sats. La propiedad de la salida se deriva de la clave de sesión: cuentas 0-2, 50 recibir + 50 cambio, los cuatro tipos de script. No habla con la cadena.",
       "fr": "French writes the term \"grind low-r\" (\"le grind low-r\", \"au grind low-r\"); \"meulage\" means grinding with a wheel and \"broyage\" crushing. Return exactly: La comparaison RFC 6979 couvre actuellement les signatures SegWit v0 P2WPKH et P2WSH utilisant SIGHASH_ALL, y compris le grind low-r de style Bitcoin Core ; une signature sur un script contenant OP_CODESEPARATOR est signalée comme non vérifiable au lieu d'être comparée. L'anti-exfil lit un nonce hôte Jade ou BitBox02 plus l'ouverture du signataire (secp256k1-zkp sign-to-contract), ou les messages AEXB/AEXT d'une session ; QR / sign_psbt Jade ne l'exécute pas encore. La détection de réutilisation de nonce compare les valeurs r pour le même point secp256k1, y compris les signatures portées par des champs scriptSig/witness finalisés, les encodages compressés et non compressés, et le DER non strict récupérable ; la même valeur r revendiquée sous deux clés publiques différentes est signalée comme un champ mal étiqueté plutôt qu'ignorée. Un verdict propre n'est pas émis lorsqu'une signature ne peut pas être inspectée. La détection d'inscription lit les enveloppes OP_FALSE OP_IF \"ord\" dans les scripts tap-leaf et les witnesses finalisés ; elle ne numérote pas les sats. La propriété des sorties est dérivée de la clé de session : comptes 0–2, 50 de réception + 50 de monnaie, les quatre types de script. Elle ne communique pas avec la chaîne.",
-      "es": "This English sentence says \"low-r grinding\"; Spanish writes the term \"el low-r grind\", as its other low-r strings do (\"comprobar RFC 6979 y el low-r grind\"). \"molienda\" means milling. Return exactly: La comparación RFC 6979 cubre actualmente firmas SegWit v0 P2WPKH y P2WSH usando SIGHASH_ALL, incluyendo el low-r grind estilo Bitcoin Core; una firma en un script que contiene OP_CODESEPARATOR se reporta como no verificable en lugar de comparada. El anti-exfil lee un nonce del host de Jade o BitBox02 más la apertura del firmante (secp256k1-zkp sign-to-contract), o los mensajes AEXB/AEXT de una sesión; QR / sign_psbt Jade aún no lo ejecuta. La detección de reutilización de nonce compara valores r para el mismo punto secp256k1, incluyendo firmas transportadas por campos scriptSig/witness finalizados, codificaciones comprimidas y no comprimidas, y DER recuperable no estricto; el mismo valor r reclamado bajo dos claves públicas diferentes se marca como un campo mal etiquetado en lugar de omitirse. No se emite un veredicto limpio cuando una firma no puede ser inspeccionada. La detección de inscripciones lee sobres OP_FALSE OP_IF \"ord\" en scripts tap-leaf y witnesses finalizados; no numera sats. La propiedad de la salida se deriva de la clave de sesión: cuentas 0-2, 50 recibir + 50 cambio, los cuatro tipos de script. No habla con la cadena.",
-      "pt": "Portuguese writes the term \"o grind low-r\", as its other low-r strings do; \"moagem\" means milling. Portuguese names the receive branch with the noun \"recebimento\", as in \"Deriva os ramos de Recebimento e Troco\"; \"receber\" is the verb. Return exactly: A comparação RFC 6979 atualmente cobre assinaturas SegWit v0 P2WPKH e P2WSH usando SIGHASH_ALL, incluindo o grind low-r estilo Bitcoin Core; uma assinatura em um script contendo OP_CODESEPARATOR é relatada como não verificável em vez de comparada. O anti-exfil lê um nonce do host do Jade ou do BitBox02 mais a abertura do signatário (secp256k1-zkp sign-to-contract), ou as mensagens AEXB/AEXT de uma sessão; QR / sign_psbt Jade ainda não o executa. A detecção de reutilização de nonce compara valores r para o mesmo ponto secp256k1, incluindo assinaturas carregadas por campos scriptSig/witness finalizados, codificações compactadas e não compactadas, e DER não estrito recuperável; o mesmo valor r reivindicado sob duas chaves públicas diferentes é sinalizado como um campo rotulado incorretamente em vez de ser ignorado. Um veredito limpo não é emitido quando uma assinatura não pode ser inspecionada. A detecção de inscrição lê envelopes OP_FALSE OP_IF \"ord\" em scripts tap-leaf e witnesses finalizados; ela não numera sats. A propriedade da saída é derivada da chave de sessão: contas 0–2, 50 de recebimento + 50 de troco, todos os quatro tipos de script. Ela não se comunica com a cadeia.",
-      "de": "German writes the term \"Low-r-Grinding\", as in \"mit Low-r-Grinding im Stil von Bitcoin Core\". The session key is \"Sitzungsschlüssel\" and an output \"Ausgabe\", as elsewhere in this catalog. Bitcoin's change is \"Wechsel\" in this catalog, as in \"0 ist Empfang · 1 ist Wechsel\" and \"Wechseladressen\"; \"Wechselgeld\" is not used for it. Return exactly: Der RFC 6979-Vergleich deckt derzeit SegWit v0 P2WPKH- und P2WSH-Signaturen mit SIGHASH_ALL ab, einschließlich Low-r-Grinding im Stil von Bitcoin Core; eine Signatur auf einem Skript, das OP_CODESEPARATOR enthält, wird als nicht verifizierbar gemeldet anstatt verglichen. Anti-Exfil liest eine Jade- oder BitBox02-Host-Nonce plus die Eröffnung des Signierers (secp256k1-zkp sign-to-contract) oder die AEXB/AEXT-Nachrichten einer Sitzung; QR / sign_psbt Jade führt dies noch nicht aus. Die Nonce-Wiederverwendungs-Erkennung vergleicht r-Werte für denselben secp256k1-Punkt, einschließlich Signaturen, die von finalisierten scriptSig/witness-Feldern getragen werden, komprimierte und unkomprimierte Kodierungen sowie wiederherstellbare non-strict DER; derselbe r-Wert, der unter zwei verschiedenen öffentlichen Schlüsseln beansprucht wird, wird als falsch beschriftetes Feld gekennzeichnet, anstatt übersprungen zu werden. Ein eindeutiges Urteil wird nicht abgegeben, wenn eine Signatur nicht inspiziert werden kann. Die Inschriften-Erkennung liest OP_FALSE OP_IF „ord“-Umschläge in Tap-Leaf-Skripten und finalisierten Witnesses; sie nummeriert keine Sats. Der Ausgabe-Besitz wird vom Sitzungsschlüssel abgeleitet: Konten 0–2, 50 Empfang + 50 Wechsel, alle vier Skripttypen. Sie kommuniziert nicht mit der Kette."
+      "pt": "Portuguese writes the term \"o grind low-r\", as its other low-r strings do; \"moagem\" means milling. Portuguese names the receive branch with the noun \"recebimento\", as in \"Deriva os ramos de Recebimento e Troco\"; \"receber\" is the verb. Return exactly: A comparação RFC 6979 atualmente cobre assinaturas SegWit v0 P2WPKH e P2WSH usando SIGHASH_ALL, incluindo o grind low-r estilo Bitcoin Core; uma assinatura em um script contendo OP_CODESEPARATOR é relatada como não verificável em vez de comparada. O anti-exfil lê um nonce do host do Jade ou do BitBox02 mais a abertura do signatário (secp256k1-zkp sign-to-contract), ou as mensagens AEXB/AEXT de uma sessão; QR / sign_psbt Jade ainda não o executa. A detecção de reutilização de nonce compara valores r para o mesmo ponto secp256k1, incluindo assinaturas carregadas por campos scriptSig/witness finalizados, codificações compactadas e não compactadas, e DER não estrito recuperável; o mesmo valor r declarado sob duas chaves públicas diferentes é sinalizado como um campo rotulado incorretamente em vez de ser ignorado. Um veredito limpo não é emitido quando uma assinatura não pode ser inspecionada. A detecção de inscrição lê envelopes OP_FALSE OP_IF \"ord\" em scripts tap-leaf e witnesses finalizados; ela não numera sats. A propriedade da saída é derivada da chave de sessão: contas 0–2, 50 de recebimento + 50 de troco, todos os quatro tipos de script. Ela não se comunica com a cadeia."
     },
     "exact": {
       "de": "Der RFC 6979-Vergleich deckt derzeit SegWit v0 P2WPKH- und P2WSH-Signaturen mit SIGHASH_ALL ab, einschließlich Low-r-Grinding im Stil von Bitcoin Core; eine Signatur auf einem Skript, das OP_CODESEPARATOR enthält, wird als nicht verifizierbar gemeldet anstatt verglichen. Anti-Exfil liest eine Jade- oder BitBox02-Host-Nonce plus die Eröffnung des Signierers (secp256k1-zkp sign-to-contract) oder die AEXB/AEXT-Nachrichten einer Sitzung; QR / sign_psbt Jade führt dies noch nicht aus. Die Nonce-Wiederverwendungs-Erkennung vergleicht r-Werte für denselben secp256k1-Punkt, einschließlich Signaturen, die von finalisierten scriptSig/witness-Feldern getragen werden, komprimierte und unkomprimierte Kodierungen sowie wiederherstellbare non-strict DER; derselbe r-Wert, der unter zwei verschiedenen öffentlichen Schlüsseln beansprucht wird, wird als falsch beschriftetes Feld gekennzeichnet, anstatt übersprungen zu werden. Ein eindeutiges Urteil wird nicht abgegeben, wenn eine Signatur nicht inspiziert werden kann. Die Inschriften-Erkennung liest OP_FALSE OP_IF „ord“-Umschläge in Tap-Leaf-Skripten und finalisierten Witnesses; sie nummeriert keine Sats. Der Ausgabe-Besitz wird vom Sitzungsschlüssel abgeleitet: Konten 0–2, 50 Empfang + 50 Wechsel, alle vier Skripttypen. Sie kommuniziert nicht mit der Kette.",
-      "es": "La comparación RFC 6979 cubre actualmente firmas SegWit v0 P2WPKH y P2WSH usando SIGHASH_ALL, incluyendo el low-r grind estilo Bitcoin Core; una firma en un script que contiene OP_CODESEPARATOR se reporta como no verificable en lugar de comparada. El anti-exfil lee un nonce del host de Jade o BitBox02 más la apertura del firmante (secp256k1-zkp sign-to-contract), o los mensajes AEXB/AEXT de una sesión; QR / sign_psbt Jade aún no lo ejecuta. La detección de reutilización de nonce compara valores r para el mismo punto secp256k1, incluyendo firmas transportadas por campos scriptSig/witness finalizados, codificaciones comprimidas y no comprimidas, y DER recuperable no estricto; el mismo valor r reclamado bajo dos claves públicas diferentes se marca como un campo mal etiquetado en lugar de omitirse. No se emite un veredicto limpio cuando una firma no puede ser inspeccionada. La detección de inscripciones lee sobres OP_FALSE OP_IF \"ord\" en scripts tap-leaf y witnesses finalizados; no numera sats. La propiedad de la salida se deriva de la clave de sesión: cuentas 0-2, 50 recibir + 50 cambio, los cuatro tipos de script. No habla con la cadena.",
+      "es": "La comparación RFC 6979 cubre actualmente firmas SegWit v0 P2WPKH y P2WSH usando SIGHASH_ALL, incluyendo el low-r grind estilo Bitcoin Core; una firma en un script que contiene OP_CODESEPARATOR se reporta como no verificable en lugar de comparada. El anti-exfil lee un nonce del host de Jade o BitBox02 más la apertura del firmante (secp256k1-zkp sign-to-contract), o los mensajes AEXB/AEXT de una sesión; QR / sign_psbt Jade aún no lo ejecuta. La detección de reutilización de nonce compara valores r para el mismo punto secp256k1, incluyendo firmas transportadas por campos scriptSig/witness finalizados, codificaciones comprimidas y no comprimidas, y DER recuperable no estricto; el mismo valor r declarado bajo dos claves públicas diferentes se marca como un campo mal etiquetado en lugar de omitirse. No se emite un veredicto limpio cuando una firma no puede ser inspeccionada. La detección de inscripciones lee sobres OP_FALSE OP_IF \"ord\" en scripts tap-leaf y witnesses finalizados; no numera sats. La propiedad de la salida se deriva de la clave de sesión: cuentas 0-2, 50 recibir + 50 cambio, los cuatro tipos de script. No habla con la cadena.",
       "fr": "La comparaison RFC 6979 couvre actuellement les signatures SegWit v0 P2WPKH et P2WSH utilisant SIGHASH_ALL, y compris le grind low-r de style Bitcoin Core ; une signature sur un script contenant OP_CODESEPARATOR est signalée comme non vérifiable au lieu d'être comparée. L'anti-exfil lit un nonce hôte Jade ou BitBox02 plus l'ouverture du signataire (secp256k1-zkp sign-to-contract), ou les messages AEXB/AEXT d'une session ; QR / sign_psbt Jade ne l'exécute pas encore. La détection de réutilisation de nonce compare les valeurs r pour le même point secp256k1, y compris les signatures portées par des champs scriptSig/witness finalisés, les encodages compressés et non compressés, et le DER non strict récupérable ; la même valeur r revendiquée sous deux clés publiques différentes est signalée comme un champ mal étiqueté plutôt qu'ignorée. Un verdict propre n'est pas émis lorsqu'une signature ne peut pas être inspectée. La détection d'inscription lit les enveloppes OP_FALSE OP_IF \"ord\" dans les scripts tap-leaf et les witnesses finalisés ; elle ne numérote pas les sats. La propriété des sorties est dérivée de la clé de session : comptes 0–2, 50 de réception + 50 de monnaie, les quatre types de script. Elle ne communique pas avec la chaîne.",
+      "pt": "A comparação RFC 6979 atualmente cobre assinaturas SegWit v0 P2WPKH e P2WSH usando SIGHASH_ALL, incluindo o grind low-r estilo Bitcoin Core; uma assinatura em um script contendo OP_CODESEPARATOR é relatada como não verificável em vez de comparada. O anti-exfil lê um nonce do host do Jade ou do BitBox02 mais a abertura do signatário (secp256k1-zkp sign-to-contract), ou as mensagens AEXB/AEXT de uma sessão; QR / sign_psbt Jade ainda não o executa. A detecção de reutilização de nonce compara valores r para o mesmo ponto secp256k1, incluindo assinaturas carregadas por campos scriptSig/witness finalizados, codificações compactadas e não compactadas, e DER não estrito recuperável; o mesmo valor r declarado sob duas chaves públicas diferentes é sinalizado como um campo rotulado incorretamente em vez de ser ignorado. Um veredito limpo não é emitido quando uma assinatura não pode ser inspecionada. A detecção de inscrição lê envelopes OP_FALSE OP_IF \"ord\" em scripts tap-leaf e witnesses finalizados; ela não numera sats. A propriedade da saída é derivada da chave de sessão: contas 0–2, 50 de recebimento + 50 de troco, todos os quatro tipos de script. Ela não se comunica com a cadeia."
+    },
+    "retranslate": {
+      "es": "La comparación RFC 6979 cubre actualmente firmas SegWit v0 P2WPKH y P2WSH usando SIGHASH_ALL, incluyendo el low-r grind estilo Bitcoin Core; una firma en un script que contiene OP_CODESEPARATOR se reporta como no verificable en lugar de comparada. El anti-exfil lee un nonce del host de Jade o BitBox02 más la apertura del firmante (secp256k1-zkp sign-to-contract), o los mensajes AEXB/AEXT de una sesión; QR / sign_psbt Jade aún no lo ejecuta. La detección de reutilización de nonce compara valores r para el mismo punto secp256k1, incluyendo firmas transportadas por campos scriptSig/witness finalizados, codificaciones comprimidas y no comprimidas, y DER recuperable no estricto; el mismo valor r reclamado bajo dos claves públicas diferentes se marca como un campo mal etiquetado en lugar de omitirse. No se emite un veredicto limpio cuando una firma no puede ser inspeccionada. La detección de inscripciones lee sobres OP_FALSE OP_IF \"ord\" en scripts tap-leaf y witnesses finalizados; no numera sats. La propiedad de la salida se deriva de la clave de sesión: cuentas 0-2, 50 recibir + 50 cambio, los cuatro tipos de script. No habla con la cadena.",
       "pt": "A comparação RFC 6979 atualmente cobre assinaturas SegWit v0 P2WPKH e P2WSH usando SIGHASH_ALL, incluindo o grind low-r estilo Bitcoin Core; uma assinatura em um script contendo OP_CODESEPARATOR é relatada como não verificável em vez de comparada. O anti-exfil lê um nonce do host do Jade ou do BitBox02 mais a abertura do signatário (secp256k1-zkp sign-to-contract), ou as mensagens AEXB/AEXT de uma sessão; QR / sign_psbt Jade ainda não o executa. A detecção de reutilização de nonce compara valores r para o mesmo ponto secp256k1, incluindo assinaturas carregadas por campos scriptSig/witness finalizados, codificações compactadas e não compactadas, e DER não estrito recuperável; o mesmo valor r reivindicado sob duas chaves públicas diferentes é sinalizado como um campo rotulado incorretamente em vez de ser ignorado. Um veredito limpo não é emitido quando uma assinatura não pode ser inspecionada. A detecção de inscrição lê envelopes OP_FALSE OP_IF \"ord\" em scripts tap-leaf e witnesses finalizados; ela não numera sats. A propriedade da saída é derivada da chave de sessão: contas 0–2, 50 de recebimento + 50 de troco, todos os quatro tipos de script. Ela não se comunica com a cadeia."
     }
   },
@@ -1568,24 +1572,30 @@
   },
   "Unverified fee (PSBT previous-output claims)": {
     "noteByLanguage": {
-      "es": "A transaction fee is \"comisión\" in this catalog, as in \"Comisiones de Tx\"; \"tarifa\" means a price list. Return exactly: Comisión no verificada (reclamaciones de salida previa de PSBT)"
+      "es": "A transaction fee is \"comisión\" in this catalog, as in \"Comisiones de Tx\"; \"tarifa\" means a price list. Return exactly: Comisión no verificada (afirmaciones de salida previa de PSBT)",
+      "pt": "Return exactly: Taxa não verificada (alegações de saída anterior do PSBT)"
     },
     "retranslate": {
-      "es": "Tarifa no verificada (reclamaciones de salida previa de PSBT)"
+      "es": "Comisión no verificada (reclamaciones de salida previa de PSBT)",
+      "pt": "Taxa não verificada (reivindicações de saída anterior do PSBT)"
     },
     "exact": {
-      "es": "Comisión no verificada (reclamaciones de salida previa de PSBT)"
+      "es": "Comisión no verificada (afirmaciones de salida previa de PSBT)",
+      "pt": "Taxa não verificada (alegações de saída anterior do PSBT)"
     }
   },
   "Fee unknown — some inputs do not include a claimed previous-output amount.": {
     "noteByLanguage": {
-      "es": "A transaction fee is \"comisión\" in this catalog, as in \"Comisiones de Tx\"; \"tarifa\" means a price list. Return exactly: Comisión desconocida: algunas entradas no incluyen una cantidad de salida previa reclamada."
+      "es": "A transaction fee is \"comisión\" in this catalog, as in \"Comisiones de Tx\"; \"tarifa\" means a price list. Return exactly: Comisión desconocida: algunas entradas no incluyen una cantidad de salida previa declarada.",
+      "pt": "Return exactly: Taxa desconhecida — algumas entradas não incluem um valor de saída anterior declarado."
     },
     "retranslate": {
-      "es": "Tarifa desconocida: algunas entradas no incluyen una cantidad de salida previa reclamada."
+      "es": "Comisión desconocida: algunas entradas no incluyen una cantidad de salida previa reclamada.",
+      "pt": "Taxa desconhecida — algumas entradas não incluem um valor de saída anterior reivindicado."
     },
     "exact": {
-      "es": "Comisión desconocida: algunas entradas no incluyen una cantidad de salida previa reclamada."
+      "es": "Comisión desconocida: algunas entradas no incluyen una cantidad de salida previa declarada.",
+      "pt": "Taxa desconhecida — algumas entradas não incluem um valor de saída anterior declarado."
     }
   },
   "Previous outputs and fee": {
@@ -1601,13 +1611,13 @@
   },
   "Amounts and fee were calculated from PSBT-provided witness UTXO claims, but those claims were not checked against previous transactions or the blockchain.": {
     "noteByLanguage": {
-      "es": "A transaction fee is \"comisión\" in this catalog, as in \"Comisiones de Tx\"; \"tarifa\" means a price list. Return exactly: Las cantidades y la comisión se calcularon a partir de las reclamaciones de UTXO de testigo proporcionadas por la PSBT, pero esas reclamaciones no se verificaron contra transacciones anteriores ni contra la cadena de bloques."
+      "es": "A transaction fee is \"comisión\" in this catalog, as in \"Comisiones de Tx\"; \"tarifa\" means a price list. Return exactly: Las cantidades y la comisión se calcularon a partir de las afirmaciones de UTXO de testigo proporcionadas por la PSBT, pero esas afirmaciones no se verificaron contra transacciones anteriores ni contra la cadena de bloques."
     },
     "retranslate": {
-      "es": "Las cantidades y la tarifa se calcularon a partir de las reclamaciones de UTXO de testigo proporcionadas por la PSBT, pero esas reclamaciones no se verificaron contra transacciones anteriores ni contra la cadena de bloques."
+      "es": "Las cantidades y la comisión se calcularon a partir de las reclamaciones de UTXO de testigo proporcionadas por la PSBT, pero esas reclamaciones no se verificaron contra transacciones anteriores ni contra la cadena de bloques."
     },
     "exact": {
-      "es": "Las cantidades y la comisión se calcularon a partir de las reclamaciones de UTXO de testigo proporcionadas por la PSBT, pero esas reclamaciones no se verificaron contra transacciones anteriores ni contra la cadena de bloques."
+      "es": "Las cantidades y la comisión se calcularon a partir de las afirmaciones de UTXO de testigo proporcionadas por la PSBT, pero esas afirmaciones no se verificaron contra transacciones anteriores ni contra la cadena de bloques."
     }
   },
   "Not a PSBT. Input amounts and fee are unknown without previous outputs. RFC 6979 cannot be checked here. This is the last look before broadcast.": {
@@ -1733,12 +1743,15 @@
   },
   "The same r value appears on different message digests. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.": {
     "noteByLanguage": {
+      "de": "Return exactly: Derselbe r-Wert erscheint bei verschiedenen Nachrichten-Digests. Wenn beide Signaturen gültig sind, kann der private Schlüssel berechnet werden. Übertragen Sie diese Transaktion nicht.",
       "es": "This catalog addresses the user as \"tú\" (\"Pega una dirección\", \"Carga una clave de sesión\"), not \"usted\". Return exactly: El mismo valor r aparece en diferentes resúmenes de mensaje. Si ambas firmas son válidas, se puede recuperar la clave privada. No transmitas esta transacción."
     },
     "retranslate": {
+      "de": "Derselbe r-Wert erscheint bei verschiedenen Nachrichten-Digests. Wenn beide Signaturen gültig sind, kann der private Schlüssel wiederhergestellt werden. Übertragen Sie diese Transaktion nicht.",
       "es": "El mismo valor r aparece en diferentes resúmenes de mensaje. Si ambas firmas son válidas, se puede recuperar la clave privada. No transmita esta transacción."
     },
     "exact": {
+      "de": "Derselbe r-Wert erscheint bei verschiedenen Nachrichten-Digests. Wenn beide Signaturen gültig sind, kann der private Schlüssel berechnet werden. Übertragen Sie diese Transaktion nicht.",
       "es": "El mismo valor r aparece en diferentes resúmenes de mensaje. Si ambas firmas son válidas, se puede recuperar la clave privada. No transmitas esta transacción."
     }
   },
@@ -2104,12 +2117,15 @@
   },
   "Keeps non-hashed methods synchronized. Hashed inputs update them one way and are never overwritten.": {
     "retranslate": {
+      "es": "Mantiene sincronizados los métodos no hasheados. Las entradas hasheadas los actualizan de una manera y nunca se sobrescriben.",
       "pt": "Mantém métodos não-hash sincronizados. Entradas hash os atualizam de uma maneira e nunca são sobrescritas."
     },
     "exact": {
+      "es": "Mantiene sincronizados los métodos no hasheados. Las entradas hasheadas los actualizan en un solo sentido y nunca se sobrescriben.",
       "pt": "Mantém métodos não-hash sincronizados. Entradas hash os atualizam em uma única direção e nunca são sobrescritas."
     },
     "noteByLanguage": {
+      "es": "Return exactly: Mantiene sincronizados los métodos no hasheados. Las entradas hasheadas los actualizan en un solo sentido y nunca se sobrescriben.",
       "pt": "Return exactly: Mantém métodos não-hash sincronizados. Entradas hash os atualizam em uma única direção e nunca são sobrescritas."
     }
   },
@@ -2137,13 +2153,16 @@
   },
   "aezeed detects a wrong passphrase; BIP-39 cannot and simply derives a different wallet.": {
     "retranslate": {
-      "es": "aezeed detecta una contraseña incorrecta; BIP-39 no puede y simplemente deriva una billetera diferente."
+      "es": "aezeed detecta una contraseña incorrecta; BIP-39 no puede y simplemente deriva una billetera diferente.",
+      "fr": "aezeed détecte un mauvais mot de passe ; BIP-39 ne le peut pas et dérive simplement un portefeuille différent."
     },
     "exact": {
-      "es": "aezeed detecta una frase de contraseña incorrecta; BIP-39 no puede y simplemente deriva una billetera diferente."
+      "es": "aezeed detecta una frase de contraseña incorrecta; BIP-39 no puede y simplemente deriva una billetera diferente.",
+      "fr": "aezeed détecte une mauvaise phrase de passe ; BIP-39 ne le peut pas et dérive simplement un portefeuille différent."
     },
     "noteByLanguage": {
-      "es": "Return exactly: aezeed detecta una frase de contraseña incorrecta; BIP-39 no puede y simplemente deriva una billetera diferente."
+      "es": "Return exactly: aezeed detecta una frase de contraseña incorrecta; BIP-39 no puede y simplemente deriva una billetera diferente.",
+      "fr": "Return exactly: aezeed détecte une mauvaise phrase de passe ; BIP-39 ne le peut pas et dérive simplement un portefeuille différent."
     }
   },
   "Session key: BIP39 seed + passphrase. Kept in page memory only.": {
@@ -2203,6 +2222,775 @@
       "es": "Pega un nonce y apertura de host Jade o BitBox02, o los mensajes AEXB/AEXT de una sesión (etapas 2 a 4) en formato hexadecimal, exportados desde tu software de host. El formato se detecta automáticamente.",
       "fr": "Collez un nonce hôte et une ouverture Jade ou BitBox02, ou les messages AEXB/AEXT d'une session (étapes 2 à 4) en hexadécimal, exportés depuis votre logiciel hôte. Le format est détecté automatiquement.",
       "pt": "Cole um nonce e abertura do host Jade ou BitBox02, ou as mensagens AEXB/AEXT de uma sessão (estágios 2 a 4) como hex, exportadas do seu software host. O formato é detectado automaticamente."
+    }
+  },
+  "Keep these exports together only in secure offline backups. An account extended public key combined with any non-hardened descendant private key, including a WIF shown in the address tables, can reconstruct that account's extended private key.": {
+    "retranslate": {
+      "de": "Bewahren Sie diese Exporte nur zusammen in sicheren Offline-Backups auf. Ein erweiterter öffentlicher Konto-Schlüssel in Kombination mit einem beliebigen nicht-gehärteten Nachkommen-Privatschlüssel, einschließlich eines WIF, der in den Adressentabellen angezeigt wird, kann den erweiterten Privatschlüssel dieses Kontos rekonstruieren."
+    },
+    "exact": {
+      "de": "Bewahren Sie diese Exporte zusammen nur in sicheren Offline-Backups auf. Ein erweiterter öffentlicher Konto-Schlüssel in Kombination mit einem beliebigen nicht-gehärteten Nachkommen-Privatschlüssel, einschließlich eines WIF, der in den Adressentabellen angezeigt wird, kann den erweiterten Privatschlüssel dieses Kontos rekonstruieren."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Bewahren Sie diese Exporte zusammen nur in sicheren Offline-Backups auf. Ein erweiterter öffentlicher Konto-Schlüssel in Kombination mit einem beliebigen nicht-gehärteten Nachkommen-Privatschlüssel, einschließlich eines WIF, der in den Adressentabellen angezeigt wird, kann den erweiterten Privatschlüssel dieses Kontos rekonstruieren."
+    }
+  },
+  "The same ECDSA key and r value appeared with a different verified message digest. The private key may be recoverable. Do not sign or broadcast.": {
+    "retranslate": {
+      "de": "Derselbe ECDSA-Schlüssel und derselbe r-Wert traten mit einem anderen verifizierten Nachrichten-Digest auf. Der private Schlüssel kann möglicherweise wiederhergestellt werden. Nicht signieren oder übertragen."
+    },
+    "exact": {
+      "de": "Derselbe ECDSA-Schlüssel und derselbe r-Wert traten mit einem anderen verifizierten Nachrichten-Digest auf. Der private Schlüssel kann möglicherweise berechnet werden. Nicht signieren oder übertragen."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Derselbe ECDSA-Schlüssel und derselbe r-Wert traten mit einem anderen verifizierten Nachrichten-Digest auf. Der private Schlüssel kann möglicherweise berechnet werden. Nicht signieren oder übertragen."
+    }
+  },
+  "The journal lives in this page until you download its file. Password-protected files require the exact password; files created without one can be opened by anyone. Memory clearing is best-effort; close the page before reconnecting the computer.": {
+    "retranslate": {
+      "de": "Das Journal befindet sich auf dieser Seite, bis Sie seine Datei herunterladen. Passwortgeschützte Dateien erfordern das exakte Passwort; Dateien, die ohne erstellt wurden, können von jedem geöffnet werden. Das Löschen des Speichers ist nach bestem Wissen und Gewissen; schließen Sie die Seite, bevor Sie den Computer wieder verbinden."
+    },
+    "exact": {
+      "de": "Das Journal befindet sich auf dieser Seite, bis Sie seine Datei herunterladen. Passwortgeschützte Dateien erfordern das exakte Passwort; Dateien, die ohne erstellt wurden, können von jedem geöffnet werden. Das Löschen des Speichers erfolgt nach bestem Bemühen; schließen Sie die Seite, bevor Sie den Computer wieder verbinden."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Das Journal befindet sich auf dieser Seite, bis Sie seine Datei herunterladen. Passwortgeschützte Dateien erfordern das exakte Passwort; Dateien, die ohne erstellt wurden, können von jedem geöffnet werden. Das Löschen des Speichers erfolgt nach bestem Bemühen; schließen Sie die Seite, bevor Sie den Computer wieder verbinden."
+    }
+  },
+  "The same R value appears on two Taproot signatures that sign different messages. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.": {
+    "retranslate": {
+      "de": "Derselbe R-Wert erscheint bei zwei Taproot-Signaturen, die unterschiedliche Nachrichten signieren. Wenn beide Signaturen gültig sind, kann der private Schlüssel wiederhergestellt werden. Übertragen Sie diese Transaktion nicht."
+    },
+    "exact": {
+      "de": "Derselbe R-Wert erscheint bei zwei Taproot-Signaturen, die unterschiedliche Nachrichten signieren. Wenn beide Signaturen gültig sind, kann der private Schlüssel berechnet werden. Übertragen Sie diese Transaktion nicht."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Derselbe R-Wert erscheint bei zwei Taproot-Signaturen, die unterschiedliche Nachrichten signieren. Wenn beide Signaturen gültig sind, kann der private Schlüssel berechnet werden. Übertragen Sie diese Transaktion nicht."
+    }
+  },
+  "The same R value appears on Taproot signatures under different keys, so their nonce was reused. If the keys are related, as a Taproot output key is to its internal key or as keys from one wallet are, the private key can be recovered. Do not broadcast this transaction.": {
+    "retranslate": {
+      "de": "Derselbe R-Wert erscheint bei Taproot-Signaturen unter verschiedenen Schlüsseln, sodass ihre Nonce wiederverwendet wurde. Wenn die Schlüssel verwandt sind, wie ein Taproot-Ausgabeschlüssel zu seinem internen Schlüssel oder wie Schlüssel aus einer Wallet, kann der private Schlüssel wiederhergestellt werden. Übertragen Sie diese Transaktion nicht."
+    },
+    "exact": {
+      "de": "Derselbe R-Wert erscheint bei Taproot-Signaturen unter verschiedenen Schlüsseln, sodass ihre Nonce wiederverwendet wurde. Wenn die Schlüssel verwandt sind, wie ein Taproot-Ausgabeschlüssel zu seinem internen Schlüssel oder wie Schlüssel aus einer Wallet, kann der private Schlüssel berechnet werden. Übertragen Sie diese Transaktion nicht."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Derselbe R-Wert erscheint bei Taproot-Signaturen unter verschiedenen Schlüsseln, sodass ihre Nonce wiederverwendet wurde. Wenn die Schlüssel verwandt sind, wie ein Taproot-Ausgabeschlüssel zu seinem internen Schlüssel oder wie Schlüssel aus einer Wallet, kann der private Schlüssel berechnet werden. Übertragen Sie diese Transaktion nicht."
+    }
+  },
+  "Uploaded wallets remain in this page only and are never intentionally stored or sent. Memory clearing is best-effort because browsers may retain internal copies; close the page before reconnecting the computer.": {
+    "retranslate": {
+      "de": "Hochgeladene Wallets bleiben nur auf dieser Seite und werden niemals absichtlich gespeichert oder gesendet. Das Löschen des Speichers ist nach bestem Wissen und Gewissen, da Browser interne Kopien behalten können; schließen Sie die Seite, bevor Sie den Computer wieder verbinden."
+    },
+    "exact": {
+      "de": "Hochgeladene Wallets bleiben nur auf dieser Seite und werden niemals absichtlich gespeichert oder gesendet. Das Löschen des Speichers erfolgt nach bestem Bemühen, da Browser interne Kopien behalten können; schließen Sie die Seite, bevor Sie den Computer wieder verbinden."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Hochgeladene Wallets bleiben nur auf dieser Seite und werden niemals absichtlich gespeichert oder gesendet. Das Löschen des Speichers erfolgt nach bestem Bemühen, da Browser interne Kopien behalten können; schließen Sie die Seite, bevor Sie den Computer wieder verbinden."
+    }
+  },
+  "This private key can spend funds sent to this receive address. Never share it: the person who paid you here can combine it with your payment code to rebuild your BIP-47 account key and spend every BIP-47 payment you have received. Hiding it does not clear your clipboard.": {
+    "retranslate": {
+      "de": "Dieser private Schlüssel kann an diese Empfangsadresse gesendete Gelder ausgeben. Teilen Sie ihn niemals: Die Person, die Sie hier bezahlt hat, kann ihn mit Ihrem Zahlencode kombinieren, um Ihren BIP-47-Kontoschlüssel wiederherzustellen und jede von Ihnen erhaltene BIP-47-Zahlung auszugeben. Das Ausblenden löscht nicht Ihre Zwischenablage."
+    },
+    "exact": {
+      "de": "Dieser private Schlüssel kann an diese Empfangsadresse gesendete Gelder ausgeben. Teilen Sie ihn niemals: Die Person, die Sie hier bezahlt hat, kann ihn mit Ihrem Zahlungscode kombinieren, um Ihren BIP-47-Kontoschlüssel wiederherzustellen und jede von Ihnen erhaltene BIP-47-Zahlung auszugeben. Das Ausblenden löscht nicht Ihre Zwischenablage."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Dieser private Schlüssel kann an diese Empfangsadresse gesendete Gelder ausgeben. Teilen Sie ihn niemals: Die Person, die Sie hier bezahlt hat, kann ihn mit Ihrem Zahlungscode kombinieren, um Ihren BIP-47-Kontoschlüssel wiederherzustellen und jede von Ihnen erhaltene BIP-47-Zahlung auszugeben. Das Ausblenden löscht nicht Ihre Zwischenablage."
+    }
+  },
+  "A payment code lets a compatible wallet derive payment addresses for you. This station calculates them and checks pasted data offline. It never builds, signs or broadcasts transactions, and it does not check the blockchain.": {
+    "retranslate": {
+      "de": "Ein Zahlencode ermöglicht es einer kompatiblen Wallet, Zahlungsadressen für Sie abzuleiten. Diese Station berechnet sie und überprüft eingefügte Daten offline. Sie erstellt, signiert oder sendet niemals Transaktionen und überprüft nicht die Blockchain."
+    },
+    "exact": {
+      "de": "Ein Zahlungscode ermöglicht es einer kompatiblen Wallet, Zahlungsadressen für Sie abzuleiten. Diese Station berechnet sie und überprüft eingefügte Daten offline. Sie erstellt, signiert oder sendet niemals Transaktionen und überprüft nicht die Blockchain."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Ein Zahlungscode ermöglicht es einer kompatiblen Wallet, Zahlungsadressen für Sie abzuleiten. Diese Station berechnet sie und überprüft eingefügte Daten offline. Sie erstellt, signiert oder sendet niemals Transaktionen und überprüft nicht die Blockchain."
+    }
+  },
+  "Payment codes do not name a network. Addresses use the network selected here.": {
+    "retranslate": {
+      "de": "Zahlencodes benennen kein Netzwerk. Adressen verwenden das hier ausgewählte Netzwerk."
+    },
+    "exact": {
+      "de": "Zahlungscodes benennen kein Netzwerk. Adressen verwenden das hier ausgewählte Netzwerk."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Zahlungscodes benennen kein Netzwerk. Adressen verwenden das hier ausgewählte Netzwerk."
+    }
+  },
+  "Use the size recorded with your source material. Do not infer it from this string or guess: a mistyped 24-byte complete string has the same length as a 32-byte header and payload. This choice is not used for recovery or share derivation.": {
+    "retranslate": {
+      "de": "Verwenden Sie die Größe, die mit Ihrem Quellmaterial aufgezeichnet wurde. Leiten Sie sie nicht aus diesem String ab oder raten Sie: Ein falsch geschriebener vollständiger 24-Byte-String hat die gleiche Länge wie ein 32-Byte-Header und Payload. Diese Wahl wird nicht für die Wiederherstellung oder die Ableitung von Anteilen verwendet."
+    },
+    "exact": {
+      "de": "Verwenden Sie die Größe, die mit Ihrem Quellmaterial aufgezeichnet wurde. Leiten Sie sie nicht aus diesem String ab und raten Sie nicht: Ein falsch geschriebener vollständiger 24-Byte-String hat die gleiche Länge wie ein 32-Byte-Header und Payload. Diese Wahl wird nicht für die Wiederherstellung oder die Ableitung von Anteilen verwendet."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Verwenden Sie die Größe, die mit Ihrem Quellmaterial aufgezeichnet wurde. Leiten Sie sie nicht aus diesem String ab und raten Sie nicht: Ein falsch geschriebener vollständiger 24-Byte-String hat die gleiche Länge wie ein 32-Byte-Header und Payload. Diese Wahl wird nicht für die Wiederherstellung oder die Ableitung von Anteilen verwendet."
+    }
+  },
+  "An Offline label is a browser signal, not proof of an air gap. This app cannot protect a compromised computer, clipboard history, screenshots, or a printer.": {
+    "retranslate": {
+      "de": "Ein Offline-Label ist ein Signal des Browsers, kein Beweis für eine Luftlücke. Diese App kann einen kompromittierten Computer, den Zwischenverlauf, Screenshots oder einen Drucker nicht schützen."
+    },
+    "exact": {
+      "de": "Ein Offline-Label ist ein Signal des Browsers, kein Beweis für eine Luftlücke. Diese App kann einen kompromittierten Computer, den Verlauf der Zwischenablage, Screenshots oder einen Drucker nicht schützen."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Ein Offline-Label ist ein Signal des Browsers, kein Beweis für eine Luftlücke. Diese App kann einen kompromittierten Computer, den Verlauf der Zwischenablage, Screenshots oder einen Drucker nicht schützen."
+    }
+  },
+  "Amounts and previous-output information supplied by the file are not chain truth. Raw transactions without previous outputs cannot establish the fee. Ownership searches have a limited scope.": {
+    "retranslate": {
+      "de": "Beträge und vorherige Ausgabeinformationen, die von der Datei bereitgestellt werden, sind keine Kettenwahrheit. Roh-Transaktionen ohne vorherige Ausgaben können die Gebühr nicht festlegen. Eigentumssuchen haben einen begrenzten Umfang."
+    },
+    "exact": {
+      "de": "Beträge und vorherige Ausgabeinformationen, die von der Datei bereitgestellt werden, sind keine Kettenwahrheit. Roh-Transaktionen ohne vorherige Ausgaben können die Gebühr nicht ermitteln. Eigentumssuchen haben einen begrenzten Umfang."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Beträge und vorherige Ausgabeinformationen, die von der Datei bereitgestellt werden, sind keine Kettenwahrheit. Roh-Transaktionen ohne vorherige Ausgaben können die Gebühr nicht ermitteln. Eigentumssuchen haben einen begrenzten Umfang."
+    }
+  },
+  "These co-signer keys end in different branches (for example /0/* and /1/*), but the form derives one shared receive/change branch below every key, so this would change the wallet. Check each key against its source; the form cannot build a wallet that mixes branches.": {
+    "retranslate": {
+      "de": "Diese Co-Signer-Schlüssel enden in verschiedenen Zweigen (z. B. /0/* und /1/*), aber das Formular leitet unter jedem Schlüssel einen gemeinsamen Empfangs-/Änderungszweig ab, was die Wallet ändern würde. Überprüfen Sie jeden Schlüssel anhand seiner Quelle; das Formular kann keine Wallet erstellen, die Zweige mischt.",
+      "fr": "Ces clés de co-signataire se terminent dans des branches différentes (par exemple /0/* et /1/*), mais le formulaire dérive une branche de réception/changement partagée sous chaque clé, donc cela changerait le portefeuille. Vérifiez chaque clé par rapport à sa source ; le formulaire ne peut pas construire un portefeuille qui mélange les branches.",
+      "pt": "Essas chaves co-assinantes terminam em ramos diferentes (por exemplo, /0/* e /1/*), mas o formulário deriva um ramo compartilhado de recebimento/troca abaixo de cada chave, então isso mudaria a carteira. Verifique cada chave em relação à sua origem; o formulário não pode construir uma carteira que misture ramos."
+    },
+    "exact": {
+      "de": "Diese Co-Signer-Schlüssel enden in verschiedenen Zweigen (z. B. /0/* und /1/*), aber das Formular leitet unter jedem Schlüssel einen gemeinsamen Empfangs-/Wechselzweig ab, was die Wallet ändern würde. Überprüfen Sie jeden Schlüssel anhand seiner Quelle; das Formular kann keine Wallet erstellen, die Zweige mischt.",
+      "fr": "Ces clés de co-signataire se terminent dans des branches différentes (par exemple /0/* et /1/*), mais le formulaire dérive une branche de réception/monnaie partagée sous chaque clé, donc cela changerait le portefeuille. Vérifiez chaque clé par rapport à sa source ; le formulaire ne peut pas construire un portefeuille qui mélange les branches.",
+      "pt": "Essas chaves co-assinantes terminam em ramos diferentes (por exemplo, /0/* e /1/*), mas o formulário deriva um ramo compartilhado de recebimento/troco abaixo de cada chave, então isso mudaria a carteira. Verifique cada chave em relação à sua origem; o formulário não pode construir uma carteira que misture ramos."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Diese Co-Signer-Schlüssel enden in verschiedenen Zweigen (z. B. /0/* und /1/*), aber das Formular leitet unter jedem Schlüssel einen gemeinsamen Empfangs-/Wechselzweig ab, was die Wallet ändern würde. Überprüfen Sie jeden Schlüssel anhand seiner Quelle; das Formular kann keine Wallet erstellen, die Zweige mischt.",
+      "fr": "Return exactly: Ces clés de co-signataire se terminent dans des branches différentes (par exemple /0/* et /1/*), mais le formulaire dérive une branche de réception/monnaie partagée sous chaque clé, donc cela changerait le portefeuille. Vérifiez chaque clé par rapport à sa source ; le formulaire ne peut pas construire un portefeuille qui mélange les branches.",
+      "pt": "Return exactly: Essas chaves co-assinantes terminam em ramos diferentes (por exemplo, /0/* e /1/*), mas o formulário deriva um ramo compartilhado de recebimento/troco abaixo de cada chave, então isso mudaria a carteira. Verifique cada chave em relação à sua origem; o formulário não pode construir uma carteira que misture ramos."
+    }
+  },
+  "The same R value appears on two Taproot signatures from the same key for different messages, and both signatures verify. The private key can be recovered. Do not broadcast this transaction, and move the funds now to a wallet made from a new seed.": {
+    "retranslate": {
+      "de": " Derselbe R-Wert erscheint auf zwei Taproot-Signaturen desselben Schlüssels für unterschiedliche Nachrichten, und beide Signaturen sind gültig. Der private Schlüssel kann wiederhergestellt werden. Senden Sie diese Transaktion nicht, und verschieben Sie die Gelder jetzt in eine Wallet, die aus einem neuen Seed erstellt wurde."
+    },
+    "exact": {
+      "de": "Derselbe R-Wert erscheint auf zwei Taproot-Signaturen desselben Schlüssels für unterschiedliche Nachrichten, und beide Signaturen sind gültig. Der private Schlüssel kann berechnet werden. Senden Sie diese Transaktion nicht, und verschieben Sie die Gelder jetzt in eine Wallet, die aus einem neuen Seed erstellt wurde."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Derselbe R-Wert erscheint auf zwei Taproot-Signaturen desselben Schlüssels für unterschiedliche Nachrichten, und beide Signaturen sind gültig. Der private Schlüssel kann berechnet werden. Senden Sie diese Transaktion nicht, und verschieben Sie die Gelder jetzt in eine Wallet, die aus einem neuen Seed erstellt wurde."
+    }
+  },
+  "Two Taproot signatures (inputs {a} and {b}) share the same R with different s. If both are genuine and the same key made both, anyone can compute that private key. If your wallet made both, stop signing with that device and move the funds, using a different wallet or fixed firmware, to a wallet made from a new seed.": {
+    "retranslate": {
+      "de": "Zwei Taproot-Signaturen (Inputs {a} und {b}) teilen sich dasselbe R mit unterschiedlichen s. Wenn beide echt sind und derselbe Schlüssel beide erstellt hat, kann jeder diesen privaten Schlüssel berechnen. Wenn Ihre Wallet beide erstellt hat, hören Sie auf, mit diesem Gerät zu signieren, und verschieben Sie die Gelder mit einer anderen Wallet oder fester Firmware in eine Wallet, die aus einem neuen Seed erstellt wurde."
+    },
+    "exact": {
+      "de": "Zwei Taproot-Signaturen (Inputs {a} und {b}) teilen sich dasselbe R mit unterschiedlichen s. Wenn beide echt sind und derselbe Schlüssel beide erstellt hat, kann jeder diesen privaten Schlüssel berechnen. Wenn Ihre Wallet beide erstellt hat, hören Sie auf, mit diesem Gerät zu signieren, und verschieben Sie die Gelder mit einer anderen Wallet oder korrigierter Firmware in eine Wallet, die aus einem neuen Seed erstellt wurde."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Zwei Taproot-Signaturen (Inputs {a} und {b}) teilen sich dasselbe R mit unterschiedlichen s. Wenn beide echt sind und derselbe Schlüssel beide erstellt hat, kann jeder diesen privaten Schlüssel berechnen. Wenn Ihre Wallet beide erstellt hat, hören Sie auf, mit diesem Gerät zu signieren, und verschieben Sie die Gelder mit einer anderen Wallet oder korrigierter Firmware in eine Wallet, die aus einem neuen Seed erstellt wurde."
+    }
+  },
+  "Write each share on its own card, word for word, and keep the cards apart. Then type the cards back with Check my written shares: every share you type must be one of the shares made here, and a share you leave out is not checked. On your hardware wallet, restore from SLIP-39 (Shamir) shares.": {
+    "retranslate": {
+      "de": "Schreiben Sie jeden Anteil auf seine eigene Karte, Wort für Wort, und bewahren Sie die Karten getrennt auf. Geben Sie dann die Karten mit „Meine geschriebenen Anteile prüfen“ zurück: Jeder Anteil, den Sie eingeben, muss einer der hier erstellten Anteile sein, und ein ausgelassener Anteil wird nicht geprüft. Stellen Sie auf Ihrer Hardware-Wallet aus SLIP-39 (Shamir)-Anteilen wieder her.",
+      "fr": "Écrivez chaque part sur sa propre carte, mot pour mot, et gardez les cartes séparées. Ensuite, retapis les cartes avec Vérifier mes parts écrites : chaque part que vous tapez doit être l'une des parts créées ici, et une part que vous omettez n'est pas vérifiée. Sur votre portefeuille matériel, restaurez à partir des parts SLIP-39 (Shamir)."
+    },
+    "exact": {
+      "de": "Schreiben Sie jeden Anteil auf seine eigene Karte, Wort für Wort, und bewahren Sie die Karten getrennt auf. Geben Sie dann die Karten mit „Meine geschriebenen Anteile prüfen“ wieder ein: Jeder Anteil, den Sie eingeben, muss einer der hier erstellten Anteile sein, und ein ausgelassener Anteil wird nicht geprüft. Stellen Sie auf Ihrer Hardware-Wallet aus SLIP-39 (Shamir)-Anteilen wieder her.",
+      "fr": "Écrivez chaque part sur sa propre carte, mot pour mot, et gardez les cartes séparées. Ensuite, retapez les cartes avec Vérifier mes parts écrites : chaque part que vous tapez doit être l'une des parts créées ici, et une part que vous omettez n'est pas vérifiée. Sur votre portefeuille matériel, restaurez à partir des parts SLIP-39 (Shamir)."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Schreiben Sie jeden Anteil auf seine eigene Karte, Wort für Wort, und bewahren Sie die Karten getrennt auf. Geben Sie dann die Karten mit „Meine geschriebenen Anteile prüfen“ wieder ein: Jeder Anteil, den Sie eingeben, muss einer der hier erstellten Anteile sein, und ein ausgelassener Anteil wird nicht geprüft. Stellen Sie auf Ihrer Hardware-Wallet aus SLIP-39 (Shamir)-Anteilen wieder her.",
+      "fr": "Return exactly: Écrivez chaque part sur sa propre carte, mot pour mot, et gardez les cartes séparées. Ensuite, retapez les cartes avec Vérifier mes parts écrites : chaque part que vous tapez doit être l'une des parts créées ici, et une part que vous omettez n'est pas vérifiée. Sur votre portefeuille matériel, restaurez à partir des parts SLIP-39 (Shamir)."
+    }
+  },
+  "Make new shares for the same wallet, with randomness from your own dice. Use it to change how many shares you have or need, or to retire a set after a share was lost: once the new shares are written and checked, destroy every old one. Every passphrase opens the same wallet as before. It cannot help if an old share may already have been seen; then make a new wallet and move the funds.": {
+    "retranslate": {
+      "de": "Erstellen Sie neue Anteile für dieselbe Wallet mit Zufälligkeit von Ihren eigenen Würfeln. Verwenden Sie es, um die Anzahl der vorhandenen oder benötigten Anteile zu ändern oder einen Satz zu verwerfen, nachdem ein Anteil verloren gegangen ist: Sobald die neuen Anteile geschrieben und geprüft wurden, zerstören Sie jeden alten. Jede Passphrase öffnet dieselbe Wallet wie zuvor. Es kann nicht helfen, wenn ein alter Anteil bereits gesehen wurde; erstellen Sie dann eine neue Wallet und verschieben Sie die Gelder.",
+      "es": "Crea nuevas partes para la misma billetera, con aleatoriedad de tus propios dados. Úsalo para cambiar cuántas partes tienes o necesitas, o para retirar un conjunto después de que se haya perdido una parte: una vez que las nuevas partes se escriban y comprueben, destruye todas las antiguas. Cada frase de contraseña abre la misma billetera que antes. No puede ayudar si una parte antigua ya ha sido vista; entonces crea una nueva billetera y mueve los fondos.",
+      "fr": "Créez de nouvelles parts pour le même portefeuille, avec un caractère aléatoire de vos propres dés. Utilisez-le pour changer le nombre de parts que vous avez ou dont vous avez besoin, ou pour retirer un ensemble après la perte d'une part : une fois les nouvelles parts écrites et vérifiées, détruisez les anciennes. Chaque passphrase ouvre le même portefeuille qu'auparavant. Cela ne peut pas aider si une ancienne part a déjà été vue ; créez alors un nouveau portefeuille et déplacez les fonds.",
+      "pt": "Crie novas partes para a mesma carteira, com aleatoriedade de seus próprios dados. Use-o para alterar quantas partes você tem ou precisa, ou para aposentar um conjunto após uma parte ter sido perdida: assim que as novas partes forem escritas e verificadas, destrua todas as antigas. Cada passphrase abre a mesma carteira de antes. Não pode ajudar se uma parte antiga já foi vista; então crie uma nova carteira e mova os fundos."
+    },
+    "exact": {
+      "de": "Erstellen Sie neue Anteile für dieselbe Wallet mit Zufälligkeit von Ihren eigenen Würfeln. Verwenden Sie es, um die Anzahl der vorhandenen oder benötigten Anteile zu ändern oder einen Satz zu verwerfen, nachdem ein Anteil verloren gegangen ist: Sobald die neuen Anteile geschrieben und geprüft wurden, zerstören Sie jeden alten. Jede Passphrase öffnet dieselbe Wallet wie zuvor. Es kann nicht helfen, wenn ein alter Anteil möglicherweise bereits gesehen wurde; erstellen Sie dann eine neue Wallet und verschieben Sie die Gelder.",
+      "es": "Crea nuevas partes para la misma billetera, con aleatoriedad de tus propios dados. Úsalo para cambiar cuántas partes tienes o necesitas, o para retirar un conjunto después de que se haya perdido una parte: una vez que las nuevas partes se escriban y comprueben, destruye todas las antiguas. Cada frase de contraseña abre la misma billetera que antes. No puede ayudar si una parte antigua ya puede haber sido vista; entonces crea una nueva billetera y mueve los fondos.",
+      "fr": "Créez de nouvelles parts pour le même portefeuille, avec un caractère aléatoire de vos propres dés. Utilisez-le pour changer le nombre de parts que vous avez ou dont vous avez besoin, ou pour retirer un ensemble après la perte d'une part : une fois les nouvelles parts écrites et vérifiées, détruisez les anciennes. Chaque passphrase ouvre le même portefeuille qu'auparavant. Cela ne peut pas aider si une ancienne part a peut-être déjà été vue ; créez alors un nouveau portefeuille et déplacez les fonds.",
+      "pt": "Crie novas partes para a mesma carteira, com aleatoriedade de seus próprios dados. Use-o para alterar quantas partes você tem ou precisa, ou para aposentar um conjunto após uma parte ter sido perdida: assim que as novas partes forem escritas e verificadas, destrua todas as antigas. Cada passphrase abre a mesma carteira de antes. Não pode ajudar se uma parte antiga já pode ter sido vista; então crie uma nova carteira e mova os fundos."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Erstellen Sie neue Anteile für dieselbe Wallet mit Zufälligkeit von Ihren eigenen Würfeln. Verwenden Sie es, um die Anzahl der vorhandenen oder benötigten Anteile zu ändern oder einen Satz zu verwerfen, nachdem ein Anteil verloren gegangen ist: Sobald die neuen Anteile geschrieben und geprüft wurden, zerstören Sie jeden alten. Jede Passphrase öffnet dieselbe Wallet wie zuvor. Es kann nicht helfen, wenn ein alter Anteil möglicherweise bereits gesehen wurde; erstellen Sie dann eine neue Wallet und verschieben Sie die Gelder.",
+      "es": "Return exactly: Crea nuevas partes para la misma billetera, con aleatoriedad de tus propios dados. Úsalo para cambiar cuántas partes tienes o necesitas, o para retirar un conjunto después de que se haya perdido una parte: una vez que las nuevas partes se escriban y comprueben, destruye todas las antiguas. Cada frase de contraseña abre la misma billetera que antes. No puede ayudar si una parte antigua ya puede haber sido vista; entonces crea una nueva billetera y mueve los fondos.",
+      "fr": "Return exactly: Créez de nouvelles parts pour le même portefeuille, avec un caractère aléatoire de vos propres dés. Utilisez-le pour changer le nombre de parts que vous avez ou dont vous avez besoin, ou pour retirer un ensemble après la perte d'une part : une fois les nouvelles parts écrites et vérifiées, détruisez les anciennes. Chaque passphrase ouvre le même portefeuille qu'auparavant. Cela ne peut pas aider si une ancienne part a peut-être déjà été vue ; créez alors un nouveau portefeuille et déplacez les fonds.",
+      "pt": "Return exactly: Crie novas partes para a mesma carteira, com aleatoriedade de seus próprios dados. Use-o para alterar quantas partes você tem ou precisa, ou para aposentar um conjunto após uma parte ter sido perdida: assim que as novas partes forem escritas e verificadas, destrua todas as antigas. Cada passphrase abre a mesma carteira de antes. Não pode ajudar se uma parte antiga já pode ter sido vista; então crie uma nova carteira e mova os fundos."
+    }
+  },
+  "{typed} of the {made} shares just made were typed back, and they restore the wallet just made, master fingerprint {want}. Not checked: {unchecked}. Type the remaining cards to finish the check. Destroy nothing until all {made} are typed back.": {
+    "retranslate": {
+      "de": "{typed} der {made} gerade erstellten Anteile wurden zurückgegeben, und sie stellen die gerade erstellte Wallet wieder her, Master-Fingerprint {want}. Nicht geprüft: {unchecked}. Geben Sie die restlichen Karten ein, um die Prüfung abzuschließen. Zerstören Sie nichts, bis alle {made} zurückgegeben wurden."
+    },
+    "exact": {
+      "de": "{typed} der {made} gerade erstellten Anteile wurden erneut eingegeben, und sie stellen die gerade erstellte Wallet wieder her, Master-Fingerprint {want}. Nicht geprüft: {unchecked}. Geben Sie die restlichen Karten ein, um die Prüfung abzuschließen. Zerstören Sie nichts, bis alle {made} erneut eingegeben wurden."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: {typed} der {made} gerade erstellten Anteile wurden erneut eingegeben, und sie stellen die gerade erstellte Wallet wieder her, Master-Fingerprint {want}. Nicht geprüft: {unchecked}. Geben Sie die restlichen Karten ein, um die Prüfung abzuschließen. Zerstören Sie nichts, bis alle {made} erneut eingegeben wurden."
+    }
+  },
+  "All {made} shares just made were typed back, and they restore the wallet just made, master fingerprint {want}. Every checksum and digest is correct.": {
+    "retranslate": {
+      "de": "Alle {made} gerade erstellten Anteile wurden zurückgegeben, und sie stellen die gerade erstellte Wallet wieder her, Master-Fingerprint {want}. Jede Prüfsumme und jeder Digest ist korrekt."
+    },
+    "exact": {
+      "de": "Alle {made} gerade erstellten Anteile wurden erneut eingegeben, und sie stellen die gerade erstellte Wallet wieder her, Master-Fingerprint {want}. Jede Prüfsumme und jeder Digest ist korrekt."
+    },
+    "noteByLanguage": {
+      "de": "Return exactly: Alle {made} gerade erstellten Anteile wurden erneut eingegeben, und sie stellen die gerade erstellte Wallet wieder her, Master-Fingerprint {want}. Jede Prüfsumme und jeder Digest ist korrekt."
+    }
+  },
+  "Found passphrases remain in this page only and are never intentionally stored or sent. Memory clearing is best-effort because browsers may retain internal copies; close the page before reconnecting the computer.": {
+    "retranslate": {
+      "es": "Las frases encontradas permanecen solo en esta página y nunca se almacenan ni se envían intencionadamente. La limpieza de memoria es de mejor esfuerzo porque los navegadores pueden retener copias internas; cierra la página antes de reconectar la computadora."
+    },
+    "exact": {
+      "es": "Las frases de contraseña encontradas permanecen solo en esta página y nunca se almacenan ni se envían intencionadamente. La limpieza de memoria es de mejor esfuerzo porque los navegadores pueden retener copias internas; cierra la página antes de reconectar la computadora."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: Las frases de contraseña encontradas permanecen solo en esta página y nunca se almacenan ni se envían intencionadamente. La limpieza de memoria es de mejor esfuerzo porque los navegadores pueden retener copias internas; cierra la página antes de reconectar la computadora."
+    }
+  },
+  "<strong>Page translated:</strong> Your browser sent this page's text to an online translation service. EntropyLab withholds the seed words, keys and typed secrets it shows, but do not rely on that: turn translation off for this page and use EntropyLab's language menu instead.": {
+    "retranslate": {
+      "es": "<strong>Página traducida:</strong> Tu navegador envió el texto de esta página a un servicio de traducción en línea. EntropyLab retiene las palabras semilla, claves y secretos escritos que muestra, pero no confíes en eso: desactiva la traducción para esta página y usa el menú de idioma de EntropyLab en su lugar.",
+      "pt": "<strong>Página traduzida:</strong> Seu navegador enviou o texto desta página para um serviço de tradução online. EntropyLab retém as palavras-semente, chaves e segredos digitados que exibe, mas não confie nisso: desative a tradução para esta página e use o menu de idioma do EntropyLab em vez disso."
+    },
+    "exact": {
+      "es": "<strong>Página traducida:</strong> Tu navegador envió el texto de esta página a un servicio de traducción en línea. EntropyLab excluye de la traducción las palabras semilla, claves y secretos escritos que muestra, pero no confíes en eso: desactiva la traducción para esta página y usa el menú de idioma de EntropyLab en su lugar.",
+      "pt": "<strong>Página traduzida:</strong> Seu navegador enviou o texto desta página para um serviço de tradução online. EntropyLab exclui da tradução as palavras-semente, chaves e segredos digitados que exibe, mas não confie nisso: desative a tradução para esta página e use o menu de idioma do EntropyLab em vez disso."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: <strong>Página traducida:</strong> Tu navegador envió el texto de esta página a un servicio de traducción en línea. EntropyLab excluye de la traducción las palabras semilla, claves y secretos escritos que muestra, pero no confíes en eso: desactiva la traducción para esta página y usa el menú de idioma de EntropyLab en su lugar.",
+      "pt": "Return exactly: <strong>Página traduzida:</strong> Seu navegador enviou o texto desta página para um serviço de tradução online. EntropyLab exclui da tradução as palavras-semente, chaves e segredos digitados que exibe, mas não confie nisso: desative a tradução para esta página e use o menu de idioma do EntropyLab em vez disso."
+    }
+  },
+  "Witness-UTXO amounts are unverified PSBT claims; non-witness UTXO amounts are cross-checked against the embedded previous transaction. Neither is checked against the blockchain.": {
+    "retranslate": {
+      "es": "Las cantidades de UTXO de testigo son reclamaciones de PSBT no verificadas; las cantidades de UTXO no de testigo se verifican cruzadamente contra la transacción previa incrustada. Ninguna se verifica contra la cadena de bloques.",
+      "pt": "Valores de UTXO de testemunha são reivindicações de PSBT não verificadas; valores de UTXO não de testemunha são verificados cruzadamente contra a transação anterior incorporada. Nenhum é verificado contra a blockchain."
+    },
+    "exact": {
+      "es": "Las cantidades de UTXO de testigo son afirmaciones de PSBT no verificadas; las cantidades de UTXO no de testigo se verifican cruzadamente contra la transacción previa incrustada. Ninguna se verifica contra la cadena de bloques.",
+      "pt": "Valores de UTXO de testemunha são alegações de PSBT não verificadas; valores de UTXO não de testemunha são verificados cruzadamente contra a transação anterior incorporada. Nenhum é verificado contra a blockchain."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: Las cantidades de UTXO de testigo son afirmaciones de PSBT no verificadas; las cantidades de UTXO no de testigo se verifican cruzadamente contra la transacción previa incrustada. Ninguna se verifica contra la cadena de bloques.",
+      "pt": "Return exactly: Valores de UTXO de testemunha são alegações de PSBT não verificadas; valores de UTXO não de testemunha são verificados cruzadamente contra a transação anterior incorporada. Nenhum é verificado contra a blockchain."
+    }
+  },
+  "The claimed output amounts exceed the claimed input amounts, so the PSBT's own claims are inconsistent; claims were not checked against previous transactions or the blockchain.": {
+    "retranslate": {
+      "es": "Las cantidades de salida reclamadas exceden las cantidades de entrada reclamadas, por lo que las propias reclamaciones de la PSBT son inconsistentes; las reclamaciones no se verificaron contra transacciones anteriores ni contra la cadena de bloques."
+    },
+    "exact": {
+      "es": "Las cantidades de salida declaradas exceden las cantidades de entrada declaradas, por lo que las propias afirmaciones de la PSBT son inconsistentes; las afirmaciones no se verificaron contra transacciones anteriores ni contra la cadena de bloques."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: Las cantidades de salida declaradas exceden las cantidades de entrada declaradas, por lo que las propias afirmaciones de la PSBT son inconsistentes; las afirmaciones no se verificaron contra transacciones anteriores ni contra la cadena de bloques."
+    }
+  },
+  "One or more inputs have no witness UTXO amount, and available PSBT claims were not checked against previous transactions or the blockchain.": {
+    "retranslate": {
+      "es": "Una o más entradas no tienen una cantidad de UTXO de testigo, y las reclamaciones de PSBT disponibles no se verificaron contra transacciones anteriores ni contra la cadena de bloques."
+    },
+    "exact": {
+      "es": "Una o más entradas no tienen una cantidad de UTXO de testigo, y las afirmaciones de PSBT disponibles no se verificaron contra transacciones anteriores ni contra la cadena de bloques."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: Una o más entradas no tienen una cantidad de UTXO de testigo, y las afirmaciones de PSBT disponibles no se verificaron contra transacciones anteriores ni contra la cadena de bloques."
+    }
+  },
+  "Debug history for navigation, settings, and tool actions. The app omits secret inputs; imported log text is unverified and may contain sensitive information.": {
+    "retranslate": {
+      "es": "Depura el historial de navegación, configuración y acciones de herramientas. La aplicación omite las entradas secretas; el texto del registro importado no ha sido verificado y puede contener información sensible."
+    },
+    "exact": {
+      "es": "Historial de depuración de navegación, configuración y acciones de herramientas. La aplicación omite las entradas secretas; el texto del registro importado no ha sido verificado y puede contener información sensible."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: Historial de depuración de navegación, configuración y acciones de herramientas. La aplicación omite las entradas secretas; el texto del registro importado no ha sido verificado y puede contener información sensible."
+    }
+  },
+  "The PSBT you sent declares an invalid sighash on an input.": {
+    "retranslate": {
+      "es": "El PSBT que envió declara un sighash inválido en una entrada."
+    },
+    "exact": {
+      "es": "El PSBT que enviaste declara un sighash inválido en una entrada."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: El PSBT que enviaste declara un sighash inválido en una entrada."
+    }
+  },
+  "The PSBT you sent declares an invalid sighash on input {n}.": {
+    "retranslate": {
+      "es": "El PSBT que envió declara un sighash inválido en la entrada {n}."
+    },
+    "exact": {
+      "es": "El PSBT que enviaste declara un sighash inválido en la entrada {n}."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: El PSBT que enviaste declara un sighash inválido en la entrada {n}."
+    }
+  },
+  "Matches BitBox02 anti-klepto (sign-to-contract). Host entropy mixed into the nonce. Not a leak.": {
+    "retranslate": {
+      "es": "Coincide con el anti-klepto de BitBox02 (firmar para contratar). Entropía del host mezclada en el nonce. No es una fuga."
+    },
+    "exact": {
+      "es": "Coincide con el anti-klepto de BitBox02 (sign-to-contract). Entropía del host mezclada en el nonce. No es una fuga."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: Coincide con el anti-klepto de BitBox02 (sign-to-contract). Entropía del host mezclada en el nonce. No es una fuga."
+    }
+  },
+  "To protect stage 3's secret host randomness (rho), scan directly into this local inspector. Do not save, share or record real session transcripts, even after a successful check. Browser/OS memory clearing is best-effort.": {
+    "retranslate": {
+      "es": "Para proteger la aleatoriedad secreta del host de la etapa 3 (rho), escanea directamente en este inspector local. No guardes, compartas ni registres transcripciones de sesiones reales, incluso después de una verificación exitosa. La limpieza de la memoria del navegador/SO es un esfuerzo mejorado."
+    },
+    "exact": {
+      "es": "Para proteger la aleatoriedad secreta del host de la etapa 3 (rho), escanea directamente en este inspector local. No guardes, compartas ni registres transcripciones de sesiones reales, incluso después de una verificación exitosa. La limpieza de la memoria del navegador/SO se hace con el mejor esfuerzo posible."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: Para proteger la aleatoriedad secreta del host de la etapa 3 (rho), escanea directamente en este inspector local. No guardes, compartas ni registres transcripciones de sesiones reales, incluso después de una verificación exitosa. La limpieza de la memoria del navegador/SO se hace con el mejor esfuerzo posible."
+    }
+  },
+  "This does not establish that the supplied header was mined, satisfies Bitcoin proof-of-work, belongs to Bitcoin mainnet, is at the claimed height, or is part of the canonical/best chain.": {
+    "retranslate": {
+      "es": "Esto no establece que la cabecera proporcionada fue minada, satisface la prueba de trabajo de Bitcoin, pertenece a la red principal de Bitcoin, está a la altura reclamada o es parte de la cadena canónica/mejor.",
+      "pt": "Isso não estabelece que o cabeçalho fornecido foi minerado, satisfaz a prova de trabalho do Bitcoin, pertence à rede principal do Bitcoin, está na altura reivindicada ou faz parte da cadeia canônica/melhor."
+    },
+    "exact": {
+      "es": "Esto no establece que la cabecera proporcionada fue minada, satisface la prueba de trabajo de Bitcoin, pertenece a la red principal de Bitcoin, está a la altura declarada o es parte de la cadena canónica/mejor.",
+      "pt": "Isso não estabelece que o cabeçalho fornecido foi minerado, satisfaz a prova de trabalho do Bitcoin, pertence à rede principal do Bitcoin, está na altura declarada ou faz parte da cadeia canônica/melhor."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: Esto no establece que la cabecera proporcionada fue minada, satisface la prueba de trabajo de Bitcoin, pertenece a la red principal de Bitcoin, está a la altura declarada o es parte de la cadena canónica/mejor.",
+      "pt": "Return exactly: Isso não estabelece que o cabeçalho fornecido foi minerado, satisfaz a prova de trabalho do Bitcoin, pertence à rede principal do Bitcoin, está na altura declarada ou faz parte da cadeia canônica/melhor."
+    }
+  },
+  "WIF checksum passed · {network} · Compressed public key": {
+    "retranslate": {
+      "es": "Suma de verificación WIF completada · {network} · Clave pública comprimida"
+    },
+    "exact": {
+      "es": "Suma de verificación WIF superada · {network} · Clave pública comprimida"
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: Suma de verificación WIF superada · {network} · Clave pública comprimida"
+    }
+  },
+  "WIF checksum passed · {network} · Uncompressed public key": {
+    "retranslate": {
+      "es": "Suma de verificación WIF completada · {network} · Clave pública no comprimida"
+    },
+    "exact": {
+      "es": "Suma de verificación WIF superada · {network} · Clave pública no comprimida"
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: Suma de verificación WIF superada · {network} · Clave pública no comprimida"
+    }
+  },
+  "Complete checksum": {
+    "retranslate": {
+      "es": "Suma de verificación completa",
+      "pt": "Checksum completo"
+    },
+    "exact": {
+      "es": "Completar la suma de verificación",
+      "pt": "Completar checksum"
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: Completar la suma de verificación",
+      "pt": "Return exactly: Completar checksum"
+    }
+  },
+  "Complete checksum takes one header and payload, without a checksum. Choose its expected seed size below; the input length cannot establish whether a checksum is missing. Recover secret and Derive share take exactly the threshold number of valid MS1 strings. Other prefixes are rejected. Only 16-, 32-, and 64-byte seeds (128, 256, and 512 bits) are supported. A complete supported string with a failed checksum is rejected; characters are never substituted to repair it.": {
+    "retranslate": {
+      "es": "La suma de verificación completa toma un encabezado y una carga útil, sin una suma de verificación. Elige su tamaño de semilla esperado a continuación; la longitud de la entrada no puede establecer si falta una suma de verificación. Recuperar secreto y Derivar parte toman exactamente el número umbral de cadenas MS1 válidas. Se rechazan otros prefijos. Solo se admiten semillas de 16, 32 y 64 bytes (128, 256 y 512 bits). Se rechaza una cadena compatible completa con una suma de verificación fallida; los caracteres nunca se sustituyen para repararla.",
+      "pt": "Checksum completo recebe um cabeçalho e carga útil, sem um checksum. Escolha o tamanho esperado da semente abaixo; o comprimento da entrada não pode estabelecer se um checksum está faltando. Recuperar segredo e Derivar parte recebem exatamente o número limite de strings MS1 válidas. Outros prefixos são rejeitados. Apenas sementes de 16, 32 e 64 bytes (128, 256 e 512 bits) são suportadas. Uma string completa suportada com um checksum falho é rejeitada; caracteres nunca são substituídos para repará-lo."
+    },
+    "exact": {
+      "es": "Completar la suma de verificación toma un encabezado y una carga útil, sin una suma de verificación. Elige su tamaño de semilla esperado a continuación; la longitud de la entrada no puede establecer si falta una suma de verificación. Recuperar secreto y Derivar parte toman exactamente el número umbral de cadenas MS1 válidas. Se rechazan otros prefijos. Solo se admiten semillas de 16, 32 y 64 bytes (128, 256 y 512 bits). Se rechaza una cadena compatible completa con una suma de verificación fallida; los caracteres nunca se sustituyen para repararla.",
+      "pt": "Completar checksum recebe um cabeçalho e carga útil, sem um checksum. Escolha o tamanho esperado da semente abaixo; o comprimento da entrada não pode estabelecer se um checksum está faltando. Recuperar segredo e Derivar parte recebem exatamente o número limite de strings MS1 válidas. Outros prefixos são rejeitados. Apenas sementes de 16, 32 e 64 bytes (128, 256 e 512 bits) são suportadas. Uma string completa suportada com um checksum falho é rejeitada; caracteres nunca são substituídos para repará-lo."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: Completar la suma de verificación toma un encabezado y una carga útil, sin una suma de verificación. Elige su tamaño de semilla esperado a continuación; la longitud de la entrada no puede establecer si falta una suma de verificación. Recuperar secreto y Derivar parte toman exactamente el número umbral de cadenas MS1 válidas. Se rechazan otros prefijos. Solo se admiten semillas de 16, 32 y 64 bytes (128, 256 y 512 bits). Se rechaza una cadena compatible completa con una suma de verificación fallida; los caracteres nunca se sustituyen para repararla.",
+      "pt": "Return exactly: Completar checksum recebe um cabeçalho e carga útil, sem um checksum. Escolha o tamanho esperado da semente abaixo; o comprimento da entrada não pode estabelecer se um checksum está faltando. Recuperar segredo e Derivar parte recebem exatamente o número limite de strings MS1 válidas. Outros prefixos são rejeitados. Apenas sementes de 16, 32 e 64 bytes (128, 256 e 512 bits) são suportadas. Uma string completa suportada com um checksum falho é rejeitada; caracteres nunca são substituídos para repará-lo."
+    }
+  },
+  "The shares combine: every checksum and digest is correct. This is the wallet they restore.": {
+    "retranslate": {
+      "es": "Las participaciones se combinan: cada suma de verificación y resumen es correcto. Esta es la billetera que restauran.",
+      "pt": "As cotas combinam: cada checksum e digest está correto. Esta é a carteira que elas restauram."
+    },
+    "exact": {
+      "es": "Las partes se combinan: cada suma de verificación y resumen es correcto. Esta es la billetera que restauran.",
+      "pt": "As partes combinam: cada checksum e digest está correto. Esta é a carteira que elas restauram."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: Las partes se combinan: cada suma de verificación y resumen es correcto. Esta es la billetera que restauran.",
+      "pt": "Return exactly: As partes combinam: cada checksum e digest está correto. Esta é a carteira que elas restauram."
+    }
+  },
+  "Input {n} claims to be from the loaded key, but the script it spends is not the one that key derives at the claimed path. It is not what your signer thinks it is. Do not broadcast.": {
+    "retranslate": {
+      "es": "La entrada {n} afirma ser de la clave cargada, pero el script que gasta no es el que la clave deriva en la ruta reclamada. No es lo que tu firmante cree que es. No transmitir.",
+      "pt": "O Input {n} afirma ser da chave carregada, mas o script que ele gasta não é o que a chave deriva no caminho reivindicado. Não é o que seu signatário pensa que é. Não transmita."
+    },
+    "exact": {
+      "es": "La entrada {n} afirma ser de la clave cargada, pero el script que gasta no es el que la clave deriva en la ruta declarada. No es lo que tu firmante cree que es. No transmitir.",
+      "pt": "O Input {n} afirma ser da chave carregada, mas o script que ele gasta não é o que a chave deriva no caminho declarado. Não é o que seu signatário pensa que é. Não transmita."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: La entrada {n} afirma ser de la clave cargada, pero el script que gasta no es el que la clave deriva en la ruta declarada. No es lo que tu firmante cree que es. No transmitir.",
+      "pt": "Return exactly: O Input {n} afirma ser da chave carregada, mas o script que ele gasta não é o que a chave deriva no caminho declarado. Não é o que seu signatário pensa que é. Não transmita."
+    }
+  },
+  "This input has no previous output the app can trust: no witness UTXO, or a previous transaction whose txid does not match the input.": {
+    "retranslate": {
+      "es": "Esta entrada no tiene una salida previa en la que la aplicación pueda confiar: ni UTXO de testigo, ni una transacción previa cuyo txid no coincida con la entrada."
+    },
+    "exact": {
+      "es": "Esta entrada no tiene una salida previa en la que la aplicación pueda confiar: no hay UTXO de testigo, o hay una transacción previa cuyo txid no coincide con la entrada."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: Esta entrada no tiene una salida previa en la que la aplicación pueda confiar: no hay UTXO de testigo, o hay una transacción previa cuyo txid no coincide con la entrada."
+    }
+  },
+  "The tweaked key matches the claimed output key, but the control block's parity bit does not match its parity.": {
+    "retranslate": {
+      "es": "La clave retocada coincide con la clave de salida reclamada, pero el bit de paridad del bloque de control no coincide con su paridad.",
+      "pt": "A chave ajustada corresponde à chave de saída reivindicada, mas o bit de paridade do bloco de controle não corresponde à sua paridade."
+    },
+    "exact": {
+      "es": "La clave retocada coincide con la clave de salida declarada, pero el bit de paridad del bloque de control no coincide con su paridad.",
+      "pt": "A chave ajustada corresponde à chave de saída declarada, mas o bit de paridade do bloco de controle não corresponde à sua paridade."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: La clave retocada coincide con la clave de salida declarada, pero el bit de paridad del bloque de control no coincide con su paridad.",
+      "pt": "Return exactly: A chave ajustada corresponde à chave de saída declarada, mas o bit de paridade do bloco de controle não corresponde à sua paridade."
+    }
+  },
+  "Verified: the control block proves this script under the claimed output key.": {
+    "retranslate": {
+      "es": "Verificado: el bloque de control demuestra este script bajo la clave de salida reclamada.",
+      "pt": "Verificado: o bloco de controle prova este script sob a chave de saída reivindicada."
+    },
+    "exact": {
+      "es": "Verificado: el bloque de control demuestra este script bajo la clave de salida declarada.",
+      "pt": "Verificado: o bloco de controle prova este script sob a chave de saída declarada."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: Verificado: el bloque de control demuestra este script bajo la clave de salida declarada.",
+      "pt": "Return exactly: Verificado: o bloco de controle prova este script sob a chave de saída declarada."
+    }
+  },
+  "Not verified: the control block does not prove this script under the claimed output key.": {
+    "retranslate": {
+      "es": "No verificado: el bloque de control no demuestra este script bajo la clave de salida reclamada.",
+      "pt": "Não verificado: o bloco de controle não prova este script sob a chave de saída reivindicada."
+    },
+    "exact": {
+      "es": "No verificado: el bloque de control no demuestra este script bajo la clave de salida declarada.",
+      "pt": "Não verificado: o bloco de controle não prova este script sob a chave de saída declarada."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: No verificado: el bloque de control no demuestra este script bajo la clave de salida declarada.",
+      "pt": "Return exactly: Não verificado: o bloco de controle não prova este script sob a chave de saída declarada."
+    }
+  },
+  "The tool can verify Taproot signatures only in some PSBTs: not in raw transactions, not when a previous output is missing, and not for unusual sighash types or some script-path spends. An unverified match is a strong warning, not proof. No match is not proof of safety: the tool sees only what you paste or have recorded, and biased nonces can leak a key without ever repeating.": {
+    "retranslate": {
+      "es": "La herramienta puede verificar firmas Taproot solo en algunas PSBT: no en transacciones sin procesar, no cuando falta una salida anterior, y no para tipos de sighash inusuales o algunos gastos de ruta de script. Una coincidencia no verificada es una advertencia fuerte, no una prueba. Ninguna coincidencia no es prueba de seguridad: la herramienta solo ve lo que pega o ha registrado, y los nonces sesgados pueden filtrar una clave sin repetirse nunca.",
+      "fr": "L'outil peut vérifier les signatures Taproot uniquement dans certains PSBT : pas dans les transactions brutes, pas lorsqu'une sortie précédente est manquante, et pas pour des types de sighash inhabituels ou certaines dépenses par chemin de script. Une correspondance non vérifiée est un avertissement sérieux, pas une preuve. Aucune correspondance n'est une preuve de sécurité : l'outil ne voit que ce que vous collez ou avez enregistré, et les nonces biaisés peuvent révéler une clé sans jamais se répéter.",
+      "pt": "A ferramenta pode verificar assinaturas Taproot apenas em algumas PSBTs: não em transações brutas, não quando uma saída anterior está faltando, e não para tipos de sighash incomuns ou alguns gastos por caminho de script. Uma correspondência não verificada é um forte aviso, não uma prova. Nenhuma correspondência não é prova de segurança: a ferramenta vê apenas o que você cola ou gravou, e nonces tendenciosos podem vazar uma chave sem nunca repetir."
+    },
+    "exact": {
+      "es": "La herramienta puede verificar firmas Taproot solo en algunas PSBT: no en transacciones sin procesar, no cuando falta una salida anterior, y no para tipos de sighash inusuales o algunos gastos de ruta de script. Una coincidencia no verificada es una advertencia fuerte, no una prueba. La ausencia de coincidencias no es prueba de seguridad: la herramienta solo ve lo que pega o ha registrado, y los nonces sesgados pueden filtrar una clave sin repetirse nunca.",
+      "fr": "L'outil peut vérifier les signatures Taproot uniquement dans certains PSBT : pas dans les transactions brutes, pas lorsqu'une sortie précédente est manquante, et pas pour des types de sighash inhabituels ou certaines dépenses par chemin de script. Une correspondance non vérifiée est un avertissement sérieux, pas une preuve. L'absence de correspondance n'est pas une preuve de sécurité : l'outil ne voit que ce que vous collez ou avez enregistré, et les nonces biaisés peuvent révéler une clé sans jamais se répéter.",
+      "pt": "A ferramenta pode verificar assinaturas Taproot apenas em algumas PSBTs: não em transações brutas, não quando uma saída anterior está faltando, e não para tipos de sighash incomuns ou alguns gastos por caminho de script. Uma correspondência não verificada é um forte aviso, não uma prova. A ausência de correspondência não é prova de segurança: a ferramenta vê apenas o que você cola ou gravou, e nonces tendenciosos podem vazar uma chave sem nunca repetir."
+    },
+    "noteByLanguage": {
+      "es": "Return exactly: La herramienta puede verificar firmas Taproot solo en algunas PSBT: no en transacciones sin procesar, no cuando falta una salida anterior, y no para tipos de sighash inusuales o algunos gastos de ruta de script. Una coincidencia no verificada es una advertencia fuerte, no una prueba. La ausencia de coincidencias no es prueba de seguridad: la herramienta solo ve lo que pega o ha registrado, y los nonces sesgados pueden filtrar una clave sin repetirse nunca.",
+      "fr": "Return exactly: L'outil peut vérifier les signatures Taproot uniquement dans certains PSBT : pas dans les transactions brutes, pas lorsqu'une sortie précédente est manquante, et pas pour des types de sighash inhabituels ou certaines dépenses par chemin de script. Une correspondance non vérifiée est un avertissement sérieux, pas une preuve. L'absence de correspondance n'est pas une preuve de sécurité : l'outil ne voit que ce que vous collez ou avez enregistré, et les nonces biaisés peuvent révéler une clé sans jamais se répéter.",
+      "pt": "Return exactly: A ferramenta pode verificar assinaturas Taproot apenas em algumas PSBTs: não em transações brutas, não quando uma saída anterior está faltando, e não para tipos de sighash incomuns ou alguns gastos por caminho de script. Uma correspondência não verificada é um forte aviso, não uma prova. A ausência de correspondência não é prova de segurança: a ferramenta vê apenas o que você cola ou gravou, e nonces tendenciosos podem vazar uma chave sem nunca repetir."
+    }
+  },
+  "This passphrase contains a hidden line break, so it can't be edited as BIP39 words without changing your wallet.": {
+    "retranslate": {
+      "fr": "Cette phrase secrète contient un saut de ligne caché, elle ne peut donc pas être modifiée en tant que mots BIP39 sans changer votre portefeuille."
+    },
+    "exact": {
+      "fr": "Cette phrase de passe contient un saut de ligne caché, elle ne peut donc pas être modifiée en tant que mots BIP39 sans changer votre portefeuille."
+    },
+    "noteByLanguage": {
+      "fr": "Return exactly: Cette phrase de passe contient un saut de ligne caché, elle ne peut donc pas être modifiée en tant que mots BIP39 sans changer votre portefeuille."
+    }
+  },
+  "Not checked here: nonce reuse, anti-exfil, change outputs.": {
+    "retranslate": {
+      "fr": "Non vérifié ici : réutilisation de nonce, anti-exfiltration, sorties de changement."
+    },
+    "exact": {
+      "fr": "Non vérifié ici : réutilisation de nonce, anti-exfiltration, sorties de monnaie."
+    },
+    "noteByLanguage": {
+      "fr": "Return exactly: Non vérifié ici : réutilisation de nonce, anti-exfiltration, sorties de monnaie."
+    }
+  },
+  "<strong>Private values copy to EntropyLab's clipboard only</strong>, never the system clipboard. That clipboard is cleared when you copy something else, switch to another browser tab, window or app, stay idle for 5 minutes, or end the session. Anything else you copy or paste may be kept by clipboard history and synced to your other devices.": {
+    "retranslate": {
+      "fr": "<strong>Les valeurs privées sont copiées uniquement dans le presse-papiers d'EntropyLab</strong>, jamais dans le presse-papiers du système. Ce presse-papiers est effacé lorsque vous copiez autre chose, changez d'onglet, de fenêtre ou d'application de navigateur, restez inactif pendant 5 minutes ou terminez la session. Tout ce que vous copiez ou collez peut être conservé par l'historique du presse-papiers et synchronisé sur vos autres appareils."
+    },
+    "exact": {
+      "fr": "<strong>Les valeurs privées sont copiées uniquement dans le presse-papiers d'EntropyLab</strong>, jamais dans le presse-papiers du système. Ce presse-papiers est effacé lorsque vous copiez autre chose, changez d'onglet, de fenêtre ou d'application de navigateur, restez inactif pendant 5 minutes ou terminez la session. Tout autre contenu que vous copiez ou collez peut être conservé par l'historique du presse-papiers et synchronisé sur vos autres appareils."
+    },
+    "noteByLanguage": {
+      "fr": "Return exactly: <strong>Les valeurs privées sont copiées uniquement dans le presse-papiers d'EntropyLab</strong>, jamais dans le presse-papiers du système. Ce presse-papiers est effacé lorsque vous copiez autre chose, changez d'onglet, de fenêtre ou d'application de navigateur, restez inactif pendant 5 minutes ou terminez la session. Tout autre contenu que vous copiez ou collez peut être conservé par l'historique du presse-papiers et synchronisé sur vos autres appareils."
+    }
+  },
+  "This is a change address. Wallets do not normally give these out for payments.": {
+    "retranslate": {
+      "fr": "Ceci est une adresse de changement. Les portefeuilles ne les donnent normalement pas pour les paiements."
+    },
+    "exact": {
+      "fr": "Ceci est une adresse de monnaie. Les portefeuilles ne les donnent normalement pas pour les paiements."
+    },
+    "noteByLanguage": {
+      "fr": "Return exactly: Ceci est une adresse de monnaie. Les portefeuilles ne les donnent normalement pas pour les paiements."
+    }
+  },
+  "When the file's key paths do not match, these were also searched: {paths}, receive and change addresses, indexes 0 to {last}.": {
+    "retranslate": {
+      "fr": "Lorsque les chemins de clé du fichier ne correspondent pas, les éléments suivants ont également été recherchés : {paths}, adresses de réception et de changement, index 0 à {last}."
+    },
+    "exact": {
+      "fr": "Lorsque les chemins de clé du fichier ne correspondent pas, les éléments suivants ont également été recherchés : {paths}, adresses de réception et de monnaie, index 0 à {last}."
+    },
+    "noteByLanguage": {
+      "fr": "Return exactly: Lorsque les chemins de clé du fichier ne correspondent pas, les éléments suivants ont également été recherchés : {paths}, adresses de réception et de monnaie, index 0 à {last}."
+    }
+  },
+  "If a verified reused nonce is reported, treat that wallet's keys as exposed. Move all its funds now to a wallet made from a new seed on a different device, then stop using the old one. If the match is not verified but your wallet made both signatures, do the same. Never give your seed to anyone offering help.": {
+    "retranslate": {
+      "fr": "Si un nonce réutilisé vérifié est signalé, considérez les clés de ce portefeuille comme exposées. Déplacez tous ses fonds vers un portefeuille créé à partir d'une nouvelle phrase secrète sur un appareil différent, puis arrêtez d'utiliser l'ancien. Si la correspondance n'est pas vérifiée mais que votre portefeuille a créé les deux signatures, faites de même. Ne donnez jamais votre phrase secrète à quiconque vous propose de l'aide."
+    },
+    "exact": {
+      "fr": "Si un nonce réutilisé vérifié est signalé, considérez les clés de ce portefeuille comme exposées. Déplacez maintenant tous ses fonds vers un portefeuille créé à partir d'une nouvelle phrase secrète sur un appareil différent, puis arrêtez d'utiliser l'ancien. Si la correspondance n'est pas vérifiée mais que votre portefeuille a créé les deux signatures, faites de même. Ne donnez jamais votre phrase secrète à quiconque vous propose de l'aide."
+    },
+    "noteByLanguage": {
+      "fr": "Return exactly: Si un nonce réutilisé vérifié est signalé, considérez les clés de ce portefeuille comme exposées. Déplacez maintenant tous ses fonds vers un portefeuille créé à partir d'une nouvelle phrase secrète sur un appareil différent, puis arrêtez d'utiliser l'ancien. Si la correspondance n'est pas vérifiée mais que votre portefeuille a créé les deux signatures, faites de même. Ne donnez jamais votre phrase secrète à quiconque vous propose de l'aide."
+    }
+  },
+  "This BIP-85 child is immutable. You can search and copy matches, but Update key cannot change the child.": {
+    "retranslate": {
+      "pt": "Este filho BIP-85 é imutável. Você pode pesquisar e copiar correspondências, mas a chave Atualizar não pode alterar o filho."
+    },
+    "exact": {
+      "pt": "Este filho BIP-85 é imutável. Você pode pesquisar e copiar correspondências, mas Atualizar chave não pode alterar o filho."
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: Este filho BIP-85 é imutável. Você pode pesquisar e copiar correspondências, mas Atualizar chave não pode alterar o filho."
+    }
+  },
+  "Legacy P2SH requires the unhardened BIP45 purpose child at m/{path}.": {
+    "retranslate": {
+      "pt": "O P2SH legado requer a criança de propósito BIP45 não endurecida em m/{path}."
+    },
+    "exact": {
+      "pt": "O P2SH legado requer o filho de propósito BIP45 não endurecido em m/{path}."
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: O P2SH legado requer o filho de propósito BIP45 não endurecido em m/{path}."
+    }
+  },
+  "Change (internal) chain": {
+    "retranslate": {
+      "pt": "Cadeia de alteração (interna)"
+    },
+    "exact": {
+      "pt": "Cadeia de troco (interna)"
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: Cadeia de troco (interna)"
+    }
+  },
+  "Mismatch": {
+    "retranslate": {
+      "pt": "Incompatível"
+    },
+    "exact": {
+      "pt": "Divergência"
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: Divergência"
+    }
+  },
+  "Not checked": {
+    "retranslate": {
+      "pt": "Não verificado"
+    },
+    "exact": {
+      "pt": "Não checado"
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: Não checado"
+    }
+  },
+  "Your change was redirected: your own output went down or disappeared while a new output this key cannot derive appeared.": {
+    "retranslate": {
+      "pt": "Sua alteração foi redirecionada: sua própria saída diminuiu ou desapareceu enquanto uma nova saída que esta chave não pode derivar apareceu."
+    },
+    "exact": {
+      "pt": "Seu troco foi redirecionado: sua própria saída diminuiu ou desapareceu enquanto uma nova saída que esta chave não pode derivar apareceu."
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: Seu troco foi redirecionado: sua própria saída diminuiu ou desapareceu enquanto uma nova saída que esta chave não pode derivar apareceu."
+    }
+  },
+  "Host randomness (rho) remains sensitive even after signing. With a malicious signer, later disclosure can expose the signing key. Do not save, share or record real transcripts, or paste them on a recorded or shared screen. Clipboard copies may persist. End the session after checking; browser/OS memory clearing is best-effort.": {
+    "retranslate": {
+      "pt": "A aleatoriedade do host (rho) permanece sensível mesmo após a assinatura. Com um signatário malicioso, a divulgação posterior pode expor a chave de assinatura. Não salve, compartilhe ou grave transcrições reais, ou cole-as em uma tela gravada ou compartilhada. Cópias da área de transferência podem persistir. Encerre a sessão após a verificação; a limpeza de memória do navegador/SO é um esforço de melhoria."
+    },
+    "exact": {
+      "pt": "A aleatoriedade do host (rho) permanece sensível mesmo após a assinatura. Com um signatário malicioso, a divulgação posterior pode expor a chave de assinatura. Não salve, compartilhe ou grave transcrições reais, ou cole-as em uma tela gravada ou compartilhada. Cópias da área de transferência podem persistir. Encerre a sessão após a verificação; a limpeza de memória do navegador/SO é o melhor esforço possível."
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: A aleatoriedade do host (rho) permanece sensível mesmo após a assinatura. Com um signatário malicioso, a divulgação posterior pode expor a chave de assinatura. Não salve, compartilhe ou grave transcrições reais, ou cole-as em uma tela gravada ou compartilhada. Cópias da área de transferência podem persistir. Encerre a sessão após a verificação; a limpeza de memória do navegador/SO é o melhor esforço possível."
+    }
+  },
+  "claims {path}, but this PSBT used up the checks. Do not sign.": {
+    "retranslate": {
+      "pt": "reivindica {path}, mas este PSBT esgotou as verificações. Não assine."
+    },
+    "exact": {
+      "pt": "afirma {path}, mas este PSBT esgotou as verificações. Não assine."
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: afirma {path}, mas este PSBT esgotou as verificações. Não assine."
+    }
+  },
+  "claims {path}, an unusually deep path, and this PSBT used up the checks. Do not sign.": {
+    "retranslate": {
+      "pt": "reivindica {path}, um caminho incomumente profundo, e este PSBT esgotou as verificações. Não assine."
+    },
+    "exact": {
+      "pt": "afirma {path}, um caminho incomumente profundo, e este PSBT esgotou as verificações. Não assine."
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: afirma {path}, um caminho incomumente profundo, e este PSBT esgotou as verificações. Não assine."
+    }
+  },
+  "A watch-only sheet is not a spending backup. Unsaved session work can be lost. Clearing the page cannot guarantee removal of copies held by the browser or operating system.": {
+    "retranslate": {
+      "pt": "Uma planilha somente para visualização não é um backup de gastos. Trabalho de sessão não salvo pode ser perdido. Limpar a página não pode garantir a remoção de cópias mantidas pelo navegador ou sistema operacional."
+    },
+    "exact": {
+      "pt": "Uma planilha somente para visualização não é um backup que permita gastar. Trabalho de sessão não salvo pode ser perdido. Limpar a página não pode garantir a remoção de cópias mantidas pelo navegador ou sistema operacional."
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: Uma planilha somente para visualização não é um backup que permita gastar. Trabalho de sessão não salvo pode ser perdido. Limpar a página não pode garantir a remoção de cópias mantidas pelo navegador ou sistema operacional."
+    }
+  },
+  "A BIP-85 child can't be updated. Write down this match's account number before you send funds here.": {
+    "retranslate": {
+      "pt": "Uma criança BIP-85 não pode ser atualizada. Anote o número da conta desta correspondência antes de enviar fundos para cá."
+    },
+    "exact": {
+      "pt": "Um filho BIP-85 não pode ser atualizado. Anote o número da conta desta correspondência antes de enviar fundos para cá."
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: Um filho BIP-85 não pode ser atualizado. Anote o número da conta desta correspondência antes de enviar fundos para cá."
+    }
+  },
+  "A BIP-85 child can't be updated. Write down this match's passphrase before you send funds here.": {
+    "retranslate": {
+      "pt": "Uma criança BIP-85 não pode ser atualizada. Anote a passphrase desta correspondência antes de enviar fundos para cá."
+    },
+    "exact": {
+      "pt": "Um filho BIP-85 não pode ser atualizado. Anote a passphrase desta correspondência antes de enviar fundos para cá."
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: Um filho BIP-85 não pode ser atualizado. Anote a passphrase desta correspondência antes de enviar fundos para cá."
+    }
+  },
+  "Output {n} claims to be your change at a BIP-86 path, but it commits to a script tree this app cannot check. Someone else may be able to spend it. Do not broadcast.": {
+    "retranslate": {
+      "pt": "A saída {n} afirma ser seu troco em um caminho BIP-86, mas se compromete com uma árvore de script que este aplicativo não pode verificar. Alguém pode ser capaz de gastá-la. Não transmita."
+    },
+    "exact": {
+      "pt": "A saída {n} afirma ser seu troco em um caminho BIP-86, mas se compromete com uma árvore de script que este aplicativo não pode verificar. Alguém mais pode ser capaz de gastá-la. Não transmita."
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: A saída {n} afirma ser seu troco em um caminho BIP-86, mas se compromete com uma árvore de script que este aplicativo não pode verificar. Alguém mais pode ser capaz de gastá-la. Não transmita."
+    }
+  },
+  "Output {n} claims to be your change, but it pays a script this app cannot check. Someone else may be able to spend it. Do not broadcast.": {
+    "retranslate": {
+      "pt": "A saída {n} afirma ser seu troco, mas paga um script que este aplicativo não pode verificar. Alguém pode ser capaz de gastá-la. Não transmita."
+    },
+    "exact": {
+      "pt": "A saída {n} afirma ser seu troco, mas paga um script que este aplicativo não pode verificar. Alguém mais pode ser capaz de gastá-la. Não transmita."
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: A saída {n} afirma ser seu troco, mas paga um script que este aplicativo não pode verificar. Alguém mais pode ser capaz de gastá-la. Não transmita."
+    }
+  },
+  "Output {n} claims to be your change, but its declared witness/redeem script does not match it, so this app cannot tell whether it belongs to the loaded key. Someone else may be able to spend it. Do not broadcast.": {
+    "retranslate": {
+      "pt": "A saída {n} afirma ser seu troco, mas seu script de testemunha/resgate declarado não corresponde a ele, então este aplicativo não pode dizer se pertence à chave carregada. Alguém pode ser capaz de gastá-la. Não transmita."
+    },
+    "exact": {
+      "pt": "A saída {n} afirma ser seu troco, mas seu script de testemunha/resgate declarado não corresponde a ele, então este aplicativo não pode dizer se pertence à chave carregada. Alguém mais pode ser capaz de gastá-la. Não transmita."
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: A saída {n} afirma ser seu troco, mas seu script de testemunha/resgate declarado não corresponde a ele, então este aplicativo não pode dizer se pertence à chave carregada. Alguém mais pode ser capaz de gastá-la. Não transmita."
+    }
+  },
+  "Output {n} claims to be your change, but this PSBT has no witness/redeem script for it, so this app cannot tell whether it belongs to the loaded key. Someone else may be able to spend it. Do not broadcast.": {
+    "retranslate": {
+      "pt": "A saída {n} afirma ser seu troco, mas este PSBT não possui um script de testemunha/resgate para ele, então este aplicativo não pode dizer se pertence à chave carregada. Alguém pode ser capaz de gastá-la. Não transmita."
+    },
+    "exact": {
+      "pt": "A saída {n} afirma ser seu troco, mas este PSBT não possui um script de testemunha/resgate para ele, então este aplicativo não pode dizer se pertence à chave carregada. Alguém mais pode ser capaz de gastá-la. Não transmita."
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: A saída {n} afirma ser seu troco, mas este PSBT não possui um script de testemunha/resgate para ele, então este aplicativo não pode dizer se pertence à chave carregada. Alguém mais pode ser capaz de gastá-la. Não transmita."
+    }
+  },
+  "Mismatch. These records do not describe the same wallet.": {
+    "retranslate": {
+      "pt": "Incompatibilidade. Estes registros não descrevem a mesma carteira."
+    },
+    "exact": {
+      "pt": "Divergência. Estes registros não descrevem a mesma carteira."
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: Divergência. Estes registros não descrevem a mesma carteira."
+    }
+  },
+  "Input {n}: this Taproot signature does not verify against the previous outputs this PSBT lists. The PSBT may list a wrong previous output, or the signature may have been made for a different version of the transaction, or be damaged or crafted. It does not prove that this transaction was signed. Its nonce is still checked for reuse.": {
+    "retranslate": {
+      "pt": "Entrada {n}: esta assinatura Taproot não verifica contra as saídas anteriores que esta PSBT lista. A PSBT pode listar uma saída anterior errada, ou a assinatura pode ter sido feita para uma versão diferente da transação, ou estar danificada ou elaborada. Não prova que esta transação foi assinada. Seu nonce ainda é verificado quanto a reutilização."
+    },
+    "exact": {
+      "pt": "Entrada {n}: esta assinatura Taproot não verifica contra as saídas anteriores que esta PSBT lista. A PSBT pode listar uma saída anterior errada, ou a assinatura pode ter sido feita para uma versão diferente da transação, ou estar danificada ou forjada. Não prova que esta transação foi assinada. Seu nonce ainda é verificado quanto a reutilização."
+    },
+    "noteByLanguage": {
+      "pt": "Return exactly: Entrada {n}: esta assinatura Taproot não verifica contra as saídas anteriores que esta PSBT lista. A PSBT pode listar uma saída anterior errada, ou a assinatura pode ter sido feita para uma versão diferente da transação, ou estar danificada ou forjada. Não prova que esta transação foi assinada. Seu nonce ainda é verificado quanto a reutilização."
     }
   }
 }

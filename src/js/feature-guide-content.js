@@ -17,6 +17,7 @@ export const featureGuideEntries = [
   ["journal-tool-intro", "journal"], ["journal-notes-tool-intro", "notes"],
   ["journal-keymanager-tool-intro", "journal-keys"], ["journal-state-tool-intro", "journal-session"],
   ["journal-log-tool-intro", "journal-session"],
+  ...(PREVIEW_FLAG ? [["bip322-tool-intro", "bip322"]] : []),
 ];
 
 export function featureGuideStations(hodlTText = (text) => text) {
@@ -62,6 +63,7 @@ export function featureGuideStations(hodlTText = (text) => text) {
     { id: "verify", label: hodlTText("Verify"), stations: [
       { name: hodlTText("OpenTimestamps proof"), lesson: "ots", line: hodlTText("Check that a file existed by a certain time, using its .ots proof and a block header you supply; the result is only as good as that header.") },
       { name: hodlTText("Check a SLIP-39 backup"), lesson: "slip39", line: hodlTText("Combine SLIP-39 shares to see the wallet they restore, and check a device's shares for obvious randomness flaws; passing does not prove the randomness is good.") },
+      ...(PREVIEW_FLAG ? [{ name: hodlTText("Verify a Bitcoin message"), lesson: "bip322", line: hodlTText("Check a message and signature offline, without checking the blockchain.") }] : []),
       { name: hodlTText("Check a SeedQR copy"), lesson: "seedqr", line: hodlTText("Check a hand-copied SeedQR square by square and list every wrong square.") },
       { name: hodlTText("Compare recovery details"), lesson: null, line: hodlTText("Check that a recovery phrase, an extended public key, a descriptor and an address describe the same wallet.") },
       { name: hodlTText("Check an address"), lesson: null, line: hodlTText("See an address's type, network and QR, or compare it with a scriptPubKey in hex. Nothing is compared with any key.") },
@@ -385,6 +387,16 @@ export function featureGuideLessons(hodlTText = (text, params) => text.replace(/
         hodlTText("The clipboard is cleared on switching away, after 5 minutes idle, or at End Session.")),
     ] },
 
+    ...(PREVIEW_FLAG ? [{ id: "bip322", tool: "verify", title: hodlTText("Verify a Bitcoin message"), summary: hodlTText("Read what a BIP-322 signature can and cannot show."), steps: [
+      step("bip322-scope", hodlTText("A signature binds one exact message"),
+        hodlTText("A valid result means the signature meets a signing rule this tool supports for the supplied address and exact message. For a single-key address, it shows control of the signing key when the signature was made."),
+        hodlTText("Check that the address and the message, including spaces and line breaks, match what you expected."),
+        hodlTText("This does not prove who signed, who controls the address now, or whether anyone else can sign. Proof-of-funds amounts are unverified claims, not a checked balance. The tool does not check whether outputs exist or remain unspent.")),
+      step("bip322-locks", hodlTText("A signature can check out while a time lock remains unverified"),
+        hodlTText("If a time lock applies, the result is inconclusive even when the signature checks out, because this tool cannot see whether the required time or age has passed. T is the transaction locktime, and S is the sequence of the first input."),
+        hodlTText("Read the time-lock message and any separate warning for other proof inputs. Whether a lock is satisfied depends on the Bitcoin chain."),
+        hodlTText("This preview runs offline. Use public examples and never paste a private key.")),
+    ] }] : []),
     { id: "ots", tool: "verify", title: hodlTText("OpenTimestamps proof"), summary: hodlTText("Check a timestamp proof against a block header you supply."), steps: [
       step("ots-header", hodlTText("A proof needs a header"),
         hodlTText("Load a .ots proof, or paste it as hex, and supply the 80-byte Bitcoin block header it points to. Add the original file or its expected digest to check the proof is for that file."),

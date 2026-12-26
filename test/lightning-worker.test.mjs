@@ -18,6 +18,9 @@
 // Run with `npm test`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { frameEvent, settingsEvent } from "../src/js/ln-frame-protocol.js";
+import { initConcealOnLeave } from "../src/js/conceal-on-leave.js";
+import { runInNewContext } from "node:vm";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
@@ -601,6 +604,34 @@ test("a file that cannot be read does not leave the earlier file's read status",
   }
 });
 
+function renderInlineLnFrame(text, css = "", template = "<style>/*FRAME_CSS*/</style><script>/*FRAME_JS*/</script>") {
+  const source = readFileSync(new URL("../scripts/build.mjs", import.meta.url), "utf8");
+  const frame = source.slice(source.indexOf('let lnFrame ='), source.indexOf('const jsMain ='));
+  return runInNewContext("(async () => {" + frame + "return lnFrame;})()", {
+    preview: true, SRC: "", join: (_, path) => path, css, lnWorker: "",
+    build: async () => ({ outputFiles: [{ text }] }),
+    read: () => template,
+  });
+}
+
+test("the inline Lightning frame rejects both HTML script boundaries", async () => {
+  assert.equal(await renderInlineLnFrame("void 0"), "<style></style><script>void 0</script>");
+  for (const text of ["</ScRiPt>", "<!--"]) await assert.rejects(renderInlineLnFrame(text), /unsafe/);
+});
+
+test("the inline Lightning frame template requires each marker exactly once and rejects injected markers", async () => {
+  const template = "<style>/*FRAME_CSS*/</style><script>/*FRAME_JS*/</script>";
+  const text = 'void "$&"', css = 'body::after { content: "$&"; }';
+  assert.equal(await renderInlineLnFrame(text, css, template),
+    "<style>" + css + "</style><script>" + text + "</script>");
+  for (const marker of ["/*FRAME_CSS*/", "/*FRAME_JS*/"]) {
+    await assert.rejects(renderInlineLnFrame(text, css, template.replace(marker, "")), /marker/);
+    await assert.rejects(renderInlineLnFrame(text, css, template + marker), /marker/);
+    await assert.rejects(renderInlineLnFrame(text, css + marker, template), /marker/);
+    await assert.rejects(renderInlineLnFrame(text + marker, css, template), /marker/);
+  }
+});
+
 test("scripts/build.mjs injects the bundled worker source as __LN_WORKER_SOURCE__", () => {
   const build = readFileSync(new URL("../scripts/build.mjs", import.meta.url), "utf8");
   assert.match(build, /__LN_WORKER_SOURCE__: JSON\.stringify\(/, "the page bundle must carry the key worker source");
@@ -656,4 +687,120 @@ test("after End Session the Lightning tool refuses to derive and terminates its 
   } finally {
     await cleanup();
   }
+});
+
+// Isolated Lightning frame message protocol.
+{
+  const source = {};
+  const pubkey = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+  const result = { type: "node", pubkey };
+  const read = (data, from = source, origin = "null") => frameEvent({ data, source: from, origin }, source);
+
+  test("only the current opaque frame may report one public node key or bounded lifecycle events", () => {
+    for (const data of [result, { type: "clear" }, { type: "reset" }, { type: "ready" }, { type: "size", height: 640 }])
+      assert.deepEqual(read(data), data);
+    for (const data of [null, 3, [], {}, { type: "size", height: 5000 }, { type: "size", height: NaN },
+      { ...result, secrets: {} }, { ...result, pubkey: "04"+pubkey.slice(2) }, { ...result, pubkey: "xprv" },
+      { type: "error", message: "private" }, { type: "clear", words: [] }])
+      assert.equal(read(data), null);
+    assert.equal(read(result, {}), null);
+    assert.equal(read(result, source, "https://example.org"), null);
+    assert.equal(frameEvent({ data: result, source: null, origin: "null" }, null), null);
+  });
+
+  test("frame accepts only bounded translated text, selected network and theme from its parent", () => {
+    const config = { type: "settings", theme: "dark", network: "mainnet", lang: "en",
+      labels: ["Seed", "Passphrase", "Derive", "Clear", "Format", "Failed", "Go offline", "Working"] };
+    const accept = (data, from = source) => settingsEvent({ source: from, data }, source);
+    assert.deepEqual(accept(config), config);
+    const sparse = config.labels.slice();
+    delete sparse[0];
+    sparse.extra = "unexpected";
+    assert.equal(accept({ ...config, labels: sparse }), null);
+    assert.equal(accept(config, {}), null);
+    for (const diff of [{ lang: 1 }, { theme: "red" }, { network: "other" }, { labels: [] },
+      { labels: Array(8).fill({}) }, { labels: Array(8).fill("X".repeat(1025)) }, { words: [] }, { type: "derive" }])
+      assert.equal(accept({ ...config, ...diff }), null);
+  });
+}
+
+function isolatedFrameFixture({ createObjectURL = () => { throw new Error("unexpected worker creation"); } } = {}) {
+  const messages = [], timers = new Map(), nodes = new Map();
+  let timerId = 0;
+  const window = new EventTarget(), document = new EventTarget();
+  const parent = { postMessage: message => messages.push(JSON.parse(JSON.stringify(message))) };
+  window.setTimeout = (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; };
+  window.clearTimeout = id => timers.delete(id);
+  document.visibilityState = "visible";
+  document.documentElement = { dataset: {} };
+  document.getElementById = id => {
+    if (!nodes.has(id)) nodes.set(id, Object.assign(new EventTarget(), { value: "", disabled: false, textContent: "" }));
+    return nodes.get(id);
+  };
+  const code = readFileSync(new URL("../src/js/ln-frame.js", import.meta.url), "utf8").replace(/^import .*;$/gm, "");
+  runInNewContext(code, { window, document, parent, navigator: { onLine: false }, settingsEvent, initConcealOnLeave,
+    ResizeObserver: class { observe() {} }, URL: { createObjectURL, revokeObjectURL() {} }, Blob, __LN_WORKER_SOURCE__: "" });
+  const settings = network => window.dispatchEvent(Object.assign(new Event("message"), {
+    source: parent, data: { type: "settings", network, lang: "en", theme: "dark", labels: ["", "", "", "", "", "Failed", "", ""] },
+  }));
+  settings("mainnet");
+  return { window, document, messages, timers, get: document.getElementById, settings };
+}
+
+test("isolated Lightning input is wiped on blur, tab hide, print and idle", () => {
+  const triggers = [
+    f => f.window.dispatchEvent(new Event("blur")),
+    f => { f.document.visibilityState = "hidden"; f.document.dispatchEvent(new Event("visibilitychange")); },
+    f => f.window.dispatchEvent(new Event("beforeprint")),
+    f => {
+      const timer = [...f.timers.values()].find(timer => timer.ms === 5 * 60 * 1000);
+      assert.ok(timer, "frame idle timer not armed");
+      timer.fn();
+    },
+  ];
+  for (const trigger of triggers) {
+    const f = isolatedFrameFixture();
+    f.get("words").value = "dummy input";
+    f.get("pass").value = "dummy passphrase";
+    const count = f.messages.length;
+    trigger(f);
+    assert.deepEqual([f.get("words").value, f.get("pass").value], ["", ""]);
+    assert.deepEqual(f.messages.slice(count), [], "concealment must not reset the already-public node key");
+  }
+});
+
+test("a network change wipes and locks the retiring Lightning frame", () => {
+  const f = isolatedFrameFixture();
+  assert.equal(f.get("derive").disabled, false);
+  f.get("words").value = "dummy input";
+  f.get("pass").value = "dummy passphrase";
+  f.settings("testnet");
+  assert.deepEqual([f.get("words").value, f.get("pass").value], ["", ""]);
+  for (const id of ["words", "pass", "format", "derive"]) assert.equal(f.get(id).disabled, true, id);
+  assert.deepEqual(f.messages.at(-1), { type: "clear" });
+  f.settings("testnet");
+  f.get("derive").dispatchEvent(new Event("click"));
+  assert.equal(f.get("derive").disabled, true);
+  assert.ok(!f.messages.some(message => message.type === "node"));
+  assert.deepEqual(f.messages, [{ type: "ready" }, { type: "reset" }, { type: "clear" }, { type: "reset" }]);
+});
+
+test("isolated Lightning input edits and explicit Clear invalidate the public result", () => {
+  const f = isolatedFrameFixture();
+  f.get("words").dispatchEvent(new Event("input"));
+  f.get("format").dispatchEvent(new Event("change"));
+  f.get("clear").dispatchEvent(new Event("click"));
+  assert.deepEqual(f.messages, [
+    { type: "ready" }, { type: "reset" }, { type: "reset" }, { type: "reset" }, { type: "clear" },
+  ]);
+});
+
+
+test("isolated Lightning reports a worker URL creation failure without a public key", () => {
+  const f = isolatedFrameFixture({ createObjectURL() { throw new Error("blob URL unavailable"); } });
+  f.get("words").value = LDK_WORDS;
+  f.get("derive").dispatchEvent(new Event("click"));
+  assert.equal(f.get("status").textContent, "Failed");
+  assert.equal(f.get("derive").disabled, false);
+  assert.deepEqual(f.messages, [{ type: "ready" }, { type: "reset" }]);
 });

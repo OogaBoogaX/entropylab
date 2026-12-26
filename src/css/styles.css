@@ -2332,11 +2332,11 @@ li[data-audit-code] > .muted { overflow-wrap: anywhere; }
 .low-entropy-card .switch-toggle { width: auto; }
 /* The two answers carry equal weight in the row, the way the key view's own
    pair of download actions splits its footer. */
-.low-entropy-actions > .btn, .fingerprint-collision-actions > .btn, .slip39-made-confirm-actions > .btn { flex: 1 1 0; }
+.low-entropy-actions > .btn, .fingerprint-collision-actions > .btn, .slip39-made-confirm-actions > .btn, .blank-passphrase-actions > .btn { flex: 1 1 0; }
 .low-entropy-recommended { display: block; }
 /* The shortfall states the numbers plainly; the warning beside it is what
    carries the note treatment. */
-.low-entropy-message, .fingerprint-collision-message, .slip39-made-confirm-message { margin: 0 0 var(--space-section); color: var(--fg); font-size: var(--text-body); line-height: 1.5; text-align: center; }
+.low-entropy-message, .fingerprint-collision-message, .slip39-made-confirm-message, .blank-passphrase-message { margin: 0 0 var(--space-section); color: var(--fg); font-size: var(--text-body); line-height: 1.5; text-align: center; }
 .sp-result { margin-top: var(--space-component); }
 /* The address tab opens flush with the card like the other result views. */
 #sp-address-view > .sp-result, #sp-address-view > .sp-result > :first-child > .label:first-child,
@@ -2925,6 +2925,7 @@ label.field > span + .field-help-button { display: inline-flex; margin-inline-st
   .msig-threshold-labels label { font-size: var(--text-caption); }
   .msig-threshold-labels input.msig-threshold-number { flex: 0 0 auto; width: 56px !important; min-width: 56px; height: 40px; min-height: 40px !important; }
 }
+#ln-frame-host iframe { display: block; width: 100%; border: 0; }
 .bip85-grid, .ln-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--space-component); margin-top: var(--space-component); }
 :is(.bip85-grid, .ln-grid) .field[hidden] { display: none !important; }
 @media (min-width: 720px) {

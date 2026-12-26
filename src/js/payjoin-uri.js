@@ -138,7 +138,10 @@ function parseV2(pjValue, now) {
   const delimiter = hasPlus ? "+" : "-";
   const legacyPlus = hasPlus;
   for (const char of fragment) {
-    if (!/[0-9A-Z+\-]/.test(char)) throw new Error(`The pj fragment contains an invalid character: ${char}`);
+    if (!/[0-9A-Z+\-]/.test(char)) {
+      const codePoint = char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+      throw new Error(`The pj fragment contains an invalid character: U+${codePoint}`);
+    }
   }
   const parts = fragment.split(delimiter);
   const seen = new Set();
@@ -224,6 +227,12 @@ export function decodePayjoinUri(text, now = Math.floor(Date.now() / 1000)) {
   const query = match[2] || "";
   const literalFragment = match[3];
   const params = parseQuery(query);
+  const required = params.find((param) => param.key.startsWith("req-"));
+  if (required) {
+    let shown = required.key.replace(/[^a-z0-9._~-]/g, "?");
+    if (shown.length > 40) shown = shown.slice(0, 40) + "...";
+    throw new Error("This payment request requires a feature this tool does not know (" + shown + ").");
+  }
   const pjs = params.filter((param) => param.key === "pj");
   if (pjs.length > 1) throw new Error("A bitcoin: URI carries at most one pj parameter.");
   const pj = pjs[0]?.value;

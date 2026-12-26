@@ -80,6 +80,7 @@ export function mountKeyScan(host, {
   idPrefix = "key-scan",
   beforeOpen = () => true,
   allowKey = () => true,
+  allowSeed = () => true,
   onSeed = () => {},
   replacesSeed = () => false,
   onKey = () => { throw new Error("no key handler"); },
@@ -197,12 +198,13 @@ export function mountKeyScan(host, {
     const stopWasFocused = doc.activeElement === stopButton;
     const resumeWasFocused = doc.activeElement === resumeButton;
     const nextStop = acquiring && cameraRunning;
-    const nextResume = acquiring && cameraResumable && cameraUsable;
+    const seedLocked = accept === "seed" && statusLine.getAttribute("data-scan-state") === "locked";
+    const nextResume = acquiring && !seedLocked && cameraResumable && cameraUsable;
     video.hidden = !nextStop;
     stopButton.hidden = !nextStop;
     resumeButton.hidden = !nextResume;
-    photoButton.hidden = !acquiring;
-    photoNote.hidden = !acquiring;
+    photoButton.hidden = !acquiring || seedLocked;
+    photoNote.hidden = !acquiring || seedLocked;
     cancelButton.hidden = !acquiring;
     // A control that disappears under the keyboard hands focus to its pair.
     if (stopWasFocused && !nextStop && nextResume) {
@@ -301,14 +303,25 @@ export function mountKeyScan(host, {
   // A lock can take effect while a photo is decoding or a key is awaiting
   // review. Close the acquisition controls and drop the held bytes first.
   const refuseLocked = ({ restoreFocus = true } = {}) => {
-    // The WIF panel's status line sits inside the panel (its layout ships in
-    // every build), so closing it would hide the refusal. Keep it open, stop
-    // the camera, invalidate pending work and drop the key; Cancel scan and
-    // Resume stay offered.
-    if (accept === "wif" && open) {
+    if (destroyed) return;
+    // The WIF and seed status lines sit inside their panels, so closing one
+    // would hide the refusal. Keep an open panel open, stop the camera,
+    // invalidate pending work and drop anything held. Cancel scan stays
+    // offered; a locked seed panel hides Resume and the photo controls.
+    // A refused seed Scan press opens the same locked panel without beforeOpen
+    // or a scanner.
+    if (accept === "seed" || (accept === "wif" && open)) {
+      if (accept === "seed") openRequest += 1;
+      if (!open) {
+        // Mirror openPanel's state without creating or starting a scanner.
+        open = true;
+        panel.hidden = false;
+        openButton.setAttribute("aria-expanded", "true");
+      }
       op += 1;
       try { scanner?.stop(); } catch {}
       clearConfirm();
+      statusLine.hidden = false;
       setStatus("locked", t("The online lock blocked this scan. Go offline and scan again."));
       if (restoreFocus) {
         try { cancelButton.focus(); } catch {}
@@ -321,7 +334,9 @@ export function mountKeyScan(host, {
     setStatus("locked", t("The online lock blocked this scan. Go offline and scan again."));
   };
   const keyAllowed = () => {
-    if (accept === "seed") return true;
+    if (accept === "seed") {
+      try { return allowSeed() === true; } catch { return false; }
+    }
     try { return allowKey(keyBytes) === true; } catch { return false; }
   };
 
@@ -427,6 +442,7 @@ export function mountKeyScan(host, {
 
   const onSeedContinue = () => {
     if (!seedIndicesBuffer) return;
+    if (!keyAllowed()) return refuseLocked();
     // Words entered after the scan: show the note first; the next Continue
     // replaces them (GLM, round 4).
     if (replaceNote?.hidden && keyHoldsWords()) {
@@ -458,6 +474,7 @@ export function mountKeyScan(host, {
     seedReviewShow = make("button", { type: "button", class: "btn secondary", id: `${prefix}-review-show`, "aria-pressed": "false", text: t("Show this word") });
     seedReviewShow.addEventListener("click", () => {
       if (!reviewing) return;
+      if (!keyAllowed()) return refuseLocked();
       reviewRevealed = !reviewRevealed;
       seedReviewShow.setAttribute("aria-pressed", reviewRevealed ? "true" : "false");
       renderSeedReviewWord();
@@ -545,12 +562,15 @@ export function mountKeyScan(host, {
   };
 
   const onDiscard = () => endPanel();
-  const onCancel = () => endPanel();
+  const onCancel = () => {
+    if (accept === "seed" && statusLine.getAttribute("data-scan-state") === "locked") openRequest += 1;
+    endPanel();
+  };
 
   const onResult = (payload, source = "camera") => {
-    // A result that arrives after the panel closed (or was destroyed) is
-    // scrubbed and ignored.
-    if (destroyed || !open) {
+    // A result that arrives after the panel closed (or was destroyed), or
+    // while a seed panel is locked, is scrubbed and ignored.
+    if (destroyed || !open || (accept === "seed" && statusLine.getAttribute("data-scan-state") === "locked")) {
       try { payload?.fill?.(0); } catch {}
       return;
     }
@@ -604,6 +624,10 @@ export function mountKeyScan(host, {
           try { indices?.fill?.(0); } catch {}
           setStatus("not-a-seed", SEED_MODE_NOT_A_SEED_REFUSAL());
           return;
+        }
+        if (!keyAllowed()) {
+          try { indices.fill(0); } catch {}
+          return refuseLocked();
         }
         let copy = null;
         try {
@@ -676,7 +700,7 @@ export function mountKeyScan(host, {
   };
 
   const onStatus = (code) => {
-    if (destroyed || !open) return;
+    if (destroyed || !open || (accept === "seed" && statusLine.getAttribute("data-scan-state") === "locked")) return;
     showStatus(code);
   };
 
@@ -694,6 +718,7 @@ export function mountKeyScan(host, {
 
   const openPanel = () => {
     if (open || destroyed) return;
+    if (accept === "seed" && !keyAllowed()) return refuseLocked();
     open = true;
     panel.hidden = false;
     statusLine.hidden = false;
@@ -709,6 +734,10 @@ export function mountKeyScan(host, {
 
   const runPhoto = async (file) => {
     if (!open || destroyed) return;
+    if (accept === "seed") {
+      if (!keyAllowed()) return refuseLocked();
+      if (statusLine.getAttribute("data-scan-state") === "locked") return;
+    }
     if (!scanner) {
       showStatus("error");
       return;
@@ -774,10 +803,12 @@ export function mountKeyScan(host, {
 
   openButton.addEventListener("click", () => {
     if (open) {
+      const retryLockedSeed = accept === "seed" && statusLine.getAttribute("data-scan-state") === "locked";
       closePanel();
-      return;
+      if (!retryLockedSeed) return;
     }
     if (destroyed) return;
+    if (accept === "seed" && !keyAllowed()) return refuseLocked();
     const request = ++openRequest;
     let allowed = false;
     try {
@@ -799,6 +830,11 @@ export function mountKeyScan(host, {
     try { scanner?.stop(); } catch {}
   });
   photoButton.addEventListener("click", () => {
+    if (accept === "seed") {
+      if (!open || destroyed) return;
+      if (!keyAllowed()) return refuseLocked();
+      if (statusLine.getAttribute("data-scan-state") === "locked") return;
+    }
     // The camera stops before the file picker opens, so no frame decode is
     // still running when the photo arrives (the decoder would refuse it with
     // BUSY). Resume is offered if the picker is cancelled.
@@ -807,6 +843,11 @@ export function mountKeyScan(host, {
   });
   cancelButton.addEventListener("click", onCancel);
   resumeButton.addEventListener("click", () => {
+    if (accept === "seed") {
+      if (!open || destroyed) return;
+      if (!keyAllowed()) return refuseLocked();
+      if (statusLine.getAttribute("data-scan-state") === "locked") return;
+    }
     // A photo still decoding belongs to the operation Resume replaces: its
     // reply must not land over the camera's result (red-team sweep 0eed735,
     // qr-key-scan #9).
@@ -851,6 +892,12 @@ export function mountKeyScan(host, {
   // lifted). A held key the policy now refuses is dropped and the panel shows
   // the locked state, without moving focus: the user did not act here.
   const recheck = () => {
+    if (destroyed) return;
+    if (accept === "seed") {
+      if (statusLine.getAttribute("data-scan-state") === "locked" && !seedIndicesBuffer && !reviewing) return;
+      if ((open || seedIndicesBuffer) && !keyAllowed()) refuseLocked({ restoreFocus: false });
+      return;
+    }
     if (keyBytes && !keyAllowed()) refuseLocked({ restoreFocus: false });
   };
 
