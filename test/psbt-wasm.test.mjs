@@ -13,7 +13,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { psbtInspectDoc, psbtBuildBytes, psbtWasmReady } from "../src/js/psbt-wasm.js";
+import { psbtInspectDoc, psbtBuildBytes, psbtWasmReady, psbtLoaderHeap } from "../src/js/psbt-wasm.js";
+import { psbtUnfitFieldCount, rawTxFits, witnessFits } from "../src/js/tx-fit.js";
 import { psbtBytesFromText, psbtEditorBuildDoc, satsToBtc } from "../src/js/psbt-editor.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -1035,6 +1036,41 @@ const inspectInWorker = (psbt, timeoutMs = 15000) =>
     worker.once("error", (error) => { clearTimeout(deadline); worker.terminate(); reject(error); });
   });
 
+// WebAssembly memory never shrinks, so measure growth on a fresh instance.
+const heapGrowthInWorker = (psbt, timeoutMs = 15000) =>
+  new Promise((resolve, reject) => {
+    const worker = new Worker(
+      `const { parentPort, workerData } = require("node:worker_threads");
+       import(workerData.moduleUrl).then(async (m) => {
+         await m.psbtWasmReady;
+         m.psbtInspectDoc(new Uint8Array(workerData.valid));
+         const before = m.psbtLoaderHeap().byteLength;
+         let doc = null;
+         let error = null;
+         try {
+           doc = m.psbtInspectDoc(new Uint8Array(workerData.psbt));
+         } catch (caught) {
+           error = caught.message;
+         }
+         const after = m.psbtLoaderHeap().byteLength;
+         const result = { before, after, error };
+         if (doc) result.inputs = doc.inputs.length;
+         parentPort.postMessage(result);
+       }).catch((error) => parentPort.postMessage({ fatal: String(error) }));`,
+      { eval: true, workerData: { moduleUrl: new URL("../src/js/psbt-wasm.js", import.meta.url).href, psbt, valid: VALID } }
+    );
+    const deadline = setTimeout(() => {
+      worker.terminate();
+      reject(new Error("heap growth inspection did not return within " + timeoutMs + "ms"));
+    }, timeoutMs);
+    worker.once("message", (msg) => {
+      clearTimeout(deadline);
+      worker.terminate();
+      msg.fatal ? reject(new Error(msg.fatal)) : resolve(msg);
+    });
+    worker.once("error", (error) => { clearTimeout(deadline); worker.terminate(); reject(error); });
+  });
+
 test("crafted PUSHDATA4 scripts can neither hang nor trap the module (#525)", async () => {
   for (const [name, script] of [
     ["hang (PUSHDATA4 len 2^32-5)", "4efbffffff"],
@@ -1118,4 +1154,357 @@ test("a PSBT with more than 100,000 total pairs is refused before JSON expansion
   maps.push([pair(0)]);
   maps.push([]);
   assert.throws(() => psbtInspectDoc(joinPsbtMaps(maps)), /too many key-value pairs to inspect safely/);
+});
+
+// Fixtures for the pre-decode fit guard. The unsigned transaction has one
+// empty input map per requested input and one OP_TRUE output per output map.
+const fitV0Psbt = (inputMaps, outputCount = 1) => {
+  const tx = [2, 0, 0, 0, inputMaps.length];
+  for (let i = 0; i < inputMaps.length; i++) {
+    tx.push(...new Uint8Array(32).fill(i), 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff);
+  }
+  tx.push(outputCount);
+  for (let i = 0; i < outputCount; i++) {
+    tx.push(0xe8, 0x03, 0, 0, 0, 0, 0, 0, 1, 0x51);
+  }
+  tx.push(0, 0, 0, 0);
+  return joinPsbtMaps([
+    [[Uint8Array.of(0x00), Uint8Array.from(tx)]],
+    ...inputMaps,
+    ...Array.from({ length: outputCount }, () => []),
+  ]);
+};
+const unfitWitnessValue = Uint8Array.of(0x03); // count 3, then nothing
+const farUnfitWitnessValue = unhex("fe00093d00"); // 4,000,000 items, no item bytes
+const smallUnfitTxValue = unhex("02000000"); // version, then no input count
+const farUnfitSegwitTx = unhex(
+  "02000000" + "0001" + "01" + "00".repeat(32) + "00000000" + "00" + "ffffffff" +
+  "01" + "0000000000000000" + "00" + "fe00093d00"
+);
+const fieldPsbt = (type, value, count = 1) => fitV0Psbt(
+  Array.from({ length: count }, () => [[Uint8Array.of(type), value]])
+);
+const unfitWitnessPsbt = (count) => fieldPsbt(0x08, unfitWitnessValue, count);
+const SEG =
+  "02000000" + "0001" + "01" + "00".repeat(36) + "00" + "ffffffff" +
+  "01" + "0000000000000000" + "00";
+const ONE = "0200000001" + "00".repeat(41);
+
+test("small final-witness overruns open to the limit and refuse above it", () => {
+  assert.throws(() => psbtInspectDoc(unfitWitnessPsbt(17)), /more data than the file holds/);
+  const doc = psbtInspectDoc(unfitWitnessPsbt(16));
+  assert.equal(doc.inputs.length, 16);
+  for (const input of doc.inputs) {
+    const pair = input.find((p) => p.name === "PSBT_IN_FINAL_SCRIPTWITNESS");
+    assert.equal(pair.decoded, null);
+    assert.ok(pair.decodeError);
+  }
+});
+
+test("non-witness transaction fields use the same small and far boundaries", () => {
+  const doc = psbtInspectDoc(fieldPsbt(0x00, smallUnfitTxValue, 16));
+  for (const input of doc.inputs) {
+    const pair = input.find((p) => p.name === "PSBT_IN_NON_WITNESS_UTXO");
+    assert.equal(pair.decoded, null);
+    assert.ok(pair.decodeError);
+  }
+  assert.throws(
+    () => psbtInspectDoc(fieldPsbt(0x00, smallUnfitTxValue, 17)),
+    /more data than the file holds/
+  );
+  const hugeInputCountTx = unhex("02000000" + "feffffff7f");
+  const far = fieldPsbt(0x00, hugeInputCountTx);
+  assert.equal(psbtUnfitFieldCount(far), Infinity);
+  assert.throws(() => psbtInspectDoc(far), /more data than the file holds/);
+});
+
+test("one far-overrun input field refuses the whole PSBT", () => {
+  const files = [
+    fieldPsbt(0x08, farUnfitWitnessValue),
+    fieldPsbt(0x00, farUnfitSegwitTx),
+    fieldPsbt(0x08, unhex("fe00093d00" + "fef8083d00")),
+  ];
+  for (const file of files) {
+    assert.equal(psbtUnfitFieldCount(file), Infinity);
+    assert.throws(() => psbtInspectDoc(file), /more data than the file holds/);
+  }
+});
+
+test("a far-overrun refusal happens before the PSBT decoder can grow memory", async () => {
+  const file = fieldPsbt(0x00, farUnfitSegwitTx, 16);
+  assert.throws(
+    () => psbtInspectDoc(file),
+    /more data than the file holds/,
+    "far segwit transaction: in-process inspection refuses the file"
+  );
+  const { before, after, error } = await heapGrowthInWorker(file);
+  assert.match(error, /more data than the file holds/, "far segwit transaction: worker inspection refuses the file");
+  assert.equal(after, before, "far segwit transaction: the fresh loader heap must not grow");
+});
+
+test("duplicate and mixed small overruns count toward the same limit", () => {
+  const duplicates = (count) => fitV0Psbt([
+    Array.from({ length: count }, () => [Uint8Array.of(0x08), unfitWitnessValue]),
+  ]);
+  assert.equal(psbtUnfitFieldCount(duplicates(16)), 16);
+  assert.equal(psbtUnfitFieldCount(duplicates(17)), 17);
+  const duplicateDoc = psbtInspectDoc(duplicates(16));
+  const pairs = duplicateDoc.inputs[0].filter((p) => p.name === "PSBT_IN_FINAL_SCRIPTWITNESS");
+  assert.equal(pairs.length, 16);
+  for (const pair of pairs) {
+    assert.equal(pair.decoded, null);
+    assert.ok(pair.decodeError);
+  }
+  assert.throws(() => psbtInspectDoc(duplicates(17)), /more data than the file holds/);
+
+  const mixed = (count) => fitV0Psbt(
+    Array.from({ length: count }, (_, i) => {
+      const witness = i % 2 === 0;
+      return [[
+        Uint8Array.of(witness ? 0x08 : 0x00),
+        witness ? unfitWitnessValue : smallUnfitTxValue,
+      ]];
+    })
+  );
+  assert.equal(psbtUnfitFieldCount(mixed(16)), 16);
+  assert.doesNotThrow(() => psbtInspectDoc(mixed(16)));
+  assert.equal(psbtUnfitFieldCount(mixed(17)), 17);
+  assert.throws(() => psbtInspectDoc(mixed(17)), /more data than the file holds/);
+});
+
+test("the unfit-field slack admits 1024 missing bytes and refuses 1025", () => {
+  // One item whose canonical compact-size length is 1024 or 1025, with no
+  // item bytes present, overruns by exactly that many bytes.
+  const atSlack = fieldPsbt(0x08, unhex("01fd0004"));
+  const overSlack = fieldPsbt(0x08, unhex("01fd0104"));
+  assert.equal(psbtUnfitFieldCount(atSlack), 1);
+  assert.equal(psbtUnfitFieldCount(overSlack), Infinity);
+  const doc = psbtInspectDoc(atSlack);
+  assert.ok(doc.inputs[0][0].decodeError);
+  assert.throws(() => psbtInspectDoc(overSlack), /more data than the file holds/);
+});
+
+test("a 9-byte size above 32 bits is a far overrun, not a truncated count", () => {
+  const huge = unhex("ff0100000001000000" + "01aa");
+  assert.equal(witnessFits(huge), false);
+  const file = fieldPsbt(0x08, huge);
+  assert.equal(psbtUnfitFieldCount(file), Infinity);
+  assert.throws(() => psbtInspectDoc(file), /more data than the file holds/);
+  // The same width with zero upper bytes remains a lenient encoding of one.
+  assert.equal(witnessFits(unhex("ff0100000000000000" + "01aa")), true);
+});
+
+test("input keys with key data are not unfit transaction or witness fields", () => {
+  const file = fitV0Psbt([[
+    [Uint8Array.of(0x00, 0x01), farUnfitSegwitTx],
+    [Uint8Array.of(0x08, 0x01), farUnfitWitnessValue],
+  ]]);
+  assert.equal(psbtUnfitFieldCount(file), 0);
+});
+
+test("the unfit-field walk keeps its early zero returns before input decoding", () => {
+  const farInput = [[Uint8Array.of(0x08), farUnfitWitnessValue]];
+  const base = fitV0Psbt([farInput]);
+  const wrongVersionLength = splitPsbtMaps(base);
+  wrongVersionLength[0].push([Uint8Array.of(0xfb), Uint8Array.of(2, 0, 0)]);
+  const versionOne = splitPsbtMaps(base);
+  versionOne[0].push([Uint8Array.of(0xfb), le32(1)]);
+  const files = [
+    joinPsbtMaps(wrongVersionLength),
+    joinPsbtMaps(versionOne),
+    joinPsbtMaps([[], farInput, []]), // v0 without an unsigned transaction
+    joinPsbtMaps([[[Uint8Array.of(0xfb), le32(2)]], farInput, []]), // v2 without key 04
+    // The global value claims 127 bytes; the far key-08 pair follows in the
+    // remaining bytes, but the global map itself is cut short.
+    unhex("70736274ff" + "0100" + "7f" + "0108" + "05" + "fe00093d00"),
+  ];
+  for (const file of files) {
+    assert.equal(psbtUnfitFieldCount(file), 0);
+    assert.throws(() => psbtInspectDoc(file));
+  }
+});
+
+test("output key 00 redeem scripts are not mistaken for non-witness transactions", () => {
+  const redeem = Uint8Array.from([
+    0x52,
+    ...[1, 2, 3].flatMap((n) => [0x21, 0x02, ...new Uint8Array(32).fill(n)]),
+    0x53, 0xae,
+  ]);
+  const maps = splitPsbtMaps(fitV0Psbt([[]], 20));
+  for (const map of maps.slice(2)) map.push([Uint8Array.of(0x00), redeem]);
+  const file = joinPsbtMaps(maps);
+  assert.equal(psbtUnfitFieldCount(file), 0);
+  assert.doesNotThrow(() => psbtInspectDoc(file));
+});
+
+test("the unfit-field walk handles empty, valid, exact-count, and truncated files", () => {
+  assert.equal(psbtUnfitFieldCount(VALID), 0);
+  assert.equal(psbtUnfitFieldCount(new Uint8Array()), 0);
+  assert.equal(psbtUnfitFieldCount(Uint8Array.of(1, 2, 3, 4, 5)), 0);
+  const five = unfitWitnessPsbt(5);
+  assert.equal(psbtUnfitFieldCount(five), 5);
+
+  // Two complete bad input maps precede a third map cut inside its value.
+  const maps = splitPsbtMaps(five);
+  const prefix = joinPsbtMaps(maps.slice(0, 3));
+  const cut = new Uint8Array([...prefix, 0x01, 0x08, 0x05, 0xfe, 0x00]);
+  assert.equal(psbtUnfitFieldCount(cut), 2);
+});
+
+test("the unfit-field walk obtains the v2 input count from global key 04", () => {
+  const file = joinPsbtMaps([
+    [[Uint8Array.of(0xfb), le32(2)], [Uint8Array.of(0x04), Uint8Array.of(2)]],
+    [[Uint8Array.of(0x08), unfitWitnessValue]],
+    [[Uint8Array.of(0x08), unfitWitnessValue]],
+  ]);
+  assert.equal(psbtUnfitFieldCount(file), 2);
+});
+
+test("witnessFits accepts complete witnesses and refuses impossible lengths", () => {
+  assert.equal(witnessFits(unhex("00")), true);
+  assert.equal(witnessFits(unhex("0201aa01bb")), true);
+  assert.equal(witnessFits(unhex("03")), false);
+  assert.equal(witnessFits(unhex("fe00093d00")), false);
+  assert.equal(witnessFits(unhex("0105aa")), false);
+});
+
+test("rawTxFits checks segwit lengths, sub-ranges, and null inputs", () => {
+  const input = "01" + "00".repeat(32) + "00000000" + "00" + "ffffffff";
+  const output = "01" + "0000000000000000" + "0151";
+  const segwit = unhex(
+    "02000000" + "0001" + input + output +
+    "02" + "01aa" + "01bb" + "00000000"
+  );
+  assert.equal(rawTxFits(segwit), true);
+  assert.equal(rawTxFits(new Uint8Array([...segwit, 0xde, 0xad])), true);
+
+  const badOutputCount = unhex("02000000" + input + "fe00093d00");
+  assert.equal(rawTxFits(badOutputCount), false);
+  const badScriptLength = unhex(
+    "02000000" + "01" + "00".repeat(32) + "00000000" + "fe00093d00" +
+    "ffffffff" + output + "00000000"
+  );
+  assert.equal(rawTxFits(badScriptLength), false);
+  const badWitnessItem = unhex(
+    "02000000" + "0001" + input + output + "01" + "fe00093d00" + "00000000"
+  );
+  assert.equal(rawTxFits(badWitnessItem), false);
+
+  const padded = new Uint8Array([0xde, 0xad, ...segwit, 0xbe, 0xef]);
+  assert.equal(rawTxFits(padded, 2, 2 + segwit.length), true);
+  assert.equal(rawTxFits(padded, 3, 2), false);
+  assert.equal(rawTxFits(padded, 0, padded.length + 1), false);
+  assert.equal(rawTxFits(null), false);
+  assert.equal(witnessFits(undefined), false);
+});
+
+test("rawTxFits agrees with transactions already decoded by this suite", () => {
+  const validUnsigned = splitPsbtMaps(VALID)[0].find(
+    ([key]) => key.length === 1 && key[0] === 0x00
+  )[1];
+  const transactions = [
+    validUnsigned,
+    unhex(minimalTx),
+    unhex(prevTx([1000, [0x51]]).hex),
+  ];
+  for (const raw of transactions) {
+    assert.equal(rawTxFits(raw), true);
+    assert.equal(rawTxFits(raw.slice(0, -1)), false);
+  }
+});
+
+test("a far item length behind a small witness count overrun refuses the PSBT", () => {
+  // Count 29 leaves five bytes, a 24-byte overrun. The first item then
+  // claims 3,999,995 bytes, so following the decoder must find a far claim.
+  const witness = unhex("1dfefb083d00");
+  const segwitTx = unhex(
+    "02000000" + "0001" +
+    "01" + "00".repeat(32) + "00000000" + "00" + "ffffffff" +
+    "01" + "0000000000000000" + "00" + "1dfefb083d00"
+  );
+  for (const file of [fieldPsbt(0x08, witness), fieldPsbt(0x00, segwitTx)]) {
+    assert.equal(psbtUnfitFieldCount(file), Infinity);
+    assert.throws(() => psbtInspectDoc(file), /more data than the file holds/);
+  }
+});
+
+test("far script lengths behind small input and output count overruns refuse the PSBT", () => {
+  const farScriptLength = "fefb083d00"; // 3,999,995 bytes
+  // Two inputs need 82 bytes but only 41 remain. The first input's script
+  // length is the far claim.
+  const inputCountTx = unhex(
+    "02000000" + "02" +
+    "00".repeat(32) + "00000000" + farScriptLength
+  );
+  // Two outputs need at least 18 bytes but only 13 remain. The first
+  // output's script length is the far claim.
+  const outputCountTx = unhex(
+    "02000000" +
+    "01" + "00".repeat(32) + "00000000" + "00" + "ffffffff" +
+    "02" + "0000000000000000" + farScriptLength
+  );
+  for (const tx of [inputCountTx, outputCountTx]) {
+    const file = fieldPsbt(0x00, tx);
+    assert.equal(psbtUnfitFieldCount(file), Infinity);
+    assert.throws(() => psbtInspectDoc(file), /more data than the file holds/);
+  }
+});
+
+test("small count overruns stay small when the element walk runs out", () => {
+  assert.equal(psbtUnfitFieldCount(fieldPsbt(0x08, unfitWitnessValue)), 1);
+  assert.equal(psbtUnfitFieldCount(fieldPsbt(0x08, unhex("1d05aa"))), 1);
+});
+
+test("sixteen small count overruns pass with less than 1 MiB of heap growth", async () => {
+  const rows = [
+    ["small witness count with an item overrun", 0x08, "1d05aa"],
+    ["witness count at the slack", 0x08, "fd0004"],
+    ["witness item length at the slack", 0x08, "01fd0004"],
+    ["segwit transaction witness count at the slack", 0x00, SEG + "fd0004"],
+  ];
+  for (const [name, type, value] of rows) {
+    const file = fieldPsbt(type, unhex(value), 16);
+    assert.equal(psbtUnfitFieldCount(file), 16, `${name}: sixteen small overruns are counted`);
+    const { before, after, error, inputs } = await heapGrowthInWorker(file);
+    assert.equal(error, null, `${name}: the file opens`);
+    assert.equal(inputs, 16, `${name}: all sixteen inputs are returned`);
+    const growth = after - before;
+    assert.ok(growth < 1024 * 1024, `${name}: loader heap grew by ${growth} bytes`);
+  }
+});
+
+test("count overruns are small up to the slack and far above it", () => {
+  const smallRows = [
+    ["witness count overrun of 1024", 0x08, "fd0004"],
+    ["segwit transaction witness count overrun of 1024", 0x00, SEG + "fd0004"],
+    ["input count overrun of 984", 0x00, "0200000018"],
+    ["input count overrun of 1024 with nothing far behind", 0x00, "02000000" + "1a" + "00".repeat(42)],
+    ["output count overrun of 1017", 0x00, ONE + "71"],
+    ["output count overrun of 1024 with nothing far behind", 0x00, ONE + "74" + "00".repeat(20)],
+  ];
+  for (const [name, type, value] of smallRows) {
+    const file = fieldPsbt(type, unhex(value));
+    assert.equal(psbtUnfitFieldCount(file), 1, `${name}: the small overrun is counted once`);
+  }
+
+  const farRows = [
+    ["witness count overrun of 1025", 0x08, "fd0104"],
+    ["segwit transaction witness count overrun of 1025", 0x00, SEG + "fd0104"],
+    ["input count overrun of 1025", 0x00, "0200000019"],
+    ["output count overrun of 1026", 0x00, ONE + "72"],
+    ["far item length behind an overrun of 1024", 0x08, "fd0504fefb083d00"],
+    ["far script length behind an input count overrun of 1024", 0x00, "02000000" + "1a" + "00".repeat(36) + "fefb083d00" + "00"],
+    ["far script length behind an output count overrun of 1024", 0x00, ONE + "74" + "00".repeat(8) + "fefb083d00" + "00".repeat(7)],
+    ["far item length behind a transaction witness count overrun of 1024", 0x00, SEG + "fd0504" + "fefb083d00"],
+    ["far output count of 4000000", 0x00, ONE + "fe00093d00"],
+  ];
+  for (const [name, type, value] of farRows) {
+    const file = fieldPsbt(type, unhex(value));
+    assert.equal(psbtUnfitFieldCount(file), Infinity, `${name}: the far overrun refuses the file`);
+    assert.throws(
+      () => psbtInspectDoc(file),
+      /more data than the file holds/,
+      `${name}: inspection refuses the file`
+    );
+  }
 });
