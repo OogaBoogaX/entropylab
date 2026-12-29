@@ -71,7 +71,7 @@ import { tapCommitmentBodyHtml as hodlTapCommitmentBodyHtml, tapCommitmentOmitte
 import { checkRbfReplacement as hodlCheckRbfReplacement } from "./psbt-rbf-check.js";
 // The Lightning node key tool (its own workspace tab): aezeed deciphering
 // and the LND/LDK node identity derivations live in lightning.js/aezeed.js.
-import { hodlInitLn, hodlLnWipeMem } from "./lightning.js";
+import { hodlInitLn, hodlLnRetireWorker, hodlLnWipeMem } from "./lightning.js";
 import { hodlInitCodex32, hodlCodex32Retranslate, hodlCodex32Wipe } from "./codex32.js";
 import { initSeedXor, seedXorWipeMem } from "./seed-xor.js";
 import { initPreviewGate } from "./preview-gate.js";
@@ -28008,7 +28008,7 @@ function hodlInitTheme() {
 // wrote, and asks the browser to close the tab.
 function hodlInitEndSession() {
   let button = document.getElementById("end-session");
-  let confirm = initEndSessionConfirm(() => hodlEndSession({ retireModules: [hodlRetireWasm, hodlRetirePsbtWasm], clearClipboard: hodlClearClipboard }));
+  let confirm = initEndSessionConfirm(() => hodlEndSession({ retireModules: [hodlRetireWasm, hodlRetirePsbtWasm], retireWorkers: [hodlLnRetireWorker, () => (hodlLnFrame ? hodlLnFrame.retire() : true)], clearClipboard: hodlClearClipboard }));
   if (button && confirm) button.addEventListener("click", () => confirm.open(button));
 }
 // Leaving the page hides every revealed private value (conceal-on-leave.js
