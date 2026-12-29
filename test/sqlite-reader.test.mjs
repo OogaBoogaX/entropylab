@@ -39,6 +39,113 @@ const makeDb = (rows, applicationId = 0xf9beb4d9) =>
 const readMainHex = (db) =>
   loadModules().reader.readDatabase(db).readTable("main").map(([key, value]) => [hex(key), hex(value)]);
 
+// Several small rows in one table: the `main` root is a single leaf page
+// (page 2) and every cell's payload-length varint is one byte.
+const PATCH_ROWS = [
+  [fromHex("0776657273696f6e"), fromHex("ec460400")],
+  [fromHex("0a6d696e76657273696f6e"), fromHex("ac970200")],
+  [fromHex("05666c616769"), fromHex("0000000007000000")],
+  [fromHex("036b6579"), fromHex("0178")],
+];
+
+// Rewrites one cell of a table leaf page in a writer-built database, growing
+// it downward into the unallocated gap between the cell pointer array and
+// the cell content area: the cells below it move down with it unchanged, and
+// their cell-pointer entries and the content-area field move with them, so
+// no other cell's bytes change. A negative pointerIndex names the lowest
+// cell, the one the content-area field points at. makeNewCell gets the
+// cell's current bytes and returns the (longer) replacement. All offsets
+// below are page-relative except the ones indexing db itself.
+const rewriteLeafCell = (db, pageNumber, pointerIndex, makeNewCell) => {
+  const view = new DataView(db.buffer, db.byteOffset, db.length);
+  const pageSize = view.getUint16(16, false);
+  const base = (pageNumber - 1) * pageSize;
+  const header = pageNumber === 1 ? 100 : 0; // page 1's b-tree header follows the 100-byte database header
+  const cellCount = view.getUint16(base + header + 3, false);
+  const contentStart = view.getUint16(base + header + 5, false);
+  const pointerAt = (index) => view.getUint16(base + header + 8 + 2 * index, false);
+  let index = pointerIndex;
+  if (index < 0) {
+    for (let i = 0; i < cellCount; i++) {
+      if (pointerAt(i) === contentStart) { index = i; break; }
+    }
+  }
+  assert.ok(index >= 0 && index < cellCount, "the named cell exists");
+  const start = pointerAt(index);
+  let end = pageSize; // the cell ends where the next cell up begins
+  for (let i = 0; i < cellCount; i++) {
+    const other = pointerAt(i);
+    if (other > start && other < end) end = other;
+  }
+  const cell = db.slice(base + start, base + end);
+  const replacement = makeNewCell(cell);
+  const shift = replacement.length - cell.length;
+  assert.ok(shift > 0, "the replacement cell is longer");
+  assert.ok(header + 8 + 2 * cellCount < contentStart - shift, "the cell grows into the unallocated gap");
+  db.copyWithin(base + contentStart - shift, base + contentStart, base + start);
+  db.set(replacement, base + start - shift);
+  for (let i = 0; i < cellCount; i++) {
+    if (pointerAt(i) <= start) view.setUint16(base + header + 8 + 2 * i, pointerAt(i) - shift, false);
+  }
+  view.setUint16(base + header + 5, contentStart - shift, false);
+};
+
+// Enough rows that the `main` root of a writer-built database is an
+// interior page (the shape of the multi-page round-trip test below).
+const BIG_ROWS = (() => {
+  const rows = [];
+  for (let i = 0; i < 500; i++) {
+    const key = new Uint8Array(40);
+    key[0] = 7;
+    new DataView(key.buffer).setUint32(36, i, false);
+    rows.push([key, new Uint8Array(120).fill(i & 0xff)]);
+  }
+  return rows;
+})();
+
+// Finds the schema cell of the named row on page 1 of a writer-built
+// database and returns the file offsets of its record header's serial-type
+// bytes (headerAt) and of its rootpage body byte (rootPageBodyAt), asserting
+// the shape the patches below rely on: five columns, one-byte TEXT serial
+// types for type, name and table name, and the one-byte integer serial
+// type 1 for the root page.
+const schemaCellOffsets = (db, name) => {
+  const { reader } = loadModules();
+  const view = new DataView(db.buffer, db.byteOffset, db.length);
+  assert.equal(db[100], 0x0d, "page 1 is a single leaf page");
+  const cellCount = view.getUint16(103, false);
+  for (let i = 0; i < cellCount; i++) {
+    const cellAt = view.getUint16(108 + 2 * i, false); // on page 1 the file offset is the page offset
+    const payloadLength = reader.readVarint(db, cellAt);
+    const rowid = reader.readVarint(db, payloadLength.next);
+    const recordAt = rowid.next;
+    const headerLength = reader.readVarint(db, recordAt);
+    const headerAt = headerLength.next;
+    const headerEnd = recordAt + Number(headerLength.value);
+    const types = [];
+    let at = headerAt;
+    while (at < headerEnd) {
+      const type = reader.readVarint(db, at);
+      types.push({ value: type.value, at, next: type.next });
+      at = type.next;
+    }
+    assert.equal(types.length, 5, "a schema row has five columns");
+    const textLength = (index) => {
+      assert.equal(types[index].next - types[index].at, 1, "a one-byte serial-type varint");
+      assert.ok(types[index].value >= 13n && types[index].value % 2n === 1n, "a TEXT serial type");
+      return (Number(types[index].value) - 13) / 2;
+    };
+    const nameAt = headerEnd + textLength(0);
+    const nameLength = textLength(1);
+    if (Buffer.from(db.subarray(nameAt, nameAt + nameLength)).toString("utf8") !== name) continue;
+    textLength(2);
+    assert.equal(types[3].next - types[3].at, 1, "the rootpage serial type is a one-byte varint");
+    assert.equal(types[3].value, 1n, "the rootpage serial type is the one-byte integer type 1");
+    return { headerAt, rootPageBodyAt: headerEnd + textLength(0) + textLength(1) + textLength(2) };
+  }
+  throw new Error(`no schema row named ${name}`);
+};
+
 test("never generates network traffic", () => {
   assert.doesNotMatch(readerSrc, /\bfetch\b|XMLHttpRequest|WebSocket|RTCPeerConnection|sendBeacon|WebTransport/);
 });
@@ -209,6 +316,35 @@ print(json.dumps(result))
   }
 });
 
+test("repeated cell pointers cannot copy more record bytes than the file holds", () => {
+  const { reader } = loadModules();
+  const normal = makeDb(BIG_ROWS);
+  assert.deepEqual(
+    readMainHex(normal),
+    BIG_ROWS.map(([key, value]) => [hex(key), hex(value)]),
+    "a sound file whose rows fill most of its pages still reads",
+  );
+
+  const valueBytes = 300;
+  const db = makeDb([[fromHex("036b6579"), new Uint8Array(valueBytes).fill(0x61)]]);
+  const view = new DataView(db.buffer, db.byteOffset, db.length);
+  const pageSize = view.getUint16(16, false);
+  const base = pageSize; // Page 2 is the one-page main table.
+  assert.equal(db[base], 0x0d);
+  const cell = view.getUint16(base + 8, false);
+  const cellCount = Math.floor(db.length / valueBytes) + 1;
+  assert.ok(8 + 2 * cellCount < view.getUint16(base + 5, false), "the pointer array fits before the cell");
+  view.setUint16(base + 3, cellCount, false);
+  for (let i = 0; i < cellCount; i++) view.setUint16(base + 8 + 2 * i, cell, false);
+  assert.throws(
+    () => reader.readDatabase(db).readTable("main"),
+    (error) => {
+      assert.equal(error.message, "sqlite read: the records are larger than the file (corrupt page)");
+      return true;
+    },
+  );
+});
+
 test("rejects files that are not SQLite databases", () => {
   const { reader } = loadModules();
   assert.throws(() => reader.readDatabase(new Uint8Array(100)), /too small/);
@@ -239,4 +375,214 @@ test("rejects structural corruption instead of guessing", () => {
   assert.throws(() => reader.decodeRecord(Uint8Array.of(0)), /header length mismatch/);
   assert.throws(() => reader.decodeRecord(Uint8Array.of(0, 1, 2)), /header length mismatch/);
   assert.deepEqual(reader.decodeRecord(Uint8Array.of(1)), []);
+});
+
+// The shortest-form rule through the public surface: one 1-byte integer
+// column (header length 2, serial type 1, value 42) decodes exactly, and
+// every padded or over-long form of the same record is refused.
+test("decodeRecord refuses padded header varints and a record with trailing bytes", () => {
+  const { reader } = loadModules();
+  assert.deepEqual(reader.decodeRecord(Uint8Array.of(2, 1, 42)), [42], "the exact record still decodes");
+  // The header length 2 in a padded two-byte form.
+  assert.throws(() => reader.decodeRecord(Uint8Array.of(0x80, 2, 1, 42)), /record header is not in its shortest form/);
+  // The serial type 1 in a padded two-byte form (the header length counts it).
+  assert.throws(() => reader.decodeRecord(Uint8Array.of(3, 0x80, 1, 42)), /record header is not in its shortest form/);
+  // One trailing byte after the last column.
+  assert.throws(() => reader.decodeRecord(Uint8Array.of(2, 1, 42, 0)), /record does not fill its payload/);
+});
+
+// File level: the lowest cell of the `main` root leaf (page 2) gets a 0x80
+// byte in front of its one-byte payload length, a padded two-byte form that
+// reads as the same length under both varint loops.
+test("refuses a table leaf cell whose payload length is a padded two-byte varint", () => {
+  const db = makeDb(PATCH_ROWS);
+  assert.deepEqual(readMainHex(db), PATCH_ROWS.map(([key, value]) => [hex(key), hex(value)]), "the unpatched file reads fine");
+  rewriteLeafCell(db, 2, -1, (cell) => {
+    assert.ok(cell[0] < 0x80, "the payload length is a one-byte varint");
+    const padded = new Uint8Array(cell.length + 1);
+    padded[0] = 0x80;
+    padded.set(cell, 1);
+    return padded;
+  });
+  const read = loadModules().reader.readDatabase(db);
+  assert.throws(() => read.readTable("main"), /payload length is not in its shortest form/);
+});
+
+// The same move with eight 0x80 bytes in front of a one-byte length: a
+// padded nine-byte form, still the same length under both readings.
+test("refuses a table leaf cell whose payload length is a padded nine-byte varint", () => {
+  const db = makeDb(PATCH_ROWS);
+  assert.deepEqual(readMainHex(db), PATCH_ROWS.map(([key, value]) => [hex(key), hex(value)]), "the unpatched file reads fine");
+  rewriteLeafCell(db, 2, -1, (cell) => {
+    assert.ok(cell[0] < 0x80, "the payload length is one byte, below 128");
+    const padded = new Uint8Array(cell.length + 8);
+    padded.fill(0x80, 0, 8);
+    padded.set(cell, 8);
+    return padded;
+  });
+  const read = loadModules().reader.readDatabase(db);
+  assert.throws(() => read.readTable("main"), /payload length is not in its shortest form/);
+});
+
+// The slack: the lowest cell grows one byte of payload its record does not
+// fill (the one-byte length goes up by one and a 0x00 byte is appended).
+test("refuses a record that does not fill its cell payload", () => {
+  const db = makeDb(PATCH_ROWS);
+  assert.deepEqual(readMainHex(db), PATCH_ROWS.map(([key, value]) => [hex(key), hex(value)]), "the unpatched file reads fine");
+  rewriteLeafCell(db, 2, -1, (cell) => {
+    assert.ok(cell[0] < 0x7f, "the payload length is one byte, below 127");
+    const grown = new Uint8Array(cell.length + 1);
+    grown[0] = cell[0] + 1;
+    grown.set(cell.subarray(1), 1);
+    grown[grown.length - 1] = 0x00;
+    return grown;
+  });
+  const read = loadModules().reader.readDatabase(db);
+  assert.throws(() => read.readTable("main"), /record does not fill its payload/);
+});
+
+// A schema row's rootpage must be a stored integer: SQLite converts a
+// non-integer rootpage its own way (the one-byte BLOB x'32' reads as the
+// text digit "2", page 2), so any other storage can read as two different
+// pages on the two sides -- one file, two wallets.
+test("refuses a schema row whose rootpage is stored as a BLOB", () => {
+  const db = makeDb(PATCH_ROWS);
+  assert.deepEqual(readMainHex(db), PATCH_ROWS.map(([key, value]) => [hex(key), hex(value)]), "the unpatched file reads fine");
+  const { headerAt, rootPageBodyAt } = schemaCellOffsets(db, "main");
+  assert.equal(db[headerAt + 3], 1, "the rootpage serial type is the one-byte integer type 1");
+  assert.equal(db[rootPageBodyAt], 2, "the body byte is the root page number");
+  db[headerAt + 3] = 14; // a one-byte BLOB, same length
+  db[rootPageBodyAt] = 0x32;
+  assert.throws(() => loadModules().reader.readDatabase(db), /schema row has no integer root page/);
+});
+
+// The same divergence with a one-byte TEXT rootpage: the digit "2".
+test("refuses a schema row whose rootpage is stored as TEXT", () => {
+  const db = makeDb(PATCH_ROWS);
+  assert.deepEqual(readMainHex(db), PATCH_ROWS.map(([key, value]) => [hex(key), hex(value)]), "the unpatched file reads fine");
+  const { headerAt, rootPageBodyAt } = schemaCellOffsets(db, "main");
+  db[headerAt + 3] = 15; // a one-byte TEXT, same length
+  db[rootPageBodyAt] = 0x32; // the digit "2"
+  assert.throws(() => loadModules().reader.readDatabase(db), /schema row has no integer root page/);
+});
+
+// The type column must be TEXT: a BLOB of the same length is not the string
+// "table".
+test("refuses a schema row whose type column is not TEXT", () => {
+  const db = makeDb(PATCH_ROWS);
+  assert.deepEqual(readMainHex(db), PATCH_ROWS.map(([key, value]) => [hex(key), hex(value)]), "the unpatched file reads fine");
+  const { headerAt } = schemaCellOffsets(db, "main");
+  assert.equal(db[headerAt], 23, 'the type column is the five-byte TEXT "table"');
+  db[headerAt] = 22; // a five-byte BLOB, same length
+  assert.throws(() => loadModules().reader.readDatabase(db), /malformed schema row/);
+});
+
+// The name column must be TEXT as well: a BLOB of the same length is not
+// the string "main". (Pins existing behaviour: the malformed-schema-row
+// check already refuses it.)
+test("refuses a schema row whose name column is not TEXT", () => {
+  const db = makeDb(PATCH_ROWS);
+  assert.deepEqual(readMainHex(db), PATCH_ROWS.map(([key, value]) => [hex(key), hex(value)]), "the unpatched file reads fine");
+  const { headerAt } = schemaCellOffsets(db, "main");
+  assert.equal(db[headerAt + 1], 21, 'the name column is the four-byte TEXT "main"');
+  db[headerAt + 1] = 20; // a four-byte BLOB, same length
+  assert.throws(() => loadModules().reader.readDatabase(db), /malformed schema row/);
+});
+
+// The table-name column under the same rule. (Also pins existing behaviour.)
+test("refuses a schema row whose table-name column is not TEXT", () => {
+  const db = makeDb(PATCH_ROWS);
+  assert.deepEqual(readMainHex(db), PATCH_ROWS.map(([key, value]) => [hex(key), hex(value)]), "the unpatched file reads fine");
+  const { headerAt } = schemaCellOffsets(db, "main");
+  assert.equal(db[headerAt + 2], 21, 'the table-name column is the four-byte TEXT "main"');
+  db[headerAt + 2] = 20; // a four-byte BLOB, same length
+  assert.throws(() => loadModules().reader.readDatabase(db), /malformed schema row/);
+});
+
+// A negative root page is no page at all. (Pins existing behaviour: the
+// rootpage check already refuses negative integers.)
+test("refuses a schema row whose rootpage is a negative integer", () => {
+  const db = makeDb(PATCH_ROWS);
+  assert.deepEqual(readMainHex(db), PATCH_ROWS.map(([key, value]) => [hex(key), hex(value)]), "the unpatched file reads fine");
+  const { headerAt, rootPageBodyAt } = schemaCellOffsets(db, "main");
+  assert.equal(db[headerAt + 3], 1, "the rootpage serial type stays the one-byte integer type 1");
+  db[rootPageBodyAt] = 0xfe; // -2 as a one-byte signed integer
+  assert.throws(() => loadModules().reader.readDatabase(db), /schema row has no integer root page/);
+});
+
+// An interior page's cell pointer is two bytes; the reader's DataView spans
+// the whole file, so a pointer at or past the page end would read the child
+// page number from the next page. SQLite masks or rejects such a pointer;
+// the reader must refuse it. (The writer fixes the page size at 4096 -- it
+// cannot be chosen -- so case (ii) uses the largest 16-bit pointer.)
+test("refuses an interior cell pointer whose four bytes do not end inside the page", () => {
+  const { reader } = loadModules();
+  const build = () => {
+    const db = makeDb(BIG_ROWS);
+    const read = reader.readDatabase(db);
+    const rootPage = read.schema.find((row) => row.type === "table" && row.name === "main").rootPage;
+    assert.equal(db[(rootPage - 1) * read.pageSize], 0x05, "the `main` root is an interior page");
+    assert.deepEqual(readMainHex(db), BIG_ROWS.map(([key, value]) => [hex(key), hex(value)]), "the unpatched file reads every row");
+    return { db, rootPage, pageSize: read.pageSize };
+  };
+  { // (i) the four bytes straddle the page end.
+    const { db, rootPage, pageSize } = build();
+    const view = new DataView(db.buffer, db.byteOffset, db.length);
+    view.setUint16((rootPage - 1) * pageSize + 12, pageSize - 2, false); // the first cell pointer
+    assert.throws(() => reader.readDatabase(db).readTable("main"), /cell pointer is outside the page/);
+  }
+  { // (ii) a pointer at or above the page size, still fitting 16 bits.
+    const { db, rootPage, pageSize } = build();
+    const view = new DataView(db.buffer, db.byteOffset, db.length);
+    view.setUint16((rootPage - 1) * pageSize + 12, 65535, false);
+    assert.throws(() => reader.readDatabase(db).readTable("main"), /cell pointer is outside the page/);
+  }
+});
+
+// Moves an interior table page's cell content down by `shift` bytes into
+// the unallocated gap, adjusting the cell pointers and the content-area
+// field: the writer packs cells to the very end of the page, where a
+// reserved region would then sit.
+const shiftInteriorCellsDown = (db, pageNumber, shift) => {
+  const view = new DataView(db.buffer, db.byteOffset, db.length);
+  const pageSize = view.getUint16(16, false);
+  const base = (pageNumber - 1) * pageSize;
+  assert.equal(db[base], 0x05, "an interior table page");
+  const cellCount = view.getUint16(base + 3, false);
+  const contentStart = view.getUint16(base + 5, false);
+  assert.ok(12 + 2 * cellCount <= contentStart - shift, "the cells move into the unallocated gap");
+  db.copyWithin(base + contentStart - shift, base + contentStart, base + pageSize);
+  for (let i = 0; i < cellCount; i++) {
+    view.setUint16(base + 12 + 2 * i, view.getUint16(base + 12 + 2 * i, false) - shift, false);
+  }
+  view.setUint16(base + 5, contentStart - shift, false);
+};
+
+// The interior-pointer bound is the page's usable size (the page size minus
+// the reserved bytes), not the page length: a pointer whose four bytes end
+// inside the page but past the usable size reads the reserved region, which
+// SQLite never reads as cell content. (Pins existing behaviour: the reader
+// already checks against the usable size.)
+test("the interior cell pointer bound is the usable size, not the page length", () => {
+  const { reader } = loadModules();
+  const db = makeDb(BIG_ROWS);
+  const read = reader.readDatabase(db);
+  const rootPage = read.schema.find((row) => row.type === "table" && row.name === "main").rootPage;
+  assert.equal(db[(rootPage - 1) * read.pageSize], 0x05, "the `main` root is an interior page");
+  shiftInteriorCellsDown(db, rootPage, 8); // the cells end below the reserved region
+  db[20] = 8; // reserved bytes per page: the usable size is pageSize - 8
+  assert.deepEqual(readMainHex(db), BIG_ROWS.map(([key, value]) => [hex(key), hex(value)]), "the file still reads every row");
+  const view = new DataView(db.buffer, db.byteOffset, db.length);
+  view.setUint16((rootPage - 1) * read.pageSize + 12, read.pageSize - 10, false); // the first cell pointer
+  assert.throws(() => reader.readDatabase(db).readTable("main"), /cell pointer is outside the page/);
+});
+
+// A leading byte-order mark is text (U+FEFF), not an encoding flag: the
+// decoder must not drop it, or EF BB BF + "table" would equal "table".
+test("decodeRecord keeps a leading byte-order mark as U+FEFF", () => {
+  const { reader } = loadModules();
+  const values = reader.decodeRecord(Uint8Array.of(2, 21, 0xef, 0xbb, 0xbf, 0x61)); // one four-byte TEXT column
+  assert.equal(values.length, 1);
+  assert.equal(values[0].length, 2);
+  assert.ok(values[0].startsWith("\ufeff"));
 });

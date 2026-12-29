@@ -808,7 +808,9 @@ const hodlRenderRawTxForTest = () => {
     hodlRenderOutputHtml: (output, index) => `<p class='psbt-kv'><strong>Output ${index}</strong></p>`,
     hodlOwnershipWarning: () => "",
     hodlHexRev: (txid) => txid,
-    extractEcdsaSignatures: (tx) => tx.inputs.flatMap((input, index) => (input.signature ? [{ input: index, der: input.signature, pubkey: input.pubkey }] : [])),
+    // The real extractor also names each signature's sighash byte; the
+    // renderer's sighash rows read it, and SIGHASH_ALL adds no warning row.
+    extractEcdsaSignatures: (tx) => tx.inputs.flatMap((input, index) => (input.signature ? [{ input: index, der: input.signature, pubkey: input.pubkey, sighash: 1 }] : [])),
     inscriptionHints: (tx) => tx.inputs.flatMap((input, index) => (input.envelope ? [{ input: index, scriptBytes: input.envelope }] : [])),
     hodlSigParts: () => null,
     hodlDerRLoose: () => new Uint8Array(32).fill(7),
@@ -826,6 +828,11 @@ const hodlRenderRawTxForTest = () => {
     hodlCompareNonces: () => ({ reused: [], possible: [], crossKey: [] }),
     hodlPsbtRecordNonceInspection: () => {},
   };
+  // The renderer's sighash rows call the app's real policy helpers; slice them
+  // from app.js (they read only hodlT, stubbed above), never hand-written stand-ins.
+  Object.assign(stubs, new Function("hodlT", `${["hodlSighashLabel", "hodlSighashLacks", "hodlSighashProblems"].map(extractAppFunction).join("\n")}; return { hodlSighashLabel, hodlSighashLacks, hodlSighashProblems };`)(stubs.hodlT));
+  // The keyless-nonce check must be the real function, sliced like the sighash helpers: a stand-in returning an empty list would hide a keyless repeated nonce in these render tests.
+  Object.assign(stubs, new Function("hodlHex", "hodlEq", `${extractAppFunction("hodlKeylessNonceMatches")}; return { hodlKeylessNonceMatches };`)(stubs.hodlHex, stubs.hodlEq));
   const names = Object.keys(stubs);
   const render = new Function(...names, `${extractAppFunction("hodlRenderRawTx")}; return hodlRenderRawTx;`)(...names.map((name) => stubs[name]));
   return { render };

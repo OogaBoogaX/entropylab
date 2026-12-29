@@ -89,6 +89,26 @@ export function lnOfferAmountHtml(amount, currency) {
   return escapeHtml(`${shown.value} ${shown.code}`);
 }
 
+// A BOLT12 invoice is paid its invoice_amount, which need not equal the
+// offer's price. BOLT12 says what it should be: invreq_amount_msat when the
+// request carried one, else offer_amount × invreq_quantity (1 when absent) —
+// comparable only without offer_currency, when the offer amount is in
+// millisatoshi. All tu64 fields are decimal strings; the multiplication and
+// the comparison use BigInt so a full u64 never loses precision. Missing or
+// malformed fields give null, never a throw.
+export function lnBolt12InvoiceAmounts(fields) {
+  const digits = (value) => (typeof value === "string" && /^\d+$/.test(value) ? value : null);
+  const invoiceMsat = digits(fields.invoiceAmount);
+  let expectedMsat = digits(fields.amountMsat);
+  if (expectedMsat === null && fields.currency === undefined) {
+    const amount = digits(fields.amount);
+    const quantity = fields.quantity === undefined ? "1" : digits(fields.quantity);
+    if (amount !== null && quantity !== null) expectedMsat = (BigInt(amount) * BigInt(quantity)).toString();
+  }
+  const differs = invoiceMsat !== null && expectedMsat !== null && BigInt(invoiceMsat) !== BigInt(expectedMsat);
+  return { invoiceMsat, expectedMsat, differs };
+}
+
 let hodlLnLast = null; // the last derivation's public result
 let hodlLnRevealed = null; // the secret text, only while it is revealed
 let hodlLnReveal = false;
@@ -850,7 +870,15 @@ function hodlLnInvRender() {
       parts.push(`<p class="muted" data-ln-inv-visibility="none">${hodlT("No recipient information in this {kind}.", { kind: kindNoun })}</p>`);
     }
     parts.push(lnInvRow(hodlT("Blinded paths"), `${escapeHtml(String(visibility.pathCount))} ${hodlT("(counted, never followed)")}`));
-    if (r.fields.amount !== undefined) parts.push(lnInvRow(hodlT("Amount"), lnOfferAmountHtml(r.fields.amount, r.fields.currency)));
+    if (r.hrp === "lni") {
+      // An invoice is paid its invoice_amount, never the offer's price: that
+      // amount is the Amount row, the offer's amount moves to its own row,
+      // and a mismatch with the amount BOLT12 expects warns.
+      const amounts = lnBolt12InvoiceAmounts(r.fields);
+      if (amounts.invoiceMsat !== null) parts.push(lnInvRow(hodlT("Amount"), `<span data-ln-inv-amount="invoice">${escapeHtml(lnInvFormatMsat(amounts.invoiceMsat))} (${escapeHtml(amounts.invoiceMsat)} msat)</span>`));
+      if (r.fields.amount !== undefined) parts.push(lnInvRow(hodlT("Offer amount"), `<span data-ln-inv-amount="offer">${lnOfferAmountHtml(r.fields.amount, r.fields.currency)}</span>`));
+      if (amounts.differs) parts.push(`<p class="warn" data-ln-inv-warning="amount-differs">${hodlT("The invoice amount is not the amount the offer and the request ask for ({expected} msat).", { expected: amounts.expectedMsat })}</p>`);
+    } else if (r.fields.amount !== undefined) parts.push(lnInvRow(hodlT("Amount"), lnOfferAmountHtml(r.fields.amount, r.fields.currency)));
     if (r.fields.description !== undefined) parts.push(lnInvRow(hodlT("Description"), escapeHtml(r.fields.description)));
     if (r.fields.currency !== undefined) parts.push(lnInvRow(hodlT("Currency"), escapeHtml(r.fields.currency)));
     if (r.fields.issuer !== undefined) parts.push(lnInvRow(hodlT("Issuer"), escapeHtml(r.fields.issuer)));

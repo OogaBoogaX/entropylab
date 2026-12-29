@@ -1106,3 +1106,92 @@ test("the note's address lookup uses the function app.js imports", () => {
   // harness, so the shipped page always fell back to the script hex.
   assert.ok(new RegExp("import \\{[^}]*\\b" + called + "\\b[^}]*\\} from \"\\./addresses\\.js\"").test(app), called + " is imported from addresses.js");
 });
+
+// --- the note prints the fee increase and the added inputs' total --------
+
+// A replacement that adds one input next to the shared one; the added
+// input's amount is proven by its full previous transaction
+// (non_witness_utxo), the only proof the check accepts.
+const addedInputBump = () => {
+  const prevTx = buildRawTx({ inputs: [{ txid: TXID_B, vout: 0 }], outputs: [{ amount: 100000n, script: OURS }] });
+  const prevTxid = sha256(sha256(serializeTx(parseRawTx(prevTx), false)));
+  const unsigned = buildRawTx({
+    inputs: [{ txid: TXID_A, vout: 0 }, { txid: prevTxid, vout: 0 }],
+    outputs: [{ amount: 100000n, script: THEIRS }, { amount: 49000n, script: OURS }],
+  });
+  return { prevTx, unsigned };
+};
+
+test("a clean bump's note prints the fee increase and no added-inputs total", () => {
+  const { result, html } = runRbf({ session: [OURS_HEX], originalText: b64(CLEAN.original), replacementBytes: CLEAN.replacement });
+  assert.equal(result.verdict, "green");
+  // Worked out from the fixture's own amounts: the inputs are shared, so
+  // (inputs - outputs) grows by the original's output total minus the
+  // replacement's.
+  const increase = (100000n + 50000n) - (100000n + 49000n);
+  assert.equal(increase, 1000n, "fixture arithmetic");
+  assert.match(html, new RegExp(`data-rbf-fee-increase="${increase}"`));
+  assert.doesNotMatch(html, /data-rbf-added-total/);
+});
+
+test("an added-input bump's note prints the fee increase and the added inputs' total", () => {
+  const { prevTx, unsigned } = addedInputBump();
+  const replacement = buildPsbt(unsigned, [[], [psbtEntry(0, prevTx)]]);
+  const { result, html } = runRbf({ session: [OURS_HEX], originalText: b64(CLEAN.original), replacementBytes: replacement });
+  assert.equal(result.verdict, "green");
+  // The added coin is worth 100,000 sats and the change drops by 1,000, so
+  // the fee rises by the coin plus the drop.
+  const increase = 100000n + (100000n + 50000n) - (100000n + 49000n);
+  const added = 100000n;
+  assert.equal(increase, 101000n, "fixture arithmetic");
+  assert.match(html, new RegExp(`data-rbf-fee-increase="${increase}"`));
+  assert.match(html, new RegExp(`data-rbf-added-total="${added}"`));
+});
+
+test("a bump whose fee cannot be completed prints no fee increase", () => {
+  const { unsigned } = addedInputBump();
+  const witnessUtxo = concat(le64(100000n), writeVarint(OURS.length), OURS);
+  const replacement = buildPsbt(unsigned, [[], [psbtEntry(1, witnessUtxo)]]);
+  const { result, html } = runRbf({ session: [OURS_HEX], originalText: b64(CLEAN.original), replacementBytes: replacement });
+  assert.equal(result.verdict, "amber");
+  assert.ok(result.items.some((item) => item.code === "fee-incomplete"), "fixture: a bare witness_utxo claim leaves the fee incomplete");
+  assert.doesNotMatch(html, /data-rbf-fee-increase/);
+  assert.doesNotMatch(html, /data-rbf-added-total/);
+});
+
+test("a replacement that does not raise the fee prints no fee increase", () => {
+  const { original, replacement } = psbtPair(
+    [{ amount: 100000n, script: THEIRS }, { amount: 50000n, script: OURS }],
+    [{ amount: 100000n, script: THEIRS }, { amount: 50000n, script: OURS }],
+  );
+  const { result, html } = runRbf({ session: [OURS_HEX], originalText: b64(original), replacementBytes: replacement });
+  assert.equal(result.verdict, "amber");
+  assert.ok(result.items.some((item) => item.code === "fee-not-increased"), "fixture: the fee did not increase");
+  assert.doesNotMatch(html, /data-rbf-fee-increase/);
+});
+
+test("a repaint of the stored record keeps the fee paragraph", () => {
+  const { prevTx, unsigned } = addedInputBump();
+  const replacement = buildPsbt(unsigned, [[], [psbtEntry(0, prevTx)]]);
+  const { context, elements } = rbfHarness([OURS_HEX]);
+  elements["psbt-rbf-original"].value = b64(CLEAN.original);
+  const output = noteOutput();
+  const keep = {};
+  context.hodlPsbtPrependRbfCheck(output, replacement, "psbt", "mainnet", keep);
+  const fresh = noteOutput();
+  context.hodlPsbtPaintRbf(fresh, keep.rbf, "mainnet");
+  assert.equal(fresh.html, output.html, "the repaint is byte-identical to the first paint");
+  const increase = 100000n + (100000n + 50000n) - (100000n + 49000n);
+  assert.match(fresh.html, new RegExp(`data-rbf-fee-increase="${increase}"`));
+  assert.match(fresh.html, /data-rbf-added-total="100000"/);
+});
+
+test("the fee paragraph validates its numbers before printing them", () => {
+  const { context } = rbfHarness();
+  for (const fee of [{ sats: "12<3", added: null }, { sats: 5, added: null }]) {
+    assert.doesNotMatch(context.hodlPsbtRbfNote("green", [], fee), /data-rbf-fee-increase/);
+  }
+  const note = context.hodlPsbtRbfNote("green", [], { sats: "1000", added: "1<0" });
+  assert.match(note, /data-rbf-fee-increase="1000"/);
+  assert.doesNotMatch(note, /data-rbf-added-total/);
+});
