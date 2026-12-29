@@ -40,6 +40,7 @@ const hodlFilterSeedNumbers = new Function(`${loadSlice("hodlFilterSeedNumbers")
 const hodlParseSeedNumbers = new Function("hodlSeedConfig", "hodlBip39Wordlist", "hodlIsValidMnemonic", `${loadSlice("hodlParseSeedNumbers")}; return hodlParseSeedNumbers;`)(hodlSeedConfig, hodlBip39Wordlist, hodlIsValidMnemonic);
 const hodlSeedWordsToNumbers = new Function("hodlLooksExtendedKey", "hodlNormalizeMnemonicText", "hodlSeedTextProblem", "hodlBip39WordIndex", `${loadSlice("hodlSeedWordsToNumbers")}; return hodlSeedWordsToNumbers;`)(hodlLooksExtendedKey, hodlNormalizeMnemonicText, hodlSeedTextProblem, hodlBip39WordIndex);
 const hodlSeedNumbersToWords = new Function("hodlParseSeedNumbers", `${loadSlice("hodlSeedNumbersToWords")}; return hodlSeedNumbersToWords;`)(hodlParseSeedNumbers);
+const hodlStoreSeedMethodSwitch = new Function("hodlSeedWordsToNumbers", "hodlSeedNumbersToWords", `${loadSlice("hodlStoreSeedMethodSwitch")}; return hodlStoreSeedMethodSwitch;`)(hodlSeedWordsToNumbers, hodlSeedNumbersToWords);
 const hodlTranslateSeedNumberIndex = new Function(`${loadSlice("hodlTranslateSeedNumberIndex")}; return hodlTranslateSeedNumberIndex;`)();
 const hodlSeedNumberCanInsertDigit = new Function(`${loadSlice("hodlSeedNumberCanInsertDigit")}; return hodlSeedNumberCanInsertDigit;`)();
 const hodlAutocompleteSeedNumberInput = new Function("hodlSeedConfig", `${loadSlice("hodlAutocompleteSeedNumberInput")}; return hodlAutocompleteSeedNumberInput;`)(hodlSeedConfig);
@@ -113,4 +114,49 @@ test("out-of-range, excess, and checksum-invalid numbers expose exact invalid ra
   const badChecksum = hodlParseSeedNumbers(Array(12).fill("1").join(" "), 12, false);
   assert.equal(badChecksum.checksumInvalid, true);
   assert.deepEqual(badChecksum.invalidRanges.at(-1), [22, 23]);
+});
+
+test("a seed-format switch stores the conversion in both fields, one-based and zero-based", () => {
+  // "abandon ability zoo" is BIP39 words 0, 1 and 2047: 1 2 2048 one-based.
+  const oneBased = { fields: { seed: "", seedNumbers: "" }, seedMethod: "words" };
+  hodlStoreSeedMethodSwitch(oneBased, false, "numbers", "abandon ability zoo", false, 12);
+  assert.equal(oneBased.fields.seed, "abandon ability zoo", "the words are kept as typed");
+  assert.equal(oneBased.fields.seedNumbers, "1 2 2048");
+  assert.equal(oneBased.seedMethod, "numbers");
+  hodlStoreSeedMethodSwitch(oneBased, true, "words", "1 2 2048", false, 12);
+  assert.equal(oneBased.fields.seed, "abandon ability zoo");
+  assert.equal(oneBased.fields.seedNumbers, "1 2 2048", "the numbers are kept as typed");
+  assert.equal(oneBased.seedMethod, "words");
+
+  const zeroBased = { fields: { seed: "", seedNumbers: "" }, seedMethod: "words" };
+  hodlStoreSeedMethodSwitch(zeroBased, false, "numbers", "abandon ability zoo", true, 12);
+  assert.equal(zeroBased.fields.seedNumbers, "0 1 2047");
+  assert.equal(zeroBased.seedMethod, "numbers");
+  hodlStoreSeedMethodSwitch(zeroBased, true, "words", "0 1 2047", true, 12);
+  assert.equal(zeroBased.fields.seed, "abandon ability zoo");
+  assert.equal(zeroBased.seedMethod, "words");
+});
+
+test("a seed-format switch whose text does not convert empties the other format", () => {
+  // A misspelt word: the numbers from the earlier valid phrase must not survive.
+  const words = { fields: { seed: "abandon ability zoo", seedNumbers: "1 2 2048" }, seedMethod: "words" };
+  hodlStoreSeedMethodSwitch(words, false, "numbers", "abandon ability zzo", false, 12);
+  assert.equal(words.fields.seed, "abandon ability zzo", "the misspelt text is kept as typed");
+  assert.equal(words.fields.seedNumbers, "", "a phrase that does not convert leaves no stale numbers");
+  assert.equal(words.seedMethod, "numbers");
+
+  // A number out of range: the earlier words must not survive either.
+  const numbers = { fields: { seed: "abandon ability zoo", seedNumbers: "1 2 2048" }, seedMethod: "numbers" };
+  hodlStoreSeedMethodSwitch(numbers, true, "words", "1 2 9999", false, 12);
+  assert.equal(numbers.fields.seedNumbers, "1 2 9999", "the numbers are kept as typed");
+  assert.equal(numbers.fields.seed, "", "9999 is not a BIP39 word number: no stale phrase survives");
+  assert.equal(numbers.seedMethod, "words");
+});
+
+test("a seed-format switch on an empty text empties the other format", () => {
+  const state = { fields: { seed: "", seedNumbers: "1 2 2048" }, seedMethod: "words" };
+  hodlStoreSeedMethodSwitch(state, false, "numbers", "", false, 12);
+  assert.equal(state.fields.seed, "");
+  assert.equal(state.fields.seedNumbers, "");
+  assert.equal(state.seedMethod, "numbers");
 });

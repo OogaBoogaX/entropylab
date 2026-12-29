@@ -282,3 +282,42 @@ test("the editor drops signing material when the anchor changes (issues #325, #3
   // Loads and wipes re-anchor so a fresh document's pairs are never stripped.
   assert.ok((editor.match(/pristineTx = null/g) || []).length >= 3, "load, load-failure, and wipe all reset the anchor");
 });
+
+test("a concealed redraw clears the flag only after the draw succeeds", () => {
+  const editor = read("src/js/psbt-editor.js");
+  const start = editor.indexOf("const restoreConcealed = () => {");
+  const end = editor.indexOf("window.addEventListener(\"focus\", restoreConcealed)", start);
+  assert.ok(start >= 0 && end > start);
+  const restore = editor.slice(start, end);
+  assert.match(restore, /render\(\);\s*renderResult\(\);\s*concealed = false;/);
+  assert.match(restore, /if \(!doc \|\| out\.firstElementChild\) \{\s*concealed = false;\s*return;/);
+});
+
+test("wipe and every other document drop release the kept first build", () => {
+  const editor = read("src/js/psbt-editor.js");
+  const start = editor.indexOf("$(\"psbted-wipe\").onclick = () => {");
+  const end = editor.indexOf("$(\"psbted-compare-go\")", start);
+  assert.ok(start >= 0 && end > start);
+  const wipe = editor.slice(start, end);
+  assert.match(wipe, /resultBytes = null;/);
+  assert.match(wipe, /firstBuildBytes = null;/);
+  // Match assignments, not the `let doc = null;` declaration.
+  const documentDrops = [...editor.matchAll(/^[ \t]*doc = null;/gm)];
+  assert.ok(documentDrops.length >= 2, "the load failure and wipe are both inspected");
+  for (const drop of documentDrops) {
+    const following = editor.slice(drop.index, drop.index + 400);
+    assert.match(following, /firstBuildBytes = null;/, "every document drop releases the kept first build");
+  }
+});
+
+test("the load replacement notice is gated on previous edits", () => {
+  const editor = read("src/js/psbt-editor.js");
+  const start = editor.indexOf("const loadFromText = () => {");
+  const end = editor.indexOf("  // Structural edits", start);
+  assert.ok(start >= 0 && end > start);
+  const load = editor.slice(start, end);
+  assert.match(load, /rebuild\(\);\s*firstBuildBytes = resultBytes;/);
+  assert.match(load, /const hadEdits = doc !== null && \(stale \|\| \(firstBuildBytes !== null &&\s*\(resultBytes === null \|\| bytesToHex\(resultBytes\) !== bytesToHex\(firstBuildBytes\)/);
+  assert.match(load, /\} catch \(exception\) \{\s*firstBuildBytes = null;[\s\S]*?showBuildError\(exception\);/);
+  assert.match(load, /if \(hadEdits\) \{\s*const status = document\.getElementById\("psbted-status"\);\s*if \(status\) status\.textContent = t\("Your edits were replaced/);
+});

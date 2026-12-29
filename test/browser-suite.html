@@ -2354,6 +2354,90 @@
     equal(strip.children.length, 1, "cleanup should leave only Key Station");
   });
 
+  // Leaving the Key Station workspace while a derivation is in flight must
+  // cancel it, exactly as a key-tab switch does: the commit otherwise writes
+  // the derived wallet into the shared result and shows its card on the
+  // workspace the user moved to. The seed-format switch must not keep an
+  // earlier phrase's numbers when the current words do not convert.
+  await test("leaving the Key Station workspace mid-derivation cancels it, and a failed seed-format conversion keeps no stale phrase", async () => {
+    const strip = document.getElementById("key-tabs");
+    const fingerprintOf = (id) => document.getElementById(id)?.querySelector("[data-fingerprint]")?.dataset.fingerprint || null;
+    const uncaughtBefore = state.uncaught.length;
+    try {
+      document.querySelector('#workspace [data-workspace="calc"]').click();
+      await until(() => !document.getElementById("key-manager").hidden, "key workspace");
+      chooseSeedWords(12);
+      await chooseMode("Seed phrase");
+      input(document.getElementById("seed"), "legal winner thank year wave sausage worth useful legal winner thank yellow");
+      await until(() => !document.getElementById("go").disabled, "Derive Key to enable");
+      document.getElementById("go").click();
+      await until(() => document.getElementById("key-tab-2"), "the first derived key tab");
+      const firstFingerprint = await until(() => fingerprintOf("key-tab-2"), "the first key tab's LifeHash");
+      // Back on the Key Station, a different seed with a long address window.
+      // The commit replaced the lab with a fresh dice-mode one, so the mode
+      // and word count are chosen again before the seed field exists.
+      document.getElementById("key-tab-lab").click();
+      await wait(0);
+      chooseSeedWords(12);
+      await chooseMode("Seed phrase");
+      input(document.getElementById("seed"), "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong");
+      input(document.getElementById("address-range"), "2000");
+      await until(() => !document.getElementById("go").disabled, "Derive Key to enable for the second seed");
+      document.getElementById("go").click();
+      await until(() => {
+        const progress = document.getElementById("derive-progress");
+        return !progress.hidden && Number(progress.getAttribute("aria-valuenow")) > 0;
+      }, "the second derivation to be running");
+      document.querySelector('#workspace [data-workspace="msig"]').click();
+      await until(() => !document.getElementById("go").dataset.derivationState, "the derivation to settle");
+      await wait(150);
+      assert(document.getElementById("calc-card").hidden, "the Key Station result card is shown on the MultiSig workspace");
+      assert(!document.getElementById("key-tab-3"), "the interrupted derivation committed a new key anyway (or the workspace click landed after it finished)");
+      document.querySelector('#workspace [data-workspace="calc"]').click();
+      await until(() => !document.getElementById("key-manager").hidden, "key workspace again");
+      equal(fingerprintOf("key-tab-2"), firstFingerprint, "the first key's wallet changed underneath it");
+      equal(state.uncaught.length, uncaughtBefore, "the cancellation surfaced an uncaught error: " + state.uncaught.slice(uncaughtBefore).join(" | "));
+    } finally {
+      // Leave the Key Station as the tests that follow expect it: no derived
+      // key tabs, a blank 24-word lab form with the default address window.
+      document.querySelector('#workspace [data-workspace="calc"]').click();
+      await wait(0);
+      while (document.getElementById("key-tab-2")) {
+        document.getElementById("key-tab-2").click();
+        await until(() => !document.getElementById("delete-key").disabled, "Delete current key to enable");
+        document.getElementById("delete-key").click();
+        await wait(0);
+      }
+      document.getElementById("key-tab-lab").click();
+      const wipe = document.getElementById("wipe");
+      if (!wipe.disabled) wipe.click();
+      chooseSeedWords(24);
+    }
+    equal(strip.children.length, 1, "cleanup should leave only Key Station");
+    // The seed-format switch: a text that does not convert must empty the
+    // other format, not show the last successful conversion.
+    try {
+      chooseSeedWords(12);
+      await chooseMode("Seed phrase");
+      input(document.getElementById("seed"), "legal winner thank year wave sausage worth useful legal winner thank yellow");
+      document.querySelector('input[name="seed-method"][value="numbers"]').click();
+      await wait(0);
+      assert(document.getElementById("seed-numbers").value !== "", "a valid phrase shows its word numbers after the switch");
+      document.querySelector('input[name="seed-method"][value="words"]').click();
+      await wait(0);
+      input(document.getElementById("seed"), "legal winner thank year wave sausage worth useful legal winner thank yelow");
+      document.querySelector('input[name="seed-method"][value="numbers"]').click();
+      await wait(0);
+      equal(document.getElementById("seed-numbers").value, "", "a misspelt word must leave the word numbers empty, not keep the earlier phrase's numbers");
+      document.querySelector('input[name="seed-method"][value="words"]').click();
+      await wait(0);
+    } finally {
+      const wipe = document.getElementById("wipe");
+      if (!wipe.disabled) wipe.click();
+      chooseSeedWords(24);
+    }
+  });
+
   await test("Base64 uses the shared case, number, and symbol keyboard", async () => {
     chooseSeedWords(24);
     await chooseMode("Number bases");
@@ -5828,6 +5912,135 @@
     await until(() => !document.getElementById("calc-card").hidden, "key workspace");
   });
 
+  await test("PSBT editor draws the kept document again when the user comes back", async () => {
+    // BIP-174 valid vector 2, the same fixture the editor case above uses.
+    const vector = "cHNidP8BAKACAAAAAqsJSaCMWvfEm4IS9Bfi8Vqz9cM9zxU4IagTn4d6W3vkAAAAAAD+////qwlJoIxa98SbghL0F+LxWrP1wz3PFTghqBOfh3pbe+QBAAAAAP7///8CYDvqCwAAAAAZdqkUdopAu9dAy+gdmI5x3ipNXHE5ax2IrI4kAAAAAAAAGXapFG9GILVT+glechue4O/p+gOcykWXiKwAAAAAAAEHakcwRAIgR1lmF5fAGwNrJZKJSGhiGDR9iYZLcZ4ff89X0eURZYcCIFMJ6r9Wqk2Ikf/REf3xM286KdqGbX+EhtdVRs7tr5MZASEDXNxh/HupccC1AaZGoqg7ECy0OIEhfKaC3Ibi1z+ogpIAAQEgAOH1BQAAAAAXqRQ1RebjO4MsRwUPJNPuuTycA5SLx4cBBBYAFIXRNTfy4mVAWjTbr6nj3aAfuCMIAAAA";
+    const editedScript = "5220" + "44".repeat(32);
+    document.querySelector('#workspace [data-workspace="psbt"]').click();
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="editor"]').click();
+    await until(() => !document.getElementById("psbted-card").hidden, "PSBT editor tab");
+    const box = await until(() => document.getElementById("psbted-text"), "PSBT editor input");
+    // The case before leaves its own document in the editor; wipe it so the
+    // script field below can only come from this load.
+    input(box, "");
+    document.getElementById("psbted-wipe").click();
+    await until(() => !document.getElementById("psbted-out").firstElementChild, "editor pane cleared");
+    input(box, vector);
+    document.getElementById("psbted-load").click();
+    const field = await until(() => document.querySelector('[data-txout-script="0"]'), "first output script field");
+    const originalScript = field.value;
+    const resultText = () => (document.getElementById("psbted-result-b64") || {}).textContent;
+    const originalResult = resultText();
+    assert(originalResult.startsWith("cHNidP8B"), "result did not follow the load");
+    input(field, editedScript);
+    await until(() => resultText() !== originalResult, "result to follow the edit");
+    const editedResult = resultText();
+
+    // Leaving the page empties the pane; the kept document is not discarded.
+    window.dispatchEvent(new Event("blur"));
+    assert(!document.getElementById("psbted-out").firstElementChild, "leaving the page did not empty the editor pane");
+    window.dispatchEvent(new Event("focus"));
+    const restored = await until(() => document.querySelector('[data-txout-script="0"]'), "the kept document drawn again on focus");
+    equal(restored.value, editedScript, "the drawn field lost the user's edit");
+    equal(resultText(), editedResult, "the drawn result is not the edited build");
+    assert(resultText() !== originalResult, "the drawn result is the pre-edit build");
+    window.dispatchEvent(new Event("focus"));
+    assert(restored.isConnected, "a second focus with nothing concealed drew the pane again");
+
+    // The tab merely showing again is not yet the user being back.
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+    } finally {
+      delete document.visibilityState;
+    }
+    assert(!document.getElementById("psbted-out").firstElementChild, "hiding the page did not empty the editor pane");
+    document.dispatchEvent(new Event("visibilitychange"));
+    assert(!document.getElementById("psbted-out").firstElementChild, "the page showing again drew the pane before the user returned");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+    const revived = await until(() => document.querySelector('[data-txout-script="0"]'), "the kept document drawn again on the first key back");
+    equal(revived.value, editedScript, "the key-drawn field lost the user's edit");
+
+    // A Load is a fresh document: the pasted text, not the kept edits.
+    window.dispatchEvent(new Event("blur"));
+    assert(!document.getElementById("psbted-out").firstElementChild, "the second leave did not empty the editor pane");
+    input(box, vector);
+    document.getElementById("psbted-load").click();
+    const fresh = await until(() => document.querySelector('[data-txout-script="0"]'), "script field from the fresh load");
+    equal(fresh.value, originalScript, "a fresh Load kept the previous edit");
+    window.dispatchEvent(new Event("focus"));
+    assert(fresh.isConnected, "focus after a fresh Load drew over the new document");
+
+    // End Session leaves nothing to draw.
+    document.getElementById("psbted-wipe").click();
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    assert(!document.getElementById("psbted-out").firstElementChild, "End Session left something for focus or pointerdown to draw");
+    input(box, "");
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+    await until(() => !document.getElementById("calc-card").hidden, "key workspace");
+  });
+
+  await test("PSBT editor draws its connectors when it is shown again after a hidden redraw", async () => {
+    // BIP-174 valid vector 2, the same fixture the editor case above uses.
+    const vector = "cHNidP8BAKACAAAAAqsJSaCMWvfEm4IS9Bfi8Vqz9cM9zxU4IagTn4d6W3vkAAAAAAD+////qwlJoIxa98SbghL0F+LxWrP1wz3PFTghqBOfh3pbe+QBAAAAAP7///8CYDvqCwAAAAAZdqkUdopAu9dAy+gdmI5x3ipNXHE5ax2IrI4kAAAAAAAAGXapFG9GILVT+glechue4O/p+gOcykWXiKwAAAAAAAEHakcwRAIgR1lmF5fAGwNrJZKJSGhiGDR9iYZLcZ4ff89X0eURZYcCIFMJ6r9Wqk2Ikf/REf3xM286KdqGbX+EhtdVRs7tr5MZASEDXNxh/HupccC1AaZGoqg7ECy0OIEhfKaC3Ibi1z+ogpIAAQEgAOH1BQAAAAAXqRQ1RebjO4MsRwUPJNPuuTycA5SLx4cBBBYAFIXRNTfy4mVAWjTbr6nj3aAfuCMIAAAA";
+    document.querySelector('#workspace [data-workspace="psbt"]').click();
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="editor"]').click();
+    await until(() => !document.getElementById("psbted-card").hidden, "PSBT editor tab");
+    const box = await until(() => document.getElementById("psbted-text"), "PSBT editor input");
+    input(box, "");
+    document.getElementById("psbted-wipe").click();
+    await until(() => !document.getElementById("psbted-out").firstElementChild, "editor pane cleared");
+    input(box, vector);
+    document.getElementById("psbted-load").click();
+    await until(() => document.querySelector('[data-txout-script="0"]'), "first output script field");
+    const resultText = () => (document.getElementById("psbted-result-b64") || {}).textContent;
+    const loaded = resultText();
+    assert(loaded.startsWith("cHNidP8B"), "result did not follow the load");
+    const pathCount = () => document.querySelectorAll("#psbted-out .psbted-viz-svg path").length;
+    const svg = await until(() => document.querySelector("#psbted-out .psbted-viz-svg"), "diagram layer");
+    if (!svg.clientWidth) {
+      // A frame narrow enough for the stacked layout hides the diagram
+      // layer; with no width nothing is drawn and there is nothing to
+      // check. The suite's own browser window is 1280 px wide, where the
+      // checks below do run.
+      document.getElementById("psbted-wipe").click();
+      input(box, "");
+      document.querySelector('#workspace [data-workspace="calc"]').click();
+      await until(() => !document.getElementById("calc-card").hidden, "key workspace");
+      return;
+    }
+    await until(() => pathCount() === 4, "connectors drawn for the two inputs and two outputs");
+
+    // Another workspace hides the card; leaving the page and coming back
+    // draws the kept document again while the card is still hidden, which
+    // leaves the diagram layer empty.
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+    await until(() => document.getElementById("psbted-card").hidden, "PSBT editor hidden");
+    // Give the hide two rendered frames: the pane's ResizeObserver must see
+    // the hidden size at a rendered frame, as it always does when a person
+    // switches workspace, or the later show has no size change to report.
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    window.dispatchEvent(new Event("blur"));
+    assert(!document.getElementById("psbted-out").firstElementChild, "leaving the page did not empty the editor pane");
+    window.dispatchEvent(new Event("focus"));
+    await until(() => document.getElementById("psbted-out").firstElementChild, "the kept document drawn again on focus");
+    assert(document.getElementById("psbted-card").hidden, "the card did not stay hidden");
+    equal(pathCount(), 0, "the hidden redraw still drew the connectors");
+
+    // Showing the editor again must draw the connectors on its own.
+    document.querySelector('#workspace [data-workspace="psbt"]').click();
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="editor"]').click();
+    await until(() => pathCount() === 4, "connectors drawn again once the editor is shown");
+    equal(resultText(), loaded, "drawing the connectors touched the document");
+
+    document.getElementById("psbted-wipe").click();
+    input(box, "");
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+    await until(() => !document.getElementById("calc-card").hidden, "key workspace");
+  });
+
   await test("Core Wallet verifies a wallet.dat and appends a descriptor", async () => {
     // A minimal regtest descriptor wallet: the header records plus the
     // native-SegWit pair of the Bitcoin Core v28.3.0 ground-truth rows used
@@ -6269,6 +6482,96 @@
     equal(document.getElementById("psbt-error").textContent, "", "inspector rejected the explicit-zero fixture");
     assert(document.getElementById("psbt-out").textContent.includes("not valid under BIP341"), "explicit 0x00 suffix must not read as SIGHASH_DEFAULT");
     input(box, "");
+    document.getElementById("psbt-wipe").click();
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+    await until(() => !document.getElementById("calc-card").hidden, "key workspace");
+  });
+
+  await test("an Inspector or Nonce Inspector report always belongs to the fields beside it", async () => {
+    const vector = "cHNidP8BAKACAAAAAqsJSaCMWvfEm4IS9Bfi8Vqz9cM9zxU4IagTn4d6W3vkAAAAAAD+////qwlJoIxa98SbghL0F+LxWrP1wz3PFTghqBOfh3pbe+QBAAAAAP7///8CYDvqCwAAAAAZdqkUdopAu9dAy+gdmI5x3ipNXHE5ax2IrI4kAAAAAAAAGXapFG9GILVT+glechue4O/p+gOcykWXiKwAAAAAAAEHakcwRAIgR1lmF5fAGwNrJZKJSGhiGDR9iYZLcZ4ff89X0eURZYcCIFMJ6r9Wqk2Ikf/REf3xM286KdqGbX+EhtdVRs7tr5MZASEDXNxh/HupccC1AaZGoqg7ECy0OIEhfKaC3Ibi1z+ogpIAAQEgAOH1BQAAAAAXqRQ1RebjO4MsRwUPJNPuuTycA5SLx4cBBBYAFIXRNTfy4mVAWjTbr6nj3aAfuCMIAAAA";
+    const rawTx = "01000000000102fff7f7881a8099afa6940d42d1e7f6362bec38171ea3edf433541db4e4ad969f00000000" +
+      "494830450221008b9d1dc26ba6a9cb62127b02742fa9d754cd3bebf337f7a55d114c8e5cdd30be022040529b194ba3f9281a99f2b1c0a19c0489bc22ede944ccf4ecbab4cc618ef3ed01" +
+      "eeffffff" +
+      "ef51e1b804cc89d182d279655c3aa89e815b1b309fe287d9b2b55d57b90ec68a0100000000ffffffff" +
+      "02202cb206000000001976a9148280b37df378db99f66f85c95a783a76ac7a6d5988ac" +
+      "9093510d000000001976a9143bde42dbee7e4dbe6a21b2d50ce2f0167faa815988ac" +
+      "000247304402203609e17b84f6a7d30c80bfa610b5b4542f32a8a0d5447a12fb1366d7f01cc44a0220573a954c4518331561406f90300e8f3358f51928d43c212a8caed02de67eebee01" +
+      "21025476c2e83188368da1ff3e292e7acafcdb3566bb0ad253f62fc70f07aeee635711000000";
+    document.querySelector('#workspace [data-workspace="psbt"]').click();
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
+    await until(() => !document.getElementById("psbt-card").hidden, "PSBT Inspector tab");
+    const box = await until(() => document.getElementById("psbt-text"), "PSBT input");
+    const upload = (fileInput, bytes, name) => {
+      Object.defineProperty(fileInput, "files", {
+        configurable: true,
+        value: [new File([bytes], name, { type: "application/octet-stream" })],
+      });
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    // (a) An upload is stamped like a click, so pasting back an older input
+    // cannot leave the upload's report under fields it was not made from.
+    input(box, vector);
+    document.getElementById("psbt-go").click();
+    await until(() => document.getElementById("psbt-out").textContent.includes("PSBT security analysis") || document.getElementById("psbt-error").textContent, "inspector report");
+    equal(document.getElementById("psbt-error").textContent, "", "inspector rejected a valid vector");
+    const rawBytes = Uint8Array.from(rawTx.match(/../g), (pair) => parseInt(pair, 16));
+    upload(document.getElementById("psbt-file"), rawBytes, "inspected.txn");
+    await until(() => document.getElementById("psbt-out").textContent.includes("Raw Bitcoin transaction.") || document.getElementById("psbt-error").textContent, "uploaded transaction report");
+    equal(document.getElementById("psbt-error").textContent, "", "inspector rejected the uploaded transaction");
+    equal(document.getElementById("psbt-go").disabled, true, "the upload was stamped: Inspect waits over its own report");
+    input(box, vector);
+    equal(document.getElementById("psbt-out").childElementCount, 0, "the upload's report is retired once the fields differ from it");
+    equal(document.getElementById("psbt-go").disabled, false, "Inspect is on again once the fields differ");
+    // (b) The Nonce Inspector retires its report by the same rule, and its
+    // upload is stamped too.
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="nonce"]').click();
+    const nonceBox = await until(() => !document.getElementById("nonce-card").hidden && document.getElementById("nonce-text"), "Nonce Inspector tab");
+    input(nonceBox, vector);
+    document.getElementById("nonce-go").click();
+    await until(() => document.getElementById("nonce-out").children.length > 0 || document.getElementById("nonce-error").textContent, "nonce report");
+    equal(document.getElementById("nonce-error").textContent, "", "Nonce Inspector rejected a valid vector");
+    input(nonceBox, rawTx);
+    equal(document.getElementById("nonce-out").childElementCount, 0, "the nonce report is retired once the fields differ");
+    equal(document.getElementById("nonce-go").disabled, false, "Inspect Nonces is on again once the fields differ");
+    document.getElementById("nonce-go").click();
+    await until(() => document.getElementById("nonce-out").children.length > 0 || document.getElementById("nonce-error").textContent, "raw transaction nonce report");
+    equal(document.getElementById("nonce-error").textContent, "", "Nonce Inspector rejected the raw transaction");
+    document.getElementById("nonce-out").innerHTML = "";
+    const vectorBytes = Uint8Array.from(atob(vector), (char) => char.charCodeAt(0));
+    upload(document.getElementById("nonce-file"), vectorBytes, "wallet.psbt");
+    await until(() => document.getElementById("nonce-out").children.length > 0 || document.getElementById("nonce-error").textContent, "uploaded PSBT nonce report");
+    equal(document.getElementById("nonce-error").textContent, "", "Nonce Inspector rejected the uploaded PSBT");
+    equal(document.getElementById("nonce-go").disabled, true, "the nonce upload was stamped: Inspect Nonces waits over its own report");
+    // (c) Leaving the page empties both panes, so both runs can be made again.
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
+    await until(() => !document.getElementById("psbt-card").hidden, "back to the PSBT Inspector");
+    document.getElementById("psbt-go").click();
+    await until(() => document.getElementById("psbt-out").textContent.includes("PSBT security analysis") || document.getElementById("psbt-error").textContent, "inspector report before leaving");
+    equal(document.getElementById("psbt-error").textContent, "", "inspector rejected the vector before leaving");
+    window.dispatchEvent(new Event("blur"));
+    equal(document.getElementById("psbt-out").childElementCount, 0, "leaving emptied the inspector report");
+    equal(document.getElementById("nonce-out").childElementCount, 0, "leaving emptied the nonce report");
+    equal(document.getElementById("psbt-go").disabled, false, "Inspect is on again over the emptied pane");
+    equal(document.getElementById("nonce-go").disabled, false, "Inspect Nonces is on again over the emptied pane");
+    document.getElementById("psbt-go").click();
+    await until(() => document.getElementById("psbt-out").textContent.includes("PSBT security analysis") || document.getElementById("psbt-error").textContent, "inspector report after leaving");
+    equal(document.getElementById("psbt-error").textContent, "", "inspector rejected the vector after leaving");
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="nonce"]').click();
+    document.getElementById("nonce-go").click();
+    await until(() => document.getElementById("nonce-out").children.length > 0 || document.getElementById("nonce-error").textContent, "nonce report after leaving");
+    equal(document.getElementById("nonce-error").textContent, "", "Nonce Inspector rejected the vector after leaving");
+    // (d) Both inspectors render with the header network, so a switch retires
+    // a report rendered for the other network and turns Inspect back on.
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
+    await until(() => !document.getElementById("psbt-card").hidden, "back to the PSBT Inspector for the network switch");
+    document.getElementById("network-picker-button").click();
+    document.querySelector('#network-picker-menu [data-network="testnet"]').click();
+    equal(document.getElementById("psbt-out").childElementCount, 0, "the mainnet report is retired on the testnet switch");
+    equal(document.getElementById("psbt-go").disabled, false, "Inspect is on again for the network on screen");
+    document.getElementById("network-picker-button").click();
+    document.querySelector('#network-picker-menu [data-network="mainnet"]').click();
+    input(box, "");
+    input(nonceBox, "");
     document.getElementById("psbt-wipe").click();
     document.querySelector('#workspace [data-workspace="calc"]').click();
     await until(() => !document.getElementById("calc-card").hidden, "key workspace");
@@ -7352,6 +7655,31 @@
     assert(document.getElementById("sp-out-addr-0")?.matches("[data-copy-field]"), "the output address is not a copy target");
     assert(document.getElementById("sp-out").textContent.includes("1 taproot output"), "session-resolved send did not compute the output");
     assert(document.getElementById("sp-out").textContent.includes("tb1p"), "the output did not render as testnet P2TR");
+    // A kept result belongs to the exact fields it was computed from: editing
+    // the inputs, the recipients or the network retires it, while an event
+    // from inside the Results frame leaves it alone.
+    input(document.getElementById("sp-send-vins"), JSON.stringify(ownedVin) + " ");
+    assert(!document.getElementById("sp-out").childElementCount, "editing the inputs kept the old send result");
+    assert(!document.getElementById("sp-out-addr-0"), "editing the inputs kept the old output address");
+    assert(!document.getElementById("sp-send-go").disabled, "editing the inputs disabled Send");
+    document.getElementById("sp-send-go").click();
+    await until(() => document.getElementById("sp-out-addr-0") || document.getElementById("sp-error").textContent, "SP send recomputes");
+    assert(document.getElementById("sp-out-addr-0"), "the recomputed send did not paint the output address");
+    input(document.getElementById("sp-recipients"), recipient + " ");
+    assert(!document.getElementById("sp-out").childElementCount, "editing the recipients kept the old send result");
+    document.getElementById("sp-send-go").click();
+    await until(() => document.getElementById("sp-out-addr-0") || document.getElementById("sp-error").textContent, "SP send recomputes");
+    assert(document.getElementById("sp-out-addr-0"), "the recomputed send did not paint the output address");
+    spNetwork.dispatchEvent(new Event("change", { bubbles: true }));
+    assert(!document.getElementById("sp-out").childElementCount, "changing the network kept the old send result");
+    document.getElementById("sp-send-go").click();
+    await until(() => document.getElementById("sp-out-addr-0") || document.getElementById("sp-error").textContent, "SP send recomputes");
+    assert(document.getElementById("sp-out-addr-0"), "the recomputed send did not paint the output address");
+    const insideResults = document.createElement("span");
+    document.getElementById("sp-out").appendChild(insideResults);
+    insideResults.dispatchEvent(new Event("input", { bubbles: true }));
+    assert(document.getElementById("sp-out-addr-0"), "an event from inside the Results frame retired its result");
+    insideResults.remove();
     // A pasted scalar is refused.
     input(document.getElementById("sp-send-vins"), JSON.stringify([{ ...ownedVin[0], private_key: "01".repeat(32) }]));
     document.getElementById("sp-send-go").click();

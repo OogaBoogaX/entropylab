@@ -347,3 +347,14 @@ test("non-hex or odd-length hex fields are rejected, not sized", () => {
   fixture.tx.inputs[0].txid = "1".repeat(63);
   assert.throws(() => psbtCostFactsFromDoc(fixture), expectedError);
 });
+
+test("an unbuildable amount renders unknown size while cost facts stay strict", () => {
+  const fixture = doc();
+  fixture.tx.outputs[0].value = "0.0005";
+  assert.throws(() => psbtCostFactsFromDoc(fixture));
+  let html;
+  assert.doesNotThrow(() => {
+    html = psbtVizHtml(fixture, "mainnet");
+  });
+  assert.match(html, /size unknown/);
+});
