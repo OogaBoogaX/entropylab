@@ -8,6 +8,7 @@
 // Run with `npm test` (part of the default suite).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -298,7 +299,7 @@ const stepScript = (workflowPath, stepName) => {
   assert.ok(script, `"${stepName}" runs a script`);
   return script.replace(/^ {10}/gm, "");
 };
-const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const shellTools = process.platform !== "win32" && ["bash", "git", "tar"].every((tool) => spawnSync(tool, ["--version"], { stdio: "ignore" }).status === 0);
 
 test("the Pages release step refuses to publish a committed symbolic link", { skip: !shellTools && "needs bash, git and tar" }, () => {
@@ -309,8 +310,17 @@ test("the Pages release step refuses to publish a committed symbolic link", { sk
     const workspace = join(temp, "workspace");
     mkdirSync(join(workspace, "assets"), { recursive: true });
     mkdirSync(join(workspace, "src"));
+    // The step runs the default branch's worker check, so the workspace
+    // carries the repository's script, and the fake page's version is the one
+    // the check recomputes from this manifest and worker template.
+    mkdirSync(join(workspace, "scripts"));
+    cpSync(join(root, "scripts/release-worker-check.mjs"), join(workspace, "scripts/release-worker-check.mjs"));
     for (const name of ["robots.txt", "sitemap.xml", "llms.txt", "manifest.webmanifest", "assets/favicon.png"]) writeFileSync(join(workspace, name), "x\n");
-    writeFileSync(join(workspace, "src/service-worker.js"), 'const VERSION = "{{PWA_VERSION}}";\n');
+    const template = 'const VERSION = "{{PWA_VERSION}}";\n';
+    writeFileSync(join(workspace, "src/service-worker.js"), template);
+    const preVersionPage = '<script src="service-worker.js?v={{PWA_VERSION}}"></script>';
+    const version = createHash("sha256").update(preVersionPage).update("x\n").update(template).digest("hex").slice(0, 16);
+    const page = preVersionPage.split("{{PWA_VERSION}}").join(version);
     git(temp, "init", "-q", workspace);
     git(workspace, "add", "-A");
     git(workspace, "commit", "-qm", "site");
@@ -328,11 +338,17 @@ test("the Pages release step refuses to publish a committed symbolic link", { sk
     git(workspace, "commit", "-qm", "a top-level link");
     const topLinked = git(workspace, "rev-parse", "HEAD");
 
+    git(workspace, "checkout", "-q", plain);
+    symlinkSync("../robots.txt", join(workspace, "assets/a\n::error title=x::y"));
+    git(workspace, "add", "-A");
+    git(workspace, "commit", "-qm", "a command-shaped link name");
+    const hostileLinked = git(workspace, "rev-parse", "HEAD");
+
     const script = stepScript(".github/workflows/pages-release.yml", "Build the site");
     const run = (name, footerCommit) => {
       const runnerTemp = join(temp, name);
       mkdirSync(join(runnerTemp, "release"), { recursive: true });
-      writeFileSync(join(runnerTemp, "release/entropylab.html"), '<script src="service-worker.js?v=0123456789abcdef"></script>');
+      writeFileSync(join(runnerTemp, "release/entropylab.html"), page);
       remove(join(workspace, "_site"));
       const result = spawnSync("bash", ["-c", script], { cwd: runnerTemp, env: { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_WORKSPACE: workspace, FOOTER_COMMIT: footerCommit }, encoding: "utf8" });
       return { status: result.status, log: `${result.stdout}${result.stderr}` };
@@ -342,10 +358,272 @@ test("the Pages release step refuses to publish a committed symbolic link", { sk
     const bad = run("linked", linked);
     assert.notEqual(bad.status, 0, "a committed link must stop the site build");
     assert.match(bad.log, /title=Symbolic link::/);
+    assert.doesNotMatch(bad.log, /title=Site files::/, "the step stops at the link refusal");
+    assert.ok(bad.log.split("\n").includes("  symbolic link: ./assets/linked.txt"), "the link is listed with a fixed prefix");
     const top = run("top-linked", topLinked);
     assert.notEqual(top.status, 0, "a top-level link must stop it before cp follows it");
     assert.match(top.log, /title=Symbolic link::/);
+    assert.doesNotMatch(top.log, /title=Site files::/, "the step stops at the link refusal");
     assert.equal(existsSync(join(workspace, "_site/manifest.webmanifest")), false, "nothing was copied");
+    const hostileLink = run("hostile-link", hostileLinked);
+    assert.notEqual(hostileLink.status, 0, hostileLink.log);
+    assert.match(hostileLink.log, /title=Symbolic link::/);
+    assert.doesNotMatch(hostileLink.log, /title=Site files::/, "the step stops at the link refusal");
+    const hostileLinkLines = hostileLink.log.split("\n");
+    const listedLinks = hostileLinkLines.filter((line) => line.startsWith("  symbolic link: "));
+    assert.ok(listedLinks.length >= 2, "the link name is listed on prefixed lines");
+    for (const line of listedLinks) {
+      assert.match(line, /^  symbolic link: [A-Za-z0-9._\/? -]+$/);
+    }
+    for (const line of hostileLinkLines) {
+      assert.ok(!line.trimStart().startsWith("::error title=x"), "a link name cannot start a workflow command");
+    }
+    const linkError = hostileLinkLines.find((line) => line.includes("title=Symbolic link::"));
+    assert.ok(linkError, "the refusal is logged");
+    assert.ok(linkError.endsWith("step's log."), "the refusal carries no file name");
+    assert.equal(existsSync(join(workspace, "_site")), false, "nothing was copied");
+  } finally {
+    remove(temp);
+  }
+});
+
+test("the Pages release step refuses archive output that is not the committed bytes", { skip: !shellTools && "needs bash, git and tar" }, () => {
+  const temp = mkdtempSync(join(tmpdir(), "entropylab-pages-archive-"));
+  try {
+    const workspace = join(temp, "workspace");
+    mkdirSync(join(workspace, "assets"), { recursive: true });
+    mkdirSync(join(workspace, "src"));
+    mkdirSync(join(workspace, "scripts"));
+    cpSync(join(root, "scripts/release-worker-check.mjs"), join(workspace, "scripts/release-worker-check.mjs"));
+    for (const name of ["robots.txt", "sitemap.xml", "llms.txt", "manifest.webmanifest", "assets/favicon.png"]) writeFileSync(join(workspace, name), "x\n");
+    const template = 'const VERSION = "{{PWA_VERSION}}";\n';
+    writeFileSync(join(workspace, "src/service-worker.js"), template);
+    const preVersionPage = '<script src="service-worker.js?v={{PWA_VERSION}}"></script>';
+    const version = createHash("sha256").update(preVersionPage).update("x\n").update(template).digest("hex").slice(0, 16);
+    const page = preVersionPage.split("{{PWA_VERSION}}").join(version);
+    git(temp, "init", "-q", workspace);
+    git(workspace, "config", "core.autocrlf", "false");
+    git(workspace, "add", "-A");
+    git(workspace, "commit", "-qm", "site");
+    const plain = git(workspace, "rev-parse", "HEAD");
+
+    const script = stepScript(".github/workflows/pages-release.yml", "Build the site");
+    const run = (name, footerCommit, scriptText = script) => {
+      const runnerTemp = join(temp, name);
+      mkdirSync(join(runnerTemp, "release"), { recursive: true });
+      writeFileSync(join(runnerTemp, "release/entropylab.html"), page);
+      remove(join(workspace, "_site"));
+      const result = spawnSync("bash", ["-c", scriptText], { cwd: runnerTemp, env: { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_WORKSPACE: workspace, FOOTER_COMMIT: footerCommit }, encoding: "utf8" });
+      return { status: result.status, log: `${result.stdout}${result.stderr}` };
+    };
+    const good = run("plain", plain);
+    assert.equal(good.status, 0, good.log);
+    remove(join(workspace, "_site"));
+
+    const variants = [
+      ["export-subst", "llms.txt export-subst\n", () => {
+        writeFileSync(join(workspace, "llms.txt"), "$Format:%H$\n");
+      }, /site file: llms\.txt/],
+      ["export-ignore", "assets/favicon.png export-ignore\n", null, /site file: assets\/favicon\.png/],
+      ["crlf", "sitemap.xml text eol=crlf\n", null, /site file: sitemap\.xml/],
+      ["nested-crlf", "*.png text eol=crlf\n", () => {
+        renameSync(join(workspace, ".gitattributes"), join(workspace, "assets/.gitattributes"));
+      }, /site file: assets\/favicon\.png/],
+    ];
+    const variantCommits = {};
+    for (const [name, attributes, edit, listed] of variants) {
+      git(workspace, "checkout", "-q", plain);
+      writeFileSync(join(workspace, ".gitattributes"), attributes);
+      if (edit) edit();
+      git(workspace, "add", "-A");
+      git(workspace, "commit", "-qm", name);
+      const changed = git(workspace, "rev-parse", "HEAD");
+      variantCommits[name] = changed;
+      if (name === "export-subst") {
+        assert.equal(git(workspace, "show", `${changed}:llms.txt`), "$Format:%H$", "the blob keeps the unexpanded format");
+      }
+      if (name === "nested-crlf") {
+        assert.equal(git(workspace, "show", `${changed}:assets/.gitattributes`), "*.png text eol=crlf");
+        assert.equal(git(workspace, "ls-tree", "--name-only", changed, "--", ".gitattributes"), "", "the root attributes file does not exist");
+      }
+      const bad = run(name, changed);
+      assert.notEqual(bad.status, 0, `${name} must stop the site build\n${bad.log}`);
+      assert.match(bad.log, /title=Site files::a published site file is not the committed file/, name);
+      assert.match(bad.log, listed, name);
+      assert.equal(existsSync(join(workspace, "_site")), false, `${name}: nothing was copied`);
+    }
+
+    git(workspace, "checkout", "-q", plain);
+    writeFileSync(join(workspace, ".gitattributes"), "assets/** export-ignore\n");
+    writeFileSync(join(workspace, "assets/::error title=x::y.txt"), "x\n");
+    git(workspace, "add", "-A");
+    git(workspace, "commit", "-qm", "a command-shaped file name");
+    const hostile = run("hostile-name", git(workspace, "rev-parse", "HEAD"));
+    assert.notEqual(hostile.status, 0, hostile.log);
+    const hostileLines = hostile.log.split("\n");
+    assert.ok(hostileLines.some((line) => line.startsWith("  site file: ")), "the refused files are listed");
+    for (const line of hostileLines) {
+      if (line.startsWith("  site file: ")) {
+        assert.match(line, /^  site file: [A-Za-z0-9._\/? -]+$/);
+      }
+      assert.ok(!line.trimStart().startsWith("::error title=x"), "a file name cannot start a workflow command");
+    }
+
+    git(workspace, "checkout", "-q", plain);
+    writeFileSync(join(workspace, ".gitattributes"), "assets/** export-ignore\n");
+    writeFileSync(join(workspace, "assets/a\n::error title=x::y"), "x\n");
+    git(workspace, "add", "-A");
+    git(workspace, "commit", "-qm", "a line break in a file name");
+    const lineBreak = run("line-break-name", git(workspace, "rev-parse", "HEAD"));
+    assert.notEqual(lineBreak.status, 0, lineBreak.log);
+    for (const line of lineBreak.log.split("\n")) {
+      assert.ok(!line.trimStart().startsWith("::error title=x"), "a file name cannot start a workflow command");
+      assert.ok(!line.startsWith("??error"), "a file name cannot continue on a log line of its own");
+    }
+
+    git(workspace, "checkout", "-q", plain);
+    const headPlain = run("head-plain", variantCommits.crlf);
+    assert.notEqual(headPlain.status, 0, headPlain.log);
+    git(workspace, "checkout", "-q", variantCommits.crlf);
+    const headCrlf = run("head-crlf", plain);
+    assert.equal(headCrlf.status, 0, headCrlf.log);
+
+    git(workspace, "checkout", "-q", plain);
+    const treeLine = script.split("\n").find((line) => line.includes("ls-tree -r -z"));
+    assert.ok(treeLine, "the tree listing is readable");
+    const shortTreeLine = treeLine.replace("-- robots.txt sitemap.xml", "-- sitemap.xml");
+    assert.notEqual(shortTreeLine, treeLine, "the tree listing omits a file");
+    assert.equal(script.split(treeLine).length - 1, 1, "the tree listing replacement target occurs exactly once");
+    const shortTree = script.replace(treeLine, shortTreeLine);
+    const count = run("short-tree", plain, shortTree);
+    assert.notEqual(count.status, 0, count.log);
+    assert.match(count.log, /title=Site files::the site file counts differ/);
+    assert.equal(existsSync(join(workspace, "_site")), false, "a count difference stops the build before anything is copied");
+
+    const staticLine = script.split("\n").find((line) => line.includes('STATIC="$RUNNER_TEMP/static"'));
+    assert.ok(staticLine, "the static directory assignment is readable");
+    assert.equal(script.split(staticLine).length - 1, 1, "the static directory assignment occurs exactly once");
+    const toolMessageScript = script.replace(
+      staticLine,
+      `${staticLine}\nprintf '%s\\n' '::error title=x::y' '  ##[error]z' >&2`,
+    );
+    const toolMessage = run("tool-message", plain, toolMessageScript);
+    assert.equal(toolMessage.status, 0, toolMessage.log);
+    const toolMessageLines = toolMessage.log.split("\n");
+    assert.ok(
+      toolMessageLines.includes("  tool message: ??error title?x??y"),
+      "the tool message is kept with a fixed prefix and printable bytes",
+    );
+    for (const line of toolMessageLines) {
+      assert.ok(!line.trimStart().startsWith("::error title=x"), "a tool message cannot start a workflow command");
+      assert.ok(!line.includes("##["), "a tool message cannot carry the older workflow command form");
+    }
+
+    git(workspace, "checkout", "-q", plain);
+    writeFileSync(join(workspace, ".gitattributes"), "* ::error::forged-by-a-committed-line\n");
+    git(workspace, "add", ".gitattributes");
+    git(workspace, "commit", "-qm", "a forged attribute line");
+    const forgedAttribute = run("forged-attribute", git(workspace, "rev-parse", "HEAD"));
+    assert.equal(forgedAttribute.status, 0, forgedAttribute.log);
+    for (const line of forgedAttribute.log.split("\n")) {
+      assert.ok(!line.trimStart().startsWith("::error::forged"), "an attribute line cannot start a workflow command");
+    }
+    const forgedLines = forgedAttribute.log.split("\n").filter((line) => line.includes("forged-by-a-committed-line"));
+    assert.ok(forgedLines.length > 0, "git's message about the forged attribute line is in the log");
+    for (const line of forgedLines) {
+      assert.ok(line.startsWith("  tool message: "), "the message is behind the fixed prefix");
+      assert.ok(line.includes("??error??forged-by-a-committed-line"), "its bytes are filtered");
+    }
+    git(workspace, "checkout", "-q", plain);
+
+    const flood = 'i=0; while [ "$i" -lt 3000 ]; do echo "::error::forged line $i ................................................................" >&2; i=$((i+1)); done';
+    const flooded = run("flood", plain, shortTree.replace(staticLine, `${staticLine}\n${flood}`));
+    assert.notEqual(flooded.status, 0, "the count refusal still stops the step");
+    const floodLines = flooded.log.split("\n");
+    assert.ok(
+      floodLines.some((line) => line.startsWith("::error title=Site files::the site file counts differ")),
+      "the step's own error line is whole, not glued to a tool message",
+    );
+    assert.equal(
+      floodLines.filter((line) => line.startsWith("  tool message: ??error??forged line ")).length,
+      3000,
+      "every tool message arrives, each behind the prefix",
+    );
+    for (const line of floodLines) {
+      assert.ok(!line.includes("forged line") || line.startsWith("  tool message: "), "no tool message is cut or glued");
+    }
+
+    writeFileSync(join(workspace, "robots.txt"), "y\n");
+    git(workspace, "add", "-A");
+    git(workspace, "commit", "-qm", "changed robots");
+    const changed = git(workspace, "rev-parse", "HEAD");
+    const headChanged = run("head-changed", plain);
+    assert.equal(headChanged.status, 0, headChanged.log);
+    assert.equal(readFileSync(join(workspace, "_site/robots.txt"), "utf8"), "x\n", "the footer commit, not HEAD, selects the published bytes");
+    git(workspace, "checkout", "-q", plain);
+    const footerChanged = run("footer-changed", changed);
+    assert.equal(footerChanged.status, 0, footerChanged.log);
+    assert.equal(readFileSync(join(workspace, "_site/robots.txt"), "utf8"), "y\n", "the changed footer commit selects the published bytes");
+    git(workspace, "checkout", "-q", plain);
+  } finally {
+    remove(temp);
+  }
+});
+
+// The step must also refuse a worker template or a manifest that is not the
+// one the signed page's version commits to: the version is recomputed from
+// the verified page and the two archived files before anything is published.
+test("the Pages release step refuses a worker or manifest the signed page was not built with", { skip: !shellTools && "needs bash, git and tar" }, () => {
+  const temp = mkdtempSync(join(tmpdir(), "entropylab-pages-worker-"));
+  try {
+    const workspace = join(temp, "workspace");
+    mkdirSync(join(workspace, "assets"), { recursive: true });
+    mkdirSync(join(workspace, "src"));
+    mkdirSync(join(workspace, "scripts"));
+    cpSync(join(root, "scripts/release-worker-check.mjs"), join(workspace, "scripts/release-worker-check.mjs"));
+    for (const name of ["robots.txt", "sitemap.xml", "llms.txt", "assets/favicon.png"]) writeFileSync(join(workspace, name), "x\n");
+    const manifest = '{"name":"EntropyLab"}\n';
+    writeFileSync(join(workspace, "manifest.webmanifest"), manifest);
+    const template = 'const VERSION = "{{PWA_VERSION}}";\nconst CACHE = "entropylab-offline-" + VERSION;\n';
+    writeFileSync(join(workspace, "src/service-worker.js"), template);
+    // The page's version, computed as the build computes it: the first 16 hex
+    // of SHA-256(pre-version page || manifest || worker template).
+    const preVersionPage = '<script src="service-worker.js?v={{PWA_VERSION}}"></script>\n';
+    const version = createHash("sha256").update(preVersionPage).update(manifest).update(template).digest("hex").slice(0, 16);
+    const page = preVersionPage.split("{{PWA_VERSION}}").join(version);
+    git(temp, "init", "-q", workspace);
+    git(workspace, "add", "-A");
+    git(workspace, "commit", "-qm", "site");
+    const plain = git(workspace, "rev-parse", "HEAD");
+    // One line more in the worker template than the version commits to.
+    writeFileSync(join(workspace, "src/service-worker.js"), `${template}// one line the page was not built with\n`);
+    git(workspace, "add", "-A");
+    git(workspace, "commit", "-qm", "worker drift");
+    const workerDrift = git(workspace, "rev-parse", "HEAD");
+    git(workspace, "checkout", "-q", plain);
+    writeFileSync(join(workspace, "manifest.webmanifest"), '{"name":"Changed"}\n');
+    git(workspace, "add", "-A");
+    git(workspace, "commit", "-qm", "manifest drift");
+    const manifestDrift = git(workspace, "rev-parse", "HEAD");
+
+    const script = stepScript(".github/workflows/pages-release.yml", "Build the site");
+    const run = (name, footerCommit) => {
+      const runnerTemp = join(temp, name);
+      mkdirSync(join(runnerTemp, "release"), { recursive: true });
+      writeFileSync(join(runnerTemp, "release/entropylab.html"), page);
+      remove(join(workspace, "_site"));
+      const result = spawnSync("bash", ["-c", script], { cwd: runnerTemp, env: { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_WORKSPACE: workspace, FOOTER_COMMIT: footerCommit }, encoding: "utf8" });
+      return { status: result.status, log: `${result.stdout}${result.stderr}` };
+    };
+    const good = run("plain", plain);
+    assert.equal(good.status, 0, good.log);
+    for (const [name, commit, what] of [["worker-drift", workerDrift, "a changed worker"], ["manifest-drift", manifestDrift, "a changed manifest"]]) {
+      const bad = run(name, commit);
+      assert.notEqual(bad.status, 0, `${what} must stop the site build\n${bad.log}`);
+      assert.match(bad.log, /title=Service worker::/, what);
+      assert.equal(existsSync(join(workspace, "_site/service-worker.js")), false, `${what}: no worker is published`);
+      assert.equal(existsSync(join(workspace, "_site/manifest.webmanifest")), false, `${what}: no manifest is published`);
+    }
   } finally {
     remove(temp);
   }
