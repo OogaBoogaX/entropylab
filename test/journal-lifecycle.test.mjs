@@ -23,6 +23,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { addEntry, appendLog, createJournal, emptyDocument, formatStamp, journalNotebookRuns, journalPageNotesText, mergeLogHistory, wipeDocument, wipeJournal } from "../src/js/journal.js";
+import { VANITY_HARDENED, VANITY_MAX_INDEX } from "../src/js/vanity.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const app = readFileSync(join(root, "src/js/app.js"), "utf8");
@@ -889,6 +890,7 @@ function vanityAuditHarness({ rejected = false } = {}) {
     accountHardened: true, pathPrefix: [], path: [0], node: new Uint8Array([1, 2]),
   };
   const context = vm.createContext({
+    VANITY_HARDENED, VANITY_MAX_INDEX,
     hodlJournalGeneration: 0, hodlWorkspace: "vanity", hodlVanityRunning: false,
     hodlVanityGrinder: null, hodlVanityMatches: [], hodlVanityFound: 0,
     hodlVanityDisplayLimit: 100, hodlVanityStopFirst: false, hodlVanityLiveRate: 0,
@@ -907,9 +909,31 @@ function vanityAuditHarness({ rejected = false } = {}) {
       cancel() { this.cancelled = true; }
     },
   });
-  vm.runInContext(["hodlRunVanity", "hodlVanityStop", "hodlVanityCancel"].map(auditSlice).join("\n"), context);
+  // app.js has no top-level declaration of these constants to slice: it
+  // imports them from ./vanity.js, so the harness injects the same bindings
+  // (imported above) rather than retyping their values. Pin the provenance.
+  for (const name of ["VANITY_HARDENED", "VANITY_MAX_INDEX"])
+    assert.match(app, new RegExp(`^import \\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*["']\\./vanity\\.js["'];`, "m"), name + ": app.js must import it from ./vanity.js");
+  vm.runInContext(["hodlVanityPathIsNonStandard", "hodlRunVanity", "hodlVanityStop", "hodlVanityCancel"].map(auditSlice).join("\n"), context);
   return { context, events, runs, input };
 }
+
+test("a Vanity run judges its whole path against the standard path", () => {
+  const H = VANITY_HARDENED;
+  const run = (script, pathPrefix, path) => {
+    const h = vanityAuditHarness();
+    Object.assign(h.input, { method: "passphrase", script, pathPrefix, path });
+    h.context.hodlRunVanity();
+    return vm.runInContext("hodlVanityRun", h.context);
+  };
+
+  const standard = run("p2wpkh", [84 + H, H, H], [0, 0]);
+  assert.equal(standard.nonStandardPath, false);
+  assert.equal(standard.path.length, 5);
+  assert.equal(run("p2wpkh", [84 + H, H, H], [0, 20]).nonStandardPath, true);
+  assert.equal(run("p2wpkh", [84 + H, H, H], [2, 0]).nonStandardPath, true);
+  assert.equal(run("sp", [352 + H, H, H], [0 + H, 0]).nonStandardPath, false);
+});
 
 test("Debug Vanity lifecycle records bounded outcomes without candidate, input or error text", () => {
   const h = vanityAuditHarness();

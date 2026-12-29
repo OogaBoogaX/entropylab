@@ -33,7 +33,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MiniDocument, MiniElement } from "./mini-dom.mjs";
-import { initTextServiceOptOuts, initTranslationWarning, optOutTextFields } from "../src/js/text-services.js";
+import { initTextServiceOptOuts, initTranslationWarning, optOutTextField, optOutTextFields } from "../src/js/text-services.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const shell = readFileSync(join(root, "src/shell.html"), "utf8");
@@ -119,6 +119,56 @@ test("controls that hold no text are left alone", () => {
   }
 });
 
+test("every text field in the shell opts out of autocorrect", () => {
+  const { doc } = stampedShell();
+  const fields = doc.body.querySelectorAll("input, textarea").filter(isText);
+  assert.ok(fields.length > 40, `found only ${fields.length} text fields; the shell parse is broken`);
+  for (const field of fields) {
+    assert.equal(field.getAttribute("autocorrect"), "off", `#${field.id || field.tagName} must set autocorrect="off"`);
+  }
+});
+
+test("the passphrase fields opt out of autocorrect", () => {
+  // A keyboard that corrects a word behind the mask changes the passphrase,
+  // and the wallet derived is a different, valid one.
+  const { doc } = stampedShell();
+  for (const id of ["pass", "bip47-pass", "sp-pass", "psbt-pass", "nonce-pass"]) {
+    const field = doc.getElementById(id);
+    assert.ok(field, `#${id} must exist in the shell`);
+    assert.equal(field.getAttribute("autocorrect"), "off", `#${id} must set autocorrect="off"`);
+  }
+});
+
+test("a field that names its own autocorrect value keeps it", () => {
+  const doc = new MiniDocument();
+  const named = doc.createElement("input");
+  named.setAttribute("autocorrect", "on");
+  optOutTextField(named);
+  assert.equal(named.getAttribute("autocorrect"), "on", "a field's own autocorrect value must be kept");
+  const plain = doc.createElement("input");
+  optOutTextField(plain);
+  assert.equal(plain.getAttribute("autocorrect"), "off", 'a field with no autocorrect attribute must get "off"');
+});
+
+test("the Journal password fields keep their managers and still opt out of autocorrect", () => {
+  const { doc } = stampedShell();
+  for (const id of JOURNAL_PASSWORDS) {
+    const field = doc.getElementById(id);
+    assert.ok(field, `#${id} must exist in the shell`);
+    assert.equal(field.hasAttribute("data-password-manager"), true, `#${id} must be marked data-password-manager`);
+    assert.equal(field.getAttribute("autocorrect"), "off", `#${id} must set autocorrect="off"`);
+  }
+});
+
+test("controls that hold no text get no autocorrect attribute", () => {
+  const { doc } = stampedShell();
+  const controls = doc.body.querySelectorAll("input").filter((field) => !isText(field));
+  assert.ok(controls.some((field) => field.getAttribute("type") === "checkbox") && controls.some((field) => field.getAttribute("type") === "file"));
+  for (const field of controls) {
+    assert.equal(field.hasAttribute("autocorrect"), false, `#${field.id} (${field.getAttribute("type")}) must not get autocorrect`);
+  }
+});
+
 test("the page root turns off writing suggestions and every field added later is stamped", () => {
   const doc = new MiniDocument();
   const html = new MiniElement("html", doc);
@@ -158,6 +208,33 @@ test("the page root turns off writing suggestions and every field added later is
   const focused = doc.createElement("textarea");
   focusListeners[0].listener({ target: focused });
   assertAttrs(focused, all, "a field stamped on focus");
+});
+
+test("a field added after init is stamped with autocorrect off", () => {
+  const doc = new MiniDocument();
+  const html = new MiniElement("html", doc);
+  html.append(doc.body);
+  doc.documentElement = html;
+  doc.addEventListener = () => {};
+  const observers = [];
+  const original = globalThis.MutationObserver;
+  globalThis.MutationObserver = class {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe(target, options) { this.target = target; this.options = options; }
+  };
+  try {
+    doc.body.innerHTML = '<input id="early-ac">';
+    initTextServiceOptOuts(doc);
+  } finally {
+    globalThis.MutationObserver = original;
+  }
+  assert.equal(doc.getElementById("early-ac").getAttribute("autocorrect"), "off", "a field present at boot must get autocorrect=\"off\"");
+  assert.equal(observers.length, 1);
+  const added = doc.createElement("div");
+  added.innerHTML = '<input id="later-ac">';
+  doc.body.append(added);
+  observers[0].callback([{ addedNodes: [added] }]);
+  assert.equal(doc.getElementById("later-ac").getAttribute("autocorrect"), "off", "a field added later must get autocorrect=\"off\"");
 });
 
 test("a machine-translated page shows the translation warning and keeps it up", () => {

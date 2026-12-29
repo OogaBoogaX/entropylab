@@ -1781,6 +1781,41 @@
     assert(!document.querySelector('img[src="x"]') && window.__browserTestInjected !== true, "Input executed markup");
   });
 
+  await test("Seed autocomplete completes the last word like every other word", async () => {
+    await chooseMode("Seed phrase");
+    const lengthSelect = document.getElementById("seed-length-select");
+    const previousLength = lengthSelect.value;
+    lengthSelect.value = "12";
+    lengthSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    const seedField = await until(() => document.getElementById("seed"), "seed input");
+    input(seedField, "");
+    const autocompleteToggle = document.getElementById("seed-autocomplete");
+    const wasChecked = autocompleteToggle.checked;
+    if (!wasChecked) autocompleteToggle.click();
+    // BIP39 test vector for entropy 0x7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f.
+    const first11 = "legal winner thank year wave sausage worth useful legal winner thank";
+    const type = (text, data) => {
+      seedField.value = text;
+      seedField.focus();
+      seedField.setSelectionRange(seedField.value.length, seedField.value.length);
+      seedField.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data }));
+    };
+    try {
+      input(seedField, first11 + " ");
+      type(first11 + " y", "y");
+      equal(seedField.value, first11 + " y");
+      type(first11 + " yel", "yel");
+      equal(seedField.value, first11 + " yellow ");
+      await until(() => !document.getElementById("go").disabled, "complete valid phrase did not enable #go");
+    } finally {
+      input(seedField, "");
+      const toggle = document.getElementById("seed-autocomplete");
+      if (toggle.checked !== wasChecked) toggle.click();
+      lengthSelect.value = previousLength;
+      lengthSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  });
+
   await test("cards hide dealt values by default and one valid card enables a testing seed", async () => {
     await chooseMode("Cards");
     const cards = await until(() => document.getElementById("cards"), "card transcript input");
@@ -7073,6 +7108,111 @@
     assert(!document.getElementById("key-match-purpose"), "An imported account xpub cannot change its ancestral purpose");
   });
 
+  // Runs before the known-wallet case: it types into the Key Station fields, which
+  // retires a derived wallet that the cases after the known-wallet case rely on.
+  await test("retyping an Advanced entry number keeps its hardening", async () => {
+    const advanced = document.getElementById("derivation-advanced");
+    const derivationPath = document.getElementById("derivation-path");
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+    await chooseMode("Seed phrase");
+    const seed = await until(() => document.getElementById("seed"), "seed input");
+    const saved = { seed: seed.value, open: advanced.open, fields: {} };
+    for (const id of ["purpose", "network", "account"]) saved.fields[id] = { value: document.getElementById(id).value, checked: document.getElementById(`${id}-harden`).checked };
+    chooseSeedWords(12);
+    input(seed, "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about");
+    advanced.open = true;
+    const retype = (field) => {
+      field.focus();
+      field.value = "1";
+      field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "1" }));
+    };
+    const account = document.getElementById("account"), accountHarden = document.getElementById("account-harden"), accountHelp = document.getElementById("account-help");
+    retype(account);
+    equal(account.value, "1'", "Retyping the account number dropped its hardening mark");
+    assert(accountHarden.checked, "Retyping the account number unticked its Harden box");
+    assert(derivationPath.value.includes("/1'/"), `The retyped account did not stay hardened in the derivation path (${derivationPath.value})`);
+    const hardenedAccountHelp = accountHelp.textContent;
+    account.value = "1";
+    account.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
+    equal(account.value, "1'", "Deleting into the account number dropped its hardening mark");
+    assert(accountHarden.checked, "Deleting into the account number unticked its Harden box");
+    assert(derivationPath.value.includes("/1'/"), `The account did not stay hardened in the derivation path (${derivationPath.value})`);
+    accountHarden.click();
+    equal(account.value, "1", "Clicking the account Harden box did not remove the mark");
+    assert(derivationPath.value.includes("/1/"), `The unhardened account did not reach the derivation path (${derivationPath.value})`);
+    const unhardenedAccountHelp = accountHelp.textContent;
+    assert(unhardenedAccountHelp !== hardenedAccountHelp, "The account help line did not change when the mark was removed");
+    accountHarden.click();
+    equal(account.value, "1'", "Clicking the account Harden box did not restore the mark");
+    equal(accountHelp.textContent, hardenedAccountHelp, "The account help line did not return to the hardened text");
+    account.value = "";
+    account.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
+    equal(account.value, "", "Clearing the account field did not leave it empty");
+    assert(account.classList.contains("bad"), "An empty account field was not marked invalid");
+    account.value = "7";
+    account.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "7" }));
+    equal(account.value, "7'", "Retyping the cleared account number dropped its hardening mark");
+    assert(accountHarden.checked, "Retyping the cleared account number unticked its Harden box");
+    input(account, "1'");
+    const purpose = document.getElementById("purpose");
+    retype(purpose);
+    equal(purpose.value, "1'", "Retyping the purpose number dropped its hardening mark");
+    assert(document.getElementById("purpose-harden").checked, "Retyping the purpose number unticked its Harden box");
+    assert(derivationPath.value.startsWith("m/1'/"), `The retyped purpose did not stay hardened in the derivation path (${derivationPath.value})`);
+    const network = document.getElementById("network");
+    retype(network);
+    equal(network.value, "1'", "Retyping the network number dropped its hardening mark");
+    assert(document.getElementById("network-harden").checked, "Retyping the network number unticked its Harden box");
+    assert(derivationPath.value.startsWith("m/1'/1'/"), `The retyped network did not stay hardened in the derivation path (${derivationPath.value})`);
+    for (const id of ["purpose", "network", "account"]) {
+      const field = document.getElementById(id);
+      input(field, saved.fields[id].value);
+      const box = document.getElementById(`${id}-harden`);
+      if (box.checked !== saved.fields[id].checked) box.click();
+    }
+    input(seed, saved.seed);
+    advanced.open = saved.open;
+  });
+
+  await test("retyping a MultiSig path step keeps its hardening", async () => {
+    document.querySelector('#workspace [data-workspace="msig"]').click();
+    await until(() => !document.getElementById("msig-manager").hidden, "MS Station");
+    let row = document.querySelector("#msig-keys .msig-key-row");
+    assert(row, "MS Station did not show a co-signer row");
+    const keyBox = row.querySelector("textarea");
+    const rememberedKey = keyBox.value;
+    if (rememberedKey !== "") input(keyBox, "");
+    await until(() => {
+      row = document.querySelector("#msig-keys .msig-key-row");
+      return row && [...row.querySelectorAll(".msig-path-component")].some((field) => field.querySelector(".msig-path-component-harden")?.checked);
+    }, "No hardened MultiSig path step was found");
+    const cosignerAdvanced = row.querySelector(".msig-cosigner-advanced");
+    if (cosignerAdvanced && !cosignerAdvanced.open) cosignerAdvanced.open = true;
+    const component = [...row.querySelectorAll(".msig-path-component")].find((field) => field.querySelector(".msig-path-component-harden")?.checked);
+    assert(component, "No hardened MultiSig path step was found");
+    const step = component.querySelector(".msig-path-component-input"), stepHarden = component.querySelector(".msig-path-component-harden"), fullPath = row.querySelector(".msig-full-path");
+    const rememberedPath = fullPath.value, rememberedStep = step.value, stepNumber = rememberedStep.replace(/[^0-9]/g, "");
+    step.value = stepNumber;
+    step.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
+    equal(step.value, `${stepNumber}'`, "Deleting into a hardened MultiSig path step dropped its mark");
+    assert(stepHarden.checked, "Deleting into a hardened MultiSig path step unticked its Harden box");
+    equal(fullPath.value, rememberedPath, "The MultiSig full path changed when a hardened step was edited");
+    step.value = "7";
+    step.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "7" }));
+    equal(step.value, "7'", "Retyping a hardened MultiSig path step dropped its mark");
+    assert(stepHarden.checked, "Retyping a hardened MultiSig path step unticked its Harden box");
+    assert(fullPath.value.includes("/7'"), `The retyped MultiSig step did not reach the full path hardened (${fullPath.value})`);
+    step.value = stepNumber;
+    step.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: stepNumber }));
+    equal(fullPath.value, rememberedPath, "The MultiSig full path was not restored after the step edits");
+    if (cosignerAdvanced) cosignerAdvanced.open = false;
+    if (rememberedKey !== "") {
+      const currentKeyBox = document.querySelector("#msig-keys .msig-key-row").querySelector("textarea");
+      input(currentKeyBox, rememberedKey);
+    }
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+  });
+
   await test("a known BIP39 wallet can be derived through the UI", async () => {
     chooseSeedWords(12);
     await chooseMode("Number bases");
@@ -7923,6 +8063,24 @@
     assert(document.querySelector("#msig-keys .msig-full-path").value.endsWith(`${firstPath.slice(1)}/7`), `A /7/5/* import did not keep the public step on the key (${document.querySelector("#msig-keys .msig-full-path").value})`);
     assert(!document.getElementById("msig-go").disabled, `An imported wallet with a public step did not validate: ${document.getElementById("msig-go").title}`);
     document.getElementById("msig-wipe").click();
+    // A descriptor whose wrapper names a different script type than its key
+    // origins is refused before anything in the form changes: the form takes
+    // the script type from the keys, so importing would build another wallet.
+    input(document.getElementById("msig-network"), /\]tpub/.test(importedKey) ? "1" : "0");
+    importPanel.open = true;
+    input(document.getElementById("msig-descriptor"), `sh(wsh(sortedmulti(1,${importedKey}/0/*)))`);
+    document.getElementById("msig-descriptor-import").click();
+    const refusalStatus = document.getElementById("msig-descriptor-status");
+    assert(refusalStatus.classList.contains("bad") && !refusalStatus.hidden, "A descriptor whose wrapper disagrees with its key origins was not refused");
+    equal(document.getElementById("msig-x-0").value, "", "A refused descriptor still filled a co-signer field");
+    assert(!document.getElementById("msig-threshold-control").disabled, "A refused descriptor locked the quorum controls");
+    assert(document.getElementById("msig-go").disabled, "A refused descriptor enabled deriving");
+    // The same keys under their own wrapper still import.
+    input(document.getElementById("msig-descriptor"), `wsh(sortedmulti(1,${importedKey}/0/*))`);
+    document.getElementById("msig-descriptor-import").click();
+    assert(document.getElementById("msig-x-0").value !== "", "A descriptor whose wrapper matches its keys did not import after a refusal");
+    assert(!document.getElementById("msig-descriptor-status").classList.contains("bad"), "A matching descriptor kept the refusal status");
+    document.getElementById("msig-wipe").click();
     // A known spec's key on the wrong script type is never silently Custom:
     // a BIP44 origin on a Native SegWit card keeps the card's spec and is
     // refused, and is accepted only when the user chooses Custom.
@@ -8224,6 +8382,45 @@
     equal(multisigDerive.title === "A derivation is already running.", false, "The multisig derive button kept its busy hint after the run");
   });
 
+  await test("typing a two-digit key count does not lower the signatures needed", async () => {
+    const msigTab = document.querySelector('#workspace [data-workspace="msig"]');
+    assert(msigTab, "MultiSig workspace tab is missing");
+    msigTab.click();
+    const mSlider = document.getElementById("msig-m");
+    const nSlider = document.getElementById("msig-n");
+    const nNumber = document.getElementById("msig-n-number");
+    if (mSlider.value !== "2") input(mSlider, "2");
+    if (nSlider.value !== "3") input(nSlider, "3");
+    equal(mSlider.value, "2");
+    equal(nSlider.value, "3");
+    // "12" is "1" for a moment: a key count below the signatures needed must
+    // wait for the box to be committed, not drop a 2-of-3 to 1-of-12.
+    input(nNumber, "1");
+    equal(mSlider.value, "2", "the first digit of 12 lowered the signatures needed");
+    equal(nSlider.value, "3", "the first digit of 12 changed the key count");
+    equal(document.querySelectorAll("#msig-keys textarea").length, 3);
+    equal(nNumber.value, "1", "the key-count box was rewritten while it was being typed");
+    input(nNumber, "12");
+    equal(nSlider.value, "12");
+    equal(mSlider.value, "2");
+    equal(document.querySelectorAll("#msig-keys textarea").length, 12);
+    input(nNumber, "1");
+    nNumber.dispatchEvent(new Event("change", { bubbles: true }));
+    equal(mSlider.value, "1");
+    equal(nSlider.value, "1");
+    equal(document.querySelectorAll("#msig-keys textarea").length, 1);
+    input(nNumber, "3");
+    nNumber.dispatchEvent(new Event("change", { bubbles: true }));
+    const mNumber = document.getElementById("msig-m-number");
+    input(mNumber, "2");
+    mNumber.dispatchEvent(new Event("change", { bubbles: true }));
+    equal(mSlider.value, "2");
+    equal(nSlider.value, "3");
+    const keyTab = document.querySelector('#workspace [data-workspace="calc"]');
+    assert(keyTab, "key workspace tab is missing");
+    keyTab.click();
+  });
+
   await test("multisig purpose follows standard selections, detects origins, and accepts a custom index", async () => {
     const legacyTab = [...document.querySelectorAll("#acct-tabs button")].find((button) => button.textContent.includes("Legacy"));
     assert(legacyTab, "Legacy account tab is missing");
@@ -8291,6 +8488,7 @@
     );
     input(document.getElementById("msig-x-1"), "");
     input(document.getElementById("msig-n-number"), "1");
+    document.getElementById("msig-n-number").dispatchEvent(new Event("change", { bubbles: true }));
     equal(document.getElementById("msig-m").value, "1");
     equal(document.getElementById("msig-n").value, "1");
     equal(document.querySelectorAll("#msig-keys textarea").length, 1);
@@ -8384,6 +8582,7 @@
     script.click();
     input(document.getElementById("msig-network"), "0");
     input(document.getElementById("msig-n-number"), "1");
+    document.getElementById("msig-n-number").dispatchEvent(new Event("change", { bubbles: true }));
   };
   const setMsigArrivedSpec = (id) => {
     const select = document.querySelector("#msig-keys [data-msig-spec]");
@@ -8556,6 +8755,7 @@
     setMsigScript("p2wsh");
     input(document.getElementById("msig-network"), "0");
     input(document.getElementById("msig-n-number"), "1");
+    document.getElementById("msig-n-number").dispatchEvent(new Event("change", { bubbles: true }));
     // The key declares branch 0 only, so the window must be exactly branch 0 (#1518 panel rule).
     input(document.getElementById("msig-branch-range"), "1");
     input(document.getElementById("msig-x-0"), decorated);
@@ -8661,6 +8861,7 @@
     setMsigScript("p2wsh");
     input(document.getElementById("msig-network"), "0");
     input(document.getElementById("msig-n-number"), "1");
+    document.getElementById("msig-n-number").dispatchEvent(new Event("change", { bubbles: true }));
     input(document.getElementById("msig-x-0"), `${deepKey}/*`);
     await until(
       () => (document.querySelector("[data-msig-key-status]")?.textContent || "").includes("branch 20, outside the form's branch window 0-1"),
@@ -9087,6 +9288,60 @@
   // fingerprint of the published xprv above (vectors[0].xprv), and the PSBT
   // and Nonce session roots are that xprv itself. @scure/bip32 reports the
   // fingerprint as b4e3f5ed; the empty passphrase is 73c5da0a.
+  // The box's text is the mask, never the passphrase, so it must not leave
+  // the box: bullets copied, cut or dragged out and pasted back arrive as an
+  // ordinary insert and are stored as the passphrase. A password field
+  // refuses the same three.
+  await test("a masked passphrase box refuses copy, cut and drag", async () => {
+    const bullets = (n) => "•".repeat(n);
+    const pass = document.getElementById("pass"), psbtPass = document.getElementById("psbt-pass");
+    let psbtFilled = false, wordsChecked = false;
+    const typePass = (field, text) => {
+      field.focus();
+      for (const character of text) field.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data: character, cancelable: true, bubbles: true }));
+    };
+    const refuses = (field, text) => {
+      const before = field.value;
+      equal(before, bullets([...text].length), "the passphrase box did not hold only the mask");
+      for (const event of [new ClipboardEvent("copy", { bubbles: true, cancelable: true }), new ClipboardEvent("cut", { bubbles: true, cancelable: true }), new DragEvent("dragstart", { bubbles: true, cancelable: true })]) {
+        field.dispatchEvent(event);
+        equal(event.defaultPrevented, true, `a masked passphrase box did not refuse ${event.type}`);
+      }
+      equal(field.value, before, "a copy, cut or drag changed the passphrase box");
+      equal(field.value, bullets([...text].length), "the passphrase box held more than the mask");
+    };
+    try {
+      document.querySelector('#workspace [data-workspace="calc"]').click();
+      await until(() => !document.getElementById("key-manager").hidden, "key workspace");
+      chooseSeedWords(12);
+      await chooseMode("Seed phrase");
+      const wordsSwitch = await until(() => document.getElementById("passphrase-bip39-words"), "the passphrase word-mode switch");
+      wordsChecked = wordsSwitch.checked;
+      if (wordsSwitch.checked) wordsSwitch.click();
+      input(document.getElementById("seed"), vectors[0].mnemonic);
+      input(pass, "");
+      typePass(pass, "TREZOR");
+      refuses(pass, "TREZOR");
+
+      document.querySelector('#workspace [data-workspace="psbt"]').click();
+      document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
+      await until(() => !document.getElementById("psbt-card").hidden, "PSBT Inspector");
+      document.getElementById("psbt-wipe").click();
+      input(document.getElementById("psbt-text"), "0000000000");
+      input(document.getElementById("psbt-key"), vectors[0].mnemonic);
+      typePass(psbtPass, "TREZOR");
+      psbtFilled = true;
+      refuses(psbtPass, "TREZOR");
+    } finally {
+      if (psbtFilled) document.getElementById("psbt-wipe").click();
+      document.querySelector('#workspace [data-workspace="calc"]').click();
+      const wordsSwitch = document.getElementById("passphrase-bip39-words");
+      if (wordsSwitch && wordsSwitch.checked !== wordsChecked) wordsSwitch.click();
+      input(pass, "");
+      chooseSeedWords(24);
+    }
+  });
+
   await test("station passphrase fields hold only bullets, and the passphrase still derives the published seed", async () => {
     const bullets = (n) => "\u2022".repeat(n);
     const mnemonic = vectors[0].mnemonic;
