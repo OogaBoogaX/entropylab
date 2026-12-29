@@ -3,13 +3,145 @@
 Release notes for EntropyLab. Each release is a single self-contained
 `entropylab.html`; verify it against the signed `SHA256SUMS.txt` before use.
 
-## Unreleased
+## v1.1.134 — 2026-12-29
 
-- **Release signing: MrHodlX's interim key `DB19EF73…B54F` is revoked**
-  (reason: superseded, 2026-12-17). It was retired on schedule, now that
-  releases are signed with YubiKey A; it was not compromised. Its signature
-  on v1.1.0 still checks as good, with a "key revoked" warning. See
+A security and fix release, and a recommended update for everyone on v1.1.72
+or older. New features merged since v1.1.0 stay in preview builds
+(preview.entropylab.online) and are not part of this release. The version
+number counts the pull requests merged since v1.1.0.
+
+**If you use the website or the installed web app:** the first open after the
+update can still show the old page from the cache. Open it while online, close
+it, open it again, and check the version in the footer.
+
+### Security fixes
+
+- **Results that outlived their inputs**
+  ([GHSA-xm39-886w-63m4](https://github.com/OogaBoogaX/entropylab/security/advisories/GHSA-xm39-886w-63m4)):
+  - Silent Payments Send and Verify drop their result when a field it was
+    computed from changes, and Send names the recipient each output pays.
+  - A PSBT Inspector or Nonce Inspector report always belongs to the fields
+    beside it.
+  - Switching workspace during a Key Station or MultiSig derive now cancels
+    it, so its result cannot land in the other workspace.
+- **Key entry that could quietly give a different wallet**
+  ([GHSA-6vcm-97rm-3cmx](https://github.com/OogaBoogaX/entropylab/security/advisories/GHSA-6vcm-97rm-3cmx)):
+  - Autocomplete picks the last seed word by the same whole-list rule as every
+    other word.
+  - Text fields ask the keyboard not to autocorrect what you type.
+  - A failed switch between seed words and word numbers no longer brings back
+    the earlier phrase.
+  - Retyping a hardened path step keeps it hardened until the Harden box is
+    unticked.
+  - Typing a two-digit MultiSig key count no longer lowers the signatures
+    needed.
+  - A descriptor whose key origins name another script type than its wrapper is
+    refused, and so is a co-signer key whose origin path does not fit its
+    depth.
+  - A masked passphrase box refuses copy, cut and drag.
+  - The Silent Payments, BIP-47 and BIP-85 key pickers no longer write a Secure
+    entry key into a visible field.
+  - Vanity search says when a match is not on the standard path for its
+    address type (a BIP-85 child has its own note).
+- **Verdict rows say only what was checked**
+  ([GHSA-4mx2-xf5r-p6xm](https://github.com/OogaBoogaX/entropylab/security/advisories/GHSA-4mx2-xf5r-p6xm)):
+  - PSBT Inspector: an output outside an account's receive and change
+    branches, at index 1,000,000 or higher, or with the wrong address type for
+    its path no longer gets a green "(verified)" row. It is marked red, with
+    "Unusual path" or "Unusual address type".
+  - PSBT Inspector: a new amber warning shows when none of the outputs pays a
+    change address of your wallet. An ordinary transaction can trigger it too:
+    compare the amounts.
+  - PSBT Inspector: with an imported account key, your own outputs can read
+    "key verified; address type not checked" in amber, because such a key does
+    not say which address type its wallet uses.
+  - The fee-bump note shows how much the fee goes up and what the added inputs
+    are worth, when the files prove those amounts.
+  - The raw transaction report warns about inputs whose signature flag does not
+    commit to the whole transaction, and reports a repeated ECDSA nonce even
+    when the signer is unknown.
+  - Bitcoin Core tab: a wallet file that SQLite or Bitcoin Core could read
+    differently is refused. Cached parent keys are re-derived where the file
+    allows it, and one that fails or cannot be checked is never shown as a
+    pass. A failed check blocks Import and Download.
+  - Bitcoin Core tab: an encrypted wallet normally reads "NOT FULLY CHECKED",
+    because EntropyLab cannot unlock it. That alone does not mean the file is
+    damaged.
+  - A BOLT12 invoice shows its own amount, and warns when it differs from what
+    the offer and request ask for, if the two can be compared.
+  - BIP-47 shows no payment code for a transaction that was not made for the
+    loaded key.
+  - Timestamp proofs: if you supply the original file and the proof names it by
+    a hash EntropyLab does not compute, the result is "UNSUPPORTED", not a
+    match.
+- **End Session** gives the Lightning key worker up to half a second to confirm
+  it wiped its memory, and says so when it did not.
+- **Crafted files**: a small PSBT or raw transaction that claims far more data
+  than it holds is refused before it can freeze the tab.
+- **Website deploy**
+  ([GHSA-7v88-fqjf-2hpf](https://github.com/OogaBoogaX/entropylab/security/advisories/GHSA-7v88-fqjf-2hpf)):
+  the live site publishes only files from the exact commit the signed page
+  names, and the deploy stops when any of them differs. A signed download you
+  verified yourself was not affected.
+
+### Fixed
+
+- **Seed passphrase**: the PSBT and Nonce Inspectors ask before seed words load
+  without a passphrase after a key that used one (#1807).
+- **Session key**: changing it clears both inspectors' results (#1806).
+- **Nonce checks in a PSBT**: an ECDSA signature that fails verification, or is
+  not strict DER, withholds the green "No repeated ECDSA nonce r values were
+  found" line (#1749, #1750, #1756, #1766). One r value under two different
+  public keys is now a problem in the summary, not "Incomplete".
+- **PSBT Compare**: changed input amounts, scripts and Taproot data get their
+  own warning line instead of counting as metadata (#1713).
+- **PSBT Editor**: when you leave the page and come back, the PSBT you were
+  editing is shown again. The status line says when a load replaced your
+  edits.
+- **Brain wallet as an HD wallet** uses the first address and branch the form
+  shows.
+- **Vanity Update key** puts the open multisig wallet back when it ends, and
+  refuses a Secure entry key whose words are not on the page.
+- **Address check** says that a match only counts on a different device from
+  the wallet that showed the address (#1765).
+- **Translations**: corrected German, Spanish, French and Portuguese safety
+  sentences (#1808). Sentences added by the latest security fixes show in
+  English until they are translated.
+
+### Known limits
+
+- In a very large wallet file (more than about 8,000 descriptors or 50,000
+  imported keys) the remaining cache records read "was not checked" and count
+  as failed, which blocks Import and Download.
+- A wallet file with hardened wildcard descriptors shows failed checks on
+  purpose, because its cache cannot be re-derived. Import and Download stay
+  blocked for it too.
+- A saved key does not remember the "Match derivation purpose to script type"
+  switch. After you load a saved key, look at the switch and set it the way
+  you want.
+- On a touch screen, if the keyboard stays open when you tap the button for a
+  Silent Payments Send or Verify, closing it clears the result. Press the
+  button again and the result stays.
+
+### Preview builds only
+
+- **SLIP-39 shares made from dice** use a new random stream that the master
+  secret does not reveal. If you made shares from dice in an earlier preview,
+  make a new set with **Make shares**, not with **Replace these shares**.
+
+### Build and release
+
+- **MrHodlX's interim signing key `DB19EF73…B54F` is revoked** (reason:
+  superseded, 2026-12-17). It was retired on schedule, now that releases are
+  signed with YubiKey A; it was not compromised. Its signature on v1.1.0 still
+  checks as good, with a warning that the key is revoked once you import the
+  revoked key from the repository. v1.1.0 now has two counting signatures
+  instead of the three a release needs, so use a current release. See
   [SECURITY.md → Release signing keys](SECURITY.md#release-signing-keys).
+- **Verify guide**: count at least three different signers from the guide's own
+  table, whatever the release notes list (#1809).
+- **Android wrapper**: it embeds v1.1.72 until its own update after this
+  release (#1762).
 
 ## v1.1.72 — 2026-12-10
 

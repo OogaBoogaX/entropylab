@@ -1,6 +1,6 @@
 # EntropyLab security posture
 
-EntropyLab is one self-contained HTML file that turns entropy you supply into Bitcoin keys and wallet data, built to run on a computer that never goes online. This page lists what protects it, where to check each claim, and the limits we know of. Check every claim against the code at the commit you are evaluating: `rock` is the development line, and [v1.0.0](https://github.com/OogaBoogaX/entropylab/releases/tag/v1.0.0) is the latest signed release.
+EntropyLab is one self-contained HTML file that turns entropy you supply into Bitcoin keys and wallet data, built to run on a computer that never goes online. This page lists what protects it, where to check each claim, and the limits we know of. Check every claim against the code at the commit you are evaluating: `rock` is the development line, and the [Releases page](https://github.com/OogaBoogaX/entropylab/releases/latest) has the latest signed release.
 
 ## How a change gets in
 
@@ -29,7 +29,7 @@ To our knowledge (November 2026), no other open-source Bitcoin key tool publishe
 
 ## Releases you can verify
 
-- **Signed by four maintainers.** v1.0.0 carries 4 of 4 signatures (russeree, MrHodlX, w-s-bitcoin, timechainb) over its `SHA256SUMS.txt`, plus an OpenTimestamps proof.
+- **Signed by at least three maintainers.** Four maintainers (russeree, MrHodlX, w-s-bitcoin, timechainb) hold release signing keys, and at least three of them sign each release's `SHA256SUMS.txt`. Each release also carries an OpenTimestamps proof.
 - **Byte-for-byte reproducible inside the pinned build image.** CI rebuilds the page in two environments and requires identical bytes. The image itself is not bit-for-bit reproducible, and its compilers are trusted as a seed: see [Verifying the download](../README.md#verifying-the-download). Rebuilds outside GitHub that matched the published hashes are logged in [Reproductions](Reproductions.md).
 - **Checked before it is deployed.** The release workflow checks the signatures, and that the commit named in the page's footer is in the tag's history, before it publishes anything (`.github/workflows/pages-release.yml`).
 - **Development builds say so.** A `rock` build is an unsigned `-dev` build and shows a banner that cannot be dismissed.
