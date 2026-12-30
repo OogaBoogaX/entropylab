@@ -3125,4 +3125,31 @@ test("the Allow switch keeps working when the box does hold the tap", () => {
     assert.equal(note.dataset.state, "test", "the clicked test-network box did not decide the note");
     assert.equal(note.dataset.network, "testnet", "the clicked box's network was not retained");
   });
+
+  test("an off-screen clicked box no longer decides the note's network", () => {
+    const dice = hostedLockBox("dice");
+    const harness = onlineLockPageHarness({
+      network: "mainnet", onLine: true, keyNetwork: "testnet", fields: [dice],
+    });
+    harness.focusIn(dice);
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    assert.equal(note.previousElementSibling, dice, "the clicked box did not receive the note");
+    assert.equal(note.dataset.state, "test", "the clicked test-network box did not decide the note");
+    assert.equal(note.dataset.network, "testnet", "the clicked box's network was not retained");
+    assert.equal(containsAllowSwitch(note), false, "the test-network note rendered the Allow switch");
+    const appends = trackBodyNoteAppends(harness, note);
+    dice.getClientRects = () => [];
+    harness.reevaluate();
+    assert.equal(note.parentElement, appends.body, "the note stayed under the off-screen clicked box");
+    assert.equal(appends.count(), 1, "the note was not appended to body exactly once");
+    assert.equal(note.dataset.state, "locked", "the off-screen clicked box still decided the note");
+    assert.equal(note.dataset.network, "mainnet", "the note did not return to the header network");
+    assert.ok(containsAllowSwitch(note), "the locked header note does not hold the Allow switch");
+    dice.getClientRects = () => [{}];
+    harness.reevaluate();
+    assert.equal(note.previousElementSibling, dice, "the note did not return to the clicked box when it came back on screen");
+    assert.equal(note.dataset.state, "test", "the returned test-network box did not decide the note");
+    assert.equal(note.dataset.network, "testnet", "the returned box's network was not retained");
+  });
 }
