@@ -20503,7 +20503,11 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
     (only ? chunk : html).push(hodlRenderOutputHtml(tx.outputs[index], index, network, ownershipMap, psbt.outputs[index], derivationBudget, verifiedOwn));
   }
   const outputsTail = tx.outputs.length > shownOutputs ? elidedNote("outputs", tx.outputs.length - shownOutputs) + moreButton("outputs", tx.outputs.length - shownOutputs) : "";
-  if (only?.kind === "outputs") return { chunk: chunk.join(""), tail: outputsTail };
+  if (only?.kind === "outputs") {
+    // Newly verified outputs change the warning and glance line; earlier entries are already painted.
+    for (const index of verifiedOwn.keys()) if (index >= outputsFrom) return null;
+    return { chunk: chunk.join(""), tail: outputsTail };
+  }
   html.push("<div data-psbt-tail='outputs'>" + outputsTail + "</div>");
   html.push(hodlOwnershipWarning(tx.outputs, network, ownershipMap, verifiedOwn));
   html.push("<hr class='result-divider'>");

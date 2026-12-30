@@ -1696,6 +1696,54 @@ const ownershipReportOverrides = (ownedScript) => {
   };
 };
 
+const ownershipShowMoreFixture = (verifiedIndex) => {
+  const ownedScript = new Uint8Array([0x00, 0x14, ...new Array(20).fill(0x11)]);
+  const foreignScript = new Uint8Array([0x00, 0x14, ...new Array(20).fill(0x22)]);
+  const doc = inspectorDoc(2001, 2003);
+  doc.tx.outputs = Array.from({ length: 2003 }, (_, index) => ({
+    amount: 1000n,
+    script: index === 0 ? ownedScript : foreignScript,
+  }));
+  const { render } = hodlRenderPsbtForTest({
+    ...ownershipReportOverrides(ownedScript),
+    hodlRenderOutputHtml: (output, index, network, ownership, entries, derivationBudget, verifiedOwn) => {
+      if (index === verifiedIndex) verifiedOwn.set(index, { role: "change" });
+      return `<p data-test-output-row='${index}'></p>`;
+    },
+  });
+  const paint = (limits, only) => render(doc, new Uint8Array(), "2024-01-01T00:00:00Z", "inspect", { network: "mainnet", limits, only });
+  return { doc, render, paint };
+};
+
+test("a newly verified output in the appended block makes the outputs render decline", () => {
+  const { paint } = ownershipShowMoreFixture(2000);
+  const foreignCount = (html) => {
+    const tag = html.match(/<p[^>]*data-ownership-warning=['"]foreign-outputs['"][^>]*>/);
+    assert.ok(tag, "the ownership report renders");
+    return Number(tag[0].match(/data-foreign-count=['"](\d+)['"]/)[1]);
+  };
+  assert.equal(foreignCount(paint(INSPECTOR)), 2002, "the first window has not verified output 2000");
+  const grown = { ...INSPECTOR, outputs: 4000 };
+  assert.equal(foreignCount(paint(grown)), 2001, "the grown window verifies output 2000");
+  assert.equal(paint(grown, { kind: "outputs", from: 2000 }), null, "the click must repaint the ownership report and glance line");
+});
+
+test("a verified output in the first window does not decline the outputs append", () => {
+  const { doc, render, paint } = ownershipShowMoreFixture(1);
+  const limits = { ...INSPECTOR, outputs: 4000 };
+  const { page, part } = appended(render, doc, "outputs", 2000, limits);
+  assert.ok(part && typeof part === "object", "the block render returns a block");
+  assert.equal(page, paint(limits), "the appended page equals the full grown render");
+});
+
+test("a verified output already shown does not decline the other list's tail refresh", () => {
+  const { paint } = ownershipShowMoreFixture(1);
+  // After an inputs click, the outputs tail is refreshed at its old window.
+  const part = paint({ ...INSPECTOR, inputs: 4000 }, { kind: "outputs", from: 2000 });
+  assert.ok(part && typeof part === "object");
+  assert.equal(part.chunk, "", "outputs are already at their window, so only the tail is refreshed");
+});
+
 test("both PSBT report call sites render the foreign-output caution and its totals", () => {
   const ownedScript = new Uint8Array([0x00, 0x14, ...new Array(20).fill(0x11)]);
   const foreignA = new Uint8Array([0x00, 0x14, ...new Array(20).fill(0x22)]);
