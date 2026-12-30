@@ -3741,5 +3741,6 @@
   "Other outputs outside this check: {n}. Review them separately.": "Outras saídas fora desta verificação: {n}. Revise-as separadamente.",
   "ECDH shares and DLEQ proofs": "Compartilhamentos ECDH e provas DLEQ",
   "Each proof is listed with the outputs that share its scan key.": "Cada prova é listada com as saídas que compartilham sua chave de escaneamento.",
-  "This PSBTv2 check uses no wallet key. It does not verify fees, ownership, signatures, nonces, fee bumps or signer changes. A match cannot establish who requested payment.": "Esta verificação PSBTv2 não usa chave de carteira. Ela não verifica taxas, propriedade, assinaturas, nonces, aumentos de taxa ou alterações de signatário. Uma correspondência não pode estabelecer quem solicitou o pagamento."
+  "This PSBTv2 check uses no wallet key. It does not verify fees, ownership, signatures, nonces, fee bumps or signer changes. A match cannot establish who requested payment.": "Esta verificação PSBTv2 não usa chave de carteira. Ela não verifica taxas, propriedade, assinaturas, nonces, aumentos de taxa ou alterações de signatário. Uma correspondência não pode estabelecer quem solicitou o pagamento.",
+  "PSBTv2 with Silent Payments is also supported. Inspect checks the recipient scripts and proofs without a wallet key. Other PSBTv2 files open in the editor.": "PSBTv2 com Silent Payments também é suportado. O Inspect verifica os scripts e provas do destinatário sem uma chave de carteira. Outros arquivos PSBTv2 abrem no editor."
 }
