@@ -849,8 +849,28 @@ const masterOutputAt = (pathText, path) => {
 };
 const renderMasterOutput = (fixture, network, map) =>
   hodlRenderOutputHtml({ script: fixture.script, amount: 1000n }, 0, network, map, [fixture.record]);
+// The row's opening <p> carries the verdict held in className; later class
+// attributes belong to its children.
+const rowVerdict = (row) => row.match(/^<p class='([^']+)'/)?.[1];
 
 test("verified records beyond the compared accounts and indices are outside-compared, while an in-window scan hit is unchanged", () => {
+  const emptyMap = new Map();
+  renderSlice.__set.hodlPsbtHd(accountNode);
+  renderSlice.__set.hodlPsbtHdScriptKind(null);
+  let typeUncheckedVerdict;
+  try {
+    const row = hodlRenderOutputHtml({ script: changeScript, amount: 1000n }, 0, "mainnet", emptyMap, [accountChangeRecord]);
+    typeUncheckedVerdict = rowVerdict(row);
+  } finally {
+    renderSlice.__set.hodlPsbtHdScriptKind(null);
+    renderSlice.__set.hodlPsbtHd(hd);
+  }
+
+  // Index 3 is inside the scan and supplies the ordinary change-row control.
+  const inside = masterOutputAt("m/84'/0'/0'/1/3", [84 | H, 0 | H, 0 | H, 1, 3]);
+  const ordinaryChangeVerdict = rowVerdict(
+    hodlRenderOutputHtml({ script: inside.script, amount: 1000n }, 0, "mainnet", ownershipMap, null));
+
   for (const [pathText, path, label, role] of [
     ["m/84'/0'/0'/1/50", [84 | H, 0 | H, 0 | H, 1, 50], "m/84h/0h/0h/1/50", "change"],
     ["m/84'/0'/3'/1/0", [84 | H, 0 | H, 3 | H, 1, 0], "m/84h/0h/3h/1/0", "change"],
@@ -867,11 +887,14 @@ test("verified records beyond the compared accounts and indices are outside-comp
     const row = renderMasterOutput(fixture, "mainnet", ownershipMap);
     assert.match(row, /data-declared-output=['"]outside-compared['"]/, label);
     assert.ok(row.includes(label), "the verified path is shown");
+    const verdict = rowVerdict(row);
+    assert.ok(verdict, label);
+    assert.equal(verdict, typeUncheckedVerdict, label);
+    assert.notEqual(verdict, ordinaryChangeVerdict, label);
   }
 
-  // Index 3 is inside the scan. A scan hit takes the existing row whether or
-  // not the output also carries its honest derivation record.
-  const inside = masterOutputAt("m/84'/0'/0'/1/3", [84 | H, 0 | H, 0 | H, 1, 3]);
+  // A scan hit takes the existing row whether or not the output also carries
+  // its honest derivation record.
   for (const entries of [null, [inside.record]]) {
     const row = hodlRenderOutputHtml({ script: inside.script, amount: 1000n }, 0, "mainnet", ownershipMap, entries);
     assert.doesNotMatch(row, /data-declared-output=/);
@@ -887,6 +910,11 @@ test("hodlWatchedOutputPath: a master key requires coin type 0 on mainnet and 1 
     const expected = network === "mainnet" ? 0 : 1;
     assert.equal(hodlWatchedOutputPath(masterCoinPath(expected), "p2wpkh", 0, null, network), null, network);
     assert.equal(hodlWatchedOutputPath(masterCoinPath(expected ^ 1), "p2wpkh", 0, null, network), "path", network);
+  }
+  // A missing network means mainnet too.
+  for (const network of [null, undefined]) {
+    assert.equal(hodlWatchedOutputPath(masterCoinPath(0), "p2wpkh", 0, null, network), null, String(network));
+    assert.equal(hodlWatchedOutputPath(masterCoinPath(1), "p2wpkh", 0, null, network), "path", String(network));
   }
 });
 
