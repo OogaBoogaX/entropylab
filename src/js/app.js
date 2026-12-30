@@ -29702,6 +29702,12 @@ function hodlInitSecretFieldAutoClear() {
       hodlRestoreMsig();
     } catch {}
     try {
+      if (hodlWorkspace !== "msig") {
+        let panel = document.getElementById("msig-card");
+        if (panel) panel.hidden = true;
+      }
+    } catch {}
+    try {
       for (let id of ["dice", "hex", "bin", "base4", "base8", "base32", "base64", "seed", "seed-numbers", "key", "pass", "cards", "direct-cards"]) {
         let field = document.getElementById(id);
         if (field) {
