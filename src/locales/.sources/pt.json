@@ -3741,5 +3741,6 @@
   "Other outputs outside this check: {n}. Review them separately.": "a4f37cedb313b87f83c22795561842628e416e461c09b4c825fa0f6d330e6157",
   "ECDH shares and DLEQ proofs": "c1087fa2fe4ba82c0728af32783a420078cdb3562c1e34c23e1c0f7da7cecd80",
   "Each proof is listed with the outputs that share its scan key.": "daa5c9e4edca0f223c245eb5e3030fec3db934380eb6ab8aa3d4fcbd168199fb",
-  "This PSBTv2 check uses no wallet key. It does not verify fees, ownership, signatures, nonces, fee bumps or signer changes. A match cannot establish who requested payment.": "7b83a14717957ab81b546edfbab5e1d86d85bf910f2a84efc1643ae03115217f"
+  "This PSBTv2 check uses no wallet key. It does not verify fees, ownership, signatures, nonces, fee bumps or signer changes. A match cannot establish who requested payment.": "7b83a14717957ab81b546edfbab5e1d86d85bf910f2a84efc1643ae03115217f",
+  "PSBTv2 with Silent Payments is also supported. Inspect checks the recipient scripts and proofs without a wallet key. Other PSBTv2 files open in the editor.": "fb89f25a4812d74eb83e76694d7ccdab60c0a35e3fd8ebcc08f7efb2763c96df"
 }
