@@ -2867,6 +2867,50 @@ test("the Allow switch keeps working when the box does hold the tap", () => {
     assert.equal(seed.focusCount, 0, "the first box was focused instead of the keyboard's box");
   });
 
+  test("a refused seed keyboard key focuses the keyboard's live target", () => {
+    const seed = lockBox("seed");
+    const pass = lockBox("pass");
+    const harness = lockedPage([seed, pass]);
+    const keyboard = { id: "seed-keyboard", dataset: { keyboardTarget: "pass" } };
+    const keyboardKey = {
+      nodeType: 1,
+      closest: (selector) => (selector === "[data-on-screen-keyboard], #last-words" ? keyboard : null),
+    };
+    const click = harness.helper("click", keyboardKey);
+    assert.equal(click.prevented, true);
+    assert.equal(click.stopped, true);
+    assert.equal(pass.focusCount, 1, "the live passphrase target was not focused");
+    assert.equal(seed.focusCount, 0, "the keyboard's own box took the focus");
+  });
+
+  test("a refused seed keyboard key falls back to its own box when the live target is unusable", () => {
+    const keyboardKey = (keyboardTarget) => ({
+      nodeType: 1,
+      closest: (selector) => (selector === "[data-on-screen-keyboard], #last-words"
+        ? { id: "seed-keyboard", dataset: { keyboardTarget } }
+        : null),
+    });
+    const hiddenSeed = lockBox("seed");
+    const hiddenPass = lockBox("pass", false);
+    const hiddenHarness = lockedPage([hiddenSeed, hiddenPass]);
+    const hiddenClick = hiddenHarness.helper("click", keyboardKey("pass"));
+    assert.equal(hiddenClick.prevented, true);
+    assert.equal(hiddenClick.stopped, true);
+    assert.equal(hiddenSeed.focusCount, 1, "an off-screen target did not fall back to seed");
+    assert.equal(hiddenPass.focusCount, 0);
+
+    const seed = lockBox("seed");
+    const pass = lockBox("pass");
+    const other = lockBox("other");
+    const harness = lockedPage([seed, pass, other]);
+    const click = harness.helper("click", keyboardKey("other"));
+    assert.equal(click.prevented, true);
+    assert.equal(click.stopped, true);
+    assert.equal(seed.focusCount, 1, "an unregistered target did not fall back to seed");
+    assert.equal(pass.focusCount, 0);
+    assert.equal(other.focusCount, 0);
+  });
+
   test("a refused click scrolls the note into view when it sits under that box", () => {
     const dice = lockBox("dice");
     const harness = lockedPage([dice]);
@@ -3027,6 +3071,43 @@ test("the Allow switch keeps working when the box does hold the tap", () => {
     assert.equal(file.noteAfters, 1, "the note did not remain after the refused file's box");
     assert.equal(note.dataset.network, "testnet", "the refusal used the locked box's network instead of the header's");
     assert.equal(note.dataset.state, "test");
+  });
+
+  test("a screened refusal's note leaves a hidden page and returns to its box", () => {
+    const file = hostedLockBox("screened-file");
+    const parent = { getClientRects: () => [{}] };
+    file.parentElement = parent;
+    const harness = onlineLockPageHarness({
+      network: "mainnet",
+      onLine: true,
+      keyNetwork: "mainnet",
+      fields: [file],
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    assert.equal(harness.transfer("paste", file, ONLINE_LOCK_MAINNET_COMPRESSED), false, "the screened key text was not refused");
+    assert.equal(note.previousElementSibling, file, "the refusal note did not start after its box");
+    assert.ok(containsAllowSwitch(note), "the refusal note lost the Allow switch");
+    const appends = trackBodyNoteAppends(harness, note);
+    file.getClientRects = () => [];
+    parent.getClientRects = () => [];
+    harness.reevaluate();
+    assert.equal(note.parentElement, appends.body, "the note stayed on the hidden page");
+    assert.equal(appends.count(), 1, "the note was not appended to body exactly once");
+    harness.reevaluate();
+    assert.equal(appends.count(), 1, "a second pass appended the body-level note again");
+    assert.ok(containsAllowSwitch(note), "the hidden page's note lost the Allow switch");
+
+    file.getClientRects = () => [{}];
+    parent.getClientRects = () => [{}];
+    harness.reevaluate();
+    assert.equal(note.previousElementSibling, file, "the note did not return after its visible box");
+    assert.equal(note.parentElement, parent, "the note did not return to the box's card");
+
+    file.getClientRects = () => [];
+    harness.reevaluate();
+    assert.equal(note.previousElementSibling, file, "a hidden file input in a visible card lost the note");
+    assert.equal(note.parentElement, parent, "a hidden file input in a visible card moved the note");
   });
 
   test("a pad tap in #form skips an off-screen locked box when moving focus", () => {

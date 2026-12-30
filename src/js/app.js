@@ -6279,6 +6279,7 @@ function hodlBindSeedKeyboard(input, targetWords = hodlTargetWordCount) {
     let field = passphraseField();
     return Boolean(field && activeInput === field);
   }, refresh = () => {
+    keyboard.dataset.keyboardTarget = activeInput.id;
     if (isPassphrase()) hodlUpdatePassphraseKeyboardKeys(activeInput, "seed-keyboard");
     else hodlUpdateSeedKeyboardKeys(input, targetWords);
   };
@@ -6336,7 +6337,10 @@ function hodlBindPassphraseKeyboard(inputId = "pass", toggleId = "passphrase-key
       let target = passphraseTarget();
       return Boolean(target) && activeInput === target;
     },
-    refresh = () => onPassphrase() ? hodlUpdatePassphraseKeyboardKeys(activeInput, keyboardId) : privateKey ? hodlUpdatePrivateKeyKeyboardKeys(input, keyboardId) : hodlUpdatePassphraseKeyboardKeys(input, keyboardId);
+    refresh = () => {
+      keyboard.dataset.keyboardTarget = activeInput.id;
+      return onPassphrase() ? hodlUpdatePassphraseKeyboardKeys(activeInput, keyboardId) : privateKey ? hodlUpdatePrivateKeyKeyboardKeys(input, keyboardId) : hodlUpdatePassphraseKeyboardKeys(input, keyboardId);
+    };
   toggle.onclick = () => {
     hodlSetOnScreenKeyboardOpen(!hodlOnScreenKeyboardOpen);
     refresh();
@@ -28996,7 +29000,12 @@ function hodlInitOnlineLock() {
     if (screenedRefusalField?.isConnected === false) dismissScreenedRefusal();
     const note = ensureNote();
     const field = screenedRefusalField || (lastFieldId ? byId(lastFieldId) : null);
-    if ((isRegistered(field) && !offScreen(field)) || (field && field === screenedRefusalField)) {
+    const refusalParent = screenedRefusalField?.parentElement;
+    const refusalHidden = typeof screenedRefusalField?.getClientRects === "function"
+      && typeof refusalParent?.getClientRects === "function"
+      && screenedRefusalField.getClientRects().length === 0
+      && refusalParent.getClientRects().length === 0;
+    if ((isRegistered(field) && !offScreen(field)) || (field && field === screenedRefusalField && !refusalHidden)) {
       if (note.previousElementSibling !== field) field.after(note);
     } else {
       const fallback = firstLockedOnScreen();
@@ -29436,7 +29445,11 @@ function hodlInitOnlineLock() {
     event.preventDefault();
     event.stopImmediatePropagation();
     if (event.type !== "click") return;
-    let box = isRegistered(field) ? field : null;
+    const liveFieldId = helper ? control.dataset?.keyboardTarget : null;
+    const liveField = liveFieldId ? byId(liveFieldId) : null;
+    let box = isRegistered(liveField) && !offScreen(liveField)
+      ? liveField
+      : isRegistered(field) ? field : null;
     if (!box) {
       const form = control.closest?.("#form");
       box = [...(form?.querySelectorAll?.("input, textarea") || [])]
