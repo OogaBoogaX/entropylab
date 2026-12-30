@@ -3,7 +3,9 @@
 // ancestor is not enough: a tag cut before its artifact rebuild can carry a
 // page built from older sources. Rebuild and signing commits may follow the
 // source commit, so the footer is compared with the release-mode build-input
-// lookup at the tag, not with the tag commit itself.
+// lookup at the tag, not with the tag commit itself. A prefix is not enough
+// either: the footer's 7-digit id is 28 bits a chosen commit can grind, so
+// the page's full data-commit stamp must EQUAL the expected source.
 //
 //   node scripts/release-source-check.mjs <entropylab.html> <tag-commit> [<version>]
 //
@@ -15,18 +17,24 @@ import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { BUILD_INPUTS, GENERATED_WASM } from "./build-commit.mjs";
-import { releaseFooter } from "./release-footer.mjs";
+import { releaseDataCommit, releaseFooter } from "./release-footer.mjs";
 
 const git = (root, ...args) =>
   execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
 // Acceptance requires the tag's statically parsed lists and this checkout's
-// lists to name one commit and the footer to prefix it; missing or malformed
-// lists are refused, and tag-controlled module code is never executed.
-// The threat is an honest stale page from a tag cut before its rebuild. This
-// cross-check covers honest build-input list changes, with the checkout's
-// reviewed rules as the anchor. A hostile tag module is out of scope: whoever
-// can push a tag also controls the tag's own workflow files.
+// lists to name one commit, the page's full data-commit stamp to equal it
+// and the footer to prefix it; missing or malformed lists are refused, and
+// tag-controlled module code is never executed.
+// One threat is an honest stale page from a tag cut before its rebuild. The
+// other is a chosen-prefix page: seven hex digits are 28 bits, so a tag
+// pointed at a chosen commit could carry a page whose short footer id
+// prefixes it while the deploy takes that commit's files. Requiring the
+// full stamp to EQUAL the expected source makes a chosen 7-digit prefix
+// useless. This cross-check covers honest build-input list changes, with
+// the checkout's reviewed rules as the anchor. A hostile tag module is out
+// of scope: whoever can push a tag also controls the tag's own workflow
+// files.
 export function parseBuildCommitLists(source) {
   const invalid = (name) => {
     throw new Error(
@@ -173,11 +181,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const expected = currentExpected;
   try {
-    const footer = releaseFooter(readFileSync(file, "utf8"));
+    const html = readFileSync(file, "utf8");
+    const footer = releaseFooter(html);
     if (footer.error) throw new Error(`Cannot check the release source: ${footer.error}`);
     if (version !== undefined && footer.version !== version) {
       throw new Error(
         `Release version mismatch: the footer version ${footer.version} does not equal the expected version ${version}`,
+      );
+    }
+    // The deploy takes the site's unsigned files from the commit the signed
+    // page names, and the footer's short id is only a 28-bit prefix of it:
+    // the page's full data-commit stamp must be exactly the expected source.
+    const stamp = releaseDataCommit(html);
+    if (stamp.error) throw new Error(`Cannot check the release source: ${stamp.error}`);
+    if (stamp.commit !== expected) {
+      throw new Error(
+        `Release source mismatch: the page's data-commit ${stamp.commit} does not equal the expected build source ${expected}`,
       );
     }
     // Do not resolve an abbreviation in the object database: that answer

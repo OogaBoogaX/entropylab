@@ -29,6 +29,7 @@ import { loadAppFunctions } from "./app-slice-harness.mjs";
 const { hodlMsigSpecsFor, hodlMsigSpec, hodlMsigSpecFromOrigin, hodlMsigSpecComponents, hodlMsigSpecStepLabels, hodlMsigForeignSpecNote, hodlMsigWalletStandard, hodlMsigSpecMixError } = await loadAppFunctions([
   "hodlMsigSpecsFor", "hodlMsigSpec", "hodlMsigSpecFromOrigin", "hodlMsigSpecComponents", "hodlMsigSpecStepLabels", "hodlMsigForeignSpecNote", "hodlMsigWalletStandard", "hodlMsigSpecMixError",
 ]);
+const { hodlMsigKeyCountWaits } = await loadAppFunctions(["hodlMsigKeyCountWaits"]);
 
 const ALL = { purpose: true, coinType: true, account: true, address: false };
 const path = (components) => components && "m" + components.map(({ index, hardened }) => `/${index}${hardened ? "'" : ""}`).join("");
@@ -137,5 +138,20 @@ test("co-signer specs that cannot share one wallet are refused, and those that c
     const error = hodlMsigSpecMixError(specs);
     assert.ok(typeof error === "string" && error && !error.includes("[object"), `${specs.join(" + ")}: ${error}`);
   }
+});
+
+test("a typed key count below the signatures needed waits for the box to be committed", () => {
+  // The rule: the typed count, clamped to [1, limit] and rounded, waits when
+  // it is below the signatures needed. "12" is "1" for a moment, and a 2-of-3
+  // must not become 1-of-12 mid-keystroke.
+  assert.equal(hodlMsigKeyCountWaits("1", 2, 15), true, "the first digit of 12 must wait");
+  assert.equal(hodlMsigKeyCountWaits("12", 2, 15), false);
+  assert.equal(hodlMsigKeyCountWaits("2", 2, 15), false);
+  assert.equal(hodlMsigKeyCountWaits("3", 2, 15), false);
+  assert.equal(hodlMsigKeyCountWaits("1", 1, 15), false);
+  assert.equal(hodlMsigKeyCountWaits("0", 2, 15), true, "0 clamps to 1, which is below 2");
+  assert.equal(hodlMsigKeyCountWaits("abc", 2, 15), true, "not a number clamps to 1, which is below 2");
+  assert.equal(hodlMsigKeyCountWaits("1.6", 2, 15), false, "1.6 rounds to 2, which is not below 2");
+  assert.equal(hodlMsigKeyCountWaits("99", 15, 15), false, "99 clamps to the limit, which is not below the signatures needed");
 });
 

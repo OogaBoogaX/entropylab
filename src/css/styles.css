@@ -1973,7 +1973,7 @@ label.field.journal-format-control { min-width: 0; margin-top: 0; }
    values, and every cell in a match row sits on the row's centre line. */
 #vanity-out > .wallet-data-actions { margin-bottom: var(--space-component); }
 #vanity-out tbody :is(td, th) { vertical-align: middle; }
-.vanity-pass-text { display: inline-block; width: var(--vanity-pass-width, 12ch); white-space: nowrap; }
+.vanity-pass-text { display: inline-block; width: var(--vanity-pass-width, 12ch); white-space: nowrap; user-select: none; -webkit-user-select: none; }
 /* Scanning breaks: the formula, the stop switch, and the closing action row
    each open on the wider seam. The formula's gap is its label's own margin,
    since the grid around it does not collapse. Mode, after the two opening

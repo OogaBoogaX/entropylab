@@ -4,11 +4,16 @@ const exact = (data, count) => data && typeof data === "object" &&
 
 export function frameEvent({ data, source, origin }, current) {
   if (!current || source !== current || origin !== "null") return null;
-  if (exact(data, 1) && ["ready", "clear", "reset"].includes(data.type)) return data;
+  if (exact(data, 1) && ["ready", "clear", "reset", "retired"].includes(data.type)) return data;
   if (!exact(data, 2)) return null;
   if (data.type === "size" && Number.isInteger(data.height) && data.height > 0 && data.height <= 4096) return data;
   if (data.type === "node" && typeof data.pubkey === "string" && /^0[23][0-9a-f]{64}$/.test(data.pubkey)) return data;
   return null;
+}
+
+export function retireEvent({ data, source }, current) {
+  if (!current || source !== current || !exact(data, 1) || data.type !== "retire") return false;
+  return true;
 }
 
 export function settingsEvent({ data, source }, current) {

@@ -113,6 +113,15 @@ export function formatResult(out) {
         ].join("\n"),
       };
     case "UNSUPPORTED":
+      if (out.reason === "original-file-hash") {
+        return {
+          tone: "neutral",
+          headline: "UNSUPPORTED",
+          body: t(
+            "The supplied file was not compared: this proof names its file by a hash this tool does not compute. The proof's own path matches the supplied header, but nothing here ties it to your file.",
+          ),
+        };
+      }
       return {
         tone: "neutral",
         headline: "UNSUPPORTED",

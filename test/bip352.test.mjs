@@ -660,3 +660,95 @@ test("a NUMS control block must commit to its P2TR prevout before the input is s
   assert.equal(keyPath.isTaproot, true);
   assert.equal(bytesToHex(keyPath.point.toBytes(true).slice(1)), bytesToHex(program));
 });
+
+// The Send result must name which typed recipient each output pays. The
+// builder groups by scan key, so recipients typed A, B, A produce their
+// outputs ordered A, A, B; outputRecipients maps every output back to the
+// typed recipient whose spend key produced it. Every receiving wallet in
+// the published vectors shares one scan/spend key pair, so the second
+// wallet here is built from fixed bytes that are valid secp256k1 keys.
+const spSendWalletA = () => {
+  const given = vectors[0].receiving[0].given.key_material;
+  return {
+    scanPriv: hexToBytes(given.scan_priv_key),
+    spendPriv: hexToBytes(given.spend_priv_key),
+    address: vectors[0].receiving[0].expected.addresses[0],
+  };
+};
+const spSendWalletB = () => {
+  const scanPriv = new Uint8Array(32).fill(0x11);
+  const spendPriv = new Uint8Array(32).fill(0x22);
+  const scanPoint = Point.fromBytes(secp256k1.getPublicKey(scanPriv, true));
+  const spendPoint = Point.fromBytes(secp256k1.getPublicKey(spendPriv, true));
+  return { scanPriv, spendPriv, address: encodeSilentPaymentAddress(scanPoint, spendPoint, "sp") };
+};
+
+test("send outputRecipients maps each output to its typed recipient (A, B, A)", () => {
+  const vins = vectors[0].sending[0].given.vin;
+  const a = spSendWalletA(), b = spSendWalletB();
+  assert.notEqual(a.address, b.address, "the two recipients must be different wallets");
+  const recipients = [{ address: a.address }, { address: b.address }, { address: a.address }];
+  // The reference call runs before the new field is read: adding the
+  // mapping must not change the outputs or their order by one byte.
+  const reference = createSilentPaymentOutputs(vins, recipients, { hrp: "sp" }).outputs;
+  const result = createSilentPaymentOutputs(vins, recipients, { hrp: "sp" });
+  assert.deepEqual(result.outputs, reference);
+  assert.equal(result.outputs.length, 3);
+  assert.deepEqual(result.outputRecipients, [0, 2, 1]);
+  // The mapping is RIGHT, not just stable: scanning as A (its scan private
+  // key and spend public key, as the vector receive tests scan) finds
+  // exactly the outputs at the positions mapped to A's typed indices 0 and
+  // 2, and scanning as B finds exactly the one mapped to 1.
+  const paidTo = (...typed) => result.outputRecipients
+    .map((recipient, index) => (typed.includes(recipient) ? result.outputs[index] : null))
+    .filter((output) => output !== null)
+    .sort();
+  const scanFinds = (wallet) => scanSilentPaymentOutputs({
+    scanPriv: wallet.scanPriv,
+    spendPub: secp256k1.getPublicKey(wallet.spendPriv, true),
+    vins,
+    outputs: result.outputs,
+    labels: [],
+  }).outputs.map((row) => row.pub_key).sort();
+  assert.equal(paidTo(0, 2).length, 2);
+  assert.equal(paidTo(1).length, 1);
+  assert.deepEqual(scanFinds(a), paidTo(0, 2));
+  assert.deepEqual(scanFinds(b), paidTo(1));
+});
+
+test("send outputRecipients: a recipient with count 2 appears twice", () => {
+  const vins = vectors[0].sending[0].given.vin;
+  const a = spSendWalletA(), b = spSendWalletB();
+  const result = createSilentPaymentOutputs(vins, [{ address: a.address, count: 2 }, { address: b.address }], { hrp: "sp" });
+  assert.equal(result.outputs.length, 3);
+  assert.deepEqual(result.outputRecipients, [0, 0, 1]);
+});
+
+test("send outputRecipients: one recipient, and the no-eligible-input early return", () => {
+  const vins = vectors[0].sending[0].given.vin;
+  const a = spSendWalletA();
+  const single = createSilentPaymentOutputs(vins, [{ address: a.address }], { hrp: "sp" });
+  assert.equal(single.outputs.length, 1);
+  assert.deepEqual(single.outputRecipients, [0]);
+  // A P2WSH input is ineligible, so nothing is paid and nothing is mapped.
+  const none = createSilentPaymentOutputs(
+    [{ txid: "88".repeat(32), vout: 0, scriptSig: "", txinwitness: "", prevout: "0020" + "ab".repeat(32) }],
+    [{ address: a.address }],
+    { hrp: "sp" },
+  );
+  assert.deepEqual(none.outputs, []);
+  assert.deepEqual(none.outputRecipients, []);
+});
+
+test("send outputRecipients has one in-range entry per output for every sending vector", () => {
+  for (const vector of vectors) {
+    for (const sending of vector.sending) {
+      const result = createSilentPaymentOutputs(sending.given.vin, sending.given.recipients, { hrp: "sp" });
+      assert.ok(Array.isArray(result.outputRecipients), vector.comment);
+      assert.equal(result.outputRecipients.length, result.outputs.length, vector.comment);
+      for (const recipient of result.outputRecipients) {
+        assert.ok(Number.isInteger(recipient) && recipient >= 0 && recipient < sending.given.recipients.length, vector.comment);
+      }
+    }
+  }
+});

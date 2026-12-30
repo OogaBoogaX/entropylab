@@ -110,7 +110,10 @@ const crossSchemeRawTx = () => {
 // The renderers with only input acquisition and unrelated UI/session
 // services substituted, as psbt-nonce-render.test.mjs loads them.
 async function loadRenderers(on) {
-  return loadAppFunctions(["hodlRenderPsbt", "hodlRenderRawTx"], {
+  // hodlSighashProblems and hodlSighashLabel are named so the raw-transaction
+  // sighash policy rows call the app's real functions (the harness reference
+  // walk pulls them in regardless); they are never stubbed.
+  return loadAppFunctions(["hodlRenderPsbt", "hodlRenderRawTx", "hodlSighashProblems", "hodlSighashLabel"], {
     stubs: {
       ...(on ? { hodlNoncePreview: true } : {}),
       document: { getElementById: () => null },
@@ -636,4 +639,467 @@ test("(m) non-strict DER withholds the ECDSA all-clear in release and preview", 
     assert.deepEqual(control.result.rValues.map((value) => value.valid), [null, null], `the ${build} control signatures remain unchecked`);
     assert.ok(control.html.includes(GREEN), `the ${build} all-strict control keeps the green line`);
   }
+});
+
+// (n) The raw-transaction report must name every extracted ECDSA signature
+// whose appended sighash byte is not SIGHASH_ALL: with NONE, SINGLE or
+// ANYONECANPAY the signature commits to less than the report shows, and the
+// PSBT path already warns through hodlSighashProblems. The flag bytes are
+// the consensus literals (Bitcoin Core script/interpreter.h: 0x01 ALL,
+// 0x02 NONE, 0x03 SINGLE, 0x80 ANYONECANPAY), so the expected rows are
+// independent of the code under test.
+const sigScriptSig = (sig) => Uint8Array.of(sig.length, ...sig, 33, ...pubkey);
+// A one-input legacy transaction whose scriptSig is `<DER + flag byte>
+// <pubkey>`; a null flag leaves the DER bare (no appended byte).
+const sighashFlagTx = (flag) => {
+  const der = derEncode(rawSig(0x31, 0x22));
+  const sig = flag === null ? der : Uint8Array.of(...der, flag);
+  return {
+    version: 2, locktime: 0, segwit: false,
+    inputs: [{ txid: fill(0x11), vout: 0, sequence: 0xffffffff, scriptSig: sigScriptSig(sig), witness: [] }],
+    outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
+  };
+};
+const sighashInputRows = (html) => html.match(/data-sighash-input=["']\d+["']/g) || [];
+
+test("(n) the raw-transaction report names every signature whose sighash flag is not ALL", async () => {
+  const off = await loadRenderers(false);
+  const render = (tx, view = "inspect") => off.hodlRenderRawTx(tx, undefined, undefined, view);
+
+  // 1. SIGHASH_ALL (0x01) commits to everything shown: no row at all.
+  const all = render(sighashFlagTx(0x01));
+  assert.equal(sighashInputRows(all).length, 0, "a SIGHASH_ALL signature earns no policy row");
+
+  // 2. SIGHASH_NONE (0x02): exactly one row, naming input 0 and the 0x2 policy.
+  const none = render(sighashFlagTx(0x02));
+  assert.equal(sighashInputRows(none).length, 1, "a SIGHASH_NONE signature earns exactly one policy row");
+  assert.match(none, /data-sighash-input=["']0["']/, "the row names input 0");
+  assert.ok(none.includes("0x2"), "the row names the 0x2 policy");
+
+  // 3. SIGHASH_SINGLE | ANYONECANPAY (0x83): one row, input 0, 0x83.
+  const singleAnyone = render(sighashFlagTx(0x83));
+  assert.equal(sighashInputRows(singleAnyone).length, 1, "a 0x83 signature earns exactly one policy row");
+  assert.match(singleAnyone, /data-sighash-input=["']0["']/, "the row names input 0");
+  assert.ok(singleAnyone.includes("0x83"), "the row names the 0x83 policy");
+
+  // 4. SIGHASH_ALL | ANYONECANPAY (0x81) is not exact ALL either.
+  const allAnyone = render(sighashFlagTx(0x81));
+  assert.equal(sighashInputRows(allAnyone).length, 1, "a 0x81 signature earns exactly one policy row");
+  assert.match(allAnyone, /data-sighash-input=["']0["']/, "the row names input 0");
+  assert.ok(allAnyone.includes("0x81"), "the row names the 0x81 policy");
+
+  // 5. The byte is read from the witness too: input 0 signs ALL in its
+  // scriptSig, input 1 signs SIGHASH_SINGLE (0x03) in its witness.
+  const witnessSig = Uint8Array.of(...derEncode(rawSig(0x33, 0x24)), 0x03);
+  const twoInputs = {
+    version: 2, locktime: 0, segwit: true,
+    inputs: [
+      { txid: fill(0x11), vout: 0, sequence: 0xffffffff, scriptSig: sigScriptSig(Uint8Array.of(...derEncode(rawSig(0x31, 0x22)), 0x01)), witness: [] },
+      { txid: fill(0x12), vout: 1, sequence: 0xffffffff, scriptSig: new Uint8Array(), witness: [witnessSig, pubkey] },
+    ],
+    outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
+  };
+  const witnessHtml = render(twoInputs);
+  assert.equal(sighashInputRows(witnessHtml).length, 1, "only the non-ALL input earns a row");
+  assert.match(witnessHtml, /data-sighash-input=["']1["']/, "the row names input 1, read from the witness");
+
+  // 6. Two signatures in one input behind the same flag collapse to one row.
+  const dupe = Uint8Array.of(...derEncode(rawSig(0x35, 0x26)), 0x02);
+  const dupeTx = {
+    version: 2, locktime: 0, segwit: false,
+    inputs: [{ txid: fill(0x11), vout: 0, sequence: 0xffffffff, scriptSig: Uint8Array.of(dupe.length, ...dupe, dupe.length, ...dupe, 33, ...pubkey), witness: [] }],
+    outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
+  };
+  assert.equal(sighashInputRows(render(dupeTx)).length, 1, "two signatures with the same (input, flag) pair earn one row");
+
+  // 7. A bare DER signature has no appended byte: the policy is unknown, and
+  // an unknown byte adds nothing (it is not assumed to be ALL).
+  assert.equal(sighashInputRows(render(sighashFlagTx(null))).length, 0, "a signature with no sighash byte earns no row");
+
+  // 8. The "nonce" view shows nonce rows only, never the policy rows.
+  assert.equal(sighashInputRows(render(sighashFlagTx(0x02), "nonce")).length, 0, "the nonce view carries no policy rows");
+});
+
+// (o) Round 2: the raw-transaction sighash rows must stay linear in the
+// number of signatures (a Set, never a nested scan over the rows) and must
+// cover Taproot signatures. A script-path spend's keys are named in its
+// leaf, so those rows are certain and merge with the ECDSA rows; a one-item
+// 64/65-byte witness is probably a key-path signature but could be a P2WSH
+// witness script (a raw transaction carries no previous outputs), so its
+// row is marked maybe. The flag bytes are the consensus literals (Bitcoin
+// Core script/interpreter.h: 0x01 ALL, 0x02 NONE, 0x03 SINGLE, 0x80
+// ANYONECANPAY; BIP341 for the 64-byte DEFAULT form), so the expected rows
+// are independent of the code under test.
+const schnorrSig = (flag) => {
+  const sig64 = rawSig(0xaa, 0xbb);
+  return flag === null ? sig64 : Uint8Array.of(...sig64, flag);
+};
+const ecdsaSigWithFlag = (flag, compact = rawSig(0x31, 0x22)) => Uint8Array.of(...derEncode(compact), flag);
+const sighashRowAt = (html, n) => html.search(new RegExp("data-sighash-input=[\"']" + n + "[\"']"));
+
+test("(o) the raw-transaction sighash rows are linear and cover Taproot signatures", async () => {
+  const off = await loadRenderers(false);
+  const render = (tx, view = "inspect") => off.hodlRenderRawTx(tx, undefined, undefined, view);
+
+  // 9. Two inputs, each with one ECDSA signature flagged 0x02: one row per
+  // input (distinct by input, not collapsed into one).
+  const twoFlaggedInputs = {
+    version: 2, locktime: 0, segwit: false,
+    inputs: [0, 1].map((vout) => ({ txid: fill(0x11 + vout), vout, sequence: 0xffffffff, scriptSig: sigScriptSig(ecdsaSigWithFlag(0x02)), witness: [] })),
+    outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
+  };
+  const nine = render(twoFlaggedInputs);
+  assert.equal(sighashInputRows(nine).length, 2, "two flagged inputs earn two rows");
+  assert.match(nine, /data-sighash-input=["']0["']/, "input 0 is named");
+  assert.match(nine, /data-sighash-input=["']1["']/, "input 1 is named");
+
+  // 10. One input with two ECDSA signatures flagged 0x02 and 0x83: two
+  // rows, both for input 0 (distinct by byte on one input).
+  const sigNone = ecdsaSigWithFlag(0x02), sigSingleAnyone = ecdsaSigWithFlag(0x83);
+  const twoBytesOneInput = {
+    version: 2, locktime: 0, segwit: false,
+    inputs: [{ txid: fill(0x11), vout: 0, sequence: 0xffffffff, scriptSig: Uint8Array.of(sigNone.length, ...sigNone, sigSingleAnyone.length, ...sigSingleAnyone, 33, ...pubkey), witness: [] }],
+    outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
+  };
+  const ten = render(twoBytesOneInput);
+  const tenRows = sighashInputRows(ten);
+  assert.equal(tenRows.length, 2, "two distinct bytes on one input earn two rows");
+  assert.ok(tenRows.every((row) => /["']0["']$/.test(row)), "both rows name input 0");
+  assert.ok(ten.includes("0x2"), "the 0x2 policy is named");
+  assert.ok(ten.includes("0x83"), "the 0x83 policy is named");
+
+  // 11. Script path, witness [sig, pk() leaf, control block]: the 65-byte
+  // signature flagged 0x83 earns one certain row; the 64-byte form
+  // (SIGHASH_DEFAULT) and the 0x01 byte earn none.
+  const scriptPathTx = (sig) => rawTx([[sig, pkLeaf, controlBlock]]);
+  const eleven = render(scriptPathTx(schnorrSig(0x83)));
+  assert.equal(sighashInputRows(eleven).length, 1, "a script-path 0x83 signature earns exactly one row");
+  assert.match(eleven, /data-sighash-input=["']0["']/, "the row names input 0");
+  assert.doesNotMatch(eleven, /data-sighash-maybe/, "a script-path row is certain, never maybe");
+  assert.ok(eleven.includes("0x83"), "the 0x83 policy is named");
+  assert.equal(sighashInputRows(render(scriptPathTx(schnorrSig(null)))).length, 0, "a 64-byte script-path signature (SIGHASH_DEFAULT) earns no row");
+  assert.equal(sighashInputRows(render(scriptPathTx(schnorrSig(0x01)))).length, 0, "a script-path SIGHASH_ALL signature earns no row");
+
+  // 12. Key shape, witness [sig] and an empty scriptSig: the 65-byte
+  // signature flagged 0x02 earns exactly one maybe row; the 64-byte form,
+  // the 0x01 byte and the undefined 0x04 byte earn none; an annex as a
+  // second item does not hide the signature.
+  const keyShapeTx = (witness) => rawTx([witness]);
+  const twelve = render(keyShapeTx([schnorrSig(0x02)]));
+  assert.equal(sighashInputRows(twelve).length, 1, "a key-shape 0x02 signature earns exactly one row");
+  assert.match(twelve, /data-sighash-input=["']0["']/, "the row names input 0");
+  assert.match(twelve, /data-sighash-maybe/, "a one-item witness is only maybe a key-path signature");
+  assert.ok(twelve.includes("0x2"), "the 0x2 policy is named");
+  assert.equal(sighashInputRows(render(keyShapeTx([schnorrSig(null)]))).length, 0, "a 64-byte key-shape signature earns no row");
+  assert.equal(sighashInputRows(render(keyShapeTx([schnorrSig(0x01)]))).length, 0, "a key-shape SIGHASH_ALL signature earns no row");
+  assert.equal(sighashInputRows(render(keyShapeTx([schnorrSig(0x04)]))).length, 0, "an undefined sighash byte is refused, not flagged");
+  assert.equal(sighashInputRows(render(keyShapeTx([schnorrSig(0x02), Uint8Array.of(0x50, 0x00)]))).length, 1, "an annex does not hide the signature");
+
+  // 13. Mixed order: input 0 key-shape 0x02, input 1 ECDSA ALL (no row),
+  // input 2 ECDSA SINGLE: two rows, input 0's row before input 2's.
+  const mixedTx = {
+    version: 2, locktime: 0, segwit: true,
+    inputs: [
+      { txid: fill(0x11), vout: 0, sequence: 0xffffffff, scriptSig: new Uint8Array(), witness: [schnorrSig(0x02)] },
+      { txid: fill(0x12), vout: 1, sequence: 0xffffffff, scriptSig: sigScriptSig(ecdsaSigWithFlag(0x01)), witness: [] },
+      { txid: fill(0x13), vout: 2, sequence: 0xffffffff, scriptSig: sigScriptSig(ecdsaSigWithFlag(0x03)), witness: [] },
+    ],
+    outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
+  };
+  const thirteen = render(mixedTx);
+  assert.equal(sighashInputRows(thirteen).length, 2, "only inputs 0 and 2 earn rows");
+  assert.ok(sighashRowAt(thirteen, 0) >= 0 && sighashRowAt(thirteen, 0) < sighashRowAt(thirteen, 2), "the input 0 row comes before the input 2 row");
+
+  // 14. Size: 3,000 inputs, each one ECDSA signature flagged 0x02 with a
+  // distinct r (a shared r would hit the nonce comparison limit, which is
+  // not what this case measures). The cap is read from the report's own
+  // elision note, never hard-coded; no timing assertion.
+  const bigSig = (i) => {
+    const r = fill(0x31);
+    r[30] = (i >> 8) & 0xff;
+    r[31] = i & 0xff;
+    return ecdsaSigWithFlag(0x02, Uint8Array.of(...r, ...fill(0x22)));
+  };
+  const bigTx = {
+    version: 2, locktime: 0, segwit: false,
+    inputs: Array.from({ length: 3000 }, (_, vout) => ({ txid: fill(0x11), vout, sequence: 0xffffffff, scriptSig: sigScriptSig(bigSig(vout)), witness: [] })),
+    outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
+  };
+  const fourteen = render(bigTx);
+  const fourteenRows = sighashInputRows(fourteen);
+  assert.ok(fourteenRows.length >= 1, "at least one row survives the cap");
+  assert.ok(fourteenRows.length <= 3000, "no more rows than inputs");
+  const elided = fourteen.match(/and (\d+) more warnings/);
+  if (elided) assert.equal(fourteenRows.length + Number(elided[1]), 3000, "the rendered rows plus the elided count account for every input");
+  else assert.equal(fourteenRows.length, 3000, "without an elision note every input's row is present");
+
+  // 15. hodlSighashProblems is unchanged by the helper move: with a null
+  // declared policy each byte earns exactly one sentence, and the sentence
+  // contains the label hodlSighashLabel returns.
+  for (const byte of [0x02, 0x03, 0x81, 0x82, 0x83, 0x04]) {
+    const problems = off.hodlSighashProblems(null, byte);
+    assert.equal(problems.length, 1, "one sentence for 0x" + byte.toString(16));
+    assert.ok(problems[0].includes(off.hodlSighashLabel(byte)), "the sentence names the label for 0x" + byte.toString(16));
+  }
+});
+
+// (p) Round 3: a script-path spend whose leaf hodlTapScriptPathSigs cannot
+// attribute — anything but pk()/multi_a, or a multi_a whose witness item
+// count does not fit — still gets one hedged row per distinct non-default
+// policy byte on a 65-byte witness item below the leaf. The row is hedged
+// (data-sighash-maybe='script') because a raw transaction has no previous
+// outputs, so a 65-byte item under an unknown leaf need not be a signature;
+// only the defined non-default bytes are reported. Those bytes are the
+// consensus literals (Bitcoin Core script/interpreter.h: 0x02 NONE, 0x03
+// SINGLE, 0x80 ANYONECANPAY; BIP341 for the Taproot forms), so the expected
+// rows are independent of the code under test.
+const timelockLeaf = Uint8Array.of(0xb1, 0x75, 0x20, ...fill(0x44), 0xac);
+const scriptMaybeRows = (html) => html.match(/data-sighash-maybe=["']script["']/g) || [];
+
+test("(p) the raw-transaction sighash rows cover unattributable Taproot script-path spends", async () => {
+  const off = await loadRenderers(false);
+  const render = (tx, view = "inspect") => off.hodlRenderRawTx(tx, undefined, undefined, view);
+  const timelockTx = (witness) => rawTx([witness]);
+
+  // 16. Timelock leaf, witness [sig(0x82), leaf, control block]: exactly one
+  // row for the input, hedged as a script-path possibility.
+  const sixteen = render(timelockTx([schnorrSig(0x82), timelockLeaf, controlBlock]));
+  assert.equal(sighashInputRows(sixteen).length, 1, "a 65-byte item ending 0x82 under an unattributable leaf earns exactly one row");
+  assert.match(sixteen, /data-sighash-maybe=["']script["']/, "the row is hedged as a script-path possibility");
+  assert.match(sixteen, /data-sighash-input=["']0["']/, "the row names input 0");
+
+  // 17. A 64-byte signature (SIGHASH_DEFAULT), the 0x01 byte and a 65-byte
+  // item ending 0x00 earn no row: DEFAULT and ALL commit to everything
+  // shown, and an appended 0x00 is not a defined Taproot suffix.
+  assert.equal(sighashInputRows(render(timelockTx([schnorrSig(null), timelockLeaf, controlBlock]))).length, 0, "a 64-byte item earns no row");
+  assert.equal(sighashInputRows(render(timelockTx([schnorrSig(0x01), timelockLeaf, controlBlock]))).length, 0, "a SIGHASH_ALL byte earns no row");
+  assert.equal(sighashInputRows(render(timelockTx([schnorrSig(0x00), timelockLeaf, controlBlock]))).length, 0, "a 65-byte item ending 0x00 earns no row");
+
+  // 18. Items ending 0x82, 0x83 and 0x82 again: exactly two rows, one per
+  // distinct byte.
+  const eighteen = render(timelockTx([schnorrSig(0x82), schnorrSig(0x83), schnorrSig(0x82), timelockLeaf, controlBlock]));
+  assert.equal(sighashInputRows(eighteen).length, 2, "two distinct bytes earn two rows; the duplicate collapses");
+  assert.ok(eighteen.includes("0x82"), "the 0x82 policy is named");
+  assert.ok(eighteen.includes("0x83"), "the 0x83 policy is named");
+
+  // 19. A 65-byte item ending 0x04 (an undefined policy) earns no row:
+  // under an unknown leaf the item need not be a signature, so only the
+  // defined non-default policies are reported.
+  assert.equal(sighashInputRows(render(timelockTx([schnorrSig(0x04), timelockLeaf, controlBlock]))).length, 0, "an undefined sighash byte is refused, not flagged");
+
+  // 20. A pk() leaf with the same 0x82 signature is attributable: exactly
+  // one certain row, and no hedged row beside it.
+  const twenty = render(rawTx([[schnorrSig(0x82), pkLeaf, controlBlock]]));
+  assert.equal(sighashInputRows(twenty).length, 1, "an attributable script-path signature earns exactly one row");
+  assert.doesNotMatch(twenty, /data-sighash-maybe/, "the certain row carries no maybe attribute and no second hedged row appears");
+
+  // 21. An annex after the control block changes nothing: the annex is
+  // dropped before anything else is read, so even a 65-byte annex ending in
+  // a flag byte is never scanned as a signature. The fixture's control block
+  // cannot be that 65-byte item: a taproot control block is 33 + 32m bytes
+  // (BIP341, m <= 128) and this one has m = 0, so it is 33 bytes; a 65-byte
+  // control block (m = 1) would still sit last after the annex drop and is
+  // excluded by position, never scanned. The annex ends in 0x83, a byte no
+  // item below the leaf carries, so a scanned annex would add a second row
+  // rather than collapse into the signature's 0x82 row.
+  const annex65 = Uint8Array.of(0x50, ...new Uint8Array(63).fill(0x77), 0x83);
+  const twentyOne = render(timelockTx([schnorrSig(0x82), timelockLeaf, controlBlock, annex65]));
+  assert.equal(sighashInputRows(twentyOne).length, 1, "the annex earns no row of its own");
+  assert.equal(scriptMaybeRows(twentyOne).length, 1, "the single row is the hedged script row");
+  assert.match(twentyOne, /data-sighash-input=["']0["']/, "the row names input 0");
+  // A 65-byte leaf under the same annex: with the annex dropped the leaf is
+  // excluded by position, so exactly one hedged row survives, for the
+  // signature's 0x82. If the annex drop is removed the leaf sits among the
+  // scanned items and its trailing 0x83 earns a second row.
+  const leaf65 = Uint8Array.of(0xb1, 0x75, 0x20, ...new Uint8Array(61).fill(0x44), 0x83);
+  const twentyOneLeaf = render(timelockTx([schnorrSig(0x82), leaf65, controlBlock, annex65]));
+  assert.equal(sighashInputRows(twentyOneLeaf).length, 1, "the 65-byte leaf is excluded by position with the annex dropped");
+  assert.equal(scriptMaybeRows(twentyOneLeaf).length, 1, "the single row is the hedged script row");
+  assert.ok(twentyOneLeaf.includes("0x82"), "the row names the signature's 0x82 policy");
+
+  // 22. Mixed transaction: input 0 key-shape 0x83 (bare maybe), input 1 the
+  // timelock leaf with 0x82 (script maybe), input 2 pk() with 0x81
+  // (certain): three rows in input order.
+  const twentyTwo = render({
+    version: 2, locktime: 0, segwit: true,
+    inputs: [
+      { txid: fill(0x11), vout: 0, sequence: 0xffffffff, scriptSig: new Uint8Array(), witness: [schnorrSig(0x83)] },
+      { txid: fill(0x12), vout: 1, sequence: 0xffffffff, scriptSig: new Uint8Array(), witness: [schnorrSig(0x82), timelockLeaf, controlBlock] },
+      { txid: fill(0x13), vout: 2, sequence: 0xffffffff, scriptSig: new Uint8Array(), witness: [schnorrSig(0x81), pkLeaf, controlBlock] },
+    ],
+    outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
+  });
+  assert.equal(sighashInputRows(twentyTwo).length, 3, "each input earns exactly one row");
+  assert.ok(sighashRowAt(twentyTwo, 0) >= 0 && sighashRowAt(twentyTwo, 0) < sighashRowAt(twentyTwo, 1) && sighashRowAt(twentyTwo, 1) < sighashRowAt(twentyTwo, 2), "the rows render in input order");
+  assert.match(twentyTwo, /data-sighash-input=["']0["'] data-sighash-maybe>/, "input 0 keeps the bare key-path maybe attribute");
+  assert.match(twentyTwo, /data-sighash-input=["']1["'] data-sighash-maybe=["']script["']/, "input 1 carries the script maybe attribute");
+  assert.match(twentyTwo, /data-sighash-input=["']2["']>/, "input 2's certain row carries no maybe attribute");
+  assert.equal(scriptMaybeRows(twentyTwo).length, 1, "only the unattributable leaf is hedged as script");
+
+  // 23. Linear work: 50,000 identical 65-byte items below the timelock leaf
+  // collapse into one row through the Set, and the render stays fast.
+  const bigWitness = [...Array.from({ length: 50000 }, () => schnorrSig(0x82)), timelockLeaf, controlBlock];
+  const started = Date.now();
+  const twentyThree = render(timelockTx(bigWitness));
+  assert.ok(Date.now() - started <= 5000, "50,000 witness items render within 5,000 ms");
+  assert.equal(sighashInputRows(twentyThree).length, 1, "50,000 identical items earn exactly one row");
+});
+
+// (q) This round: a multisig ECDSA signature has no key push after it, so
+// the raw-transaction report read no key for it and dropped it before any r
+// comparison — two signatures sharing an r in one transaction were never
+// reported, and the release history line could read clean over them. The r
+// is readable without the key: such pairs must be reported as "signer
+// unknown", and the uninspected coverage must withhold the history
+// all-clear in both builds. The fixtures are P2WSH-style multisig witnesses
+// [empty, sig, witnessScript]: the item after the signature is the script,
+// not a key, so the signature is read without one (each case asserts the
+// amber coverage line to prove it).
+const multisigScript = Uint8Array.of(0x52, 0x21, ...pubkey, 0x21, ...pubkey, 0x52, 0xae);
+const keylessWitness = (r, s) => [new Uint8Array(), Uint8Array.of(...derEncode(rawSig(r, s)), 0x01), multisigScript];
+const keylessTx = (witnesses) => ({
+  version: 2, locktime: 0, segwit: true,
+  inputs: witnesses.map((witness, vout) => ({ txid: fill(0x30 + vout), vout, sequence: 0xffffffff, scriptSig: new Uint8Array(), witness })),
+  outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
+});
+const UNKNOWN = "data-nonce-finding='ecdsa-unknown'";
+const AMBER = "Some ECDSA signatures could not be inspected.";
+const GREEN_RAW = "No repeated ECDSA nonce r values were found";
+
+test("(q) two keyless signatures in two inputs with the same r are reported, signer unknown", async () => {
+  const tx = keylessTx([keylessWitness(0x61, 0x11), keylessWitness(0x61, 0x12)]);
+  for (const on of [false, true]) {
+    const app = await loadRenderers(on);
+    const build = on ? "preview" : "release";
+    const html = app.hodlRenderRawTx(tx, undefined, undefined, "nonce");
+    assert.ok(html.includes(UNKNOWN), `the ${build} build reports the shared r with the signer unknown`);
+    assert.ok(html.includes("inputs 0 and 1"), `the ${build} finding names both inputs`);
+    assert.ok(html.includes(AMBER), `the ${build} fixture really was read without keys`);
+    assert.ok(!html.includes(GREEN_RAW), `the ${build} build shows no green line beside the finding`);
+    assert.equal(recorded.at(-1).verdict, "possible", `the ${build} recorded verdict is possible`);
+  }
+});
+
+test("(q) one keyed and one keyless signature with the same r are reported", async () => {
+  const tx = {
+    version: 2, locktime: 0, segwit: true,
+    inputs: [
+      { txid: fill(0x31), vout: 0, sequence: 0xffffffff, scriptSig: sigScriptSig(Uint8Array.of(...derEncode(rawSig(0x62, 0x21)), 0x01)), witness: [] },
+      { txid: fill(0x32), vout: 1, sequence: 0xffffffff, scriptSig: new Uint8Array(), witness: keylessWitness(0x62, 0x22) },
+    ],
+    outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
+  };
+  for (const on of [false, true]) {
+    const app = await loadRenderers(on);
+    const build = on ? "preview" : "release";
+    const html = app.hodlRenderRawTx(tx, undefined, undefined, "nonce");
+    assert.ok(html.includes(UNKNOWN), `the ${build} build reports the keyed/keyless pair`);
+    assert.ok(html.includes("inputs 0 and 1"), `the ${build} finding names both inputs`);
+    assert.equal(recorded.at(-1).verdict, "possible", `the ${build} recorded verdict is possible`);
+  }
+});
+
+test("(q) keyless signatures with different r earn no finding", async () => {
+  const app = await loadRenderers(false);
+  const html = app.hodlRenderRawTx(keylessTx([keylessWitness(0x63, 0x31), keylessWitness(0x64, 0x32)]), undefined, undefined, "nonce");
+  assert.ok(!html.includes(UNKNOWN), "different r values earn no signer-unknown finding");
+  assert.ok(html.includes(AMBER), "the keyless signatures still count as uninspected");
+});
+
+test("(q) the same signature twice in one input is not a pair", async () => {
+  const sig = Uint8Array.of(...derEncode(rawSig(0x65, 0x41)), 0x01);
+  const app = await loadRenderers(false);
+  const html = app.hodlRenderRawTx(keylessTx([[new Uint8Array(), sig, sig, multisigScript]]), undefined, undefined, "nonce");
+  assert.ok(!html.includes(UNKNOWN), "one signature present twice is not reported");
+  assert.ok(html.includes(AMBER), "both copies still count as uninspected");
+});
+
+test("(q) hodlKeylessNonceMatches returns only pairs a keyless record sits in, inside the shared budget", async () => {
+  const app = await loadAppFunctions(["hodlKeylessNonceMatches"], { stubs: {} });
+  const keyed = (input, r, s) => ({ input, r: fill(r), s: fill(s), pubkey });
+  const keyless = (input, r, s) => ({ input, r: fill(r), s: fill(s) });
+  assert.deepEqual(app.hodlKeylessNonceMatches([keyed(0, 0x71, 0x01), keyed(1, 0x71, 0x02)], []), [], "keyed-with-keyed pairs are not returned");
+  assert.equal(app.hodlKeylessNonceMatches([keyed(0, 0x72, 0x01)], [keyless(1, 0x72, 0x02)]).length, 1, "a keyed and a keyless record with the same r pair up");
+  assert.deepEqual(app.hodlKeylessNonceMatches([], [keyless(0, 0x73, 0x01), keyless(0, 0x73, 0x01)]), [], "the same signature twice in one input is skipped");
+  assert.equal(app.hodlKeylessNonceMatches([], [keyless(0, 0x74, 0x01), keyless(0, 0x74, 0x02)]).length, 1, "the same input and r with a different s is reported");
+  assert.equal(app.hodlKeylessNonceMatches([], [{ input: 0, r: fill(0x77), s: null }, keyless(0, 0x77, 0x01)]).length, 1, "a null s is never treated as equal");
+  // The budget counts only pairs a keyless record sits in: 300 keyed records
+  // sharing one r are 44,850 keyed-keyed pairs, over the limit, yet count as
+  // zero here and neither throw nor return.
+  const manyKeyed = Array.from({ length: 300 }, (_, input) => keyed(input, 0x75, 0x01));
+  assert.deepEqual(app.hodlKeylessNonceMatches(manyKeyed, []), [], "keyed-only groups stay outside the budget and the result");
+  // 300 keyless records sharing one r are 44,850 counted pairs: the same
+  // refusal as hodlCompareNonces, message included.
+  const manyKeyless = Array.from({ length: 300 }, (_, input) => keyless(input, 0x76, 0x01));
+  assert.throws(() => app.hodlKeylessNonceMatches([], manyKeyless), /Nonce comparison limit exceeded: too many signatures share the same r value\./, "passing the shared pair budget throws the shared message");
+});
+
+test("(q) an uninspected ECDSA signature withholds the release history all-clear", async () => {
+  const historyOut = { innerHTML: "" };
+  const make = () => loadAppFunctions(["hodlPsbtRecordNonceInspection", "hodlPsbtRenderNonceHistoryComparison", "hodlPsbtNonceHistoryVerdict"], {
+    stubs: {
+      document: { getElementById: (id) => (id === "psbt-nonce-history-result" ? historyOut : null) },
+      hodlPsbtSyncNonceHistoryControls: () => {},
+    },
+  });
+  const keyedRecord = (r, s) => ({ input: 0, r: fill(r), hex: hexOf(fill(r)), pubkey, masterFingerprint: null, sighash: null, valid: null, s: fill(s) });
+  const checkedAt = "2026-01-01T00:00:00.000Z";
+  const CLEAN = 'data-nonce-history-finding="ecdsa-clean"';
+
+  // One earlier ECDSA history record, recorded the real way; then an
+  // inspection that left one ECDSA signature uninspected.
+  const app = await make();
+  app.hodlPsbtRecordNonceInspection("transaction", [keyedRecord(0x81, 0x01)], fill(0x91), "clean", checkedAt);
+  app.hodlPsbtRecordNonceInspection("transaction", [keyedRecord(0x82, 0x02)], fill(0x92), "incomplete", checkedAt, [], 0, false, true);
+  app.hodlPsbtRenderNonceHistoryComparison();
+  assert.ok(!historyOut.innerHTML.includes(CLEAN), "an uninspected ECDSA signature withholds the history all-clear");
+  assert.equal(app.hodlPsbtNonceHistoryVerdict, "incomplete", "the history verdict is incomplete");
+
+  // Control: the same two inspections with every ECDSA signature inspected
+  // keep the green line.
+  historyOut.innerHTML = "";
+  const control = await make();
+  control.hodlPsbtRecordNonceInspection("transaction", [keyedRecord(0x81, 0x01)], fill(0x91), "clean", checkedAt);
+  control.hodlPsbtRecordNonceInspection("transaction", [keyedRecord(0x82, 0x02)], fill(0x92), "clean", checkedAt, [], 0, false, false);
+  control.hodlPsbtRenderNonceHistoryComparison();
+  assert.ok(historyOut.innerHTML.includes(CLEAN), "a fully inspected transaction keeps the history all-clear");
+  assert.equal(control.hodlPsbtNonceHistoryVerdict, "clean", "the control history verdict is clean");
+});
+
+test("(q) hodlRenderRawTx passes the keyless coverage down as ecdsaUninspected", async () => {
+  const calls = [];
+  const app = await loadAppFunctions(["hodlRenderRawTx", "hodlSighashProblems", "hodlSighashLabel"], {
+    stubs: {
+      document: { getElementById: () => null },
+      hodlSessionOwnership: () => new Map(),
+      hodlRenderOutputHtml: () => "",
+      hodlOwnershipWarning: () => "",
+      hodlPublicInlineHtml: (text) => text,
+      hodlPsbtReferenceVerdict: () => ({ state: "incomplete" }),
+      hodlPrivForPub: () => null,
+      hodlPrivFromPath: () => null,
+      hodlPsbtMasterFingerprint: () => null,
+      hodlPsbtRecordNonceInspection: (...args) => calls.push(args),
+    },
+  });
+  const mixed = {
+    version: 2, locktime: 0, segwit: true,
+    inputs: [
+      { txid: fill(0x33), vout: 0, sequence: 0xffffffff, scriptSig: sigScriptSig(Uint8Array.of(...derEncode(rawSig(0x83, 0x51)), 0x01)), witness: [] },
+      { txid: fill(0x34), vout: 1, sequence: 0xffffffff, scriptSig: new Uint8Array(), witness: keylessWitness(0x84, 0x52) },
+    ],
+    outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
+  };
+  app.hodlRenderRawTx(mixed, undefined, undefined, "nonce");
+  assert.equal(calls.at(-1)[8], true, "a transaction with a keyless signature records ecdsaUninspected true");
+  const keyedOnly = {
+    version: 2, locktime: 0, segwit: true,
+    inputs: [
+      { txid: fill(0x35), vout: 0, sequence: 0xffffffff, scriptSig: sigScriptSig(Uint8Array.of(...derEncode(rawSig(0x85, 0x53)), 0x01)), witness: [] },
+      { txid: fill(0x36), vout: 1, sequence: 0xffffffff, scriptSig: sigScriptSig(Uint8Array.of(...derEncode(rawSig(0x86, 0x54)), 0x01)), witness: [] },
+    ],
+    outputs: [{ amount: 1000n, script: Uint8Array.of(0x51) }],
+  };
+  app.hodlRenderRawTx(keyedOnly, undefined, undefined, "nonce");
+  assert.equal(calls.at(-1)[8], false, "a fully keyed transaction records ecdsaUninspected false");
 });

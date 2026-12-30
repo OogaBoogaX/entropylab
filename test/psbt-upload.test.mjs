@@ -137,6 +137,13 @@ const inspectorHarness = () => {
   const end = source.slice(source.indexOf("function hodlEndPsbtSession()"), source.indexOf("\n// The Nonce Inspector", source.indexOf("function hodlEndPsbtSession()")));
   const retire = source.match(/function hodlPsbtRetireInspectorUploads\(\) \{[^}]*\}/)?.[0] || "";
   const nonceRetire = source.match(/function hodlNonceRetireResult\(\) \{[^}]*\}/)?.[0] || "";
+  // The handlers stamp an upload's run through the same go-click a button
+  // press uses, so the real click functions are sliced in too: re-typing them
+  // here would let the test drift from app.js. Fail loudly if they move.
+  const psbtGoClick = source.match(/function hodlPsbtGoClick\(\) \{[^}]*\}/)?.[0];
+  const nonceGoClick = source.match(/function hodlNonceGoClick\(\) \{[^}]*\}/)?.[0];
+  assert.ok(psbtGoClick, "hodlPsbtGoClick declaration not found in app.js");
+  assert.ok(nonceGoClick, "hodlNonceGoClick declaration not found in app.js");
   const elements = new Map();
   const get = (id) => {
     if (!elements.has(id)) elements.set(id, {
@@ -149,13 +156,14 @@ const inspectorHarness = () => {
     });
     return elements.get(id);
   };
-  const counters = { errors: 0, runs: 0 };
+  const counters = { errors: 0, runs: 0, marked: [] };
   const ctx = vm.createContext({
     document: { getElementById: get }, Uint8Array,
     hodlPsbtInspectorBytesFromUpload: (bytes) => bytes,
     hodlBytesToB64: (bytes) => Buffer.from(bytes).toString("base64"),
     hodlAskBlankPassphrase: () => false,
-    hodlRunPsbt: () => counters.runs++, hodlRunNonce: () => counters.runs++,
+    hodlRunPsbt: () => ++counters.runs, hodlRunNonce: () => ++counters.runs,
+    hodlMarkPsbtInspected: (id) => counters.marked.push(id),
     hodlSetPsbtError: (e) => { if (e) counters.errors++; }, hodlSetNonceError: (e) => { if (e) counters.errors++; },
     hodlSyncPsbtControls() {}, hodlPsbtWipeMem() {}, hodlPsbtClearNonceHistory() {},
     hodlPsbtRetireAuditUploads() {}, hodlPsbtRetireRbfUploads() {},
@@ -165,9 +173,23 @@ const inspectorHarness = () => {
     hodlNonceQrCapture: null, hodlNonceHistoryConfirmDialog: null,
     hodlNote: () => ({}), hodlClearStationPassphrase() {}, hodlPaintPsbtSession() {}, hodlRefreshStationKeyPickers() {},
   });
-  vm.runInContext(`${retire}\n${nonceRetire}\n${handlers}\n${end}`, ctx);
+  vm.runInContext(`${psbtGoClick}\n${nonceGoClick}\n${retire}\n${nonceRetire}\n${handlers}\n${end}`, ctx);
   return { ctx, get, counters };
 };
+
+// "Clear Capture" must retire the whole nonce result with its run stamp:
+// onClear empties the transcript box and routes through
+// hodlNonceRetireResult, which clears the stored run, the report pane, the
+// "nonce-go" stamp and syncs the controls. Pinned by source so the wiring
+// cannot drift back to clearing only part of it.
+test("the QR capture's Clear retires the nonce result through hodlNonceRetireResult", () => {
+  const source = read("src/js/app.js");
+  const onClear = source.match(/onClear: \(\) => \{\s*document\.getElementById\("psbt-ax-transcript"\)[^}]*\}/)?.[0];
+  assert.ok(onClear, "the QR capture's onClear callback was not found in app.js");
+  assert.match(onClear, /hodlNonceRetireResult\(\)/, "onClear does not retire the result with its run stamp");
+  assert.doesNotMatch(onClear, /hodlNonceLast\s*=/, "onClear still clears the stored run itself");
+  assert.doesNotMatch(onClear, /nonce-out/, "onClear still writes the report pane itself");
+});
 
 test("pending inspector imports cannot restore a cleared session", async () => {
   for (const prefix of ["psbt", "nonce"]) {
@@ -203,12 +225,14 @@ test("inspector rejects an oversized selected file before reading it", async () 
     assert.equal(reads, 0, `${prefix}: oversized file must not be read`);
     assert.equal(counters.errors, 1, `${prefix}: oversized file showed no error`);
     assert.equal(counters.runs, 0, `${prefix}: oversized file ran inspection`);
+    assert.deepEqual(counters.marked, [], `${prefix}: oversized file stamped a run`);
     get(`${prefix}-file`).files = [{ size: 5e6, arrayBuffer: async () => { reads++; return Uint8Array.of(4, 5).buffer; } }];
     get(`${prefix}-file`).onchange();
     await new Promise((done) => setTimeout(done, 0));
     assert.equal(reads, 1, `${prefix}: a file at the limit must be read`);
     assert.equal(get(`${prefix}-text`).value, "BAU=");
     assert.equal(counters.runs, 1);
+    assert.deepEqual(counters.marked, [`${prefix}-go`], `${prefix}: upload did not stamp its run through the go click`);
   }
 });
 
@@ -217,7 +241,7 @@ test("inspector uploads wait for a due blank-passphrase decision", async () => {
   const dueHarness = (prefix, armed) => {
     const harness = inspectorHarness();
     const questions = [];
-    let syncs = 0, psbtRetirements = 0, nonceRetirements = 0;
+    let asks = 0, syncs = 0, psbtRetirements = 0, nonceRetirements = 0;
     const previousNonce = { earlier: true };
     harness.ctx.hodlInspectorPassphraseUsed = armed;
     harness.ctx.hodlSyncPsbtControls = () => { syncs++; };
@@ -227,9 +251,18 @@ test("inspector uploads wait for a due blank-passphrase decision", async () => {
     harness.ctx.hodlPsbtInspected = { "psbt-go": "stamp:psbt", "nonce-go": "stamp:nonce" };
     harness.get("nonce-out").innerHTML = "previous result";
     harness.ctx.hodlAskBlankPassphrase = (card, run) => {
+      asks += 1;
       if (!harness.ctx.hodlInspectorPassphraseUsed) return false;
+      if (harness.ctx.hodlBlankPassphraseAnswered) return false;
       if (harness.get(`${card}-key`).value !== words || harness.get(`${card}-pass`).value !== "") return false;
-      questions.push({ card, answer: (proceed) => { if (proceed) run(); } });
+      questions.push({ card, answer: (proceed) => {
+        if (!proceed) return;
+        // Continue answers the question around the callback, so the go
+        // click's own hodlAskBlankPassphrase call returns false, exactly
+        // like the real question's wrapper around run().
+        harness.ctx.hodlBlankPassphraseAnswered = true;
+        try { run(); } finally { harness.ctx.hodlBlankPassphraseAnswered = false; }
+      } });
       return true;
     };
     harness.get(`${prefix}-key`).value = words;
@@ -237,6 +270,7 @@ test("inspector uploads wait for a due blank-passphrase decision", async () => {
     return {
       ...harness, questions, previousNonce,
       inspected: () => harness.ctx.hodlPsbtInspected,
+      asks: () => asks,
       syncs: () => syncs,
       psbtRetirements: () => psbtRetirements,
       nonceRetirements: () => nonceRetirements,
@@ -266,12 +300,16 @@ test("inspector uploads wait for a due blank-passphrase decision", async () => {
         assert.equal(harness.psbtRetirements(), 1, "psbt: the asked upload did not retire its result exactly once");
         assert.equal(harness.inspected()["nonce-go"], "stamp:nonce", "psbt: the asked upload dropped the Nonce run stamp");
       }
+      assert.equal(harness.asks(), 1, `${prefix}: the upload did not ask exactly once`);
+      assert.deepEqual(harness.counters.marked, [], `${prefix}: the asked upload stamped a run before its answer`);
       const beforeAnswer = harness.syncs();
       harness.questions[0].answer(proceed);
       await Promise.resolve();
       assert.equal(harness.counters.runs, proceed ? 1 : 0, `${prefix}: the answer ran the wrong number of inspections`);
       assert.equal(harness.get(`${prefix}-text`).value, "BAU=", `${prefix}: the answer changed the uploaded payload`);
       assert.equal(harness.syncs(), beforeAnswer + (proceed ? 1 : 0), `${prefix}: Continue did not refresh the buttons exactly once`);
+      assert.equal(harness.asks(), proceed ? 2 : 1, `${prefix}: Continue did not re-ask inside the go click exactly once`);
+      assert.deepEqual(harness.counters.marked, proceed ? [`${prefix}-go`] : [], `${prefix}: Continue did not stamp its run through the go click`);
     }
     const quiet = dueHarness(prefix, false);
     await upload(quiet, prefix);
@@ -282,8 +320,26 @@ test("inspector uploads wait for a due blank-passphrase decision", async () => {
     assert.equal(quiet.nonceRetirements(), 0, `${prefix}: an upload with no question due retired the Nonce result itself`);
     assert.equal(quiet.ctx.hodlNonceLast, quiet.previousNonce, `${prefix}: an upload with no question due cleared the stored Nonce run itself`);
     assert.equal(quiet.get("nonce-out").innerHTML, "previous result", `${prefix}: an upload with no question due cleared the Nonce output itself`);
+    assert.equal(quiet.asks(), 2, `${prefix}: an upload with no question due did not ask through the go click`);
+    assert.deepEqual(quiet.counters.marked, [`${prefix}-go`], `${prefix}: an upload with no question due did not stamp its run through the go click`);
     assert.equal(quiet.inspected()["psbt-go"], "stamp:psbt", `${prefix}: an upload with no question due changed the PSBT run stamp`);
     assert.equal(quiet.inspected()["nonce-go"], "stamp:nonce", `${prefix}: an upload with no question due changed the Nonce run stamp`);
+  }
+});
+
+test("an inspector upload finishing behind an open question neither runs nor stamps", async () => {
+  for (const prefix of ["psbt", "nonce"]) {
+    const { ctx, get, counters } = inspectorHarness();
+    const skipped = [];
+    ctx.hodlBlankPassphraseConfirm = { isOpen: () => true };
+    ctx.hodlInspectorUploadSkipped = (card) => skipped.push(card);
+    get(`${prefix}-file`).files = [{ size: 2, arrayBuffer: async () => Uint8Array.of(4, 5).buffer }];
+    get(`${prefix}-file`).onchange();
+    await new Promise((done) => setTimeout(done, 0));
+    assert.equal(get(`${prefix}-text`).value, "BAU=", `${prefix}: the uploaded text did not stay in the payload box`);
+    assert.deepEqual(skipped, [prefix], `${prefix}: the open question did not route the upload to the skip path`);
+    assert.equal(counters.runs, 0, `${prefix}: the skipped upload ran an inspection`);
+    assert.deepEqual(counters.marked, [], `${prefix}: the skipped upload stamped a run`);
   }
 });
 

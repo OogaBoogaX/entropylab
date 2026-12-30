@@ -294,6 +294,20 @@ test("rejects a BOLT11 invoice on its prefix", () => {
   );
 });
 
+test("cuts and filters an unknown prefix echoed in the error", () => {
+  assert.throws(
+    () => bolt12Decode("this is not a bolt12 string pasted by mistake 1"),
+    (error) => {
+      assert.match(error.key, /prefix/);
+      const hrp = error.vars.hrp;
+      assert.ok(hrp.length <= 12);
+      assert.doesNotMatch(hrp, / /);
+      assert.equal(hrp, "this?is?not?");
+      return true;
+    },
+  );
+});
+
 test("rejects mixed case", () => {
   assertKey(() => bolt12Decode(SPEC_OFFER_MIXED), "BOLT12 strings must be all lowercase or all uppercase, not mixed case.");
 });

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { toWords } from "../src/js/bech32.js";
 import { hex } from "../src/js/coders.js";
 import { secp256k1Ready } from "../src/js/secp256k1.js";
-import { hodlInitLn, hodlLnWipeMem, lnInvNetworkName, hodlLnInvRenderResult, lnOfferAmount, lnOfferAmountHtml } from "../src/js/lightning.js";
+import { hodlInitLn, hodlLnWipeMem, lnInvNetworkName, hodlLnInvRenderResult, lnOfferAmount, lnOfferAmountHtml, lnBolt12InvoiceAmounts } from "../src/js/lightning.js";
 import { bolt12Decode } from "../src/js/bolt12.js";
 import { bolt11Decode } from "../src/js/bolt11.js";
 import { MiniDocument } from "./mini-dom.mjs";
@@ -682,4 +682,94 @@ test("the BOLT12 spec's USD offer decodes to $100.00, not 10 sats", () => {
   const { fields } = bolt12Decode(offer);
   assert.deepEqual(lnOfferAmount(fields.amount, fields.currency), { kind: "currency", value: "100.00", code: "USD" });
   assert.match(readFileSync(new URL("../src/js/lightning.js", import.meta.url), "utf8"), /lnOfferAmountHtml\(r\.fields\.amount, r\.fields\.currency\)/, "the offer view uses it");
+});
+
+// A BOLT12 invoice is paid its invoice_amount, not the offer_amount the offer
+// names. BOLT12 (12-offer-encoding.md) says what the invoice's amount should
+// be: invreq_amount_msat when the request carried one, else offer_amount ×
+// invreq_quantity (1 when absent) — comparable only without offer_currency,
+// when the offer amount is in millisatoshi. All expected values below are
+// written out from those rules, not computed by the code under test.
+test("lnBolt12InvoiceAmounts reads the invoice amount and the BOLT12-expected amount", () => {
+  assert.deepEqual(lnBolt12InvoiceAmounts({ invoiceAmount: "1000" }), { invoiceMsat: "1000", expectedMsat: null, differs: false }, "no request amount and no offer amount: nothing to expect");
+  assert.deepEqual(lnBolt12InvoiceAmounts({ invoiceAmount: "1000", amount: "1000" }), { invoiceMsat: "1000", expectedMsat: "1000", differs: false });
+  assert.deepEqual(lnBolt12InvoiceAmounts({ invoiceAmount: "5000", amount: "1000" }), { invoiceMsat: "5000", expectedMsat: "1000", differs: true }, "an invoice above the offer's price differs");
+  assert.deepEqual(lnBolt12InvoiceAmounts({ invoiceAmount: "3000", amount: "1000", quantity: "3" }), { invoiceMsat: "3000", expectedMsat: "3000", differs: false }, "the quantity scales the offer amount");
+  assert.deepEqual(lnBolt12InvoiceAmounts({ invoiceAmount: "3000", amount: "1000", quantity: "2" }), { invoiceMsat: "3000", expectedMsat: "2000", differs: true });
+  assert.deepEqual(lnBolt12InvoiceAmounts({ invoiceAmount: "7000", amount: "1000", amountMsat: "7000" }), { invoiceMsat: "7000", expectedMsat: "7000", differs: false }, "the request's amount wins over the offer's");
+  assert.deepEqual(lnBolt12InvoiceAmounts({ invoiceAmount: "7000", amount: "1000", amountMsat: "6000" }), { invoiceMsat: "7000", expectedMsat: "6000", differs: true });
+  assert.deepEqual(lnBolt12InvoiceAmounts({ invoiceAmount: "10000", amount: "10000", currency: "USD" }), { invoiceMsat: "10000", expectedMsat: null, differs: false }, "with offer_currency the offer amount is not msat and cannot be compared");
+  assert.deepEqual(lnBolt12InvoiceAmounts({ invoiceAmount: "18446744073709551615", amount: "18446744073709551615" }), { invoiceMsat: "18446744073709551615", expectedMsat: "18446744073709551615", differs: false }, "a full u64 must not lose precision");
+  assert.deepEqual(lnBolt12InvoiceAmounts({}), { invoiceMsat: null, expectedMsat: null, differs: false }, "missing fields give null, not a throw");
+  assert.deepEqual(lnBolt12InvoiceAmounts({ invoiceAmount: "abc" }), { invoiceMsat: null, expectedMsat: null, differs: false }, "a non-digit invoice amount is not an amount");
+  assert.deepEqual(lnBolt12InvoiceAmounts({ invoiceAmount: "1000", amount: "x" }), { invoiceMsat: "1000", expectedMsat: null, differs: false }, "a non-digit offer amount cannot be expected");
+  assert.deepEqual(lnBolt12InvoiceAmounts({ invoiceAmount: "1000", amount: "1000", quantity: "x" }), { invoiceMsat: "1000", expectedMsat: null, differs: false }, "a non-digit quantity cannot be expected");
+});
+
+// A decoded BOLT12 invoice result for the renderer: the spec offer's fields
+// (amount, description, issuer id) plus the invoice's own fields, driven
+// through the file's existing render hook.
+const lnInvoiceResult = (fields) => ({ kind: "bolt12", hrp: "lni", fields, unknownOddTypes: [], signaturePresent: true, text: "lni1qqqqqqqqqqqqqqqqqqqqqqqqqqqq" });
+
+test("a BOLT12 invoice shows its own amount, moves the offer's to its own row, and warns on a mismatch", () => {
+  const page = invPage();
+  try {
+    const fields = { ...bolt12Decode(OFFER).fields, amount: "1000", invoiceAmount: "5000" };
+    hodlLnInvRenderResult(lnInvoiceResult(fields));
+    const out = page.getElementById("ln-inv-out");
+    const invoiceAmount = out.querySelector('[data-ln-inv-amount="invoice"]');
+    assert.ok(invoiceAmount, "the invoice amount row is rendered");
+    assert.ok(invoiceAmount.textContent.includes("5000"), "the invoice amount is the Amount row's value");
+    const offerAmount = out.querySelector('[data-ln-inv-amount="offer"]');
+    assert.ok(offerAmount, "the offer amount keeps its own row");
+    assert.ok(offerAmount.textContent.includes("1000"), "the offer amount row shows the offer's price");
+    assert.ok(out.querySelector('[data-ln-inv-warning="amount-differs"]'), "an invoice above the offer's price warns");
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test("a BOLT12 invoice whose amount matches the offer's shows both rows and no warning", () => {
+  const page = invPage();
+  try {
+    const fields = { ...bolt12Decode(OFFER).fields, amount: "1000", invoiceAmount: "1000" };
+    hodlLnInvRenderResult(lnInvoiceResult(fields));
+    const out = page.getElementById("ln-inv-out");
+    assert.ok(out.querySelector('[data-ln-inv-amount="invoice"]'), "the invoice amount row is rendered");
+    assert.ok(out.querySelector('[data-ln-inv-amount="offer"]'), "the offer amount row is rendered");
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-differs"]'), null, "matching amounts must not warn");
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test("a BOLT12 invoice for an amountless offer still shows its own amount", () => {
+  const page = invPage();
+  try {
+    const fields = { ...bolt12Decode(OFFER).fields, invoiceAmount: "1000" };
+    delete fields.amount;
+    hodlLnInvRenderResult(lnInvoiceResult(fields));
+    const out = page.getElementById("ln-inv-out");
+    const invoiceAmount = out.querySelector('[data-ln-inv-amount="invoice"]');
+    assert.ok(invoiceAmount, "the invoice amount row is rendered without an offer amount");
+    assert.ok(invoiceAmount.textContent.includes("1000"), "the invoice amount is the Amount row's value");
+    assert.equal(out.querySelector('[data-ln-inv-amount="offer"]'), null, "no offer amount row without an offer amount");
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-differs"]'), null, "nothing to compare, no warning");
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test("a BOLT12 offer keeps its single Amount row and none of the invoice hooks", () => {
+  const page = invPage();
+  try {
+    const fields = { ...bolt12Decode(OFFER).fields, amount: "1000", invoiceAmount: "5000" };
+    hodlLnInvRenderResult({ ...lnInvoiceResult(fields), hrp: "lno", text: OFFER });
+    const out = page.getElementById("ln-inv-out");
+    assert.equal(out.querySelector('[data-ln-inv-amount="invoice"]'), null, "an offer has no invoice amount row");
+    assert.equal(out.querySelector('[data-ln-inv-amount="offer"]'), null, "an offer's amount row is not split out");
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-differs"]'), null, "an offer never warns about the invoice amount");
+  } finally {
+    delete globalThis.document;
+  }
 });

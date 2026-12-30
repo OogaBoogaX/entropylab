@@ -1,6 +1,6 @@
 // Runs ONLY in the opaque-origin srcdoc. The parent gets a public node key,
 // never the phrase, passphrase, worker errors or a reveal capability.
-import { settingsEvent } from "./ln-frame-protocol.js";
+import { retireEvent, settingsEvent } from "./ln-frame-protocol.js";
 import { initConcealOnLeave } from "./conceal-on-leave.js";
 import { ENTROPYLAB_WASM_B64 } from "./entropylab-wasm-b64.js";
 
@@ -9,17 +9,38 @@ const send = data => parent.postMessage(data, "*");
 const words = get("words"), pass = get("pass"), format = get("format"), derive = get("derive");
 const status = get("status");
 let config, running, retiring = false;
+const scrubbing = new Set();
+// retireFailed never resets: a worker terminated without its scrubbed answer blocks every later retire.
+let retireRequested = false, retireFailed = false, retireSent = false;
+function maybeRetired() {
+  if (!retireRequested || retireFailed || retireSent || scrubbing.size > 0) return;
+  retireSent = true;
+  send({ type: "retired" });
+}
 function stop() {
   const job = running;
   running = null;
   if (!job) return;
   clearTimeout(job.timer);
   URL.revokeObjectURL(job.url);
+  scrubbing.add(job);
   job.worker.onmessage = event => {
-    if (event.data?.type === "scrubbed") job.worker.terminate();
+    if (event.data?.type !== "scrubbed") return;
+    clearTimeout(job.bound);
+    if (!scrubbing.delete(job)) return;
+    job.worker.terminate();
+    maybeRetired();
   };
-  try { job.worker.postMessage({ type: "scrub" }); } catch { job.worker.terminate(); }
-  setTimeout(() => job.worker.terminate(), 500);
+  try { job.worker.postMessage({ type: "scrub" }); }
+  catch {
+    if (scrubbing.delete(job)) retireFailed = true;
+    job.worker.terminate();
+  }
+  job.bound = setTimeout(() => {
+    if (!scrubbing.delete(job)) return;
+    retireFailed = true;
+    job.worker.terminate();
+  }, 500);
 }
 function sync() {
   const locked = !config || navigator.onLine !== false;
@@ -91,6 +112,14 @@ function start() {
 }
 
 window.addEventListener("message", event => {
+  if (retireEvent(event, parent) && !retireRequested) {
+    retireRequested = true;
+    retiring = true;
+    config = null;
+    concealInputs();
+    maybeRetired();
+    return;
+  }
   const next = settingsEvent(event, parent);
   if (!next || retiring) return;
   if (config && config.network !== next.network) {

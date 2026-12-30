@@ -202,3 +202,99 @@ test("a hidden brain lab keeps no digest", async () => {
     else globalThis.document = saved;
   }
 });
+
+test("brain-wallet HD calculation reads both shown windows", () => {
+  const derive = loadSlice("hodlCalculateKey");
+  assert.match(derive, /addressWindow = hodlKeyMode === "key" && !hodlBrainHdActive\(\) \? \{ start: 0, range: 1 \} : hodlReadAddressWindow\(\)/);
+  assert.match(derive, /branchWindow = hodlKeyMode === "key" && !hodlBrainHdActive\(\) \? \{ start: 0, range: 2 \} : hodlReadBranchWindow\(\)/);
+});
+
+test("brain-wallet HD validation reads windows but a WIF does not", async () => {
+  const { loadAppFunctions } = await import("./app-slice-harness.mjs");
+  const state = { brainHd: true, kind: "brain", badBranch: false, badAddress: true, privateKeyValid: false };
+  const calls = { plan: 0, branch: 0, address: 0, privateKey: 0 };
+  const fields = {
+    key: { value: "brain text" },
+    network: { value: "mainnet" },
+    pass: { value: "" },
+  };
+  const inert = new Proxy(function () {}, { get: (_, key) => key === Symbol.toPrimitive ? () => "" : key === "then" ? undefined : inert, apply: () => inert, construct: () => inert });
+  const kindInput = new Proxy(inert, { get: (target, key) => key === "value" ? state.kind : inert[key] });
+  const page = new Proxy(inert, { get: (target, key) => key === "getElementById" ? (id) => fields[id] ?? inert : key === "querySelector" ? () => kindInput : key === "querySelectorAll" ? () => [] : inert[key] });
+  const resetCalls = () => {
+    for (const name of Object.keys(calls)) calls[name] = 0;
+  };
+  const stubs = {
+    hodlReadDerivationPlan: () => {
+      calls.plan++;
+      return { network: "mainnet" };
+    },
+    hodlReadBranchWindow: () => {
+      calls.branch++;
+      if (state.badBranch) throw new Error("bad branch window");
+      return { start: 0, range: 2 };
+    },
+    hodlReadAddressWindow: () => {
+      calls.address++;
+      if (state.badAddress) throw new Error("bad address window");
+      return { start: 5, range: 1 };
+    },
+    hodlPassphraseBip39Enabled: () => false,
+    hodlAnalyzeBip39Passphrase: () => ({ invalidRanges: [], incomplete: false, trailingSeparator: false }),
+    hodlReadCoinType: () => 0,
+    hodlSecureDiceApplies: () => false,
+    hodlSecureDiceReady: () => false,
+    hodlAnalyzeDiceInput: () => ({}),
+    hodlDPlusRolls: () => ({}),
+    hodlValidateTargetMnemonic: () => ({ ok: false }),
+    hodlBitBoxRolls: () => ({}),
+    hodlTargetLastWords: () => ({ candidates: [] }),
+    hodlDiceEntropy: () => ({ ok: false }),
+    hodlSecureCardsApplies: () => false,
+    hodlSecureCardsReady: () => false,
+    hodlSelectedCardsEntropy: () => ({ ok: false }),
+    hodlSelectedEntropy: () => ({ ok: false }),
+    hodlSecureSeedApplies: () => false,
+    hodlSecureSeedReady: () => false,
+    hodlSelectedSeedInput: () => ({ value: "" }),
+    hodlUsableSinglesigImport: () => false,
+    hodlSelectedNetwork: () => "mainnet",
+    hodlParseExtendedKey: () => ({ node: { depth: 0 }, isPrivate: true }),
+    hodlReadHardening: () => ({ address: false }),
+    hodlSecureKeyApplies: () => false,
+    hodlSecureKeyReady: () => false,
+    hodlNormalizePrivateKeyKind: () => state.kind,
+    hodlBrainAcked: () => true,
+    hodlBrainWalletOutput: () => state.brainHd ? "hd" : "scalar",
+    hodlBrainLabEntropy: () => ({ ok: true }),
+    hodlBrainWalletText: (value) => value,
+    hodlPrivateKeyInputIsValid: () => {
+      calls.privateKey++;
+      return state.privateKeyValid;
+    },
+    hodlBrainHdActive: () => state.brainHd,
+    hodlDiceMethod: "dplus",
+    hodlTargetWordCount: 24,
+    hodlPickedLastWord: null,
+    document: page,
+  };
+  const slice = await loadAppFunctions(["hodlCanDeriveCurrentKey"], { stubs, settable: ["hodlKeyMode"] });
+  slice.__set.hodlKeyMode("key");
+
+  assert.equal(slice.hodlCanDeriveCurrentKey(), false, "a bad brain HD address window disables Derive");
+  assert.equal(calls.address, 1);
+
+  resetCalls();
+  state.badAddress = false;
+  assert.equal(slice.hodlCanDeriveCurrentKey(), true, "valid brain HD input follows the brain branch");
+  assert.deepEqual(calls, { plan: 1, branch: 1, address: 1, privateKey: 0 });
+
+  resetCalls();
+  state.brainHd = false;
+  state.kind = "wif";
+  state.badBranch = true;
+  state.badAddress = true;
+  state.privateKeyValid = true;
+  assert.equal(slice.hodlCanDeriveCurrentKey(), true, "a WIF follows private-key validation");
+  assert.deepEqual(calls, { plan: 0, branch: 0, address: 0, privateKey: 1 });
+});

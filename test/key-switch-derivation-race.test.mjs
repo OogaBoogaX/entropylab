@@ -45,7 +45,7 @@ const app = await (async () => {
   Object.assign(globalThis, { __ENTROPYLAB_TEST_HOOKS__: false, document: inert });
   try {
     return await loadAppFunctions(
-      ["hodlCalculateKey", "hodlSelectKey", "hodlCaptureKey", "hodlInvalidateDerivation", "hodlStopDerivation", "hodlAssertDerivationActive", "hodlBuildMsig", "hodlSelectMsig", "hodlCaptureMsig", "hodlKeyManagerIgnore"],
+      ["hodlCalculateKey", "hodlSelectKey", "hodlCaptureKey", "hodlInvalidateDerivation", "hodlStopDerivation", "hodlAssertDerivationActive", "hodlBuildMsig", "hodlSelectMsig", "hodlCaptureMsig", "hodlKeyManagerIgnore", "hodlShowWorkspace"],
       {
         stubs: {
           HodlDerivationCancelledError,
@@ -54,6 +54,18 @@ const app = await (async () => {
           hodlElement: () => inert,
           // Workspace plumbing.
           hodlSetWorkspaceError: () => {},
+          // hodlShowWorkspace's own path: the journal derive is already
+          // cancelled above; the tool syncs and the scroll restore are inert.
+          hodlKeyManagerCancelDerivation: () => {},
+          hodlSyncPsbtTool: () => {},
+          hodlSyncJournalTool: () => {},
+          hodlSyncPrivacyTool: () => {},
+          hodlSyncVanityTool: () => {},
+          hodlSyncLnTool: () => {},
+          hodlSyncCoreTool: () => {},
+          PREVIEW: false,
+          window: { scrollY: 0, scrollX: 0, scrollTo: () => {} },
+          requestAnimationFrame: () => {},
           hodlJournalLog: (...args) => journal.push(args),
           hodlErrorSpecFrom: (error) => ({ raw: String(error?.message || error) }),
           hodlFormatErrorSpec: () => "",
@@ -144,7 +156,7 @@ const app = await (async () => {
           hodlAssertPrivateKeyKind: unused("hodlAssertPrivateKeyKind"),
           hodlSingleKeyWallet: unused("hodlSingleKeyWallet"),
         },
-        settable: ["hodlKeys", "hodlActiveKey", "hodlMsigs", "hodlActiveMsig", "hodlKeyMode", "hodlWorkspace", "hodlActiveDerivation"],
+        settable: ["hodlKeys", "hodlActiveKey", "hodlMsigs", "hodlActiveMsig", "hodlKeyMode", "hodlWorkspace", "hodlActiveDerivation", "hodlWalletResult"],
       },
     );
   } finally {
@@ -256,6 +268,70 @@ test("switching multisig tabs mid-build cancels the commit instead of corrupting
   assert.equal(msigs[1].result, null, "the switched-to multisig kept its own state");
   assert.equal(msigs[0].result, null, "the interrupted multisig never received the result either");
   assert.equal(msigCommits.length, 0, "no multisig commit ran for the cancelled build");
+});
+
+test("leaving the Key Station workspace mid-derivation cancels the commit instead of landing on the other workspace", async () => {
+  const keys = keyStation(2);
+  keyCommits.length = 0;
+  app.__set.hodlWorkspace("calc");
+  // Leaving a workspace captures the active key's form, and the capture
+  // carries the shared result with it; clear the wallet earlier tests
+  // committed so a result on key 1 can only come from this derivation.
+  app.__set.hodlWalletResult(null);
+  const wallet = { kind: "wallet", network: "mainnet", masterFingerprint: "aaaa0010" };
+  const { enteredPromise, release } = gatedDerivation(wallet);
+  const pending = app.hodlCalculateKey({ setTotal() {}, step() {} });
+  await enteredPromise;
+  app.hodlShowWorkspace("msig"); // the user leaves the Key Station while its wallet is deriving
+  release();
+  const result = await outcome(pending);
+  assert.ok(result instanceof HodlDerivationCancelledError, "the in-flight derivation must be cancelled once its workspace is left; instead it committed");
+  assert.equal(keys[0].result, null, "the interrupted key never received the result");
+  assert.equal(keys[1].result, null, "the other key was never touched");
+  assert.equal(keyCommits.length, 0, "no key commit ran for the cancelled derivation");
+});
+
+test("leaving the MultiSig workspace mid-build cancels the commit instead of landing on the other workspace", async () => {
+  const msigs = msigStation(2);
+  msigCommits.length = 0;
+  app.__set.hodlWorkspace("msig");
+  // Same shared-result hygiene as the Key Station twin above.
+  app.__set.hodlWalletResult(null);
+  msigInputsImpl = () => ({
+    network: "mainnet", coinType: 0, count: 1, addressStart: 0, branchStart: 0, branchRange: 1,
+    n: 2, m: 2, kind: "p2wsh", purpose: 48, hardening: {}, legacyStandard: null,
+    nodes: [], xpubs: [], keyTokens: [], accountSummary: { account: 0, mixed: false },
+    accountWarning: null, customWarning: null, specCustom: false,
+  });
+  let entered, release;
+  const enteredPromise = new Promise((resolve) => (entered = resolve));
+  const gate = new Promise((resolve) => (release = resolve));
+  const tracker = { setTotal() {}, step() { entered(); return gate; } };
+  const pending = app.hodlBuildMsig(tracker);
+  await enteredPromise;
+  app.hodlShowWorkspace("calc"); // the user leaves the MultiSig workspace mid-build
+  release();
+  const result = await outcome(pending);
+  assert.ok(result instanceof HodlDerivationCancelledError, "the in-flight multisig build must be cancelled once its workspace is left; instead it committed");
+  assert.equal(msigs[0].result, null, "the interrupted multisig never received the result");
+  assert.equal(msigs[1].result, null, "the other multisig was never touched");
+  assert.equal(msigCommits.length, 0, "no multisig commit ran for the cancelled build");
+});
+
+test("showing the workspace already shown does not cancel a running derivation", async () => {
+  const keys = keyStation(2);
+  keyCommits.length = 0;
+  app.__set.hodlWorkspace("calc");
+  const wallet = { kind: "wallet", network: "mainnet", masterFingerprint: "aaaa0011" };
+  const { enteredPromise, release } = gatedDerivation(wallet);
+  const pending = app.hodlCalculateKey({ setTotal() {}, step() {} });
+  await enteredPromise;
+  app.hodlShowWorkspace("calc"); // a no-op re-selection: the early return cancels nothing
+  release();
+  assert.equal(await pending, true, "the undisturbed derivation completes");
+  assert.equal(keys[0].result, wallet, "the result committed to the key it started from");
+  assert.equal(keys[1].result, null, "the other key was never touched");
+  assert.deepEqual(keyCommits, ["key"], "the commit ran once, on the originating key");
 });
 
 test("archiving the active station key mid-derivation is refused and the result commits only to its originating key", async () => {
