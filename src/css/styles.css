@@ -1990,6 +1990,8 @@ label.field.journal-format-control { min-width: 0; margin-top: 0; }
 /* A muted note inside a report line keeps the line's own size and rhythm;
    .muted alone would set it at 14px in a 13px line. */
 .psbt-kv .muted { font-size: inherit; line-height: inherit; }
+.condition-tree { list-style: none; margin: var(--space-snug) 0; padding-inline-start: var(--space-control); border-inline-start: 1px solid var(--border); }
+.condition-tree li { margin-block: var(--space-tight); overflow-wrap: anywhere; }
 .psbt-ok { color: var(--ok); }
 .psbt-bad { color: var(--danger); }
 .psbt-warn { color: var(--warn); }

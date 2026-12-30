@@ -480,6 +480,22 @@ test("pagehide and persisted pageshow empty the Nonce Inspector's key, passphras
   }
 });
 
+// Watch Policy has static fields even while its async view is unmounted.
+test("pagehide and persisted pageshow empty every Watch Policy field without a mounted view", () => {
+  const ids = ["watch-policy-text", "watch-policy-owner", "watch-policy-recovery", "watch-policy-blocks"];
+  for (const [type, event] of [["pagehide", {}], ["pageshow", { persisted: true }]]) {
+    for (const mounted of [null, { clear() { throw new Error("view clear failed"); } }]) {
+      const { context, events, fields } = raceHarness();
+      context.hodlWatchPolicy = mounted;
+      for (const id of ids) fields.set(id, { value: "public practice input", dataset: {} });
+      events.pageshow({ persisted: false });
+      for (const id of ids) assert.equal(fields.get(id).value, "public practice input");
+      events[type](event);
+      for (const id of ids) assert.equal(fields.get(id).value, "", type + " left #" + id + " filled");
+    }
+  }
+});
+
 // A PSBT upload still being read when the page is hidden — signer audit, RBF
 // original or inspector file — must not write back into the fields the sweep
 // has just emptied: each loader's generation is retired with them.
