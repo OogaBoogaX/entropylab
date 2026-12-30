@@ -377,10 +377,9 @@ function vaultRestore(state) {
   return importedState(parseKeyVault(serializeKeyVault([state])).keys[0]);
 }
 
-// The non-standard-path note is asserted by its note key and {types} value.
-// The formatting stub emits a machine token into the sheet so the tests never
-// pin the English sentence, markup, classes or presentation.
-const NONSTANDARD_PATH_TEMPLATE = "Not on the standard path for: {types}. Keep the full path shown for each with every backup of the words: a wallet restoring from the words alone will not find these addresses.";
+// The note stub identifies the non-standard-path note by its unique {types}
+// variable and gives every other note a fixture key. The formatting stub emits
+// a machine token into the sheet so the tests never pin wording or presentation.
 const NONSTANDARD_PATH_KEY = "note.nonStandardPath";
 const SCRIPT_LABELS = { bip44: "Legacy", bip49: "Nested SegWit", bip84: "Native SegWit", bip86: "Taproot" };
 const optionalExtract = (name) => source.match(new RegExp(`^(?:async )?function ${name}\\([^]*?^}`, "m"))?.[0] || "";
@@ -397,7 +396,7 @@ function noteHarness() {
     hodlNote: (text, vars = {}) => ({
       text,
       vars,
-      key: text === NONSTANDARD_PATH_TEMPLATE ? NONSTANDARD_PATH_KEY : text.startsWith("A BIP39 passphrase is in use.") ? "note.passphraseInUse" : "note.fixture",
+      key: (vars && Object.hasOwn(vars, "types")) ? NONSTANDARD_PATH_KEY : "note.fixture",
     }),
     hodlNoteKey: (note) => note?.key,
     hodlFormatNote: (note) => {
@@ -549,10 +548,17 @@ test("an unhardened account step names all four types ahead of the passphrase wa
   const paths = Object.fromEntries(SCRIPT_IDS.map((id) => [id, `m/${PURPOSES[id]}'/0'/0`]));
   const wallet = noteWallet(paths, { passphraseUsed: true });
   notes.context.hodlWalletMessages(wallet, "wallet");
+  assert.equal(notes.formatted.length, 2);
   assert.equal(notes.nonStandard().length, 1, "four affected types must still produce only one note");
   assert.equal(notes.nonStandard()[0].vars.types, "Legacy, Nested SegWit, Native SegWit, Taproot");
   assert.equal(notes.keyOf(notes.formatted[0]), NONSTANDARD_PATH_KEY, "the path note must be first");
-  assert.equal(notes.keyOf(notes.formatted[1]), "note.passphraseInUse", "the passphrase warning must follow it");
+  assert.notEqual(notes.keyOf(notes.formatted[1]), NONSTANDARD_PATH_KEY, "the passphrase warning must follow it");
+
+  wallet.passphraseUsed = false;
+  notes.reset();
+  notes.context.hodlWalletMessages(wallet, "wallet");
+  assert.equal(notes.formatted.length, 1);
+  assert.equal(notes.keyOf(notes.formatted[0]), NONSTANDARD_PATH_KEY);
 });
 
 test("only root-derived HD results gain the non-standard-path note", () => {
