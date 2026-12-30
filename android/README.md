@@ -4,9 +4,9 @@ This directory is a thin Android wrapper around the **release** file `entropylab
 
 ## Pinned release bytes
 
-The APK embeds the published **v1.1.72** release HTML, vendored at
+The APK embeds the published **v1.1.134** release HTML, vendored at
 `app/src/main/assets/entropylab.html`, with SHA-256
-`6c7002fcdc268dcde7301df4d2d0365b05770a373440e6fb8b0d1ca13f0dc92c`.
+`196c3631db359ecd183359cab478a438a8e92876aedfa0c256271ade3a4efb5c`.
 The signed checksum manifest was verified with the procedure below, using
 the keys from the reviewed upstream tree, not the release download. The three
 matching primary fingerprints are `3428CBB54C369D8AF14EF600C801EE1D5285101E`
@@ -123,7 +123,7 @@ javac -d build/pincheck app/src/main/java/online/entropylab/android/HtmlPin.java
 java -cp build/pincheck online.entropylab.android.HtmlPinTest
 ```
 
-`HtmlPinTest` hashes `app/src/main/assets/entropylab.html` and compares it to `ENTROPYLAB_HTML.sha256` and the attested v1.1.72 release digest.
+`HtmlPinTest` hashes `app/src/main/assets/entropylab.html` and compares it to `ENTROPYLAB_HTML.sha256` and the attested v1.1.134 release digest.
 
 ## CI and device acceptance
 
