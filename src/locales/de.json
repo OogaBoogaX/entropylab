@@ -1319,8 +1319,6 @@
   "change · {path}": "Wechsel · {path}",
   "receive (this wallet) · {path}": "Empfang (diese Wallet) · {path}",
   "this session key · {path}": "dieser Sitzungsschlüssel · {path}",
-  "change · {path} (verified)": "Wechsel · {path} (verifiziert)",
-  "this wallet · {path} (verified)": "diese Wallet · {path} (verifiziert)",
   "not in this wallet (accounts 0–2, 50 receive + 50 change, four script types)": "nicht in dieser Wallet (Konten 0–2, 50 Empfang + 50 Wechsel, vier Skripttypen)",
   "Load a session key to see if this output is yours.": "Laden Sie einen Sitzungsschlüssel, um zu sehen, ob diese Ausgabe Ihnen gehört.",
   "This output is not in the session wallet (accounts 0–2, 50 receive + 50 change, four script types).": "Diese Ausgabe befindet sich nicht in der Sitzungs-Wallet (Konten 0–2, 50 Empfang + 50 Wechsel, vier Skripttypen).",
@@ -3810,5 +3808,9 @@
   "Next conflict": "Nächster Konflikt",
   "Import records": "Datensätze importieren",
   "Import and replace conflicts": "Konflikte importieren und ersetzen",
-  "All of the added inputs' value goes to the fee. Sign only if that is what you meant.": "Der Wert aller hinzugefügten Inputs geht an die Gebühr. Nur signieren, wenn Sie das beabsichtigt haben."
+  "All of the added inputs' value goes to the fee. Sign only if that is what you meant.": "Der Wert aller hinzugefügten Inputs geht an die Gebühr. Nur signieren, wenn Sie das beabsichtigt haben.",
+  "change · {path} (key verified; outside the compared addresses)": "Wechsel · {path} (Schlüssel verifiziert; außerhalb der verglichenen Adressen)",
+  "this wallet · {path} (key verified; outside the compared addresses)": "Diese Wallet · {path} (Schlüssel verifiziert; außerhalb der verglichenen Adressen)",
+  "This output pays your key at an account or index beyond those compared with this session wallet. A wallet restored from your seed may not show these coins. Check the account and index against your wallet before you sign.": "Diese Ausgabe zahlt Ihren Schlüssel auf einem Konto oder Index, der über die in dieser Sitzungs-Wallet verglichenen hinausgeht. Eine aus Ihrem Seed wiederhergestellte Wallet zeigt diese Coins möglicherweise nicht an. Überprüfen Sie das Konto und den Index mit Ihrer Wallet, bevor Sie signieren.",
+  "{count} outputs worth {amount} BTC are not in this session wallet.": "{count} Ausgaben im Wert von {amount} BTC befinden sich nicht in dieser Sitzungs-Wallet."
 }
