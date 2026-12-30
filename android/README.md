@@ -87,7 +87,7 @@ The build and the app both fail closed on the pin:
    release evidence above and in the repository's README and SECURITY.md.
    Update the release fixture in `test/android-wrapper.test.mjs`.
    Gradle computes `versionCode` as major × 1,000,000 + minor × 1,000 + patch
-   (1.1.72 gives 1,001,072). Use stable releases only, with minor and patch
+   (1.1.134 gives 1,001,134). Use stable releases only, with minor and patch
    below 1,000. The APK verifier checks both version fields independently.
    Compare with the last published APK before signing. A wrapper-only update
    at the same pin needs a versioning decision before distribution.

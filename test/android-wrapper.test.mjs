@@ -118,7 +118,7 @@ esac
 
 // Runs android/verify-apk.py on an APK holding the pinned HTML, with the
 // stand-in aapt answering from these dumps.
-const verifyApk = ({ rulesRef = "@0x7f040000", rules = rulesDump(), debuggable, rulesPath = "res/4j.xml", packagedPath = rulesPath, versionCode = "0xf4670", versionName = "1.1.72" } = {}) => {
+const verifyApk = ({ rulesRef = "@0x7f040000", rules = rulesDump(), debuggable, rulesPath = "res/4j.xml", packagedPath = rulesPath, versionCode = "0xf46ae", versionName = "1.1.134" } = {}) => {
   const dir = mkdtempSync(join(tmpdir(), "entropylab-verify-apk-"));
   try {
     const apk = join(dir, "app-release-unsigned.apk");
@@ -182,6 +182,9 @@ test("APK versionName and versionCode must both identify the pinned release", { 
   accepted(verifyApk());
   refused(verifyApk({ versionCode: "0x2" }), /versionCode/);
   refused(verifyApk({ versionName: "1.1.71" }), /versionName/);
+  refused(verifyApk({ versionCode: "0x3" }), /versionCode/);
+  refused(verifyApk({ versionCode: "0xf4670" }), /versionCode/);
+  refused(verifyApk({ versionName: "1.1.72" }), /versionName/);
 });
 
 test("the Android pin procedure counts active people across primary keys and subkeys", async (t) => {
