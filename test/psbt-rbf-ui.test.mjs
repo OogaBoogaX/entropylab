@@ -1134,16 +1134,21 @@ test("a clean bump's note prints the fee increase and no added-inputs total", ()
   assert.doesNotMatch(html, /data-rbf-added-total/);
 });
 
-test("an added-input bump's note prints the fee increase and the added inputs' total", () => {
+test("an added-input bump whose value goes to the fee is amber and prints its totals", () => {
   const { prevTx, unsigned } = addedInputBump();
   const replacement = buildPsbt(unsigned, [[], [psbtEntry(0, prevTx)]]);
   const { result, html } = runRbf({ session: [OURS_HEX], originalText: b64(CLEAN.original), replacementBytes: replacement });
-  assert.equal(result.verdict, "green");
+  assert.equal(result.verdict, "amber");
+  assert.deepEqual(Array.from(result.items, (item) => item.code), ["input-added", "change-decreased", "added-value-to-fee"]);
   // The added coin is worth 100,000 sats and the change drops by 1,000, so
   // the fee rises by the coin plus the drop.
   const increase = 100000n + (100000n + 50000n) - (100000n + 49000n);
   const added = 100000n;
   assert.equal(increase, 101000n, "fixture arithmetic");
+  assert.equal(result.feeIncrease.sats, increase);
+  assert.equal(result.addedTotal, added);
+  assert.match(html, /data-rbf-verdict="amber"/);
+  assert.match(html, /data-rbf-item="added-value-to-fee"/);
   assert.match(html, new RegExp(`data-rbf-fee-increase="${increase}"`));
   assert.match(html, new RegExp(`data-rbf-added-total="${added}"`));
 });
@@ -1155,6 +1160,8 @@ test("a bump whose fee cannot be completed prints no fee increase", () => {
   const { result, html } = runRbf({ session: [OURS_HEX], originalText: b64(CLEAN.original), replacementBytes: replacement });
   assert.equal(result.verdict, "amber");
   assert.ok(result.items.some((item) => item.code === "fee-incomplete"), "fixture: a bare witness_utxo claim leaves the fee incomplete");
+  assert.ok(!result.items.some((item) => item.code === "added-value-to-fee"));
+  assert.doesNotMatch(html, /data-rbf-item="added-value-to-fee"/);
   assert.doesNotMatch(html, /data-rbf-fee-increase/);
   assert.doesNotMatch(html, /data-rbf-added-total/);
 });
@@ -1170,7 +1177,7 @@ test("a replacement that does not raise the fee prints no fee increase", () => {
   assert.doesNotMatch(html, /data-rbf-fee-increase/);
 });
 
-test("a repaint of the stored record keeps the fee paragraph", () => {
+test("a stored added-value-to-fee verdict repaints after a reload and a language switch", () => {
   const { prevTx, unsigned } = addedInputBump();
   const replacement = buildPsbt(unsigned, [[], [psbtEntry(0, prevTx)]]);
   const { context, elements } = rbfHarness([OURS_HEX]);
@@ -1178,12 +1185,26 @@ test("a repaint of the stored record keeps the fee paragraph", () => {
   const output = noteOutput();
   const keep = {};
   context.hodlPsbtPrependRbfCheck(output, replacement, "psbt", "mainnet", keep);
+  assert.equal(keep.rbf.verdict, "amber");
+  assert.ok(keep.rbf.entries.some((entry) => entry.code === "added-value-to-fee" && entry.item && entry.item.code === entry.code), "the new finding is stored language-neutrally");
+
+  const sameLanguage = noteOutput();
+  context.hodlPsbtPaintRbf(sameLanguage, keep.rbf, "mainnet");
+  assert.equal(sameLanguage.html, output.html, "the repaint is byte-identical to the first paint");
+
+  // A fresh harness stands for a reload; its marked translator stands for a
+  // language switch. The stored item, not stored translated text, is painted.
+  const marked = (text, params) => "«" + hodlT(text, params) + "»";
+  const reloaded = rbfHarness([OURS_HEX], { hodlT: marked });
   const fresh = noteOutput();
-  context.hodlPsbtPaintRbf(fresh, keep.rbf, "mainnet");
-  assert.equal(fresh.html, output.html, "the repaint is byte-identical to the first paint");
-  const increase = 100000n + (100000n + 50000n) - (100000n + 49000n);
-  assert.match(fresh.html, new RegExp(`data-rbf-fee-increase="${increase}"`));
+  reloaded.context.hodlPsbtPaintRbf(fresh, keep.rbf, "mainnet");
+  assert.match(fresh.html, /data-rbf-verdict="amber"/);
+  assert.match(fresh.html, /data-rbf-fee-increase="101000"/);
   assert.match(fresh.html, /data-rbf-added-total="100000"/);
+  const line = fresh.html.match(/<li data-rbf-item="added-value-to-fee">([^<]*)<\/li>/);
+  assert.ok(line, "the stored code is painted again");
+  assert.ok(line[1].startsWith("«") && line[1].endsWith("»"), "the line is translated at paint time");
+  assert.ok(line[1].length > 2, "the line has text between the translator's marks");
 });
 
 test("the fee paragraph validates its numbers before printing them", () => {
