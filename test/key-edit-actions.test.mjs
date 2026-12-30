@@ -237,3 +237,60 @@ test("low-entropy confirmation retains the Update action's button identity", () 
   continueDerive();
   assert.equal(invoked[2], "key-update");
 });
+
+test("a saved OFF choice for the purpose switch travels through Edit Input, Update, Derive New and loaded inputs", () => {
+  {
+    const { context, original } = harness();
+    original.fields.purposeMatch = false;
+    context.hodlEditKeyInputs();
+    const draft = context.hodlKeys[0];
+    assert.equal(draft.fields.purposeMatch, false);
+    draft.result = { ...original.result };
+    context.hodlCommitDerivedKey("update");
+    assert.equal(context.hodlKeys[1].fields.purposeMatch, false);
+    assert.equal(Object.hasOwn(context.hodlKeys[0].fields, "purposeMatch"), false);
+
+    context.hodlEditKeyInputs();
+    const secondDraft = context.hodlKeys[0];
+    assert.equal(secondDraft.fields.purposeMatch, false);
+    secondDraft.result = { ...original.result };
+    context.hodlCommitDerivedKey("update");
+    assert.equal(context.hodlKeys[1].fields.purposeMatch, false);
+    assert.equal(Object.hasOwn(context.hodlKeys[0].fields, "purposeMatch"), false);
+  }
+
+  {
+    const { context, original } = harness();
+    original.fields.purposeMatch = false;
+    context.hodlEditKeyInputs();
+    const draft = context.hodlKeys[0];
+    assert.equal(draft.fields.purposeMatch, false);
+    draft.result = { ...original.result };
+    context.hodlCommitDerivedKey();
+    assert.equal(context.hodlKeys[1], original);
+    assert.equal(original.fields.purposeMatch, false);
+    assert.equal(context.hodlKeys[2].fields.purposeMatch, false);
+    assert.equal(Object.hasOwn(context.hodlKeys[0].fields, "purposeMatch"), false);
+  }
+
+  {
+    const { context, original } = harness();
+    const imported = { ...copy(original), id: 99, name: "Imported inputs" };
+    imported.fields.purposeMatch = false;
+    const labIndex = context.hodlFillLabFromKey(imported);
+    context.hodlActiveKey = labIndex;
+    context.hodlKeys[labIndex].result = { ...original.result };
+    context.hodlCommitDerivedKey();
+    assert.equal(context.hodlKeys[1].fields.purposeMatch, false);
+  }
+
+  {
+    const { context, original } = harness();
+    context.hodlEditKeyInputs();
+    context.hodlKeys[0].result = { ...original.result };
+    context.hodlCommitDerivedKey("update");
+    for (const key of context.hodlKeys) {
+      assert.equal(Object.hasOwn(key.fields, "purposeMatch"), false);
+    }
+  }
+});

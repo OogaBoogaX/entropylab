@@ -122,6 +122,9 @@ function vaultEntry(entry, exporting = false) {
   // switched to another method still carried it; nothing shows, uses or
   // clears it any more, so it never crosses the boundary in either direction.
   if (copy.fields) delete copy.fields.coreMixTranscript;
+  // Only the user's explicit OFF choice is portable. ON remains the default,
+  // and malformed file-supplied values are dropped rather than coerced.
+  if (copy.fields.purposeMatch !== false) delete copy.fields.purposeMatch;
 
   copy.name = String(copy.name || "Imported key").trim().replace(/\s+/g, " ").slice(0, 120) || "Imported key";
   copy.reveal = false;

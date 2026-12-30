@@ -6,6 +6,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import {
+  KEY_VAULT_FORMAT,
+  KEY_VAULT_VERSION,
+  parseKeyVault,
+  serializeKeyVault,
+} from "../src/js/keymanager.js";
 
 const source = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
 const extract = (name) => {
@@ -134,4 +140,372 @@ test("ordinary derivation completion unlocks the result controls after clearing 
   await context.hodlDeriveWithProgress("key", async () => true);
   assert.equal(context.hodlActiveDerivation, null);
   assert.equal(states.at(-1), false, "result controls never learned that derivation finished");
+});
+
+// Saved purpose-switch persistence. The wallet boundary is deterministic:
+// cryptographic purpose replacement and its BIP address vectors are pinned in
+// key-purpose-match.test.mjs. These tests execute the real commit, derive-plan,
+// imported-state and key-vault functions.
+const WORDS = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const DEFAULT_PATH = "m/84'/0'/0'";
+const CUSTOM_PATH = "m/99'/0'/0'";
+const PURPOSES = { bip44: 44, bip49: 49, bip84: 84, bip86: 86 };
+const SCRIPT_IDS = Object.keys(PURPOSES);
+const STANDARD_PATHS = Object.fromEntries(SCRIPT_IDS.map((id) => [id, `m/${PURPOSES[id]}'/0'/0'`]));
+const literalPaths = (path) => Object.fromEntries(SCRIPT_IDS.map((id) => [id, path]));
+const own = (object, field) => Object.prototype.hasOwnProperty.call(object, field);
+
+function parsePath(path) {
+  return {
+    path,
+    originPath: path.slice(2).replaceAll("'", "h"),
+    components: path.slice(2).split("/").map((token) => ({
+      index: Number(token.endsWith("'") ? token.slice(0, -1) : token),
+      hardened: token.endsWith("'"),
+    })),
+  };
+}
+
+function fieldsFor(path) {
+  const purpose = parsePath(path).components[0];
+  return {
+    seed: WORDS,
+    network: "mainnet",
+    derivationAccountPath: path,
+    derivationPath: `${path}/0/0`,
+    purpose: `${purpose.index}${purpose.hardened ? "'" : ""}`,
+    purposeHarden: purpose.hardened,
+  };
+}
+
+function makeWallet(paths, extra = {}) {
+  return {
+    kind: "hd",
+    network: "mainnet",
+    coinType: 0,
+    masterIdentity: "fixture-root",
+    masterFingerprint: "73c5da0a",
+    accounts: SCRIPT_IDS.map((id) => {
+      const accountPath = paths[id];
+      return {
+        def: { id },
+        accountPath,
+        accountIndex: 0,
+        branchStart: 0,
+        branchRange: 1,
+        branchHardened: false,
+        addressHardened: false,
+        addressBranches: [{ branch: 0, rows: [{ index: 0, path: `${accountPath}/0/0` }] }],
+      };
+    }),
+    ...extra,
+  };
+}
+
+function derivedWallet(plan, canMatch) {
+  const originalPurpose = parsePath(plan.accountPath).components[0];
+  if (canMatch && plan.matchPurpose) {
+    const suffix = plan.accountPath.replace(/^m\/[^/]+/, "");
+    return makeWallet(
+      Object.fromEntries(SCRIPT_IDS.map((id) => [id, `m/${PURPOSES[id]}'${suffix}`])),
+      { purposeMatch: true, originalPurpose },
+    );
+  }
+  return makeWallet(literalPaths(plan.accountPath), { purposeMatch: false });
+}
+
+function toggledWallet(previous, enabled, original) {
+  const originalPurpose = previous.originalPurpose ?? original;
+  const suffix = previous.accounts[0].accountPath.replace(/^m\/[^/]+/, "");
+  if (enabled) {
+    return makeWallet(
+      Object.fromEntries(SCRIPT_IDS.map((id) => [id, `m/${PURPOSES[id]}'${suffix}`])),
+      { purposeMatch: true, originalPurpose },
+    );
+  }
+  const path = `m/${originalPurpose.index}${originalPurpose.hardened ? "'" : ""}${suffix}`;
+  return makeWallet(literalPaths(path), { purposeMatch: false, originalPurpose });
+}
+
+function savedChoiceHarness(path = DEFAULT_PATH) {
+  const state = {
+    id: 7,
+    number: 1,
+    name: "Saved key",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    mode: "seed",
+    accountId: "bip84",
+    isLab: false,
+    fields: fieldsFor(path),
+    result: null,
+    needsDerivation: true,
+    error: "",
+  };
+  const progress = { setTotal() {}, step() {} };
+  const errors = [];
+  const input = { value: "", dataset: {} };
+  let context, scriptType = "bip84", lastPlan = null;
+  const current = () => context.hodlKeys[context.hodlActiveKey];
+  const selectedAccount = () => current().result?.accounts.find((account) => account.def.id === scriptType);
+  const syncSelected = () => context.hodlSyncPurposeMatchPath(current(), selectedAccount());
+
+  context = vm.createContext({
+    hodlKeys: [state],
+    hodlActiveKey: 0,
+    hodlWalletResult: null,
+    hodlDerivationGeneration: 0,
+    hodlActiveDerivation: {},
+    hodlCommittedResults: new Set(),
+    hodlWalletDatBirthday: "genesis",
+    hodlKeyManagerPending: [],
+    hodlJournalGeneration: 0,
+    hodlKeyMode: "seed",
+    hodlSeedMethod: "words",
+    hodlNetworkChoice: "mainnet",
+    hodlRevealPrivate: true,
+    hodlOutEl: { innerHTML: "" },
+    HodlDerivationCancelledError: class extends Error {},
+    document: { getElementById: (id) => id === "derivation-path" ? input : null },
+    hodlAssertDerivationActive() {},
+    hodlSetWorkspaceError: (kind, spec) => { if (spec) errors.push(spec); },
+    hodlErrorSpecFrom: (error) => ({ raw: error.message }),
+    hodlFormatErrorSpec: (spec) => spec?.raw || "",
+    hodlBrainHdActive: () => false,
+    hodlThrowIfPassphraseRefused() {},
+    hodlReadDerivationPlan: () => {
+      const accountPath = current().fields.derivationAccountPath;
+      const purpose = parsePath(accountPath).components[0];
+      lastPlan = {
+        accountPath,
+        originPath: parsePath(accountPath).originPath,
+        coinType: 0,
+        network: "mainnet",
+        purpose: purpose.index,
+        accountIndex: 0,
+        hardening: { purpose: purpose.hardened, coinType: true, account: true, branch: false, address: false },
+      };
+      return lastPlan;
+    },
+    hodlReadCoinType: () => 0,
+    hodlNetworkFromCoinType: () => "mainnet",
+    hodlNetworkFamily: (network) => network === "mainnet" ? "mainnet" : "testnet",
+    hodlReadAddressWindow: () => ({ start: 0, range: 1 }),
+    hodlReadBranchWindow: () => ({ start: 0, range: 1 }),
+    hodlPassphraseFieldBytes: () => "",
+    hodlSelectedScriptType: () => scriptType,
+    hodlSetSelectedScriptType: (id) => { scriptType = id; },
+    hodlScriptDefinition: (id) => ({ purpose: PURPOSES[id] }),
+    hodlDefaultHardening: () => ({ purpose: true, coinType: true, account: true, branch: false, address: false }),
+    hodlPassphraseBip39Enabled: () => false,
+    hodlSecureSeedApplies: () => false,
+    hodlSelectedSeedInput: () => ({ value: WORDS, extended: false }),
+    hodlTargetWordCount: WORDS.split(" ").length,
+    hodlValidateTargetMnemonic: () => ({ words: WORDS.split(" ") }),
+    hodlThrowIfFailed() {},
+    hodlMnemonicWalletWithProgress: async (...args) => derivedWallet(args.at(-1), true),
+    hodlConfirmKeyFingerprint: async () => true,
+    hodlKeyManagerDecideCommit: async () => ({ kind: "append" }),
+    hodlCaptureKey() {},
+    hodlSnapshotKeySummary() {},
+    hodlCommitDerivedKey: () => {
+      current().result = context.hodlWalletResult;
+      current().needsDerivation = false;
+      syncSelected();
+    },
+    hodlJournalLog() {},
+    hodlDisposeDroppedWallets() {},
+    hodlFocusWalletResult() {},
+    hodlCanMatchPurpose: (wallet) => Boolean(wallet?.kind === "hd"),
+    hodlWalletWithPurposeMatch: async (wallet, enabled, original, tracker) => {
+      tracker.step();
+      return toggledWallet(wallet, enabled, original);
+    },
+    hodlRestoreKey: () => syncSelected(),
+    hodlParseCustomDerivationPath: parsePath,
+    hodlAccountAddressBranches: (account) => account.addressBranches,
+    hodlDerivationPathDisplay: (accountPath) => `${accountPath}/0/0`,
+    hodlPathComponent: (index, hardened) => `${index}${hardened ? "'" : ""}`,
+    hodlSetAdvancedDerivationIndex() {},
+    hodlPaintKeySummary() {},
+  });
+  vm.runInContext(
+    ["hodlApplyPurposeMatch", "hodlSyncPurposeMatchPath", "hodlCalculateKey"].map(extract).join("\n"),
+    context,
+  );
+
+  return {
+    context,
+    state,
+    current,
+    fields: () => current().fields,
+    paths: () => Object.fromEntries(current().result.accounts.map((account) => [account.def.id, account.accountPath])),
+    derive: async () => {
+      const ok = await context.hodlCalculateKey(progress);
+      assert.equal(ok, true, errors.map((error) => error.raw).join("\n"));
+    },
+    toggle: async (enabled) => {
+      const ok = await context.hodlApplyPurposeMatch(current(), enabled, progress);
+      assert.equal(ok, true, errors.map((error) => error.raw).join("\n"));
+    },
+    lookAt: (id) => {
+      scriptType = id;
+      current().accountId = id;
+      syncSelected();
+    },
+    use: (next) => {
+      context.hodlKeys = [next];
+      context.hodlActiveKey = 0;
+      context.hodlWalletResult = next.result;
+      scriptType = next.accountId || "bip84";
+    },
+  };
+}
+
+function importedState(entry) {
+  const context = vm.createContext({
+    hodlNextKeyId: 100,
+    hodlNextKeyNumber: 100,
+    hodlNewKeyState: (name, id, number) => ({ name, id, number, fields: {}, createdAt: "new" }),
+    hodlKeyColor: () => "fixture-color",
+    hodlStoredPassphraseBytes: () => "",
+  });
+  vm.runInContext(extract("hodlKeyManagerImportedState"), context);
+  return context.hodlKeyManagerImportedState(entry);
+}
+
+function vaultRestore(state) {
+  return importedState(parseKeyVault(serializeKeyVault([state])).keys[0]);
+}
+
+test("a saved OFF choice survives Edit Input + Derive and ON removes it again", async () => {
+  const ui = savedChoiceHarness();
+  await ui.derive();
+  assert.equal(ui.current().result.purposeMatch, true);
+  assert.equal(ui.fields().purpose, "84'");
+
+  await ui.toggle(false);
+  assert.equal(ui.fields().purposeMatch, false);
+  assert.equal(ui.fields().purpose, "84'");
+  assert.deepEqual(ui.paths(), literalPaths(DEFAULT_PATH));
+
+  await ui.derive();
+  assert.equal(ui.current().result.purposeMatch, false);
+  assert.equal(ui.fields().purposeMatch, false);
+  assert.equal(ui.fields().purpose, "84'");
+  assert.deepEqual(ui.paths(), literalPaths(DEFAULT_PATH));
+
+  await ui.toggle(true);
+  assert.equal(own(ui.fields(), "purposeMatch"), false);
+  await ui.derive();
+  assert.equal(ui.current().result.purposeMatch, true);
+  assert.deepEqual(ui.paths(), STANDARD_PATHS);
+  const exported = JSON.parse(serializeKeyVault([ui.current()])).keys[0];
+  assert.equal(own(exported.fields, "purposeMatch"), false);
+});
+
+test("OFF survives key-file and complete-Journal vault restoration into fresh state", async () => {
+  // Both portable boundaries pass through vaultEntry; restoration then uses
+  // the real hodlKeyManagerImportedState rather than retaining the old result.
+  for (const boundary of ["key file", "Journal backup"]) {
+    const ui = savedChoiceHarness();
+    await ui.derive();
+    await ui.toggle(false);
+    const fresh = vaultRestore(ui.current());
+    assert.equal(fresh.result, null);
+    assert.equal(fresh.fields.purposeMatch, false, boundary);
+
+    ui.use(fresh);
+    await ui.derive();
+    assert.equal(ui.current().result.purposeMatch, false, boundary);
+    assert.equal(ui.fields().purpose, "84'", boundary);
+    assert.deepEqual(ui.paths(), literalPaths(DEFAULT_PATH), boundary);
+  }
+});
+
+test("a reviewed input keeps its saved OFF choice, also after its archive entry is gone", async () => {
+  for (const hasPendingEntry of [true, false]) {
+    const ui = savedChoiceHarness();
+    const imported = {
+      id: 7,
+      name: "Reviewed saved key",
+      fields: { ...fieldsFor(DEFAULT_PATH), purposeMatch: false },
+      result: null,
+    };
+    const lab = {
+      id: 0,
+      isLab: true,
+      importedKeyId: 7,
+      importedName: imported.name,
+      accountId: "bip84",
+      fields: { ...fieldsFor(DEFAULT_PATH), purposeMatch: false },
+      result: null,
+      needsDerivation: true,
+    };
+    ui.use(lab);
+    if (hasPendingEntry) ui.context.hodlKeyManagerPending.push(imported);
+    await ui.derive();
+    assert.equal(ui.current().result.purposeMatch, false);
+    assert.deepEqual(ui.paths(), literalPaths(DEFAULT_PATH));
+    assert.equal(lab.fields.purposeMatch, false);
+  }
+});
+
+test("the vault keeps exactly false and drops every other purposeMatch value", () => {
+  const base = { id: 7, name: "Cold storage", fields: { seed: "source words" }, result: null };
+  assert.equal(own(JSON.parse(serializeKeyVault([base])).keys[0].fields, "purposeMatch"), false);
+  for (const purposeMatch of [false, true, "false", 0, null, {}]) {
+    const state = { ...base, fields: { ...base.fields, purposeMatch } };
+    const exported = JSON.parse(serializeKeyVault([state])).keys[0];
+    assert.equal(own(exported.fields, "purposeMatch"), purposeMatch === false, `export ${JSON.stringify(purposeMatch)}`);
+    if (purposeMatch === false) assert.equal(exported.fields.purposeMatch, false);
+
+    const file = JSON.stringify({
+      format: KEY_VAULT_FORMAT,
+      version: KEY_VAULT_VERSION,
+      keys: [state],
+      ignoredKeys: [state],
+    });
+    const opened = parseKeyVault(file);
+    for (const entry of [opened.keys[0], opened.ignoredKeys[0]]) {
+      assert.equal(own(entry.fields, "purposeMatch"), purposeMatch === false, `import ${JSON.stringify(purposeMatch)}`);
+      if (purposeMatch === false) assert.equal(entry.fields.purposeMatch, false);
+    }
+  }
+});
+
+test("release gate: default ON returns after viewing another tab, with and without restoration", async () => {
+  for (const restored of [false, true]) {
+    const ui = savedChoiceHarness();
+    await ui.derive();
+    assert.equal(ui.fields().purpose, "84'");
+    ui.lookAt("bip86");
+    assert.equal(ui.fields().purpose, "86'");
+    if (restored) ui.use(vaultRestore(ui.current()));
+    await ui.derive();
+    assert.equal(ui.current().result.purposeMatch, true);
+    assert.equal(ui.fields().purpose, "86'");
+    assert.equal(own(ui.fields(), "purposeMatch"), false);
+    assert.deepEqual(ui.paths(), STANDARD_PATHS);
+  }
+});
+
+test("release gate: manual ON from a non-standard purpose returns without a tab change", async () => {
+  for (const restored of [false, true]) {
+    const ui = savedChoiceHarness(CUSTOM_PATH);
+    await ui.derive();
+    assert.equal(ui.current().result.purposeMatch, false);
+    assert.equal(ui.fields().purpose, "99'");
+
+    await ui.toggle(true);
+    assert.equal(ui.current().result.purposeMatch, true);
+    assert.equal(ui.fields().purpose, "84'");
+    assert.equal(own(ui.fields(), "purposeMatch"), false);
+
+    if (restored) ui.use(vaultRestore(ui.current()));
+    await ui.derive();
+    assert.equal(ui.current().result.purposeMatch, true);
+    assert.equal(ui.fields().purpose, "84'");
+    assert.equal(own(ui.fields(), "purposeMatch"), false);
+    assert.deepEqual(ui.paths(), STANDARD_PATHS);
+  }
 });
