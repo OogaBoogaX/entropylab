@@ -4911,6 +4911,43 @@ test("Round 42: duplicate outpoints in a v0 unsigned transaction are malformed",
     }
   });
 
+  test("a proof fitting only an ineligible input's listed key is excluded from displayed proof coverage without changing the verdict", () => {
+    const fixture = makeTestSpPsbt(Point.BASE.toBytes(false));
+    // Bare OP_2 is ineligible and has no established input public key.
+    // Its derivation map lists G, and the proof independently fits G.
+    setTestPsbtField(fixture.psbt.inputs[1], 0x01, joinTestBytes(
+      testLittleEndian(50000n, 8), encodeTestCompactSize(1), Uint8Array.of(0x52),
+    ));
+    const proof = testGenerateDleqProof(1n, fixture.scanPoint, new Uint8Array(32).fill(0x45));
+    addTestIneligibleShare(fixture, proof);
+    // Both witnesses are claims, not verified previous transactions. The
+    // independent checker accepts the matching script, but the Inspector
+    // must remain incomplete because the inputs are not all Taproot.
+    const bytes = serializeTestPsbt(fixture.psbt);
+    assert.equal(checkSilentPaymentPsbt(bytes).overall, "ok");
+    run(Buffer.from(bytes).toString("base64"));
+    assert.equal(verdict(), "incomplete");
+    assert.ok(out().querySelector('[data-sp-comparison="match"]'));
+    const rows = Array.from(out().querySelectorAll("[data-sp-proof]"));
+    assert.deepEqual(rows.map(row => [row.getAttribute("data-sp-scope"), row.getAttribute("data-sp-proof")]), [
+      ["0", "verified"], ["1", "listed-key-only"],
+    ]);
+    const count = out().querySelector("[data-sp-proof-count]");
+    assert.equal(count.getAttribute("data-sp-proof-count"), "1/1");
+    // A report containing only a listed-key fit has no counted proofs.
+    run(Buffer.from(r33KeylessIneligiblePsbt([r33ListedG], r33ProofForG)).toString("base64"));
+    assert.equal(verdict(), "incomplete");
+    assert.ok(out().querySelector('[data-sp-proof="listed-key-only"]'));
+    assert.equal(out().querySelector("[data-sp-proof-count]").getAttribute("data-sp-proof-count"), "0/0");
+    // An invalid proof on an excluded input with an established key
+    // remains blocking, never reclassified as a listed-key match.
+    const invalid = makeTestSpPsbt(Point.BASE.toBytes(false));
+    addTestIneligibleShare(invalid, new Uint8Array(64));
+    run(Buffer.from(serializeTestPsbt(invalid.psbt)).toString("base64"));
+    assert.equal(verdict(), "fail");
+    assert.ok(out().querySelector('[data-sp-proof="invalid"]'));
+  });
+
   test("proofs identify outputs by scan key rather than by share position or label", () => {
     run(pick(valid, "three sp outputs (same scan key) - output 0 uses label=1"));
     for (const proof of out().querySelectorAll("[data-sp-proof]")) {
