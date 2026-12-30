@@ -836,3 +836,99 @@ test("optional kiosk keyboard (?osk=1) is preview-only, stays off by default, an
     rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
 });
+
+test("online lock: real clicks and a touch tap on the Allow switch open the dialog and turn the mode off again", { timeout: 180000 }, async (t) => {
+  const engine = chromiumEngineFor(t, "Chromium is required for the online lock real-input browser check");
+  if (!engine) return;
+  const { createPipeClient, createPage, spawnBrowser, stopBrowser } = await import("../scripts/residue-audit.mjs");
+  const workDir = mkdtempSync(join(stagingBase(), "online-lock-browser-"));
+  let child, client, page;
+  const server = createServer((request, response) => {
+    if (request.url !== "/") { response.writeHead(404); response.end(); return; }
+    response.setHeader("Content-Type", "text/html");
+    response.end(readFileSync(join(workDir, appFile)));
+  });
+  try {
+    execFileSync(process.execPath, [join(root, "scripts/build.mjs"), "--preview", "--out", workDir], { stdio: "inherit" });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const profile = join(workDir, "profile");
+    mkdirSync(profile);
+    child = spawnBrowser(engine, { profile, logPath: join(workDir, "browser.log") });
+    client = createPipeClient(child.stdio[3], child.stdio[4], { timeoutMs: 60000 });
+    page = await createPage(client, origin + "/");
+    await page.waitFor(`document.documentElement?.dataset.selfTestsFailed === "0"`);
+    await page.waitFor(`document.getElementById("preview-notice-accept")`);
+
+    const { targetInfos } = await client.send("Target.getTargets");
+    const lockTarget = targetInfos.find((target) => target.url === origin + "/");
+    assert.ok(lockTarget, "the online lock preview has a browser target");
+    const { sessionId } = await client.send("Target.attachToTarget", { targetId: lockTarget.targetId, flatten: true });
+    const send = (method, params = {}) => client.send(method, params, sessionId);
+    await client.send("Target.activateTarget", { targetId: lockTarget.targetId });
+
+    await page.click("#preview-notice-accept");
+    await page.waitFor(`document.getElementById("beta-disclaimer-accept")`);
+    await page.click("#beta-disclaimer-accept");
+    await page.waitFor(`!document.getElementById("beta-disclaimer-step-2").hidden`);
+    await page.evaluate(`(() => {
+      const visible = [...document.querySelectorAll('[id^="beta-disclaimer-proof-text-"]')].find((el) => !el.hidden);
+      const input = document.getElementById("beta-disclaimer-proof");
+      input.value = visible.id.split("-").at(-1);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await page.click("#beta-disclaimer-confirm");
+    await page.waitFor(`!document.getElementById("beta-disclaimer")`);
+
+    assert.equal(await page.evaluate("navigator.onLine"), true);
+    assert.equal(await page.evaluate(`document.getElementById("dice").readOnly`), true);
+    assert.equal(await page.evaluate(`document.getElementById("online-lock-opt-in").checked`), false);
+
+    const pointFor = async (selector) => page.evaluate(`(() => {
+      const element = document.querySelector(${JSON.stringify(selector)});
+      element.scrollIntoView({ block: "center" });
+      const rect = element.getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    })()`);
+    const realClick = async (selector) => {
+      const { x, y } = await pointFor(selector);
+      await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+      await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+      await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+    };
+    const realTap = async (selector) => {
+      const { x, y } = await pointFor(selector);
+      await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    const dialogOpen = `(() => { const o = document.getElementById("online-lock-overlay"); return Boolean(o && !o.hidden); })()`;
+
+    await realClick("#dice");
+    await page.waitFor(`document.getElementById("online-lock-note")?.previousElementSibling?.id === "dice"`);
+
+    await realClick("#online-lock-opt-in");
+    await page.waitFor(dialogOpen);
+    assert.equal(await page.evaluate(`document.getElementById("online-lock-opt-in").checked`), false);
+    assert.equal(await page.evaluate(`document.getElementById("dice").readOnly`), true);
+
+    await realClick("#online-lock-cancel");
+    await page.waitFor(`!(${dialogOpen})`);
+    assert.equal(await page.evaluate(`document.getElementById("online-lock-opt-in").checked`), false);
+    assert.equal(await page.evaluate(`document.getElementById("dice").readOnly`), true);
+
+    await realTap("#online-lock-opt-in");
+    await page.waitFor(dialogOpen);
+    await realClick("#online-lock-allow");
+    await page.waitFor(`document.getElementById("online-lock-opt-in").checked === true && document.getElementById("dice").readOnly === false`);
+
+    await realClick("#online-lock-opt-in");
+    await page.waitFor(`document.getElementById("online-lock-opt-in").checked === false && document.getElementById("dice").readOnly === true`);
+    assert.equal(await page.evaluate(dialogOpen), false);
+  } finally {
+    if (page) await page.close().catch(() => {});
+    if (child) await stopBrowser(child, client);
+    client?.dispose();
+    if (server.listening) await new Promise((resolve) => server.close(resolve));
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  }
+});

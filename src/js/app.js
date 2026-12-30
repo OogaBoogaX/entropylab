@@ -29334,7 +29334,7 @@ function hodlInitOnlineLock() {
   const onChange = (event) => {
     const target = event.target;
     if (target?.id === "online-lock-opt-in") {
-      if (target.checked) {
+      if (!state.getOptIn()) {
         // Checking never opts in by itself. Only the dialog's Allow button does.
         target.checked = false;
         openOptIn(target);

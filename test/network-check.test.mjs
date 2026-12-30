@@ -973,6 +973,11 @@ function onlineLockPageHarness({ network = "mainnet", onLine = false, fields = [
       return allowed;
     },
     openOptIn: () => documentListeners.get("change")({ target: { id: "online-lock-opt-in", checked: true } }),
+    switchChange: (checked) => {
+      const target = { id: "online-lock-opt-in", checked };
+      documentListeners.get("change")({ target });
+      return target;
+    },
   };
 }
 const onlineLockField = (id, value = "") => ({
@@ -2696,4 +2701,58 @@ test("the Secure entry switch follows the online lock and Journal derivation", (
   });
   journalPage.reevaluate();
   assert.equal(journalControl.disabled, true, "Journal key derivation enabled the switch while the lock allowed it");
+});
+
+test("the Allow switch opens the dialog even when the page has already written the box back to off", () => {
+  const lockState = createOnlineLockState();
+  const harness = onlineLockPageHarness({
+    network: "mainnet", onLine: true, fields: [],
+    globals: { hodlOnlineLockCreateState: () => lockState },
+  });
+  const title = harness.modalParts["#online-lock-title"];
+  title.textContent = "";
+  const box = harness.switchChange(false);
+  assert.notEqual(title.textContent, "", "the rewritten-off box did not open the dialog");
+  assert.equal(lockState.getOptIn(), false, "the change opted in without the dialog");
+  assert.equal(box.checked, false, "the box no longer mirrors the stored off choice");
+});
+
+test("the Allow switch turns the mode off even when the page has already written the box back to on", () => {
+  const lockState = createOnlineLockState();
+  const harness = onlineLockPageHarness({
+    network: "mainnet", onLine: true, fields: [],
+    globals: { hodlOnlineLockCreateState: () => lockState },
+  });
+  const title = harness.modalParts["#online-lock-title"];
+  lockState.setOptIn(true);
+  title.textContent = "";
+  harness.switchChange(true);
+  assert.equal(lockState.getOptIn(), false, "the rewritten-on box kept the mode on");
+  assert.equal(title.textContent, "", "turning the mode off opened the dialog");
+});
+
+test("the Allow switch keeps working when the box does hold the tap", () => {
+  const lockState = createOnlineLockState();
+  const harness = onlineLockPageHarness({
+    network: "mainnet", onLine: true, fields: [],
+    globals: { hodlOnlineLockCreateState: () => lockState },
+  });
+  const title = harness.modalParts["#online-lock-title"];
+  title.textContent = "";
+  const box = harness.switchChange(true);
+  assert.notEqual(title.textContent, "", "an ordinary check did not open the dialog");
+  assert.equal(lockState.getOptIn(), false, "an ordinary check opted in without Allow");
+  assert.equal(box.checked, false, "an ordinary check was not reset before the dialog");
+
+  const enabledState = createOnlineLockState();
+  const enabledHarness = onlineLockPageHarness({
+    network: "mainnet", onLine: true, fields: [],
+    globals: { hodlOnlineLockCreateState: () => enabledState },
+  });
+  const enabledTitle = enabledHarness.modalParts["#online-lock-title"];
+  enabledState.setOptIn(true);
+  enabledTitle.textContent = "";
+  enabledHarness.switchChange(false);
+  assert.equal(enabledState.getOptIn(), false, "an ordinary uncheck did not turn the mode off");
+  assert.equal(enabledTitle.textContent, "", "an ordinary uncheck opened the dialog");
 });
