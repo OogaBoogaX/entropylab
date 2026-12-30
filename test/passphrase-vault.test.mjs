@@ -1725,3 +1725,78 @@ test("an unrelated replacement does not take over a paste's mask notice", () => 
   masked(field, vault);
   assert.equal(last(), null);
 });
+
+const turn = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+test("a new paste replaces the caret of an announced paste that never happened", () => {
+  const { field, vault } = maskBound();
+  field.type("keep");
+  field.select(1, 3);
+  datalessBeforeinput(field, "insertFromPaste", true);
+  // No edit followed. The next paste announces a collapsed caret at 1.
+  field.select(1);
+  const transfer = { getData: () => "abc" };
+  field.dispatchEvent({ type: "paste", cancelable: true, clipboardData: transfer });
+  field.value = "•abc•••";
+  field.setSelectionRange(4, 4);
+  field.dispatchEvent({ type: "input", inputType: "insertFromPaste" });
+  // The base used the old 1..3 selection and stored "kabc••p".
+  assert.equal(vault.text(), "kabceep");
+  masked(field, vault);
+});
+
+for (const cancelable of [true, false]) {
+  test(`a dataless paste announcement (cancelable ${cancelable}) expires with its turn`, async () => {
+    const { field, vault } = maskBound();
+    field.type("keep");
+    field.select(4);
+    datalessBeforeinput(field, "insertFromPaste", cancelable);
+    // No edit followed the announcement.
+    await turn();
+    field.value = "••••x";
+    field.dispatchEvent({ type: "input" });
+    // The base used the stale caret and stored "keepx".
+    assert.equal(vault.text(), "keep");
+    masked(field, vault);
+  });
+}
+
+test("a paste event's saved caret expires with its turn", async () => {
+  const { field, vault } = maskBound();
+  field.type("keep");
+  field.select(4);
+  const transfer = { getData: () => "abc" };
+  field.dispatchEvent({ type: "paste", cancelable: true, clipboardData: transfer });
+  // Nothing was pasted.
+  await turn();
+  field.value = "••••x";
+  field.dispatchEvent({ type: "input" });
+  // The base used the stale paste caret and stored "keepx".
+  assert.equal(vault.text(), "keep");
+  masked(field, vault);
+});
+
+test("an uncancelable mask-paste rollback expires with its turn in a shown field", async () => {
+  const { field } = maskBound(() => false);
+  field.value = "old words";
+  const transfer = { getData: () => "••••" };
+  assert.equal(field.dispatchEvent({ type: "paste", cancelable: false, clipboardData: transfer }), true);
+  // Nothing was pasted.
+  await turn();
+  field.value = "new words";
+  field.dispatchEvent({ type: "input" });
+  // The base restored its saved pre-edit value, "old words".
+  assert.equal(field.value, "new words");
+});
+
+test("a same-turn paste still lands after an earlier announcement expired", async () => {
+  const { field, vault } = maskBound();
+  field.type("keep");
+  field.select(1, 3);
+  datalessBeforeinput(field, "insertFromPaste", true);
+  await turn();
+  field.select(1, 3);
+  assert.equal(pasteWithoutData(field, "XYZ", true), true);
+  assert.equal(vault.text(), "kXYZp");
+  masked(field, vault);
+});

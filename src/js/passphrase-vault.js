@@ -276,6 +276,17 @@ const maskPasteBytesNotice = (bytes) => {
 export const bindVaultField = (field, vault, { active = () => true, onMaskPaste = null } = {}) => {
   let pending = null, composing = null, echoing = false, pasteState = null;
   const reportMaskPaste = (notice) => { if (onMaskPaste) onMaskPaste(notice); };
+  // A paste's announcement, edit and input belong to one task. A microtask
+  // already runs between the "beforeinput" and the "input" listeners of one
+  // paste, so use a timer, and clear only the objects this announcement saved.
+  const expirePaste = () => {
+    const announcedPending = pending?.paste ? pending : null;
+    const announcedPasteState = pasteState;
+    setTimeout(() => {
+      if (announcedPending && pending === announcedPending) pending = null;
+      if (announcedPasteState && pasteState === announcedPasteState) pasteState = null;
+    }, 0);
+  };
   // Whether the browser has a composition open (compositionstart to
   // compositionend), which an abandonment does not end. A composition-type
   // edit outside any browser composition (WebKit dictation and autocorrect
@@ -354,6 +365,7 @@ export const bindVaultField = (field, vault, { active = () => true, onMaskPaste 
           // field, `value` is its PRE-edit value, never the incoming text.
           const [start, end] = caret();
           pasteState = { start, end, notice: pasteNotice, value: active() ? null : field.value };
+          expirePaste();
           return;
         }
       }
@@ -362,6 +374,7 @@ export const bindVaultField = (field, vault, { active = () => true, onMaskPaste 
       if (maskPaste && typeof pasted === "string") {
         const [start, end] = caret();
         pasteState = { start, end, notice: pasteNotice, value: null };
+        expirePaste();
       }
       return;
     }
@@ -385,6 +398,7 @@ export const bindVaultField = (field, vault, { active = () => true, onMaskPaste 
     }
     const [start, end] = caret();
     pending = { start, end, paste: maskPaste };
+    if (maskPaste) expirePaste();
     if (!event.cancelable) return;
     let from = start, to = end, text = "";
     if (type.startsWith("insert")) {
@@ -433,6 +447,7 @@ export const bindVaultField = (field, vault, { active = () => true, onMaskPaste 
   for (const type of ["paste", "drop"]) {
     field.addEventListener(type, (event) => {
       if (!onMaskPaste) return;
+      if (pending?.paste) pending = null;
       const transfer = type === "paste" ? event.clipboardData : event.dataTransfer;
       const text = transfer?.getData("text/plain");
       if (typeof text !== "string" || text === "") {
@@ -456,6 +471,7 @@ export const bindVaultField = (field, vault, { active = () => true, onMaskPaste 
         notice,
         value: notice?.code === "mask-paste-refused" && !active() ? field.value : null,
       };
+      expirePaste();
     });
   }
 
