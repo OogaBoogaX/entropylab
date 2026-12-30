@@ -330,6 +330,38 @@ test("bad UTF-8, stale reads, session wipe and reconnect cannot commit or revive
   assert.equal(read, false);
 });
 
+test("the reconnect wipe followed by recheck reports the discarded label session", async () => {
+  const notice = "Any labels held in this session were cleared.";
+  for (const state of ["imported", "pending", "both", "empty", "offline"]) {
+    const { panel, el, press, connect, downloads } = await setup();
+    if (["imported", "both", "offline"].includes(state)) {
+      panel.offer([vectors]);
+      press("apply");
+      assert.equal(el("export").disabled, false);
+    }
+    if (["pending", "both"].includes(state)) {
+      panel.offer([lines({ ...tx, label: "New" })]);
+      assert.equal(el("review").hidden, false);
+    }
+    if (state !== "offline") connect();
+    // Match the real page-wide wipe, followed by the lock's panel recheck.
+    panel.wipe();
+    panel.recheck();
+    if (["imported", "pending", "both"].includes(state)) {
+      assert.ok(el("status").textContent.includes(notice), state);
+    } else {
+      assert.equal(el("status").textContent.includes(notice), false, state);
+    }
+    assert.equal(el("review").hidden, true, state);
+    assert.equal(el("export").disabled, true, state);
+    assert.match(el("count").textContent, /Session records: 0/);
+    press("apply");
+    press("replace");
+    press("export");
+    assert.deepEqual(downloads, [], state);
+  }
+});
+
 test("MS Station opens a labels-only encrypted file for review without overwriting an existing descriptor", async (t) => {
   const { doc, panel, el, press, downloads } = await setup();
   const old = globalThis.document;
