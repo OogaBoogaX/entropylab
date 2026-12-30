@@ -227,7 +227,7 @@ function toggledWallet(previous, enabled, original) {
   return makeWallet(literalPaths(path), { purposeMatch: false, originalPurpose });
 }
 
-function savedChoiceHarness(path = DEFAULT_PATH, { canMatch = true } = {}) {
+function savedChoiceHarness(path = DEFAULT_PATH) {
   const state = {
     id: 7,
     number: 1,
@@ -302,7 +302,7 @@ function savedChoiceHarness(path = DEFAULT_PATH, { canMatch = true } = {}) {
     hodlTargetWordCount: WORDS.split(" ").length,
     hodlValidateTargetMnemonic: () => ({ words: WORDS.split(" ") }),
     hodlThrowIfFailed() {},
-    hodlMnemonicWalletWithProgress: async (...args) => derivedWallet(args.at(-1), canMatch),
+    hodlMnemonicWalletWithProgress: async (...args) => derivedWallet(args.at(-1), true),
     hodlConfirmKeyFingerprint: async () => true,
     hodlKeyManagerDecideCommit: async () => ({ kind: "append" }),
     hodlCaptureKey() {},
@@ -315,7 +315,7 @@ function savedChoiceHarness(path = DEFAULT_PATH, { canMatch = true } = {}) {
     hodlJournalLog() {},
     hodlDisposeDroppedWallets() {},
     hodlFocusWalletResult() {},
-    hodlCanMatchPurpose: (wallet) => Boolean(canMatch && wallet?.kind === "hd"),
+    hodlCanMatchPurpose: (wallet) => Boolean(wallet?.kind === "hd"),
     hodlWalletWithPurposeMatch: async (wallet, enabled, original, tracker) => {
       tracker.step();
       return toggledWallet(wallet, enabled, original);
@@ -507,15 +507,5 @@ test("release gate: manual ON from a non-standard purpose returns without a tab 
     assert.equal(ui.fields().purpose, "84'");
     assert.equal(own(ui.fields(), "purposeMatch"), false);
     assert.deepEqual(ui.paths(), STANDARD_PATHS);
-  }
-});
-
-test("a stray OFF marker cannot change public-root or account-import derivation", async () => {
-  for (const sourceKind of ["public root", "account import"]) {
-    const ui = savedChoiceHarness(DEFAULT_PATH, { canMatch: false });
-    ui.fields().purposeMatch = false;
-    await ui.derive();
-    assert.equal(ui.current().result.purposeMatch, false, sourceKind);
-    assert.deepEqual(ui.paths(), literalPaths(DEFAULT_PATH), sourceKind);
   }
 });

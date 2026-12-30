@@ -250,3 +250,28 @@ for (const failAt of [1, 5]) test(`interrupted purpose derivation at row ${failA
   assert.equal(initial.rootNode.privateExtendedKey, originalKey);
   assert.deepEqual(initial.seed, mnemonicToSeedSync(WORDS, "TREZOR"));
 });
+
+test("a saved OFF choice cannot change public-root or account-import derivation", async () => {
+  const api = await load(names), root = referenceRoot(), accountNode = root.derive("m/84'/0'/0'");
+  const accountPlan = { accountPath: "m/84'/0'/0'", originPath: "84h/0h/0h", hasHardenedPrefix: true };
+  const publicPlan = { accountPath: "m/84/0/0", originPath: "84/0/0", hasHardenedPrefix: false };
+  const publicHardening = Object.fromEntries(Object.keys(HARDENING).map((key) => [key, false]));
+  const cases = [
+    ["public root", root.publicExtendedKey, publicHardening, publicPlan],
+    ["public account", accountNode.publicExtendedKey, HARDENING, accountPlan],
+    ["private account", accountNode.privateExtendedKey, HARDENING, accountPlan],
+  ];
+  const paths = (result) => result.accounts.map((account) => account.accountPath);
+  const firstAddresses = (result) => result.accounts.map((account) => account.addressBranches[0].rows[0].address);
+  for (const [source, key, hardening, basePlan] of cases) {
+    const results = [];
+    for (const matchPurpose of [true, false]) {
+      results.push(await api.hodlImportedWalletWithProgress(key, "mainnet", 1, 0, 0, tracker, 84, 0, hardening, 0, 2, { ...basePlan, matchPurpose }));
+    }
+    const [withMatch, withoutMatch] = results;
+    assert.equal(Boolean(withMatch.purposeMatch), false, `${source} with matchPurpose`);
+    assert.equal(Boolean(withoutMatch.purposeMatch), false, `${source} without matchPurpose`);
+    assert.deepEqual(paths(withMatch), paths(withoutMatch), `${source} account paths`);
+    assert.deepEqual(firstAddresses(withMatch), firstAddresses(withoutMatch), `${source} first addresses`);
+  }
+});

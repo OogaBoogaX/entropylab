@@ -232,6 +232,30 @@ test("an undisturbed derivation still commits to its own key", async () => {
   assert.deepEqual(keyCommits, ["key"], "the commit ran once, on the originating key");
 });
 
+test("the real capture step keeps a saved OFF choice and adds none to the other key", async () => {
+  const keys = keyStation(2);
+  keys[0].fields.purposeMatch = false;
+  keyCommits.length = 0;
+  const firstWallet = { kind: "wallet", network: "mainnet", masterFingerprint: "aaaa0012" };
+  const first = gatedDerivation(firstWallet);
+  const firstPending = app.hodlCalculateKey({ setTotal() {}, step() {} });
+  await first.enteredPromise;
+  first.release();
+  assert.equal(await firstPending, true, "the first uninterrupted derivation completes");
+  assert.equal(keys[0].fields.purposeMatch, false, "the real capture preserved the saved OFF choice");
+  assert.equal(Object.hasOwn(keys[1].fields, "purposeMatch"), false, "the other key gained an OFF marker");
+
+  app.hodlSelectKey(1);
+  const secondWallet = { kind: "wallet", network: "mainnet", masterFingerprint: "aaaa0013" };
+  const second = gatedDerivation(secondWallet);
+  const secondPending = app.hodlCalculateKey({ setTotal() {}, step() {} });
+  await second.enteredPromise;
+  second.release();
+  assert.equal(await secondPending, true, "the second uninterrupted derivation completes");
+  assert.equal(Object.hasOwn(keys[1].fields, "purposeMatch"), false, "capturing the second key invented an OFF marker");
+  assert.equal(keys[0].fields.purposeMatch, false, "switching keys changed the first key's saved OFF choice");
+});
+
 test("key completion Debug events keep their owner when another workspace is selected", async () => {
   for (const tool of ["calc", "journal"]) {
     keyStation(1); journal.length = 0;
