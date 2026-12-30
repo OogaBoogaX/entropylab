@@ -28996,40 +28996,39 @@ function hodlInitOnlineLock() {
     if (!isRegistered(host) || typeof host.getClientRects !== "function") return null;
     return host.getClientRects().length > 0 ? host : null;
   };
-  const placeNote = () => {
-    if (screenedRefusalField?.isConnected === false) dismissScreenedRefusal();
-    const note = ensureNote();
-    const field = screenedRefusalField || (lastFieldId ? byId(lastFieldId) : null);
+  const refusalHidden = () => {
     const refusalParent = screenedRefusalField?.parentElement;
-    const refusalHidden = typeof screenedRefusalField?.getClientRects === "function"
+    return typeof screenedRefusalField?.getClientRects === "function"
       && typeof refusalParent?.getClientRects === "function"
       && screenedRefusalField.getClientRects().length === 0
       && refusalParent.getClientRects().length === 0;
-    if ((isRegistered(field) && !offScreen(field)) || (field && field === screenedRefusalField && !refusalHidden)) {
-      if (note.previousElementSibling !== field) field.after(note);
-    } else {
-      const fallback = firstLockedOnScreen();
-      if (fallback) {
-        if (note.previousElementSibling !== fallback) fallback.after(note);
-      } else if (!noteHost(note) && note.parentElement !== document.body) {
-        document.body.append(note);
-      }
+  };
+  const noteAnchor = () => {
+    if (screenedRefusalField && !refusalHidden()) return screenedRefusalField;
+    const field = lastFieldId ? byId(lastFieldId) : null;
+    if (isRegistered(field) && !offScreen(field)) return field;
+    return firstLockedOnScreen();
+  };
+  const placeNote = () => {
+    if (screenedRefusalField?.isConnected === false) dismissScreenedRefusal();
+    const note = ensureNote();
+    const anchor = noteAnchor();
+    if (anchor) {
+      if (note.previousElementSibling !== anchor) anchor.after(note);
+    } else if (!noteHost(note) && note.parentElement !== document.body) {
+      document.body.append(note);
     }
   };
   const renderNote = () => {
     if (screenedRefusalField?.isConnected === false) dismissScreenedRefusal();
     const note = ensureNote();
     const isOn = online();
-    const focused = lastFieldId ? byId(lastFieldId) : null;
-    const field = isRegistered(focused) && !offScreen(focused)
-      ? focused
-      : (screenedRefusalField ? null : firstLockedOnScreen());
-    const host = !field && !screenedRefusalField ? noteHost(note) : null;
-    const network = field
-      ? fieldNetwork(field)
-      : (host && fieldNetwork(host) === "mainnet"
-        ? "mainnet"
-        : (typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet"));
+    const anchor = noteAnchor();
+    const host = anchor ? null : noteHost(note);
+    const headerNetwork = typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet";
+    const network = anchor
+      ? (isRegistered(anchor) ? fieldNetwork(anchor) : headerNetwork)
+      : (host && fieldNetwork(host) === "mainnet" ? "mainnet" : headerNetwork);
     const optedIn = isOn && state.getOptIn();
     const kind = !isOn ? "offline" : network === "mainnet" ? (optedIn ? "opt-in" : "locked") : "test";
     // A locale switch must rebuild the note's lines: the signature carries

@@ -3110,6 +3110,64 @@ test("the Allow switch keeps working when the box does hold the tap", () => {
     assert.equal(note.parentElement, parent, "a hidden file input in a visible card moved the note");
   });
 
+  test("a hidden refusal note under a locked box uses that box's network", () => {
+    const file = hostedLockBox("screened-file");
+    const parent = { getClientRects: () => [{}] };
+    file.parentElement = parent;
+    const dice = hostedLockBox("dice");
+    const harness = onlineLockPageHarness({
+      network: "testnet",
+      onLine: true,
+      keyNetwork: "mainnet",
+      fields: [file, dice],
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    assert.equal(harness.transfer("paste", file, ONLINE_LOCK_MAINNET_COMPRESSED), false, "the screened key text was not refused");
+    harness.reevaluate();
+    assert.equal(note.previousElementSibling, file, "the refusal note did not start after its box");
+    assert.equal(note.dataset.network, "testnet", "the visible refusal did not use the header network");
+
+    file.getClientRects = () => [];
+    parent.getClientRects = () => [];
+    harness.reevaluate();
+    assert.equal(note.previousElementSibling, dice, "the note did not move under the on-screen locked box");
+    assert.equal(note.dataset.network, "mainnet", "the moved note kept the header network");
+    assert.equal(note.dataset.state, "locked", "the moved note did not take the locked box's state");
+    assert.ok(note.children.some((child) => child.dataset?.onlineLock === "refusal"), "the refusal line disappeared");
+    assert.ok(containsAllowSwitch(note), "the moved note lost the Allow switch");
+
+    file.getClientRects = () => [{}];
+    parent.getClientRects = () => [{}];
+    harness.reevaluate();
+    assert.equal(note.previousElementSibling, file, "the note did not return after its visible box");
+    assert.equal(note.dataset.network, "testnet", "the returned note did not use the header network");
+    assert.equal(note.dataset.state, "test", "the returned note did not take the header state");
+  });
+
+  test("a hidden refusal note without a locked box keeps the header network", () => {
+    const file = hostedLockBox("screened-file");
+    const parent = { getClientRects: () => [{}] };
+    file.parentElement = parent;
+    const harness = onlineLockPageHarness({
+      network: "testnet",
+      onLine: true,
+      keyNetwork: "mainnet",
+      fields: [file],
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    assert.equal(harness.transfer("paste", file, ONLINE_LOCK_MAINNET_COMPRESSED), false, "the screened key text was not refused");
+    assert.equal(note.previousElementSibling, file, "the refusal note did not start after its box");
+    const appends = trackBodyNoteAppends(harness, note);
+    file.getClientRects = () => [];
+    parent.getClientRects = () => [];
+    harness.reevaluate();
+    assert.equal(note.parentElement, appends.body, "the note did not move to document.body");
+    assert.equal(appends.count(), 1, "the note was not appended to body exactly once");
+    assert.equal(note.dataset.network, "testnet", "the body-level note did not keep the header network");
+  });
+
   test("a pad tap in #form skips an off-screen locked box when moving focus", () => {
     const hidden = hostedLockBox("seed", false);
     const visible = hostedLockBox("dice");
@@ -3232,5 +3290,127 @@ test("the Allow switch keeps working when the box does hold the tap", () => {
     assert.equal(note.previousElementSibling, dice, "the note did not return to the clicked box when it came back on screen");
     assert.equal(note.dataset.state, "test", "the returned test-network box did not decide the note");
     assert.equal(note.dataset.network, "testnet", "the returned box's network was not retained");
+  });
+
+  test("a hidden refusal's note follows a focused test-network box", () => {
+    const file = hostedLockBox("screened-file");
+    const parent = { getClientRects: () => [{}] };
+    file.parentElement = parent;
+    const locked = hostedLockBox("dice");
+    const testBox = hostedLockBox("slip39-check-make-dice");
+    const harness = onlineLockPageHarness({
+      network: "testnet",
+      onLine: true,
+      keyNetwork: "mainnet",
+      fields: [file, locked, testBox],
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    assert.equal(harness.transfer("paste", file, ONLINE_LOCK_MAINNET_COMPRESSED), false, "the screened key text was not refused");
+
+    file.getClientRects = () => [];
+    parent.getClientRects = () => [];
+    harness.reevaluate();
+    assert.equal(note.previousElementSibling, locked, "the hidden refusal note did not move under the locked box");
+    assert.equal(note.dataset.network, "mainnet");
+    assert.equal(note.dataset.state, "locked");
+    assert.ok(containsAllowSwitch(note), "the locked note lost the Allow switch");
+
+    harness.focusIn(testBox);
+    assert.equal(note.previousElementSibling, testBox, "the note did not follow the focused test-network box");
+    assert.equal(note.dataset.network, "testnet");
+    assert.equal(note.dataset.state, "test");
+    assert.equal(containsAllowSwitch(note), false, "the test-network note kept the Allow switch");
+    assert.ok(note.children.some((child) => child.dataset?.onlineLock === "refusal"), "the refusal line disappeared");
+  });
+
+  test("a visible refusal's note keeps its own box's network after another box is focused", () => {
+    const refused = hostedLockBox("slip39-check-make-dice");
+    const mainnet = hostedLockBox("dice");
+    const harness = onlineLockPageHarness({
+      network: "testnet",
+      onLine: true,
+      keyNetwork: "mainnet",
+      fields: [refused, mainnet],
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    const embedded = `rolls 1234 ${ONLINE_LOCK_MAINNET_COMPRESSED} 5612`;
+    assert.equal(harness.transfer("paste", refused, embedded), false, "the screened key text was not refused");
+    assert.equal(note.previousElementSibling, refused, "the refusal note did not start after its box");
+    assert.equal(note.dataset.network, "testnet");
+
+    harness.focusIn(mainnet);
+    assert.equal(note.previousElementSibling, refused, "the note moved away from the visible refusal's box");
+    assert.equal(note.dataset.network, "testnet", "the focused mainnet box changed the visible refusal's network");
+    assert.equal(note.dataset.state, "test");
+  });
+
+  test("a visible refusal in an unregistered box uses the header network", () => {
+    const file = hostedLockBox("screened-file");
+    const harness = onlineLockPageHarness({
+      network: "testnet",
+      onLine: true,
+      keyNetwork: "mainnet",
+      fields: [file],
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    assert.equal(harness.transfer("paste", file, ONLINE_LOCK_MAINNET_COMPRESSED), false, "the screened key text was not refused");
+    harness.reevaluate();
+    assert.equal(note.previousElementSibling, file, "the note did not stay after the unregistered refusal's box");
+    assert.equal(note.dataset.network, "testnet", "the unregistered refusal did not use the header network");
+  });
+
+  test("a host box that turned to a test network leaves the note on the header network", () => {
+    const dice = hostedLockBox("dice");
+    const harness = onlineLockPageHarness({
+      network: "testnet", onLine: true, keyNetwork: "mainnet", fields: [dice],
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    assert.equal(note.previousElementSibling, dice, "the fixture did not place the note after dice");
+    assert.equal(note.dataset.network, "mainnet", "the fixture did not start on the host's mainnet network");
+    assert.equal(note.dataset.state, "locked", "the fixture did not start locked");
+    harness.context.hodlSelectedKeyNetwork = () => "testnet";
+    harness.reevaluate();
+    assert.equal(note.previousElementSibling, dice, "the note moved away from dice");
+    assert.equal(note.dataset.network, "testnet", "the note did not follow the header network");
+    assert.equal(note.dataset.state, "test", "the note did not enter the test-network state");
+    assert.equal(containsAllowSwitch(note), false, "the test-network note still contains the Allow switch");
+  });
+
+  test("a missing header network counts as mainnet for the note", () => {
+    const harness = onlineLockPageHarness({
+      network: "", onLine: true, keyNetwork: "testnet", fields: [],
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    assert.equal(note.dataset.network, "mainnet", "the missing header network did not count as mainnet");
+    assert.equal(note.dataset.state, "locked", "the missing header network did not leave the note locked");
+    assert.ok(containsAllowSwitch(note), "the mainnet note did not render the Allow switch");
+  });
+
+  test("after a refusal in an unregistered box has ended the note goes to the locked box", () => {
+    const file = hostedLockBox("screened-file");
+    const dice = hostedLockBox("dice");
+    const harness = onlineLockPageHarness({
+      network: "testnet",
+      onLine: true,
+      keyNetwork: "mainnet",
+      fields: [file, dice],
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    assert.equal(harness.transfer("paste", file, ONLINE_LOCK_MAINNET_COMPRESSED), false, "the screened key text was not refused");
+    assert.equal(note.previousElementSibling, file, "the note did not move after the unregistered refusal's box");
+    harness.context.navigator.onLine = false;
+    harness.reevaluate();
+    harness.goOnline();
+    harness.reevaluate();
+    assert.equal(note.previousElementSibling, dice, "the note did not return to the locked box");
+    assert.equal(note.dataset.network, "mainnet", "the note did not return to the locked box's network");
+    assert.equal(note.dataset.state, "locked", "the note did not return to the locked state");
+    assert.equal(note.children.some((child) => child.dataset.onlineLock === "refusal"), false, "the note still contains a refusal marker");
   });
 }
