@@ -774,7 +774,7 @@ test("a BOLT12 offer keeps its single Amount row and none of the invoice hooks",
   }
 });
 
-test("the amount-not-compared line appears only for an uncompared currency price", () => {
+test("the amount-not-compared line appears for a currency price unless the amounts differ", () => {
   const page = invPage();
   try {
     const fields = { ...bolt12Decode(OFFER).fields, amount: "10000", currency: "USD", invoiceAmount: "5000" };
@@ -784,18 +784,28 @@ test("the amount-not-compared line appears only for an uncompared currency price
     assert.equal(out.querySelector('[data-ln-inv-warning="amount-differs"]'), null, "nothing was compared, so this is not a mismatch");
 
     hodlLnInvRenderResult(lnInvoiceResult({ ...fields, amountMsat: "5000" }));
-    assert.equal(out.querySelector('[data-ln-inv-warning="amount-not-compared"]'), null, "the request amount was compared");
+    assert.ok(out.querySelector('[data-ln-inv-warning="amount-not-compared"]'), "a matching request amount does not check the currency price");
     assert.equal(out.querySelector('[data-ln-inv-warning="amount-differs"]'), null, "the request amount equals the invoice amount");
 
     hodlLnInvRenderResult(lnInvoiceResult({ ...fields, amountMsat: "6000" }));
     assert.equal(out.querySelector('[data-ln-inv-warning="amount-not-compared"]'), null, "a differing request amount was still compared");
     assert.ok(out.querySelector('[data-ln-inv-warning="amount-differs"]'), "the mismatch warning remains");
 
+    const noInvoiceAmountFields = { ...fields, amountMsat: "5000" };
+    delete noInvoiceAmountFields.invoiceAmount;
+    hodlLnInvRenderResult(lnInvoiceResult(noInvoiceAmountFields));
+    assert.ok(out.querySelector('[data-ln-inv-warning="amount-not-compared"]'), "a request amount without an invoice amount still leaves the currency price unchecked");
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-differs"]'), null, "without an invoice amount there is no mismatch");
+
     const bitcoinFields = { ...fields, amount: "5000" };
     delete bitcoinFields.currency;
     hodlLnInvRenderResult(lnInvoiceResult(bitcoinFields));
     assert.equal(out.querySelector('[data-ln-inv-warning="amount-not-compared"]'), null, "a bitcoin price is compared without an exchange rate");
     assert.equal(out.querySelector('[data-ln-inv-warning="amount-differs"]'), null, "the matching bitcoin amounts do not warn");
+
+    hodlLnInvRenderResult(lnInvoiceResult({ ...bitcoinFields, amountMsat: "5000" }));
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-not-compared"]'), null, "a bitcoin request amount is compared without an exchange rate");
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-differs"]'), null, "the matching bitcoin request amount does not warn");
 
     const amountlessBitcoinFields = { ...fields };
     delete amountlessBitcoinFields.amount;
