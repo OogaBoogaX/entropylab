@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import { checkRbfReplacement } from "../src/js/psbt-rbf-check.js";
 
@@ -35,6 +36,13 @@ const transaction = (inputs, outputs, overrides = {}) => ({
 const codes = (result) => result.items.map((item) => item.code);
 const itemWith = (result, code) => result.items.find((item) => item.code === code);
 const ownsOnly = (ours) => (script) => script === ours;
+
+test("input-added is outside the green allow-list", () => {
+  const source = readFileSync(new URL("../src/js/psbt-rbf-check.js", import.meta.url), "utf8");
+  const allowList = source.match(/const GREEN_OK_CODES = new Set\(\[([^\]]*)\]\);/);
+  assert.ok(allowList, "the green allow-list exists");
+  assert.ok(!allowList[1].includes("\"input-added\""), "an added input is never green-ok");
+});
 
 test("a clean fee bump of the change output is green", () => {
   const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
@@ -164,7 +172,7 @@ test("a verified added input gives the verified-amounts basis", () => {
   assert.equal(result.feeComplete, true);
   assert.ok(codes(result).includes("input-added"));
   assert.equal(result.verdict, "amber");
-  assert.deepEqual(codes(result), ["input-added"]);
+  assert.deepEqual(codes(result), ["input-added", "added-value-to-fee"]);
 });
 
 test("an unverified added input leaves the fee incomplete", () => {
@@ -175,9 +183,11 @@ test("an unverified added input leaves the fee incomplete", () => {
   );
   const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
   assert.deepEqual(result.addedInputs, [{ txid: TXID_B, vout: 1 }]);
+  assert.equal(result.verdict, "amber");
   assert.equal(result.feeIncrease, null);
   assert.equal(result.feeComplete, false);
   assert.ok(codes(result).includes("fee-incomplete"));
+  assert.ok(!codes(result).includes("added-value-to-fee"));
 });
 
 test("a verified flag without an amount still leaves the fee incomplete", () => {
@@ -362,15 +372,15 @@ test("a negative change amount is refused, never turned into a fee", () => {
   assert.throws(() => checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) }), /non-negative bigint/);
 });
 
-test("a change-only bump that adds a verified input is green", () => {
+test("a change-only bump that adds a verified input is amber", () => {
   const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
   const replacement = transaction(
     [input(TXID_A, 0), input(TXID_B, 1, { amount: 500n, amountVerified: true })],
     [output(THEIRS, 100000n), output(OURS, 49000n)],
   );
   const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
-  assert.equal(result.verdict, "green");
-  assert.deepEqual(codes(result), ["input-added", "change-decreased"]);
+  assert.equal(result.verdict, "amber");
+  assert.deepEqual(codes(result), ["input-added", "change-decreased", "added-value-to-fee"]);
   assert.deepEqual(result.feeIncrease, { sats: 1500n, basis: "verified-amounts" });
   assert.equal(result.feeComplete, true);
 });
@@ -501,17 +511,42 @@ test("a change-only bump has no added-inputs total", () => {
   assert.equal(result.addedTotal, null);
 });
 
-test("an added verified input is summed into the added-inputs total", () => {
+test("an added input is all-to-fee only when its value does not return in the outputs", () => {
   const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
   const replacement = transaction(
     [input(TXID_A, 0), input(TXID_B, 1, { amount: 100000n, amountVerified: true })],
     [output(THEIRS, 100000n), output(OURS, 49000n)],
   );
   const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
-  // The shape the file already pins as green: one added input, one change decrease.
-  assert.equal(result.verdict, "green");
+  assert.equal(result.verdict, "amber");
+  assert.deepEqual(codes(result), ["input-added", "change-decreased", "added-value-to-fee"]);
   assert.deepEqual(result.feeIncrease, { sats: 101000n, basis: "verified-amounts" });
   assert.equal(result.addedTotal, 100000n);
+
+  // Returning 99,000 sats of the same added coin as change leaves a 1,000-sat
+  // fee increase. It must not be described as all added value going to fee.
+  const returnedAsChange = transaction(
+    [input(TXID_A, 0), input(TXID_B, 1, { amount: 100000n, amountVerified: true })],
+    [output(THEIRS, 100000n), output(OURS, 149000n)],
+  );
+  const returnedResult = checkRbfReplacement({ original, replacement: returnedAsChange, ownsScript: ownsOnly(OURS) });
+  assert.equal(returnedResult.verdict, "amber");
+  assert.deepEqual(returnedResult.feeIncrease, { sats: 1000n, basis: "verified-amounts" });
+  assert.equal(itemWith(returnedResult, "own-output-increased").after, 149000n);
+  assert.deepEqual(codes(returnedResult), ["input-added", "own-output-increased"]);
+  assert.ok(!codes(returnedResult).includes("added-value-to-fee"));
+});
+
+test("a changed payment together with an added input stays red", () => {
+  const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction(
+    [input(TXID_A, 0), input(TXID_B, 1, { amount: 100000n, amountVerified: true })],
+    [output(THEIRS, 99000n), output(OURS, 50000n)],
+  );
+  const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
+  assert.equal(result.verdict, "red");
+  assert.ok(codes(result).includes("payment-changed"));
+  assert.ok(codes(result).includes("added-value-to-fee"));
 });
 
 test("two verified added inputs are summed together", () => {

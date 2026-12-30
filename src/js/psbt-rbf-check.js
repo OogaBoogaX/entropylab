@@ -16,7 +16,8 @@ const SCRIPT_HEX = /^(?:[0-9a-f]{2})*$/;
 const RED_CODES = new Set(["payment-changed", "payment-removed", "multiple-decreases", "change-redirected"]);
 // The only codes a green verdict may carry. Everything else is amber and
 // blocks green, so a code added later fails closed until it is listed here.
-const GREEN_OK_CODES = new Set(["change-decreased", "input-added"]);
+// An added input always blocks green: its whole value may be paying the fee.
+const GREEN_OK_CODES = new Set(["change-decreased"]);
 
 const fail = (message) => {
   throw new TypeError(message);
@@ -237,6 +238,15 @@ export const checkRbfReplacement = ({ original, replacement, ownsScript } = {}) 
     } else {
       items.push({ code: "fee-incomplete" });
     }
+  }
+  // On the verified-amounts basis, feeIncrease >= addedTotal exactly when
+  // the outputs' sum did not go up, so all added value went to the fee.
+  if (addedInputs.length > 0
+    && addedTotal !== null
+    && feeIncrease !== null
+    && feeIncrease.basis === "verified-amounts"
+    && feeIncrease.sats >= addedTotal) {
+    items.push({ code: "added-value-to-fee" });
   }
   if (feeIncrease !== null && feeIncrease.sats <= 0n) {
     items.push({ code: "fee-not-increased", sats: feeIncrease.sats });

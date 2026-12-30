@@ -18662,6 +18662,7 @@ function hodlPsbtRbfItemLine(item, network) {
     case "multiple-decreases": return hodlT("More than one output decreased.");
     case "input-dropped": return hodlT("An input from the original transaction was dropped.");
     case "input-added": return hodlT("An input was added.");
+    case "added-value-to-fee": return hodlT("All of the added inputs' value goes to the fee. Sign only if that is what you meant.");
     case "fee-incomplete": return hodlT("Fee comparison incomplete.");
     case "fee-not-increased": return hodlT("The fee did not increase.");
     case "version-changed": return hodlT("The transaction version changed.");
