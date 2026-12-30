@@ -3740,5 +3740,7 @@
   "Only witness UTXO claims are available for input(s) {inputs}. The signing policy does not establish an all-Taproot commitment to every previous script and amount. Check the previous transactions independently.": "Nur Witness-UTXO-Ansprüche sind für Eingabe(n) {inputs} verfügbar. Die Signierrichtlinie legt keine All-Taproot-Bindung für jedes vorherige Skript und jeden Betrag fest. Überprüfen Sie die vorherigen Transaktionen unabhängig voneinander.",
   "Other outputs outside this check: {n}. Review them separately.": "Andere Ausgaben außerhalb dieser Prüfung: {n}. Überprüfen Sie diese separat.",
   "ECDH shares and DLEQ proofs": "ECDH-Anteile und DLEQ-Nachweise",
-  "Each proof is listed with the outputs that share its scan key.": "Jeder Nachweis wird mit den Ausgaben aufgeführt, die seinen Scan-Schlüssel teilen."
+  "Each proof is listed with the outputs that share its scan key.": "Jeder Nachweis wird mit den Ausgaben aufgeführt, die seinen Scan-Schlüssel teilen.",
+  "This PSBTv2 check uses no wallet key. It does not verify fees, ownership, signatures, nonces, fee bumps or signer changes. A match cannot establish who requested payment.": "Diese PSBTv2-Prüfung verwendet keinen Wallet-Schlüssel. Sie prüft keine Gebühren, Eigentumsverhältnisse, Signaturen, Nonces, Gebührenanpassungen oder Unterzeichneränderungen. Eine Übereinstimmung kann nicht feststellen, wer die Zahlung angefordert hat.",
+  "PSBTv2 with Silent Payments is also supported. Inspect checks the recipient scripts and proofs without a wallet key. Other PSBTv2 files open in the editor.": "PSBTv2 mit Silent Payments wird ebenfalls unterstützt. Inspect prüft die Empfangsskripte und Nachweise ohne Wallet-Schlüssel. Andere PSBTv2-Dateien werden im Editor geöffnet."
 }
