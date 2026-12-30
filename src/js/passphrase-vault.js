@@ -536,7 +536,7 @@ export const bindVaultField = (field, vault, { active = () => true, onMaskPaste 
       compositionPending = null;
       if (!active() && !echoing && onMaskPaste) {
         reportMaskPaste(null);
-        if (paste?.notice) reportMaskPaste(paste.notice);
+        if (paste?.notice && field.value.includes(paste.notice.char)) reportMaskPaste(paste.notice);
       }
       return;
     }
@@ -608,7 +608,7 @@ export const bindVaultField = (field, vault, { active = () => true, onMaskPaste 
       reportMaskPaste(null);
       vault.setText(value);
       render(vault.length);
-      if (paste?.notice) reportMaskPaste(paste.notice);
+      if (paste?.notice && value.includes(paste.notice.char)) reportMaskPaste(paste.notice);
     }
     pending = null;
   });

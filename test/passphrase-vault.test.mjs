@@ -1535,3 +1535,76 @@ test("a beforeinput-less drop into an empty field reports its saved mask notice"
   assert.equal(scripted.last(), null);
   masked(scripted.field, scripted.vault);
 });
+
+// A saved notice belongs to the value that carried it. A later fill without
+// that character must not bring the notice back.
+test("a script fill without the pasted bullet clears a stale drop notice in a masked field", () => {
+  const { field, vault, last } = maskBound();
+  const transfer = { getData: () => "ab" + VAULT_MASK + "cd" };
+  field.dispatchEvent({ type: "drop", cancelable: true, dataTransfer: transfer });
+  // No edit followed the drop. A password manager then fills the field.
+  field.value = "secretpw";
+  field.dispatchEvent({ type: "input" });
+  assert.equal(vault.text(), "secretpw");
+  masked(field, vault);
+  assert.equal(last(), null);
+});
+
+test("a script fill without the pasted bullet clears a stale paste notice in a shown field", () => {
+  const { field, last } = maskBound(() => false);
+  const transfer = { getData: () => "ab" + VAULT_MASK + "cd" };
+  field.dispatchEvent({ type: "paste", cancelable: true, clipboardData: transfer });
+  // No edit followed the paste. A password manager then fills the field.
+  field.value = "secretpw";
+  field.dispatchEvent({ type: "input" });
+  assert.equal(field.value, "secretpw");
+  assert.equal(last(), null);
+});
+
+test("an uncancelable mask-only drop into an empty masked field is rolled back at input", () => {
+  const { field, vault, last } = maskBound();
+  const text = VAULT_MASK.repeat(4);
+  const before = maskFieldState(field, vault);
+  assert.equal(field.dispatchEvent({
+    type: "drop", cancelable: false, dataTransfer: { getData: () => text },
+  }), true);
+  // The browser makes the edit the page could not cancel, then sends input.
+  field.value = text;
+  field.setSelectionRange(text.length, text.length);
+  field.dispatchEvent({ type: "input", inputType: "insertFromDrop" });
+  assert.equal(vault.length, 0);
+  assert.equal(field.value, "");
+  assert.deepEqual(maskFieldState(field, vault), before);
+  assert.deepEqual(last(), { code: "mask-paste-refused", char: VAULT_MASK });
+});
+
+test("an uncancelable mask-only paste restores a shown field's pre-edit value", () => {
+  const { field, vault, last } = maskBound(() => false);
+  field.value = "keep";
+  field.select(field.value.length);
+  const before = maskFieldState(field, vault);
+  const text = VAULT_MASK.repeat(4);
+  assert.equal(field.dispatchEvent({
+    type: "paste", cancelable: false, clipboardData: { getData: () => text },
+  }), true);
+  // The browser appends the text the page could not refuse, then sends input.
+  field.value = "keep" + text;
+  field.setSelectionRange(field.value.length, field.value.length);
+  field.dispatchEvent({ type: "input", inputType: "insertFromPaste" });
+  assert.equal(field.value, "keep");
+  assert.deepEqual(maskFieldState(field, vault), before);
+  assert.deepEqual(last(), { code: "mask-paste-refused", char: VAULT_MASK });
+});
+
+test("an unrelated replacement does not take over a paste's mask notice", () => {
+  const { field, vault, last } = maskBound();
+  const transfer = { getData: () => "ab" + VAULT_MASK + "cd" };
+  field.dispatchEvent({ type: "paste", cancelable: true, clipboardData: transfer });
+  // No paste edit and no beforeinput: this is a separate replacement edit.
+  const value = "x" + VAULT_MASK + "y";
+  field.value = value;
+  field.dispatchEvent({ type: "input", inputType: "insertReplacementText" });
+  assert.equal(vault.text(), value);
+  masked(field, vault);
+  assert.equal(last(), null);
+});
