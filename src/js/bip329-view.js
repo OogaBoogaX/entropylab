@@ -36,9 +36,10 @@ export function mountWalletLabels({ doc, allowed, download }) {
   const wipe = (message) => {
     // The page-wide reconnect wipe runs before recheck(): notice the discarded
     // session here, before reset removes the evidence that anything was held.
-    if (message === undefined && (reading || pending || current.length) && !permitted()) message = lockNotice();
+    const showLockNotice = message === undefined && (reading || pending || current.length) && !permitted();
     current = [];
     reset(message);
+    if (showLockNotice) el("status").textContent = lockNotice();
   };
   const locked = () => wipe(lockNotice());
   const recheck = () => {
