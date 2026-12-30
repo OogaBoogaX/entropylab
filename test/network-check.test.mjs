@@ -2921,3 +2921,208 @@ test("the Allow switch keeps working when the box does hold the tap", () => {
     assert.equal(harness.note()?.dataset.state, "locked");
   });
 }
+
+{
+  const hostedLockBox = (id, shown = true) => {
+    const box = {
+      ...onlineLockField(id),
+      parentElement: {},
+      noteAfters: 0,
+      getClientRects: () => (shown ? [{}] : []),
+      focusCount: 0,
+      focus() { this.focusCount += 1; },
+    };
+    box.after = (node) => {
+      if (node?.id !== "online-lock-note") return;
+      box.noteAfters += 1;
+      node.previousElementSibling = box;
+      node.parentElement = box.parentElement;
+    };
+    return box;
+  };
+  const trackBodyNoteAppends = (harness, note) => {
+    const body = harness.context.document.body;
+    const append = body.append;
+    let count = 0;
+    body.append = (node) => {
+      if (node === note) {
+        count += 1;
+        note.parentElement = body;
+        note.previousElementSibling = null;
+      }
+      append.call(body, node);
+    };
+    return { body, count: () => count };
+  };
+  const containsAllowSwitch = (node) => node?.id === "online-lock-opt-in"
+    || (node?.children ?? []).some(containsAllowSwitch);
+
+  test("an attached note whose host goes off screen moves to body only once", () => {
+    const dice = hostedLockBox("dice");
+    const harness = onlineLockPageHarness({
+      network: "mainnet", onLine: true, keyNetwork: "mainnet", fields: [dice],
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    assert.equal(note.previousElementSibling, dice, "the fixture did not place the note under dice");
+    const appends = trackBodyNoteAppends(harness, note);
+    dice.getClientRects = () => [];
+    harness.reevaluate();
+    assert.equal(note.parentElement, appends.body, "the attached note stayed in its off-screen panel");
+    assert.equal(appends.count(), 1, "the note was not appended to body exactly once");
+    harness.reevaluate();
+    assert.equal(appends.count(), 1, "a second pass appended the body-level note again");
+  });
+
+  test("Allow changes keep the note after its visible box and on that box's network", () => {
+    const lockState = createOnlineLockState();
+    const dice = hostedLockBox("dice");
+    const harness = onlineLockPageHarness({
+      network: "testnet",
+      onLine: true,
+      keyNetwork: "mainnet",
+      fields: [dice],
+      globals: { hodlOnlineLockCreateState: () => lockState },
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    assert.equal(note.previousElementSibling, dice, "the fixture did not place the note under dice");
+    const parent = note.parentElement;
+    const appends = trackBodyNoteAppends(harness, note);
+    const moveCount = () => dice.noteAfters + appends.count();
+    const initialMoveCount = moveCount();
+
+    lockState.setOptIn(true);
+    harness.reevaluate();
+    assert.equal(note.previousElementSibling, dice, "Allow moved the note away from dice");
+    assert.equal(note.parentElement, parent, "Allow changed the note's parent");
+    assert.equal(note.dataset.state, "opt-in");
+    assert.equal(note.dataset.network, "mainnet", "the note fell back to the header network");
+    assert.ok(containsAllowSwitch(note), "the Allow switch is missing");
+    assert.equal(moveCount(), initialMoveCount, "Allow moved the note with an after or append call");
+
+    lockState.setOptIn(false);
+    harness.reevaluate();
+    assert.equal(note.previousElementSibling, dice, "withdrawing Allow moved the note away from dice");
+    assert.equal(note.parentElement, parent, "withdrawing Allow changed the note's parent");
+    assert.equal(note.dataset.state, "locked");
+    assert.equal(note.dataset.network, "mainnet");
+    assert.equal(moveCount(), initialMoveCount, "withdrawing Allow moved the note with an after or append call");
+  });
+
+  test("a screened refusal keeps the note after its own box and on the header network", () => {
+    const file = hostedLockBox("screened-file");
+    const dice = hostedLockBox("dice");
+    const harness = onlineLockPageHarness({
+      network: "testnet",
+      onLine: true,
+      keyNetwork: "mainnet",
+      fields: [file, dice],
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    assert.equal(harness.transfer("paste", file, ONLINE_LOCK_MAINNET_COMPRESSED), false, "the screened key text was not refused");
+    harness.reevaluate();
+    assert.equal(note.previousElementSibling, file, "the locked on-screen box took the refused file's note");
+    assert.equal(file.noteAfters, 1, "the note did not remain after the refused file's box");
+    assert.equal(note.dataset.network, "testnet", "the refusal used the locked box's network instead of the header's");
+    assert.equal(note.dataset.state, "test");
+  });
+
+  test("a pad tap in #form skips an off-screen locked box when moving focus", () => {
+    const hidden = hostedLockBox("seed", false);
+    const visible = hostedLockBox("dice");
+    const harness = onlineLockPageHarness({
+      network: "mainnet",
+      onLine: true,
+      keyNetwork: "mainnet",
+      fields: [hidden, visible],
+    });
+    const form = { querySelectorAll: () => [hidden, visible] };
+    const pad = { id: "", closest: (selector) => (selector === "#form" ? form : null) };
+    const padKey = {
+      nodeType: 1,
+      closest: (selector) => (selector.includes(".dice-input-pad") ? pad : null),
+    };
+    const click = harness.helper("click", padKey);
+    assert.equal(click.prevented, true, "the locked pad tap was not cancelled");
+    assert.equal(click.stopped, true, "the locked pad tap reached the pad handler");
+    assert.equal(hidden.focusCount, 0, "the off-screen locked box received focus");
+    assert.equal(visible.focusCount, 1, "the on-screen locked box did not receive focus");
+  });
+
+  test("a clicked box that goes off screen releases the note to body and takes it back on return", () => {
+    const dice = hostedLockBox("dice");
+    const harness = onlineLockPageHarness({
+      network: "mainnet", onLine: true, keyNetwork: "mainnet", fields: [dice],
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    harness.focusIn(dice);
+    assert.equal(note.previousElementSibling, dice, "the fixture did not place the note after the clicked box");
+    const appends = trackBodyNoteAppends(harness, note);
+    dice.getClientRects = () => [];
+    harness.reevaluate();
+    assert.equal(note.parentElement, appends.body, "the note stayed under the off-screen clicked box");
+    assert.equal(appends.count(), 1, "the note was not appended to body exactly once");
+    harness.reevaluate();
+    assert.equal(appends.count(), 1, "a second pass appended the body-level note again");
+    dice.getClientRects = () => [{}];
+    harness.reevaluate();
+    assert.equal(note.previousElementSibling, dice, "the note did not return to the clicked box when it came back on screen");
+  });
+
+  test("a clicked box that goes off screen yields the note to an on-screen locked box", () => {
+    const dice = hostedLockBox("dice");
+    const seed = hostedLockBox("seed");
+    const harness = onlineLockPageHarness({
+      network: "mainnet", onLine: true, keyNetwork: "mainnet", fields: [dice, seed],
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    harness.focusIn(dice);
+    assert.equal(note.previousElementSibling, dice, "the fixture did not place the note after the clicked box");
+    dice.getClientRects = () => [];
+    harness.reevaluate();
+    assert.equal(note.previousElementSibling, seed, "the note did not move to the on-screen locked box");
+    assert.equal(seed.noteAfters, 1, "the on-screen locked box did not receive the note exactly once");
+  });
+
+  test("a test-network host cannot weaken the mainnet header's locked note", () => {
+    const dice = hostedLockBox("dice");
+    const harness = onlineLockPageHarness({
+      network: "mainnet", onLine: true, keyNetwork: "mainnet", fields: [dice],
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    assert.equal(note.previousElementSibling, dice, "the fixture did not place the note under dice");
+    assert.equal(note.dataset.state, "locked", "the fixture did not start locked");
+    assert.equal(note.dataset.network, "mainnet", "the fixture did not start on mainnet");
+    assert.ok(containsAllowSwitch(note), "the fixture did not render the Allow switch");
+    const parent = note.parentElement;
+    const noteAfters = dice.noteAfters;
+    const appends = trackBodyNoteAppends(harness, note);
+    harness.context.hodlSelectedKeyNetwork = () => "testnet";
+    harness.reevaluate();
+    assert.equal(note.dataset.state, "locked", "the host's test network removed the mainnet lock");
+    assert.equal(note.dataset.network, "mainnet", "the note left the stricter header network");
+    assert.ok(containsAllowSwitch(note), "the Allow switch disappeared with the mainnet lock");
+    assert.equal(note.previousElementSibling, dice, "the note moved away from its host");
+    assert.equal(note.parentElement, parent, "the note changed parents");
+    assert.equal(dice.noteAfters, noteAfters, "the note was placed after dice again");
+    assert.equal(appends.count(), 0, "the note was appended to body");
+  });
+
+  test("an on-screen clicked box still decides the note's network", () => {
+    const dice = hostedLockBox("dice");
+    const harness = onlineLockPageHarness({
+      network: "mainnet", onLine: true, keyNetwork: "testnet", fields: [dice],
+    });
+    harness.focusIn(dice);
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    assert.equal(note.previousElementSibling, dice, "the clicked box did not receive the note");
+    assert.equal(note.dataset.state, "test", "the clicked test-network box did not decide the note");
+    assert.equal(note.dataset.network, "testnet", "the clicked box's network was not retained");
+  });
+}

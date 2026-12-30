@@ -28986,17 +28986,25 @@ function hodlInitOnlineLock() {
   const firstLockedOnScreen = () => fields().find((candidate) => typeof candidate.getClientRects === "function"
     && candidate.getClientRects().length > 0
     && decision(candidate) === "lock") || null;
+  const offScreen = (field) => typeof field?.getClientRects === "function" && field.getClientRects().length === 0;
+  const noteHost = (note) => {
+    const host = note.previousElementSibling;
+    if (!isRegistered(host) || typeof host.getClientRects !== "function") return null;
+    return host.getClientRects().length > 0 ? host : null;
+  };
   const placeNote = () => {
     if (screenedRefusalField?.isConnected === false) dismissScreenedRefusal();
     const note = ensureNote();
     const field = screenedRefusalField || (lastFieldId ? byId(lastFieldId) : null);
-    if (isRegistered(field) || (field && field === screenedRefusalField)) {
+    if ((isRegistered(field) && !offScreen(field)) || (field && field === screenedRefusalField)) {
       if (note.previousElementSibling !== field) field.after(note);
     } else {
       const fallback = firstLockedOnScreen();
       if (fallback) {
         if (note.previousElementSibling !== fallback) fallback.after(note);
-      } else if (!note.isConnected) document.body.append(note);
+      } else if (!noteHost(note) && note.parentElement !== document.body) {
+        document.body.append(note);
+      }
     }
   };
   const renderNote = () => {
@@ -29004,12 +29012,15 @@ function hodlInitOnlineLock() {
     const note = ensureNote();
     const isOn = online();
     const focused = lastFieldId ? byId(lastFieldId) : null;
-    const field = isRegistered(focused)
+    const field = isRegistered(focused) && !offScreen(focused)
       ? focused
       : (screenedRefusalField ? null : firstLockedOnScreen());
+    const host = !field && !screenedRefusalField ? noteHost(note) : null;
     const network = field
       ? fieldNetwork(field)
-      : (typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet");
+      : (host && fieldNetwork(host) === "mainnet"
+        ? "mainnet"
+        : (typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet"));
     const optedIn = isOn && state.getOptIn();
     const kind = !isOn ? "offline" : network === "mainnet" ? (optedIn ? "opt-in" : "locked") : "test";
     // A locale switch must rebuild the note's lines: the signature carries
@@ -29429,7 +29440,10 @@ function hodlInitOnlineLock() {
     if (!box) {
       const form = control.closest?.("#form");
       box = [...(form?.querySelectorAll?.("input, textarea") || [])]
-        .find((candidate) => isRegistered(candidate) && decision(candidate) === "lock");
+        .find((candidate) => isRegistered(candidate)
+          && typeof candidate.getClientRects === "function"
+          && candidate.getClientRects().length > 0
+          && decision(candidate) === "lock");
     }
     if (!box) {
       box = fields().find((candidate) => keyStation.has(candidate.id)
