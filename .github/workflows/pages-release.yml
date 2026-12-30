@@ -69,6 +69,7 @@ jobs:
           RUN_TAG: ${{ github.event.workflow_run.head_branch }}
           RUN_SHA: ${{ github.event.workflow_run.head_sha }}
           INPUT_TAG: ${{ inputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then TAG=$INPUT_TAG; else TAG=$RUN_TAG; fi
@@ -93,6 +94,26 @@ jobs:
           TAG_COMMIT=$(git rev-parse "refs/tags/$TAG^{commit}")
           if [ "$GITHUB_EVENT_NAME" = workflow_run ] && [ "$TAG_COMMIT" != "$RUN_SHA" ]; then
             echo "::error title=Release tag::the Release assets run checked $RUN_SHA, but $TAG is $TAG_COMMIT"
+            exit 1
+          fi
+          # The tag's commit must be on the default branch's first-parent
+          # line. A commit that reached the branch only as the second
+          # parent's history of a merge is not on that line and is refused,
+          # however its assets check out.
+          if [ -z "$DEFAULT_BRANCH" ]; then
+            echo "::error title=Default branch::the workflow could not read the repository's default branch name"
+            exit 1
+          fi
+          if ! git fetch --no-tags --quiet origin "+refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"; then
+            echo "::error title=Default branch::the default branch could not be fetched"
+            exit 1
+          fi
+          if ! FIRST_PARENT=$(git rev-list --first-parent "refs/remotes/origin/$DEFAULT_BRANCH"); then
+            echo "::error title=Default branch::the default branch's history could not be read"
+            exit 1
+          fi
+          if ! grep -qxF "$TAG_COMMIT" <<<"$FIRST_PARENT"; then
+            echo "::error title=Release tag::$TAG is not on the default branch's own line of commits"
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -272,12 +293,63 @@ jobs:
             echo "::error title=Footer commit::the tag tree's entropylab.html does not name the exact build source; tag after the \"Rebuild site artifact\" commit."
             exit 1
           fi
+          # The tag tree's page must be the signed page byte for byte: a page
+          # that names the right source but differs from the verified release
+          # bytes is refused.
+          if ! cmp -s "$TAG_HTML" entropylab.html; then
+            echo "::error title=Footer commit::the tag tree's entropylab.html is not the signed release page"
+            exit 1
+          fi
+          # The site build archives these files from the footer's commit, and
+          # the deploy publishes the build source's files. Every one of these
+          # files is a build input (scripts/build-commit.mjs), so the stamped
+          # commit and the tagged tree hold the same ones on a genuine
+          # release. A difference is refused and listed. Exit 1 means they
+          # differ; any other exit means git could not answer, and both
+          # refuse.
+          if git -C "$GITHUB_WORKSPACE" diff --quiet "$FOOTER_COMMIT" "$TAG_COMMIT" -- robots.txt sitemap.xml llms.txt manifest.webmanifest assets src/service-worker.js; then
+            :
+          else
+            STATUS=$?
+            if [ "$STATUS" -eq 1 ]; then
+              echo "::error title=Site files::the site files at the build source $FOOTER_COMMIT differ from the tagged tree; every published file is a build input, so a genuine release has no difference. The list is in this step's log."
+              echo "  site file list: A = published, not in the tagged tree; D = in the tagged tree, not published; M = published with other content"
+              # Listed from the tagged tree to the build source the deploy
+              # publishes, so the letters describe what the site gets. tr
+              # prints every byte of a name outside the safe set as ?, so no
+              # workflow command (::... or the older ##[...] form) survives
+              # in a name; a failed listing is an error, never a silently
+              # empty or truncated list.
+              if ! git -C "$GITHUB_WORKSPACE" diff --name-status "$TAG_COMMIT" "$FOOTER_COMMIT" -- robots.txt sitemap.xml llms.txt manifest.webmanifest assets src/service-worker.js | LC_ALL=C tr -c 'A-Za-z0-9._/\t\n -' '?' | sed 's/^/  site file: /'; then
+                echo "::error title=Site files::the differing site files could not be listed"
+                exit 1
+              fi
+              exit 1
+            else
+              echo "::error title=Site files::git could not compare the site files at the build source with the tagged tree (exit $STATUS)"
+              exit 1
+            fi
+          fi
           # The signed HTML names this commit, so its tree is what the signers
           # released: the site's other files come from it, not from a tag.
           echo "FOOTER_COMMIT=$FOOTER_COMMIT" >> "$GITHUB_ENV"
       - name: Build the site
         run: |
           set -euo pipefail
+          # git and tar can quote committed names and attribute lines in their
+          # own messages. Whatever a tool prints on the step's error stream is
+          # printed behind a fixed prefix with unsafe bytes replaced, so it
+          # cannot start a workflow command. The filtered lines stay on the
+          # error stream, apart from the lines this step prints itself, and
+          # the step waits for the filter before it ends: no line of the step
+          # is glued to a tool message, and no tool message is left behind.
+          # The worker checker below is the exception: its error text is
+          # captured and printed by this step, and it holds the checker's
+          # fixed wording, counts and versions, or the system's own error text
+          # for the fixed paths of this step.
+          exec 2> >(LC_ALL=C tr -c 'A-Za-z0-9._/\n -' '?' | sed 's/^/  tool message: /' >&2)
+          TOOL_MESSAGES=$!
+          trap 'exec 2>&-; wait "$TOOL_MESSAGES" || true' EXIT
           STATIC="$RUNNER_TEMP/static"
           mkdir -p "$STATIC"
           # Every file besides the page comes from the commit the signed HTML
@@ -288,9 +360,66 @@ jobs:
           # would follow one and publish its target's bytes. The site carries
           # none (red-team sweep 0eed735, verify-site #2; checked before any
           # copy, #1477 gate: Kimi, MiniMax, DeepSeek).
-          LINKS=$(find "$STATIC" -type l)
+          LINKS=$(cd "$STATIC" && find . -type l | LC_ALL=C tr -c 'A-Za-z0-9._/\n -' '?')
           if [ -n "$LINKS" ]; then
-            echo "::error title=Symbolic link::the site would publish symbolic links: $LINKS"
+            printf '%s\n' "$LINKS" | sed 's/^/  symbolic link: /'
+            echo "::error title=Symbolic link::the site would publish symbolic links. The list is in this step's log."
+            exit 1
+          fi
+          # Archive attributes can change or omit files, so compare the
+          # extracted bytes with the committed blobs before copying anything.
+          SITE_TREE="$RUNNER_TEMP/site-tree"
+          git -C "$GITHUB_WORKSPACE" ls-tree -r -z "$FOOTER_COMMIT" -- robots.txt sitemap.xml llms.txt manifest.webmanifest assets src/service-worker.js > "$SITE_TREE"
+          SITE_FILES_COUNT=0
+          SITE_FILES_BAD=0
+          while IFS= read -r -d '' ENTRY; do
+            SITE_FILES_COUNT=$((SITE_FILES_COUNT + 1))
+            HEADER=${ENTRY%%$'\t'*}
+            NAME=${ENTRY#*$'\t'}
+            MODE=
+            TYPE=
+            ID=
+            if ! read -r MODE TYPE ID <<< "$HEADER"; then
+              TYPE=
+            fi
+            HASH=
+            if [ "$TYPE" = blob ] && { [ "$MODE" = 100644 ] || [ "$MODE" = 100755 ]; } && [ -f "$STATIC/$NAME" ] && HASH=$(git -C "$GITHUB_WORKSPACE" hash-object --no-filters -- "$STATIC/$NAME") && [ "$HASH" = "$ID" ]; then
+              :
+            else
+              printf '  site file: %s\n' "$(printf '%s' "$NAME" | LC_ALL=C tr -c 'A-Za-z0-9._/ -' '?')"
+              SITE_FILES_BAD=1
+            fi
+          done < "$SITE_TREE"
+          if [ "$SITE_FILES_COUNT" -eq 0 ]; then
+            echo "::error title=Site files::the build source $FOOTER_COMMIT lists no published site files"
+            exit 1
+          fi
+          if [ "$SITE_FILES_BAD" -ne 0 ]; then
+            echo "::error title=Site files::a published site file is not the committed file at the build source $FOOTER_COMMIT. The list is in this step's log."
+            exit 1
+          fi
+          # The counts prove every listed record was checked and no extra file was extracted.
+          SITE_TREE_COUNT=$(LC_ALL=C tr -cd '\0' < "$SITE_TREE" | wc -c)
+          SITE_STATIC_COUNT=$(find "$STATIC" -type f -print0 | LC_ALL=C tr -cd '\0' | wc -c)
+          if [ "$SITE_FILES_COUNT" -ne "$SITE_TREE_COUNT" ] || [ "$SITE_FILES_COUNT" -ne "$SITE_STATIC_COUNT" ]; then
+            echo "::error title=Site files::the site file counts differ at the build source $FOOTER_COMMIT (listed $SITE_TREE_COUNT, checked $SITE_FILES_COUNT, extracted $SITE_STATIC_COUNT)"
+            exit 1
+          fi
+          # The signed page already commits to the manifest and the worker
+          # template it was built with: the service-worker version it embeds
+          # is the first 16 hex of SHA-256(pre-version page || manifest ||
+          # worker template). Recompute it from the verified page and the two
+          # archived files with the default branch's checker, before anything
+          # is written to the site directory: a worker or manifest that is
+          # not the one the signed page names stops the deploy here.
+          CHECK_ERR=$(mktemp)
+          if PWA_VERSION=$(node "$GITHUB_WORKSPACE/scripts/release-worker-check.mjs" "$RUNNER_TEMP/release/entropylab.html" "$STATIC/manifest.webmanifest" "$STATIC/src/service-worker.js" 2>"$CHECK_ERR"); then
+            if ! [[ "$PWA_VERSION" =~ ^[0-9a-f]{16}$ ]]; then
+              echo "::error title=Service worker::release-worker-check returned a version that is not exactly 16 lowercase hex characters"
+              exit 1
+            fi
+          else
+            echo "::error title=Service worker::$(cat "$CHECK_ERR")"
             exit 1
           fi
           SITE="$GITHUB_WORKSPACE/_site"
@@ -309,6 +438,13 @@ jobs:
           COUNT=$(printf '%s\n' "$VERSIONS" | grep -c . || true)
           if [ "$COUNT" != 1 ]; then
             echo "::error title=Service worker version::entropylab.html embeds $COUNT distinct service-worker versions, expected exactly one"
+            exit 1
+          fi
+          # Two readers must agree: the version grep pulled from the published
+          # page is the version the checker recomputed from the archived
+          # manifest and worker template.
+          if [ "$VERSIONS" != "$PWA_VERSION" ]; then
+            echo "::error title=Service worker::grep read $VERSIONS from the page, but the checker recomputed $PWA_VERSION"
             exit 1
           fi
           sed "s/{{PWA_VERSION}}/$VERSIONS/g" "$STATIC/src/service-worker.js" > "$SITE/service-worker.js"
@@ -387,6 +523,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.verify.outputs.tag }}
           TAG_COMMIT: ${{ needs.verify.outputs.tag-commit }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           if ! printf '%s' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
@@ -395,6 +532,10 @@ jobs:
           fi
           if ! printf '%s' "$TAG_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then
             echo "::error title=Release tag::the verify job passed no 40-hex tag commit"
+            exit 1
+          fi
+          if [ -z "$DEFAULT_BRANCH" ]; then
+            echo "::error title=Default branch::the workflow could not read the repository's default branch name"
             exit 1
           fi
           # A deleted release makes gh api fail, which stops the job.
@@ -411,6 +552,39 @@ jobs:
           SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
           if [ "$SHA" != "$TAG_COMMIT" ]; then
             echo "::error title=Release tag::$TAG now points at $SHA, but the verified commit is $TAG_COMMIT"
+            exit 1
+          fi
+          # The default branch may have moved since verify ran: the tag's
+          # commit must still be contained in it. This job has no checkout,
+          # so the compare API answers it: with the commit as BASE and the
+          # branch as HEAD, "ahead" or "identical" means the branch still
+          # contains the commit. The call can fail while GitHub is briefly
+          # unreachable, so it is tried up to three times, with sleep 5
+          # before the second try and sleep 15 before the third. Only a
+          # failed call is retried: the first call that answers is the
+          # answer, whatever it says, and anything but "ahead" or "identical"
+          # stops the deploy.
+          STATUS=""
+          ANSWERED=""
+          for wait in 0 5 15; do
+            if [ "$wait" -gt 0 ]; then
+              sleep "$wait"
+            fi
+            if STATUS=$(gh api "repos/$GITHUB_REPOSITORY/compare/$TAG_COMMIT...$DEFAULT_BRANCH" --jq .status); then
+              ANSWERED=1
+              break
+            fi
+          done
+          if [ -z "$ANSWERED" ]; then
+            echo "::error title=Release tag::GitHub could not be asked whether $TAG is still on the default branch; the job can be run again"
+            exit 1
+          fi
+          if [ "$STATUS" != "ahead" ] && [ "$STATUS" != "identical" ]; then
+            if [[ "$STATUS" =~ ^[a-z]+$ ]]; then
+              echo "::error title=Release tag::$TAG is no longer on the default branch ($STATUS)"
+            else
+              echo "::error title=Release tag::$TAG is no longer on the default branch (the compare answer was unreadable)"
+            fi
             exit 1
           fi
       - name: Deploy the verified artifact

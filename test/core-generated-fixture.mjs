@@ -14,6 +14,7 @@
 //   node -e "import('./test/core-generated-fixture.mjs').then(m => console.log(JSON.stringify(m.GENERATED_ROWS)))"
 // ).
 import {
+  b58checkDecode,
   hdMasterFromSeed,
   hdDeriveHardened,
   serializeExtendedKey,
@@ -83,7 +84,7 @@ export const GENERATED_TYPES = [
 // tail path, master-secret key record, active pointer). embeddedTpub lets a
 // test store a descriptor whose embedded key is NOT the record holder's —
 // the unroutable-key refusal case.
-export const buildGeneratedUnitRecords = (seed, { embeddedTpub = null, purposes = GENERATED_TYPES } = {}) => {
+export const buildGeneratedUnitRecords = (seed, { embeddedTpub = null, purposes = GENERATED_TYPES, lastHardened = false, encrypted = false } = {}) => {
   const master = hdMasterFromSeed(seed);
   // AddDescriptorKeyWithDB stores master_key.key (the BIP32 master secret
   // derived by CExtKey::SetSeed), not the random 32 bytes Core generated.
@@ -110,8 +111,16 @@ export const buildGeneratedUnitRecords = (seed, { embeddedTpub = null, purposes 
       const accountXpub = serializeExtendedKey(account, TPUB, false);
       const cacheBody = deriveBranchBody(accountXpub, internal ? 1 : 0);
       rows.push([concat(streamString("walletdescriptorcache"), id, u32le(0)), concat(compactSize(cacheBody.length), cacheBody)]);
-      const keyHash = sha256(sha256(concat(pubkey, der)));
-      rows.push([concat(streamString("walletdescriptorkey"), id, compactSize(pubkey.length), pubkey), concat(compactSize(der.length), der, keyHash)]);
+      if (lastHardened) {
+        const lastHardenedBody = b58checkDecode(accountXpub).slice(4);
+        rows.push([concat(streamString("walletdescriptorlhcache"), id, u32le(0)), concat(compactSize(lastHardenedBody.length), lastHardenedBody)]);
+      }
+      if (encrypted) {
+        rows.push([concat(streamString("walletdescriptorckey"), id, compactSize(pubkey.length), pubkey), concat(u8(0x30), new Uint8Array(48))]);
+      } else {
+        const keyHash = sha256(sha256(concat(pubkey, der)));
+        rows.push([concat(streamString("walletdescriptorkey"), id, compactSize(pubkey.length), pubkey), concat(compactSize(der.length), der, keyHash)]);
+      }
       rows.push([concat(streamString(internal ? "activeinternalspk" : "activeexternalspk"), u8(type)), id]);
     }
   }

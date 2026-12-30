@@ -243,7 +243,7 @@ export const bolt12Decode = (text) => {
   // resolve to Object.prototype members and slip past the prefix allowlist.
   const table = Object.hasOwn(KINDS, hrp) ? KINDS[hrp] : undefined;
   if (!table) {
-    throw { key: "Not a BOLT12 string: the prefix “{hrp}” is not lno, lnr, or lni.", vars: { hrp } };
+    throw { key: "Not a BOLT12 string: the prefix “{hrp}” is not lno, lnr, or lni.", vars: { hrp: hrp.replace(/[^a-z0-9]/g, "?").slice(0, 12) } };
   }
   let payload;
   try {

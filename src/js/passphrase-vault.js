@@ -289,6 +289,16 @@ export const bindVaultField = (field, vault, { active = () => true } = {}) => {
     apply(from, to, text, type);
   });
 
+  // The field's text is the mask, never the secret, and it must not leave
+  // the box: bullets that come back in (a paste, a drop) are stored as the
+  // secret, and a cut deletes the vault on top. A password field refuses
+  // the same three.
+  for (const type of ["copy", "cut", "dragstart"]) {
+    field.addEventListener(type, (event) => {
+      if (active()) event.preventDefault();
+    });
+  }
+
   field.addEventListener("compositionstart", () => {
     browserComposing = true;
     compositionPending = null;

@@ -89,6 +89,26 @@ export function lnOfferAmountHtml(amount, currency) {
   return escapeHtml(`${shown.value} ${shown.code}`);
 }
 
+// A BOLT12 invoice is paid its invoice_amount, which need not equal the
+// offer's price. BOLT12 says what it should be: invreq_amount_msat when the
+// request carried one, else offer_amount × invreq_quantity (1 when absent) —
+// comparable only without offer_currency, when the offer amount is in
+// millisatoshi. All tu64 fields are decimal strings; the multiplication and
+// the comparison use BigInt so a full u64 never loses precision. Missing or
+// malformed fields give null, never a throw.
+export function lnBolt12InvoiceAmounts(fields) {
+  const digits = (value) => (typeof value === "string" && /^\d+$/.test(value) ? value : null);
+  const invoiceMsat = digits(fields.invoiceAmount);
+  let expectedMsat = digits(fields.amountMsat);
+  if (expectedMsat === null && fields.currency === undefined) {
+    const amount = digits(fields.amount);
+    const quantity = fields.quantity === undefined ? "1" : digits(fields.quantity);
+    if (amount !== null && quantity !== null) expectedMsat = (BigInt(amount) * BigInt(quantity)).toString();
+  }
+  const differs = invoiceMsat !== null && expectedMsat !== null && BigInt(invoiceMsat) !== BigInt(expectedMsat);
+  return { invoiceMsat, expectedMsat, differs };
+}
+
 let hodlLnLast = null; // the last derivation's public result
 let hodlLnRevealed = null; // the secret text, only while it is revealed
 let hodlLnReveal = false;
@@ -141,12 +161,38 @@ export function hodlLnSetWorkerFactory(factory) {
 }
 
 const hodlLnStopping = new Set(); // workers asked to scrub, termination still owed
+const hodlLnRetirements = new Set(); // End Session retirements waiting on those terminations
+// An earlier worker terminated without its "scrubbed" answer: the next retirement reports it, then forgets it.
+let hodlLnUnconfirmedStop = false;
+
+// Resolve one retirement: confirmed only when every worker it stopped
+// scrubbed and no earlier stop went unconfirmed. Reading the flag consumes
+// it, so the retirement after starts clean.
+const hodlLnResolveRetirement = (resolve, ok) => {
+  const confirmed = ok && !hodlLnUnconfirmedStop;
+  hodlLnUnconfirmedStop = false;
+  resolve(confirmed);
+};
 
 const hodlLnTerminate = (spawned) => {
   clearTimeout(spawned.scrubTimer);
   hodlLnStopping.delete(spawned);
   spawned.worker.terminate();
   if (spawned.url) URL.revokeObjectURL(spawned.url);
+  // A termination without the "scrubbed" answer hands the worker's memory
+  // back unscrubbed: the next retirement must report it, even one that
+  // starts after this worker is gone.
+  if (spawned.lnScrubbed !== true) hodlLnUnconfirmedStop = true;
+  // Settle every End Session retirement waiting on this worker: confirmed
+  // only when it answered "scrubbed" before it was terminated.
+  for (const retirement of [...hodlLnRetirements]) {
+    if (!retirement.workers.delete(spawned)) continue;
+    if (spawned.lnScrubbed !== true) retirement.ok = false;
+    if (retirement.workers.size === 0) {
+      hodlLnRetirements.delete(retirement);
+      hodlLnResolveRetirement(retirement.resolve, retirement.ok);
+    }
+  }
 };
 
 // Terminating a worker hands its memory back to the browser unscrubbed, so
@@ -172,14 +218,44 @@ const hodlLnStopWorker = () => {
   }
 };
 
+// End Session's retire (end-session.js passes it as a retireWorker): the
+// same scrub-and-bound stop as Clear, but awaited. Resolves true only when
+// every worker it stopped answered "scrubbed" before it was terminated, and
+// false when one was terminated first (the bound, a real pagehide, a scrub
+// post that threw) or when a stop earlier in the session went unconfirmed
+// (reported once, then forgotten). Never rejects: End Session must go on
+// either way.
+export function hodlLnRetireWorker() {
+  return new Promise((resolve) => {
+    try {
+      hodlLnStopWorker();
+      if (hodlLnStopping.size === 0) {
+        hodlLnResolveRetirement(resolve, true);
+        return;
+      }
+      const workers = new Set(hodlLnStopping);
+      for (const spawned of workers) spawned.lnAwaited = true;
+      hodlLnRetirements.add({ workers, ok: true, resolve });
+    } catch {
+      hodlLnResolveRetirement(resolve, false);
+    }
+  });
+}
+
 // pagehide cannot wait for the "scrubbed" answer — the page may be frozen
 // with the worker's heap intact — so post the scrub and terminate in the
 // same turn. Best effort: the worker may be killed before it runs the
 // scrub, but its heap does not outlive the page.
-const hodlLnStopWorkerNow = () => {
+export function hodlLnPagehide(event) {
   hodlLnStopWorker();
-  for (const spawned of [...hodlLnStopping]) hodlLnTerminate(spawned);
-};
+  for (const spawned of [...hodlLnStopping]) {
+    // A worker End Session is waiting on keeps its answer-or-bound when the
+    // event is not one the browser made (End Session's own dispatch gives
+    // isTrusted false); a real pagehide terminates everything at once.
+    if (spawned.lnAwaited === true && event?.isTrusted !== true) continue;
+    hodlLnTerminate(spawned);
+  }
+}
 
 // The page's copies: the public result and any revealed secret text. The
 // worker keeps the derivation's secrets (and a loaded hsm_secret's words)
@@ -425,6 +501,7 @@ function hodlLnEnsureWorker() {
     if (event.data && event.data.type === "scrubbed") {
       // The worker scrubbed its secrets and its WebAssembly memory:
       // terminate it now, ahead of the bound.
+      spawned.lnScrubbed = true;
       hodlLnTerminate(spawned);
       return;
     }
@@ -850,7 +927,15 @@ function hodlLnInvRender() {
       parts.push(`<p class="muted" data-ln-inv-visibility="none">${hodlT("No recipient information in this {kind}.", { kind: kindNoun })}</p>`);
     }
     parts.push(lnInvRow(hodlT("Blinded paths"), `${escapeHtml(String(visibility.pathCount))} ${hodlT("(counted, never followed)")}`));
-    if (r.fields.amount !== undefined) parts.push(lnInvRow(hodlT("Amount"), lnOfferAmountHtml(r.fields.amount, r.fields.currency)));
+    if (r.hrp === "lni") {
+      // An invoice is paid its invoice_amount, never the offer's price: that
+      // amount is the Amount row, the offer's amount moves to its own row,
+      // and a mismatch with the amount BOLT12 expects warns.
+      const amounts = lnBolt12InvoiceAmounts(r.fields);
+      if (amounts.invoiceMsat !== null) parts.push(lnInvRow(hodlT("Amount"), `<span data-ln-inv-amount="invoice">${escapeHtml(lnInvFormatMsat(amounts.invoiceMsat))} (${escapeHtml(amounts.invoiceMsat)} msat)</span>`));
+      if (r.fields.amount !== undefined) parts.push(lnInvRow(hodlT("Offer amount"), `<span data-ln-inv-amount="offer">${lnOfferAmountHtml(r.fields.amount, r.fields.currency)}</span>`));
+      if (amounts.differs) parts.push(`<p class="warn" data-ln-inv-warning="amount-differs">${hodlT("The invoice amount is not the amount the offer and the request ask for ({expected} msat).", { expected: amounts.expectedMsat })}</p>`);
+    } else if (r.fields.amount !== undefined) parts.push(lnInvRow(hodlT("Amount"), lnOfferAmountHtml(r.fields.amount, r.fields.currency)));
     if (r.fields.description !== undefined) parts.push(lnInvRow(hodlT("Description"), escapeHtml(r.fields.description)));
     if (r.fields.currency !== undefined) parts.push(lnInvRow(hodlT("Currency"), escapeHtml(r.fields.currency)));
     if (r.fields.issuer !== undefined) parts.push(lnInvRow(hodlT("Issuer"), escapeHtml(r.fields.issuer)));
@@ -990,9 +1075,9 @@ export function hodlInitLn({ journalLog, copyIcon = () => "", qrSvg = () => "", 
   }
   go.onclick = hodlRunLn;
   // pagehide cannot wait for the worker's scrub answer: scrub and terminate
-  // in the same turn (best effort — see hodlLnStopWorkerNow).
+  // in the same turn (best effort — see hodlLnPagehide).
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-    window.addEventListener("pagehide", hodlLnStopWorkerNow);
+    window.addEventListener("pagehide", hodlLnPagehide);
   }
   document.getElementById("ln-wipe").onclick = () => {
     hodlLnWipeMem();

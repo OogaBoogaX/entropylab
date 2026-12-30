@@ -102,14 +102,21 @@ test("derived: tampered original file → INVALID / original-file", async () => 
   assert.equal(out.original.status, "mismatch");
 });
 
-test("derived: sha1 file hash op → unsupported-hash, verdict unchanged", async () => {
+test("derived: sha1 file hash op → unsupported-hash blocks a match verdict", async () => {
+  const proofBytes = readFixture("opentimestamps-client/bitcoin.pdf.ots");
+  const header = headerFor(465751);
   const out = await verifyOts({
-    proofBytes: readFixture("opentimestamps-client/bitcoin.pdf.ots"),
-    header: headerFor(465751),
+    proofBytes,
+    header,
     originalFileBytes: new Uint8Array([1, 2, 3]),
   });
   assert.equal(out.original.status, "unsupported-hash");
-  assert.equal(out.result, "MATCHES_SUPPLIED_HEADER");
+  assert.equal(out.result, "UNSUPPORTED");
+  assert.equal(out.reason, "original-file-hash");
+
+  const withoutOriginal = await verifyOts({ proofBytes, header });
+  assert.equal(withoutOriginal.original.status, "not-supplied");
+  assert.equal(withoutOriginal.result, "MATCHES_SUPPLIED_HEADER");
 });
 
 test("derived: 20-byte expectedDigest against a 32-byte file digest → expected-digest", async () => {

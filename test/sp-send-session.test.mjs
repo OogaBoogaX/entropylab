@@ -271,7 +271,9 @@ test("SP send discloses unused fallback text safely and keeps the published outp
       assert.match(output.innerHTML, /not used/i); // Safety disclosure, not full presentation copy.
       if (path === fallback) assert.ok(output.innerHTML.includes(fallback));
       else {
-        assert.ok(output.innerHTML.includes("&lt;img"), "untrusted fallback must be rendered as text");
+        assert.ok(output.innerHTML.includes("?img?src?x?onerror??alert?1???"), "the note shows the fallback filtered by shown()");
+        assert.ok(!output.innerHTML.includes("&lt;img"), "the raw path never reaches the renderer, so there is nothing to escape");
+        assert.ok(!output.innerHTML.includes('"alert'), "no quote from the path survives the filter");
         assert.ok(!output.innerHTML.includes("<img"), "untrusted fallback must not become markup");
       }
     } else {
@@ -524,4 +526,138 @@ test("SP session loading refuses a refused or lost passphrase instead of derivin
     if (previous === undefined) delete globalThis.hodlFileLock;
     else globalThis.hodlFileLock = previous;
   }
+});
+
+// The Send result names which typed recipient each output pays: the builder
+// groups by scan key, so recipients typed A, B, A come out A, A, B, and
+// funding "Output 2" as the second typed recipient would pay the wrong
+// person. The painter names the recipient under each output and warns once
+// when the outputs are not in the typed order.
+const spSendPainter = async (parsed, result) => {
+  const readouts = await loadAppFunctions(["hodlPublicInlineHtml", "hodlSpCopyGroupHtml"]);
+  const output = { innerHTML: "" };
+  const document = { getElementById: (id) => (id === "sp-out" ? output : id === "sp-recipients" ? { value: "" } : id === "sp-send-vins" ? { value: "" } : null) };
+  const render = new Function(
+    "document", "hodlSpParseRecipients", "hodlSpHrp", "hodlSpNetwork", "decodeSilentPaymentAddress",
+    "hodlSpParseVins", "hodlSpDeriveVinKeys", "hodlSpWipeVinKeys", "createSilentPaymentOutputs",
+    "p2trAddressFromXonly", "hodlT", "hodlTAttr", "hodlTText", "hodlPublicInlineHtml", "hodlSpCopyGroupHtml", "hodlAddressQrButton",
+    `let hodlSpSendLast = null; ${loadSlice("hodlSpEscape")}; ${loadSlice("hodlRenderSpSend")}; ${loadSlice("hodlPaintSpSend")}; return hodlRenderSpSend;`,
+  )(
+    document, () => parsed, () => "sp", () => "mainnet", () => {},
+    () => [], (vins) => vins, () => {}, () => result,
+    p2trAddressFromXonly, tHtml, tAttr, tText, readouts.hodlPublicInlineHtml, readouts.hodlSpCopyGroupHtml, () => "",
+  );
+  return { output, render };
+};
+const spSendParsed = () => {
+  const addressA = "sp1q" + "a".repeat(44);
+  const addressB = "sp1q" + "b".repeat(44);
+  return {
+    addressA,
+    addressB,
+    parsed: {
+      alternatives: 0,
+      lightning: false,
+      recipients: [
+        { address: addressA, fallbackAddress: null, amountSats: null },
+        { address: addressB, fallbackAddress: null, amountSats: null },
+        { address: addressA, fallbackAddress: null, amountSats: null },
+      ],
+    },
+  };
+};
+
+test("SP send names the recipient each output pays and warns when the order is not the typed order", async () => {
+  const { addressA, addressB, parsed } = spSendParsed();
+  const result = { outputs: ["aa".repeat(32), "bb".repeat(32), "cc".repeat(32)], outputRecipients: [0, 2, 1] };
+  const { output, render } = await spSendPainter(parsed, result);
+  render();
+  const html = output.innerHTML;
+  const at = (n) => html.indexOf(`data-sp-output-recipient="${n}"`);
+  const line = (n) => html.slice(at(n), html.indexOf("</p>", at(n)));
+  assert.ok(at(1) !== -1 && at(3) !== -1 && at(2) !== -1, "every output names its recipient");
+  assert.ok(at(1) < at(3) && at(3) < at(2), "the lines follow the outputs: recipients 1, 3, 2");
+  assert.equal((html.match(/data-sp-output-recipient="/g) || []).length, 3, "one recipient line per output");
+  assert.ok(line(1).includes(addressA.slice(0, 20)), "output 1 pays the first typed recipient");
+  assert.ok(line(3).includes(addressA.slice(0, 20)), "output 2 pays the third typed recipient");
+  assert.ok(line(2).includes(addressB.slice(0, 20)), "output 3 pays the second typed recipient");
+  assert.equal((html.match(/data-sp-output-order/g) || []).length, 1, "one note warns about the order");
+});
+
+test("SP send in typed order paints the recipient lines and no order note", async () => {
+  const { parsed } = spSendParsed();
+  const result = { outputs: ["aa".repeat(32), "bb".repeat(32), "cc".repeat(32)], outputRecipients: [0, 0, 1] };
+  const { output, render } = await spSendPainter(parsed, result);
+  render();
+  const html = output.innerHTML;
+  assert.ok(html.includes('data-sp-output-recipient="1"'));
+  assert.ok(html.includes('data-sp-output-recipient="2"'));
+  assert.ok(!html.includes("data-sp-output-order"), "no order note when the outputs follow the typed order");
+});
+
+test("SP send without a mapping, or with an out-of-range index, names no recipient for those outputs", async () => {
+  const { parsed } = spSendParsed();
+  const noMapping = await spSendPainter(parsed, { outputs: ["aa".repeat(32)] });
+  noMapping.render();
+  assert.ok(!noMapping.output.innerHTML.includes("data-sp-output-recipient"), "no mapping, no recipient line");
+  assert.ok(!noMapping.output.innerHTML.includes("data-sp-output-order"), "no mapping, no order claim");
+  const outOfRange = await spSendPainter(parsed, { outputs: ["aa".repeat(32), "bb".repeat(32), "cc".repeat(32)], outputRecipients: [0, 5, 1] });
+  outOfRange.render();
+  const html = outOfRange.output.innerHTML;
+  assert.ok(html.includes('data-sp-output-recipient="1"'));
+  assert.ok(html.includes('data-sp-output-recipient="2"'));
+  assert.equal((html.match(/data-sp-output-recipient="/g) || []).length, 2, "the out-of-range output names no recipient");
+});
+
+test("SP address derivation checks the payment name before moving keys or resetting", async () => {
+  const addresses = [];
+  const fields = {
+    "sp-label": { value: "" },
+    "sp-payname": { value: "not a payment name" },
+  };
+  const keys = { fingerprint: "73c5da0a", scanPub: Uint8Array.of(2), spendPub: Uint8Array.of(3) };
+  let lookupError = new Error("bad payment name");
+  let lookups = 0, resets = 0, selections = 0;
+  const api = await loadAppFunctions(["hodlDeriveSpAddress"], {
+    stubs: {
+      document: { getElementById: (id) => fields[id] ?? null },
+      bip353Lookup: (name) => {
+        lookups += 1;
+        assert.equal(name, fields["sp-payname"].value);
+        if (lookupError) throw lookupError;
+        return null;
+      },
+      hodlSpDeriveSessionKeys: () => {},
+      hodlSpAccount: () => 0,
+      hodlSpNetwork: () => "mainnet",
+      hodlSpAddresses: addresses,
+      hodlEq: () => false,
+      hodlSpSource: "manual",
+      hodlSpParentFingerprint: null,
+      hodlSpHd: { chainCode: new Uint8Array(), publicKey: new Uint8Array() },
+      hodlHex: { encode: () => "00" },
+      hodlSpResetStation: () => { resets += 1; },
+      hodlSpNote: null,
+      hodlSelectSp: () => { selections += 1; },
+    },
+    settable: ["hodlSpKeys"],
+  });
+  api.__set.hodlSpKeys(keys);
+
+  assert.throws(() => api.hodlDeriveSpAddress(), /bad payment name/);
+  assert.equal(lookups, 1);
+  assert.deepEqual(addresses, [], "a refused name adds no tab");
+  assert.equal(resets, 0, "a refused name does not reset the station");
+  assert.equal(selections, 0);
+
+  // The same keys still derive a tab once the name is accepted.
+  fields["sp-payname"].value = "good.name";
+  lookupError = null;
+  api.hodlDeriveSpAddress();
+  assert.equal(lookups, 2);
+  assert.equal(addresses.length, 1);
+  assert.equal(addresses[0].payname, "good.name");
+  assert.equal(addresses[0].keys, keys);
+  assert.equal(resets, 1);
+  assert.equal(selections, 1);
 });

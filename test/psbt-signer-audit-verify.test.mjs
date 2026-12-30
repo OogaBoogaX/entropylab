@@ -831,6 +831,86 @@ test("bytes hashed are bounded too: a huge witness script stops being checked pa
   assert.ok(Date.now() - started < 20000, "bounded work");
 });
 
+// A hand-made document with a bare legacy claim, in the style of p2wshDoc:
+// the UTXO claim is a PSBT_IN_NON_WITNESS_UTXO pair whose decoded.prevout
+// carries the spent output. The txid is a palindrome, so byte order cannot
+// matter between the document and a hand-built digest.
+const legacyDoc = (scriptPubKey, sigs) => {
+  const utxo = { key: "00", value: "", name: "PSBT_IN_NON_WITNESS_UTXO", decoded: { prevout: { vout: 0, value: "100000", scriptPubKey: hexOf(scriptPubKey) } } };
+  const doc = (pairs) => ({
+    psbtVersion: 0,
+    tx: { version: 2, locktime: 0, inputs: [{ txid: "11".repeat(32), vout: 0, scriptSig: "", sequence: 4294967295 }], outputs: [{ value: "1000", scriptPubKey: "51" }] },
+    globals: [],
+    inputs: [pairs],
+    outputs: [[]],
+  });
+  return { beforeDoc: doc([utxo]), afterDoc: doc([utxo, ...sigs]) };
+};
+
+test("an oversized partial signature on a huge legacy script is refused before any search", () => {
+  // A 200,000-byte script of OP_0 and a 100,001-byte "signature" of zeros
+  // ending in 0x01: the legacy digest's containsBytes search would run
+  // ~10^10 byte comparisons, and the digest budget does not cover searching.
+  const sigValue = concat(new Uint8Array(100000), Uint8Array.of(0x01));
+  const pubkey = "02" + "11".repeat(32);
+  const sig = { key: "02" + pubkey, value: hexOf(sigValue), name: "PSBT_IN_PARTIAL_SIG", decoded: { pubkey, signature: hexOf(sigValue.subarray(0, -1)), sighashByte: 1, sighash: "SIGHASH_ALL" } };
+  const { beforeDoc, afterDoc } = legacyDoc(new Uint8Array(200000), [sig]);
+  const started = Date.now();
+  const verification = psbtSignerAuditVerification(beforeDoc, afterDoc);
+  assert.ok(Date.now() - started < 5000, "bounded work");
+  assert.equal(verification.signatures.length, 1);
+  assert.ok(verification.signatures[0].valid === null);
+  assert.ok(verification.signatures.every((entry) => entry.valid !== true));
+});
+
+test("an oversized partial signature does not spend a signature check", () => {
+  const { before, after } = legacyFixture();
+  const beforeDoc = psbtInspectDoc(before), afterDoc = psbtInspectDoc(after);
+  // 74 bytes ending in 0x01: one past the 73-byte maximum, so each pair is
+  // refused before it can spend a check. On the base they exhaust the check
+  // budget first and the real signature comes back unverified.
+  const oversized = Array.from({ length: SIGNER_AUDIT_MAX_SIGNATURE_CHECKS }, (_, n) => {
+    const pubkey = "02" + (n + 1).toString(16).padStart(64, "0");
+    const value = "30" + "41".repeat(72) + "01";
+    return { key: "02" + pubkey, value, name: "PSBT_IN_PARTIAL_SIG", decoded: { pubkey, signature: value.slice(0, -2), sighashByte: 1, sighash: "SIGHASH_ALL" } };
+  });
+  const at = afterDoc.inputs[0].findIndex((pair) => pair.name === "PSBT_IN_PARTIAL_SIG");
+  assert.ok(at >= 0, "fixture: the signed input carries a partial signature");
+  afterDoc.inputs[0].splice(at, 0, ...oversized);
+  const verification = psbtSignerAuditVerification(beforeDoc, afterDoc);
+  const entry = verification.signatures.find((signature) => signature.key === "02" + hexOf(PUB));
+  assert.ok(entry, "the real signature has an entry");
+  assert.equal(entry.valid, true);
+});
+
+test("a legacy script past the consensus 10,000-byte limit is not verified, even correctly signed", () => {
+  // The legacy SIGHASH_ALL digest, built here from the consensus rules
+  // (Bitcoin Core's SignatureHash), not from the module: the one-input
+  // transaction with the script in its input's script position, every
+  // field little-endian, SIGHASH_ALL appended, double SHA-256.
+  const digestOf = (script) => hodlSha256(hodlSha256(concat(
+    u32le(2), Uint8Array.of(1),
+    hex("11".repeat(32)), u32le(0),
+    Uint8Array.of(0xfd, script.length & 0xff, (script.length >> 8) & 0xff), script,
+    u32le(0xffffffff),
+    Uint8Array.of(1), u64le(1000n), Uint8Array.of(1, 0x51),
+    u32le(0), Uint8Array.of(1, 0, 0, 0),
+  )));
+  const build = (nops) => {
+    const script = concat(new Uint8Array(nops).fill(0x61), Uint8Array.of(0x21), PUB, Uint8Array.of(0xac));
+    const value = hexOf(derSig(digestOf(script)));
+    const sig = { key: "02" + hexOf(PUB), value, name: "PSBT_IN_PARTIAL_SIG", decoded: { pubkey: hexOf(PUB), signature: value.slice(0, -2), sighashByte: 1, sighash: "SIGHASH_ALL" } };
+    return legacyDoc(script, [sig]);
+  };
+  // 9,966 OP_NOPs + push + key + OP_CHECKSIG = 10,001 bytes: over the limit.
+  const over = build(9966);
+  assert.ok(psbtSignerAuditVerification(over.beforeDoc, over.afterDoc).signatures[0].valid === null);
+  // Control: at exactly 10,000 bytes the same construction verifies, so the
+  // null above is the size limit, not a bad fixture digest.
+  const exact = build(9965);
+  assert.equal(psbtSignerAuditVerification(exact.beforeDoc, exact.afterDoc).signatures[0].valid, true);
+});
+
 test("the shipped verifier does no curve math and imports no @noble code", () => {
   const source = readFileSync(new URL("../src/js/psbt-signer-audit-verify.js", import.meta.url), "utf8");
   assert.ok(!/from\s*["']@noble/.test(source), "psbt-signer-audit-verify.js must not import @noble; BIP-340 runs on the WASM facade");

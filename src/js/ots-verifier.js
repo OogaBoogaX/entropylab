@@ -111,7 +111,7 @@ function walkPaths(node, msg, opNames, ctx) {
 
 // The original-file check uses exactly the proof's declared file hash op and
 // never substitutes another hash. A sha1 / keccak256 file hash op cannot be
-// checked here, so it reports unsupported-hash and leaves the verdict alone.
+// checked here, so it reports unsupported-hash and prevents a match verdict.
 function evaluateOriginal(originalFileBytes, fileHashOp, fileDigest) {
   if (originalFileBytes === null) return { status: "not-supplied" };
   if (originalFileBytes.length > OTS_LIMITS.MAX_ORIGINAL_BYTES) return { status: "too-large" };
@@ -300,6 +300,9 @@ export async function verifyOts({ proofBytes, header = null, expectedDigest = nu
   } else if (ctx.opTooLong) {
     result = "INVALID";
     reason = "op-too-long";
+  } else if (bitcoinMatches > 0 && original.status === "unsupported-hash") {
+    result = "UNSUPPORTED";
+    reason = "original-file-hash";
   } else if (bitcoinMatches > 0) {
     result = "MATCHES_SUPPLIED_HEADER";
   } else if (header !== null && bitcoinLeaves > 0) {

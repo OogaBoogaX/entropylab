@@ -312,7 +312,7 @@ export function mountMusig2Check(host, { translate = (s) => s, network = () => "
     );
     appendNote(
       "edge-note is-info",
-      say("This does not show who holds these keys. Compare every key with your cosigners' keys from a source you trust."),
+      say("This does not show who holds these keys. Check that your own key is in the list. Compare all remaining keys with your cosigners' keys from a source you trust."),
       { "data-musig2-note": "caveat" },
     );
     appendNote("edge-note is-muted", say("Nonces and partial signatures are not checked here."), {
