@@ -935,6 +935,7 @@ function hodlLnInvRender() {
       if (amounts.invoiceMsat !== null) parts.push(lnInvRow(hodlT("Amount"), `<span data-ln-inv-amount="invoice">${escapeHtml(lnInvFormatMsat(amounts.invoiceMsat))} (${escapeHtml(amounts.invoiceMsat)} msat)</span>`));
       if (r.fields.amount !== undefined) parts.push(lnInvRow(hodlT("Offer amount"), `<span data-ln-inv-amount="offer">${lnOfferAmountHtml(r.fields.amount, r.fields.currency)}</span>`));
       if (amounts.differs) parts.push(`<p class="warn" data-ln-inv-warning="amount-differs">${hodlT("The invoice amount is not the amount the offer and the request ask for ({expected} msat).", { expected: amounts.expectedMsat })}</p>`);
+      if (r.fields.currency !== undefined && amounts.expectedMsat === null) parts.push(`<p class="warn" data-ln-inv-warning="amount-not-compared">${hodlT("The offer is priced in {currency}. This page knows no exchange rate, so the invoice amount was not checked against the offer. Check the amount yourself before you pay.", { currency: r.fields.currency })}</p>`);
     } else if (r.fields.amount !== undefined) parts.push(lnInvRow(hodlT("Amount"), lnOfferAmountHtml(r.fields.amount, r.fields.currency)));
     if (r.fields.description !== undefined) parts.push(lnInvRow(hodlT("Description"), escapeHtml(r.fields.description)));
     if (r.fields.currency !== undefined) parts.push(lnInvRow(hodlT("Currency"), escapeHtml(r.fields.currency)));

@@ -773,3 +773,67 @@ test("a BOLT12 offer keeps its single Amount row and none of the invoice hooks",
     delete globalThis.document;
   }
 });
+
+test("the amount-not-compared line appears only for an uncompared currency price", () => {
+  const page = invPage();
+  try {
+    const fields = { ...bolt12Decode(OFFER).fields, amount: "10000", currency: "USD", invoiceAmount: "5000" };
+    hodlLnInvRenderResult(lnInvoiceResult(fields));
+    const out = page.getElementById("ln-inv-out");
+    assert.ok(out.querySelector('[data-ln-inv-warning="amount-not-compared"]'), "an uncompared currency price must be called out");
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-differs"]'), null, "nothing was compared, so this is not a mismatch");
+
+    hodlLnInvRenderResult(lnInvoiceResult({ ...fields, amountMsat: "5000" }));
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-not-compared"]'), null, "the request amount was compared");
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-differs"]'), null, "the request amount equals the invoice amount");
+
+    hodlLnInvRenderResult(lnInvoiceResult({ ...fields, amountMsat: "6000" }));
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-not-compared"]'), null, "a differing request amount was still compared");
+    assert.ok(out.querySelector('[data-ln-inv-warning="amount-differs"]'), "the mismatch warning remains");
+
+    const bitcoinFields = { ...fields, amount: "5000" };
+    delete bitcoinFields.currency;
+    hodlLnInvRenderResult(lnInvoiceResult(bitcoinFields));
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-not-compared"]'), null, "a bitcoin price is compared without an exchange rate");
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-differs"]'), null, "the matching bitcoin amounts do not warn");
+
+    const amountlessBitcoinFields = { ...fields };
+    delete amountlessBitcoinFields.amount;
+    delete amountlessBitcoinFields.currency;
+    delete amountlessBitcoinFields.amountMsat;
+    hodlLnInvRenderResult(lnInvoiceResult(amountlessBitcoinFields));
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-not-compared"]'), null, "an amountless bitcoin offer has nothing to compare");
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-differs"]'), null, "an amountless bitcoin offer has no mismatch");
+
+    const invalidBitcoinFields = { ...fields, amount: "x" };
+    delete invalidBitcoinFields.currency;
+    delete invalidBitcoinFields.amountMsat;
+    hodlLnInvRenderResult(lnInvoiceResult(invalidBitcoinFields));
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-not-compared"]'), null, "a non-numeric bitcoin offer amount cannot be compared");
+    assert.equal(out.querySelector('[data-ln-inv-warning="amount-differs"]'), null, "a non-numeric bitcoin offer amount has no mismatch");
+
+    for (const hrp of ["lno", "lnr"]) {
+      hodlLnInvRenderResult({ ...lnInvoiceResult(fields), hrp });
+      assert.equal(out.querySelector('[data-ln-inv-warning="amount-not-compared"]'), null, `${hrp} is not an invoice`);
+      assert.equal(out.querySelector('[data-ln-inv-warning="amount-differs"]'), null, `${hrp} has no invoice amount comparison`);
+    }
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test("the amount-not-compared line escapes the currency exactly once", () => {
+  const page = invPage();
+  try {
+    const currency = "USD <img src=x> & Co";
+    const fields = { ...bolt12Decode(OFFER).fields, amount: "10000", currency, invoiceAmount: "5000" };
+    hodlLnInvRenderResult(lnInvoiceResult(fields));
+    const out = page.getElementById("ln-inv-out");
+    const warning = out.querySelector('[data-ln-inv-warning="amount-not-compared"]');
+    assert.ok(warning, "the uncompared currency price is called out");
+    assert.ok(warning.textContent.includes(currency), "the currency is shown as text, not double-escaped");
+    assert.equal(out.querySelector("img"), null, "no element was created from the currency");
+  } finally {
+    delete globalThis.document;
+  }
+});
