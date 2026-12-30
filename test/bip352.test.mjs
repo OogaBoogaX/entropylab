@@ -984,6 +984,7 @@ test("send outputRecipients has one in-range entry per output for every sending 
       ["65535 written the five-byte way", "01" + "feffff0000" + fill(65535)],
       ["zero written the five-byte way", "01" + "fe00000000"],
       ["nine-byte length", "01" + "ff0000010000000000" + fill(65536)],
+      ["nine-byte marker with a five-byte length", "01" + "ff00000100" + fill(65536)],
       ["one byte short", "01" + "fdfd00" + fill(252)],
       ["one byte too many", "01" + "fdfd00" + fill(254)],
       ["cut-off fd length", "01" + "fdfd"],
