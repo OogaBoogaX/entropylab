@@ -53,9 +53,11 @@ function proofRow(row, outputs) {
   const indexes = outputs.filter((o) => o.scanKey === row.scanKey).map((o) => o.index);
   const targets = indexes.length === 1 ? hodlT("Output {n}", { n: indexes[0] })
     : indexes.length ? hodlT("Outputs {indexes}", { indexes: indexes.join(", ") }) : hodlT("No matching output");
-  const status = row.status === "verified" ? hodlT("Proof verified") : row.status === "invalid" ? hodlT("Invalid proof")
+  const displayStatus = row.listedKeyOnly ? "listed-key-only" : row.status;
+  const status = displayStatus === "listed-key-only" ? hodlT("Proof fits a listed key (share not used)")
+    : row.status === "verified" ? hodlT("Proof verified") : row.status === "invalid" ? hodlT("Invalid proof")
     : row.status === "missing" ? hodlT("Missing proof") : hodlT("Proof not verified");
-  return `<details class="derivation-advanced" data-sp-proof="${row.status}" data-sp-scope="${row.input ?? "global"}" data-sp-outputs="${indexes.join(",")}">
+  return `<details class="derivation-advanced" data-sp-proof="${displayStatus}" data-sp-scope="${row.input ?? "global"}" data-sp-outputs="${indexes.join(",")}">
     <summary>${scope} · ${targets} · ${status}</summary>
     ${field(hodlT("Scan public key"), row.scanKey)}
     ${row.share ? field(hodlT("ECDH share"), row.share) : ""}
@@ -69,7 +71,7 @@ function outputRow(row, network, sats) {
   const status = comparison === "match" ? hodlT("Script matches") : comparison === "mismatch" ? hodlT("Script mismatch")
     : comparison === "missing" ? hodlT("Script missing") : hodlT("Script not verified");
   const tone = comparison === "match" ? "ok" : comparison === "mismatch" ? "bad" : "warn";
-  const label = row.label === null ? "" : ` · <span data-sp-label="${row.label}">${hodlT("Label {n}", { n: row.label })}</span>`;
+  const label = row.label === null ? "" : ` · <span data-sp-label="${row.label}">${hodlT("Label {n} (claimed, not checked)", { n: row.label })}</span>`;
   const actual = row.actualScript;
   return `<li data-sp-output="${row.index}" data-sp-comparison="${comparison}">
     <strong>${hodlT("Output {n}", { n: row.index })}</strong> · <span class="psbt-${tone}">${status}</span>${label}<br>
@@ -91,25 +93,26 @@ export function silentPaymentHtml(report, network, sats) {
   const state = failed ? "problem" : ok ? "complete" : "incomplete";
   const title = failed ? hodlT("Silent Payment check failed. Do not sign.") : ok ? hodlT("Silent Payment scripts match.")
     : hodlT("Silent Payment check incomplete. Do not sign yet.");
-  const action = ok ? hodlT("Compare each address and amount with the original payment request. The PSBT supplies the recipient keys.")
+  const action = ok ? hodlT("Compare each address and amount with the original payment request. The recipient keys come from this PSBT, so a match does not show who requested payment.")
     : failed ? hodlT("Review the problem with the sender and request a corrected PSBT.") : hodlT("Ask the wallet for the complete transaction and proofs before signing.");
   const notes = problems.filter((p) => p.code !== "prevout-unproven");
-  const verified = proofs.filter((p) => p.status === "verified").length;
+  const countedProofs = proofs.filter((p) => !p.listedKeyOnly);
+  const verified = countedProofs.filter((p) => p.status === "verified").length;
   const matches = outputs.filter((o) => o.matches === true).length;
   const counts = [
     outputs.length ? hodlT("{n} of {total} scripts match", { n: matches, total: outputs.length }) : hodlT("No recipient scripts to compare"),
-    proofs.length ? hodlT("{n} of {total} proofs verified", { n: verified, total: proofs.length }) : hodlT("No proofs supplied"),
+    proofs.length ? hodlT("{n} of {total} proofs verified", { n: verified, total: countedProofs.length }) : hodlT("No proofs supplied"),
   ];
   const other = report.outputCount - outputs.length;
   const intro = hrpForNetwork(network) === "sp" ? hodlT("Mainnet") : hodlT("Test network");
   return `<section class="psbt-analysis-summary" data-psbt-answer data-sp-verdict="${report.overall}" data-psbt-analysis-overall="${state}" aria-label="${hodlTAttr("Silent Payment verification")}">
     <p class="label psbt-section-label">${hodlT("Silent Payments")} · PSBTv2 · ${intro}</p>
     <p class="psbt-${failed ? "bad" : ok ? "ok" : "warn"}"><strong>${title}</strong></p>
-    ${outputs.length || proofs.length ? `<p class="field-note">${counts.join(" · ")}</p>` : ""}
+    ${outputs.length || proofs.length ? `<p class="field-note" data-sp-proof-count="${verified}/${countedProofs.length}">${counts.join(" · ")}</p>` : ""}
     ${notes.length ? `<ul>${notes.map(finding).join("")}</ul>` : ""}
     <p class="edge-note ${failed ? "is-private" : "is-info"}">${action}</p>
     ${unprovenPrevouts.length ? `<p class="psbt-warn" data-sp-prevouts="${report.taprootPrevoutCommitment ? "taproot" : "unproven"}">${report.taprootPrevoutCommitment
-      ? hodlT("Only witness UTXO claims are available for input(s) {inputs}. The match relies on every input being Taproot and signing with SIGHASH_DEFAULT or SIGHASH_ALL, which commits to every previous script and amount. Check the previous transactions independently.", { inputs: unprovenPrevouts.join(", ") })
+      ? hodlT("Only witness UTXO claims are available for input(s) {inputs}. This check did not verify them. A script match can be relied on only if every input is Taproot and is actually signed with SIGHASH_DEFAULT or SIGHASH_ALL, which commits to every previous script and amount. Check the previous transactions independently.", { inputs: unprovenPrevouts.join(", ") })
       : hodlT("Only witness UTXO claims are available for input(s) {inputs}. The signing policy does not establish an all-Taproot commitment to every previous script and amount. Check the previous transactions independently.", { inputs: unprovenPrevouts.join(", ") })}</p>` : ""}
     ${outputs.length ? `<p class="label psbt-section-label">${hodlT("Recipients")}</p><ul>${outputs.map((row) => outputRow(row, network, sats)).join("")}</ul>` : ""}
     ${other > 0 && outputs.length ? `<p class="psbt-warn" data-sp-other="${other}">${hodlT("Other outputs outside this check: {n}. Review them separately.", { n: other })}</p>` : ""}

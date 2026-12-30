@@ -242,7 +242,10 @@ following model:
   fields in v0. It checks BIP374 proofs and compares BIP352 scripts using
   the supplied recipient and input data. A coordinator can change that
   recipient and supply a consistent script. Compare the address and amount
-  against an independent request. The Inspector rejects negative amounts
+  against an independent request. A claimed label is not checked; a proof
+  fitting only a listed key on an ineligible input is displayed separately
+  and excluded from the proof count without changing the headline verdict.
+  Its share is not used in output derivation. The Inspector rejects negative amounts
   and totals above 21 million BTC across all outputs, including change.
   Witness-only previous outputs are claims. They prevent a complete
   Inspector verdict unless every input is Taproot with a known

@@ -1428,7 +1428,14 @@ const checkPsbt = (bytes, inspection) => {
   const verify = (args, listed = false) => {
     const valid = verifyDleqProof(args);
     // Failure against a partial list of candidate keys is inconclusive.
-    if (inspection && (valid || !listed)) byProof.get(args.proof).status = valid ? "verified" : "invalid";
+    if (inspection && (valid || !listed)) {
+      const row = byProof.get(args.proof);
+      row.status = valid ? "verified" : "invalid";
+      // Display metadata only: do not change proof coverage or the verdict.
+      // A match against a listed key on an ineligible input is not a
+      // contributing share, even when the mathematical proof fits that key.
+      if (valid && listed) row.listedKeyOnly = true;
+    }
     return valid;
   };
 

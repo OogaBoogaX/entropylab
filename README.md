@@ -241,8 +241,10 @@ an explicit error before those pairs are allocated.
   Inspector, paste a PSBTv2 in base64 or hex, or upload a .psbt file. No
   wallet key is needed. Compare the displayed Silent Payment address and
   amount with the original request, then expand each output to compare
-  scripts and each share to see its proof. A label is wallet metadata and
-  cannot establish that an output is change.
+  scripts and each share to see its proof. A label is claimed wallet
+  metadata, not verified change. A proof fitting only a listed key on an
+  ineligible input is displayed separately and excluded from the proof count;
+  its share is not used to derive outputs.
   - The [report](src/js/sp-psbt-view.js) covers Silent Payment scripts
     and proofs only. Review other outputs and fees separately. Stop if the
     check fails or is incomplete. Ask the wallet for a corrected or complete
