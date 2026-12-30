@@ -10367,6 +10367,7 @@ function hodlImportMsigDescriptor() {
   };
   try {
     let imported = hodlParseMsigDescriptor(document.getElementById("msig-descriptor")?.value);
+    if (!imported.kind) throw hodlError("This descriptor has no script wrapper; bare multisig is not supported. Paste the full descriptor from your wallet; do not add a wrapper yourself. Nothing was imported.");
     if (hodlReadMsigXpubs().some((value) => String(value).trim())) throw new Error("Co-signer fields already hold keys. Clear them before importing a descriptor.");
     for (let [index, key] of imported.keys.entries()) {
       if (!key.startsWith("[")) continue;
@@ -10376,7 +10377,6 @@ function hodlImportMsigDescriptor() {
         if (originError) throw hodlError("Co-signer {n}: {reason}", { n: index + 1, reason: hodlFormatNote(originError) });
       }
     }
-    if (!imported.kind && hodlDetectMsigScriptSummary(imported.keys).mixed) throw hodlError("Co-signer keys indicate different script types. Export every key for the same multisig script type before deriving.");
     // The form takes the script type from the keys: a descriptor whose wrapper
     // names a different type than its key origins imports as another wallet.
     let conflict = hodlMsigDescriptorTypeConflict(imported);
@@ -10403,19 +10403,17 @@ function hodlImportMsigDescriptor() {
     }
     let branchHarden = document.getElementById("msig-branch-start-harden");
     if (branchHarden?.checked) branchHarden.click();
-    let selectedKind = hodlScriptKind();
     hodlFillKeys(imported.keys);
-    let filledKind = hodlScriptKind(), resultKind = imported.kind || (filledKind === selectedKind ? null : filledKind);
     hodlSetMsigThresholdLock(true);
     // A co-signer whose fingerprint matches a Key Lab session key shows its
     // lifehash and pressed chip, exactly as if the key was picked by hand.
     hodlRefreshMsigSessionPickers();
     hodlValidatedMsigInputs();
     // Whole sentences, so a translation can place the script and key order.
-    let vars = { m: imported.m, n: imported.n, script: resultKind ? hodlMultisigScriptText(resultKind) : "" };
-    show(true, resultKind
-      ? (imported.sorted ? hodlTText("Imported a {m}-of-{n} descriptor: {script}, sorted key order. Review the co-signers, then derive.", vars) : hodlTText("Imported a {m}-of-{n} descriptor: {script}, as listed key order. Review the co-signers, then derive.", vars))
-      : (imported.sorted ? hodlTText("Imported a {m}-of-{n} descriptor: kept the selected script type, sorted key order. Review the co-signers, then derive.", vars) : hodlTText("Imported a {m}-of-{n} descriptor: kept the selected script type, as listed key order. Review the co-signers, then derive.", vars)));
+    let vars = { m: imported.m, n: imported.n, script: hodlMultisigScriptText(imported.kind) };
+    show(true, imported.sorted
+      ? hodlTText("Imported a {m}-of-{n} descriptor: {script}, sorted key order. Review the co-signers, then derive.", vars)
+      : hodlTText("Imported a {m}-of-{n} descriptor: {script}, as listed key order. Review the co-signers, then derive.", vars));
     hodlSyncMsigClearButton(true);
   } catch (error) {
     show(false, error.message || hodlTText("The descriptor could not be imported."));

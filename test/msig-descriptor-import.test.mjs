@@ -453,42 +453,73 @@ const tooLongKeyA = `[${fingerprint}/48h/0h/0h/2h/7]${zpubA}`;
 const tooShortKeyA = `[${fingerprint}/48h/0h/0h]${zpubA}`;
 const formatImportText = (text, vars = {}) => String(text).replace(/\{(\w+)\}/g, (match, name) => String(vars[name] ?? match));
 
-async function loadImporterStubbed({ scriptKind = () => "p2wsh", onFill = () => {} } = {}) {
+async function loadImporterStubbed({ xpubs = ["", ""], scriptText = { p2sh: "Legacy", p2wsh: "Native SegWit" } } = {}) {
   const calls = [];
+  const fields = {
+    script: "p2sh", purpose: 45, keyOrder: "listed", m: "1", n: "2",
+    branchStart: "7", branchRange: "1", branchHardened: true,
+    xpubs: [...xpubs], locked: false,
+  };
+  const field = (name) => ({
+    get value() { return fields[name]; },
+    set value(value) { fields[name] = value; },
+    dispatchEvent() {},
+  });
+  const elements = {
+    "msig-key-order": field("keyOrder"),
+    "msig-branch-start": field("branchStart"),
+    "msig-branch-range": field("branchRange"),
+    "msig-branch-start-harden": {
+      get checked() { return fields.branchHardened; },
+      click() { fields.branchHardened = false; },
+    },
+  };
   const { hodlImportMsigDescriptor } = await loadAppFunctions(["hodlImportMsigDescriptor"], {
     stubs: {
-      hodlReadMsigXpubs: () => [],
+      hodlReadMsigXpubs: () => fields.xpubs,
       hodlMsigDescriptorTypeConflict: () => null,
-      hodlSetMsigScript: (kind) => calls.push(["script", kind]),
-      hodlSetMsigPurpose: () => {},
+      hodlSetMsigScript: (kind) => {
+        calls.push(["script", kind]);
+        fields.script = kind;
+      },
+      hodlSetMsigPurpose: (purpose) => {
+        fields.purpose = purpose;
+      },
       hodlStandardMsigPurpose: () => 48,
-      hodlSyncSelect: () => {},
-      hodlChangeMsigThreshold: () => {},
+      hodlSyncSelect: (select, value) => {
+        select.value = value;
+      },
+      hodlChangeMsigThreshold: (which, value) => {
+        fields[which] = value;
+      },
       hodlFillKeys: (keys) => {
         calls.push(["fill", keys]);
-        onFill();
+        fields.xpubs = [...keys];
       },
-      hodlSetMsigThresholdLock: (locked) => calls.push(["lock", locked]),
+      hodlSetMsigThresholdLock: (locked) => {
+        calls.push(["lock", locked]);
+        fields.locked = locked;
+      },
       hodlRefreshMsigSessionPickers: () => {},
       hodlValidatedMsigInputs: () => {},
       hodlSyncMsigClearButton: () => {},
-      hodlScriptKind: scriptKind,
-      hodlMultisigScriptText: (kind) => ({ p2sh: "Legacy", p2wsh: "Native SegWit" }[kind] || kind),
+      hodlScriptKind: () => fields.script,
+      hodlMultisigScriptText: (kind) => scriptText[kind] || kind,
       hodlT: formatImportText,
       hodlTText: formatImportText,
     },
   });
-  return { hodlImportMsigDescriptor, calls };
+  return { hodlImportMsigDescriptor, calls, elements, snapshot: () => JSON.stringify(fields) };
 }
 
-function runImporterStubbed(importer, descriptor) {
+function runImporterStubbed(importer, descriptor, elements = {}) {
   const status = { textContent: "", className: "", hidden: true, dataset: {} };
   const previousDocument = globalThis.document;
   globalThis.document = {
     getElementById(id) {
       if (id === "msig-descriptor") return { value: descriptor };
       if (id === "msig-descriptor-status") return status;
-      return null;
+      return elements[id] || null;
     },
   };
   try {
@@ -581,30 +612,82 @@ test("descriptor import skips the origin check for keys without origins", async 
   assert.deepEqual(imported.calls.map(([name]) => name), ["script", "fill", "lock"]);
 });
 
-test("a bare descriptor import names a script type selected by its key fill", async () => {
-  let filled = false;
-  const moved = await loadImporterStubbed({
-    scriptKind: () => filled ? "p2wsh" : "p2sh",
-    onFill: () => {
-      filled = true;
-    },
-  });
-  const movedStatus = runImporterStubbed(moved.hodlImportMsigDescriptor, `sortedmulti(2,${keyA}/0/*,${keyB}/0/*)`);
-  assert.match(movedStatus.textContent, /Native SegWit/);
-  assert.doesNotMatch(movedStatus.textContent, /kept the selected script type/);
-
-  const kept = await loadImporterStubbed();
-  const keptStatus = runImporterStubbed(kept.hodlImportMsigDescriptor, `sortedmulti(2,${keyA}/0/*,${keyB}/0/*)`);
-  assert.match(keptStatus.textContent, /kept the selected script type/);
+test("a successful descriptor import names the wrapper's script type and fills the form", async () => {
+  const scriptText = { p2sh: "token-legacy", "p2sh-p2wsh": "token-nested", p2wsh: "token-native" };
+  const expressions = [keyA, keyB, keyC].map((key) => `${key}/0/*`).join(",");
+  const cases = [
+    [`sh(sortedmulti(2,${expressions}))`, "p2sh", 2, "sorted"],
+    [`sh(wsh(multi(2,${expressions})))`, "p2sh-p2wsh", 2, "listed"],
+    [`wsh(sortedmulti(2,${expressions}))`, "p2wsh", 2, "sorted"],
+    [`wsh(multi(3,${expressions}))`, "p2wsh", 3, "listed"],
+  ];
+  for (const [descriptor, kind, m, keyOrder] of cases) {
+    const imported = await loadImporterStubbed({ scriptText });
+    const status = runImporterStubbed(imported.hodlImportMsigDescriptor, descriptor, imported.elements);
+    const where = `${kind}, ${m}-of-3`;
+    assert.ok(status.textContent.includes(scriptText[kind]), `${where}: wrapper script`);
+    for (const [otherKind, token] of Object.entries(scriptText)) {
+      if (otherKind !== kind) assert.ok(!status.textContent.includes(token), `${where}: unexpected ${otherKind}`);
+    }
+    assert.deepEqual(imported.calls, [
+      ["script", kind],
+      ["fill", [keyA, keyB, keyC]],
+      ["lock", true],
+    ], where);
+    const fields = JSON.parse(imported.snapshot());
+    assert.equal(fields.m, String(m), `${where}: m`);
+    assert.equal(fields.n, "3", `${where}: n`);
+    assert.equal(fields.keyOrder, keyOrder, `${where}: key order`);
+    assert.equal(fields.branchStart, "0", `${where}: branch start`);
+    assert.equal(fields.branchRange, "1", `${where}: branch range`);
+    assert.equal(fields.branchHardened, false, `${where}: branch hardened`);
+    assert.equal(status.hidden, false, where);
+    assert.equal(status.dataset.result, "1", where);
+  }
 });
 
-test("a bare descriptor with keys for different script types is refused before any form change", async () => {
-  const mixedNode = master.derive("m/48'/0'/1'/1'");
-  const mixedKey = `[${fingerprint}/48h/0h/1h/1h]${reversion(mixedNode.publicExtendedKey, ZPUB)}`;
-  const refused = await loadImporterStubbed();
-  const status = runImporterStubbed(refused.hodlImportMsigDescriptor, `sortedmulti(2,${keyA}/0/*,${mixedKey}/0/*)`);
-  assert.match(status.textContent, /different script types/);
-  assert.deepEqual(refused.calls, []);
+test("wrapper-less multi and sortedmulti descriptors are refused without touching the form", async () => {
+  const cases = [
+    ["sortedmulti", [keyA, keyB, keyC]],
+    ["sortedmulti", [zpubA, zpubB, zpubC]],
+    ["multi", [keyA, keyB, keyC]],
+    ["multi", [zpubA, zpubB, zpubC]],
+  ];
+  for (const [operation, keys] of cases) {
+    const body = `${operation}(2,${keys.map((key) => `${key}/0/*`).join(",")})`;
+    for (const descriptor of [body, hodlDescriptorWithChecksum(body)]) {
+      const refused = await loadImporterStubbed();
+      const before = refused.snapshot();
+      const status = runImporterStubbed(refused.hodlImportMsigDescriptor, descriptor, refused.elements);
+      const where = `${operation}, ${keys[0].startsWith("[") ? "origins" : "no origins"}, ${descriptor.includes("#") ? "checksum" : "no checksum"}`;
+      assert.match(status.textContent, /no script wrapper/, where);
+      assert.equal(status.hidden, false, where);
+      assert.equal(status.dataset.result, "1", where);
+      assert.deepEqual(refused.calls, [], where);
+      assert.equal(refused.snapshot(), before, where);
+    }
+  }
+});
+
+test("the wrapper-less refusal precedes occupied co-signer fields but follows checksum validation", async () => {
+  const body = `multi(2,${keyA}/0/*,${keyB}/0/*,${keyC}/0/*)`;
+  const occupied = await loadImporterStubbed({ xpubs: ["keep-a", "keep-b"] });
+  const before = occupied.snapshot();
+  const status = runImporterStubbed(occupied.hodlImportMsigDescriptor, body, occupied.elements);
+  assert.match(status.textContent, /no script wrapper/);
+  assert.equal(status.hidden, false);
+  assert.deepEqual(occupied.calls, []);
+  assert.equal(occupied.snapshot(), before);
+
+  const checksummed = hodlDescriptorWithChecksum(body);
+  const corrupted = checksummed.slice(0, -1) + (checksummed.endsWith("0") ? "1" : "0");
+  const bad = await loadImporterStubbed();
+  const badBefore = bad.snapshot();
+  const badStatus = runImporterStubbed(bad.hodlImportMsigDescriptor, corrupted, bad.elements);
+  assert.match(badStatus.textContent, /checksum does not match/);
+  assert.doesNotMatch(badStatus.textContent, /no script wrapper/);
+  assert.deepEqual(bad.calls, []);
+  assert.equal(bad.snapshot(), badBefore);
 });
 
 test("script tab and key order changes clear the descriptor import result", () => {
