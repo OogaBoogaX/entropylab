@@ -283,6 +283,15 @@ test("registered elements that display secrets are withheld from browser transla
   }
 });
 
+// The watch-policy result contains wallet-specific public data, including
+// keys, paths and addresses. Keep both translation systems from processing it.
+test("the watch-policy result is excluded from browser and application translation", () => {
+  const tag = shell.match(/<div\b[^>]*\sid="watch-policy-result"[^>]*>/);
+  assert.ok(tag, "the watch-policy result exists");
+  assert.match(tag[0], /\sdata-i18n-skip(?:\s|>)/);
+  assert.match(tag[0], /\stranslate="no"(?:\s|>)/);
+});
+
 // Settings and public helpers. Keep a one-sentence reason per field so the
 // next field is classified consciously, not by default.
 const PUBLIC_FIELDS = {
