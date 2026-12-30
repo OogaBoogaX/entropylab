@@ -980,8 +980,10 @@
     const out = document.getElementById("ln-isolated-result");
     const original = Object.getOwnPropertyDescriptor(navigator, "onLine");
     const messages = [];
+    const readySources = new Set();
     let frame, endConfirmed = false;
     const capture = event => {
+      if (event.data?.type === "ready" && event.source) readySources.add(event.source);
       if (event.source === frame?.contentWindow) {
         messages.push({ origin: event.origin, data: event.data });
       }
@@ -1025,6 +1027,9 @@
           }
         });
       </` + "script>";
+      // Chrome can drop a srcdoc re-assignment while the frame's first document
+      // is still loading, so inject the driver only after that document reports ready.
+      await until(() => readySources.has(frame.contentWindow), "the mounted frame's first ready");
       frame.srcdoc = frame.srcdoc.replace("<script>", () => onlineDriver + "<script>");
       const lock = await until(() => messages.find(({ data }) => data.type === "test-driver-online"), "frame-side online lock");
       equal(lock.origin, "null");
@@ -1071,6 +1076,7 @@
           }, 20);
         });
       </` + "script>";
+      await until(() => readySources.has(frame.contentWindow), "the mounted frame's first ready");
       frame.srcdoc = frame.srcdoc.replace("<script>", () => driver + "<script>");
       await until(() => out.textContent === expected, "the isolated worker public key", 30000);
       assert(!frame.contentDocument, "the parent must not access the opaque frame document");
@@ -1113,6 +1119,7 @@
         const current = host.querySelector("iframe");
         return current && current !== frame ? current : null;
       }, "replacement isolated frame");
+      await until(() => readySources.has(frame.contentWindow), "the mounted frame's first ready");
       frame.srcdoc = frame.srcdoc.replace("<script>", () => driver + "<script>");
       await until(() => out.textContent === expected, "replacement worker public key", 30000);
       const close = window.close;
