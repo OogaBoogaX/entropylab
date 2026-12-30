@@ -24,6 +24,7 @@
 // synchronously at import time so the test suite stays synchronous.
 import { PSBT_WASM_B64 } from "./psbt-wasm-b64.js";
 import { makeStackScrub, overwriteWithPatterns } from "./wasm-stack-scrub.js";
+import { PSBT_UNFIT_FIELD_LIMIT, psbtUnfitFieldCount } from "./tx-fit.js";
 
 const wasmBytes = (() => {
   const binary = atob(PSBT_WASM_B64);
@@ -119,6 +120,13 @@ const call = (input, name, trace = 0) => {
 // input; the error message comes from the Rust side.
 export const psbtInspectDoc = (bytes, { taprootCommitments = false } = {}) => {
   if (!(bytes instanceof Uint8Array) || !bytes.length) throw new Error("PSBT must be a non-empty byte array.");
+  // Fields that overrun by at most PSBT_UNFIT_SLACK still reach the decoder,
+  // up to the limit, and come back as per-field decode errors. A field
+  // claiming far more than the file holds, a 9-byte size at or above 2^32,
+  // or more than the limit of small overruns refuses the file whole (FAILS
+  // CLOSED): each unfit field is decoded several times per call, and a far
+  // decode can zero and wipe tens of megabytes.
+  if (psbtUnfitFieldCount(bytes) > PSBT_UNFIT_FIELD_LIMIT) throw new Error("this PSBT claims more data than the file holds and is not safe to inspect");
   // The JSON carries every field of the document, including any proprietary
   // key material. The parsed object owns its strings; the byte copy is a
   // second copy of the same secret and is erased once decoded

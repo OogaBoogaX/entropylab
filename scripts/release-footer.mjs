@@ -6,7 +6,11 @@
 // release tag and the commit with the tag's history. One parser for both, so
 // the two checks cannot drift apart, and a test pins it to the real markup.
 // The built page carries the footer more than once (the build copies the
-// shell); every copy must name the same version and commit.
+// shell); every copy must name the same version and commit. The footer
+// image also stamps the full 40-hex commit as data-commit="{{COMMIT}}":
+// releaseDataCommit reads every copy, and the release source check requires
+// it to equal the expected build source, since the 7-digit footer id is
+// only a prefix.
 //
 //   node scripts/release-footer.mjs <entropylab.html>
 // prints "<version> <short-commit>" and exits 0, or names the problem on
@@ -29,6 +33,24 @@ const decodeCharRefs = (text) => text.replace(/&#(?:x([0-9a-f]+)|(\d+));?/gi, (w
   const code = hex ? Number.parseInt(hex, 16) : Number(dec);
   return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
 });
+
+// The full build source the footer image stamps: every
+// data-commit="<40 lowercase hex>" attribute. As with FOOTER_CLASS, every
+// data-commit name token in the page (after decoding numeric character
+// references) must be a stamp DATA_COMMIT reads — an uppercase or over-long
+// id, single quotes or an entity-spelled name is an error, not skipped. The
+// built page's scripts read dataset.commit, never the text "data-commit",
+// so the real page carries exactly its footer copies.
+const DATA_COMMIT = /data-commit="([0-9a-f]{40})"/g;
+const DATA_COMMIT_NAME = /(?<![\w.-])data-commit(?![\w.-])/g;
+
+export function releaseDataCommit(html) {
+  const found = [...String(html).matchAll(DATA_COMMIT)].map(([, commit]) => commit);
+  if (!found.length) return { error: "the page carries no data-commit stamp" };
+  if ((decodeCharRefs(String(html)).match(DATA_COMMIT_NAME) || []).length !== found.length) return { error: "the page carries a data-commit stamp this parser cannot read" };
+  if (new Set(found).size !== 1) return { error: "the page's data-commit stamps disagree" };
+  return { commit: found[0] };
+}
 
 export function releaseFooter(html) {
   const found = [...String(html).matchAll(FOOTER)].map(([, version, commit]) => ({ version, commit }));

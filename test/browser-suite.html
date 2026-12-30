@@ -1015,6 +1015,186 @@
     }
   });
 
+  if (guidePreview) await test("opaque Lightning frame enforces the online lock, retains a public result on blur, and tears down on End Session", async () => {
+    // Fixed public BIP39 vector and the independently pinned @scure LDK result
+    // from the regular Lightning browser check below. No production keys.
+    const expected = "027cf7c81dc777e46572ff964f17650a0f6f783319fcc140fb9a69425e2fbdc93c";
+    const host = document.getElementById("ln-frame-host");
+    const out = document.getElementById("ln-isolated-result");
+    const original = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    const messages = [];
+    const readySources = new Set();
+    let frame, endConfirmed = false;
+    const capture = event => {
+      if (event.data?.type === "ready" && event.source) readySources.add(event.source);
+      if (event.source === frame?.contentWindow) {
+        messages.push({ origin: event.origin, data: event.data });
+      }
+    };
+    window.addEventListener("message", capture);
+    try {
+      document.querySelector('#workspace [data-workspace="ln"]').click();
+      await until(() => !document.getElementById("ln-card").hidden, "Lightning card");
+      Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+      const onlinePrevious = host.querySelector("iframe");
+      window.dispatchEvent(new Event("online"));
+      frame = await until(() => {
+        const current = host.querySelector("iframe");
+        return current && current !== onlinePrevious ? current : null;
+      }, "online isolated frame");
+      equal(frame.getAttribute("sandbox"), "allow-scripts");
+      assert(frame.srcdoc.includes('id="words"') && !frame.hasAttribute("src"), "the isolated frame must load its own static document");
+      // Use a real opaque-origin event rather than a synthetic WindowProxy
+      // (Firefox rejects it in the MessageEvent constructor).
+      const onlineDriver = `<script>
+        Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+        window.addEventListener("message", event => {
+          if (event.source !== parent) return;
+          if (event.data?.type === "settings") {
+            // Let the production settings listener apply the online lock.
+            setTimeout(() => {
+              const controls = ["words", "pass", "format", "derive"].map(id => document.getElementById(id));
+              const initiallyLocked = controls.every(control => control.disabled);
+              const words = controls[0];
+              words.value = "abandon ".repeat(11) + "about";
+              words.dispatchEvent(new Event("input", { bubbles: true }));
+              controls[3].click();
+              const stillLocked = controls.every(control => control.disabled);
+              const lockStatus = document.getElementById("status").textContent === event.data.labels[6];
+              words.value = "";
+              parent.postMessage({type: "test-driver-online", initiallyLocked, stillLocked, lockStatus}, "*");
+            }, 0);
+          }
+          if (event.data?.type === "test-driver-host-probe") {
+            parent.postMessage({type: "node", pubkey: ${JSON.stringify(expected)}}, "*");
+          }
+        });
+      </` + "script>";
+      // Chrome can drop a srcdoc re-assignment while the frame's first document
+      // is still loading, so inject the driver only after that document reports ready.
+      await until(() => readySources.has(frame.contentWindow), "the mounted frame's first ready");
+      frame.srcdoc = frame.srcdoc.replace("<script>", () => onlineDriver + "<script>");
+      const lock = await until(() => messages.find(({ data }) => data.type === "test-driver-online"), "frame-side online lock");
+      equal(lock.origin, "null");
+      assert(lock.data.initiallyLocked && lock.data.stillLocked && lock.data.lockStatus, "the online sandbox controls or lock status were incorrect");
+      assert(!messages.some(({ data }) => data.type === "node"), "the online frame emitted a node key");
+      equal(out.textContent, "");
+      // Separately exercise the parent guard with a fixed public result.
+      frame.contentWindow.postMessage({type: "test-driver-host-probe"}, "*");
+      await until(() => messages.some(({ data }) => data.type === "node"), "online frame message");
+      equal(out.textContent, "");
+      messages.length = 0;
+      Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+      const offlinePrevious = host.querySelector("iframe");
+      window.dispatchEvent(new Event("offline"));
+      frame = await until(() => {
+        const current = host.querySelector("iframe");
+        return current && current !== offlinePrevious ? current : null;
+      }, "offline isolated frame");
+      equal(frame.getAttribute("sandbox"), "allow-scripts");
+      // The parent cannot manipulate the sandbox DOM. Inject a fixed test
+      // driver into the existing srcdoc (test page only); leave its actual
+      // sandbox, worker, WASM, protocol and production listeners unchanged.
+      // Browser navigator.onLine does not reliably indicate physical isolation.
+      const driver = `<script>
+        Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+        // Headless browser instances can run in background without native
+        // window focus. Exercise the real frame's blur listener explicitly
+        // on request and acknowledge only test-driver completion.
+        window.addEventListener("message", event => {
+          if (event.source !== parent || event.data?.type !== "test-driver-blur") return;
+          window.dispatchEvent(new Event("blur"));
+          parent.postMessage({type: "test-driver-blurred"}, "*");
+        });
+        window.addEventListener("load", () => {
+          const timer = setInterval(() => {
+            const go = document.getElementById("derive");
+            if (go.disabled) return;
+            clearInterval(timer);
+            const words = document.getElementById("words");
+            words.focus();
+            words.value = "abandon ".repeat(11) + "about";
+            words.dispatchEvent(new Event("input", { bubbles: true }));
+            go.click();
+          }, 20);
+        });
+      </` + "script>";
+      await until(() => readySources.has(frame.contentWindow), "the mounted frame's first ready");
+      frame.srcdoc = frame.srcdoc.replace("<script>", () => driver + "<script>");
+      await until(() => out.textContent === expected, "the isolated worker public key", 30000);
+      assert(!frame.contentDocument, "the parent must not access the opaque frame document");
+      out.tabIndex = 0;
+      out.focus();
+      out.click();
+      // A synthetic click alone does not guarantee native focus transfer in
+      // headless Chrome. Deliver blur to the actual opaque document and wait
+      // for its driver acknowledgement, after any production reset message.
+      frame.contentWindow.postMessage({type: "test-driver-blur"}, "*");
+      await until(() => messages.some(({ data }) => data.type === "test-driver-blurred"), "isolated frame blur handled");
+      equal(out.textContent, expected);
+      for (const { origin, data: message } of messages) {
+        equal(origin, "null");
+        assert(message && typeof message === "object", "unexpected frame payload");
+        const keys = Object.keys(message).sort().join(",");
+        if (message.type === "test-driver-blurred") {
+          // This is the single explicit test-only acknowledgement above.
+          equal(keys, "type");
+        } else if (message.type === "node") {
+          equal(keys, "pubkey,type");
+          equal(message.pubkey, expected);
+        } else if (message.type === "size") {
+          equal(keys, "height,type");
+          assert(Number.isInteger(message.height) && message.height > 0 && message.height <= 4096, "invalid size");
+        } else {
+          // Replacement now asks the old frame to retire, so its confirmation is expected too.
+          assert(["ready", "reset", "clear", "retired"].includes(message.type), "unexpected lifecycle message");
+          equal(keys, "type");
+        }
+      }
+      assert(messages.some(({ data }) => data.type === "node"), "real frame did not emit a public result");
+      document.getElementById("ln-wipe").click();
+      equal(out.textContent, "");
+      await until(() => host.querySelector("iframe") !== frame, "Clear must replace the isolated frame");
+
+      // Derive again in the replacement frame so End Session starts with a
+      // mounted frame and a nonempty, genuinely derived public result.
+      frame = await until(() => {
+        const current = host.querySelector("iframe");
+        return current && current !== frame ? current : null;
+      }, "replacement isolated frame");
+      await until(() => readySources.has(frame.contentWindow), "the mounted frame's first ready");
+      frame.srcdoc = frame.srcdoc.replace("<script>", () => driver + "<script>");
+      await until(() => out.textContent === expected, "replacement worker public key", 30000);
+      const close = window.close;
+      let closeCalls = 0;
+      window.close = () => { closeCalls++; };
+      try {
+        document.getElementById("end-session").click();
+        assert(!document.getElementById("end-session-overlay").hidden, "End Session did not ask for confirmation");
+        const confirm = document.getElementById("end-session-confirm");
+        assert(confirm, "End Session confirmation is missing");
+        endConfirmed = true;
+        confirm.click();
+        // The isolated frame is removed when its retire handshake settles,
+        // not in the confirm click's turn; wait for the actual teardown.
+        await until(() => !host.querySelector("iframe"), "End Session's teardown of the isolated frame");
+        equal(out.textContent, "");
+        await until(() => closeCalls > 0 && document.querySelector("[data-session-ended]"), "the ended screen and close request");
+        equal(closeCalls, 1);
+      } finally {
+        // On a timed-out confirmed End Session, clipboard cleanup may still
+        // finish later. Keep the stub so the harness can report that failure.
+        if (!endConfirmed || closeCalls) window.close = close;
+      }
+    } finally {
+      window.removeEventListener("message", capture);
+      out.removeAttribute("tabindex");
+      if (original) Object.defineProperty(navigator, "onLine", original);
+      else delete navigator.onLine;
+      if (!endConfirmed) window.dispatchEvent(new Event(navigator.onLine ? "online" : "offline"));
+    }
+  });
+
   if (guidePreview) {
     await test("offline Guide preview had no network connections or uncaught errors", () => {
       equal(state.network.length, 0);
@@ -1663,6 +1843,41 @@
     assert(!document.querySelector('img[src="x"]') && window.__browserTestInjected !== true, "Input executed markup");
   });
 
+  await test("Seed autocomplete completes the last word like every other word", async () => {
+    await chooseMode("Seed phrase");
+    const lengthSelect = document.getElementById("seed-length-select");
+    const previousLength = lengthSelect.value;
+    lengthSelect.value = "12";
+    lengthSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    const seedField = await until(() => document.getElementById("seed"), "seed input");
+    input(seedField, "");
+    const autocompleteToggle = document.getElementById("seed-autocomplete");
+    const wasChecked = autocompleteToggle.checked;
+    if (!wasChecked) autocompleteToggle.click();
+    // BIP39 test vector for entropy 0x7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f.
+    const first11 = "legal winner thank year wave sausage worth useful legal winner thank";
+    const type = (text, data) => {
+      seedField.value = text;
+      seedField.focus();
+      seedField.setSelectionRange(seedField.value.length, seedField.value.length);
+      seedField.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data }));
+    };
+    try {
+      input(seedField, first11 + " ");
+      type(first11 + " y", "y");
+      equal(seedField.value, first11 + " y");
+      type(first11 + " yel", "yel");
+      equal(seedField.value, first11 + " yellow ");
+      await until(() => !document.getElementById("go").disabled, "complete valid phrase did not enable #go");
+    } finally {
+      input(seedField, "");
+      const toggle = document.getElementById("seed-autocomplete");
+      if (toggle.checked !== wasChecked) toggle.click();
+      lengthSelect.value = previousLength;
+      lengthSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  });
+
   await test("cards hide dealt values by default and one valid card enables a testing seed", async () => {
     await chooseMode("Cards");
     const cards = await until(() => document.getElementById("cards"), "card transcript input");
@@ -2234,6 +2449,90 @@
       chooseSeedWords(24);
     }
     equal(strip.children.length, 1, "cleanup should leave only Key Station");
+  });
+
+  // Leaving the Key Station workspace while a derivation is in flight must
+  // cancel it, exactly as a key-tab switch does: the commit otherwise writes
+  // the derived wallet into the shared result and shows its card on the
+  // workspace the user moved to. The seed-format switch must not keep an
+  // earlier phrase's numbers when the current words do not convert.
+  await test("leaving the Key Station workspace mid-derivation cancels it, and a failed seed-format conversion keeps no stale phrase", async () => {
+    const strip = document.getElementById("key-tabs");
+    const fingerprintOf = (id) => document.getElementById(id)?.querySelector("[data-fingerprint]")?.dataset.fingerprint || null;
+    const uncaughtBefore = state.uncaught.length;
+    try {
+      document.querySelector('#workspace [data-workspace="calc"]').click();
+      await until(() => !document.getElementById("key-manager").hidden, "key workspace");
+      chooseSeedWords(12);
+      await chooseMode("Seed phrase");
+      input(document.getElementById("seed"), "legal winner thank year wave sausage worth useful legal winner thank yellow");
+      await until(() => !document.getElementById("go").disabled, "Derive Key to enable");
+      document.getElementById("go").click();
+      await until(() => document.getElementById("key-tab-2"), "the first derived key tab");
+      const firstFingerprint = await until(() => fingerprintOf("key-tab-2"), "the first key tab's LifeHash");
+      // Back on the Key Station, a different seed with a long address window.
+      // The commit replaced the lab with a fresh dice-mode one, so the mode
+      // and word count are chosen again before the seed field exists.
+      document.getElementById("key-tab-lab").click();
+      await wait(0);
+      chooseSeedWords(12);
+      await chooseMode("Seed phrase");
+      input(document.getElementById("seed"), "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong");
+      input(document.getElementById("address-range"), "2000");
+      await until(() => !document.getElementById("go").disabled, "Derive Key to enable for the second seed");
+      document.getElementById("go").click();
+      await until(() => {
+        const progress = document.getElementById("derive-progress");
+        return !progress.hidden && Number(progress.getAttribute("aria-valuenow")) > 0;
+      }, "the second derivation to be running");
+      document.querySelector('#workspace [data-workspace="msig"]').click();
+      await until(() => !document.getElementById("go").dataset.derivationState, "the derivation to settle");
+      await wait(150);
+      assert(document.getElementById("calc-card").hidden, "the Key Station result card is shown on the MultiSig workspace");
+      assert(!document.getElementById("key-tab-3"), "the interrupted derivation committed a new key anyway (or the workspace click landed after it finished)");
+      document.querySelector('#workspace [data-workspace="calc"]').click();
+      await until(() => !document.getElementById("key-manager").hidden, "key workspace again");
+      equal(fingerprintOf("key-tab-2"), firstFingerprint, "the first key's wallet changed underneath it");
+      equal(state.uncaught.length, uncaughtBefore, "the cancellation surfaced an uncaught error: " + state.uncaught.slice(uncaughtBefore).join(" | "));
+    } finally {
+      // Leave the Key Station as the tests that follow expect it: no derived
+      // key tabs, a blank 24-word lab form with the default address window.
+      document.querySelector('#workspace [data-workspace="calc"]').click();
+      await wait(0);
+      while (document.getElementById("key-tab-2")) {
+        document.getElementById("key-tab-2").click();
+        await until(() => !document.getElementById("delete-key").disabled, "Delete current key to enable");
+        document.getElementById("delete-key").click();
+        await wait(0);
+      }
+      document.getElementById("key-tab-lab").click();
+      const wipe = document.getElementById("wipe");
+      if (!wipe.disabled) wipe.click();
+      chooseSeedWords(24);
+    }
+    equal(strip.children.length, 1, "cleanup should leave only Key Station");
+    // The seed-format switch: a text that does not convert must empty the
+    // other format, not show the last successful conversion.
+    try {
+      chooseSeedWords(12);
+      await chooseMode("Seed phrase");
+      input(document.getElementById("seed"), "legal winner thank year wave sausage worth useful legal winner thank yellow");
+      document.querySelector('input[name="seed-method"][value="numbers"]').click();
+      await wait(0);
+      assert(document.getElementById("seed-numbers").value !== "", "a valid phrase shows its word numbers after the switch");
+      document.querySelector('input[name="seed-method"][value="words"]').click();
+      await wait(0);
+      input(document.getElementById("seed"), "legal winner thank year wave sausage worth useful legal winner thank yelow");
+      document.querySelector('input[name="seed-method"][value="numbers"]').click();
+      await wait(0);
+      equal(document.getElementById("seed-numbers").value, "", "a misspelt word must leave the word numbers empty, not keep the earlier phrase's numbers");
+      document.querySelector('input[name="seed-method"][value="words"]').click();
+      await wait(0);
+    } finally {
+      const wipe = document.getElementById("wipe");
+      if (!wipe.disabled) wipe.click();
+      chooseSeedWords(24);
+    }
   });
 
   await test("Base64 uses the shared case, number, and symbol keyboard", async () => {
@@ -5710,6 +6009,135 @@
     await until(() => !document.getElementById("calc-card").hidden, "key workspace");
   });
 
+  await test("PSBT editor draws the kept document again when the user comes back", async () => {
+    // BIP-174 valid vector 2, the same fixture the editor case above uses.
+    const vector = "cHNidP8BAKACAAAAAqsJSaCMWvfEm4IS9Bfi8Vqz9cM9zxU4IagTn4d6W3vkAAAAAAD+////qwlJoIxa98SbghL0F+LxWrP1wz3PFTghqBOfh3pbe+QBAAAAAP7///8CYDvqCwAAAAAZdqkUdopAu9dAy+gdmI5x3ipNXHE5ax2IrI4kAAAAAAAAGXapFG9GILVT+glechue4O/p+gOcykWXiKwAAAAAAAEHakcwRAIgR1lmF5fAGwNrJZKJSGhiGDR9iYZLcZ4ff89X0eURZYcCIFMJ6r9Wqk2Ikf/REf3xM286KdqGbX+EhtdVRs7tr5MZASEDXNxh/HupccC1AaZGoqg7ECy0OIEhfKaC3Ibi1z+ogpIAAQEgAOH1BQAAAAAXqRQ1RebjO4MsRwUPJNPuuTycA5SLx4cBBBYAFIXRNTfy4mVAWjTbr6nj3aAfuCMIAAAA";
+    const editedScript = "5220" + "44".repeat(32);
+    document.querySelector('#workspace [data-workspace="psbt"]').click();
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="editor"]').click();
+    await until(() => !document.getElementById("psbted-card").hidden, "PSBT editor tab");
+    const box = await until(() => document.getElementById("psbted-text"), "PSBT editor input");
+    // The case before leaves its own document in the editor; wipe it so the
+    // script field below can only come from this load.
+    input(box, "");
+    document.getElementById("psbted-wipe").click();
+    await until(() => !document.getElementById("psbted-out").firstElementChild, "editor pane cleared");
+    input(box, vector);
+    document.getElementById("psbted-load").click();
+    const field = await until(() => document.querySelector('[data-txout-script="0"]'), "first output script field");
+    const originalScript = field.value;
+    const resultText = () => (document.getElementById("psbted-result-b64") || {}).textContent;
+    const originalResult = resultText();
+    assert(originalResult.startsWith("cHNidP8B"), "result did not follow the load");
+    input(field, editedScript);
+    await until(() => resultText() !== originalResult, "result to follow the edit");
+    const editedResult = resultText();
+
+    // Leaving the page empties the pane; the kept document is not discarded.
+    window.dispatchEvent(new Event("blur"));
+    assert(!document.getElementById("psbted-out").firstElementChild, "leaving the page did not empty the editor pane");
+    window.dispatchEvent(new Event("focus"));
+    const restored = await until(() => document.querySelector('[data-txout-script="0"]'), "the kept document drawn again on focus");
+    equal(restored.value, editedScript, "the drawn field lost the user's edit");
+    equal(resultText(), editedResult, "the drawn result is not the edited build");
+    assert(resultText() !== originalResult, "the drawn result is the pre-edit build");
+    window.dispatchEvent(new Event("focus"));
+    assert(restored.isConnected, "a second focus with nothing concealed drew the pane again");
+
+    // The tab merely showing again is not yet the user being back.
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+    } finally {
+      delete document.visibilityState;
+    }
+    assert(!document.getElementById("psbted-out").firstElementChild, "hiding the page did not empty the editor pane");
+    document.dispatchEvent(new Event("visibilitychange"));
+    assert(!document.getElementById("psbted-out").firstElementChild, "the page showing again drew the pane before the user returned");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+    const revived = await until(() => document.querySelector('[data-txout-script="0"]'), "the kept document drawn again on the first key back");
+    equal(revived.value, editedScript, "the key-drawn field lost the user's edit");
+
+    // A Load is a fresh document: the pasted text, not the kept edits.
+    window.dispatchEvent(new Event("blur"));
+    assert(!document.getElementById("psbted-out").firstElementChild, "the second leave did not empty the editor pane");
+    input(box, vector);
+    document.getElementById("psbted-load").click();
+    const fresh = await until(() => document.querySelector('[data-txout-script="0"]'), "script field from the fresh load");
+    equal(fresh.value, originalScript, "a fresh Load kept the previous edit");
+    window.dispatchEvent(new Event("focus"));
+    assert(fresh.isConnected, "focus after a fresh Load drew over the new document");
+
+    // End Session leaves nothing to draw.
+    document.getElementById("psbted-wipe").click();
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    assert(!document.getElementById("psbted-out").firstElementChild, "End Session left something for focus or pointerdown to draw");
+    input(box, "");
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+    await until(() => !document.getElementById("calc-card").hidden, "key workspace");
+  });
+
+  await test("PSBT editor draws its connectors when it is shown again after a hidden redraw", async () => {
+    // BIP-174 valid vector 2, the same fixture the editor case above uses.
+    const vector = "cHNidP8BAKACAAAAAqsJSaCMWvfEm4IS9Bfi8Vqz9cM9zxU4IagTn4d6W3vkAAAAAAD+////qwlJoIxa98SbghL0F+LxWrP1wz3PFTghqBOfh3pbe+QBAAAAAP7///8CYDvqCwAAAAAZdqkUdopAu9dAy+gdmI5x3ipNXHE5ax2IrI4kAAAAAAAAGXapFG9GILVT+glechue4O/p+gOcykWXiKwAAAAAAAEHakcwRAIgR1lmF5fAGwNrJZKJSGhiGDR9iYZLcZ4ff89X0eURZYcCIFMJ6r9Wqk2Ikf/REf3xM286KdqGbX+EhtdVRs7tr5MZASEDXNxh/HupccC1AaZGoqg7ECy0OIEhfKaC3Ibi1z+ogpIAAQEgAOH1BQAAAAAXqRQ1RebjO4MsRwUPJNPuuTycA5SLx4cBBBYAFIXRNTfy4mVAWjTbr6nj3aAfuCMIAAAA";
+    document.querySelector('#workspace [data-workspace="psbt"]').click();
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="editor"]').click();
+    await until(() => !document.getElementById("psbted-card").hidden, "PSBT editor tab");
+    const box = await until(() => document.getElementById("psbted-text"), "PSBT editor input");
+    input(box, "");
+    document.getElementById("psbted-wipe").click();
+    await until(() => !document.getElementById("psbted-out").firstElementChild, "editor pane cleared");
+    input(box, vector);
+    document.getElementById("psbted-load").click();
+    await until(() => document.querySelector('[data-txout-script="0"]'), "first output script field");
+    const resultText = () => (document.getElementById("psbted-result-b64") || {}).textContent;
+    const loaded = resultText();
+    assert(loaded.startsWith("cHNidP8B"), "result did not follow the load");
+    const pathCount = () => document.querySelectorAll("#psbted-out .psbted-viz-svg path").length;
+    const svg = await until(() => document.querySelector("#psbted-out .psbted-viz-svg"), "diagram layer");
+    if (!svg.clientWidth) {
+      // A frame narrow enough for the stacked layout hides the diagram
+      // layer; with no width nothing is drawn and there is nothing to
+      // check. The suite's own browser window is 1280 px wide, where the
+      // checks below do run.
+      document.getElementById("psbted-wipe").click();
+      input(box, "");
+      document.querySelector('#workspace [data-workspace="calc"]').click();
+      await until(() => !document.getElementById("calc-card").hidden, "key workspace");
+      return;
+    }
+    await until(() => pathCount() === 4, "connectors drawn for the two inputs and two outputs");
+
+    // Another workspace hides the card; leaving the page and coming back
+    // draws the kept document again while the card is still hidden, which
+    // leaves the diagram layer empty.
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+    await until(() => document.getElementById("psbted-card").hidden, "PSBT editor hidden");
+    // Give the hide two rendered frames: the pane's ResizeObserver must see
+    // the hidden size at a rendered frame, as it always does when a person
+    // switches workspace, or the later show has no size change to report.
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    window.dispatchEvent(new Event("blur"));
+    assert(!document.getElementById("psbted-out").firstElementChild, "leaving the page did not empty the editor pane");
+    window.dispatchEvent(new Event("focus"));
+    await until(() => document.getElementById("psbted-out").firstElementChild, "the kept document drawn again on focus");
+    assert(document.getElementById("psbted-card").hidden, "the card did not stay hidden");
+    equal(pathCount(), 0, "the hidden redraw still drew the connectors");
+
+    // Showing the editor again must draw the connectors on its own.
+    document.querySelector('#workspace [data-workspace="psbt"]').click();
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="editor"]').click();
+    await until(() => pathCount() === 4, "connectors drawn again once the editor is shown");
+    equal(resultText(), loaded, "drawing the connectors touched the document");
+
+    document.getElementById("psbted-wipe").click();
+    input(box, "");
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+    await until(() => !document.getElementById("calc-card").hidden, "key workspace");
+  });
+
   await test("Core Wallet verifies a wallet.dat and appends a descriptor", async () => {
     // A minimal regtest descriptor wallet: the header records plus the
     // native-SegWit pair of the Bitcoin Core v28.3.0 ground-truth rows used
@@ -6151,6 +6579,96 @@
     equal(document.getElementById("psbt-error").textContent, "", "inspector rejected the explicit-zero fixture");
     assert(document.getElementById("psbt-out").textContent.includes("not valid under BIP341"), "explicit 0x00 suffix must not read as SIGHASH_DEFAULT");
     input(box, "");
+    document.getElementById("psbt-wipe").click();
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+    await until(() => !document.getElementById("calc-card").hidden, "key workspace");
+  });
+
+  await test("an Inspector or Nonce Inspector report always belongs to the fields beside it", async () => {
+    const vector = "cHNidP8BAKACAAAAAqsJSaCMWvfEm4IS9Bfi8Vqz9cM9zxU4IagTn4d6W3vkAAAAAAD+////qwlJoIxa98SbghL0F+LxWrP1wz3PFTghqBOfh3pbe+QBAAAAAP7///8CYDvqCwAAAAAZdqkUdopAu9dAy+gdmI5x3ipNXHE5ax2IrI4kAAAAAAAAGXapFG9GILVT+glechue4O/p+gOcykWXiKwAAAAAAAEHakcwRAIgR1lmF5fAGwNrJZKJSGhiGDR9iYZLcZ4ff89X0eURZYcCIFMJ6r9Wqk2Ikf/REf3xM286KdqGbX+EhtdVRs7tr5MZASEDXNxh/HupccC1AaZGoqg7ECy0OIEhfKaC3Ibi1z+ogpIAAQEgAOH1BQAAAAAXqRQ1RebjO4MsRwUPJNPuuTycA5SLx4cBBBYAFIXRNTfy4mVAWjTbr6nj3aAfuCMIAAAA";
+    const rawTx = "01000000000102fff7f7881a8099afa6940d42d1e7f6362bec38171ea3edf433541db4e4ad969f00000000" +
+      "494830450221008b9d1dc26ba6a9cb62127b02742fa9d754cd3bebf337f7a55d114c8e5cdd30be022040529b194ba3f9281a99f2b1c0a19c0489bc22ede944ccf4ecbab4cc618ef3ed01" +
+      "eeffffff" +
+      "ef51e1b804cc89d182d279655c3aa89e815b1b309fe287d9b2b55d57b90ec68a0100000000ffffffff" +
+      "02202cb206000000001976a9148280b37df378db99f66f85c95a783a76ac7a6d5988ac" +
+      "9093510d000000001976a9143bde42dbee7e4dbe6a21b2d50ce2f0167faa815988ac" +
+      "000247304402203609e17b84f6a7d30c80bfa610b5b4542f32a8a0d5447a12fb1366d7f01cc44a0220573a954c4518331561406f90300e8f3358f51928d43c212a8caed02de67eebee01" +
+      "21025476c2e83188368da1ff3e292e7acafcdb3566bb0ad253f62fc70f07aeee635711000000";
+    document.querySelector('#workspace [data-workspace="psbt"]').click();
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
+    await until(() => !document.getElementById("psbt-card").hidden, "PSBT Inspector tab");
+    const box = await until(() => document.getElementById("psbt-text"), "PSBT input");
+    const upload = (fileInput, bytes, name) => {
+      Object.defineProperty(fileInput, "files", {
+        configurable: true,
+        value: [new File([bytes], name, { type: "application/octet-stream" })],
+      });
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    // (a) An upload is stamped like a click, so pasting back an older input
+    // cannot leave the upload's report under fields it was not made from.
+    input(box, vector);
+    document.getElementById("psbt-go").click();
+    await until(() => document.getElementById("psbt-out").textContent.includes("PSBT security analysis") || document.getElementById("psbt-error").textContent, "inspector report");
+    equal(document.getElementById("psbt-error").textContent, "", "inspector rejected a valid vector");
+    const rawBytes = Uint8Array.from(rawTx.match(/../g), (pair) => parseInt(pair, 16));
+    upload(document.getElementById("psbt-file"), rawBytes, "inspected.txn");
+    await until(() => document.getElementById("psbt-out").textContent.includes("Raw Bitcoin transaction.") || document.getElementById("psbt-error").textContent, "uploaded transaction report");
+    equal(document.getElementById("psbt-error").textContent, "", "inspector rejected the uploaded transaction");
+    equal(document.getElementById("psbt-go").disabled, true, "the upload was stamped: Inspect waits over its own report");
+    input(box, vector);
+    equal(document.getElementById("psbt-out").childElementCount, 0, "the upload's report is retired once the fields differ from it");
+    equal(document.getElementById("psbt-go").disabled, false, "Inspect is on again once the fields differ");
+    // (b) The Nonce Inspector retires its report by the same rule, and its
+    // upload is stamped too.
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="nonce"]').click();
+    const nonceBox = await until(() => !document.getElementById("nonce-card").hidden && document.getElementById("nonce-text"), "Nonce Inspector tab");
+    input(nonceBox, vector);
+    document.getElementById("nonce-go").click();
+    await until(() => document.getElementById("nonce-out").children.length > 0 || document.getElementById("nonce-error").textContent, "nonce report");
+    equal(document.getElementById("nonce-error").textContent, "", "Nonce Inspector rejected a valid vector");
+    input(nonceBox, rawTx);
+    equal(document.getElementById("nonce-out").childElementCount, 0, "the nonce report is retired once the fields differ");
+    equal(document.getElementById("nonce-go").disabled, false, "Inspect Nonces is on again once the fields differ");
+    document.getElementById("nonce-go").click();
+    await until(() => document.getElementById("nonce-out").children.length > 0 || document.getElementById("nonce-error").textContent, "raw transaction nonce report");
+    equal(document.getElementById("nonce-error").textContent, "", "Nonce Inspector rejected the raw transaction");
+    document.getElementById("nonce-out").innerHTML = "";
+    const vectorBytes = Uint8Array.from(atob(vector), (char) => char.charCodeAt(0));
+    upload(document.getElementById("nonce-file"), vectorBytes, "wallet.psbt");
+    await until(() => document.getElementById("nonce-out").children.length > 0 || document.getElementById("nonce-error").textContent, "uploaded PSBT nonce report");
+    equal(document.getElementById("nonce-error").textContent, "", "Nonce Inspector rejected the uploaded PSBT");
+    equal(document.getElementById("nonce-go").disabled, true, "the nonce upload was stamped: Inspect Nonces waits over its own report");
+    // (c) Leaving the page empties both panes, so both runs can be made again.
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
+    await until(() => !document.getElementById("psbt-card").hidden, "back to the PSBT Inspector");
+    document.getElementById("psbt-go").click();
+    await until(() => document.getElementById("psbt-out").textContent.includes("PSBT security analysis") || document.getElementById("psbt-error").textContent, "inspector report before leaving");
+    equal(document.getElementById("psbt-error").textContent, "", "inspector rejected the vector before leaving");
+    window.dispatchEvent(new Event("blur"));
+    equal(document.getElementById("psbt-out").childElementCount, 0, "leaving emptied the inspector report");
+    equal(document.getElementById("nonce-out").childElementCount, 0, "leaving emptied the nonce report");
+    equal(document.getElementById("psbt-go").disabled, false, "Inspect is on again over the emptied pane");
+    equal(document.getElementById("nonce-go").disabled, false, "Inspect Nonces is on again over the emptied pane");
+    document.getElementById("psbt-go").click();
+    await until(() => document.getElementById("psbt-out").textContent.includes("PSBT security analysis") || document.getElementById("psbt-error").textContent, "inspector report after leaving");
+    equal(document.getElementById("psbt-error").textContent, "", "inspector rejected the vector after leaving");
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="nonce"]').click();
+    document.getElementById("nonce-go").click();
+    await until(() => document.getElementById("nonce-out").children.length > 0 || document.getElementById("nonce-error").textContent, "nonce report after leaving");
+    equal(document.getElementById("nonce-error").textContent, "", "Nonce Inspector rejected the vector after leaving");
+    // (d) Both inspectors render with the header network, so a switch retires
+    // a report rendered for the other network and turns Inspect back on.
+    document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
+    await until(() => !document.getElementById("psbt-card").hidden, "back to the PSBT Inspector for the network switch");
+    document.getElementById("network-picker-button").click();
+    document.querySelector('#network-picker-menu [data-network="testnet"]').click();
+    equal(document.getElementById("psbt-out").childElementCount, 0, "the mainnet report is retired on the testnet switch");
+    equal(document.getElementById("psbt-go").disabled, false, "Inspect is on again for the network on screen");
+    document.getElementById("network-picker-button").click();
+    document.querySelector('#network-picker-menu [data-network="mainnet"]').click();
+    input(box, "");
+    input(nonceBox, "");
     document.getElementById("psbt-wipe").click();
     document.querySelector('#workspace [data-workspace="calc"]').click();
     await until(() => !document.getElementById("calc-card").hidden, "key workspace");
@@ -6650,6 +7168,111 @@
     assert(recoveryText.includes("Bitcoin Core descriptor") && recoveryText.includes("wpkh(xpub6CatWdiZiodm") && recoveryText.includes("/<0;1>/*)#3r0wrtd9"), "Core descriptor is missing or incorrect");
     assert(!document.getElementById("error").textContent, "SLIP-132 derivation failed");
     assert(!document.getElementById("key-match-purpose"), "An imported account xpub cannot change its ancestral purpose");
+  });
+
+  // Runs before the known-wallet case: it types into the Key Station fields, which
+  // retires a derived wallet that the cases after the known-wallet case rely on.
+  await test("retyping an Advanced entry number keeps its hardening", async () => {
+    const advanced = document.getElementById("derivation-advanced");
+    const derivationPath = document.getElementById("derivation-path");
+    document.querySelector('#workspace [data-workspace="calc"]').click();
+    await chooseMode("Seed phrase");
+    const seed = await until(() => document.getElementById("seed"), "seed input");
+    const saved = { seed: seed.value, open: advanced.open, fields: {} };
+    for (const id of ["purpose", "network", "account"]) saved.fields[id] = { value: document.getElementById(id).value, checked: document.getElementById(`${id}-harden`).checked };
+    chooseSeedWords(12);
+    input(seed, "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about");
+    advanced.open = true;
+    const retype = (field) => {
+      field.focus();
+      field.value = "1";
+      field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "1" }));
+    };
+    const account = document.getElementById("account"), accountHarden = document.getElementById("account-harden"), accountHelp = document.getElementById("account-help");
+    retype(account);
+    equal(account.value, "1'", "Retyping the account number dropped its hardening mark");
+    assert(accountHarden.checked, "Retyping the account number unticked its Harden box");
+    assert(derivationPath.value.includes("/1'/"), `The retyped account did not stay hardened in the derivation path (${derivationPath.value})`);
+    const hardenedAccountHelp = accountHelp.textContent;
+    account.value = "1";
+    account.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
+    equal(account.value, "1'", "Deleting into the account number dropped its hardening mark");
+    assert(accountHarden.checked, "Deleting into the account number unticked its Harden box");
+    assert(derivationPath.value.includes("/1'/"), `The account did not stay hardened in the derivation path (${derivationPath.value})`);
+    accountHarden.click();
+    equal(account.value, "1", "Clicking the account Harden box did not remove the mark");
+    assert(derivationPath.value.includes("/1/"), `The unhardened account did not reach the derivation path (${derivationPath.value})`);
+    const unhardenedAccountHelp = accountHelp.textContent;
+    assert(unhardenedAccountHelp !== hardenedAccountHelp, "The account help line did not change when the mark was removed");
+    accountHarden.click();
+    equal(account.value, "1'", "Clicking the account Harden box did not restore the mark");
+    equal(accountHelp.textContent, hardenedAccountHelp, "The account help line did not return to the hardened text");
+    account.value = "";
+    account.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
+    equal(account.value, "", "Clearing the account field did not leave it empty");
+    assert(account.classList.contains("bad"), "An empty account field was not marked invalid");
+    account.value = "7";
+    account.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "7" }));
+    equal(account.value, "7'", "Retyping the cleared account number dropped its hardening mark");
+    assert(accountHarden.checked, "Retyping the cleared account number unticked its Harden box");
+    input(account, "1'");
+    const purpose = document.getElementById("purpose");
+    retype(purpose);
+    equal(purpose.value, "1'", "Retyping the purpose number dropped its hardening mark");
+    assert(document.getElementById("purpose-harden").checked, "Retyping the purpose number unticked its Harden box");
+    assert(derivationPath.value.startsWith("m/1'/"), `The retyped purpose did not stay hardened in the derivation path (${derivationPath.value})`);
+    const network = document.getElementById("network");
+    retype(network);
+    equal(network.value, "1'", "Retyping the network number dropped its hardening mark");
+    assert(document.getElementById("network-harden").checked, "Retyping the network number unticked its Harden box");
+    assert(derivationPath.value.startsWith("m/1'/1'/"), `The retyped network did not stay hardened in the derivation path (${derivationPath.value})`);
+    for (const id of ["purpose", "network", "account"]) {
+      const field = document.getElementById(id);
+      input(field, saved.fields[id].value);
+      const box = document.getElementById(`${id}-harden`);
+      if (box.checked !== saved.fields[id].checked) box.click();
+    }
+    input(seed, saved.seed);
+    advanced.open = saved.open;
+  });
+
+  await test("retyping a MultiSig path step keeps its hardening", async () => {
+    document.querySelector('#workspace [data-workspace="msig"]').click();
+    await until(() => !document.getElementById("msig-manager").hidden, "MS Station");
+    let row = document.querySelector("#msig-keys .msig-key-row");
+    assert(row, "MS Station did not show a co-signer row");
+    const keyBox = row.querySelector("textarea");
+    const rememberedKey = keyBox.value;
+    if (rememberedKey !== "") input(keyBox, "");
+    await until(() => {
+      row = document.querySelector("#msig-keys .msig-key-row");
+      return row && [...row.querySelectorAll(".msig-path-component")].some((field) => field.querySelector(".msig-path-component-harden")?.checked);
+    }, "No hardened MultiSig path step was found");
+    const cosignerAdvanced = row.querySelector(".msig-cosigner-advanced");
+    if (cosignerAdvanced && !cosignerAdvanced.open) cosignerAdvanced.open = true;
+    const component = [...row.querySelectorAll(".msig-path-component")].find((field) => field.querySelector(".msig-path-component-harden")?.checked);
+    assert(component, "No hardened MultiSig path step was found");
+    const step = component.querySelector(".msig-path-component-input"), stepHarden = component.querySelector(".msig-path-component-harden"), fullPath = row.querySelector(".msig-full-path");
+    const rememberedPath = fullPath.value, rememberedStep = step.value, stepNumber = rememberedStep.replace(/[^0-9]/g, "");
+    step.value = stepNumber;
+    step.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
+    equal(step.value, `${stepNumber}'`, "Deleting into a hardened MultiSig path step dropped its mark");
+    assert(stepHarden.checked, "Deleting into a hardened MultiSig path step unticked its Harden box");
+    equal(fullPath.value, rememberedPath, "The MultiSig full path changed when a hardened step was edited");
+    step.value = "7";
+    step.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "7" }));
+    equal(step.value, "7'", "Retyping a hardened MultiSig path step dropped its mark");
+    assert(stepHarden.checked, "Retyping a hardened MultiSig path step unticked its Harden box");
+    assert(fullPath.value.includes("/7'"), `The retyped MultiSig step did not reach the full path hardened (${fullPath.value})`);
+    step.value = stepNumber;
+    step.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: stepNumber }));
+    equal(fullPath.value, rememberedPath, "The MultiSig full path was not restored after the step edits");
+    if (cosignerAdvanced) cosignerAdvanced.open = false;
+    if (rememberedKey !== "") {
+      const currentKeyBox = document.querySelector("#msig-keys .msig-key-row").querySelector("textarea");
+      input(currentKeyBox, rememberedKey);
+    }
+    document.querySelector('#workspace [data-workspace="calc"]').click();
   });
 
   await test("a known BIP39 wallet can be derived through the UI", async () => {
@@ -7234,6 +7857,31 @@
     assert(document.getElementById("sp-out-addr-0")?.matches("[data-copy-field]"), "the output address is not a copy target");
     assert(document.getElementById("sp-out").textContent.includes("1 taproot output"), "session-resolved send did not compute the output");
     assert(document.getElementById("sp-out").textContent.includes("tb1p"), "the output did not render as testnet P2TR");
+    // A kept result belongs to the exact fields it was computed from: editing
+    // the inputs, the recipients or the network retires it, while an event
+    // from inside the Results frame leaves it alone.
+    input(document.getElementById("sp-send-vins"), JSON.stringify(ownedVin) + " ");
+    assert(!document.getElementById("sp-out").childElementCount, "editing the inputs kept the old send result");
+    assert(!document.getElementById("sp-out-addr-0"), "editing the inputs kept the old output address");
+    assert(!document.getElementById("sp-send-go").disabled, "editing the inputs disabled Send");
+    document.getElementById("sp-send-go").click();
+    await until(() => document.getElementById("sp-out-addr-0") || document.getElementById("sp-error").textContent, "SP send recomputes");
+    assert(document.getElementById("sp-out-addr-0"), "the recomputed send did not paint the output address");
+    input(document.getElementById("sp-recipients"), recipient + " ");
+    assert(!document.getElementById("sp-out").childElementCount, "editing the recipients kept the old send result");
+    document.getElementById("sp-send-go").click();
+    await until(() => document.getElementById("sp-out-addr-0") || document.getElementById("sp-error").textContent, "SP send recomputes");
+    assert(document.getElementById("sp-out-addr-0"), "the recomputed send did not paint the output address");
+    spNetwork.dispatchEvent(new Event("change", { bubbles: true }));
+    assert(!document.getElementById("sp-out").childElementCount, "changing the network kept the old send result");
+    document.getElementById("sp-send-go").click();
+    await until(() => document.getElementById("sp-out-addr-0") || document.getElementById("sp-error").textContent, "SP send recomputes");
+    assert(document.getElementById("sp-out-addr-0"), "the recomputed send did not paint the output address");
+    const insideResults = document.createElement("span");
+    document.getElementById("sp-out").appendChild(insideResults);
+    insideResults.dispatchEvent(new Event("input", { bubbles: true }));
+    assert(document.getElementById("sp-out-addr-0"), "an event from inside the Results frame retired its result");
+    insideResults.remove();
     // A pasted scalar is refused.
     input(document.getElementById("sp-send-vins"), JSON.stringify([{ ...ownedVin[0], private_key: "01".repeat(32) }]));
     document.getElementById("sp-send-go").click();
@@ -7476,6 +8124,24 @@
     equal(`${document.getElementById("msig-branch-start").value}/${document.getElementById("msig-branch-range").value}`, "5/1", "A /7/5/* import did not set the window to branch 5");
     assert(document.querySelector("#msig-keys .msig-full-path").value.endsWith(`${firstPath.slice(1)}/7`), `A /7/5/* import did not keep the public step on the key (${document.querySelector("#msig-keys .msig-full-path").value})`);
     assert(!document.getElementById("msig-go").disabled, `An imported wallet with a public step did not validate: ${document.getElementById("msig-go").title}`);
+    document.getElementById("msig-wipe").click();
+    // A descriptor whose wrapper names a different script type than its key
+    // origins is refused before anything in the form changes: the form takes
+    // the script type from the keys, so importing would build another wallet.
+    input(document.getElementById("msig-network"), /\]tpub/.test(importedKey) ? "1" : "0");
+    importPanel.open = true;
+    input(document.getElementById("msig-descriptor"), `sh(wsh(sortedmulti(1,${importedKey}/0/*)))`);
+    document.getElementById("msig-descriptor-import").click();
+    const refusalStatus = document.getElementById("msig-descriptor-status");
+    assert(refusalStatus.classList.contains("bad") && !refusalStatus.hidden, "A descriptor whose wrapper disagrees with its key origins was not refused");
+    equal(document.getElementById("msig-x-0").value, "", "A refused descriptor still filled a co-signer field");
+    assert(!document.getElementById("msig-threshold-control").disabled, "A refused descriptor locked the quorum controls");
+    assert(document.getElementById("msig-go").disabled, "A refused descriptor enabled deriving");
+    // The same keys under their own wrapper still import.
+    input(document.getElementById("msig-descriptor"), `wsh(sortedmulti(1,${importedKey}/0/*))`);
+    document.getElementById("msig-descriptor-import").click();
+    assert(document.getElementById("msig-x-0").value !== "", "A descriptor whose wrapper matches its keys did not import after a refusal");
+    assert(!document.getElementById("msig-descriptor-status").classList.contains("bad"), "A matching descriptor kept the refusal status");
     document.getElementById("msig-wipe").click();
     // A known spec's key on the wrong script type is never silently Custom:
     // a BIP44 origin on a Native SegWit card keeps the card's spec and is
@@ -7778,6 +8444,45 @@
     equal(multisigDerive.title === "A derivation is already running.", false, "The multisig derive button kept its busy hint after the run");
   });
 
+  await test("typing a two-digit key count does not lower the signatures needed", async () => {
+    const msigTab = document.querySelector('#workspace [data-workspace="msig"]');
+    assert(msigTab, "MultiSig workspace tab is missing");
+    msigTab.click();
+    const mSlider = document.getElementById("msig-m");
+    const nSlider = document.getElementById("msig-n");
+    const nNumber = document.getElementById("msig-n-number");
+    if (mSlider.value !== "2") input(mSlider, "2");
+    if (nSlider.value !== "3") input(nSlider, "3");
+    equal(mSlider.value, "2");
+    equal(nSlider.value, "3");
+    // "12" is "1" for a moment: a key count below the signatures needed must
+    // wait for the box to be committed, not drop a 2-of-3 to 1-of-12.
+    input(nNumber, "1");
+    equal(mSlider.value, "2", "the first digit of 12 lowered the signatures needed");
+    equal(nSlider.value, "3", "the first digit of 12 changed the key count");
+    equal(document.querySelectorAll("#msig-keys textarea").length, 3);
+    equal(nNumber.value, "1", "the key-count box was rewritten while it was being typed");
+    input(nNumber, "12");
+    equal(nSlider.value, "12");
+    equal(mSlider.value, "2");
+    equal(document.querySelectorAll("#msig-keys textarea").length, 12);
+    input(nNumber, "1");
+    nNumber.dispatchEvent(new Event("change", { bubbles: true }));
+    equal(mSlider.value, "1");
+    equal(nSlider.value, "1");
+    equal(document.querySelectorAll("#msig-keys textarea").length, 1);
+    input(nNumber, "3");
+    nNumber.dispatchEvent(new Event("change", { bubbles: true }));
+    const mNumber = document.getElementById("msig-m-number");
+    input(mNumber, "2");
+    mNumber.dispatchEvent(new Event("change", { bubbles: true }));
+    equal(mSlider.value, "2");
+    equal(nSlider.value, "3");
+    const keyTab = document.querySelector('#workspace [data-workspace="calc"]');
+    assert(keyTab, "key workspace tab is missing");
+    keyTab.click();
+  });
+
   await test("multisig purpose follows standard selections, detects origins, and accepts a custom index", async () => {
     const legacyTab = [...document.querySelectorAll("#acct-tabs button")].find((button) => button.textContent.includes("Legacy"));
     assert(legacyTab, "Legacy account tab is missing");
@@ -7845,6 +8550,7 @@
     );
     input(document.getElementById("msig-x-1"), "");
     input(document.getElementById("msig-n-number"), "1");
+    document.getElementById("msig-n-number").dispatchEvent(new Event("change", { bubbles: true }));
     equal(document.getElementById("msig-m").value, "1");
     equal(document.getElementById("msig-n").value, "1");
     equal(document.querySelectorAll("#msig-keys textarea").length, 1);
@@ -7938,6 +8644,7 @@
     script.click();
     input(document.getElementById("msig-network"), "0");
     input(document.getElementById("msig-n-number"), "1");
+    document.getElementById("msig-n-number").dispatchEvent(new Event("change", { bubbles: true }));
   };
   const setMsigArrivedSpec = (id) => {
     const select = document.querySelector("#msig-keys [data-msig-spec]");
@@ -8110,6 +8817,7 @@
     setMsigScript("p2wsh");
     input(document.getElementById("msig-network"), "0");
     input(document.getElementById("msig-n-number"), "1");
+    document.getElementById("msig-n-number").dispatchEvent(new Event("change", { bubbles: true }));
     // The key declares branch 0 only, so the window must be exactly branch 0 (#1518 panel rule).
     input(document.getElementById("msig-branch-range"), "1");
     input(document.getElementById("msig-x-0"), decorated);
@@ -8215,6 +8923,7 @@
     setMsigScript("p2wsh");
     input(document.getElementById("msig-network"), "0");
     input(document.getElementById("msig-n-number"), "1");
+    document.getElementById("msig-n-number").dispatchEvent(new Event("change", { bubbles: true }));
     input(document.getElementById("msig-x-0"), `${deepKey}/*`);
     await until(
       () => (document.querySelector("[data-msig-key-status]")?.textContent || "").includes("branch 20, outside the form's branch window 0-1"),
@@ -8641,6 +9350,60 @@
   // fingerprint of the published xprv above (vectors[0].xprv), and the PSBT
   // and Nonce session roots are that xprv itself. @scure/bip32 reports the
   // fingerprint as b4e3f5ed; the empty passphrase is 73c5da0a.
+  // The box's text is the mask, never the passphrase, so it must not leave
+  // the box: bullets copied, cut or dragged out and pasted back arrive as an
+  // ordinary insert and are stored as the passphrase. A password field
+  // refuses the same three.
+  await test("a masked passphrase box refuses copy, cut and drag", async () => {
+    const bullets = (n) => "•".repeat(n);
+    const pass = document.getElementById("pass"), psbtPass = document.getElementById("psbt-pass");
+    let psbtFilled = false, wordsChecked = false;
+    const typePass = (field, text) => {
+      field.focus();
+      for (const character of text) field.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data: character, cancelable: true, bubbles: true }));
+    };
+    const refuses = (field, text) => {
+      const before = field.value;
+      equal(before, bullets([...text].length), "the passphrase box did not hold only the mask");
+      for (const event of [new ClipboardEvent("copy", { bubbles: true, cancelable: true }), new ClipboardEvent("cut", { bubbles: true, cancelable: true }), new DragEvent("dragstart", { bubbles: true, cancelable: true })]) {
+        field.dispatchEvent(event);
+        equal(event.defaultPrevented, true, `a masked passphrase box did not refuse ${event.type}`);
+      }
+      equal(field.value, before, "a copy, cut or drag changed the passphrase box");
+      equal(field.value, bullets([...text].length), "the passphrase box held more than the mask");
+    };
+    try {
+      document.querySelector('#workspace [data-workspace="calc"]').click();
+      await until(() => !document.getElementById("key-manager").hidden, "key workspace");
+      chooseSeedWords(12);
+      await chooseMode("Seed phrase");
+      const wordsSwitch = await until(() => document.getElementById("passphrase-bip39-words"), "the passphrase word-mode switch");
+      wordsChecked = wordsSwitch.checked;
+      if (wordsSwitch.checked) wordsSwitch.click();
+      input(document.getElementById("seed"), vectors[0].mnemonic);
+      input(pass, "");
+      typePass(pass, "TREZOR");
+      refuses(pass, "TREZOR");
+
+      document.querySelector('#workspace [data-workspace="psbt"]').click();
+      document.querySelector('#psbt-tool-tabs [data-psbt-tool="inspector"]').click();
+      await until(() => !document.getElementById("psbt-card").hidden, "PSBT Inspector");
+      document.getElementById("psbt-wipe").click();
+      input(document.getElementById("psbt-text"), "0000000000");
+      input(document.getElementById("psbt-key"), vectors[0].mnemonic);
+      typePass(psbtPass, "TREZOR");
+      psbtFilled = true;
+      refuses(psbtPass, "TREZOR");
+    } finally {
+      if (psbtFilled) document.getElementById("psbt-wipe").click();
+      document.querySelector('#workspace [data-workspace="calc"]').click();
+      const wordsSwitch = document.getElementById("passphrase-bip39-words");
+      if (wordsSwitch && wordsSwitch.checked !== wordsChecked) wordsSwitch.click();
+      input(pass, "");
+      chooseSeedWords(24);
+    }
+  });
+
   await test("station passphrase fields hold only bullets, and the passphrase still derives the published seed", async () => {
     const bullets = (n) => "\u2022".repeat(n);
     const mnemonic = vectors[0].mnemonic;

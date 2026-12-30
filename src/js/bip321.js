@@ -8,6 +8,15 @@
 const SP_ADDRESS = /^(sp|tsp)1[0-9a-z]{60,}$/i;
 const LIGHTNING_KEYS = new Set(["lightning", "lno"]);
 
+// An error line is read next to key material, so pasted text is never echoed
+// raw: anything outside the printable-ASCII unreserved set becomes "?", and
+// overlong input is cut. Direction overrides, control characters and
+// look-alike letters cannot rewrite what the user reads.
+function shown(value, max) {
+  const clean = String(value).replace(/[^A-Za-z0-9._~-]/g, "?");
+  return clean.length > max ? `${clean.slice(0, max)}...` : clean;
+}
+
 function decodeComponent(raw, what) {
   try {
     return decodeURIComponent(String(raw).replace(/\+/g, "%20"));
@@ -92,7 +101,7 @@ export function parseBitcoinUri(raw) {
   if (!match) return null;
   const params = parseQuery(match[2] || "");
   for (const { key } of params) {
-    if (key.startsWith("req-")) throw new Error(`Unsupported required URI parameter: ${key}.`);
+    if (key.startsWith("req-")) throw new Error(`Unsupported required URI parameter: ${shown(key, 40)}.`);
   }
   const silentPayments = params.filter((item) => item.key === "sp").map((item) => assertSilentPaymentAddress(item.value));
   const lightning = params.some((item) => LIGHTNING_KEYS.has(item.key));
@@ -142,14 +151,14 @@ export function parseRecipientLine(line) {
       amount: uri.amount || null,
       amountSats: uri.amountSats,
       alternatives: distinct.length > 1 ? distinct.length : 0,
-      // Display-only: never silently discard a hybrid URI's unused fallback.
-      ...(uri.address ? { fallbackAddress: uri.address } : {}),
+      // Display-only, so it is filtered like the error lines: never silently discard a hybrid URI's unused fallback.
+      ...(uri.address ? { fallbackAddress: shown(uri.address, 90) } : {}),
     }];
   }
   if (text.includes("@") && !SP_ADDRESS.test(text)) {
     throw new Error("This page does not resolve DNS. Paste a bitcoin:?sp= URI or an sp1q address.");
   }
-  if (!SP_ADDRESS.test(text)) throw new Error(`Not a silent payment address: ${text.slice(0, 24)}`);
+  if (!SP_ADDRESS.test(text)) throw new Error(`Not a silent payment address: ${shown(text, 24)}`);
   return [{ address: assertSilentPaymentAddress(text), count, lightning: false, amount: null, amountSats: null, alternatives: 0 }];
 }
 

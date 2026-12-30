@@ -36,6 +36,7 @@ const pairKey = (pair) => `${String(pair.key).toLowerCase()}:${String(pair.value
 // Key types with their own checks; every other field must already be in the
 // original input.
 const OWN_CODES = new Set([0x00, 0x01, 0x02, 0x03, 0x06, 0x07, 0x08, 0x13, 0x14, 0x16]);
+const KEYLESS_TYPES = new Set([0x00, 0x01, 0x03, 0x07, 0x08]);
 
 const inputUtxo = (map) => {
   const witness = map.find((pair) => isKeyless(pair) && keyType(pair) === 0x01);
@@ -250,6 +251,8 @@ const badDoc = () => ({
   receiverInputs: [],
   senderSpendBefore: null,
   senderSpendAfter: null,
+  paymentBefore: null,
+  paymentAfter: null,
 });
 
 const validDoc = (doc) => {
@@ -319,6 +322,19 @@ const check = (original, proposal, options) => {
   };
   duplicateKeys(original, "original");
   duplicateKeys(proposal, "proposal");
+
+  const malformedFields = (doc, name) => {
+    const maps = [...doc.inputs, ...doc.outputs];
+    if (Array.isArray(doc.globals)) maps.push(doc.globals);
+    const malformed = maps.some((map) =>
+      map.some((pair) => isObject(pair) && typeof pair.decodeError === "string" && pair.decodeError !== ""),
+    );
+    if (!malformed) return;
+    if (name === "original") problem("original_field_malformed");
+    else problem("proposal_field_malformed");
+  };
+  malformedFields(original, "original");
+  malformedFields(proposal, "proposal");
 
   const originalIndex = new Map();
   original.tx.inputs.forEach((input, i) => {
@@ -397,7 +413,11 @@ const check = (original, proposal, options) => {
     // tap internal key, merkle root, proprietary, unknown) would be used by
     // the sender's signer, so it must already be in the original.
     const originalPairs = new Set(originalMap.map(pairKey));
-    if (map.some((pair) => !OWN_CODES.has(keyType(pair)) && !originalPairs.has(pairKey(pair)))) {
+    if (map.some((pair) => {
+      if (originalPairs.has(pairKey(pair))) return false;
+      const type = keyType(pair);
+      return !OWN_CODES.has(type) || (KEYLESS_TYPES.has(type) && !isKeyless(pair));
+    })) {
       problem("sender_input_field_added", { input: i });
     }
   }
@@ -600,10 +620,14 @@ const check = (original, proposal, options) => {
     if (before - after > maxContribution) problem("sender_overpays");
   }
 
+  let paymentBefore = null;
+  let paymentAfter = null;
   if (paymentIndex === null) {
     skip("payment_output");
   } else {
     const script = original.tx.outputs[paymentIndex].scriptPubKey.toLowerCase();
+    paymentBefore = sumTo(original.tx.outputs, script).toString();
+    paymentAfter = sumTo(proposal.tx.outputs, script).toString();
     const value = BigInt(original.tx.outputs[paymentIndex].value);
     const allowSubstitution = options.allowOutputSubstitution === true;
     // BIP-78: "If the output is the payment output and payment output
@@ -616,12 +640,18 @@ const check = (original, proposal, options) => {
   }
 
   const status = problems.length > 0 ? "problems" : unchecked.length > 0 ? "incomplete" : "ok";
-  return { status, problems, unchecked, claimedRules, senderInputs, receiverInputs, senderSpendBefore, senderSpendAfter };
+  return { status, problems, unchecked, claimedRules, senderInputs, receiverInputs, senderSpendBefore, senderSpendAfter, paymentBefore, paymentAfter };
 };
 
 export function checkPayjoinProposal(original, proposal, options = {}) {
   try {
     if (!validDoc(original) || !validDoc(proposal)) return badDoc();
+    if (
+      (typeof original.rustBitcoinError === "string" && original.rustBitcoinError !== "") ||
+      (typeof proposal.rustBitcoinError === "string" && proposal.rustBitcoinError !== "")
+    ) {
+      return badDoc();
+    }
     return check(original, proposal, isObject(options) ? options : {});
   } catch {
     return badDoc();

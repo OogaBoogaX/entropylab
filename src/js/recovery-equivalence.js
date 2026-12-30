@@ -326,7 +326,7 @@ function purposesForPrefix(prefix) {
  * @returns {{ steps: Array<{name: string, ok: boolean, detail?: string}>,
  *             verdict: "consistent" | "inconsistent" | "insufficient",
  *             mismatchAt?: string,
- *             descriptorBranch: 0 | 1 | null }}
+ *             descriptorBranch: 0 | 1 | null, addressScanScriptType: string | null, addressTypeOpen: boolean, addressTypeSource: string | null (address metadata is null/false/null unless consistent) }}
  */
 export function compareRecoveryArtifacts(artifacts, opts) {
   const { network = "mainnet", receiveIndex = 0 } = opts ?? {};
@@ -581,6 +581,9 @@ export function compareRecoveryArtifacts(artifacts, opts) {
   const seedAccounts = new Map();
   let keyPathMiss = false;
   const keyPathsTried = [];
+  let addressScanScriptType = null;
+  let addressTypeOpen = false;
+  let addressTypeSource = null;
   for (const seedClaim of seedClaimsList) {
     const perKey = new Map();
     seedAccounts.set(seedClaim, perKey);
@@ -734,7 +737,13 @@ export function compareRecoveryArtifacts(artifacts, opts) {
       const purposes = purposesForPrefix(keyClaim.keyPrefix).filter((p) => seedPurpose == null || p.purpose === seedPurpose);
       for (const { scriptType } of purposes) {
         tried.push(`${keyClaim.source} ${scriptType}`);
-        if (scanAccount(account, scriptType, keyClaim.network, keyClaim.source)) break;
+        if (scanAccount(account, scriptType, keyClaim.network, keyClaim.source)) {
+          addressScanScriptType = scriptType;
+          addressTypeSource = "key";
+          addressTypeOpen = purposes.length > 1
+            && keyClaims.every((claim) => !claim.scriptTypeClaim);
+          break;
+        }
       }
     }
     // A supplied key decides where the address must be found: the seed-only
@@ -753,11 +762,25 @@ export function compareRecoveryArtifacts(artifacts, opts) {
           }
           const label = `${seedClaim.source} m/${purpose}'/${coin}'/0'`;
           tried.push(label);
-          if (scanAccount(account, scriptType, seedNetwork, label)) break;
+          if (scanAccount(account, scriptType, seedNetwork, label)) {
+            addressScanScriptType = scriptType;
+            addressTypeSource = "seed";
+            addressTypeOpen = true;
+            break;
+          }
         }
       }
     }
     if (matched) {
+      // A naming key that contradicts the matched type restores a wallet
+      // that does not show this address, so it is a Script type mismatch.
+      if (addressTypeSource === "key") {
+        for (const claim of keyClaims) {
+          if (claim.scriptTypeClaim && claim.scriptTypeClaim !== addressScanScriptType) {
+            steps.push(stepFail("Script type", `${claim.source} claims ${claim.scriptTypeClaim}, the address matched as ${addressScanScriptType}`));
+          }
+        }
+      }
       steps.push({ name: "Receive address", ok: true, detail: `matched ${matched}` });
     } else if (tried.length > 0) {
       steps.push(stepFail("Receive address", `address not among the first 20 receive/change addresses of ${tried.join(", ")}`));
@@ -773,6 +796,10 @@ export function compareRecoveryArtifacts(artifacts, opts) {
     result.descriptorUsed = descriptorClaims !== null;
     result.keyPathMiss = keyPathMiss && !accountKeysDiffer;
     result.keyPathsTried = keyPathsTried;
+    const consistent = result.verdict === "consistent";
+    result.addressScanScriptType = consistent ? addressScanScriptType : null;
+    result.addressTypeOpen = consistent && addressTypeOpen && addressScanScriptType !== null && descriptorClaims === null;
+    result.addressTypeSource = result.addressTypeOpen ? addressTypeSource : null;
     return withChecksum(result, checksumStatus);
   };
   // A supplied artifact that could not be checked is never a pass.

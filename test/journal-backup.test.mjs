@@ -743,7 +743,7 @@ test("vault backups are bounded and schema-checked on both directions", () => {
   assert.equal(parseKeyVault(serializeKeyVault([managedKey({ result: null })])).keys[0].needsDerivation, true);
   assert.throws(() => serializeKeyVault([managedKey({ fields: [] })]), /invalid key/);
   assert.throws(() => parseKeyVault(JSON.stringify({ format: KEY_VAULT_FORMAT, version: KEY_VAULT_VERSION })), /too many keys/);
-  assert.throws(() => parseKeyVault(JSON.stringify({ format: KEY_VAULT_FORMAT, version: KEY_VAULT_VERSION + 1, keys: [] })), /not a supported/);
+  assert.throws(() => parseKeyVault(JSON.stringify({ format: KEY_VAULT_FORMAT, version: 4, keys: [] })), /not a supported/);
   const ignoredDefault = parseKeyVault(JSON.stringify({ format: KEY_VAULT_FORMAT, version: KEY_VAULT_VERSION, keys: [] }));
   assert.deepEqual(ignoredDefault, { keys: [], ignoredKeys: [] });
   assert.ok(serializeKeyVault([]).endsWith("}\n")); // stable on-disk shape
@@ -968,6 +968,15 @@ test("complete backup: the separate two-MiB total limit does not relax component
   assert.throws(() => parseDocument(JSON.stringify(entryTooLarge)), /too large/);
 });
 
+test("complete backup: a version-3 Key Manager payload is accepted", () => {
+  const fixture = completeBackupFixture(), vault = JSON.parse(fixture.backup.keyManager);
+  vault.version = 3;
+  vault.keys[0].passphraseRefused = true;
+  fixture.backup.keyManager = JSON.stringify(vault);
+  const opened = parseDocument(JSON.stringify(fixture));
+  assert.equal(opened.backup.keyManager.keys[0].passphraseRefused, true);
+});
+
 test("complete backup: every component is required and schema checked", () => {
   for (const field of ["notebook", "keyManager", "includedKeys", "activeKey", "snapshot", "log"]) {
     const fixture = completeBackupFixture();
@@ -982,7 +991,7 @@ test("complete backup: every component is required and schema checked", () => {
     (b) => { b.notebook = '{"format":"wrong","version":1,"pages":[]}'; },
     (b) => { b.notebook = JSON.stringify({ format: NOTEBOOK_FORMAT, version: NOTEBOOK_VERSION, pages: [{ content: [{ type: "html", text: "<script>" }] }] }); },
     (b) => { b.keyManager = []; },
-    (b) => { b.keyManager = '{"format":"entropylab-key-manager","version":3,"keys":[]}'; },
+    (b) => { b.keyManager = '{"format":"entropylab-key-manager","version":4,"keys":[]}'; },
     (b) => { b.keyManager = '{"format":"entropylab-key-manager","version":2,"keys":[{"fields":null}]}'; },
     (b) => { b.snapshot = { text: "saved", includePrivate: "false" }; },
     (b) => { b.snapshot.text = { secret: "text" }; },

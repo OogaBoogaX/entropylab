@@ -12,7 +12,12 @@
 //      Vanity grind in progress is terminated, not wiped: worker.terminate()
 //      is a hard kill, so the worker's message loop never runs wipeSecrets()
 //      and its linear memory is freed unzeroed — only closing the tab covers
-//      it;
+//      it. The Lightning key worker is different: End Session first asks it
+//      to scrub its secrets and its WebAssembly memory and waits for its
+//      "scrubbed" answer (bounded, 500 ms in all), and the synthetic
+//      pagehides leave an awaited worker to that answer; only a worker that
+//      does not confirm in time is terminated unconfirmed, and the ended
+//      screen says so instead of claiming a complete wipe;
 //   2. the WebAssembly modules' whole linear memory, overwritten with the
 //      patterns 0x55, 0xAA and 0xFF and then zeroed, and the modules retired
 //      so nothing can run on them again;
@@ -66,7 +71,7 @@ export const endSessionCardHtml = () => `
 
 // The screen left behind. Built from elements and textContent: nothing of the
 // session, and no catalog markup, reaches it.
-export const renderSessionEnded = (doc, { clipboardCleared = false } = {}) => {
+export const renderSessionEnded = (doc, { clipboardCleared = false, workersWiped = true } = {}) => {
   const main = doc.createElement("main");
   main.className = "sanity-failure";
   main.dataset.sessionEnded = "";
@@ -88,12 +93,20 @@ export const renderSessionEnded = (doc, { clipboardCleared = false } = {}) => {
   title.textContent = t("Session ended");
   const text = doc.createElement("div");
   text.className = "end-session-text";
+  const paragraphs = [];
   const line = (value) => {
     const element = doc.createElement("p");
     element.textContent = value;
     text.append(element);
+    paragraphs.push(element);
   };
   line(t("EntropyLab wiped every key, seed and field this page held. A Vanity grind cut short mid-run is the one exception: its workers are stopped, not wiped — closing the tab covers them."));
+  if (workersWiped !== true) {
+    // A key worker was stopped before it confirmed its wipe: the first
+    // sentence must not claim a complete wipe.
+    paragraphs[0].textContent = t("EntropyLab wiped the keys, seeds and fields this page held, except in workers that were stopped mid-run: a Vanity grind, and a Lightning worker that did not confirm its wipe in time. Closing the tab covers them.");
+    paragraphs[0].setAttribute("data-session-workers", "unconfirmed");
+  }
   line(t("Close this tab now, or quit the browser: that is what erases the copies the browser keeps for itself. Reloading starts a new session but does not erase them."));
   if (clipboardCleared) line(t("The clipboard was emptied. Clipboard history and cloud clipboard sync keep their own copies of what was copied."));
   line(t("Chrome and Edge keep running after the last window closes unless “Continue running background apps” is off in their System settings."));
@@ -127,7 +140,19 @@ export const clearSavedPreferences = (win) => {
   }
 };
 
-export const endSession = async ({ win = window, doc = document, retireModules = [], clearClipboard = async () => false } = {}) => {
+export const endSession = async ({ win = window, doc = document, retireModules = [], retireWorkers = [], clearClipboard = async () => false } = {}) => {
+  // The key workers first, before the first pagehide: each retire asks its
+  // worker to scrub itself and answer, and marks it so the synthetic
+  // pagehides below leave it to that answer or its bound. A retire that
+  // throws or rejects counts as unconfirmed; every wipe settles to true or
+  // false, so the wait below cannot reject.
+  const workerWipes = retireWorkers.map((retire) => {
+    try {
+      return Promise.resolve(retire()).then((ok) => ok === true, () => false);
+    } catch {
+      return Promise.resolve(false);
+    }
+  });
   win.dispatchEvent(new win.PageTransitionEvent("pagehide", { persisted: false }));
   // The retires cannot throw today; if one ever does, the screen and
   // window.close() below must still run, so keep this sequence flat.
@@ -138,12 +163,24 @@ export const endSession = async ({ win = window, doc = document, retireModules =
   // Started inside the confirm click, while the browser still counts it as
   // the user's action; some browsers refuse a clipboard write without one.
   const clipboardCleared = await clearClipboard().catch(() => false);
+  // The key workers' chance to confirm their wipes: wait for every retire,
+  // but never longer than 500 ms in all — a wipe that has not settled by
+  // then counts as unconfirmed. With no retireWorkers there is no timer and
+  // no wait, and the screen claims a complete wipe as before.
+  let workersWiped = true;
+  if (workerWipes.length > 0) {
+    const after = typeof win.setTimeout === "function" ? win.setTimeout.bind(win) : setTimeout;
+    workersWiped = await Promise.race([
+      Promise.all(workerWipes).then((results) => results.every((ok) => ok === true)),
+      new Promise((resolve) => after(() => resolve(false), 500)),
+    ]);
+  }
   // A bfcache pageshow during that await can rebind panels. Wipe those
   // bindings again before replacing the DOM.
   win.dispatchEvent(new win.PageTransitionEvent("pagehide", { persisted: false }));
   // A pagehide listener can save a preference again while wiping.
   clearSavedPreferences(win);
-  renderSessionEnded(doc, { clipboardCleared });
+  renderSessionEnded(doc, { clipboardCleared, workersWiped });
   win.close();
 };
 
@@ -175,10 +212,23 @@ export const initEndSessionConfirm = (onEnd) => {
   confirmButton.textContent = t("End Session");
   cancelButton.textContent = t("Cancel");
   const focusables = [confirmButton, cancelButton];
+  let ending = false;
   cancelButton.addEventListener("click", () => modal.hide());
   confirmButton.addEventListener("click", () => {
     modal.hide({ restoreFocus: false });
-    onEnd();
+    if (ending) return;
+    ending = true;
+    try {
+      const result = onEnd();
+      if (result && typeof result.finally === "function") {
+        result.finally(() => { ending = false; });
+      } else {
+        ending = false;
+      }
+    } catch (error) {
+      ending = false;
+      throw error;
+    }
   });
   return { open: (opener) => modal.show(cancelButton, opener), isOpen: modal.isOpen };
 };

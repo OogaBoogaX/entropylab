@@ -194,6 +194,22 @@ test("Key Manager backups carry a passphrase refusal only as boolean true", () =
   }
 });
 
+test("Key Manager version 3 is conditional and versions 1 through 3 remain readable", () => {
+  const plain = key(), refused = key({ passphraseRefused: true });
+  assert.equal(JSON.parse(serializeKeyVault([plain])).version, 2);
+  assert.equal(JSON.parse(serializeKeyVault([plain], [plain])).version, 2);
+  for (const collection of ["keys", "ignoredKeys"]) {
+    const text = serializeKeyVault(collection === "keys" ? [refused] : [], collection === "ignoredKeys" ? [refused] : []);
+    assert.equal(JSON.parse(text).version, 3);
+    assert.equal(parseKeyVault(text)[collection][0].passphraseRefused, true);
+  }
+  for (const version of [1, 2, 3]) {
+    const opened = parseKeyVault(JSON.stringify({ format: KEY_VAULT_FORMAT, version, keys: [plain], ignoredKeys: [] }));
+    assert.equal(opened.keys.length, 1);
+  }
+  assert.throws(() => parseKeyVault(JSON.stringify({ format: KEY_VAULT_FORMAT, version: 4, keys: [] })), /not a supported/);
+});
+
 test("Key Manager payload validation rejects malformed or oversized files", () => {
   assert.throws(() => parseKeyVault("not json"), /not valid Key Manager JSON/);
   assert.throws(() => parseKeyVault('{"format":"other","version":1,"keys":[]}'), /not a supported/);

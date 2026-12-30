@@ -966,9 +966,9 @@ test("SeedQR check uses the supplied address table only in preview", () => {
       },
     });
     try {
-      // All-zero 128-bit entropy is a valid CompactSeedQR/BIP-39 fixture
-      // (abandon ×11, about), independently of the renderer under test.
-      doc.getElementById("seedqr-check-text").value = "0".repeat(32);
+      // All-ones 128-bit entropy (zoo ×11, wrong) is a valid CompactSeedQR
+      // fixture; all-digit hex is refused as a likely truncated Standard SeedQR.
+      doc.getElementById("seedqr-check-text").value = "f".repeat(32);
       doc.getElementById("seedqr-check-text-run").onclick();
       return { html: markupOf(host), calls, rows };
     } finally {

@@ -111,12 +111,59 @@ function sectionHarness() {
   };
   loadFunctions(context, [
     "hodlJournalActivePage", "hodlJournalStoreNotesText", "hodlKeyManagerStates",
-    "hodlKeyManagerEntry", "hodlKeyManagerArchiveEntry", "hodlKeyManagerHasInputs", "hodlKeyManagerCapacityError", "hodlPassphraseText", "hodlStoredPassphraseBytes",
+    "hodlKeyManagerEntry", "hodlKeyManagerArchiveEntry", "hodlKeyPassphraseUnusable", "hodlKeyManagerHasInputs", "hodlKeyManagerCapacityError", "hodlPassphraseText", "hodlStoredPassphraseBytes",
     "hodlNewKeyState", "hodlKeyManagerImportedState",
     "hodlJournalUnlocked", "hodlJournalMarkDirty", "hodlNetworkFamily",
   ]);
   return { context, journal, fields };
 }
+
+test("archive and export mark lost passphrases before cached results are dropped", () => {
+  const { context: c } = sectionHarness();
+  const marked = { ...vaultEntry("Marked"), id: 1, passphraseRefused: true, result: null };
+  const lost = { ...vaultEntry("Lost"), id: 2, needsDerivation: false, result: { network: "mainnet", passphraseUsed: true } };
+  const blank = { ...vaultEntry("Intentional blank"), id: 3, needsDerivation: false, result: { passphraseUsed: false } };
+  const archivedMarked = c.hodlKeyManagerArchiveEntry(marked);
+  const archivedLost = c.hodlKeyManagerArchiveEntry(lost);
+  assert.equal(archivedMarked.passphraseRefused, true);
+  assert.equal(archivedLost.passphraseRefused, true);
+  assert.equal(archivedLost.result, null);
+  assert.equal(archivedLost.needsDerivation, true);
+  assert.equal(c.hodlKeyManagerEntry(lost).passphraseRefused, true);
+  assert.equal(JSON.parse(serializeKeyVault([c.hodlKeyManagerEntry(lost)])).version, 3);
+  assert.equal(c.hodlKeyManagerArchiveEntry(blank).passphraseRefused, undefined);
+});
+
+test("complete collection selects key manager version 3 only when a refused input is present", () => {
+  const { context: c } = sectionHarness();
+  c.hodlKeyManagerPending.push({ ...vaultEntry("Plain"), id: 1 });
+  loadFunctions(c, ["hodlJournalCollectBackup"]);
+  assert.equal(JSON.parse(c.hodlJournalCollectBackup().keyManager).version, 2);
+  c.hodlKeyManagerPending.push({ ...vaultEntry("Refused"), id: 2, passphraseRefused: true });
+  const collected = c.hodlJournalCollectBackup();
+  assert.equal(JSON.parse(collected.keyManager).version, 3);
+  assert.equal(parseKeyVault(collected.keyManager).keys[1].passphraseRefused, true);
+});
+
+test("the Journal refused-backup note follows the unlocked inputs and passphrase re-entry", () => {
+  const { context: c, fields } = sectionHarness();
+  const note = { hidden: true, textContent: "" };
+  fields.set("journal-refused-note", note);
+  c.document.querySelectorAll = () => [];
+  c.hodlJournalRenderList = () => {};
+  loadFunctions(c, ["hodlJournalSyncRefusedNote", "hodlJournalShowWork"]);
+  c.hodlJournalShowWork();
+  assert.equal(note.hidden, true);
+  const state = { ...vaultEntry("Refused"), id: 1, passphraseRefused: true, result: null };
+  c.hodlKeyManagerPending.push(state);
+  c.hodlJournalShowWork();
+  assert.equal(note.hidden, false);
+  c.hodlPassphraseFieldBytes = () => new TextEncoder().encode("TREZOR");
+  loadFunctions(c, ["hodlStorePassphrase"]);
+  c.hodlStorePassphrase(state);
+  c.hodlJournalShowWork();
+  assert.equal(note.hidden, true);
+});
 
 test("complete collection includes current notes and all managed keys, including excluded and ignored inputs", () => {
   const { context: c, journal } = sectionHarness();

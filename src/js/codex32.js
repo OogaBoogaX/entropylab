@@ -291,6 +291,8 @@ function syncMode() {
   if (indexField) indexField.hidden = codex32Mode !== "derive";
   const checksumNote = field("codex32-checksum-note");
   if (checksumNote) checksumNote.hidden = codex32Mode !== "checksum";
+  const setNote = field("codex32-set-note");
+  if (setNote) setNote.hidden = codex32Mode === "checksum";
   const sharesLabel = field("codex32-shares-label");
   if (sharesLabel) {
     sharesLabel.textContent = codex32Mode === "checksum"

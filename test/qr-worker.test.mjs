@@ -508,14 +508,23 @@ test("the release boundary: the live observer and the Key Station scans ship", a
   const at = init.indexOf('import("./nonce-qr-capture.js")');
   assert.ok(at >= 0, "hodlInitPsbt imports the observer");
   assert.doesNotMatch(init.slice(0, at), /__ENTROPYLAB_PREVIEW__/);
-  // The Key Station's key and seed scans ship too (Secure entry unhide, owner
-  // 11-04): neither host nor bind reads the preview flag any more.
+  // The scans ship in every build; only allowSeed's lock fallback may read the preview flag.
   // The Secure entry switch's host is in the release shell, outside any
   // preview block.
   assert.match(applyPreviewBlocks(shell, false), /id="secure-entry-host"/);
-  for (const name of ["hodlKeyScanHostMarkup", "hodlSeedScanHostMarkup", "hodlBindKeyScan", "hodlBindSeedScan"]) {
+  for (const name of ["hodlKeyScanHostMarkup", "hodlSeedScanHostMarkup", "hodlBindKeyScan"]) {
     assert.doesNotMatch(body(name), /__ENTROPYLAB_PREVIEW__/, name);
   }
+  const seedBind = body("hodlBindSeedScan");
+  const allowSeedAt = seedBind.indexOf("allowSeed: ");
+  assert.ok(allowSeedAt >= 0, "hodlBindSeedScan has an allowSeed option");
+  const onSeedAt = seedBind.indexOf("onSeed: hodlSeedScanLoad", allowSeedAt + 1);
+  assert.ok(onSeedAt > allowSeedAt, "allowSeed is followed by onSeed");
+  const allowSeed = seedBind.slice(allowSeedAt, onSeedAt);
+  const rest = seedBind.slice(0, allowSeedAt) + seedBind.slice(onSeedAt);
+  assert.doesNotMatch(rest, /__ENTROPYLAB_PREVIEW__/, "hodlBindSeedScan");
+  assert.match(allowSeed, /secureEntryAllowed/);
+  assert.doesNotMatch(allowSeed, /import\(/);
   assert.ok(body("hodlBindKeyScan").includes('import("./qr-key-scan.js")'));
   assert.ok(body("hodlBindSeedScan").includes('import("./qr-key-scan.js")'));
 });

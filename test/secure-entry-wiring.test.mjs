@@ -772,6 +772,32 @@ test("a key derived from secure words is marked, and Journal refuses it", async 
   assert.equal(mod.hodlSecureEntryBackupRefusal(), null);
 });
 
+test("hodlStationKeyTextHidden hides held and cleared keys and fails closed", async () => {
+  const session = createSecureSession();
+  const mod = await loadAppFunctions(["hodlStationKeyTextHidden", "hodlSecureKeyOf"], {
+    stubs: realSecureEntryStubs,
+    settable: ["hodlSecureSession"],
+  });
+  mod.__set.hodlSecureSession(session);
+  // A plain typed key's secret may be drawn.
+  assert.equal(mod.hodlStationKeyTextHidden({ id: 1, fields: {} }), false);
+  // A key derived from securely entered words is hidden.
+  assert.equal(mod.hodlStationKeyTextHidden({ id: 2, fields: {}, secureSource: true }), true);
+  // A key whose securely entered words were cleared is hidden.
+  assert.equal(mod.hodlStationKeyTextHidden({ id: 3, fields: {}, secureCleared: true }), true);
+  // Real secure data hides the key without a secureSource marker.
+  const held = { id: 4, fields: {} };
+  const entry = seedEntry(12);
+  seedSet(entry, 0, 0);
+  sessionSet(session, mod.hodlSecureKeyOf(held, true), "seed", entry);
+  assert.equal(mod.hodlStationKeyTextHidden(held), true);
+  // When the held-check itself fails, the text is not drawn.
+  const failing = await loadAppFunctions(["hodlStationKeyTextHidden"], {
+    stubs: { hodlSecureEntryHeld: () => { throw new Error("broken"); } },
+  });
+  assert.equal(failing.hodlStationKeyTextHidden({ id: 4, fields: {} }), true);
+});
+
 test("deleting a key with Journal open goes through the detach refusal", async () => {
   // With Journal open the delete is a detach, which refuses a key holding
   // secure words (the test above); the delete itself drops and splices nothing.

@@ -22,7 +22,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { HDKey } from "../src/js/hdkey.js";
 import { mnemonicToSeedSync } from "../src/js/bip39.js";
 import { indexHdKey } from "../src/js/ownership.js";
-import { multisigScript, p2shScript, p2wpkhScript, p2wshScript } from "../src/js/addresses.js";
+import { multisigScript, p2pkhScript, p2shScript, p2wpkhScript, p2wshScript } from "../src/js/addresses.js";
+import { loadAppFunctions } from "./app-slice-harness.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const app = readFileSync(join(root, "src/js/app.js"), "utf8");
@@ -45,7 +46,9 @@ const source = [
   `import { addressFor, addressFromScript, p2shScript, p2wshScript } from "../src/js/addresses.js";`,
   `import { tHtml as hodlT } from "../src/js/i18n.js";`,
   "let hodlPsbtHd = null;",
+  "let hodlPsbtHdScriptKind = null;",
   "export function hodlSetSession(key) { hodlPsbtHd = key; }",
+  "export function hodlSetSessionKind(kind) { hodlPsbtHdScriptKind = kind; }",
   slice("hodlFingerprintHex"),
   slice("hodlEq"),
   slice("hodlFind"),
@@ -55,16 +58,17 @@ const source = [
   slice("hodlBytesContain"),
   slice("hodlScriptMembership"),
   slice("hodlForeignSingleKeyScript"),
+  slice("hodlWatchedOutputPath"),
   slice("hodlDeclaredOutput"),
   slice("hodlOwnershipWarning"),
-  "export { hodlDeclaredOutput, hodlOwnershipWarning };",
+  "export { hodlWatchedOutputPath, hodlDeclaredOutput, hodlOwnershipWarning };",
 ].join("\n");
 
 const modulePath = join(root, "test", `.psbt-output-derivation-${process.pid}.mjs`);
 writeFileSync(modulePath, source);
-let hodlDeclaredOutput, hodlOwnershipWarning, hodlSetSession;
+let hodlWatchedOutputPath, hodlDeclaredOutput, hodlOwnershipWarning, hodlSetSession, hodlSetSessionKind;
 try {
-  ({ hodlDeclaredOutput, hodlOwnershipWarning, hodlSetSession } = await import(pathToFileURL(modulePath).href));
+  ({ hodlWatchedOutputPath, hodlDeclaredOutput, hodlOwnershipWarning, hodlSetSession, hodlSetSessionKind } = await import(pathToFileURL(modulePath).href));
 } finally {
   unlinkSync(modulePath);
 }
@@ -424,4 +428,346 @@ test("every private node created by an output derivation is wiped", () => {
   } finally {
     HDKey.prototype.deriveChild = original;
   }
+});
+
+// ---------------------------------------------------------------------------
+// "Verified" must mean "a wallet restored from the session key watches this":
+// the path AND the address type. A coordinator holding the account xpub can
+// pay the user's own key where no wallet looks — a Legacy address for a
+// BIP-84 path, an index past the gap limit, a stray branch — and the row used
+// to print green "change (verified)" for it. The coins would leave the
+// wallet's view; a hardware wallet refuses such change.
+hodlSetSession(hd);
+
+test("hodlWatchedOutputPath: a master key watches m/purpose'/coin'/account'/0|1/index with the purpose's type", () => {
+  assert.equal(hodlWatchedOutputPath([84 | H, 0 | H, 0 | H, 1, 5], "p2wpkh", 0), null);
+  assert.equal(hodlWatchedOutputPath([84 | H, 0 | H, 0 | H, 1, 5], "p2pkh", 0), "type");
+  assert.equal(hodlWatchedOutputPath([84 | H, 0 | H, 0 | H, 1, 5], "p2sh-p2wpkh", 0), "type");
+  assert.equal(hodlWatchedOutputPath([84 | H, 0 | H, 0 | H, 1, 5], "p2tr", 0), "type");
+  assert.equal(hodlWatchedOutputPath([44 | H, 0 | H, 0 | H, 0, 0], "p2pkh", 0), null);
+  assert.equal(hodlWatchedOutputPath([49 | H, 0 | H, 2 | H, 1, 7], "p2sh-p2wpkh", 0), null);
+  assert.equal(hodlWatchedOutputPath([86 | H, 0 | H, 0 | H, 1, 999999], "p2tr", 0), null);
+  assert.equal(hodlWatchedOutputPath([84 | H, 0 | H, 0 | H, 1, 1000000], "p2wpkh", 0), "path");
+  assert.equal(hodlWatchedOutputPath([84 | H, 0 | H, 0 | H, 2, 5], "p2wpkh", 0), "path");
+  assert.equal(hodlWatchedOutputPath([84 | H, 0 | H, 0 | H, 1, 5 | H], "p2wpkh", 0), "path");
+  assert.equal(hodlWatchedOutputPath([84 | H, 0 | H, 0 | H, 1 | H, 5], "p2wpkh", 0), "path");
+  assert.equal(hodlWatchedOutputPath([84 | H, 0 | H, 0, 1, 5], "p2wpkh", 0), "path");
+  assert.equal(hodlWatchedOutputPath([84 | H, 0 | H, 0 | H, 9, 4, 1, 7], "p2wpkh", 0), "path");
+  assert.equal(hodlWatchedOutputPath([84 | H, 0 | H, 0 | H, 5], "p2wpkh", 0), "path");
+  assert.equal(hodlWatchedOutputPath([1, 5], "p2wpkh", 0), "path");
+  assert.equal(hodlWatchedOutputPath([], "p2wpkh", 0), "path");
+  assert.equal(hodlWatchedOutputPath([48 | H, 0 | H, 0 | H, 1, 5], "p2wpkh", 0), "type");
+  assert.equal(hodlWatchedOutputPath([0 | H, 0 | H, 0 | H, 1, 5], "p2wpkh", 0), "type");
+});
+
+test("hodlWatchedOutputPath: an imported account key watches 0|1/index below it when the key's address type matches", () => {
+  for (const scriptType of ["p2pkh", "p2sh-p2wpkh", "p2wpkh", "p2tr"]) {
+    assert.equal(hodlWatchedOutputPath([1, 5], scriptType, 3, scriptType), null);
+    assert.equal(hodlWatchedOutputPath([0, 0], scriptType, 3, scriptType), null);
+  }
+  assert.equal(hodlWatchedOutputPath([2, 5], "p2wpkh", 3), "path");
+  assert.equal(hodlWatchedOutputPath([1, 5 | H], "p2wpkh", 3), "path");
+  assert.equal(hodlWatchedOutputPath([1, 1000000], "p2wpkh", 3), "path");
+  assert.equal(hodlWatchedOutputPath([84 | H, 0 | H, 0 | H, 1, 5], "p2wpkh", 3), "path");
+  assert.equal(hodlWatchedOutputPath([], "p2wpkh", 3), "path");
+});
+
+// The honest change key paid as a Legacy (1...) address: a BIP-84 wallet only
+// watches the bc1q... form.
+const legacyChangeScript = p2pkhScript(changeNode.publicKey);
+// The session key at m/84'/0'/0'/1/2000000000 (no wallet scans that index)
+// and at m/84'/0'/0'/9/4/1/7 (no wallet looks down that branch), each paid as
+// Native SegWit.
+const deepIndexPath = [84 | H, 0 | H, 0 | H, 1, 2000000000];
+const deepIndexNode = hd.derive("m/84'/0'/0'/1/2000000000");
+const deepIndexRecord = derivation(deepIndexNode, hd.fingerprint, deepIndexPath);
+const deepIndexScript = p2wpkhScript(deepIndexNode.publicKey);
+const strayPath = [84 | H, 0 | H, 0 | H, 9, 4, 1, 7];
+const strayNode = hd.derive("m/84'/0'/0'/9/4/1/7");
+const strayRecord = derivation(strayNode, hd.fingerprint, strayPath);
+const strayScript = p2wpkhScript(strayNode.publicKey);
+// Honest change further out, still watched: m/84'/0'/7'/1/300, Native SegWit.
+const account7Path = [84 | H, 0 | H, 7 | H, 1, 300];
+const account7Node = hd.derive("m/84'/0'/7'/1/300");
+const account7Record = derivation(account7Node, hd.fingerprint, account7Path);
+const account7Script = p2wpkhScript(account7Node.publicKey);
+
+test("an honest change record on a watched path and type is still ours", () => {
+  const declared = hodlDeclaredOutput([validChangeRecord], changeScript, "mainnet");
+  assert.equal(declared.state, "ours");
+  assert.equal(declared.role, "change");
+  assert.equal(declared.path, "m/84h/0h/0h/1/5");
+});
+
+test("the change key paid as a Legacy address is unwatched (wrong type for a BIP-84 path)", () => {
+  const declared = hodlDeclaredOutput([validChangeRecord], legacyChangeScript, "mainnet");
+  assert.equal(declared.state, "unwatched");
+  assert.equal(declared.reason, "type");
+  assert.equal(declared.path, "m/84h/0h/0h/1/5");
+});
+
+test("the change key at an index past the gap limit is unwatched (path)", () => {
+  const declared = hodlDeclaredOutput([deepIndexRecord], deepIndexScript, "mainnet");
+  assert.equal(declared.state, "unwatched");
+  assert.equal(declared.reason, "path");
+  assert.equal(declared.path, "m/84h/0h/0h/1/2000000000");
+});
+
+test("the session key down a stray branch is unwatched (path)", () => {
+  const declared = hodlDeclaredOutput([strayRecord], strayScript, "mainnet");
+  assert.equal(declared.state, "unwatched");
+  assert.equal(declared.reason, "path");
+  assert.equal(declared.path, "m/84h/0h/0h/9/4/1/7");
+});
+
+test("an unwatched verdict is not replaced by a foreign record, in either order", () => {
+  for (const records of permutations([foreignRecord, validChangeRecord])) {
+    const declared = hodlDeclaredOutput(records, legacyChangeScript, "mainnet");
+    assert.equal(declared.state, "unwatched");
+    assert.equal(declared.reason, "type");
+  }
+});
+
+test("a lie still beats an unwatched record, in either order", () => {
+  for (const records of permutations([falseKeyRecord, validChangeRecord])) {
+    assert.equal(hodlDeclaredOutput(records, legacyChangeScript, "mainnet").state, "lie");
+  }
+});
+
+test("honest change at account 7, index 300 is still ours", () => {
+  const declared = hodlDeclaredOutput([account7Record], account7Script, "mainnet");
+  assert.equal(declared.state, "ours");
+  assert.equal(declared.role, "change");
+  assert.equal(declared.path, "m/84h/0h/7h/1/300");
+});
+
+// Fault 2: dust back to a receive address must not pass for change. The map
+// is the one the page itself builds from the session key.
+const ownershipMap = indexHdKey(hd, "mainnet");
+const firstReceiveScript = p2wpkhScript(receiveNode.publicKey);
+const secondForeignScript = p2pkhScript(foreignNode.publicKey);
+
+test("a payment plus the wallet's change shows no ownership warning", () => {
+  const warning = hodlOwnershipWarning([{ script: foreignScript }, { script: changeScript }], "mainnet", ownershipMap);
+  assert.doesNotMatch(warning, /data-ownership-warning/);
+});
+
+test("foreign outputs plus dust to a receive address is flagged receive-only", () => {
+  const warning = hodlOwnershipWarning(
+    [{ script: foreignScript }, { script: secondForeignScript }, { script: firstReceiveScript, amount: 546n }],
+    "mainnet", ownershipMap);
+  assert.match(warning, /data-ownership-warning=['"]receive-only['"]/);
+});
+
+test("a single output to a receive address shows no receive-only warning", () => {
+  const warning = hodlOwnershipWarning([{ script: firstReceiveScript }], "mainnet", ownershipMap);
+  assert.doesNotMatch(warning, /data-ownership-warning/);
+});
+
+test("a receive-branch and a change-branch output together show no receive-only warning", () => {
+  const warning = hodlOwnershipWarning([{ script: firstReceiveScript }, { script: changeScript }], "mainnet", ownershipMap);
+  assert.doesNotMatch(warning, /data-ownership-warning/);
+});
+
+test("two foreign outputs keep the existing red banner, unchanged", () => {
+  const withChange = hodlOwnershipWarning([{ script: foreignScript }, { script: changeScript }], "mainnet", ownershipMap);
+  const noneOwned = hodlOwnershipWarning([{ script: foreignScript }, { script: secondForeignScript }], "mainnet", ownershipMap);
+  assert.doesNotMatch(noneOwned, /data-ownership-warning/);
+  assert.notEqual(noneOwned, withChange);
+});
+
+// The row itself, rendered by the app's own hodlRenderOutputHtml (loaded from
+// app.js by the slice harness; only the address-inline and QR-button helpers
+// are stubbed — they are not under test — and the session key is set through
+// the harness's __set). An empty ownership map keeps the scan from answering
+// first, so the declared-output branch decides the row.
+const renderSlice = await loadAppFunctions(["hodlRenderOutputHtml"], {
+  stubs: {
+    hodlPublicInlineHtml: () => "",
+    hodlAddressQrButton: () => "",
+  },
+  settable: ["hodlPsbtHd", "hodlPsbtHdScriptKind"],
+});
+renderSlice.__set.hodlPsbtHd(hd);
+const { hodlRenderOutputHtml } = renderSlice;
+
+test("an unwatched output's row carries data-declared-output='unwatched'", () => {
+  const emptyMap = new Map();
+  const wrongType = hodlRenderOutputHtml({ script: legacyChangeScript, amount: 1000n }, 0, "mainnet", emptyMap, [validChangeRecord]);
+  assert.match(wrongType, /data-declared-output=['"]unwatched['"]/);
+  const deepIndex = hodlRenderOutputHtml({ script: deepIndexScript, amount: 1000n }, 1, "mainnet", emptyMap, [deepIndexRecord]);
+  assert.match(deepIndex, /data-declared-output=['"]unwatched['"]/);
+  const watched = hodlRenderOutputHtml({ script: account7Script, amount: 1000n }, 2, "mainnet", emptyMap, [account7Record]);
+  assert.doesNotMatch(watched, /data-declared-output=['"]unwatched['"]/);
+});
+
+// ---------------------------------------------------------------------------
+// Imported account key (depth != 0): the path below it names no purpose, so
+// the address type is checked against the session key's own family
+// (hodlPsbtHdScriptKind, from the SLIP-132 prefix: z/v = BIP 84 Native
+// SegWit, y/u = BIP 49 wrapped SegWit; xprv/tprv and the multisig prefixes
+// name no family). Before the fix any of the four types verified green, so a
+// coordinator holding the account xpub could pay "change" to 1/100 as Legacy
+// under a Native SegWit account and the wallet would never show the coins.
+// The account key at m/84'/0'/0' with the relative path [1, 5] names the same
+// key as m/84'/0'/0'/1/5 from the master (BIP 32), so the existing
+// changeNode/changeScript/legacyChangeScript fixtures are reused.
+const accountNode = hd.derive("m/84'/0'/0'");
+const accountChangeRecord = derivation(changeNode, accountNode.fingerprint, [1, 5]);
+
+test("hodlWatchedOutputPath: below an imported account key the session key's address type decides", () => {
+  // Expected values from BIP 44/49/84 and SLIP-132, written out by hand.
+  assert.equal(hodlWatchedOutputPath([1, 100], "p2pkh", 3, "p2wpkh"), "type");
+  assert.equal(hodlWatchedOutputPath([1, 100], "p2wpkh", 3, "p2wpkh"), null);
+  assert.equal(hodlWatchedOutputPath([0, 5], "p2sh-p2wpkh", 3, "p2sh-p2wpkh"), null);
+  assert.equal(hodlWatchedOutputPath([1, 100], "p2wpkh", 3, null), "type-unchecked");
+  assert.equal(hodlWatchedOutputPath([1, 100], "p2wpkh", 3), "type-unchecked");
+  assert.equal(hodlWatchedOutputPath([2, 0], "p2wpkh", 3, "p2wpkh"), "path");
+  // Depth 0 ignores the fourth argument: the path's purpose names the type.
+  assert.equal(hodlWatchedOutputPath([84 | H, 0 | H, 0 | H, 1, 5], "p2wpkh", 0, "p2pkh"), null);
+  assert.equal(hodlWatchedOutputPath([84 | H, 0 | H, 0 | H, 1, 5], "p2pkh", 0, "p2wpkh"), "type");
+  assert.equal(hodlWatchedOutputPath([84 | H, 0 | H, 0 | H, 1, 1000000], "p2wpkh", 0, "p2wpkh"), "path");
+});
+
+test("an imported account key verifies green only when its address type matches the output", () => {
+  hodlSetSession(accountNode);
+  try {
+    // The session key's depth (3) must reach hodlWatchedOutputPath: passing a
+    // literal 0 would take the master-key branch, where a two-element path is
+    // no m/purpose'/coin'/account'/branch/index path, and turn this first
+    // case into "unwatched".
+    hodlSetSessionKind("p2wpkh");
+    const watched = hodlDeclaredOutput([accountChangeRecord], changeScript, "mainnet");
+    assert.equal(watched.state, "ours");
+    assert.equal(watched.role, "change");
+    assert.ok(!watched.typeUnchecked, "a fully checked record carries no typeUnchecked flag");
+    // The reviewer's attack: the same change key paid as Legacy (BIP 44 type)
+    // under a Native SegWit (BIP 84) account is the red "Unusual address
+    // type" row, not green "change (verified)".
+    const wrongType = hodlDeclaredOutput([accountChangeRecord], legacyChangeScript, "mainnet");
+    assert.equal(wrongType.state, "unwatched");
+    assert.equal(wrongType.reason, "type");
+    // An account key whose family is unknown (xprv/tprv) still verifies, but
+    // with the type unchecked, for either address type.
+    hodlSetSessionKind(null);
+    const uncheckedSegwit = hodlDeclaredOutput([accountChangeRecord], changeScript, "mainnet");
+    assert.equal(uncheckedSegwit.state, "ours");
+    assert.equal(uncheckedSegwit.typeUnchecked, true);
+    const uncheckedLegacy = hodlDeclaredOutput([accountChangeRecord], legacyChangeScript, "mainnet");
+    assert.equal(uncheckedLegacy.state, "ours");
+    assert.equal(uncheckedLegacy.typeUnchecked, true);
+  } finally {
+    hodlSetSessionKind(null);
+    hodlSetSession(hd);
+  }
+});
+
+test("the type-unchecked row is amber with data-declared-output='type-unchecked'; the checked row is unchanged", () => {
+  const emptyMap = new Map();
+  renderSlice.__set.hodlPsbtHd(accountNode);
+  renderSlice.__set.hodlPsbtHdScriptKind(null);
+  try {
+    const row = hodlRenderOutputHtml({ script: changeScript, amount: 1000n }, 0, "mainnet", emptyMap, [accountChangeRecord]);
+    assert.match(row, /data-declared-output=['"]type-unchecked['"]/);
+    assert.match(row, /class='psbt-warn'/);
+    assert.doesNotMatch(row, /psbt-ok/);
+  } finally {
+    renderSlice.__set.hodlPsbtHdScriptKind(null);
+    renderSlice.__set.hodlPsbtHd(hd);
+  }
+  renderSlice.__set.hodlPsbtHd(accountNode);
+  renderSlice.__set.hodlPsbtHdScriptKind("p2wpkh");
+  try {
+    const row = hodlRenderOutputHtml({ script: changeScript, amount: 1000n }, 0, "mainnet", emptyMap, [accountChangeRecord]);
+    assert.match(row, /class='psbt-ok'/);
+    assert.doesNotMatch(row, /data-declared-output=/);
+  } finally {
+    renderSlice.__set.hodlPsbtHdScriptKind(null);
+    renderSlice.__set.hodlPsbtHd(hd);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The ownership SCAN must not preempt the declared verdict with a wrong-type
+// green. With an imported account key whose SLIP-132 prefix names its family
+// (zprv -> p2wpkh), hodlSessionOwnership now scans that one type, so the
+// change key paid as Legacy falls through to the declared "unwatched" row.
+test("under a family-known account key the scan no longer paints a wrong-type output green", () => {
+  const familyMap = indexHdKey(accountNode, "mainnet", { family: "p2wpkh" });
+  renderSlice.__set.hodlPsbtHd(accountNode);
+  renderSlice.__set.hodlPsbtHdScriptKind("p2wpkh");
+  try {
+    // The reviewer's reproduction: on the base this row is psbt-ok, because
+    // the scan indexed all four types below the account key.
+    const wrongType = hodlRenderOutputHtml({ script: legacyChangeScript, amount: 1000n }, 0, "mainnet", familyMap, [accountChangeRecord]);
+    assert.match(wrongType, /data-declared-output=['"]unwatched['"]/);
+    assert.doesNotMatch(wrongType, /psbt-ok/);
+    const rightType = hodlRenderOutputHtml({ script: changeScript, amount: 1000n }, 1, "mainnet", familyMap, [accountChangeRecord]);
+    assert.match(rightType, /class='psbt-ok'/);
+    assert.doesNotMatch(rightType, /data-declared-output=/);
+  } finally {
+    renderSlice.__set.hodlPsbtHdScriptKind(null);
+    renderSlice.__set.hodlPsbtHd(hd);
+  }
+});
+
+// With no known family (an xprv account key) the scan still owns all four
+// types, but each hit is marked familyUnknown and is always amber: the key
+// is verified, the address type cannot be, and nothing the PSBT says about
+// itself can change that. The receive key at 0/3 is indexed as receive.
+const accountReceiveNode = hd.derive("m/84'/0'/0'/0/3");
+const accountReceiveScript = p2wpkhScript(accountReceiveNode.publicKey);
+
+test("a familyUnknown scan hit is always amber", () => {
+  const unknownMap = indexHdKey(accountNode, "mainnet");
+  renderSlice.__set.hodlPsbtHd(accountNode);
+  renderSlice.__set.hodlPsbtHdScriptKind(null);
+  try {
+    for (const [script, entries, at] of [
+      [changeScript, [accountChangeRecord], 0],
+      [legacyChangeScript, [accountChangeRecord], 1],
+      [accountReceiveScript, null, 2],
+    ]) {
+      const row = hodlRenderOutputHtml({ script, amount: 1000n }, at, "mainnet", unknownMap, entries);
+      assert.match(row, /data-declared-output=['"]type-unchecked['"]/);
+      assert.match(row, /class='psbt-warn'/);
+      assert.doesNotMatch(row, /psbt-ok/);
+    }
+  } finally {
+    renderSlice.__set.hodlPsbtHdScriptKind(null);
+    renderSlice.__set.hodlPsbtHd(hd);
+  }
+});
+
+// The reviewer's lie row: the output pays the change key 1/5 as Legacy, and
+// the one derivation record names the account fingerprint and path 0/0 with
+// 0/0's honest public key, so the output provably pays another key. The red
+// row must carry no data-declared-output attribute of any value.
+test("a PSBT-lies row under a familyUnknown scan hit carries no data-declared-output attribute", () => {
+  const unknownMap = indexHdKey(accountNode, "mainnet");
+  renderSlice.__set.hodlPsbtHd(accountNode);
+  renderSlice.__set.hodlPsbtHdScriptKind(null);
+  try {
+    const lieRecord = derivation(receiveNode, accountNode.fingerprint, [0, 0]);
+    const row = hodlRenderOutputHtml({ script: legacyChangeScript, amount: 1000n }, 0, "mainnet", unknownMap, [lieRecord]);
+    assert.match(row, /class='psbt-bad'/);
+    assert.doesNotMatch(row, /data-declared-output=/);
+  } finally {
+    renderSlice.__set.hodlPsbtHdScriptKind(null);
+    renderSlice.__set.hodlPsbtHd(hd);
+  }
+});
+
+// The mechanism must not come back: evidence a PSBT supplies about itself
+// can never carry a green verdict.
+test("app.js contains no owned-input evidence mechanism", () => {
+  assert.ok(!app.includes("hodlPsbtOwnedInputTypes"));
+});
+
+test("a master-key scan row renders exactly as before, with no type-unchecked attribute", () => {
+  renderSlice.__set.hodlPsbtHd(hd);
+  renderSlice.__set.hodlPsbtHdScriptKind(null);
+  const row = hodlRenderOutputHtml({ script: changeScript, amount: 1000n }, 0, "mainnet", ownershipMap, null);
+  assert.match(row, /class='psbt-ok'/);
+  assert.doesNotMatch(row, /data-declared-output=/);
 });

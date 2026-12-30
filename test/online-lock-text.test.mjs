@@ -160,12 +160,13 @@ class TestEvent {
   constructor(type, options = {}) {
     this.type = type;
     this.bubbles = options.bubbles === true;
+    this.cancelable = options.cancelable !== false;
     this.defaultPrevented = false;
     this.propagationStopped = false;
     this.immediatePropagationStopped = false;
     this.target = null;
   }
-  preventDefault() { this.defaultPrevented = true; }
+  preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
   stopPropagation() { this.propagationStopped = true; }
   stopImmediatePropagation() {
     this.immediatePropagationStopped = true;
@@ -407,7 +408,7 @@ function lockHarness({
     note: () => elements.get("online-lock-note") ?? null,
     reevaluate: () => fireWindow("load"),
     dispatch: (field, type, init = {}) => {
-      const event = new TestEvent(type, { bubbles: true });
+      const event = new TestEvent(type, { bubbles: true, ...init });
       Object.assign(event, init);
       field.dispatchEvent(event);
       return event;
@@ -506,10 +507,10 @@ const markedProse = (size) => {
   return text;
 };
 
-test("run-dense text stays within the joined-run screening time budget", () => {
+test("run-dense text is refused at the join-step cap within the screening time budget", () => {
   const text = "5 ".repeat(250000).trim();
   const started = Date.now();
-  assert.equal(contains(text, checksumText), false);
+  assert.equal(contains(text, checksumText), true);
   const elapsed = Date.now() - started;
   assert.ok(elapsed < 1500, `run-dense screening took ${elapsed} ms`);
 });
@@ -546,11 +547,21 @@ const base58Marker = (index, width) => {
   return marker;
 };
 
-test("a 5 MB run-dense paste completes (bounded by the join-step cap)", () => {
+const shapedDecoyText = (count) => {
+  const decoys = Array.from({ length: count }, (_, index) => {
+    const candidate = `${MAINNET_WIF.slice(0, 45)}${base58Marker(index, 3)}${MAINNET_WIF.slice(48)}`;
+    return badChecksum(candidate);
+  });
+  assert.equal(new Set(decoys).size, count);
+  // Printable punctuation isolates each decoy, so each contributes one join.
+  return decoys.map((decoy) => `${decoy.slice(0, 26)} ${decoy.slice(26)}`).join(".");
+};
+
+test("a 5 MB run-dense paste is refused at the join-step cap", () => {
   const text = "5 ".repeat((5 * 1024 * 1024) / 2);
   assert.equal(text.length, 5 * 1024 * 1024);
   // The old scan retains 2,621,440 matches before either joined-work cap applies.
-  assert.equal(contains(text, checksumText), false);
+  assert.equal(contains(text, checksumText), true);
 });
 
 test("a split WIF early in a large run-dense paste is still found", () => {
@@ -609,12 +620,12 @@ test("a split WIF after non-key starts is found before the join-step cap", () =>
 
 // Mutation note: removing the joined-check cap makes this repro exceed its
 // time budget and lets the counting validator observe far more than 256 calls.
-test("60,000 distinct WIF-shaped joins are capped at 256 checks per call", () => {
+test("60,000 distinct WIF-shaped joins are refused after 256 checks", () => {
   const runs = Array.from({ length: 60000 }, (_, index) => `K${base58Marker(index, 3)}`);
   assert.equal(new Set(runs).size, 60000);
   const text = runs.join(" ");
   const started = Date.now();
-  assert.equal(contains(text, checksumText), false);
+  assert.equal(contains(text, checksumText), true);
   const elapsed = Date.now() - started;
   assert.ok(elapsed < 1500, `60,000-run screening took ${elapsed} ms`);
 
@@ -624,7 +635,7 @@ test("60,000 distinct WIF-shaped joins are capped at 256 checks per call", () =>
     calls += 1;
     return false;
   };
-  assert.equal(contains(text, countingValidator), false);
+  assert.equal(contains(text, countingValidator), true);
   assert.equal(calls, 256, "the joined loop did not stop at its per-call cap");
 });
 
@@ -633,7 +644,7 @@ test("a split WIF in ordinary prose is still found below the joined-run cap", ()
   assert.equal(contains(text, checksumText), true);
 });
 
-test("a split WIF after 300 shaped decoy joins is intentionally not reported (cap floor)", () => {
+test("a split WIF after 300 shaped decoy joins is refused at the check cap", () => {
   const decoys = Array.from({ length: 300 }, (_, index) => {
     const candidate = `${MAINNET_WIF.slice(0, 45)}${base58Marker(index, 3)}${MAINNET_WIF.slice(48)}`;
     return badChecksum(candidate);
@@ -642,7 +653,32 @@ test("a split WIF after 300 shaped decoy joins is intentionally not reported (ca
   // Printable punctuation isolates each decoy, so each contributes one join.
   const decoyText = decoys.map((decoy) => `${decoy.slice(0, 26)} ${decoy.slice(26)}`).join(".");
   const text = `${decoyText}.${MAINNET_WIF.slice(0, 26)} ${MAINNET_WIF.slice(26)}`;
-  assert.equal(contains(text, checksumText), false);
+  assert.equal(contains(text, checksumText), true);
+});
+
+test("more than 256 distinct shaped decoy joins without a key are refused", () => {
+  assert.equal(contains(shapedDecoyText(300), checksumText), true);
+});
+
+test("exactly 256 distinct shaped decoy joins complete a clean scan", () => {
+  let calls = 0;
+  const countingValidator = (text) => {
+    calls += 1;
+    return checksumText(text);
+  };
+  assert.equal(contains(shapedDecoyText(256), countingValidator), false);
+  assert.equal(calls, 256);
+});
+
+test("the 257th distinct shaped decoy join refuses before another validation", () => {
+  let calls = 0;
+  const countingValidator = (text) => {
+    calls += 1;
+    return checksumText(text);
+  };
+  const result = contains(shapedDecoyText(257), countingValidator);
+  assert.equal(calls, 256);
+  assert.equal(result, true);
 });
 
 test("the joined loop shape-gates 111-character candidates that the validator accepts", () => {
@@ -684,6 +720,19 @@ for (const id of [
     assert.equal(harness.note().hidden, false);
   });
 }
+
+test("online input screening refuses text whose joined scan exceeds the check cap", () => {
+  const harness = lockHarness({ boxes: [{ id: "psbt-text" }] });
+  const field = harness.field("psbt-text");
+  const seen = [];
+  field.addEventListener("input", () => seen.push(field.value));
+  field.value = shapedDecoyText(300);
+  harness.dispatch(field, "input");
+  assert.equal(field.value, "", "text that could not be fully screened survived the input event");
+  assert.ok(seen.length > 0, "the empty value was not re-dispatched to application handlers");
+  assert.ok(seen.every((value) => value === ""), "a target listener observed text that was not fully screened");
+  assert.ok(lockLine(harness, "refusal"), "the refusal line is missing");
+});
 
 test("test-network keys, ordinary text, opt-in, offline and release input remain untouched", () => {
   for (const [label, value, options] of [
@@ -752,7 +801,7 @@ for (const type of ["input", "paste", "beforeinput", "drop"]) {
     }
     harness.dispatch(field, type, init);
     assert.equal(seen.some((value) => String(value ?? "").includes(MAINNET_WIF)), false, `${type}: the earlier document listener observed the mainnet WIF`);
-    assert.equal(field.value, "", `${type}: the screened box was not cleared`);
+    assert.equal(field.value, type === "input" ? "" : "existing text", `${type}: the screened box had the wrong content`);
     assert.ok(lockLine(harness, "refusal"), `${type}: the refusal line is missing`);
     assert.equal(harness.note().hidden, false, type);
   });
@@ -789,7 +838,7 @@ for (const type of ["paste", "drop"]) {
       : { dataTransfer: data });
     assert.deepEqual(seen, [], "the target transfer handler read the key text");
     assert.equal(event.defaultPrevented, true);
-    assert.equal(field.value, "", "the screened box was not cleared");
+    assert.equal(field.value, "existing text", "the refused transfer did not keep the existing text");
     assert.ok(lockLine(harness, "refusal"));
   });
 }
@@ -936,7 +985,8 @@ test("beforeinput screening stops key data and unreadable transfers before targe
     assert.deepEqual(seen, [], `${label}: the target beforeinput listener ran`);
     assert.equal(event.defaultPrevented, true, label);
     assert.equal(event.immediatePropagationStopped, true, label);
-    assert.equal(field.value, "", `${label}: the screened box was not cleared`);
+    const expected = label === "an unreadable transfer" ? "" : "existing notes";
+    assert.equal(field.value, expected, `${label}: the refused beforeinput left the wrong existing content`);
     assert.ok(lockLine(harness, "refusal"), `${label}: the refusal line is missing`);
     assert.equal(harness.wipes.length, 0, label);
   }
@@ -993,24 +1043,476 @@ test("repeated decoy joins do not use up the joined-run cap (only distinct decod
   const bad = badChecksum(MAINNET_WIF);
   const group = `${bad.slice(0, 26)} ${bad.slice(26)}`;
   const text = `${Array(300).fill(group).join(".")}.${MAINNET_WIF.slice(0, 26)} ${MAINNET_WIF.slice(26)}`;
-  assert.equal(contains(text, checksumText), true);
+  let calls = 0;
+  const countingValidator = (candidate) => {
+    calls += 1;
+    return checksumText(candidate);
+  };
+  assert.equal(contains(text, countingValidator), true);
+  // Only the one distinct bad-checksum decoy and the trailing real WIF are validated.
+  assert.equal(calls, 2);
 });
 
-test("joins start only where a key can start, and the join-step cap bounds run-dense text (documented floor)", () => {
+test("joins start only where a key can start, and the join-step cap refuses run-dense text", () => {
   // Prose whose pieces cannot begin a key costs no join steps at all.
   let calls = 0;
   const counting = (text) => { calls += 1; return checksumText(text); };
   const prose = "the quick brown fox jumps over the lazy dog ".repeat(2000);
   assert.equal(contains(prose, counting), false);
   assert.equal(calls, 0);
-  // A split WIF after more than 200,000 join steps of "5 " pieces is not reported.
+  // More than 200,000 join steps of "5 " pieces stop the scan before the split WIF.
   const dense = "5 ".repeat(250000);
   const text = `${dense}.${MAINNET_WIF.slice(0, 26)} ${MAINNET_WIF.slice(26)}`;
   const started = Date.now();
-  assert.equal(contains(text, checksumText), false);
+  assert.equal(contains(text, checksumText), true);
   assert.ok(Date.now() - started < 1500, "the join-step cap did not bound the work");
   // The same split WIF without the dense prefix is found.
   assert.equal(contains(`notes ${MAINNET_WIF.slice(0, 26)}\n${MAINNET_WIF.slice(26)}`, checksumText), true);
+});
+
+test("the join-step cap refuses an unfinished scan with no key-shaped joins", () => {
+  // Repeated "x" runs can start an extended key, but no join has a WIF
+  // prefix or an xprv-family prefix, so none reaches the validator.
+  const text = "x ".repeat(250000);
+  let calls = 0;
+  const countingValidator = () => {
+    calls += 1;
+    return false;
+  };
+  const started = Date.now();
+  assert.equal(contains(text, countingValidator), true);
+  assert.ok(Date.now() - started < 1500, "the join-step cap did not bound the work");
+  assert.equal(calls, 0);
+});
+
+test("an unfinished paste or drop scan keeps the existing screened text", () => {
+  const text = shapedDecoyText(300);
+  for (const type of ["paste", "drop"]) {
+    const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+    const field = harness.field("purpose");
+    const data = {
+      getData(kind) {
+        if (type === "paste" && kind === "text/plain") return text;
+        if (type === "drop" && kind === "text") return text;
+        return "";
+      },
+    };
+    const event = harness.dispatch(field, type, type === "paste"
+      ? { clipboardData: data }
+      : { dataTransfer: data });
+    assert.equal(event.defaultPrevented, true, type);
+    assert.equal(field.value, "existing text", type);
+    assert.ok(lockLine(harness, "refusal"), type);
+  }
+});
+
+test("a refused paste or drop empties a box that already holds a mainnet key", () => {
+  for (const type of ["paste", "drop"]) {
+    const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+    const field = harness.field("purpose");
+    const data = {
+      getData(kind) {
+        if (type === "paste" && kind === "text/plain") return XPRV;
+        if (type === "drop" && kind === "text") return XPRV;
+        return "";
+      },
+    };
+    field.value = MAINNET_WIF;
+    assert.equal(field.value, MAINNET_WIF, type);
+    const event = harness.dispatch(field, type, type === "paste"
+      ? { clipboardData: data }
+      : { dataTransfer: data });
+    assert.equal(event.defaultPrevented, true, type);
+    assert.equal(field.value, "", type);
+    assert.ok(lockLine(harness, "refusal"), type);
+  }
+});
+
+test("a refused beforeinput empties a box that already holds a mainnet key", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+  const field = harness.field("purpose");
+  field.value = MAINNET_WIF;
+  assert.equal(field.value, MAINNET_WIF);
+  const event = harness.dispatch(field, "beforeinput", {
+    inputType: "insertText",
+    data: XPRV,
+    cancelable: true,
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+test("a refused paste empties existing text whose scan is unfinished", () => {
+  const harness = lockHarness({
+    boxes: [{ id: "purpose" }],
+  });
+  const field = harness.field("purpose");
+  const text = shapedDecoyText(300);
+  field.value = text;
+  assert.equal(field.value, text);
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+test("a refused paste keeps existing clean screened text", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+  const field = harness.field("purpose");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "existing text");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+for (const type of ["paste", "drop"]) {
+  test(`a non-cancelable ${type} refusal empties the screened box`, () => {
+    const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+    const field = harness.field("purpose");
+    const data = {
+      getData(kind) {
+        if (type === "paste" && kind === "text/plain") return MAINNET_WIF;
+        if (type === "drop" && kind === "text") return MAINNET_WIF;
+        return "";
+      },
+    };
+    const event = harness.dispatch(field, type, type === "paste"
+      ? { cancelable: false, clipboardData: data }
+      : { cancelable: false, dataTransfer: data });
+    assert.equal(event.defaultPrevented, false, type);
+    assert.equal(field.value, "", type);
+    assert.ok(lockLine(harness, "refusal"), type);
+  });
+}
+
+test("TestEvent only prevents default on cancelable events", () => {
+  const cancelable = new TestEvent("paste");
+  assert.equal(cancelable.cancelable, true);
+  cancelable.preventDefault();
+  assert.equal(cancelable.defaultPrevented, true);
+  const nonCancelable = new TestEvent("paste", { cancelable: false });
+  assert.equal(nonCancelable.cancelable, false);
+  nonCancelable.preventDefault();
+  assert.equal(nonCancelable.defaultPrevented, false);
+});
+
+test("a non-cancelable beforeinput refusal still empties the screened box", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+  const field = harness.field("purpose");
+  const event = harness.dispatch(field, "beforeinput", {
+    inputType: "insertText",
+    data: MAINNET_WIF,
+    cancelable: false,
+  });
+  assert.equal(event.defaultPrevented, false);
+  assert.equal(field.value, "");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+test("input screening remains the backstop after a refused paste", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+  const field = harness.field("purpose");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  field.value = "existing text " + MAINNET_WIF;
+  harness.dispatch(field, "input");
+  assert.equal(field.value, "");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+test("a split key is caught by input screening after its second half is pasted", () => {
+  const first = MAINNET_WIF.slice(0, 26);
+  const second = MAINNET_WIF.slice(26);
+  const harness = lockHarness({ boxes: [{ id: "purpose", value: first }] });
+  const field = harness.field("purpose");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? second : "" },
+  });
+  assert.equal(event.defaultPrevented, false);
+  assert.equal(field.value, first);
+  assert.equal(lockLine(harness, "refusal"), undefined);
+  field.value = first + second;
+  harness.dispatch(field, "input");
+  assert.equal(field.value, "");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+test("later key-bearing changes without transfer data end at input screening", () => {
+  for (const [label, init] of [
+    ["history undo", { inputType: "historyUndo", data: null, cancelable: true }],
+    ["history redo", { inputType: "historyRedo", data: null, cancelable: true }],
+    ["autofill replacement", { inputType: "insertReplacementText", data: null }],
+    ["IME composition", { inputType: "insertCompositionText", data: MAINNET_WIF, cancelable: false }],
+  ]) {
+    const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+    const field = harness.field("purpose");
+    harness.dispatch(field, "beforeinput", init);
+    field.value = MAINNET_WIF;
+    harness.dispatch(field, "input");
+    assert.equal(field.value, "", label);
+    assert.ok(lockLine(harness, "refusal"), label);
+  }
+});
+
+test("a kept-content refusal survives change and is dismissed by a clean edit", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+  const field = harness.field("purpose");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.ok(lockLine(harness, "refusal"));
+  harness.dispatch(field, "change");
+  assert.ok(lockLine(harness, "refusal"), "the unchanged change dismissed the refusal");
+  assert.equal(field.value, "existing text");
+  field.value = "ordinary public notes";
+  harness.dispatch(field, "input");
+  assert.equal(field.value, "ordinary public notes");
+  assert.equal(lockLine(harness, "refusal"), undefined);
+});
+
+test("a different clean change keeps a kept-content refusal until input", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+  const field = harness.field("purpose");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "existing text");
+  assert.ok(lockLine(harness, "refusal"));
+  field.value = "different clean text";
+  harness.dispatch(field, "change");
+  assert.ok(lockLine(harness, "refusal"), "a clean change dismissed the refusal");
+  assert.equal(field.value, "different clean text");
+  harness.dispatch(field, "input");
+  assert.equal(lockLine(harness, "refusal"), undefined);
+  assert.equal(field.value, "different clean text");
+});
+
+test("a clean input with the same kept text dismisses the refusal", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+  const field = harness.field("purpose");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "existing text");
+  assert.ok(lockLine(harness, "refusal"));
+  harness.dispatch(field, "input");
+  assert.equal(lockLine(harness, "refusal"), undefined);
+  assert.equal(field.value, "existing text");
+});
+
+test("a cancelled dialog's empty change keeps the refusal until a clean input", () => {
+  const harness = lockHarness({
+    boxes: [{ id: "nonce-history-confirm-passphrase", value: "typed passphrase" }],
+  });
+  const field = harness.field("nonce-history-confirm-passphrase");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "typed passphrase");
+  assert.ok(lockLine(harness, "refusal"));
+  field.value = "";
+  harness.dispatch(field, "change");
+  assert.ok(lockLine(harness, "refusal"), "the empty change dismissed the refusal");
+  assert.equal(field.value, "");
+  field.value = "ordinary public notes";
+  harness.dispatch(field, "input");
+  assert.equal(lockLine(harness, "refusal"), undefined);
+  assert.equal(field.value, "ordinary public notes");
+});
+
+test("a key-bearing change after a kept-content refusal is still refused", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+  const field = harness.field("purpose");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "existing text");
+  assert.ok(lockLine(harness, "refusal"));
+  field.value = MAINNET_WIF;
+  harness.dispatch(field, "change");
+  assert.equal(field.value, "");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+test("the lock source has no screened refusal text copy", () => {
+  assert.equal(appSource.includes("screenedRefusalValue"), false);
+});
+
+test("a second refused paste after a clean edit keeps the new content", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose", value: "existing text" }] });
+  const field = harness.field("purpose");
+  const first = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(first.defaultPrevented, true);
+  field.value = "ordinary public notes";
+  harness.dispatch(field, "input");
+  assert.equal(lockLine(harness, "refusal"), undefined);
+  const second = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? XPRV : "" },
+  });
+  assert.equal(second.defaultPrevented, true);
+  assert.ok(lockLine(harness, "refusal"));
+  assert.equal(field.value, "ordinary public notes");
+});
+
+const SHORT = MAINNET_WIF.slice(0, -1);
+const REFUSAL_NOTE = "send the rest to the shop on Friday, thanks";
+
+for (const [label, earlier] of [
+  ["one character short", SHORT],
+  ["glued to another Base58 character", `a${MAINNET_WIF}`],
+  ["grouped by spaces", SHORT.match(/.{1,10}/g).join(" ")],
+  ["grouped by hyphens", SHORT.match(/.{1,13}/g).join("-")],
+  ["grouped by zero-width spaces", SHORT.match(/.{1,13}/g).join("\u200B")],
+]) {
+  test(`a refused paste empties a WIF ${label} that shares a run`, () => {
+    const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+    const field = harness.field("purpose");
+    field.value = earlier;
+    harness.dispatch(field, "input");
+    assert.equal(field.value, earlier, `${label}: the detector removed the premise`);
+    const event = harness.dispatch(field, "paste", {
+      clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+    });
+    assert.equal(event.defaultPrevented, true, label);
+    assert.equal(field.value, "", label);
+    assert.ok(lockLine(harness, "refusal"), label);
+  });
+}
+
+for (const type of ["paste", "drop", "beforeinput"]) {
+  test(`a refused ${type} empties oversized separator-only earlier content`, () => {
+    const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+    const field = harness.field("purpose");
+    const earlier = "!".repeat(65537);
+    field.value = earlier;
+    harness.dispatch(field, "input");
+    assert.equal(field.value, earlier, `${type}: the detector removed the premise`);
+    let init;
+    if (type === "paste") {
+      init = { clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" } };
+    } else if (type === "drop") {
+      init = { dataTransfer: { getData: (kind) => kind === "text" ? MAINNET_WIF : "" } };
+    } else {
+      init = { inputType: "insertText", data: MAINNET_WIF, cancelable: true };
+    }
+    const event = harness.dispatch(field, type, init);
+    assert.equal(event.defaultPrevented, true, type);
+    assert.equal(field.value, "", type);
+    assert.ok(lockLine(harness, "refusal"), type);
+  });
+}
+
+test("a refused oversized paste empties an unrelated clean note", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+  const field = harness.field("purpose");
+  field.value = REFUSAL_NOTE;
+  harness.dispatch(field, "input");
+  assert.equal(field.value, REFUSAL_NOTE, "the detector removed the premise");
+  const refused = "!".repeat(65537) + " " + MAINNET_WIF;
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? refused : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+test("a refused paste empties oversized alphanumeric earlier content", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+  const field = harness.field("purpose");
+  const note = REFUSAL_NOTE.replace(/[^0-9A-Za-z]+/g, "");
+  // With no separators, the old stripped-length check also empties this control.
+  const earlier = note.repeat(Math.ceil(65537 / note.length)).slice(0, 65537);
+  assert.equal(earlier.length, 65537);
+  field.value = earlier;
+  harness.dispatch(field, "input");
+  assert.equal(field.value, earlier, "the detector removed the premise");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "");
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+test("a refused paste keeps earlier content at the size limit", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+  const field = harness.field("purpose");
+  const earlier = REFUSAL_NOTE.padEnd(65536, " ");
+  assert.equal(earlier.length, 65536);
+  field.value = earlier;
+  harness.dispatch(field, "input");
+  assert.equal(field.value, earlier, "the detector removed the premise");
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData: (kind) => kind === "text/plain" ? MAINNET_WIF : "" },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, earlier);
+  assert.ok(lockLine(harness, "refusal"));
+});
+
+for (const type of ["drop", "beforeinput"]) {
+  test(`a refused ${type} empties a short WIF that shares a run`, () => {
+    const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+    const field = harness.field("purpose");
+    field.value = SHORT;
+    harness.dispatch(field, "input");
+    assert.equal(field.value, SHORT, `${type}: the detector removed the premise`);
+    const init = type === "drop"
+      ? { dataTransfer: { getData: (kind) => kind === "text" ? MAINNET_WIF : "" } }
+      : { inputType: "insertText", data: MAINNET_WIF, cancelable: true };
+    const event = harness.dispatch(field, type, init);
+    assert.equal(event.defaultPrevented, true, type);
+    assert.equal(field.value, "", type);
+    assert.ok(lockLine(harness, "refusal"), type);
+  });
+}
+
+for (const [label, refused] of [
+  ["a WIF", MAINNET_WIF],
+  ["an XPRV", XPRV],
+]) {
+  test(`a refused paste of ${label} keeps an unrelated clean note`, () => {
+    const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+    const field = harness.field("purpose");
+    field.value = REFUSAL_NOTE;
+    harness.dispatch(field, "input");
+    assert.equal(field.value, REFUSAL_NOTE, label);
+    const event = harness.dispatch(field, "paste", {
+      clipboardData: { getData: (kind) => kind === "text/plain" ? refused : "" },
+    });
+    assert.equal(event.defaultPrevented, true, label);
+    assert.equal(field.value, REFUSAL_NOTE, label);
+    assert.ok(lockLine(harness, "refusal"), label);
+  });
+}
+
+test("an unreadable refused paste empties a clean note", () => {
+  const harness = lockHarness({ boxes: [{ id: "purpose" }] });
+  const field = harness.field("purpose");
+  field.value = REFUSAL_NOTE;
+  harness.dispatch(field, "input");
+  assert.equal(field.value, REFUSAL_NOTE);
+  const event = harness.dispatch(field, "paste", {
+    clipboardData: { getData() { throw new Error("transfer unavailable"); } },
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(field.value, "");
+  assert.ok(lockLine(harness, "refusal"));
 });
 
 test("long whitespace gaps are read once, so gap-dense text stays fast", () => {

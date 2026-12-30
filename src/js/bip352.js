@@ -694,12 +694,15 @@ export function eligibleInputKeys(vins) {
 }
 
 // The UI opts out of the vector API's secret scalar-sum diagnostic.
+// outputRecipients[i] is the index, in the recipients argument, of the
+// recipient whose spend key produced outputs[i]: outputs are grouped by
+// scan key, so the mapping is not always the order recipients were typed.
 export function createSilentPaymentOutputs(vins, recipients, { hrp = "sp", includePrivateKeySum = true } = {}) {
   if (vins.some((vin) => isFutureSegwit(vinPrevoutScript(vin)))) {
     throw new Error("BIP-352 v0 cannot send with an input that spends a future SegWit version.");
   }
   const { pubkeys, privkeys } = eligibleInputKeys(vins);
-  if (!pubkeys.length) return { outputs: [], inputPubKeys: [], inputPrivateKeySum: null, sharedSecrets: [] };
+  if (!pubkeys.length) return { outputs: [], outputRecipients: [], inputPubKeys: [], inputPrivateKeySum: null, sharedSecrets: [] };
   if (privkeys.length !== pubkeys.length) throw new Error("Sending needs a private key for every eligible input.");
   const negated = privkeys.map(({ scalar, isTaproot }) => {
     let k = scalar;
@@ -714,6 +717,7 @@ export function createSilentPaymentOutputs(vins, recipients, { hrp = "sp", inclu
   if (aSum === 0n) {
     return {
       outputs: [],
+      outputRecipients: [],
       inputPubKeys: pubkeys.map((entry) => bytesToHex(pointToCompressed(entry.point))),
       inputPrivateKeySum: includePrivateKeySum ? "0".repeat(64) : null,
       sharedSecrets: [],
@@ -724,7 +728,7 @@ export function createSilentPaymentOutputs(vins, recipients, { hrp = "sp", inclu
   const hash = scalarFromBytes(inputHash(outpoints, A));
   const groups = [];
   const groupIndex = new Map();
-  for (const recipient of recipients) {
+  for (const [recipientIndex, recipient] of recipients.entries()) {
     const count = recipient.count ?? 1;
     if (!Number.isInteger(count) || count < 1) throw new Error("Recipient count must be a positive integer.");
     const decoded = decodeSilentPaymentAddress(recipient.address, hrp);
@@ -735,7 +739,7 @@ export function createSilentPaymentOutputs(vins, recipients, { hrp = "sp", inclu
       groupIndex.set(scanHex, group);
       groups.push(group);
     }
-    group.spends.push({ spend: decoded.spend, count });
+    group.spends.push({ spend: decoded.spend, count, recipientIndex });
     group.size += count;
   }
   // The K_max check runs on the summed counts, before any expansion, so a
@@ -743,6 +747,7 @@ export function createSilentPaymentOutputs(vins, recipients, { hrp = "sp", inclu
   if (groups.some((group) => group.size > BIP352_K_MAX)) {
     return {
       outputs: [],
+      outputRecipients: [],
       inputPubKeys: pubkeys.map((entry) => bytesToHex(pointToCompressed(entry.point))),
       inputPrivateKeySum: includePrivateKeySum ? bytesToHex(bigToBytes32(aSum)) : null,
       sharedSecrets: null,
@@ -750,6 +755,7 @@ export function createSilentPaymentOutputs(vins, recipients, { hrp = "sp", inclu
   }
   const ecdhScalar = reduceScalar(hash * aSum);
   const outputs = [];
+  const outputRecipients = [];
   const sharedSecrets = [];
   const seenScan = new Set();
   for (const group of groups) {
@@ -761,12 +767,13 @@ export function createSilentPaymentOutputs(vins, recipients, { hrp = "sp", inclu
     }
     // Per-group expansion is bounded by K_max after the check above.
     let k = 0;
-    for (const { spend, count } of group.spends) {
+    for (const { spend, count, recipientIndex } of group.spends) {
       for (let copy = 0; copy < count; copy++, k++) {
         const tK = scalarFromBytes(taggedHash("BIP0352/SharedSecret", pointToCompressed(secretPoint), serUint32(k)));
         const tweaked = pointAdd(spend, Point.BASE.multiply(tK));
         if (!tweaked) throw new Error("Silent payment output is the point at infinity.");
         outputs.push(bytesToHex(pointToXOnly(tweaked)));
+        outputRecipients.push(recipientIndex);
       }
     }
   }
@@ -775,6 +782,7 @@ export function createSilentPaymentOutputs(vins, recipients, { hrp = "sp", inclu
     // part of the payment request and the scan progression, so the ordered
     // list is returned as-is and never deduplicated (issue #332).
     outputs,
+    outputRecipients,
     inputPubKeys: pubkeys.map((entry) => bytesToHex(pointToCompressed(entry.point))),
     inputPrivateKeySum: includePrivateKeySum ? bytesToHex(bigToBytes32(aSum)) : null,
     sharedSecrets,

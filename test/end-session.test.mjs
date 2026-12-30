@@ -318,3 +318,124 @@ test("the kept preference key is the locale key i18n.js writes", async () => {
   assert.ok(match, "end-session.js must define KEPT_PREFERENCE_KEY as a string literal");
   assert.equal(match[1], hodlLocaleStorageKey);
 });
+
+test("End Session confirm blocks a second run and unlocks after either kind of failure", async () => {
+  const previousDocument = globalThis.document;
+  const doc = new MiniDocument();
+  globalThis.document = doc;
+  try {
+    let calls = 0;
+    let mode = "pending";
+    let rejectFirst;
+    const first = new Promise((resolve, reject) => { rejectFirst = reject; });
+    // Keep the expected rejection from becoming an unhandled derived promise.
+    const finallyOn = first.finally.bind(first);
+    first.finally = (onFinally) => {
+      const followed = finallyOn(onFinally);
+      followed.catch(() => {});
+      return followed;
+    };
+    const dialog = endSessionModule.initEndSessionConfirm(() => {
+      calls += 1;
+      if (mode === "pending") return first;
+      if (mode === "throw") throw new Error("sync end failure");
+      return undefined;
+    });
+    assert.ok(dialog);
+    const confirm = doc.getElementById("end-session-confirm");
+    assert.ok(confirm);
+    const click = () => confirm.dispatchEvent({ type: "click" });
+
+    click();
+    click();
+    assert.equal(calls, 1, "a confirm during the pending run only hides the dialog");
+
+    mode = "return";
+    const rejection = assert.rejects(first, /async end failure/);
+    rejectFirst(new Error("async end failure"));
+    await rejection;
+    await Promise.resolve();
+    click();
+    assert.equal(calls, 2, "a rejected run can be retried");
+
+    mode = "throw";
+    assert.throws(click, /sync end failure/);
+    assert.equal(calls, 3);
+    mode = "return";
+    click();
+    assert.equal(calls, 4, "a synchronous throw and a non-promise return leave no lock");
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+});
+
+// Key workers (the Lightning tool's): End session gives each worker it is
+// told about a bounded chance to confirm its own wipe, and the ended screen
+// claims a complete wipe only when every one confirmed.
+
+test("End session calls each retireWorker before the first pagehide", async () => {
+  const { log, doc, win } = fakePage();
+  await endSession({
+    win,
+    doc,
+    retireWorkers: [() => { log.push("retire lightning worker"); return true; }],
+    retireModules: [() => log.push("retire crypto")],
+    clearClipboard: async () => { log.push("clear clipboard"); return true; },
+  });
+  assert.deepEqual(log, ["retire lightning worker", "pagehide:left", "retire crypto", "clear clipboard", "pagehide:left", "close:after the ended screen"]);
+});
+
+test("the ended screen claims a complete wipe only when every key worker confirmed", async () => {
+  const ended = async (retireWorkers) => {
+    const { doc, win } = fakePage();
+    await endSession({ win, doc, retireWorkers });
+    return doc;
+  };
+  assert.equal((await ended([() => true, async () => true])).querySelector("[data-session-workers]"), null, "every worker confirmed");
+  for (const [label, retireWorkers] of [
+    ["one resolves false", [() => true, async () => false]],
+    ["one rejects", [() => true, async () => { throw new Error("worker gone"); }]],
+    ["one throws", [() => true, () => { throw new Error("worker gone"); }]],
+  ]) {
+    const doc = await ended(retireWorkers);
+    assert.equal(doc.querySelectorAll('[data-session-workers="unconfirmed"]').length, 1, label);
+  }
+});
+
+test("a key worker wipe that never settles is bounded, and the screen says so", async () => {
+  const { log, doc, win } = fakePage();
+  const started = Date.now();
+  await endSession({ win, doc, retireWorkers: [() => new Promise(() => {})] });
+  assert.ok(Date.now() - started < 600, "the wait for the worker was not bounded");
+  assert.ok(doc.querySelector('[data-session-workers="unconfirmed"]'), "the unconfirmed wipe is not named on the ended screen");
+  assert.ok(log.includes("close:after the ended screen"), "window.close() did not run");
+});
+
+test("with no retireWorkers End session starts no timer and claims a complete wipe", async () => {
+  const { log, doc, win } = fakePage();
+  let timers = 0;
+  win.setTimeout = (...args) => { timers += 1; return setTimeout(...args); };
+  await endSession({
+    win,
+    doc,
+    retireModules: [() => log.push("retire crypto"), () => log.push("retire psbt")],
+    clearClipboard: async () => { log.push("clear clipboard"); return true; },
+  });
+  assert.deepEqual(log, ["pagehide:left", "retire crypto", "retire psbt", "clear clipboard", "pagehide:left", "close:after the ended screen"]);
+  assert.equal(timers, 0, "a timer was started with no key workers to wait on");
+  assert.equal(doc.querySelector("[data-session-workers]"), null, "the screen names an unconfirmed worker wipe there was none of");
+});
+
+test("renderSessionEnded marks the first paragraph only when a worker wipe is unconfirmed", () => {
+  const marked = new MiniDocument();
+  renderSessionEnded(marked, { workersWiped: false });
+  const unconfirmed = marked.querySelectorAll('[data-session-workers="unconfirmed"]');
+  assert.equal(unconfirmed.length, 1, "the unconfirmed marker is missing");
+  assert.equal(marked.querySelector("[data-session-ended] p"), unconfirmed[0], "the marker is not on the first paragraph");
+  for (const options of [{ workersWiped: true }, {}]) {
+    const doc = new MiniDocument();
+    renderSessionEnded(doc, options);
+    assert.equal(doc.querySelector("[data-session-workers]"), null, "a confirmed wipe carries the unconfirmed marker");
+  }
+});

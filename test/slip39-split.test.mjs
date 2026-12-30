@@ -8,7 +8,10 @@
 // nothing else; with the same bytes it gives exactly the shares the reference
 // implementation gives. From dice, the master secret is the first 16 or 32
 // bytes of SHA-256 of the roll digits (the Key Station's hashed rolls) and
-// every splitting value is read from HKDF-SHA256 of that hash, so the page
+// every splitting value is read from HKDF-SHA256 keyed with SHA-256 of
+// "EntropyLab SLIP-39 stream" and the roll digits, never with that hash (at
+// 256 bits the master secret is the whole hash, and a stream keyed with it
+// would hand a threshold of shares an offline passphrase test), so the page
 // invents nothing. The stream is bound to the settings (and, for a re-split,
 // to the set replaced), so the same rolls never give two sets that share a
 // random value. Fewer rolls than the secret needs (50 for 128 bits, 100 for
@@ -91,13 +94,38 @@ for (const entry of fixture.dice) {
 // the threshold and the count (a byte each), then SHA-256 of the passphrase.
 const makeInfo = (bytes, threshold, count, passphrase) => Buffer.concat([Buffer.from("EntropyLab SLIP-39 shares"), Buffer.from([bytes, threshold, count]), createHash("sha256").update(passphrase).digest()]);
 
-test("the splitting bytes are HKDF-SHA256 of the dice hash, bound to the settings, as node:crypto derives them", () => {
+test("the splitting bytes are HKDF-SHA256 of the stream key, SHA-256 of the label and rolls, bound to the settings, as node:crypto derives them", () => {
   for (const entry of fixture.dice) {
     const [threshold, count] = entry.groups[0];
     const length = entry.draws.reduce((sum, draw) => sum + draw.hex.length / 2, 0);
     const info = makeInfo(entry.masterSecret.length / 2, threshold, count, entry.passphrase);
-    const stream = Buffer.from(hkdfSync("sha256", Buffer.from(entry.pool, "hex"), Buffer.alloc(0), info, length));
+    // The stream key is SHA-256 of the label followed by the roll digits, as
+    // node:crypto computes it from the fixture's rolls.
+    const streamKey = createHash("sha256").update("EntropyLab SLIP-39 stream").update(entry.rolls).digest();
+    assert.equal(streamKey.toString("hex"), entry.streamKey, entry.name);
+    const stream = Buffer.from(hkdfSync("sha256", streamKey, Buffer.alloc(0), info, length));
     assert.equal(entry.draws.map((draw) => draw.hex).join(""), stream.toString("hex"), entry.name);
+  }
+});
+
+test("a threshold of 256-bit dice shares gives no passphrase test", () => {
+  // A threshold of shares gives the master secret to whoever guesses the
+  // passphrase. The splitting stream must not be keyed with anything that
+  // secret reveals: at 256 bits the secret is the whole roll hash. Keyed
+  // with the master secret, or with the roll hash, the stream must not
+  // reproduce the set's first draw, the two bytes every share prints as its
+  // identifier; if it did, a wrong passphrase could be told from the right
+  // one offline.
+  for (const entry of fixture.dice) {
+    const [threshold, count] = entry.groups[0];
+    const bytes = entry.masterSecret.length / 2;
+    const info = makeInfo(bytes, threshold, count, entry.passphrase);
+    const first = entry.draws[0].hex;
+    for (const key of [Buffer.from(entry.masterSecret, "hex"), Buffer.from(entry.pool, "hex")]) {
+      const stream = Buffer.from(hkdfSync("sha256", key, Buffer.alloc(0), info, first.length / 2));
+      assert.notEqual(stream.toString("hex"), first, `${entry.name}: a stream the secret rebuilds`);
+      if (bytes === 32) assert.notEqual(((stream[0] << 8) | stream[1]) & 0x7fff, entry.identifier, entry.name);
+    }
   }
 });
 
@@ -402,32 +430,83 @@ test("Replace refuses an extendable set whose new identifier comes out as the ol
   assert.ok(fixture.resplitRefused.some((entry) => entry.reason === "same-identifier"));
 });
 
-test("the re-split stream is bound to the new settings and the old set, as node:crypto derives it", () => {
-  // The old set's digest: its identifier, flags, encrypted secret and every
-  // random value its split drew (the reference's recorded draws), group
-  // level first, each split's R before its random shares.
-  const bindingOf = (base, groupsUsed) => {
-    const parts = [Buffer.from([base.identifier >> 8, base.identifier & 255, base.extendable ? 1 : 0, base.iterationExponent, base.encryptedMasterSecret.length / 2]), Buffer.from(base.encryptedMasterSecret, "hex")];
-    const value = (level, group, x, hexBytes) => parts.push(Buffer.from([level === "group" ? 0 : 1, group ?? 255, x, hexBytes.length / 2]), Buffer.from(hexBytes, "hex"));
-    const split = (level, group) => {
-      const draws = base.draws.filter((draw) => draw.kind !== "identifier" && draw.level === level && (level === "group" || draw.group === group));
-      const r = draws.find((draw) => draw.kind === "digest-random");
-      if (r) value(level, group, 254, r.hex);
-      for (const draw of draws.filter((d) => d.kind === "share").sort((a, b) => a.x - b.x)) value(level, group, draw.x, draw.hex);
-    };
-    split("group", null);
-    for (const group of groupsUsed) split("member", group);
-    return createHash("sha256").update(Buffer.concat(parts)).digest();
+// The old set's digest: its identifier, flags, encrypted secret and every
+// random value its splits drew, group level first, each split's R before
+// its random shares, each behind its level, group, x and length.
+const bindingOf = ({ identifier, extendable, iterationExponent, ems, values }) => {
+  const parts = [Buffer.from([identifier >> 8, identifier & 255, extendable ? 1 : 0, iterationExponent, ems.length]), Buffer.from(ems)];
+  for (const { level, group, x, bytes } of values) parts.push(Buffer.from([level === "group" ? 0 : 1, group ?? 255, x, bytes.length]), Buffer.from(bytes));
+  return createHash("sha256").update(Buffer.concat(parts)).digest();
+};
+// A fixture set's recorded draws as the random values its splits drew, in
+// the order recover reports them: group level first, each split's R before
+// its random shares.
+const drawnValues = (base, groupsUsed) => {
+  const values = [];
+  const split = (level, group) => {
+    const draws = base.draws.filter((draw) => draw.kind !== "identifier" && draw.level === level && (level === "group" || draw.group === group));
+    const r = draws.find((draw) => draw.kind === "digest-random");
+    if (r) values.push({ level, group, x: 254, bytes: Buffer.from(r.hex, "hex") });
+    for (const draw of draws.filter((d) => d.kind === "share").sort((a, b) => a.x - b.x)) values.push({ level, group, x: draw.x, bytes: Buffer.from(draw.hex, "hex") });
   };
+  split("group", null);
+  for (const group of groupsUsed) split("member", group);
+  return values;
+};
+
+test("the re-split stream is bound to the new settings and the old set, as node:crypto derives it", () => {
   for (const entry of fixture.resplit) {
     const base = fixture.sets.find((set) => set.name === entry.base);
-    const binding = bindingOf(base, base.groups.slice(0, base.groupThreshold).map((_, group) => group));
+    const binding = bindingOf({ identifier: base.identifier, extendable: base.extendable, iterationExponent: base.iterationExponent, ems: Buffer.from(base.encryptedMasterSecret, "hex"), values: drawnValues(base, base.groups.slice(0, base.groupThreshold).map((_, group) => group)) });
     assert.equal(binding.toString("hex"), entry.binding, entry.name);
     const [threshold, count] = entry.groups[0];
     const info = Buffer.concat([Buffer.from("EntropyLab SLIP-39 re-split"), Buffer.from([base.encryptedMasterSecret.length / 2, threshold, count]), binding]);
-    const stream = Buffer.from(hkdfSync("sha256", Buffer.from(entry.pool, "hex"), Buffer.alloc(0), info, 2));
+    // The pool is SHA-256 of the roll digits, and the stream key is SHA-256
+    // of the label followed by the roll digits, as node:crypto computes them.
+    assert.equal(createHash("sha256").update(entry.rolls).digest("hex"), entry.pool, entry.name);
+    const streamKey = createHash("sha256").update("EntropyLab SLIP-39 re-split stream").update(entry.rolls).digest();
+    assert.equal(streamKey.toString("hex"), entry.streamKey, entry.name);
+    const stream = Buffer.from(hkdfSync("sha256", streamKey, Buffer.alloc(0), info, 2));
     if (!entry.keptIdentifier) assert.equal(((stream[0] << 8) | stream[1]) & 0x7fff, entry.identifier, entry.name);
   }
+});
+
+test("re-splitting with the rolls a 256-bit set was made from gives no passphrase test", () => {
+  // The reviewer's reproduction: the owner of a 256-bit dice-made set types
+  // the same rolls into Replace these shares. At 256 bits the master secret
+  // is the whole roll hash, so a re-split stream keyed with that hash is
+  // keyed with the secret itself. The attacker holds a threshold of the
+  // replaced shares and the new shares, and tests a passphrase guess
+  // offline: the old shares alone give the info (the old set's digest,
+  // built as in the test above), the new shares give the bytes the split
+  // drew, and the guess gives the key. The right passphrase must not
+  // reproduce the drawn bytes, and neither may the roll hash.
+  const passphrase = "replace pass";
+  const rolls = "123456".repeat(17); // 102 rolls; a 256-bit secret needs 100
+  const made = slip39SharesFromDice(rolls, { bytes: 32, threshold: 3, count: 5, passphrase: ascii(passphrase) });
+  assert.equal(made.ok, true, made.reason);
+  const rollHash = createHash("sha256").update(rolls).digest();
+  assert.equal(hex(made.masterSecret), rollHash.toString("hex"), "at 256 bits the master secret is the roll hash");
+  const replaced = slip39ResplitFromDice(parse(made.shares.slice(0, 3)), rolls, { threshold: 2, count: 3 });
+  assert.equal(replaced.ok, true, replaced.reason);
+  // The attacker rebuilds the info from a threshold of the old shares alone.
+  const old = slip39RandomValues(parse(made.shares.slice(0, 3)));
+  assert.equal(old.ok, true, old.reason);
+  const info = Buffer.concat([Buffer.from("EntropyLab SLIP-39 re-split"), Buffer.from([32, 2, 3]), bindingOf(old)]);
+  // The 28 bytes the new split drew (a 2-of-3 draws only R), read from the
+  // new shares.
+  const drawn = slip39RandomValues(parse(replaced.shares.slice(0, 2))).values;
+  assert.equal(drawn.length, 1);
+  assert.equal(drawn[0].bytes.length, 28);
+  // The key the right passphrase gives, and the roll hash: neither may
+  // reproduce the drawn bytes.
+  const masterSecret = combineSlip39(parse(made.shares.slice(0, 3)), ascii(passphrase)).masterSecret;
+  assert.equal(hex(masterSecret), hex(made.masterSecret), "the right passphrase decrypts the secret");
+  for (const [name, key] of [["the master secret", masterSecret], ["the roll hash", rollHash]]) {
+    const stream = Buffer.from(hkdfSync("sha256", key, Buffer.alloc(0), info, 28));
+    assert.notEqual(stream.toString("hex"), hex(drawn[0].bytes), `a stream keyed with ${name} reproduces the draw`);
+  }
+  masterSecret.fill(0);
 });
 
 test("a Buffer handed to splitSlip39 keeps its bytes", () => {

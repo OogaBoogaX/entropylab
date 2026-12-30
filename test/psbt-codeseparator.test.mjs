@@ -58,6 +58,9 @@ const DECLARED = new Set([
   // The signer availability report (preview only) is stubbed out: this suite
   // pins OP_CODESEPARATOR handling, and the report's own suites cover it.
   "hodlSignerReportSection",
+  // Clearing both cards when the session key changes is a page action, covered
+  // in psbt-nonce-render: this suite has no page and keeps its own session.
+  "hodlPsbtRetireSessionResults",
   // Harness seams from the prelude below (no browser chrome; controllable session).
   "document", "hodlNetworkDefault", "hodlNetworkChoice", "hodlPsbtPriv", "hodlPsbtHd", "hodlPsbtKeyNetwork", "hodlPsbtRecordNonceInspection",
 ]);
@@ -90,6 +93,14 @@ DECLARED.add("hodlBip32Parsed");
 // reads; false is its release value, so the prelude pins that explicitly
 // rather than leaving the closure's copy undefined.
 DECLARED.add("hodlNoncePreview");
+// hodlPsbtHdScriptKind is a top-level var declared beside hodlPsbtPriv and
+// hodlPsbtHd: the script kind of a zprv/yprv-style session key, and null —
+// its no-session value — unless one is loaded.
+DECLARED.add("hodlPsbtHdScriptKind");
+// hodlPsbtCurrentEcdsaUninspected is the combined fix's top-level flag for an
+// ECDSA signature nobody could inspect, written and read beside
+// hodlPsbtCurrentEcdsaInvalid; false is its no-inspection value.
+DECLARED.add("hodlPsbtCurrentEcdsaUninspected");
 
 function closure(names) {
   const seen = new Set(DECLARED);
@@ -139,11 +150,13 @@ import { snapshotPrivateSpans as hodlJournalSnapshotPrivateSpans } from "../src/
 const document = { getElementById: () => null };
 const hodlNetworkDefault = "mainnet";
 const hodlNetworkChoice = "mainnet";
-var hodlPsbtPriv = null, hodlPsbtHd = null, hodlPsbtKeyNetwork = null;
+var hodlPsbtPriv = null, hodlPsbtHd = null, hodlPsbtHdScriptKind = null, hodlPsbtKeyNetwork = null;
 const hodlPsbtRecordNonceInspection = () => {};
 var hodlNoncePreview = false;
+var hodlPsbtCurrentEcdsaUninspected = false;
 const hodlPrivateCopyButtonHtml = () => "";
 const hodlSignerReportSection = () => "";
+const hodlPsbtRetireSessionResults = () => {};
 const hodlBip32Parsed = new WeakMap();
 ${DECLARED_VARS.map((name) => `var ${name};`).join("\n")}
 export function hodlTestSetPriv(key) { hodlPsbtPriv = key; }
