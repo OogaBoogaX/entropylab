@@ -376,8 +376,8 @@ test("MS Station restores a valid descriptor and reports unavailable labels with
   const file = doc.getElementById("msig-backup-file");
   const input = doc.getElementById("msig-descriptor");
   const key = backup.bip138KeyFromXpubText(xpub.ref).key;
-  for (const [code, content] of [["", encode(lines(frozen))], ["labels-damaged", hex("ff")], ["labels-locked", encode(lines(frozen))]]) {
-    if (code === "labels-locked") connect();
+  for (const [code, content] of [["", encode(lines(frozen))], ["labels-damaged", hex("ff")], ["descriptor-opened-labels-locked", encode(lines(frozen))]]) {
+    if (code === "descriptor-opened-labels-locked") connect();
     input.value = "";
     const bytes = backup.bip138EncodeBackup({ keys: [key], nonce: hex(mixed.nonce),
       payload: backup.bip138EncodePayload([{ contentType: hex("010149"), content }, { contentType: hex("01017c"), content: encode(descriptor) }]) });
@@ -395,6 +395,20 @@ test("MS Station restores a valid descriptor and reports unavailable labels with
     if (!code) press("cancel");
     assert.equal(el("export").disabled, true);
   }
+  // A labels-only backup under the same lock must report total refusal, not
+  // a restored descriptor, and preserve the existing field.
+  const bytes = backup.bip138EncodeBackup({ keys: [key], nonce: hex(mixed.nonce),
+    payload: backup.bip138EncodePayload([{ contentType: hex("010149"), content: encode(lines(frozen)) }]) });
+  file.files = [{ size: bytes.length, arrayBuffer: async () => bytes.buffer }];
+  file.dispatchEvent(new Event("change"));
+  await tick();
+  field.value = xpub.ref;
+  field.dispatchEvent(new Event("input"));
+  assert.equal(input.value, descriptor);
+  assert.equal(doc.getElementById("msig-backup-status").getAttribute("data-bip138-status"), "labels-locked");
+  assert.equal(el("review").hidden, true);
+  assert.equal(el("backup-warning").hidden, true);
+  assert.equal(el("export").disabled, true);
 });
 
 test("a locked backup leaves labels undecoded while descriptor-only backups still work", () => {

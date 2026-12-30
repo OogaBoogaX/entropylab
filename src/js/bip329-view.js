@@ -36,7 +36,7 @@ export function mountWalletLabels({ doc, allowed, download }) {
     current = [];
     reset(message);
   };
-  const locked = () => wipe(t("Go offline and reopen the file. Wallet labels may include private scan keys."));
+  const locked = () => wipe(t("Wallet labels may include private scan keys, so this panel works only offline. Any labels held in this session were cleared. Go offline and open your label files or backup again."));
   const recheck = () => {
     if ((reading || pending || current.length) && !permitted()) locked();
   };
@@ -58,10 +58,10 @@ export function mountWalletLabels({ doc, allowed, download }) {
     el("issues").hidden = !issues.length;
     if (issues.length) {
       const lines = issues.slice(0, 20).map(({ line }) => line).join(", ");
-      el("issues").textContent = t("Malformed, unsupported or empty records on lines {lines} (first 20 shown).", { lines });
+      el("issues").textContent = t("Skipped malformed, unsupported or empty records on lines {lines} (up to 20 shown).", { lines });
     }
     el("thaw").hidden = !thawLines.length;
-    el("thaw").textContent = thawLines.length ? t("These lines change a frozen output to spendable: {lines} (first 20 shown).", {
+    el("thaw").textContent = thawLines.length ? t("These lines change a frozen output to spendable: {lines} (up to 20 shown). Check them before you import, or press Cancel.", {
       lines: thawLines.slice(0, 20).join(", "),
     }) : "";
     el("conflicts").hidden = el("replace").hidden = !conflicts.length;
