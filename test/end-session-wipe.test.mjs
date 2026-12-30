@@ -572,6 +572,7 @@ const makeStubs = (element, overrides = {}) => {
     hodlKeyMode: "key",
     hodlReleaseSecureKeyField: noop,
     hodlSyncWorkspaceCounts: noop,
+    hodlWorkspace: "calc",
   };
   return Object.assign(stubs, overrides);
 };
@@ -4164,3 +4165,64 @@ test("PSBT Inspector state counts for the online wipe's cleared notice", () => {
     }
   }
 });
+
+{
+  test("the page-wide wipe keeps the MultiSig panel hidden while another workspace is shown", () => {
+    for (const workspace of ["calc", "sp", "psbt", "bip85"]) {
+      const elements = new Map();
+      const element = (id) => {
+        if (!elements.has(id)) elements.set(id, makeElement(id));
+        return elements.get(id);
+      };
+      element("msig-card").hidden = true;
+      const stubs = makeStubs(element, {
+        hodlWorkspace: workspace,
+        hodlRestoreMsig: () => { element("msig-card").hidden = false; },
+      });
+      const init = loadInit(stubs);
+      init();
+      assert.ok(stubs.clear, "clearSecretFields was not registered");
+      stubs.clear();
+      assert.equal(element("msig-card").hidden, true, `${workspace}: the wipe showed the MultiSig panel`);
+    }
+  });
+
+  test("the page-wide wipe leaves the MultiSig panel shown in the MultiSig workspace", () => {
+    const elements = new Map();
+    const element = (id) => {
+      if (!elements.has(id)) elements.set(id, makeElement(id));
+      return elements.get(id);
+    };
+    element("msig-card").hidden = true;
+    const stubs = makeStubs(element, {
+      hodlWorkspace: "msig",
+      hodlRestoreMsig: () => { element("msig-card").hidden = false; },
+    });
+    const init = loadInit(stubs);
+    init();
+    assert.ok(stubs.clear, "clearSecretFields was not registered");
+    stubs.clear();
+    assert.equal(element("msig-card").hidden, false);
+  });
+
+  test("a throw in the MultiSig restore still leaves the panel hidden outside the MultiSig workspace", () => {
+    const elements = new Map();
+    const element = (id) => {
+      if (!elements.has(id)) elements.set(id, makeElement(id));
+      return elements.get(id);
+    };
+    element("msig-card").hidden = true;
+    const stubs = makeStubs(element, {
+      hodlWorkspace: "calc",
+      hodlRestoreMsig: () => {
+        element("msig-card").hidden = false;
+        throw new Error("boom");
+      },
+    });
+    const init = loadInit(stubs);
+    init();
+    assert.ok(stubs.clear, "clearSecretFields was not registered");
+    assert.doesNotThrow(() => stubs.clear());
+    assert.equal(element("msig-card").hidden, true);
+  });
+}
