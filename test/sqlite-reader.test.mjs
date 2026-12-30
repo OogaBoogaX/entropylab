@@ -586,3 +586,298 @@ test("decodeRecord keeps a leading byte-order mark as U+FEFF", () => {
   assert.equal(values[0].length, 2);
   assert.ok(values[0].startsWith("\ufeff"));
 });
+
+const assertExactReadError = (fn, message) => {
+  assert.throws(fn, (error) => {
+    assert.equal(error.message, message);
+    return true;
+  });
+};
+
+// The writer always uses 4096-byte pages. These fixtures build the SQLite
+// header, leaf pages, cells and records directly for the other page sizes.
+const handHeader = (pageSize, pageCount) => {
+  const db = new Uint8Array(pageSize * pageCount);
+  const view = new DataView(db.buffer, db.byteOffset, db.length);
+  db.set(new TextEncoder().encode("SQLite format 3\0"), 0);
+  view.setUint16(16, pageSize === 65536 ? 1 : pageSize, false);
+  db[18] = 1;
+  db[19] = 1;
+  db[20] = 0;
+  db[21] = 64;
+  db[22] = 32;
+  db[23] = 32;
+  view.setUint32(28, pageCount, false);
+  db[100] = 0x0d;
+  return db;
+};
+
+const handLeaf = (db, pageSize, pageNumber, cells) => {
+  const view = new DataView(db.buffer, db.byteOffset, db.length);
+  const base = (pageNumber - 1) * pageSize;
+  const start = pageNumber === 1 ? 100 : 0;
+  db[base + start] = 0x0d;
+  view.setUint16(base + start + 3, cells.length, false);
+  let content = pageSize;
+  for (let i = cells.length - 1; i >= 0; i--) {
+    content -= cells[i].length;
+    db.set(cells[i], base + content);
+    view.setUint16(base + start + 8 + 2 * i, content, false);
+  }
+  // A zero content-area offset represents 65536 in a 65536-byte page.
+  view.setUint16(base + start + 5, content === 65536 ? 0 : content, false);
+};
+
+// Every record and payload length in these fixtures has a one-byte varint.
+const handRecord = (types, body) =>
+  Uint8Array.from([types.length + 1, ...types, ...body]);
+const handCell = (payload, rowid = [1]) =>
+  Uint8Array.from([payload.length, ...rowid, ...payload]);
+
+const HAND_MAIN_SQL = "CREATE TABLE main(key,value)";
+const HAND_MAIN_ROW = [["036b6579", "0178"]];
+
+const handSchemaCell = () => {
+  const text = (value) => Array.from(new TextEncoder().encode(value));
+  const sql = text(HAND_MAIN_SQL);
+  return handCell(handRecord(
+    [23, 21, 21, 1, 13 + 2 * sql.length],
+    [...text("table"), ...text("main"), ...text("main"), 2, ...sql],
+  ));
+};
+
+const makeHandDb = (pageSize, { table = false, rowid = [1] } = {}) => {
+  const db = handHeader(pageSize, table ? 2 : 1);
+  if (!table) {
+    handLeaf(db, pageSize, 1, []);
+    return db;
+  }
+  handLeaf(db, pageSize, 1, [handSchemaCell()]);
+  // Header length 3, four- and two-byte BLOB serial types, then the row.
+  const payload = Uint8Array.of(3, 20, 16, 0x03, 0x6b, 0x65, 0x79, 0x01, 0x78);
+  handLeaf(db, pageSize, 2, [handCell(payload, rowid)]);
+  return db;
+};
+
+test("refuses non-power-of-two page sizes even when the file contains whole pages", () => {
+  const { reader } = loadModules();
+  const cases = [
+    [513, 513],
+    [513, 1026],
+    [768, 1536],
+    [1000, 1000],
+    [1000, 2000],
+    [4097, 4097],
+    [65535, 65535],
+  ];
+  for (const [pageSize, length] of cases) {
+    const db = handHeader(pageSize, length / pageSize);
+    assert.equal(db.length, length);
+    assert.equal(db.length % pageSize, 0);
+    assertExactReadError(
+      () => reader.readDatabase(db),
+      `sqlite read: unsupported page size ${pageSize}`,
+    );
+  }
+});
+
+test("reads hand-built databases with 65536-byte pages", () => {
+  const { reader } = loadModules();
+  const emptyBytes = makeHandDb(65536);
+  assert.equal(emptyBytes.length, 65536);
+  const empty = reader.readDatabase(emptyBytes);
+  assert.equal(empty.pageSize, 65536);
+  assert.equal(empty.pageCount, 1);
+  assert.deepEqual(empty.schema, []);
+
+  const db = makeHandDb(65536, { table: true });
+  assert.equal(db.length, 2 * 65536);
+  const read = reader.readDatabase(db);
+  assert.equal(read.pageSize, 65536);
+  assert.equal(read.pageCount, 2);
+  assert.deepEqual(
+    read.readTable("main").map(([key, value]) => [hex(key), hex(value)]),
+    HAND_MAIN_ROW,
+  );
+});
+
+test("reads hand-built databases with 512-byte pages", () => {
+  const { reader } = loadModules();
+  const emptyBytes = makeHandDb(512);
+  assert.equal(emptyBytes.length, 512);
+  const empty = reader.readDatabase(emptyBytes);
+  assert.equal(empty.pageSize, 512);
+  assert.equal(empty.pageCount, 1);
+  assert.deepEqual(empty.schema, []);
+
+  const db = makeHandDb(512, { table: true });
+  assert.equal(db.length, 1024);
+  const read = reader.readDatabase(db);
+  assert.equal(read.pageSize, 512);
+  assert.equal(read.pageCount, 2);
+  assert.deepEqual(
+    read.readTable("main").map(([key, value]) => [hex(key), hex(value)]),
+    HAND_MAIN_ROW,
+  );
+});
+
+test("refuses 511 bytes but accepts the 512-byte minimum", () => {
+  const { reader } = loadModules();
+  const valid = makeHandDb(512);
+  const truncated = valid.slice(0, 511);
+  assert.equal(truncated.length, 511);
+  assertExactReadError(
+    () => reader.readDatabase(truncated),
+    "sqlite read: file too small for a database header",
+  );
+  const read = reader.readDatabase(valid);
+  assert.equal(read.pageSize, 512);
+  assert.equal(read.pageCount, 1);
+  assert.deepEqual(read.schema, []);
+});
+
+test("readDatabase accepts Uint8Array and Buffer bytes only", () => {
+  const { reader } = loadModules();
+  const valid = makeHandDb(512);
+  const invalid = [
+    Array.from(valid),
+    valid.buffer,
+    new Uint8ClampedArray(valid),
+    new Int8Array(valid),
+    new DataView(valid.buffer, valid.byteOffset, valid.length),
+    "SQLite format 3\0",
+    null,
+    undefined,
+  ];
+  for (const value of invalid) {
+    assertExactReadError(
+      () => reader.readDatabase(value),
+      "sqlite read: expected a byte array",
+    );
+  }
+  const buffered = reader.readDatabase(Buffer.from(valid));
+  assert.equal(buffered.pageSize, 512);
+  assert.equal(buffered.pageCount, 1);
+  assert.deepEqual(buffered.schema, []);
+});
+
+test("reads real SQLite files with 512- and 65536-byte pages", { skip: !PYTHON_SQLITE }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "entropylab-sqliteread-"));
+  try {
+    for (const pageSize of [512, 65536]) {
+      const file = join(dir, `pages-${pageSize}.db`);
+      execFileSync("python3", [
+        "-c",
+        `
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("PRAGMA page_size=" + sys.argv[2])
+con.execute("CREATE TABLE main(key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL)")
+con.execute("INSERT INTO main VALUES (x'036b6579', x'0178')")
+con.commit()
+con.close()
+`,
+        file,
+        String(pageSize),
+      ]);
+      const db = new Uint8Array(readFileSync(file));
+      const read = loadModules().reader.readDatabase(db);
+      assert.equal(read.pageSize, pageSize);
+      assert.equal(read.pageCount, db.length / pageSize);
+      assert.deepEqual(readMainHex(db), HAND_MAIN_ROW);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("decodeRecord keeps serial types 8 and 9 as zero and one columns", () => {
+  const { reader } = loadModules();
+  const cases = [
+    [Uint8Array.of(2, 8), [0]],
+    [Uint8Array.of(2, 9), [1]],
+    [Uint8Array.of(3, 8, 9), [0, 1]],
+    [Uint8Array.of(3, 9, 8), [1, 0]],
+    [Uint8Array.of(5, 1, 8, 9, 1, 0x05, 0x07), [5, 0, 1, 7]],
+  ];
+  for (const [payload, expected] of cases) {
+    const values = reader.decodeRecord(payload);
+    assert.equal(values.length, expected.length);
+    assert.deepEqual(values, expected);
+  }
+});
+
+test("decodeRecord preserves eight-byte integers at the Number boundary", () => {
+  const { reader } = loadModules();
+  const cases = [
+    ["001fffffffffffff", 9007199254740991, "number"],
+    ["ffe0000000000001", -9007199254740991, "number"],
+    ["0020000000000000", 9007199254740992n, "bigint"],
+    ["ffe0000000000000", -9007199254740992n, "bigint"],
+    ["7fffffffffffffff", 9223372036854775807n, "bigint"],
+    ["8000000000000000", -9223372036854775808n, "bigint"],
+  ];
+  for (const [body, expected, kind] of cases) {
+    const values = reader.decodeRecord(fromHex(`0206${body}`));
+    assert.equal(values.length, 1);
+    assert.equal(typeof values[0], kind);
+    assert.equal(values[0], expected);
+  }
+});
+
+test("decodeRecord refuses invalid UTF-8 and preserves a BOM in a name", () => {
+  const { reader } = loadModules();
+  assert.throws(
+    () => reader.decodeRecord(Uint8Array.of(2, 17, 0xc3, 0x28)),
+    (error) => {
+      assert.ok(error instanceof TypeError);
+      return true;
+    },
+  );
+  const values = reader.decodeRecord(
+    Uint8Array.of(2, 27, 0xef, 0xbb, 0xbf, 0x6d, 0x61, 0x69, 0x6e),
+  );
+  assert.equal(values.length, 1);
+  assert.equal(values[0], "\ufeffmain");
+  assert.notEqual(values[0], "main");
+});
+
+test("readVarint and table cells handle nine-byte varints", () => {
+  const { reader } = loadModules();
+  const nine = fromHex("ff".repeat(9));
+  assert.deepEqual(reader.readVarint(nine, 0), {
+    value: (1n << 64n) - 1n,
+    next: 9,
+  });
+  const db = makeHandDb(512, { table: true, rowid: nine });
+  const read = reader.readDatabase(db);
+  assert.deepEqual(
+    read.readTable("main").map(([key, value]) => [hex(key), hex(value)]),
+    HAND_MAIN_ROW,
+  );
+});
+
+test("decodeRecord distinguishes empty BLOB and empty TEXT columns", () => {
+  const { reader } = loadModules();
+  const blob = reader.decodeRecord(Uint8Array.of(2, 12));
+  assert.equal(blob.length, 1);
+  assert.ok(blob[0] instanceof Uint8Array);
+  assert.equal(blob[0].length, 0);
+  assert.deepEqual(blob[0], new Uint8Array(0));
+  assert.deepEqual(reader.decodeRecord(Uint8Array.of(2, 13)), [""]);
+  const both = reader.decodeRecord(Uint8Array.of(3, 12, 13));
+  assert.equal(both.length, 2);
+  assert.deepEqual(both, [new Uint8Array(0), ""]);
+});
+
+test("decodeRecord reports truncated varints and header overruns exactly", () => {
+  const { reader } = loadModules();
+  assertExactReadError(
+    () => reader.decodeRecord(Uint8Array.of(0x81)),
+    "sqlite read: truncated varint",
+  );
+  assertExactReadError(
+    () => reader.decodeRecord(Uint8Array.of(0x03, 0x81)),
+    "sqlite read: record header overruns payload",
+  );
+});
