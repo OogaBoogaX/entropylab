@@ -888,12 +888,11 @@ Station's table (`slip39DiceRollsNeeded`). The info is bound to the new
 settings and to the set being replaced (a digest of its identifier, flags,
 encrypted secret and every random value), so other settings give an
 unrelated set and replacing the new set again with the same rolls gives
-another. For a backup of several groups the digest covers the random values
-of the groups whose shares were typed, since only those are known: the same
-rolls give the same new set for any members of the same groups, typed in any
-order, and another set when other groups are typed. Every such set is correct
-for the same wallet; only the reproducibility from the rolls depends on the
-groups (`test/slip39-split.test.mjs`). An extendable backup gets a new identifier, so an old share cannot
+another. For a backup of several groups, which groups are combined can change
+the new set: the digest includes member-level random values only from the
+combined groups. Every such set is correct for the same wallet
+(`test/slip39-split.test.mjs`).
+An extendable backup gets a new identifier, so an old share cannot
 be mixed in, and a draw of the old identifier is refused; the original format
 keeps its identifier, which salts the encryption. There, with the same
 threshold and count, an old card and a new one pass every group check, and

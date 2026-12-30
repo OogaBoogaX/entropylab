@@ -30,7 +30,7 @@ import { createHash, hkdfSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { combineSlip39, parseSlip39Share, recoverSlip39, slip39DiceRollsNeeded, slip39RandomValues, slip39ResplitFromDice, slip39ResplitRollsNeeded, slip39SharesFromDice, splitSlip39 } from "../src/js/slip39.js";
+import { checkAllSlip39Shares, combineSlip39, parseSlip39Share, recoverSlip39, slip39DiceRollsNeeded, slip39RandomValues, slip39ResplitFromDice, slip39ResplitRollsNeeded, slip39SharesFromDice, splitSlip39 } from "../src/js/slip39.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const fixture = JSON.parse(readFileSync(join(root, "test/fixtures/slip39/reference-sets.json"), "utf8"));
@@ -363,12 +363,12 @@ test("Replace: the same rolls with another threshold or count, or on the new set
   }
 });
 
-// The digest of the set being replaced covers the random values recover
-// gives, and recover sees only the groups typed. So for a backup of several
-// groups the same rolls give one new set for any members of the same groups,
-// in any order, and another set for other groups; every one is a correct set
-// of the same wallet.
-test("Replace a backup of several groups: the same rolls give another set for other groups, the same set for other members of the same groups", () => {
+// The digest of the set being replaced includes member-level random values
+// only from the groups combined, so which groups those are can change the new
+// set. In this backup each pair of groups has its own such values and gives
+// its own set; other members of the same two groups, or the two typed the
+// other way round, give the same one. Every set is correct for the same wallet.
+test("Replace a backup of several groups: which groups are combined can change the set, which of their members cannot", () => {
   const base = fixture.sets.find((set) => set.name === "2 of 3 groups, 128-bit, not extendable");
   const { rolls } = fixture.resplit[0];
   const members = (group, from = 0) => base.mnemonics[group].slice(from, from + base.groups[group][0]);
@@ -382,9 +382,27 @@ test("Replace a backup of several groups: the same rolls give another set for ot
   for (const other of others) assert.equal(other.filter((share) => first.includes(share)).length, 0, "other groups gave a share of the same set");
   assert.deepEqual(replace([...members(1), ...members(0)]), first, "the order the groups were typed in changed the set");
   assert.deepEqual(replace([...members(0, 1), ...members(1)]), first, "other members of the same groups changed the set");
+  // With more groups typed than needed, the first ones typed are combined.
+  const combined = (...groups) => {
+    const checked = checkAllSlip39Shares(parse(groups.flatMap((group) => members(group))));
+    assert.equal(checked.ok, true, checked.reason);
+    return slip39ResplitFromDice(checked.shares, rolls, { threshold: 2, count: 3 }).shares;
+  };
+  assert.deepEqual(combined(0, 1, 2), first);
+  assert.deepEqual(combined(0, 2, 1), others[0]);
   for (const made of [first, ...others]) {
     assert.equal(hex(combineSlip39(parse(made.slice(0, 2)), ascii(base.passphrase)).masterSecret), base.masterSecret);
   }
+});
+
+test("Replace a backup of several groups: a group that needs one share adds no random values, so another like it gives the same set", () => {
+  const { rolls } = fixture.resplit[0];
+  let next = 0;
+  const { groups } = splitSlip39(new Uint8Array(16).fill(0x5a), { groupThreshold: 2, groups: [[2, 3], [1, 1], [1, 1]], randomBytes: (n) => Uint8Array.from({ length: n }, () => next++) });
+  const replace = (group) => slip39ResplitFromDice(parse([...groups[0].slice(0, 2), ...groups[group]]), rolls, { threshold: 2, count: 3 });
+  assert.notEqual(groups[1][0], groups[2][0]);
+  assert.equal(replace(1).ok, true);
+  assert.deepEqual(replace(1).shares, replace(2).shares);
 });
 
 test("Replace refuses a set with no randomness made again as one share: it would hold the same encrypted secret", () => {
