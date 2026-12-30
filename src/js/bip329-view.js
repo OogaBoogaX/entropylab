@@ -32,11 +32,15 @@ export function mountWalletLabels({ doc, allowed, download }) {
     });
     el("status").textContent = message;
   }
+  const lockNotice = () => t("Wallet labels may include private scan keys, so this panel works only offline. Any labels held in this session were cleared. Go offline and open your label files or backup again.");
   const wipe = (message) => {
+    // The page-wide reconnect wipe runs before recheck(): notice the discarded
+    // session here, before reset removes the evidence that anything was held.
+    if (message === undefined && (reading || pending || current.length) && !permitted()) message = lockNotice();
     current = [];
     reset(message);
   };
-  const locked = () => wipe(t("Wallet labels may include private scan keys, so this panel works only offline. Any labels held in this session were cleared. Go offline and open your label files or backup again."));
+  const locked = () => wipe(lockNotice());
   const recheck = () => {
     if ((reading || pending || current.length) && !permitted()) locked();
   };
