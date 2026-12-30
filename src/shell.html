@@ -140,6 +140,7 @@ words, pick one of the checksum words.</span></span>
         <div class="passphrase-keyboard-tools" id="passphrase-keyboard-toggle-host" hidden></div>
         <div class="dice-input-shell passphrase-input-shell"><pre class="dice-input-highlight" id="passphrase-highlight" translate="no" aria-hidden="true"></pre><input id="pass" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Enter a passphrase, or leave blank for none" aria-describedby="passphrase-bip39-status"></div>
         <p class="field-note edge-note is-private" id="passphrase-length-note" hidden>Some hardware wallets cannot restore a passphrase longer than 50 characters. Check yours before relying on it.</p>
+        <p class="field-note edge-note is-private" id="pass-mask-note" role="status" data-vault-notice="" hidden></p>
         <p class="field-note passphrase-bip39-status" id="passphrase-bip39-status" aria-live="polite" hidden></p>
       </div>
       <div class="passphrase-keyboard-host" id="passphrase-keyboard-host" hidden></div>
@@ -592,6 +593,7 @@ words, pick one of the checksum words.</span></span>
         <label class="field">Passphrase (optional)
           <input id="bip47-pass" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Enter a passphrase, or leave blank for none">
         </label>
+        <p class="field-note edge-note is-private" id="bip47-pass-mask-note" role="status" data-vault-notice="" hidden></p>
         <div class="key-settings">
           <div class="key-settings-row">
             <label class="field">Address network
@@ -681,6 +683,7 @@ words, pick one of the checksum words.</span></span>
       <label class="field">Passphrase (optional)
         <input id="sp-pass" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Enter a passphrase, or leave blank for none">
       </label>
+      <p class="field-note edge-note is-private" id="sp-pass-mask-note" role="status" data-vault-notice="" hidden></p>
       <div class="key-settings">
         <div class="key-settings-row">
           <label class="field">Address network
@@ -819,6 +822,7 @@ words, pick one of the checksum words.</span></span>
         <label class="field"><span>Passphrase (optional)</span>
           <input id="psbt-pass" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Enter a passphrase, or leave blank for none">
         </label>
+        <p class="field-note edge-note is-private" id="psbt-pass-mask-note" role="status" data-vault-notice="" hidden></p>
         <p class="edge-note is-private">Session keys remain in this page only and are never intentionally stored or sent. Memory clearing is best-effort because browsers may retain internal copies; close the page before reconnecting the computer.</p>
       </details>
 <details class="derivation-advanced" id="psbt-rbf-options">
@@ -921,6 +925,7 @@ words, pick one of the checksum words.</span></span>
         <label class="field"><span>Passphrase (optional)</span>
           <input id="nonce-pass" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Enter a passphrase, or leave blank for none">
         </label>
+        <p class="field-note edge-note is-private" id="nonce-pass-mask-note" role="status" data-vault-notice="" hidden></p>
         <p class="edge-note is-private">Session keys remain in this page only and are never intentionally stored or sent. Memory clearing is best-effort because browsers may retain internal copies; close the page before reconnecting the computer.</p>
       </details>
       <details class="derivation-advanced" id="nonce-jade-options">

@@ -1069,3 +1069,469 @@ test("setBytes announces one input event only when asked to notify", (t) => {
     }
   }
 });
+
+// A paste or drop made only of another field's mask is not a passphrase. The
+// opted-in fields refuse it without touching the vault, value or selection;
+// mixed text is still entered, with a notice containing only its code and the
+// single bullet found. Expected results are the stated mask-paste contract.
+const maskBound = (active = () => true) => {
+  const field = new FakeField(), vault = new PassphraseVault(), notices = [];
+  const api = bindVaultField(field, vault, { active, onMaskPaste: (notice) => notices.push(notice) });
+  return { field, vault, api, last: () => notices.length ? notices[notices.length - 1] : null };
+};
+const maskFieldState = (field, vault) => ({
+  text: vault.text(), length: vault.length, value: field.value,
+  start: field.selectionStart, end: field.selectionEnd,
+});
+
+for (const [text, char] of [
+  ["•", "•"], ["••••", "•"], [" •••• ", "•"], ["●●●", "●"], ["****", "*"], ["****\n", "*"],
+]) {
+  for (const inputType of ["insertFromPaste", "insertFromDrop"]) {
+    test(`${inputType} of ${JSON.stringify(text)} is refused over a selection and into an empty box`, () => {
+      for (const empty of [false, true]) {
+        const { field, vault, last } = maskBound();
+        if (!empty) {
+          field.type("keep");
+          field.select(1, 3);
+        }
+        const before = maskFieldState(field, vault);
+        assert.equal(field.edit(inputType, { paste: text }), false);
+        assert.deepEqual(maskFieldState(field, vault), before, "a refusal changes neither the secret nor the selection");
+        assert.deepEqual(last(), { code: "mask-paste-refused", char });
+      }
+    });
+  }
+}
+
+test("the paste and drop events themselves refuse a mask in masked and shown modes", () => {
+  for (const active of [true, false]) {
+    for (const type of ["paste", "drop"]) {
+      const { field, vault, last } = maskBound(() => active);
+      if (active) field.type("keep");
+      else field.value = "keep";
+      field.select(1, 3);
+      const before = maskFieldState(field, vault), transfer = { getData: () => " •••• " };
+      assert.equal(field.dispatchEvent({ type, cancelable: true, clipboardData: transfer, dataTransfer: transfer }), false);
+      assert.deepEqual(maskFieldState(field, vault), before);
+      assert.deepEqual(last(), { code: "mask-paste-refused", char: "•" });
+    }
+  }
+});
+
+test("mixed pasted and dropped text is entered exactly, and only bullets produce a notice", () => {
+  for (const [text, char] of [
+    ["ab•cd", "•"], ["●pass", "●"], ["pa**word", null], ["* *", null], ["•●", "•"], ["•*", "•"],
+  ]) {
+    const { field, vault, last } = maskBound();
+    field.edit("insertFromPaste", { paste: text });
+    assert.equal(vault.text(), text);
+    masked(field, vault);
+    assert.deepEqual(last(), char ? { code: "mask-char-in-paste", char } : null);
+    if (text === "ab•cd") {
+      // In particular, no pasted character other than the bullet is retained.
+      assert.deepEqual(Object.keys(last()).sort(), ["char", "code"]);
+      assert.deepEqual(last(), { code: "mask-char-in-paste", char: "•" });
+    }
+  }
+  const dropped = maskBound();
+  dropped.field.edit("insertFromDrop", { paste: "●pass" });
+  assert.equal(dropped.vault.text(), "●pass");
+  assert.deepEqual(dropped.last(), { code: "mask-char-in-paste", char: "●" });
+});
+
+test("typing, the on-screen keyboard, dictation and a restore keep bullets without a mask-paste notice", () => {
+  const routes = maskBound();
+  routes.field.edit("insertFromPaste", { paste: "ab•cd" });
+  assert.deepEqual(routes.last(), { code: "mask-char-in-paste", char: "•" });
+  routes.field.type("••••");
+  assert.equal(routes.vault.text(), "ab•cd" + "•".repeat(4));
+  assert.equal(routes.last(), null, "typing clears the old notice and creates none");
+  routes.api.insert("•");
+  assert.equal(routes.vault.text(), "ab•cd" + "•".repeat(5));
+  assert.equal(routes.last(), null);
+
+  const dictation = maskBound();
+  dictation.field.type("ab");
+  dictation.field.select(1);
+  dictation.field.dispatchEvent({ type: "beforeinput", inputType: "insertFromComposition", data: "•", cancelable: false, isComposing: false });
+  dictation.field.value = "•••";
+  dictation.field.setSelectionRange(2, 2);
+  dictation.field.dispatchEvent({ type: "input", inputType: "insertFromComposition", isComposing: false });
+  assert.equal(dictation.vault.text(), "a•b");
+  assert.equal(dictation.last(), null);
+
+  const restored = maskBound();
+  restored.api.setBytes(utf8("••••"));
+  assert.equal(restored.vault.text(), "••••");
+  assert.equal(restored.last(), null);
+  masked(restored.field, restored.vault);
+});
+
+// A browser can omit beforeinput's data. It must be allowed to make the edit
+// so the input handler can read the inserted text once; a mask-only edit is
+// then rolled back from the untouched vault and saved selection.
+const pasteWithoutData = (field, text, cancelable) => {
+  const { selectionStart: start, selectionEnd: end } = field;
+  const proceed = field.dispatchEvent({
+    type: "beforeinput", inputType: "insertFromPaste", data: null,
+    dataTransfer: null, cancelable, isComposing: false,
+  });
+  if (!proceed) return false;
+  field.value = field.value.slice(0, start) + text + field.value.slice(end);
+  field.setSelectionRange(start + text.length, start + text.length);
+  field.dispatchEvent({ type: "input", inputType: "insertFromPaste" });
+  return true;
+};
+
+test("a paste without beforeinput data is screened by the input fallback", () => {
+  const accepted = maskBound();
+  assert.equal(pasteWithoutData(accepted.field, "ab•cd", true), true, "the browser's edit must not be cancelled as empty text");
+  assert.equal(accepted.vault.text(), "ab•cd");
+  assert.deepEqual(accepted.last(), { code: "mask-char-in-paste", char: "•" });
+
+  const refused = maskBound();
+  refused.field.type("keep");
+  refused.field.select(1, 3);
+  const before = maskFieldState(refused.field, refused.vault);
+  assert.equal(pasteWithoutData(refused.field, " •••• ", false), true);
+  assert.deepEqual(maskFieldState(refused.field, refused.vault), before);
+  assert.deepEqual(refused.last(), { code: "mask-paste-refused", char: "•" });
+});
+
+test("the notifying setBytes paste route refuses a mask before touching the vault", () => {
+  const refused = maskBound();
+  refused.field.type("keep");
+  refused.field.select(1, 3);
+  const before = maskFieldState(refused.field, refused.vault);
+  refused.api.setBytes(utf8("••••"), { notify: true });
+  assert.deepEqual(maskFieldState(refused.field, refused.vault), before);
+  assert.deepEqual(refused.last(), { code: "mask-paste-refused", char: "•" });
+
+  const accepted = maskBound();
+  accepted.api.setBytes(utf8("ab•cd"), { notify: true });
+  assert.equal(accepted.vault.text(), "ab•cd");
+  assert.deepEqual(accepted.last(), { code: "mask-char-in-paste", char: "•" });
+  masked(accepted.field, accepted.vault);
+});
+
+test("a shown field accepts mixed pasted text, notes the bullet, and clears on its next edit", () => {
+  const { field, vault, last } = maskBound(() => false);
+  const transfer = { getData: () => "ab•cd" };
+  assert.equal(field.dispatchEvent({ type: "paste", cancelable: true, clipboardData: transfer }), true);
+  field.value = "ab•cd";
+  field.dispatchEvent({ type: "input", inputType: "insertFromPaste" });
+  assert.equal(field.value, "ab•cd");
+  assert.equal(vault.length, 0);
+  assert.deepEqual(last(), { code: "mask-char-in-paste", char: "•" });
+  field.type("x");
+  assert.equal(last(), null);
+});
+
+test("each passphrase box has a live mask-notice status line which clears on the next edit", () => {
+  const root = dirname(dirname(fileURLToPath(import.meta.url)));
+  const shell = readFileSync(join(root, "src/shell.html"), "utf8");
+  for (const id of ["pass", "bip47-pass", "sp-pass", "psbt-pass", "nonce-pass"]) {
+    const tag = shell.match(new RegExp(`<p[^>]*id="${id}-mask-note"[^>]*>`))?.[0];
+    assert.ok(tag, `${id} has its mask-notice status line`);
+    assert.match(tag, /role="status"/);
+    assert.ok(tag.includes("data-vault-notice"), "the status line has its notice-code hook");
+    assert.match(tag, /\shidden(?:\s|>)/, "an empty status line starts hidden");
+    assert.ok(shell.indexOf(`id="${id}"`) < shell.indexOf(`id="${id}-mask-note"`), "the note follows its box");
+  }
+
+  const app = readFileSync(join(root, "src/js/app.js"), "utf8");
+  const start = app.indexOf("function hodlPassphraseMaskNotice(");
+  const end = app.indexOf("function hodlInitPassphraseVault(", start);
+  assert.ok(start >= 0 && end > start, "the page's status-line callback was found");
+  const attributes = new Map([["data-vault-notice", ""]]);
+  const note = {
+    hidden: true, textContent: "",
+    setAttribute: (name, value) => attributes.set(name, String(value)),
+    getAttribute: (name) => attributes.get(name) ?? null,
+  };
+  const context = {
+    document: { getElementById: (id) => id === "pass-mask-note" ? note : null },
+    hodlT: (text) => text,
+    hodlTText: (text, { char }) => text.replace("{char}", char),
+  };
+  runInNewContext(app.slice(start, end), context);
+  const field = new FakeField(), vault = new PassphraseVault();
+  field.id = "pass";
+  bindVaultField(field, vault, { onMaskPaste: (notice) => context.hodlPassphraseMaskNotice(field, notice) });
+  field.edit("insertFromPaste", { paste: "ab•cd" });
+  assert.equal(note.hidden, false);
+  assert.equal(note.getAttribute("data-vault-notice"), "mask-char-in-paste");
+  field.type("x");
+  assert.equal(note.hidden, true);
+  assert.equal(note.textContent, "");
+  assert.equal(note.getAttribute("data-vault-notice"), "");
+});
+
+// A paste/drop caret is only usable while the field still confirms it. An
+// event that carried no text (an image, or no transfer) saves nothing, and a
+// later value set by script is the whole passphrase, never a splice at that
+// stale caret.
+for (const type of ["paste", "drop"]) {
+  for (const [kind, transfer] of [["empty", { getData: () => "" }], ["missing", null]]) {
+    test(`a ${type} event with ${kind} text leaves no caret for a later script fill`, () => {
+      const { field, vault } = maskBound();
+      field.type("keep");
+      field.select(vault.length);
+      field.dispatchEvent({ type, cancelable: true, clipboardData: transfer, dataTransfer: transfer });
+      field.value = "secretpw";
+      field.dispatchEvent({ type: "input" });
+      assert.equal(vault.text(), "secretpw");
+      masked(field, vault);
+    });
+  }
+}
+
+test("a text-carrying paste with no edit leaves no caret for a later script fill", () => {
+  const { field, vault } = maskBound();
+  field.type("keep");
+  field.select(vault.length);
+  const transfer = { getData: () => "abc" };
+  field.dispatchEvent({ type: "paste", cancelable: true, clipboardData: transfer });
+  // No edit followed the paste event. A password manager then sets the value.
+  field.value = "secretpw";
+  field.dispatchEvent({ type: "input" });
+  assert.equal(vault.text(), "secretpw");
+  masked(field, vault);
+});
+
+test("a drop at the old caret is not spliced when the browser dropped elsewhere", () => {
+  const { field, vault } = maskBound();
+  field.type("keep");
+  field.select(4);
+  const transfer = { getData: () => "abc" };
+  field.dispatchEvent({ type: "drop", cancelable: true, dataTransfer: transfer });
+  // Without beforeinput, the drop event saved the old caret (4), but the
+  // browser's own edit landed at position 1.
+  const mask = VAULT_MASK.repeat(vault.length);
+  field.value = mask.slice(0, 1) + "abc" + mask.slice(1);
+  field.setSelectionRange(4, 4);
+  field.dispatchEvent({ type: "input", inputType: "insertFromDrop" });
+  assert.equal(vault.text(), "keep");
+  assert.ok(!vault.text().includes(VAULT_MASK), "a mask bullet must never enter the vault");
+  masked(field, vault);
+});
+
+test("a paste whose caret the field confirms is still applied without beforeinput", () => {
+  const { field, vault } = maskBound();
+  field.type("keep");
+  field.select(1, 3);
+  const transfer = { getData: () => "abc" };
+  field.dispatchEvent({ type: "paste", cancelable: true, clipboardData: transfer });
+  const mask = VAULT_MASK.repeat(vault.length);
+  field.value = mask.slice(0, 1) + "abc" + mask.slice(3);
+  field.setSelectionRange(4, 4);
+  field.dispatchEvent({ type: "input", inputType: "insertFromPaste" });
+  assert.equal(vault.text(), "kabcp");
+  masked(field, vault);
+  assert.equal(field.selectionStart, 4);
+});
+
+test("mask() voids a paste caret saved while the field was shown", () => {
+  let active = false;
+  const { field, vault, api } = maskBound(() => active);
+  field.value = "keep";
+  field.select(4);
+  const transfer = { getData: () => "abc" };
+  field.dispatchEvent({ type: "paste", cancelable: true, clipboardData: transfer });
+  active = true;
+  api.mask();
+  field.value = "secretpw";
+  field.dispatchEvent({ type: "input" });
+  assert.equal(vault.text(), "secretpw");
+  masked(field, vault);
+});
+
+test("unmask() voids a paste caret saved before the switch", () => {
+  let active = true;
+  const { field, vault, api } = maskBound(() => active);
+  field.type("keep");
+  field.select(4);
+  const transfer = { getData: () => "abc" };
+  field.dispatchEvent({ type: "paste", cancelable: true, clipboardData: transfer });
+  active = false;
+  api.unmask();
+  active = true;
+  field.value = "secretpw";
+  field.dispatchEvent({ type: "input" });
+  assert.equal(vault.text(), "secretpw");
+  masked(field, vault);
+});
+
+test("notifying setBytes screens the bytes themselves and never calls text()", () => {
+  const originalText = PassphraseVault.prototype.text;
+  let textCalls = 0;
+  PassphraseVault.prototype.text = function (...args) {
+    textCalls++;
+    return originalText.apply(this, args);
+  };
+  try {
+    for (const [text, char] of [
+      ["•", "•"], [" •••• ", "•"], ["●●●", "●"], ["****\n", "*"],
+    ]) {
+      const { field, vault, api, last } = maskBound();
+      field.type("keep");
+      field.select(1, 3);
+      const state = () => ({
+        bytes: hex(vault.bytes()), length: vault.length, value: field.value,
+        start: field.selectionStart, end: field.selectionEnd,
+      });
+      const before = state();
+      api.setBytes(utf8(text), { notify: true });
+      assert.deepEqual(state(), before, "a refusal preserves the vault, field and selection");
+      assert.deepEqual(last(), { code: "mask-paste-refused", char });
+    }
+    for (const [text, notice] of [
+      ["ab•cd", { code: "mask-char-in-paste", char: "•" }],
+      ["●pass", { code: "mask-char-in-paste", char: "●" }],
+      ["pa**word", null],
+    ]) {
+      const { field, vault, api, last } = maskBound();
+      api.setBytes(utf8(text), { notify: true });
+      assert.equal(hex(vault.bytes()), hex(utf8(text)));
+      masked(field, vault);
+      assert.deepEqual(last(), notice);
+    }
+    const invalid = maskBound();
+    invalid.field.type("keep");
+    assert.throws(() => invalid.api.setBytes(Uint8Array.of(0xff), { notify: true }), /not valid UTF-8/);
+    assert.equal(invalid.vault.length, 0, "invalid UTF-8 keeps its established empty-on-refusal behaviour");
+    assert.equal(invalid.field.value, "");
+    assert.equal(invalid.last(), null, "invalid UTF-8 produces no mask-paste notice");
+    assert.equal(textCalls, 0, "the mask check must not turn the passphrase into text");
+  } finally {
+    PassphraseVault.prototype.text = originalText;
+  }
+});
+
+test("the page uses the plain-text translator for both mask notices", () => {
+  const root = dirname(dirname(fileURLToPath(import.meta.url)));
+  const app = readFileSync(join(root, "src/js/app.js"), "utf8");
+  const start = app.indexOf("function hodlPassphraseMaskNotice(");
+  const end = app.indexOf("function hodlInitPassphraseVault(", start);
+  assert.ok(start >= 0 && end > start, "the page's status-line callback was found");
+  const attributes = new Map([["data-vault-notice", ""]]);
+  const note = {
+    hidden: true, textContent: "",
+    setAttribute: (name, value) => attributes.set(name, String(value)),
+    getAttribute: (name) => attributes.get(name) ?? null,
+  };
+  const context = {
+    document: { getElementById: (id) => id === "pass-mask-note" ? note : null },
+    hodlTText: (text, { char }) => text.replace("{char}", char),
+    hodlT: () => { throw new Error("the HTML translator must not be used"); },
+  };
+  runInNewContext(app.slice(start, end), context);
+  for (const notice of [
+    { code: "mask-paste-refused", char: "•" },
+    { code: "mask-char-in-paste", char: "●" },
+  ]) {
+    context.hodlPassphraseMaskNotice({ id: "pass" }, notice);
+    assert.equal(note.hidden, false);
+    assert.equal(note.getAttribute("data-vault-notice"), notice.code);
+    assert.ok(note.textContent.includes(notice.char));
+    assert.ok(!note.textContent.includes("{char}"));
+  }
+});
+
+const dropWithoutBeforeinput = (field, text, at) => {
+  const before = field.value;
+  assert.equal(field.dispatchEvent({
+    type: "drop", cancelable: true, dataTransfer: { getData: () => text },
+  }), true);
+  field.value = before.slice(0, at) + text + before.slice(at);
+  field.setSelectionRange(at + text.length, at + text.length);
+  field.dispatchEvent({ type: "input", inputType: "insertFromDrop" });
+};
+
+test("a drop without beforeinput never uses the old selection as a caret", () => {
+  for (const at of [2, 3, 4]) {
+    const { field, vault } = maskBound();
+    field.type("keep");
+    field.select(1, 3);
+    dropWithoutBeforeinput(field, "abc", at);
+    assert.equal(vault.text(), "keep", `drop at ${at}`);
+    assert.ok(!vault.text().includes(VAULT_MASK), "a mask bullet must never enter the vault");
+    masked(field, vault);
+  }
+});
+
+test("a text drop with a bullet at its edge leaves the vault unchanged", () => {
+  const { field, vault } = maskBound();
+  field.type("keep");
+  field.select(4);
+  dropWithoutBeforeinput(field, VAULT_MASK + "abc", 3);
+  assert.equal(vault.text(), "keep");
+  assert.ok(!vault.text().includes(VAULT_MASK), "a mask bullet must never enter the vault");
+  masked(field, vault);
+});
+
+const MASK_PASTE_BLANKS = [
+  0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680,
+  0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
+  0x2006, 0x2007, 0x2008, 0x2009, 0x200a,
+  0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
+];
+for (const point of MASK_PASTE_BLANKS) {
+  const blank = String.fromCodePoint(point);
+  const label = `U+${point.toString(16).toUpperCase().padStart(4, "0")}`;
+  for (const side of ["before", "after"]) {
+    test(`${label} ${side} a mask is refused by both paste paths`, () => {
+      const mask = VAULT_MASK.repeat(4);
+      const text = side === "before" ? blank + mask : mask + blank;
+      const refused = maskBound();
+      refused.field.type("keep");
+      refused.field.select(1, 3);
+      const before = maskFieldState(refused.field, refused.vault);
+      refused.api.setBytes(utf8(text), { notify: true });
+      assert.deepEqual(maskFieldState(refused.field, refused.vault), before);
+      assert.deepEqual(refused.last(), { code: "mask-paste-refused", char: VAULT_MASK });
+
+      const pasted = maskBound();
+      pasted.field.type("keep");
+      pasted.field.select(1, 3);
+      const transfer = { getData: () => text };
+      assert.equal(pasted.field.dispatchEvent({ type: "paste", cancelable: true, clipboardData: transfer }), false);
+      assert.deepEqual(pasted.last(), { code: "mask-paste-refused", char: VAULT_MASK });
+    });
+  }
+}
+
+for (const [label, blank] of [["space", " "], ["no-break space", "\u00a0"]]) {
+  test(`a ${label} alone is not a mask`, () => {
+    const { field, vault, api, last } = maskBound();
+    api.setBytes(utf8(blank), { notify: true });
+    assert.equal(vault.text(), blank);
+    assert.equal(last(), null);
+    masked(field, vault);
+  });
+}
+
+// A drop saves no caret, so this empty-field drop reaches the whole-value
+// fallback. A script fill has no saved paste state and stays silent.
+test("a beforeinput-less drop into an empty field reports its saved mask notice", () => {
+  const mixed = maskBound();
+  const text = "ab" + VAULT_MASK + "cd";
+  dropWithoutBeforeinput(mixed.field, text, 0);
+  assert.equal(mixed.vault.text(), text);
+  assert.deepEqual(mixed.last(), { code: "mask-char-in-paste", char: VAULT_MASK });
+  masked(mixed.field, mixed.vault);
+
+  const plain = maskBound();
+  dropWithoutBeforeinput(plain.field, "abcd", 0);
+  assert.equal(plain.vault.text(), "abcd");
+  assert.equal(plain.last(), null);
+  masked(plain.field, plain.vault);
+
+  const scripted = maskBound();
+  scripted.field.value = text;
+  scripted.field.dispatchEvent({ type: "input" });
+  assert.equal(scripted.vault.text(), text);
+  assert.equal(scripted.last(), null);
+  masked(scripted.field, scripted.vault);
+});
