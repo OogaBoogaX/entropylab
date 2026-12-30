@@ -795,7 +795,7 @@ test("the editor summary's per-output notes are capped at 500 with the elided co
 // hodlRenderRawTx is extracted like hodlRenderPsbt above; the stubs are the
 // raw-transaction inspector's own contracts (one extracted signature and one
 // inscription hint per flagged input).
-const hodlRenderRawTxForTest = () => {
+const hodlRenderRawTxForTest = (overrides = {}) => {
   const stubs = {
     PSBT_RENDER_LIMIT: vizModule.PSBT_RENDER_LIMIT,
     cappedHtml: vizModule.cappedHtml ?? ((items, renderOne) => items.map(renderOne).join("")),
@@ -833,6 +833,7 @@ const hodlRenderRawTxForTest = () => {
   Object.assign(stubs, new Function("hodlT", `${["hodlSighashLabel", "hodlSighashLacks", "hodlSighashProblems"].map(extractAppFunction).join("\n")}; return { hodlSighashLabel, hodlSighashLacks, hodlSighashProblems };`)(stubs.hodlT));
   // The keyless-nonce check must be the real function, sliced like the sighash helpers: a stand-in returning an empty list would hide a keyless repeated nonce in these render tests.
   Object.assign(stubs, new Function("hodlHex", "hodlEq", `${extractAppFunction("hodlKeylessNonceMatches")}; return { hodlKeylessNonceMatches };`)(stubs.hodlHex, stubs.hodlEq));
+  Object.assign(stubs, overrides);
   const names = Object.keys(stubs);
   const render = new Function(...names, `${extractAppFunction("hodlRenderRawTx")}; return hodlRenderRawTx;`)(...names.map((name) => stubs[name]));
   return { render };
@@ -1672,4 +1673,110 @@ test("Show more on outputs after inputs keeps the inputs tail equal to a full re
   assert.equal(output.html, render(doc, ...ts, { network: "mainnet", limits: { ...INSPECTOR, inputs: 4000 } }), "after the inputs click");
   click("outputs");
   assert.equal(output.html, render(doc, ...ts, { network: "mainnet", limits: { ...INSPECTOR, inputs: 4000, outputs: 4000 } }), "after the outputs click, the inputs tail follows the grown budget");
+});
+
+const ownershipReportOverrides = (ownedScript) => {
+  const keyOf = (scriptOrAddress) => typeof scriptOrAddress === "string" ? scriptOrAddress : Array.from(scriptOrAddress, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const map = new Map([[keyOf(ownedScript), { role: "change" }]]);
+  const matchOwnership = (ownership, scriptOrAddress) => {
+    const hit = ownership.get(keyOf(scriptOrAddress));
+    return hit ? { state: "ours", ...hit } : { state: "unknown" };
+  };
+  const hodlAddr = (script) => "addr-" + keyOf(script);
+  const hodlSats = (value) => (Number(value) / 1e8).toFixed(8);
+  const hodlT = (text, vars) => String(text).replace(/\{(\w+)\}/g, (match, key) => (vars && key in vars ? vars[key] : match));
+  // Extract the real function: a stand-in would not exercise the fix at either call site.
+  const hodlOwnershipWarning = new Function("matchOwnership", "hodlAddr", "hodlT", "hodlSats", `${extractAppFunction("hodlOwnershipWarning")}; return hodlOwnershipWarning;`)(matchOwnership, hodlAddr, hodlT, hodlSats);
+  return {
+    hodlSessionOwnership: () => map,
+    matchOwnership,
+    hodlAddr,
+    hodlSats,
+    hodlOwnershipWarning,
+  };
+};
+
+const ownershipShowMoreFixture = (verifiedIndex) => {
+  const ownedScript = new Uint8Array([0x00, 0x14, ...new Array(20).fill(0x11)]);
+  const foreignScript = new Uint8Array([0x00, 0x14, ...new Array(20).fill(0x22)]);
+  const doc = inspectorDoc(2001, 2003);
+  doc.tx.outputs = Array.from({ length: 2003 }, (_, index) => ({
+    amount: 1000n,
+    script: index === 0 ? ownedScript : foreignScript,
+  }));
+  const { render } = hodlRenderPsbtForTest({
+    ...ownershipReportOverrides(ownedScript),
+    hodlRenderOutputHtml: (output, index, network, ownership, entries, derivationBudget, verifiedOwn) => {
+      if (index === verifiedIndex) verifiedOwn.set(index, { role: "change" });
+      return `<p data-test-output-row='${index}'></p>`;
+    },
+  });
+  const paint = (limits, only) => render(doc, new Uint8Array(), "2024-01-01T00:00:00Z", "inspect", { network: "mainnet", limits, only });
+  return { doc, render, paint };
+};
+
+test("a newly verified output in the appended block makes the outputs render decline", () => {
+  const { paint } = ownershipShowMoreFixture(2000);
+  const foreignCount = (html) => {
+    const tag = html.match(/<p[^>]*data-ownership-warning=['"]foreign-outputs['"][^>]*>/);
+    assert.ok(tag, "the ownership report renders");
+    return Number(tag[0].match(/data-foreign-count=['"](\d+)['"]/)[1]);
+  };
+  assert.equal(foreignCount(paint(INSPECTOR)), 2002, "the first window has not verified output 2000");
+  const grown = { ...INSPECTOR, outputs: 4000 };
+  assert.equal(foreignCount(paint(grown)), 2001, "the grown window verifies output 2000");
+  assert.equal(paint(grown, { kind: "outputs", from: 2000 }), null, "the click must repaint the ownership report and glance line");
+});
+
+test("a verified output in the first window does not decline the outputs append", () => {
+  const { doc, render, paint } = ownershipShowMoreFixture(1);
+  const limits = { ...INSPECTOR, outputs: 4000 };
+  const { page, part } = appended(render, doc, "outputs", 2000, limits);
+  assert.ok(part && typeof part === "object", "the block render returns a block");
+  assert.equal(page, paint(limits), "the appended page equals the full grown render");
+});
+
+test("a verified output already shown does not decline the other list's tail refresh", () => {
+  const { paint } = ownershipShowMoreFixture(1);
+  // After an inputs click, the outputs tail is refreshed at its old window.
+  const part = paint({ ...INSPECTOR, inputs: 4000 }, { kind: "outputs", from: 2000 });
+  assert.ok(part && typeof part === "object");
+  assert.equal(part.chunk, "", "outputs are already at their window, so only the tail is refreshed");
+});
+
+test("both PSBT report call sites render the foreign-output caution and its totals", () => {
+  const ownedScript = new Uint8Array([0x00, 0x14, ...new Array(20).fill(0x11)]);
+  const foreignA = new Uint8Array([0x00, 0x14, ...new Array(20).fill(0x22)]);
+  const foreignB = new Uint8Array([0x00, 0x14, ...new Array(20).fill(0x33)]);
+  const outputs = [
+    { amount: 30000n, script: foreignA },
+    { amount: 20000n, script: foreignB },
+    { amount: 546n, script: ownedScript },
+  ];
+  const overrides = ownershipReportOverrides(ownedScript);
+
+  const psbt = inspectorDoc(1, 3);
+  psbt.tx.outputs = outputs;
+  psbt.outputs = outputs.map(() => []);
+  psbt.inputs[0] = [{ type: 0x01, amount: 100000n, script: ownedScript }];
+  const psbtHtml = hodlRenderPsbtForTest(overrides).render(psbt, new Uint8Array(), "2024-01-01T00:00:00Z", "inspect", { network: "mainnet" });
+
+  const raw = rawTxDoc(1);
+  raw.outputs = outputs;
+  const rawHtml = hodlRenderRawTxForTest(overrides).render(raw, new Uint8Array(), "2024-01-01T00:00:00Z", "all", { network: "mainnet", record: false });
+
+  for (const [label, html] of [["PSBT", psbtHtml], ["raw transaction", rawHtml]]) {
+    const tag = html.match(/<p[^>]*data-ownership-warning=['"]foreign-outputs['"][^>]*>/);
+    assert.ok(tag, label + " renders the foreign-output caution");
+    assert.match(tag[0], /data-foreign-count=['"]2['"]/);
+    assert.match(tag[0], /data-foreign-sats=['"]50000['"]/);
+    assert.match(tag[0], /data-own-sats=['"]546['"]/);
+    const foreignSats = tag[0].match(/data-foreign-sats=['"](\d+)['"]/)[1];
+    const ownSats = tag[0].match(/data-own-sats=['"](\d+)['"]/)[1];
+    assert.equal(BigInt(foreignSats) + BigInt(ownSats), 50546n, label + " conserves the outputs total");
+    const tagAt = html.indexOf(tag[0]);
+    const closeAt = html.indexOf("</p>", tagAt);
+    assert.ok(closeAt > tagAt);
+    assert.equal(html.slice(closeAt + 4, closeAt + 6), "<p", label + " keeps the existing paragraph after the caution");
+  }
 });

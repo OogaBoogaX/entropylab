@@ -1435,15 +1435,12 @@
       "de": "Wechsel · {path}"
     }
   },
-  "change · {path} (verified)": {
+  "change · {path} (key verified; outside the compared addresses)": {
     "noteByLanguage": {
-      "de": "Bitcoin's change is \"Wechsel\" in this catalog, as in \"0 ist Empfang · 1 ist Wechsel\" and \"Wechseladressen\"; \"Wechselgeld\" is not used for it. Return exactly: Wechsel · {path} (verifiziert)"
+      "de": "Bitcoin's change is \"Wechsel\" in this catalog, as in \"0 ist Empfang · 1 ist Wechsel\" and \"Wechseladressen\"; \"Wechselgeld\" is not used for it. Begin with: Wechsel · {path}"
     },
-    "retranslate": {
-      "de": "Wechselgeld · {path} (verifiziert)"
-    },
-    "exact": {
-      "de": "Wechsel · {path} (verifiziert)"
+    "mustContain": {
+      "de": ["Wechsel ·"]
     }
   },
   "receive (this wallet) · {path}": {
