@@ -10841,6 +10841,11 @@ function hodlRenderMsigThreshold() {
     fragment.appendChild(tick);
   }
   ticks.replaceChildren(fragment);
+  let oneOfNWarning = document.getElementById("msig-one-of-n-warning"), oneOfN = m === 1 && n >= 2;
+  if (oneOfNWarning) {
+    oneOfNWarning.textContent = oneOfN ? hodlTText("With 1-of-{n}, any one key can spend all funds without the other co-signers.", { n }) : "";
+    oneOfNWarning.hidden = !oneOfN;
+  }
 }
 function hodlSetMsigThresholds(mValue, nValue, changed, moveOther) {
   let mInput = document.getElementById("msig-m"), nInput = document.getElementById("msig-n");
@@ -13087,7 +13092,7 @@ async function hodlBuildMsig(progress, action = "derive") {
       receive: receiveBranch?.rows ?? [],
       change: changeBranch?.rows ?? [],
       notes,
-      warnings: [accountWarning, customWarning].filter(Boolean)
+      warnings: [m === 1 && n >= 2 ? hodlNote("With 1-of-{n}, any one key can spend all funds without the other co-signers.", { n }) : null, accountWarning, customWarning].filter(Boolean)
     };
     hodlCaptureMsig();
     let logDetail = hodlWalletResult.m && hodlWalletResult.n ? `${hodlWalletResult.m}-of-${hodlWalletResult.n}` : "msig";
