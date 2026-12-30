@@ -3809,5 +3809,6 @@
   "Previous conflict": "fb23564674bebd59311181c1b2b2e1a3ffde5f0ba387b8293338eddf4edadf10",
   "Next conflict": "2cffe623045d813872f97575424e5e2728089665975059e77542a0d86558eda1",
   "Import records": "9b70f039663863df43ac75b229c18d382ec87c4a4bf83aefd1f74281c78b530f",
-  "Import and replace conflicts": "ca4255db4b2f936d2d109228474d2343d8eea3144fb1247f04ab39e998fa1af8"
+  "Import and replace conflicts": "ca4255db4b2f936d2d109228474d2343d8eea3144fb1247f04ab39e998fa1af8",
+  "All of the added inputs' value goes to the fee. Sign only if that is what you meant.": "d0482a32fa4b35573242658dbc7b964a93368fda182d281de5447644b02895b7"
 }
