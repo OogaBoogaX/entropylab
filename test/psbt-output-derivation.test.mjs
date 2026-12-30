@@ -45,6 +45,7 @@ const source = [
   `import { matchOwnership, pathLabel } from "../src/js/ownership.js";`,
   `import { addressFor, addressFromScript, p2shScript, p2wshScript } from "../src/js/addresses.js";`,
   `import { tHtml as hodlT } from "../src/js/i18n.js";`,
+  "const hodlSats = (value) => (Number(value) / 1e8).toFixed(8);",
   "let hodlPsbtHd = null;",
   "let hodlPsbtHdScriptKind = null;",
   "export function hodlSetSession(key) { hodlPsbtHd = key; }",
@@ -552,11 +553,67 @@ test("a payment plus the wallet's change shows no ownership warning", () => {
   assert.doesNotMatch(warning, /data-ownership-warning/);
 });
 
+function assertForeignOutputsWarning(warning, expected) {
+  const tag = warning.match(/<p[^>]*data-ownership-warning=['"]foreign-outputs['"][^>]*>/);
+  assert.ok(tag, "the foreign-output caution is present");
+  const attribute = (name) => {
+    const match = tag[0].match(new RegExp(name + "=['\"]([0-9]+)['\"]"));
+    assert.ok(match, name + " is present");
+    return match[1];
+  };
+  assert.equal(attribute("data-foreign-count"), String(expected.count));
+  const foreignSats = attribute("data-foreign-sats");
+  const ownSats = attribute("data-own-sats");
+  assert.equal(foreignSats, String(expected.foreignSats));
+  assert.equal(ownSats, String(expected.ownSats));
+  assert.equal(BigInt(foreignSats) + BigInt(ownSats), expected.total);
+  const paragraphs = [...warning.matchAll(/<p[^>]*>/g)];
+  assert.equal(paragraphs.length, 2, "the existing paragraph remains after the caution");
+  const tagAt = warning.indexOf(tag[0]);
+  const closeAt = warning.indexOf("</p>", tagAt);
+  assert.ok(closeAt > tagAt);
+  assert.equal(paragraphs[1].index, closeAt + 4, "the existing paragraph immediately follows the caution");
+}
+
+test("two foreign outputs with change dust are flagged, while one foreign output stays quiet", () => {
+  const warning = hodlOwnershipWarning([
+    { script: foreignScript, amount: 30000n },
+    { script: secondForeignScript, amount: 20000n },
+    { script: changeScript, amount: 546n },
+  ], "mainnet", ownershipMap);
+  assertForeignOutputsWarning(warning, { count: 2, foreignSats: 50000n, ownSats: 546n, total: 50546n });
+
+  const oneForeign = hodlOwnershipWarning([
+    { script: foreignScript, amount: 1000n },
+    { script: changeScript, amount: 2000n },
+    { script: changeScript, amount: 3000n },
+  ], "mainnet", ownershipMap);
+  assert.doesNotMatch(oneForeign, /data-ownership-warning/);
+});
+
+test("honest batches and data outputs are included in the foreign count", () => {
+  const batch = hodlOwnershipWarning([
+    { script: foreignScript, amount: 1000n },
+    { script: secondForeignScript, amount: 2000n },
+    { script: changeScript, amount: 4000n },
+  ], "mainnet", ownershipMap);
+  assertForeignOutputsWarning(batch, { count: 2, foreignSats: 3000n, ownSats: 4000n, total: 7000n });
+
+  const withData = hodlOwnershipWarning([
+    { script: foreignScript, amount: 1000n },
+    { script: secondForeignScript, amount: 2000n },
+    { script: Uint8Array.of(0x6a, 0x00), amount: 0n },
+    { script: changeScript, amount: 4000n },
+  ], "mainnet", ownershipMap);
+  assertForeignOutputsWarning(withData, { count: 3, foreignSats: 3000n, ownSats: 4000n, total: 7000n });
+});
+
 test("foreign outputs plus dust to a receive address is flagged receive-only", () => {
   const warning = hodlOwnershipWarning(
     [{ script: foreignScript }, { script: secondForeignScript }, { script: firstReceiveScript, amount: 546n }],
     "mainnet", ownershipMap);
   assert.match(warning, /data-ownership-warning=['"]receive-only['"]/);
+  assert.doesNotMatch(warning, /data-ownership-warning=['"]foreign-outputs['"]/);
 });
 
 test("a single output to a receive address shows no receive-only warning", () => {

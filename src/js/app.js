@@ -20155,11 +20155,16 @@ function hodlRenderOutputHtml(output, index, network, map, entries, derivationBu
 }
 function hodlOwnershipWarning(outputs, network, map) {
   if (!map || !map.size) return "";
-  let owned = [];
+  let owned = [], ownedOutputs = [], foreignOutputs = [];
   for (let output of outputs) {
     let scan = matchOwnership(map, output.script);
     if (scan.state !== "ours") scan = matchOwnership(map, hodlAddr(output.script, network));
-    if (scan.state === "ours") owned.push(scan);
+    if (scan.state === "ours") {
+      owned.push(scan);
+      ownedOutputs.push(output);
+    } else {
+      foreignOutputs.push(output);
+    }
   }
   if (owned.length) {
     // Every owned output on a receive branch, with at least one other output
@@ -20169,7 +20174,13 @@ function hodlOwnershipWarning(outputs, network, map) {
     if (outputs.length >= 2 && owned.every((scan) => scan.role === "receive")) {
       return "<p class='psbt-warn' data-ownership-warning='receive-only'><strong>" + hodlT("No output pays a change address of this session wallet.") + "</strong> " + hodlT("An output pays one of its receive addresses. If you expected change, compare the amount that returns to your key before you sign.") + "</p>";
     }
-    return "<p class='muted'>" + hodlT("Session key: outputs compared against {count} derived scripts (accounts 0\u20132, 50 receive + 50 change, four types).", { count: map.size }) + "</p>";
+    const compared = "<p class='muted'>" + hodlT("Session key: outputs compared against {count} derived scripts (accounts 0\u20132, 50 receive + 50 change, four types).", { count: map.size }) + "</p>";
+    if (foreignOutputs.length >= 2) {
+      const foreignSats = foreignOutputs.reduce((sum, output) => sum + output.amount, 0n);
+      const ownSats = ownedOutputs.reduce((sum, output) => sum + output.amount, 0n);
+      return "<p class='psbt-warn' data-ownership-warning='foreign-outputs' data-foreign-count='" + foreignOutputs.length + "' data-foreign-sats='" + foreignSats + "' data-own-sats='" + ownSats + "'><strong>" + hodlT("{count} outputs worth {amount} BTC are not in this session wallet.", { count: foreignOutputs.length, amount: hodlSats(foreignSats) }) + "</strong> " + hodlT("{change} BTC returns to your key. If any of them is not a payment you meant to make, or you expected more change, do not sign.", { change: hodlSats(ownSats) }) + "</p>" + compared;
+    }
+    return compared;
   }
   if (outputs.length < 2) return "<p class='muted'>" + hodlT("This output is not in the session wallet (accounts 0\u20132, 50 receive + 50 change, four script types).") + "</p>";
   return "<p class='psbt-bad'><strong>" + hodlT("No output belongs to this session wallet.") + "</strong> " + hodlT("If you expected change, do not sign. A destination-swap can replace both the payment and the change.") + "</p>";
