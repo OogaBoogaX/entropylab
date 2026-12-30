@@ -857,8 +857,11 @@ none (`src/js/slip39.js`, `slip39SharesFromDice`). As the Key Station's
 hashed rolls, the master secret is the first 16 or 32 bytes of SHA-256 of
 the roll digits, after at least 50 rolls for 128 bits or 100 for 256. Every
 value the split draws (the identifier, R and the random shares) is read in
-order from HKDF-SHA256 of that hash, with the info bound to the settings: the
-secret's length, the threshold, the count and SHA-256 of the passphrase. The
+order from HKDF-SHA256 keyed with a different hash from the one the master
+secret is taken from: SHA-256 of the label "EntropyLab SLIP-39 stream"
+followed by the roll digits, so the stream key cannot be worked out from the
+master secret. The info is bound to the settings: the secret's length, the
+threshold, the count and SHA-256 of the passphrase. The
 same rolls and settings make the same set again. At one secret size, the same
 rolls with another threshold, count or passphrase make the same wallet in an
 unrelated set, with its own identifier and random values. The same rolls at
@@ -915,8 +918,10 @@ Under a backup that combines, Replace these shares makes new shares for the
 same wallet (`slip39ResplitFromDice`). It splits the same encrypted master
 secret again, so every passphrase opens the same wallet as before and none is
 needed. The rolls are the only new randomness: every value the split draws
-comes from HKDF-SHA256 of SHA-256 of the roll digits, after at least
-`ceil(bits / log2(6))` rolls, a fair die giving log2(6), about 2.58 bits a
+comes from HKDF-SHA256 keyed with SHA-256 of the re-split's own label,
+"EntropyLab SLIP-39 re-split stream", followed by the roll digits, after at
+least `ceil(bits / log2(6))` rolls, a fair die giving log2(6), about 2.58
+bits a
 roll: 50 for a 128-bit secret and 100 for a 256-bit one, as in the Key
 Station's table (`slip39DiceRollsNeeded`). The info is bound to the new
 settings and to the set being replaced (a digest of its identifier, flags,

@@ -23,10 +23,10 @@ function loadSlice(name) {
 }
 
 const hodlFind = (entries, type) => entries.filter((entry) => entry.type === type);
-const { hodlSighashPolicy, hodlSighashLabel, hodlSighashProblems } = new Function(
+const { hodlSighashPolicy, hodlSighashLabel, hodlSighashLacks, hodlSighashProblems } = new Function(
   "hodlFind",
   "hodlT",
-  `${["hodlSighashPolicy", "hodlSighashLabel", "hodlSighashProblems"].map(loadSlice).join("\n")}; return { hodlSighashPolicy, hodlSighashLabel, hodlSighashProblems };`,
+  `${["hodlSighashPolicy", "hodlSighashLabel", "hodlSighashLacks", "hodlSighashProblems"].map(loadSlice).join("\n")}; return { hodlSighashPolicy, hodlSighashLabel, hodlSighashLacks, hodlSighashProblems };`,
 )(hodlFind, hodlT);
 
 const entry = (type, value, keydata = new Uint8Array(0)) => ({ type, keydata, val: value });

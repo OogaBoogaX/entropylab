@@ -492,3 +492,53 @@ test("a non-boolean ownership answer is unknown, not a payment", () => {
     assert.deepEqual(codes(result), ["output-decreased-unverified"]);
   }
 });
+
+test("a change-only bump has no added-inputs total", () => {
+  const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 49000n)]);
+  const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
+  assert.equal(result.verdict, "green");
+  assert.equal(result.addedTotal, null);
+});
+
+test("an added verified input is summed into the added-inputs total", () => {
+  const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction(
+    [input(TXID_A, 0), input(TXID_B, 1, { amount: 100000n, amountVerified: true })],
+    [output(THEIRS, 100000n), output(OURS, 49000n)],
+  );
+  const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
+  // The shape the file already pins as green: one added input, one change decrease.
+  assert.equal(result.verdict, "green");
+  assert.deepEqual(result.feeIncrease, { sats: 101000n, basis: "verified-amounts" });
+  assert.equal(result.addedTotal, 100000n);
+});
+
+test("two verified added inputs are summed together", () => {
+  const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction(
+    [input(TXID_A, 0), input(TXID_B, 1, { amount: 30000n, amountVerified: true }), input(TXID_B, 2, { amount: 70000n, amountVerified: true })],
+    [output(THEIRS, 100000n), output(OURS, 49000n)],
+  );
+  const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
+  assert.equal(result.addedTotal, 100000n);
+});
+
+test("one unverified added input voids the added-inputs total", () => {
+  const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n), output(OURS, 50000n)]);
+  const replacement = transaction(
+    [input(TXID_A, 0), input(TXID_B, 1, { amount: 30000n, amountVerified: true }), input(TXID_B, 2, { amount: 70000n, amountVerified: false })],
+    [output(THEIRS, 100000n), output(OURS, 49000n)],
+  );
+  const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
+  assert.equal(result.addedTotal, null);
+  assert.ok(codes(result).includes("fee-incomplete"));
+});
+
+test("no shared inputs has no added-inputs total", () => {
+  const original = transaction([input(TXID_A, 0)], [output(THEIRS, 100000n)]);
+  const replacement = transaction([input(TXID_B, 1)], [output(THEIRS, 99000n)]);
+  const result = checkRbfReplacement({ original, replacement, ownsScript: ownsOnly(OURS) });
+  assert.equal(result.verdict, "neutral");
+  assert.equal(result.addedTotal, null);
+});

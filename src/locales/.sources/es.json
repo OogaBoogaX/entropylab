@@ -3613,5 +3613,9 @@
   "Working…": "5474eef8d0f179c707cf418e2bbb468c77cc24edc5e9f5f4e137e85e06a8eea0",
   "Sandboxed Lightning test": "b548dc849f9e5ef66d68391439bc9439aee6645367ce6966cff37042c6c26c11",
   "Preview only. Disconnect first and use a public test phrase, never a real seed phrase. The sandbox sends this page only the public node key. A separate browser process is not guaranteed.": "bbea892efc2e96ee38ac5ae15f7eab8e34f28e6aac2912056de59744987f5857",
-  "LND's key path depends on the selected network. LDK uses the same path on every network. A different BIP-39 passphrase gives a different key.": "159410e12cb1b36a5684acdda3188400af84d584c10fe6614fee68ad5e439fa9"
+  "LND's key path depends on the selected network. LDK uses the same path on every network. A different BIP-39 passphrase gives a different key.": "159410e12cb1b36a5684acdda3188400af84d584c10fe6614fee68ad5e439fa9",
+  "Continue without a passphrase?": "370092fb2c06daefcbcc1b85327111a15ca9b7c39bb442c03386918bf38a0208",
+  "Your last key used a passphrase. The passphrase box is empty. Without that passphrase, the same seed words open a different wallet.": "da7fab2fa738c8ddb43dd32bb097f9c4b4fc7322398751573371275a3157265f",
+  "Enter passphrase": "2c5da8e374824927045a273ec685fb4f8f6014e7dfd8aae9a7da810fbb287f42",
+  "Continue without passphrase": "c34d74f5e9731a4a21aaa40ea1fb528f4b93c3b08734bfb21fc4dcd738eed376"
 }

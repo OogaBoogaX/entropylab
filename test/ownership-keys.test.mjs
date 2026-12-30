@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { HDKey } from "@scure/bip32";
 import { mnemonicToSeedSync } from "@scure/bip39";
-import { p2wpkh, TEST_NETWORK } from "@scure/btc-signer";
+import { p2pkh, p2sh, p2tr, p2wpkh, TEST_NETWORK } from "@scure/btc-signer";
 import { indexSingleKey, indexHdKey, matchOwnership, normalizeAddress, pathLabel } from "../src/js/ownership.js";
 import { secp256k1 } from "../src/js/secp256k1.js";
 import { HDKey as WasmHDKey } from "../src/js/hdkey.js";
@@ -114,5 +114,80 @@ test("indexHdKey indexes every test chain under BIP44 coin type 1", () => {
     assert.equal(hit.state, "ours", `${network} receive 0 must be indexed as ours`);
     assert.equal(hit.path, "m/84h/1h/0h/0/0", `${network} must derive under coin type 1`);
     assert.equal(matchOwnership(map, other).state, "external", `${network} must not index the other test chain's address`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Imported account keys (depth != 0): the path below the key names no
+// purpose, so the scan takes the address family from the key itself. A known
+// family (a z/v or y/u SLIP-132 private key) scans that one address type;
+// anything else fails closed to all four types, every record marked
+// familyUnknown, so the inspector can demand independent evidence of the
+// address type before painting an output green. Expected addresses come from
+// @scure/btc-signer, not from the code under test.
+const ACCOUNT_SEED = mnemonicToSeedSync("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about", "");
+const ACCOUNT_SCURE = HDKey.fromMasterSeed(ACCOUNT_SEED).derive("m/84'/0'/0'");
+const accountAddresses = (chain, index) => {
+  const pubkey = ACCOUNT_SCURE.deriveChild(chain).deriveChild(index).publicKey;
+  return {
+    p2pkh: p2pkh(pubkey).address,
+    "p2sh-p2wpkh": p2sh(p2wpkh(pubkey)).address,
+    p2wpkh: p2wpkh(pubkey).address,
+    p2tr: p2tr(pubkey.slice(1)).address,
+  };
+};
+const wasmAccount = () => WasmHDKey.fromMasterSeed(ACCOUNT_SEED).derive("m/84'/0'/0'");
+
+test("indexHdKey below the master with a known family scans that one address type", () => {
+  const map = indexHdKey(wasmAccount(), "mainnet", { family: "p2wpkh", gap: 10 });
+  assert.equal(map.size, 40, "one type, two branches, ten indices, remembered by address and by script");
+  for (const [chain, index] of [[0, 0], [1, 5]]) {
+    const expected = accountAddresses(chain, index);
+    const hit = matchOwnership(map, expected.p2wpkh);
+    assert.equal(hit.state, "ours", `the Native SegWit form of ${chain}/${index} is owned`);
+    assert.equal(hit.scriptType, "p2wpkh");
+    assert.equal(hit.path, `m/${chain}/${index}`);
+    assert.equal(hit.familyUnknown, undefined);
+    for (const scriptType of ["p2pkh", "p2sh-p2wpkh", "p2tr"]) {
+      assert.equal(matchOwnership(map, expected[scriptType]).state, "external",
+        `the ${scriptType} form of ${chain}/${index} is not scanned under a p2wpkh family`);
+    }
+  }
+  for (const meta of map.values()) assert.equal(meta.familyUnknown, undefined);
+});
+
+test("indexHdKey below the master with no known family scans all four types, each marked familyUnknown", () => {
+  for (const options of [{ gap: 10 }, { gap: 10, family: "nonsense" }]) {
+    const map = indexHdKey(wasmAccount(), "mainnet", options);
+    for (const [chain, index] of [[0, 0], [1, 5]]) {
+      const expected = accountAddresses(chain, index);
+      for (const [scriptType, address] of Object.entries(expected)) {
+        const hit = matchOwnership(map, address);
+        assert.equal(hit.state, "ours", `the ${scriptType} form of ${chain}/${index} is owned`);
+        assert.equal(hit.scriptType, scriptType);
+        assert.equal(hit.familyUnknown, true, "an unknown family marks every record");
+      }
+    }
+    for (const meta of map.values()) assert.equal(meta.familyUnknown, true);
+  }
+});
+
+test("indexHdKey at the master ignores the family option and marks nothing", () => {
+  const masterPub = (purpose) => HDKey.fromMasterSeed(ACCOUNT_SEED).derive(`m/${purpose}'/0'/0'`).deriveChild(0).deriveChild(0).publicKey;
+  const expected = {
+    p2pkh: p2pkh(masterPub(44)).address,
+    "p2sh-p2wpkh": p2sh(p2wpkh(masterPub(49))).address,
+    p2wpkh: p2wpkh(masterPub(84)).address,
+    p2tr: p2tr(masterPub(86).slice(1)).address,
+  };
+  for (const options of [{ gap: 1, accounts: 1 }, { gap: 1, accounts: 1, family: "p2wpkh" }]) {
+    const map = indexHdKey(WasmHDKey.fromMasterSeed(ACCOUNT_SEED), "mainnet", options);
+    for (const [scriptType, address] of Object.entries(expected)) {
+      const hit = matchOwnership(map, address);
+      assert.equal(hit.state, "ours", `${scriptType} of account 0 receive 0 is owned`);
+      assert.equal(hit.scriptType, scriptType, "the family option must not narrow a master scan");
+      assert.equal(hit.familyUnknown, undefined);
+    }
+    for (const meta of map.values()) assert.equal(meta.familyUnknown, undefined);
   }
 });

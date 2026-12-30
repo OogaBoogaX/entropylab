@@ -23,6 +23,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { addEntry, appendLog, createJournal, emptyDocument, formatStamp, journalNotebookRuns, journalPageNotesText, mergeLogHistory, wipeDocument, wipeJournal } from "../src/js/journal.js";
+import { VANITY_HARDENED, VANITY_MAX_INDEX } from "../src/js/vanity.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const app = readFileSync(join(root, "src/js/app.js"), "utf8");
@@ -889,6 +890,7 @@ function vanityAuditHarness({ rejected = false } = {}) {
     accountHardened: true, pathPrefix: [], path: [0], node: new Uint8Array([1, 2]),
   };
   const context = vm.createContext({
+    VANITY_HARDENED, VANITY_MAX_INDEX,
     hodlJournalGeneration: 0, hodlWorkspace: "vanity", hodlVanityRunning: false,
     hodlVanityGrinder: null, hodlVanityMatches: [], hodlVanityFound: 0,
     hodlVanityDisplayLimit: 100, hodlVanityStopFirst: false, hodlVanityLiveRate: 0,
@@ -907,9 +909,31 @@ function vanityAuditHarness({ rejected = false } = {}) {
       cancel() { this.cancelled = true; }
     },
   });
-  vm.runInContext(["hodlRunVanity", "hodlVanityStop", "hodlVanityCancel"].map(auditSlice).join("\n"), context);
+  // app.js has no top-level declaration of these constants to slice: it
+  // imports them from ./vanity.js, so the harness injects the same bindings
+  // (imported above) rather than retyping their values. Pin the provenance.
+  for (const name of ["VANITY_HARDENED", "VANITY_MAX_INDEX"])
+    assert.match(app, new RegExp(`^import \\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*["']\\./vanity\\.js["'];`, "m"), name + ": app.js must import it from ./vanity.js");
+  vm.runInContext(["hodlVanityPathIsNonStandard", "hodlRunVanity", "hodlVanityStop", "hodlVanityCancel"].map(auditSlice).join("\n"), context);
   return { context, events, runs, input };
 }
+
+test("a Vanity run judges its whole path against the standard path", () => {
+  const H = VANITY_HARDENED;
+  const run = (script, pathPrefix, path) => {
+    const h = vanityAuditHarness();
+    Object.assign(h.input, { method: "passphrase", script, pathPrefix, path });
+    h.context.hodlRunVanity();
+    return vm.runInContext("hodlVanityRun", h.context);
+  };
+
+  const standard = run("p2wpkh", [84 + H, H, H], [0, 0]);
+  assert.equal(standard.nonStandardPath, false);
+  assert.equal(standard.path.length, 5);
+  assert.equal(run("p2wpkh", [84 + H, H, H], [0, 20]).nonStandardPath, true);
+  assert.equal(run("p2wpkh", [84 + H, H, H], [2, 0]).nonStandardPath, true);
+  assert.equal(run("sp", [352 + H, H, H], [0 + H, 0]).nonStandardPath, false);
+});
 
 test("Debug Vanity lifecycle records bounded outcomes without candidate, input or error text", () => {
   const h = vanityAuditHarness();
@@ -987,10 +1011,13 @@ test("Debug import decisions record only fixed choices, preserving existing wall
 const psbtEditor = readFileSync(join(root, "src/js/psbt-editor.js"), "utf8");
 function editorAuditHarness() {
   const events = [], listeners = new Map();
+  const statusWrites = [];
   const builder = { value: SECRET_PHRASE, dataset: { buildScript: "0" }, addEventListener(type, callback) { listeners.set(`field-${type}`, callback); } };
   const button = { dataset: { buildApply: "0" }, addEventListener(type, callback) { listeners.set(`button-${type}`, callback); } };
   const context = vm.createContext({
-    doc: { tx: { outputs: [{ scriptPubKey: "original" }] } }, pristineTx: null, stale: false, resultBytes: null,
+    doc: { tx: { outputs: [{ scriptPubKey: "original" }] } }, pristineTx: null, stale: false, resultBytes: null, nextResult: null,
+    firstBuildBytes: null, bytesToHex: (bytes) => Buffer.from(bytes).toString("hex"),
+    document: { getElementById: (id) => (id === "psbted-status" ? { set textContent(value) { statusWrites.push(value); } } : null) }, t: (value) => value,
     text: { value: SECRET_PHRASE }, buildFails: false, rebuildFails: false, parseFails: false, addedPairs: new Map(),
     out: {
       querySelector: selector => selector.startsWith("[data-build-script=") ? builder : { value: "auto" },
@@ -1000,7 +1027,7 @@ function editorAuditHarness() {
     buildOutputScript: () => { if (context.buildFails) throw new Error(SECRET_STATE); return { scriptHex: "6a00" }; },
     psbtBytesFromText: () => { if (context.parseFails) throw new Error(SECRET_NOTES); return new Uint8Array([1]); },
     psbtInspectDoc: () => ({ tx: { outputs: [{ scriptPubKey: "loaded" }] } }),
-    rebuild: () => { if (context.buildFails || context.rebuildFails) throw new Error(SECRET_STATE); },
+    rebuild: () => { if (context.buildFails || context.rebuildFails) throw new Error(SECRET_STATE); if (context.nextResult) context.resultBytes = context.nextResult; },
     setError: () => {}, clearCompareReport: () => {}, render: () => {}, showBuildError: () => {}, markResultStale: () => {},
   });
   const closure = name => {
@@ -1011,7 +1038,7 @@ function editorAuditHarness() {
   const begin = psbtEditor.indexOf("    const applyBuiltScript = (index) => {");
   const end = psbtEditor.indexOf("\n    // Flow-diagram", begin);
   vm.runInContext(`${closure("liveRebuild")}\n${closure("loadFromText")}\n${psbtEditor.slice(begin, end)}\nthis.load = loadFromText;`, context);
-  return { context, events, listeners };
+  return { context, events, listeners, statusWrites };
 }
 
 test("PSBT Debug load and Set Script report validation outcomes with keyboard parity and no raw text", () => {
@@ -1041,6 +1068,46 @@ test("PSBT Debug distinguishes a built script from a rejected resulting transact
   assert.equal(h.context.doc.tx.outputs[0].scriptPubKey, "6a00", "logging must preserve the existing editable draft on rebuild rejection");
   h.events.length = 0; h.context.load();
   assert.deepEqual(h.events, [["load-request", "editor-text", "psbt"], ["load-error", "editor-text", "psbt"]]);
+});
+
+test("PSBT Debug says that edits were replaced only when a load drops an edit", () => {
+  const NOTE = "Your edits were replaced by the PSBT above.";
+  const h = editorAuditHarness();
+
+  h.context.nextResult = new Uint8Array([1]); h.context.load();
+  assert.deepEqual(h.statusWrites, []);
+
+  h.context.load();
+  assert.deepEqual(h.statusWrites, []);
+
+  h.context.nextResult = new Uint8Array([2]); h.listeners.get("button-click")();
+  assert.deepEqual(h.statusWrites, []);
+
+  h.context.nextResult = new Uint8Array([1]); h.context.load();
+  assert.deepEqual(h.statusWrites, [NOTE]);
+
+  h.context.load();
+  assert.deepEqual(h.statusWrites, [NOTE]);
+
+  h.context.stale = true; h.context.load();
+  assert.deepEqual(h.statusWrites, [NOTE, NOTE]);
+
+  h.context.nextResult = new Uint8Array([2]); h.listeners.get("button-click")();
+  h.context.rebuildFails = true; h.context.load();
+  assert.deepEqual(h.statusWrites, [NOTE, NOTE]);
+  h.context.rebuildFails = false; h.context.load();
+  assert.deepEqual(h.statusWrites, [NOTE, NOTE]);
+
+  h.context.nextResult = new Uint8Array([1]); h.listeners.get("button-click")();
+  h.context.parseFails = true; h.context.load();
+  assert.deepEqual(h.statusWrites, [NOTE, NOTE]);
+  h.context.parseFails = false; h.context.load();
+  assert.deepEqual(h.statusWrites, [NOTE, NOTE]);
+
+  for (const secret of [SECRET_PHRASE, SECRET_NOTES, SECRET_STATE]) {
+    assert.ok(!JSON.stringify(h.statusWrites).includes(secret));
+    assert.ok(!JSON.stringify(h.events).includes(secret));
+  }
 });
 
 test("async Notes import and Journal gate completion retain Journal attribution", async () => {

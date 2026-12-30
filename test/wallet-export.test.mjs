@@ -711,6 +711,66 @@ test("msig Taproot cache indexes skip the NUMS internal key", () => {
   assert.deepEqual(tapCaches.map(([, value]) => value).sort(), [...expected].sort());
 });
 
+// Core numbers every key expression of a descriptor in parse order
+// (descriptor.cpp ParsePubkeyInner): a raw hex public key, an x-only key, a
+// WIF key and an extended key each take the next key_exp_index, an origin
+// prefix adds nothing, and only extended keys write a cache record, under
+// their own index -- not their place among the extended keys.
+test("cacheKeyExpIndex numbers key expressions the way Bitcoin Core does", () => {
+  const { cacheKeyExpIndex } = loadModule();
+  const A = REF_ACCOUNT_TPUB;
+  const B = XPUB_TAIL_4H;
+  const RAW = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"; // the secp256k1 generator point
+  const WIF = "L1aW4aubDFB7yfras2S1mN3bqg9nwySY8nkoLmJebSLD5BWv3ENZ";
+  // The shapes the export writes today keep their numbering: 0..n-1...
+  assert.equal(cacheKeyExpIndex(`wpkh(${A}/0/*)`, 0), 0);
+  assert.equal(cacheKeyExpIndex(`wsh(sortedmulti(2,${A}/0/*,${B}/0/*))`, 0), 0);
+  assert.equal(cacheKeyExpIndex(`wsh(sortedmulti(2,${A}/0/*,${B}/0/*))`, 1), 1);
+  // ...with key origins...
+  assert.equal(cacheKeyExpIndex(`wsh(sortedmulti(2,[420c9ea3/48h/0h/0h/2h]${A}/0/*,[deadbeef/48h/0h/0h/2h]${B}/0/*))`, 0), 0);
+  assert.equal(cacheKeyExpIndex(`wsh(sortedmulti(2,[420c9ea3/48h/0h/0h/2h]${A}/0/*,[deadbeef/48h/0h/0h/2h]${B}/0/*))`, 1), 1);
+  // ...and 1..n behind a Taproot internal key that is not an extended key.
+  assert.equal(cacheKeyExpIndex(`tr(${NUMS},sortedmulti_a(2,${A}/0/*,${B}/0/*))`, 0), 1);
+  assert.equal(cacheKeyExpIndex(`tr(${NUMS},sortedmulti_a(2,${A}/0/*,${B}/0/*))`, 1), 2);
+  assert.equal(cacheKeyExpIndex(`tr(${A}/0/*,pk(${B}/0/*))`, 0), 0);
+  assert.equal(cacheKeyExpIndex(`tr(${A}/0/*,pk(${B}/0/*))`, 1), 1);
+  // A raw hex key, an x-only key or a WIF key in front of an extended key
+  // takes a number of its own.
+  assert.equal(cacheKeyExpIndex(`wsh(multi(1,${RAW},${A}/0/*))`, 0), 1);
+  assert.equal(cacheKeyExpIndex(`sh(multi(1,0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8,${A}/0/*))`, 0), 1);
+  assert.equal(cacheKeyExpIndex(`sh(multi(1,${A}/0/*,${RAW},${B}/0/*))`, 0), 0);
+  assert.equal(cacheKeyExpIndex(`sh(multi(1,${A}/0/*,${RAW},${B}/0/*))`, 1), 2);
+  assert.equal(cacheKeyExpIndex(`tr(${NUMS},{pk(${NUMS}),pk(${A}/0/*)})`, 0), 2);
+  assert.equal(cacheKeyExpIndex(`wsh(multi(1,${WIF},${A}/0/*))`, 0), 1);
+  // A sha256/hash256 body is a hash, not an x-only key.
+  assert.equal(cacheKeyExpIndex(`wsh(and_v(v:pk(${A}/0/*),sha256(${NUMS})))`, 0), 0);
+  assert.equal(cacheKeyExpIndex(`wsh(and_v(v:sha256(${NUMS}),pk(${A}/0/*)))`, 0), 0);
+  // musig() gives its aggregate key an index this tool does not model.
+  assert.throws(() => cacheKeyExpIndex(`tr(musig(${A},${B})/0/*)`, 0), /unsupported descriptor shape/);
+  // Asking for an extended key the descriptor does not have fails closed.
+  assert.throws(() => cacheKeyExpIndex(`wpkh(${A}/0/*)`, 1), /unsupported descriptor shape/);
+});
+
+test("cacheKeyExpIndexes numbers every extended key in one walk", () => {
+  const { cacheKeyExpIndex, cacheKeyExpIndexes } = loadModule();
+  const A = REF_ACCOUNT_TPUB;
+  const B = XPUB_TAIL_4H;
+  const RAW = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+  const cases = [
+    [`wpkh(${A}/0/*)`, [0]],
+    [`wsh(sortedmulti(2,${A}/0/*,${B}/0/*))`, [0, 1]],
+    [`tr(${NUMS},sortedmulti_a(2,${A}/0/*,${B}/0/*))`, [1, 2]],
+    [`wsh(multi(1,${RAW},${A}/0/*))`, [1]],
+  ];
+  for (const [descriptor, expected] of cases) {
+    const single = expected.map((_, index) => cacheKeyExpIndex(descriptor, index));
+    assert.deepEqual(single, expected);
+    assert.deepEqual(cacheKeyExpIndexes(descriptor), single);
+    assert.throws(() => cacheKeyExpIndex(descriptor, expected.length), /unsupported descriptor shape/);
+  }
+  assert.throws(() => cacheKeyExpIndexes(`tr(musig(${A},${B})/0/*)`), /unsupported descriptor shape/);
+});
+
 test("msig Zpub is rewritten to xpub before it is stored", () => {
   const { buildWalletRecords } = loadModule();
   const raw = b58checkDecode(msigNode(0).publicExtendedKey);

@@ -18,6 +18,9 @@
 // - Chrome writes form contents into its session-restore files on disk and
 //   skips fields marked autocomplete="off". A field that names its own
 //   autocomplete token keeps it.
+// - Phone keyboards rewrite typed text unless a field says
+//   autocorrect="off"; a passphrase or seed word changed that way derives
+//   another wallet. A field that names its own value keeps it.
 const NON_TEXT_TYPES = new Set(["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"]);
 const GRAMMARLY_OPT_OUTS = [["data-gramm", "false"], ["data-gramm_editor", "false"], ["data-enable-grammarly", "false"]];
 const PASSWORD_MANAGER_OPT_OUTS = [["data-1p-ignore", ""], ["data-lpignore", "true"], ["data-bwignore", ""], ["data-form-type", "other"]];
@@ -27,6 +30,7 @@ const isTextField = (element) => element.tagName === "TEXTAREA"
 
 export function optOutTextField(field) {
   if (!field.hasAttribute("autocomplete")) field.setAttribute("autocomplete", "off");
+  if (!field.hasAttribute("autocorrect")) field.setAttribute("autocorrect", "off");
   for (const [name, value] of GRAMMARLY_OPT_OUTS) field.setAttribute(name, value);
   if (field.hasAttribute("data-password-manager")) return;
   for (const [name, value] of PASSWORD_MANAGER_OPT_OUTS) field.setAttribute(name, value);

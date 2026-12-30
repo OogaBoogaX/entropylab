@@ -231,11 +231,14 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
   const checksHtml = (checks) => {
     const bad = checks.filter((item) => item.tone === "bad").length;
     const warned = checks.filter((item) => item.tone === "warn").length;
+    const unconfirmed = checks.filter((item) => item.tone === "warn" && item.unconfirmed === true).length;
     const [overallClass, overall] = bad
       ? ["psbt-bad", tHtml("{count} CHECK(S) FAILED", { count: bad })]
-      : warned
-        ? ["psbt-warn", tHtml("ALL CHECKS PASSED WITH {count} WARNING(S)", { count: warned })]
-        : ["psbt-ok", tHtml("ALL CHECKS PASSED")];
+      : unconfirmed > 0
+        ? ["psbt-warn", tHtml("NOT FULLY CHECKED: {count} KEY CACHE RECORD(S) COULD NOT BE CONFIRMED", { count: unconfirmed })]
+        : warned
+          ? ["psbt-warn", tHtml("ALL CHECKS PASSED WITH {count} WARNING(S)", { count: warned })]
+          : ["psbt-ok", tHtml("ALL CHECKS PASSED")];
     const rows = checks
       .map((item) => {
         const [className, word] = toneVerdict(item.tone);
@@ -249,7 +252,7 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
     const rows = [];
     const push = (field, valueHtml) => rows.push(`<tr><td>${field}</td><td>${valueHtml}</td></tr>`);
     const privateKeys = doc.descriptors.reduce((count, entry) => count + entry.keys.length, 0);
-    const encryptedKeys = doc.records.filter((record) => record.name === "walletdescriptorcryptedkey").length;
+    const encryptedKeys = doc.records.filter((record) => hodlCoreWallet.isEncryptedKeyRecord(record)).length;
     push(tHtml("Network"), doc.network ? escapeHtml(doc.network) : `<span class="psbted-note-bad">${tHtml("unknown application_id 0x{id}", { id: doc.applicationId.toString(16).padStart(8, "0") })}</span>`);
     push(tHtml("Wallet type"), privateKeys
       ? tHtml("signing ({count} private key record(s))", { count: privateKeys })
@@ -310,12 +313,17 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
         : `<span class="muted">${tHtml("not the active descriptor for its type")}</span>`,
     );
     for (const cache of entry.caches) {
-      // A cache parent the verification recomputed from the descriptor's own
-      // public key is public by that check; any other body is unknown bytes
-      // from a file that can come from anywhere, so it is private DOM.
+      // A cache parent verified from the descriptor's public key, or the file's
+      // private key for a hardened path, is public; other bodies stay private.
       push(
         tHtml("Cache parent (provider {n})", { n: cache.keyExpIndex }),
         fileValueHtml(bytesToHex(cache.body), { label: t("Descriptor {n} cache parent", { n: index + 1 }), isPublic: cache.verified === true, bytes: cache.body.length }),
+      );
+    }
+    for (const record of entry.lastHardened) {
+      push(
+        tHtml("Cache last hardened key (provider {n})", { n: record.keyExpIndex }),
+        fileValueHtml(bytesToHex(record.body), { label: t("Descriptor {n} cache last hardened key", { n: index + 1 }), isPublic: record.verified === true, bytes: record.body.length }),
       );
     }
     entry.keys.forEach((keyRecord, keyIndex) => {

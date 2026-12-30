@@ -258,8 +258,13 @@ const feeHtml = (doc) => {
 };
 
 const costHtml = (doc) => {
-  const facts = psbtCostFactsFromDoc(doc);
-  if (!facts.finalized) {
+  let facts;
+  try {
+    facts = psbtCostFactsFromDoc(doc);
+  } catch {
+    facts = null;
+  }
+  if (!facts?.finalized) {
     return `<span class="muted" title="exact transaction size requires final scriptSig/scriptWitness for every input">size unknown — final transaction not reconstructable</span>`;
   }
   const rate = facts.feeRateSatPerVbyte === null ? "" : ` · ${facts.feeRateSatPerVbyte} sat/vB (PSBT claim)`;

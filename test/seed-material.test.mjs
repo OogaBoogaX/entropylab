@@ -263,6 +263,196 @@ test("picking a different SP session key clears the previous results", async () 
   assert.equal(fields.get("sp-out").innerHTML, "", "a failed pick left the previous key's results on screen");
 });
 
+// A key picked for a station while Secure entry hides its words must not have
+// its secret written into the station's key field: the words were entered
+// through the picker so they are never drawn as text. The field is left empty
+// (a stale value is cleared) and the session the pick loaded is what derives;
+// the same holds for a key whose secure words were cleared.
+test("the SP picker leaves the key field empty for a Secure-entry key", async () => {
+  const vector = VECTORS[1], wallet = await fromWords(vector), expected = rootOf(vector.words, vector.pass);
+  const fields = new Map(["sp-error", "sp-key", "sp-pass", "sp-session"].map((id) => [id, { value: "", textContent: "" }]));
+  const page = new Proxy(inert, { get: (target, key) => key === "getElementById" ? (id) => fields.get(id) ?? inert : inert[key] });
+  const sp = await load(["hodlPickSpSessionKey", "hodlSpHd"], { document: page, hodlElement: () => inert, hodlSpWipeKeys() {}, hodlRefreshStationKeyPickers() {} });
+  for (const mark of [{ secureSource: true }, { secureCleared: true }]) {
+    const label = Object.keys(mark)[0];
+    fields.get("sp-key").value = "stale key";
+    fields.get("sp-pass").value = "stale pass";
+    sp.hodlPickSpSessionKey({ id: 7, name: "Key 7", ...mark, fields: { pass: vector.pass }, result: wallet });
+    assert.equal(fields.get("sp-error").textContent, "", `${label}: the pick failed`);
+    assert.equal(fields.get("sp-key").value, "", `${label}: the SP key field holds the hidden key's secret`);
+    assert.equal(fields.get("sp-pass").value, "", `${label}: the SP passphrase field holds the hidden key's passphrase`);
+    assert.equal(sp.hodlSpHd.privateExtendedKey, expected.privateExtendedKey, `${label}: the SP session root`);
+  }
+});
+
+// The hidden branch must not even build the secret string: with the word and
+// root-xprv readers stubbed to throw, the pick still succeeds and the error
+// element stays empty.
+test("the SP picker builds no secret string for a Secure-entry key", async () => {
+  const vector = VECTORS[1], wallet = await fromWords(vector), expected = rootOf(vector.words, vector.pass);
+  const fields = new Map(["sp-error", "sp-key", "sp-pass", "sp-session"].map((id) => [id, { value: "", textContent: "" }]));
+  const page = new Proxy(inert, { get: (target, key) => key === "getElementById" ? (id) => fields.get(id) ?? inert : inert[key] });
+  const sp = await load(["hodlPickSpSessionKey", "hodlSpHd"], {
+    document: page,
+    hodlElement: () => inert,
+    hodlSpWipeKeys() {},
+    hodlRefreshStationKeyPickers() {},
+    hodlResultMnemonic: () => { throw new Error("the hidden key's words were drawn"); },
+    hodlResultRootXprv: () => { throw new Error("the hidden key's root was drawn"); },
+  });
+  sp.hodlPickSpSessionKey({ id: 7, name: "Key 7", secureSource: true, fields: { pass: vector.pass }, result: wallet });
+  assert.equal(fields.get("sp-error").textContent, "", "the pick failed");
+  assert.equal(fields.get("sp-key").value, "", "the SP key field");
+  assert.equal(fields.get("sp-pass").value, "", "the SP passphrase field");
+  assert.equal(sp.hodlSpHd.privateExtendedKey, expected.privateExtendedKey, "the SP session root");
+});
+
+test("the BIP-47 picker leaves the key field empty for a Secure-entry key", async () => {
+  const vector = VECTORS[1], wallet = await fromWords(vector), expected = rootOf(vector.words, vector.pass);
+  const fields = new Map(["bip47-error", "bip47-key", "bip47-pass"].map((id) => [id, { value: "", textContent: "" }]));
+  const page = new Proxy(inert, { get: (target, key) => key === "getElementById" ? (id) => fields.get(id) ?? inert : inert[key] });
+  const bip47 = await load(["hodlPickBip47SessionKey", "hodlBip47Hd", "hodlBip47Origin"], { document: page, hodlElement: () => inert });
+  for (const mark of [{ secureSource: true }, { secureCleared: true }]) {
+    const label = Object.keys(mark)[0];
+    fields.get("bip47-key").value = "stale key";
+    fields.get("bip47-pass").value = "stale pass";
+    bip47.hodlPickBip47SessionKey({ id: 7, name: "Key 7", ...mark, fields: { pass: vector.pass }, result: wallet });
+    assert.equal(fields.get("bip47-error").textContent, "", `${label}: the pick failed`);
+    assert.equal(fields.get("bip47-key").value, "", `${label}: the BIP-47 key field holds the hidden key's secret`);
+    assert.equal(fields.get("bip47-pass").value, "", `${label}: the BIP-47 passphrase field holds the hidden key's passphrase`);
+    assert.equal(bip47.hodlBip47Origin, "", `${label}: the BIP-47 origin names the hidden key`);
+    assert.equal(bip47.hodlBip47Hd.privateExtendedKey, expected.privateExtendedKey, `${label}: the BIP-47 session root`);
+  }
+});
+
+test("the BIP-47 picker builds no secret string for a Secure-entry key", async () => {
+  const vector = VECTORS[1], wallet = await fromWords(vector), expected = rootOf(vector.words, vector.pass);
+  const fields = new Map(["bip47-error", "bip47-key", "bip47-pass"].map((id) => [id, { value: "", textContent: "" }]));
+  const page = new Proxy(inert, { get: (target, key) => key === "getElementById" ? (id) => fields.get(id) ?? inert : inert[key] });
+  const bip47 = await load(["hodlPickBip47SessionKey", "hodlBip47Hd"], {
+    document: page,
+    hodlElement: () => inert,
+    hodlResultMnemonic: () => { throw new Error("the hidden key's words were drawn"); },
+    hodlResultRootXprv: () => { throw new Error("the hidden key's root was drawn"); },
+  });
+  bip47.hodlPickBip47SessionKey({ id: 7, name: "Key 7", secureSource: true, fields: { pass: vector.pass }, result: wallet });
+  assert.equal(fields.get("bip47-error").textContent, "", "the pick failed");
+  assert.equal(fields.get("bip47-key").value, "", "the BIP-47 key field");
+  assert.equal(fields.get("bip47-pass").value, "", "the BIP-47 passphrase field");
+  assert.equal(bip47.hodlBip47Hd.privateExtendedKey, expected.privateExtendedKey, "the BIP-47 session root");
+});
+
+test("the BIP-85 picker leaves the key field empty for a Secure-entry key", async () => {
+  const vector = VECTORS[1], wallet = await fromWords(vector), expected = rootOf(vector.words, vector.pass);
+  const fields = new Map(["bip85-error", "bip85-key"].map((id) => [id, { value: "", textContent: "" }]));
+  const page = new Proxy(inert, { get: (target, key) => key === "getElementById" ? (id) => fields.get(id) ?? inert : inert[key] });
+  let privateKeyChecks = 0;
+  const bip85 = await load(["hodlPickBip85SessionKey", "hodlBip85Root"], {
+    document: page,
+    hodlElement: () => inert,
+    hodlBip85WipeParent() {},
+    hodlRefreshStationKeyPickers() {},
+    hodlNodeHasPrivateKey: (node) => {
+      privateKeyChecks += 1;
+      return Boolean(node?.hasPrivateKey);
+    },
+  });
+  for (const mark of [{ secureSource: true }, { secureCleared: true }]) {
+    const label = Object.keys(mark)[0];
+    fields.get("bip85-key").value = "stale key";
+    privateKeyChecks = 0;
+    bip85.hodlPickBip85SessionKey({ id: 7, name: "Key 7", ...mark, fields: { pass: vector.pass }, result: wallet });
+    assert.ok(privateKeyChecks > 0, `${label}: the hidden pick did not use hodlNodeHasPrivateKey`);
+    assert.equal(fields.get("bip85-error").textContent, "", `${label}: the pick failed`);
+    assert.equal(fields.get("bip85-key").value, "", `${label}: the BIP-85 key field holds the hidden key's root`);
+    assert.equal(bip85.hodlBip85Root.privateExtendedKey, expected.privateExtendedKey, `${label}: the BIP-85 parent root`);
+  }
+});
+
+test("a refused hidden BIP-85 pick clears the stale key field", async () => {
+  const vector = VECTORS[1], wallet = await fromWords(vector);
+  const fields = new Map(["bip85-error", "bip85-key"].map((id) => [id, { value: "", textContent: "" }]));
+  const page = new Proxy(inert, { get: (target, key) => key === "getElementById" ? (id) => fields.get(id) ?? inert : inert[key] });
+  const bip85 = await load(["hodlPickBip85SessionKey", "hodlBip85Root"], {
+    document: page,
+    hodlElement: () => inert,
+    hodlBip85WipeParent() {},
+    hodlRefreshStationKeyPickers() {},
+    hodlNodeHasPrivateKey: () => false,
+  });
+  fields.get("bip85-key").value = "stale key";
+  bip85.hodlPickBip85SessionKey({ id: 7, name: "Key 7", secureSource: true, fields: { pass: vector.pass }, result: wallet });
+  assert.notEqual(fields.get("bip85-error").textContent, "", "the refused pick shows no error");
+  assert.equal(fields.get("bip85-key").value, "");
+});
+
+test("a refused BIP-85 pick clears stale root text only after the parent wipe", async () => {
+  const vector = VECTORS[1], wallet = await fromWords(vector);
+  const hd = { id: 7, name: "Key 7", fields: { pass: vector.pass }, result: wallet };
+  const single = { id: 8, name: "Key 8", fields: { pass: "" }, result: { kind: "single" } };
+  const setup = async (stubs = {}) => {
+    const fields = new Map(["bip85-error", "bip85-key"].map((id) => [id, { value: "", textContent: "" }]));
+    const page = new Proxy(inert, { get: (target, key) => key === "getElementById" ? (id) => fields.get(id) ?? inert : inert[key] });
+    const bip85 = await load(["hodlPickBip85SessionKey", "hodlBip85Root"], {
+      document: page,
+      hodlElement: () => inert,
+      hodlRefreshStationKeyPickers() {},
+      ...stubs,
+    });
+    return { bip85, fields };
+  };
+
+  const afterWipe = await setup();
+  afterWipe.bip85.hodlPickBip85SessionKey(hd);
+  assert.ok(afterWipe.bip85.hodlBip85Root, "the first HD pick loaded no parent");
+  const rootText = afterWipe.fields.get("bip85-key").value;
+  assert.notEqual(rootText, "", "the first HD pick left the key field empty");
+  afterWipe.bip85.hodlPickBip85SessionKey(single);
+  assert.ok(!afterWipe.bip85.hodlBip85Root, "the refused pick left a parent loaded");
+  assert.notEqual(afterWipe.fields.get("bip85-error").textContent, "", "the refused pick shows no error");
+  assert.equal(afterWipe.fields.get("bip85-key").value, "", "the refused pick left the previous root as text");
+
+  const beforeWipe = await setup({
+    hodlThrowIfSessionPassphraseUnusable(state) {
+      if (state === single) throw new Error("refused passphrase");
+    },
+  });
+  beforeWipe.bip85.hodlPickBip85SessionKey(hd);
+  assert.ok(beforeWipe.bip85.hodlBip85Root, "the first HD pick loaded no parent");
+  const keptText = beforeWipe.fields.get("bip85-key").value;
+  assert.notEqual(keptText, "", "the first HD pick left the key field empty");
+  beforeWipe.bip85.hodlPickBip85SessionKey(single);
+  assert.ok(beforeWipe.bip85.hodlBip85Root, "the early refusal wiped the parent");
+  assert.notEqual(beforeWipe.fields.get("bip85-error").textContent, "", "the early refusal shows no error");
+  assert.equal(beforeWipe.fields.get("bip85-key").value, keptText, "an early refusal cleared the loaded root text");
+
+  const noParent = await setup();
+  assert.ok(!noParent.bip85.hodlBip85Root, "the fresh picker started with a parent");
+  noParent.fields.get("bip85-key").value = "typed but not loaded";
+  noParent.bip85.hodlPickBip85SessionKey(single);
+  assert.ok(!noParent.bip85.hodlBip85Root, "the refused pick loaded a parent");
+  assert.notEqual(noParent.fields.get("bip85-error").textContent, "", "the refused pick shows no error");
+  assert.equal(noParent.fields.get("bip85-key").value, "typed but not loaded", "a refusal without a parent cleared typed text");
+});
+
+test("the BIP-85 picker builds no secret string for a Secure-entry key", async () => {
+  const vector = VECTORS[1], wallet = await fromWords(vector), expected = rootOf(vector.words, vector.pass);
+  const fields = new Map(["bip85-error", "bip85-key"].map((id) => [id, { value: "", textContent: "" }]));
+  const page = new Proxy(inert, { get: (target, key) => key === "getElementById" ? (id) => fields.get(id) ?? inert : inert[key] });
+  const bip85 = await load(["hodlPickBip85SessionKey", "hodlBip85Root"], {
+    document: page,
+    hodlElement: () => inert,
+    hodlBip85WipeParent() {},
+    hodlRefreshStationKeyPickers() {},
+    hodlResultMnemonic: () => { throw new Error("the hidden key's words were drawn"); },
+    hodlResultRootXprv: () => { throw new Error("the hidden key's root was drawn"); },
+  });
+  bip85.hodlPickBip85SessionKey({ id: 7, name: "Key 7", secureSource: true, fields: { pass: vector.pass }, result: wallet });
+  assert.equal(fields.get("bip85-error").textContent, "", "the pick failed");
+  assert.equal(fields.get("bip85-key").value, "", "the BIP-85 key field");
+  assert.equal(bip85.hodlBip85Root.privateExtendedKey, expected.privateExtendedKey, "the BIP-85 parent root");
+});
+
 // Key Station refuses a multisig extended key outright ("…is a multisig
 // extended key. Use it in Multi Signature…"). The BIP-85 root loader parsed
 // the same keys with no scope check: a depth-0 Yprv/Zprv loaded silently and

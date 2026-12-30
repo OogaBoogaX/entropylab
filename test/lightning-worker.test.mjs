@@ -18,7 +18,7 @@
 // Run with `npm test`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { frameEvent, settingsEvent } from "../src/js/ln-frame-protocol.js";
+import { frameEvent, retireEvent, settingsEvent } from "../src/js/ln-frame-protocol.js";
 import { initConcealOnLeave } from "../src/js/conceal-on-leave.js";
 import { runInNewContext } from "node:vm";
 import { readFileSync } from "node:fs";
@@ -347,6 +347,12 @@ const until = async (condition, what) => {
 };
 
 const cleanup = async () => {
+  // Retire first: it stops the live worker (confirmed or by the bound),
+  // adopts any stop still waiting on its bound, and reports — then forgets —
+  // an unconfirmed stop this test left behind. Terminating the raw workers
+  // alone would leave the stop unconfirmed and the next retire test would
+  // read it as its own.
+  await ln.hodlLnRetireWorker();
   ln.hodlLnWipeMem();
   for (const worker of spawned.splice(0)) await worker.terminate();
   delete globalThis.document;
@@ -463,6 +469,8 @@ test("the page terminates a worker that never answers the scrub after a bound", 
     await until(() => worker.terminated, "the bound termination of the silent worker");
   } finally {
     ln.hodlLnSetWorkerFactory(nodeFactory);
+    // Consume the unconfirmed stop the bound left behind, or the next retire test sees it.
+    await ln.hodlLnRetireWorker();
     await cleanup();
   }
 });
@@ -491,6 +499,8 @@ test("a crashed worker is terminated and its blob URL revoked at once", async ()
   } finally {
     URL.revokeObjectURL = originalRevoke;
     ln.hodlLnSetWorkerFactory(nodeFactory);
+    // Consume the unconfirmed stop the crash left behind, or the next retire test sees it.
+    await ln.hodlLnRetireWorker();
     await cleanup();
   }
 });
@@ -663,6 +673,216 @@ test("an oversized hsm_secret file is refused without being read", async () => {
   }
 });
 
+// End Session's retire (hodlLnRetireWorker): the worker gets its bounded
+// chance to confirm the scrub, and End Session's synthetic pagehide leaves
+// an awaited worker to its answer; a browser-made pagehide still kills at
+// once. These derive, so they run before the module-retiring test below.
+
+test("hodlLnRetireWorker resolves true when the worker confirms its wipe", async () => {
+  const page = lnPage();
+  try {
+    page.getElementById("ln-seed").value = AEZEED_WORDS;
+    page.getElementById("ln-go").onclick();
+    await until(() => page.getElementById("ln-out").innerHTML.includes(lndMainnet.nodePubKey), "the node key");
+    const worker = spawned.at(-1);
+    assert.ok(worker, "the derivation ran in a key worker");
+    let terminatedOnScrubbed = null;
+    const pageHandler = worker.onmessage;
+    worker.onmessage = (event) => {
+      pageHandler(event);
+      if (event.data && event.data.type === "scrubbed") terminatedOnScrubbed = worker.terminated;
+    };
+    assert.equal(await ln.hodlLnRetireWorker(), true, "a confirmed wipe was not accepted");
+    assert.equal(terminatedOnScrubbed, true, "the worker was terminated before it answered the scrub");
+  } finally {
+    await cleanup();
+  }
+});
+
+test("End Session's synthetic pagehide leaves an awaited worker to its answer", async () => {
+  const page = lnPage();
+  try {
+    page.getElementById("ln-seed").value = AEZEED_WORDS;
+    page.getElementById("ln-go").onclick();
+    await until(() => page.getElementById("ln-out").innerHTML.includes(lndMainnet.nodePubKey), "the node key");
+    const worker = spawned.at(-1);
+    assert.ok(worker, "the derivation ran in a key worker");
+    const retiring = ln.hodlLnRetireWorker();
+    ln.hodlLnPagehide({ isTrusted: false });
+    assert.equal(worker.terminated, false, "the synthetic pagehide killed the worker End Session is waiting on");
+    assert.equal(await retiring, true, "the worker did not confirm its wipe");
+    assert.equal(worker.terminated, true, "the answered worker was not terminated");
+  } finally {
+    await cleanup();
+  }
+});
+
+test("a browser-made pagehide terminates an awaited worker in the same turn", async () => {
+  const page = lnPage();
+  try {
+    page.getElementById("ln-seed").value = AEZEED_WORDS;
+    page.getElementById("ln-go").onclick();
+    await until(() => page.getElementById("ln-out").innerHTML.includes(lndMainnet.nodePubKey), "the node key");
+    const worker = spawned.at(-1);
+    assert.ok(worker, "the derivation ran in a key worker");
+    const retiring = ln.hodlLnRetireWorker();
+    ln.hodlLnPagehide({ isTrusted: true });
+    assert.equal(worker.terminated, true, "a real pagehide did not terminate the worker at once");
+    assert.equal(await retiring, false, "a worker killed before its answer counted as confirmed");
+  } finally {
+    await cleanup();
+  }
+});
+
+test("hodlLnRetireWorker resolves false after the bound for a worker that never answers", async () => {
+  const page = lnPage();
+  const silent = [];
+  ln.hodlLnSetWorkerFactory(() => {
+    const worker = {
+      onmessage: null,
+      onerror: null,
+      terminated: false,
+      postMessage() {}, // never answers: no scrubbed answer ever comes
+      terminate() {
+        this.terminated = true;
+      },
+    };
+    silent.push(worker);
+    spawned.push(worker);
+    return { worker, url: null };
+  });
+  try {
+    page.getElementById("ln-seed").value = AEZEED_WORDS;
+    page.getElementById("ln-go").onclick();
+    const worker = silent.at(-1);
+    assert.ok(worker, "the derive spawned no worker");
+    const started = Date.now();
+    assert.equal(await ln.hodlLnRetireWorker(), false, "a silent worker counted as confirmed");
+    assert.ok(Date.now() - started >= 200, "the termination did not wait for the bound");
+    assert.equal(worker.terminated, true, "the silent worker was not terminated");
+  } finally {
+    ln.hodlLnSetWorkerFactory(nodeFactory);
+    await cleanup();
+  }
+});
+
+test("hodlLnRetireWorker resolves true when there is no worker", async () => {
+  const page = lnPage();
+  try {
+    assert.equal(await ln.hodlLnRetireWorker(), true, "nothing to wipe counted as unconfirmed");
+  } finally {
+    await cleanup();
+  }
+});
+
+// A worker stopped without its "scrubbed" answer earlier in the session is
+// remembered: the next End Session retire reports it once, then starts clean.
+test("hodlLnRetireWorker reports a worker the Clear bound terminated earlier", async () => {
+  const page = lnPage();
+  const silent = [];
+  ln.hodlLnSetWorkerFactory(() => {
+    const worker = {
+      onmessage: null,
+      onerror: null,
+      terminated: false,
+      postMessage() {}, // never answers: no scrubbed answer ever comes
+      terminate() {
+        this.terminated = true;
+      },
+    };
+    silent.push(worker);
+    spawned.push(worker);
+    return { worker, url: null };
+  });
+  try {
+    page.getElementById("ln-seed").value = AEZEED_WORDS;
+    page.getElementById("ln-go").onclick();
+    const worker = silent.at(-1);
+    assert.ok(worker, "the derive spawned no worker");
+    page.getElementById("ln-wipe").onclick();
+    await until(() => worker.terminated, "the bound termination of the silent worker");
+    assert.equal(await ln.hodlLnRetireWorker(), false, "a worker the bound terminated unscrubbed counted as wiped");
+  } finally {
+    ln.hodlLnSetWorkerFactory(nodeFactory);
+    await ln.hodlLnRetireWorker(); // consume the unconfirmed stop if the assertion above did not
+    await cleanup();
+  }
+});
+
+test("the retire after an unconfirmed stop starts clean", async () => {
+  const page = lnPage();
+  const silent = [];
+  ln.hodlLnSetWorkerFactory(() => {
+    const worker = {
+      onmessage: null,
+      onerror: null,
+      terminated: false,
+      postMessage() {}, // never answers: no scrubbed answer ever comes
+      terminate() {
+        this.terminated = true;
+      },
+    };
+    silent.push(worker);
+    spawned.push(worker);
+    return { worker, url: null };
+  });
+  try {
+    page.getElementById("ln-seed").value = AEZEED_WORDS;
+    page.getElementById("ln-go").onclick();
+    const worker = silent.at(-1);
+    assert.ok(worker, "the derive spawned no worker");
+    page.getElementById("ln-wipe").onclick();
+    await until(() => worker.terminated, "the bound termination of the silent worker");
+    assert.equal(await ln.hodlLnRetireWorker(), false, "a worker the bound terminated unscrubbed counted as wiped");
+    assert.equal(await ln.hodlLnRetireWorker(), true, "the unconfirmed stop was reported more than once");
+  } finally {
+    ln.hodlLnSetWorkerFactory(nodeFactory);
+    await ln.hodlLnRetireWorker(); // consume the unconfirmed stop if the assertions above did not
+    await cleanup();
+  }
+});
+
+test("hodlLnRetireWorker reports a worker that crashed earlier in the session", async () => {
+  const page = lnPage();
+  try {
+    page.getElementById("ln-seed").value = AEZEED_WORDS;
+    page.getElementById("ln-go").onclick();
+    await until(() => page.getElementById("ln-out").innerHTML.includes(lndMainnet.nodePubKey), "the node key");
+    const crashed = spawned.at(-1);
+    assert.ok(crashed, "the derivation ran in a key worker");
+    crashed.onerror?.({ message: "boom" });
+    assert.equal(crashed.terminated, true, "the crashed worker was not terminated at once");
+    assert.ok(!page.getElementById("ln-out").innerHTML.includes(lndMainnet.nodePubKey), "the crash cleared the first derivation's node key");
+    page.getElementById("ln-go").onclick();
+    await until(() => spawned.length > 1, "the new derivation's worker");
+    await until(() => page.getElementById("ln-out").innerHTML.includes(lndMainnet.nodePubKey), "the second derivation's node key");
+    const worker = spawned.at(-1);
+    assert.notEqual(worker, crashed, "the new derivation reused the crashed worker");
+    assert.equal(await ln.hodlLnRetireWorker(), false, "a worker that crashed unscrubbed earlier counted as wiped");
+    assert.equal(worker.terminated, true, "the healthy worker was not terminated");
+    assert.equal(await ln.hodlLnRetireWorker(), true, "the unconfirmed stop was reported more than once");
+  } finally {
+    await ln.hodlLnRetireWorker(); // consume the unconfirmed stop if the assertions above did not
+    await cleanup();
+  }
+});
+
+test("hodlLnRetireWorker resolves true after a Clear the worker confirmed", async () => {
+  const page = lnPage();
+  try {
+    page.getElementById("ln-seed").value = AEZEED_WORDS;
+    page.getElementById("ln-go").onclick();
+    await until(() => page.getElementById("ln-out").innerHTML.includes(lndMainnet.nodePubKey), "the node key");
+    const worker = spawned.at(-1);
+    assert.ok(worker, "the derivation ran in a key worker");
+    page.getElementById("ln-wipe").onclick();
+    await until(() => worker.terminated, "the confirmed worker's termination");
+    assert.equal(await ln.hodlLnRetireWorker(), true, "a Clear the worker confirmed counted as unconfirmed");
+  } finally {
+    await cleanup();
+  }
+});
+
 // End Session retires the WebAssembly module for the rest of this process,
 // so this test must stay last: nothing after it can derive.
 test("after End Session the Lightning tool refuses to derive and terminates its live worker", async () => {
@@ -724,7 +944,7 @@ test("after End Session the Lightning tool refuses to derive and terminates its 
   });
 }
 
-function isolatedFrameFixture({ createObjectURL = () => { throw new Error("unexpected worker creation"); } } = {}) {
+function isolatedFrameFixture({ createObjectURL = () => { throw new Error("unexpected worker creation"); }, Worker, setTimeout, clearTimeout } = {}) {
   const messages = [], timers = new Map(), nodes = new Map();
   let timerId = 0;
   const window = new EventTarget(), document = new EventTarget();
@@ -738,13 +958,15 @@ function isolatedFrameFixture({ createObjectURL = () => { throw new Error("unexp
     return nodes.get(id);
   };
   const code = readFileSync(new URL("../src/js/ln-frame.js", import.meta.url), "utf8").replace(/^import .*;$/gm, "");
-  runInNewContext(code, { window, document, parent, navigator: { onLine: false }, settingsEvent, initConcealOnLeave,
-    ResizeObserver: class { observe() {} }, URL: { createObjectURL, revokeObjectURL() {} }, Blob, __LN_WORKER_SOURCE__: "" });
+  runInNewContext(code, { window, document, parent, navigator: { onLine: false }, settingsEvent, retireEvent, initConcealOnLeave,
+    ResizeObserver: class { observe() {} }, URL: { createObjectURL, revokeObjectURL() {} }, Blob, Worker, setTimeout, clearTimeout,
+    atob, ENTROPYLAB_WASM_B64: "", __LN_WORKER_SOURCE__: "" });
   const settings = network => window.dispatchEvent(Object.assign(new Event("message"), {
     source: parent, data: { type: "settings", network, lang: "en", theme: "dark", labels: ["", "", "", "", "", "Failed", "", ""] },
   }));
+  const retire = (from = parent) => window.dispatchEvent(Object.assign(new Event("message"), { source: from, data: { type: "retire" } }));
   settings("mainnet");
-  return { window, document, messages, timers, get: document.getElementById, settings };
+  return { window, document, messages, timers, get: document.getElementById, settings, retire };
 }
 
 test("isolated Lightning input is wiped on blur, tab hide, print and idle", () => {
@@ -803,4 +1025,413 @@ test("isolated Lightning reports a worker URL creation failure without a public 
   assert.equal(f.get("status").textContent, "Failed");
   assert.equal(f.get("derive").disabled, false);
   assert.deepEqual(f.messages, [{ type: "ready" }, { type: "reset" }]);
+});
+
+// End Session's retire handshake with the isolated frame: the host asks the
+// frame to wipe and stop, counts it wiped only on the frame's own "retired"
+// confirmation inside a bound, and then removes it.
+
+test("frameEvent accepts a retired confirmation only from the current opaque frame", () => {
+  const source = {};
+  const read = (data, from = source, origin = "null") => frameEvent({ data, source: from, origin }, source);
+  assert.deepEqual(read({ type: "retired" }), { type: "retired" });
+  assert.equal(read({ type: "retired", secrets: {} }), null);
+  assert.equal(read({ type: "retired" }, {}), null);
+  assert.equal(read({ type: "retired" }, source, "https://example.org"), null);
+});
+
+test("retireEvent accepts only an exact retire request from the current source", () => {
+  const source = {};
+  const retire = (data, from = source, current = source) => retireEvent({ data, source: from }, current);
+  assert.equal(retire({ type: "retire" }), true);
+  assert.equal(retire({ type: "retire", extra: 1 }), false);
+  assert.equal(retire({ type: "settings" }), false);
+  assert.equal(retire({ type: "retire" }, {}), false);
+  assert.equal(retire({ type: "retire" }, source, null), false);
+});
+
+test("a retire wipes the idle isolated frame and confirms exactly once", () => {
+  const f = isolatedFrameFixture();
+  f.get("words").value = "dummy input";
+  f.get("pass").value = "dummy passphrase";
+  f.retire();
+  assert.deepEqual([f.get("words").value, f.get("pass").value], ["", ""]);
+  assert.deepEqual(f.messages.filter(message => message.type === "retired"), [{ type: "retired" }]);
+  assert.ok(!f.messages.some(message => message.type === "clear"), "the retire asked the host to replace the frame");
+  f.retire();
+  assert.deepEqual(f.messages.filter(message => message.type === "retired"), [{ type: "retired" }], "a repeated retire posted a second retired");
+});
+
+// A Worker fake that records what the frame posts to it and its termination,
+// plus a clock the test fires by hand, so a derivation can be in flight.
+function fakeWorkerContext() {
+  const workers = [], timers = new Map();
+  let timerId = 0;
+  class FakeWorker {
+    constructor() {
+      this.onmessage = null;
+      this.onerror = null;
+      this.sent = [];
+      this.terminated = false;
+      workers.push(this);
+    }
+    postMessage(message) { this.sent.push(JSON.parse(JSON.stringify(message))); }
+    terminate() { this.terminated = true; }
+  }
+  return { workers, timers, Worker: FakeWorker,
+    setTimeout: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },
+    clearTimeout: id => timers.delete(id) };
+}
+
+test("the isolated frame confirms its retire only after the worker answers the scrub", () => {
+  const fake = fakeWorkerContext();
+  const f = isolatedFrameFixture({ createObjectURL: () => "blob:ln-frame-test", ...fake });
+  f.get("words").value = LDK_WORDS;
+  f.get("derive").dispatchEvent(new Event("click"));
+  const worker = fake.workers.at(-1);
+  assert.ok(worker, "the derive click spawned no worker");
+  assert.equal(worker.terminated, false);
+  f.retire();
+  assert.deepEqual(worker.sent.filter(message => message.type === "scrub"), [{ type: "scrub" }], "the retire did not ask the worker to scrub");
+  assert.ok(!f.messages.some(message => message.type === "retired"), "retired was posted before the worker confirmed");
+  assert.ok(!f.messages.some(message => message.type === "clear"), "the retire asked the host to replace the frame");
+  worker.onmessage({ data: { type: "scrubbed" } });
+  assert.equal(worker.terminated, true, "the answered worker was not terminated");
+  assert.deepEqual(f.messages.filter(message => message.type === "retired"), [{ type: "retired" }], "the confirmed wipe was not reported exactly once");
+});
+
+test("the isolated frame never confirms a retire its worker did not answer", () => {
+  const fake = fakeWorkerContext();
+  const f = isolatedFrameFixture({ createObjectURL: () => "blob:ln-frame-test", ...fake });
+  f.get("words").value = LDK_WORDS;
+  f.get("derive").dispatchEvent(new Event("click"));
+  const worker = fake.workers.at(-1);
+  assert.ok(worker, "the derive click spawned no worker");
+  f.retire();
+  const bound = [...fake.timers.values()].find(timer => timer.ms === 500);
+  assert.ok(bound, "the scrub's bound timer is not armed");
+  bound.fn();
+  assert.equal(worker.terminated, true, "the silent worker was not terminated at the bound");
+  assert.ok(!f.messages.some(message => message.type === "retired"), "a worker that never answered counted as wiped");
+  worker.onmessage({ data: { type: "scrubbed" } });
+  assert.ok(!f.messages.some(message => message.type === "retired"), "a late scrubbed answer posted retired");
+});
+
+test("the isolated frame never confirms a retire after an earlier unconfirmed termination", () => {
+  const fake = fakeWorkerContext();
+  const f = isolatedFrameFixture({ createObjectURL: () => "blob:ln-frame-test", ...fake });
+  f.get("words").value = LDK_WORDS;
+  f.get("derive").dispatchEvent(new Event("click"));
+  const worker = fake.workers.at(-1);
+  assert.ok(worker, "the derive click spawned no worker");
+  f.get("clear").dispatchEvent(new Event("click"));
+  assert.deepEqual(worker.sent.filter(message => message.type === "scrub"), [{ type: "scrub" }], "the clear did not ask the worker to scrub");
+  const bound = [...fake.timers.values()].find(timer => timer.ms === 500);
+  assert.ok(bound, "the scrub's bound timer is not armed");
+  bound.fn();
+  assert.equal(worker.terminated, true, "the silent worker was not terminated at the bound");
+  f.retire();
+  assert.ok(!f.messages.some(message => message.type === "retired"), "a worker terminated unconfirmed before the retire still counted as wiped");
+});
+
+test("the isolated frame never confirms a retire after a scrub post that threw", () => {
+  const fake = fakeWorkerContext();
+  class ThrowingScrub extends fake.Worker {
+    postMessage(message) {
+      if (message && message.type === "scrub") throw new Error("the scrub post failed");
+      super.postMessage(message);
+    }
+  }
+  const f = isolatedFrameFixture({ createObjectURL: () => "blob:ln-frame-test", ...fake, Worker: ThrowingScrub });
+  f.get("words").value = LDK_WORDS;
+  f.get("derive").dispatchEvent(new Event("click"));
+  const worker = fake.workers.at(-1);
+  assert.ok(worker, "the derive click spawned no worker");
+  f.get("clear").dispatchEvent(new Event("click"));
+  assert.equal(worker.terminated, true, "a worker whose scrub post threw was not terminated");
+  f.retire();
+  assert.ok(!f.messages.some(message => message.type === "retired"), "a worker whose scrub post threw counted as wiped");
+});
+
+test("the isolated frame confirms a retire after an earlier confirmed scrub", () => {
+  const fake = fakeWorkerContext();
+  const f = isolatedFrameFixture({ createObjectURL: () => "blob:ln-frame-test", ...fake });
+  f.get("words").value = LDK_WORDS;
+  f.get("derive").dispatchEvent(new Event("click"));
+  const worker = fake.workers.at(-1);
+  assert.ok(worker, "the derive click spawned no worker");
+  f.get("clear").dispatchEvent(new Event("click"));
+  worker.onmessage({ data: { type: "scrubbed" } });
+  assert.equal(worker.terminated, true, "the answered worker was not terminated");
+  f.retire();
+  assert.deepEqual(f.messages.filter(message => message.type === "retired"), [{ type: "retired" }], "the confirmed wipe was not reported exactly once");
+});
+
+test("the End Session call retires both the lightning worker and the isolated frame", () => {
+  const source = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+  assert.match(source, /retireWorkers:\s*\[\s*hodlLnRetireWorker\s*,[^\]]*hodlLnFrame\.retire\(\)/, "End Session does not retire both the lightning worker and the isolated frame");
+});
+
+test("a retire message from another source is ignored by the isolated frame", () => {
+  const f = isolatedFrameFixture();
+  f.get("words").value = "dummy input";
+  f.get("pass").value = "dummy passphrase";
+  f.retire({});
+  assert.deepEqual([f.get("words").value, f.get("pass").value], ["dummy input", "dummy passphrase"]);
+  assert.deepEqual(f.messages, [{ type: "ready" }]);
+});
+
+test("a retired isolated frame stays locked for later settings", () => {
+  const f = isolatedFrameFixture();
+  f.retire();
+  assert.equal(f.get("derive").disabled, true, "the frame is not locked after the retire");
+  const count = f.messages.length;
+  f.settings("testnet");
+  assert.equal(f.get("derive").disabled, true, "a later settings message unlocked the frame");
+  assert.deepEqual(f.messages.slice(count), [], "a later settings message was applied");
+});
+
+// The host side of the retire handshake, over a fake DOM.
+function lnFrameHostFixture() {
+  const frames = [], listeners = new Map(), nodes = new Map(), timers = new Map();
+  let timerId = 0;
+  const window = new EventTarget(), document = new EventTarget();
+  const add = window.addEventListener.bind(window);
+  window.addEventListener = (type, fn) => { listeners.set(type, fn); add(type, fn); };
+  document.getElementById = id => {
+    if (!nodes.has(id)) nodes.set(id, Object.assign(new EventTarget(), { textContent: "", hidden: false }));
+    return nodes.get(id);
+  };
+  document.documentElement = { lang: "en", dataset: {} };
+  document.createElement = () => {
+    const frame = { posted: [], removed: 0, setAttribute() {} };
+    frame.contentWindow = { postMessage: message => frame.posted.push(JSON.parse(JSON.stringify(message))) };
+    frame.remove = () => { frame.removed += 1; };
+    frames.push(frame);
+    return frame;
+  };
+  const code = readFileSync(new URL("../src/js/ln-frame-host.js", import.meta.url), "utf8")
+    .replace(/^import .*;$/gm, "")
+    .replace("export function mountLnFrame", "function mountLnFrame");
+  const context = { window, document, navigator: { onLine: false }, frameEvent, hodlNetworkNames: {},
+    MutationObserver: class { observe() {} }, __LN_FRAME_SOURCE__: "",
+    setTimeout: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },
+    clearTimeout: id => timers.delete(id) };
+  runInNewContext(code + ";globalThis.mountLnFrame = mountLnFrame;", context);
+  const api = context.mountLnFrame({ replaceChildren() {} }, text => text, () => "mainnet");
+  const message = (frame, data, { source = frame.contentWindow, origin = "null" } = {}) =>
+    window.dispatchEvent(Object.assign(new Event("message"), { source, origin, data }));
+  return { window, frames, timers, listeners, api, message };
+}
+
+test("the host retires the isolated frame on its retired confirmation", async () => {
+  const h = lnFrameHostFixture();
+  const frame = h.frames.at(-1);
+  assert.ok(frame, "no frame was mounted");
+  h.message(frame, { type: "ready" });
+  const retiring = h.api.retire();
+  const again = h.api.retire();
+  assert.deepEqual(frame.posted.filter(message => message.type === "retire"), [{ type: "retire" }], "the host did not post an exact retire request");
+  h.message(frame, { type: "retired" });
+  assert.equal(await retiring, true, "the confirmation did not settle the retire");
+  assert.equal(await again, true, "a second retire while one is pending did not share its result");
+  assert.equal(frame.removed, 1, "the frame was not removed exactly once");
+  assert.equal(await h.api.retire(), true, "with no frame mounted a later retire did not resolve true");
+});
+
+test("the host settles the retire false at the bound when no valid confirmation arrives", async () => {
+  const h = lnFrameHostFixture();
+  const frame = h.frames.at(-1);
+  h.message(frame, { type: "ready" });
+  const retiring = h.api.retire();
+  h.message(frame, { type: "retired" }, { source: {} });
+  h.message(frame, { type: "retired" }, { origin: "https://example.org" });
+  h.message(frame, { type: "retired", extra: 1 });
+  assert.equal(frame.removed, 0, "a malformed confirmation removed the frame");
+  const bound = [...h.timers.values()].find(timer => timer.ms === 400);
+  assert.ok(bound, "the retire bound is not armed");
+  bound.fn();
+  assert.equal(await retiring, false, "a missing confirmation counted as wiped");
+  assert.equal(frame.removed, 1, "the frame was not removed at the bound");
+});
+
+test("a synthetic pagehide leaves a retiring frame, a trusted one disposes it", async () => {
+  const h = lnFrameHostFixture();
+  const frame = h.frames.at(-1);
+  h.message(frame, { type: "ready" });
+  const retiring = h.api.retire();
+  h.window.dispatchEvent(new Event("pagehide"));
+  assert.equal(frame.removed, 0, "End Session's synthetic pagehide removed the frame it is waiting on");
+  h.listeners.get("pagehide")({ isTrusted: true });
+  assert.equal(frame.removed, 1, "a browser pagehide did not remove the frame");
+  assert.equal(await retiring, false, "a frame removed before its answer counted as wiped");
+});
+
+test("after retire the host mounts no new frame", async () => {
+  const h = lnFrameHostFixture();
+  const frame = h.frames.at(-1);
+  h.message(frame, { type: "ready" });
+  const retiring = h.api.retire();
+  h.message(frame, { type: "clear" });
+  h.window.dispatchEvent(new Event("online"));
+  assert.equal(h.frames.length, 1, "a new frame was mounted after the retire");
+  const bound = [...h.timers.values()].find(timer => timer.ms === 400);
+  assert.ok(bound, "the retire bound is not armed");
+  bound.fn();
+  assert.equal(await retiring, false, "the replaced frame's retire did not settle");
+});
+
+test("retire resolves true when the frame is already gone", async () => {
+  const h = lnFrameHostFixture();
+  h.api.dispose();
+  assert.equal(await h.api.retire(), true, "a missing frame counted as unconfirmed");
+  assert.equal(h.frames.length, 1, "a new frame was mounted");
+});
+
+test("a ready frame is asked to retire before it is replaced", async () => {
+  const h = lnFrameHostFixture();
+  const frame = h.frames.at(-1);
+  h.message(frame, { type: "ready" });
+  h.message(frame, { type: "clear" });
+  assert.deepEqual(frame.posted.filter(message => message.type === "retire"), [{ type: "retire" }], "the host did not ask the replaced frame to retire");
+  assert.equal(frame.removed, 0, "the ready frame was removed before its answer");
+  assert.equal(frame.hidden, true, "the replaced frame was not hidden while its answer is awaited");
+  assert.equal(h.frames.length, 1, "a new frame was mounted before the old one confirmed");
+  h.message(frame, { type: "retired" });
+  assert.equal(frame.removed, 1, "the confirmed frame was not removed exactly once");
+  assert.equal(h.frames.length, 2, "the replacement frame was not mounted");
+});
+
+test("a replacement that ends without confirmation is remembered by a later retire", async () => {
+  const h = lnFrameHostFixture();
+  const frame = h.frames.at(-1);
+  h.message(frame, { type: "ready" });
+  h.message(frame, { type: "clear" });
+  const bound = [...h.timers.values()].find(timer => timer.ms === 400);
+  assert.ok(bound, "the replacement retire bound is not armed");
+  bound.fn();
+  assert.equal(frame.removed, 1, "the unanswered frame was not removed at the bound");
+  assert.equal(h.frames.length, 2, "the replacement frame was not mounted at the bound");
+  const next = h.frames.at(-1);
+  h.message(next, { type: "ready" });
+  const retiring = h.api.retire();
+  h.message(next, { type: "retired" });
+  assert.equal(await retiring, false, "an unconfirmed replacement was not remembered");
+  assert.equal(next.removed, 1, "the confirmed frame was not removed exactly once");
+});
+
+test("a confirmed replacement lets a later confirmed retire resolve true", async () => {
+  const h = lnFrameHostFixture();
+  const frame = h.frames.at(-1);
+  h.message(frame, { type: "ready" });
+  h.message(frame, { type: "clear" });
+  h.message(frame, { type: "retired" });
+  assert.equal(h.frames.length, 2, "the replacement frame was not mounted");
+  const next = h.frames.at(-1);
+  h.message(next, { type: "ready" });
+  const retiring = h.api.retire();
+  h.message(next, { type: "retired" });
+  assert.equal(await retiring, true, "a confirmed replacement counted as unconfirmed");
+});
+
+test("the offline listener retires a ready frame before replacing it, posting once", async () => {
+  const h = lnFrameHostFixture();
+  const frame = h.frames.at(-1);
+  h.message(frame, { type: "ready" });
+  h.listeners.get("offline")();
+  h.listeners.get("offline")();
+  h.listeners.get("offline")();
+  assert.deepEqual(frame.posted.filter(message => message.type === "retire"), [{ type: "retire" }], "a pending replacement posted a second retire");
+  assert.equal(frame.removed, 0, "the ready frame was removed before its answer");
+  assert.equal(h.frames.length, 1, "a pending replacement mounted an extra frame");
+  h.message(frame, { type: "retired" });
+  assert.equal(frame.removed, 1, "the confirmed frame was not removed exactly once");
+  assert.equal(h.frames.length, 2, "the replacement frame was not mounted");
+});
+
+test("a frame that never announced ready is replaced at once", async () => {
+  const h = lnFrameHostFixture();
+  const frame = h.frames.at(-1);
+  h.listeners.get("offline")();
+  assert.equal(frame.removed, 1, "a frame that never announced ready was not replaced at once");
+  assert.equal(h.frames.length, 2, "the replacement frame was not mounted");
+  assert.deepEqual(frame.posted.filter(message => message.type === "retire"), [], "a never-ready frame was asked to retire");
+  const retiring = h.api.retire();
+  assert.equal(await retiring, true, "retire on a never-ready frame did not resolve true");
+  assert.equal(h.frames.at(-1).removed, 1, "the never-ready frame was not removed");
+});
+
+test("retire during a pending replacement shares the request and mounts nothing after", async () => {
+  const h = lnFrameHostFixture();
+  const frame = h.frames.at(-1);
+  h.message(frame, { type: "ready" });
+  h.message(frame, { type: "clear" });
+  const retiring = h.api.retire();
+  assert.deepEqual(frame.posted.filter(message => message.type === "retire"), [{ type: "retire" }], "End Session posted a second retire to the replaced frame");
+  h.message(frame, { type: "retired" });
+  assert.equal(await retiring, true, "the shared confirmed request did not resolve true");
+  assert.equal(frame.removed, 1, "the confirmed frame was not removed exactly once");
+  assert.equal(h.frames.length, 1, "a new frame was mounted after End Session");
+});
+
+test("a forged retired does not complete a pending replacement", async () => {
+  const h = lnFrameHostFixture();
+  const frame = h.frames.at(-1);
+  h.message(frame, { type: "ready" });
+  h.message(frame, { type: "clear" });
+  h.message(frame, { type: "retired" }, { source: {} });
+  h.message(frame, { type: "retired" }, { origin: "https://example.org" });
+  h.message(frame, { type: "retired", extra: 1 });
+  assert.equal(frame.removed, 0, "a forged confirmation removed the frame");
+  assert.equal(h.frames.length, 1, "a forged confirmation mounted the replacement");
+  const bound = [...h.timers.values()].find(timer => timer.ms === 400);
+  assert.ok(bound, "the replacement retire bound is not armed");
+  bound.fn();
+  assert.equal(frame.removed, 1, "the frame was not removed at the bound");
+  assert.equal(h.frames.length, 2, "the replacement frame was not mounted at the bound");
+});
+
+test("a real pagehide that kills a ready frame is remembered by a later retire", async () => {
+  const h = lnFrameHostFixture();
+  const frame = h.frames.at(-1);
+  h.message(frame, { type: "ready" });
+  h.listeners.get("pagehide")({ isTrusted: true });
+  assert.equal(frame.removed, 1, "a browser pagehide did not remove the frame");
+  assert.deepEqual(frame.posted.filter(message => message.type === "retire"), [], "the host asked the killed frame to retire");
+  h.listeners.get("pageshow")({ persisted: true });
+  assert.equal(h.frames.length, 2, "a persisted pageshow did not mount a new frame");
+  const next = h.frames.at(-1);
+  h.message(next, { type: "ready" });
+  const retiring = h.api.retire();
+  h.message(next, { type: "retired" });
+  assert.equal(await retiring, false, "a ready frame killed by a real pagehide counted as wiped");
+});
+
+test("a real pagehide that kills a never-ready frame is not remembered by a later retire", async () => {
+  const h = lnFrameHostFixture();
+  const frame = h.frames.at(-1);
+  h.listeners.get("pagehide")({ isTrusted: true });
+  assert.equal(frame.removed, 1, "a browser pagehide did not remove the frame");
+  h.listeners.get("pageshow")({ persisted: true });
+  assert.equal(h.frames.length, 2, "a persisted pageshow did not mount a new frame");
+  const next = h.frames.at(-1);
+  h.message(next, { type: "ready" });
+  const retiring = h.api.retire();
+  h.message(next, { type: "retired" });
+  assert.equal(await retiring, true, "a never-ready frame killed by a real pagehide counted as unconfirmed");
+});
+
+test("a synthetic pagehide that kills a ready frame is not remembered by a later retire", async () => {
+  const h = lnFrameHostFixture();
+  const frame = h.frames.at(-1);
+  h.message(frame, { type: "ready" });
+  h.listeners.get("pagehide")({ isTrusted: false });
+  assert.equal(frame.removed, 1, "a synthetic pagehide did not dispose the frame");
+  h.listeners.get("pageshow")({ persisted: true });
+  assert.equal(h.frames.length, 2, "a persisted pageshow did not mount a new frame");
+  const next = h.frames.at(-1);
+  h.message(next, { type: "ready" });
+  const retiring = h.api.retire();
+  h.message(next, { type: "retired" });
+  assert.equal(await retiring, true, "a synthetic pagehide counted as unconfirmed");
 });

@@ -110,6 +110,22 @@ test("formatResult: INCOMPLETE is not a verdict about the proof", () => {
   assert.match(r.body, /not a verdict about the proof/);
 });
 
+test("formatResult: UNSUPPORTED distinguishes an unchecked original file", () => {
+  const unchecked = formatResult({
+    result: "UNSUPPORTED",
+    reason: "original-file-hash",
+    paths: [],
+    summary: {},
+  });
+  assert.equal(unchecked.tone, "neutral");
+  assert.equal(unchecked.headline, "UNSUPPORTED");
+  assert.match(unchecked.body, /supplied file was not compared/);
+  assert.doesNotMatch(unchecked.body, /No path led/);
+
+  const other = formatResult({ result: "UNSUPPORTED", reason: "unsupported-op", paths: [], summary: {} });
+  assert.match(other.body, /No path led/);
+});
+
 test("formatResult: unknown result returns neutral tone with the literal value", () => {
   const r = formatResult({ result: "WEIRD_NEW_STATE", paths: [], summary: {} });
   assert.equal(r.tone, "neutral");

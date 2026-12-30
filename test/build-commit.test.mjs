@@ -22,7 +22,8 @@ import { resolveVersion } from "../scripts/version.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const COPIED = [
-  "src", "scripts", "assets", "manifest.webmanifest", "package.json", "package-lock.json",
+  "src", "scripts", "assets", "robots.txt", "sitemap.xml", "llms.txt", "manifest.webmanifest",
+  "package.json", "package-lock.json",
   "entropylab-wasm/src", "entropylab-wasm/Cargo.toml", "entropylab-wasm/Cargo.lock", "entropylab-wasm/rust-toolchain.toml",
   "psbt-wasm/src", "psbt-wasm/Cargo.toml", "psbt-wasm/Cargo.lock", "psbt-wasm/rust-toolchain.toml",
   "vanity-wasm/src", "vanity-wasm/Cargo.toml", "vanity-wasm/Cargo.lock", "vanity-wasm/rust-toolchain.toml",
@@ -130,11 +131,32 @@ test("a package.json-only edit after a release cannot replace its release commit
     assert.notEqual(refused.status, 0, "a later package.json edit must not authenticate newer content as the release");
     assert.match(refused.stderr, /rock's content is not the release commit/);
     assert.match(refused.stderr, /dev bump must land/);
+    assert.match(refused.stderr, /build inputs last changed in [0-9a-f]{40}, the release commit is [0-9a-f]{40}/);
 
     git(repo, "checkout", "--quiet", "--detach", sources);
     const rebuilt = buildStamp(repo, join(dir, "out-release-rebuilt"));
     assert.equal(rebuilt.stamp, sources);
     assert.equal(rebuilt.html, atRelease.html, "the commit that set the version still builds the same release");
+  });
+});
+
+test("an llms.txt-only edit after a release cannot replace its release commit", { timeout: 300000 }, () => {
+  withRepo(({ dir, repo, sources }) => {
+    const atRelease = buildStamp(repo, join(dir, "out-release-before-llms"));
+    assert.equal(atRelease.stamp, sources);
+
+    appendFileSync(join(repo, "llms.txt"), "\n");
+    const later = commit(repo, "llms.txt-only change after the release");
+    assert.notEqual(later, sources);
+
+    const refused = build(repo, join(dir, "out-later-llms"));
+    assert.notEqual(refused.status, 0, "a later llms.txt edit must not authenticate newer site content as the release");
+    assert.match(refused.stderr, /not the release commit/);
+
+    git(repo, "checkout", "--quiet", "--detach", sources);
+    const rebuilt = buildStamp(repo, join(dir, "out-release-rebuilt-after-llms"));
+    assert.equal(rebuilt.stamp, sources);
+    assert.equal(rebuilt.html, atRelease.html, "the release commit still builds the same page");
   });
 });
 
@@ -172,6 +194,29 @@ test("a release merge carrying a mainline package.json edit cannot become the re
 
     git(repo, "checkout", "--quiet", "--detach", release);
     assert.equal(buildStamp(repo, join(dir, "out-signed-release")).stamp, release);
+  });
+});
+
+test("published site files and asset additions and deletions move the stamp in both modes", () => {
+  withRepo(({ repo }) => {
+    const expectStamp = (changed, path) => {
+      assert.equal(buildCommit(repo, { mode: "release" }), changed, `release mode: a change to ${path} must move the stamp`);
+      assert.equal(buildCommit(repo, { mode: "development" }), changed, `development mode: a change to ${path} must move the stamp`);
+    };
+    for (const path of ["robots.txt", "sitemap.xml", "llms.txt", "assets/entropylab-social.png"]) {
+      appendFileSync(join(repo, path), path.endsWith(".png") ? "\0" : "\n");
+      const changed = commit(repo, `change only ${path}`);
+      expectStamp(changed, path);
+    }
+
+    const addedPath = "assets/published-site-input.txt";
+    writeFileSync(join(repo, addedPath), "new published asset\n");
+    const added = commit(repo, "add a new published asset");
+    expectStamp(added, addedPath);
+
+    rmSync(join(repo, addedPath));
+    const deleted = commit(repo, "delete the new published asset");
+    expectStamp(deleted, addedPath);
   });
 });
 
@@ -234,6 +279,16 @@ test("an untracked file under a build input stamps unknown too", { timeout: 1200
   withRepo(({ dir, repo, sources }) => {
     writeFileSync(join(repo, "src/css/styles.css.bak"), "/* editor backup */\n");
     assert.equal(buildStamp(repo, join(dir, "out-untracked")).stamp, "unknown", "untracked input files are not any commit either");
+  });
+});
+
+test("dirty and untracked published site files stamp unknown in release mode", () => {
+  withRepo(({ repo }) => {
+    appendFileSync(join(repo, "robots.txt"), "\n");
+    assert.equal(buildCommit(repo, { mode: "release" }), "unknown", "an uncommitted robots.txt edit is not a committed input");
+    git(repo, "checkout", "--", "robots.txt");
+    writeFileSync(join(repo, "assets/untracked-site-input.txt"), "untracked\n");
+    assert.equal(buildCommit(repo, { mode: "release" }), "unknown", "an untracked asset is not a committed input either");
   });
 });
 
