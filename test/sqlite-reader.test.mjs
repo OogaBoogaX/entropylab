@@ -1140,3 +1140,209 @@ test("decodeRecord reports truncated varints and header overruns exactly", () =>
     }
   });
 }
+
+{
+  const { reader } = loadModules();
+  const SQL = "CREATE TABLE main(key BLOB, value BLOB)";
+  const text = (value) => Array.from(new TextEncoder().encode(value));
+  const view = (file) => new DataView(file.buffer, file.byteOffset, file.length);
+
+  const varint = (value) => {
+    const groups = [];
+    do {
+      groups.unshift(value % 128);
+      value = Math.floor(value / 128);
+    } while (value > 0);
+    return groups.map((byte, index) =>
+      index + 1 < groups.length ? byte | 0x80 : byte,
+    );
+  };
+
+  const header = (S, R, pages) => {
+    const file = new Uint8Array(S * pages);
+    file.set(text("SQLite format 3\0"), 0);
+    view(file).setUint16(16, S, false);
+    file[18] = 1;
+    file[19] = 1;
+    file[20] = R;
+    file[21] = 64;
+    file[22] = 32;
+    file[23] = 32;
+    view(file).setUint32(28, pages, false);
+    return file;
+  };
+
+  const leaf = (file, S, R, pageNumber, cell) => {
+    const U = S - R;
+    const base = (pageNumber - 1) * S;
+    const start = pageNumber === 1 ? 100 : 0;
+    const offset = U - cell.length;
+    file[base + start] = 0x0d;
+    view(file).setUint16(base + start + 3, 1, false);
+    view(file).setUint16(base + start + 5, offset, false);
+    view(file).setUint16(base + start + 8, offset, false);
+    file.set(cell, base + offset);
+    if (R > 0) file.fill(0xee, base + U, base + S);
+  };
+
+  const schemaCell = () => {
+    const record = [
+      6, 23, 21, 21, 1, 91,
+      ...text("table"), ...text("main"), ...text("main"),
+      2, ...text(SQL),
+    ];
+    return Uint8Array.from([record.length, 1, ...record]);
+  };
+
+  const makeOverflowFile = (S, R, N) => {
+    const U = S - R;
+    const maxLocal = U - 35;
+    const minLocal = Math.floor((U - 12) * 32 / 255) - 23;
+    const per = U - 4;
+    const value = new Uint8Array(N);
+    for (let i = 0; i < N; i++) value[i] = (i * 7 + 3) & 0xff;
+    const valueType = varint(12 + 2 * N);
+    const record = Uint8Array.from([
+      2 + valueType.length, 18, ...valueType,
+      0xaa, 0xbb, 0xcc, ...value,
+    ]);
+    const P = record.length;
+    let local = P;
+    let overflowPages = 0;
+    let lastOverflowBytes = 0;
+    let cell;
+    if (P <= maxLocal) {
+      cell = Uint8Array.from([...varint(P), 1, ...record]);
+    } else {
+      local = minLocal + ((P - minLocal) % per);
+      if (local > maxLocal) local = minLocal;
+      const remaining = P - local;
+      overflowPages = Math.ceil(remaining / per);
+      lastOverflowBytes = remaining - (overflowPages - 1) * per;
+      cell = Uint8Array.from([
+        ...varint(P), 1, ...record.subarray(0, local), 0, 0, 0, 3,
+      ]);
+    }
+
+    const file = header(S, R, 2 + overflowPages);
+    leaf(file, S, R, 1, schemaCell());
+    leaf(file, S, R, 2, cell);
+    let offset = local;
+    for (let i = 0; i < overflowPages; i++) {
+      const pageNumber = 3 + i;
+      const base = (pageNumber - 1) * S;
+      const next = i + 1 < overflowPages ? pageNumber + 1 : 0;
+      view(file).setUint32(base, next, false);
+      const end = Math.min(offset + per, P);
+      file.set(record.subarray(offset, end), base + 4);
+      offset = end;
+      if (R > 0) file.fill(0xee, base + U, base + S);
+    }
+    return { file, value, P, local, overflowPages, lastOverflowBytes };
+  };
+
+  const readRows = (file) =>
+    reader.readDatabase(file).readTable("main").map(([key, value]) => [hex(key), hex(value)]);
+
+  const assertRow = (file, value) => {
+    assert.deepEqual(readRows(file), [["aabbcc", hex(value)]]);
+  };
+
+  const assertCase = (S, R, N, shape) => {
+    const built = makeOverflowFile(S, R, N);
+    assert.deepEqual(
+      [
+        [built.P, built.local, built.overflowPages, built.lastOverflowBytes],
+        readRows(built.file),
+      ],
+      [shape, [["aabbcc", hex(built.value)]]],
+      `S=${S}, R=${R}, N=${N}`,
+    );
+  };
+
+  const refuse = (file, message) => {
+    assert.throws(
+      () => reader.readDatabase(file).readTable("main"),
+      (error) => error.message === message,
+    );
+  };
+
+  test("overflow: a record is split between the leaf and its chain exactly as SQLite splits it", () => {
+    const cases = [
+      [512, 0, 470, [477, 477, 0, 0]],
+      [512, 0, 471, [478, 39, 1, 439]],
+      [512, 0, 513, [520, 39, 1, 481]],
+      [512, 0, 540, [547, 39, 1, 508]],
+      [512, 0, 593, [600, 92, 1, 508]],
+      [512, 0, 978, [985, 477, 1, 508]],
+      [512, 0, 1093, [1100, 84, 2, 508]],
+      [512, 0, 1493, [1500, 39, 3, 445]],
+      [4096, 0, 4055, [4062, 489, 1, 3573]],
+      [4096, 0, 4500, [4507, 489, 1, 4018]],
+      [4096, 0, 9000, [9008, 824, 2, 4092]],
+    ];
+    for (const [S, R, N, shape] of cases) assertCase(S, R, N, shape);
+  });
+
+  test("overflow: reserved bytes at the end of a page are never read as record bytes", () => {
+    const cases = [
+      [512, 32, 1193, [1200, 248, 2, 476]],
+      [512, 32, 924, [931, 35, 2, 420]],
+    ];
+    for (const [S, R, N, shape] of cases) assertCase(S, R, N, shape);
+  });
+
+  test("overflow: a damaged chain is refused in the reader's own words", () => {
+    const base = makeOverflowFile(512, 0, 1093);
+    const leafPointer = 1020;
+    const page3Next = 1024;
+    const page4Next = 1536;
+    const cases = [
+      [page3Next, 0, "sqlite read: overflow chain ended early"],
+      [leafPointer, 0, "sqlite read: overflow chain ended early"],
+      [page3Next, 3, "sqlite read: overflow chain loops"],
+      [page3Next, 2, "sqlite read: overflow chain loops"],
+      [leafPointer, 2, "sqlite read: overflow chain loops"],
+      [leafPointer, 99, "sqlite read: page 99 is outside the file"],
+      [page3Next, 99, "sqlite read: page 99 is outside the file"],
+    ];
+    for (const [offset, next, message] of cases) {
+      const file = base.file.slice();
+      view(file).setUint32(offset, next, false);
+      refuse(file, message);
+    }
+
+    const file = base.file.slice();
+    view(file).setUint32(page4Next, 3, false);
+    assertRow(file, base.value);
+  });
+
+  test("overflow: a leaf cell's own limits are refused in the reader's own words", () => {
+    const filler = (n) => Array.from({ length: n }, (_, i) => (i * 5 + 1) & 0xff);
+    const twoPageFile = (cell) => {
+      const file = header(512, 0, 2);
+      leaf(file, 512, 0, 1, schemaCell());
+      leaf(file, 512, 0, 2, Uint8Array.from(cell));
+      return file;
+    };
+    const cases = [
+      [
+        [0xa0, 0x80, 0x80, 0x01, 1, ...filler(39), 0, 0, 0, 0],
+        "sqlite read: record payload 67108865 exceeds the safety limit",
+      ],
+      [
+        [0xa0, 0x80, 0x80, 0x00, 1, ...filler(39), 0, 0, 0, 0],
+        "sqlite read: overflow chain ended early",
+      ],
+      [
+        [0x83, 0x5e, 1, ...filler(39)],
+        "sqlite read: truncated overflow pointer",
+      ],
+      [
+        [100, 1, ...filler(8)],
+        "sqlite read: record payload came up short",
+      ],
+    ];
+    for (const [cell, message] of cases) refuse(twoPageFile(cell), message);
+  });
+}
