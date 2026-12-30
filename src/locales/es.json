@@ -3741,5 +3741,6 @@
   "ECDH shares and DLEQ proofs": "Comparticiones ECDH y pruebas DLEQ",
   "Each proof is listed with the outputs that share its scan key.": "Cada prueba se enumera con las salidas que comparten su clave de escaneo.",
   "This PSBTv2 check uses no wallet key. It does not verify fees, ownership, signatures, nonces, fee bumps or signer changes. A match cannot establish who requested payment.": "Esta verificación de PSBTv2 no utiliza ninguna clave de billetera. No verifica tarifas, propiedad, firmas, nonces, aumentos de tarifas ni cambios de firmante. Una coincidencia no puede establecer quién solicitó el pago.",
-  "PSBTv2 with Silent Payments is also supported. Inspect checks the recipient scripts and proofs without a wallet key. Other PSBTv2 files open in the editor.": "También se admite PSBTv2 con Silent Payments. Inspect verifica los scripts y pruebas del destinatario sin una clave de billetera. Otros archivos PSBTv2 se abren en el editor."
+  "PSBTv2 with Silent Payments is also supported. Inspect checks the recipient scripts and proofs without a wallet key. Other PSBTv2 files open in the editor.": "También se admite PSBTv2 con Silent Payments. Inspect verifica los scripts y pruebas del destinatario sin una clave de billetera. Otros archivos PSBTv2 se abren en el editor.",
+  "Label {n} (claimed, not checked)": "Etiqueta {n} (reclamada, no verificada)"
 }
