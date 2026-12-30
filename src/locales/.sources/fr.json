@@ -1321,8 +1321,6 @@
   "change · {path}": "762acf816e9905011766f26c7812100d57a28d049487d7164755dd48c88199a5",
   "receive (this wallet) · {path}": "3f947973db7cebedd020d4c1e620f5c7d33b9ce7ffed87970d9b21dc3bc8d226",
   "this session key · {path}": "fd1cf6a7189aeacbf569c3150a7aa6f71012e47af0f6980c74df6e15353c1922",
-  "change · {path} (verified)": "975f9df05caa489bc935a2641b3abea6a23446046f27ed7793f62ef18809271d",
-  "this wallet · {path} (verified)": "31dd949f573e86a2095c3833a6e9588ec1abf99d8bb0daacb81e7058ac1fa578",
   "claims {path} · your key appears in this output's script; its other keys are not verified": "22f08f8b0f1d241ae4d97ea8f59c69eadb7823c6901ab7bf5d66c8cdc30bd52f",
   "claims {path} · cannot be verified for this script type": "90b21409b90557419784cdb2bb24376235776578e19cf44d50a2c0d77dbec90e",
   "not in this wallet (accounts 0–2, 50 receive + 50 change, four script types)": "6f24b5ba45c02cd994a27b84966a66cf5650c93e64a0d3720edc736e3ed69852",
@@ -3809,5 +3807,11 @@
   "Next conflict": "2cffe623045d813872f97575424e5e2728089665975059e77542a0d86558eda1",
   "Import records": "9b70f039663863df43ac75b229c18d382ec87c4a4bf83aefd1f74281c78b530f",
   "Import and replace conflicts": "ca4255db4b2f936d2d109228474d2343d8eea3144fb1247f04ab39e998fa1af8",
-  "All of the added inputs' value goes to the fee. Sign only if that is what you meant.": "d0482a32fa4b35573242658dbc7b964a93368fda182d281de5447644b02895b7"
+  "All of the added inputs' value goes to the fee. Sign only if that is what you meant.": "d0482a32fa4b35573242658dbc7b964a93368fda182d281de5447644b02895b7",
+  "change · {path} (key verified; outside the compared addresses)": "2bfa3a4939be70f9a26c40345c164eeb9059de0d081a64288f3bbea22de20fbd",
+  "this wallet · {path} (key verified; outside the compared addresses)": "cdb389faea9502af3a130da321390c0411deff971b42c632424eaccca39cf915",
+  "This output pays your key at an account or index beyond those compared with this session wallet. A wallet restored from your seed may not show these coins. Check the account and index against your wallet before you sign.": "a57ad75acc8c2df1a36768d41906c2113c408345add37c1cf4a18e175c81c28b",
+  "{count} outputs worth {amount} BTC are not in this session wallet.": "70705dba93b52351f2cf820cbe2b8ae78b327cc4e64017cae2167b263b90c36d",
+  "{change} BTC returns to your key. If any of them is not a payment you meant to make, or you expected more change, do not sign.": "2717c500306b80e95644d5db0125bbcb9458e1330fb81f4348feece697454197",
+  "Clear labels": "db55df8e85738ee8a5e0839b21f02269b8b69a7b762848dc89febfcc0953d37b"
 }
