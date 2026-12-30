@@ -68,7 +68,8 @@ test("pages-release.yml deploys only the latest published, non-prerelease vMAJOR
   assert.ok(resolve.includes('tags?per_page=100" --paginate'), "every page of version tags is read");
   assert.ok(resolve.includes("--jq '.[].name'"), "the version tag names are read");
   assert.ok(!resolve.includes("releases?per_page"), "the list of releases is not used");
-  assert.ok(resolve.includes("sort -V | tail -n 1"), "the highest version tag is selected");
+  assert.ok(resolve.includes("sort -t . -k 1.2,1n -k 2,2n -k 3,3n | tail -n 1"), "the highest version tag is selected");
+  assert.ok(!resolve.includes("sort -V"), "the step avoids the GNU-only version sort");
   assert.ok(resolve.includes('[ "$NEWEST" != "$TAG" ]'), "the latest marker cannot roll production back to an older release");
   assert.ok(resolve.includes('[ "$TAG_COMMIT" != "$RUN_SHA" ]'), "the tag must still be the commit Release assets checked");
   assert.doesNotMatch(resolve.split("run: |")[1] ?? "", /\$\{\{/, "the script interpolates no expression: the tag reaches it only through env");
@@ -822,7 +823,7 @@ const withDeployRecheck = (body) => {
       'case "$2" in',
       '  *releases/tags/*) echo "false false" ;;',
       '  *releases/latest) echo "$TAG" ;;',
-      '  *tags\\?per_page=100) [ "${FAKE_TAGS_FAIL:-0}" = 1 ] && exit 1; printf \'%b\' "${FAKE_TAGS-$TAG\\n}" ;;',
+      '  *tags\\?per_page=100) [ "${FAKE_TAGS_FAIL:-0}" = 1 ] && exit 1; printf \'%b\' "${FAKE_TAGS-$TAG\\n}"; if [ "${FAKE_TAGS_FAIL:-0}" = partial ]; then exit 1; fi ;;',
       '  *commits/*) echo "$TAG_COMMIT" ;;',
       '  *compare/*)',
       '    N=$(cat "$GH_TRIES" 2>/dev/null || printf \'0\\n\')',
@@ -918,6 +919,7 @@ test("the deploy's recheck refuses a tag that is not the highest version tag", {
     for (const tags of [
       "v1.2.2\nv1.2.3\nv1.1.9\n",
       "v1.2.3\n",
+      "v1.2.3\nv1.2.02\nv0.10.0\n",
       "v1.2.3\nnightly\nv9.9.9-rc1\nv1.2.3.1\n",
     ]) {
       const { result, compareCalls } = run("ahead", { tags });
@@ -926,6 +928,8 @@ test("the deploy's recheck refuses a tag that is not the highest version tag", {
     }
     for (const [tags, message] of [
       ["v1.2.3\nv1.10.0\n", /v1\.2\.3 is not the highest version tag \(v1\.10\.0\)/],
+      ["v1.2.3\nv2.0.0\n", /\(v2\.0\.0\)/],
+      ["v1.2.3\nv1.2.04\n", /\(v1\.2\.04\)/],
       ["v1.2.10\nv1.2.3\n", /\(v1\.2\.10\)/],
       ["v1.2.2\nv1.1.0\n", /\(v1\.2\.2\)/],
       ["", /\(none found\)/],
@@ -937,10 +941,12 @@ test("the deploy's recheck refuses a tag that is not the highest version tag", {
       assert.match(output, /delete only that tag, and turn the rule back on at once/, "the refusal says how to recover");
       assert.equal(compareCalls, 0, "the step stopped before the compare call");
     }
-    {
-      const { result, compareCalls } = run("ahead", { tags: "v1.2.3\n", tagsFail: 1 });
-      assert.equal(result.status, 1, `a release list that cannot be read is refused\n${result.stdout}${result.stderr}`);
+    for (const tagsFail of [1, "partial"]) {
+      const { result, compareCalls } = run("ahead", { tags: "v1.2.3\n", tagsFail });
+      const output = `${result.stdout}${result.stderr}`;
+      assert.equal(result.status, 1, `a release list that cannot be read is refused\n${output}`);
       assert.equal(compareCalls, 0, "the step stopped before the compare call");
+      assert.doesNotMatch(output, /not the highest version tag/);
     }
   });
 });
