@@ -27,17 +27,23 @@ import { loadAppFunctions } from "./app-slice-harness.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const app = readFileSync(join(root, "src/js/app.js"), "utf8");
+const ownershipSource = readFileSync(join(root, "src/js/ownership.js"), "utf8");
 
-function slice(name) {
-  const start = app.indexOf(`function ${name}(`);
+function slice(name, source = app) {
+  const start = source.indexOf(`function ${name}(`);
   assert.ok(start >= 0, name);
   let depth = 0;
-  for (let index = app.indexOf("{", start); index < app.length; index++) {
-    if (app[index] === "{") depth++;
-    else if (app[index] === "}" && --depth === 0) return app.slice(start, index + 1);
+  for (let index = source.indexOf("{", start); index < source.length; index++) {
+    if (source[index] === "{") depth++;
+    else if (source[index] === "}" && --depth === 0) return source.slice(start, index + 1);
   }
   throw new Error(`Could not extract ${name}`);
 }
+
+// The reference rule remains private in ownership.js. Evaluate the real
+// function so this test also runs against the pre-fix source without a new
+// export or a stand-in implementation.
+const ownershipCoinType = new Function(`${slice("coinType", ownershipSource)}; return coinType;`)();
 
 const source = [
   `import { hex as hodlHex } from "../src/js/coders.js";`,
@@ -719,7 +725,7 @@ test("an imported account key verifies green only when its address type matches 
   }
 });
 
-test("the type-unchecked row is amber with data-declared-output='type-unchecked'; the checked row is unchanged", () => {
+test("the type-unchecked row keeps its hook; a checked declared row outside the scan is outside-compared", () => {
   const emptyMap = new Map();
   renderSlice.__set.hodlPsbtHd(accountNode);
   renderSlice.__set.hodlPsbtHdScriptKind(null);
@@ -736,8 +742,8 @@ test("the type-unchecked row is amber with data-declared-output='type-unchecked'
   renderSlice.__set.hodlPsbtHdScriptKind("p2wpkh");
   try {
     const row = hodlRenderOutputHtml({ script: changeScript, amount: 1000n }, 0, "mainnet", emptyMap, [accountChangeRecord]);
-    assert.match(row, /class='psbt-ok'/);
-    assert.doesNotMatch(row, /data-declared-output=/);
+    assert.match(row, /data-declared-output=['"]outside-compared['"]/);
+    assert.ok(row.includes("m/1/5"), "the verified relative path is shown");
   } finally {
     renderSlice.__set.hodlPsbtHdScriptKind(null);
     renderSlice.__set.hodlPsbtHd(hd);
@@ -827,4 +833,136 @@ test("a master-key scan row renders exactly as before, with no type-unchecked at
   const row = hodlRenderOutputHtml({ script: changeScript, amount: 1000n }, 0, "mainnet", ownershipMap, null);
   assert.match(row, /class='psbt-ok'/);
   assert.doesNotMatch(row, /data-declared-output=/);
+});
+
+// ---------------------------------------------------------------------------
+// A verified record outside the scan is not the same verdict as a scan hit.
+// These paths and roles come from BIP 44/84 and the scan's documented bounds:
+// accounts 0-2 and indices 0-49. Expected labels are written out independently
+// of pathLabel and of the renderer.
+const masterOutputAt = (pathText, path) => {
+  const node = hd.derive(pathText);
+  return {
+    record: derivation(node, hd.fingerprint, path),
+    script: p2wpkhScript(node.publicKey),
+  };
+};
+const renderMasterOutput = (fixture, network, map) =>
+  hodlRenderOutputHtml({ script: fixture.script, amount: 1000n }, 0, network, map, [fixture.record]);
+
+test("verified records beyond the compared accounts and indices are outside-compared, while an in-window scan hit is unchanged", () => {
+  for (const [pathText, path, label, role] of [
+    ["m/84'/0'/0'/1/50", [84 | H, 0 | H, 0 | H, 1, 50], "m/84h/0h/0h/1/50", "change"],
+    ["m/84'/0'/3'/1/0", [84 | H, 0 | H, 3 | H, 1, 0], "m/84h/0h/3h/1/0", "change"],
+    ["m/84'/0'/0'/1/999999", [84 | H, 0 | H, 0 | H, 1, 999999], "m/84h/0h/0h/1/999999", "change"],
+    ["m/84'/0'/0'/0/50", [84 | H, 0 | H, 0 | H, 0, 50], "m/84h/0h/0h/0/50", "receive"],
+    ["m/84'/0'/3'/0/0", [84 | H, 0 | H, 3 | H, 0, 0], "m/84h/0h/3h/0/0", "receive"],
+    ["m/84'/0'/0'/0/999999", [84 | H, 0 | H, 0 | H, 0, 999999], "m/84h/0h/0h/0/999999", "receive"],
+  ]) {
+    const fixture = masterOutputAt(pathText, path);
+    const declared = hodlDeclaredOutput([fixture.record], fixture.script, "mainnet");
+    assert.equal(declared.state, "ours", label);
+    assert.equal(declared.role, role, label);
+    assert.equal(declared.path, label);
+    const row = renderMasterOutput(fixture, "mainnet", ownershipMap);
+    assert.match(row, /data-declared-output=['"]outside-compared['"]/, label);
+    assert.ok(row.includes(label), "the verified path is shown");
+  }
+
+  // Index 3 is inside the scan. A scan hit takes the existing row whether or
+  // not the output also carries its honest derivation record.
+  const inside = masterOutputAt("m/84'/0'/0'/1/3", [84 | H, 0 | H, 0 | H, 1, 3]);
+  for (const entries of [null, [inside.record]]) {
+    const row = hodlRenderOutputHtml({ script: inside.script, amount: 1000n }, 0, "mainnet", ownershipMap, entries);
+    assert.doesNotMatch(row, /data-declared-output=/);
+    assert.ok(row.includes("m/84h/0h/0h/1/3"));
+  }
+});
+
+const masterCoinPath = (coin) => [84 | H, coin | H, 0 | H, 1, 0];
+
+test("hodlWatchedOutputPath: a master key requires coin type 0 on mainnet and 1 on every test network", () => {
+  for (const network of ["mainnet", "testnet", "signet", "regtest"]) {
+    // BIP-44's registered Bitcoin and test-network coin types.
+    const expected = network === "mainnet" ? 0 : 1;
+    assert.equal(hodlWatchedOutputPath(masterCoinPath(expected), "p2wpkh", 0, null, network), null, network);
+    assert.equal(hodlWatchedOutputPath(masterCoinPath(expected ^ 1), "p2wpkh", 0, null, network), "path", network);
+  }
+});
+
+test("hodlWatchedOutputPath's coin-type rule agrees with ownership.js on every network", () => {
+  for (const network of ["mainnet", "testnet", "signet", "regtest"]) {
+    const scannedCoin = ownershipCoinType(network);
+    assert.equal(hodlWatchedOutputPath(masterCoinPath(scannedCoin), "p2wpkh", 0, null, network), null, network);
+    assert.equal(hodlWatchedOutputPath(masterCoinPath(scannedCoin ^ 1), "p2wpkh", 0, null, network), "path", network);
+  }
+  // The two-step imported-account branch names no coin type and is unchanged.
+  assert.equal(hodlWatchedOutputPath([1, 60], "p2wpkh", 3, "p2wpkh", "regtest"), null);
+});
+
+const testnetOwnershipMap = indexHdKey(hd, "testnet");
+const signetOwnershipMap = indexHdKey(hd, "signet");
+
+test("a master-key record on the other network's coin type is unwatched on mainnet and testnet", () => {
+  for (const [network, map, pathText, path, label] of [
+    ["mainnet", ownershipMap, "m/84'/1'/0'/1/0", [84 | H, 1 | H, 0 | H, 1, 0], "m/84h/1h/0h/1/0"],
+    ["testnet", testnetOwnershipMap, "m/84'/0'/0'/1/0", [84 | H, 0 | H, 0 | H, 1, 0], "m/84h/0h/0h/1/0"],
+  ]) {
+    const fixture = masterOutputAt(pathText, path);
+    const declared = hodlDeclaredOutput([fixture.record], fixture.script, network);
+    assert.equal(declared.state, "unwatched", label);
+    assert.equal(declared.reason, "path", label);
+    const row = renderMasterOutput(fixture, network, map);
+    assert.match(row, /data-declared-output=['"]unwatched['"]/, label);
+    assert.ok(row.includes(label));
+  }
+});
+
+test("testnet and signet records on coin type 1 outside the scan are outside-compared", () => {
+  const path = [84 | H, 1 | H, 0 | H, 1, 60];
+  const fixture = masterOutputAt("m/84'/1'/0'/1/60", path);
+  for (const [network, map] of [["testnet", testnetOwnershipMap], ["signet", signetOwnershipMap]]) {
+    const declared = hodlDeclaredOutput([fixture.record], fixture.script, network);
+    assert.equal(declared.state, "ours", network);
+    assert.equal(declared.role, "change", network);
+    const row = renderMasterOutput(fixture, network, map);
+    assert.match(row, /data-declared-output=['"]outside-compared['"]/, network);
+    assert.ok(row.includes("m/84h/1h/0h/1/60"));
+  }
+});
+
+test("an imported account key's record at 1/60 is outside-compared, or type-unchecked when its family is unknown", () => {
+  // The depth-3 account key with the p2wpkh family is the zprv session case.
+  const outsideNode = hd.derive("m/84'/0'/0'/1/60");
+  const outsideScript = p2wpkhScript(outsideNode.publicKey);
+  const outsideRecord = derivation(outsideNode, accountNode.fingerprint, [1, 60]);
+  const knownMap = indexHdKey(accountNode, "mainnet", { family: "p2wpkh" });
+  const unknownMap = indexHdKey(accountNode, "mainnet");
+  hodlSetSession(accountNode);
+  hodlSetSessionKind("p2wpkh");
+  renderSlice.__set.hodlPsbtHd(accountNode);
+  renderSlice.__set.hodlPsbtHdScriptKind("p2wpkh");
+  try {
+    const declared = hodlDeclaredOutput([outsideRecord], outsideScript, "mainnet");
+    assert.equal(declared.state, "ours");
+    assert.equal(declared.role, "change");
+    assert.ok(!declared.typeUnchecked);
+    const row = hodlRenderOutputHtml({ script: outsideScript, amount: 1000n }, 0, "mainnet", knownMap, [outsideRecord]);
+    assert.match(row, /data-declared-output=['"]outside-compared['"]/);
+    assert.ok(row.includes("m/1/60"));
+
+    hodlSetSessionKind(null);
+    renderSlice.__set.hodlPsbtHdScriptKind(null);
+    const unchecked = hodlDeclaredOutput([outsideRecord], outsideScript, "mainnet");
+    assert.equal(unchecked.state, "ours");
+    assert.equal(unchecked.typeUnchecked, true);
+    const uncheckedRow = hodlRenderOutputHtml({ script: outsideScript, amount: 1000n }, 0, "mainnet", unknownMap, [outsideRecord]);
+    assert.match(uncheckedRow, /data-declared-output=['"]type-unchecked['"]/);
+    assert.ok(uncheckedRow.includes("m/1/60"));
+  } finally {
+    hodlSetSessionKind(null);
+    hodlSetSession(hd);
+    renderSlice.__set.hodlPsbtHdScriptKind(null);
+    renderSlice.__set.hodlPsbtHd(hd);
+  }
 });

@@ -19923,7 +19923,7 @@ function hodlForeignSingleKeyScript(entries, script) {
 // the address type that belongs to the path's purpose (BIP 44/49/84/86). A
 // coordinator holding the account xpub can otherwise pay the user's own key
 // where no wallet looks — a Legacy address for a BIP-84 path, an index of
-// 1,000,000 or more, a stray branch — and a green "verified" row would bless it.
+// 1,000,000 or more, a stray branch — and a row that only says "key verified" would bless it.
 // Mirrors the scan in indexHdKey (ownership.js): a master key watches
 // m/purpose'/coin'/account'/0|1/index with the purpose's type; any other key
 // (an imported account key) watches 0|1/index below it, where the path names
@@ -19934,8 +19934,9 @@ function hodlForeignSingleKeyScript(entries, script) {
 // the same rule: below the master a known family is indexed for that one
 // address type, an unknown family is indexed for all four types with every
 // record marked familyUnknown, and such a hit is shown amber, never green.
+// Below the master the coin type must be the network's (0 on mainnet, 1 on test networks).
 // Returns null when watched, else why not: "path", "type" or "type-unchecked".
-function hodlWatchedOutputPath(path, scriptType, depth, sessionKind = null) {
+function hodlWatchedOutputPath(path, scriptType, depth, sessionKind = null, network = "mainnet") {
   const PURPOSES = { p2pkh: 44, "p2sh-p2wpkh": 49, p2wpkh: 84, p2tr: 86 };
   if (depth === 0 || typeof depth !== "number") {
     if (!Array.isArray(path) || path.length !== 5) return "path";
@@ -19943,6 +19944,10 @@ function hodlWatchedOutputPath(path, scriptType, depth, sessionKind = null) {
     if ((path[3] & 0x80000000) || (path[4] & 0x80000000)) return "path";
     if (path[3] !== 0 && path[3] !== 1) return "path";
     if (path[4] >= 1000000) return "path";
+    // Mainnet uses coin type 0 and every test network uses 1, exactly as
+    // coinType in ownership.js; a test compares the two rules.
+    const coin = network === "mainnet" || network == null ? 0 : 1;
+    if ((path[1] & 0x7fffffff) !== coin) return "path";
     return PURPOSES[scriptType] === (path[0] & 0x7fffffff) ? null : "type";
   }
   if (!Array.isArray(path) || path.length !== 2) return "path";
@@ -20020,11 +20025,11 @@ function hodlDeclaredOutput(entries, script, network, budget = null) {
         }
       }
       if (encoded) {
-        // The key and address check out; green additionally requires the path
+        // The key and address check out; "ours" additionally requires the path
         // and address type to be ones a wallet restored from the session key
         // watches. Otherwise the coins leave the wallet's view: not "ours",
         // not a lie (the key IS the wallet's) — "unwatched".
-        let unwatched = hodlWatchedOutputPath(path, encodedType, hodlPsbtHd.depth, hodlPsbtHdScriptKind);
+        let unwatched = hodlWatchedOutputPath(path, encodedType, hodlPsbtHd.depth, hodlPsbtHdScriptKind, network);
         if (unwatched === "type-unchecked") {
           // The session key sits below the master and does not say which
           // address type its wallet uses: the key and path verify, so the
@@ -20121,13 +20126,15 @@ function hodlRenderOutputHtml(output, index, network, map, entries, derivationBu
     extra = "<br>" + (declared.role === "change" ? hodlT("change · {path} (key verified; address type not checked)", vars) : hodlT("this wallet · {path} (key verified; address type not checked)", vars)) + "<br>" + hodlT("An imported account key does not say which address type its wallet uses. Check that this is the address type your wallet uses before you sign.");
     className = "psbt-warn";
   } else if (declared && declared.state === "ours") {
+    // The key verifies beyond the addresses compared with this session wallet.
+    // That is not a green scan hit: a restored wallet may not look here.
     let vars = { path: declared.path };
-    extra = "<br>" + (declared.role === "change" ? hodlT("change · {path} (verified)", vars) : hodlT("this wallet · {path} (verified)", vars));
-    className = "psbt-ok";
+    extra = "<br>" + (declared.role === "change" ? hodlT("change · {path} (key verified; outside the compared addresses)", vars) : hodlT("this wallet · {path} (key verified; outside the compared addresses)", vars)) + "<br>" + hodlT("This output pays your key at an account or index beyond those compared with this session wallet. A wallet restored from your seed may not show these coins. Check the account and index against your wallet before you sign.");
+    className = "psbt-warn";
   } else if (declared && declared.state === "unwatched") {
     // The record verifies, but no wallet restored from the session key
     // watches this path with this address type: the coins would leave the
-    // wallet's view. Red, with the reason, never the green "(verified)".
+    // wallet's view. Red, with the reason, never the amber "(key verified; ...)" row.
     extra = declared.reason === "type"
       ? "<br><strong>" + hodlT("Unusual address type:") + "</strong> " + hodlT("this output pays your key at {path}, but not with the address type a wallet uses for that path. A wallet restored from your seed may not show these coins. Do not sign unless you chose this yourself.", { path: declared.path })
       : "<br><strong>" + hodlT("Unusual path:") + "</strong> " + hodlT("this output pays your key at {path}. Wallets usually only watch the receive and change branches of an account, so these coins may not show up in your wallet. Do not sign unless you chose this path yourself.", { path: declared.path });
@@ -20151,7 +20158,7 @@ function hodlRenderOutputHtml(output, index, network, map, entries, derivationBu
     extra = "<br><span class='muted'>" + hodlT("Load a session key to see if this output is yours.") + "</span>";
   }
   let addressHtml = address.startsWith("script ") ? `<span class="psbt-address">${hodlEscapeHtml(address)}</span>` : hodlPublicInlineHtml(address, { className: "psbt-address", label: hodlTText("Address") }) + hodlAddressQrButton(address, hodlTText("Output {n}", { n: index }), { kind: "address", previewOnly: true });
-  return "<p class='" + className + "'" + (declared && declared.state === "lie" ? "" : declared && declared.state === "unwatched" ? " data-declared-output='unwatched'" : scanTypeUnchecked || (scan.state !== "ours" && declared && declared.state === "ours" && declared.typeUnchecked) ? " data-declared-output='type-unchecked'" : "") + "><strong>" + hodlT("Output {n}", { n: index }) + "</strong><br><span class='psbt-amount'>" + hodlSats(output.amount) + " BTC</span><br>" + addressHtml + extra + "</p>";
+  return "<p class='" + className + "'" + (declared && declared.state === "lie" ? "" : declared && declared.state === "unwatched" ? " data-declared-output='unwatched'" : scanTypeUnchecked || (scan.state !== "ours" && declared && declared.state === "ours" && declared.typeUnchecked) ? " data-declared-output='type-unchecked'" : scan.state !== "ours" && declared && declared.state === "ours" ? " data-declared-output='outside-compared'" : "") + "><strong>" + hodlT("Output {n}", { n: index }) + "</strong><br><span class='psbt-amount'>" + hodlSats(output.amount) + " BTC</span><br>" + addressHtml + extra + "</p>";
 }
 function hodlOwnershipWarning(outputs, network, map) {
   if (!map || !map.size) return "";
