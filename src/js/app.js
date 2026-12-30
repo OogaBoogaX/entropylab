@@ -29885,6 +29885,10 @@ function hodlInitSecretFieldAutoClear() {
       document.querySelectorAll(".dice-input-highlight, .dice-word-grid, #last-words, #brain-lab-hex").forEach((highlight) => {
         highlight.textContent = "";
       });
+      document.querySelectorAll("[data-last-word-note]").forEach((note) => {
+        note.hidden = true;
+        note.textContent = "";
+      });
       // The dealt-cards strip, the worked word/number calculations and the die
       // fairness panel render the typed transcript back (card faces, per-word
       // BIP39 indices, roll counts), and a progress line quotes the rejected
