@@ -610,9 +610,9 @@ following model:
 - Material involving loss of funds (incorrect derivations, exfiltration of
   secret data, injected script execution in the generated HTML, unexpected
   network egress) is treated as a security issue.
-- The Android wrapper in `android/` embeds the pinned v1.1.72 release
+- The Android wrapper in `android/` embeds the pinned v1.1.134 release
   `entropylab.html` (vendored bytes, SHA-256
-  `6c7002fcdc268dcde7301df4d2d0365b05770a373440e6fb8b0d1ca13f0dc92c`).
+  `196c3631db359ecd183359cab478a438a8e92876aedfa0c256271ade3a4efb5c`).
   The [pin procedure](android/README.md#updating-to-a-future-release)
   verifies the signed checksum against keys and fingerprints from a trusted
   upstream checkout rather than the release's own `KEYS`. Its offline
