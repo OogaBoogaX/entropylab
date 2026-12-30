@@ -140,7 +140,7 @@ const inspectorHarness = () => {
   // The handlers stamp an upload's run through the same go-click a button
   // press uses, so the real click functions are sliced in too: re-typing them
   // here would let the test drift from app.js. Fail loudly if they move.
-  const psbtGoClick = source.match(/function hodlPsbtGoClick\(\) \{[^}]*\}/)?.[0];
+  const psbtGoClick = source.match(/function hodlPsbtGoClick\(\) \{[\s\S]*?\n\}/)?.[0];
   const nonceGoClick = source.match(/function hodlNonceGoClick\(\) \{[^}]*\}/)?.[0];
   assert.ok(psbtGoClick, "hodlPsbtGoClick declaration not found in app.js");
   assert.ok(nonceGoClick, "hodlNonceGoClick declaration not found in app.js");
