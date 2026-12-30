@@ -645,3 +645,30 @@ test("the glance line counts an output the ownership warning treats as ours", ()
   assert.ok(glance.includes("0.00030000"), "the output the warning treats as ours counts as change");
   assert.ok(glance.includes("Sends 0.00020000 BTC"), "and it is not counted as a send");
 });
+
+test("the glance and ownership warning share the row-verified ownership map", () => {
+  const outputs = [{ amount: 30000n, script: scriptA }, { amount: 20000n, script: scriptB }];
+  let rowMap = null;
+  let warningMap = null;
+  const html = renderPsbt(psbtFixture({ outputs }), {}, {
+    hodlWitUtxo: () => ({ amount: 60000n, script: scriptA }),
+    // Non-empty, but claiming neither output: only the row-verified entry can
+    // make the second output return to the key.
+    hodlSessionOwnership: () => new Map([["not-an-output", {}]]),
+    hodlRenderOutputHtml: (output, index, network, map, entries, budget, verifiedOwn) => {
+      rowMap = verifiedOwn;
+      if (index === 1 && verifiedOwn) verifiedOwn.set(index, { role: "change" });
+      return "";
+    },
+    hodlOwnershipWarning: (allOutputs, network, map, verifiedOwn) => {
+      warningMap = verifiedOwn;
+      return "";
+    },
+  });
+  const glance = glanceOf(html);
+  assert.ok(glance.includes("Sends 0.00030000 BTC"), "the checked output is not counted as sent");
+  assert.ok(glance.includes("0.00020000 BTC returns to your key"), "the checked output is counted as returned");
+  assert.ok(rowMap instanceof Map, "the row renderer receives the shared map");
+  assert.equal(warningMap, rowMap, "the warning receives the same map object");
+  assert.deepEqual(warningMap?.get(1), { role: "change" });
+});

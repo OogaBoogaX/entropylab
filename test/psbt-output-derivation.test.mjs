@@ -66,6 +66,9 @@ const source = [
   slice("hodlScriptMembership"),
   slice("hodlForeignSingleKeyScript"),
   slice("hodlWatchedOutputPath"),
+  // On the pre-fix source there is no helper to slice, so the new assertions
+  // fail on the missing near verdict rather than on test setup.
+  app.includes("function hodlNearOwnPath(") ? slice("hodlNearOwnPath") : "",
   slice("hodlDeclaredOutput"),
   slice("hodlOwnershipWarning"),
   "export { hodlWatchedOutputPath, hodlDeclaredOutput, hodlOwnershipWarning };",
@@ -644,7 +647,11 @@ test("two foreign outputs keep the existing red banner, unchanged", () => {
 // are stubbed — they are not under test — and the session key is set through
 // the harness's __set). An empty ownership map keeps the scan from answering
 // first, so the declared-output branch decides the row.
-const renderSlice = await loadAppFunctions(["hodlRenderOutputHtml"], {
+const renderSlice = await loadAppFunctions([
+  "hodlRenderOutputHtml",
+  // Keep the pre-fix row tests loading so the new map assertion fails on behaviour.
+  ...(app.includes("function hodlNearOwnPath(") ? ["hodlNearOwnPath"] : []),
+], {
   stubs: {
     hodlPublicInlineHtml: () => "",
     hodlAddressQrButton: () => "",
@@ -993,4 +1000,135 @@ test("an imported account key's record at 1/60 is outside-compared, or type-unch
     renderSlice.__set.hodlPsbtHdScriptKind(null);
     renderSlice.__set.hodlPsbtHd(hd);
   }
+});
+
+// Summary ownership has wider, but still bounded, limits than the scan. The
+// boundaries here are the panel's stated rule, not values derived from app.js.
+const nearChange50 = masterOutputAt("m/84'/0'/0'/1/50", [84 | H, 0 | H, 0 | H, 1, 50]);
+const nearAccount99 = masterOutputAt("m/84'/0'/99'/1/0", [84 | H, 0 | H, 99 | H, 1, 0]);
+const nearIndex9999 = masterOutputAt("m/84'/0'/0'/1/9999", [84 | H, 0 | H, 0 | H, 1, 9999]);
+const farAccount100 = masterOutputAt("m/84'/0'/100'/1/0", [84 | H, 0 | H, 100 | H, 1, 0]);
+const farIndex10000 = masterOutputAt("m/84'/0'/0'/1/10000", [84 | H, 0 | H, 0 | H, 1, 10000]);
+const nearReceive50 = masterOutputAt("m/84'/0'/0'/0/50", [84 | H, 0 | H, 0 | H, 0, 50]);
+
+test("hodlDeclaredOutput marks the near account and index boundaries", () => {
+  hodlSetSession(hd);
+  for (const [fixture, expected, label] of [
+    [nearChange50, true, "m/84'/0'/0'/1/50"],
+    [nearAccount99, true, "m/84'/0'/99'/1/0"],
+    [nearIndex9999, true, "m/84'/0'/0'/1/9999"],
+    [farAccount100, false, "m/84'/0'/100'/1/0"],
+    [farIndex10000, false, "m/84'/0'/0'/1/10000"],
+  ]) {
+    const declared = hodlDeclaredOutput([fixture.record], fixture.script, "mainnet");
+    assert.equal(declared.state, "ours", label);
+    assert.equal(declared.near, expected, label);
+  }
+});
+
+test("hodlDeclaredOutput applies the near index bound below an account key with known and unknown families", () => {
+  const nearNode = hd.derive("m/84'/0'/0'/1/9999");
+  const farNode = hd.derive("m/84'/0'/0'/1/10000");
+  const fixtures = [
+    [derivation(nearNode, accountNode.fingerprint, [1, 9999]), nearIndex9999.script, true, "1/9999"],
+    [derivation(farNode, accountNode.fingerprint, [1, 10000]), farIndex10000.script, false, "1/10000"],
+  ];
+  hodlSetSession(accountNode);
+  try {
+    for (const family of ["p2wpkh", null]) {
+      hodlSetSessionKind(family);
+      for (const [record, script, expected, path] of fixtures) {
+        const label = `${family || "unknown family"} ${path}`;
+        const declared = hodlDeclaredOutput([record], script, "mainnet");
+        assert.equal(declared.state, "ours", label);
+        assert.equal(declared.near, expected, label);
+        assert.equal(Boolean(declared.typeUnchecked), family === null, label);
+      }
+    }
+  } finally {
+    hodlSetSessionKind(null);
+    hodlSetSession(hd);
+  }
+});
+
+test("the row renderer fills verifiedOwn only for a near checked output the scan missed", () => {
+  renderSlice.__set.hodlPsbtHd(hd);
+  renderSlice.__set.hodlPsbtHdScriptKind(null);
+  const verifiedOwn = new Map();
+  hodlRenderOutputHtml({ script: nearChange50.script, amount: 1000n }, 7, "mainnet", new Map(), [nearChange50.record], null, verifiedOwn);
+  assert.deepEqual(verifiedOwn.get(7), { role: "change" });
+  assert.equal(verifiedOwn.size, 1);
+
+  for (const [label, script, scanMap, entries] of [
+    ["a scan hit", changeScript, ownershipMap, [validChangeRecord]],
+    ["a far checked output", farAccount100.script, new Map(), [farAccount100.record]],
+    ["a lie", foreignScript, new Map(), [falseKeyRecord]],
+    ["an unwatched record", legacyChangeScript, new Map(), [validChangeRecord]],
+    ["an output without a record", nearChange50.script, new Map(), null],
+  ]) {
+    const map = new Map();
+    hodlRenderOutputHtml({ script, amount: 1000n }, 0, "mainnet", scanMap, entries, null, map);
+    assert.equal(map.size, 0, label);
+  }
+});
+
+test("verifiedOwn joins the owned side of the foreign-output accounting", () => {
+  const oneForeign = hodlOwnershipWarning([
+    { script: changeScript, amount: 1000n },
+    { script: nearChange50.script, amount: 2000n },
+    { script: nearAccount99.script, amount: 3000n },
+    { script: foreignScript, amount: 4000n },
+  ], "mainnet", ownershipMap, new Map([
+    [1, { role: "change" }],
+    [2, { role: "change" }],
+  ]));
+  assert.doesNotMatch(oneForeign, /data-ownership-warning=['"]foreign-outputs['"]/);
+  const plainCompared = hodlOwnershipWarning([
+    { script: changeScript, amount: 1000n },
+    { script: foreignScript, amount: 4000n },
+  ], "mainnet", ownershipMap);
+  assert.equal(oneForeign, plainCompared, "one foreign output stays on the plain compared line");
+
+  const twoForeign = hodlOwnershipWarning([
+    { script: changeScript, amount: 1000n },
+    { script: nearChange50.script, amount: 2000n },
+    { script: foreignScript, amount: 3000n },
+    { script: secondForeignScript, amount: 4000n },
+  ], "mainnet", ownershipMap, new Map([[1, { role: "change" }]]));
+  assertForeignOutputsWarning(twoForeign, { count: 2, foreignSats: 7000n, ownSats: 3000n, total: 10000n });
+});
+
+test("a near checked change output prevents the no-owned-output result only when it is in the map", () => {
+  const outputs = [
+    { script: nearChange50.script, amount: 2000n },
+    { script: foreignScript, amount: 3000n },
+  ];
+  const withNear = hodlOwnershipWarning(outputs, "mainnet", ownershipMap, new Map([[0, { role: "change" }]]));
+  const comparedChange = hodlOwnershipWarning([
+    { script: changeScript, amount: 2000n },
+    { script: foreignScript, amount: 3000n },
+  ], "mainnet", ownershipMap);
+  assert.equal(withNear, comparedChange, "the near change output is owned, so this is not the no-owned-output case");
+  assert.equal(
+    hodlOwnershipWarning(outputs, "mainnet", ownershipMap, new Map()),
+    hodlOwnershipWarning(outputs, "mainnet", ownershipMap),
+    "an empty verifiedOwn map preserves the old result exactly",
+  );
+});
+
+test("near checked receive and single-output cases follow the owned-output rules", () => {
+  const receiveOnly = hodlOwnershipWarning([
+    { script: nearReceive50.script, amount: 2000n },
+    { script: foreignScript, amount: 3000n },
+  ], "mainnet", ownershipMap, new Map([[0, { role: "receive" }]]));
+  assert.match(receiveOnly, /data-ownership-warning=['"]receive-only['"]/);
+  assert.doesNotMatch(receiveOnly, /data-ownership-warning=['"]foreign-outputs['"]/);
+
+  const singleNear = hodlOwnershipWarning(
+    [{ script: nearChange50.script, amount: 2000n }],
+    "mainnet", ownershipMap, new Map([[0, { role: "change" }]]));
+  const singleCompared = hodlOwnershipWarning(
+    [{ script: changeScript, amount: 2000n }],
+    "mainnet", ownershipMap);
+  assert.equal(singleNear, singleCompared, "a single near checked output is not the not-in-session-wallet result");
 });

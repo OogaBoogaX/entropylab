@@ -19957,6 +19957,14 @@ function hodlWatchedOutputPath(path, scriptType, depth, sessionKind = null, netw
   if (sessionKind) return sessionKind === scriptType ? null : "type";
   return "type-unchecked";
 }
+function hodlNearOwnPath(path, depth) {
+  // The summary may count a checked output just beyond the scan, but the PSBT
+  // creator chooses the path and could park change where no restored wallet
+  // looks; these bounds keep such far outputs out of the summary's ownership.
+  const NEAR_ACCOUNT_LIMIT = 100, NEAR_INDEX_LIMIT = 10000;
+  if (depth === 0 || typeof depth !== "number") return (path[2] & 0x7fffffff) < NEAR_ACCOUNT_LIMIT && path[4] < NEAR_INDEX_LIMIT;
+  return path[1] < NEAR_INDEX_LIMIT;
+}
 function hodlDeclaredOutput(entries, script, network, budget = null) {
   if (!hodlPsbtHd || !entries || !script) return null;
   let fingerprint = hodlFingerprintHex(hodlPsbtHd.fingerprint), declared = null;
@@ -20037,7 +20045,7 @@ function hodlDeclaredOutput(entries, script, network, budget = null) {
           // checked. Everything that keeps or replaces an "ours" record treats
           // it the same; only a fully checked "ours" wins over it.
           let chain = path.length >= 2 ? path[path.length - 2] : null;
-          if (!declared || declared.state !== "ours" || declared.typeUnchecked) declared = { state: "ours", path: label, role: chain === 1 ? "change" : chain === 0 ? "receive" : "key", typeUnchecked: true };
+          if (!declared || declared.state !== "ours" || declared.typeUnchecked) declared = { state: "ours", path: label, role: chain === 1 ? "change" : chain === 0 ? "receive" : "key", typeUnchecked: true, near: hodlNearOwnPath(path, hodlPsbtHd.depth) };
           continue;
         }
         if (unwatched) {
@@ -20045,7 +20053,7 @@ function hodlDeclaredOutput(entries, script, network, budget = null) {
           continue;
         }
         let chain = path.length >= 2 ? path[path.length - 2] : null;
-        declared = { state: "ours", path: label, role: chain === 1 ? "change" : chain === 0 ? "receive" : "key" };
+        declared = { state: "ours", path: label, role: chain === 1 ? "change" : chain === 0 ? "receive" : "key", near: hodlNearOwnPath(path, hodlPsbtHd.depth) };
         continue;
       }
       // A script-hash output (multisig change; audit B8) pays a script, not
@@ -20075,7 +20083,7 @@ function hodlDeclaredOutput(entries, script, network, budget = null) {
   }
   return declared;
 }
-function hodlRenderOutputHtml(output, index, network, map, entries, derivationBudget = null) {
+function hodlRenderOutputHtml(output, index, network, map, entries, derivationBudget = null, verifiedOwn = null) {
   let opReturn = parseOpReturn(output.script);
   if (opReturn) {
     let amount = typeof output.amount === "bigint" ? output.amount : BigInt(output.amount || 0);
@@ -20107,6 +20115,9 @@ function hodlRenderOutputHtml(output, index, network, map, entries, derivationBu
   // so the row is always amber with the type left to the user, never green.
   // A "lie" verdict still comes first, as today.
   const scanTypeUnchecked = scan.state === "ours" && scan.familyUnknown === true;
+  // Outputs outside the render window, and records the work budget skipped,
+  // never enter this map: they keep today's summary counting.
+  if (scan.state !== "ours" && declared && declared.state === "ours" && declared.near === true) verifiedOwn?.set(index, { role: declared.role });
   if (declared && declared.state === "lie") {
     extra = "<br><strong>" + hodlT("PSBT lies:") + "</strong> " + hodlT("claims {path} but this session key does not produce this output. Do not sign.", { path: declared.path });
     className = "psbt-bad";
@@ -20160,12 +20171,14 @@ function hodlRenderOutputHtml(output, index, network, map, entries, derivationBu
   let addressHtml = address.startsWith("script ") ? `<span class="psbt-address">${hodlEscapeHtml(address)}</span>` : hodlPublicInlineHtml(address, { className: "psbt-address", label: hodlTText("Address") }) + hodlAddressQrButton(address, hodlTText("Output {n}", { n: index }), { kind: "address", previewOnly: true });
   return "<p class='" + className + "'" + (declared && declared.state === "lie" ? "" : declared && declared.state === "unwatched" ? " data-declared-output='unwatched'" : scanTypeUnchecked || (scan.state !== "ours" && declared && declared.state === "ours" && declared.typeUnchecked) ? " data-declared-output='type-unchecked'" : scan.state !== "ours" && declared && declared.state === "ours" ? " data-declared-output='outside-compared'" : "") + "><strong>" + hodlT("Output {n}", { n: index }) + "</strong><br><span class='psbt-amount'>" + hodlSats(output.amount) + " BTC</span><br>" + addressHtml + extra + "</p>";
 }
-function hodlOwnershipWarning(outputs, network, map) {
+function hodlOwnershipWarning(outputs, network, map, verifiedOwn = null) {
   if (!map || !map.size) return "";
   let owned = [], ownedOutputs = [], foreignOutputs = [];
-  for (let output of outputs) {
+  for (let index = 0; index < outputs.length; index++) {
+    let output = outputs[index];
     let scan = matchOwnership(map, output.script);
     if (scan.state !== "ours") scan = matchOwnership(map, hodlAddr(output.script, network));
+    if (scan.state !== "ours" && verifiedOwn?.has(index)) scan = { state: "ours", role: verifiedOwn.get(index).role };
     if (scan.state === "ours") {
       owned.push(scan);
       ownedOutputs.push(output);
@@ -20473,6 +20486,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   }
   html.push("<p class='label psbt-section-label'>" + hodlT("Tx outputs") + " <span class='label-value'>(" + tx.outputs.length + ")</span></p><p class='muted label-description'>" + hodlT("Where this transaction sends bitcoin") + "</p>");
   let ownershipMap = hodlSessionOwnership(network);
+  const verifiedOwn = new Map();
   // Output blocks are capped at the window and spend from the view's render
   // budget; the ownership warning below still analyses every output.
   const shownOutputs = budget.take(Math.min(tx.outputs.length, limits.outputs));
@@ -20483,15 +20497,15 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   // those are rendered again and discarded until the budget runs out (GLM
   // 5.3's review of #1031). A spent budget (main and reserve pool) stays spent, so the loop can stop.
   for (let index = 0; only?.kind === "outputs" && index < outputsFrom && (derivationBudget.remaining > 0 || derivationBudget.reserve > 0); index++) {
-    hodlRenderOutputHtml(tx.outputs[index], index, network, ownershipMap, psbt.outputs[index], derivationBudget);
+    hodlRenderOutputHtml(tx.outputs[index], index, network, ownershipMap, psbt.outputs[index], derivationBudget, verifiedOwn);
   }
   for (let index = outputsFrom; index < shownOutputs; index++) {
-    (only ? chunk : html).push(hodlRenderOutputHtml(tx.outputs[index], index, network, ownershipMap, psbt.outputs[index], derivationBudget));
+    (only ? chunk : html).push(hodlRenderOutputHtml(tx.outputs[index], index, network, ownershipMap, psbt.outputs[index], derivationBudget, verifiedOwn));
   }
   const outputsTail = tx.outputs.length > shownOutputs ? elidedNote("outputs", tx.outputs.length - shownOutputs) + moreButton("outputs", tx.outputs.length - shownOutputs) : "";
   if (only?.kind === "outputs") return { chunk: chunk.join(""), tail: outputsTail };
   html.push("<div data-psbt-tail='outputs'>" + outputsTail + "</div>");
-  html.push(hodlOwnershipWarning(tx.outputs, network, ownershipMap));
+  html.push(hodlOwnershipWarning(tx.outputs, network, ownershipMap, verifiedOwn));
   html.push("<hr class='result-divider'>");
   // The inputs render into their own list so the whole section can be wrapped
   // in one collapsed block whose open state depends on what the inputs hold.
@@ -20982,9 +20996,13 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   let glanceTotal = tx.outputs.reduce((sum, output) => sum + output.amount, 0n),
     glanceCount = tx.outputs.length,
     glanceChange = 0n;
-  // The same ownership rule as the warning below, address fallback included,
-  // so the glance line and the warning can never disagree about what is ours.
-  if (ownershipMap.size) for (const output of tx.outputs) if (matchOwnership(ownershipMap, output.script).state === "ours" || matchOwnership(ownershipMap, hodlAddr(output.script, network)).state === "ours") glanceChange += output.amount;
+  // The same ownership rule as the warning below, address fallback and
+  // verified near outputs included, so the glance line and the warning can
+  // never disagree about what is ours.
+  if (ownershipMap.size) for (let index = 0; index < tx.outputs.length; index++) {
+    const output = tx.outputs[index];
+    if (verifiedOwn.has(index) || matchOwnership(ownershipMap, output.script).state === "ours" || matchOwnership(ownershipMap, hodlAddr(output.script, network)).state === "ours") glanceChange += output.amount;
+  }
   let glanceParts = [];
   if (feeProblem) {
     glanceParts.push(feeProblem);
