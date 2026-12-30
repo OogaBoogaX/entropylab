@@ -1488,6 +1488,8 @@ async function hodlApplyPurposeMatch(state, enabled, progress) {
     state.result = result;
     hodlWalletResult = result;
     hodlCommittedResults.add(result);
+    if (enabled) delete state.fields.purposeMatch;
+    else state.fields.purposeMatch = false;
     state.errorSpec = null;
     state.error = "";
     hodlRestoreKey();
@@ -9572,6 +9574,7 @@ async function hodlCalculateKey(progress, action = "derive", options = {}) {
     if (options.isCurrent?.() === false || reviewedInput && importGeneration !== hodlJournalGeneration || importedInput && !hodlKeyManagerPending.includes(importedInput)) throw new HodlDerivationCancelledError();
   };
   let savedNetwork = options.networkChoice ?? (reviewedInput ? lab.importedNetworkChoice ?? importedInput?.fields.network ?? lab.fields.network : undefined);
+  let savedPurposeMatch = reviewedInput ? importedInput?.fields.purposeMatch ?? lab.fields.purposeMatch : lab?.fields.purposeMatch;
   try {
     if (hodlKeyMode !== "key" || hodlBrainHdActive()) {
       hodlThrowIfPassphraseRefused("pass");
@@ -9595,7 +9598,7 @@ async function hodlCalculateKey(progress, action = "derive", options = {}) {
     if (savedNetwork !== undefined && (!["mainnet", "testnet", "signet", "regtest"].includes(chain) || hodlNetworkFamily(chain) !== network)) throw hodlError("The saved network does not match these derivation inputs. Review the network and path in Key Station.");
     // Only the entered purpose decides the initial link; custom suffixes and
     // a manually unchecked result are never inferred again while rendering.
-    if (derivationPlan) derivationPlan.matchPurpose = hardening.purpose && purpose === hodlScriptDefinition(scriptType).purpose;
+    if (derivationPlan) derivationPlan.matchPurpose = savedPurposeMatch !== false && hardening.purpose && purpose === hodlScriptDefinition(scriptType).purpose;
     if ((hodlKeyMode !== "key" || hodlBrainHdActive()) && hodlPassphraseBip39Enabled() && passphrase) {
       let passphraseAnalysis = hodlAnalyzeBip39Passphrase(document.getElementById("pass")?.value ?? "");
       if (passphraseAnalysis.invalidRanges.length || passphraseAnalysis.incomplete || passphraseAnalysis.trailingSeparator) throw hodlError("Correct the highlighted BIP39-word passphrase inconsistencies before deriving.");
