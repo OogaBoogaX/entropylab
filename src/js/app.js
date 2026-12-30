@@ -28983,20 +28983,31 @@ function hodlInitOnlineLock() {
     }
     return note;
   };
+  const firstLockedOnScreen = () => fields().find((candidate) => typeof candidate.getClientRects === "function"
+    && candidate.getClientRects().length > 0
+    && decision(candidate) === "lock") || null;
   const placeNote = () => {
     if (screenedRefusalField?.isConnected === false) dismissScreenedRefusal();
     const note = ensureNote();
     const field = screenedRefusalField || (lastFieldId ? byId(lastFieldId) : null);
     if (isRegistered(field) || (field && field === screenedRefusalField)) {
       if (note.previousElementSibling !== field) field.after(note);
-    } else if (!note.isConnected) document.body.append(note);
+    } else {
+      const fallback = firstLockedOnScreen();
+      if (fallback) {
+        if (note.previousElementSibling !== fallback) fallback.after(note);
+      } else if (!note.isConnected) document.body.append(note);
+    }
   };
   const renderNote = () => {
     if (screenedRefusalField?.isConnected === false) dismissScreenedRefusal();
     const note = ensureNote();
     const isOn = online();
-    const field = lastFieldId ? byId(lastFieldId) : null;
-    const network = isRegistered(field)
+    const focused = lastFieldId ? byId(lastFieldId) : null;
+    const field = isRegistered(focused)
+      ? focused
+      : (screenedRefusalField ? null : firstLockedOnScreen());
+    const network = field
       ? fieldNetwork(field)
       : (typeof hodlNetworkChoice === "string" && hodlNetworkChoice ? hodlNetworkChoice : "mainnet");
     const optedIn = isOn && state.getOptIn();
@@ -29402,8 +29413,10 @@ function hodlInitOnlineLock() {
   const onHelperActivation = (event) => {
     const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
     const helper = target?.closest?.("[data-on-screen-keyboard], #last-words");
-    if (!helper) return;
-    const fieldId = helperFieldIds.get(helper.id);
+    const pad = helper ? null : target?.closest?.("#form .dice-input-pad, #form .card-suit-pad");
+    const control = helper || pad;
+    if (!control) return;
+    const fieldId = helperFieldIds.get(control.id);
     const field = fieldId ? byId(fieldId) : null;
     const locked = isRegistered(field)
       ? decision(field) === "lock"
@@ -29411,6 +29424,32 @@ function hodlInitOnlineLock() {
     if (!locked) return;
     event.preventDefault();
     event.stopImmediatePropagation();
+    if (event.type !== "click") return;
+    let box = isRegistered(field) ? field : null;
+    if (!box) {
+      const form = control.closest?.("#form");
+      box = [...(form?.querySelectorAll?.("input, textarea") || [])]
+        .find((candidate) => isRegistered(candidate) && decision(candidate) === "lock");
+    }
+    if (!box) {
+      box = fields().find((candidate) => keyStation.has(candidate.id)
+        && typeof candidate.getClientRects === "function"
+        && candidate.getClientRects().length > 0
+        && decision(candidate) === "lock");
+    }
+    if (!box) return;
+    try {
+      box.focus?.();
+    } catch {
+      // The activation is already refused; focus only brings the note.
+    }
+    if (box.nextElementSibling?.id === "online-lock-note") {
+      try {
+        box.nextElementSibling.scrollIntoView?.({ block: "nearest" });
+      } catch {
+        // The refusal stands even if the note cannot be scrolled into view.
+      }
+    }
   };
   const onFocusIn = (event) => {
     const field = targetField(event.target);
