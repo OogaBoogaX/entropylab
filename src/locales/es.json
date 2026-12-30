@@ -3809,5 +3809,6 @@
   "Previous conflict": "Conflicto anterior",
   "Next conflict": "Conflicto siguiente",
   "Import records": "Importar registros",
-  "Import and replace conflicts": "Importar y reemplazar conflictos"
+  "Import and replace conflicts": "Importar y reemplazar conflictos",
+  "All of the added inputs' value goes to the fee. Sign only if that is what you meant.": "Todo el valor de las entradas añadidas va a la comisión. Firma solo si eso es lo que querías decir."
 }
