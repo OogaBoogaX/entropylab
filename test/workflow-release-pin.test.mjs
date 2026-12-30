@@ -65,8 +65,30 @@ test("pages-release.yml deploys only the latest published, non-prerelease vMAJOR
   assert.ok(resolve.includes('[ "$STATE" != "false false" ]'), "a draft or prerelease is refused");
   assert.ok(resolve.includes('releases/latest" --jq .tag_name'), "the latest release is read");
   assert.ok(resolve.includes('[ "$LATEST" != "$TAG" ]'), "production never moves back to an older release");
+  assert.ok(resolve.includes('tags?per_page=100" --paginate'), "every page of version tags is read");
+  assert.ok(resolve.includes("--jq '.[].name'"), "the version tag names are read");
+  assert.ok(!resolve.includes("releases?per_page"), "the list of releases is not used");
+  assert.ok(resolve.includes("sort -t . -k 1.2,1n -k 2,2n -k 3,3n | tail -n 1"), "the highest version tag is selected");
+  assert.ok(!resolve.includes("sort -V"), "the step avoids the GNU-only version sort");
+  assert.ok(resolve.includes('[ "$NEWEST" != "$TAG" ]'), "the latest marker cannot roll production back to an older release");
   assert.ok(resolve.includes('[ "$TAG_COMMIT" != "$RUN_SHA" ]'), "the tag must still be the commit Release assets checked");
   assert.doesNotMatch(resolve.split("run: |")[1] ?? "", /\$\{\{/, "the script interpolates no expression: the tag reaches it only through env");
+});
+
+test("both release checks carry the same newest-version check", () => {
+  const newestCheck = (job, name) => {
+    const step = steps(jobBlock(pagesRelease, job)).find((entry) => entry.startsWith(`name: ${name}`));
+    const lines = (step ?? "").split("\n");
+    const start = lines.findIndex((line) => line.trim() === '# "Latest" is a marker that an account able to edit releases can point at');
+    const end = lines.findIndex((line, index) => index > start && line === "          fi");
+    return start >= 0 && end > start ? lines.slice(start, end + 1).join("\n") : "";
+  };
+  const verify = newestCheck("verify", "Resolve the release");
+  const deploy = newestCheck("deploy", "Check the release again");
+  assert.ok(verify, "the resolve step carries the newest-version check");
+  assert.ok(deploy, "the deploy recheck carries the newest-version check");
+  assert.equal(verify.split("\n").length, 9, "the check is the nine-line newest-version block");
+  assert.equal(deploy, verify, "both steps run exactly the same check");
 });
 
 test("production serves only the signed HTML and files from the commit it names", () => {
@@ -378,7 +400,7 @@ test("every check runs before the Pages artifact is uploaded, and the deploy is 
   assert.equal(deploySteps.length, 2, "the deploy job rechecks the release, then deploys");
   const recheck = deploySteps[0];
   assert.ok(recheck.startsWith("name: Check the release again"), "the release is checked again at the last moment");
-  for (const needle of ["releases/tags/$TAG", "releases/latest", "commits/$TAG", "needs.verify.outputs.tag-commit"]) {
+  for (const needle of ["releases/tags/$TAG", "releases/latest", "tags?per_page=100", "commits/$TAG", "needs.verify.outputs.tag-commit"]) {
     assert.ok(recheck.includes(needle), `the recheck reads ${needle}`);
   }
   assert.doesNotMatch(recheck, /^\s*uses:/m, "the recheck runs no action");
@@ -782,7 +804,7 @@ test("the deploy checks again that the tag is still on the default branch", () =
 // answers by the API path it is called with and appends every call to a log;
 // the compare call fails the first FAKE_FAILS times and then answers
 // FAKE_STATUS. The stub sleep returns at once and logs its argument.
-test("the deploy's recheck deploys only while the tag stays on the default branch", { skip: !bash && "needs bash" }, () => {
+const withDeployRecheck = (body) => {
   const recheck = steps(jobBlock(pagesRelease, "deploy")).find((step) => step.startsWith("name: Check the release again"));
   assert.ok(recheck, "the release is checked again at the last moment");
   const script = recheck.split(/\n +run: \|\n/)[1]?.replace(/^ {10}/gm, "");
@@ -801,6 +823,7 @@ test("the deploy's recheck deploys only while the tag stays on the default branc
       'case "$2" in',
       '  *releases/tags/*) echo "false false" ;;',
       '  *releases/latest) echo "$TAG" ;;',
+      '  *tags\\?per_page=100) [ "${FAKE_TAGS_FAIL:-0}" = 1 ] && exit 1; printf \'%b\' "${FAKE_TAGS-$TAG\\n}"; if [ "${FAKE_TAGS_FAIL:-0}" = partial ]; then exit 1; fi ;;',
       '  *commits/*) echo "$TAG_COMMIT" ;;',
       '  *compare/*)',
       '    N=$(cat "$GH_TRIES" 2>/dev/null || printf \'0\\n\')',
@@ -817,13 +840,18 @@ test("the deploy's recheck deploys only while the tag stays on the default branc
     const sleepStub = join(dir, "sleep");
     writeFileSync(sleepStub, ["#!/usr/bin/env bash", 'printf \'%s\\n\' "$*" >> "$SLEEP_LOG"', ""].join("\n"));
     chmodSync(sleepStub, 0o755);
-    const run = (status, { fails = 0, branch = "rock" } = {}) => {
+    const run = (status, { fails = 0, branch = "rock", tags, tagsFail } = {}) => {
       rmSync(log, { force: true });
       rmSync(tries, { force: true });
       rmSync(sleepLog, { force: true });
+      const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, GH_LOG: log, GH_TRIES: tries, SLEEP_LOG: sleepLog, GITHUB_REPOSITORY: "owner/repo", TAG: tag, TAG_COMMIT: commit, DEFAULT_BRANCH: branch, FAKE_STATUS: status, FAKE_FAILS: String(fails) };
+      delete env.FAKE_TAGS;
+      delete env.FAKE_TAGS_FAIL;
+      if (tags !== undefined) env.FAKE_TAGS = tags;
+      if (tagsFail !== undefined) env.FAKE_TAGS_FAIL = String(tagsFail);
       const result = spawnSync("bash", ["--noprofile", "--norc", "-c", script], {
         cwd: dir,
-        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GH_LOG: log, GH_TRIES: tries, SLEEP_LOG: sleepLog, GITHUB_REPOSITORY: "owner/repo", TAG: tag, TAG_COMMIT: commit, DEFAULT_BRANCH: branch, FAKE_STATUS: status, FAKE_FAILS: String(fails) },
+        env,
         encoding: "utf8",
       });
       const calls = existsSync(log) ? readFileSync(log, "utf8") : "";
@@ -831,6 +859,14 @@ test("the deploy's recheck deploys only while the tag stays on the default branc
       const sleeps = existsSync(sleepLog) ? readFileSync(sleepLog, "utf8").split("\n").filter(Boolean) : [];
       return { result, calls, compareCalls, sleeps };
     };
+    body({ commit, run });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+test("the deploy's recheck deploys only while the tag stays on the default branch", { skip: !bash && "needs bash" }, () => {
+  withDeployRecheck(({ commit, run }) => {
     for (const status of ["ahead", "identical"]) {
       const { result, compareCalls, sleeps } = run(status);
       assert.equal(result.status, 0, `compare status ${status}: the deploy proceeds\n${result.stdout}${result.stderr}`);
@@ -875,9 +911,44 @@ test("the deploy's recheck deploys only while the tag stays on the default branc
       assert.equal(calls, "", "no API call was made");
     }
     assert.match(run("ahead").calls, new RegExp(`compare/${commit}\\.\\.\\.rock`), "gh was asked to compare the tag commit against the default branch");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
+});
+
+test("the deploy's recheck refuses a tag that is not the highest version tag", { skip: !bash && "needs bash" }, () => {
+  withDeployRecheck(({ run }) => {
+    for (const tags of [
+      "v1.2.2\nv1.2.3\nv1.1.9\n",
+      "v1.2.3\n",
+      "v1.2.3\nv1.2.02\nv0.10.0\n",
+      "v1.2.3\nnightly\nv9.9.9-rc1\nv1.2.3.1\n",
+    ]) {
+      const { result, compareCalls } = run("ahead", { tags });
+      assert.equal(result.status, 0, `the highest version tag deploys\n${result.stdout}${result.stderr}`);
+      assert.equal(compareCalls, 1, "the branch recheck still runs");
+    }
+    for (const [tags, message] of [
+      ["v1.2.3\nv1.10.0\n", /v1\.2\.3 is not the highest version tag \(v1\.10\.0\)/],
+      ["v1.2.3\nv2.0.0\n", /\(v2\.0\.0\)/],
+      ["v1.2.3\nv1.2.04\n", /\(v1\.2\.04\)/],
+      ["v1.2.10\nv1.2.3\n", /\(v1\.2\.10\)/],
+      ["v1.2.2\nv1.1.0\n", /\(v1\.2\.2\)/],
+      ["", /\(none found\)/],
+    ]) {
+      const { result, compareCalls } = run("ahead", { tags });
+      const output = `${result.stdout}${result.stderr}`;
+      assert.equal(result.status, 1, `a tag that is not the highest version tag is refused\n${output}`);
+      assert.match(output, message);
+      assert.match(output, /delete only that tag, and turn the rule back on at once/, "the refusal says how to recover");
+      assert.equal(compareCalls, 0, "the step stopped before the compare call");
+    }
+    for (const tagsFail of [1, "partial"]) {
+      const { result, compareCalls } = run("ahead", { tags: "v1.2.3\n", tagsFail });
+      const output = `${result.stdout}${result.stderr}`;
+      assert.equal(result.status, 1, `a release list that cannot be read is refused\n${output}`);
+      assert.equal(compareCalls, 0, "the step stopped before the compare call");
+      assert.doesNotMatch(output, /not the highest version tag/);
+    }
+  });
 });
 
 // The site-file comparison block of the verify job's "Check the footer names

@@ -90,6 +90,15 @@ jobs:
             echo "::error title=Not the latest release::$TAG is not the latest release ($LATEST)"
             exit 1
           fi
+          # "Latest" is a marker that an account able to edit releases can point at
+          # any published release, and releases can be un-published. Version tags
+          # cannot be moved or deleted here (repository rule "Release tags are
+          # final"), so the tag must also be the highest version tag.
+          NEWEST=$(gh api "repos/$GITHUB_REPOSITORY/tags?per_page=100" --paginate --jq '.[].name' | { grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' || true; } | sort -t . -k 1.2,1n -k 2,2n -k 3,3n | tail -n 1)
+          if [ "$NEWEST" != "$TAG" ]; then
+            echo "::error title=Not the newest version::$TAG is not the highest version tag (${NEWEST:-none found}). If that tag was pushed by mistake, an administrator can lift the repository rule on version tags, delete only that tag, and turn the rule back on at once."
+            exit 1
+          fi
           git fetch --no-tags --quiet origin "+refs/tags/$TAG:refs/tags/$TAG"
           TAG_COMMIT=$(git rev-parse "refs/tags/$TAG^{commit}")
           if [ "$GITHUB_EVENT_NAME" = workflow_run ] && [ "$TAG_COMMIT" != "$RUN_SHA" ]; then
@@ -547,6 +556,15 @@ jobs:
           LATEST=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           if [ "$LATEST" != "$TAG" ]; then
             echo "::error title=Not the latest release::$TAG is no longer the latest release ($LATEST)"
+            exit 1
+          fi
+          # "Latest" is a marker that an account able to edit releases can point at
+          # any published release, and releases can be un-published. Version tags
+          # cannot be moved or deleted here (repository rule "Release tags are
+          # final"), so the tag must also be the highest version tag.
+          NEWEST=$(gh api "repos/$GITHUB_REPOSITORY/tags?per_page=100" --paginate --jq '.[].name' | { grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' || true; } | sort -t . -k 1.2,1n -k 2,2n -k 3,3n | tail -n 1)
+          if [ "$NEWEST" != "$TAG" ]; then
+            echo "::error title=Not the newest version::$TAG is not the highest version tag (${NEWEST:-none found}). If that tag was pushed by mistake, an administrator can lift the repository rule on version tags, delete only that tag, and turn the rule back on at once."
             exit 1
           fi
           SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
