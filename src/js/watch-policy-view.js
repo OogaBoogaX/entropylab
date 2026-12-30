@@ -28,14 +28,14 @@ export function mountWatchPolicy(host, hodlTText, network) {
     const op = node.op.split(":").at(-1);
     let hint;
     const value = node.lock?.value;
-    if (node.lock?.kind === "blocks") hint = hodlTText("After the output ages {value} blocks", { value });
-    else if (node.lock?.kind === "seconds") hint = hodlTText("After {value} seconds of relative median chain time", { value });
+    if (node.lock?.kind === "blocks") hint = hodlTText("After the output's age in blocks reaches {value}", { value });
+    else if (node.lock?.kind === "seconds") hint = hodlTText("After the output ages {value} seconds in median chain time", { value });
     else if (node.lock?.kind === "height") hint = hodlTText("After block {value}", { value });
-    else if (node.lock?.kind === "timestamp") hint = hodlTText("After median chain time passes {time}", { time: new Date(value * 1000).toISOString() });
+    else if (node.lock?.kind === "timestamp") hint = hodlTText("After chain time passes {time}; chain time runs about an hour behind clocks", { time: new Date(value * 1000).toISOString() });
     else if (op === "pk" || op === "pkh") hint = hodlTText("Signature from this key");
     else if (op.startsWith("and_")) hint = hodlTText("Both conditions");
     else if (op.startsWith("or_") || op === "{}") hint = hodlTText("Alternative paths");
-    else if (op === "tr") hint = hodlTText("Internal key followed by any script paths");
+    else if (op === "tr") hint = hodlTText("First key can spend alone, or any one script path below");
     else if (op === "thresh") hint = hodlTText("Required count followed by conditions");
     if (hint) add(item, "span", " · " + hint, "muted");
     const list = add(item, "ul", "", "condition-tree");
@@ -51,7 +51,7 @@ export function mountWatchPolicy(host, hodlTText, network) {
       }
     }
     if (removed) {
-      add(result, "p", hodlTText("Private key material removed from the input fields."), "edge-note is-private");
+      add(result, "p", hodlTText("A private key was in a box. It was cleared and nothing was inspected. It may still be on your clipboard. Paste public keys or public descriptors only."), "edge-note is-private");
       return;
     }
     const [text, owner, recovery, blocks] = inputs.map(input => input.value.trim());
@@ -67,11 +67,11 @@ export function mountWatchPolicy(host, hodlTText, network) {
     if (template) field("text").value = policy.descriptor;
     add(result, "p", hodlTText("Spending conditions"), "label");
     branch(add(result, "ul", "", "condition-tree"), policy.tree);
-    add(result, "p", hodlTText("This shows conditions, not current spendability. A compatible signer is still required."), "field-note");
+    add(result, "p", hodlTText("This shows the rules, not whether you can spend now. Spending still needs a signer that supports this policy."), "field-note");
     add(result, "p", hodlTText("First address") + " · " + network(), "label");
     add(result, "p", policy.address, "psbt-kv");
     add(result, "p", hodlTText("Bitcoin Core watch-only import"), "label");
-    add(result, "p", hodlTText("Inactive descriptor. Timestamp zero requests a rescan from genesis. Verify independently before importing."), "field-note");
+    add(result, "p", hodlTText("Bitcoin Core won't use this descriptor to generate new addresses. Timestamp zero asks it to scan from the first block. Check the descriptor and address independently before importing."), "field-note");
     const json = add(result, "textarea", policy.json, "field");
     json.id = "watch-policy-json";
     json.readOnly = true;
