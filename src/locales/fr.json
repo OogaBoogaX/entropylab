@@ -3653,5 +3653,6 @@
   "Offer amount": "Montant de l'offre",
   "The invoice amount is not the amount the offer and the request ask for ({expected} msat).": "Le montant de la facture n'est pas le montant demandé par l'offre et la requête ({expected} msat).",
   "The supplied file was not compared: this proof names its file by a hash this tool does not compute. The proof's own path matches the supplied header, but nothing here ties it to your file.": "Le fichier fourni n'a pas été comparé : cette preuve nomme son fichier par un hash que cet outil ne calcule pas. Le chemin de la preuve correspond à l'en-tête fourni, mais rien ici ne le lie à votre fichier.",
-  "Your edits were replaced by the PSBT above.": "Vos modifications ont été remplacées par le PSBT ci-dessus."
+  "Your edits were replaced by the PSBT above.": "Vos modifications ont été remplacées par le PSBT ci-dessus.",
+  "Pays recipient {n} ({address}…)": "Pays destinataire {n} ({address}…)"
 }

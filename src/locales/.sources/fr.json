@@ -3653,5 +3653,6 @@
   "Offer amount": "76b53bc64550e8bde39c08b4640b223907ba37f007ea8bcdf7ece8485c79e0a5",
   "The invoice amount is not the amount the offer and the request ask for ({expected} msat).": "af30768e756aa09f50ddca9162013806d029eeb870e1578061aaa086fbbf701a",
   "The supplied file was not compared: this proof names its file by a hash this tool does not compute. The proof's own path matches the supplied header, but nothing here ties it to your file.": "04069d16391440d3b980b5c1c54c9c116d26c9a0969665f64cc9663155cbcc6e",
-  "Your edits were replaced by the PSBT above.": "61db19d32862fd60be572cf71d3190172679c716569f6d219b13ebca38722565"
+  "Your edits were replaced by the PSBT above.": "61db19d32862fd60be572cf71d3190172679c716569f6d219b13ebca38722565",
+  "Pays recipient {n} ({address}…)": "6a5c55865d06296cefec233f00be376cb14bd0d3f35ace3812b932167c4e31cc"
 }
