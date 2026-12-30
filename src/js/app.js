@@ -7485,10 +7485,32 @@ function hodlUpdateEntropyInput(input, format, targetWords = hodlTargetWordCount
 function hodlRenderLastWordPicker(container, candidates, selected, onPick, settings = {}) {
   if (!container) return;
   container.innerHTML = "";
+  const noteId = `${container.id || "last-words"}-note`;
+  let note = document.getElementById(noteId);
+  if (note && (note.parentNode !== container.parentNode || !note.hasAttribute("data-last-word-note"))) note = null;
+  if (!settings.lastWordNote || !candidates || !candidates.length) {
+    if (note) {
+      note.hidden = true;
+      note.textContent = "";
+    }
+    note = null;
+  } else {
+    if (!note) {
+      note = document.createElement("p");
+      note.id = noteId;
+      note.className = "field-note";
+      note.setAttribute("data-last-word-note", "");
+      if (container.nextSibling) container.parentNode.insertBefore(note, container.nextSibling);
+      else container.parentNode.appendChild(note);
+    }
+    note.hidden = false;
+    note.textContent = hodlTText("Entering a phrase you already have? If its last word is not in this list, check every word and its position against your backup. Do not choose a different last word.");
+  }
   if (!candidates || !candidates.length) return;
   if (candidates.length <= 16 && !settings.forceSelect) {
     container.innerHTML = candidates.map((word) => `<button type="button" class="tab${word === selected ? " active" : ""}" data-lw="${word}" data-i18n-skip aria-pressed="${word === selected}">${word}</button>`).join("");
     container.querySelectorAll("[data-lw]").forEach((button) => {
+      if (note) button.setAttribute("aria-describedby", note.id);
       button.onclick = () => onPick(button.dataset.lw || "");
     });
     return;
@@ -7500,6 +7522,7 @@ function hodlRenderLastWordPicker(container, candidates, selected, onPick, setti
   // The panel's change listener finds this select by this hook: its label is
   // translated, so matching the English text missed it in every other locale.
   select.setAttribute("data-last-word-select", "");
+  if (note) select.setAttribute("aria-describedby", note.id);
   if (!selected) {
     let placeholder = document.createElement("option");
     placeholder.value = placeholderValue;
@@ -8176,7 +8199,7 @@ function hodlRenderKeyForm() {
       let rawValue = input.value, value = rawValue.trim(), meta = hodlElement("#seed-meta"), picker = hodlElement("#last-words"), analysis = hodlRenderSeedInputState(input, config.words);
       if (hodlLooksExtendedKey(value)) {
         let status = hodlSinglesigImportStatus(value, hodlSelectedKeyNetwork());
-        picker.innerHTML = "";
+        hodlRenderLastWordPicker(picker, []);
         meta.textContent = status.message;
         meta.className = "muted " + (status.ok ? status.warning ? "err" : "ok" : "err");
         return;
@@ -8184,14 +8207,14 @@ function hodlRenderKeyForm() {
       if (!/[0-9]/.test(value) && !/[^\x00-\x7F]/.test(value)) {
         let problem = hodlSeedTextProblem(value);
         if (problem) {
-          picker.innerHTML = "";
+          hodlRenderLastWordPicker(picker, []);
           hodlRenderSeedProgress("seed-meta", "words", analysis.tokens.length, config.words, hodlMetaCue(hodlTText(problem.key, problem.vars), "error"));
           return;
         }
       }
       let finalContext = analysis.finalContext, validation = hodlValidateTargetMnemonic(value, config.words), entered = analysis.tokens.length, progress = (cue) => hodlRenderSeedProgress("seed-meta", "words", entered, config.words, cue);
       if (finalContext) {
-        hodlRenderLastWordPicker(picker, finalContext.candidates, finalContext.selected, (word) => hodlReplaceSeedFinalWord(input, finalContext, word), { forceSelect: true, resettable: true, targetWords: config.words, placeholder: hodlTText("Choose {article} {n}th word", { article: hodlTText(config.words === 18 ? "an" : "a"), n: config.words }) });
+        hodlRenderLastWordPicker(picker, finalContext.candidates, finalContext.selected, (word) => hodlReplaceSeedFinalWord(input, finalContext, word), { forceSelect: true, resettable: true, lastWordNote: true, targetWords: config.words, placeholder: hodlTText("Choose {article} {n}th word", { article: hodlTText(config.words === 18 ? "an" : "a"), n: config.words }) });
         // The final pick reads as the BitBox one does, and a checksum-valid
         // phrase as the D++ one does, in the same words.
         if (!finalContext.finalToken) progress(hodlMetaCue(hodlTText("Choose final checksum word below")));
@@ -8200,7 +8223,7 @@ function hodlRenderKeyForm() {
         else progress(hodlMetaCue(hodlTText(finalContext.matchingCandidates.length === 1 ? "{n} valid checksum word starts with “{prefix}”" : "{n} valid checksum words start with “{prefix}”", { n: finalContext.matchingCandidates.length, prefix: finalContext.prefix }), "next"));
         return;
       }
-      picker.innerHTML = "";
+      hodlRenderLastWordPicker(picker, []);
       let invalidWord = analysis.invalidWords[0];
       if (analysis.excessCount) progress(hodlMetaCue(hodlTText(analysis.excessCount === 1 ? "{n} extra word highlighted · remove it to continue" : "{n} extra words highlighted · remove them to continue", { n: analysis.excessCount }), "error"));
       else if (invalidWord) progress(hodlMetaCue(hodlTText("Word {n} (“{word}”) is not on the BIP39 English list · correct to continue", { n: invalidWord.index + 1, word: invalidWord.word }), "error"));
