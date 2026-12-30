@@ -1199,6 +1199,123 @@ test("a paste without beforeinput data is screened by the input fallback", () =>
   assert.deepEqual(refused.last(), { code: "mask-paste-refused", char: "•" });
 });
 
+const datalessBeforeinput = (field, inputType, cancelable) => field.dispatchEvent({
+  type: "beforeinput", inputType, data: null,
+  dataTransfer: null, cancelable, isComposing: false,
+});
+
+for (const inputType of ["insertFromPaste", "insertFromDrop"]) {
+  for (const cancelable of [true, false]) {
+    test(`a dataless ${inputType} (cancelable ${cancelable}) that never happens leaves no stale caret`, () => {
+      const { field, vault } = maskBound();
+      field.type("keep");
+      field.select(1, 3);
+      datalessBeforeinput(field, inputType, cancelable);
+      // No edit and no input followed. The base spliced the later fill at
+      // the saved caret and stored "kecretpp".
+      field.value = "secretpw";
+      field.dispatchEvent({ type: "input" });
+      assert.equal(vault.text(), "secretpw");
+      masked(field, vault);
+    });
+  }
+}
+
+test("a dataless paste that never happens leaves no stale caret for a shorter fill", () => {
+  const { field, vault } = maskBound();
+  field.type("keep");
+  field.select(1, 3);
+  datalessBeforeinput(field, "insertFromPaste", true);
+  // The base took the shorter value as a deletion and stored "k".
+  field.value = "z";
+  field.dispatchEvent({ type: "input" });
+  assert.equal(vault.text(), "z");
+  masked(field, vault);
+});
+
+for (const [start, end] of [[0, 0], [0, 2], [2, 4], [4, 4]]) {
+  test(`a dataless paste that never happens leaves no stale caret at ${start}..${end} for a later fill`, () => {
+    const { field, vault } = maskBound();
+    field.type("keep");
+    field.select(start, end);
+    datalessBeforeinput(field, "insertFromPaste", true);
+    // No edit and no input followed. A password manager fills the field.
+    field.value = "secretpw";
+    field.dispatchEvent({ type: "input" });
+    assert.equal(vault.text(), "secretpw");
+    masked(field, vault);
+  });
+}
+
+test("a mixed value that does not confirm a stale paste caret is not spliced", () => {
+  const { field, vault } = maskBound();
+  field.type("keep");
+  field.select(1, 3);
+  // An uncancelable dataless yank was outside the base's mask-paste set, so
+  // its all-bullet slice was not refused: the stale caret stored "k••p".
+  datalessBeforeinput(field, "insertFromYank", false);
+  field.value = "z•••";
+  field.dispatchEvent({ type: "input" });
+  assert.equal(vault.text(), "keep");
+  masked(field, vault);
+});
+
+for (const [start, end, expected] of [
+  [1, 3, "kXYZp"],
+  [0, 0, "XYZkeep"],
+  [4, 4, "keepXYZ"],
+  [0, 4, "XYZ"],
+]) {
+  test(`a dataless paste that really happens still lands at ${start}..${end}`, () => {
+    const { field, vault } = maskBound();
+    field.type("keep");
+    field.select(start, end);
+    assert.equal(pasteWithoutData(field, "XYZ", true), true);
+    assert.equal(vault.text(), expected);
+    masked(field, vault);
+  });
+}
+
+test("typing after a dataless paste that never happens uses its own caret", () => {
+  const { field, vault } = maskBound();
+  field.type("keep");
+  field.select(1, 3);
+  datalessBeforeinput(field, "insertFromPaste", true);
+  field.select(vault.length);
+  field.type("q");
+  assert.equal(vault.text(), "keepq");
+  masked(field, vault);
+});
+
+for (const inputType of ["insertFromYank", "insertFromPasteAsQuotation"]) {
+  test(`${inputType} is screened for mask characters`, () => {
+    const refused = maskBound();
+    refused.field.type("keep");
+    refused.field.select(1, 3);
+    const before = maskFieldState(refused.field, refused.vault);
+    // The base treated this as an ordinary insertion and stored "k••••p".
+    assert.equal(refused.field.edit(inputType, { data: "••••" }), false);
+    assert.deepEqual(maskFieldState(refused.field, refused.vault), before);
+    assert.deepEqual(refused.last(), { code: "mask-paste-refused", char: "•" });
+
+    const mixed = maskBound();
+    mixed.field.type("keep");
+    mixed.field.select(1, 3);
+    mixed.field.edit(inputType, { data: "ab•cd" });
+    assert.equal(mixed.vault.text(), "kab•cdp");
+    masked(mixed.field, mixed.vault);
+    assert.deepEqual(mixed.last(), { code: "mask-char-in-paste", char: "•" });
+
+    const plain = maskBound();
+    plain.field.type("keep");
+    plain.field.select(1, 3);
+    plain.field.edit(inputType, { data: "xy" });
+    assert.equal(plain.vault.text(), "kxyp");
+    masked(plain.field, plain.vault);
+    assert.equal(plain.last(), null);
+  });
+}
+
 test("the notifying setBytes paste route refuses a mask before touching the vault", () => {
   const refused = maskBound();
   refused.field.type("keep");

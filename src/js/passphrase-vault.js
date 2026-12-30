@@ -184,7 +184,7 @@ const isCompositionInputType = (type) => COMPOSITION_INPUT_TYPES.has(type ?? "")
 // shows exactly what the vault holds.
 export const singleLineText = (text) => text.replace(/[\r\n]+$/, "").replace(/\r\n|[\r\n]/g, " ");
 
-const MASK_PASTE_INPUT_TYPES = new Set(["insertFromPaste", "insertFromDrop"]);
+const MASK_PASTE_INPUT_TYPES = new Set(["insertFromPaste", "insertFromDrop", "insertFromYank", "insertFromPasteAsQuotation"]);
 // Only the code and the single mask character survive this check. In
 // particular, no pasted text is retained in the binding's state.
 const maskPasteNotice = (text) => {
@@ -576,6 +576,7 @@ export const bindVaultField = (field, vault, { active = () => true, onMaskPaste 
       pending = null;
       return;
     }
+    if (pending?.paste && !confirmsCaret(pending, value)) pending = null;
     if (pending) {
       const { start, end, paste: isPaste } = pending, added = value.length - (vault.length - (end - start));
       reportMaskPaste(null);
