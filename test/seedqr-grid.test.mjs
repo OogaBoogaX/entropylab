@@ -16,6 +16,7 @@
 // Run with: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -167,6 +168,33 @@ test("pasted SeedQR digits and CompactSeedQR hex are read; anything else is refu
   assert.equal(parseSeedQrText(`2048${twelve.digits.slice(4)}`), null);
   assert.equal(parseSeedQrText(twelve.words), null);
   assert.equal(parseSeedQrText(""), null);
+});
+
+test("all-digit strings at CompactSeedQR lengths are refused; hex with a letter is read", () => {
+  const twelve = spec.vectors.find((entry) => entry.name === "vector 5 standard");
+  const twentyFour = spec.vectors.find((entry) => entry.name === "vector 1 standard");
+  const cutShort = [
+    twelve.digits.slice(0, 32),
+    twentyFour.digits.slice(0, 64),
+    twentyFour.digits.slice(0, 32),
+  ];
+  for (const digits of cutShort) {
+    assert.equal(parseSeedQrText(digits), null);
+    assert.equal(parseSeedQrText(digits.match(/..../g).join(" ")), null);
+  }
+
+  const oneLetter = parseSeedQrText("0".repeat(31) + "a");
+  assert.equal(oneLetter.format, "compact-seedqr");
+  // BIP39, independently of the parser: append the first four SHA-256 bits
+  // to the 128 entropy bits, then split the 132 bits into 11-bit indices.
+  const entropy = new Uint8Array(16);
+  entropy[15] = 0x0a;
+  const entropyBits = Array.from(entropy, (byte) => byte.toString(2).padStart(8, "0")).join("");
+  const checksum = createHash("sha256").update(entropy).digest()[0] >> 4;
+  const bitString = `${entropyBits}${checksum.toString(2).padStart(4, "0")}`;
+  const expectedIndices = bitString.match(/.{11}/g).map((group) => parseInt(group, 2));
+  assert.equal(wordsOf(oneLetter.indices), wordsOf(expectedIndices));
+  assert.equal(parseSeedQrText("0".repeat(63) + "F").format, "compact-seedqr");
 });
 
 // ── Error injection ────────────────────────────────────────────────────────

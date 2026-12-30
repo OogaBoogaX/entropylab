@@ -1140,7 +1140,7 @@ test("(a20) a refused ECDSA history comparison fails closed under the preview an
   assert.throws(() => rockApp.hodlPsbtRenderNonceHistoryComparison(), /Nonce comparison limit exceeded/);
 });
 
-test("(a21) unreadable signature coverage suppresses the single-item history all-clear in preview only", async () => {
+test("(a21) unreadable signature coverage suppresses the single-item history all-clear in both builds", async () => {
   const earlier = "2026-09-10T20:15:30.000Z", checkedAt = "2026-09-11T20:15:30.000Z";
   const sourceTag = new Uint8Array(36).fill(0x99);
   const der = derEncode(Uint8Array.of(...fill(0x70), ...fill(0x41)));
@@ -1166,7 +1166,28 @@ test("(a21) unreadable signature coverage suppresses the single-item history all
   assert.equal(preview.historyResult.innerHTML, "", "no psbt-ok history line");
   assert.equal(preview.app.hodlPsbtNonceHistoryVerdict, "incomplete");
   const release = await runWithHistory(false);
-  assert.notEqual(release.historyResult.innerHTML, "", "rock's history line is unchanged");
+  assert.doesNotMatch(release.historyResult.innerHTML, /data-nonce-history-finding="ecdsa-clean"/);
+  assert.doesNotMatch(release.historyResult.innerHTML, /data-nonce-history-finding='ecdsa-clean'/);
+  assert.equal(release.app.hodlPsbtNonceHistoryVerdict, "incomplete");
+});
+
+// Control for (a21): the release build still draws its green ECDSA history
+// line when every signature could be inspected, so the suppressed line above
+// is the fix's doing and not a fixture that never compares.
+test("(a21b) two readable ECDSA signatures keep the single-item history all-clear in the release build", async () => {
+  const earlier = "2026-09-10T20:15:30.000Z", checkedAt = "2026-09-11T20:15:30.000Z";
+  const sourceTag = new Uint8Array(36).fill(0x99);
+  const fixture = () => appTapPsbt([
+    [{ type: 2, keydata: PUB, val: Uint8Array.of(...derEncode(Uint8Array.of(...fill(0x70), ...fill(0x41))), 0x01) }],
+    [{ type: 2, keydata: PUB, val: Uint8Array.of(...derEncode(Uint8Array.of(...fill(0x71), ...fill(0x42))), 0x01) }],
+  ]);
+  const release = await makeAppHarness({ hodlNoncePreview: false }, true);
+  release.app.__set.hodlPsbtNonceHistory([nonceHistoryRecord({
+    checkedAt: earlier, pubkey: PUB, r: fill(0x33), sighash: fill(0x88), valid: true,
+  })]);
+  release.renderSingle(fixture(), sourceTag, checkedAt);
+  assert.equal(release.app.hodlPsbtCurrentNonceRecords.length, 2, "fixture: both ECDSA signatures are readable");
+  assert.match(release.historyResult.innerHTML, /data-nonce-history-finding="ecdsa-clean"/);
   assert.equal(release.app.hodlPsbtNonceHistoryVerdict, "clean");
 });
 

@@ -397,13 +397,15 @@ export function checkSeedQrGrid(grid, size) {
 }
 
 // Pasted SeedQR digits (48 or 96, spacing ignored) or CompactSeedQR hex (32
-// or 64 characters). Returns the classifier's { format, words, indices },
-// or null. The caller owns `indices`.
+// or 64 characters with at least one letter a-f). An all-digit string of
+// that length is almost always a Standard SeedQR cut short, so it is refused.
+// Returns the classifier's { format, words, indices }, or null. The caller
+// owns `indices`.
 export function parseSeedQrText(text) {
   const compact = String(text ?? "").replace(/\s+/g, "");
   let bytes = null;
   if (/^\d+$/.test(compact) && (compact.length === 48 || compact.length === 96)) bytes = new TextEncoder().encode(compact);
-  else if (/^[0-9a-f]+$/i.test(compact) && (compact.length === 32 || compact.length === 64)) bytes = Uint8Array.from(compact.match(/../g), (pair) => parseInt(pair, 16));
+  else if (/^[0-9a-f]+$/i.test(compact) && (compact.length === 32 || compact.length === 64) && /[a-f]/i.test(compact)) bytes = Uint8Array.from(compact.match(/../g), (pair) => parseInt(pair, 16));
   if (!bytes) return null;
   try {
     const classified = classifyQrPayload(bytes);

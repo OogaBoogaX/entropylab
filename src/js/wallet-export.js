@@ -222,13 +222,64 @@ var hodlWalletExport = (() => {
   // How many earlier slots in `keys` hold the same extended key as slot `index`.
   const keyOccurrence = (keys, index) => keys.slice(0, index).filter((key) => key === keys[index]).length;
 
-  // Core numbers every pubkey provider, including a constant Taproot
-  // internal key that is not an xpub. The supported tr(NUMS,sortedmulti_a)
-  // shape puts NUMS at key_exp_index 0, so co-signer caches belong at 1..n.
-  // Native / nested / legacy wrappers have no extra provider and stay 0..n-1.
-  const cacheKeyExpIndex = (descriptor, xpubIndex) => {
+  // Core numbers every key expression of a descriptor in parse order
+  // (src/script/descriptor.cpp ParsePubkeyInner): a raw hex public key, an
+  // x-only key, a WIF key and an extended key each take the next
+  // key_exp_index; an [fp/path] origin prefix adds nothing. Only extended
+  // keys write a cache record, under their own index, so the cache record
+  // of the n-th extended key (xpubIndex, repeats included) sits under the
+  // number of key expressions in front of it: in
+  // wsh(multi(1,<raw key>,<xpub>/0/*)) the xpub's parent is cached under 1.
+  const CACHE_SHAPE_UNSUPPORTED = "wallet.dat export: unsupported descriptor shape";
+  const cacheKeyExpIndexes = (descriptor) => {
     const body = stripChecksum(descriptor);
-    return /^tr\([0-9a-fA-F]{64},/.test(body) ? xpubIndex + 1 : xpubIndex;
+    // musig() gives its aggregate key an index of its own, which this walk
+    // does not model: fail closed rather than number a cache record wrong.
+    if (body.includes("musig(")) throw new Error(CACHE_SHAPE_UNSUPPORTED);
+    const stack = []; // enclosing function names, outermost first
+    let keyExpressions = 0;
+    const indexes = [];
+    let start = 0;
+    for (let at = 0; at <= body.length; at++) {
+      const ch = body[at];
+      if (at < body.length && ch !== "(" && ch !== ")" && ch !== "," && ch !== "{" && ch !== "}") continue;
+      const run = body.slice(start, at);
+      start = at + 1;
+      if (ch === "(") {
+        // A run directly followed by "(" is a function name; a miniscript
+        // wrapper prefix (v:, vc:) is not part of the name.
+        stack.push(run.slice(run.lastIndexOf(":") + 1));
+        continue;
+      }
+      if (run !== "") {
+        // Any other run is an argument of the enclosing function (still on
+        // the stack when the run ends at ")"): drop a leading
+        // [fingerprint/path] origin, then count it when it is a key
+        // expression.
+        const arg = run.replace(/^\[[^\]]*\]/, "");
+        const extended = /^(?:xpub|xprv|tpub|tprv)[1-9A-HJ-NP-Za-km-z]+/.test(arg);
+        const key = extended
+          || /^0[23][0-9a-fA-F]{64}$/.test(arg)
+          || /^04[0-9a-fA-F]{128}$/.test(arg)
+          || (/^[0-9a-fA-F]{64}$/.test(arg) && stack[stack.length - 1] !== "sha256" && stack[stack.length - 1] !== "hash256")
+          || /^[5KL9c][1-9A-HJ-NP-Za-km-z]{50,51}$/.test(arg);
+        if (key) {
+          if (extended) {
+            indexes.push(keyExpressions);
+          }
+          keyExpressions++;
+        }
+      }
+      if (ch === ")") stack.pop();
+    }
+    return indexes;
+  };
+  const cacheKeyExpIndex = (descriptor, xpubIndex) => {
+    const indexes = cacheKeyExpIndexes(descriptor);
+    if (!Number.isInteger(xpubIndex) || xpubIndex < 0 || xpubIndex >= indexes.length) {
+      throw new Error(CACHE_SHAPE_UNSUPPORTED);
+    }
+    return indexes[xpubIndex];
   };
 
   // One descriptor export unit per account branch: the watch-only descriptor
@@ -765,6 +816,7 @@ var hodlWalletExport = (() => {
     descriptorKeyTail,
     extendedKeyBody,
     cacheKeyExpIndex,
+    cacheKeyExpIndexes,
     assertDescriptorShape,
     FLAG_DISABLE_PRIVATE_KEYS,
   };

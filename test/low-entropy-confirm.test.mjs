@@ -18,6 +18,7 @@ import {
   nextDialogFocus,
 } from "../src/js/low-entropy-confirm.js";
 import { initFingerprintCollisionConfirm } from "../src/js/fingerprint-collision-confirm.js";
+import { initBlankPassphraseConfirm } from "../src/js/blank-passphrase-confirm.js";
 import { MiniDocument } from "./mini-dom.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -215,6 +216,7 @@ test("the focus trap cycles forward and backward through the dialog", () => {
 const decisionDialogs = [
   { name: "low entropy", init: initLowEntropyConfirm, prefix: "low-entropy", cancel: "more", first: "more", payload: { bits: "25.8", recommended: 256, words: 24 } },
   { name: "fingerprint collision", init: initFingerprintCollisionConfirm, prefix: "fingerprint-collision", cancel: "cancel", first: "proceed", payload: "deadbeef" },
+  { name: "blank passphrase", init: initBlankPassphraseConfirm, prefix: "blank-passphrase", cancel: "enter", proceed: "continue", first: "enter", payloadFor: (opener) => opener },
 ];
 
 async function withDecisionDialog(definition, run) {
@@ -223,7 +225,8 @@ async function withDecisionDialog(definition, run) {
   globalThis.document = document;
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: store });
   try {
-    const dialog = definition.init(), el = (name) => document.getElementById(`${definition.prefix}-${name}`);
+    const proceed = definition.proceed || "proceed";
+    const dialog = definition.init(), el = (name) => document.getElementById(`${definition.prefix}-${name === "proceed" ? proceed : name}`);
     for (const node of document.querySelectorAll("button, input")) {
       node.focus = () => { document.activeElement = node; };
       node.click = () => node.dispatchEvent({ type: "click", target: node });
@@ -232,7 +235,8 @@ async function withDecisionDialog(definition, run) {
     opener.focus = () => { document.activeElement = opener; };
     document.body.append(opener);
     opener.focus();
-    await run({ document, store, dialog, el, opener, open: (proceed, cancel) => dialog.open(definition.payload, proceed, cancel) });
+    const payload = definition.payloadFor ? definition.payloadFor(opener) : definition.payload;
+    await run({ document, store, dialog, el, opener, open: (proceed, cancel) => dialog.open(payload, proceed, cancel) });
   } finally {
     globalThis.document = savedDocument;
     if (savedStorage) Object.defineProperty(globalThis, "localStorage", savedStorage);
@@ -347,6 +351,29 @@ for (const definition of decisionDialogs) {
     });
   });
 }
+
+test("blank passphrase dismissal focuses the supplied field and only Continue accepts", async () => {
+  await withDecisionDialog(decisionDialogs[2], async (h) => {
+    const field = h.document.createElement("input");
+    field.id = "psbt-pass";
+    field.focus = () => { h.document.activeElement = field; };
+    h.document.body.append(field);
+    for (const kind of ["button", "Escape", "backdrop"]) {
+      const decision = h.dialog.open(field);
+      assert.equal(h.document.activeElement, h.el("enter"), "the safe action has the initial focus");
+      dismissDecision(kind, h, decisionDialogs[2]);
+      assert.equal(await decision, false, kind);
+      assert.equal(h.document.activeElement, field, kind);
+    }
+    const accepted = h.dialog.open(field);
+    h.el("continue").click();
+    assert.equal(await accepted, true);
+    const outside = h.dialog.open(field), active = h.document.activeElement;
+    h.dialog.close({ restoreFocus: false });
+    assert.equal(await outside, false);
+    assert.equal(h.document.activeElement, active, "an outside teardown moves no focus");
+  });
+});
 
 test("low entropy acknowledgement requires Proceed on an active decision", async () => {
   for (const kind of ["button", "Escape", "backdrop"]) {

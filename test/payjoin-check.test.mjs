@@ -58,34 +58,49 @@ const pair = (key, value) => concat([varint(key.length), key, varint(value.lengt
 const witnessUtxo = (sats, script) => pair(Uint8Array.of(0x01), concat([le64(sats), varint(script.length), script]));
 const finalWitness = (stack = Uint8Array.of(0x01, 0x00)) => pair(Uint8Array.of(0x08), stack);
 const finalScriptSig = (script = Uint8Array.of(0x00)) => pair(Uint8Array.of(0x07), script);
+// Valid key and signature encodings keep the second parser from rejecting
+// these fixtures before the rule under test runs. This is secp256k1's generator.
+const validPubkey = Uint8Array.of(
+  0x02,
+  0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+  0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+  0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+  0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98,
+);
+const validXonly = validPubkey.slice(1);
+const validEcdsaSignature = Uint8Array.of(
+  0x30, 0x44,
+  0x02, 0x20, ...Array(32).fill(0x01),
+  0x02, 0x20, ...Array(32).fill(0x02),
+  0x01,
+);
 const keypath = (fingerprint = [1, 2, 3, 4]) => {
-  const key = concat([Uint8Array.of(0x06), Uint8Array.from(Array(33).fill(0x02))]);
+  const key = concat([Uint8Array.of(0x06), validPubkey]);
   const value = concat([Uint8Array.from(fingerprint), le32(0)]);
   return pair(key, value);
 };
 const tapKeypath = (fingerprint = [1, 2, 3, 4]) => {
-  const key = concat([Uint8Array.of(0x16), Uint8Array.from(Array(32).fill(0x04))]);
+  const key = concat([Uint8Array.of(0x16), validXonly]);
   const value = concat([Uint8Array.of(0x00), Uint8Array.from(fingerprint), le32(0)]);
   return pair(key, value);
 };
 const partialSig = () => {
-  const key = concat([Uint8Array.of(0x02), Uint8Array.from(Array(33).fill(0x03))]);
-  const value = Uint8Array.from(Array(71).fill(0x30));
-  return pair(key, value);
+  const key = concat([Uint8Array.of(0x02), validPubkey]);
+  return pair(key, validEcdsaSignature);
 };
 const tapKeySig = () => pair(Uint8Array.of(0x13), Uint8Array.from(Array(64).fill(0x01)));
 const tapScriptSig = () => {
-  const key = concat([Uint8Array.of(0x14), Uint8Array.from(Array(32).fill(0x05)), Uint8Array.from(Array(32).fill(0x06))]);
+  const key = concat([Uint8Array.of(0x14), validXonly, Uint8Array.from(Array(32).fill(0x06))]);
   const value = Uint8Array.from(Array(64).fill(0x02));
   return pair(key, value);
 };
 const outputKeypath = (fingerprint = [1, 2, 3, 4]) => {
-  const key = concat([Uint8Array.of(0x02), Uint8Array.from(Array(33).fill(0x02))]);
+  const key = concat([Uint8Array.of(0x02), validPubkey]);
   const value = concat([Uint8Array.from(fingerprint), le32(0)]);
   return pair(key, value);
 };
 const outputTapKeypath = (fingerprint = [1, 2, 3, 4]) => {
-  const key = concat([Uint8Array.of(0x07), Uint8Array.from(Array(32).fill(0x04))]);
+  const key = concat([Uint8Array.of(0x07), validXonly]);
   const value = concat([Uint8Array.of(0x00), Uint8Array.from(fingerprint), le32(0)]);
   return pair(key, value);
 };
@@ -1308,6 +1323,119 @@ test("a P2WPKH sender keeps the one-vbyte re-sign allowance", () => {
   const result = checkPayjoinProposal(orig, prop, options({ minFeeRate: 52.5 }));
   assert.equal(result.status, "ok");
   assert.deepEqual(result.problems, []);
+});
+
+// --- Malformed fields, parser failures and payment amounts ------------------
+
+test("key data on a keyless sender-input field is refused", () => {
+  const doc = withPairs(taprootProposal(), "inputs", 0, [
+    { key: "0300", value: "02000000" },
+  ]);
+  const result = checkPayjoinProposal(taprootOriginal(), doc, options());
+  const problem = result.problems.find((p) => p.code === "sender_input_field_added");
+  assert.ok(problem);
+  assert.equal(problem.input, 0);
+});
+
+test("a field decode error is a problem for the document that carries it", () => {
+  const malformed = {
+    key: "0300",
+    value: "02000000",
+    decodeError: "this field must not carry key data",
+  };
+  const inProposal = checkPayjoinProposal(
+    taprootOriginal(),
+    withPairs(taprootProposal(), "inputs", 0, [malformed]),
+    options(),
+  );
+  assert.ok(inProposal.problems.some((p) => p.code === "proposal_field_malformed"));
+  assert.equal(inProposal.problems.filter((p) => p.code === "proposal_field_malformed").length, 1);
+
+  const inOriginal = checkPayjoinProposal(
+    withPairs(taprootOriginal(), "inputs", 0, [malformed]),
+    taprootProposal(),
+    options(),
+  );
+  assert.ok(inOriginal.problems.some((p) => p.code === "original_field_malformed"));
+  assert.equal(inOriginal.problems.some((p) => p.code === "proposal_field_malformed"), false);
+
+  for (const candidate of [
+    { key: "0300", value: "02000000", decodeError: "" },
+    { key: "0300", value: "02000000" },
+  ]) {
+    const result = checkPayjoinProposal(
+      withPairs(taprootOriginal(), "inputs", 0, [candidate]),
+      withPairs(taprootProposal(), "inputs", 0, [candidate]),
+      options(),
+    );
+    assert.equal(result.status, "ok");
+    assert.equal(result.problems.some((p) => p.code === "original_field_malformed"), false);
+    assert.equal(result.problems.some((p) => p.code === "proposal_field_malformed"), false);
+  }
+});
+
+test("a non-empty second-parser error is a bad document", () => {
+  for (const [orig, prop] of [
+    [{ ...taprootOriginal(), rustBitcoinError: "x" }, taprootProposal()],
+    [taprootOriginal(), { ...taprootProposal(), rustBitcoinError: "x" }],
+  ]) {
+    const result = checkPayjoinProposal(orig, prop, options());
+    assert.equal(result.status, "problems");
+    assert.deepEqual(result.problems, [{ code: "bad_document" }]);
+    assert.equal(result.paymentBefore, null);
+    assert.equal(result.paymentAfter, null);
+  }
+
+  for (const rustBitcoinError of [null, ""]) {
+    const result = checkPayjoinProposal(
+      { ...taprootOriginal(), rustBitcoinError },
+      { ...taprootProposal(), rustBitcoinError },
+      options(),
+    );
+    assert.equal(result.status, "ok");
+    assert.deepEqual(result.problems, []);
+  }
+});
+
+test("payment amounts sum the payment script without changing substitution verdicts", () => {
+  const good = checkPayjoinProposal(taprootOriginal(), taprootProposal(), options());
+  // The fixtures pay 50000 in the original and 80000 in the proposal.
+  assert.equal(good.paymentBefore, "50000");
+  assert.equal(good.paymentAfter, "80000");
+
+  const paymentProblem = (result) => result.problems.some(
+    (p) => p.code === "payment_output_substituted" || p.code === "payment_output_decreased",
+  );
+
+  const loweredDoc = JSON.parse(JSON.stringify(taprootProposal()));
+  loweredDoc.tx.outputs[0].value = "40000";
+  const lowered = checkPayjoinProposal(
+    taprootOriginal(),
+    loweredDoc,
+    options({ allowOutputSubstitution: true }),
+  );
+  assert.equal(lowered.paymentBefore, "50000");
+  assert.equal(lowered.paymentAfter, "40000");
+  assert.equal(paymentProblem(lowered), false);
+
+  const removedDoc = JSON.parse(JSON.stringify(taprootProposal()));
+  removedDoc.tx.outputs.shift();
+  removedDoc.outputs.shift();
+  const removed = checkPayjoinProposal(
+    taprootOriginal(),
+    removedDoc,
+    options({ allowOutputSubstitution: true }),
+  );
+  assert.equal(removed.paymentBefore, "50000");
+  assert.equal(removed.paymentAfter, "0");
+  assert.equal(paymentProblem(removed), false);
+
+  const noPayment = checkPayjoinProposal(taprootOriginal(), taprootProposal(), {
+    feeOutputIndex: 1,
+    maxAdditionalFeeContribution: 1000,
+  });
+  assert.equal(noPayment.paymentBefore, null);
+  assert.equal(noPayment.paymentAfter, null);
 });
 
 // --- Source check -----------------------------------------------------------

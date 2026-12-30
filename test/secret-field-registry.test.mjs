@@ -102,6 +102,16 @@ const CLEARING_PATHS = [
     },
   },
   {
+    ids: ["bip322-address","bip322-message","bip322-signature"],
+    why: "Messages and proofs can reveal linked transactions",
+    probe: (id) => {
+      assert.ok(lifecycle.includes("hodlBip322?.clear()"));
+      const view = read("src/js/bip322-view.js");
+      assert.ok(view.includes('"' + id.slice(7) + '"'));
+      assert.match(view, /for \(const \w+ of \w+\) \w+\.value = ""/);
+    },
+  },
+  {
     ids: ["ln-seed", "ln-pass", "ln-inv-input"],
     why: "Lightning: aezeed cipher seed and passphrase, and the pasted invoice/offer (a payment request that must not outlive the session)",
     probe: (id) => {

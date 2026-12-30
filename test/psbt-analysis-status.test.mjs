@@ -138,3 +138,29 @@ test("the overall line still counts a nonce check incomplete for another cause",
   assert.equal(line.state, "incomplete");
   assert.match(line.html, /ANALYSIS INCOMPLETE/);
 });
+
+test("cross-key r sharing escalates the summary row", () => {
+  const row = hodlPsbtNonceCheck([], [], true, [], 2, 0, "", "", [], 0, false, [{}]);
+  assert.equal(row.state, "problem");
+  assert.match(row.detail, /Same r value claimed/);
+  assert.match(row.detail, /1 pair\(s\)/);
+  assert.match(row.detail, /different keys/);
+  const withoutCrossKey = hodlPsbtNonceCheck([], [], true, [], 2, 0, "", "", [], 0, false);
+  assert.equal(withoutCrossKey.state, "incomplete");
+});
+
+test("cross-key r sharing keeps invalid signatures and possible reuse visible", () => {
+  const invalid = hodlPsbtNonceCheck([], [], true, [], 2, 0, "", "", [], 0, true, [{}]);
+  assert.equal(invalid.state, "problem");
+  assert.match(invalid.detail, /different keys/);
+  assert.match(invalid.detail, /ECDSA signature does not verify/);
+  const all = hodlPsbtNonceCheck([], [sig], true, [], 2, 0, "", "", [], 1, true, [{}]);
+  assert.match(all.detail, /different keys/);
+  assert.match(all.detail, /possible repeated ECDSA nonce/);
+  assert.match(all.detail, /ECDSA signature does not verify/);
+  assert.match(all.detail, /Taproot signature does not verify/);
+});
+
+test("the nonce summary caller passes cross-key pairs last", () => {
+  assert.match(loadSlice("hodlRenderPsbt"), /crossScheme, tapInvalid, ecdsaInvalid, crossKey\)/);
+});

@@ -679,6 +679,41 @@ test("grid taps, fixed patterns and Check copy refuse the panel lock without cha
   });
 });
 
+test("a locked conceal resolves the refusal for the passphrase it forgets", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const ui = mount();
+    ui.tap(0, 0);
+    ui.typePassphrase("TREZOR");
+    const refused = new Set(["seedqr-check-pass"]);
+    globalThis.hodlFileLock.passphraseRefused = (id) => refused.has(id);
+    globalThis.hodlFileLock.resolvePassphraseRefusal = (id) => refused.delete(id);
+    setActive(true);
+    ui.panel.conceal();
+    assert.equal(ui.$("seedqr-check-pass").value, "");
+    assert.equal(globalThis.hodlFileLock.passphraseRefused("seedqr-check-pass"), false);
+  });
+});
+
+test("the panel's other locked wipes resolve the refusal too, and still say why", () => {
+  for (const [label, wipe] of [
+    ["show again", (ui, setActive) => { ui.panel.conceal(); setActive(true); ui.$("seedqr-check-unconceal").click(); }],
+    ["network change", (ui, setActive) => { setActive(true); ui.doc.dispatchEvent({ type: "hodl:network-default" }); }],
+  ]) withPanelLock((setActive) => {
+    setActive(false);
+    const ui = mount();
+    ui.tap(0, 0);
+    ui.typePassphrase("TREZOR");
+    const refused = new Set(["seedqr-check-pass"]);
+    globalThis.hodlFileLock.passphraseRefused = (id) => refused.has(id);
+    globalThis.hodlFileLock.resolvePassphraseRefusal = (id) => refused.delete(id);
+    wipe(ui, setActive);
+    assert.equal(ui.$("seedqr-check-pass").value, "", label);
+    assert.equal(ui.$("seedqr-check-status").getAttribute("data-seedqr-reason"), "online-lock", label);
+    assert.equal(refused.size, 0, `${label}: the forgotten passphrase stayed refused`);
+  });
+});
+
 test("a conceal caused by the panel lock forgets the tapped grid", () => {
   withPanelLock((setActive) => {
     setActive(false);

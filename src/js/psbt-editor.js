@@ -13,6 +13,7 @@
 // is never edited directly.
 import { addressQrButtonHtml } from "./address-qr.js";
 import { addressFromScript } from "./addresses.js";
+import { t } from "./i18n.js";
 import { hodlNeutralizeControls } from "./i18n-sanitize.js";
 import { psbtInspectDoc, psbtBuildBytes, psbtWasmReady } from "./psbt-wasm.js";
 import { comparePsbtDocs } from "./psbt-diff.js";
@@ -719,6 +720,10 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
   const network = networkDefault;
 
   let doc = null; // inspect document being edited; null when nothing is loaded
+  // Set when leaving the page emptied the pane while a document was loaded.
+  // The conceal is for screen captures while the user is away, not to
+  // discard their work, so the first sign they are back draws it again.
+  let concealed = false;
   // Pairs added through the Add Pair form, keyed "kind:mapIndex". In an
   // over-cap map the add lands past the rendered rows; pairRows renders this
   // many of the map's last pairs after the capped rows, so the add is never
@@ -754,6 +759,7 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
     for (const [key, count] of shifted) addedPairs.set(key, count);
   };
   let resultBytes = null; // last successfully built PSBT
+  let firstBuildBytes = null; // bytes of the first successful build after the last load
   let stale = false; // true while the current fields do not build; resultBytes is then the last valid build
   let pristineTx = null; // signingAnchor of the document the current signing pairs commit to; null while unknown
   let insane = $("psbted-insane")?.checked ?? false; // insane editing: the consensus layer reports but does not gate
@@ -1212,6 +1218,37 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
   window.addEventListener("resize", () => {
     if (doc) drawViz();
   });
+  // A render while the card is hidden leaves the diagram layer empty
+  // (drawViz returns when the layer has no width); the pane growing from
+  // hidden to shown is what draws the connectors then, without a re-render.
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(() => {
+      if (doc) drawViz();
+    }).observe(out);
+  }
+
+  // Leaving the page empties the pane for screen captures while the user is
+  // away (hodl:conceal); it does not discard their work. The first sign the
+  // user is back — the window's focus, or a pointer or key reaching the
+  // document — draws the kept document again, edits and result box included.
+  // The tab merely showing again (visibilitychange) is not yet the user
+  // being back, so it draws nothing.
+  document.addEventListener("hodl:conceal", () => {
+    concealed = doc !== null;
+  });
+  const restoreConcealed = () => {
+    if (!concealed) return;
+    if (!doc || out.firstElementChild) {
+      concealed = false;
+      return;
+    }
+    render();
+    renderResult();
+    concealed = false;
+  };
+  window.addEventListener("focus", restoreConcealed);
+  document.addEventListener("pointerdown", restoreConcealed, { capture: true, passive: true });
+  document.addEventListener("keydown", restoreConcealed, { capture: true, passive: true });
 
   // Builds + re-inspects the working document. On success the editor is
   // re-rendered from rust-bitcoin's fresh decode; when the rebuild was
@@ -1306,6 +1343,9 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
 
   const loadFromText = () => {
     journalLog("load-request", "editor-text", "psbt");
+    const hadEdits = doc !== null && (stale || (firstBuildBytes !== null &&
+      (resultBytes === null || bytesToHex(resultBytes) !== bytesToHex(firstBuildBytes))));
+    concealed = false; // a load is a fresh state: no concealed draw may follow it
     setError("");
     clearCompareReport(); // a different editor PSBT invalidates an old report
     addedPairs.clear(); // a different document invalidates the add counts
@@ -1316,6 +1356,7 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
       resultBytes = null;
       stale = false;
       pristineTx = null;
+      firstBuildBytes = null;
       render();
       setError(exception.message || String(exception));
       journalLog("load-error", "editor-text", "psbt");
@@ -1328,8 +1369,14 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
     // without an extra click.
     try {
       rebuild();
+      firstBuildBytes = resultBytes;
+      if (hadEdits) {
+        const status = document.getElementById("psbted-status");
+        if (status) status.textContent = t("Your edits were replaced by the PSBT above.");
+      }
       journalLog("load", "editor-text", "psbt");
     } catch (exception) {
+      firstBuildBytes = null;
       render();
       showBuildError(exception);
       journalLog("load-error", "editor-text", "psbt");
@@ -1626,8 +1673,10 @@ export const initPsbtEditor = ({ networkDefault = () => "mainnet", copiedIcon = 
   $("psbted-wipe").onclick = () => {
     uploadGeneration += 1;
     doc = null;
+    concealed = false; // nothing is loaded, so there is nothing concealed to draw
     addedPairs.clear();
     resultBytes = null;
+    firstBuildBytes = null;
     stale = false;
     pristineTx = null;
     text.value = "";

@@ -201,3 +201,104 @@ test("the Silent Payments tab prints the URI and accepts it on send", () => {
   assert.match(shell, /id="sp-payname"/);
   assert.match(shell, /bitcoin:\?sp=/);
 });
+
+test("a req- name with direction or control characters is refused in printable ASCII", () => {
+  // %E2%80%AE is U+202E RIGHT-TO-LEFT OVERRIDE, percent-encoded.
+  let message = "";
+  try {
+    parseBitcoinUri("bitcoin:?req-%E2%80%AEabc=1");
+  } catch (err) {
+    message = err.message;
+  }
+  assert.match(message, /^[\x20-\x7E]*$/);
+  assert.ok(message.startsWith("Unsupported required URI parameter: req-"));
+});
+
+test("a very long req- name is cut short in the error line", () => {
+  let message = "";
+  try {
+    parseBitcoinUri(`bitcoin:?req-${"a".repeat(296)}=1`);
+  } catch (err) {
+    message = err.message;
+  }
+  assert.ok(message.length > 0 && message.length <= 90, `unexpected length ${message.length}`);
+  assert.ok(message.endsWith("...."), `expected the cut marker and full stop: ${message}`);
+});
+
+test("a pasted non-address is shown in the error line as printable ASCII only", () => {
+  for (const line of ["\u{202E}evil\u{0007}text-that-is-not-an-address", "\u{1F600}".repeat(20)]) {
+    let message = "";
+    try {
+      parseRecipientLine(line);
+    } catch (err) {
+      message = err.message;
+    }
+    assert.match(message, /^[\x20-\x7E]*$/);
+    assert.ok(message.startsWith("Not a silent payment address: "));
+  }
+});
+
+test("no export throws a message carrying non-ASCII pasted text", () => {
+  const ascii = /^[\x20-\x7E]*$/;
+  const attempts = [
+    () => parseBitcoinUri("bitcoin:?req-%E2%80%AEabc=1"),
+    () => parseBitcoinUri(`bitcoin:?req-${"a".repeat(296)}=1`),
+    () => parseRecipientLine("\u{202E}evil\u{0007}text-that-is-not-an-address"),
+    () => parseRecipientLine("\u{1F600}".repeat(20)),
+  ];
+  for (const mark of ["\u{202E}", "\u{2066}", "\u{0007}", "\u{0000}", "\n", "\u{1F600}"]) {
+    const enc = encodeURIComponent(mark);
+    attempts.push(
+      () => parseBitcoinUri(`bitcoin:?req-${enc}x=1`),
+      () => parseBitcoinUri(`bitcoin:?sp=${enc}`),
+      () => parseBitcoinUri(`bitcoin:${enc}?sp=${SP}`),
+      () => parseRecipientLine(`${mark}not-an-address`),
+      () => parseRecipientLines(`${mark}not-an-address`),
+    );
+  }
+  for (const attempt of attempts) {
+    try {
+      attempt();
+    } catch (err) {
+      assert.match(err.message, ascii, `non-ASCII error message: ${JSON.stringify(err.message)}`);
+    }
+  }
+});
+
+test("control: refusal sentences keep their wording for ordinary input", () => {
+  assert.throws(
+    () => parseBitcoinUri("bitcoin:?req-pop=https://example.com"),
+    /Unsupported required URI parameter: req-pop\./,
+  );
+  let message = "";
+  try {
+    parseRecipientLine("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
+  } catch (err) {
+    message = err.message;
+  }
+  assert.equal(message, "Not a silent payment address: bc1qw508d6qejxtdg4y5r3za...");
+});
+
+test("a hybrid URI's fallback address is filtered to printable ASCII like the error lines", () => {
+  const hybrid = `bitcoin:bc1q\u{202E}evil\u{0007}text?sp=${SP}`;
+  const [recipient] = parseRecipientLine(hybrid);
+  assert.match(recipient.fallbackAddress, /^[\x20-\x7E]*$/);
+  assert.ok(!recipient.fallbackAddress.includes("\u{202E}"));
+  assert.ok(!recipient.fallbackAddress.includes("\u{0007}"));
+});
+
+test("a hybrid URI's overlong fallback address is cut to length", () => {
+  const hybrid = `bitcoin:${"a".repeat(300)}?sp=${SP}`;
+  const [recipient] = parseRecipientLine(hybrid);
+  assert.ok(recipient.fallbackAddress.length <= 93, `unexpected length ${recipient.fallbackAddress.length}`);
+  assert.ok(recipient.fallbackAddress.endsWith("..."));
+});
+
+test("parseRecipientLines passes the filtered fallback address through", () => {
+  const hybrid = `bitcoin:bc1q\u{202E}evil\u{0007}text?sp=${SP}`;
+  const { recipients } = parseRecipientLines(hybrid);
+  assert.equal(recipients.length, 1);
+  assert.match(recipients[0].fallbackAddress, /^[\x20-\x7E]*$/);
+  assert.ok(!recipients[0].fallbackAddress.includes("\u{202E}"));
+  assert.ok(!recipients[0].fallbackAddress.includes("\u{0007}"));
+});

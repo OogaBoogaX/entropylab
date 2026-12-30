@@ -94,6 +94,7 @@ export const checkRbfReplacement = ({ original, replacement, ownsScript } = {}) 
       droppedInputs: [],
       feeIncrease: null,
       feeComplete: false,
+      addedTotal: null,
     };
   }
 
@@ -215,18 +216,22 @@ export const checkRbfReplacement = ({ original, replacement, ownsScript } = {}) 
 
   let feeIncrease = null;
   let feeComplete = false;
+  const added = replacement.inputs.filter((input) => !originalInputs.has(outpointKey(input)));
+  // The same test the fee code uses below: a bare witness_utxo claim is not
+  // evidence, only an amount proven by a full previous transaction counts.
+  const addedTotal = added.length > 0 && added.every((input) => input.amountVerified === true && input.amount !== null)
+    ? added.reduce((total, input) => total + input.amount, 0n)
+    : null;
   if (droppedInputs.length > 0) {
     items.push({ code: "fee-incomplete" });
   } else if (addedInputs.length === 0) {
     feeIncrease = { sats: sumOutputs(original) - sumOutputs(replacement), basis: "outputs" };
     feeComplete = true;
   } else {
-    const added = replacement.inputs.filter((input) => !originalInputs.has(outpointKey(input)));
     // A bare witness_utxo claim is not evidence: only an amount that came
     // from a full previous transaction whose txid matched the outpoint counts.
     const verified = added.every((input) => input.amountVerified === true && input.amount !== null);
     if (verified) {
-      const addedTotal = added.reduce((total, input) => total + input.amount, 0n);
       feeIncrease = { sats: addedTotal + sumOutputs(original) - sumOutputs(replacement), basis: "verified-amounts" };
       feeComplete = true;
     } else {
@@ -281,5 +286,5 @@ export const checkRbfReplacement = ({ original, replacement, ownsScript } = {}) 
     verdict = "green";
   }
 
-  return { verdict, items, addedInputs, droppedInputs, feeIncrease, feeComplete };
+  return { verdict, items, addedInputs, droppedInputs, feeIncrease, feeComplete, addedTotal };
 };

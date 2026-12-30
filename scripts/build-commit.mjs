@@ -4,6 +4,12 @@
 // signed for a release stay valid once they land on rock instead of being
 // invalidated by the very commit that adds the signatures.
 //
+// The release site publishes robots.txt, sitemap.xml, llms.txt,
+// manifest.webmanifest, assets and src/service-worker.js from the stamped
+// commit. They are build inputs, so a change to one of them must move the
+// stamp; otherwise the stamped commit and the tagged tree can hold different
+// published files.
+//
 // Every file scripts/build.mjs reads lives under one of these paths; the
 // dependencies esbuild bundles (and esbuild itself) are pinned by
 // package-lock.json. The Rust crate sources are build inputs too: the WASM
@@ -15,10 +21,10 @@ import { join } from "node:path";
 
 export const BUILD_INPUTS = [
   "src",
-  "assets/favicon.png",
-  "assets/favicon.svg",
-  "assets/logo-dark.svg",
-  "assets/logo-light.svg",
+  "assets",
+  "robots.txt",
+  "sitemap.xml",
+  "llms.txt",
   "manifest.webmanifest",
   "package.json",
   "package-lock.json",

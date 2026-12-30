@@ -55,3 +55,32 @@ test("the run stamp holds a digest of the key fields, not their text", async () 
     assert.notEqual(stamp.hodlPsbtRunStamp(card), first, `${card.go}: an emptied key field changes it too`);
   }
 });
+
+test("the run stamp changes with the network the inspectors render with", async () => {
+  const values = {};
+  const stamp = await loadAppFunctions(["hodlPsbtRunStamp", "hodlPsbtCards", "hodlNetworkChoice", "hodlNetworkDefault"], {
+    stubs: { document: { getElementById: (id) => ({ value: values[id] ?? "" }) }, hodlStationPassphraseStamp: () => "" },
+    settable: ["hodlNetworkChoice", "hodlNetworkDefault"],
+  });
+  // hodlApplyNetworkDefault's own mapping: every non-mainnet choice leaves
+  // hodlNetworkDefault at testnet; only the regtest choice renders bcrt1.
+  // Module exports are read-only, so the slice's variables move through __set.
+  const pick = (choice) => {
+    stamp.__set.hodlNetworkChoice(choice);
+    stamp.__set.hodlNetworkDefault(choice === "mainnet" ? "mainnet" : "testnet");
+  };
+  for (const card of stamp.hodlPsbtCards) {
+    Object.keys(values).forEach((id) => delete values[id]);
+    values[card.text] = "cHNidP8BAA==";
+    pick("mainnet");
+    const mainnet = stamp.hodlPsbtRunStamp(card);
+    assert.ok(mainnet.includes('"mainnet"'), `${card.go}: the rendered network is part of the stamp`);
+    pick("testnet");
+    const testnet = stamp.hodlPsbtRunStamp(card);
+    assert.notEqual(testnet, mainnet, `${card.go}: a mainnet report must not stand under a testnet switch`);
+    pick("regtest");
+    assert.notEqual(stamp.hodlPsbtRunStamp(card), testnet, `${card.go}: regtest renders bcrt1, so the stamp changes`);
+    pick("signet");
+    assert.equal(stamp.hodlPsbtRunStamp(card), testnet, `${card.go}: signet renders as testnet, so the stamp stays`);
+  }
+});

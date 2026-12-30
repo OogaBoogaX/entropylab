@@ -12,12 +12,19 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { BUILD_INPUTS, GENERATED_WASM } from "../scripts/build-commit.mjs";
-import { releaseFooter } from "../scripts/release-footer.mjs";
+import { releaseDataCommit, releaseFooter } from "../scripts/release-footer.mjs";
 import { parseBuildCommitLists } from "../scripts/release-source-check.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (path) => readFileSync(join(root, path), "utf8");
 const footerHtml = (version, commit) => `<html><span class="page-footer-build">v${version} · commit <code>${commit}</code> <img hidden></span></html>`;
+
+// The footer as src/shell.html renders it: the short id in <code> and the
+// full 40-hex build source in the footer image's data-commit. Fixtures that
+// must pass the release source check need both ids; "short" overrides the
+// <code> id so a fixture can name one commit in the footer and stamp
+// another.
+const stampedFooterHtml = (version, commit, short = commit.slice(0, 7)) => `<html><span class="page-footer-build">v${version} · commit <code>${short}</code> <img class="page-footer-lifehash" id="page-footer-lifehash" data-commit="${commit}" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="LifeHash of the build commit" hidden></span></html>`;
 
 test("the parser reads the footer the template renders", () => {
   const shell = read("src/shell.html");
@@ -53,6 +60,48 @@ test("the parser fails closed", () => {
   assert.deepEqual(releaseFooter(good + "<style>.page-footer-build code { color: red }</style><script>document.querySelector(\".page-footer-build\")</script>"), { version: "1.1.0", commit: "0123abc" }, "CSS and JS selectors are not copies");
   assert.deepEqual(releaseFooter(good), { version: "1.1.0", commit: "0123abc" });
   assert.deepEqual(releaseFooter(footerHtml("1.1.0-dev", "0123abc")), { version: "1.1.0-dev", commit: "0123abc" });
+});
+
+// Two full 40-hex ids that share the footer's 7-digit prefix: 28 bits of
+// grinding is all that separates a chosen commit from the signed one.
+const stampA = "0123abcdef0123abcdef0123abcdef0123abcdef";
+const stampB = "0123abcfed0123abcdef0123abcdef0123abcdef";
+
+test("the data-commit parser reads the stamp the template renders", () => {
+  const shell = read("src/shell.html");
+  assert.ok(shell.includes('data-commit="{{COMMIT}}"'), "src/shell.html still stamps the footer image with the full commit");
+  const rendered = shell.replaceAll("{{VERSION}}", "1.1.0").replaceAll("{{COMMIT_SHORT}}", "0123abc").replaceAll("{{COMMIT}}", stampA);
+  assert.deepEqual(releaseDataCommit(rendered), { commit: stampA });
+});
+
+test("the data-commit parser reads the committed build's stamps", () => {
+  const html = read("entropylab.html");
+  const stamp = releaseDataCommit(html);
+  assert.ok(!stamp.error, stamp.error);
+  assert.match(stamp.commit, /^[0-9a-f]{40}$/, "a full commit");
+  assert.equal([...html.matchAll(/data-commit="[0-9a-f]{40}"/g)].length, 2, "both footer copies carry the stamp");
+  const footer = releaseFooter(html);
+  assert.ok(!footer.error, footer.error);
+  assert.ok(stamp.commit.startsWith(footer.commit), "the stamp starts with the footer's short id");
+});
+
+test("the data-commit parser fails closed", () => {
+  const good = stampedFooterHtml("1.1.0", stampA);
+  assert.deepEqual(releaseDataCommit("<html></html>"), { error: "the page carries no data-commit stamp" });
+  assert.deepEqual(releaseDataCommit(good + good), { commit: stampA }, "copies that agree are one stamp");
+  assert.deepEqual(releaseDataCommit(good + stampedFooterHtml("1.1.0", stampB)), { error: "the page's data-commit stamps disagree" }, "copies that disagree");
+  // A stamp the parser cannot read is an error, not skipped, exactly like
+  // the unreadable footer copies above.
+  for (const [label, bad] of [
+    ["an uppercase id", `<img data-commit="${stampA.toUpperCase()}" hidden>`],
+    ["a 41-digit id", `<img data-commit="${stampA}0" hidden>`],
+    ["single quotes", `<img data-commit='${stampA}' hidden>`],
+    ["a non-hex id", "<img data-commit=unknown hidden>"],
+    ["an entity-spelled name", `<img data-commi&#116;="${stampA}" hidden>`],
+  ]) {
+    assert.deepEqual(releaseDataCommit(good + bad), { error: "the page carries a data-commit stamp this parser cannot read" }, label);
+  }
+  assert.deepEqual(releaseDataCommit(good), { commit: stampA });
 });
 
 test("the command line prints '<version> <commit>', which the workflows split on the space", () => {
@@ -154,7 +203,7 @@ test("both workflows' footer steps accept the release's own footer and refuse an
     writeFileSync(join(workspace, "src/input.txt"), "release source\n");
     const sourceCommit = commitAll(workspace, "release");
     const tagged = git(workspace, "rev-parse", "--short=7", sourceCommit);
-    writeFileSync(join(workspace, "entropylab.html"), footerHtml("9.9.9", tagged));
+    writeFileSync(join(workspace, "entropylab.html"), stampedFooterHtml("9.9.9", sourceCommit));
     commitAll(workspace, "Rebuild site artifact");
     git(workspace, "tag", "v9.9.9");
     // pages-release.yml's resolve step hands the footer step the tag's commit
@@ -181,15 +230,15 @@ test("both workflows' footer steps accept the release's own footer and refuse an
         const result = spawnSync("bash", ["-c", script], { cwd: runnerTemp, env: { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_WORKSPACE: workspace, TAG: "v9.9.9", TAG_COMMIT: tagCommit, GITHUB_ENV: githubEnv }, encoding: "utf8" });
         return { status: result.status, log: `${result.stdout}${result.stderr}`, env: readFileSync(githubEnv, "utf8") };
       };
-      const good = run("good", footerHtml("9.9.9", tagged));
+      const good = run("good", stampedFooterHtml("9.9.9", sourceCommit));
       assert.equal(good.status, 0, `${path}: ${good.log}`);
       if (path.endsWith("pages-release.yml")) {
         assert.match(good.env, new RegExp(`^FOOTER_COMMIT=${sourceCommit}$`, "m"), "the footer's exact source commit is handed to the build step");
       }
-      const wrongVersion = run("version", footerHtml("9.9.8", tagged));
+      const wrongVersion = run("version", stampedFooterHtml("9.9.8", sourceCommit));
       assert.notEqual(wrongVersion.status, 0, `${path}: another version must fail`);
       assert.match(wrongVersion.log, /title=Footer version::/);
-      const offTag = run("history", footerHtml("9.9.9", elsewhere));
+      const offTag = run("history", stampedFooterHtml("9.9.9", sourceCommit, elsewhere));
       assert.notEqual(offTag.status, 0, `${path}: a seven-character prefix of a different commit must fail`);
       assert.match(offTag.log, /title=Footer commit::/);
       assert.match(offTag.log, new RegExp(`${elsewhere}.*${sourceCommit}`), "the refusal names the footer prefix and the expected full source");
@@ -215,13 +264,13 @@ test("both workflows require the exact release build source, not an ancestor", {
   // it; the exact release source is independently known from the graph to be S.
   withFooterRepo(({ temp, workspace, P }) => {
     writeFileSync(join(workspace, "src/input.txt"), "S source\n");
-    writeFileSync(join(workspace, "entropylab.html"), footerHtml("9.9.9", P));
+    writeFileSync(join(workspace, "entropylab.html"), stampedFooterHtml("9.9.9", P));
     const S = commitAll(workspace, "S changes src; the tree still has P's page");
     git(workspace, "tag", "v9.9.9");
     assert.equal(git(workspace, "rev-parse", "v9.9.9^{commit}"), S, "fixture: the tag is on S");
 
     for (const workflow of gates) {
-      const stale = runFooterGate(temp, workspace, workflow, footerHtml("9.9.9", P));
+      const stale = runFooterGate(temp, workspace, workflow, stampedFooterHtml("9.9.9", P));
       assert.notEqual(stale.status, 0, `${workflow}: the older ancestor P must not authenticate the page at tag S`);
       assert.match(stale.log, /title=Footer commit::/);
     }
@@ -229,7 +278,7 @@ test("both workflows require the exact release build source, not an ancestor", {
     // Even a correct uploaded asset must not excuse the stale page in the
     // tag's own tree: this is the tag-before-rebuild release failure.
     for (const workflow of gates) {
-      const staleTree = runFooterGate(temp, workspace, workflow, footerHtml("9.9.9", S));
+      const staleTree = runFooterGate(temp, workspace, workflow, stampedFooterHtml("9.9.9", S));
       assert.notEqual(staleTree.status, 0, `${workflow}: the tag tree's older page must fail even when the uploaded asset is current`);
       assert.match(staleTree.log, /tag after the "Rebuild site artifact" commit/);
     }
@@ -241,7 +290,7 @@ test("both workflows require the exact release build source, not an ancestor", {
   withFooterRepo(({ temp, workspace }) => {
     writeFileSync(join(workspace, "src/input.txt"), "S source\n");
     const S = commitAll(workspace, "S changes src");
-    writeFileSync(join(workspace, "entropylab.html"), footerHtml("9.9.9", S));
+    writeFileSync(join(workspace, "entropylab.html"), stampedFooterHtml("9.9.9", S));
     mkdirSync(join(workspace, "src/js"), { recursive: true });
     writeFileSync(join(workspace, "src/js/psbt-wasm-b64.js"), "generated module\n");
     const R = commitAll(workspace, "Rebuild site artifact");
@@ -252,7 +301,7 @@ test("both workflows require the exact release build source, not an ancestor", {
     assert.equal(git(workspace, "rev-parse", "v9.9.9^{commit}"), G, "fixture: the tag is on the signing commit");
 
     for (const workflow of gates) {
-      const accepted = runFooterGate(temp, workspace, workflow, footerHtml("9.9.9", S));
+      const accepted = runFooterGate(temp, workspace, workflow, stampedFooterHtml("9.9.9", S));
       assert.equal(accepted.status, 0, `${workflow}: ${accepted.log}`);
       if (workflow.endsWith("pages-release.yml")) {
         assert.match(accepted.env, new RegExp(`^FOOTER_COMMIT=${S}$`, "m"), "the site still comes from the signed page's source commit");
@@ -264,7 +313,7 @@ test("both workflows require the exact release build source, not an ancestor", {
     writeFileSync(join(workspace, "src/input.txt"), "source after the tag\n");
     const after = commitAll(workspace, "source change after the tag");
     for (const workflow of gates) {
-      const future = runFooterGate(temp, workspace, workflow, footerHtml("9.9.9", after));
+      const future = runFooterGate(temp, workspace, workflow, stampedFooterHtml("9.9.9", after));
       assert.notEqual(future.status, 0, `${workflow}: a footer naming a commit after the tag must fail`);
       assert.match(future.log, /title=Footer commit::/);
     }
@@ -275,15 +324,81 @@ test("both workflows require the exact release build source, not an ancestor", {
   withFooterRepo(({ temp, workspace }) => {
     writeFileSync(join(workspace, "src/input.txt"), "S source\n");
     const S = commitAll(workspace, "S changes src");
-    writeFileSync(join(workspace, "entropylab.html"), footerHtml("9.9.9-dev", S));
+    writeFileSync(join(workspace, "entropylab.html"), stampedFooterHtml("9.9.9-dev", S));
     commitAll(workspace, "Rebuild site artifact");
     git(workspace, "tag", "v9.9.9");
 
     for (const workflow of gates) {
-      const wrongTreeVersion = runFooterGate(temp, workspace, workflow, footerHtml("9.9.9", S));
+      const wrongTreeVersion = runFooterGate(temp, workspace, workflow, stampedFooterHtml("9.9.9", S));
       assert.notEqual(wrongTreeVersion.status, 0, `${workflow}: the tag tree's -dev version must fail the v9.9.9 release`);
       assert.match(wrongTreeVersion.log, /Release version mismatch/);
       assert.match(wrongTreeVersion.log, /9\.9\.9-dev.*9\.9\.9/);
+    }
+  });
+});
+
+test("the source check refuses a data-commit that only shares the footer's prefix", { skip: !shellTools && "needs bash and git" }, () => {
+  // The tag's build source is S, independently known from the fixture
+  // graph. The page's footer prefixes S, but its full stamp names another
+  // commit with the same first seven digits: 28 bits a chosen commit can
+  // always grind. The prefix-only check accepts this page.
+  withFooterRepo(({ temp, workspace }) => {
+    writeFileSync(join(workspace, "src/input.txt"), "S source\n");
+    const S = commitAll(workspace, "S changes src");
+    writeFileSync(join(workspace, "entropylab.html"), stampedFooterHtml("9.9.9", S));
+    commitAll(workspace, "Rebuild site artifact");
+    git(workspace, "tag", "v9.9.9");
+
+    const forged = `${S.slice(0, 7)}${S[7] === "0" ? "1" : "0"}${S.slice(8)}`;
+    const checked = runSourceCheck(temp, workspace, stampedFooterHtml("9.9.9", forged, S.slice(0, 7)));
+    assert.equal(checked.status, 1, checked.log);
+    assert.match(checked.log, /does not equal the expected build source/);
+    assert.ok(checked.log.includes(forged), `the refusal names the page's stamp: ${checked.log}`);
+    assert.ok(checked.log.includes(S), `the refusal names the expected source: ${checked.log}`);
+  });
+});
+
+test("the source check refuses a missing or disagreeing data-commit stamp and accepts the right page", { skip: !shellTools && "needs bash and git" }, () => {
+  withFooterRepo(({ temp, workspace }) => {
+    writeFileSync(join(workspace, "src/input.txt"), "S source\n");
+    const S = commitAll(workspace, "S changes src");
+    writeFileSync(join(workspace, "entropylab.html"), stampedFooterHtml("9.9.9", S));
+    commitAll(workspace, "Rebuild site artifact");
+    git(workspace, "tag", "v9.9.9");
+
+    const missing = runSourceCheck(temp, workspace, footerHtml("9.9.9", S.slice(0, 7)));
+    assert.equal(missing.status, 1, missing.log);
+    assert.match(missing.log, /the page carries no data-commit stamp/);
+
+    const forged = `${S.slice(0, 7)}${S[7] === "0" ? "1" : "0"}${S.slice(8)}`;
+    const disagreeing = runSourceCheck(temp, workspace, stampedFooterHtml("9.9.9", S) + stampedFooterHtml("9.9.9", forged, S.slice(0, 7)));
+    assert.equal(disagreeing.status, 1, disagreeing.log);
+    assert.match(disagreeing.log, /the page's data-commit stamps disagree/);
+
+    const good = runSourceCheck(temp, workspace, stampedFooterHtml("9.9.9", S));
+    assert.equal(good.status, 0, good.log);
+    assert.equal(good.stdout, S, "the check prints the expected full commit");
+  });
+});
+
+test("both workflows refuse a data-commit that only shares the footer's prefix", { skip: !shellTools && "needs bash and git" }, () => {
+  withFooterRepo(({ temp, workspace }) => {
+    writeFileSync(join(workspace, "src/input.txt"), "S source\n");
+    const S = commitAll(workspace, "S changes src");
+    writeFileSync(join(workspace, "entropylab.html"), stampedFooterHtml("9.9.9", S));
+    commitAll(workspace, "Rebuild site artifact");
+    git(workspace, "tag", "v9.9.9");
+
+    const forged = `${S.slice(0, 7)}${S[7] === "0" ? "1" : "0"}${S.slice(8)}`;
+    const page = stampedFooterHtml("9.9.9", forged, S.slice(0, 7));
+    for (const workflow of [
+      ".github/workflows/pages-release.yml",
+      ".github/workflows/release-assets.yml",
+    ]) {
+      const refused = runFooterGate(temp, workspace, workflow, page);
+      assert.notEqual(refused.status, 0, `${workflow}: a stamp that only shares the footer's prefix must fail`);
+      assert.match(refused.log, /title=Footer commit::/, workflow);
+      assert.match(refused.log, /does not equal the expected build source/, workflow);
     }
   });
 });
@@ -330,7 +445,7 @@ export const GENERATED_WASM = [
 
       // S is independently known from the fixture graph: the rebuild after it
       // changes only the page and, for v1.1.0, the excluded generated module.
-      const checked = runSourceCheck(temp, workspace, footerHtml("9.9.9", S));
+      const checked = runSourceCheck(temp, workspace, stampedFooterHtml("9.9.9", S));
       assert.equal(checked.status, 0, `${shape}: ${checked.log}`);
       assert.equal(checked.stdout, S, `${shape}: both rule sets agree on S`);
     });
@@ -358,7 +473,7 @@ const log = (git) => git("log", "--", ...BUILD_INPUTS, ...GENERATED_WASM.map((pa
     restoreCheckoutRules(workspace);
 
     // The fixture graph independently makes S the last build-input commit.
-    const checked = runSourceCheck(temp, workspace, footerHtml("9.9.9", S));
+    const checked = runSourceCheck(temp, workspace, stampedFooterHtml("9.9.9", S));
     assert.equal(checked.status, 0, checked.log);
     assert.equal(checked.stdout, S);
   });
@@ -376,7 +491,7 @@ test("the static tag-rule parser accepts a whole-line comment in the real tag mo
     restoreCheckoutRules(workspace);
 
     // The fixture graph independently makes S the last build-input commit.
-    const checked = runSourceCheck(temp, workspace, footerHtml("9.9.9", S));
+    const checked = runSourceCheck(temp, workspace, stampedFooterHtml("9.9.9", S));
     assert.equal(checked.status, 0, checked.log);
     assert.equal(checked.stdout, S);
   });
@@ -484,7 +599,7 @@ export const BUILD_INPUTS = [
     git(workspace, "tag", "v9.9.9");
     restoreCheckoutRules(workspace);
 
-    const checked = runSourceCheck(temp, workspace, footerHtml("9.9.9", S));
+    const checked = runSourceCheck(temp, workspace, stampedFooterHtml("9.9.9", S));
     assert.equal(checked.status, 0, checked.log);
     assert.equal(existsSync(marker), false, "reading the tag's lists must not run its module");
   });

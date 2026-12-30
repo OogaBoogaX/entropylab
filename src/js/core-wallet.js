@@ -262,8 +262,48 @@ var hodlCoreWallet = (() => {
   const bytesToHex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
   const bytesEqual = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((byte, i) => byte === b[i]);
 
+  const DESCRIPTOR_PATH_AFTER_KEY = /^((?:\/(?:0|[1-9]\d{0,9})['h]?)*)(\/\*(['h])?)?(?=[,)])/;
+  const descriptorPathAfterKey = (body, end, rootBody) => {
+    const match = DESCRIPTOR_PATH_AFTER_KEY.exec(body.slice(end));
+    if (!match) return null;
+    const steps = [];
+    if (match[1]) {
+      for (const part of match[1].slice(1).split("/")) {
+        const hardened = /['h]$/.test(part);
+        const number = Number(hardened ? part.slice(0, -1) : part);
+        if (!Number.isSafeInteger(number) || number >= 0x80000000) return null;
+        steps.push(number + (hardened ? 0x80000000 : 0));
+      }
+    }
+    if (rootBody[0] + steps.length > 255) return null;
+    return { steps, wildcard: match[2] ? (match[3] ? "hardened" : "plain") : "none" };
+  };
+
+  // Return a copy only for a record whose secret proves the provider pubkey.
+  // The caller wipes a returned copy; every rejected copy is wiped here.
+  const usableProviderSecret = (keyRecords, providerPubkey, deps) => {
+    for (const keyRecord of keyRecords) {
+      const der = keyRecord.der;
+      if (!bytesEqual(keyRecord.pubkey, providerPubkey)) continue;
+      if (!(der instanceof Uint8Array) || der.length !== 214 || der[0] !== 0x30 || der[6] !== 0x04 || der[7] !== 0x20) continue;
+      const secret = der.slice(8, 40);
+      let usable = false;
+      try {
+        usable = bytesEqual(deps.publicKeyForPrivate(secret), keyRecord.pubkey);
+        if (usable) return secret;
+      } catch {
+        usable = false;
+      } finally {
+        if (!usable) secret.fill(0);
+      }
+    }
+    return null;
+  };
+
   const utf8 = (text) => new TextEncoder().encode(text);
-  const decodeText = (bytes) => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  // Core compares a record name byte-for-byte, so a leading EF BB BF is name
+  // bytes, not a mark to strip: ignoreBOM keeps it in the string as U+FEFF.
+  const decodeText = (bytes) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 
   const u8 = (value) => Uint8Array.of(value & 0xff);
   const u32le = (value) => {
@@ -303,15 +343,20 @@ var hodlCoreWallet = (() => {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     if (first === 253) {
       if (offset + 3 > bytes.length) throw new Error("truncated CompactSize");
-      return { value: view.getUint16(offset + 1, true), next: offset + 3 };
+      const value = view.getUint16(offset + 1, true);
+      if (value < 253) throw new Error("non-canonical CompactSize");
+      return { value, next: offset + 3 };
     }
     if (first === 254) {
       if (offset + 5 > bytes.length) throw new Error("truncated CompactSize");
-      return { value: view.getUint32(offset + 1, true), next: offset + 5 };
+      const value = view.getUint32(offset + 1, true);
+      if (value < 0x10000) throw new Error("non-canonical CompactSize");
+      return { value, next: offset + 5 };
     }
     if (offset + 9 > bytes.length) throw new Error("truncated CompactSize");
     const wide = view.getBigUint64(offset + 1, true);
     if (wide > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("CompactSize too large");
+    if (wide < 0x100000000n) throw new Error("non-canonical CompactSize");
     return { value: Number(wide), next: offset + 9 };
   };
 
@@ -373,9 +418,9 @@ var hodlCoreWallet = (() => {
     };
   };
 
-  const decodeCacheValue = (value) => {
+  const decodeCacheValue = (value, name = "walletdescriptorcache") => {
     const length = readCompactSize(value, 0);
-    if (length.next + length.value !== value.length) throw new Error("walletdescriptorcache value length mismatch");
+    if (length.next + length.value !== value.length) throw new Error(`${name} value length mismatch`);
     return { body: value.slice(length.next) };
   };
 
@@ -430,6 +475,128 @@ var hodlCoreWallet = (() => {
     return names;
   };
 
+  // Skips a quoted stretch starting at text[start] ("…", `…`, […], '…'; a
+  // doubled quote is an escaped quote in the first three, […] has none).
+  // Returns the index of the closing character, or -1 when it never closes.
+  const skipQuoted = (text, start) => {
+    const opener = text[start];
+    const closer = opener === "[" ? "]" : opener;
+    for (let i = start + 1; i < text.length; i++) {
+      if (text[i] !== closer) continue;
+      if (opener !== "[" && text[i + 1] === closer) { i++; continue; }
+      return i;
+    }
+    return -1;
+  };
+
+  // The declared column names of a CREATE TABLE statement, in order and
+  // lower-cased, or null when the text is not a readable CREATE TABLE (no
+  // column list, unbalanced parentheses or quotes, an unreadable name).
+  // The text must read exactly as SQLite reads it; anything this parser
+  // could read differently (a non-ASCII character, a comment, text around
+  // the statement) is refused.
+  const tableColumns = (sql) => {
+    if (typeof sql !== "string") return null;
+    // SQLite's white space is 0x09-0x0D and 0x20, and every character
+    // above 0x7F is an identifier character to it. Refuse any other
+    // character so none of them can be read two ways.
+    for (let i = 0; i < sql.length; i++) {
+      const code = sql.charCodeAt(i);
+      if (code < 0x09 || (code > 0x0d && code < 0x20) || code > 0x7e) return null;
+    }
+    // SQLite reads comments as white space; this parser does not, so
+    // refuse the comment openers anywhere (Core's definition has none).
+    if (sql.includes("/*") || sql.includes("--")) return null;
+    let open = -1;
+    let close = -1;
+    let depth = 0;
+    for (let i = 0; i < sql.length; i++) {
+      const ch = sql[i];
+      if (ch === '"' || ch === "'" || ch === "`" || ch === "[") {
+        i = skipQuoted(sql, i);
+        if (i < 0) return null;
+      } else if (ch === "(") {
+        if (open < 0) open = i;
+        depth++;
+      } else if (ch === ")") {
+        if (open < 0) return null;
+        depth--;
+        if (depth === 0) { close = i; break; }
+      }
+    }
+    if (open < 0 || close < 0) return null;
+    // The statement head must be CREATE TABLE, optionally IF NOT EXISTS,
+    // then exactly one table name, with only white space around it.
+    // ([\t-\r ] is SQLite's white space; \s would also match non-ASCII
+    // spaces.)
+    let head = sql.slice(0, open);
+    const eat = (pattern) => {
+      const found = pattern.exec(head);
+      if (!found) return false;
+      head = head.slice(found[0].length);
+      return true;
+    };
+    if (!eat(/^[\t-\r ]*CREATE[\t-\r ]+TABLE[\t-\r ]+/i)) return null;
+    eat(/^IF[\t-\r ]+NOT[\t-\r ]+EXISTS[\t-\r ]+/i);
+    if (!eat(/^(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]*"|`[^`]*`|\[[^\]]*\])/)) return null;
+    if (!/^[\t-\r ]*$/.test(head)) return null;
+    // Only white space may follow the column list.
+    if (!/^[\t-\r ]*$/.test(sql.slice(close + 1))) return null;
+    const body = sql.slice(open + 1, close);
+    const parts = [];
+    let start = 0;
+    depth = 0;
+    for (let i = 0; i < body.length; i++) {
+      const ch = body[i];
+      if (ch === '"' || ch === "'" || ch === "`" || ch === "[") {
+        i = skipQuoted(body, i);
+        if (i < 0) return null;
+      } else if (ch === "(") {
+        depth++;
+      } else if (ch === ")") {
+        depth--;
+        if (depth < 0) return null;
+      } else if (ch === "," && depth === 0) {
+        parts.push(body.slice(start, i));
+        start = i + 1;
+      }
+    }
+    if (depth !== 0) return null;
+    parts.push(body.slice(start));
+    const columns = [];
+    for (const part of parts) {
+      // Trim SQLite's white space (0x09-0x0D and 0x20) from both ends by
+      // walking an index from each side: a trailing replace that is not
+      // anchored at its start rescans a long inner run from every position
+      // of it, which is quadratic in the run's length.
+      const space = (code) => (code >= 0x09 && code <= 0x0d) || code === 0x20;
+      let textStart = 0;
+      let textEnd = part.length;
+      while (textStart < textEnd && space(part.charCodeAt(textStart))) textStart++;
+      while (textEnd > textStart && space(part.charCodeAt(textEnd - 1))) textEnd--;
+      const text = part.slice(textStart, textEnd);
+      if (!text) return null;
+      const first = text[0];
+      let name = null;
+      if (first === '"' || first === "`" || first === "[") {
+        const end = skipQuoted(text, 0);
+        if (end < 0) return null;
+        if (end + 1 < text.length && !/^[\t-\r ]/.test(text[end + 1])) return null;
+        name = text.slice(1, end);
+        if (first !== "[") name = name.split(first + first).join(first);
+      } else if (first !== "'") {
+        const bare = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(text);
+        if (!bare) return null;
+        if (/^(?:CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN)$/i.test(bare[0])) continue;
+        if (bare[0].length < text.length && !/^[\t-\r ]/.test(text[bare[0].length])) return null;
+        name = bare[0];
+      }
+      if (!name) return null;
+      columns.push(name.toLowerCase());
+    }
+    return columns;
+  };
+
   // Parses a wallet.dat file into the editable document. Throws on anything
   // that is not an SQLite descriptor wallet; per-record decode failures are
   // collected as problem records instead so one corrupt record cannot hide
@@ -438,12 +605,46 @@ var hodlCoreWallet = (() => {
     const db = hodlSqliteReader.readDatabase(bytes);
     const table = db.schema.find((entry) => entry.type === "table" && entry.name === "main");
     if (!table) throw new Error("Not a Bitcoin Core wallet: the database has no `main` table.");
+    const declared = tableColumns(table.sql);
+    if (!declared || declared.length !== 2 || declared[0] !== "key" || declared[1] !== "value") {
+      throw new Error("Not a Bitcoin Core wallet: the `main` table is not key/value BLOBs.");
+    }
+    // A Core wallet's schema is exactly the `main` table and the automatic
+    // index of its primary key (SQLite stores no SQL text for it, so the
+    // reader decodes its sql as null). The index is required, not optional:
+    // a genuine wallet always has it, and a `main` without a primary key
+    // makes Core's INSERT or REPLACE add duplicates instead of replacing.
+    // Anything else (a trigger, a view, a second table, a user-made index)
+    // can change what the wallet software writes to `main` after this
+    // check, so the file is refused.
+    const rest = db.schema.filter((entry) => entry !== table);
+    const automaticIndex = (entry) =>
+      entry.type === "index" && entry.name === "sqlite_autoindex_main_1" &&
+      entry.tableName === "main" && entry.sql === null;
+    if (rest.length === 0) {
+      throw new Error("Not a Bitcoin Core wallet: the `main` table has no primary-key index.");
+    }
+    if (rest.length !== 1 || !automaticIndex(rest[0])) {
+      throw new Error("Not a Bitcoin Core wallet: the database holds more than the `main` table.");
+    }
     const rawRows = db.readTable("main").map((columns) => {
       if (columns.length !== 2 || !(columns[0] instanceof Uint8Array) || !(columns[1] instanceof Uint8Array)) {
         throw new Error("Not a Bitcoin Core wallet: the `main` table is not key/value BLOBs.");
       }
       return [columns[0], columns[1]];
     });
+    // `main` has a primary key, so a genuine wallet never holds two rows
+    // with byte-identical keys; the reader does not walk the index, so the
+    // check is made here (with two such rows the tab and SQLite could each
+    // use a different one).
+    const seenKeys = new Set();
+    for (const [key] of rawRows) {
+      const hex = bytesToHex(key);
+      if (seenKeys.has(hex)) {
+        throw new Error("Not a Bitcoin Core wallet: two rows of the `main` table share one key.");
+      }
+      seenKeys.add(hex);
+    }
 
     const doc = {
       pageSize: db.pageSize,
@@ -492,7 +693,9 @@ var hodlCoreWallet = (() => {
               ...decoded,
               functions: descriptorFunctions(decoded.descriptor),
               caches: [],
+              lastHardened: [],
               keys: [],
+              encryptedPubkeys: [],
               active: null,
               actives: [],
             };
@@ -503,17 +706,65 @@ var hodlCoreWallet = (() => {
           case "walletdescriptorcache": {
             if (tail.length !== 36) throw new Error("walletdescriptorcache key must end in id + key index");
             const keyIndex = readU32le(tail, 32).value;
+            const cacheBody = decodeCacheValue(value).body;
             record.cacheFor = bytesToHex(tail.slice(0, 32));
             record.cacheKeyIndex = keyIndex;
-            record.cacheBody = decodeCacheValue(value).body;
+            record.cacheBody = cacheBody;
+            break;
+          }
+          case "walletdescriptorlhcache": {
+            if (tail.length !== 36) throw new Error("walletdescriptorlhcache key must end in id + key index");
+            const keyIndex = readU32le(tail, 32).value;
+            const lastHardenedBody = decodeCacheValue(value, "walletdescriptorlhcache").body;
+            record.lastHardenedFor = bytesToHex(tail.slice(0, 32));
+            record.lastHardenedKeyIndex = keyIndex;
+            record.lastHardenedBody = lastHardenedBody;
+            break;
+          }
+          case "walletdescriptorckey": {
+            const pubkeyLength = readCompactSize(tail, 32);
+            if ((pubkeyLength.value !== 33 && pubkeyLength.value !== 65) || pubkeyLength.next + pubkeyLength.value !== tail.length) throw new Error("walletdescriptorckey key length mismatch");
+            let encryptedKeyLength;
+            try {
+              encryptedKeyLength = readCompactSize(value, 0);
+            } catch {
+              throw new Error("walletdescriptorckey value is not an encrypted key");
+            }
+            if (encryptedKeyLength.value < 16 || encryptedKeyLength.value % 16 !== 0 || encryptedKeyLength.next + encryptedKeyLength.value !== value.length) {
+              throw new Error("walletdescriptorckey value is not an encrypted key");
+            }
+            record.encryptedKeyFor = bytesToHex(tail.slice(0, 32));
+            record.encryptedPubkey = tail.slice(pubkeyLength.next);
+            record.other = true;
+            break;
+          }
+          case "mkey": {
+            try {
+              if (tail.length !== 4) throw new Error("mkey key tail");
+              const cryptedKey = readCompactSize(value, 0);
+              if (cryptedKey.value !== 48) throw new Error("mkey crypted key length");
+              const salt = readCompactSize(value, cryptedKey.next + cryptedKey.value);
+              if (salt.value !== 8) throw new Error("mkey salt length");
+              const method = readU32le(value, salt.next + salt.value);
+              if (method.value !== 0) throw new Error("mkey derivation method");
+              const rounds = readU32le(value, method.next);
+              if (rounds.value < 1) throw new Error("mkey derivation rounds");
+              const parameters = readCompactSize(value, rounds.next);
+              if (parameters.next + parameters.value !== value.length) throw new Error("mkey trailing bytes");
+            } catch {
+              throw new Error("mkey record is not a Bitcoin Core master key");
+            }
+            record.masterKey = true;
+            record.other = true;
             break;
           }
           case "walletdescriptorkey": {
             const pubkeyLength = readCompactSize(tail, 32);
             if (pubkeyLength.next + pubkeyLength.value !== tail.length) throw new Error("walletdescriptorkey key length mismatch");
+            const keyMaterial = decodeDescriptorKeyValue(value);
             record.keyFor = bytesToHex(tail.slice(0, 32));
             record.keyPubkey = tail.slice(pubkeyLength.next);
-            record.keyMaterial = decodeDescriptorKeyValue(value);
+            record.keyMaterial = keyMaterial;
             break;
           }
           case "activeexternalspk":
@@ -548,6 +799,16 @@ var hodlCoreWallet = (() => {
         if (entry) entry.keys.push({ pubkey: record.keyPubkey, der: record.keyMaterial.der, keyHash: record.keyMaterial.keyHash });
         else record.orphan = true;
       }
+      if (record.lastHardenedFor) {
+        const entry = byDescriptorId.get(record.lastHardenedFor);
+        if (entry) entry.lastHardened.push({ keyExpIndex: record.lastHardenedKeyIndex, body: record.lastHardenedBody });
+        else record.orphan = true;
+      }
+      if (record.encryptedKeyFor) {
+        const entry = byDescriptorId.get(record.encryptedKeyFor);
+        if (entry) entry.encryptedPubkeys.push(record.encryptedPubkey);
+        else record.orphan = true;
+      }
     }
     for (const active of doc.meta.actives ?? []) {
       const entry = byDescriptorId.get(active.id);
@@ -562,13 +823,23 @@ var hodlCoreWallet = (() => {
   };
 
   // --- verification -----------------------------------------------------------
-  // deps = { sha256, checksum, base58Decode, deriveBranchBody, publicKeyForPrivate }
+  // deps = { sha256, checksum, base58Decode, derivePathBodies, publicKeyForPrivate }
   // Returns [{ tone: "ok" | "warn" | "bad", label, detail }].
 
   const check = (tone, label, detail) => ({ tone, label, detail });
 
   const verifyWalletDoc = (doc, deps) => {
     const checks = [];
+    const hasMasterKey = doc.records.some((record) => record.masterKey === true && !record.error);
+    // One unit is one derivation step, one provider set-up, or one private-key
+    // record check. A Core-created wallet needs a few dozen units; 50,000 cover
+    // about 8,000 descriptors of Core's own shape or 50,000 imported keys.
+    let derivationBudget = 50000;
+    const spendDerivation = (count) => {
+      if (count > derivationBudget) return false;
+      derivationBudget -= count;
+      return true;
+    };
     const NETWORKS = hodlWalletExport.NETWORKS;
 
     if (doc.network) {
@@ -582,7 +853,7 @@ var hodlCoreWallet = (() => {
 
     const { version, minversion, flags } = doc.meta;
     if (version === undefined) checks.push(check("bad", "Client version", "no version record"));
-    else if (minversion === undefined) checks.push(check("warn", "Client version", `version ${version}, no minversion record`));
+    else if (minversion === undefined) checks.push(check("ok", "Client version", `version ${version}, no minversion record (recent Bitcoin Core versions do not write one)`));
     else if (version < minversion) checks.push(check("bad", "Client version", `version ${version} is below minversion ${minversion} — no Core release would write this`));
     else checks.push(check("ok", "Client version", `version ${version}, minversion ${minversion}`));
 
@@ -618,6 +889,12 @@ var hodlCoreWallet = (() => {
       if (record.orphan) checks.push(check("bad", "Orphan record", `${recordLabel(record.name)} names a descriptor id that has no walletdescriptor record`));
     }
 
+    const hasPlainKey = doc.records.some((record) => record.name === "walletdescriptorkey");
+    const hasEncryptedKey = doc.records.some((record) => record.name === "mkey" || isEncryptedKeyRecord(record));
+    if (hasPlainKey && hasEncryptedKey) {
+      checks.push(check("bad", "Wallet keys", "the file holds both plain and encrypted private key records: Bitcoin Core never writes both"));
+    }
+
     const byId = new Map(doc.descriptors.map((entry) => [entry.id, entry]));
     if (byId.size !== doc.descriptors.length) {
       checks.push(check("bad", "Descriptor ids", `${doc.descriptors.length - byId.size} duplicate walletdescriptor id(s) — Core resolves one id to one descriptor`));
@@ -634,8 +911,9 @@ var hodlCoreWallet = (() => {
     for (const [index, entry] of doc.descriptors.entries()) {
       const text = entry.descriptor;
       const hash = text.lastIndexOf("#");
+      const multipleHashes = text.indexOf("#") !== hash;
       let checksumOk = false;
-      if (hash >= 0) {
+      if (hash >= 0 && !multipleHashes) {
         try {
           checksumOk = deps.checksum(text.slice(0, hash)) === text.slice(hash + 1);
         } catch {
@@ -647,15 +925,26 @@ var hodlCoreWallet = (() => {
       // carry eight characters of anything, DeepSeek round 13). Any other
       // descriptor is named by its place in the report, never by its text,
       // because these lines show while the descriptor itself is redacted.
+      entry.shownPublic = false;
       if (checksumOk && descriptorIsPublic(text, deps.base58Decode)) entry.shownPublic = true;
       const label = entry.shownPublic !== true ? `#${index + 1}` : text.length > 24 ? `${text.slice(0, 21)}…` : text;
+      EXTENDED_PRV_GLOBAL.lastIndex = 0;
+      const holdsPrivateKey = EXTENDED_PRV_GLOBAL.test(text);
+      EXTENDED_PRV_GLOBAL.lastIndex = 0;
+      if (holdsPrivateKey) {
+        checks.push(check("bad", "Descriptor key", `${label} holds a private key in its text: Bitcoin Core stores only the public form`));
+      }
       if (hash < 0) {
         checks.push(check("bad", `Descriptor ${label}`, "no checksum suffix"));
       } else {
         const body = text.slice(0, hash);
-        checks.push(checksumOk
-          ? check("ok", `Descriptor checksum`, `${label} checksum matches`)
-          : check("bad", `Descriptor checksum`, `${label} checksum mismatch`));
+        if (multipleHashes) {
+          checks.push(check("bad", "Descriptor checksum", `${label} has more than one "#": Bitcoin Core refuses it`));
+        } else {
+          checks.push(checksumOk
+            ? check("ok", `Descriptor checksum`, `${label} checksum matches`)
+            : check("bad", `Descriptor checksum`, `${label} checksum mismatch`));
+        }
         // DescriptorID: sha256 of the compat form (' instead of h) with its
         // checksum — the id Core recomputes at load (DBErrors::CORRUPT on a
         // mismatch).
@@ -708,10 +997,15 @@ var hodlCoreWallet = (() => {
       // Every pubkey provider must have a cached parent: the branch child of
       // the account key (or the root key itself for a hardened branch), at
       // Core's key_exp_index.
+      const descriptorBody = text.split("#")[0];
       EXTENDED_PUB_GLOBAL.lastIndex = 0;
       const pubs = [];
+      const pubEnds = [];
       let match;
-      while ((match = EXTENDED_PUB_GLOBAL.exec(text))) pubs.push(match[1]);
+      while ((match = EXTENDED_PUB_GLOBAL.exec(descriptorBody))) {
+        pubs.push(match[1]);
+        pubEnds.push(EXTENDED_PUB_GLOBAL.lastIndex);
+      }
       // Core decodes extended keys with the chain's own prefixes (xpub on
       // mainnet, tpub on every test chain); any other version fails at load.
       if (doc.network && pubs.length) {
@@ -721,23 +1015,168 @@ var hodlCoreWallet = (() => {
           ? check("bad", `Descriptor network`, `${label} has ${foreign} extended key(s) that are not ${prefix} — Bitcoin Core would not load it on ${doc.network}`)
           : check("ok", `Descriptor network`, `${label} keys are ${prefix}, matching ${doc.network}`));
       }
-      pubs.forEach((xpub, index) => {
-        let expected = null;
+      // Core numbers a cache record by its key expression's parse-order
+      // index, not by the extended key's place among the extended keys.
+      // cacheKeyExpIndex throws for a shape whose numbering this tool does
+      // not model (a musig() aggregate, or a walk that numbers fewer
+      // extended keys than the page's own list): fail closed with a bad
+      // check, because records that cannot be checked must block Import and
+      // Download. The per-key checks and the unused-record check stay
+      // skipped.
+      let keyExpIndexes = null;
+      if (pubs.length === 0 && entry.caches.length === 0 && (entry.lastHardened ?? []).length === 0 && !descriptorBody.includes(")/")) {
+        // No extended key, no cache record and no path behind a closing
+        // parenthesis: nothing is numbered, so a musig() of plain keys is no
+        // failure. A path behind the parenthesis is a derived aggregate, which
+        // Bitcoin Core takes only with extended keys (and then writes a cache
+        // record): with plain keys alone it is not a text Core writes, and it
+        // stays refused.
+        keyExpIndexes = [];
+      } else {
         try {
-          const body = text.split("#")[0];
-          const tail = hodlWalletExport.descriptorKeyTail(body, xpub, pubs.slice(0, index).filter((key) => key === xpub).length);
-          expected = tail.branch === null
-            ? hodlWalletExport.extendedKeyBody(xpub, deps)
-            : deps.deriveBranchBody(xpub, tail.branch);
+          const indexes = hodlWalletExport.cacheKeyExpIndexes(descriptorBody);
+          keyExpIndexes = indexes.length >= pubs.length ? indexes.slice(0, pubs.length) : null;
         } catch {
-          expected = null; // shape the export does not support either; reported as unverifiable below
+          keyExpIndexes = null;
         }
-        const keyExpIndex = hodlWalletExport.cacheKeyExpIndex(text.split("#")[0], index);
-        const cache = entry.caches.find((candidate) => candidate.keyExpIndex === keyExpIndex);
-        if (!cache) {
+      }
+      if (keyExpIndexes === null) {
+        checks.push(check("bad", "Descriptor cache", `${label} has a shape whose cache numbering this tool does not model: its cache records cannot be checked`));
+      }
+      const providerStates = new Map();
+      const lastHardenedRecords = entry.lastHardened ?? [];
+      for (const cache of entry.caches) cache.verified = false;
+      for (const record of lastHardenedRecords) record.verified = false;
+      // One pass over this descriptor's records, so that no look-up below
+      // walks them again for every provider. The first record wins, as a
+      // walk in file order would.
+      const firstByIndex = (records) => {
+        const table = new Map();
+        for (const record of records) {
+          if (!table.has(record.keyExpIndex)) table.set(record.keyExpIndex, record);
+        }
+        return table;
+      };
+      const hexOrNull = (bytes) => (bytes instanceof Uint8Array ? bytesToHex(bytes) : null);
+      const cacheByIndex = firstByIndex(entry.caches);
+      const lastHardenedByIndex = firstByIndex(lastHardenedRecords);
+      const keyExpIndexSet = new Set(keyExpIndexes ?? []);
+      const encryptedPubkeyHex = new Set((entry.encryptedPubkeys ?? []).map(hexOrNull));
+      const keyRecordsByPubkey = new Map();
+      for (const keyRecord of entry.keys ?? []) {
+        const hex = hexOrNull(keyRecord.pubkey);
+        if (hex === null) continue;
+        const list = keyRecordsByPubkey.get(hex);
+        if (list) list.push(keyRecord);
+        else keyRecordsByPubkey.set(hex, [keyRecord]);
+      }
+      pubs.forEach((xpub, index) => {
+        if (keyExpIndexes === null) return;
+        const keyExpIndex = keyExpIndexes[index];
+        const cache = cacheByIndex.get(keyExpIndex);
+        const state = {
+          mode: "skip",
+          nodes: null,
+          lastHardened: lastHardenedByIndex.get(keyExpIndex),
+        };
+        providerStates.set(keyExpIndex, state);
+        let expected = null;
+        let earlyFailure = null;
+        let lateFailure = null;
+        let warning = null;
+        let noPrivateKey = false;
+        let rootBody = null;
+        let path = null;
+        try {
+          rootBody = hodlWalletExport.extendedKeyBody(xpub, deps);
+          if (!(rootBody instanceof Uint8Array)) throw new Error("the extended key did not decode to bytes");
+          path = descriptorPathAfterKey(descriptorBody, pubEnds[index], rootBody);
+        } catch {
+          earlyFailure = `${label} cache ${keyExpIndex} could not be recomputed from the descriptor's key`;
+        }
+        if (earlyFailure === null && path === null) {
+          earlyFailure = `${label} provider ${keyExpIndex} has a key path Bitcoin Core does not write: its cache records cannot be checked`;
+        } else if (earlyFailure === null && path.wildcard === "hardened") {
+          earlyFailure = `${label} provider ${keyExpIndex} ends in a hardened wildcard, which this tool does not check`;
+        }
+        if (earlyFailure === null && cache && cache.body.length === 74) {
+          const hardened = path.steps.some((step) => step >= 0x80000000);
+          const finish = (nodes) => {
+            if (!nodes || !(nodes.parent instanceof Uint8Array) || nodes.parent.length !== 74) throw new Error("invalid derived cache node");
+            if (hardened && (!(nodes.lastHardened instanceof Uint8Array) || nodes.lastHardened.length !== 74)) throw new Error("invalid last hardened node");
+            if (!hardened && nodes.lastHardened !== null) throw new Error("unexpected last hardened node");
+            state.nodes = nodes;
+            state.mode = hardened ? "recomputed" : "public";
+            expected = nodes.parent;
+          };
+          const derive = (secret) => {
+            try {
+              finish(deps.derivePathBodies(rootBody, path.steps, secret));
+            } catch {
+              lateFailure = `${label} cache ${keyExpIndex} could not be recomputed from the descriptor's key`;
+            }
+          };
+          if (!spendDerivation(path.steps.length + 1)) {
+            lateFailure = `${label} cache ${keyExpIndex} was not checked: this file needs too many key derivations`;
+          } else if (!hardened) {
+            derive(null);
+          } else {
+            const secret = usableProviderSecret(keyRecordsByPubkey.get(bytesToHex(rootBody.slice(41))) ?? [], rootBody.slice(41), deps);
+            if (secret !== null) {
+              try {
+                derive(secret);
+              } finally {
+                secret.fill(0);
+              }
+            } else {
+              const encrypted = encryptedPubkeyHex.has(bytesToHex(rootBody.slice(41)))
+                && hasMasterKey;
+              if (!encrypted) {
+                noPrivateKey = true;
+              } else {
+                const lastHardened = state.lastHardened;
+                if (lastHardened) {
+                  let last = -1;
+                  for (let at = 0; at < path.steps.length; at++) {
+                    if (path.steps[at] >= 0x80000000) last = at;
+                  }
+                  const remaining = path.steps.slice(last + 1);
+                  try {
+                    if (lastHardened.body.length !== 74) throw new Error("last hardened node length");
+                    const view = new DataView(lastHardened.body.buffer, lastHardened.body.byteOffset, lastHardened.body.byteLength);
+                    if (lastHardened.body[0] !== rootBody[0] + last + 1) throw new Error("last hardened depth");
+                    if (view.getUint32(5, false) !== path.steps[last]) throw new Error("last hardened child");
+                  } catch {
+                    lateFailure = `${label} cache ${keyExpIndex} does not agree with the file's last hardened key`;
+                  }
+                  if (lateFailure === null) {
+                    try {
+                      const nodes = deps.derivePathBodies(lastHardened.body, remaining, null);
+                      if (!nodes || !bytesEqual(nodes.parent, cache.body)) throw new Error("last hardened parent");
+                    } catch {
+                      lateFailure = `${label} cache ${keyExpIndex} does not agree with the file's last hardened key`;
+                    }
+                  }
+                }
+                if (lateFailure === null) {
+                  warning = `${label} cache ${keyExpIndex} sits behind hardened steps of a key that is encrypted in this file: this tool cannot confirm that the wallet watches its own addresses`;
+                }
+              }
+            }
+          }
+        }
+        if (earlyFailure !== null) {
+          checks.push(check("bad", "Descriptor cache", earlyFailure));
+        } else if (!cache) {
           checks.push(check("bad", `Descriptor cache`, `${label} has no cache record for provider ${keyExpIndex} — Core cannot derive its addresses`));
         } else if (cache.body.length !== 74) {
           checks.push(check("bad", `Descriptor cache`, `${label} cache ${keyExpIndex} is ${cache.body.length} bytes, not a 74-byte serialized node`));
+        } else if (lateFailure !== null) {
+          checks.push(check("bad", "Descriptor cache", lateFailure));
+        } else if (warning !== null) {
+          checks.push({ ...check("warn", "Descriptor cache", warning), unconfirmed: true });
+        } else if (noPrivateKey) {
+          checks.push(check("bad", "Descriptor cache", `${label} cache ${keyExpIndex} sits behind a hardened step and the file holds no private key for it: it cannot be checked, and Bitcoin Core does not write this`));
         } else if (expected && !bytesEqual(cache.body, expected)) {
           checks.push(check("bad", `Descriptor cache`, `${label} cache ${keyExpIndex} is not the descriptor's wildcard parent — Core would watch the wrong subtree`));
         } else if (expected) {
@@ -745,11 +1184,39 @@ var hodlCoreWallet = (() => {
           cache.verified = true;
           checks.push(check("ok", `Descriptor cache`, `${label} cache ${keyExpIndex} matches the recomputed wildcard parent`));
         } else {
-          checks.push(check("warn", `Descriptor cache`, `${label} cache ${keyExpIndex} is present but its descriptor shape is outside what this tool re-derives`));
+          checks.push(check("bad", "Descriptor cache", `${label} cache ${keyExpIndex} could not be recomputed from the descriptor's key`));
         }
       });
 
+      if (keyExpIndexes !== null) {
+        for (const record of lastHardenedRecords) {
+          const state = providerStates.get(record.keyExpIndex);
+          if (!state || state.mode === "public") {
+            checks.push(check("bad", "Descriptor cache", `${label} has a last hardened key for provider ${record.keyExpIndex}, which Bitcoin Core does not write for this descriptor`));
+          } else if (state.mode === "recomputed") {
+            if (state.nodes && state.nodes.lastHardened && bytesEqual(record.body, state.nodes.lastHardened)) {
+              record.verified = true;
+              checks.push(check("ok", "Descriptor cache", `${label} last hardened key ${record.keyExpIndex} matches the recomputed key`));
+            } else {
+              checks.push(check("bad", "Descriptor cache", `${label} last hardened key ${record.keyExpIndex} is not the descriptor's: Core would show a wrong public key for this wallet`));
+            }
+          }
+        }
+      }
+
+      // A cache record numbered where the descriptor has no extended key is
+      // a record Core would not have written for this descriptor.
+      for (const cache of entry.caches) {
+        if (keyExpIndexes !== null && !keyExpIndexSet.has(cache.keyExpIndex)) {
+          checks.push(check("bad", "Descriptor cache", `${label} has a cache record for provider ${cache.keyExpIndex}, which is not an extended key of the descriptor`));
+        }
+      }
+
       for (const keyRecord of entry.keys) {
+        if (!spendDerivation(1)) {
+          checks.push(check("bad", `Private key record`, `${label} key record was not checked: this file needs too many key derivations`));
+          continue;
+        }
         // Bitcoin Core CPrivKey DER form: 3081d3 020101 0420 <32-byte secret> …
         const secret = keyRecord.der.slice(8, 40);
         try {
@@ -921,7 +1388,8 @@ var hodlCoreWallet = (() => {
   // it holds any crypted descriptor key: a wallet created blank and then
   // encrypted has only the mkey. Either record means the file's secrets are
   // encrypted (red team, 11-04 verification).
-  const isEncrypted = (doc) => doc.records.some((record) => record.name === "walletdescriptorcryptedkey" || record.name === "mkey");
+  const isEncryptedKeyRecord = (record) => record?.name === "walletdescriptorckey" || record?.name === "walletdescriptorcryptedkey";
+  const isEncrypted = (doc) => doc.records.some((record) => isEncryptedKeyRecord(record) || record.name === "mkey");
 
   const IMPORT_PURPOSE = { bip44: 44, bip49: 49, bip84: 84, bip86: 86 };
 
@@ -941,7 +1409,14 @@ var hodlCoreWallet = (() => {
     if (at < 0) return null;
     const prefix = body.slice(0, at), tail = body.slice(at + pub.length);
     const coin = family === "mainnet" ? "0" : "1";
-    const origin = /\[([^\]]*)\]$/.exec(prefix)?.[1] ?? null;
+    // The origin is the bracket that ends right in front of the key: it opens
+    // at the first "[" after the previous "]". Found without an expression,
+    // because an unanchored one takes quadratic time on a text full of "[".
+    let origin = null;
+    if (prefix.endsWith("]")) {
+      const open = prefix.indexOf("[", prefix.lastIndexOf("]", prefix.length - 2) + 1);
+      if (open !== -1) origin = prefix.slice(open + 1, -1);
+    }
     let account = 0;
     if (origin !== null) {
       const parts = origin.split("/");
@@ -976,6 +1451,9 @@ var hodlCoreWallet = (() => {
     // to a single root item because every descriptor names the same node.
     const items = new Map();
     let skipped = 0;
+    // The scan runs on every redraw, so bound its key work; a Core-created
+    // wallet needs eight.
+    let keyChecksLeft = 10000;
     for (const entry of signers) {
       const script = IMPORT_SCRIPTS[entry.functions.join(":")];
       EXTENDED_PUB_GLOBAL.lastIndex = 0;
@@ -1017,6 +1495,13 @@ var hodlCoreWallet = (() => {
           skipped++;
           continue;
         }
+        // Only the record that names the embedded key can be imported, and
+        // comparing bytes is free: no key work for any other record.
+        if (!bytesEqual(keyRecord.pubkey, raw.slice(45, 78)) || keyChecksLeft <= 0) {
+          skipped++;
+          continue;
+        }
+        keyChecksLeft--;
         const secret = der.slice(8, 40);
         let body = null;
         try {
@@ -1079,5 +1564,6 @@ var hodlCoreWallet = (() => {
     isDescriptorFunction,
     recordNamePublic,
     locatorHashPublic,
+    isEncryptedKeyRecord,
   };
 })();

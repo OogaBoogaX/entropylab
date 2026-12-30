@@ -157,6 +157,75 @@ export const deriveBranchBody = (xpubText, branch) => {
 };
 export const publicKeyForPrivate = (secret) => serPub(pointMul(BigInt("0x" + bytesToHex(secret))));
 
+// Independent BIP32 reference for the 74-byte descriptor cache nodes. A
+// secret selects private CKD for every step; without one only public CKD is
+// possible.
+export const derivePathBodies = (rootBody, steps, secret = null) => {
+  if (!(rootBody instanceof Uint8Array) || rootBody.length !== 74) throw new Error("cache node must be 74 bytes");
+  const view = new DataView(rootBody.buffer, rootBody.byteOffset, rootBody.byteLength);
+  const nodes = [];
+  const pack = (node) => {
+    const body = new Uint8Array(74);
+    const view = new DataView(body.buffer);
+    body[0] = node.depth;
+    view.setUint32(1, node.parentFingerprint >>> 0, false);
+    view.setUint32(5, node.index >>> 0, false);
+    body.set(node.chaincode, 9);
+    body.set(node.publicKey, 41);
+    return body;
+  };
+  const root = {
+    depth: rootBody[0],
+    parentFingerprint: view.getUint32(1, false),
+    index: view.getUint32(5, false),
+    chaincode: rootBody.slice(9, 41),
+    secret: secret === null ? null : Uint8Array.from(secret),
+    publicKey: null,
+  };
+  nodes.push(root);
+  let lastHardened = null;
+  try {
+    root.publicKey = root.secret === null ? rootBody.slice(41, 74) : publicKeyForPrivate(root.secret);
+    let node = root;
+    for (const step of steps) {
+      if (!Number.isSafeInteger(step) || step < 0 || step > 0xffffffff) throw new Error("invalid child index");
+      const hardened = step >= 0x80000000;
+      if (hardened && node.secret === null) throw new Error("cannot derive a hardened child from a public key");
+      if (node.depth >= 255) throw new Error("depth exceeds 255");
+      const indexBytes = Uint8Array.from([(step >>> 24) & 0xff, (step >>> 16) & 0xff, (step >>> 8) & 0xff, step & 0xff]);
+      const key = node.secret !== null && hardened ? Uint8Array.from([0, ...node.secret]) : node.publicKey;
+      const data = Buffer.concat([Buffer.from(key), Buffer.from(indexBytes)]);
+      const I = createHmac("sha512", node.chaincode).update(data).digest();
+      const tweak = BigInt("0x" + I.subarray(0, 32).toString("hex"));
+      if (tweak >= ORDER_N) throw new Error("invalid child tweak");
+      const child = {
+        depth: node.depth + 1,
+        parentFingerprint: Buffer.from(ripemd160(sha256(node.publicKey)).subarray(0, 4)).readUInt32BE(0),
+        index: step,
+        chaincode: new Uint8Array(I.subarray(32)),
+        secret: null,
+        publicKey: null,
+      };
+      nodes.push(child);
+      if (node.secret !== null) {
+        const childSecret = (tweak + BigInt("0x" + bytesToHex(node.secret))) % ORDER_N;
+        if (childSecret === 0n) throw new Error("invalid child secret");
+        child.secret = bigintBytes(childSecret, 32);
+        child.publicKey = publicKeyForPrivate(child.secret);
+      } else {
+        const point = pointAdd(pointMul(tweak), unserPub(node.publicKey));
+        if (point === null) throw new Error("invalid child point");
+        child.publicKey = serPub(point);
+      }
+      node = child;
+      if (hardened) lastHardened = pack(node);
+    }
+    return { parent: pack(node), lastHardened };
+  } finally {
+    for (const node of nodes) node.secret?.fill(0);
+  }
+};
+
 // Reference for the module's deriveExtendedPrivateChild dep: one hardened
 // CKDpriv step below the decoded extended key, re-serialized with the same
 // version bytes. The module only requests hardened children (branch steps).
@@ -169,7 +238,7 @@ export const deriveExtendedPrivateChild = (xprvText, index) => {
   return serializeExtendedKey(child, Buffer.from(raw.slice(0, 4)).readUInt32BE(0), true);
 };
 
-export const deps = { sha256, checksum: descriptorChecksum, base58Decode: b58checkDecode, deriveBranchBody, deriveExtendedPrivateChild, publicKeyForPrivate };
+export const deps = { sha256, checksum: descriptorChecksum, base58Decode: b58checkDecode, deriveBranchBody, derivePathBodies, deriveExtendedPrivateChild, publicKeyForPrivate };
 
 // BIP32 private derivation from a seed, for generating fuzz account keys.
 // Hardened steps only — that is all a wallet.dat account path uses.

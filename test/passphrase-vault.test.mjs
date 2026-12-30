@@ -177,6 +177,33 @@ test("a paste replaces the selection, and undo has nothing to undo", () => {
   masked(field, vault);
 });
 
+// The field's text is the mask, never the secret, so it must never leave
+// the box: bullets copied, cut or dragged out and pasted back into a
+// passphrase field arrive as an ordinary insert and are stored as the
+// passphrase, and a cut deletes the real characters from the vault on top.
+// A password field refuses the same three.
+test("copy, cut and dragstart are cancelled while the vault is active", () => {
+  const { field, vault } = bound();
+  field.type("abc");
+  field.select(0, 3);
+  for (const type of ["copy", "cut", "dragstart"]) {
+    assert.equal(field.dispatchEvent({ type, cancelable: true }), false, `${type} must be cancelled: the field's text is the mask, never the secret`);
+    assert.equal(vault.text(), "abc", `${type} changed the vault`);
+    masked(field, vault);
+    assert.equal(field.selectionStart, 0, `${type} moved the selection`);
+    assert.equal(field.selectionEnd, 3, `${type} moved the selection`);
+  }
+});
+
+test("inactive, the field's copy, cut and dragstart are not cancelled", () => {
+  const { field } = bound(() => false);
+  field.value = "abc";
+  field.select(0, 3);
+  for (const type of ["copy", "cut", "dragstart"]) {
+    assert.equal(field.dispatchEvent({ type, cancelable: true }), true, `${type} must not be cancelled while the vault is inactive`);
+  }
+});
+
 // Red-team F16 (rt-chain2, 2026-10-22): a paste kept its line breaks, so a
 // passphrase copied with its trailing newline derived a different seed than
 // a native password field (and every other tool) derives from it. The

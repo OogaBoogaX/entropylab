@@ -9,7 +9,7 @@ markup passes the W3C HTML validator with zero errors.
 Current version: **v1.1 development line** (the build shows the exact number: 1.1.N, N = pull requests merged since v1.1.0)
 
 The latest signed release is
-[v1.1.72](https://github.com/OogaBoogaX/entropylab/releases/tag/v1.1.72), and
+[v1.1.134](https://github.com/OogaBoogaX/entropylab/releases/tag/v1.1.134), and
 the website serves signed releases only. Builds of `rock` between releases are
 unsigned and show `1.1.N-dev`.
 
@@ -298,6 +298,13 @@ an explicit error before those pairs are allocated.
   The Editor's input label is version-neutral; the decoded report identifies
   the submitted PSBT version. The separate PSBT Inspector and Nonce Inspector
   retain their v0-only input labels and parsing limits.
+- **Verify → Verify a Bitcoin message** in preview checks BIP322 messages
+  offline. Enter the exact message, address or hex scriptPubKey, and signature.
+  Leave the message blank to use one embedded in a finalized proof of funds.
+  Simple, full and proof formats support a limited set of script templates.
+  Legacy signatures are restricted to P2PKH. Active challenge time locks and
+  unsupported paths give an inconclusive result. Other proof inputs show
+  relative lock warnings separately. Proof amounts are unverified claims.
 - Verifies and extends Bitcoin Core descriptor wallets (Bitcoin Core tab):
   upload a SQLite `wallet.dat` (Bitcoin Core 23+; legacy Berkeley DB wallets
   are refused) and every record is decoded — client versions, wallet flags,
@@ -388,6 +395,10 @@ an explicit error before those pairs are allocated.
   wallet birthday are shown alongside the node key; the decoded entropy and
   salt and the BIP32 root xprv (what `chantools showrootkey` prints) sit
   behind a reveal toggle. Decoding only: the tab never creates seeds.
+- **Isolated Lightning test (preview)** accepts public LDK and LND test
+  phrases only while the browser reports offline. The separate form below
+  the standard controls displays only the public node key. It has no file
+  import, private-key reveal or Journal connection. Never use real funds.
 - Completes checksums, recovers secrets, and derives shares for BIP-93
   Codex32 **MS1** strings (a Codex32 tab held back from release navigation
   while its UI is polished). Every result is checksum math and Lagrange
@@ -904,7 +915,7 @@ deleting it cannot undo exposure that already happened.
 
 ### Android wrapper (experimental)
 
-The `android/` directory builds an unsigned, non-debuggable release APK that embeds the pinned v1.1.72
+The `android/` directory builds an unsigned, non-debuggable release APK that embeds the pinned v1.1.134
 release `entropylab.html` (vendored at `android/app/src/main/assets/`, SHA-256
 checked against `android/ENTROPYLAB_HTML.sha256` at build time and again
 before the calculator opens). The app requests no Android permissions —

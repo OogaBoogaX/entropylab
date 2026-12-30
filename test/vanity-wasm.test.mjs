@@ -26,6 +26,7 @@ import { NETWORK, p2pkh, p2sh, p2tr, p2wpkh } from "@scure/btc-signer";
 import { VANITY_WASM_B64 } from "../src/js/vanity-wasm-b64.js";
 import { VANITY_WORKER_SOURCE } from "../src/js/vanity-worker.js";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
+import { collectSources } from "../scripts/i18n-sources.mjs";
 import {
   VANITY_ALPHABET,
   VANITY_BENCHMARK_SAMPLES,
@@ -1273,5 +1274,88 @@ test("vanity planning refuses a refused or lost passphrase before building a roo
     if (previous === undefined) delete globalThis.hodlFileLock;
     else globalThis.hodlFileLock = previous;
   }
+});
+
+// The non-standard-path flag: the pure classifier decides from the script id,
+// the whole run path (hardened bits included), and the method.
+// Expected values are the contract's own rules, written out by hand — the
+// type's own BIP-44/49/84/86 purpose, coin type 0' or 1', account 0',
+// branch 0 or 1, and an index below 20; Silent Payments judge the first
+// three steps; the derivation grind's matches all sit on searched accounts.
+test("hodlVanityPathIsNonStandard flags every path a restore from the words alone will not scan", async () => {
+  const { hodlVanityPathIsNonStandard } = await loadAppFunctions(["hodlVanityPathIsNonStandard"]);
+  // Each address type on its own purpose, coin type 0', account 0', branch 0, index 0.
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0], "passphrase"), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2tr", [86 + H, H, H, 0, 0], "passphrase"), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2pkh", [44 + H, H, H, 0, 0], "passphrase"), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2sh-p2wpkh", [49 + H, H, H, 0, 0], "passphrase"), false);
+  // Test networks use coin type 1'; branch 1 and index 19 are also scanned.
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, 1 + H, H, 0, 0], "passphrase"), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 1, 19], "passphrase"), false);
+  // A Taproot match sitting on the Native SegWit purpose.
+  assert.equal(hodlVanityPathIsNonStandard("p2tr", [84 + H, H, H, 0, 0], "passphrase"), true);
+  // Account index other than 0', or a hardened bit lost on purpose or account.
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, 1 + H, 0, 0], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84, H, H, 0, 0], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, 0, 0, 0], "passphrase"), true);
+  // Coin type, branch, and index all take part in the decision.
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, 0, H, 0, 0], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, 2 + H, H, 0, 0], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 7, 0], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, H, 0], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 5000], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 19], "passphrase"), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 20], "passphrase"), true);
+  // An address path must have exactly five steps.
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0, 0], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H], "passphrase"), true);
+  // Silent Payments judge three steps and allow a longer path.
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, H], "passphrase"), false);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, 3 + H], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, 0, H], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, H, 0, 0], "passphrase"), false);
+  // The derivation grind puts every match on a searched account index.
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0], "derivation"), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, H], "derivation"), true);
+  // Unknown type or malformed path: say more, not less.
+  assert.equal(hodlVanityPathIsNonStandard("p2unknown", [84 + H, H, H, 0, 0], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H], "passphrase"), true);
+});
+
+test("the masked vanity passphrase text cannot be selected", () => {
+  const css = readFileSync(join(root, "src/css/styles.css"), "utf8");
+  const rule = css.match(/\.vanity-pass-text\s*\{[^}]*\}/);
+  assert.ok(rule, "the masked passphrase rule is missing");
+  assert.match(rule[0], /user-select: none; -webkit-user-select: none;/);
+});
+
+// Source checks: the note reaches the screen only under the run's flag.
+test("the non-standard-path note is gated on the run's flag in the results and the Update Key status", () => {
+  const app = readFileSync(join(root, "src/js/app.js"), "utf8");
+  // The flag is computed once, when the run record is built, from the same
+  // script, account path, and method the run snapshots.
+  assert.match(app, /nonStandardPath: hodlVanityPathIsNonStandard\(inputs\.script, /, "the run record carries the flag");
+  // The results description emits the note paragraph only under the flag, and
+  // never for a BIP-85 child (its description already gives the rule).
+  assert.match(app, /run\.nonStandardPath && run\.sourceKind !== "bip85"[^;]*data-vanity-path-note/, "the results note is gated on the flag");
+  assert.match(app, /\$\{description\}<\/p>\s*\$\{pathNote\}/, "the note paragraph follows the description");
+  // The Update Key status is one translatable note per shape; the variants
+  // carrying the warning are chosen by the flag, not concatenated English.
+  const savedNote = app.match(/hodlVanitySetStatus\(hodlNote\(match\.index !== null[^]*?\{ key: match\.savedTo, n: match\.index, from: run\.sourceLabel \}\)\);/);
+  assert.ok(savedNote, "the Update Key status note is built inside the translating call");
+  assert.match(savedNote[0], /run\.nonStandardPath/, "the Update Key status note refers to the flag");
+});
+
+// The catalog collector (scripts/i18n-sources.mjs) sees only string literals
+// inside a translating call's first argument: the eight Update Key status
+// sentences must stay inside hodlNote(...), or the next catalog sync drops
+// their translations.
+test("the eight vanity Update Key status sentences reach the i18n source collector", async () => {
+  const collected = await collectSources(root);
+  const sources = collected instanceof Map ? [...collected.keys()] : [...collected];
+  const prefix = "Saved to key {key}: ";
+  const sentences = sources.filter((source) => typeof source === "string" && source.startsWith(prefix));
+  assert.equal(sentences.length, 8, "every Update Key status sentence is collected for translation");
+  assert.ok(sources.includes("Saved to key {key}"), "the short 'Saved to key' title is collected too");
 });
 
