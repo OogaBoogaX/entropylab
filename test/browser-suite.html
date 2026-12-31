@@ -9473,11 +9473,20 @@
   await test("the BIP39 passphrase field holds only bullets, and the passphrase still reaches the seed", async () => {
     const bullets = (n) => "\u2022".repeat(n);
     let keyDerived = false;
+    const chooseKeyNetwork = (network) => {
+      const keyNetwork = document.getElementById("key-network");
+      keyNetwork.value = network;
+      keyNetwork.dispatchEvent(new Event("input", { bubbles: true }));
+      keyNetwork.dispatchEvent(new Event("change", { bubbles: true }));
+    };
     const pass = document.getElementById("pass"), mirror = document.getElementById("passphrase-highlight");
     const key = (data, inputType = "insertText") => pass.dispatchEvent(new InputEvent("beforeinput", { inputType, data, cancelable: true, bubbles: true }));
     try {
       document.querySelector('#workspace [data-workspace="calc"]').click();
       await until(() => !document.getElementById("key-manager").hidden, "key workspace");
+      // Match the page network to this key's mainnet coin type before deriving.
+      chooseKeyNetwork("mainnet");
+      equal(document.getElementById("network").value, "0'");
       chooseSeedWords(12);
       await chooseMode("Seed phrase");
       input(document.getElementById("seed"), vectors[0].mnemonic);
@@ -9523,6 +9532,7 @@
     } finally {
       if (document.getElementById("reveal")?.checked) document.getElementById("reveal").click();
       input(pass, "");
+      chooseKeyNetwork("testnet");
       if (keyDerived) {
         await until(() => !document.getElementById("delete-key").disabled, "Delete current key to enable");
         document.getElementById("delete-key").click();
