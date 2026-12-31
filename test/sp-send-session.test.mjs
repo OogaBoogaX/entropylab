@@ -730,6 +730,25 @@ test("SP send numbers copies per counted recipient and leaves a count-one output
   assert.deepEqual(lines.map((line) => line[2].match(/data-sp-output-copy="(\d+)"/)?.[1] ?? null), ["1", null, "2"]);
 });
 
+test("SP send numbers copies independently for each counted recipient", async () => {
+  const { addressA, addressB } = spSendParsed();
+  const parsed = {
+    alternatives: 0,
+    lightning: false,
+    recipients: [
+      { address: addressA, count: 2, fallbackAddress: null, amountSats: null },
+      { address: addressB, count: 2, fallbackAddress: null, amountSats: null },
+    ],
+  };
+  const result = { outputs: ["aa".repeat(32), "bb".repeat(32), "cc".repeat(32), "dd".repeat(32)], outputRecipients: [0, 1, 1, 0] };
+  const { output, render } = await spSendPainter(parsed, result);
+  render();
+  const lines = [...output.innerHTML.matchAll(/<p[^>]*data-sp-output-recipient="(\d+)"([^>]*)>([\s\S]*?)<\/p>/g)];
+  assert.equal(lines.length, 4);
+  assert.deepEqual(lines.map((line) => line[1]), ["1", "2", "2", "1"]);
+  assert.deepEqual(lines.map((line) => line[2].match(/data-sp-output-copy="(\d+)"/)?.[1] ?? null), ["1", "1", "2", "2"]);
+});
+
 test("a hand-made SP send result without inputs paints no output", async () => {
   const { output, paint, setLast } = await spSendPainter(spSendParsed().parsed, { outputs: [] });
   output.innerHTML = "stale output";
