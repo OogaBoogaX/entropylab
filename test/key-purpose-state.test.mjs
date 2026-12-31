@@ -145,7 +145,7 @@ test("ordinary derivation completion unlocks the result controls after clearing 
 test("invalidating a running Key Station derivation cancels it and clears the active run", async () => {
   const previous = { masterIdentity: "root-A" };
   const state = { id: 7, isLab: true, result: previous, reveal: true };
-  const buttonStates = [];
+  const buttonStates = [], logNames = [];
   let markStarted, release;
   const started = new Promise((resolve) => { markStarted = resolve; });
   const gate = new Promise((resolve) => { release = resolve; });
@@ -158,7 +158,7 @@ test("invalidating a running Key Station derivation cancels it and clears the ac
     hodlOutEl: { innerHTML: "derived" },
     hodlActiveDerivation: null,
     hodlJournalGeneration: 0,
-    hodlJournalLog() {},
+    hodlJournalLog: (name) => logNames.push(name),
     hodlDerivationProgressTimers: {},
     setTimeout: () => 1,
     hodlDerivationPause: async () => {},
@@ -194,10 +194,8 @@ test("invalidating a running Key Station derivation cancels it and clears the ac
   assert.equal(context.hodlWalletResult, null);
 
   release();
-  await assert.rejects(operation, (error) => {
-    assert.ok(error instanceof context.HodlDerivationCancelledError, String(error));
-    return true;
-  });
+  await operation;
+  assert.deepEqual(logNames, ["derive-start", "derive-cancel"]);
   assert.equal(context.hodlActiveDerivation, null);
 });
 
@@ -755,6 +753,10 @@ const privateKeyNetworkFunctions = [
   "hodlReadCoinType",
   "hodlReadDerivationIndex",
   "hodlParseDerivationIndexText",
+  "hodlPrivateKeyboardCanEnterCharacter",
+  "hodlUpdatePrivateKeyKeyboardKeys",
+  "hodlUpdatePrivateKeyInitialKeys",
+  "hodlSecureKeyStatus",
 ];
 // On the unchanged source the display functions still load, so their
 // regression fails on the throwing network read rather than on an import.
@@ -773,13 +775,25 @@ function privateKeyNetworkHarness(coinType, pageNetwork) {
     classList: { toggle() {} },
     setAttribute() {},
   };
+  const keyboardKeys = ["5", "K", "L", "9", "c"].map((seedKey) => ({ dataset: { seedKey }, disabled: true }));
+  const keyboard = {
+    dataset: {},
+    classList: { toggle() {} },
+    querySelector: () => null,
+    querySelectorAll: (selector) => selector.includes("[data-seed-character-key]") ? keyboardKeys : [],
+    setAttribute() {},
+  };
+  const statusLine = { className: "", textContent: "" };
+  const statusNetworks = [];
   const context = vm.createContext({
     hodlNetworkDefault: pageNetwork,
     document: {
-      getElementById: (id) => id === "network" ? network : id === "key" ? input : null,
+      getElementById: (id) => id === "network" ? network : id === "key" ? input : id === "private-keyboard" ? keyboard : id === "secure-key-status" ? statusLine : null,
       querySelector: () => ({ value: "wif" }),
     },
     hodlNormalizePrivateKeyKind: () => "wif",
+    hodlKeyboardValueAfterInsert: (input, key) => key,
+    hodlWifPrivateKeyPrefix: (candidate, network) => (network === "testnet" ? ["9", "c"] : ["5", "K", "L"]).includes(candidate),
     hodlPrivateKeyCharacterEntries: (value) => Array.from(value).map((character, index) => ({ character, start: index, end: index + 1 })),
     hodlBrainWalletTrimEnabled: () => false,
     hodlAssertPrivateKeyKind() {},
@@ -788,10 +802,19 @@ function privateKeyNetworkHarness(coinType, pageNetwork) {
     hodlMetaToken: "token",
     hodlT: (text) => String(text),
     hodlTText: (text, vars) => String(text).replace(/\{(\w+)\}/g, (match, key) => String(vars?.[key] ?? match)),
+    hodlSecureKeyEntry: () => ({ vault: { length: 51 } }),
+    hodlSecureKeyKind: () => "wif",
+    hodlSecureKeyClearFormatHint() {},
+    hodlSecureKeyLengths: () => [51, 52],
+    hodlSecureKeyParsed: (network) => {
+      statusNetworks.push(network);
+      return { compressed: false, network };
+    },
+    hodlSecureKeyFormatHint() {},
     hodlError: (text) => new Error(String(text)),
   });
   vm.runInContext(privateKeyNetworkFunctions.map(extract).join("\n"), context);
-  return { context, network, input };
+  return { context, network, input, keyboardKeys, statusNetworks };
 }
 
 function privateKeyNetworkSnapshot(ui) {
@@ -800,7 +823,14 @@ function privateKeyNetworkSnapshot(ui) {
   assert.doesNotThrow(() => {
     analysis = clone(ui.context.hodlRenderPrivateKeyInputState(ui.input));
   });
-  return { placeholder: ui.input.placeholder, analysis };
+  assert.doesNotThrow(() => ui.context.hodlUpdatePrivateKeyKeyboardKeys(ui.input));
+  assert.doesNotThrow(() => ui.context.hodlSecureKeyStatus());
+  return {
+    placeholder: ui.input.placeholder,
+    analysis,
+    keys: ui.keyboardKeys.map((button) => [button.dataset.seedKey, !button.disabled]),
+    statusNetwork: ui.statusNetworks.at(-1),
+  };
 }
 
 test("private key display falls back to the page family only for an unreadable coin type", () => {

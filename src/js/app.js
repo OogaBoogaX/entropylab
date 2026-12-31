@@ -6051,7 +6051,7 @@ function hodlPrivateKeyboardCanEnterCharacter(input, key) {
   if (kind === "brain") return true;
   if (kind === "minikey") return hodlMiniPrivateKeyPrefix(candidate);
   if (kind === "hex-key") return hodlHexPrivateKeyPrefix(candidate);
-  return hodlWifPrivateKeyPrefix(candidate, hodlSelectedNetwork(document.getElementById("network")));
+  return hodlWifPrivateKeyPrefix(candidate, hodlPrivateKeyDisplayNetwork());
 }
 function hodlPrivateKeyInitialCharacters(kind, network) {
   if (kind === "wif") return network === "testnet" ? ["9", "c"] : ["5", "K", "L"];
@@ -6095,7 +6095,7 @@ function hodlUpdatePrivateKeyInitialKeys(keyboard, input, kind, network) {
 function hodlUpdatePrivateKeyKeyboardKeys(input, keyboardId = "private-keyboard") {
   let keyboard = document.getElementById(keyboardId);
   if (!keyboard || !input) return;
-  let kind = hodlNormalizePrivateKeyKind(document.querySelector('input[name="kk"]:checked')?.value, input.value), network = hodlSelectedNetwork(document.getElementById("network")), initialOnly = hodlUpdatePrivateKeyInitialKeys(keyboard, input, kind, network);
+  let kind = hodlNormalizePrivateKeyKind(document.querySelector('input[name="kk"]:checked')?.value, input.value), network = hodlPrivateKeyDisplayNetwork(), initialOnly = hodlUpdatePrivateKeyInitialKeys(keyboard, input, kind, network);
   let hexKeypad = keyboard.querySelector("[data-private-key-hex-keypad]"), hexOnly = kind === "hex-key";
   if (hexKeypad) hexKeypad.hidden = !hexOnly;
   keyboard.classList.toggle("private-key-hex-options", hexOnly);
@@ -17030,7 +17030,7 @@ function hodlSecureKeyStatus() {
   }
   // At a complete length the line says what Derive would: the same parse and
   // the same kind, network and range checks (MiniMax, round 1).
-  let network = hodlSelectedNetwork(document.getElementById("network"));
+  let network = hodlPrivateKeyDisplayNetwork();
   let parsed = null;
   try {
     parsed = hodlSecureKeyParsed(network);
