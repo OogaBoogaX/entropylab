@@ -1920,6 +1920,41 @@
     await wait(0);
   });
 
+  await test("a single key repairs a coin type that cannot be read", async () => {
+    const wif = "L2GrQmPNBLNTcWQpz2LpX3XbNiSowwPg2tGzMjYLdwHAxwyGaQFt";
+    const brainText = "correct horse battery staple";
+    const ackBox = () => document.getElementById("brain-lab-ack");
+    await chooseMode("Private key");
+    await until(() => document.getElementById("key"), "private-key input");
+    document.querySelector('input[name="kk"][value="brain"]').click();
+    if (!ackBox().checked) ackBox().click();
+    input(document.getElementById("key"), brainText);
+    document.querySelector('input[name="bo"][value="hd"]').click();
+    if (!ackBox().checked) ackBox().click();
+    input(document.getElementById("key"), brainText);
+    input(document.getElementById("network"), "");
+    document.querySelector('input[name="kk"][value="wif"]').click();
+    input(document.getElementById("key"), wif);
+    equal(document.getElementById("network").value, "0'");
+    equal(document.getElementById("derivation-advanced").hidden, true);
+    await until(() => !document.getElementById("go").disabled, "Derive Key to enable");
+    document.querySelector('input[name="kk"][value="brain"]').click();
+    equal(document.getElementById("key").value, brainText);
+    document.querySelector('input[name="kk"][value="wif"]').click();
+    equal(document.getElementById("key").value, wif);
+    document.querySelector('input[name="kk"][value="brain"]').click();
+    document.querySelector('input[name="bo"][value="hd"]').click();
+    input(document.getElementById("network"), "");
+    document.querySelector('input[name="bo"][value="scalar"]').click();
+    equal(document.getElementById("network").value, "0'");
+    equal(document.getElementById("derivation-advanced").hidden, true);
+    document.querySelector('input[name="kk"][value="wif"]').click();
+    input(document.getElementById("key"), "");
+    await until(() => !document.getElementById("wipe").disabled, "Wipe to enable");
+    document.getElementById("wipe").click();
+    await wait(0);
+  });
+
   await test("an Inspector edit that changes nothing keeps the verdicts; a real edit clears the result", async () => {
     const original = "cHNidP8BAHECAAAAARERERERERERERERERERERERERERERERERERERERERERAAAAAAD9////AqCGAQAAAAAAFgAUIiIiIiIiIiIiIiIiIiIiIiIiIiJQwwAAAAAAABYAFBERERERERERERERERERERERERERAAAAAAABAR/YTQIAAAAAABYAFBERERERERERERERERERERERERERAAAA";
     const replacement = "cHNidP8BAHECAAAAARERERERERERERERERERERERERERERERERERERERERERAAAAAAD9////AqCGAQAAAAAAFgAUMzMzMzMzMzMzMzMzMzMzMzMzMzNovwAAAAAAABYAFBERERERERERERERERERERERERERAAAAAAABAR/YTQIAAAAAABYAFBERERERERERERERERERERERERERAAAA";

@@ -8562,13 +8562,17 @@ function hodlPrivateKeyInputAnalysis(value, kind, network, trimBrainWallet = hod
 function hodlRenderPrivateKeyInputState(input) {
   if (!input) return null;
   let kind = hodlNormalizePrivateKeyKind(document.querySelector('input[name="kk"]:checked')?.value, input.value), network = hodlPrivateKeyDisplayNetwork(), analysis = hodlPrivateKeyInputAnalysis(input.value, kind, network), meta = document.getElementById("private-key-meta"), invalid = analysis.invalidRanges.length > 0, progress = analysis.progress;
+  let showReadyCue = false;
+  try {
+    showReadyCue = hodlNetworkFamily(hodlSelectedKeyNetwork()) === hodlNetworkFamily(hodlKeyFormNetworkChoice(hodlKeys[hodlActiveKey]));
+  } catch {}
   input.classList.toggle("bad", invalid);
   input.setAttribute("aria-invalid", String(invalid));
   hodlRenderInputHighlight(input, analysis.invalidRanges);
   if (meta) {
     hodlRenderMeta("private-key-meta", [
       [progress.text, "value" in progress ? hodlMetaValue(String(progress.value), progress.met) : null],
-      ...analysis.cues.map((cue) => [hodlMetaToken, hodlMetaCue(cue.text, cue.tone)]),
+      ...analysis.cues.filter((cue) => showReadyCue || !analysis.ready || cue.tone !== "").map((cue) => [hodlMetaToken, hodlMetaCue(cue.text, cue.tone)]),
     ]);
     // The number and the cues carry the colour, so the block keeps its own.
     meta.className = "muted";
@@ -9158,6 +9162,8 @@ function hodlBindKeyFields() {
       key.dataset.privateKeyKind = nextKind;
       key.value = values[nextKind] || "";
       apply();
+      hodlSettleSingleKeyNetwork();
+      hodlUpdateDerivationPathPreview();
       key.setSelectionRange(key.value.length, key.value.length);
     };
     key.oninput = apply;
@@ -9178,6 +9184,7 @@ function hodlBindKeyFields() {
     document.querySelectorAll('input[name="bo"]').forEach((radio) => radio.addEventListener("change", () => {
       if (state) state.brainWalletOutput = hodlBrainWalletOutput();
       hodlInvalidateLiveKeyResult();
+      hodlSettleSingleKeyNetwork();
       refreshBrain();
     }));
     let ack = document.getElementById("brain-lab-ack");
@@ -21611,13 +21618,18 @@ function hodlKeyManagerStatus(message, error = false) {
   status.textContent = message || "";
   status.dataset.state = error ? "error" : "";
 }
-function hodlKeyManagerSyncReviewedContext() {
-  let status = document.getElementById("key-import-context"), state = hodlKeys[hodlActiveKey];
+function hodlKeyFormNetworkChoice(state) {
   let reviewed = state?.isLab && state.importedKeyId != null;
   let edited = state?.isLab && state.importedKeyId == null && state.editSourceId != null;
   let network = reviewed ? state.importedNetworkChoice || state.fields.network : edited ? state.importedNetworkChoice : hodlNetworkChoice;
+  return ["mainnet", "testnet", "signet", "regtest"].includes(network) ? network : hodlNetworkChoice;
+}
+
+function hodlKeyManagerSyncReviewedContext() {
+  let status = document.getElementById("key-import-context"), state = hodlKeys[hodlActiveKey];
+  let reviewed = state?.isLab && state.importedKeyId != null;
   let select = document.getElementById("key-network");
-  if (select) hodlSyncSelect(select, ["mainnet", "testnet", "signet", "regtest"].includes(network) ? network : hodlNetworkChoice);
+  if (select) hodlSyncSelect(select, hodlKeyFormNetworkChoice(state));
   if (!status) return;
   status.hidden = !reviewed;
   status.textContent = reviewed ? hodlTText("Reviewing {name} for {network}. Derive to verify these inputs. Use the Network menu to change the saved network.", { name: state.importedName || hodlTText("imported inputs"), network: state.importedNetworkChoice || state.fields.network }) : "";
@@ -22164,6 +22176,7 @@ function hodlKeyManagerUseInStation(state, show = true) {
     hodlActiveKey = lab;
     hodlRenderKeyTabs();
     hodlShowWorkspace("calc");
+    hodlSettleSingleKeyNetwork();
     document.getElementById("key-tabs")?.children?.[hodlActiveKey]?.focus();
     hodlKeyManagerStatus(hodlTText("Unverified inputs loaded for {network}. Review them and derive before using addresses or exports. Use the Network menu to change the saved network.", { network: state.fields.network }));
     return;
@@ -22722,18 +22735,33 @@ function hodlRestoreFormFields(state) {
     }
   });
 }
-function hodlFollowPageNetwork() {
+function hodlFollowPageNetwork(network = hodlNetworkChoice) {
   let coinType = document.getElementById("network");
-  let network;
+  let selectedNetwork;
   try {
-    network = hodlSelectedKeyNetwork();
+    selectedNetwork = hodlSelectedKeyNetwork();
   } catch {
-    // An unreadable coin type belongs to no network, so use the page default.
+    // An unreadable coin type belongs to no network, so it is replaced.
   }
-  if (coinType && (network === undefined || hodlNetworkFamily(network) !== hodlNetworkFamily(hodlNetworkChoice))) {
+  if (coinType && (selectedNetwork === undefined || hodlNetworkFamily(selectedNetwork) !== hodlNetworkFamily(network))) {
     let hardened = document.getElementById("network-harden")?.checked !== false;
-    coinType.value = `${hodlDefaultCoinType()}${hardened ? "'" : ""}`;
+    let nextCoinType = hodlNetworkFamily(network) === "testnet" ? 1 : 0;
+    coinType.value = `${nextCoinType}${hardened ? "'" : ""}`;
     coinType.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+}
+
+function hodlSettleSingleKeyNetwork() {
+  let state = hodlKeys[hodlActiveKey];
+  if (hodlKeyMode !== "key" || hodlBrainHdActive() || (state != null && !state.isLab)) return;
+  if (state == null || (state.importedKeyId == null && state.editSourceId == null)) {
+    hodlFollowPageNetwork();
+    return;
+  }
+  try {
+    hodlSelectedKeyNetwork();
+  } catch {
+    hodlFollowPageNetwork(hodlKeyFormNetworkChoice(state));
   }
 }
 
@@ -22749,9 +22777,7 @@ function hodlSetMode(mode) {
   hodlSyncKeyModeSelect();
   hodlRenderKeyForm();
   hodlRestoreFormFields(state);
-  if (mode === "key" && !hodlBrainHdActive() && (state == null || (state.isLab && state.importedKeyId == null && state.editSourceId == null))) {
-    hodlFollowPageNetwork();
-  }
+  hodlSettleSingleKeyNetwork();
   hodlUpdateSeedLengthControl();
   hodlUpdateDerivationPathPreview();
   hodlQueueSegmentedControlSync();

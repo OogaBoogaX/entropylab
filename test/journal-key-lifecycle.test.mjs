@@ -69,6 +69,7 @@ function harness() {
     hodlError: text => new Error(text), hodlErrorSpecFrom: error => error.message,
     hodlSetSelectedScriptType() {}, hodlSnapshotKeySummary() {}, hodlFocusWalletResult() {},
     hodlKeyManagerDecideCommit: async (_transaction, input, result) => { decisions.push({ input, result }); return { kind: "skip" }; },
+    hodlSettleSingleKeyNetwork() {},
   };
   for (const name of ["hodlNewKeyState", "hodlNewLabState", "hodlStoredPassphraseBytes", "hodlPassphraseText", "hodlZeroKeyPassphrase", "hodlKeyManagerEntry", "hodlKeyManagerHasInputs", "hodlPrivateKeyValues", "hodlNormalizePrivateKeyKind", "hodlDetectPrivateKeyKind", "hodlKeyManagerArchiveEntry", "hodlKeyManagerStates", "hodlKeyManagerCapacityError", "hodlKeyManagerImportedState", "hodlKeyManagerIgnore", "hodlKeyManagerRestoreIgnored", "hodlKeyManagerRenderIgnored", "hodlKeyManagerUseInStation", "hodlKeyManagerReviewInputs", "hodlKeyManagerDiscardInputs", "hodlCloneDerivedKey", "hodlFillLabFromKey", "hodlKeyLogLabel", "hodlKeyWalletIdentity", "hodlKeyNameTaken", "hodlNormalizeKeyName", "hodlCommitDerivedKey", "hodlCalculateKey", "hodlThrowIfPassphraseRefused"])
     runInNewContext(source(name), c);
@@ -287,6 +288,8 @@ test("a new batch source does not inherit the parked reviewed draft's label or c
 
 test("reviewed context exposes only literal public labels and the current saved network", () => {
   const h = harness(), state = h.input("<svg onload=alert(1)>");
+  if (app.includes("function hodlKeyFormNetworkChoice("))
+    runInNewContext(source("hodlKeyFormNetworkChoice"), h.c);
   runInNewContext(source("hodlKeyManagerSyncReviewedContext"), h.c);
   const lab = h.review(state), status = h.document.getElementById("key-import-context");
   h.c.hodlKeyManagerSyncReviewedContext();
@@ -369,6 +372,8 @@ test("restoring locally archived HD inputs reaches fresh derivation without seri
 
 test("pending rename updates the reviewed draft and its eventual key name", () => {
   const h = harness(), state = h.input("Before rename"), lab = h.review(state);
+  if (app.includes("function hodlKeyFormNetworkChoice("))
+    runInNewContext(source("hodlKeyFormNetworkChoice"), h.c);
   for (const name of ["hodlKeyManagerNameTaken", "hodlKeyManagerRename", "hodlKeyManagerSyncReviewedContext"])
     runInNewContext(source(name), h.c);
   const input = h.document.createElement("input"); input.value = "After rename";
