@@ -1427,3 +1427,33 @@ test("an ordinary station still follows a network choice made in another workspa
   ]);
   assert.equal(ui.away.fields.coinType, "0'");
 });
+
+test("a selected edit draft on the Key Station follows a network choice from the other family", () => {
+  const cases = [
+    { sourceNetwork: "regtest", choice: "mainnet", expectedCoinType: "0'" },
+    { sourceNetwork: "mainnet", choice: "testnet", expectedCoinType: "1'" },
+    { sourceNetwork: "mainnet", choice: "signet", expectedCoinType: "1'" },
+    { sourceNetwork: "mainnet", choice: "regtest", expectedCoinType: "1'" },
+  ];
+  for (const { sourceNetwork, choice, expectedCoinType } of cases) {
+    const label = `${sourceNetwork} draft, calc chose ${choice}`;
+    const coinType = sourceNetwork === "mainnet" ? "0'" : "1'";
+    const ui = pageNetworkFixture({ coinType, pageNetwork: sourceNetwork });
+    ui.source.result.network = sourceNetwork;
+    const draft = ui.keys[pageNetworkKeys.hodlFillLabFromKey(ui.source)];
+    ui.show();
+    assert.equal(draft.editSourceId, ui.source.id, label);
+    assert.equal(draft.importedNetworkChoice, sourceNetwork, label);
+
+    pageNetworkKeys.hodlApplyNetworkDefault(choice);
+
+    assert.equal(pageNetworkKeys.hodlNetworkChoice, choice, label);
+    assert.equal(draft.importedNetworkChoice, choice, label);
+    assert.equal(ui.network.value, expectedCoinType, label);
+    assert.equal(draft.fields.coinType, expectedCoinType, label);
+    assert.deepEqual(ui.events, [
+      { type: "input", bubbles: true },
+      { type: "change", bubbles: true },
+    ], label);
+  }
+});
