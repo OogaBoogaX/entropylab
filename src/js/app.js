@@ -27314,7 +27314,7 @@ function hodlVanityFarPathWarning(run, match = null) {
   let path = Array.isArray(run.path) ? run.path : [];
   let account = run.method === "derivation" && match ? match.index : path[2];
   account = Number.isInteger(account) && account >= 0 ? (account & VANITY_MAX_INDEX) : 0;
-  let index = run.script === "sp" ? 0 : path[4];
+  let index = run.script === "sp" ? 0 : path.length >= 5 ? path[path.length - 1] : 0;
   index = Number.isInteger(index) && index >= 0 ? (index & VANITY_MAX_INDEX) : 0;
   if (account < 1 && index < 20) return null;
   if (run.script === "sp") return hodlNote("Farther than many wallets look when restoring (account {account}). Keep the full path shown with every wallet backup. A wallet that checks only account 0, or only about 20 unused addresses ahead, may not find these addresses.", { account });
@@ -27330,7 +27330,7 @@ function hodlVanityResultsFarPathNotes(run, matches) {
   if (!Array.isArray(matches) || matches.length === 0) return [];
   let notes = [];
   let path = Array.isArray(run.path) ? run.path : [];
-  let index = run.script === "sp" ? 0 : path[4];
+  let index = run.script === "sp" ? 0 : path.length >= 5 ? path[path.length - 1] : 0;
   index = Number.isInteger(index) && index >= 0 ? (index & VANITY_MAX_INDEX) : 0;
   // The index note names the lowest listed account; the account note follows it.
   if (run.script !== "sp" && index >= 20) {

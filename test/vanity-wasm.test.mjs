@@ -1410,6 +1410,15 @@ test("the vanity results far-path note follows the listed matches and the run pa
   assert.equal(accountSearchIndexTwenty[0].values.index, 20);
   assert.equal(hodlVanityResultsFarPathNotes(run("derivation", [84 + H, H, H, 0, 19]), [{ index: 0 }]).length, 0);
 
+  const customSearchNotes = hodlVanityResultsFarPathNotes(run("derivation", [84 + H, H, H, 7, 0, 20]), [{ index: 0 }]);
+  assert.equal(customSearchNotes.length, 1);
+  assert.ok(customSearchNotes[0].key.startsWith(farKey));
+  assert.equal(customSearchNotes[0].values.account, 0);
+  assert.equal(customSearchNotes[0].values.index, 20);
+  assert.equal(hodlVanityResultsFarPathNotes(run("derivation", [84 + H, H, H, 7, 20, 0]), [{ index: 0 }]).length, 0);
+  assert.equal(hodlVanityResultsFarPathNotes(run("derivation", [84 + H, H, H, 20]), [{ index: 0 }]).length, 0);
+  assert.equal(hodlVanityResultsFarPathNotes(run("derivation", [84 + H, H, H, 20]), [{ index: 3 }]).length, 1);
+
   const farAccounts = hodlVanityResultsFarPathNotes(run("derivation", far), [{ index: 7 }, { index: 3 }]);
   assert.equal(farAccounts.length, 2);
   assert.ok(farAccounts[0].key.startsWith(farKey));
@@ -1446,6 +1455,15 @@ test("the vanity results far-path note follows the listed matches and the run pa
   assert.equal(indexTwenty[0].values.account, 0);
   assert.equal(indexTwenty[0].values.index, 20);
   assert.equal(hodlVanityResultsFarPathNotes(run("passphrase", [84 + H, H, H, 0, 19]), []).length, 0);
+
+  const customPathNotes = hodlVanityResultsFarPathNotes(run("passphrase", [84 + H, H, H, 7, 0, 20]), []);
+  assert.equal(customPathNotes.length, 1);
+  assert.ok(customPathNotes[0].key.startsWith(farKey));
+  assert.equal(customPathNotes[0].values.account, 0);
+  assert.equal(customPathNotes[0].values.index, 20);
+  assert.equal(hodlVanityResultsFarPathNotes(run("passphrase", [84 + H, H, H, 7, 20, 0]), []).length, 0);
+  assert.equal(hodlVanityResultsFarPathNotes(run("passphrase", [84 + H, H, H, 7, 0, 19]), []).length, 0);
+  assert.equal(hodlVanityResultsFarPathNotes(run("passphrase", [84 + H, H, H, 20]), []).length, 0);
 
   // Silent Payments have no address index in the run path or note values.
   const silent = hodlVanityResultsFarPathNotes(run("passphrase", [352 + H, H, 3 + H], "sp"), []);
