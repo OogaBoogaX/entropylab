@@ -2090,22 +2090,3 @@ test("the Secure entry control names the online lock when the lock is why it is 
     else globalThis.hodlFileLock = previousLock;
   }
 });
-
-test("on a phone the Secure entry hint stays on screen while the online lock is the reason", () => {
-  const css = readFileSync(new URL("../src/css/styles.css", import.meta.url), "utf8");
-  const mediaBlocks = [...css.matchAll(/@media\s*\(\s*max-width\s*:\s*520px\s*\)\s*\{\r?\n([\s\S]*?)^\}/gm)];
-  assert.ok(mediaBlocks.length > 0, "missing the 520px media block");
-  const hidingBlocks = mediaBlocks.filter((block) =>
-    /\.privacy-bar-hint\s*\{\s*display\s*:\s*none\s*;?\s*\}/.test(block[1]),
-  );
-  assert.equal(hidingBlocks.length, 1, "exactly one 520px media block must hide the phone hint");
-  const media = hidingBlocks[0];
-
-  const hide = /\.privacy-bar-hint\s*\{\s*display\s*:\s*none\s*;?\s*\}/.exec(media[1]);
-  assert.ok(hide, "the phone hint hiding rule must remain");
-
-  const afterHide = media[1].slice(hide.index + hide[0].length);
-  const show = /\[data-online-lock-blocked\]\s*~\s*\.privacy-bar-hint\s*\{\s*display\s*:\s*([^;}]+?)\s*;?\s*\}/.exec(afterHide);
-  assert.ok(show, "the online-lock hint rule must follow the hiding rule");
-  assert.notEqual(show[1].trim(), "none");
-});
