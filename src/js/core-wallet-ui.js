@@ -600,10 +600,10 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
   // report does: a public form, under a checksum that matches when it has
   // one (MiniMax, round 14).
   const fieldHoldsSecret = (text) => {
-    if (descriptorHoldsSecret(text)) return true;
-    const hash = text.indexOf("#");
-    if (hash < 0) return false;
     try {
+      if (descriptorHoldsSecret(text)) return true;
+      const hash = text.indexOf("#");
+      if (hash < 0) return false;
       return deps.checksum(text.slice(0, hash)) !== text.slice(hash + 1);
     } catch {
       return true;
@@ -614,7 +614,7 @@ export const initCoreWallet = ({ deps, onImportIntoStation, copyIcon, copiedIcon
     // loaded or while nothing is revealed; clear it unless the reader can
     // tell it is public (fail closed: an addr(), raw() or hash descriptor
     // goes too).
-    if (fieldHoldsSecret(addText.value)) {
+    if (addText.value !== "" && fieldHoldsSecret(addText.value)) {
       addText.value = "";
       syncAddGo();
     }
