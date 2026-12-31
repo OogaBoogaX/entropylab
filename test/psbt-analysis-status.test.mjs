@@ -225,7 +225,9 @@ test("the specified nonce problem rows end with the blocking instruction and kee
     ["schnorr different keys", withPreview(false)([], [], false, [{ sameKey: false, keysKnown: true }])],
     ["cross-scheme", hodlPsbtNonceCheck([], [], false, [], 2, 0, "", "", [{}])],
     ["keyless", hodlPsbtNonceCheck([], [], true, [], 1, 0, "", "", [], 0, false, [], [{}])],
+    ["possible with keyless", hodlPsbtNonceCheck([], [sig], true, [], 2, 0, "", "", [], 0, false, [], [{}])],
     ["invalid with keyless", hodlPsbtNonceCheck([], [], true, [], 2, 0, "", "", [], 0, true, [], [{}])],
+    ["cross-key with keyless", hodlPsbtNonceCheck([], [], true, [], 2, 0, "", "", [], 0, false, [{}], [{}])],
   ];
   for (const [name, row] of rows) {
     assert.equal(row.state, "problem", name);
@@ -233,7 +235,7 @@ test("the specified nonce problem rows end with the blocking instruction and kee
   }
 
   const absent = [
-    ["cross-key", hodlPsbtNonceCheck([], [], true, [], 2, 0, "", "", [], 0, false, [{}], [{}])],
+    ["cross-key", hodlPsbtNonceCheck([], [], true, [], 2, 0, "", "", [], 0, false, [{}])],
     ["possible", hodlPsbtNonceCheck([], [sig], true)],
     ["incomplete", hodlPsbtNonceCheck([], [], true)],
     ["complete", hodlPsbtNonceCheck([], [], false)],

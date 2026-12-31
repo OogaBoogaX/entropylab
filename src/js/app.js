@@ -20512,7 +20512,7 @@ function hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused = [
   // red-team of #1051, F4).
   else if (schnorrCompared) row = { label, state: "complete", detail: ecdsaCompared ? hodlTText("All ECDSA and Taproot signatures in this PSBT had comparable nonce values; no repeated nonce was found for the same key within this file.") : hodlTText("All Taproot signatures in this PSBT had comparable nonce values; no repeated R value was found for the same key within this file.") };
   else row = { label, state: "complete", detail: hodlTText("All ECDSA signatures in this PSBT had comparable nonce values; no repeated r was found for the same key within this file.") };
-  if (reused.length || schnorrReused.length || crossScheme.length || (keylessMatches.length && !crossKey.length)) row.detail += " " + doNotSignOrBroadcast;
+  if (reused.length || schnorrReused.length || crossScheme.length || keylessMatches.length) row.detail += " " + doNotSignOrBroadcast;
   if (rfc6979Note) row.detail += " " + rfc6979Note;
   return row;
 }
@@ -21014,7 +21014,8 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
             sighash,
             valid: parts ? signatureValid : null,
             strictDer: Boolean(parts),
-            s: parts ? parts.s : null
+            s: parts ? parts.s : null,
+            der: signature.der
           });
           if (sighashProblems.length) {
             // An unsafe or conflicting sighash policy blocks every other check.
@@ -21569,7 +21570,8 @@ function hodlRenderRawTx(tx, nonceSourceTag = new Uint8Array(), nonceCheckedAt =
       masterFingerprint: null,
       sighash: null,
       valid: null,
-      s: parts ? parts.s : null
+      s: parts ? parts.s : null,
+      der: signature.der
     });
   });
   let { reused, possible, crossKey } = hodlCompareNonces(rValues);
