@@ -211,3 +211,36 @@ test("cross-key r sharing keeps invalid signatures and possible reuse visible", 
 test("the nonce summary caller passes cross-key pairs and keyless matches last", () => {
   assert.match(loadSlice("hodlRenderPsbt"), /crossScheme, tapInvalid, ecdsaInvalid, crossKey, keylessMatches\)/);
 });
+
+test("the specified nonce problem rows end with the blocking instruction and keep the RFC note last", () => {
+  const instruction = "Do not sign or broadcast this transaction.";
+  const withPreview = (preview) => new Function(
+    "hodlTText", "hodlNoncePreview",
+    `${loadSlice("hodlPsbtNonceCheck")}; return hodlPsbtNonceCheck;`,
+  )(hodlTText, preview);
+  const rows = [
+    ["reused", hodlPsbtNonceCheck([sig], [], false)],
+    ["schnorr same key", withPreview(false)([], [], false, [{ sameKey: true }])],
+    ["schnorr unknown signer", withPreview(true)([], [], false, [{ sameKey: false, keysKnown: false }])],
+    ["schnorr different keys", withPreview(false)([], [], false, [{ sameKey: false, keysKnown: true }])],
+    ["cross-scheme", hodlPsbtNonceCheck([], [], false, [], 2, 0, "", "", [{}])],
+    ["keyless", hodlPsbtNonceCheck([], [], true, [], 1, 0, "", "", [], 0, false, [], [{}])],
+    ["invalid with keyless", hodlPsbtNonceCheck([], [], true, [], 2, 0, "", "", [], 0, true, [], [{}])],
+  ];
+  for (const [name, row] of rows) {
+    assert.equal(row.state, "problem", name);
+    assert.ok(row.detail.endsWith(instruction), name);
+  }
+
+  const absent = [
+    ["cross-key", hodlPsbtNonceCheck([], [], true, [], 2, 0, "", "", [], 0, false, [{}], [{}])],
+    ["possible", hodlPsbtNonceCheck([], [sig], true)],
+    ["incomplete", hodlPsbtNonceCheck([], [], true)],
+    ["complete", hodlPsbtNonceCheck([], [], false)],
+    ["invalid without keyless", hodlPsbtNonceCheck([], [], true, [], 2, 0, "", "", [], 0, true)],
+  ];
+  for (const [name, row] of absent) assert.ok(!row.detail.includes(instruction), name);
+
+  const noted = hodlPsbtNonceCheck([sig], [], false, [], 2, 0, "RFC 6979 note");
+  assert.ok(noted.detail.endsWith(instruction + " RFC 6979 note"));
+});
