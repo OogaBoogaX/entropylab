@@ -3823,6 +3823,11 @@ function hodlInitDerivationControls() {
       if (seed) seed.dispatchEvent(new Event("input"));
       return;
     }
+    if (target.id === "key-network") {
+      hodlApplyNetworkDefault(target.value);
+      hodlNetworkPickerRender?.();
+      return;
+    }
   });
   try {
     hodlApplyVisibleDerivationPath();
@@ -5371,9 +5376,25 @@ function hodlPassphraseHasLineBreak() {
 function hodlPassphraseVaultActive() {
   return !hodlPassphraseBip39Enabled();
 }
+function hodlPassphraseMaskNotice(field, notice) {
+  let note = document.getElementById(field.id + "-mask-note");
+  if (!note) return;
+  if (!notice) {
+    note.textContent = "";
+    note.hidden = true;
+    note.setAttribute("data-vault-notice", "");
+    return;
+  }
+  let text = notice.code === "mask-paste-refused"
+    ? hodlTText("That text is only {char} characters, the mask of a hidden field, so it was not entered. Type the character if it is really part of your passphrase.", { char: notice.char })
+    : hodlTText("Your passphrase contains a literal bullet ({char}). If you copied it from a masked field, you may have copied the mask instead of your passphrase.", { char: notice.char });
+  note.setAttribute("data-vault-notice", notice.code);
+  note.hidden = false;
+  note.textContent = text;
+}
 function hodlInitPassphraseVault() {
   let field = document.getElementById("pass");
-  if (field && !hodlPassphraseVaultField) hodlPassphraseVaultField = bindVaultField(field, hodlPassphraseVault, { active: hodlPassphraseVaultActive });
+  if (field && !hodlPassphraseVaultField) hodlPassphraseVaultField = bindVaultField(field, hodlPassphraseVault, { active: hodlPassphraseVaultActive, onMaskPaste: (notice) => hodlPassphraseMaskNotice(field, notice) });
 }
 // The passphrase as UTF-8 bytes, a copy the caller wipes; "" when there is
 // none, so the checks for a set passphrase read as before. Without a bound
@@ -5460,7 +5481,7 @@ function hodlInitStationPassphraseVaults() {
     let field = document.getElementById(id);
     if (!field) continue;
     let vault = new PassphraseVault();
-    hodlStationPassphraseFields[id] = { vault, api: bindVaultField(field, vault) };
+    hodlStationPassphraseFields[id] = { vault, api: bindVaultField(field, vault, { onMaskPaste: (notice) => hodlPassphraseMaskNotice(field, notice) }) };
   }
 }
 function hodlStationPassphraseBytes(id) {
@@ -9665,6 +9686,8 @@ async function hodlCalculateKey(progress, action = "derive", options = {}) {
     if (options.isCurrent?.() === false || reviewedInput && importGeneration !== hodlJournalGeneration || importedInput && !hodlKeyManagerPending.includes(importedInput)) throw new HodlDerivationCancelledError();
   };
   let savedNetwork = options.networkChoice ?? (reviewedInput ? lab.importedNetworkChoice ?? importedInput?.fields.network ?? lab.fields.network : undefined);
+  // An edit keeps its own chain without becoming a reviewed saved input.
+  let editedNetwork = options.networkChoice == null && lab?.isLab && lab.importedKeyId == null && lab.editSourceId != null && lab.importedNetworkChoice != null ? lab.importedNetworkChoice : undefined;
   let savedPurposeMatch = reviewedInput ? importedInput?.fields.purposeMatch ?? lab.fields.purposeMatch : lab?.fields.purposeMatch;
   try {
     if (hodlKeyMode !== "key" || hodlBrainHdActive()) {
@@ -9685,8 +9708,13 @@ async function hodlCalculateKey(progress, action = "derive", options = {}) {
     // result and its wallet.dat export (issue #329). A tool override that
     // switches family (e.g. coin type 0' under a signet picker) drops the
     // picker chain with it.
-    let derivationPlan = hodlKeyMode === "key" && !hodlBrainHdActive() ? null : hodlReadDerivationPlan(), coinType = derivationPlan?.coinType ?? hodlReadCoinType(document.getElementById("network")), network = derivationPlan?.network ?? hodlNetworkFromCoinType(coinType), chain = savedNetwork ?? (hodlNetworkFamily(hodlNetworkChoice) === network ? hodlNetworkChoice : network), addressWindow = hodlKeyMode === "key" && !hodlBrainHdActive() ? { start: 0, range: 1 } : hodlReadAddressWindow(), branchWindow = hodlKeyMode === "key" && !hodlBrainHdActive() ? { start: 0, range: 2 } : hodlReadBranchWindow(), count = addressWindow.range, addressStart = addressWindow.start, branchStart = branchWindow.start, branchRange = branchWindow.range, passphrase = (passphraseCopy = hodlPassphraseFieldBytes()), scriptType = hodlSelectedScriptType(), purpose = derivationPlan?.purpose ?? 84, account = derivationPlan?.accountIndex ?? 0, hardening = derivationPlan?.hardening ?? hodlDefaultHardening();
+    let derivationPlan = hodlKeyMode === "key" && !hodlBrainHdActive() ? null : hodlReadDerivationPlan(), coinType = derivationPlan?.coinType ?? hodlReadCoinType(document.getElementById("network")), network = derivationPlan?.network ?? hodlNetworkFromCoinType(coinType), chain = savedNetwork ?? (hodlNetworkFamily(editedNetwork ?? hodlNetworkChoice) === network ? (editedNetwork ?? hodlNetworkChoice) : network), addressWindow = hodlKeyMode === "key" && !hodlBrainHdActive() ? { start: 0, range: 1 } : hodlReadAddressWindow(), branchWindow = hodlKeyMode === "key" && !hodlBrainHdActive() ? { start: 0, range: 2 } : hodlReadBranchWindow(), count = addressWindow.range, addressStart = addressWindow.start, branchStart = branchWindow.start, branchRange = branchWindow.range, passphrase = (passphraseCopy = hodlPassphraseFieldBytes()), scriptType = hodlSelectedScriptType(), purpose = derivationPlan?.purpose ?? 84, account = derivationPlan?.accountIndex ?? 0, hardening = derivationPlan?.hardening ?? hodlDefaultHardening();
+    if (editedNetwork !== undefined && !["mainnet", "testnet", "signet", "regtest"].includes(editedNetwork)) throw hodlError("The saved network does not match these derivation inputs. Review the network and path in Key Station.");
     if (savedNetwork !== undefined && (!["mainnet", "testnet", "signet", "regtest"].includes(chain) || hodlNetworkFamily(chain) !== network)) throw hodlError("The saved network does not match these derivation inputs. Review the network and path in Key Station.");
+    if (savedNetwork === undefined && hodlNetworkFamily(editedNetwork ?? hodlNetworkChoice) !== network) {
+      if (network === "testnet") throw hodlError("Network is set to Bitcoin, but coin type 1 is for Testnet, Signet and Regtest. Choose one of those networks, or change the coin type to 0.");
+      throw hodlError("Network is set to {network}, but coin type {coinType} gives real Bitcoin addresses. Change the coin type to 1, or choose Bitcoin as the network.", { network: hodlTText(hodlNetworkNames[editedNetwork ?? hodlNetworkChoice]), coinType });
+    }
     // Only the entered purpose decides the initial link; custom suffixes and
     // a manually unchecked result are never inferred again while rendering.
     if (derivationPlan) derivationPlan.matchPurpose = savedPurposeMatch !== false && hardening.purpose && purpose === hodlScriptDefinition(scriptType).purpose;
@@ -10115,7 +10143,7 @@ function hodlMsigSpecStepLabels(id) {
   let spec = hodlMsigSpec(id);
   if (!spec || spec.purpose == null) return [];
   if (id === "bip45") return [hodlTText("Purpose")];
-  let labels = [hodlTText("Purpose"), hodlTText("Network"), hodlTText("Account")];
+  let labels = [hodlTText("Purpose"), hodlTText("Coin type"), hodlTText("Account")];
   return id === "bip48" ? [...labels, hodlTText("Script type")] : labels;
 }
 function hodlMultisigScriptLabel(kind) {
@@ -14501,7 +14529,7 @@ function hodlFinalSigs(entries, witnessUtxo, tx, index, signatureChecks) {
     else {
       uninspected += 1;
       let parts = hodlSigParts(signature.der), looseR = parts ? parts.r : hodlDerRLoose(signature.der);
-      if (looseR) keyless.push({ input: index, r: looseR, hex: hodlHex.encode(looseR), s: parts ? parts.s : null });
+      if (looseR) keyless.push({ input: index, r: looseR, hex: hodlHex.encode(looseR), s: parts ? parts.s : null, der: signature.der });
     }
   }
   return { signatures, keyless, uninspected, malformed };
@@ -14749,10 +14777,56 @@ function hodlKeylessNonceMatches(keyed, keyless) {
           b = group[second].record;
         if (!group[first].unknown && !group[second].unknown) continue;
         if (a.input === b.input && a.s && b.s && hodlEq(a.s, b.s)) continue;
+        if (a.input === b.input && !a.s && !b.s && a.der && b.der && hodlEq(a.der, b.der)) continue;
         matches.push([a, b]);
       }
   }
   return matches;
+}
+// One red paragraph for each repeated r value with an unknown signer, for
+// the PSBT and the raw transaction view.
+function hodlKeylessNonceHtml(matches) {
+  let groups = new Map();
+  for (let pair of matches) {
+    for (let record of pair) {
+      let tag = hodlHex.encode(record.r);
+      let group = groups.get(tag);
+      if (!group) groups.set(tag, (group = { tag, records: [], inputs: new Set(), seen: new Set(), readable: new Set(), lowest: Infinity }));
+      if (group.seen.has(record)) continue;
+      let signature = record.s ? record.input + ":" + hodlHex.encode(record.s) : record.der ? record.input + ":der:" + hodlHex.encode(record.der) : "";
+      if (signature && group.readable.has(signature)) continue;
+      group.seen.add(record);
+      if (signature) group.readable.add(signature);
+      group.records.push(record);
+      group.inputs.add(record.input);
+      if (record.input < group.lowest) group.lowest = record.input;
+    }
+  }
+  let ordered = Array.from(groups.values()).sort((a, b) => a.lowest - b.lowest || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0));
+  let html = [];
+  for (let group of ordered.slice(0, 5)) {
+    let inputs = Array.from(group.inputs).sort((a, b) => a - b);
+    let count = group.records.length, sentence;
+    if (count === 2 && inputs.length === 2) {
+      let a = inputs[0], b = inputs[1];
+      sentence = hodlT("Two ECDSA signatures (inputs {a} and {b}) share the same r value, and this file does not show which key made at least one of them. Two signatures do not share an r by chance. If the same key made both for different messages, anyone can compute that private key. Do not broadcast until the signatures are checked independently.", { a, b });
+    }
+    else if (inputs.length === 1) sentence = hodlT("{count} ECDSA signatures (all in input {n}) share the same r value, and this file does not show which key made at least one of them. Signatures do not share an r by chance. If the same key made two of them for different messages, anyone can compute that private key. Do not broadcast until the signatures are checked independently.", { count, n: inputs[0] });
+    else {
+      let list = inputs.slice(0, 20).join(", ");
+      if (inputs.length > 20) {
+        let n = inputs.length - 20;
+        list = hodlTText("{list} … and {n} more", { list, n });
+      }
+      sentence = hodlT("{count} ECDSA signatures (inputs {list}) share the same r value, and this file does not show which key made at least one of them. Signatures do not share an r by chance. If the same key made two of them for different messages, anyone can compute that private key. Do not broadcast until the signatures are checked independently.", { count, list });
+    }
+    html.push(`<p class='psbt-bad' data-nonce-finding='ecdsa-unknown' data-nonce-signatures='${count}'><strong>` + hodlT("Repeated ECDSA nonce r, signer unknown.") + `</strong> ` + sentence + `</p>`);
+  }
+  if (ordered.length > 5) {
+    let count = ordered.length - 5;
+    html.push(`<p class='psbt-bad' data-nonce-unknown-more='${count}'>` + (count === 1 ? hodlT("1 more repeated r value is not listed. The same warning applies to it.") : hodlT("{count} more repeated r values are not listed. The same warning applies to them.", { count })) + `</p>`);
+  }
+  return html.join("");
 }
 
 function hodlPsbtResetNonceInspection() {
@@ -20415,6 +20489,7 @@ function hodlSchnorrReuseHtml(schnorrReused) {
 }
 function hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused = [], ecdsaCompared = 2, schnorrCompared = 0, rfc6979Note = "", incompleteReason = "", crossScheme = [], tapInvalid = 0, ecdsaInvalid = false, crossKey = [], keylessMatches = []) {
   let label = hodlTText("Nonce analysis"), row;
+  const doNotSignOrBroadcast = hodlTText("Do not sign or broadcast this transaction.");
   if (reused.length) row = { label, state: "problem", detail: hodlTText("A repeated ECDSA nonce was detected; open the Nonce Inspector for the affected signatures.") };
   else if (schnorrReused.length) row = { label, state: "problem", detail: schnorrReused.some((pair) => pair.sameKey) ? hodlTText("Two Taproot signatures reuse a nonce under the same key, which can reveal the private key. Open the Nonce Inspector to see which ones.") : hodlNoncePreview && schnorrReused.some((pair) => !pair.keysKnown) ? hodlTText("Two Taproot signatures share a nonce, and at least one signer is unknown. If both are valid and spent from the same address, its private key is exposed. Open the Nonce Inspector to see which ones.") : hodlTText("Two Taproot signatures share a nonce under different keys, which can reveal a private key. Open the Nonce Inspector to see which ones.") };
   else if (crossScheme.length) row = { label, state: "problem", detail: hodlTText("A Taproot signature and an ECDSA signature share a nonce. If both are valid and from the same or related keys, a private key is exposed. Open the Nonce Inspector to see which ones.") };
@@ -20452,6 +20527,7 @@ function hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused = [
   // red-team of #1051, F4).
   else if (schnorrCompared) row = { label, state: "complete", detail: ecdsaCompared ? hodlTText("All ECDSA and Taproot signatures in this PSBT had comparable nonce values; no repeated nonce was found for the same key within this file.") : hodlTText("All Taproot signatures in this PSBT had comparable nonce values; no repeated R value was found for the same key within this file.") };
   else row = { label, state: "complete", detail: hodlTText("All ECDSA signatures in this PSBT had comparable nonce values; no repeated r was found for the same key within this file.") };
+  if (reused.length || schnorrReused.length || crossScheme.length || (keylessMatches.length && !crossKey.length)) row.detail += " " + doNotSignOrBroadcast;
   if (rfc6979Note) row.detail += " " + rfc6979Note;
   return row;
 }
@@ -21209,7 +21285,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   } = hodlCompareSchnorrNonces(schnorrRecords, hodlEq, { crossKeySameS: hodlNoncePreview });
   // Computed first, so no all-clear line is shown beside a cross-scheme
   // finding (DeepSeek red team of the Taproot branch).
-  let crossScheme = hodlNoncePreview ? hodlCrossSchemeNonceMatches(rValues, schnorrRecords) : [];
+  let crossScheme = hodlNoncePreview ? hodlCrossSchemeNonceMatches(rValues.concat(keyless), schnorrRecords) : [];
   let tapInvalid = schnorrRecords.filter((record) => record.verified === false).length;
   let ecdsaInvalid = rValues.some((value) => value?.valid === false);
   // Panel 12-18: a non-strict signature cannot be verified, so its public key attribution is unproven.
@@ -21219,11 +21295,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   if (hodlNoncePreview) schnorrIncomplete += schnorrRecords.filter((record) => record.pubkey?.length > 0 && record.verified === null).length;
   if (reused.length) nonceHtml.push("<p class='psbt-bad'><strong>" + hodlT("Reused nonce detected for the same public key.") + "</strong> " + hodlT("The same r value appears on different message digests. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.") + "</p>");
   else if (possible.length) nonceHtml.push("<p class='psbt-warn'><strong>" + hodlT("Possible repeated nonce for the same public key.") + "</strong> " + hodlT("The message digests could not both be reconstructed, so verify these signatures independently before treating this as a key leak.") + "</p>");
-  if (keylessMatches.length) {
-    let a = keylessMatches[0][0].input, b = keylessMatches[0][1].input;
-    nonceHtml.push(`<p class='psbt-bad' data-nonce-finding='ecdsa-unknown'><strong>` + hodlT("Repeated ECDSA nonce r, signer unknown.") + `</strong> ` +
-      hodlT("Two ECDSA signatures (inputs {a} and {b}) share the same r value, and this file does not show which key made at least one of them. Two signatures do not share an r by chance. If the same key made both for different messages, anyone can compute that private key. Do not broadcast until the signatures are checked independently.", { a, b }) + `</p>`);
-  }
+  if (keylessMatches.length) nonceHtml.push(hodlKeylessNonceHtml(keylessMatches));
   if (crossKey.length) nonceHtml.push("<p class='psbt-bad'><strong>" + hodlT("Same r value claimed under different public keys.") + "</strong> " + hodlT("{count} pair(s) share an r value but name different keys — a mislabeled signature field can hide real nonce reuse this way. Verify every signature against its input's key independently before signing or broadcasting.", { count: crossKey.length }) + "</p>");
   else if (uninspected) nonceHtml.push("<p class='psbt-warn'><strong>" + hodlT("Incomplete nonce coverage.") + "</strong> " + hodlT("Some ECDSA signatures could not be inspected, so this is not a clean verdict.") + "</p>");
   else if (rValues.length >= 2) {
@@ -21501,7 +21573,7 @@ function hodlRenderRawTx(tx, nonceSourceTag = new Uint8Array(), nonceCheckedAt =
       // but its r is readable and is still compared, as signer unknown. It
       // stays counted as uninspected and out of rValues, the r list and the
       // nonce history.
-      if (looseR) keyless.push({ input: signature.input, r: looseR, hex: hodlHex.encode(looseR), s: parts ? parts.s : null });
+      if (looseR) keyless.push({ input: signature.input, r: looseR, hex: hodlHex.encode(looseR), s: parts ? parts.s : null, der: signature.der });
       return;
     }
     rValues.push({
@@ -21530,14 +21602,10 @@ function hodlRenderRawTx(tx, nonceSourceTag = new Uint8Array(), nonceCheckedAt =
     else if (hodlTapWitnessShape(stack)) tapUnchecked++;
   });
   let { reused: schnorrReused, unreadable } = hodlCompareSchnorrNonces(schnorrRecords, hodlEq, { crossKeySameS: hodlNoncePreview });
-  let crossScheme = hodlNoncePreview ? hodlCrossSchemeNonceMatches(rValues, schnorrRecords) : [];
+  let crossScheme = hodlNoncePreview ? hodlCrossSchemeNonceMatches(rValues.concat(keyless), schnorrRecords) : [];
   let schnorrCompared = schnorrRecords.length - unreadable, tapCount = schnorrRecords.filter((record) => record.r).length;
   if (reused.length || possible.length) verdictHtml.push("<p class='psbt-bad'><strong>" + hodlT("Repeated nonce r for the same public key.") + "</strong> " + hodlT("Message digests cannot be rebuilt from a raw transaction without prevouts, so treat this as a warning and do not broadcast until the signatures are checked independently.") + "</p>");
-  if (keylessMatches.length) {
-    let a = keylessMatches[0][0].input, b = keylessMatches[0][1].input;
-    verdictHtml.push(`<p class='psbt-bad' data-nonce-finding='ecdsa-unknown'><strong>` + hodlT("Repeated ECDSA nonce r, signer unknown.") + `</strong> ` +
-      hodlT("Two ECDSA signatures (inputs {a} and {b}) share the same r value, and this file does not show which key made at least one of them. Two signatures do not share an r by chance. If the same key made both for different messages, anyone can compute that private key. Do not broadcast until the signatures are checked independently.", { a, b }) + `</p>`);
-  }
+  if (keylessMatches.length) verdictHtml.push(hodlKeylessNonceHtml(keylessMatches));
   if (crossKey.length) verdictHtml.push("<p class='psbt-warn'><strong>" + hodlT("Same r value claimed under different public keys.") + "</strong> " + hodlT("A key association in a raw transaction is read from the script, not verified; verify these signatures independently before broadcast.") + "</p>");
   else if (uninspected) verdictHtml.push("<p class='psbt-warn'><strong>" + hodlT("Incomplete nonce coverage.") + "</strong> " + hodlT("Some ECDSA signatures could not be inspected.") + "</p>");
   else if (rValues.length >= 2) {
@@ -21622,8 +21690,12 @@ function hodlKeyManagerStatus(message, error = false) {
 }
 function hodlKeyManagerSyncReviewedContext() {
   let status = document.getElementById("key-import-context"), state = hodlKeys[hodlActiveKey];
-  if (!status) return;
   let reviewed = state?.isLab && state.importedKeyId != null;
+  let edited = state?.isLab && state.importedKeyId == null && state.editSourceId != null;
+  let network = reviewed ? state.importedNetworkChoice || state.fields.network : edited ? state.importedNetworkChoice : hodlNetworkChoice;
+  let select = document.getElementById("key-network");
+  if (select) hodlSyncSelect(select, ["mainnet", "testnet", "signet", "regtest"].includes(network) ? network : hodlNetworkChoice);
+  if (!status) return;
   status.hidden = !reviewed;
   status.textContent = reviewed ? hodlTText("Reviewing {name} for {network}. Derive to verify these inputs. Use the Network menu to change the saved network.", { name: state.importedName || hodlTText("imported inputs"), network: state.importedNetworkChoice || state.fields.network }) : "";
 }
@@ -22568,7 +22640,9 @@ function hodlFillLabFromKey(source) {
   let labIndex = hodlKeys.findIndex((state) => state.isLab);
   let existing = labIndex >= 0 ? hodlKeys[labIndex] : hodlNewLabState();
   let lab = hodlCloneDerivedKey(source, existing);
-  Object.assign(lab, { isLab: true, secureSource: false, editSourceId: hodlKeys.includes(source) ? source.id : null, name: "Key Station", result: null, importedKeyId: null, importedName: null, importedNetworkChoice: null, error: "", reveal: false, createdScript: "", createdPath: "" });
+  Object.assign(lab, { isLab: true, secureSource: false, editSourceId: hodlKeys.includes(source) ? source.id : null, name: "Key Station", result: null, importedKeyId: null, importedName: null, importedNetworkChoice: hodlKeys.includes(source) && source.result ? source.result.network ?? "" : null, error: "", reveal: false, createdScript: "", createdPath: "" });
+  // Editing or reviewing a key keeps its own network, not the old station's mark.
+  delete lab.followNetwork;
   // The editor shows no wallet, so a cleared key's mark stays with the key:
   // a copy here would keep refusing backups after that key is cleared.
   delete lab.secureCleared;
@@ -22725,6 +22799,21 @@ function hodlRestoreFormFields(state) {
     }
   });
 }
+function hodlFollowPageNetwork() {
+  let coinType = document.getElementById("network");
+  let network;
+  try {
+    network = hodlSelectedKeyNetwork();
+  } catch {
+    // An unreadable coin type belongs to no network, so use the page default.
+  }
+  if (coinType && (network === undefined || hodlNetworkFamily(network) !== hodlNetworkFamily(hodlNetworkChoice))) {
+    let hardened = document.getElementById("network-harden")?.checked !== false;
+    coinType.value = `${hodlDefaultCoinType()}${hardened ? "'" : ""}`;
+    coinType.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+}
+
 function hodlSetMode(mode) {
   hodlCaptureKey();
 
@@ -22737,6 +22826,9 @@ function hodlSetMode(mode) {
   hodlSyncKeyModeSelect();
   hodlRenderKeyForm();
   hodlRestoreFormFields(state);
+  if (mode === "key" && !hodlBrainHdActive() && (state == null || (state.isLab && state.importedKeyId == null && state.editSourceId == null))) {
+    hodlFollowPageNetwork();
+  }
   hodlUpdateSeedLengthControl();
   hodlUpdateDerivationPathPreview();
   hodlQueueSegmentedControlSync();
@@ -22995,6 +23087,10 @@ function hodlRestoreKey() {
   hodlRefreshKeyResult();
   hodlSyncKeyResultView();
   hodlQueueMasterFingerprintPreview(0);
+  if (state.followNetwork) {
+    delete state.followNetwork;
+    hodlFollowPageNetwork();
+  }
   hodlUpdateDerivationPathPreview();
   hodlSyncKeyClearButton();
   hodlSyncDeriveButton();
@@ -26649,12 +26745,14 @@ function hodlJournalCollectBackup() {
   if (draft) {
     let input = hodlKeyManagerArchiveEntry(draft);
     input.name = hodlTText("Unfinished Key Station inputs");
-    // Capturing the form records its encoding family. Preserve the chain
-    // the next derivation uses, including a reviewed setup's explicit choice.
+    // Capturing the form records its encoding family. Keep the chosen chain
+    // even when the coin type conflicts: Derive Key refuses that pair.
     let savedNetwork = draft.importedKeyId != null
       ? draft.importedNetworkChoice ?? hodlKeyManagerPending.find(state => state.id === draft.importedKeyId)?.fields.network ?? draft.fields.network
       : undefined;
-    input.fields.network = savedNetwork ?? (hodlNetworkFamily(hodlNetworkChoice) === draft.fields.network ? hodlNetworkChoice : draft.fields.network);
+    // An edited draft's next derivation uses its key's chain too.
+    let draftNetwork = draft.importedKeyId == null && draft.editSourceId != null && draft.importedNetworkChoice != null ? draft.importedNetworkChoice : hodlNetworkChoice;
+    input.fields.network = savedNetwork ?? draftNetwork;
     inputs.push(input);
   }
   let hasDerived = hodlKeys.some(state => state.result) || hodlMsigs.some(state => state.result)
@@ -27790,7 +27888,7 @@ async function hodlVanityApplyMatch(index) {
     document.getElementById("calc-card").hidden = hodlWorkspace !== "calc";
     try {
       hodlVanityParkedLab = lab;
-      await hodlDeriveWithProgress("key", (progress) => hodlCalculateKey(progress, "update"));
+      await hodlDeriveWithProgress("key", (progress) => hodlCalculateKey(progress, "update", { networkChoice: state.result?.network }));
     } finally {
       // This is the only await after the lab is parked. If a wipe ran, the
       // restore below is skipped; scrub the detached lab before dropping it.
@@ -28217,10 +28315,15 @@ function hodlApplyNetworkDefault(network) {
   hodlNetworkChoice = ["testnet", "signet", "regtest"].includes(network) ? network : "mainnet";
   hodlNetworkDefault = hodlNetworkChoice === "mainnet" ? "mainnet" : "testnet";
   let state = hodlKeys[hodlActiveKey];
-  if (state?.isLab && state.importedKeyId != null) state.importedNetworkChoice = hodlNetworkChoice;
+  let ownNetwork = state?.isLab && (state.importedKeyId != null || state.editSourceId != null);
+  // A choice made elsewhere must not rewrite the key's own network or path.
+  if (ownNetwork && hodlWorkspace === "calc") state.importedNetworkChoice = hodlNetworkChoice;
   hodlKeyManagerSyncReviewedContext();
+  for (let other of hodlKeys) {
+    if (other !== state && other?.isLab && other.importedKeyId == null && other.editSourceId == null) other.followNetwork = true;
+  }
   let coinType = document.getElementById("network");
-  if (coinType) {
+  if (coinType && (!ownNetwork || hodlWorkspace === "calc")) {
     let hardened = document.getElementById("network-harden")?.checked !== false;
     coinType.value = `${hodlDefaultCoinType()}${hardened ? "'" : ""}`;
     coinType.dispatchEvent(new Event("input", { bubbles: true }));

@@ -184,8 +184,109 @@ const isCompositionInputType = (type) => COMPOSITION_INPUT_TYPES.has(type ?? "")
 // shows exactly what the vault holds.
 export const singleLineText = (text) => text.replace(/[\r\n]+$/, "").replace(/\r\n|[\r\n]/g, " ");
 
-export const bindVaultField = (field, vault, { active = () => true } = {}) => {
-  let pending = null, composing = null, echoing = false;
+const MASK_PASTE_INPUT_TYPES = new Set(["insertFromPaste", "insertFromDrop", "insertFromYank", "insertFromPasteAsQuotation"]);
+// Only the code and the single mask character survive this check. In
+// particular, no pasted text is retained in the binding's state.
+const maskPasteNotice = (text) => {
+  const trimmed = text.trim();
+  if (trimmed) {
+    const char = trimmed[0];
+    if (char === VAULT_MASK || char === "●" || char === "*") {
+      let only = true;
+      for (let i = 1; i < trimmed.length; i++) {
+        if (trimmed[i] !== char) { only = false; break; }
+      }
+      if (only) return { code: "mask-paste-refused", char };
+    }
+  }
+  const bullet = text.includes(VAULT_MASK) ? VAULT_MASK : text.includes("●") ? "●" : null;
+  return bullet ? { code: "mask-char-in-paste", char: bullet } : null;
+};
+// The page's own paste button supplies bytes. Screen the bytes themselves,
+// so this check never builds a string of the whole passphrase. A refusal
+// leaves the real vault untouched; malformed bytes are still refused by the
+// real setBytes below, with its established empty-on-refusal behaviour.
+const maskPasteBytesNotice = (bytes) => {
+  const data = bytes ?? new Uint8Array();
+  // The same WhiteSpace and LineTerminator code points as text.trim(), as
+  // whole UTF-8 sequences so a bullet's bytes are never trimmed.
+  const blanks = [
+    [0x09], [0x0a], [0x0b], [0x0c], [0x0d], [0x20],
+    [0xc2, 0xa0], [0xe1, 0x9a, 0x80],
+    [0xe2, 0x80, 0x80], [0xe2, 0x80, 0x81], [0xe2, 0x80, 0x82],
+    [0xe2, 0x80, 0x83], [0xe2, 0x80, 0x84], [0xe2, 0x80, 0x85],
+    [0xe2, 0x80, 0x86], [0xe2, 0x80, 0x87], [0xe2, 0x80, 0x88],
+    [0xe2, 0x80, 0x89], [0xe2, 0x80, 0x8a],
+    [0xe2, 0x80, 0xa8], [0xe2, 0x80, 0xa9], [0xe2, 0x80, 0xaf],
+    [0xe2, 0x81, 0x9f], [0xe3, 0x80, 0x80], [0xef, 0xbb, 0xbf],
+  ];
+  const matches = (sequence, at) => {
+    if (at < 0 || at + sequence.length > data.length) return false;
+    for (let k = 0; k < sequence.length; k++) if (data[at + k] !== sequence[k]) return false;
+    return true;
+  };
+  const blankAt = (at) => {
+    for (const sequence of blanks) if (matches(sequence, at)) return sequence.length;
+    return 0;
+  };
+  let start = 0, end = data.length;
+  while (start < end) {
+    const size = blankAt(start);
+    if (!size) break;
+    start += size;
+  }
+  while (end > start) {
+    let size = 0;
+    for (const sequence of blanks) {
+      const at = end - sequence.length;
+      if (at >= start && matches(sequence, at)) {
+        size = sequence.length;
+        break;
+      }
+    }
+    if (!size) break;
+    end -= size;
+  }
+  const masks = [
+    { char: VAULT_MASK, sequence: [0xe2, 0x80, 0xa2] },
+    { char: "●", sequence: [0xe2, 0x97, 0x8f] },
+    { char: "*", sequence: [0x2a] },
+  ];
+  for (const { char, sequence } of masks) {
+    if (end > start && (end - start) % sequence.length === 0) {
+      let only = true;
+      for (let i = start; i < end; i++) {
+        if (data[i] !== sequence[(i - start) % sequence.length]) { only = false; break; }
+      }
+      if (only) return { code: "mask-paste-refused", char };
+    }
+  }
+  const contains = (sequence) => {
+    for (let i = 0; i <= data.length - sequence.length; i++) {
+      let k = 0;
+      while (k < sequence.length && data[i + k] === sequence[k]) k++;
+      if (k === sequence.length) return true;
+    }
+    return false;
+  };
+  const bullet = contains(masks[0].sequence) ? VAULT_MASK : contains(masks[1].sequence) ? "●" : null;
+  return bullet ? { code: "mask-char-in-paste", char: bullet } : null;
+};
+
+export const bindVaultField = (field, vault, { active = () => true, onMaskPaste = null } = {}) => {
+  let pending = null, composing = null, echoing = false, pasteState = null;
+  const reportMaskPaste = (notice) => { if (onMaskPaste) onMaskPaste(notice); };
+  // A paste's announcement, edit and input belong to one task. A microtask
+  // already runs between the "beforeinput" and the "input" listeners of one
+  // paste, so use a timer, and clear only the objects this announcement saved.
+  const expirePaste = () => {
+    const announcedPending = pending?.paste ? pending : null;
+    const announcedPasteState = pasteState;
+    setTimeout(() => {
+      if (announcedPending && pending === announcedPending) pending = null;
+      if (announcedPasteState && pasteState === announcedPasteState) pasteState = null;
+    }, 0);
+  };
   // Whether the browser has a composition open (compositionstart to
   // compositionend), which an abandonment does not end. A composition-type
   // edit outside any browser composition (WebKit dictation and autocorrect
@@ -233,19 +334,54 @@ export const bindVaultField = (field, vault, { active = () => true } = {}) => {
       echoing = false;
     }
   };
-  const apply = (from, to, text, inputType) => {
+  const apply = (from, to, text, inputType, pasteNotice = null) => {
+    pasteState = null;
+    reportMaskPaste(null);
     vault.replace(from, to, text);
     render(from + codePoints(text).length);
     echo(inputType);
+    if (pasteNotice) reportMaskPaste(pasteNotice);
   };
 
   field.addEventListener("beforeinput", (event) => {
-    if (!active()) return;
+    const type = event.inputType || "";
+    const maskPaste = Boolean(onMaskPaste && MASK_PASTE_INPUT_TYPES.has(type));
+    let pasted = null, pasteNotice = null;
+    if (onMaskPaste && !maskPaste) pasteState = null;
+    if (maskPaste) {
+      pasted = event.data ?? event.dataTransfer?.getData("text/plain") ?? null;
+      if (typeof pasted === "string") {
+        pasteNotice = maskPasteNotice(pasted);
+        if (pasteNotice?.code === "mask-paste-refused") {
+          if (event.cancelable) {
+            event.preventDefault();
+            pasteState = null;
+            pending = null;
+            compositionPending = null;
+            reportMaskPaste(pasteNotice);
+            return;
+          }
+          // An uncancelable edit has to be rolled back at input. For a shown
+          // field, `value` is its PRE-edit value, never the incoming text.
+          const [start, end] = caret();
+          pasteState = { start, end, notice: pasteNotice, value: active() ? null : field.value };
+          expirePaste();
+          return;
+        }
+      }
+    }
+    if (!active()) {
+      if (maskPaste && typeof pasted === "string") {
+        const [start, end] = caret();
+        pasteState = { start, end, notice: pasteNotice, value: null };
+        expirePaste();
+      }
+      return;
+    }
     // A cancelable edit in the middle of a composition (the field holds raw
     // composing text, so its caret is not a vault index): drop the
     // composition first, then apply the edit to the restored selection.
     if (composing && !event.isComposing && !isCompositionInputType(event.inputType) && event.cancelable) abandonComposition();
-    const type = event.inputType || "";
     // Composition text is only taken at compositionend, so no input event
     // reads a caret saved here. Saving one anyway left it stale whenever no
     // input followed (a composition input another listener prevented, or a
@@ -261,16 +397,20 @@ export const bindVaultField = (field, vault, { active = () => true } = {}) => {
       return;
     }
     const [start, end] = caret();
-    pending = { start, end };
+    pending = { start, end, paste: maskPaste };
+    if (maskPaste) expirePaste();
     if (!event.cancelable) return;
-    event.preventDefault();
     let from = start, to = end, text = "";
     if (type.startsWith("insert")) {
       if (type === "insertLineBreak" || type === "insertParagraph") {
+        event.preventDefault();
         pending = null; // prevented, so no input event will consume it
         return;
       }
-      text = singleLineText(event.data ?? event.dataTransfer?.getData("text/plain") ?? "");
+      // With no beforeinput data, let the browser edit and read the inserted
+      // text once at input. Cancelling here would paste an empty string.
+      if (maskPaste && pasted === null) return;
+      text = singleLineText(maskPaste ? pasted : (event.data ?? event.dataTransfer?.getData("text/plain") ?? ""));
     } else if (type === "deleteContentBackward") {
       if (start === end) from = Math.max(0, start - 1);
     } else if (type === "deleteContentForward") {
@@ -282,11 +422,13 @@ export const bindVaultField = (field, vault, { active = () => true } = {}) => {
     } else if (type.startsWith("delete") && type.endsWith("Forward")) {
       if (start === end) to = vault.length;
     } else if (!type.startsWith("delete")) {
+      event.preventDefault();
       pending = null; // prevented, so no input event will consume it
       return; // undo, redo, formatting: nothing in a field of bullets to do
     }
+    event.preventDefault();
     pending = null;
-    apply(from, to, text, type);
+    apply(from, to, text, type, maskPaste ? pasteNotice : null);
   });
 
   // The field's text is the mask, never the secret, and it must not leave
@@ -296,6 +438,40 @@ export const bindVaultField = (field, vault, { active = () => true } = {}) => {
   for (const type of ["copy", "cut", "dragstart"]) {
     field.addEventListener(type, (event) => {
       if (active()) event.preventDefault();
+    });
+  }
+
+  // These events also cover a shown (inactive) field. Only the caret, notice
+  // and, for an uncancelable shown-field refusal, its pre-edit value are kept
+  // for the following input; the incoming pasted text is never retained.
+  for (const type of ["paste", "drop"]) {
+    field.addEventListener(type, (event) => {
+      if (!onMaskPaste) return;
+      if (pending?.paste) pending = null;
+      const transfer = type === "paste" ? event.clipboardData : event.dataTransfer;
+      const text = transfer?.getData("text/plain");
+      if (typeof text !== "string" || text === "") {
+        pasteState = null;
+        return;
+      }
+      const notice = maskPasteNotice(text);
+      // The selection at a drop event is the old one, not the drop point.
+      // Only a paste event saves a caret for this input fallback.
+      const savedCaret = type === "paste" ? caret() : null;
+      if (notice?.code === "mask-paste-refused" && event.cancelable) {
+        event.preventDefault();
+        pasteState = null;
+        pending = null;
+        compositionPending = null;
+        reportMaskPaste(notice);
+        return;
+      }
+      pasteState = {
+        ...(savedCaret ? { start: savedCaret[0], end: savedCaret[1] } : {}),
+        notice,
+        value: notice?.code === "mask-paste-refused" && !active() ? field.value : null,
+      };
+      expirePaste();
     });
   }
 
@@ -356,8 +532,28 @@ export const bindVaultField = (field, vault, { active = () => true } = {}) => {
   // An edit the browser made itself, or a value set by script. Runs on the
   // field before the page's listeners on its ancestors, so they see the mask.
   field.addEventListener("input", (event) => {
+    const paste = onMaskPaste && (!event?.inputType || MASK_PASTE_INPUT_TYPES.has(event.inputType)) ? pasteState : null;
+    pasteState = null;
+    if (paste?.notice?.code === "mask-paste-refused") {
+      const hasCaret = paste.start !== undefined;
+      if (active()) {
+        if (hasCaret) render(paste.start, paste.end);
+        else render(Math.min(field.selectionStart ?? vault.length, vault.length));
+      } else {
+        field.value = paste.value ?? "";
+        if (hasCaret) field.setSelectionRange?.(paste.start, paste.end);
+      }
+      pending = null;
+      compositionPending = null;
+      reportMaskPaste(paste.notice);
+      return;
+    }
     if (!active() || echoing) {
       compositionPending = null;
+      if (!active() && !echoing && onMaskPaste) {
+        reportMaskPaste(null);
+        if (paste?.notice && field.value.includes(paste.notice.char)) reportMaskPaste(paste.notice);
+      }
       return;
     }
     const compositionInput = Boolean(event?.isComposing) || isCompositionInputType(event?.inputType);
@@ -390,17 +586,28 @@ export const bindVaultField = (field, vault, { active = () => true } = {}) => {
       abandonComposition();
       return;
     }
+    if (!pending && paste && paste.start !== undefined && confirmsCaret(paste, field.value)) pending = { start: paste.start, end: paste.end, paste: true };
     const value = field.value;
     if (value === vault.mask()) {
       pending = null;
       return;
     }
+    if (pending?.paste && !confirmsCaret(pending, value)) pending = null;
     if (pending) {
-      const { start, end } = pending, added = value.length - (vault.length - (end - start));
+      const { start, end, paste: isPaste } = pending, added = value.length - (vault.length - (end - start));
+      reportMaskPaste(null);
       if (added >= 0) {
         const text = value.slice(start, start + added);
+        const notice = isPaste ? maskPasteNotice(text) : null;
+        if (notice?.code === "mask-paste-refused") {
+          render(start, end);
+          pending = null;
+          reportMaskPaste(notice);
+          return;
+        }
         vault.replace(start, end, text);
         render(start + codePoints(text).length);
+        if (notice) reportMaskPaste(notice);
       } else {
         // Deleted further than the selection: the caret marks where.
         const at = Math.min(field.selectionStart ?? 0, start), lost = vault.length - value.length;
@@ -415,8 +622,10 @@ export const bindVaultField = (field, vault, { active = () => true } = {}) => {
       render(Math.min(field.selectionStart ?? vault.length, vault.length));
     } else {
       // Set by script: the whole value is the passphrase.
+      reportMaskPaste(null);
       vault.setText(value);
       render(vault.length);
+      if (paste?.notice && value.includes(paste.notice.char)) reportMaskPaste(paste.notice);
     }
     pending = null;
   });
@@ -442,6 +651,12 @@ export const bindVaultField = (field, vault, { active = () => true } = {}) => {
     // `notify` tells the page's listeners, as an edit would (a paste from
     // EntropyLab's own clipboard); a stored passphrase being restored does not.
     setBytes: (bytes, { notify = false } = {}) => {
+      const pasteNotice = notify && onMaskPaste ? maskPasteBytesNotice(bytes) : null;
+      if (pasteNotice?.code === "mask-paste-refused") {
+        reportMaskPaste(pasteNotice);
+        return;
+      }
+      pasteState = null;
       endComposition();
       try {
         vault.setBytes(bytes);
@@ -450,6 +665,7 @@ export const bindVaultField = (field, vault, { active = () => true } = {}) => {
         // the previous passphrase's mask (or text) over it.
         if (active()) render(0);
         else field.value = "";
+        reportMaskPaste(null);
         throw error;
       }
       if (active()) render(vault.length);
@@ -457,9 +673,13 @@ export const bindVaultField = (field, vault, { active = () => true } = {}) => {
         field.value = vault.text();
         vault.clear();
       }
+      reportMaskPaste(null);
       if (notify) echo("insertFromPaste");
+      if (notify && pasteNotice) reportMaskPaste(pasteNotice);
     },
     clear: () => {
+      pasteState = null;
+      reportMaskPaste(null);
       endComposition();
       vault.clear();
       field.value = "";
@@ -468,11 +688,13 @@ export const bindVaultField = (field, vault, { active = () => true } = {}) => {
     // coming back to it. Either switch ends any composition: a late
     // compositionend from before it must be ignored.
     unmask: () => {
+      pasteState = null;
       endComposition();
       field.value = vault.text();
       vault.clear();
     },
     mask: () => {
+      pasteState = null;
       endComposition();
       vault.setText(field.value);
       render(vault.length);

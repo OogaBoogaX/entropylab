@@ -125,7 +125,7 @@ async function loadRenderers(on) {
       hodlPrivForPub: () => null,
       hodlPrivFromPath: () => null,
       hodlPsbtMasterFingerprint: () => null,
-      hodlPsbtRecordNonceInspection: (kind, records, tag, verdict) => recorded.push({ kind, verdict }),
+      hodlPsbtRecordNonceInspection: (kind, records, tag, verdict) => recorded.push({ kind, records, verdict }),
     },
   });
 }
@@ -204,6 +204,49 @@ test("(c) the release build draws no cross-scheme finding from a raw transaction
   const on = await loadRenderers(true);
   assert.match(on.hodlRenderRawTx(crossSchemeRawTx(), undefined, undefined, "nonce"), /data-nonce-finding=["']cross-scheme["']/, "with the flag on an ECDSA r equal to a Taproot R is reported");
 });
+
+// (r) A keyless ECDSA signature still has a readable r. It joins the
+// cross-scheme comparison only in preview builds, but never joins rValues or
+// the keyed nonce history.
+const crossSchemeOtherPubkey = Uint8Array.from(Buffer.from("02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5", "hex"));
+const crossSchemeMultisigScript = Uint8Array.of(0x52, 0x21, ...pubkey, 0x21, ...crossSchemeOtherPubkey, 0x52, 0xae);
+const crossSchemeEcdsaSig = Uint8Array.of(...derEncode(rawSig(0x31, 0x22)), 0x01);
+// Two candidate keys and no witness UTXO leave the ECDSA signature keyless.
+const crossSchemeKeylessPsbt = (tapR) => appTapPsbt([
+  [{
+    type: 7,
+    keydata: new Uint8Array(),
+    val: Uint8Array.of(
+      crossSchemeEcdsaSig.length, ...crossSchemeEcdsaSig,
+      33, ...pubkey,
+      33, ...crossSchemeOtherPubkey,
+    ),
+  }],
+  [tapUtxoEntry(appTapKey), tapKeySigEntry(rawSig(tapR, 0x01))],
+]);
+const crossSchemeKeylessRawTx = (tapR) => rawTx([
+  [new Uint8Array(), crossSchemeEcdsaSig, crossSchemeMultisigScript],
+  [rawSig(tapR, 0x01), pkLeaf, controlBlock],
+]);
+
+for (const [label, render] of [
+  ["PSBT", (app, tapR) => app.hodlRenderPsbt(crossSchemeKeylessPsbt(tapR), undefined, undefined, "nonce")],
+  ["raw transaction", (app, tapR) => app.hodlRenderRawTx(crossSchemeKeylessRawTx(tapR), undefined, undefined, "nonce")],
+]) {
+  test(`(r) a keyless ECDSA r joins the cross-scheme comparison in the ${label} view`, async () => {
+    const on = await loadRenderers(true);
+    const html = render(on, 0x31);
+    assert.match(html, /data-nonce-finding=["']cross-scheme["']/, `the ${label} view reports the shared nonce`);
+    assert.doesNotMatch(html, /data-nonce-verified/, `the ${label} finding does not claim verification`);
+    const inspection = recorded.at(-1);
+    assert.equal(inspection.verdict, "reuse", `the ${label} view records reuse`);
+    assert.deepEqual(inspection.records, [], `the ${label} keyless record stays out of nonce history`);
+
+    assert.doesNotMatch(render(on, 0x32), /data-nonce-finding=["']cross-scheme["']/, `a different Taproot R earns no ${label} finding`);
+    const off = await loadRenderers(false);
+    assert.doesNotMatch(render(off, 0x31), /data-nonce-finding=["']cross-scheme["']/, `the release ${label} view does not run the comparison`);
+  });
+}
 
 test("(d) the release build records no Taproot (bip340) nonce history of its own", async () => {
   const make = (on) => loadAppFunctions(["hodlPsbtRecordNonceInspection", "hodlPsbtCurrentNonceRecords", "hodlPsbtCurrentTaprootSkipped"], {

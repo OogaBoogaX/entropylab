@@ -3816,5 +3816,16 @@
   "The offer is priced in {currency}. This page knows no exchange rate, so the invoice amount was not checked against the offer. Check the amount yourself before you pay.": "7b1aac64f55bb13ca2d9bb552b7870021e34c5e3cb22a55d6b3153e8f8e6a2c7",
   "This descriptor has no script wrapper; bare multisig is not supported. Paste the full descriptor from your wallet; do not add a wrapper yourself. Nothing was imported.": "26fcd3287cd896ff07c24cd960400a2fc7124d3191f3aca82ec35808655f6749",
   "With 1-of-{n}, any one key can spend all funds without the other co-signers.": "1acc8434fe869f2a4b1eb36cb786065fa9bdbe5d26ae7d00ce1194757cd48905",
-  "Not on the standard path for: {types}. Keep the full path shown for each with every wallet backup. A wallet searching only standard paths will not find these addresses.": "def97c7272e5d08ff69cf8364cbabaf8ce161904a33631dc6e42dad633d09767"
+  "Not on the standard path for: {types}. Keep the full path shown for each with every wallet backup. A wallet searching only standard paths will not find these addresses.": "def97c7272e5d08ff69cf8364cbabaf8ce161904a33631dc6e42dad633d09767",
+  "These outputs are valid only for a transaction that spends exactly these inputs on {network}. If any input changes, compute them again.": "6e2d81ab59c024181bdc9b07f7f4c1def40f09d2a3c50b1d93b661918de976b0",
+  "Quantity": "822bab8d41bca8d7976cd69963d93a335ee21fa46160c4b866e0df7ea4b33196",
+  "The quantity is missing or is not one the offer allows.": "e31a66abc2c1dea86bc73fc33f1c78463f6d41fdc88ca6bbc33189c90b2c88af",
+  "The payer's request asked to pay more than the offer's price ({price} msat).": "92125dcaaabf64ac4f40142138d63454b8fc23b9ebd265ad9ccc19ffe9807180",
+  "The payer's request is below the offer's price ({price} msat).": "9e4ff88208d7467876ede12717503227828f526ab4b2786038019bbb12eeaa2b",
+  "Network is set to Bitcoin, but coin type 1 is for Testnet, Signet and Regtest. Choose one of those networks, or change the coin type to 0.": "8677b0803ab54ff0c74822200735d01b758624d209c19965b45b102488432cf7",
+  "Network is set to {network}, but coin type {coinType} gives real Bitcoin addresses. Change the coin type to 1, or choose Bitcoin as the network.": "9339e46f97b8c64ba449b37d6d84835a546ef708d4556c21ad31674bafd2668b",
+  "Coin type": "f9feaaf44fd971ea079448749dee44c30fe5ddcbaad2095a73bf1bdf8f93e6c4",
+  "Sets the network for the whole page.": "622528513531b569630fa14807f5dbfb74a3f77be3e121eefe30b1b38009ca51",
+  "That text is only {char} characters, the mask of a hidden field, so it was not entered. Type the character if it is really part of your passphrase.": "43d21f2800d8021d13fc7dcb855b361978af4c03f170e5dd0358476559af5f6f",
+  "Your passphrase contains a literal bullet ({char}). If you copied it from a masked field, you may have copied the mask instead of your passphrase.": "ea8f9d2fc6b98c5403b783e3b22b1993495ccb07ef8cd62a2735267e357300d8"
 }

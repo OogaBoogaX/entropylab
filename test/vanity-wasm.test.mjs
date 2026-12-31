@@ -970,6 +970,22 @@ test("Vanity Update Key preserves the searched script and path across initial pu
     }
   }
 });
+test("Vanity Update Key passes the source key's own network into the update", async () => {
+  const { context, source } = await vanityApplyHarness({ method: "passphrase", script: "p2wpkh" });
+  let call;
+  context.hodlCalculateKey = async (progress, action, options) => {
+    call = { action, options };
+    return false;
+  };
+  context.hodlDeriveWithProgress = (_, derive) => {
+    source.result.network = "regtest";
+    return derive({ setTotal() {}, step() {} });
+  };
+  await context.hodlVanityApplyMatch(0);
+  assert.equal(call?.action, "update");
+  assert.equal(call?.options?.networkChoice, "regtest");
+});
+
 // Audit B5: a match record whose address does not correspond to its own
 // counter/passphrase (a worker-side record/payload mismatch) must not be
 // written to the key. The refusal happens before anything is written.
