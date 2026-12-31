@@ -28090,13 +28090,15 @@ function hodlApplyNetworkDefault(network) {
   hodlNetworkChoice = ["testnet", "signet", "regtest"].includes(network) ? network : "mainnet";
   hodlNetworkDefault = hodlNetworkChoice === "mainnet" ? "mainnet" : "testnet";
   let state = hodlKeys[hodlActiveKey];
-  if (state?.isLab && (state.importedKeyId != null || state.editSourceId != null)) state.importedNetworkChoice = hodlNetworkChoice;
+  let ownNetwork = state?.isLab && (state.importedKeyId != null || state.editSourceId != null);
+  // A choice made elsewhere must not rewrite the key's own network or path.
+  if (ownNetwork && hodlWorkspace === "calc") state.importedNetworkChoice = hodlNetworkChoice;
   hodlKeyManagerSyncReviewedContext();
   for (let other of hodlKeys) {
     if (other !== state && other?.isLab && other.importedKeyId == null && other.editSourceId == null) other.followNetwork = true;
   }
   let coinType = document.getElementById("network");
-  if (coinType) {
+  if (coinType && (!ownNetwork || hodlWorkspace === "calc")) {
     let hardened = document.getElementById("network-harden")?.checked !== false;
     coinType.value = `${hodlDefaultCoinType()}${hardened ? "'" : ""}`;
     coinType.dispatchEvent(new Event("input", { bubbles: true }));

@@ -766,7 +766,9 @@ test("an explicit Network choice replaces the reviewed input's saved chain", asy
   Object.assign(c, { Event: class {}, CustomEvent: class {}, hodlNetworkDefault: "mainnet" });
   c.document = { getElementById: () => null, dispatchEvent() {} };
   runInNewContext(loadSlice("hodlApplyNetworkDefault"), c);
+  c.hodlWorkspace = "calc";
   c.hodlApplyNetworkDefault("regtest");
+  c.hodlWorkspace = "journal";
   c.document.getElementById = id => ({ value: c.hodlKeys[c.hodlActiveKey].fields[id] || "" });
   c.hodlNetworkFamily = value => value === "mainnet" ? "mainnet" : "testnet";
   c.hodlReadDerivationPlan = () => ({ network: "testnet", coinType: 1 });
@@ -776,6 +778,7 @@ test("an explicit Network choice replaces the reviewed input's saved chain", asy
 
 function reviewedNetworkSelectHarness() {
   const { context: c } = importHarness();
+  c.hodlWorkspace = "calc";
   const lab = c.hodlKeys[c.hodlActiveKey];
   lab.isLab = true;
   lab.importedKeyId = 41;
@@ -850,6 +853,35 @@ test("a new Key Station network choice replaces the reviewed override without re
   assert.equal(select.value, "signet");
   assert.equal(lab.importedNetworkChoice, "signet");
   assert.equal(lab.fields.network, "regtest");
+});
+
+test("a reviewed import keeps its own network when the page choice is made elsewhere", () => {
+  for (const workspace of ["psbt", "msig", "journal"]) {
+    const { c, lab, select } = reviewedNetworkSelectHarness();
+    lab.importedNetworkChoice = "signet";
+    lab.fields.network = "signet";
+    c.hodlKeyManagerSyncReviewedContext();
+    const network = { value: "1'", events: [], dispatchEvent(event) { this.events.push(event.type); } };
+    const harden = { checked: true };
+    const getElementById = c.document.getElementById;
+    c.document.getElementById = id => id === "network" ? network : id === "network-harden" ? harden : getElementById(id);
+    c.hodlWorkspace = workspace;
+    const fields = JSON.stringify(lab.fields);
+    c.hodlApplyNetworkDefault("mainnet");
+    assert.equal(c.hodlNetworkChoice, "mainnet", workspace);
+    assert.equal(lab.importedNetworkChoice, "signet", workspace);
+    assert.equal(JSON.stringify(lab.fields), fields, workspace);
+    assert.equal(network.value, "1'", workspace);
+    assert.deepEqual(network.events, [], workspace);
+    assert.equal(select.value, "signet", workspace);
+  }
+
+  const { c, lab, select } = reviewedNetworkSelectHarness();
+  lab.importedNetworkChoice = "signet";
+  c.hodlKeyManagerSyncReviewedContext();
+  c.hodlApplyNetworkDefault("mainnet");
+  assert.equal(lab.importedNetworkChoice, "mainnet");
+  assert.equal(select.value, "mainnet");
 });
 
 test("hodlApplyNetworkDefault moves the Key Station select for all four networks without a review status element", () => {
