@@ -1614,6 +1614,7 @@
     assert(button.getAttribute("aria-label").includes("Testnet"), "Network picker did not switch to Testnet");
     equal(label.textContent, closedLabel, "The picker label followed the choice");
     equal(picker.dataset.network, "testnet", "Network picker did not tag testnet");
+    equal(document.getElementById("key-network").value, "testnet", "Key Station network did not follow the header network");
     assert(menu.hidden, "Network menu stayed open after a pick");
     // Every tool's own network control follows the header's choice, through
     // the control's ordinary events.
@@ -1633,6 +1634,7 @@
       assert(button.getAttribute("aria-label").includes(network === "signet" ? "Signet" : "Regtest"), "Network picker did not switch to " + network);
       equal(label.textContent, closedLabel, "The picker label followed the choice");
       equal(picker.dataset.network, network, "Network picker did not tag " + network);
+      equal(document.getElementById("key-network").value, network, "Key Station network did not follow " + network);
       equal(document.getElementById("network").value, "1'", "Keys coin type did not follow " + network);
       equal(document.getElementById("msig-network").value, "1", "Multisig coin type did not follow " + network);
       equal(document.getElementById("sp-network").value, "testnet", "sp-network did not follow " + network);
@@ -1640,10 +1642,26 @@
     button.click();
     menu.querySelector('[data-network="mainnet"]').click();
     assert(button.getAttribute("aria-label").includes("Bitcoin"), "Network picker did not switch back to Bitcoin");
+    equal(document.getElementById("key-network").value, "mainnet", "Key Station network did not restore mainnet");
     equal(document.getElementById("network").value, "0'", "Keys coin type did not restore mainnet");
     assert(document.getElementById("derivation-path").value.startsWith("m/84'/0'/0'"), "Derivation path did not restore mainnet");
     equal(document.getElementById("msig-network").value, "0", "Multisig coin type did not restore mainnet");
     equal(document.getElementById("sp-network").value, "mainnet", "sp-network did not restore mainnet");
+    const keyNetwork = document.getElementById("key-network");
+    keyNetwork.value = "regtest";
+    keyNetwork.dispatchEvent(new Event("input", { bubbles: true }));
+    keyNetwork.dispatchEvent(new Event("change", { bubbles: true }));
+    equal(picker.dataset.network, "regtest", "Key Station regtest did not reach the footer picker");
+    equal(document.getElementById("network").value, "1'", "Key Station regtest did not set the coin type");
+    equal(document.getElementById("msig-network").value, "1", "Key Station regtest did not set the multisig coin type");
+    equal(document.getElementById("sp-network").value, "testnet", "Key Station regtest did not set the silent payments network");
+    keyNetwork.value = "mainnet";
+    keyNetwork.dispatchEvent(new Event("input", { bubbles: true }));
+    keyNetwork.dispatchEvent(new Event("change", { bubbles: true }));
+    equal(picker.dataset.network, "mainnet", "Key Station mainnet did not restore the footer picker");
+    equal(document.getElementById("network").value, "0'", "Key Station mainnet did not restore the coin type");
+    equal(document.getElementById("msig-network").value, "0", "Key Station mainnet did not restore the multisig coin type");
+    equal(document.getElementById("sp-network").value, "mainnet", "Key Station mainnet did not restore the silent payments network");
     // Escape closes the menu without a choice, and nothing is ever stored.
     button.click();
     assert(!menu.hidden, "Network menu did not reopen");
@@ -3268,6 +3286,22 @@
     } finally {
       document.querySelector('#workspace [data-workspace="calc"]').click();
       await until(() => !document.getElementById("key-manager").hidden, "key workspace after spacing audit");
+    }
+  });
+
+  await test("a help line the page hides takes no space", async () => {
+    for (const id of ["passphrase-bip39-status", "key-import-context"]) {
+      const element = document.getElementById(id);
+      assert(element, `${id} is missing`);
+      const wasHidden = element.hidden;
+      try {
+        element.hidden = true;
+        equal(getComputedStyle(element).display, "none");
+        element.hidden = false;
+        assert(getComputedStyle(element).display !== "none", `${id} stays hidden when shown`);
+      } finally {
+        element.hidden = wasHidden;
+      }
     }
   });
 
@@ -7544,8 +7578,12 @@
     document.getElementById("network-harden").click();
     assert(document.getElementById("derivation-path").value.includes("/69420/"), "Turning off Harden did not remove the coin type prime");
     document.getElementById("network-harden").click();
-    network.value = "1'";
-    network.dispatchEvent(new Event("input", { bubbles: true }));
+    const keyNetwork = document.getElementById("key-network");
+    keyNetwork.value = "testnet";
+    keyNetwork.dispatchEvent(new Event("input", { bubbles: true }));
+    keyNetwork.dispatchEvent(new Event("change", { bubbles: true }));
+    equal(network.value, "1'", "The Key Station network choice did not set the testnet coin type");
+    assert(document.getElementById("derivation-path").value.startsWith("m/69420'/"), "The Key Station network choice changed the custom purpose");
     const addressStart = document.getElementById("address-start");
     const addressRange = document.getElementById("address-range");
     const branchStart = document.getElementById("branch-start");
@@ -8456,12 +8494,23 @@
   await test("a custom arbitrary-depth account path drives the derived addresses and descriptors", async () => {
     input(document.getElementById("branch-range"), "1");
     input(document.getElementById("address-range"), "1");
-    input(document.getElementById("derivation-path"), "m/84h/1h/0h/777/0/7");
     const derive = await until(() => !document.getElementById("go").disabled && document.getElementById("go"), "custom-path derive button");
+    const keyTabs = document.getElementById("key-tabs");
+    const keyTabCount = keyTabs.childElementCount;
+    input(document.getElementById("derivation-path"), "m/84h/0h/0h/777/0/7");
+    derive.click();
+    await until(() => document.getElementById("error").textContent, "custom-path network mismatch");
+    assert(document.getElementById("error").textContent, "Deriving a mainnet coin type on Testnet did not report an error");
+    equal(document.getElementById("key-network").value, "testnet", "A refused derivation changed the Key Station network");
+    equal(keyTabs.childElementCount, keyTabCount, "A refused derivation added a key tab");
+    assert(!firstAcctAddress()?.address.startsWith("bc1"), "A refused derivation rendered a mainnet address");
+
+    input(document.getElementById("derivation-path"), "m/84h/1h/0h/777/0/7");
     derive.click();
     // Typed with h above, shown with apostrophes here, and carried into the
     // descriptor origin as h on the next line: both conventions in one test.
     await until(() => firstAcctAddress()?.path.includes("m/84'/1'/0'/777/0/7"), "custom derived path");
+    assert(!document.getElementById("error").textContent, "The custom-path derivation error did not clear");
     const watchText = document.querySelector("#acct .account-watch-section")?.textContent || "";
     assert(watchText.includes("/84h/1h/0h/777]"), "The custom path did not reach the descriptor key origin");
     assert(firstAcctAddress()?.address.startsWith("tb1"), "The custom coin type did not control address encoding");
@@ -9337,7 +9386,13 @@
     assert(regtestLead.startsWith("bcrt1q"), `regtest derive rendered ${regtestLead.slice(0, 12)}… instead of bcrt1q…`);
     equal(await magicOf(), "fabfb5da", "wallet.dat on regtest did not carry the regtest network magic");
 
-    await pick("signet");
+    const keyNetwork = document.getElementById("key-network");
+    keyNetwork.value = "signet";
+    keyNetwork.dispatchEvent(new Event("input", { bubbles: true }));
+    keyNetwork.dispatchEvent(new Event("change", { bubbles: true }));
+    const signetDerive = await until(() => !document.getElementById("go").disabled && document.getElementById("go"), "derive button on signet");
+    signetDerive.click();
+    await until(() => firstAcctAddress()?.address.startsWith("tb1q"), "signet first address");
     const signetLead = firstAcctAddress().address;
     assert(signetLead.startsWith("tb1q"), `signet derive rendered ${signetLead.slice(0, 12)}… instead of tb1q…`);
     equal(await magicOf(), "0a03cf40", "wallet.dat on signet did not carry the default-signet network magic");
@@ -9434,11 +9489,20 @@
   await test("the BIP39 passphrase field holds only bullets, and the passphrase still reaches the seed", async () => {
     const bullets = (n) => "\u2022".repeat(n);
     let keyDerived = false;
+    const chooseKeyNetwork = (network) => {
+      const keyNetwork = document.getElementById("key-network");
+      keyNetwork.value = network;
+      keyNetwork.dispatchEvent(new Event("input", { bubbles: true }));
+      keyNetwork.dispatchEvent(new Event("change", { bubbles: true }));
+    };
     const pass = document.getElementById("pass"), mirror = document.getElementById("passphrase-highlight");
     const key = (data, inputType = "insertText") => pass.dispatchEvent(new InputEvent("beforeinput", { inputType, data, cancelable: true, bubbles: true }));
     try {
       document.querySelector('#workspace [data-workspace="calc"]').click();
       await until(() => !document.getElementById("key-manager").hidden, "key workspace");
+      // Match the page network to this key's mainnet coin type before deriving.
+      chooseKeyNetwork("mainnet");
+      equal(document.getElementById("network").value, "0'");
       chooseSeedWords(12);
       await chooseMode("Seed phrase");
       input(document.getElementById("seed"), vectors[0].mnemonic);
@@ -9484,6 +9548,7 @@
     } finally {
       if (document.getElementById("reveal")?.checked) document.getElementById("reveal").click();
       input(pass, "");
+      chooseKeyNetwork("testnet");
       if (keyDerived) {
         await until(() => !document.getElementById("delete-key").disabled, "Delete current key to enable");
         document.getElementById("delete-key").click();

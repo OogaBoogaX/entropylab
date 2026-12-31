@@ -134,6 +134,33 @@ test("every enabled button uses orange and black momentary press feedback", () =
   assert.equal(/--selection-fg: #000000;/.test(css), true);
 });
 
+test("Key Station exposes the four-network page choice beside its derivation controls", () => {
+  const networkAt = shell.indexOf('id="key-network"');
+  const scriptAt = shell.indexOf('id="script-type"');
+  const pathAt = shell.indexOf('id="derivation-path"');
+  assert.ok(networkAt >= 0 && networkAt < scriptAt && scriptAt < pathAt);
+
+  const selectStart = shell.lastIndexOf("<select", networkAt);
+  const selectEnd = shell.indexOf("</select>", networkAt);
+  assert.ok(selectStart >= 0 && selectEnd > networkAt);
+  const select = shell.slice(selectStart, selectEnd);
+  const values = [...select.matchAll(/<option value="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(values, ["mainnet", "testnet", "signet", "regtest"]);
+
+  const menuStart = shell.indexOf('id="network-picker-menu"');
+  const menuEnd = shell.indexOf('id="locale-select"', menuStart);
+  const menuValues = [...shell.slice(menuStart, menuEnd).matchAll(/<[^>]*role="menuitemradio"[^>]*>/g)]
+    .map((match) => match[0].match(/data-network="([^"]+)"/)?.[1]);
+  assert.deepEqual(menuValues, values);
+
+  const tag = shell.slice(selectStart, shell.indexOf(">", selectStart) + 1);
+  for (const attribute of ["aria-labelledby", "aria-describedby"]) {
+    const id = tag.match(new RegExp(`${attribute}="([^"]+)"`))?.[1];
+    assert.ok(id && shell.includes(`id="${id}"`), attribute);
+  }
+  assert.equal((shell.match(/id="network"/g) || []).length, 1);
+});
+
 test("wallet coin type indexes enable and default to mainnet", () => {
   assert.match(shell, /<input id="network" type="text" inputmode="numeric" value="0'"/);
   assert.match(shell, /id="msig-origin-state" hidden[\s\S]*<input id="msig-network" type="number" value="0">/);
@@ -205,7 +232,7 @@ test("the network picker sets the network every tool defaults to", () => {
   // the picker's chain identity when it matches the family's coin type, so
   // wallet.dat exports and bcrt rendering stay chain-true (issue #329).
   assert.match(appSource, /function hodlNetworkFamily\(network\) \{\s*return network === "mainnet" \? "mainnet" : "testnet";/);
-  assert.match(appSource, /hodlNetworkFamily\(hodlNetworkChoice\) === network \? hodlNetworkChoice : network/);
+  assert.match(appSource, /savedNetwork \?\? \(hodlNetworkFamily\(editedNetwork \?\? hodlNetworkChoice\) === network \? \(editedNetwork \?\? hodlNetworkChoice\) : network\)/);
   assert.match(appSource, /hodlMnemonicWalletWithProgress\(phrase, passphrase, chain, count,/);
   assert.match(appSource, /hodlNetworkFamily\(result\?\.network\) !== hodlNetworkFamily\(chain\)/);
   // The option names and the button's accessible name come from the locale
@@ -260,7 +287,7 @@ test("the network picker sets the network every tool defaults to", () => {
 test("advanced derivation fields use the shared responsive settings grid", () => {
   // The title now shares a row with the field's Harden toggle, so it sits one
   // level in; the input still follows it.
-  assert.match(shell, /<div class="field network-field"><div class="field-head"><label for="network">Network<\/label>[\s\S]*?<input id="network"[^>]*>/);
+  assert.match(shell, /<label for="network">[^<]+<\/label>[\s\S]*?<input id="network"[^>]*>/);
   // The rules bracket the section, so the lower one sits under the toggle when
   // shut and under the revealed fields when open. On the summary it split the
   // label from its own content; on the revealed block it vanished with it.
@@ -2750,7 +2777,7 @@ test("the vanity grinder is a workspace tab that ships collapsed and never auto-
   assert.match(vanityController, /vanityPathIndexes\(fields\.derivationAccountPath \|\| "m\/84'\/0'\/0'"\)/);
   // Update key uses the Key Station edit path and explicitly commits to its
   // source tab, including when a new passphrase changes the fingerprint.
-  assert.match(vanityController, /async function hodlVanityApplyMatch\(index\) \{[\s\S]*?hodlFillLabFromKey\(state\)[\s\S]*?draft\.fields\.pass = hodlStoredPassphraseBytes\(match\.passphrase\);[\s\S]*?draft\.fields\.account = `\$\{match\.index\}[\s\S]*?await hodlDeriveWithProgress\("key", \(progress\) => hodlCalculateKey\(progress, "update"\)\);/);
+  assert.match(vanityController, /async function hodlVanityApplyMatch\(index\) \{[\s\S]*?hodlFillLabFromKey\(state\)[\s\S]*?draft\.fields\.pass = hodlStoredPassphraseBytes\(match\.passphrase\);[\s\S]*?draft\.fields\.account = `\$\{match\.index\}[\s\S]*?await hodlDeriveWithProgress\("key", \(progress\) => hodlCalculateKey\(progress, "update", \{ networkChoice: state\.result\?\.network \}\)\);/);
   assert.match(vanityController, /data-vanity-apply="\$\{index\}"/);
   assert.match(vanityController, /title="\$\{hodlTAttr\("Saved to key \{key\}", \{ key: match\.savedTo \}\)\}" aria-label="\$\{hodlTAttr\("Saved to key \{key\}", \{ key: match\.savedTo \}\)\}"/);
   // The chip picker marks the selected chip with a check, not colour alone.

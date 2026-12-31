@@ -64,6 +64,8 @@ ${[
   "hodlWitnessStackItems",
   "hodlLooksPubkey",
   "hodlLooksSignature",
+  "hodlSigParts",
+  "hodlDerRLoose",
   "hodlFinalSigs",
   "hodlCompareNonces",
 ]
@@ -136,6 +138,10 @@ const derEncode = (r, s) => {
   };
   const body = Uint8Array.of(...enc(r), ...enc(s));
   return Uint8Array.of(0x30, body.length, ...body);
+};
+const derEncodeLooseR = (r, s) => {
+  const strict = derEncode(r, s);
+  return Uint8Array.of(strict[0], strict[1] + 1, strict[2], strict[3] + 1, 0, ...strict.slice(4));
 };
 
 // Sign a 32-byte digest with an explicit nonce (test-only; the app never
@@ -245,6 +251,46 @@ test("multiple candidate keys without a verifiable digest stay uninspected", () 
   const result = harness.hodlFinalSigs(entries, null, makeTx(0), 0);
   assert.equal(result.signatures.length, 0);
   assert.equal(result.uninspected, 1);
+});
+
+test("an unattributable final signature returns its readable r as keyless material", () => {
+  const other = Uint8Array.of(3, ...bytes32(42n));
+  const strict = Uint8Array.of(...derEncode(1n, 2n), 1);
+  // The non-minimal leading zero is rejected by strict DER parsing, while the
+  // loose reader can still recover r; its s must remain unknown.
+  const loose = Uint8Array.of(0x30, 7, 2, 2, 0, 1, 2, 1, 2, 1);
+  const entries = [{
+    type: 7,
+    keydata: new Uint8Array(),
+    val: Uint8Array.of(
+      strict.length, ...strict,
+      loose.length, ...loose,
+      33, ...PUBKEY,
+      33, ...other,
+    ),
+  }];
+  const result = harness.hodlFinalSigs(entries, null, makeTx(0), 0);
+  assert.equal(result.signatures.length, 0);
+  assert.equal(result.uninspected, 2);
+  assert.equal(result.malformed, false);
+  assert.equal(result.keyless?.length, 2);
+  assert.equal(result.keyless[0].input, 0);
+  assert.deepEqual([...result.keyless[0].r], [...bytes32(1n)]);
+  assert.deepEqual([...result.keyless[0].s], [...bytes32(2n)]);
+  assert.equal(result.keyless[0].hex, Buffer.from(bytes32(1n)).toString("hex"));
+  assert.deepEqual([...result.keyless[1].r], [...bytes32(1n)]);
+  assert.equal(result.keyless[1].s, null);
+
+  // The existing single-candidate ownership rule is unchanged.
+  const keyed = harness.hodlFinalSigs([{
+    type: 7,
+    keydata: new Uint8Array(),
+    val: Uint8Array.of(strict.length, ...strict, 33, ...PUBKEY),
+  }], null, makeTx(0), 0);
+  assert.equal(keyed.signatures.length, 1);
+  assert.deepEqual([...keyed.signatures[0].pubkey], [...PUBKEY]);
+  assert.equal(keyed.uninspected, 0);
+  assert.deepEqual(keyed.keyless, []);
 });
 
 test("malformed final fields fail safely under explicit bounds", () => {
@@ -358,7 +404,7 @@ test("a final-field script that does not hash to the previous output is not used
 });
 
 // The whole inspector, as the PSBT tab runs it.
-const view = await loadAppFunctions(["hodlParsePsbt", "hodlRenderPsbt"], {
+const view = await loadAppFunctions(["hodlParsePsbt", "hodlRenderPsbt", "hodlKeylessNonceMatches"], {
   stubs: { document: { getElementById: () => null }, hodlPsbtRecordNonceInspection: () => {} },
   settable: ["hodlPsbtPriv"],
 });
@@ -412,4 +458,302 @@ test("a finalized wrapped or P2WSH pair that reuses a nonce is reported as reuse
     assert.match(html, /Reused nonce detected for the same public key/, label);
     assert.doesNotMatch(html, /Possible repeated nonce|Incomplete nonce coverage/, label);
   }
+});
+
+// Two candidate keys and no previous output leave these finalized signatures
+// unattributable while their independently constructed DER r/s remain readable.
+const keylessFinalEntry = (...signatures) => unkeyed(7, Uint8Array.from([
+  ...signatures.flatMap(([r, s, encode = derEncode]) => [...push(Uint8Array.of(...encode(r, s), 1))]),
+  ...push(PUBKEY),
+  ...push(compressed(11n)),
+]));
+const keylessPsbt = (inputs) => ({
+  tx: {
+    version: 2, locktime: 0, segwit: false,
+    inputs: inputs.map((_, vout) => ({ txid: new Uint8Array(32).fill(0x11), vout, sequence: 0xffffffff, scriptSig: new Uint8Array() })),
+    outputs: [{ amount: 90_000n, script: P2WPKH_SCRIPT }],
+  },
+  inputs,
+  outputs: [[]],
+});
+const renderKeylessPsbt = (psbt) => {
+  const collected = [];
+  const html = view.hodlRenderPsbt(psbt, new Uint8Array(), new Date().toISOString(), "nonce", { collect: (payload) => collected.push(payload) });
+  return { html, collected };
+};
+const unknownFindingText = (html) => {
+  const finding = html.match(/<p[^>]*data-nonce-finding='ecdsa-unknown'[^>]*>[\s\S]*?<\/p>/);
+  assert.ok(finding, "a keyless repeated-r finding is rendered");
+  return finding[0].replace(/<[^>]*>/g, " ");
+};
+
+test("two keyless finalized signatures sharing r warn without entering keyed nonce history", () => {
+  const { html, collected } = renderKeylessPsbt(keylessPsbt([
+    [keylessFinalEntry([1n, 2n])],
+    [keylessFinalEntry([1n, 3n])],
+  ]));
+  assert.deepEqual(unknownFindingText(html).match(/\d+/g), ["0", "1"]);
+  assert.equal(collected.length, 1);
+  assert.equal(collected[0].verdict, "possible");
+  assert.deepEqual(collected[0].rValues, []);
+  assert.match(html, /Incomplete nonce coverage\./);
+  assert.doesNotMatch(html, /No repeated ECDSA nonce/);
+});
+
+test("a keyless finalized r matching a keyed signature in another input is reported", () => {
+  const keyed = { type: 2, keydata: PUBKEY, val: Uint8Array.of(...derEncode(1n, 2n), 1) };
+  const { html, collected } = renderKeylessPsbt(keylessPsbt([
+    [keyed],
+    [keylessFinalEntry([1n, 3n])],
+  ]));
+  assert.deepEqual(unknownFindingText(html).match(/\d+/g), ["0", "1"]);
+  assert.equal(collected[0].verdict, "possible");
+  assert.equal(collected[0].rValues.length, 1);
+  assert.equal(collected[0].rValues[0].input, 0);
+  assert.deepEqual([...collected[0].rValues[0].r], [...bytes32(1n)]);
+});
+
+test("keyless comparison ignores a same-input identical copy and distinct r values without hiding incomplete coverage", () => {
+  const samePsbt = keylessPsbt([[keylessFinalEntry([1n, 2n], [1n, 2n])], []]);
+  const sameMaterial = harness.hodlFinalSigs(samePsbt.inputs[0], null, samePsbt.tx, 0);
+  assert.equal(sameMaterial.uninspected, 2);
+  assert.equal(sameMaterial.keyless?.length, 2);
+  const same = renderKeylessPsbt(samePsbt);
+  assert.doesNotMatch(same.html, /data-nonce-finding='ecdsa-unknown'/);
+  assert.match(same.html, /Incomplete nonce coverage\./);
+  assert.equal(same.collected[0].verdict, "incomplete");
+
+  const distinctPsbt = keylessPsbt([
+    [keylessFinalEntry([1n, 2n])],
+    [keylessFinalEntry([2n, 3n])],
+  ]);
+  assert.equal(harness.hodlFinalSigs(distinctPsbt.inputs[0], null, distinctPsbt.tx, 0).keyless?.length, 1);
+  const distinct = renderKeylessPsbt(distinctPsbt);
+  assert.doesNotMatch(distinct.html, /data-nonce-finding='ecdsa-unknown'/);
+  assert.match(distinct.html, /Incomplete nonce coverage\./);
+  assert.equal(distinct.collected[0].verdict, "incomplete");
+});
+
+test("the inspect view escalates keyless repeated r in its nonce row and overall line", async () => {
+  const inspectView = await loadAppFunctions(["hodlParsePsbt", "hodlRenderPsbt", "hodlKeylessNonceMatches"], {
+    stubs: {
+      document: { getElementById: () => null },
+      hodlPsbtRecordNonceInspection: () => {},
+      // Keep the synthetic fixture's unrelated reference-layer row complete
+      // so the overall attribute measures the nonce escalation.
+      hodlPsbtReferenceVerdict: () => ({ state: "complete", problems: [], unlisted: 0 }),
+    },
+    settable: ["hodlPsbtPriv"],
+  });
+  const renderInspect = (psbt) => inspectView.hodlRenderPsbt(psbt, new Uint8Array(), new Date().toISOString(), "inspect", {});
+  const nonceRow = (html) => {
+    const row = html.split("<li ").find((part) => part.includes("Nonce analysis"));
+    assert.ok(row, "the Nonce analysis row is rendered");
+    return row;
+  };
+  const repeated = renderInspect(keylessPsbt([
+    [keylessFinalEntry([1n, 2n])],
+    [keylessFinalEntry([1n, 3n])],
+  ]));
+  const repeatedRow = nonceRow(repeated);
+  assert.match(repeatedRow, /^data-psbt-check-state='problem'/);
+  assert.match(repeatedRow, /Repeated ECDSA nonce r, signer unknown\./);
+  assert.match(repeated, /data-psbt-analysis-overall='problem'/);
+
+  const distinct = renderInspect(keylessPsbt([
+    [keylessFinalEntry([1n, 2n])],
+    [keylessFinalEntry([2n, 3n])],
+  ]));
+  assert.match(nonceRow(distinct), /^data-psbt-check-state='incomplete'/);
+  assert.match(distinct, /data-psbt-analysis-overall='incomplete'/);
+});
+
+test("too many keyless pairs refuse the inspection before any verdict is recorded", () => {
+  // 257 * 256 / 2 = 32,896 pairs, past the published 32,768-pair budget.
+  const psbt = keylessPsbt(Array.from({ length: 257 }, () => [keylessFinalEntry([1n, 2n])]));
+  const collected = [];
+  assert.throws(() => view.hodlRenderPsbt(psbt, new Uint8Array(), new Date().toISOString(), "nonce", { collect: (payload) => collected.push(payload) }), /Nonce comparison limit exceeded/);
+  assert.equal(collected.length, 0);
+});
+
+// Every repeated keyless r value must remain visible in both report views.
+// The expected counts and input lists come from these fixtures and the
+// grouping rules, not from the renderer's output.
+const everyValueRawView = await loadAppFunctions(["hodlRenderRawTx", "hodlSighashProblems", "hodlSighashLabel"], {
+  stubs: {
+    document: { getElementById: () => null },
+    hodlSessionOwnership: () => new Map(),
+    hodlRenderOutputHtml: () => "",
+    hodlOwnershipWarning: () => "",
+    hodlPublicInlineHtml: (text) => text,
+    hodlPsbtReferenceVerdict: () => ({ state: "incomplete" }),
+    hodlPrivForPub: () => null,
+    hodlPrivFromPath: () => null,
+    hodlPsbtMasterFingerprint: () => null,
+    hodlPsbtRecordNonceInspection: () => {},
+  },
+});
+const everyValueScript = Uint8Array.of(0x52, 0x21, ...PUBKEY, 0x21, ...PUBKEY, 0x52, 0xae);
+const everyValueRawTx = (inputs) => ({
+  version: 2,
+  locktime: 0,
+  segwit: true,
+  inputs: inputs.map((signatures, vout) => {
+    const witness = [new Uint8Array()];
+    for (const [r, s, encode = derEncode] of signatures) witness.push(Uint8Array.of(...encode(r, s), 1));
+    witness.push(everyValueScript);
+    return {
+      txid: new Uint8Array(32).fill(0x30 + vout),
+      vout,
+      sequence: 0xffffffff,
+      scriptSig: new Uint8Array(),
+      witness,
+    };
+  }),
+  outputs: [{ amount: 900n, script: P2WPKH_SCRIPT }],
+});
+const everyValueRaw = (inputs) => everyValueRawView.hodlRenderRawTx(everyValueRawTx(inputs), undefined, undefined, "nonce");
+const everyValuePsbt = (inputs) => renderKeylessPsbt(keylessPsbt(inputs.map((signatures) => [keylessFinalEntry(...signatures)]))).html;
+const everyValueParagraphs = (html) => html.match(/<p\b[^>]*data-nonce-finding='ecdsa-unknown'[^>]*>[\s\S]*?<\/p>/g) || [];
+const everyValueNumbers = (paragraph) => paragraph.replace(/<[^>]*>/g, " ").match(/\d+/g) || [];
+const everyValueSignatureCount = (paragraph) => {
+  const match = paragraph.match(/data-nonce-signatures='(\d+)'/);
+  assert.ok(match, "the finding carries its deduplicated signature count");
+  return Number(match[1]);
+};
+const everyValueCheck = (html, count, numbers) => {
+  const paragraphs = everyValueParagraphs(html);
+  assert.equal(paragraphs.length, 1);
+  assert.equal(everyValueSignatureCount(paragraphs[0]), count);
+  assert.deepEqual(everyValueNumbers(paragraphs[0]), numbers);
+};
+const everyValueRepeatedInputs = (count) => Array.from({ length: count }, (_, index) => BigInt(index + 1)).flatMap((r) => [
+  [[r, 10n]],
+  [[r, 11n]],
+]);
+
+for (const [label, render] of [["PSBT", everyValuePsbt], ["raw", everyValueRaw]]) {
+  test(`every repeated keyless r value is named in the ${label} view`, () => {
+    // Two signatures in two inputs.
+    everyValueCheck(render([
+      [[1n, 2n]],
+      [[1n, 3n]],
+    ]), 2, ["0", "1"]);
+
+    // Three inputs sharing one r.
+    everyValueCheck(render([
+      [[1n, 2n]],
+      [[1n, 3n]],
+      [[1n, 4n]],
+    ]), 3, ["3", "0", "1", "2"]);
+
+    // Three signatures over two inputs still count every signature.
+    everyValueCheck(render([
+      [[1n, 2n], [1n, 3n]],
+      [[1n, 4n]],
+    ]), 3, ["3", "0", "1"]);
+
+    // Groups are ordered by their lowest input, not by r hex.
+    const ordered = everyValueParagraphs(render([
+      [[2n, 20n]],
+      [[1n, 10n]],
+      [[1n, 11n]],
+      [[2n, 21n]],
+    ]));
+    assert.equal(ordered.length, 2);
+    assert.deepEqual(ordered.map(everyValueSignatureCount), [2, 2]);
+    assert.deepEqual(everyValueNumbers(ordered[0]), ["0", "3"]);
+    assert.deepEqual(everyValueNumbers(ordered[1]), ["1", "2"]);
+
+    // Two different signatures in one input name that input once.
+    everyValueCheck(render([
+      [[1n, 2n], [1n, 3n]],
+    ]), 2, ["2", "0"]);
+
+    // An identical copy in one input is not a third signature.
+    everyValueCheck(render([
+      [[1n, 2n], [1n, 2n]],
+      [[1n, 3n]],
+    ]), 2, ["0", "1"]);
+
+    // Equal r and s in different inputs are two signatures, not one copy.
+    everyValueCheck(render([
+      [[1n, 2n]],
+      [[1n, 2n]],
+    ]), 2, ["0", "1"]);
+
+    // Five groups are printed; later groups are represented only by the
+    // specified overflow count.
+    for (const [count, more] of [[5, null], [6, "1"], [7, "2"]]) {
+      const html = render(everyValueRepeatedInputs(count));
+      const paragraphs = everyValueParagraphs(html);
+      assert.equal(paragraphs.length, 5);
+      assert.deepEqual(paragraphs.map(everyValueSignatureCount), [2, 2, 2, 2, 2]);
+      const overflow = html.match(/data-nonce-unknown-more='(\d+)'/);
+      if (more === null) assert.equal(overflow, null);
+      else assert.equal(overflow && overflow[1], more);
+    }
+
+    // Twenty-one distinct inputs produce twenty listed input numbers and
+    // the count of the one remaining input.
+    const expected = ["21"].concat(Array.from({ length: 20 }, (_, index) => String(index)), ["1"]);
+    everyValueCheck(render(Array.from({ length: 21 }, (_, index) => [[1n, BigInt(index + 2)]])), 21, expected);
+  });
+}
+
+const looseSignature = (r, s) => [r, s, derEncodeLooseR];
+
+for (const [label, render] of [["PSBT", everyValuePsbt], ["raw", everyValueRaw]]) {
+  test(`identical loose copies are one signature only within one input in the ${label} view`, () => {
+    assert.equal(everyValueParagraphs(render([
+      [looseSignature(1n, 2n), looseSignature(1n, 2n)],
+    ])).length, 0);
+
+    everyValueCheck(render([
+      [looseSignature(1n, 2n), looseSignature(1n, 3n)],
+    ]), 2, ["2", "0"]);
+
+    everyValueCheck(render([
+      [looseSignature(1n, 2n)],
+      [looseSignature(1n, 2n)],
+    ]), 2, ["0", "1"]);
+
+    everyValueCheck(render([
+      [looseSignature(1n, 2n), looseSignature(1n, 2n)],
+      [looseSignature(1n, 3n)],
+    ]), 2, ["0", "1"]);
+  });
+}
+
+test("hodlKeylessNonceMatches still pairs records without DER or with only one readable s", () => {
+  const looseRecord = { input: 0, r: bytes32(1n), s: null };
+  assert.equal(view.hodlKeylessNonceMatches([], [looseRecord, { ...looseRecord }]).length, 1);
+  assert.equal(view.hodlKeylessNonceMatches([], [looseRecord, { ...looseRecord, s: bytes32(2n) }]).length, 1);
+});
+
+test("hodlKeylessNonceHtml returns empty output for no matches and sorts groups by lowest input", async () => {
+  const interpolate = (text, vars = {}) => String(text).replace(/\{(\w+)\}/g, (match, key) => Object.hasOwn(vars, key) ? String(vars[key]) : match);
+  const direct = await loadAppFunctions(["hodlKeylessNonceHtml"], {
+    stubs: { hodlT: interpolate, hodlTText: interpolate },
+  });
+  assert.equal(direct.hodlKeylessNonceHtml([]), "");
+  const record = (input, r, s) => ({ input, r: bytes32(BigInt(r)), s: bytes32(BigInt(s)) });
+  // The group whose lowest input is 1 is deliberately supplied first.
+  const html = direct.hodlKeylessNonceHtml([
+    [record(1, 2, 3), record(3, 2, 4)],
+    [record(0, 1, 1), record(2, 1, 2)],
+  ]);
+  const paragraphs = everyValueParagraphs(html);
+  assert.equal(paragraphs.length, 2);
+  assert.deepEqual(everyValueNumbers(paragraphs[0]), ["0", "2"]);
+  assert.deepEqual(everyValueNumbers(paragraphs[1]), ["1", "3"]);
+
+  // Three records in three pairs are three signatures, not six pair entries.
+  const nullSRecords = [0, 1, 2].map((input) => ({ input, r: bytes32(1n), s: null }));
+  const nullSHtml = direct.hodlKeylessNonceHtml([
+    [nullSRecords[0], nullSRecords[1]],
+    [nullSRecords[0], nullSRecords[2]],
+    [nullSRecords[1], nullSRecords[2]],
+  ]);
+  everyValueCheck(nullSHtml, 3, ["3", "0", "1", "2"]);
 });

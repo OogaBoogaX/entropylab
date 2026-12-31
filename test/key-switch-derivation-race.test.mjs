@@ -76,6 +76,7 @@ const app = await (async () => {
           hodlReadCoinType: () => 0,
           hodlNetworkFromCoinType: () => "mainnet",
           hodlNetworkFamily: (network) => network,
+          hodlNetworkChoice: "mainnet",
           hodlReadAddressWindow: () => ({ start: 0, range: 1 }),
           hodlReadBranchWindow: () => ({ start: 0, range: 2 }),
           hodlPassphraseFieldBytes: () => "",

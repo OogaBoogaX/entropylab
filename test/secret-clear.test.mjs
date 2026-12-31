@@ -134,6 +134,27 @@ function raceHarness() {
   return { context, pending, decryptStarted, events, effects, mirrors, fields };
 }
 
+for (const event of ["pagehide", "pageshow"]) {
+  test(`${event} hides and empties the last-word note when clearing secrets`, () => {
+    const { events, mirrors } = raceHarness();
+    const note = { selector: "[data-last-word-note]", textContent: "note", hidden: false };
+    mirrors.push(note);
+    events[event]({ persisted: true });
+    assert.equal(mirrors.find(mirror => mirror.selector === "#last-words").textContent, "");
+    assert.equal(note.hidden, true);
+    assert.equal(note.textContent, "");
+  });
+}
+
+test("a non-persisted pageshow leaves the last-word note unchanged", () => {
+  const { events, mirrors } = raceHarness();
+  const note = { selector: "[data-last-word-note]", textContent: "note", hidden: false };
+  mirrors.push(note);
+  events.pageshow({ persisted: false });
+  assert.equal(note.hidden, false);
+  assert.equal(note.textContent, "note");
+});
+
 // Use the actual dialogs so teardown must release the promises held by a
 // paused derivation, not merely hide a fake overlay. A normal pageshow keeps
 // the live session; pagehide and a persisted restore cancel and wipe it.
