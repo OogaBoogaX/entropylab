@@ -3818,5 +3818,13 @@
   "With 1-of-{n}, any one key can spend all funds without the other co-signers.": "Com 1 de {n}, qualquer chave pode gastar todos os fundos sem os outros co-signatários.",
   "Not on the standard path for: {types}. Keep the full path shown for each with every wallet backup. A wallet searching only standard paths will not find these addresses.": "Não está no caminho padrão para: {types}. Mantenha o caminho completo mostrado para cada um com cada backup da carteira. Uma carteira que procura apenas caminhos padrão não encontrará esses endereços.",
   "These outputs are valid only for a transaction that spends exactly these inputs on {network}. If any input changes, compute them again.": "Estas saídas são válidas apenas para uma transação que gasta exatamente estas entradas em {network}. Se alguma entrada mudar, compute-as novamente.",
-  "Pays recipient {n}, copy {i} of {count} ({address}…)": "Paga o destinatário {n}, copie {i} de {count} ({address}...)"
+  "Pays recipient {n}, copy {i} of {count} ({address}…)": "Paga o destinatário {n}, copie {i} de {count} ({address}...)",
+  "Network is set to Bitcoin, but coin type 1 is for Testnet, Signet and Regtest. Choose one of those networks, or change the coin type to 0.": "A rede está definida como Bitcoin, mas o tipo de moeda 1 é para Testnet, Signet e Regtest. Escolha uma dessas redes ou altere o tipo de moeda para 0.",
+  "Network is set to {network}, but coin type {coinType} gives real Bitcoin addresses. Change the coin type to 1, or choose Bitcoin as the network.": "A rede está definida como {network}, mas o tipo de moeda {coinType} fornece endereços Bitcoin reais. Altere o tipo de moeda para 1 ou escolha Bitcoin como a rede.",
+  "Coin type": "Tipo de moeda",
+  "Quantity": "Quantidade",
+  "The quantity is missing or is not one the offer allows.": "A quantidade está faltando ou não é uma das permitidas pela oferta.",
+  "The payer's request asked to pay more than the offer's price ({price} msat).": "A solicitação do pagador pediu para pagar mais do que o preço da oferta ({price} msat).",
+  "The payer's request is below the offer's price ({price} msat).": "A solicitação do pagador está abaixo do preço da oferta ({price} msat).",
+  "Sets the network for the whole page.": "Define a rede para toda a página."
 }
