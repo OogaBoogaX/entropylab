@@ -47,6 +47,7 @@ test("the vault's UTF-8 is the standard encoding, both ways, astral characters i
 
 test("UTF-8 boundary code points encode exactly through setText and replace", () => {
   const rows = [
+    [0x00, "00", true],
     [0x7f, "7f", true],
     [0x80, "c280", false],
     [0x7ff, "dfbf", false],
@@ -69,13 +70,13 @@ test("UTF-8 boundary code points encode exactly through setText and replace", ()
     assert.equal(hex(fresh.bytes()), expectedBytes, `${label} bytes after replace`);
   }
 
-  const allPoints = "U+007F U+0080 U+07FF U+0800 U+FFFF U+10000";
+  const allPoints = "U+0000 U+007F U+0080 U+07FF U+0800 U+FFFF U+10000";
   const vault = new PassphraseVault();
-  vault.setText("\u007f\u0080\u07ff\u0800\uffff\u{10000}");
-  assert.equal(vault.length, 6, `${allPoints} combined length`);
+  vault.setText("\u0000\u007f\u0080\u07ff\u0800\uffff\u{10000}");
+  assert.equal(vault.length, 7, `${allPoints} combined length`);
   assert.equal(
     hex(vault.bytes()),
-    "7fc280dfbfe0a080efbfbff0908080",
+    "007fc280dfbfe0a080efbfbff0908080",
     `${allPoints} combined bytes`,
   );
 });

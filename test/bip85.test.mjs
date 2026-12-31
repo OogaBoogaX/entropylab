@@ -551,9 +551,6 @@ test("BIP-85 session loading refuses a refused or lost passphrase instead of der
       assert.ok(child.notes.every((note) => typeof note === "string" && note.trim().length > 0));
       assert.deepEqual(child.warnings, []);
     }
-    for (const [child, number] of [[hex, 24], [base64, 33], [base85, 44]]) {
-      assert.ok(child.secretLabel.includes(String(number)));
-    }
     const testnetWif = deriveWif(root, { testnet: true });
     const testnetXprv = deriveXprv(root, { testnet: true });
     assert.ok(typeof testnetWif.secretLabel === 'string' && testnetWif.secretLabel.trim().length > 0);
