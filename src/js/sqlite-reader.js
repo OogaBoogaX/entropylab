@@ -263,6 +263,9 @@ var hodlSqliteReader = (() => {
             // SQLite masks or rejects such a pointer. The four bytes must
             // end inside the usable size.
             if (pointers[i] + 4 > usable) throw new Error("sqlite read: cell pointer is outside the page");
+            // An interior cell's key varint follows its child number and must
+            // also end inside the usable size; its value is not used here.
+            readVarint(page.subarray(0, usable), pointers[i] + 4);
             const child = new DataView(page.buffer, page.byteOffset + pointers[i], 4).getUint32(0, false);
             stack.push(child);
           }

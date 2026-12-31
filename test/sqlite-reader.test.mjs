@@ -1129,6 +1129,27 @@ test("decodeRecord reports truncated varints and header overruns exactly", () =>
     refuseTable(file, "sqlite read: more cells than a page can hold (corrupt page)");
   });
 
+  test("b-tree: an interior cell key must end inside the usable size", () => {
+    const fileWithKey = (key) => {
+      const file = header(4, 32);
+      leaf(file, 1, schemaCell(), 32);
+      leaf(file, 3, rowCell, 32);
+      leaf(file, 4, null, 32);
+      const cell = Uint8Array.of(0, 0, 0, 3, key);
+      const content = S - 32 - cell.length;
+      file[S] = 0x05;
+      view(file).setUint16(S + 3, 1, false);
+      view(file).setUint16(S + 5, content, false);
+      view(file).setUint32(S + 8, 4, false);
+      view(file).setUint16(S + 12, content, false);
+      file.set(cell, S + content);
+      return file;
+    };
+
+    assertMainRow(reader.readDatabase(fileWithKey(1)));
+    refuseTable(fileWithKey(0x81), "sqlite read: truncated varint");
+  });
+
   test("header reserved space leaves at least 480 usable bytes per page", () => {
     for (const reserved of [0, 31, 32]) {
       const empty = reader.readDatabase(emptyDatabase(reserved));
@@ -1580,26 +1601,35 @@ test("decodeRecord reports truncated varints and header overruns exactly", () =>
   test("b-tree: interior pages and page 1 allow 84 cells and refuse 85", () => {
     const message = "sqlite read: more cells than a page can hold (corrupt page)";
 
-    const file = mainSchema(87);
+    const file = mainSchema(768);
     for (let page = 3; page <= 87; page++) leaf(file, page, [ROW_A]);
+    leaf(file, 768, [ROW_A]);
     const data = view(file);
     file[PAGE] = 0x05;
     data.setUint16(PAGE + 3, 84, false);
-    data.setUint16(PAGE + 5, 180, false);
+    data.setUint16(PAGE + 5, 179, false);
     data.setUint32(PAGE + 8, 87, false);
 
-    // 83 four-byte child cells fill offsets 180..511. The 84th pointer reads
-    // offset 1, where 00 00 00 54 is child page 84.
+    // The pointer at offset 1 reads child 84. Eighty-two cells start at 179,
+    // four bytes apart, and use the next cell's leading zero as their key;
+    // the last key is the zero at 507. The last pointer is 256, whose low
+    // byte is also the first zero at 179.
     data.setUint16(PAGE + 12, 1, false);
     const children = [];
     for (let child = 3; child <= 86; child++) {
       if (child !== 84) children.push(child);
     }
     assert.equal(children.length, 83);
-    for (let i = 0; i < children.length; i++) {
-      const offset = 180 + 4 * i;
-      data.setUint16(PAGE + 14 + 2 * i, offset, false);
-      data.setUint32(PAGE + offset, children[i], false);
+    const chainChildren = children.slice(0, 82);
+    // With child 3 in slot 19, the overlapping cell at 256 is 00 00 03 00:
+    // child 768, followed by its zero key at 260.
+    [chainChildren[0], chainChildren[19]] = [chainChildren[19], chainChildren[0]];
+    for (let i = 0; i < chainChildren.length; i++) {
+      data.setUint16(PAGE + 14 + 2 * i, 179 + 4 * i, false);
+    }
+    data.setUint16(PAGE + 14 + 2 * chainChildren.length, 256, false);
+    for (let i = 0; i < chainChildren.length; i++) {
+      data.setUint32(PAGE + 179 + 4 * i, chainChildren[i], false);
     }
     assert.deepEqual(
       asHex(reader.readDatabase(file).readTable("main")),
@@ -1647,15 +1677,30 @@ test("decodeRecord reports truncated varints and header overruns exactly", () =>
   });
 
   test("b-tree: each limit sits exactly where the reader's check puts it", () => {
-    { // (a) The interior cell's four child bytes end exactly at the page end.
+    const fileWithInteriorCell = (cell) => {
       const file = mainSchema(4);
-      interior(file, 2, [Uint8Array.of(0, 0, 0, 3)], 4);
+      interior(file, 2, [cell], 4);
       leaf(file, 3, [ROW_A]);
       leaf(file, 4, [ROW_B]);
+      return file;
+    };
+
+    { // (a) A complete interior cell ends exactly at the page end.
+      const file = fileWithInteriorCell(interiorCell(3, 1));
       assert.deepEqual(
         asHex(reader.readDatabase(file).readTable("main")),
         EXPECTED_ROWS,
       );
+    }
+
+    { // The same cell without its key is damaged.
+      const file = fileWithInteriorCell(Uint8Array.of(0, 0, 0, 3));
+      refuseTable(file, "sqlite read: truncated varint");
+    }
+
+    { // The key's continuation byte would be past the page end.
+      const file = fileWithInteriorCell(Uint8Array.of(0, 0, 0, 3, 0x81));
+      refuseTable(file, "sqlite read: truncated varint");
     }
 
     { // (b) 64 records of sixteen bytes total exactly the 1024-byte file.
