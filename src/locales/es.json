@@ -3818,5 +3818,9 @@
   "With 1-of-{n}, any one key can spend all funds without the other co-signers.": "Con 1 de {n}, cualquier clave puede gastar todos los fondos sin los otros cofirmantes.",
   "Not on the standard path for: {types}. Keep the full path shown for each with every wallet backup. A wallet searching only standard paths will not find these addresses.": "No está en la ruta estándar para: {types}. Guarda la ruta completa mostrada para cada una con cada copia de seguridad de la billetera. Una billetera que busca solo rutas estándar no encontrará estas direcciones.",
   "These outputs are valid only for a transaction that spends exactly these inputs on {network}. If any input changes, compute them again.": "Estas salidas son válidas solo para una transacción que gasta exactamente estas entradas en {network}. Si alguna entrada cambia, calcúlalas de nuevo.",
-  "Pays recipient {n}, copy {i} of {count} ({address}…)": "Paga al destinatario {n}, copia {i} de {count} ({address}...)"
+  "Pays recipient {n}, copy {i} of {count} ({address}…)": "Paga al destinatario {n}, copia {i} de {count} ({address}...)",
+  "Quantity": "Cantidad",
+  "The quantity is missing or is not one the offer allows.": "Falta la cantidad o no es una de las que permite la oferta.",
+  "The payer's request asked to pay more than the offer's price ({price} msat).": "La solicitud del pagador pedía pagar más que el precio de la oferta ({price} msat).",
+  "The payer's request is below the offer's price ({price} msat).": "La solicitud del pagador está por debajo del precio de la oferta ({price} msat)."
 }
