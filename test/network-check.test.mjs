@@ -854,7 +854,7 @@ test("a session key that is not the bytes a loader produced fails closed as main
 // whose runtime-created elements (the note) are findable by id again,
 // captured window/document listeners, a mutable locale behind hodlTText,
 // and the same spec-faithful collaborators as the Inspector harness.
-function onlineLockPageHarness({ network = "mainnet", onLine = false, fields = [], keyNetwork = "mainnet", selectors = [], globals = {} } = {}) {
+function onlineLockPageHarness({ network = "mainnet", onLine = false, fields = [], helpers = [], keyNetwork = "mainnet", selectors = [], globals = {} } = {}) {
   const wipes = [];
   const elements = new Map();
   for (const field of fields) elements.set(field.id, field);
@@ -893,7 +893,7 @@ function onlineLockPageHarness({ network = "mainnet", onLine = false, fields = [
     document: {
       getElementById: (id) => elements.get(id) ?? (selectors.includes(`#${id}`) ? element() : null),
       querySelector: (selector) => (selectors.includes(selector) ? element() : null),
-      querySelectorAll: () => fields,
+      querySelectorAll: (selector) => (selector.includes("data-on-screen-keyboard") ? helpers : fields),
       createElement: () => element(),
       addEventListener: (type, listener) => documentListeners.set(type, listener),
       body: { append(node) { if (node?.id) elements.set(node.id, node); } },
@@ -3531,5 +3531,94 @@ test("the Allow switch keeps working when the box does hold the tap", () => {
     assert.equal(dice.focusCount, 1, "the tap did not focus the locked box exactly once");
     assert.equal(note.previousElementSibling, file, "the tap moved the note away from the refused paste's box");
     assert.equal(scrolls, 1, "the note under the other box was not scrolled into view exactly once");
+  });
+
+  const onlineLockKey = (preset) => ({
+    attributes: preset === undefined ? {} : { "aria-disabled": preset },
+    dataset: {},
+    setAttribute(name, value) { this.attributes[name] = value; },
+    getAttribute(name) { return this.attributes[name] ?? null; },
+    removeAttribute(name) { delete this.attributes[name]; },
+  });
+  const onlineLockHelper = (id, keys) => ({
+    id,
+    querySelectorAll: (selector) => (selector === "button" ? keys : []),
+  });
+  const readOnlineLockKey = (key) => [
+    key.getAttribute("aria-disabled"),
+    key.dataset.onlineLockDisabled !== undefined,
+  ];
+
+  test("the lock marks a refused helper's keys and takes back only its own marks", () => {
+    const state = createOnlineLockState();
+    const keys = [onlineLockKey(), onlineLockKey(), onlineLockKey("true")];
+    const page = onlineLockPageHarness({
+      network: "mainnet",
+      onLine: true,
+      fields: [onlineLockField("seed")],
+      helpers: [onlineLockHelper("seed-keyboard", keys)],
+      globals: { hodlOnlineLockCreateState: () => state },
+    });
+    page.reevaluate();
+    assert.deepEqual(keys.map(readOnlineLockKey), [["true", true], ["true", true], ["true", false]]);
+
+    const added = onlineLockKey();
+    keys.push(added);
+    page.reevaluate();
+    assert.deepEqual(readOnlineLockKey(added), ["true", true]);
+
+    state.setOptIn(true);
+    page.reevaluate();
+    assert.deepEqual(keys.map(readOnlineLockKey), [[null, false], [null, false], ["true", false], [null, false]]);
+  });
+
+  test("offline, no key is marked", () => {
+    const keys = [onlineLockKey(), onlineLockKey("false")];
+    const page = onlineLockPageHarness({
+      onLine: false,
+      fields: [onlineLockField("seed")],
+      helpers: [onlineLockHelper("seed-keyboard", keys)],
+    });
+    page.reevaluate();
+    assert.deepEqual(keys.map(readOnlineLockKey), [[null, false], ["false", false]]);
+  });
+
+  test("a pad with no box of its own follows any locked Key Station box", () => {
+    const keys = [onlineLockKey(), onlineLockKey()];
+    const page = onlineLockPageHarness({
+      onLine: true,
+      fields: [onlineLockField("dice")],
+      helpers: [onlineLockHelper("", keys)],
+    });
+    page.reevaluate();
+    assert.deepEqual(keys.map(readOnlineLockKey), [["true", true], ["true", true]]);
+  });
+
+  test("a keyboard follows its own box", () => {
+    const keys = [onlineLockKey()];
+    const page = onlineLockPageHarness({
+      network: "mainnet",
+      onLine: true,
+      keyNetwork: "testnet",
+      fields: [onlineLockField("seed")],
+      helpers: [onlineLockHelper("seed-keyboard", keys)],
+    });
+    page.reevaluate();
+    assert.deepEqual(keys.map(readOnlineLockKey), [[null, false]]);
+  });
+
+  test("a helper that cannot be read does not stop the others or the check", () => {
+    const key = onlineLockKey();
+    const broken = {
+      id: "broken",
+      querySelectorAll() { throw new Error("unreadable"); },
+    };
+    const page = onlineLockPageHarness({
+      onLine: true,
+      fields: [onlineLockField("dice")],
+      helpers: [broken, onlineLockHelper("", [key])],
+    });
+    assert.doesNotThrow(() => page.reevaluate());
+    assert.deepEqual(readOnlineLockKey(key), ["true", true]);
   });
 }
