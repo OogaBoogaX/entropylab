@@ -643,6 +643,12 @@ for (const [label, render] of [["PSBT", everyValuePsbt], ["raw", everyValueRaw]]
       [[1n, 4n]],
     ]), 3, ["3", "0", "1", "2"]);
 
+    // Three signatures over two inputs still count every signature.
+    everyValueCheck(render([
+      [[1n, 2n], [1n, 3n]],
+      [[1n, 4n]],
+    ]), 3, ["3", "0", "1"]);
+
     // Groups are ordered by their lowest input, not by r hex.
     const ordered = everyValueParagraphs(render([
       [[2n, 20n]],
@@ -664,6 +670,12 @@ for (const [label, render] of [["PSBT", everyValuePsbt], ["raw", everyValueRaw]]
     everyValueCheck(render([
       [[1n, 2n], [1n, 2n]],
       [[1n, 3n]],
+    ]), 2, ["0", "1"]);
+
+    // Equal r and s in different inputs are two signatures, not one copy.
+    everyValueCheck(render([
+      [[1n, 2n]],
+      [[1n, 2n]],
     ]), 2, ["0", "1"]);
 
     // Five groups are printed; later groups are represented only by the
@@ -701,4 +713,13 @@ test("hodlKeylessNonceHtml returns empty output for no matches and sorts groups 
   assert.equal(paragraphs.length, 2);
   assert.deepEqual(everyValueNumbers(paragraphs[0]), ["0", "2"]);
   assert.deepEqual(everyValueNumbers(paragraphs[1]), ["1", "3"]);
+
+  // Three records in three pairs are three signatures, not six pair entries.
+  const nullSRecords = [0, 1, 2].map((input) => ({ input, r: bytes32(1n), s: null }));
+  const nullSHtml = direct.hodlKeylessNonceHtml([
+    [nullSRecords[0], nullSRecords[1]],
+    [nullSRecords[0], nullSRecords[2]],
+    [nullSRecords[1], nullSRecords[2]],
+  ]);
+  everyValueCheck(nullSHtml, 3, ["3", "0", "1", "2"]);
 });
