@@ -3835,5 +3835,6 @@
   "1 more repeated r value is not listed. The same warning applies to it.": "Ein weiterer wiederholter r-Wert ist nicht aufgeführt. Die gleiche Warnung gilt dafür.",
   "{count} more repeated r values are not listed. The same warning applies to them.": "{count} weitere wiederholte r-Werte sind nicht aufgeführt. Die gleiche Warnung gilt für sie.",
   "Do not sign or broadcast this transaction.": "Signieren oder senden Sie diese Transaktion nicht.",
-  "This wallet is for {walletNetwork}, but the page is set to {pageNetwork}. Choose {walletNetwork} in the Network menu, then derive again.": "Diese Wallet ist für {walletNetwork}, aber die Seite ist auf {pageNetwork} eingestellt. Wählen Sie {walletNetwork} im Netzwerkmenü und leiten Sie dann erneut ab."
+  "This wallet is for {walletNetwork}, but the page is set to {pageNetwork}. Choose {walletNetwork} in the Network menu, then derive again.": "Diese Wallet ist für {walletNetwork}, aber die Seite ist auf {pageNetwork} eingestellt. Wählen Sie {walletNetwork} im Netzwerkmenü und leiten Sie dann erneut ab.",
+  "Secure entry is unavailable while mainnet seeds and private keys are blocked because this computer is online.": "Sicherer Eintrag ist nicht verfügbar, während Mainnet-Seeds und private Schlüssel blockiert sind, da dieser Computer online ist."
 }

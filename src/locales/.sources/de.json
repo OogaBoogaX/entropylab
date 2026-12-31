@@ -3835,5 +3835,6 @@
   "1 more repeated r value is not listed. The same warning applies to it.": "380a43dd796b6b14f43d64e875f3c3487a198c7154aed9395866001752b5ae49",
   "{count} more repeated r values are not listed. The same warning applies to them.": "c4063b412726defba952fda7c0af3a212ac99584c0b08cf576db41383e3f6198",
   "Do not sign or broadcast this transaction.": "33e3d736c6476beb12779b65c261d0bccdc2d48ff7a6160a91a257f8cf3a5a02",
-  "This wallet is for {walletNetwork}, but the page is set to {pageNetwork}. Choose {walletNetwork} in the Network menu, then derive again.": "60020cca01d97e3a8709dd912e1557afb666768f78c92473275d05e8310c8f36"
+  "This wallet is for {walletNetwork}, but the page is set to {pageNetwork}. Choose {walletNetwork} in the Network menu, then derive again.": "60020cca01d97e3a8709dd912e1557afb666768f78c92473275d05e8310c8f36",
+  "Secure entry is unavailable while mainnet seeds and private keys are blocked because this computer is online.": "cc607671254a3a819ea6dfa8684c7b40bfa93a553fdaa6da7994c63feb869d46"
 }
