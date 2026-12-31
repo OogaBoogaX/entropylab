@@ -513,6 +513,46 @@ test("a keyless finalized r matching a keyed signature in another input is repor
   assert.deepEqual([...collected[0].rValues[0].r], [...bytes32(1n)]);
 });
 
+test("a same-input keyed and keyless copy of a loose signature is deduplicated", () => {
+  const keyed = () => ({ type: 2, keydata: PUBKEY, val: Uint8Array.of(...derEncodeLooseR(1n, 2n), 1) });
+  const finalCopy = () => keylessFinalEntry([1n, 2n, derEncodeLooseR]);
+  const same = renderKeylessPsbt(keylessPsbt([[keyed(), finalCopy()]]));
+  assert.doesNotMatch(same.html, /data-nonce-finding='ecdsa-unknown'/);
+  assert.equal(same.collected.length, 1);
+  assert.equal(same.collected[0].verdict, "incomplete");
+
+  const repeated = renderKeylessPsbt(keylessPsbt([
+    [keyed(), finalCopy()],
+    [keylessFinalEntry([1n, 3n, derEncodeLooseR])],
+  ]));
+  const findings = repeated.html.match(/<p[^>]*data-nonce-finding='ecdsa-unknown'[^>]*>[\s\S]*?<\/p>/g) || [];
+  assert.equal(findings.length, 1);
+  assert.match(findings[0], /data-nonce-signatures='2'/);
+  assert.deepEqual(unknownFindingText(repeated.html).match(/\d+/g), ["0", "1"]);
+  assert.equal(repeated.collected[0].verdict, "possible");
+});
+
+test("different loose keyed and keyless signatures sharing r in one input still warn", () => {
+  const keyed = { type: 2, keydata: PUBKEY, val: Uint8Array.of(...derEncodeLooseR(1n, 2n), 1) };
+  const { html, collected } = renderKeylessPsbt(keylessPsbt([[
+    keyed,
+    keylessFinalEntry([1n, 3n, derEncodeLooseR]),
+  ]]));
+  assert.match(html, /data-nonce-finding='ecdsa-unknown'/);
+  assert.match(html, /data-nonce-signatures='2'/);
+  assert.equal(collected[0].verdict, "possible");
+});
+
+test("keyless matching deduplicates a keyed loose-signature record by DER", () => {
+  const der = Uint8Array.of(...derEncodeLooseR(1n, 2n), 1);
+  const keyed = { input: 0, r: bytes32(1n), s: null, der };
+  const copy = { input: 0, r: bytes32(1n), s: null, der: der.slice() };
+  assert.deepEqual(view.hodlKeylessNonceMatches([keyed], [copy]), []);
+
+  const different = { ...copy, der: Uint8Array.of(...derEncodeLooseR(1n, 3n), 1) };
+  assert.equal(view.hodlKeylessNonceMatches([keyed], [different]).length, 1);
+});
+
 test("keyless comparison ignores a same-input identical copy and distinct r values without hiding incomplete coverage", () => {
   const samePsbt = keylessPsbt([[keylessFinalEntry([1n, 2n], [1n, 2n])], []]);
   const sameMaterial = harness.hodlFinalSigs(samePsbt.inputs[0], null, samePsbt.tx, 0);
@@ -631,6 +671,20 @@ const everyValueRepeatedInputs = (count) => Array.from({ length: count }, (_, in
   [[r, 10n]],
   [[r, 11n]],
 ]);
+
+test("the raw view counts a loose signature with and without its key once", () => {
+  const sig = Uint8Array.of(...derEncodeLooseR(1n, 2n), 1);
+  const tx = everyValueRawTx([[]]);
+  tx.inputs[0].witness = [sig, sig, PUBKEY];
+  const render = () => everyValueRawView.hodlRenderRawTx(tx, undefined, undefined, "nonce");
+
+  assert.equal(everyValueParagraphs(render()).length, 0);
+
+  tx.inputs[0].witness[0] = Uint8Array.of(...derEncodeLooseR(1n, 3n), 1);
+  const paragraphs = everyValueParagraphs(render());
+  assert.equal(paragraphs.length, 1);
+  assert.equal(everyValueSignatureCount(paragraphs[0]), 2);
+});
 
 for (const [label, render] of [["PSBT", everyValuePsbt], ["raw", everyValueRaw]]) {
   test(`every repeated keyless r value is named in the ${label} view`, () => {
