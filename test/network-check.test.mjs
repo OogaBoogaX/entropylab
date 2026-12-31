@@ -2915,7 +2915,7 @@ test("the Allow switch keeps working when the box does hold the tap", () => {
     const dice = lockBox("dice");
     const harness = lockedPage([dice]);
     let scrolls = 0;
-    dice.nextElementSibling = { id: "online-lock-note", scrollIntoView() { scrolls += 1; } };
+    harness.note().scrollIntoView = () => { scrolls += 1; };
     const click = harness.helper("click", padKeyFor(dice));
     assert.equal(scrolls, 1, "the adjacent note was not scrolled into view");
     assert.equal(click.prevented, true);
@@ -3412,5 +3412,26 @@ test("the Allow switch keeps working when the box does hold the tap", () => {
     assert.equal(note.dataset.network, "mainnet", "the note did not return to the locked box's network");
     assert.equal(note.dataset.state, "locked", "the note did not return to the locked state");
     assert.equal(note.children.some((child) => child.dataset.onlineLock === "refusal"), false, "the note still contains a refusal marker");
+  });
+
+  test("a refused tap scrolls to the note while a refused paste holds it under another box", () => {
+    const file = hostedLockBox("screened-file");
+    const dice = hostedLockBox("dice");
+    const harness = onlineLockPageHarness({
+      network: "mainnet", onLine: true, keyNetwork: "mainnet", fields: [file, dice],
+    });
+    const note = harness.note();
+    assert.ok(note, "the note was not created");
+    assert.equal(harness.transfer("paste", file, ONLINE_LOCK_MAINNET_COMPRESSED), false, "the paste was not refused");
+    assert.equal(note.previousElementSibling, file, "the note did not move after the refused paste's box");
+    let scrolls = 0;
+    note.scrollIntoView = () => { scrolls += 1; };
+    const pad = { id: "", closest: (selector) => (selector === "#form" ? { querySelectorAll: () => [dice] } : null) };
+    const padKey = { nodeType: 1, closest: (selector) => (selector.includes(".dice-input-pad") ? pad : null) };
+    const click = harness.helper("click", padKey);
+    assert.equal(click.prevented, true, "the tap was not refused");
+    assert.equal(dice.focusCount, 1, "the tap did not focus the locked box exactly once");
+    assert.equal(note.previousElementSibling, file, "the tap moved the note away from the refused paste's box");
+    assert.equal(scrolls, 1, "the note under the other box was not scrolled into view exactly once");
   });
 }

@@ -29469,12 +29469,10 @@ function hodlInitOnlineLock() {
     } catch {
       // The activation is already refused; focus only brings the note.
     }
-    if (box.nextElementSibling?.id === "online-lock-note") {
-      try {
-        box.nextElementSibling.scrollIntoView?.({ block: "nearest" });
-      } catch {
-        // The refusal stands even if the note cannot be scrolled into view.
-      }
+    try {
+      byId("online-lock-note")?.scrollIntoView?.({ block: "nearest" });
+    } catch {
+      // The refusal stands even if the note cannot be scrolled into view.
     }
   };
   const onFocusIn = (event) => {
