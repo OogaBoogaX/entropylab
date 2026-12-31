@@ -1806,4 +1806,109 @@ test("decodeRecord reports truncated varints and header overruns exactly", () =>
       refuseTable(file, "sqlite read: more cells than a page can hold (corrupt page)");
     }
   });
+
+  const schemaCellFromColumns = (columns, rowid = 1) => {
+    const record = Uint8Array.from([
+      1 + columns.length,
+      ...columns.map(([serialType]) => serialType),
+      ...columns.flatMap(([, body]) => [...body]),
+    ]);
+    return Uint8Array.from([record.length, rowid, ...record]);
+  };
+
+  const schemaColumns = (type, name, tableName, rootPage, sql = [0, []]) => {
+    const typeBytes = text(type);
+    const nameBytes = text(name);
+    const tableNameBytes = text(tableName);
+    return [
+      [13 + 2 * typeBytes.length, typeBytes],
+      [13 + 2 * nameBytes.length, nameBytes],
+      [13 + 2 * tableNameBytes.length, tableNameBytes],
+      rootPage,
+      sql,
+    ];
+  };
+
+  test("b-tree: a schema row must have five columns", () => {
+    const file = mainSchema(2);
+    const columns = schemaColumns(
+      "table", "main", "main", [1, Uint8Array.of(2)],
+    );
+    leaf(file, 1, [schemaCellFromColumns(columns)]);
+    leaf(file, 2, [ROW_A]);
+    const open = () => reader.readDatabase(file).readTable("main");
+    assert.deepEqual(asHex(open()), [EXPECTED_ROWS[0]]);
+
+    leaf(file, 1, [schemaCellFromColumns([...columns, [0, []]])]);
+    refuse(open, "sqlite read: malformed schema row");
+  });
+
+  test("b-tree: a schema row's SQL is text or NULL", () => {
+    const file = mainSchema(2);
+    const rootPage = [1, Uint8Array.of(2)];
+    const columns = (sql = [0, []]) =>
+      schemaColumns("table", "main", "main", rootPage, sql);
+    leaf(file, 1, [schemaCellFromColumns(columns())]);
+    leaf(file, 2, [ROW_A]);
+    const open = () => reader.readDatabase(file).readTable("main");
+    assert.deepEqual(asHex(open()), [EXPECTED_ROWS[0]]);
+
+    const blob = Uint8Array.of(0x51, 0x4c);
+    for (const sql of [
+      [12 + 2 * blob.length, blob],
+      [1, Uint8Array.of(1)],
+    ]) {
+      leaf(file, 1, [schemaCellFromColumns(columns(sql))]);
+      refuse(open, "sqlite read: malformed schema row");
+    }
+  });
+
+  test("b-tree: a fractional root page is refused", () => {
+    const realRootPage = (value) => {
+      const body = new Uint8Array(8);
+      new DataView(body.buffer).setFloat64(0, value, false);
+      return [7, body];
+    };
+    const file = mainSchema(2);
+    leaf(file, 2, [ROW_A]);
+    const open = () => reader.readDatabase(file).readTable("main");
+
+    leaf(file, 1, [schemaCellFromColumns(schemaColumns(
+      "table", "main", "main", realRootPage(2.5),
+    ))]);
+    refuse(open, "sqlite read: schema row has no integer root page");
+
+    leaf(file, 1, [schemaCellFromColumns(schemaColumns(
+      "table", "main", "main", realRootPage(2),
+    ))]);
+    assert.deepEqual(asHex(open()), [EXPECTED_ROWS[0]]);
+  });
+
+  test("b-tree: a table is found by its type and its name", () => {
+    const file = mainSchema(3);
+    leaf(file, 2, [ROW_A]);
+    leaf(file, 3, [ROW_B]);
+    leaf(file, 1, [
+      schemaCellFromColumns(schemaColumns(
+        "index", "main", "main", [1, Uint8Array.of(3)],
+      ), 1),
+      schemaCellFromColumns(schemaColumns(
+        "table", "main", "main", [1, Uint8Array.of(2)],
+      ), 2),
+      schemaCellFromColumns(schemaColumns(
+        "index", "lookup", "main", [1, Uint8Array.of(3)],
+      ), 3),
+    ]);
+
+    const database = reader.readDatabase(file);
+    assert.deepEqual(asHex(database.readTable("main")), [EXPECTED_ROWS[0]]);
+    refuse(
+      () => database.readTable("lookup"),
+      "sqlite read: no table named lookup",
+    );
+    refuse(
+      () => database.readTable("absent"),
+      "sqlite read: no table named absent",
+    );
+  });
 }
