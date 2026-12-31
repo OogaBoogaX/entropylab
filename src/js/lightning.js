@@ -99,14 +99,24 @@ export function lnOfferAmountHtml(amount, currency) {
 export function lnBolt12InvoiceAmounts(fields) {
   const digits = (value) => (typeof value === "string" && /^\d+$/.test(value) ? value : null);
   const invoiceMsat = digits(fields.invoiceAmount);
-  let expectedMsat = digits(fields.amountMsat);
-  if (expectedMsat === null && fields.currency === undefined) {
+  const requestMsat = digits(fields.amountMsat);
+  let expectedMsat = requestMsat;
+  let offerMsat = null;
+  if (fields.currency === undefined) {
     const amount = digits(fields.amount);
     const quantity = fields.quantity === undefined ? "1" : digits(fields.quantity);
-    if (amount !== null && quantity !== null) expectedMsat = (BigInt(amount) * BigInt(quantity)).toString();
+    if (amount !== null && quantity !== null) offerMsat = (BigInt(amount) * BigInt(quantity)).toString();
   }
+  if (expectedMsat === null) expectedMsat = offerMsat;
   const differs = invoiceMsat !== null && expectedMsat !== null && BigInt(invoiceMsat) !== BigInt(expectedMsat);
-  return { invoiceMsat, expectedMsat, differs };
+  let request = null;
+  if (requestMsat !== null && offerMsat !== null) {
+    const requested = BigInt(requestMsat);
+    const offered = BigInt(offerMsat);
+    if (requested > offered) request = "above";
+    else if (requested < offered) request = "below";
+  }
+  return { invoiceMsat, expectedMsat, differs, offerMsat, request };
 }
 
 let hodlLnLast = null; // the last derivation's public result
@@ -935,8 +945,11 @@ function hodlLnInvRender() {
       const amounts = lnBolt12InvoiceAmounts(r.fields);
       if (amounts.invoiceMsat !== null) parts.push(lnInvRow(hodlT("Amount"), `<span data-ln-inv-amount="invoice">${escapeHtml(lnInvFormatMsat(amounts.invoiceMsat))} (${escapeHtml(amounts.invoiceMsat)} msat)</span>`));
       if (r.fields.amount !== undefined) parts.push(lnInvRow(hodlT("Offer amount"), `<span data-ln-inv-amount="offer">${lnOfferAmountHtml(r.fields.amount, r.fields.currency)}</span>`));
+      if (r.fields.quantity !== undefined) parts.push(lnInvRow(hodlT("Quantity"), `<span data-ln-inv-quantity>${escapeHtml(r.fields.quantity)}</span>`));
       if (amounts.differs) parts.push(`<p class="warn" data-ln-inv-warning="amount-differs">${hodlT("The invoice amount is not the amount the offer and the request ask for ({expected} msat).", { expected: amounts.expectedMsat })}</p>`);
       if (r.fields.currency !== undefined && !amounts.differs) parts.push(`<p class="warn" data-ln-inv-warning="amount-not-compared">${hodlT("The offer is priced in {currency}. This page knows no exchange rate, so the invoice amount was not checked against the offer. Check the amount yourself before you pay.", { currency: r.fields.currency })}</p>`);
+      if (!amounts.differs && amounts.request === "above") parts.push(`<p class="muted" data-ln-inv-note="request-above-offer">${hodlT("The payer's request asked to pay more than the offer's price ({price} msat).", { price: amounts.offerMsat })}</p>`);
+      if (!amounts.differs && amounts.request === "below") parts.push(`<p class="warn" data-ln-inv-warning="request-below-offer">${hodlT("The payer's request is below the offer's price ({price} msat).", { price: amounts.offerMsat })}</p>`);
     } else if (r.fields.amount !== undefined) parts.push(lnInvRow(hodlT("Amount"), lnOfferAmountHtml(r.fields.amount, r.fields.currency)));
     if (r.fields.description !== undefined) parts.push(lnInvRow(hodlT("Description"), escapeHtml(r.fields.description)));
     if (r.fields.currency !== undefined) parts.push(lnInvRow(hodlT("Currency"), escapeHtml(r.fields.currency)));
