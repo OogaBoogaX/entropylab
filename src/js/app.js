@@ -28130,6 +28130,10 @@ function hodlApplyNetworkDefault(network) {
     msigCoinType.value = String(hodlDefaultCoinType());
     msigCoinType.dispatchEvent(new Event("input", { bubbles: true }));
   }
+  // Both workspaces share the wallet slot; the hidden form's handler empties it.
+  // Put back the finished wallet that is still on screen.
+  let shown = hodlWorkspace === "calc" ? state : hodlWorkspace === "msig" ? msigState : null;
+  if (shown && !shown.isLab && shown.result) hodlWalletResult = shown.result;
   for (let id of ["sp-network"]) {
     let select = document.getElementById(id);
     if (!select) continue;

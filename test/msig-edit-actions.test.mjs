@@ -334,6 +334,7 @@ function installMsigNetworkBuild(context, pageNetwork, coinType = "1") {
     hodlKeys: [],
     hodlActiveKey: -1,
     hodlWalletResult: null,
+    hodlWorkspace: "msig",
     hodlDerivationGeneration: 0,
     hodlActiveDerivation: null,
     HodlDerivationCancelledError: class extends Error {},
@@ -648,5 +649,54 @@ test("restore updates only a fresh station's coin type to follow the page", () =
     const { context, elements } = restoreNetworkHarness(state, pageNetwork);
     assert.equal(context.hodlMsigs[0].fields.coinType, expected, label);
     assert.equal(elements["msig-network"].value, expected, label);
+  }
+});
+
+test("a network choice keeps the selected finished multisig in the shared wallet slot", () => {
+  const { context, original } = harness();
+  const { elements, events } = installMsigNetworkBuild(context, "testnet", "1");
+  const keyStation = { isLab: true, id: 0, fields: {}, result: null };
+  Object.assign(elements, {
+    network: {
+      value: "1'",
+      dispatchEvent(event) {
+        events.push(event.type);
+        if (event.type === "input") context.hodlInvalidateLiveKeyResult();
+      },
+    },
+    "network-harden": { checked: true },
+    "msig-n": { value: "3" },
+    "msig-m": { value: "2" },
+  });
+  Object.assign(context, {
+    hodlWorkspace: "msig",
+    hodlKeys: [keyStation],
+    hodlActiveKey: 0,
+    hodlWalletResult: original.result,
+    hodlOutEl: { innerHTML: "" },
+    hodlMsigErrorSpec: null,
+    hodlStopDerivation() {},
+    hodlResetDerivationProgress() {},
+    hodlDisposeDroppedWallets() {},
+    hodlScriptKind: () => "p2wsh",
+    hodlSelectedLegacyMultisigStandard: () => "bip48",
+    hodlReadHardening: () => ({}),
+    hodlMergeMsigXpubs() {},
+    hodlMsigRowSpec() {},
+    hodlSelectedNetwork: () => "mainnet",
+    hodlFormatErrorSpec: () => "",
+  });
+  context.document.querySelectorAll = () => [];
+  // The hidden #network input and the following tab change use the real
+  // invalidator and capture, not the build fixture's dispatch/capture stubs.
+  for (const name of ["hodlInvalidateLiveKeyResult", "hodlCaptureMsig"]) runRealAppSlice(context, name);
+  const result = original.result;
+  for (const choice of ["testnet", "signet", "mainnet"]) {
+    events.length = 0;
+    context.hodlApplyNetworkDefault(choice);
+    assert.deepEqual(events, ["input", "change"], `${choice}: the hidden Key Station form did not run`);
+    assert.equal(context.hodlWalletResult, result, `${choice}: the hidden Key Station handler emptied the shared slot`);
+    context.hodlCaptureMsig();
+    assert.equal(original.result, result, `${choice}: the tab capture dropped the finished multisig's result`);
   }
 });

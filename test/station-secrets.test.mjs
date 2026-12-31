@@ -105,6 +105,7 @@ const pageNetworkSource = readFileSync(new URL("../src/js/app.js", import.meta.u
 const pageNetworkReal = new Set([
   "hodlRestoreKey",
   "hodlCaptureKey",
+  "hodlInvalidateMsig",
   "hodlFillLabFromKey",
   "hodlCloneDerivedKey",
   "hodlApplyNetworkDefault",
@@ -149,7 +150,7 @@ for (const [, name] of pageNetworkSource.matchAll(/^(?:async )?function (hodl\w+
 }
 const pageNetworkKeys = await load([...pageNetworkReal], {
   stubs: pageNetworkStubs,
-  settable: ["hodlKeys", "hodlActiveKey", "hodlNetworkChoice", "hodlNetworkDefault"],
+  settable: ["hodlKeys", "hodlActiveKey", "hodlNetworkChoice", "hodlNetworkDefault", "hodlMsigs", "hodlActiveMsig", "hodlWalletResult", "hodlWorkspace"],
 });
 
 function pageNetworkFixture({
@@ -217,6 +218,7 @@ function pageNetworkFixture({
   pageNetworkKeys.__set.hodlActiveKey(fixture.active);
   pageNetworkKeys.__set.hodlNetworkChoice(pageNetwork);
   pageNetworkKeys.__set.hodlNetworkDefault(pageNetwork === "mainnet" ? "mainnet" : "testnet");
+  pageNetworkKeys.__set.hodlWorkspace("calc");
   return {
     away,
     source: onScreen,
@@ -1412,4 +1414,76 @@ test("a finished key is neither marked nor changed by the page network", () => {
   assert.deepEqual(ui.away, before);
   assert.equal(ui.network.value, "1'");
   assert.deepEqual(ui.events, []);
+});
+
+function sharedKeySlotFixture(workspace = "calc") {
+  const ui = pageNetworkFixture();
+  const msigStation = { isLab: true, id: 0, fields: {}, result: null };
+  const probe = { isLab: false, id: 99, fields: {}, result: null };
+  ui.keys.push(probe);
+  pageNetworkKeys.__set.hodlMsigs([msigStation]);
+  pageNetworkKeys.__set.hodlActiveMsig(0);
+  pageNetworkKeys.__set.hodlWorkspace(workspace);
+  pageNetworkKeys.__set.hodlWalletResult(ui.source.result);
+  // The hidden form runs the real invalidator; capture() below runs the real
+  // tab capture. Only their DOM collaborators are fixture objects.
+  pageNetworkDocument.getElementById("msig-network").dispatchEvent = (event) => {
+    if (event.type === "input") pageNetworkKeys.hodlInvalidateMsig();
+    return true;
+  };
+  const capture = (active) => {
+    const shownDocument = pageNetworkDocument;
+    // The real capture needs only the coin type in this fixture.
+    pageNetworkDocument = {
+      getElementById: (id) => id === "network" ? ui.network : null,
+      dispatchEvent() {},
+    };
+    try {
+      pageNetworkKeys.__set.hodlActiveKey(active);
+      pageNetworkKeys.hodlCaptureKey();
+    } finally {
+      pageNetworkDocument = shownDocument;
+    }
+  };
+  const readSlot = (selected) => {
+    try {
+      // The slice exports no live-binding getter. A real capture into an
+      // unused key reads the slot without changing the selected entry.
+      probe.result = { stale: true };
+      capture(ui.keys.length - 1);
+      return probe.result;
+    } finally {
+      pageNetworkKeys.__set.hodlActiveKey(selected);
+    }
+  };
+  return { ...ui, capture, readSlot };
+}
+
+test("a network choice keeps the selected finished key in the shared wallet slot", () => {
+  const ui = sharedKeySlotFixture();
+  const result = ui.source.result;
+  for (const choice of ["testnet", "signet", "mainnet"]) {
+    ui.apply(choice);
+    assert.equal(ui.readSlot(1), result, `${choice}: the hidden MultiSig handler emptied the shared slot`);
+    // This is the capture hodlSelectKey runs before changing tabs.
+    ui.capture(1);
+    assert.equal(ui.source.result, result, `${choice}: the tab capture dropped the finished key's result`);
+  }
+});
+
+test("a network choice does not refill the shared slot for a selected station", () => {
+  const ui = sharedKeySlotFixture();
+  ui.show();
+  ui.away.result = { masterIdentity: "station" };
+  pageNetworkKeys.__set.hodlWalletResult(ui.away.result);
+  ui.apply("mainnet");
+  assert.equal(ui.readSlot(0), null);
+});
+
+test("a network choice in another workspace leaves the selected finished key alone", () => {
+  const ui = sharedKeySlotFixture("psbt");
+  const result = ui.source.result;
+  ui.apply("signet");
+  assert.equal(ui.readSlot(1), null, "another workspace refilled the shared slot");
+  assert.equal(ui.source.result, result);
 });
