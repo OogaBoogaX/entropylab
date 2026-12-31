@@ -408,6 +408,34 @@ test("hodlBuildMsig derives the page's exact chain without changing the co-signe
   assert.deepEqual(builtScripts(built.regtest), builtScripts(built.testnet));
 });
 
+test("hodlBuildMsig keeps one exact chain across awaited address rows", async () => {
+  const cosigners = [0, 1, 2].map((i) => bip48(2)(i, "testnet"));
+  const expected = wallet({ network: "testnet", sorted: true, kind: "p2wsh", m: 2, cosigners, branches: RECEIVE_CHANGE, indexes: [0, 1] });
+  const harness = msigBuildHarness({
+    pageNetwork: "regtest",
+    coinType: "1",
+    validate: () => validationFor(cosigners, "testnet"),
+  });
+  let steps = 0;
+  const progress = {
+    setTotal() {},
+    step() {
+      steps += 1;
+      if (steps === 1) harness.context.hodlNetworkChoice = "mainnet";
+      return Promise.resolve();
+    },
+  };
+  assert.equal(await harness.context.hodlBuildMsig(progress), true, harness.elements["msig-error"].textContent);
+  assert.equal(steps, 4);
+  assert.equal(harness.context.hodlNetworkChoice, "mainnet");
+  const result = harness.context.hodlWalletResult;
+  for (const rows of builtAddresses(result)) {
+    for (const address of rows) assert.ok(address.startsWith("bcrt1"), address);
+  }
+  assert.equal(result.network, "regtest");
+  checkBuiltWallet(result, expected, "regtest");
+});
+
 test("a derived regtest multisig exports regtest wallet.dat metadata", async () => {
   const { result } = await deriveBuiltWallet("regtest", true);
   const bytes = loadModule().buildWalletDat(result, false, deps, 0);

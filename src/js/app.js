@@ -13020,8 +13020,9 @@ async function hodlBuildMsig(progress, action = "derive") {
   let error = document.getElementById("msig-error");
   hodlSetWorkspaceError("msig", null);
   try {
-    let lab = hodlMsigs[hodlActiveMsig], family = hodlNetworkFromCoinType(hodlReadCoinType(document.getElementById("msig-network"))), walletNetwork = lab?.walletNetwork || (hodlNetworkFamily(hodlNetworkChoice) === family ? hodlNetworkChoice : family);
-    if (walletNetwork !== hodlNetworkChoice) throw hodlError("This wallet is for {walletNetwork}, but the page is set to {pageNetwork}. Choose {walletNetwork} in the Network menu, then derive again.", { walletNetwork: hodlTText(hodlNetworkNames[walletNetwork]), pageNetwork: hodlTText(hodlNetworkNames[hodlNetworkChoice]) });
+    let chain = hodlNetworkChoice;
+    let lab = hodlMsigs[hodlActiveMsig], family = hodlNetworkFromCoinType(hodlReadCoinType(document.getElementById("msig-network"))), walletNetwork = lab?.walletNetwork || (hodlNetworkFamily(chain) === family ? chain : family);
+    if (walletNetwork !== chain) throw hodlError("This wallet is for {walletNetwork}, but the page is set to {pageNetwork}. Choose {walletNetwork} in the Network menu, then derive again.", { walletNetwork: hodlTText(hodlNetworkNames[walletNetwork]), pageNetwork: hodlTText(hodlNetworkNames[chain]) });
     let {
       network,
       coinType,
@@ -13048,7 +13049,7 @@ async function hodlBuildMsig(progress, action = "derive") {
     for (let branch = branchStart; branch < branchStart + branchRange; branch++) {
       let descriptor = hodlMsigBranchDescriptor(keyTokens, kind, m, sorted, branch, bip45), rows = [];
       for (let index = addressStart; index < addressStart + count; index++) {
-        rows.push(hodlMsigAddressRow(descriptor, kind, hodlNetworkChoice, branch, index, bip45));
+        rows.push(hodlMsigAddressRow(descriptor, kind, chain, branch, index, bip45));
         let pause = progress.step();
         if (pause) await pause;
       }
@@ -13066,7 +13067,7 @@ async function hodlBuildMsig(progress, action = "derive") {
     hodlAssertDerivationActive(generation, control);
     hodlWalletResult = {
       kind: "msig",
-      network: hodlNetworkChoice,
+      network: chain,
       coinType,
       m,
       n,
@@ -23622,6 +23623,7 @@ function hodlRestoreMsig() {
   let reuseSessionKeys = document.getElementById("msig-reuse-session-keys");
   if (reuseSessionKeys) reuseSessionKeys.checked = Boolean(state.fields.reuseSessionKeys);
   state.fields.coinType = String(state.fields.coinType ?? (state.fields.network === "testnet" ? 1 : 0));
+  if (state.isLab && !state.walletNetwork) state.fields.coinType = String(hodlDefaultCoinType());
   let coinType = document.getElementById("msig-network");
   if (coinType) coinType.value = state.fields.coinType;
   state.fields.network = hodlNetworkFromCoinType(state.fields.coinType);

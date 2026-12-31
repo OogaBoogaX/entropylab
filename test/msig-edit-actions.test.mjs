@@ -483,3 +483,42 @@ test("a fresh multisig station refuses a family mismatch before reading a co-sig
   assert.equal(keyReads, 0);
   assert.equal(context.hodlMsigs.length, 2);
 });
+
+function restoreNetworkHarness(state, pageNetwork) {
+  const elements = { "msig-card": { hidden: true }, "msig-network": { value: "" } };
+  const context = vm.createContext({
+    hodlMsigs: [state],
+    hodlActiveMsig: 0,
+    hodlNetworkChoice: pageNetwork,
+    hodlNetworkDefault: pageNetwork === "mainnet" ? "mainnet" : "testnet",
+    hodlWalletResult: null,
+    hodlRevealPrivate: false,
+    document: { getElementById: (id) => elements[id] || null },
+    hodlStandardMsigPurpose: () => 48,
+    hodlReadMsigPurpose: () => 48,
+    hodlHardeningFromFields: () => ({}),
+  });
+  for (const name of [
+    "hodlSyncWorkspaceCounts", "hodlResetMsigForm", "hodlClearMsigOut", "hodlSyncMsigResultView", "hodlSyncMsigClearButton",
+    "hodlSetMsigThresholdLock", "hodlSetMsigThresholds", "hodlSetMsigScript", "hodlSetMsigPurpose", "hodlUpdateMsigLegacyControls",
+    "hodlSyncSelect", "hodlUpdateCoinTypeHelp", "hodlSetHardeningControls", "hodlUpdateHardeningHelp", "hodlUpdateAddressEstimate",
+    "hodlFillKeys", "hodlSetWorkspaceError", "hodlShowMsig",
+  ]) context[name] = () => {};
+  for (const name of ["hodlDefaultCoinType", "hodlNetworkFromCoinType", "hodlRestoreMsig"]) runRealAppSlice(context, name);
+  context.hodlRestoreMsig();
+  return { context, elements };
+}
+
+test("restore updates only a fresh station's coin type to follow the page", () => {
+  const cases = [
+    ["station stored on Testnet, page on Bitcoin", { isLab: true, fields: { coinType: "1", network: "testnet" }, result: null }, "mainnet", "0"],
+    ["station stored on Mainnet, page on Signet", { isLab: true, fields: { coinType: "0", network: "mainnet" }, result: null }, "signet", "1"],
+    ["station filled from a Regtest wallet, page on Bitcoin", { isLab: true, walletNetwork: "regtest", fields: { coinType: "1", network: "testnet" }, result: null }, "mainnet", "1"],
+    ["finished Testnet wallet, page on Bitcoin", { isLab: false, fields: { coinType: "1", network: "testnet" }, result: { kind: "msig", network: "testnet" } }, "mainnet", "1"],
+  ];
+  for (const [label, state, pageNetwork, expected] of cases) {
+    const { context, elements } = restoreNetworkHarness(state, pageNetwork);
+    assert.equal(context.hodlMsigs[0].fields.coinType, expected, label);
+    assert.equal(elements["msig-network"].value, expected, label);
+  }
+});
