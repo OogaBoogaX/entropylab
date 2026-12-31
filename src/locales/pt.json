@@ -1471,8 +1471,6 @@
   "Legacy purpose 45 uses the BIP45 purpose key at m/{purpose} without an account.": "O propósito Legacy 45 usa a chave de propósito BIP45 em m/{purpose} sem uma conta.",
   "Imported a {m}-of-{n} descriptor: {script}, sorted key order. Review the co-signers, then derive.": "Importado um descritor {m}-de-{n}: {script}, ordem de chaves ordenada. Revise os co-signatários, então derive.",
   "Imported a {m}-of-{n} descriptor: {script}, as listed key order. Review the co-signers, then derive.": "Importado um descritor {m}-de-{n}: {script}, na ordem de chaves listada. Revise os co-signatários, então derive.",
-  "Imported a {m}-of-{n} descriptor: kept the selected script type, sorted key order. Review the co-signers, then derive.": "Importado um descritor {m}-de-{n}: manteve o tipo de script selecionado, ordem de chaves ordenada. Revise os co-signatários, então derive.",
-  "Imported a {m}-of-{n} descriptor: kept the selected script type, as listed key order. Review the co-signers, then derive.": "Importado um descritor {m}-de-{n}: manteve o tipo de script selecionado, na ordem de chaves listada. Revise os co-signatários, então derive.",
   "The descriptor could not be imported.": "O descritor não pôde ser importado.",
   "Move co-signer {n} up to position {position}": "Mover co-signatário {n} para cima para a posição {position}",
   "Move co-signer {n} down to position {position}": "Mover co-signatário {n} para baixo para a posição {position}",
@@ -3815,5 +3813,7 @@
   "{count} outputs worth {amount} BTC are not in this session wallet.": "{count} saídas no valor de {amount} BTC não estão nesta carteira da sessão.",
   "{change} BTC returns to your key. If any of them is not a payment you meant to make, or you expected more change, do not sign.": "{change} BTC retornam para sua chave. Se algum deles não for um pagamento que você pretendia fazer, ou se você esperava mais troco, não assine.",
   "Entering a phrase you already have? If its last word is not in this list, check every word and its position against your backup. Do not choose a different last word.": "Está inserindo uma frase que você já tem? Se a última palavra não estiver nesta lista, verifique cada palavra e sua posição em relação ao seu backup. Não escolha uma palavra final diferente.",
-  "The offer is priced in {currency}. This page knows no exchange rate, so the invoice amount was not checked against the offer. Check the amount yourself before you pay.": "A oferta tem o preço em {currency}. Esta página não conhece a taxa de câmbio, portanto o valor da fatura não foi verificado em relação à oferta. Verifique o valor você mesmo antes de pagar."
+  "The offer is priced in {currency}. This page knows no exchange rate, so the invoice amount was not checked against the offer. Check the amount yourself before you pay.": "A oferta tem o preço em {currency}. Esta página não conhece a taxa de câmbio, portanto o valor da fatura não foi verificado em relação à oferta. Verifique o valor você mesmo antes de pagar.",
+  "This descriptor has no script wrapper; bare multisig is not supported. Paste the full descriptor from your wallet; do not add a wrapper yourself. Nothing was imported.": "Este descritor não tem um wrapper de script; multisig puro não é suportado. Cole o descritor completo da sua carteira; não adicione um wrapper você mesmo. Nada foi importado.",
+  "With 1-of-{n}, any one key can spend all funds without the other co-signers.": "Com 1 de {n}, qualquer chave pode gastar todos os fundos sem os outros co-signatários."
 }
