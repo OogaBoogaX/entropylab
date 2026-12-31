@@ -22640,7 +22640,7 @@ function hodlSetMode(mode) {
   hodlSyncKeyModeSelect();
   hodlRenderKeyForm();
   hodlRestoreFormFields(state);
-  if (mode === "key" && !hodlBrainHdActive() && state?.importedKeyId == null) {
+  if (mode === "key" && !hodlBrainHdActive() && (state == null || (state.isLab && state.importedKeyId == null && state.editSourceId == null))) {
     hodlFollowPageNetwork();
   }
   hodlUpdateSeedLengthControl();

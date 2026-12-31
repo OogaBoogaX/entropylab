@@ -808,6 +808,26 @@ test("the Key Station select follows a reviewed network and returns to the page 
   assert.equal(lab.fields.network, "regtest");
 });
 
+test("an unknown saved network leaves the Key Station select on the page network", () => {
+  const { c, lab, select } = reviewedNetworkSelectHarness();
+  for (const network of ["litecoin", "Mainnet", ""]) {
+    lab.importedNetworkChoice = null;
+    lab.fields.network = network;
+    c.hodlNetworkChoice = "signet";
+    select.value = "mainnet";
+    c.hodlKeyManagerSyncReviewedContext();
+    assert.equal(select.value, "signet");
+    assert.equal(lab.fields.network, network);
+  }
+  lab.importedNetworkChoice = "litecoin";
+  lab.fields.network = "regtest";
+  c.hodlNetworkChoice = "signet";
+  select.value = "mainnet";
+  c.hodlKeyManagerSyncReviewedContext();
+  assert.equal(select.value, "signet");
+  assert.equal(lab.fields.network, "regtest");
+});
+
 test("a new Key Station network choice replaces the reviewed override without rewriting the import", () => {
   const { c, lab, select } = reviewedNetworkSelectHarness();
   c.hodlApplyNetworkDefault("signet");

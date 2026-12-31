@@ -592,8 +592,8 @@ const modeNetworkFunctions = [
 ];
 if (/^function hodlFollowPageNetwork\(/m.test(source)) modeNetworkFunctions.splice(1, 0, "hodlFollowPageNetwork");
 
-function modeNetworkHarness({ coinType = "1'", harden = true, brainHd = false, importedKeyId = null } = {}) {
-  const events = [], state = { importedKeyId };
+function modeNetworkHarness({ coinType = "1'", harden = true, brainHd = false, importedKeyId = null, isLab = true, editSourceId = null } = {}) {
+  const events = [], state = { isLab, importedKeyId, editSourceId };
   const network = {
     value: coinType,
     dispatchEvent(event) {
@@ -643,11 +643,13 @@ test("entering key mode repairs the other coin-type family with one bubbling inp
   assert.deepEqual(ui.events, [{ type: "input", bubbles: true }]);
 });
 
-test("entering seed, brain-HD or reviewed-import mode leaves the coin type alone", () => {
+test("entering seed, brain-HD or reviewed-import mode leaves the coin type alone, as does key mode for edited or finished keys", () => {
   for (const [name, mode, options] of [
     ["seed", "seed", {}],
     ["brain wallet HD output", "key", { brainHd: true }],
     ["reviewed import", "key", { importedKeyId: 9 }],
+    ["key being edited", "key", { editSourceId: 7 }],
+    ["finished key", "key", { isLab: false }],
   ]) {
     const ui = modeNetworkHarness(options);
     ui.enter(mode);
@@ -667,5 +669,27 @@ test("entering key mode keeps a repaired coin type non-hardened", () => {
   const ui = modeNetworkHarness({ coinType: "1", harden: false });
   ui.enter("key");
   assert.equal(ui.network.value, "0");
+  assert.deepEqual(ui.events, [{ type: "input", bubbles: true }]);
+});
+
+test("edited and finished keys keep their coin type through method changes and redraws", () => {
+  const edited = modeNetworkHarness({ editSourceId: 7 });
+  edited.enter("key");
+  edited.enter("seed");
+  assert.equal(edited.network.value, "1'");
+  assert.deepEqual(edited.events, []);
+
+  const finished = modeNetworkHarness({ isLab: false });
+  finished.enter("key");
+  finished.enter("key");
+  assert.equal(finished.network.value, "1'");
+  assert.deepEqual(finished.events, []);
+});
+
+test("entering key mode with no active entry still repairs the coin type", () => {
+  const ui = modeNetworkHarness();
+  ui.context.hodlKeys = [];
+  ui.enter("key");
+  assert.equal(ui.network.value, "0'");
   assert.deepEqual(ui.events, [{ type: "input", bubbles: true }]);
 });
