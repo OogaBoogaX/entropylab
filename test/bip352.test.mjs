@@ -1,9 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HDKey } from "@scure/bip32";
+import { p2tr } from "@scure/btc-signer";
 import { secp256k1 } from "../src/js/secp256k1.js";
 import { hash160, sha256 } from "../src/js/hashes.js";
 import {
@@ -440,6 +443,118 @@ test("a P2TR input with no witness is refused, not skipped", () => {
   assert.equal(extractInputPubKey({ ...vin, txinwitness: "0140" + "5a".repeat(64) }).isTaproot, true);
 });
 
+test("a P2TR script-path spend with an ordinary internal key counts, with or without an annex", () => {
+  const outputKey = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+  const internalKey = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+  const signature = hexToBytes("5a".repeat(64));
+  const script = hexToBytes("51");
+  const control = hexToBytes("c0" + internalKey);
+  const base = {
+    txid: "55".repeat(32),
+    vout: 0,
+    scriptSig: "",
+    prevout: "5120" + outputKey,
+  };
+
+  for (const witness of [
+    [signature, script, control],
+    [signature, script, control, hexToBytes("50aa")],
+  ]) {
+    const extracted = extractInputPubKey({ ...base, witness });
+    assert.equal(extracted.isTaproot, true);
+    assert.equal(bytesToHex(extracted.point.toBytes(true)), "02" + outputKey);
+  }
+});
+
+test("a one-item P2TR witness is a signature, and a key-path annex is ignored", () => {
+  const outputKey = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+  const numsH = "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
+  // Both one-item witnesses are 64-byte signatures. The second also has
+  // NUMS_H in bytes 1..32, but one item is never a control block.
+  const witnesses = [
+    [hexToBytes("50" + "5a".repeat(63))],
+    [hexToBytes("50" + numsH + "5a".repeat(31))],
+    [hexToBytes("5a".repeat(64)), hexToBytes("50" + numsH)],
+  ];
+
+  for (const witness of witnesses) {
+    const extracted = extractInputPubKey({
+      txid: "55".repeat(32),
+      vout: 0,
+      scriptSig: "",
+      witness,
+      prevout: "5120" + outputKey,
+    });
+    assert.equal(extracted.isTaproot, true);
+    assert.equal(bytesToHex(extracted.point.toBytes(true)), "02" + outputKey);
+  }
+});
+
+test("removing a P2TR annex does not mutate the caller's witness array", () => {
+  const numsH = "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
+  const witness = [hexToBytes("5a".repeat(64)), hexToBytes("50" + numsH)];
+  const before = witness.map((item) => item.slice());
+  const extracted = extractInputPubKey({
+    txid: "55".repeat(32),
+    vout: 0,
+    scriptSig: "",
+    witness,
+    prevout: "5120c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+  });
+  assert.equal(extracted.isTaproot, true);
+  assert.deepEqual(witness, before);
+});
+
+test("a bare P2PKH key is found when compressed and ineligible when uncompressed", () => {
+  const compressed = "03ad1d8e89212f0b92c74d23bb710c00662ad1470198ac48c43f7d6f93a2a26873";
+  const extracted = extractInputPubKey({
+    txid: "33".repeat(32),
+    vout: 0,
+    scriptSig: compressed,
+    txinwitness: "",
+    prevout: "76a91479091972186c449eb1ded22b78e40d009bdf008988ac",
+  });
+  assert.equal(extracted.isTaproot, false);
+  assert.equal(bytesToHex(extracted.point.toBytes(true)), compressed);
+
+  const uncompressed = "04"
+    + "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+    + "483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8";
+  assert.equal(extractInputPubKey({
+    txid: "33".repeat(32),
+    vout: 1,
+    scriptSig: uncompressed,
+    txinwitness: "",
+    prevout: "76a91491b24bf9f5288532960ac687abb035127b1d28a588ac",
+  }), null);
+});
+
+test("a P2PKH key matching its prevout but not on the curve is refused", () => {
+  const candidate = "02" + "ff".repeat(32);
+  const vin = {
+    txid: "33".repeat(32),
+    vout: 0,
+    scriptSig: candidate,
+    txinwitness: "",
+    prevout: "76a914" + bytesToHex(hash160(hexToBytes(candidate))) + "88ac",
+  };
+  assert.throws(() => extractInputPubKey(vin), /does not contain the key/);
+});
+
+test("a P2SH-P2WPKH redeem script must be the only scriptSig push", () => {
+  const pub = "03ad1d8e89212f0b92c74d23bb710c00662ad1470198ac48c43f7d6f93a2a26873";
+  const redeem = "001479091972186c449eb1ded22b78e40d009bdf0089";
+  const vin = {
+    txid: "11".repeat(32),
+    vout: 0,
+    // Another 22-byte push precedes the otherwise valid redeem-script push.
+    scriptSig: "16" + "00".repeat(22) + "16" + redeem,
+    txinwitness: "02" + "47" + "00".repeat(71) + "21" + pub,
+    prevout: "a9144733f37cf4db86fbc2efed2500b4f4e49f31202387",
+  };
+  assert.throws(() => extractInputPubKey(vin), /redeem script its prevout commits to/);
+});
+
 test("a large legacy P2SH redeem pushed with OP_PUSHDATA1/2/4 is read little-endian and stays ineligible", () => {
   const key = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
   // 1-of-8 multisig: OP_1 <8 x 33-byte key> OP_8 OP_CHECKMULTISIG, 275 bytes.
@@ -664,6 +779,263 @@ test("a NUMS control block must commit to its P2TR prevout before the input is s
   assert.ok(keyPath);
   assert.equal(keyPath.isTaproot, true);
   assert.equal(bytesToHex(keyPath.point.toBytes(true).slice(1)), bytesToHex(program));
+});
+
+const numsH = Buffer.from("50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0", "hex");
+const numsOrder = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+
+const numsTagged = (tag, ...chunks) => {
+  const tagHash = createHash("sha256").update(tag).digest();
+  const hash = createHash("sha256").update(tagHash).update(tagHash);
+  for (const chunk of chunks) hash.update(chunk);
+  return new Uint8Array(hash.digest());
+};
+
+const numsPrevout = (root) => {
+  const tweakBytes = numsTagged("TapTweak", numsH, root);
+  const tweak = BigInt("0x" + Buffer.from(tweakBytes).toString("hex"));
+  assert.ok(tweak > 0n && tweak < numsOrder);
+  const internal = secp256k1.Point.fromBytes(Uint8Array.of(0x02, ...numsH));
+  const outputBytes = internal.add(secp256k1.Point.BASE.multiply(tweak)).toBytes(true);
+  return {
+    prevout: "5120" + Buffer.from(outputBytes.slice(1)).toString("hex"),
+    parity: outputBytes[0] & 1,
+  };
+};
+
+const numsSpend = (script, path, leafVersion = 0xc0) => {
+
+  let scriptLength;
+  if (script.length < 0xfd) {
+    scriptLength = Uint8Array.of(script.length);
+  } else if (script.length <= 0xffff) {
+    scriptLength = Uint8Array.of(0xfd, script.length & 0xff, script.length >>> 8);
+  } else {
+    scriptLength = Uint8Array.of(
+      0xfe,
+      script.length & 0xff,
+      (script.length >>> 8) & 0xff,
+      (script.length >>> 16) & 0xff,
+      script.length >>> 24,
+    );
+  }
+
+  const leaf = numsTagged("TapLeaf", Uint8Array.of(leafVersion & 0xfe), scriptLength, script);
+  let k = leaf;
+  for (const node of path) {
+    const kFirst = Buffer.compare(Buffer.from(k), Buffer.from(node)) <= 0;
+    k = numsTagged("TapBranch", kFirst ? k : node, kFirst ? node : k);
+  }
+
+  const { prevout, parity } = numsPrevout(k);
+  const control = new Uint8Array(33 + 32 * path.length);
+  control[0] = leafVersion | parity;
+  control.set(numsH, 1);
+  path.forEach((node, index) => control.set(node, 33 + 32 * index));
+
+  return {
+    vin: {
+      txid: "aa".repeat(32),
+      vout: 0,
+      scriptSig: "",
+      witness: [new Uint8Array(64), script, control],
+      prevout,
+    },
+    leaf,
+  };
+};
+
+test("NUMS Merkle branches order both halves at the first differing byte", () => {
+  const mismatch = /control block does not match its prevout/;
+  let script;
+  let leaf;
+  for (let i = 0; i < 256; i++) {
+    const candidate = Uint8Array.of(0x51, i);
+    const candidateLeaf = numsSpend(candidate, []).leaf;
+    if ([0, 1, 31].every((index) => candidateLeaf[index] !== 0x00 && candidateLeaf[index] !== 0xff)) {
+      script = candidate;
+      leaf = candidateLeaf;
+      break;
+    }
+  }
+  assert.ok(script && leaf);
+
+  for (const index of [0, 1, 31]) {
+    for (const delta of [-1, 1]) {
+      const node = leaf.slice();
+      node[index] = leaf[index] + delta;
+      assert.notEqual(node[index], leaf[index]);
+      assert.notDeepEqual(node, leaf);
+      const comparison = Buffer.compare(Buffer.from(leaf), Buffer.from(node));
+      assert.ok(delta < 0 ? comparison > 0 : comparison < 0);
+
+      const { vin } = numsSpend(script, [node]);
+      assert.equal(extractInputPubKey(vin), null);
+
+      const left = comparison < 0 ? leaf : node;
+      const right = comparison < 0 ? node : leaf;
+      const wrongBranch = numsTagged("TapBranch", right, left);
+      const { prevout: wrongPrevout } = numsPrevout(wrongBranch);
+      assert.notEqual(wrongPrevout, vin.prevout);
+      assert.throws(() => extractInputPubKey({ ...vin, prevout: wrongPrevout }), mismatch);
+    }
+  }
+});
+
+test("NUMS Merkle paths enforce the BIP-341 depth and node-size limits", () => {
+  const mismatch = /control block does not match its prevout/;
+  const script = Uint8Array.of(0x51, 0x52, 0x53);
+  const nodes = Array.from({ length: 128 }, (_, i) => {
+    return Uint8Array.from({ length: 32 }, (_, j) => (i * 17 + j) & 0xff);
+  });
+
+  assert.equal(extractInputPubKey(numsSpend(script, nodes.slice(0, 3)).vin), null);
+  assert.equal(extractInputPubKey(numsSpend(script, nodes).vin), null);
+
+  const node129 = Uint8Array.from({ length: 32 }, (_, j) => (0x80 + j) & 0xff);
+  const tooMany = numsSpend(script, [...nodes, node129]);
+  assert.equal(tooMany.vin.witness[2].length, 33 + 129 * 32);
+  assert.throws(() => extractInputPubKey(tooMany.vin), mismatch);
+
+  let malformedScript;
+  let malformedLeaf;
+  for (let i = 0; i < 256; i++) {
+    const candidate = Uint8Array.of(0x51, i);
+    const candidateLeaf = numsSpend(candidate, []).leaf;
+    if (candidateLeaf[0] !== 0x00 && candidateLeaf[0] !== 0xff) {
+      malformedScript = candidate;
+      malformedLeaf = candidateLeaf;
+      break;
+    }
+  }
+  assert.ok(malformedScript && malformedLeaf);
+
+  // A larger rest is the right-hand TapBranch half (hash, rest); a smaller
+  // one exercises (rest, hash). Both commitments are otherwise exact.
+  for (const restAfterHash of [true, false]) {
+    const rest = new Uint8Array(16).fill(restAfterHash ? 0xa5 : 0x5a);
+    rest[0] = malformedLeaf[0] + (restAfterHash ? 1 : -1);
+    const comparison = Buffer.compare(Buffer.from(malformedLeaf), Buffer.from(rest));
+    assert.ok(restAfterHash ? comparison < 0 : comparison > 0);
+    const malformed = numsSpend(malformedScript, [rest]);
+    // Remove the unused half of the full node slot allocated by numsSpend,
+    // leaving a 33+16-byte control block with the same computed prevout.
+    const control = malformed.vin.witness[2].slice(0, 49);
+    assert.equal(control.length, 49);
+    assert.deepEqual(control.subarray(33), rest);
+    const witness = [malformed.vin.witness[0], malformed.vin.witness[1], control];
+    assert.throws(() => extractInputPubKey({ ...malformed.vin, witness }), mismatch);
+  }
+});
+
+test("NUMS TapLeaf commitments use compact-size script lengths", () => {
+  const mismatch = /control block does not match its prevout/;
+  for (const length of [252, 253, 4660, 65535, 65536, 74565]) {
+    const script = new Uint8Array(length).fill(0x51);
+    const { vin, leaf } = numsSpend(script, []);
+    assert.equal(extractInputPubKey(vin), null);
+    if (length !== 253 && length !== 65536) continue;
+
+    // Keep the correct marker byte, but encode the length bytes big-endian.
+    const wrongLength = length === 253
+      ? Uint8Array.of(0xfd, 0x00, 0xfd)
+      : Uint8Array.of(0xfe, 0x00, 0x01, 0x00, 0x00);
+    const wrongLeaf = numsTagged(
+      "TapLeaf",
+      Uint8Array.of(vin.witness[2][0] & 0xfe),
+      wrongLength,
+      script,
+    );
+    assert.notDeepEqual(wrongLeaf, leaf);
+    const { prevout: wrongPrevout } = numsPrevout(wrongLeaf);
+    assert.notEqual(wrongPrevout, vin.prevout);
+    assert.throws(() => extractInputPubKey({ ...vin, prevout: wrongPrevout }), mismatch);
+  }
+});
+
+test("NUMS script-path spends agree with an independent Taproot implementation", () => {
+  const mismatch = /control block does not match its prevout/;
+  const a = Uint8Array.of(0x51);
+  const b = Uint8Array.of(0x52);
+  const c = Uint8Array.of(0x53);
+  const payment = p2tr(numsH, [{ script: a }, { script: b }, { script: c }], undefined, true);
+  assert.ok(Array.isArray(payment.tapLeafScript));
+  assert.equal(payment.tapLeafScript.length, 3);
+  assert.ok(payment.tapLeafScript.some(([control]) => control.merklePath.length === 2));
+  const prevout = Buffer.from(payment.script).toString("hex");
+
+  for (const [index, entry] of payment.tapLeafScript.entries()) {
+    const [{ version, internalKey, merklePath }, leafScript] = entry;
+    const script = leafScript.slice(0, -1);
+    const control = new Uint8Array(33 + 32 * merklePath.length);
+    control[0] = version;
+    control.set(internalKey, 1);
+    for (const [nodeIndex, node] of merklePath.entries()) {
+      control.set(node, 33 + 32 * nodeIndex);
+    }
+    const signature = new Uint8Array(64);
+    const vin = {
+      txid: "aa".repeat(32),
+      vout: 0,
+      scriptSig: "",
+      witness: [signature, script, control],
+      prevout,
+    };
+    assert.equal(extractInputPubKey(vin), null);
+
+    const otherLeafScript = payment.tapLeafScript[(index + 1) % payment.tapLeafScript.length][1];
+    const otherScript = otherLeafScript.slice(0, -1);
+    assert.notDeepEqual(otherScript, script);
+    assert.throws(
+      () => extractInputPubKey({ ...vin, witness: [signature, otherScript, control] }),
+      mismatch,
+    );
+  }
+});
+
+test("an annex does not hide a NUMS script-path spend, and other leaf versions commit too", () => {
+  const mismatch = /control block does not match its prevout/;
+  const script = Uint8Array.of(0x51);
+  const node = Uint8Array.from({ length: 32 }, (_, index) => index);
+  const annexed = numsSpend(script, [node]);
+  annexed.vin.witness.push(Uint8Array.of(0x50, 0xaa));
+  assert.equal(annexed.vin.witness.length, 4);
+  assert.equal(extractInputPubKey(annexed.vin), null);
+
+  const other = numsSpend(Uint8Array.of(0x52), [node]);
+  assert.notEqual(other.vin.prevout, annexed.vin.prevout);
+  assert.throws(
+    () => extractInputPubKey({ ...annexed.vin, prevout: other.vin.prevout }),
+    mismatch,
+  );
+  assert.equal(annexed.vin.witness.length, 4);
+
+  const versioned = numsSpend(script, [node], 0xc2);
+  assert.equal(extractInputPubKey(versioned.vin), null);
+  const wrongControl = versioned.vin.witness[2].slice();
+  wrongControl[0] = 0xc0 | (wrongControl[0] & 1);
+  const wrongWitness = versioned.vin.witness.slice();
+  wrongWitness[2] = wrongControl;
+  assert.throws(
+    () => extractInputPubKey({ ...versioned.vin, witness: wrongWitness }),
+    mismatch,
+  );
+
+  let oddSpend;
+  let evenSpend;
+  for (let i = 0; i < 256 && (!oddSpend || !evenSpend); i++) {
+    const spend = numsSpend(Uint8Array.of(0x51, i), []);
+    if (spend.vin.witness[2][0] & 1) {
+      oddSpend = spend;
+    } else {
+      evenSpend = spend;
+    }
+  }
+  assert.ok(oddSpend && evenSpend);
+  assert.equal(oddSpend.vin.witness[2][0] & 1, 1);
+  assert.equal(evenSpend.vin.witness[2][0] & 1, 0);
+  assert.equal(extractInputPubKey(oddSpend.vin), null);
+  assert.equal(extractInputPubKey(evenSpend.vin), null);
 });
 
 // The Send result must name which typed recipient each output pays. The

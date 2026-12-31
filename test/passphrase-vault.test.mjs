@@ -1526,6 +1526,193 @@ test("notifying setBytes screens the bytes themselves and never calls text()", (
   }
 });
 
+test("setBytes accepts a trailing mask character and reports it", () => {
+  for (const [char, expected] of [["•", "6162e280a2"], ["●", "6162e2978f"]]) {
+    const { vault, api, last } = maskBound();
+    api.setBytes(utf8(`ab${char}`), { notify: true });
+    assert.equal(hex(vault.bytes()), expected);
+    assert.equal(vault.text(), `ab${char}`);
+    assert.deepEqual(last(), { code: "mask-char-in-paste", char });
+  }
+});
+
+test("setBytes rejects a truncated character after a mask character", () => {
+  for (const bytes of [
+    Uint8Array.of(0xe2, 0x80, 0xa2, 0xe2, 0x80),
+    Uint8Array.of(0xe2, 0x97, 0x8f, 0xe2),
+  ]) {
+    const { vault, api, last } = maskBound();
+    assert.throws(() => api.setBytes(bytes, { notify: true }), /not valid UTF-8/);
+    assert.equal(vault.length, 0);
+    assert.equal(hex(vault.bytes()), "");
+    assert.equal(last(), null);
+  }
+});
+
+test("an older paste expiry cannot drop a newer announcement", async () => {
+  {
+    const { field, vault, api } = maskBound();
+    api.setBytes(utf8("keep"));
+    await new Promise((resolve, reject) => {
+      // This timer announces the second paste before the first paste's expiry
+      // runs, and installs the second expiry behind the edit timer below.
+      setTimeout(() => {
+        try {
+          field.select(1, 3);
+          datalessBeforeinput(field, "insertFromPaste", true);
+        } catch (error) {
+          reject(error);
+        }
+      }, 0);
+      field.select(0, 0);
+      datalessBeforeinput(field, "insertFromPaste", true);
+      setTimeout(() => {
+        try {
+          // The browser applies the second paste over 1..3, then sends input.
+          field.value = field.value.slice(0, 1) + "XY" + field.value.slice(3);
+          field.setSelectionRange(3, 3);
+          field.dispatchEvent({ type: "input", inputType: "insertFromPaste" });
+          assert.equal(vault.text(), "kXYp");
+          masked(field, vault);
+          resolve();
+        } catch (error) {
+          reject(error);
+        }
+      }, 0);
+    });
+  }
+
+  {
+    const { field } = maskBound(() => false);
+    const transfer = { getData: () => "••••" };
+    field.value = "first words";
+    await new Promise((resolve, reject) => {
+      setTimeout(() => {
+        try {
+          field.value = "second words";
+          field.dispatchEvent({ type: "paste", cancelable: false, clipboardData: transfer });
+        } catch (error) {
+          reject(error);
+        }
+      }, 0);
+      field.dispatchEvent({ type: "paste", cancelable: false, clipboardData: transfer });
+      setTimeout(() => {
+        try {
+          field.value = "second words••••";
+          field.dispatchEvent({ type: "input" });
+          assert.equal(field.value, "second words");
+          resolve();
+        } catch (error) {
+          reject(error);
+        }
+      }, 0);
+    });
+  }
+});
+
+test("edit echoes bubble without carrying the typed character", () => {
+  const previousInputEvent = globalThis.InputEvent;
+  try {
+    globalThis.InputEvent = class extends Event {
+      constructor(type, options = {}) {
+        super(type, options);
+        this.inputType = options.inputType;
+        this.data = options.data;
+      }
+    };
+    const { field, vault, api } = bound();
+    const seen = [];
+    field.addEventListener("input", (event) => seen.push(event));
+    field.type("k");
+    api.insert("e");
+    const events = seen.filter((event) => event instanceof Event);
+    assert.equal(vault.text(), "ke");
+    assert.equal(events.length, 2);
+    for (const event of events) {
+      assert.ok(event instanceof globalThis.InputEvent);
+      assert.equal(event.type, "input");
+      assert.equal(event.bubbles, true);
+      assert.equal(event.inputType, "insertText");
+      assert.equal(event.data, null);
+    }
+
+    seen.length = 0;
+    delete globalThis.InputEvent;
+    api.insert("!");
+    const plain = seen.filter((event) => event instanceof Event);
+    assert.equal(plain.length, 1);
+    assert.equal(plain[0].constructor, Event);
+    assert.equal(plain[0].type, "input");
+    assert.equal(plain[0].bubbles, true);
+  } finally {
+    if (previousInputEvent === undefined) delete globalThis.InputEvent;
+    else globalThis.InputEvent = previousInputEvent;
+  }
+});
+
+test("dataless paste and drop beforeinput events request only text/plain", () => {
+  for (const [inputType, text] of [["insertFromPaste", "from paste"], ["insertFromDrop", "from drop"]]) {
+    const { field, vault } = maskBound();
+    const requested = [];
+    const dataTransfer = {
+      getData: (type) => {
+        requested.push(type);
+        return type === "text/plain" ? text : "";
+      },
+    };
+    field.dispatchEvent({
+      type: "beforeinput", inputType, data: null, dataTransfer,
+      cancelable: true, isComposing: false,
+    });
+    assert.equal(vault.text(), text);
+    assert.deepEqual(requested, ["text/plain"]);
+  }
+});
+
+test("setBytes round-trips the UTF-8 boundary code points", () => {
+  const boundaries = [
+    [0x007f, "7f"],
+    [0x0080, "c280"],
+    [0x07ff, "dfbf"],
+    [0x0800, "e0a080"],
+    [0xcfff, "ecbfbf"],
+    [0xd7ff, "ed9fbf"],
+    [0xe000, "ee8080"],
+    [0xffff, "efbfbf"],
+    [0x10000, "f0908080"],
+    [0x3ffff, "f0bfbfbf"],
+    [0x40000, "f1808080"],
+    [0x10ffff, "f48fbfbf"],
+  ];
+  const vault = new PassphraseVault();
+  for (const [point, expected] of boundaries) {
+    vault.setBytes(Buffer.from(expected, "hex"));
+    assert.equal(vault.length, 1);
+    assert.equal(hex(vault.bytes()), expected);
+    assert.equal(vault.text(), String.fromCodePoint(point));
+  }
+
+  const expected = boundaries.map(([, bytes]) => bytes).join("");
+  vault.setBytes(Buffer.from(expected, "hex"));
+  assert.equal(vault.length, 12);
+  assert.equal(hex(vault.bytes()), expected);
+  assert.equal(vault.text(), boundaries.map(([point]) => String.fromCodePoint(point)).join(""));
+});
+
+test("setBytes refuses malformed sequences next to the UTF-8 boundaries", () => {
+  const vault = new PassphraseVault();
+  for (const refused of [
+    "c080", "c1bf", "e09fbf", "eda080", "edbfbf", "f08fbfbf",
+    "f4908080", "f5808080", "c27f", "c2c0", "e0a07f", "e0a0c0",
+  ]) {
+    vault.setBytes(utf8("seed"));
+    assert.throws(() => vault.setBytes(Buffer.from(refused, "hex")), /not valid UTF-8/);
+    assert.equal(vault.length, 0);
+    assert.equal(hex(vault.bytes()), "");
+    assert.equal(vault.text(), "");
+  }
+});
+
 test("the page uses the plain-text translator for both mask notices", () => {
   const root = dirname(dirname(fileURLToPath(import.meta.url)));
   const app = readFileSync(join(root, "src/js/app.js"), "utf8");
