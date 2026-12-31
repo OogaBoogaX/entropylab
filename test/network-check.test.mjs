@@ -3594,6 +3594,27 @@ test("the Allow switch keeps working when the box does hold the tap", () => {
     assert.deepEqual(keys.map(readOnlineLockKey), [["true", true], ["true", true]]);
   });
 
+  test("a pad with no box of its own ignores another tool's locked box", () => {
+    const dice = onlineLockField("dice");
+    const psbtPass = onlineLockField("psbt-pass");
+    const keys = [onlineLockKey(), onlineLockKey()];
+    const page = onlineLockPageHarness({
+      network: "mainnet",
+      onLine: true,
+      keyNetwork: "testnet",
+      fields: [dice, psbtPass],
+      helpers: [onlineLockHelper("", keys)],
+    });
+    page.reevaluate();
+    assert.equal(psbtPass.readOnly, true, "the other tool's box is not locked");
+    assert.equal(dice.readOnly, false, "the testnet Key Station's box is locked");
+    assert.deepEqual(keys.map(readOnlineLockKey), [[null, false], [null, false]]);
+    const pad = { id: "", closest: (selector) => (selector === "#form" ? { querySelectorAll: () => [dice, psbtPass] } : null) };
+    const padKey = { nodeType: 1, closest: (selector) => (selector.includes(".dice-input-pad") ? pad : null) };
+    const click = page.helper("click", padKey);
+    assert.equal(click.prevented, false, "another tool's locked box refused the Key Station pad tap");
+  });
+
   test("a keyboard follows its own box", () => {
     const keys = [onlineLockKey()];
     const page = onlineLockPageHarness({

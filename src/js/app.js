@@ -29669,9 +29669,11 @@ function hodlInitOnlineLock() {
     ["base32-keyboard", "base32"],
     ["last-words", "seed"],
   ]);
-  const helperRefused = (control) => {
+  const helperField = (control) => {
     const fieldId = helperFieldIds.get(control.id);
-    const field = fieldId ? byId(fieldId) : null;
+    return fieldId ? byId(fieldId) : null;
+  };
+  const helperRefused = (field) => {
     return isRegistered(field)
       ? decision(field) === "lock"
       : fields().some((candidate) => keyStation.has(candidate.id) && decision(candidate) === "lock");
@@ -29683,7 +29685,8 @@ function hodlInitOnlineLock() {
     } catch {}
     for (const helper of helpers) {
       try {
-        const refused = helperRefused(helper);
+        const field = helperField(helper);
+        const refused = helperRefused(field);
         for (const key of helper.querySelectorAll("button")) {
           if (refused) {
             if (key.getAttribute("aria-disabled") !== "true") {
@@ -29704,9 +29707,8 @@ function hodlInitOnlineLock() {
     const pad = helper ? null : target?.closest?.("#form .dice-input-pad, #form .card-suit-pad");
     const control = helper || pad;
     if (!control) return;
-    const fieldId = helperFieldIds.get(control.id);
-    const field = fieldId ? byId(fieldId) : null;
-    const locked = helperRefused(control);
+    const field = helperField(control);
+    const locked = helperRefused(field);
     if (!locked) return;
     event.preventDefault();
     event.stopImmediatePropagation();
