@@ -964,10 +964,17 @@ function hodlLnInvRender() {
       if (r.fields.amount !== undefined) parts.push(lnInvRow(hodlT("Offer amount"), `<span data-ln-inv-amount="offer">${lnOfferAmountHtml(r.fields.amount, r.fields.currency)}</span>`));
       if (r.fields.quantity !== undefined) parts.push(lnInvRow(hodlT("Quantity"), `<span data-ln-inv-quantity>${escapeHtml(r.fields.quantity)}</span>`));
       if (!lnBolt12QuantityAllowed(r.fields)) parts.push(`<p class="warn" data-ln-inv-warning="quantity">${hodlT("The quantity is missing or is not one the offer allows.")}</p>`);
-      if (amounts.differs) parts.push(`<p class="warn" data-ln-inv-warning="amount-differs">${hodlT("The invoice amount is not the amount the offer and the request ask for ({expected} msat).", { expected: amounts.expectedMsat })}</p>`);
+      if (amounts.differs) {
+        const expectedFromRequest = amounts.expectedMsat === r.fields.amountMsat;
+        const expectedSource = expectedFromRequest ? "request" : "offer";
+        const expectedWarning = expectedFromRequest
+          ? hodlT("The invoice amount is not the amount the payer's request asked to pay ({expected} msat).", { expected: amounts.expectedMsat })
+          : hodlT("The invoice amount is not the offer's price ({expected} msat).", { expected: amounts.expectedMsat });
+        parts.push(`<p class="warn" data-ln-inv-warning="amount-differs" data-ln-inv-expected="${expectedSource}">${expectedWarning}</p>`);
+      }
       if (r.fields.currency !== undefined && !amounts.differs) parts.push(`<p class="warn" data-ln-inv-warning="amount-not-compared">${hodlT("The offer is priced in {currency}. This page knows no exchange rate, so the invoice amount was not checked against the offer. Check the amount yourself before you pay.", { currency: r.fields.currency })}</p>`);
-      if (amounts.invoiceMsat !== null && !amounts.differs && amounts.request === "above") parts.push(`<p class="muted" data-ln-inv-note="request-above-offer">${hodlT("The payer's request asked to pay more than the offer's price ({price} msat).", { price: amounts.offerMsat })}</p>`);
-      if (amounts.invoiceMsat !== null && !amounts.differs && amounts.request === "below") parts.push(`<p class="warn" data-ln-inv-warning="request-below-offer">${hodlT("The payer's request is below the offer's price ({price} msat).", { price: amounts.offerMsat })}</p>`);
+      if (amounts.invoiceMsat !== null && amounts.request === "above") parts.push(`<p class="muted" data-ln-inv-note="request-above-offer">${hodlT("The payer's request asked to pay more than the offer's price ({price} msat).", { price: amounts.offerMsat })}</p>`);
+      if (amounts.invoiceMsat !== null && amounts.request === "below") parts.push(`<p class="warn" data-ln-inv-warning="request-below-offer">${hodlT("The payer's request is below the offer's price ({price} msat).", { price: amounts.offerMsat })}</p>`);
     } else if (r.fields.amount !== undefined) parts.push(lnInvRow(hodlT("Amount"), lnOfferAmountHtml(r.fields.amount, r.fields.currency)));
     if (r.fields.description !== undefined) parts.push(lnInvRow(hodlT("Description"), escapeHtml(r.fields.description)));
     if (r.fields.currency !== undefined) parts.push(lnInvRow(hodlT("Currency"), escapeHtml(r.fields.currency)));
