@@ -219,9 +219,10 @@ words, pick one of the checksum words.</span></span>
       <p class="field-note address-estimate derivation-estimate edge-note is-muted" id="address-estimate" role="status">Measuring this device…</p>
       <div class="derive-progress" id="derive-progress" role="progressbar" aria-label="Key derivation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0% complete" hidden><span class="derive-progress-track"><span class="derive-progress-bar"></span></span><span class="derive-progress-label">0%</span></div>
       <p class="field-note" id="key-import-context" role="status" hidden></p>
+      <div role="status"><p class="edge-note is-info" id="key-network-change"></p></div>
       <div class="row key-action-row current-item-actions tool-actions">
-        <button class="btn primary" id="go" aria-describedby="key-import-context" disabled>Derive Key</button>
-        <button class="btn secondary" id="key-update" type="button" aria-describedby="key-edit-note" hidden disabled>Update Existing Key</button>
+        <button class="btn primary" id="go" aria-describedby="key-import-context key-network-change" disabled>Derive Key</button>
+        <button class="btn secondary" id="key-update" type="button" aria-describedby="key-edit-note key-network-change" hidden disabled>Update Existing Key</button>
         <button class="btn red clear-current-action" id="wipe" type="button" disabled>Clear Current Key</button>
       </div>
       <p class="err" id="error"></p>

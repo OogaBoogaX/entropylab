@@ -9394,6 +9394,16 @@ function hodlSyncDeriveButton() {
     note.hidden = !editing;
     note.textContent = editing ? source ? hodlTText("The inputs below have been populated from {name}. You can update the existing key or derive a new key below.", { name: source.name }) : hodlTText("The key that supplied these inputs was deleted. You can still derive a new key below.") : "";
   }
+  let networkChange = document.getElementById("key-network-change");
+  if (networkChange) {
+    let from = source?.result?.network, to = hodlKeyFormNetworkChoice(lab);
+    let text = "";
+    if (source && Object.prototype.hasOwnProperty.call(hodlNetworkNames, from) && from !== to) {
+      text = hodlTText("{name} is a {from} key, but Network is set to {to}. Update Existing Key will replace it with a {to} key; Derive New Key will keep it and add a {to} key.", { name: source.name, from: hodlTText(hodlNetworkNames[from]), to: hodlTText(hodlNetworkNames[to]) });
+      if (to === "mainnet") text += " " + hodlTText("Bitcoin keys can hold real money. Continue only if the input was generated securely and has always been kept secret.");
+    }
+    if (networkChange.textContent !== text) networkChange.textContent = text;
+  }
   if (update) update.hidden = !editing;
   if (hodlActiveDerivation) {
     let active = hodlDerivationButton("key");
