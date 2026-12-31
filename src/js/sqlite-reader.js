@@ -147,9 +147,14 @@ var hodlSqliteReader = (() => {
     if (bytes[21] !== 64 || bytes[22] !== 32 || bytes[23] !== 32) {
       throw new Error("sqlite read: unexpected payload fractions (corrupt header)");
     }
-    const pageCount = bytes.length / pageSize;
+    let pageCount = bytes.length / pageSize;
     const headerPageCount = view.getUint32(28, false);
     if (headerPageCount > pageCount) throw new Error("sqlite read: header page count exceeds the file");
+    // SQLite trusts a nonzero header page count only when the file change
+    // counter equals version-valid-for; otherwise the file length sets the size.
+    if (headerPageCount !== 0 && view.getUint32(24, false) === view.getUint32(92, false)) {
+      pageCount = headerPageCount;
+    }
     const usable = pageSize - reserved;
     if (usable < 480) throw new Error("sqlite read: too much reserved space per page");
 
@@ -231,14 +236,21 @@ var hodlSqliteReader = (() => {
         const type = page[start];
         const cellCount = new DataView(page.buffer, page.byteOffset + start + 3, 2).getUint16(0, false);
         const pointerBase = start + (type === TABLE_INTERIOR ? 12 : 8);
-        if (pointerBase + 2 * cellCount > page.length) throw new Error("sqlite read: cell pointer array overruns the page");
+        // SQLite's cell limit uses the page size, not the usable size, on every
+        // page. It is always stricter than the old pointer-array overrun check
+        // (84 cells need only 280 bytes even on a 512-byte page 1), so that check
+        // cannot fire after this one.
+        if (cellCount > Math.floor((pageSize - 8) / 6)) {
+          throw new Error("sqlite read: more cells than a page can hold (corrupt page)");
+        }
         const pointers = [];
         for (let i = 0; i < cellCount; i++) {
           pointers.push(new DataView(page.buffer, page.byteOffset + pointerBase + 2 * i, 2).getUint16(0, false));
         }
         if (type === TABLE_LEAF) {
           for (const pointer of pointers) {
-            const row = tableLeafCell(page, pointer, visited);
+            // Leaf cells must end inside the usable size, not the reserved tail.
+            const row = tableLeafCell(page.subarray(0, usable), pointer, visited);
             payloadBytes += row.payload.length;
             if (payloadBytes > bytes.length) throw new Error("sqlite read: the records are larger than the file (corrupt page)");
             rows.push(row);
@@ -252,6 +264,9 @@ var hodlSqliteReader = (() => {
             // SQLite masks or rejects such a pointer. The four bytes must
             // end inside the usable size.
             if (pointers[i] + 4 > usable) throw new Error("sqlite read: cell pointer is outside the page");
+            // An interior cell's key varint follows its child number and must
+            // also end inside the usable size; its value is not used here.
+            readVarint(page.subarray(0, usable), pointers[i] + 4);
             const child = new DataView(page.buffer, page.byteOffset + pointers[i], 4).getUint32(0, false);
             stack.push(child);
           }
