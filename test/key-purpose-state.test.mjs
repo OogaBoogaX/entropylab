@@ -512,6 +512,35 @@ test("the standard-path rule accepts only each type's own BIP path and rejects e
   for (const [name, account, network] of departures) assert.equal(rule(account, network), false, name);
 });
 
+test("unknown hardening and an empty address-branch list are not standard", () => {
+  const rule = noteHarness().context.hodlAccountOnStandardPath;
+  const standard = "m/84'/0'/0'";
+  const account = ruleAccount("bip84", standard);
+  assert.equal(rule(account, "mainnet"), true, "both flags false with branches 0 and 1");
+
+  for (const field of ["branchHardened", "addressHardened"]) {
+    const missing = ruleAccount("bip84", standard);
+    delete missing[field];
+    const candidates = [
+      ["missing", missing],
+      ["undefined", ruleAccount("bip84", standard, { [field]: undefined })],
+      ["null", ruleAccount("bip84", standard, { [field]: null })],
+    ];
+    for (const [name, candidate] of candidates) {
+      assert.equal(rule(candidate, "mainnet"), false, `${field} ${name}`);
+    }
+  }
+
+  const empty = ruleAccount("bip84", standard, {
+    addressBranches: [],
+    receive: [],
+    change: [],
+    receiveDescriptor: null,
+    changeDescriptor: null,
+  });
+  assert.equal(rule(empty, "mainnet"), false, "no receive/change rows or descriptors");
+});
+
 test("the key view recomputes the note across the purpose switch without storing it", async () => {
   const ui = savedChoiceHarness(), notes = noteHarness();
   await ui.derive();
@@ -562,11 +591,13 @@ test("an unhardened account step names all four types ahead of the passphrase wa
 });
 
 test("only root-derived HD results gain the non-standard-path note", () => {
-  const notes = noteHarness(), offPath = noteWallet(literalPaths(DEFAULT_PATH), { rootNode: {} });
-  // An object or a missing rootNode field keeps the note; the exclusions
-  // below cover a master public key, imported results and other kinds.
+  const notes = noteHarness(), offPath = noteWallet(literalPaths(DEFAULT_PATH), { rootNode: {}, entropy: null });
+  // A master private key without words and a missing rootNode field keep the
+  // note; the exclusions below cover a master public key, imported results and
+  // other kinds.
   notes.context.hodlWalletMessages(offPath, "wallet");
   assert.equal(notes.nonStandard().length, 1);
+  assert.equal(notes.nonStandard()[0].vars.types, "Legacy, Nested SegWit, Taproot");
 
   const withoutRootNode = noteWallet(literalPaths(DEFAULT_PATH));
   notes.reset();

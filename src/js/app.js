@@ -2288,8 +2288,9 @@ function hodlAccountOnStandardPath(account, network) {
   let steps = parsed.components, coinType = { mainnet: 0, testnet: 1, signet: 1, regtest: 1 }[network];
   if (steps.length !== 3 || steps.some((step) => !step.hardened)) return false;
   if (coinType === undefined || steps[0].index !== hodlScriptDefinition(account?.def?.id).purpose || steps[1].index !== coinType) return false;
-  if (account?.branchHardened === true || account?.addressHardened === true) return false;
-  return hodlAccountAddressBranches(account).every((branch) => branch.branch === 0 || branch.branch === 1);
+  if (account?.branchHardened !== false || account?.addressHardened !== false) return false;
+  let branches = hodlAccountAddressBranches(account);
+  return branches.length > 0 && branches.every((branch) => branch.branch === 0 || branch.branch === 1);
 }
 
 function hodlNonStandardPathWarning(wallet) {
@@ -2299,7 +2300,7 @@ function hodlNonStandardPathWarning(wallet) {
   let affected = hodlScriptTypes.map((definition) => accounts.find((account) => account?.def?.id === definition.id)).filter((account) => account && !hodlAccountOnStandardPath(account, wallet.network));
   if (!affected.length) return null;
   let types = affected.map((account) => hodlScriptUiLabel(hodlScriptDefinition(account.def.id))).join(", ");
-  return { accountIds: affected.map((account) => account.def.id), note: hodlNote("Not on the standard path for: {types}. Keep the full path shown for each with every backup of the words: a wallet restoring from the words alone will not find these addresses.", { types }) };
+  return { accountIds: affected.map((account) => account.def.id), note: hodlNote("Not on the standard path for: {types}. Keep the full path shown for each with every wallet backup. A wallet searching only standard paths will not find these addresses.", { types }) };
 }
 
 function hodlWalletMessages(wallet, idPrefix) {
