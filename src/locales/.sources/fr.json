@@ -1470,8 +1470,6 @@
   "Legacy purpose 45 uses the BIP45 purpose key at m/{purpose} without an account.": "2a5a71beebd9454784be7d7442afe83715ace40dee727ab8114179a4a1151676",
   "Imported a {m}-of-{n} descriptor: {script}, sorted key order. Review the co-signers, then derive.": "80497e1575ee0c9fa3e40d818188f5abe78c55c43ca17ff11b65c5f676731b10",
   "Imported a {m}-of-{n} descriptor: {script}, as listed key order. Review the co-signers, then derive.": "0188b04107858fc13f4ffea68663527eedbf73940312cdb4758402969f69187a",
-  "Imported a {m}-of-{n} descriptor: kept the selected script type, sorted key order. Review the co-signers, then derive.": "67c0a86e79e449e89d2186ce00fda044e21a1045c9a26ae55446d13f193465c0",
-  "Imported a {m}-of-{n} descriptor: kept the selected script type, as listed key order. Review the co-signers, then derive.": "b6bc964ff65872adefc06955c92b219d4f229f217b1b43a363be61416823a09d",
   "The descriptor could not be imported.": "5bf336cdc70212508e0e988e7869bafe76b2340d4754265be9ee89157643b892",
   "Move co-signer {n} up to position {position}": "0362ca65343b3b879dba471df80ccd0898346c4f2d9461b879546333de647e9d",
   "Move co-signer {n} down to position {position}": "b7b7b2ebb48e0933e3b6bf14c2db0756fa7fcb73875d9c149f1483b9516dd237",
@@ -3813,5 +3811,15 @@
   "This output pays your key at an account or index beyond those compared with this session wallet. A wallet restored from your seed may not show these coins. Check the account and index against your wallet before you sign.": "a57ad75acc8c2df1a36768d41906c2113c408345add37c1cf4a18e175c81c28b",
   "{count} outputs worth {amount} BTC are not in this session wallet.": "70705dba93b52351f2cf820cbe2b8ae78b327cc4e64017cae2167b263b90c36d",
   "{change} BTC returns to your key. If any of them is not a payment you meant to make, or you expected more change, do not sign.": "2717c500306b80e95644d5db0125bbcb9458e1330fb81f4348feece697454197",
-  "Clear labels": "db55df8e85738ee8a5e0839b21f02269b8b69a7b762848dc89febfcc0953d37b"
+  "Clear labels": "db55df8e85738ee8a5e0839b21f02269b8b69a7b762848dc89febfcc0953d37b",
+  "Entering a phrase you already have? If its last word is not in this list, check every word and its position against your backup. Do not choose a different last word.": "f31d0504cb6b7cdccd0c8c432d1ac92c3b11eae53c9bc25ceb1596c415618170",
+  "The offer is priced in {currency}. This page knows no exchange rate, so the invoice amount was not checked against the offer. Check the amount yourself before you pay.": "7b1aac64f55bb13ca2d9bb552b7870021e34c5e3cb22a55d6b3153e8f8e6a2c7",
+  "This descriptor has no script wrapper; bare multisig is not supported. Paste the full descriptor from your wallet; do not add a wrapper yourself. Nothing was imported.": "26fcd3287cd896ff07c24cd960400a2fc7124d3191f3aca82ec35808655f6749",
+  "With 1-of-{n}, any one key can spend all funds without the other co-signers.": "1acc8434fe869f2a4b1eb36cb786065fa9bdbe5d26ae7d00ce1194757cd48905",
+  "Not on the standard path for: {types}. Keep the full path shown for each with every wallet backup. A wallet searching only standard paths will not find these addresses.": "def97c7272e5d08ff69cf8364cbabaf8ce161904a33631dc6e42dad633d09767",
+  "These outputs are valid only for a transaction that spends exactly these inputs on {network}. If any input changes, compute them again.": "6e2d81ab59c024181bdc9b07f7f4c1def40f09d2a3c50b1d93b661918de976b0",
+  "Quantity": "822bab8d41bca8d7976cd69963d93a335ee21fa46160c4b866e0df7ea4b33196",
+  "The quantity is missing or is not one the offer allows.": "e31a66abc2c1dea86bc73fc33f1c78463f6d41fdc88ca6bbc33189c90b2c88af",
+  "The payer's request asked to pay more than the offer's price ({price} msat).": "92125dcaaabf64ac4f40142138d63454b8fc23b9ebd265ad9ccc19ffe9807180",
+  "The payer's request is below the offer's price ({price} msat).": "9e4ff88208d7467876ede12717503227828f526ab4b2786038019bbb12eeaa2b"
 }

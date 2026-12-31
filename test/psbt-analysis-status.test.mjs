@@ -107,6 +107,53 @@ test("nonce status never claims no repeated r while a repeat is suspected", () =
   assert.match(clean.detail, /no repeated r was found/);
 });
 
+test("keyless repeated r is a problem and reused nonce precedence is unchanged", () => {
+  const withoutKeyless = hodlPsbtNonceCheck([], [], true, [], 1, 0, "", "", [], 0, false, []);
+  assert.equal(withoutKeyless.state, "incomplete");
+  const row = hodlPsbtNonceCheck([], [], true, [], 1, 0, "", "", [], 0, false, [], [{}]);
+  assert.equal(row.state, "problem");
+  assert.match(row.detail, /Repeated ECDSA nonce r, signer unknown\./);
+  assert.match(row.detail, /A repeated ECDSA nonce was detected;/);
+  const reusedWithoutKeyless = hodlPsbtNonceCheck([sig], [], true);
+  const reusedWithKeyless = hodlPsbtNonceCheck([sig], [], true, [], 2, 0, "", "", [], 0, false, [], [{}]);
+  assert.deepEqual(reusedWithKeyless, reusedWithoutKeyless);
+});
+
+test("a keyless repeated-r row names possible reuse and partial coverage", () => {
+  const row = hodlPsbtNonceCheck([], [sig], true, [], 1, 0, "", "", [], 0, false, [], [{}]);
+  assert.equal(row.state, "problem");
+  for (const finding of [
+    /Repeated ECDSA nonce r, signer unknown\./,
+    /A repeated ECDSA nonce was detected;/,
+    /possible repeated ECDSA nonce for the same public key/,
+    /Coverage is partial:/,
+  ]) assert.match(row.detail, finding);
+});
+
+test("keyless repeated r stays visible beside a cross-key finding", () => {
+  const row = hodlPsbtNonceCheck([], [], true, [], 2, 0, "", "", [], 0, false, [{}], [{}]);
+  assert.equal(row.state, "problem");
+  assert.match(row.detail, /Same r value claimed/);
+  assert.match(row.detail, /Repeated ECDSA nonce r, signer unknown\./);
+  assert.match(row.detail, /A repeated ECDSA nonce was detected;/);
+});
+
+test("keyless repeated r is named before an invalid ECDSA finding", () => {
+  const row = hodlPsbtNonceCheck([], [], true, [], 2, 0, "", "", [], 0, true, [], [{}]);
+  assert.equal(row.state, "problem");
+  assert.ok(row.detail.startsWith("Repeated ECDSA nonce r, signer unknown."));
+  assert.match(row.detail, /A repeated ECDSA nonce was detected;/);
+  assert.match(row.detail, /An ECDSA signature does not verify/);
+});
+
+test("a keyless repeated-r problem has no nothing-to-compare reason", () => {
+  const row = hodlPsbtNonceCheck([], [], true, [], 1, 0, "", "nothing-to-compare", [], 0, false, [], [{}]);
+  assert.equal(row.state, "problem");
+  assert.equal(row.incompleteReason, undefined);
+  const line = hodlPsbtOverallLine([row, check("complete", "Other")]);
+  assert.equal(line.state, "problem");
+});
+
 test("a nonce check incomplete only because there is nothing to compare carries the reason", () => {
   const row = hodlPsbtNonceCheck([], [], true, [], 1, 0, "", "nothing-to-compare");
   assert.equal(row.state, "incomplete", "the row still reads Incomplete");
@@ -161,6 +208,6 @@ test("cross-key r sharing keeps invalid signatures and possible reuse visible", 
   assert.match(all.detail, /Taproot signature does not verify/);
 });
 
-test("the nonce summary caller passes cross-key pairs last", () => {
-  assert.match(loadSlice("hodlRenderPsbt"), /crossScheme, tapInvalid, ecdsaInvalid, crossKey\)/);
+test("the nonce summary caller passes cross-key pairs and keyless matches last", () => {
+  assert.match(loadSlice("hodlRenderPsbt"), /crossScheme, tapInvalid, ecdsaInvalid, crossKey, keylessMatches\)/);
 });

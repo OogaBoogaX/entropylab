@@ -328,6 +328,39 @@ const outsideListeners = (document) => [
   ...PERSISTENT.flatMap(([id, types]) => types.map((type) => `#${id} ${type}: ${document.getElementById(id).listenerCount(type)}`)),
 ];
 const listening = (document) => outsideListeners(document).filter((line) => !line.endsWith(": 0"));
+const focusField = (document, id) => document.dispatchEvent({ type: "focusin", target: document.getElementById(id) });
+
+test("the seed keyboard publishes its live target", () => {
+  const document = page();
+  try {
+    document.body.innerHTML = PAGE;
+    renderForm(keyboards, document, "seed");
+    const keyboard = document.getElementById("seed-keyboard");
+    assert.equal(keyboard.dataset.keyboardTarget, "seed");
+    focusField(document, "pass");
+    assert.equal(keyboard.dataset.keyboardTarget, "pass");
+    focusField(document, "seed");
+    assert.equal(keyboard.dataset.keyboardTarget, "seed");
+  } finally {
+    leave();
+  }
+});
+
+test("the private-key keyboard publishes its live target", () => {
+  const document = page();
+  try {
+    document.body.innerHTML = '<div id="form"></div><input id="network" value="0"><div id="passphrase-field"><input id="pass"></div>';
+    renderForm(keyboards, document, "key");
+    const keyboard = document.getElementById("private-keyboard");
+    assert.equal(keyboard.dataset.keyboardTarget, "key");
+    focusField(document, "pass");
+    assert.equal(keyboard.dataset.keyboardTarget, "pass");
+    focusField(document, "key");
+    assert.equal(keyboard.dataset.keyboardTarget, "key");
+  } finally {
+    leave();
+  }
+});
 
 for (const [form, kind] of [["the seed phrase form", "seed"], ["the private key form", "key"], ["the passphrase keyboard", "passphrase"]]) {
   test(`rendering ${form} three times leaves the listeners of one render`, () => {

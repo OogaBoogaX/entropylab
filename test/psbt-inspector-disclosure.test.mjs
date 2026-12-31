@@ -49,6 +49,10 @@ const analysisSummary = evaluate("hodlPsbtAnalysisSummary", { hodlT: interpolate
 const overallLine = evaluate("hodlPsbtOverallLine", { hodlT: interpolate });
 // The real nonce row, so a render-level test sees the reason the row carries.
 const nonceCheck = evaluate("hodlPsbtNonceCheck", { hodlTText: interpolate });
+const keylessNonceMatches = evaluate("hodlKeylessNonceMatches", {
+  hodlHex: { encode: hexOf },
+  hodlEq: (a, b) => Buffer.from(a).equals(Buffer.from(b)),
+});
 
 // A fake element with the DOM surface the extracted functions touch. The
 // tests never assert on classes or copy; they read data-* attributes and the
@@ -168,6 +172,7 @@ function renderScope(overrides = {}) {
     hodlCompareNonces: () => ({ reused: [], possible: [], crossKey: [] }),
     hodlCompareSchnorrNonces: () => ({ reused: [], incomplete: false }),
     hodlCrossSchemeNonceMatches: () => [],
+    hodlKeylessNonceMatches: keylessNonceMatches,
     hodlPsbtNonceCheck: () => ({ label: "Nonce analysis", state: "complete", detail: "nonce detail" }),
     hodlPsbtReferenceVerdict: () => ({ state: "complete", problems: [], unlisted: 0 }),
     inspectPsbtInscriptions: () => ({ inputs: [], envelopes: [] }),

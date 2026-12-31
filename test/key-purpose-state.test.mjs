@@ -445,6 +445,276 @@ function vaultRestore(state) {
   return importedState(parseKeyVault(serializeKeyVault([state])).keys[0]);
 }
 
+// The note stub identifies the non-standard-path note by its unique {types}
+// variable and gives every other note a fixture key. The formatting stub emits
+// a machine token into the sheet so the tests never pin wording or presentation.
+const NONSTANDARD_PATH_KEY = "note.nonStandardPath";
+const SCRIPT_LABELS = { bip44: "Legacy", bip49: "Nested SegWit", bip84: "Native SegWit", bip86: "Taproot" };
+const optionalExtract = (name) => source.match(new RegExp(`^(?:async )?function ${name}\\([^]*?^}`, "m"))?.[0] || "";
+
+function noteHarness() {
+  const formatted = [];
+  const context = vm.createContext({
+    hodlScriptTypes: SCRIPT_IDS.map((id) => ({ id, purpose: PURPOSES[id], label: SCRIPT_LABELS[id] })),
+    hodlT: (text) => text,
+    hodlTAttr: (text) => text,
+    hodlEscapeHtml: (text) => String(text),
+    hodlPathComponent: (index, hardened) => `${index}${hardened ? "'" : ""}`,
+    hodlOriginPathComponent: (index, hardened) => `${index}${hardened ? "h" : ""}`,
+    hodlNote: (text, vars = {}) => ({
+      text,
+      vars,
+      key: (vars && Object.hasOwn(vars, "types")) ? NONSTANDARD_PATH_KEY : "note.fixture",
+    }),
+    hodlNoteKey: (note) => note?.key,
+    hodlFormatNote: (note) => {
+      formatted.push(note);
+      return context.hodlNoteKey(note) === NONSTANDARD_PATH_KEY ? `NONSTANDARD[${note.vars.types}]` : context.hodlNoteKey(note);
+    },
+    hodlResultHasSeed: () => false,
+    hodlResultHasRoot: () => false,
+    hodlResultHasImportedPrivate: () => false,
+    hodlAccountHasPrivate: () => false,
+    hodlSheetPrivateLine: () => {},
+    hodlDisplayDerivationPath: (path) => path,
+    hodlAddressBranchLabel: (branch) => String(branch),
+    hodlSheetAddressRows: () => {},
+    hodlSheetWifRows: () => {},
+  });
+  const recovery = source.match(/^var hodlRecoverySheetText = function\([^]*?^\};/m);
+  assert.ok(recovery, "hodlRecoverySheetText");
+  const required = [
+    "hodlParseCustomDerivationPath",
+    "hodlAccountAddressBranches",
+    "hodlScriptDefinition",
+    "hodlScriptUiLabel",
+    "hodlWalletMessages",
+    "hodlSheetWarnings",
+  ].map(extract);
+  const added = ["hodlAccountOnStandardPath", "hodlNonStandardPathWarning"].map(optionalExtract);
+  vm.runInContext([...required, ...added, recovery[0]].join("\n"), context);
+  return {
+    context,
+    formatted,
+    keyOf: (note) => context.hodlNoteKey(note),
+    nonStandard: () => formatted.filter((note) => context.hodlNoteKey(note) === NONSTANDARD_PATH_KEY),
+    reset: () => { formatted.length = 0; },
+  };
+}
+
+function noteWallet(paths, extra = {}) {
+  const wallet = makeWallet(paths, { warnings: [], notes: [], ...extra });
+  for (const account of wallet.accounts) {
+    const purpose = parsePath(account.accountPath).components[0];
+    Object.assign(account.def, {
+      label: account.def.id,
+      bip: account.def.id,
+      beginner: "",
+      purpose: purpose?.index ?? 0,
+      purposeHardened: purpose?.hardened ?? true,
+    });
+    Object.assign(account, { primaryPublicLabel: "public", primaryPublic: `public-${account.def.id}` });
+  }
+  return wallet;
+}
+
+function standardNoteWallet(network = "mainnet") {
+  const coinType = network === "mainnet" ? 0 : 1;
+  return noteWallet(Object.fromEntries(SCRIPT_IDS.map((id) => [id, `m/${PURPOSES[id]}'/${coinType}'/0'`])), { network });
+}
+
+function ruleAccount(id, path, overrides = {}) {
+  return {
+    // Deliberately wrong used-purpose: the rule must use the type's own BIP
+    // purpose from hodlScriptDefinition, not account.def.purpose.
+    def: { id, purpose: 999 },
+    accountPath: path,
+    accountIndex: 7,
+    branchHardened: false,
+    addressHardened: false,
+    addressBranches: [
+      { branch: 0, rows: [{ index: 5000 }] },
+      { branch: 1, rows: [{ index: 5000 }] },
+    ],
+    ...overrides,
+  };
+}
+
+test("the standard-path rule accepts only each type's own BIP path and rejects every single departure", () => {
+  const ui = noteHarness();
+  // The real key view must emit the path warning for an off-path wallet;
+  // the assertions below then exercise the path rule directly.
+  ui.context.hodlWalletMessages(noteWallet(literalPaths(DEFAULT_PATH)), "wallet");
+  assert.equal(ui.nonStandard().length, 1, "the current key view does not warn about the non-standard address types");
+  ui.reset();
+
+  const rule = ui.context.hodlAccountOnStandardPath;
+  assert.equal(typeof rule, "function");
+  for (const network of ["mainnet", "testnet", "signet", "regtest"]) {
+    const coinType = network === "mainnet" ? 0 : 1;
+    for (const id of SCRIPT_IDS) {
+      // Any hardened account number and any starting address index are fine;
+      // branches 0 and 1 are both standard.
+      const account = ruleAccount(id, `m/${PURPOSES[id]}'/${coinType}'/2147483647'`);
+      assert.equal(rule(account, network), true, `${id} on ${network}`);
+    }
+  }
+
+  const standard = "m/84'/0'/0'";
+  const departures = [
+    ["another type's purpose", ruleAccount("bip84", "m/44'/0'/0'"), "mainnet"],
+    ["purpose 99", ruleAccount("bip84", "m/99'/0'/0'"), "mainnet"],
+    ["an unhardened purpose", ruleAccount("bip84", "m/84/0'/0'"), "mainnet"],
+    ["an unhardened coin type", ruleAccount("bip84", "m/84'/0/0'"), "mainnet"],
+    ["an unhardened account", ruleAccount("bip84", "m/84'/0'/0"), "mainnet"],
+    ["coin 1 on mainnet", ruleAccount("bip84", "m/84'/1'/0'"), "mainnet"],
+    ["coin 0 on testnet", ruleAccount("bip84", "m/84'/0'/0'"), "testnet"],
+    ["a two-step account path", ruleAccount("bip84", "m/84'/0'"), "mainnet"],
+    ["a four-step account path", ruleAccount("bip84", "m/84'/0'/0'/0'"), "mainnet"],
+    ["a hardened branch", ruleAccount("bip84", standard, { branchHardened: true }), "mainnet"],
+    ["a hardened address index", ruleAccount("bip84", standard, { addressHardened: true }), "mainnet"],
+    ["branches starting at 2", ruleAccount("bip84", standard, { addressBranches: [{ branch: 2, rows: [] }, { branch: 3, rows: [] }] }), "mainnet"],
+    ["branches 1-2", ruleAccount("bip84", standard, { addressBranches: [{ branch: 1, rows: [] }, { branch: 2, rows: [] }] }), "mainnet"],
+    ["a malformed path", ruleAccount("bip84", "84'/0'/0'"), "mainnet"],
+  ];
+  for (const [name, account, network] of departures) assert.equal(rule(account, network), false, name);
+});
+
+test("unknown hardening and an empty address-branch list are not standard", () => {
+  const rule = noteHarness().context.hodlAccountOnStandardPath;
+  const standard = "m/84'/0'/0'";
+  const account = ruleAccount("bip84", standard);
+  assert.equal(rule(account, "mainnet"), true, "both flags false with branches 0 and 1");
+
+  for (const field of ["branchHardened", "addressHardened"]) {
+    const missing = ruleAccount("bip84", standard);
+    delete missing[field];
+    const candidates = [
+      ["missing", missing],
+      ["undefined", ruleAccount("bip84", standard, { [field]: undefined })],
+      ["null", ruleAccount("bip84", standard, { [field]: null })],
+    ];
+    for (const [name, candidate] of candidates) {
+      assert.equal(rule(candidate, "mainnet"), false, `${field} ${name}`);
+    }
+  }
+
+  const empty = ruleAccount("bip84", standard, {
+    addressBranches: [],
+    receive: [],
+    change: [],
+    receiveDescriptor: null,
+    changeDescriptor: null,
+  });
+  assert.equal(rule(empty, "mainnet"), false, "no receive/change rows or descriptors");
+});
+
+test("the key view recomputes the note across the purpose switch without storing it", async () => {
+  const ui = savedChoiceHarness(), notes = noteHarness();
+  await ui.derive();
+  notes.context.hodlWalletMessages(ui.current().result, "wallet");
+  assert.equal(notes.nonStandard().length, 0, "a default purpose-matched key must not carry the note");
+
+  await ui.toggle(false);
+  assert.deepEqual(ui.paths(), literalPaths(DEFAULT_PATH));
+  const result = ui.current().result, warningsBefore = result.warnings;
+  const exportedBefore = serializeKeyVault([ui.current()]);
+  notes.reset();
+  notes.context.hodlWalletMessages(result, "wallet");
+  assert.equal(notes.nonStandard().length, 1);
+  assert.equal(notes.keyOf(notes.formatted[0]), NONSTANDARD_PATH_KEY);
+  const note = notes.nonStandard()[0];
+  assert.equal(note.vars.types, "Legacy, Nested SegWit, Taproot");
+  assert.ok(!note.vars.types.split(", ").includes("Native SegWit"));
+  assert.equal(result.warnings, warningsBefore, "drawing the note stored it in wallet.warnings");
+  assert.equal(serializeKeyVault([ui.current()]), exportedBefore, "drawing the note changed the key-file export");
+
+  await ui.toggle(true);
+  notes.reset();
+  notes.context.hodlWalletMessages(ui.current().result, "wallet");
+  assert.equal(notes.nonStandard().length, 0, "a stored copy would remain stale after matching is restored");
+
+  await ui.toggle(false);
+  notes.reset();
+  notes.context.hodlWalletMessages(ui.current().result, "wallet");
+  assert.equal(notes.nonStandard().length, 1, "the note must be computed again from the new result");
+});
+
+test("an unhardened account step names all four types ahead of the passphrase warning", () => {
+  const notes = noteHarness();
+  const paths = Object.fromEntries(SCRIPT_IDS.map((id) => [id, `m/${PURPOSES[id]}'/0'/0`]));
+  const wallet = noteWallet(paths, { passphraseUsed: true });
+  notes.context.hodlWalletMessages(wallet, "wallet");
+  assert.equal(notes.formatted.length, 2);
+  assert.equal(notes.nonStandard().length, 1, "four affected types must still produce only one note");
+  assert.equal(notes.nonStandard()[0].vars.types, "Legacy, Nested SegWit, Native SegWit, Taproot");
+  assert.equal(notes.keyOf(notes.formatted[0]), NONSTANDARD_PATH_KEY, "the path note must be first");
+  assert.notEqual(notes.keyOf(notes.formatted[1]), NONSTANDARD_PATH_KEY, "the passphrase warning must follow it");
+
+  wallet.passphraseUsed = false;
+  notes.reset();
+  notes.context.hodlWalletMessages(wallet, "wallet");
+  assert.equal(notes.formatted.length, 1);
+  assert.equal(notes.keyOf(notes.formatted[0]), NONSTANDARD_PATH_KEY);
+});
+
+test("only root-derived HD results gain the non-standard-path note", () => {
+  const notes = noteHarness(), offPath = noteWallet(literalPaths(DEFAULT_PATH), { rootNode: {}, entropy: null });
+  // A master private key without words and a missing rootNode field keep the
+  // note; the exclusions below cover a master public key, imported results and
+  // other kinds.
+  notes.context.hodlWalletMessages(offPath, "wallet");
+  assert.equal(notes.nonStandard().length, 1);
+  assert.equal(notes.nonStandard()[0].vars.types, "Legacy, Nested SegWit, Taproot");
+
+  const withoutRootNode = noteWallet(literalPaths(DEFAULT_PATH));
+  notes.reset();
+  notes.context.hodlWalletMessages(withoutRootNode, "wallet");
+  assert.equal(notes.nonStandard().length, 1);
+
+  const masterPublic = noteWallet(literalPaths(DEFAULT_PATH), { rootNode: null });
+  notes.reset();
+  notes.context.hodlWalletMessages(masterPublic, "wallet");
+  assert.equal(notes.nonStandard().length, 0, "master public key");
+  const sheet = notes.context.hodlRecoverySheetText(masterPublic, false, null, true);
+  assert.ok(!sheet.includes("NONSTANDARD["), "master public key recovery sheet");
+
+  const imported = noteWallet(literalPaths(DEFAULT_PATH), { imported: true });
+  for (const wallet of [imported, { kind: "single", warnings: [], notes: [] }, { kind: "msig", warnings: [], notes: [] }]) {
+    notes.reset();
+    notes.context.hodlWalletMessages(wallet, wallet.kind === "msig" ? "multisig" : "wallet");
+    assert.equal(notes.nonStandard().length, 0, wallet.kind);
+  }
+});
+
+test("the recovery sheet repeats the note at the top and only in affected sections", () => {
+  const notes = noteHarness();
+  const defaultText = notes.context.hodlRecoverySheetText(standardNoteWallet(), false, null, true);
+  assert.ok(!defaultText.includes("NONSTANDARD["), "a default key's sheet must remain free of the note");
+
+  const text = notes.context.hodlRecoverySheetText(noteWallet(literalPaths(DEFAULT_PATH)), false, null, true);
+  const warning = "Warning: NONSTANDARD[Legacy, Nested SegWit, Taproot]";
+  const lines = text.split("\n");
+  assert.equal(lines.filter((line) => line === warning).length, 4, "one top warning and three section warnings");
+  const firstHeader = lines.findIndex((line) => line.startsWith("=== "));
+  assert.ok(firstHeader > 0);
+  assert.equal(lines.slice(0, firstHeader).filter((line) => line === warning).length, 1, "the top warnings must contain one copy");
+
+  for (const id of SCRIPT_IDS) {
+    const start = lines.findIndex((line) => line.startsWith(`=== ${id} `));
+    assert.ok(start >= 0, id);
+    const next = lines.findIndex((line, index) => index > start && line.startsWith("=== "));
+    const section = lines.slice(start, next < 0 ? lines.length : next);
+    const count = section.filter((line) => line === warning).length;
+    if (id === "bip84") {
+      assert.equal(count, 0, "Native SegWit remains on m/84'/0'/0'");
+    } else {
+      assert.equal(count, 1, `${id} must contain one copy`);
+      assert.equal(section[1], warning, `${id} must carry it directly under the section heading`);
+    }
+  }
+});
+
 test("a saved OFF choice survives Edit Input + Derive and ON removes it again", async () => {
   const ui = savedChoiceHarness();
   await ui.derive();

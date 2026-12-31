@@ -3289,6 +3289,22 @@
     }
   });
 
+  await test("a help line the page hides takes no space", async () => {
+    for (const id of ["passphrase-bip39-status", "key-import-context"]) {
+      const element = document.getElementById(id);
+      assert(element, `${id} is missing`);
+      const wasHidden = element.hidden;
+      try {
+        element.hidden = true;
+        equal(getComputedStyle(element).display, "none");
+        element.hidden = false;
+        assert(getComputedStyle(element).display !== "none", `${id} stays hidden when shown`);
+      } finally {
+        element.hidden = wasHidden;
+      }
+    }
+  });
+
   await test("the Journal preserves legacy records and notes through backup and explicit clearing", async () => {
     const journalPassword = "load store drill password";
     const entryLabel = "store-load drill entry";

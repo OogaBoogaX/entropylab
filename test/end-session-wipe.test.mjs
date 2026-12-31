@@ -339,7 +339,7 @@ test("online-lock resolves the passphrase keypad's field instead of the focused 
   const result = harness.activate("click");
   assert.equal(result.prevented, true);
   assert.equal(result.stopped, true);
-  assert.deepEqual(harness.reads, ["pass"], "the guard inspected the focused field rather than the keypad's field");
+  assert.deepEqual(harness.reads, ["pass", "online-lock-note"], "the guard inspected the focused field rather than the keypad's field");
   assert.equal(harness.vault.length, 0);
 });
 
@@ -351,7 +351,7 @@ test("online-lock resolves the last-word picker's own seed field", () => {
   const result = harness.activate("click");
   assert.equal(result.prevented, true);
   assert.equal(result.stopped, true);
-  assert.deepEqual(harness.reads, ["seed"], "the last-word picker did not follow its own field");
+  assert.deepEqual(harness.reads, ["seed", "online-lock-note"], "the last-word picker did not follow its own field");
   assert.equal(harness.vault.length, 0);
 });
 

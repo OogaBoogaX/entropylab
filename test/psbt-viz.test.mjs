@@ -663,6 +663,8 @@ const hodlRenderPsbtForTest = (overrides = {}) => {
     // the detail, and the budget counts below read the detail only.
     hodlPsbtOverallLine: new Function("hodlT", `${extractAppFunction("hodlPsbtOverallLine")}; return hodlPsbtOverallLine;`)((text, vars) => String(text).replace(/\{(\w+)\}/g, (match, key) => (vars && key in vars ? vars[key] : match))),
   };
+  // The keyless-nonce check must be the real function, sliced like the sighash helpers: a stand-in returning an empty list would hide a keyless repeated nonce in these render tests.
+  Object.assign(stubs, new Function("hodlHex", "hodlEq", `${extractAppFunction("hodlKeylessNonceMatches")}; return { hodlKeylessNonceMatches };`)(stubs.hodlHex, stubs.hodlEq));
   Object.assign(stubs, overrides);
   const names = Object.keys(stubs);
   const render = new Function(...names, `${extractAppFunction("hodlRenderPsbt")}; return hodlRenderPsbt;`)(...names.map((name) => stubs[name]));

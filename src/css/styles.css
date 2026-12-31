@@ -2647,6 +2647,7 @@ li[data-audit-code] > .muted { overflow-wrap: anywhere; }
 .field-note {
   display: block; margin-top: var(--space-control); color: var(--muted); font-size: var(--text-note); font-weight: 400; line-height: 1.4;
 }
+.field-note[hidden] { display: none; }
 .field-help-note[hidden] { display: none; }
 /* A block label (a <p class="label">) followed by its "?" shares one line with it. */
 p.label:has(+ .field-help-button) { display: inline-block; }
