@@ -26560,14 +26560,14 @@ function hodlJournalCollectBackup() {
   if (draft) {
     let input = hodlKeyManagerArchiveEntry(draft);
     input.name = hodlTText("Unfinished Key Station inputs");
-    // Capturing the form records its encoding family. Preserve the chain
-    // the next derivation uses, including a reviewed setup's explicit choice.
+    // Capturing the form records its encoding family. Keep the chosen chain
+    // even when the coin type conflicts: Derive Key refuses that pair.
     let savedNetwork = draft.importedKeyId != null
       ? draft.importedNetworkChoice ?? hodlKeyManagerPending.find(state => state.id === draft.importedKeyId)?.fields.network ?? draft.fields.network
       : undefined;
     // An edited draft's next derivation uses its key's chain too.
     let draftNetwork = draft.importedKeyId == null && draft.editSourceId != null && draft.importedNetworkChoice != null ? draft.importedNetworkChoice : hodlNetworkChoice;
-    input.fields.network = savedNetwork ?? (hodlNetworkFamily(draftNetwork) === draft.fields.network ? draftNetwork : draft.fields.network);
+    input.fields.network = savedNetwork ?? draftNetwork;
     inputs.push(input);
   }
   let hasDerived = hodlKeys.some(state => state.result) || hodlMsigs.some(state => state.result)

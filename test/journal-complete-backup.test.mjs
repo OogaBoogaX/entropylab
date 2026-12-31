@@ -882,6 +882,7 @@ test("a complete decrypt that outlives its Journal generation wipes the staged b
 // restore them only as unverified inputs, never cached results or trusted IDs.
 test("complete backup captures unfinished lab inputs and cold-restores them unverified", async () => {
   const { context: c } = sectionHarness();
+  c.hodlNetworkChoice = "signet";
   const draft = { ...vaultEntry("Lab"), id: 44, isLab: true, fields: { seed: "abandon abandon", pass: new TextEncoder().encode(" exact pass "), network: "signet", derivationPath: "m/84'/1'/3'/0/8", addressRange: "1000", privateKeys: { wif: "unfinished-wif" } }, result: { forgedCached: "never restore" } };
   c.hodlKeys.push(draft);
   let captures = 0;
@@ -1025,7 +1026,28 @@ test("an edited regtest draft is backed up as regtest whatever the page network 
     const exported = parseKeyVault(c.hodlJournalCollectBackup().keyManager);
     assert.equal(exported.keys[0].fields.network, "regtest", pageNetwork);
     assert.equal(draft.fields.network, "testnet", "export must not mutate the live draft");
+    draft.fields.network = "mainnet";
+    const conflicting = parseKeyVault(c.hodlJournalCollectBackup().keyManager);
+    assert.equal(conflicting.keys[0].fields.network, "regtest", pageNetwork);
+    assert.equal(draft.fields.network, "mainnet", "export must not mutate the live draft");
   }
+});
+
+test("a page-following draft exports the page network without its live follow mark", () => {
+  const { context: c } = sectionHarness();
+  c.hodlWorkspace = "journal";
+  c.hodlNetworkChoice = "mainnet";
+  const draft = { ...vaultEntry("Lab"), id: 0, isLab: true, followNetwork: true };
+  draft.fields.network = "testnet";
+  const originalFields = { ...draft.fields };
+  c.hodlKeys.push(draft);
+  loadFunctions(c, ["hodlJournalCollectBackup"]);
+
+  const exported = parseKeyVault(c.hodlJournalCollectBackup().keyManager);
+  assert.equal(exported.keys[0].fields.network, "mainnet");
+  assert.equal(exported.keys[0].followNetwork, undefined);
+  assert.equal(draft.followNetwork, true);
+  assert.deepEqual(draft.fields, originalFields);
 });
 
 // Saving a draft must preserve the same explicit chain that its next fresh
@@ -1036,7 +1058,10 @@ test("unfinished backup inputs preserve reviewed and global chain choices withou
     ["signet", "testnet", "regtest", "regtest"],
     ["regtest", "testnet", null, "regtest"],
     ["signet", "testnet", null, "signet"],
-    ["signet", "mainnet", null, "mainnet"],
+    ["signet", "mainnet", null, "signet"],
+    ["regtest", "mainnet", null, "regtest"],
+    ["testnet", "mainnet", null, "testnet"],
+    ["mainnet", "testnet", null, "mainnet"],
     ["mainnet", "mainnet", "regtest", "regtest"],
   ]) {
     const { context: c } = sectionHarness();
