@@ -478,4 +478,101 @@ test("BIP-85 session loading refuses a refused or lost passphrase instead of der
     const [child, seen] = zeroFills(() => deriveBip39(root, { words: 12 }));
     assert.ok(seen.some((bytes) => bytes.length === 64 && child.entropy.every((byte, i) => bytes[i] === byte)));
   });
+
+  test("every BIP-85 application wipes the HMAC it worked on", () => {
+    const derivations = [
+      () => deriveWif(root),
+      () => deriveXprv(root),
+      () => deriveHex(root, { numBytes: 64 }),
+      () => derivePwdBase64(root),
+      () => derivePwdBase85(root)
+    ];
+    for (const derive of derivations) {
+      const [child, seen] = zeroFills(derive);
+      const hmac = deriveBip85Entropy(root, child.path);
+      try {
+        const hmacFill = seen.findIndex((bytes) => (
+          bytes.length === 64 && bytes.every((byte, i) => byte === hmac[i])
+        ));
+        assert.ok(hmacFill >= 0, `${child.app} did not wipe its HMAC`);
+        if (child.app === "xprv") {
+          const afterHmac = seen.slice(hmacFill + 1);
+          assert.ok(afterHmac.some((bytes) => (
+            bytes.length === 32 && bytes.every((byte, i) => byte === hmac[i])
+          )), "xprv did not wipe its chain code");
+          assert.ok(afterHmac.some((bytes) => (
+            bytes.length === 32 && bytes.every((byte, i) => byte === hmac[i + 32])
+          )), "xprv did not wipe its private-key half");
+          assert.ok(child.chainCode.every((byte, i) => byte === hmac[i]));
+          assert.ok(child.entropy.every((byte, i) => byte === hmac[i + 32]));
+          assert.ok(child.chainCode.some((byte) => byte !== 0));
+          assert.ok(child.entropy.some((byte) => byte !== 0));
+        }
+      } finally {
+        wipeBytes(hmac);
+      }
+    }
+  });
+
+  test("password lengths: the limits themselves are allowed, one more is refused", () => {
+    for (const length of [20, 86]) {
+      const child = derivePwdBase64(root, { length });
+      assert.equal(child.secret.length, length);
+      wipeBip85Result(child);
+    }
+    for (const length of [10, 80]) {
+      const child = derivePwdBase85(root, { length });
+      assert.equal(child.secret.length, length);
+      wipeBip85Result(child);
+    }
+    assert.throws(() => derivePwdBase64(root, { length: 87 }), (error) => {
+      assert.match(error.message, /\b20\b/);
+      assert.match(error.message, /\b86\b/);
+      return true;
+    });
+    assert.throws(() => derivePwdBase85(root, { length: 81 }), (error) => {
+      assert.match(error.message, /\b10\b/);
+      assert.match(error.message, /\b80\b/);
+      return true;
+    });
+  });
+
+  test("every BIP-85 child carries a label and a note; only a testnet XPRV child warns", () => {
+    const wif = deriveWif(root);
+    const xprv = deriveXprv(root);
+    const hex = deriveHex(root, { numBytes: 24 });
+    const base64 = derivePwdBase64(root, { length: 33 });
+    const base85 = derivePwdBase85(root, { length: 44 });
+    const children = [deriveBip39(root), wif, xprv, hex, base64, base85];
+    for (const child of children) {
+      assert.equal(typeof child.secretLabel, "string");
+      assert.ok(child.secretLabel.length > 0);
+      assert.ok(Array.isArray(child.notes));
+      assert.ok(child.notes.length > 0);
+      assert.ok(child.notes.every((note) => typeof note === "string" && note.trim().length > 0));
+      assert.deepEqual(child.warnings, []);
+    }
+    for (const [child, number] of [[hex, 24], [base64, 33], [base85, 44]]) {
+      assert.ok(child.secretLabel.includes(String(number)));
+    }
+    const testnetWif = deriveWif(root, { testnet: true });
+    const testnetXprv = deriveXprv(root, { testnet: true });
+    assert.ok(typeof testnetWif.secretLabel === 'string' && testnetWif.secretLabel.trim().length > 0);
+    assert.ok(typeof testnetXprv.secretLabel === 'string' && testnetXprv.secretLabel.trim().length > 0);
+    assert.notEqual(wif.secretLabel, testnetWif.secretLabel);
+    assert.notEqual(xprv.secretLabel, testnetXprv.secretLabel);
+    assert.deepEqual(testnetWif.warnings, []);
+    assert.equal(testnetXprv.warnings.length, 1);
+    assert.equal(typeof testnetXprv.warnings[0], "string");
+    assert.ok(testnetXprv.warnings[0].trim().length > 0);
+  });
+
+  test("deriveApplication without an application gives the BIP39 child", () => {
+    const implicit = deriveApplication(root);
+    const explicit = deriveApplication(root, { app: "bip39" });
+    assert.equal(implicit.app, "bip39");
+    assert.equal(implicit.secret.trim().split(/\s+/).length, 24);
+    assert.equal(implicit.path, explicit.path);
+    assert.equal(implicit.entropyHex, explicit.entropyHex);
+  });
 }
