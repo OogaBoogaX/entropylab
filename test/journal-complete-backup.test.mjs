@@ -1011,6 +1011,23 @@ test("restoring a Key Station field does not invalidate the Journal backup", () 
   assert.equal(c.hodlJournalBackupRevision, 0);
 });
 
+test("an edited regtest draft is backed up as regtest whatever the page network is", () => {
+  for (const pageNetwork of ["mainnet", "signet"]) {
+    const { context: c } = sectionHarness();
+    c.hodlWorkspace = "journal";
+    c.hodlNetworkChoice = pageNetwork;
+    const draft = { ...vaultEntry("Lab"), id: 0, isLab: true };
+    draft.fields.network = "testnet";
+    Object.assign(draft, { importedKeyId: null, editSourceId: 7, importedNetworkChoice: "regtest" });
+    c.hodlKeys.push(draft);
+    loadFunctions(c, ["hodlJournalCollectBackup"]);
+
+    const exported = parseKeyVault(c.hodlJournalCollectBackup().keyManager);
+    assert.equal(exported.keys[0].fields.network, "regtest", pageNetwork);
+    assert.equal(draft.fields.network, "testnet", "export must not mutate the live draft");
+  }
+});
+
 // Saving a draft must preserve the same explicit chain that its next fresh
 // derivation will use, including an invalid family conflict for later review.
 test("unfinished backup inputs preserve reviewed and global chain choices without changing source fields", () => {

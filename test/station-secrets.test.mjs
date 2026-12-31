@@ -1212,6 +1212,33 @@ test("the Key Station and station passphrase resets resolve their own refusals",
 
 // ---- An off-screen Key Station follows the page's network ------------------
 
+test("Edit Input carries only a finished key's readable network into the station", () => {
+  const ui = pageNetworkFixture();
+  ui.source.result.network = "regtest";
+  let lab = ui.keys[pageNetworkKeys.hodlFillLabFromKey(ui.source)];
+  assert.equal(lab.importedNetworkChoice, "regtest");
+
+  const mainnet = { ...ui.source, id: 9, fields: { ...ui.source.fields }, result: { network: "mainnet" } };
+  ui.keys.push(mainnet);
+  lab = ui.keys[pageNetworkKeys.hodlFillLabFromKey(mainnet)];
+  assert.equal(lab.importedNetworkChoice, "mainnet");
+
+  const outside = { ...mainnet, id: 10, result: { network: "signet" } };
+  lab = ui.keys[pageNetworkKeys.hodlFillLabFromKey(outside)];
+  assert.equal(lab.importedNetworkChoice, null);
+  assert.equal(lab.editSourceId, null);
+
+  const noResult = { ...mainnet, id: 11, result: null };
+  ui.keys.push(noResult);
+  lab = ui.keys[pageNetworkKeys.hodlFillLabFromKey(noResult)];
+  assert.equal(lab.importedNetworkChoice, null);
+
+  const noNetwork = { ...mainnet, id: 12, result: { masterIdentity: "no readable network" } };
+  ui.keys.push(noNetwork);
+  lab = ui.keys[pageNetworkKeys.hodlFillLabFromKey(noNetwork)];
+  assert.equal(lab.importedNetworkChoice, "");
+});
+
 test("an off-screen station follows regtest to Bitcoin once, then needs no second repair", () => {
   const ui = pageNetworkFixture();
   ui.apply("mainnet");
