@@ -2278,9 +2278,36 @@ function hodlWalletDatBirthdayField() {
 function hodlSaveRecoveryControl() {
   return `<div class="wallet-data-actions no-print"><p class="label">${hodlT("Downloads")}</p>${hodlWalletDatBirthdayField()}<button class="btn secondary green save-recovery-sheet" id="save" type="button">${hodlT("Save watch-only sheet")}</button>${hodlWalletDatControl(false)}</div>`;
 }
+function hodlAccountOnStandardPath(account, network) {
+  let parsed;
+  try {
+    parsed = hodlParseCustomDerivationPath(account?.accountPath);
+  } catch {
+    return false;
+  }
+  let steps = parsed.components, coinType = { mainnet: 0, testnet: 1, signet: 1, regtest: 1 }[network];
+  if (steps.length !== 3 || steps.some((step) => !step.hardened)) return false;
+  if (coinType === undefined || steps[0].index !== hodlScriptDefinition(account?.def?.id).purpose || steps[1].index !== coinType) return false;
+  if (account?.branchHardened !== false || account?.addressHardened !== false) return false;
+  let branches = hodlAccountAddressBranches(account);
+  return branches.length > 0 && branches.every((branch) => branch.branch === 0 || branch.branch === 1);
+}
+
+function hodlNonStandardPathWarning(wallet) {
+  // A null rootNode is a master public key, not a words-derived private root.
+  if (wallet?.kind !== "hd" || wallet.imported || wallet.rootNode === null) return null;
+  let accounts = Array.isArray(wallet.accounts) ? wallet.accounts : [];
+  let affected = hodlScriptTypes.map((definition) => accounts.find((account) => account?.def?.id === definition.id)).filter((account) => account && !hodlAccountOnStandardPath(account, wallet.network));
+  if (!affected.length) return null;
+  let types = affected.map((account) => hodlScriptUiLabel(hodlScriptDefinition(account.def.id))).join(", ");
+  return { accountIds: affected.map((account) => account.def.id), note: hodlNote("Not on the standard path for: {types}. Keep the full path shown for each with every wallet backup. A wallet searching only standard paths will not find these addresses.", { types }) };
+}
+
 function hodlWalletMessages(wallet, idPrefix) {
   let warnings = [...wallet.warnings || []].filter((message) => !wallet.passphraseUsed || hodlNoteKey(message) !== "note.passphraseInUse"), notes = [...wallet.notes || []];
   if (wallet.passphraseUsed) warnings.unshift(hodlNote("A BIP39 passphrase is in use. It creates a different wallet, is not printed in the recovery sheet, and must be preserved separately to recover this wallet."));
+  let nonStandardPath = hodlNonStandardPathWarning(wallet);
+  if (nonStandardPath) warnings.unshift(nonStandardPath.note);
   if (!warnings.length && !notes.length) return "";
   let items = [...warnings.map((message) => `<li class="is-warning">${hodlEscapeHtml(hodlFormatNote(message))}</li>`), ...notes.map((message) => `<li>${hodlEscapeHtml(hodlFormatNote(message))}</li>`)].join("");
   // The multisig result reports that no private material is here, so its notes
@@ -3062,7 +3089,10 @@ function hodlRefreshKeyResult() {
 }
 function hodlSheetWarnings(lines, wallet) {
   for (let note of wallet.notes || []) lines.push(`Note: ${hodlFormatNote(note)}`);
+  let nonStandardPath = hodlNonStandardPathWarning(wallet);
+  if (nonStandardPath) lines.push(`Warning: ${hodlFormatNote(nonStandardPath.note)}`);
   for (let warning of wallet.warnings || []) lines.push(`Warning: ${hodlFormatNote(warning)}`);
+  return nonStandardPath;
 }
 function hodlSheetAddressRows(lines, label, rows) {
   lines.push(label.toUpperCase());
@@ -3101,7 +3131,7 @@ var hodlRecoverySheetText = function(wallet, revealPrivate, privateSpans = null,
   };
   lines.push(`Network: ${wallet.network}`);
   if (wallet.passphraseUsed) lines.push("Passphrase: YES (not printed)");
-  hodlSheetWarnings(lines, wallet);
+  let nonStandardPath = hodlSheetWarnings(lines, wallet);
   lines.push("");
   if (wallet.kind === "single") {
     if (revealPrivate) {
@@ -3156,7 +3186,9 @@ var hodlRecoverySheetText = function(wallet, revealPrivate, privateSpans = null,
   }
   if (wallet.importedPublicKey) lines.push(`Imported ${(wallet.importedPublicLabel || "extended public key").toUpperCase()}: ${wallet.importedPublicKey}`);
   for (let account of wallet.accounts) {
-    lines.push("", `=== ${account.def.label} (${account.imported ? account.def.bip : `Purpose ${hodlPathComponent(account.def.purpose, account.def.purposeHardened !== false)}`}) ===`, account.def.beginner, `Network: ${wallet.network}`, `Account: ${account.imported ? "Imported account key" : account.accountIndex ?? 0}`, `Account path: ${hodlDisplayDerivationPath(account.accountPath)}`);
+    lines.push("", `=== ${account.def.label} (${account.imported ? account.def.bip : `Purpose ${hodlPathComponent(account.def.purpose, account.def.purposeHardened !== false)}`}) ===`);
+    if (nonStandardPath?.accountIds.includes(account.def.id)) lines.push(`Warning: ${hodlFormatNote(nonStandardPath.note)}`);
+    lines.push(account.def.beginner, `Network: ${wallet.network}`, `Account: ${account.imported ? "Imported account key" : account.accountIndex ?? 0}`, `Account path: ${hodlDisplayDerivationPath(account.accountPath)}`);
     if (account.masterFingerprint || wallet.masterFingerprint) lines.push(`Master fingerprint: ${account.masterFingerprint || wallet.masterFingerprint}`);
     else if (account.parentFingerprint) lines.push(`Encoded parent fingerprint (not a master fingerprint): ${account.parentFingerprint}`);
     if (!account.masterFingerprint && !wallet.masterFingerprint && account.nodeFingerprint) lines.push(`Imported key fingerprint (not a master fingerprint): ${account.nodeFingerprint}`);

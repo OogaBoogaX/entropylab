@@ -1046,7 +1046,8 @@ function msigMessagesForOneOfNTest(wallet) {
     "hodlFormatNote",
     "hodlTAttr",
     "hodlT",
-    `${loadSlice("hodlWalletMessages")}; return hodlWalletMessages;`,
+    `${loadSlice("hodlNonStandardPathWarning")}
+${loadSlice("hodlWalletMessages")}; return hodlWalletMessages;`,
   )(
     (note) => note.key,
     (key, vars) => ({ key, vars }),
