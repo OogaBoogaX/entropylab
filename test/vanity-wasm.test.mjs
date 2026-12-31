@@ -860,6 +860,7 @@ async function vanityApplyHarness({ method, script, address = applyRecordedAddre
   const match = { passphrase, index, address, savedTo: "" }, elements = { "calc-card": { hidden: false }, "vanity-error": { textContent: "" } };
   const context = vm.createContext({
     Uint8Array, ArrayBuffer, TextEncoder, TextDecoder,
+    VANITY_MAX_INDEX: 0x7fffffff,
     document: { getElementById: id => elements[id] || null },
     hodlKeys: [lab, source], hodlActiveKey: 1, hodlActiveDerivation: null, hodlDerivationGeneration: 0,
     hodlKeyManagerPending: [], hodlJournalGeneration: 0,
@@ -904,9 +905,50 @@ async function vanityApplyHarness({ method, script, address = applyRecordedAddre
     hodlVanityErrorNote: null,
   });
   // The station's real error line: refusals land in #vanity-error as text.
-  vm.runInContext(["hodlNote", "hodlFormatNote", "hodlError", "hodlSetVanityError", "hodlCalculateKey", "hodlThrowIfPassphraseRefused", "hodlVanityApplyMatch", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved"].map(extract).join("\n"), context);
+  vm.runInContext(["hodlNote", "hodlFormatNote", "hodlError", "hodlSetVanityError", "hodlCalculateKey", "hodlThrowIfPassphraseRefused", "hodlVanityFarPathWarning", "hodlVanityApplyMatch", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved"].map(extract).join("\n"), context);
   return { context, elements, match, source, run };
 }
+
+test("Vanity Update Key names the saved match, then an off-standard path, then a far one", async () => {
+  const apply = async (method, editRun = () => {}) => {
+    const { context, elements, run } = await vanityApplyHarness({ method, script: "p2wpkh" });
+    editRun(run);
+    let status;
+    context.hodlVanitySetStatus = value => { status = value; };
+    await context.hodlVanityApplyMatch(0);
+    assert.equal(elements["vanity-error"].textContent, "");
+    assert.ok(status, "Update Key set a status");
+    return status;
+  };
+
+  const passphrase = await apply("passphrase");
+  assert.equal(Array.isArray(passphrase), false);
+  assert.ok(passphrase.key.startsWith("Saved to key {key}: "));
+
+  const derivation = await apply("derivation");
+  assert.equal(derivation.length, 2);
+  assert.ok(derivation[0].key.startsWith("Saved to key {key}: "));
+  assert.ok(derivation[1].key.startsWith("Farther than many wallets look when restoring"));
+  assert.equal(derivation[1].vars.account, 3);
+  assert.equal(derivation[1].vars.index, 0);
+
+  const offStandard = await apply("derivation", run => { run.nonStandardPath = true; });
+  assert.equal(offStandard.length, 3);
+  assert.ok(offStandard[0].key.startsWith("Saved to key {key}: "));
+  assert.ok(offStandard[1].key.startsWith("This match is not on the standard path"));
+  assert.ok(offStandard[2].key.startsWith("Farther than many wallets look when restoring"));
+  assert.equal(offStandard[2].vars.account, 3);
+  assert.equal(offStandard[2].vars.index, 0);
+
+  const { context, elements, run } = await vanityApplyHarness({ method: "derivation", script: "p2wpkh" });
+  run.nonStandardPath = true;
+  run.sourceKind = "bip85";
+  let childStatus;
+  context.hodlVanitySetStatus = value => { childStatus = value; };
+  await context.hodlVanityApplyMatch(0);
+  assert.equal(elements["vanity-error"].textContent, "A BIP-85 child is fixed by its parent and index. Copy the match instead of changing the child.");
+  assert.equal(childStatus, undefined);
+});
 test("Vanity Update Key preserves the searched script and path across initial purpose matching", async () => {
   for (const method of ["passphrase", "derivation"]) for (const script of [...Object.keys(applyScriptIds), "sp"]) {
     const passphrase = method === "passphrase" ? PASSPHRASE + "a" : PASSPHRASE, index = method === "derivation" ? 3 : null;
@@ -1292,50 +1334,201 @@ test("vanity planning refuses a refused or lost passphrase before building a roo
   }
 });
 
-// The non-standard-path flag: the pure classifier decides from the script id,
-// the whole run path (hardened bits included), and the method.
+// The non-standard-path flag: the pure classifier decides from the script id
+// and the whole run path (hardened bits included), for either method.
 // Expected values are the contract's own rules, written out by hand — the
-// type's own BIP-44/49/84/86 purpose, coin type 0' or 1', account 0',
-// branch 0 or 1, and an index below 20; Silent Payments judge the first
-// three steps; the derivation grind's matches all sit on searched accounts.
-test("hodlVanityPathIsNonStandard flags every path a restore from the words alone will not scan", async () => {
+// type's own BIP-44/49/84/86 purpose, coin type 0' or 1', a hardened account,
+// branch 0 or 1, and an unhardened index; Silent Payments judge the first
+// three steps. Account numbers and address indexes are "far", not off
+// standard.
+test("hodlVanityPathIsNonStandard flags off-standard paths, not merely far ones", async () => {
   const { hodlVanityPathIsNonStandard } = await loadAppFunctions(["hodlVanityPathIsNonStandard"]);
   // Each address type on its own purpose, coin type 0', account 0', branch 0, index 0.
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0], "passphrase"), false);
-  assert.equal(hodlVanityPathIsNonStandard("p2tr", [86 + H, H, H, 0, 0], "passphrase"), false);
-  assert.equal(hodlVanityPathIsNonStandard("p2pkh", [44 + H, H, H, 0, 0], "passphrase"), false);
-  assert.equal(hodlVanityPathIsNonStandard("p2sh-p2wpkh", [49 + H, H, H, 0, 0], "passphrase"), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0]), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2tr", [86 + H, H, H, 0, 0]), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2pkh", [44 + H, H, H, 0, 0]), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2sh-p2wpkh", [49 + H, H, H, 0, 0]), false);
   // Test networks use coin type 1'; branch 1 and index 19 are also scanned.
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, 1 + H, H, 0, 0], "passphrase"), false);
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 1, 19], "passphrase"), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, 1 + H, H, 0, 0]), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 1, 19]), false);
   // A Taproot match sitting on the Native SegWit purpose.
-  assert.equal(hodlVanityPathIsNonStandard("p2tr", [84 + H, H, H, 0, 0], "passphrase"), true);
-  // Account index other than 0', or a hardened bit lost on purpose or account.
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, 1 + H, 0, 0], "passphrase"), true);
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84, H, H, 0, 0], "passphrase"), true);
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, 0, 0, 0], "passphrase"), true);
-  // Coin type, branch, and index all take part in the decision.
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, 0, H, 0, 0], "passphrase"), true);
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, 2 + H, H, 0, 0], "passphrase"), true);
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 7, 0], "passphrase"), true);
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, H, 0], "passphrase"), true);
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 5000], "passphrase"), true);
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 19], "passphrase"), false);
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 20], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2tr", [84 + H, H, H, 0, 0]), true);
+  // Account 1 is far, not off standard; a lost hardened mark is off standard.
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, 1 + H, 0, 0]), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84, H, H, 0, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, 0, 0, 0]), true);
+  // Coin type, branch, and index hardening take part in the decision.
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, 0, H, 0, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, 2 + H, H, 0, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 7, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, H, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 5000]), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 19]), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 20]), false);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0x80000000]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0x80000005]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0x7fffffff]), false);
   // An address path must have exactly five steps.
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0, 0], "passphrase"), true);
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H]), true);
   // Silent Payments judge three steps and allow a longer path.
-  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, H], "passphrase"), false);
-  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, 3 + H], "passphrase"), true);
-  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, 0, H], "passphrase"), true);
-  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, H, 0, 0], "passphrase"), false);
-  // The derivation grind puts every match on a searched account index.
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0], "derivation"), true);
-  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, H], "derivation"), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, H]), false);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, 3 + H]), false);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, 0, H]), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, H, 0, 0]), false);
   // Unknown type or malformed path: say more, not less.
-  assert.equal(hodlVanityPathIsNonStandard("p2unknown", [84 + H, H, H, 0, 0], "passphrase"), true);
-  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H], "passphrase"), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2unknown", [84 + H, H, H, 0, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H]), true);
+});
+
+test("the vanity results far-path note follows the listed matches and the run path", async () => {
+  const { hodlVanityFarPathWarning, hodlVanityResultsFarPathNotes } = await loadAppFunctions(["hodlVanityFarPathWarning", "hodlVanityResultsFarPathNotes"], { stubs: {
+    hodlNote: (key, values) => ({ key, values }),
+  } });
+  const farKey = "Farther than many wallets look when restoring";
+  const run = (method, path, script = "p2wpkh", sourceKind = "key") => ({ method, path, script, sourceKind });
+  const standard = [84 + H, H, H, 0, 0];
+  const far = [84 + H, H, H, 0, 5000];
+
+  // An account search looks at its listed matches, not at other found rows.
+  assert.equal(hodlVanityResultsFarPathNotes(run("derivation", standard), [{ index: 0 }]).length, 0);
+  const accounts = hodlVanityResultsFarPathNotes(run("derivation", standard), [{ index: 0 }, { index: 3 }]);
+  assert.equal(accounts.length, 1);
+  assert.ok(accounts[0].key.startsWith("Matches in account 1 or higher"));
+  assert.equal(accounts[0].values, undefined);
+
+  const farZero = hodlVanityResultsFarPathNotes(run("derivation", far), [{ index: 0 }]);
+  assert.equal(farZero.length, 1);
+  assert.ok(farZero[0].key.startsWith(farKey));
+  assert.equal(farZero[0].values.account, 0);
+  assert.equal(farZero[0].values.index, 5000);
+
+  const accountSearchIndexTwenty = hodlVanityResultsFarPathNotes(run("derivation", [84 + H, H, H, 0, 20]), [{ index: 0 }]);
+  assert.equal(accountSearchIndexTwenty.length, 1);
+  assert.ok(accountSearchIndexTwenty[0].key.startsWith(farKey));
+  assert.equal(accountSearchIndexTwenty[0].values.account, 0);
+  assert.equal(accountSearchIndexTwenty[0].values.index, 20);
+  assert.equal(hodlVanityResultsFarPathNotes(run("derivation", [84 + H, H, H, 0, 19]), [{ index: 0 }]).length, 0);
+
+  const customSearchNotes = hodlVanityResultsFarPathNotes(run("derivation", [84 + H, H, H, 7, 0, 20]), [{ index: 0 }]);
+  assert.equal(customSearchNotes.length, 1);
+  assert.ok(customSearchNotes[0].key.startsWith(farKey));
+  assert.equal(customSearchNotes[0].values.account, 0);
+  assert.equal(customSearchNotes[0].values.index, 20);
+  assert.equal(hodlVanityResultsFarPathNotes(run("derivation", [84 + H, H, H, 7, 20, 0]), [{ index: 0 }]).length, 0);
+  assert.equal(hodlVanityResultsFarPathNotes(run("derivation", [84 + H, H, H, 20]), [{ index: 0 }]).length, 0);
+  assert.equal(hodlVanityResultsFarPathNotes(run("derivation", [84 + H, H, H, 20]), [{ index: 3 }]).length, 1);
+
+  const farAccounts = hodlVanityResultsFarPathNotes(run("derivation", far), [{ index: 7 }, { index: 3 }]);
+  assert.equal(farAccounts.length, 2);
+  assert.ok(farAccounts[0].key.startsWith(farKey));
+  assert.equal(farAccounts[0].values.account, 3);
+  assert.equal(farAccounts[0].values.index, 5000);
+  assert.ok(farAccounts[1].key.startsWith("Matches in account 1 or higher"));
+  assert.equal(farAccounts[1].values, undefined);
+  assert.equal(hodlVanityResultsFarPathNotes(run("derivation", far), []).length, 0);
+
+  const silentAccounts = hodlVanityResultsFarPathNotes(run("derivation", [352 + H, H, H], "sp"), [{ index: 3 }]);
+  assert.equal(silentAccounts.length, 1);
+  assert.ok(silentAccounts[0].key.startsWith("Matches in account 1 or higher"));
+  assert.equal(silentAccounts[0].values, undefined);
+
+  // A BIP-85 child gets neither account-search nor passphrase far notes.
+  assert.equal(hodlVanityResultsFarPathNotes(run("derivation", far, "p2wpkh", "bip85"), [{ index: 3 }]).length, 0);
+  assert.equal(hodlVanityResultsFarPathNotes(run("passphrase", [84 + H, H, 1 + H, 0, 0], "p2wpkh", "bip85"), []).length, 0);
+  assert.ok(!hodlVanityFarPathWarning(run("passphrase", far, "p2wpkh", "bip85")));
+  const directKeyFar = hodlVanityFarPathWarning(run("passphrase", far, "p2wpkh", "key"));
+  assert.ok(directKeyFar.key.startsWith(farKey));
+  assert.equal(directKeyFar.values.account, 0);
+  assert.equal(directKeyFar.values.index, 5000);
+
+  // A passphrase search uses its own path: account 1 and index 20 are far,
+  // while index 19 on account 0 remains inside the usual restore window.
+  const accountOne = hodlVanityResultsFarPathNotes(run("passphrase", [84 + H, H, 1 + H, 0, 0]), []);
+  assert.equal(accountOne.length, 1);
+  assert.ok(accountOne[0].key.startsWith(farKey));
+  assert.equal(accountOne[0].values.account, 1);
+  assert.equal(accountOne[0].values.index, 0);
+  const indexTwenty = hodlVanityResultsFarPathNotes(run("passphrase", [84 + H, H, H, 0, 20]), []);
+  assert.equal(indexTwenty.length, 1);
+  assert.ok(indexTwenty[0].key.startsWith(farKey));
+  assert.equal(indexTwenty[0].values.account, 0);
+  assert.equal(indexTwenty[0].values.index, 20);
+  assert.equal(hodlVanityResultsFarPathNotes(run("passphrase", [84 + H, H, H, 0, 19]), []).length, 0);
+
+  const customPathNotes = hodlVanityResultsFarPathNotes(run("passphrase", [84 + H, H, H, 7, 0, 20]), []);
+  assert.equal(customPathNotes.length, 1);
+  assert.ok(customPathNotes[0].key.startsWith(farKey));
+  assert.equal(customPathNotes[0].values.account, 0);
+  assert.equal(customPathNotes[0].values.index, 20);
+  assert.equal(hodlVanityResultsFarPathNotes(run("passphrase", [84 + H, H, H, 7, 20, 0]), []).length, 0);
+  assert.equal(hodlVanityResultsFarPathNotes(run("passphrase", [84 + H, H, H, 7, 0, 19]), []).length, 0);
+  assert.equal(hodlVanityResultsFarPathNotes(run("passphrase", [84 + H, H, H, 20]), []).length, 0);
+
+  // Silent Payments have no address index in the run path or note values.
+  const silent = hodlVanityResultsFarPathNotes(run("passphrase", [352 + H, H, 3 + H], "sp"), []);
+  assert.equal(silent.length, 1);
+  assert.ok(silent[0].key.startsWith(farKey));
+  assert.equal(silent[0].values.account, 3);
+  assert.equal(silent[0].values.index, undefined);
+
+  // Update Key reports the account of the match actually saved.
+  const matchThree = hodlVanityFarPathWarning(run("derivation", standard), { index: 3 });
+  assert.ok(matchThree.key.startsWith(farKey));
+  assert.equal(matchThree.values.account, 3);
+  assert.equal(matchThree.values.index, 0);
+  assert.equal(hodlVanityFarPathWarning(run("derivation", standard), { index: 0 }), null);
+});
+
+test("Vanity Update Key status formats one, two, and three notes and re-formats the whole list", () => {
+  const app = readFileSync(join(root, "src/js/app.js"), "utf8");
+  const extract = name => {
+    const match = app.match(new RegExp(`^function ${name}\\([^]*?^}`, "m"));
+    assert.ok(match, name);
+    return match[0];
+  };
+  const status = { textContent: "" };
+  let locale = "en";
+  let formatted = [];
+  const context = vm.createContext({
+    document: { getElementById: id => id === "vanity-status" ? status : null },
+    hodlVanityStatusNote: null,
+    hodlVanityErrorNote: null,
+    hodlFormatNote: note => {
+      formatted.push(note);
+      return `${locale}:${note.key}`;
+    },
+    hodlVanitySyncScriptNote() {},
+    hodlVanitySyncSource() {},
+    hodlRenderVanityOut() {},
+    hodlSetVanityError() {},
+  });
+  vm.runInContext(["hodlVanitySetStatus", "hodlRefreshVanityLocale"].map(extract).join("\n"), context);
+  const saved = { key: "saved", values: { key: "K" } };
+  const offStandard = { key: "off-standard" };
+  const far = { key: "far", values: { account: 1, index: 20 } };
+
+  context.hodlVanitySetStatus(saved);
+  assert.equal(context.hodlVanityStatusNote, saved, "a single note is retained as given");
+  assert.equal(status.textContent, "en:saved");
+
+  const two = [saved, offStandard];
+  context.hodlVanitySetStatus(two);
+  assert.equal(context.hodlVanityStatusNote, two, "the note list is retained as given");
+  assert.equal(status.textContent, "en:saved en:off-standard");
+
+  const three = [saved, offStandard, far];
+  context.hodlVanitySetStatus(three);
+  assert.equal(context.hodlVanityStatusNote, three);
+  assert.equal(status.textContent, "en:saved en:off-standard en:far");
+  assert.deepEqual(context.hodlVanityStatusNote[2].values, { account: 1, index: 20 });
+  assert.deepEqual(formatted.slice(-3), three, "each note is formatted separately");
+
+  locale = "fr";
+  formatted = [];
+  context.hodlRefreshVanityLocale();
+  assert.deepEqual(formatted, three, "a language switch formats every retained note again");
+  assert.equal(status.textContent, "fr:saved fr:off-standard fr:far");
 });
 
 test("the masked vanity passphrase text cannot be selected", () => {
@@ -1345,33 +1538,37 @@ test("the masked vanity passphrase text cannot be selected", () => {
   assert.match(rule[0], /user-select: none; -webkit-user-select: none;/);
 });
 
-// Source checks: the note reaches the screen only under the run's flag.
-test("the non-standard-path note is gated on the run's flag in the results and the Update Key status", () => {
+// Source checks: each note reaches the screen only under its own gate.
+test("the vanity path notes are gated in the results and the Update Key status", () => {
   const app = readFileSync(join(root, "src/js/app.js"), "utf8");
   // The flag is computed once, when the run record is built, from the same
   // script, account path, and method the run snapshots.
   assert.match(app, /nonStandardPath: hodlVanityPathIsNonStandard\(inputs\.script, /, "the run record carries the flag");
-  // The results description emits the note paragraph only under the flag, and
-  // never for a BIP-85 child (its description already gives the rule).
+  // The results emit the off-standard paragraph only under the flag, and the
+  // far paragraph has its own data hook directly after it.
   assert.match(app, /run\.nonStandardPath && run\.sourceKind !== "bip85"[^;]*data-vanity-path-note/, "the results note is gated on the flag");
-  assert.match(app, /\$\{description\}<\/p>\s*\$\{pathNote\}/, "the note paragraph follows the description");
-  // The Update Key status is one translatable note per shape; the variants
-  // carrying the warning are chosen by the flag, not concatenated English.
-  const savedNote = app.match(/hodlVanitySetStatus\(hodlNote\(match\.index !== null[^]*?\{ key: match\.savedTo, n: match\.index, from: run\.sourceLabel \}\)\);/);
-  assert.ok(savedNote, "the Update Key status note is built inside the translating call");
-  assert.match(savedNote[0], /run\.nonStandardPath/, "the Update Key status note refers to the flag");
+  assert.match(app, /farPathNotes\.map\(\(note\) => `<p [^>]*data-vanity-far-note>\$\{hodlEscapeHtml\(hodlFormatNote\(note\)\)\}<\/p>/, "each far note gets its own escaped paragraph hook");
+  assert.match(app, /\$\{description\}<\/p>\s*\$\{pathNote\}\s*\$\{farNote\}/, "the path paragraphs follow the description in order");
+  // The saved sentence no longer contains a path warning. Whole notes are
+  // appended after it and passed to the status formatter as one list.
+  const savedNote = app.match(/let savedNote = hodlNote\(match\.index !== null[^]*?from: run\.sourceLabel/);
+  assert.ok(savedNote, "the Update Key saved note is built inside the translating call");
+  assert.doesNotMatch(savedNote[0], /run\.nonStandardPath/, "the saved sentence still selects a warning variant");
+  assert.match(app, /if \(run\.nonStandardPath\) statusNotes\.push\(hodlNote\(/, "the off-standard note is separate");
+  assert.match(app, /let farNote = hodlVanityFarPathWarning\(run, match\);\s*if \(farNote\) statusNotes\.push\(farNote\);/, "the far note is separate and follows it");
+  assert.match(app, /hodlVanitySetStatus\(statusNotes\.length === 1 \? savedNote : statusNotes\);/, "the status receives the saved note and all applicable warnings");
 });
 
 // The catalog collector (scripts/i18n-sources.mjs) sees only string literals
-// inside a translating call's first argument: the eight Update Key status
+// inside a translating call's first argument: the four Update Key saved
 // sentences must stay inside hodlNote(...), or the next catalog sync drops
-// their translations.
-test("the eight vanity Update Key status sentences reach the i18n source collector", async () => {
+// their translations. Path warnings are separate whole notes.
+test("the four vanity Update Key saved sentences reach the i18n source collector", async () => {
   const collected = await collectSources(root);
   const sources = collected instanceof Map ? [...collected.keys()] : [...collected];
   const prefix = "Saved to key {key}: ";
   const sentences = sources.filter((source) => typeof source === "string" && source.startsWith(prefix));
-  assert.equal(sentences.length, 8, "every Update Key status sentence is collected for translation");
+  assert.equal(sentences.length, 4, "every Update Key saved sentence is collected for translation");
   assert.ok(sources.includes("Saved to key {key}"), "the short 'Saved to key' title is collected too");
 });
 

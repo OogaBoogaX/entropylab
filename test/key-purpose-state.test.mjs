@@ -392,6 +392,7 @@ function vaultRestore(state) {
 // variable and gives every other note a fixture key. The formatting stub emits
 // a machine token into the sheet so the tests never pin wording or presentation.
 const NONSTANDARD_PATH_KEY = "note.nonStandardPath";
+const FAR_PATH_KEY = "note.farPath";
 const SCRIPT_LABELS = { bip44: "Legacy", bip49: "Nested SegWit", bip84: "Native SegWit", bip86: "Taproot" };
 const optionalExtract = (name) => source.match(new RegExp(`^(?:async )?function ${name}\\([^]*?^}`, "m"))?.[0] || "";
 
@@ -407,12 +408,14 @@ function noteHarness() {
     hodlNote: (text, vars = {}) => ({
       text,
       vars,
-      key: (vars && Object.hasOwn(vars, "types")) ? NONSTANDARD_PATH_KEY : "note.fixture",
+      key: (vars && Object.hasOwn(vars, "types")) ? NONSTANDARD_PATH_KEY : (vars && Object.hasOwn(vars, "index")) ? FAR_PATH_KEY : "note.fixture",
     }),
     hodlNoteKey: (note) => note?.key,
     hodlFormatNote: (note) => {
       formatted.push(note);
-      return context.hodlNoteKey(note) === NONSTANDARD_PATH_KEY ? `NONSTANDARD[${note.vars.types}]` : context.hodlNoteKey(note);
+      if (context.hodlNoteKey(note) === NONSTANDARD_PATH_KEY) return `NONSTANDARD[${note.vars.types}]`;
+      if (context.hodlNoteKey(note) === FAR_PATH_KEY) return `FAR[${note.vars.account ?? "none"}:${note.vars.index}]`;
+      return context.hodlNoteKey(note);
     },
     hodlResultHasSeed: () => false,
     hodlResultHasRoot: () => false,
@@ -434,13 +437,14 @@ function noteHarness() {
     "hodlWalletMessages",
     "hodlSheetWarnings",
   ].map(extract);
-  const added = ["hodlAccountOnStandardPath", "hodlNonStandardPathWarning"].map(optionalExtract);
+  const added = ["hodlAccountOnStandardPath", "hodlNonStandardPathWarning", "hodlFarPathWarning"].map(optionalExtract);
   vm.runInContext([...required, ...added, recovery[0]].join("\n"), context);
   return {
     context,
     formatted,
     keyOf: (note) => context.hodlNoteKey(note),
     nonStandard: () => formatted.filter((note) => context.hodlNoteKey(note) === NONSTANDARD_PATH_KEY),
+    far: () => formatted.filter((note) => context.hodlNoteKey(note) === FAR_PATH_KEY),
     reset: () => { formatted.length = 0; },
   };
 }
@@ -464,6 +468,20 @@ function noteWallet(paths, extra = {}) {
 function standardNoteWallet(network = "mainnet") {
   const coinType = network === "mainnet" ? 0 : 1;
   return noteWallet(Object.fromEntries(SCRIPT_IDS.map((id) => [id, `m/${PURPOSES[id]}'/${coinType}'/0'`])), { network });
+}
+
+function farNoteWallet(account = 0, index = 0) {
+  const wallet = standardNoteWallet();
+  for (const item of wallet.accounts) {
+    // accountIndex deliberately remains 0: the rule must read the parsed path.
+    item.accountPath = `m/${PURPOSES[item.def.id]}'/0'/${account}'`;
+    // Unsorted rows across both branches pin the smallest displayed index.
+    item.addressBranches = [
+      { branch: 0, rows: [{ index: index + 2 }, { index }] },
+      { branch: 1, rows: [{ index: index + 1 }] },
+    ];
+  }
+  return wallet;
 }
 
 function ruleAccount(id, path, overrides = {}) {
@@ -656,6 +674,100 @@ test("the recovery sheet repeats the note at the top and only in affected sectio
       assert.equal(section[1], warning, `${id} must carry it directly under the section heading`);
     }
   }
+});
+
+test("the far-path note starts at account 1 or address index 20 and uses the smallest row index", () => {
+  const notes = noteHarness();
+  for (const [account, index] of [[1, 0], [0, 20], [1, 20]]) {
+    notes.reset();
+    notes.context.hodlWalletMessages(farNoteWallet(account, index), "wallet");
+    assert.equal(notes.nonStandard().length, 0, `account ${account}, index ${index}`);
+    const far = notes.far();
+    assert.equal(far.length, 1, `account ${account}, index ${index}`);
+    assert.equal(far[0].vars.account, account);
+    assert.equal(far[0].vars.index, index);
+  }
+  for (const [account, index] of [[0, 0], [0, 19]]) {
+    notes.reset();
+    notes.context.hodlWalletMessages(farNoteWallet(account, index), "wallet");
+    assert.equal(notes.formatted.length, 0, `account ${account}, index ${index}`);
+  }
+});
+
+test("a far path without an account step reports only the starting index", () => {
+  const notes = noteHarness(), wallet = farNoteWallet(0, 20);
+  for (const account of wallet.accounts) account.accountPath = `m/${PURPOSES[account.def.id]}'/0'`;
+  notes.context.hodlWalletMessages(wallet, "wallet");
+  const far = notes.far();
+  assert.equal(far.length, 1);
+  assert.equal(far[0].vars.index, 20);
+  assert.equal(Object.hasOwn(far[0].vars, "account"), false);
+});
+
+test("far-path notes exclude other key sources and unreadable or wiped state never throws", () => {
+  const notes = noteHarness();
+  const imported = farNoteWallet(1, 20);
+  imported.imported = true;
+  const publicOnly = farNoteWallet(1, 20);
+  publicOnly.rootNode = null;
+  const wiped = farNoteWallet(1, 20);
+  wiped.rootNode = null;
+  wiped.entropy = null;
+  wiped.seed = null;
+  const wallets = [
+    imported,
+    publicOnly,
+    wiped,
+    { ...farNoteWallet(1, 20), kind: "single" },
+    { ...farNoteWallet(1, 20), kind: "msig" },
+  ];
+  for (const wallet of wallets) {
+    notes.reset();
+    assert.doesNotThrow(() => notes.context.hodlWalletMessages(wallet, wallet.kind === "msig" ? "multisig" : "wallet"));
+    assert.equal(notes.far().length, 0, wallet.kind);
+  }
+
+  const unreadable = farNoteWallet(0, 20);
+  for (const account of unreadable.accounts) account.accountPath = "not a derivation path";
+  notes.reset();
+  assert.doesNotThrow(() => notes.context.hodlWalletMessages(unreadable, "wallet"));
+  assert.equal(notes.far().length, 0);
+});
+
+test("off-standard and far notes stay ordered in the key view and far appears once on the sheet", () => {
+  const notes = noteHarness(), wallet = farNoteWallet(1, 20);
+  for (const account of wallet.accounts) account.accountPath = account.accountPath.replace(/^m\/\d+'/, "m/99'");
+
+  notes.context.hodlWalletMessages(wallet, "wallet");
+  assert.deepEqual(notes.formatted.map((note) => notes.keyOf(note)), [NONSTANDARD_PATH_KEY, FAR_PATH_KEY]);
+
+  notes.reset();
+  const text = notes.context.hodlRecoverySheetText(wallet, false, null, true), lines = text.split("\n");
+  const nonStandardWarning = "Warning: NONSTANDARD[Legacy, Nested SegWit, Native SegWit, Taproot]", farWarning = "Warning: FAR[1:20]";
+  assert.equal(lines.filter((line) => line === farWarning).length, 1, "once on the sheet, never in an account block");
+  const firstHeader = lines.findIndex((line) => line.startsWith("=== "));
+  assert.ok(firstHeader > 0);
+  const top = lines.slice(0, firstHeader), nonStandardAt = top.indexOf(nonStandardWarning);
+  assert.ok(nonStandardAt >= 0);
+  assert.equal(top.indexOf(farWarning), nonStandardAt + 1);
+  const far = notes.far();
+  assert.equal(far.length, 1);
+  assert.equal(far[0].vars.account, 1);
+  assert.equal(far[0].vars.index, 20);
+});
+
+test("the key view lists the off-standard note, then the far note, then the wallet's own warnings", () => {
+  const notes = noteHarness(), wallet = farNoteWallet(1, 20);
+  for (const account of wallet.accounts) account.accountPath = account.accountPath.replace(/^m\/\d+'/, "m/99'");
+  const ownWarning = notes.context.hodlNote("wallet warning");
+  wallet.warnings = [ownWarning];
+
+  notes.context.hodlWalletMessages(wallet, "key");
+  assert.deepEqual(notes.formatted.map((note) => notes.keyOf(note)), [
+    NONSTANDARD_PATH_KEY,
+    FAR_PATH_KEY,
+    notes.keyOf(ownWarning),
+  ]);
 });
 
 test("a saved OFF choice survives Edit Input + Derive and ON removes it again", async () => {

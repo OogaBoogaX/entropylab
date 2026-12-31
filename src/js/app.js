@@ -2303,10 +2303,30 @@ function hodlNonStandardPathWarning(wallet) {
   return { accountIds: affected.map((account) => account.def.id), note: hodlNote("Not on the standard path for: {types}. Keep the full path shown for each with every wallet backup. A wallet searching only standard paths will not find these addresses.", { types }) };
 }
 
+function hodlFarPathWarning(wallet) {
+  if (wallet?.kind !== "hd" || wallet.imported || wallet.rootNode === null) return null;
+  let accounts = Array.isArray(wallet.accounts) ? wallet.accounts : [];
+  for (let account of accounts) {
+    try {
+      let parsed = hodlParseCustomDerivationPath(account?.accountPath), accountNumber = parsed.components[2]?.index;
+      let rows = hodlAccountAddressBranches(account).flatMap((branch) => Array.isArray(branch?.rows) ? branch.rows : []);
+      let indexes = rows.map((row) => row?.index).filter((index) => Number.isSafeInteger(index) && index >= 0);
+      let index = indexes.length ? indexes.reduce((first, value) => Math.min(first, value), Infinity) : 0;
+      if ((accountNumber ?? 0) < 1 && index < 20) continue;
+      if (accountNumber === undefined) return hodlNote("Farther than many wallets look when restoring (starting index {index}). Keep the full path shown with every wallet backup. A wallet that checks only account 0, or only about 20 unused addresses ahead, may not find these addresses.", { index });
+      return hodlNote("Farther than many wallets look when restoring (account {account}, starting index {index}). Keep the full path shown with every wallet backup. A wallet that checks only account 0, or only about 20 unused addresses ahead, may not find these addresses.", { account: accountNumber, index });
+    } catch {
+      // An unreadable account path or branch list has no far-path note.
+    }
+  }
+  return null;
+}
+
 function hodlWalletMessages(wallet, idPrefix) {
   let warnings = [...wallet.warnings || []].filter((message) => !wallet.passphraseUsed || hodlNoteKey(message) !== "note.passphraseInUse"), notes = [...wallet.notes || []];
   if (wallet.passphraseUsed) warnings.unshift(hodlNote("A BIP39 passphrase is in use. It creates a different wallet, is not printed in the recovery sheet, and must be preserved separately to recover this wallet."));
-  let nonStandardPath = hodlNonStandardPathWarning(wallet);
+  let nonStandardPath = hodlNonStandardPathWarning(wallet), farPath = hodlFarPathWarning(wallet);
+  if (farPath) warnings.unshift(farPath);
   if (nonStandardPath) warnings.unshift(nonStandardPath.note);
   if (!warnings.length && !notes.length) return "";
   let items = [...warnings.map((message) => `<li class="is-warning">${hodlEscapeHtml(hodlFormatNote(message))}</li>`), ...notes.map((message) => `<li>${hodlEscapeHtml(hodlFormatNote(message))}</li>`)].join("");
@@ -3091,6 +3111,8 @@ function hodlSheetWarnings(lines, wallet) {
   for (let note of wallet.notes || []) lines.push(`Note: ${hodlFormatNote(note)}`);
   let nonStandardPath = hodlNonStandardPathWarning(wallet);
   if (nonStandardPath) lines.push(`Warning: ${hodlFormatNote(nonStandardPath.note)}`);
+  let farPath = hodlFarPathWarning(wallet);
+  if (farPath) lines.push(`Warning: ${hodlFormatNote(farPath)}`);
   for (let warning of wallet.warnings || []) lines.push(`Warning: ${hodlFormatNote(warning)}`);
   return nonStandardPath;
 }
@@ -27289,19 +27311,18 @@ function hodlVanityPlan(state, method, scriptId) {
   }
 }
 // The standard address path has exactly five steps: the type's own hardened
-// BIP-44/49/84/86 purpose, coin type 0' or 1', account 0', branch 0 or 1,
-// and an unhardened index below 20. Silent Payments judge only the first
-// three steps: a hardened purpose, coin type 0' or 1', and account 0'; a
-// longer path is allowed. The derivation grind puts every match on a
-// searched account index, so no match is on the standard path. An unknown
-// type or a malformed path says more, not less.
-function hodlVanityPathIsNonStandard(scriptId, accountPath, method) {
-  if (method !== "passphrase") return true;
+// BIP-44/49/84/86 purpose, coin type 0' or 1', a hardened account, branch 0
+// or 1, and an unhardened address index. Silent Payments judge only the
+// first three steps: a hardened purpose, coin type 0' or 1', and a hardened
+// account; a longer path is allowed. The account search supplies its starting
+// account in the hardened form it searches. Account numbers and address
+// indexes describe distance from the usual restore window, not whether the
+// path is standard. An unknown type or a malformed path says more, not less.
+function hodlVanityPathIsNonStandard(scriptId, accountPath) {
   if (!Array.isArray(accountPath) || accountPath.length < 3) return true;
   for (let component of accountPath) if (!Number.isInteger(component)) return true;
   let purpose = accountPath[0], coinType = accountPath[1], account = accountPath[2];
   if (purpose < VANITY_HARDENED || account < VANITY_HARDENED) return true;
-  if ((account & VANITY_MAX_INDEX) !== 0) return true;
   if (coinType !== VANITY_HARDENED && coinType !== VANITY_HARDENED + 1) return true;
   if (scriptId === "sp") return false;
   let standard = { p2pkh: 44, "p2sh-p2wpkh": 49, p2wpkh: 84, p2tr: 86 }[scriptId];
@@ -27309,7 +27330,49 @@ function hodlVanityPathIsNonStandard(scriptId, accountPath, method) {
   if ((purpose & VANITY_MAX_INDEX) !== standard) return true;
   let branch = accountPath[3], index = accountPath[4];
   if (branch !== 0 && branch !== 1) return true;
-  return index < 0 || index >= 20;
+  return index < 0 || index >= VANITY_HARDENED;
+}
+
+// The run path holds a passphrase run's account, or an account run's starting
+// account. Update Key reports the match's own account instead.
+function hodlVanityFarPathWarning(run, match = null) {
+  if (!run || run.sourceKind === "bip85") return null;
+  let path = Array.isArray(run.path) ? run.path : [];
+  let account = run.method === "derivation" && match ? match.index : path[2];
+  account = Number.isInteger(account) && account >= 0 ? (account & VANITY_MAX_INDEX) : 0;
+  let index = run.script === "sp" ? 0 : path.length >= 5 ? path[path.length - 1] : 0;
+  index = Number.isInteger(index) && index >= 0 ? (index & VANITY_MAX_INDEX) : 0;
+  if (account < 1 && index < 20) return null;
+  if (run.script === "sp") return hodlNote("Farther than many wallets look when restoring (account {account}). Keep the full path shown with every wallet backup. A wallet that checks only account 0, or only about 20 unused addresses ahead, may not find these addresses.", { account });
+  return hodlNote("Farther than many wallets look when restoring (account {account}, starting index {index}). Keep the full path shown with every wallet backup. A wallet that checks only account 0, or only about 20 unused addresses ahead, may not find these addresses.", { account, index });
+}
+
+function hodlVanityResultsFarPathNotes(run, matches) {
+  if (!run || run.sourceKind === "bip85") return [];
+  if (run.method !== "derivation") {
+    let note = hodlVanityFarPathWarning(run);
+    return note ? [note] : [];
+  }
+  if (!Array.isArray(matches) || matches.length === 0) return [];
+  let notes = [];
+  let path = Array.isArray(run.path) ? run.path : [];
+  let index = run.script === "sp" ? 0 : path.length >= 5 ? path[path.length - 1] : 0;
+  index = Number.isInteger(index) && index >= 0 ? (index & VANITY_MAX_INDEX) : 0;
+  // The index note names the lowest listed account; the account note follows it.
+  if (run.script !== "sp" && index >= 20) {
+    let account = matches.reduce((lowest, match) => {
+      let value = match?.index;
+      return Number.isInteger(value) && value >= 0 ? Math.min(lowest, value) : lowest;
+    }, Infinity);
+    if (account !== Infinity) {
+      let note = hodlVanityFarPathWarning(run, { index: account });
+      if (note) notes.push(note);
+    }
+  }
+  if (matches.some((match) => match?.index >= 1)) {
+    notes.push(hodlNote("Matches in account 1 or higher are farther than many wallets look when restoring. Keep the full path shown with every wallet backup. A wallet that checks only account 0 may not find them."));
+  }
+  return notes;
 }
 // The typed settings alone: prefix, counters, and ranges. Cheap and free of
 // key material, so the Start button can re-check it on every keystroke.
@@ -27490,13 +27553,14 @@ function hodlRenderVanityOut() {
     : derivation
     ? hodlT("Each row is a BIP32 account index of key {key} — with its passphrase unchanged, {where} starts with the prefix. Update key sets that account on the key and re-derives it, so the Keys tab, its exports, and the Journal show this wallet.", { key: run.sourceLabel, where })
     : hodlT("Each row is a new BIP39 passphrase for key {key}: the starting passphrase followed by the counter characters. With this key's seed words it derives {where}. Update key writes the passphrase to the key and re-derives it, so the Keys tab, its exports, and the Journal show this wallet. Anyone holding the words and this passphrase holds the coins.", { key: run.sourceLabel, where });
-  // A run whose path is not the standard one for its address type warns that
-  // a wallet restored from the words alone scans the standard path at
-  // account 0 and will not find the match. A BIP-85 child's description
-  // already gives its own rule.
+  // Off-standard and far paths have separate backup notes; either can apply
+  // without the other. A BIP-85 child's description already gives its own
+  // rule, so it gets neither.
   let pathNote = run.nonStandardPath && run.sourceKind !== "bip85"
-    ? `<p class="field-note" data-vanity-path-note>${hodlT("This match is not on the standard path for its address type. Keep the full path with every backup of the words: a wallet restoring from the words alone will not find this address.")}</p>`
+    ? `<p class="field-note" data-vanity-path-note>${hodlT("This match is not on the standard path for its address type. Keep the full path shown with every wallet backup. A wallet searching only standard paths will not find this address.")}</p>`
     : "";
+  let farPathNotes = hodlVanityResultsFarPathNotes(run, hodlVanityMatches);
+  let farNote = farPathNotes.map((note) => `<p class="field-note" data-vanity-far-note>${hodlEscapeHtml(hodlFormatNote(note))}</p>`).join("");
   // The same privacy switch as the key view, red while passphrases show.
   let reveal = derivation ? "" : `<div class="wallet-data-actions no-print">${hodlPrivacyBarMarkup({ id: "vanity-reveal", revealed: hodlVanityReveal, describedBy: "vanity-matches-description" })}</div>`;
   let actionHeader = run.sourceKind === "bip85" ? hodlTText("Child status") : hodlTText("Update Key");
@@ -27512,6 +27576,7 @@ function hodlRenderVanityOut() {
   box.style.setProperty("--vanity-pass-width", `${passWidth}ch`);
   box.innerHTML = `<p class="muted label-description" id="vanity-matches-description">${description}</p>
       ${pathNote}
+      ${farNote}
       ${reveal}
       <div class="wallet-address-table"><div class="wallet-table wallet-table-public" role="region" tabindex="0" aria-label="${hodlTAttr("Matching vanity addresses table")}"><table aria-rowcount="${hodlVanityMatches.length + 1}"><caption class="sr-only">${hodlT("Matching vanity addresses")}</caption><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div></div>
       ${overflow}`;
@@ -27559,8 +27624,9 @@ function hodlVanitySyncControls() {
 // switch can say it again (hodlRefreshVanityLocale).
 function hodlVanitySetStatus(note) {
   hodlVanityStatusNote = note;
+  let notes = Array.isArray(note) ? note : [note];
   let status = document.getElementById("vanity-status");
-  if (status) status.textContent = hodlFormatNote(note);
+  if (status) status.textContent = notes.map((item) => hodlFormatNote(item)).join(" ");
 }
 function hodlSetVanityError(note) {
   hodlVanityErrorNote = note || null;
@@ -27631,7 +27697,7 @@ function hodlRunVanity() {
   // The run's key, method, and passphrase are fixed at start; snapshot them
   // so the results (and Update key) cannot drift if the form changes mid-grind.
   let vanityRunPath = [...inputs.pathPrefix, ...inputs.path];
-  hodlVanityRun = { method: inputs.method, script: inputs.script, sourceId: inputs.sourceId, sourceLabel: inputs.sourceLabel, sourceFingerprint: inputs.sourceFingerprint, sourceKind: hodlVanitySourceState()?.isBip85Child ? "bip85" : "key", passphrase: inputs.passphrase, accountHardened: inputs.accountHardened, path: vanityRunPath, pathText: vanityPathString(vanityRunPath), nonStandardPath: hodlVanityPathIsNonStandard(inputs.script, vanityRunPath, inputs.method), logGeneration };
+  hodlVanityRun = { method: inputs.method, script: inputs.script, sourceId: inputs.sourceId, sourceLabel: inputs.sourceLabel, sourceFingerprint: inputs.sourceFingerprint, sourceKind: hodlVanitySourceState()?.isBip85Child ? "bip85" : "key", passphrase: inputs.passphrase, accountHardened: inputs.accountHardened, path: vanityRunPath, pathText: vanityPathString(vanityRunPath), nonStandardPath: hodlVanityPathIsNonStandard(inputs.script, vanityRunPath), logGeneration };
   hodlRenderVanityOut();
   hodlVanityRunning = true;
   hodlJournalLog("grind-start", "", "vanity");
@@ -27891,24 +27957,20 @@ async function hodlVanityApplyMatch(index) {
       }
     }
     let changed = run.sourceLabel !== match.savedTo;
-    // One translatable note per shape: when the run's path is not the standard
-    // one for the address type, the warning sentence is part of the note's own
-    // text — never English concatenated after a translated string.
-    hodlVanitySetStatus(hodlNote(match.index !== null
+    // Whole translated sentences are joined, never pieces of one: the saved
+    // note stays intact and any path warnings are separate notes after it.
+    let savedNote = hodlNote(match.index !== null
       ? changed
-        ? run.nonStandardPath
-          ? "Saved to key {key}: account {n} is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it. This match is not on the standard path for its address type. Keep the full path with every backup of the words: a wallet restoring from the words alone will not find this address."
-          : "Saved to key {key}: account {n} is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it."
-        : run.nonStandardPath
-          ? "Saved to key {key}: account {n} is now on the key. Open the Keys tab to review and export it. This match is not on the standard path for its address type. Keep the full path with every backup of the words: a wallet restoring from the words alone will not find this address."
-          : "Saved to key {key}: account {n} is now on the key. Open the Keys tab to review and export it."
+        ? "Saved to key {key}: account {n} is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it."
+        : "Saved to key {key}: account {n} is now on the key. Open the Keys tab to review and export it."
       : changed
-        ? run.nonStandardPath
-          ? "Saved to key {key}: the new passphrase is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it. This match is not on the standard path for its address type. Keep the full path with every backup of the words: a wallet restoring from the words alone will not find this address."
-          : "Saved to key {key}: the new passphrase is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it."
-        : run.nonStandardPath
-          ? "Saved to key {key}: the new passphrase is now on the key. Open the Keys tab to review and export it. This match is not on the standard path for its address type. Keep the full path with every backup of the words: a wallet restoring from the words alone will not find this address."
-          : "Saved to key {key}: the new passphrase is now on the key. Open the Keys tab to review and export it.", { key: match.savedTo, n: match.index, from: run.sourceLabel }));
+        ? "Saved to key {key}: the new passphrase is now on the key — its master fingerprint and LifeHash changed from {from} to {key}. Open the Keys tab to review and export it."
+        : "Saved to key {key}: the new passphrase is now on the key. Open the Keys tab to review and export it.", { key: match.savedTo, n: match.index, from: run.sourceLabel });
+    let statusNotes = [savedNote];
+    if (run.nonStandardPath) statusNotes.push(hodlNote("This match is not on the standard path for its address type. Keep the full path shown with every wallet backup. A wallet searching only standard paths will not find this address."));
+    let farNote = hodlVanityFarPathWarning(run, match);
+    if (farNote) statusNotes.push(farNote);
+    hodlVanitySetStatus(statusNotes.length === 1 ? savedNote : statusNotes);
   } catch (exception) {
     hodlSetVanityError(hodlErrorSpecFrom(exception));
   } finally {

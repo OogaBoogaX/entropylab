@@ -930,8 +930,9 @@ test("a Vanity run judges its whole path against the standard path", () => {
   const standard = run("p2wpkh", [84 + H, H, H], [0, 0]);
   assert.equal(standard.nonStandardPath, false);
   assert.equal(standard.path.length, 5);
-  assert.equal(run("p2wpkh", [84 + H, H, H], [0, 20]).nonStandardPath, true);
+  assert.equal(run("p2wpkh", [84 + H, H, H], [0, 20]).nonStandardPath, false);
   assert.equal(run("p2wpkh", [84 + H, H, H], [2, 0]).nonStandardPath, true);
+  assert.equal(run("p2wpkh", [84 + H, H, H], [0, H]).nonStandardPath, true);
   assert.equal(run("sp", [352 + H, H, H], [0 + H, 0]).nonStandardPath, false);
 });
 

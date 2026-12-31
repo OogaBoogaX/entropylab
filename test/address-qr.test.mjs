@@ -31,6 +31,43 @@ test("vanity saved labels move to the last applied match", async () => {
   assert.equal(only.savedTo, "Only key");
 });
 
+test("a far-path note is escaped in the Vanity results", async () => {
+  const H = 0x80000000;
+  const matches = [{ address: ADDRESS, index: 5, savedTo: "" }];
+  const vanityOut = {
+    innerHTML: "",
+    querySelectorAll: () => [],
+    style: { setProperty() {}, removeProperty() {} },
+    addEventListener() {},
+  };
+  const vanityHeading = {};
+  const slice = await loadAppFunctions(["hodlRenderVanityOut"], {
+    stubs: {
+      hodlKeys: [],
+      PREVIEW: false,
+      hodlVanityMatches: matches,
+      hodlVanityRun: {
+        method: "derivation",
+        script: "p2wpkh",
+        sourceKind: "key",
+        accountHardened: true,
+        path: [84 + H, H, H, 0, 0],
+      },
+      hodlVanityMethod: () => "derivation",
+      hodlFormatNote: () => "<i>far</i>",
+      hodlSyncWorkspaceCounts: () => {},
+      document: {
+        getElementById: (id) => id === "vanity-out" ? vanityOut : id === "vanity-matches-heading" ? vanityHeading : null,
+      },
+    },
+  });
+  slice.hodlRenderVanityOut();
+  const farNote = vanityOut.innerHTML.match(/<p[^>]*data-vanity-far-note[^>]*>([^]*?)<\/p>/);
+  assert.ok(farNote, "the far-path note was not rendered");
+  assert.equal(farNote[1], "&lt;i&gt;far&lt;/i&gt;");
+  assert.ok(!vanityOut.innerHTML.includes("<i>far"), "the far-path note was rendered as HTML");
+});
+
 test("a vanity match is saved only while its key keeps the saved derivation", async () => {
   // Key Station keeps these settings on fields; the result carries the
   // fingerprint, not script/path/account duplicates.
