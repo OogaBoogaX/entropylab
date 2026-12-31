@@ -226,7 +226,9 @@ function pageNetworkFixture({
     derivationPath: document.getElementById("derivation-path"),
     apply(choice) {
       pageNetworkKeys.hodlApplyNetworkDefault(choice);
+      const sent = [...events];
       events.length = 0;
+      return sent;
     },
     restore() {
       fixture.active = 0;
@@ -1207,6 +1209,32 @@ test("the Key Station and station passphrase resets resolve their own refusals",
 });
 
 // ---- An off-screen Key Station follows the page's network ------------------
+
+test("the page network changes only unfinished key inputs", () => {
+  const editedEvents = [
+    { type: "input", bubbles: true },
+    { type: "change", bubbles: true },
+  ];
+  const station = pageNetworkFixture();
+  station.restore();
+  assert.deepEqual(station.apply("mainnet"), editedEvents);
+  assert.equal(station.network.value, "0'");
+  assert.equal(station.away.fields.coinType, "0'");
+
+  const unfinished = pageNetworkFixture();
+  unfinished.source.result = null;
+  assert.deepEqual(unfinished.apply("mainnet"), editedEvents);
+  assert.equal(unfinished.network.value, "0'");
+
+  const finished = pageNetworkFixture();
+  const before = JSON.parse(JSON.stringify(finished.source));
+  for (const choice of ["signet", "mainnet"]) {
+    assert.deepEqual(finished.apply(choice), [], `${choice}: a finished key's form was changed`);
+    assert.equal(finished.network.value, "1'", `${choice}: a finished key's coin type changed`);
+    assert.deepEqual(finished.source, before, `${choice}: a finished key changed`);
+    assert.equal(finished.away.followNetwork, true, `${choice}: the parked station was not marked`);
+  }
+});
 
 test("an off-screen station follows regtest to Bitcoin once, then needs no second repair", () => {
   const ui = pageNetworkFixture();

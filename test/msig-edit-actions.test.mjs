@@ -323,9 +323,10 @@ function runRealAppSlice(context, name, isAsync = false) {
 }
 
 function installMsigNetworkBuild(context, pageNetwork, coinType = "1") {
+  const events = [];
   const elements = {
     "msig-error": { textContent: "" },
-    "msig-network": { value: coinType, dispatchEvent() {} },
+    "msig-network": { value: coinType, dispatchEvent(event) { events.push(event.type); } },
   };
   Object.assign(context, {
     hodlNetworkChoice: pageNetwork,
@@ -397,7 +398,7 @@ function installMsigNetworkBuild(context, pageNetwork, coinType = "1") {
   context.errorSpec = null;
   for (const name of ["hodlError", "hodlNetworkFamily", "hodlNetworkFromCoinType", "hodlReadCoinType", "hodlApplyNetworkDefault"]) runRealAppSlice(context, name);
   runRealAppSlice(context, "hodlBuildMsig", true);
-  return { elements, progress: { setTotal() {}, step() {} } };
+  return { elements, events, progress: { setTotal() {}, step() {} } };
 }
 
 function networkEditHarness(pageNetwork = "mainnet") {
@@ -482,6 +483,107 @@ test("a fresh multisig station refuses a family mismatch before reading a co-sig
   assert.equal(context.errorSpec.raw, "coin-type-sentinel");
   assert.equal(keyReads, 0);
   assert.equal(context.hodlMsigs.length, 2);
+});
+
+test("the page network changes only unfinished multisig inputs", () => {
+  for (const selected of ["station", "unfinished"]) {
+    const { context, original } = harness();
+    if (selected === "station") context.hodlActiveMsig = 0;
+    else original.result = null;
+    const { elements, events } = installMsigNetworkBuild(context, "regtest", "1");
+    context.hodlApplyNetworkDefault("mainnet");
+    assert.deepEqual(events, ["input"], selected);
+    assert.equal(elements["msig-network"].value, "0", selected);
+  }
+
+  const { context, original } = harness();
+  original.result = { ...original.result, network: "regtest" };
+  const { elements, events } = installMsigNetworkBuild(context, "regtest", "1");
+  const before = json(original);
+  context.hodlWalletResult = original.result;
+  for (const choice of ["signet", "mainnet"]) {
+    events.length = 0;
+    context.hodlApplyNetworkDefault(choice);
+    assert.deepEqual(events, [], `${choice}: a finished wallet's form was changed`);
+    assert.equal(elements["msig-network"].value, "1", `${choice}: a finished wallet's coin type changed`);
+    assert.deepEqual(json(original), before, `${choice}: a finished wallet changed`);
+    assert.equal(original.walletNetwork, undefined, `${choice}: a finished wallet gained a station network`);
+    assert.equal(context.hodlWalletResult, original.result, `${choice}: the shown wallet result changed`);
+  }
+});
+
+function summaryNetworkHarness() {
+  const elements = Object.fromEntries([
+    "key-summary-fingerprint", "key-summary-method", "key-summary-script", "key-summary-network",
+    "key-summary-path", "key-summary-lifehash", "key-edit-inputs", "msig-summary-policy",
+    "msig-summary-script", "msig-summary-network", "msig-edit-inputs",
+  ].map((id) => [id, {
+    hidden: true,
+    textContent: "",
+    innerHTML: "",
+    disabled: true,
+    removeAttribute() {},
+  }]));
+  const context = vm.createContext({
+    hodlKeys: [],
+    hodlActiveKey: -1,
+    hodlMsigs: [],
+    hodlActiveMsig: -1,
+    hodlNetworkChoice: "signet",
+    hodlNetworkNames: NETWORK_LABELS,
+    hodlTText: (text) => text,
+    document: { getElementById: (id) => elements[id] || null },
+    hodlKeySummaryMethodText: () => "",
+    hodlKeySummaryScript: () => "",
+    hodlKeySummaryPath: () => "",
+    hodlPublicInlineHtml: () => "",
+    hodlFillKeyTabLifehash() {},
+    hodlSizeKeySummaryLifehash() {},
+    hodlEditKeyInputs() {},
+    hodlEditMsigInputs() {},
+    hodlMsigPolicyName: () => "",
+    hodlMsigScriptLabel: () => "",
+    requestAnimationFrame() {},
+  });
+  runRealAppSlice(context, "hodlPaintKeySummary");
+  runRealAppSlice(context, "hodlPaintMsigSummary");
+  return { context, elements };
+}
+
+test("finished key and multisig summaries name their own result network", () => {
+  const { context, elements } = summaryNetworkHarness();
+  const ids = ["key-summary-network", "msig-summary-network"];
+  for (const network of Object.keys(NETWORK_LABELS)) {
+    context.hodlKeys = [{ isLab: false, result: { network } }];
+    context.hodlActiveKey = 0;
+    context.hodlMsigs = [{ isLab: false, result: { kind: "msig", network, script: "p2wsh" } }];
+    context.hodlActiveMsig = 0;
+    context.hodlPaintKeySummary();
+    context.hodlPaintMsigSummary();
+    for (const id of ids) {
+      assert.equal(elements[id].textContent, NETWORK_LABELS[network], `${id}: ${network}`);
+      assert.equal(elements[id].hidden, false, `${id}: ${network}`);
+    }
+  }
+
+  context.hodlTText = (text) => `repainted:${text}`;
+  context.hodlPaintKeySummary();
+  context.hodlPaintMsigSummary();
+  for (const id of ids) assert.equal(elements[id].textContent, `repainted:${NETWORK_LABELS.regtest}`, `${id}: repaint`);
+
+  for (const result of [{}, { network: "unknown" }, null]) {
+    context.hodlKeys[0].result = result;
+    context.hodlMsigs[0].result = result;
+    context.hodlPaintKeySummary();
+    context.hodlPaintMsigSummary();
+    for (const id of ids) {
+      assert.equal(elements[id].textContent, "", `${id}: unknown network text`);
+      assert.equal(elements[id].hidden, true, `${id}: unknown network visibility`);
+    }
+  }
+
+  const shell = readFileSync(new URL("../src/shell.html", import.meta.url), "utf8");
+  for (const id of ids) assert.ok(shell.includes(`id="${id}"`), `${id} is missing from the shell`);
 });
 
 function restoreNetworkHarness(state, pageNetwork) {

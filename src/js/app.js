@@ -22561,6 +22561,12 @@ function hodlPaintKeySummary() {
   }
   if (method) method.textContent = hodlKeySummaryMethodText(state);
   if (script) script.textContent = hodlTText(state?.createdScript || hodlKeySummaryScript(state));
+  let network = document.getElementById("key-summary-network");
+  if (network) {
+    let networkName = hodlNetworkNames[state?.result?.network];
+    network.textContent = networkName ? hodlTText(networkName) : "";
+    network.hidden = !networkName;
+  }
   if (path) {
     let value = state?.createdPath || hodlKeySummaryPath(state);
     path.innerHTML = value ? hodlPublicInlineHtml(value, { clipboard: false }) : "";
@@ -23442,6 +23448,12 @@ function hodlPaintMsigSummary() {
     policy.tabIndex = -1;
   }
   if (script) script.textContent = state?.createdScript || hodlMsigScriptLabel(state?.result?.script);
+  let network = document.getElementById("msig-summary-network");
+  if (network) {
+    let networkName = hodlNetworkNames[state?.result?.network];
+    network.textContent = networkName ? hodlTText(networkName) : "";
+    network.hidden = !networkName;
+  }
   let cosigners = document.getElementById("msig-summary-cosigners");
   if (cosigners) {
     // Each key the multisig needs, named by its master fingerprint and its
@@ -28090,7 +28102,7 @@ function hodlApplyNetworkDefault(network) {
     if (other !== state && other?.isLab && other.importedKeyId == null && other.editSourceId == null) other.followNetwork = true;
   }
   let coinType = document.getElementById("network");
-  if (coinType) {
+  if (coinType && (state?.isLab || !state?.result)) {
     let hardened = document.getElementById("network-harden")?.checked !== false;
     coinType.value = `${hodlDefaultCoinType()}${hardened ? "'" : ""}`;
     coinType.dispatchEvent(new Event("input", { bubbles: true }));
@@ -28102,7 +28114,7 @@ function hodlApplyNetworkDefault(network) {
     }
   }
   let msigCoinType = document.getElementById("msig-network");
-  if (msigCoinType) {
+  if (msigCoinType && (msigState?.isLab || !msigState?.result)) {
     msigCoinType.value = String(hodlDefaultCoinType());
     msigCoinType.dispatchEvent(new Event("input", { bubbles: true }));
   }
