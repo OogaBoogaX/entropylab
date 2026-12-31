@@ -2020,3 +2020,73 @@ test("Convert after Keep writes the vault text back into privateKeys", async () 
     globalThis.document = previous;
   }
 });
+
+test("the Secure entry control names the online lock when the lock is why it is off", async () => {
+  const previous = globalThis.document;
+  const previousLock = globalThis.hodlFileLock;
+  const doc = new MiniDocument();
+  globalThis.document = doc;
+  try {
+    const host = doc.createElement("div");
+    host.id = "secure-entry-host";
+    doc.body.append(host);
+    const mod = await loadAppFunctions(["hodlRenderSecureEntryControl"], {
+      stubs: {
+        ...realSecureEntryStubs,
+        hodlSecureEntryAvailable: () => true,
+        hodlSecureSeedActive: () => true,
+        hodlSecureSeedPickerShown: () => true,
+        hodlSecureKeyActive: () => false,
+        hodlSecureKeyFormApplies: () => true,
+        hodlSecureDiceActive: () => false,
+        hodlSecureDicePadShown: () => true,
+        hodlSecureCardsActive: () => false,
+        hodlSecureCardsPadShown: () => true,
+        hodlSecureEntryToggle: () => {},
+        hodlT: (text) => text,
+        hodlTText: (text) => text,
+      },
+      settable: ["hodlSecureEntryOn"],
+    });
+    const draw = (on, answer) => {
+      mod.__set.hodlSecureEntryOn(on);
+      if (answer === null) delete globalThis.hodlFileLock;
+      else globalThis.hodlFileLock = { secureEntryAllowed: () => answer };
+      mod.hodlRenderSecureEntryControl();
+      return doc.getElementById("secure-entry-switch");
+    };
+
+    const blocked = draw(false, false);
+    assert.ok(blocked);
+    assert.equal(blocked.hasAttribute("data-online-lock-blocked"), true);
+    assert.equal(blocked.getAttribute("aria-describedby"), "online-lock-note");
+    assert.equal(blocked.disabled, true);
+    const blockedMarkup = host.innerHTML;
+
+    const allowed = draw(false, true);
+    assert.ok(allowed);
+    assert.equal(allowed.hasAttribute("data-online-lock-blocked"), false);
+    assert.equal(allowed.hasAttribute("aria-describedby"), false);
+    assert.equal(allowed.disabled, false);
+    const allowedMarkup = host.innerHTML;
+    const blockedWithoutLockAttributes = blockedMarkup
+      .replace(/\sdata-online-lock-blocked(?:="[^"]*")?/, "")
+      .replace(/\saria-describedby="online-lock-note"/, "")
+      .replace(/\sdisabled(?:="[^"]*")?/, "");
+    assert.notEqual(blockedWithoutLockAttributes, allowedMarkup);
+
+    const noLock = draw(false, null);
+    assert.ok(noLock);
+    assert.equal(noLock.hasAttribute("data-online-lock-blocked"), false);
+    assert.equal(noLock.hasAttribute("aria-describedby"), false);
+
+    const on = draw(true, false);
+    assert.ok(on);
+    assert.equal(on.hasAttribute("data-online-lock-blocked"), false);
+    assert.equal(on.hasAttribute("aria-describedby"), false);
+  } finally {
+    globalThis.document = previous;
+    if (previousLock === undefined) delete globalThis.hodlFileLock;
+    else globalThis.hodlFileLock = previousLock;
+  }
+});
