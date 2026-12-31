@@ -22608,6 +22608,15 @@ function hodlRestoreFormFields(state) {
     }
   });
 }
+function hodlFollowPageNetwork() {
+  let coinType = document.getElementById("network");
+  if (coinType && hodlNetworkFamily(hodlSelectedKeyNetwork()) !== hodlNetworkFamily(hodlNetworkChoice)) {
+    let hardened = document.getElementById("network-harden")?.checked !== false;
+    coinType.value = `${hodlDefaultCoinType()}${hardened ? "'" : ""}`;
+    coinType.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+}
+
 function hodlSetMode(mode) {
   hodlCaptureKey();
 
@@ -22621,12 +22630,7 @@ function hodlSetMode(mode) {
   hodlRenderKeyForm();
   hodlRestoreFormFields(state);
   if (mode === "key" && !hodlBrainHdActive() && state?.importedKeyId == null) {
-    let coinType = document.getElementById("network");
-    if (coinType && hodlNetworkFamily(hodlSelectedKeyNetwork()) !== hodlNetworkFamily(hodlNetworkChoice)) {
-      let hardened = document.getElementById("network-harden")?.checked !== false;
-      coinType.value = `${hodlDefaultCoinType()}${hardened ? "'" : ""}`;
-      coinType.dispatchEvent(new Event("input", { bubbles: true }));
-    }
+    hodlFollowPageNetwork();
   }
   hodlUpdateSeedLengthControl();
   hodlUpdateDerivationPathPreview();
@@ -22886,6 +22890,10 @@ function hodlRestoreKey() {
   hodlRefreshKeyResult();
   hodlSyncKeyResultView();
   hodlQueueMasterFingerprintPreview(0);
+  if (state.followNetwork) {
+    delete state.followNetwork;
+    hodlFollowPageNetwork();
+  }
   hodlUpdateDerivationPathPreview();
   hodlSyncKeyClearButton();
   hodlSyncDeriveButton();
@@ -28070,6 +28078,9 @@ function hodlApplyNetworkDefault(network) {
   let state = hodlKeys[hodlActiveKey];
   if (state?.isLab && state.importedKeyId != null) state.importedNetworkChoice = hodlNetworkChoice;
   hodlKeyManagerSyncReviewedContext();
+  for (let other of hodlKeys) {
+    if (other !== state && other?.isLab && other.importedKeyId == null) other.followNetwork = true;
+  }
   let coinType = document.getElementById("network");
   if (coinType) {
     let hardened = document.getElementById("network-harden")?.checked !== false;

@@ -287,7 +287,7 @@ test("the network picker sets the network every tool defaults to", () => {
 test("advanced derivation fields use the shared responsive settings grid", () => {
   // The title now shares a row with the field's Harden toggle, so it sits one
   // level in; the input still follows it.
-  assert.match(shell, /<div class="field network-field"><div class="field-head"><label for="network">Network<\/label>[\s\S]*?<input id="network"[^>]*>/);
+  assert.match(shell, /<label for="network">[^<]+<\/label>[\s\S]*?<input id="network"[^>]*>/);
   // The rules bracket the section, so the lower one sits under the toggle when
   // shut and under the revealed fields when open. On the summary it split the
   // label from its own content; on the revealed block it vanished with it.

@@ -96,6 +96,140 @@ const keyWallet = () => pickers.hodlMnemonicWalletWithProgress(WORDS, PASS, "mai
 const keyState = (result) => ({ ...pickers.hodlNewKeyState("Key 1", 1, 1), result, fields: { seed: WORDS, pass: PASS } });
 const labState = { isLab: true, id: 0, name: "Key Station", fields: {} };
 
+// ---- Off-screen station network fixture -----------------------------------
+
+// Load this slice with the others, before any test is registered: load()
+// temporarily replaces globalThis.document, so a late top-level load can race
+// a running DOM test and delete its document.
+const pageNetworkSource = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+const pageNetworkReal = new Set([
+  "hodlRestoreKey",
+  "hodlCaptureKey",
+  "hodlApplyNetworkDefault",
+  "hodlSelectedKeyNetwork",
+  "hodlSelectedNetwork",
+  "hodlNetworkFromCoinType",
+  "hodlNetworkFamily",
+  "hodlDefaultCoinType",
+]);
+// On the pre-fix source the real controllers still load, so the regression
+// below fails because the station is not marked or repaired, not on an import.
+if (/^function hodlFollowPageNetwork\(/m.test(pageNetworkSource)) pageNetworkReal.add("hodlFollowPageNetwork");
+let pageNetworkDocument = null;
+const pageNetworkStubs = {
+  document: new Proxy({
+    getElementById: (id) => pageNetworkDocument?.getElementById(id) ?? null,
+    querySelectorAll: () => [],
+    dispatchEvent: (event) => pageNetworkDocument?.dispatchEvent(event),
+  }, {
+    get: (target, key) => key in target ? target[key] : inert,
+  }),
+  window: inert,
+  Event: class {
+    constructor(type, options = {}) {
+      this.type = type;
+      this.bubbles = options.bubbles === true;
+    }
+  },
+  CustomEvent: class {
+    constructor(type, options = {}) {
+      this.type = type;
+      this.bubbles = options.bubbles === true;
+      this.detail = options.detail;
+    }
+  },
+  hodlReadCoinType: (select) => Number.parseInt(select.value, 10),
+  hodlKeyManagerSyncReviewedContext() {},
+  hodlSyncSelect() {},
+};
+for (const [, name] of pageNetworkSource.matchAll(/^(?:async )?function (hodl\w+)\(/gm)) {
+  if (!pageNetworkReal.has(name) && !(name in pageNetworkStubs)) pageNetworkStubs[name] = inert;
+}
+const pageNetworkKeys = await load([...pageNetworkReal], {
+  stubs: pageNetworkStubs,
+  settable: ["hodlKeys", "hodlActiveKey", "hodlNetworkChoice", "hodlNetworkDefault"],
+});
+
+function pageNetworkFixture({
+  coinType = "1'",
+  pageNetwork = "regtest",
+  harden = true,
+  importedKeyId = null,
+  finished = false,
+  derivationPath = null,
+  derivationAccountPath = null,
+} = {}) {
+  const accountPath = `m/84'/${coinType}/0'`;
+  const away = {
+    isLab: !finished,
+    id: finished ? 7 : 0,
+    name: finished ? "Finished" : "Key Station",
+    mode: "key",
+    accountId: "bip84",
+    importedKeyId,
+    fields: {
+      coinType,
+      derivationPath: derivationPath ?? `${accountPath}/0/7`,
+      derivationAccountPath: derivationAccountPath ?? accountPath,
+    },
+    result: finished ? { masterIdentity: "finished" } : null,
+  };
+  const onScreen = { isLab: false, id: 8, fields: { coinType }, result: { masterIdentity: "on-screen" } };
+  const fixture = { keys: [away, onScreen], active: 1 };
+  const elements = new Map(), events = [];
+  const document = {
+    getElementById(id) {
+      if (!elements.has(id)) {
+        const element = {
+          value: "",
+          checked: true,
+          hidden: false,
+          innerHTML: "",
+          dataset: {},
+          dispatchEvent(event) {
+            if (id === "network") {
+              events.push({ type: event.type, bubbles: event.bubbles });
+              if (event.type === "input") {
+                // The form's existing input handler captures the active
+                // ordinary station's coin type. Finished keys are not forms.
+                const state = fixture.keys[fixture.active];
+                if (state?.isLab && state.importedKeyId == null) state.fields.coinType = element.value;
+              }
+            }
+            return true;
+          },
+        };
+        elements.set(id, element);
+      }
+      return elements.get(id);
+    },
+    dispatchEvent() {},
+  };
+  pageNetworkDocument = document;
+  const network = document.getElementById("network");
+  network.value = coinType;
+  document.getElementById("network-harden").checked = harden;
+  pageNetworkKeys.__set.hodlKeys(fixture.keys);
+  pageNetworkKeys.__set.hodlActiveKey(fixture.active);
+  pageNetworkKeys.__set.hodlNetworkChoice(pageNetwork);
+  pageNetworkKeys.__set.hodlNetworkDefault(pageNetwork === "mainnet" ? "mainnet" : "testnet");
+  return {
+    away,
+    network,
+    events,
+    derivationPath: document.getElementById("derivation-path"),
+    apply(choice) {
+      pageNetworkKeys.hodlApplyNetworkDefault(choice);
+      events.length = 0;
+    },
+    restore() {
+      fixture.active = 0;
+      pageNetworkKeys.__set.hodlActiveKey(0);
+      pageNetworkKeys.hodlRestoreKey();
+    },
+  };
+}
+
 test("the fixtures: a zeroed wallet reads back as the all-zero entropy's words", async () => {
   const result = await keyWallet();
   assert.equal(pickers.hodlResultMnemonic(result), WORDS);
@@ -1064,4 +1198,87 @@ test("the Key Station and station passphrase resets resolve their own refusals",
     if (previous === undefined) delete globalThis.hodlFileLock;
     else globalThis.hodlFileLock = previous;
   }
+});
+
+// ---- An off-screen Key Station follows the page's network ------------------
+
+test("an off-screen station follows regtest to Bitcoin once, then needs no second repair", () => {
+  const ui = pageNetworkFixture();
+  ui.apply("mainnet");
+  assert.equal(ui.away.followNetwork, true, "the page change did not mark the off-screen station");
+  ui.restore();
+  assert.equal(ui.network.value, "0'");
+  assert.deepEqual(ui.events, [{ type: "input", bubbles: true }]);
+  assert.equal(ui.away.followNetwork, undefined);
+  assert.equal(Object.hasOwn(ui.away.fields, "followNetwork"), false);
+  ui.restore();
+  assert.equal(ui.network.value, "0'");
+  assert.deepEqual(ui.events, [{ type: "input", bubbles: true }], "the second restore sent another event");
+});
+
+test("an off-screen mainnet station follows a page change to Signet", () => {
+  const ui = pageNetworkFixture({ coinType: "0'", pageNetwork: "mainnet" });
+  ui.apply("signet");
+  assert.equal(ui.away.followNetwork, true);
+  ui.restore();
+  assert.equal(ui.network.value, "1'");
+  assert.deepEqual(ui.events, [{ type: "input", bubbles: true }]);
+  assert.equal(ui.away.followNetwork, undefined);
+});
+
+test("an off-screen station keeps its coin type non-hardened when following the page", () => {
+  const ui = pageNetworkFixture({ coinType: "1", harden: false });
+  ui.apply("mainnet");
+  assert.equal(ui.away.followNetwork, true);
+  ui.restore();
+  assert.equal(ui.network.value, "0");
+  assert.deepEqual(ui.events, [{ type: "input", bubbles: true }]);
+});
+
+test("a testnet-to-Signet page change does not rewrite an off-screen station", () => {
+  const ui = pageNetworkFixture({ pageNetwork: "testnet" });
+  ui.apply("signet");
+  assert.equal(ui.away.followNetwork, true);
+  ui.restore();
+  assert.equal(ui.network.value, "1'");
+  assert.equal(ui.derivationPath.value, "m/84'/1'/0'/0/7");
+  assert.deepEqual(ui.events, []);
+  assert.equal(ui.away.followNetwork, undefined);
+});
+
+test("a typed station path is not repaired without a page-network change", () => {
+  const path = "m/99'/0'/7'/0/3", accountPath = "m/99'/0'/7'";
+  const ui = pageNetworkFixture({
+    coinType: "0'",
+    pageNetwork: "regtest",
+    derivationPath: path,
+    derivationAccountPath: accountPath,
+  });
+  ui.restore();
+  assert.equal(ui.network.value, "0'");
+  assert.equal(ui.derivationPath.value, path);
+  assert.equal(ui.derivationPath.dataset.accountPath, accountPath);
+  assert.deepEqual(ui.events, []);
+  assert.equal(Object.hasOwn(ui.away, "followNetwork"), false);
+});
+
+test("an off-screen reviewed import keeps its own coin type and gets no mark", () => {
+  const ui = pageNetworkFixture({ importedKeyId: 9 });
+  ui.apply("mainnet");
+  assert.equal(Object.hasOwn(ui.away, "followNetwork"), false);
+  ui.restore();
+  assert.equal(ui.network.value, "1'");
+  assert.equal(ui.derivationPath.value, "m/84'/1'/0'/0/7");
+  assert.deepEqual(ui.events, []);
+});
+
+test("a finished key is neither marked nor changed by the page network", () => {
+  const ui = pageNetworkFixture({ finished: true });
+  const before = JSON.parse(JSON.stringify(ui.away));
+  ui.apply("mainnet");
+  assert.equal(Object.hasOwn(ui.away, "followNetwork"), false);
+  ui.restore();
+  assert.deepEqual(ui.away, before);
+  assert.equal(ui.network.value, "1'");
+  assert.deepEqual(ui.events, []);
 });

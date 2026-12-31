@@ -579,3 +579,93 @@ test("a saved key's own network still derives when the page is on the other fami
     assert.equal(ui.commits(), 1);
   }
 });
+
+// The pre-fix source keeps this repair inline in hodlSetMode. Keeping that
+// source loadable lets the station regression fail on behaviour, not imports.
+const modeNetworkFunctions = [
+  "hodlSetMode",
+  "hodlSelectedKeyNetwork",
+  "hodlSelectedNetwork",
+  "hodlNetworkFromCoinType",
+  "hodlNetworkFamily",
+  "hodlDefaultCoinType",
+];
+if (/^function hodlFollowPageNetwork\(/m.test(source)) modeNetworkFunctions.splice(1, 0, "hodlFollowPageNetwork");
+
+function modeNetworkHarness({ coinType = "1'", harden = true, brainHd = false, importedKeyId = null } = {}) {
+  const events = [], state = { importedKeyId };
+  const network = {
+    value: coinType,
+    dispatchEvent(event) {
+      events.push({ type: event.type, bubbles: event.bubbles });
+      return true;
+    },
+  };
+  const networkHarden = { checked: harden };
+  const context = vm.createContext({
+    hodlKeyMode: "seed",
+    hodlSeedMethod: "words",
+    hodlSeedZeroIndexed: false,
+    hodlEntropyFormat: "bin",
+    hodlKeys: [state],
+    hodlActiveKey: 0,
+    hodlNetworkChoice: "mainnet",
+    hodlNetworkDefault: "mainnet",
+    document: {
+      getElementById: (id) => id === "network" ? network : id === "network-harden" ? networkHarden : null,
+    },
+    Event: class {
+      constructor(type, options = {}) {
+        this.type = type;
+        this.bubbles = options.bubbles === true;
+      }
+    },
+    hodlCaptureKey() {},
+    hodlNormalizeSeedMethod() {},
+    hodlNormalizeEntropyFormat() {},
+    hodlSyncKeyModeSelect() {},
+    hodlRenderKeyForm() {},
+    hodlRestoreFormFields() {},
+    hodlBrainHdActive: () => brainHd,
+    hodlUpdateSeedLengthControl() {},
+    hodlUpdateDerivationPathPreview() {},
+    hodlQueueSegmentedControlSync() {},
+    hodlReadCoinType: (select) => Number.parseInt(select.value, 10),
+  });
+  vm.runInContext(modeNetworkFunctions.map(extract).join("\n"), context);
+  return { context, state, network, events, enter: (mode) => context.hodlSetMode(mode) };
+}
+
+test("entering key mode repairs the other coin-type family with one bubbling input", () => {
+  const ui = modeNetworkHarness();
+  ui.enter("key");
+  assert.equal(ui.network.value, "0'");
+  assert.deepEqual(ui.events, [{ type: "input", bubbles: true }]);
+});
+
+test("entering seed, brain-HD or reviewed-import mode leaves the coin type alone", () => {
+  for (const [name, mode, options] of [
+    ["seed", "seed", {}],
+    ["brain wallet HD output", "key", { brainHd: true }],
+    ["reviewed import", "key", { importedKeyId: 9 }],
+  ]) {
+    const ui = modeNetworkHarness(options);
+    ui.enter(mode);
+    assert.equal(ui.network.value, "1'", name);
+    assert.deepEqual(ui.events, [], name);
+  }
+});
+
+test("entering key mode accepts another mainnet coin type without rewriting it", () => {
+  const ui = modeNetworkHarness({ coinType: "5'" });
+  ui.enter("key");
+  assert.equal(ui.network.value, "5'");
+  assert.deepEqual(ui.events, []);
+});
+
+test("entering key mode keeps a repaired coin type non-hardened", () => {
+  const ui = modeNetworkHarness({ coinType: "1", harden: false });
+  ui.enter("key");
+  assert.equal(ui.network.value, "0");
+  assert.deepEqual(ui.events, [{ type: "input", bubbles: true }]);
+});
