@@ -148,7 +148,7 @@ const pageNetworkStubs = {
 for (const [, name] of pageNetworkSource.matchAll(/^(?:async )?function (hodl\w+)\(/gm)) {
   if (!pageNetworkReal.has(name) && !(name in pageNetworkStubs)) pageNetworkStubs[name] = inert;
 }
-const pageNetworkKeys = await load([...pageNetworkReal], {
+const pageNetworkKeys = await load([...pageNetworkReal, "hodlNetworkChoice", "hodlWorkspace"], {
   stubs: pageNetworkStubs,
   settable: ["hodlKeys", "hodlActiveKey", "hodlNetworkChoice", "hodlNetworkDefault", "hodlMsigs", "hodlActiveMsig", "hodlWalletResult", "hodlWorkspace"],
 });
@@ -1486,4 +1486,87 @@ test("a network choice in another workspace leaves the selected finished key alo
   ui.apply("signet");
   assert.equal(ui.readSlot(1), null, "another workspace refilled the shared slot");
   assert.equal(ui.source.result, result);
+});
+
+test("a selected edit draft keeps its network, coin type and path outside the Key Station", () => {
+  const cases = ["psbt", "msig", "journal"].flatMap((workspace) =>
+    ["mainnet", "signet"].map((choice) => ({ workspace, choice, sourceNetwork: "regtest" })),
+  );
+  cases.push({ workspace: "psbt", choice: "testnet", sourceNetwork: "mainnet" });
+  for (const { workspace, choice, sourceNetwork } of cases) {
+    const label = `${sourceNetwork} draft, ${workspace} chose ${choice}`;
+    const coinType = sourceNetwork === "mainnet" ? "0'" : "1'";
+    const accountPath = `m/84'/${coinType}/0'`;
+    const derivationPath = `${accountPath}/0/7`;
+    const ui = pageNetworkFixture({ coinType, pageNetwork: sourceNetwork });
+    ui.source.result.network = sourceNetwork;
+    Object.assign(ui.source.fields, { derivationPath, derivationAccountPath: accountPath });
+    const draft = ui.keys[pageNetworkKeys.hodlFillLabFromKey(ui.source)];
+    ui.show();
+    pageNetworkKeys.__set.hodlWorkspace(workspace);
+    assert.equal(draft.editSourceId, ui.source.id, label);
+    assert.equal(draft.importedNetworkChoice, sourceNetwork, label);
+    const beforeFields = JSON.parse(JSON.stringify(draft.fields));
+
+    pageNetworkKeys.hodlApplyNetworkDefault(choice);
+    assert.equal(pageNetworkKeys.hodlNetworkChoice, choice, label);
+    assert.equal(draft.importedNetworkChoice, sourceNetwork, label);
+    assert.equal(ui.network.value, coinType, label);
+    assert.deepEqual(ui.events, [], label);
+    assert.deepEqual(JSON.parse(JSON.stringify(draft.fields)), beforeFields, label);
+
+    pageNetworkKeys.__set.hodlWorkspace("calc");
+    ui.restore();
+    assert.equal(pageNetworkKeys.hodlNetworkChoice, choice, label);
+    assert.equal(draft.importedNetworkChoice, sourceNetwork, label);
+    assert.equal(ui.network.value, coinType, label);
+    assert.deepEqual(ui.events, [], label);
+    assert.deepEqual(JSON.parse(JSON.stringify(draft.fields)), beforeFields, label);
+    assert.equal(ui.derivationPath.value, derivationPath, label);
+    assert.equal(ui.derivationPath.dataset.accountPath, accountPath, label);
+  }
+});
+
+test("an ordinary station still follows a network choice made in another workspace", () => {
+  const ui = pageNetworkFixture();
+  ui.show();
+  pageNetworkKeys.__set.hodlWorkspace("psbt");
+  pageNetworkKeys.hodlApplyNetworkDefault("mainnet");
+  assert.equal(pageNetworkKeys.hodlNetworkChoice, "mainnet");
+  assert.equal(ui.network.value, "0'");
+  assert.deepEqual(ui.events, [
+    { type: "input", bubbles: true },
+    { type: "change", bubbles: true },
+  ]);
+  assert.equal(ui.away.fields.coinType, "0'");
+});
+
+test("a selected edit draft on the Key Station follows a network choice from the other family", () => {
+  const cases = [
+    { sourceNetwork: "regtest", choice: "mainnet", expectedCoinType: "0'" },
+    { sourceNetwork: "mainnet", choice: "testnet", expectedCoinType: "1'" },
+    { sourceNetwork: "mainnet", choice: "signet", expectedCoinType: "1'" },
+    { sourceNetwork: "mainnet", choice: "regtest", expectedCoinType: "1'" },
+  ];
+  for (const { sourceNetwork, choice, expectedCoinType } of cases) {
+    const label = `${sourceNetwork} draft, calc chose ${choice}`;
+    const coinType = sourceNetwork === "mainnet" ? "0'" : "1'";
+    const ui = pageNetworkFixture({ coinType, pageNetwork: sourceNetwork });
+    ui.source.result.network = sourceNetwork;
+    const draft = ui.keys[pageNetworkKeys.hodlFillLabFromKey(ui.source)];
+    ui.show();
+    assert.equal(draft.editSourceId, ui.source.id, label);
+    assert.equal(draft.importedNetworkChoice, sourceNetwork, label);
+
+    pageNetworkKeys.hodlApplyNetworkDefault(choice);
+
+    assert.equal(pageNetworkKeys.hodlNetworkChoice, choice, label);
+    assert.equal(draft.importedNetworkChoice, choice, label);
+    assert.equal(ui.network.value, expectedCoinType, label);
+    assert.equal(draft.fields.coinType, expectedCoinType, label);
+    assert.deepEqual(ui.events, [
+      { type: "input", bubbles: true },
+      { type: "change", bubbles: true },
+    ], label);
+  }
 });
