@@ -1863,7 +1863,7 @@ test("decodeRecord reports truncated varints and header overruns exactly", () =>
     }
   });
 
-  test("b-tree: a fractional root page is refused", () => {
+  test("b-tree: a REAL root page is refused", () => {
     const realRootPage = (value) => {
       const body = new Uint8Array(8);
       new DataView(body.buffer).setFloat64(0, value, false);
@@ -1881,7 +1881,17 @@ test("decodeRecord reports truncated varints and header overruns exactly", () =>
     leaf(file, 1, [schemaCellFromColumns(schemaColumns(
       "table", "main", "main", realRootPage(2),
     ))]);
-    assert.deepEqual(asHex(open()), [EXPECTED_ROWS[0]]);
+    refuse(open, "sqlite read: schema row has no integer root page");
+  });
+
+  test("b-tree: serial types 8 and 9 are integer root pages", () => {
+    for (const [serialType, expected] of [[8, 0], [9, 1]]) {
+      const file = mainSchema(2);
+      leaf(file, 1, [schemaCellFromColumns(schemaColumns(
+        "index", "main", "main", [serialType, []],
+      ))]);
+      assert.equal(reader.readDatabase(file).schema[0].rootPage, expected);
+    }
   });
 
   test("b-tree: a table is found by its type and its name", () => {

@@ -70,7 +70,7 @@ var hodlSqliteReader = (() => {
 
   const SERIAL_SIZES = { 0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 6, 6: 8, 7: 8, 8: 0, 9: 0 };
 
-  const decodeRecord = (payload) => {
+  const decodeRecordWithTypes = (payload) => {
     const header = readVarint(payload, 0);
     if (varintIsPadded(payload, 0, header.next)) throw new Error("sqlite read: record header is not in its shortest form");
     const headerLength = Number(header.value);
@@ -119,8 +119,10 @@ var hodlSqliteReader = (() => {
     // SQLite writes a record that fills its payload exactly; trailing bytes
     // are the slack that lets a longer reading of the same cell be accepted.
     if (body !== payload.length) throw new Error("sqlite read: record does not fill its payload");
-    return values;
+    return { types, values };
   };
+
+  const decodeRecord = (payload) => decodeRecordWithTypes(payload).values;
 
   // --- page and b-tree walking ----------------------------------------------
 
@@ -278,21 +280,19 @@ var hodlSqliteReader = (() => {
     };
 
     const schema = walkTable(1).map(({ payload }) => {
-      const columns = decodeRecord(payload);
+      const { types, values: columns } = decodeRecordWithTypes(payload);
       const [type, name, tableName, rootPage, sql] = columns;
       if (columns.length !== 5 || typeof type !== "string" || typeof name !== "string" ||
           typeof tableName !== "string" || (sql !== null && typeof sql !== "string")) {
         throw new Error("sqlite read: malformed schema row");
       }
-      // SQLite converts a non-integer rootpage its own way (the one-byte
-      // BLOB x'32' reads as the text digit "2", page 2, not byte value 50),
-      // so only a stored integer reads the same on both sides. decodeRecord
-      // already returns the integer serial types as numbers; a BigInt, a
-      // Uint8Array, a string or null is refused. A REAL with a whole value
-      // (2.0) also passes, because the record decoder returns a JS number
-      // for it; SQLite cannot open such a file at all ("invalid rootpage"),
-      // so no file reads as two wallets.
-      if (typeof rootPage !== "number" || !Number.isSafeInteger(rootPage) || rootPage < 0) {
+      // Only a stored integer is accepted. SQLite refuses a REAL root page,
+      // even a whole one such as 2.0, and so does this reader.
+      const rootPageType = Number(types[3]);
+      const storedInteger = (rootPageType >= 1 && rootPageType <= 6) ||
+        rootPageType === 8 || rootPageType === 9;
+      if (!storedInteger || typeof rootPage !== "number" ||
+          !Number.isSafeInteger(rootPage) || rootPage < 0) {
         throw new Error("sqlite read: schema row has no integer root page");
       }
       return { type, name, tableName, rootPage, sql };
