@@ -142,6 +142,65 @@ test("ordinary derivation completion unlocks the result controls after clearing 
   assert.equal(states.at(-1), false, "result controls never learned that derivation finished");
 });
 
+test("invalidating a running Key Station derivation cancels it and clears the active run", async () => {
+  const previous = { masterIdentity: "root-A" };
+  const state = { id: 7, isLab: true, result: previous, reveal: true };
+  const buttonStates = [];
+  let markStarted, release;
+  const started = new Promise((resolve) => { markStarted = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  const context = vm.createContext({
+    document: { getElementById: () => null },
+    hodlKeys: [state],
+    hodlActiveKey: 0,
+    hodlWalletResult: previous,
+    hodlRevealPrivate: true,
+    hodlOutEl: { innerHTML: "derived" },
+    hodlActiveDerivation: null,
+    hodlJournalGeneration: 0,
+    hodlJournalLog() {},
+    hodlDerivationProgressTimers: {},
+    setTimeout: () => 1,
+    hodlDerivationPause: async () => {},
+    hodlCreateDerivationTracker: () => ({ complete() {} }),
+    hodlResetDerivationProgress() {},
+    hodlSetDerivationButtonState: (kind, value) => buttonStates.push([kind, value]),
+    hodlSyncDeriveButton() {},
+    hodlSyncMsigDeriveButton() {},
+    hodlSettleDerivationKeys() {},
+    hodlKeyManagerSyncDerivationUI() {},
+    hodlSyncPurposeMatchControls() {},
+    hodlDisposeDroppedWallets() {},
+    HodlDerivationCancelledError: class extends Error {},
+  });
+  vm.runInContext(["hodlDeriveWithProgress", "hodlInvalidateLiveKeyResult", "hodlStopDerivation"].map(extract).join("\n"), context);
+  const operation = context.hodlDeriveWithProgress("key", async () => {
+    markStarted();
+    await gate;
+    return true;
+  });
+  await started;
+  const control = context.hodlActiveDerivation;
+  assert.ok(control);
+  assert.equal(control.kind, "key");
+  assert.equal(control.cancelled, false);
+
+  // Neither test file has the real panel input listener, so call the same
+  // invalidation entry point that the coin-type input handler calls.
+  context.hodlInvalidateLiveKeyResult();
+  assert.equal(control.cancelled, true);
+  assert.deepEqual(buttonStates.at(-1), ["key", "stopping"]);
+  assert.equal(state.result, null);
+  assert.equal(context.hodlWalletResult, null);
+
+  release();
+  await assert.rejects(operation, (error) => {
+    assert.ok(error instanceof context.HodlDerivationCancelledError, String(error));
+    return true;
+  });
+  assert.equal(context.hodlActiveDerivation, null);
+});
+
 // Saved purpose-switch persistence. The wallet boundary is deterministic:
 // cryptographic purpose replacement and its BIP address vectors are pinned in
 // key-purpose-match.test.mjs. These tests execute the real commit, derive-plan,
@@ -684,6 +743,101 @@ function modeNetworkHarness({ coinType = "1'", harden = true, brainHd = false, i
   vm.runInContext(modeNetworkFunctions.map(extract).join("\n"), context);
   return { context, state, network, events, followUps, enter: (mode) => context.hodlSetMode(mode) };
 }
+
+const privateKeyNetworkFunctions = [
+  "hodlUpdatePrivateKeyInputPresentation",
+  "hodlRenderPrivateKeyInputState",
+  "hodlPrivateKeyInputAnalysis",
+  "hodlPrivateKeyPlaceholder",
+  "hodlSelectedKeyNetwork",
+  "hodlSelectedNetwork",
+  "hodlNetworkFromCoinType",
+  "hodlReadCoinType",
+  "hodlReadDerivationIndex",
+  "hodlParseDerivationIndexText",
+];
+// On the unchanged source the display functions still load, so their
+// regression fails on the throwing network read rather than on an import.
+if (/^function hodlPrivateKeyDisplayNetwork\(/m.test(source)) privateKeyNetworkFunctions.push("hodlPrivateKeyDisplayNetwork");
+
+function privateKeyNetworkHarness(coinType, pageNetwork) {
+  const network = {
+    value: coinType,
+    classList: { add() {}, remove() {}, toggle() {} },
+    setAttribute() {},
+    removeAttribute() {},
+  };
+  const input = {
+    value: "5",
+    placeholder: "",
+    classList: { toggle() {} },
+    setAttribute() {},
+  };
+  const context = vm.createContext({
+    hodlNetworkDefault: pageNetwork,
+    document: {
+      getElementById: (id) => id === "network" ? network : id === "key" ? input : null,
+      querySelector: () => ({ value: "wif" }),
+    },
+    hodlNormalizePrivateKeyKind: () => "wif",
+    hodlPrivateKeyCharacterEntries: (value) => Array.from(value).map((character, index) => ({ character, start: index, end: index + 1 })),
+    hodlBrainWalletTrimEnabled: () => false,
+    hodlAssertPrivateKeyKind() {},
+    hodlSyncBrainOutput() {},
+    hodlRenderInputHighlight() {},
+    hodlMetaToken: "token",
+    hodlT: (text) => String(text),
+    hodlTText: (text, vars) => String(text).replace(/\{(\w+)\}/g, (match, key) => String(vars?.[key] ?? match)),
+    hodlError: (text) => new Error(String(text)),
+  });
+  vm.runInContext(privateKeyNetworkFunctions.map(extract).join("\n"), context);
+  return { context, network, input };
+}
+
+function privateKeyNetworkSnapshot(ui) {
+  assert.doesNotThrow(() => ui.context.hodlUpdatePrivateKeyInputPresentation());
+  let analysis;
+  assert.doesNotThrow(() => {
+    analysis = clone(ui.context.hodlRenderPrivateKeyInputState(ui.input));
+  });
+  return { placeholder: ui.input.placeholder, analysis };
+}
+
+test("private key display falls back to the page family only for an unreadable coin type", () => {
+  const readable = {
+    mainnet: privateKeyNetworkSnapshot(privateKeyNetworkHarness("0'", "mainnet")),
+    testnet: privateKeyNetworkSnapshot(privateKeyNetworkHarness("1'", "testnet")),
+  };
+  assert.notDeepEqual(readable.mainnet, readable.testnet, "the fixture cannot tell the two families apart");
+  for (const pageNetwork of ["mainnet", "testnet"]) {
+    const otherNetwork = pageNetwork === "mainnet" ? "testnet" : "mainnet";
+    for (const coinType of ["", "abc"]) {
+      const actual = privateKeyNetworkSnapshot(privateKeyNetworkHarness(coinType, pageNetwork));
+      assert.deepEqual(actual, readable[pageNetwork], `${JSON.stringify(coinType)} on ${pageNetwork}`);
+    }
+    const otherCoinType = otherNetwork === "mainnet" ? "0'" : "1'";
+    const actual = privateKeyNetworkSnapshot(privateKeyNetworkHarness(otherCoinType, pageNetwork));
+    assert.deepEqual(actual, readable[otherNetwork], `${otherCoinType} on ${pageNetwork}`);
+  }
+});
+
+test("the real Private key method change finishes with an unreadable coin type on Testnet", () => {
+  for (const coinType of ["", "abc"]) {
+    const ui = modeNetworkHarness({ coinType });
+    ui.context.hodlNetworkChoice = "testnet";
+    ui.context.hodlNetworkDefault = "testnet";
+    assert.doesNotThrow(() => ui.enter("key"), coinType);
+    assert.equal(ui.network.value, "1'", coinType);
+    assert.deepEqual(ui.followUps, { seedLength: 1, pathPreview: 1, segmentedSync: 1 }, coinType);
+  }
+});
+
+test("the coin-type reader used by Derive Key still refuses unreadable values", () => {
+  for (const coinType of ["", "abc"]) {
+    const ui = privateKeyNetworkHarness(coinType, "testnet");
+    assert.throws(() => ui.context.hodlReadCoinType(ui.network, false), JSON.stringify(coinType));
+  }
+});
 
 test("entering key mode repairs the other coin-type family with one bubbling input", () => {
   const ui = modeNetworkHarness();

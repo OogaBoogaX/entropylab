@@ -6038,7 +6038,7 @@ function hodlSyncBrainOutput() {
 function hodlUpdatePrivateKeyInputPresentation() {
   let input = document.getElementById("key");
   if (!input) return;
-  let kind = hodlNormalizePrivateKeyKind(document.querySelector('input[name="kk"]:checked')?.value, input.value), network = hodlSelectedNetwork(document.getElementById("network"));
+  let kind = hodlNormalizePrivateKeyKind(document.querySelector('input[name="kk"]:checked')?.value, input.value), network = hodlPrivateKeyDisplayNetwork();
   hodlSyncBrainOutput();
   input.placeholder = hodlPrivateKeyPlaceholder(kind, network);
   input.setAttribute("inputmode", kind === "hex-key" ? "text" : "text");
@@ -8502,7 +8502,7 @@ function hodlPrivateKeyInputAnalysis(value, kind, network, trimBrainWallet = hod
 }
 function hodlRenderPrivateKeyInputState(input) {
   if (!input) return null;
-  let kind = hodlNormalizePrivateKeyKind(document.querySelector('input[name="kk"]:checked')?.value, input.value), network = hodlSelectedNetwork(document.getElementById("network")), analysis = hodlPrivateKeyInputAnalysis(input.value, kind, network), meta = document.getElementById("private-key-meta"), invalid = analysis.invalidRanges.length > 0, progress = analysis.progress;
+  let kind = hodlNormalizePrivateKeyKind(document.querySelector('input[name="kk"]:checked')?.value, input.value), network = hodlPrivateKeyDisplayNetwork(), analysis = hodlPrivateKeyInputAnalysis(input.value, kind, network), meta = document.getElementById("private-key-meta"), invalid = analysis.invalidRanges.length > 0, progress = analysis.progress;
   input.classList.toggle("bad", invalid);
   input.setAttribute("aria-invalid", String(invalid));
   hodlRenderInputHighlight(input, analysis.invalidRanges);
@@ -22795,6 +22795,15 @@ function hodlSelectedNetwork(select) {
 
 function hodlSelectedKeyNetwork() {
   return hodlSelectedNetwork(document.getElementById("network"));
+}
+
+function hodlPrivateKeyDisplayNetwork() {
+  try {
+    return hodlSelectedKeyNetwork();
+  } catch {
+    // Display only: Derive Key still refuses an unreadable coin type.
+    return hodlNetworkDefault;
+  }
 }
 function hodlRestoreKey() {
   hodlKeyManagerSyncReviewedContext();
