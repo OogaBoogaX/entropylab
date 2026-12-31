@@ -890,6 +890,19 @@ test("online lock: real clicks and a touch tap on the Allow switch open the dial
       const rect = element.getBoundingClientRect();
       return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     })()`);
+    const secureEntryHintShown = () => page.evaluate(`(() => {
+      const switchElement = document.getElementById("secure-entry-switch");
+      const hint = switchElement.parentElement.lastElementChild;
+      return getComputedStyle(hint).display !== "none" && hint.getClientRects().length > 0;
+    })()`);
+    const setPhone = async (on) => {
+      if (on) {
+        await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+      } else {
+        await send("Emulation.clearDeviceMetricsOverride");
+      }
+      await page.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+    };
     const realClick = async (selector) => {
       const { x, y } = await pointFor(selector);
       await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
@@ -902,6 +915,11 @@ test("online lock: real clicks and a touch tap on the Allow switch open the dial
       await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     };
     const dialogOpen = `(() => { const o = document.getElementById("online-lock-overlay"); return Boolean(o && !o.hidden); })()`;
+
+    assert.ok(await page.evaluate(`document.getElementById("secure-entry-switch").hasAttribute("data-online-lock-blocked")`), "the online lock blocks the Secure entry switch");
+    await setPhone(true);
+    assert.equal(await secureEntryHintShown(), true, "the online lock reason is visible on a phone");
+    await setPhone(false);
 
     await realClick("#dice");
     await page.waitFor(`document.getElementById("online-lock-note")?.previousElementSibling?.id === "dice"`);
@@ -920,6 +938,10 @@ test("online lock: real clicks and a touch tap on the Allow switch open the dial
     await page.waitFor(dialogOpen);
     await realClick("#online-lock-allow");
     await page.waitFor(`document.getElementById("online-lock-opt-in").checked === true && document.getElementById("dice").readOnly === false`);
+    await page.waitFor(`!document.getElementById("secure-entry-switch").hasAttribute("data-online-lock-blocked")`);
+    await setPhone(true);
+    assert.equal(await secureEntryHintShown(), false, "the ordinary Secure entry hint is hidden on a phone");
+    await setPhone(false);
 
     await realClick("#online-lock-opt-in");
     await page.waitFor(`document.getElementById("online-lock-opt-in").checked === false && document.getElementById("dice").readOnly === true`);
