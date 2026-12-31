@@ -512,6 +512,16 @@ test("the page network changes only unfinished multisig inputs", () => {
   }
 });
 
+test("the page network changes a multisig station that still holds a result", () => {
+  const { context } = harness();
+  context.hodlActiveMsig = 0;
+  context.hodlMsigs[0].result = { kind: "msig", network: "regtest" };
+  const { elements, events } = installMsigNetworkBuild(context, "regtest", "1");
+  context.hodlApplyNetworkDefault("mainnet");
+  assert.deepEqual(events, ["input"]);
+  assert.equal(elements["msig-network"].value, "0");
+});
+
 function summaryNetworkHarness() {
   const elements = Object.fromEntries([
     "key-summary-fingerprint", "key-summary-method", "key-summary-script", "key-summary-network",

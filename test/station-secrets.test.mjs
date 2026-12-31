@@ -1240,6 +1240,18 @@ test("the page network changes only unfinished key inputs", () => {
   }
 });
 
+test("the page network changes a key station that still holds a result", () => {
+  const station = pageNetworkFixture();
+  station.restore();
+  station.away.result = { kind: "hd", network: "regtest" };
+  assert.deepEqual(station.apply("mainnet"), [
+    { type: "input", bubbles: true },
+    { type: "change", bubbles: true },
+  ]);
+  assert.equal(station.network.value, "0'");
+  assert.equal(station.away.fields.coinType, "0'");
+});
+
 test("an off-screen station follows regtest to Bitcoin once, then needs no second repair", () => {
   const ui = pageNetworkFixture();
   ui.apply("mainnet");
