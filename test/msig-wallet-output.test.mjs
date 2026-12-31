@@ -265,6 +265,7 @@ function msigBuildHarness({ pageNetwork, coinType, walletNetwork = null, validat
   const context = vm.createContext({
     hodlMsigs: [lab],
     hodlActiveMsig: 0,
+    hodlWorkspace: "msig",
     hodlNetworkChoice: pageNetwork,
     hodlNetworkNames: NETWORK_LABELS,
     hodlTText: (text, vars) => text.replace(/\{(\w+)\}/g, (whole, name) => (vars?.[name] == null ? whole : String(vars[name]))),
