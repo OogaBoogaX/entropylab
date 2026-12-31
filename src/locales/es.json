@@ -3834,5 +3834,6 @@
   "{count} ECDSA signatures (inputs {list}) share the same r value, and this file does not show which key made at least one of them. Signatures do not share an r by chance. If the same key made two of them for different messages, anyone can compute that private key. Do not broadcast until the signatures are checked independently.": "{count} firmas ECDSA (entradas {list}) comparten el mismo valor r, y este archivo no muestra qué clave realizó al menos una de ellas. Las firmas no comparten una r por casualidad. Si la misma clave realizó dos de ellas para mensajes diferentes, cualquiera puede calcular esa clave privada. No transmitas hasta que las firmas se verifiquen de forma independiente.",
   "1 more repeated r value is not listed. The same warning applies to it.": "No se lista 1 valor r repetido más. La misma advertencia se aplica a él.",
   "{count} more repeated r values are not listed. The same warning applies to them.": "No se listan {count} valores r repetidos más. La misma advertencia se aplica a ellos.",
-  "Do not sign or broadcast this transaction.": "No firmes ni transmitas esta transacción."
+  "Do not sign or broadcast this transaction.": "No firmes ni transmitas esta transacción.",
+  "This wallet is for {walletNetwork}, but the page is set to {pageNetwork}. Choose {walletNetwork} in the Network menu, then derive again.": "Esta billetera es para {walletNetwork}, pero la página está configurada para {pageNetwork}. Elige {walletNetwork} en el menú Red, luego deriva de nuevo."
 }
