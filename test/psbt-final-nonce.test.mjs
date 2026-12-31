@@ -530,6 +530,40 @@ test("keyless comparison ignores a same-input identical copy and distinct r valu
   assert.equal(distinct.collected[0].verdict, "incomplete");
 });
 
+test("the inspect view escalates keyless repeated r in its nonce row and overall line", async () => {
+  const inspectView = await loadAppFunctions(["hodlParsePsbt", "hodlRenderPsbt", "hodlKeylessNonceMatches"], {
+    stubs: {
+      document: { getElementById: () => null },
+      hodlPsbtRecordNonceInspection: () => {},
+      // Keep the synthetic fixture's unrelated reference-layer row complete
+      // so the overall attribute measures the nonce escalation.
+      hodlPsbtReferenceVerdict: () => ({ state: "complete", problems: [], unlisted: 0 }),
+    },
+    settable: ["hodlPsbtPriv"],
+  });
+  const renderInspect = (psbt) => inspectView.hodlRenderPsbt(psbt, new Uint8Array(), new Date().toISOString(), "inspect", {});
+  const nonceRow = (html) => {
+    const row = html.split("<li ").find((part) => part.includes("Nonce analysis"));
+    assert.ok(row, "the Nonce analysis row is rendered");
+    return row;
+  };
+  const repeated = renderInspect(keylessPsbt([
+    [keylessFinalEntry([1n, 2n])],
+    [keylessFinalEntry([1n, 3n])],
+  ]));
+  const repeatedRow = nonceRow(repeated);
+  assert.match(repeatedRow, /^data-psbt-check-state='problem'/);
+  assert.match(repeatedRow, /Repeated ECDSA nonce r, signer unknown\./);
+  assert.match(repeated, /data-psbt-analysis-overall='problem'/);
+
+  const distinct = renderInspect(keylessPsbt([
+    [keylessFinalEntry([1n, 2n])],
+    [keylessFinalEntry([2n, 3n])],
+  ]));
+  assert.match(nonceRow(distinct), /^data-psbt-check-state='incomplete'/);
+  assert.match(distinct, /data-psbt-analysis-overall='incomplete'/);
+});
+
 test("too many keyless pairs refuse the inspection before any verdict is recorded", () => {
   // 257 * 256 / 2 = 32,896 pairs, past the published 32,768-pair budget.
   const psbt = keylessPsbt(Array.from({ length: 257 }, () => [keylessFinalEntry([1n, 2n])]));
