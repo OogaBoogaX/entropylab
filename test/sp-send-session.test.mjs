@@ -809,3 +809,105 @@ test("SP address derivation checks the payment name before moving keys or resett
   assert.equal(resets, 1);
   assert.equal(selections, 1);
 });
+
+// A pending text change belongs before the run, not behind it. These are the
+// real initialiser and retirement functions; only the DOM and calculation are
+// recorded stand-ins.
+const spInitHarness = () => {
+  const order = [], startup = [], elements = {};
+  let card, syncs = 0;
+  const makeElement = (id, tag = "button", insideCard = true) => {
+    const listeners = {};
+    const node = {
+      id,
+      value: "",
+      innerHTML: "",
+      textContent: "",
+      onclick: null,
+      insideCard,
+      addEventListener(type, listener) { (listeners[type] ??= []).push(listener); },
+      contains(target) { return target === card || Boolean(target?.insideCard); },
+      matches(selector) { return selector === "textarea, input" && (tag === "textarea" || tag === "input"); },
+      closest() { return null; },
+      blur() {
+        order.push(`blur:${id}`);
+        if (document.activeElement === node) document.activeElement = null;
+      },
+      dispatch(type, target) {
+        const event = { target, composedPath: () => [target, card] };
+        for (const listener of listeners[type] ?? []) listener(event);
+      },
+    };
+    elements[id] = node;
+    return node;
+  };
+  card = makeElement("sp-card", "div", false);
+  for (const id of ["sp-key", "sp-pass", "sp-derive", "sp-send-go", "sp-verify-go", "sp-wipe", "add-sp", "delete-sp", "sp-out", "sp-error"]) makeElement(id);
+  const field = makeElement("sp-recipients", "textarea");
+  const input = makeElement("sp-label", "input");
+  const outside = makeElement("outside-sp", "input", false);
+  const document = { activeElement: null, getElementById: (id) => elements[id] ?? null, querySelectorAll: () => [] };
+  const api = new Function(
+    "document", "hodlRunSp", "hodlSyncSpControls", "hodlRefreshStationKeyPickers", "hodlSpSetMode",
+    "hodlSpWipeKeys", "hodlSpClearResults", "hodlNote", "hodlPaintSpSession", "hodlSpResetStation",
+    "hodlSelectStationBench", "hodlDeleteActiveSp", "copyText",
+    `let hodlSpMode = "receive";
+    let hodlSpSendLast = null;
+    let hodlSpVerifyMatches = null;
+    let hodlSpSource = "";
+    let hodlSpNote = null;
+    let hodlSpTabs = [];
+    ${loadSlice("hodlSpRetireResult")}
+    ${loadSlice("hodlInitSp")}
+    hodlInitSp();
+    return {
+      mode: () => hodlSpMode,
+      showResult: () => {
+        hodlSpSendLast = { network: "testnet", outputs: [{}] };
+        hodlSpVerifyMatches = { network: "testnet", rows: [{}], reveal: false };
+      },
+      sendLast: () => hodlSpSendLast,
+      verifyMatches: () => hodlSpVerifyMatches,
+    };`,
+  )(
+    document, () => { order.push("run"); }, () => { syncs += 1; },
+    () => { startup.push("refresh"); }, (mode) => { startup.push(`mode:${mode}`); },
+    () => {}, () => {}, (text) => text, () => {}, () => {}, () => {}, () => {}, () => {},
+  );
+  return { api, card, document, elements, field, input, outside, order, startup, syncs: () => syncs };
+};
+
+test("SP Send and Verify commit only a focused card field before calculating", () => {
+  for (const [button, mode] of [["sp-send-go", "send"], ["sp-verify-go", "verify"]]) {
+    for (const [focus, expected] of [
+      ["field", ["blur:sp-recipients", "run"]],
+      ["input", ["blur:sp-label", "run"]],
+      ["none", ["run"]],
+      ["button", ["run"]],
+      ["outside", ["run"]],
+    ]) {
+      const h = spInitHarness();
+      if (focus === "field") h.document.activeElement = h.field;
+      else if (focus === "input") h.document.activeElement = h.input;
+      else if (focus === "button") h.document.activeElement = h.elements[button];
+      else if (focus === "outside") h.document.activeElement = h.outside;
+      h.elements[button].onclick();
+      assert.deepEqual(h.order, expected, `${mode} with ${focus} focused`);
+      assert.equal(h.api.mode(), mode);
+    }
+  }
+});
+
+test("a change inside #sp-card still retires a shown result through the installed listener", () => {
+  const h = spInitHarness();
+  h.elements["sp-send-go"].onclick();
+  h.api.showResult();
+  h.elements["sp-out"].innerHTML = "painted result";
+  h.elements["sp-error"].textContent = "painted error";
+  h.card.dispatch("change", h.field);
+  assert.equal(h.api.sendLast(), null);
+  assert.equal(h.api.verifyMatches(), null);
+  assert.equal(h.elements["sp-out"].innerHTML, "");
+  assert.equal(h.elements["sp-error"].textContent, "");
+  assert.equal(h.syncs(), 1);
+});

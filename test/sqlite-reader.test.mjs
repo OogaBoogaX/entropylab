@@ -539,23 +539,27 @@ test("refuses an interior cell pointer whose four bytes do not end inside the pa
   }
 });
 
-// Moves an interior table page's cell content down by `shift` bytes into
+// Moves a table b-tree page's cell content down by `shift` bytes into
 // the unallocated gap, adjusting the cell pointers and the content-area
 // field: the writer packs cells to the very end of the page, where a
 // reserved region would then sit.
-const shiftInteriorCellsDown = (db, pageNumber, shift) => {
+const shiftCellsDown = (db, pageNumber, shift) => {
   const view = new DataView(db.buffer, db.byteOffset, db.length);
   const pageSize = view.getUint16(16, false);
   const base = (pageNumber - 1) * pageSize;
-  assert.equal(db[base], 0x05, "an interior table page");
-  const cellCount = view.getUint16(base + 3, false);
-  const contentStart = view.getUint16(base + 5, false);
-  assert.ok(12 + 2 * cellCount <= contentStart - shift, "the cells move into the unallocated gap");
+  const start = pageNumber === 1 ? 100 : 0;
+  const type = db[base + start];
+  assert.ok(type === 0x05 || type === 0x0d, "a table b-tree page");
+  const pointerBase = start + (type === 0x05 ? 12 : 8);
+  const cellCount = view.getUint16(base + start + 3, false);
+  const contentStart = view.getUint16(base + start + 5, false);
+  assert.ok(pointerBase + 2 * cellCount <= contentStart - shift, "the cells move into the unallocated gap");
   db.copyWithin(base + contentStart - shift, base + contentStart, base + pageSize);
   for (let i = 0; i < cellCount; i++) {
-    view.setUint16(base + 12 + 2 * i, view.getUint16(base + 12 + 2 * i, false) - shift, false);
+    const at = base + pointerBase + 2 * i;
+    view.setUint16(at, view.getUint16(at, false) - shift, false);
   }
-  view.setUint16(base + 5, contentStart - shift, false);
+  view.setUint16(base + start + 5, contentStart - shift, false);
 };
 
 // The interior-pointer bound is the page's usable size (the page size minus
@@ -569,7 +573,13 @@ test("the interior cell pointer bound is the usable size, not the page length", 
   const read = reader.readDatabase(db);
   const rootPage = read.schema.find((row) => row.type === "table" && row.name === "main").rootPage;
   assert.equal(db[(rootPage - 1) * read.pageSize], 0x05, "the `main` root is an interior page");
-  shiftInteriorCellsDown(db, rootPage, 8); // the cells end below the reserved region
+  // The leaf cells must move too: every table page's cells end at the usable size.
+  for (let page = 1; page <= db.length / read.pageSize; page++) {
+    const base = (page - 1) * read.pageSize;
+    const start = page === 1 ? 100 : 0;
+    const type = db[base + start];
+    if (type === 0x05 || type === 0x0d) shiftCellsDown(db, page, 8);
+  }
   db[20] = 8; // reserved bytes per page: the usable size is pageSize - 8
   assert.deepEqual(readMainHex(db), BIG_ROWS.map(([key, value]) => [hex(key), hex(value)]), "the file still reads every row");
   const view = new DataView(db.buffer, db.byteOffset, db.length);
@@ -1014,7 +1024,7 @@ test("decodeRecord reports truncated varints and header overruns exactly", () =>
     assertMainRow(reader.readDatabase(file));
   });
 
-  test("header page count is bounded by the file but does not replace its actual count", () => {
+  test("header page count is bounded by the file and used only when nonzero with matching change counters", () => {
     for (const pages of [2, 3]) {
       assert.equal(reader.readDatabase(oneTableDatabase(pages)).pageCount, pages);
     }
@@ -1022,7 +1032,26 @@ test("decodeRecord reports truncated varints and header overruns exactly", () =>
     assert.equal(empty.pageCount, 1);
     assert.deepEqual(empty.schema, []);
 
-    for (const count of [0, 1, 2]) {
+    // Both counters are zero and equal, so the nonzero header count is used.
+    const counted = oneTableDatabase(2);
+    view(counted).setUint32(28, 1, false);
+    const countedOpen = reader.readDatabase(counted);
+    assert.equal(countedOpen.pageCount, 1);
+    refuse(
+      () => countedOpen.readTable("main"),
+      "sqlite read: page 2 is outside the file",
+    );
+
+    // The same header count is stale when the change counters differ.
+    const stale = oneTableDatabase(2);
+    view(stale).setUint32(28, 1, false);
+    view(stale).setUint32(24, 1, false);
+    const staleOpen = reader.readDatabase(stale);
+    assert.equal(staleOpen.pageCount, 2);
+    assertMainRow(staleOpen);
+
+    // Zero never replaces the file's count; a count equal to the file still reads.
+    for (const count of [0, 2]) {
       const file = oneTableDatabase(2);
       view(file).setUint32(28, count, false);
       const opened = reader.readDatabase(file);
@@ -1050,6 +1079,120 @@ test("decodeRecord reports truncated varints and header overruns exactly", () =>
     refuse(
       () => reader.readDatabase(tooMany),
       "sqlite read: header page count exceeds the file",
+    );
+  });
+
+  test("header page count ignores an unreferenced tail but bounds b-tree children", () => {
+    const setCounters = (file, changeCounter, versionValidFor) => {
+      view(file).setUint32(24, changeCounter, false);
+      view(file).setUint32(92, versionValidFor, false);
+    };
+    const countedTail = () => {
+      const file = oneTableDatabase(3);
+      view(file).setUint32(28, 2, false);
+      setCounters(file, 0x01020304, 0x01020304);
+      return file;
+    };
+
+    // Page 3 is present but unreferenced, so the counted two-page database opens.
+    const opened = reader.readDatabase(countedTail());
+    assert.equal(opened.pageCount, 2);
+    assertMainRow(opened);
+
+    for (const [changeCounter, versionValidFor] of [
+      [0x01020304, 0x01020305], // only the last byte differs
+      [0x01020304, 0x02020304], // only the first byte differs
+    ]) {
+      const file = oneTableDatabase(3, { rootBytes: [3] });
+      view(file).setUint32(28, 2, false);
+      setCounters(file, changeCounter, versionValidFor);
+      const fallback = reader.readDatabase(file);
+      assert.equal(fallback.pageCount, 3);
+      assertMainRow(fallback);
+    }
+
+    // The same counted-out page is refused when an interior page references it.
+    const file = interiorDatabase(3);
+    view(file).setUint32(28, 2, false);
+    setCounters(file, 0x01020304, 0x01020304);
+    const countedTree = reader.readDatabase(file);
+    assert.equal(countedTree.pageCount, 2);
+    refuse(
+      () => countedTree.readTable("main"),
+      "sqlite read: page 3 is outside the file",
+    );
+  });
+
+  test("b-tree: 32 reserved bytes do not lower the 84-cell limit", () => {
+    const file = oneTableDatabase(2, { reserved: 32 });
+    const data = view(file);
+    const content = data.getUint16(S + 5, false);
+    data.setUint16(S + 3, 84, false);
+    for (let i = 0; i < 85; i++) {
+      data.setUint16(S + 8 + 2 * i, content, false);
+    }
+    const rows = reader.readDatabase(file).readTable("main")
+      .map(([key, value]) => [hex(key), hex(value)]);
+    assert.deepEqual(rows, Array.from({ length: 84 }, () => EXPECTED_ROW[0]));
+
+    data.setUint16(S + 3, 85, false);
+    refuseTable(file, "sqlite read: more cells than a page can hold (corrupt page)");
+  });
+
+  test("b-tree: an interior cell key must end inside the usable size", () => {
+    const fileWithKey = (key) => {
+      const file = header(4, 32);
+      leaf(file, 1, schemaCell(), 32);
+      leaf(file, 3, rowCell, 32);
+      leaf(file, 4, null, 32);
+      const cell = Uint8Array.of(0, 0, 0, 3, key);
+      const content = S - 32 - cell.length;
+      file[S] = 0x05;
+      view(file).setUint16(S + 3, 1, false);
+      view(file).setUint16(S + 5, content, false);
+      view(file).setUint32(S + 8, 4, false);
+      view(file).setUint16(S + 12, content, false);
+      file.set(cell, S + content);
+      return file;
+    };
+
+    assertMainRow(reader.readDatabase(fileWithKey(1)));
+    refuseTable(fileWithKey(0x81), "sqlite read: truncated varint");
+  });
+
+  test("b-tree: a leaf cell ending exactly at the usable size is read", () => {
+    const file = oneTableDatabase(2, { reserved: 32 });
+    for (let page = 1; page <= 2; page++) {
+      file.fill(0xee, (page - 1) * S + S - 32, page * S);
+    }
+    assert.equal(view(file).getUint16(S + 8, false) + rowCell.length, S - 32);
+    assertMainRow(reader.readDatabase(file));
+  });
+
+  test("b-tree: leaf cells must not use the reserved bytes", () => {
+    const usable = S - 32;
+    const fileAt = (offset, cell = rowCell) => {
+      const file = oneTableDatabase(2, { reserved: 32 });
+      file.fill(0xee, S + usable, 2 * S);
+      file.set(cell, S + offset);
+      view(file).setUint16(S + 5, offset, false);
+      view(file).setUint16(S + 8, offset, false);
+      return file;
+    };
+
+    // A whole row at 490..499 lies only in the reserved bytes.
+    refuseTable(fileAt(490), "sqlite read: truncated varint");
+
+    // Starting one byte later puts only the last payload byte in the tail.
+    refuseTable(
+      fileAt(usable - rowCell.length + 1),
+      "sqlite read: record payload came up short",
+    );
+
+    // The payload length starts at 479 and continues at 480.
+    refuseTable(
+      fileAt(usable - 1, Uint8Array.of(0x81, 0x00, 1)),
+      "sqlite read: truncated varint",
     );
   });
 
@@ -1317,6 +1460,36 @@ test("decodeRecord reports truncated varints and header overruns exactly", () =>
     assertRow(file, base.value);
   });
 
+  test("header page count refuses an overflow page beyond the counted database", () => {
+    const { file } = makeOverflowFile(512, 0, 471);
+    assert.equal(file.length, 1536);
+    view(file).setUint32(28, 2, false);
+    view(file).setUint32(24, 0x01020304, false);
+    view(file).setUint32(92, 0x01020304, false);
+
+    const opened = reader.readDatabase(file);
+    assert.equal(opened.pageCount, 2);
+    assert.throws(
+      () => opened.readTable("main"),
+      (error) => error.message === "sqlite read: page 3 is outside the file",
+    );
+  });
+
+  test("overflow: an overflow pointer crossing the usable size is refused", () => {
+    const { file, value } = makeOverflowFile(512, 32, 924);
+    assertRow(file, value);
+    const data = view(file);
+    const start = data.getUint16(512 + 8, false);
+    const cell = file.slice(512 + start, 512 + 480);
+    assert.equal(start + cell.length, 480);
+
+    // Shift the cell one byte later so its overflow pointer ends at 481.
+    file.set(cell, 512 + start + 1);
+    data.setUint16(512 + 5, start + 1, false);
+    data.setUint16(512 + 8, start + 1, false);
+    refuse(file, "sqlite read: truncated overflow pointer");
+  });
+
   test("overflow: a leaf cell's own limits are refused in the reader's own words", () => {
     const filler = (n) => Array.from({ length: n }, (_, i) => (i * 5 + 1) & 0xff);
     const twoPageFile = (cell) => {
@@ -1450,7 +1623,7 @@ test("decodeRecord reports truncated varints and header overruns exactly", () =>
   });
 
   test("b-tree: a cell pointer array longer than its page is refused in the reader's own words", () => {
-    const message = "sqlite read: cell pointer array overruns the page";
+    const message = "sqlite read: more cells than a page can hold (corrupt page)";
 
     const twoPages = mainSchema(2);
     leaf(twoPages, 2, [ROW_A]);
@@ -1486,49 +1659,256 @@ test("decodeRecord reports truncated varints and header overruns exactly", () =>
     assert.deepEqual(opened.readTable("other"), []);
   });
 
+  test("b-tree: interior pages and page 1 allow 84 cells and refuse 85", () => {
+    const message = "sqlite read: more cells than a page can hold (corrupt page)";
+
+    const file = mainSchema(768);
+    for (let page = 3; page <= 87; page++) leaf(file, page, [ROW_A]);
+    leaf(file, 768, [ROW_A]);
+    const data = view(file);
+    file[PAGE] = 0x05;
+    data.setUint16(PAGE + 3, 84, false);
+    data.setUint16(PAGE + 5, 179, false);
+    data.setUint32(PAGE + 8, 87, false);
+
+    // The pointer at offset 1 reads child 84. Eighty-two cells start at 179,
+    // four bytes apart, and use the next cell's leading zero as their key;
+    // the last key is the zero at 507. The last pointer is 256, whose low
+    // byte is also the first zero at 179.
+    data.setUint16(PAGE + 12, 1, false);
+    const children = [];
+    for (let child = 3; child <= 86; child++) {
+      if (child !== 84) children.push(child);
+    }
+    assert.equal(children.length, 83);
+    const chainChildren = children.slice(0, 82);
+    // With child 3 in slot 19, the overlapping cell at 256 is 00 00 03 00:
+    // child 768, followed by its zero key at 260.
+    [chainChildren[0], chainChildren[19]] = [chainChildren[19], chainChildren[0]];
+    for (let i = 0; i < chainChildren.length; i++) {
+      data.setUint16(PAGE + 14 + 2 * i, 179 + 4 * i, false);
+    }
+    data.setUint16(PAGE + 14 + 2 * chainChildren.length, 256, false);
+    for (let i = 0; i < chainChildren.length; i++) {
+      data.setUint32(PAGE + 179 + 4 * i, chainChildren[i], false);
+    }
+    assert.deepEqual(
+      asHex(reader.readDatabase(file).readTable("main")),
+      Array.from({ length: 85 }, () => EXPECTED_ROWS[0]),
+    );
+
+    data.setUint16(PAGE + 3, 85, false);
+    refuseTable(file, message);
+
+    // Repeated pointers to the real schema cell produce 84 schema entries. The
+    // unused pages keep the aggregate-record-size guard from firing first.
+    const schemaFile = mainSchema(64);
+    leaf(schemaFile, 2, [ROW_A]);
+    const schemaData = view(schemaFile);
+    const schemaCellAt = schemaData.getUint16(105, false);
+    schemaData.setUint16(103, 84, false);
+    for (let i = 0; i < 85; i++) {
+      schemaData.setUint16(108 + 2 * i, schemaCellAt, false);
+    }
+    const opened = reader.readDatabase(schemaFile);
+    assert.equal(opened.schema.length, 84);
+    assert.deepEqual(asHex(opened.readTable("main")), [EXPECTED_ROWS[0]]);
+
+    schemaData.setUint16(103, 85, false);
+    refuse(() => reader.readDatabase(schemaFile), message);
+  });
+
+  test("b-tree: a 4096-byte page allows 681 cells and refuses 682", () => {
+    const db = makeHandDb(4096, { table: true });
+    const data = new DataView(db.buffer, db.byteOffset, db.length);
+    const content = data.getUint16(4096 + 5, false);
+    data.setUint16(4096 + 3, 681, false);
+    for (let i = 0; i < 682; i++) {
+      data.setUint16(4096 + 8 + 2 * i, content, false);
+    }
+    const rows = reader.readDatabase(db).readTable("main")
+      .map(([key, value]) => [hex(key), hex(value)]);
+    assert.deepEqual(rows, Array.from({ length: 681 }, () => HAND_MAIN_ROW[0]));
+
+    data.setUint16(4096 + 3, 682, false);
+    refuse(
+      () => reader.readDatabase(db).readTable("main"),
+      "sqlite read: more cells than a page can hold (corrupt page)",
+    );
+  });
+
   test("b-tree: each limit sits exactly where the reader's check puts it", () => {
-    { // (a) The interior cell's four child bytes end exactly at the page end.
+    const fileWithInteriorCell = (cell) => {
       const file = mainSchema(4);
-      interior(file, 2, [Uint8Array.of(0, 0, 0, 3)], 4);
+      interior(file, 2, [cell], 4);
       leaf(file, 3, [ROW_A]);
       leaf(file, 4, [ROW_B]);
+      return file;
+    };
+
+    { // (a) A complete interior cell ends exactly at the page end.
+      const file = fileWithInteriorCell(interiorCell(3, 1));
       assert.deepEqual(
         asHex(reader.readDatabase(file).readTable("main")),
         EXPECTED_ROWS,
       );
     }
 
-    { // (b) 128 records of eight bytes total exactly the 1024-byte file.
+    { // The same cell without its key is damaged.
+      const file = fileWithInteriorCell(Uint8Array.of(0, 0, 0, 3));
+      refuseTable(file, "sqlite read: truncated varint");
+    }
+
+    { // The key's continuation byte would be past the page end.
+      const file = fileWithInteriorCell(Uint8Array.of(0, 0, 0, 3, 0x81));
+      refuseTable(file, "sqlite read: truncated varint");
+    }
+
+    { // (b) 64 records of sixteen bytes total exactly the 1024-byte file.
       const file = mainSchema(2);
-      const cell = Uint8Array.of(8, 1, 2, 24, 1, 2, 3, 4, 5, 6);
+      const cell = Uint8Array.of(
+        16, 1, 2, 40,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+      );
       leaf(file, 2, [cell]);
       const data = view(file);
-      data.setUint16(PAGE + 3, 128, false);
-      for (let i = 0; i < 128; i++) {
-        data.setUint16(PAGE + 8 + 2 * i, 502, false);
+      const content = data.getUint16(PAGE + 5, false);
+      data.setUint16(PAGE + 3, 64, false);
+      for (let i = 0; i < 65; i++) {
+        data.setUint16(PAGE + 8 + 2 * i, content, false);
       }
       const rows = reader.readDatabase(file).readTable("main");
       assert.deepEqual(
         asHex(rows),
-        Array.from({ length: 128 }, () => ["010203040506"]),
+        Array.from({ length: 64 }, () => ["0102030405060708090a0b0c0d0e"]),
       );
 
-      data.setUint16(PAGE + 3, 129, false);
-      data.setUint16(PAGE + 8 + 2 * 128, 502, false);
+      data.setUint16(PAGE + 3, 65, false);
       refuseTable(file, "sqlite read: the records are larger than the file (corrupt page)");
     }
 
-    { // (c) The 252-pointer array ends exactly at the page end.
+    { // (c) 84 cells are read and 85 exceed the page-cell limit.
       const file = mainSchema(2);
-      leaf(file, 2, []);
+      leaf(file, 2, [ROW_A]);
       const data = view(file);
-      data.setUint16(PAGE + 3, 252, false);
-      data.setUint16(PAGE + 5, 256, false);
-      for (let i = 0; i < 252; i++) {
-        data.setUint16(PAGE + 8 + 2 * i, 256, false);
+      const content = data.getUint16(PAGE + 5, false);
+      data.setUint16(PAGE + 3, 84, false);
+      for (let i = 0; i < 85; i++) {
+        data.setUint16(PAGE + 8 + 2 * i, content, false);
       }
       const rows = reader.readDatabase(file).readTable("main");
-      assert.deepEqual(rows, Array.from({ length: 252 }, () => []));
+      assert.deepEqual(
+        asHex(rows),
+        Array.from({ length: 84 }, () => EXPECTED_ROWS[0]),
+      );
+
+      data.setUint16(PAGE + 3, 85, false);
+      refuseTable(file, "sqlite read: more cells than a page can hold (corrupt page)");
     }
+  });
+
+  const schemaCellFromColumns = (columns, rowid = 1) => {
+    const record = Uint8Array.from([
+      1 + columns.length,
+      ...columns.map(([serialType]) => serialType),
+      ...columns.flatMap(([, body]) => [...body]),
+    ]);
+    return Uint8Array.from([record.length, rowid, ...record]);
+  };
+
+  const schemaColumns = (type, name, tableName, rootPage, sql = [0, []]) => {
+    const typeBytes = text(type);
+    const nameBytes = text(name);
+    const tableNameBytes = text(tableName);
+    return [
+      [13 + 2 * typeBytes.length, typeBytes],
+      [13 + 2 * nameBytes.length, nameBytes],
+      [13 + 2 * tableNameBytes.length, tableNameBytes],
+      rootPage,
+      sql,
+    ];
+  };
+
+  test("b-tree: a schema row must have five columns", () => {
+    const file = mainSchema(2);
+    const columns = schemaColumns(
+      "table", "main", "main", [1, Uint8Array.of(2)],
+    );
+    leaf(file, 1, [schemaCellFromColumns(columns)]);
+    leaf(file, 2, [ROW_A]);
+    const open = () => reader.readDatabase(file).readTable("main");
+    assert.deepEqual(asHex(open()), [EXPECTED_ROWS[0]]);
+
+    leaf(file, 1, [schemaCellFromColumns([...columns, [0, []]])]);
+    refuse(open, "sqlite read: malformed schema row");
+  });
+
+  test("b-tree: a schema row's SQL is text or NULL", () => {
+    const file = mainSchema(2);
+    const rootPage = [1, Uint8Array.of(2)];
+    const columns = (sql = [0, []]) =>
+      schemaColumns("table", "main", "main", rootPage, sql);
+    leaf(file, 1, [schemaCellFromColumns(columns())]);
+    leaf(file, 2, [ROW_A]);
+    const open = () => reader.readDatabase(file).readTable("main");
+    assert.deepEqual(asHex(open()), [EXPECTED_ROWS[0]]);
+
+    const blob = Uint8Array.of(0x51, 0x4c);
+    for (const sql of [
+      [12 + 2 * blob.length, blob],
+      [1, Uint8Array.of(1)],
+    ]) {
+      leaf(file, 1, [schemaCellFromColumns(columns(sql))]);
+      refuse(open, "sqlite read: malformed schema row");
+    }
+  });
+
+  test("b-tree: a fractional root page is refused", () => {
+    const realRootPage = (value) => {
+      const body = new Uint8Array(8);
+      new DataView(body.buffer).setFloat64(0, value, false);
+      return [7, body];
+    };
+    const file = mainSchema(2);
+    leaf(file, 2, [ROW_A]);
+    const open = () => reader.readDatabase(file).readTable("main");
+
+    leaf(file, 1, [schemaCellFromColumns(schemaColumns(
+      "table", "main", "main", realRootPage(2.5),
+    ))]);
+    refuse(open, "sqlite read: schema row has no integer root page");
+
+    leaf(file, 1, [schemaCellFromColumns(schemaColumns(
+      "table", "main", "main", realRootPage(2),
+    ))]);
+    assert.deepEqual(asHex(open()), [EXPECTED_ROWS[0]]);
+  });
+
+  test("b-tree: a table is found by its type and its name", () => {
+    const file = mainSchema(3);
+    leaf(file, 2, [ROW_A]);
+    leaf(file, 3, [ROW_B]);
+    leaf(file, 1, [
+      schemaCellFromColumns(schemaColumns(
+        "index", "main", "main", [1, Uint8Array.of(3)],
+      ), 1),
+      schemaCellFromColumns(schemaColumns(
+        "table", "main", "main", [1, Uint8Array.of(2)],
+      ), 2),
+      schemaCellFromColumns(schemaColumns(
+        "index", "lookup", "main", [1, Uint8Array.of(3)],
+      ), 3),
+    ]);
+
+    const database = reader.readDatabase(file);
+    assert.deepEqual(asHex(database.readTable("main")), [EXPECTED_ROWS[0]]);
+    refuse(
+      () => database.readTable("lookup"),
+      "sqlite read: no table named lookup",
+    );
+    refuse(
+      () => database.readTable("absent"),
+      "sqlite read: no table named absent",
+    );
   });
 }

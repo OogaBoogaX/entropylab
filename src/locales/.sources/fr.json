@@ -3821,5 +3821,18 @@
   "Quantity": "822bab8d41bca8d7976cd69963d93a335ee21fa46160c4b866e0df7ea4b33196",
   "The quantity is missing or is not one the offer allows.": "e31a66abc2c1dea86bc73fc33f1c78463f6d41fdc88ca6bbc33189c90b2c88af",
   "The payer's request asked to pay more than the offer's price ({price} msat).": "92125dcaaabf64ac4f40142138d63454b8fc23b9ebd265ad9ccc19ffe9807180",
-  "The payer's request is below the offer's price ({price} msat).": "9e4ff88208d7467876ede12717503227828f526ab4b2786038019bbb12eeaa2b"
+  "The payer's request is below the offer's price ({price} msat).": "9e4ff88208d7467876ede12717503227828f526ab4b2786038019bbb12eeaa2b",
+  "Network is set to Bitcoin, but coin type 1 is for Testnet, Signet and Regtest. Choose one of those networks, or change the coin type to 0.": "8677b0803ab54ff0c74822200735d01b758624d209c19965b45b102488432cf7",
+  "Network is set to {network}, but coin type {coinType} gives real Bitcoin addresses. Change the coin type to 1, or choose Bitcoin as the network.": "9339e46f97b8c64ba449b37d6d84835a546ef708d4556c21ad31674bafd2668b",
+  "Coin type": "f9feaaf44fd971ea079448749dee44c30fe5ddcbaad2095a73bf1bdf8f93e6c4",
+  "Sets the network for the whole page.": "622528513531b569630fa14807f5dbfb74a3f77be3e121eefe30b1b38009ca51",
+  "That text is only {char} characters, the mask of a hidden field, so it was not entered. Type the character if it is really part of your passphrase.": "43d21f2800d8021d13fc7dcb855b361978af4c03f170e5dd0358476559af5f6f",
+  "Your passphrase contains a literal bullet ({char}). If you copied it from a masked field, you may have copied the mask instead of your passphrase.": "ea8f9d2fc6b98c5403b783e3b22b1993495ccb07ef8cd62a2735267e357300d8",
+  "{count} ECDSA signatures (all in input {n}) share the same r value, and this file does not show which key made at least one of them. Signatures do not share an r by chance. If the same key made two of them for different messages, anyone can compute that private key. Do not broadcast until the signatures are checked independently.": "a7e11b55072910bdbff6e10f83abcf53df8eafda9c7798dcc8aff1cc46672bba",
+  "{list} … and {n} more": "363a6eb19e36393c3261dde4db24bcd6169cd9db634557a4a65528e3843c18b5",
+  "{count} ECDSA signatures (inputs {list}) share the same r value, and this file does not show which key made at least one of them. Signatures do not share an r by chance. If the same key made two of them for different messages, anyone can compute that private key. Do not broadcast until the signatures are checked independently.": "0e51d99639632779449dea83f16f1f7425bc1d046b9837776f30a2e53d3f2823",
+  "1 more repeated r value is not listed. The same warning applies to it.": "380a43dd796b6b14f43d64e875f3c3487a198c7154aed9395866001752b5ae49",
+  "{count} more repeated r values are not listed. The same warning applies to them.": "c4063b412726defba952fda7c0af3a212ac99584c0b08cf576db41383e3f6198",
+  "Do not sign or broadcast this transaction.": "33e3d736c6476beb12779b65c261d0bccdc2d48ff7a6160a91a257f8cf3a5a02",
+  "This wallet is for {walletNetwork}, but the page is set to {pageNetwork}. Choose {walletNetwork} in the Network menu, then derive again.": "60020cca01d97e3a8709dd912e1557afb666768f78c92473275d05e8310c8f36"
 }

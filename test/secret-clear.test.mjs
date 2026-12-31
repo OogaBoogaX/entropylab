@@ -329,10 +329,14 @@ test("an uninterrupted derivation still commits its result", async () => {
 });
 
 test("Multisig Clear prevents a suspended derivation from committing", async () => {
-  const { context, pending, effects } = raceHarness();
+  const { context, pending, effects, fields } = raceHarness();
   Object.assign(context, {
     hodlActiveMsig: 0, hodlMsigs: [{ id: 2, number: 1 }],
     hodlNewMsigState: () => ({ result: null }), hodlRestoreMsig: () => {},
+    hodlNetworkChoice: "mainnet",
+    hodlNetworkNames: { mainnet: "mainnet", testnet: "testnet", signet: "signet", regtest: "regtest" },
+    hodlReadDerivationIndex: (input) => Number(input.value),
+    hodlClearMsigOut() {},
     hodlValidatedMsigInputs: () => ({
       count: 1, addressStart: 0, branchStart: 0, branchRange: 1,
       kind: "p2wsh", keyTokens: ["key"], accountSummary: {},
@@ -343,6 +347,9 @@ test("Multisig Clear prevents a suspended derivation from committing", async () 
     hodlAddressBranchRole: () => "receive", hodlAddressBranchLabel: () => "Receive",
     hodlDescriptorWithChecksum: value => value,
   });
+  fields.set("msig-network", { value: "0" });
+  for (const name of ["hodlReadCoinType", "hodlNetworkFromCoinType", "hodlNetworkFamily"])
+    vm.runInContext(functionSource(name), context);
   vm.runInContext(functionSource("hodlBuildMsig"), context);
   vm.runInContext(functionSource("hodlMsigBranchDescriptor"), context);
   vm.runInContext(functionSource("hodlMsigAddressRow"), context);

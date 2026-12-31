@@ -41,10 +41,12 @@
 // Run with: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
 import { HDKey } from "@scure/bip32";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { NETWORK, TEST_NETWORK, TAPROOT_UNSPENDABLE_KEY, p2ms, p2sh, p2tr, p2tr_ms, p2wsh } from "@scure/btc-signer";
-import { b58checkDecode, b58checkEncode, descriptorChecksum } from "./wallet-export-harness.mjs";
+import { b58checkDecode, b58checkEncode, deps, descriptorChecksum, loadModule } from "./wallet-export-harness.mjs";
 import { BITCOIND, withChainNode } from "./bitcoind-harness.mjs";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
 
@@ -120,8 +122,9 @@ function expectedDescriptorBody(wallet, branch) {
   if (wallet.kind === "p2sh-p2wsh") return `sh(wsh(${core}))`;
   return `sh(${core})`;
 }
+const REGTEST_NETWORK = { ...TEST_NETWORK, bech32: "bcrt" };
 function expectedAddress(wallet, branch, index) {
-  const net = wallet.network === "mainnet" ? NETWORK : TEST_NETWORK;
+  const net = wallet.network === "mainnet" ? NETWORK : wallet.network === "regtest" ? REGTEST_NETWORK : TEST_NETWORK;
   const keys = wallet.cosigners.map((entry) => {
     let node = entry.publicNode;
     for (const step of [...entry.extra, ...(wallet.bip45 ? [0] : []), branch, index]) node = node.deriveChild(step);
@@ -239,6 +242,208 @@ function fixedCases() {
   return cases;
 }
 const FIXED = fixedCases();
+
+// Exercise the real build function with its browser edges stubbed. Parsing,
+// key tokens, branch descriptors, address derivation and checksums remain the
+// app's real functions loaded above.
+const appSource = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
+const NETWORK_LABELS = { mainnet: "label-mainnet", testnet: "label-testnet", signet: "label-signet", regtest: "label-regtest" };
+
+function runRealAppFunction(context, name, isAsync = false) {
+  const source = appSource.match(new RegExp(`^${isAsync ? "async " : ""}function ${name}\\([^]*?^}`, "m"));
+  assert.ok(source, `the real ${name} is available`);
+  vm.runInContext(source[0], context);
+}
+
+function msigBuildHarness({ pageNetwork, coinType, walletNetwork = null, validate }) {
+  const elements = {
+    "msig-error": { textContent: "" },
+    "msig-network": { value: coinType, dispatchEvent() {} },
+  };
+  const lab = { id: 0, number: 0, isLab: true, fields: {}, result: null };
+  if (walletNetwork) lab.walletNetwork = walletNetwork;
+  const context = vm.createContext({
+    hodlMsigs: [lab],
+    hodlActiveMsig: 0,
+    hodlWorkspace: "msig",
+    hodlNetworkChoice: pageNetwork,
+    hodlNetworkNames: NETWORK_LABELS,
+    hodlTText: (text, vars) => text.replace(/\{(\w+)\}/g, (whole, name) => (vars?.[name] == null ? whole : String(vars[name]))),
+    hodlWalletResult: null,
+    hodlDerivationGeneration: 0,
+    hodlActiveDerivation: null,
+    HodlDerivationCancelledError: class extends Error {},
+    Event: class { constructor(type) { this.type = type; } },
+    CustomEvent: class { constructor(type) { this.type = type; } },
+    document: { getElementById: (id) => elements[id] || null, dispatchEvent() {} },
+    hodlKeys: [],
+    hodlActiveKey: -1,
+    hodlKeyManagerSyncReviewedContext() {},
+    hodlDefaultCoinType: () => context.hodlNetworkChoice === "mainnet" ? 0 : 1,
+    hodlSyncSelect() {},
+    hodlReadDerivationIndex: (input) => {
+      const value = input.value;
+      if (value !== "0" && value !== "1") throw new Error("Unreadable coin type");
+      return Number(value);
+    },
+    hodlValidatedMsigInputs: () => validate(),
+    hodlMsigKeysSorted: () => true,
+    hodlMsigBranchDescriptor: app.hodlMsigBranchDescriptor,
+    hodlMsigAddressRow: app.hodlMsigAddressRow,
+    hodlDescriptorWithChecksum: app.hodlDescriptorWithChecksum,
+    hodlWatchOnlyMultipathDescriptor: app.hodlWatchOnlyMultipathDescriptor,
+    hodlAddressBranchRole: (branch) => branch === 1 ? "change" : "receive",
+    hodlAddressBranchLabel: (branch) => String(branch),
+    hodlMsigScriptOrder: () => [],
+    hodlNote: (note) => note,
+    hodlAssertDerivationActive() {},
+    hodlCaptureMsig() {},
+    hodlSnapshotMsigSummary() {},
+    hodlCommitDerivedMsig() { context.commits += 1; },
+    hodlJournalLog() {},
+    hodlFocusWalletResult() {},
+    hodlSetWorkspaceError(scope, spec) { context.errorSpec = spec; },
+    hodlErrorSpecFrom: (error) => error.hodlSpec || { raw: String(error?.message ?? error) },
+    hodlClearMsigOut() {},
+    commits: 0,
+    errorSpec: null,
+  });
+  for (const name of ["hodlError", "hodlNetworkFamily", "hodlNetworkFromCoinType", "hodlReadCoinType", "hodlApplyNetworkDefault"]) runRealAppFunction(context, name);
+  runRealAppFunction(context, "hodlBuildMsig", true);
+  return { context, elements, lab, progress: { setTotal() {}, step() {} } };
+}
+
+function validationFor(cosigners, family) {
+  const parsed = cosigners.map((entry) => app.hodlParseMultisigCosigner(entry.input));
+  return {
+    network: family,
+    coinType: family === "mainnet" ? 0 : 1,
+    count: 2,
+    addressStart: 0,
+    branchStart: 0,
+    branchRange: 2,
+    n: cosigners.length,
+    m: 2,
+    kind: "p2wsh",
+    purpose: 48,
+    hardening: STANDARD_HARDENING,
+    legacyStandard: "bip48",
+    nodes: [],
+    xpubs: parsed.map((entry) => app.hodlCanonicalMultisigKey(entry)),
+    keyTokens: parsed.map((entry) => app.hodlMultisigKeyToken(entry, family)),
+    accountSummary: { account: 0, mixed: false },
+    accountWarning: "",
+    customWarning: "",
+    specCustom: false,
+  };
+}
+
+function checkBuiltWallet(result, expected, pageNetwork) {
+  assert.equal(result.kind, "msig");
+  assert.equal(result.network, pageNetwork);
+  assert.equal(result.walletNetwork, undefined);
+  assert.equal(result.addressBranches.length, expected.branches.length);
+  for (const branch of result.addressBranches) {
+    const body = expectedDescriptorBody(expected, branch.branch);
+    assert.equal(branch.publicDescriptor, `${body}#${descriptorChecksum(body)}`);
+    assert.equal(branch.rows.length, expected.indexes.length);
+    branch.rows.forEach((row, position) => {
+      const index = expected.indexes[position];
+      assert.equal(row.index, index);
+      assert.equal(row.branch, branch.branch);
+      assert.equal(row.address, expectedAddress({ ...expected, network: pageNetwork }, branch.branch, index));
+    });
+  }
+  const folded = `<${expected.branches.join(";")}>`;
+  const body = expectedDescriptorBody(expected, "\u0000").split("/\u0000/*").join(`/${folded}/*`);
+  assert.equal(result.walletDescriptor, `${body}#${descriptorChecksum(body)}`);
+  assert.equal(result.receiveDescriptor, result.addressBranches[0].publicDescriptor);
+  assert.equal(result.changeDescriptor, result.addressBranches[1].publicDescriptor);
+}
+
+async function deriveBuiltWallet(pageNetwork, reopened = false) {
+  const keyNetwork = pageNetwork === "mainnet" ? "mainnet" : "testnet";
+  const cosigners = [0, 1, 2].map((i) => bip48(2)(i, keyNetwork));
+  const expected = wallet({ network: keyNetwork, sorted: true, kind: "p2wsh", m: 2, cosigners, branches: RECEIVE_CHANGE, indexes: [0, 1] });
+  const harness = msigBuildHarness({
+    pageNetwork: reopened ? "mainnet" : pageNetwork,
+    coinType: keyNetwork === "mainnet" ? "0" : "1",
+    walletNetwork: reopened ? pageNetwork : null,
+    validate: () => validationFor(cosigners, keyNetwork),
+  });
+  if (reopened) harness.context.hodlApplyNetworkDefault(pageNetwork);
+  assert.equal(await harness.context.hodlBuildMsig(harness.progress), true, harness.elements["msig-error"].textContent);
+  return { result: harness.context.hodlWalletResult, expected, harness };
+}
+
+const builtAddresses = (result) => Array.from(result.addressBranches, (branch) => Array.from(branch.rows, (row) => row.address));
+const builtScripts = (result) => Array.from(result.addressBranches, (branch) => Array.from(branch.rows, (row) => row.scriptHex));
+const builtDescriptors = (result) => [result.walletDescriptor, ...Array.from(result.addressBranches, (branch) => branch.publicDescriptor)];
+
+test("hodlBuildMsig derives the page's exact chain without changing the co-signer key family", async () => {
+  const built = {};
+  for (const pageNetwork of ["mainnet", "testnet", "signet", "regtest"]) {
+    // The regtest case models a reopened wallet after the user explicitly
+    // selects Regtest through the real network-default handler.
+    const entry = await deriveBuiltWallet(pageNetwork, pageNetwork === "regtest");
+    checkBuiltWallet(entry.result, entry.expected, pageNetwork);
+    assert.equal(entry.harness.lab.fields.walletNetwork, undefined);
+    built[pageNetwork] = entry.result;
+  }
+
+  // Mainnet xpub and testnet tpub outputs above are the unchanged controls.
+  // Signet shares testnet's keys and address encoding; Regtest shares the
+  // scripts but uses Bitcoin Core's bcrt HRP.
+  assert.deepEqual(builtAddresses(built.signet), builtAddresses(built.testnet));
+  for (const network of ["testnet", "signet"]) {
+    for (const rows of builtAddresses(built[network])) {
+      for (const address of rows) assert.ok(address.startsWith("tb1"), `${network}: ${address}`);
+    }
+  }
+  for (const rows of builtAddresses(built.regtest)) {
+    for (const address of rows) assert.ok(address.startsWith("bcrt1"), address);
+  }
+  for (const network of ["signet", "regtest"]) {
+    assert.deepEqual(builtDescriptors(built[network]), builtDescriptors(built.testnet), `${network} descriptors`);
+  }
+  assert.deepEqual(builtScripts(built.regtest), builtScripts(built.testnet));
+});
+
+test("hodlBuildMsig keeps one exact chain across awaited address rows", async () => {
+  const cosigners = [0, 1, 2].map((i) => bip48(2)(i, "testnet"));
+  const expected = wallet({ network: "testnet", sorted: true, kind: "p2wsh", m: 2, cosigners, branches: RECEIVE_CHANGE, indexes: [0, 1] });
+  const harness = msigBuildHarness({
+    pageNetwork: "regtest",
+    coinType: "1",
+    validate: () => validationFor(cosigners, "testnet"),
+  });
+  let steps = 0;
+  const progress = {
+    setTotal() {},
+    step() {
+      steps += 1;
+      if (steps === 1) harness.context.hodlNetworkChoice = "mainnet";
+      return Promise.resolve();
+    },
+  };
+  assert.equal(await harness.context.hodlBuildMsig(progress), true, harness.elements["msig-error"].textContent);
+  assert.equal(steps, 4);
+  assert.equal(harness.context.hodlNetworkChoice, "mainnet");
+  const result = harness.context.hodlWalletResult;
+  for (const rows of builtAddresses(result)) {
+    for (const address of rows) assert.ok(address.startsWith("bcrt1"), address);
+  }
+  assert.equal(result.network, "regtest");
+  checkBuiltWallet(result, expected, "regtest");
+});
+
+test("a derived regtest multisig exports regtest wallet.dat metadata", async () => {
+  const { result } = await deriveBuiltWallet("regtest", true);
+  const bytes = loadModule().buildWalletDat(result, false, deps, 0);
+  // SQLite's application_id is bytes 68..72, read big-endian as in
+  // test/wallet-export.test.mjs. fabfb5da is Bitcoin Core's regtest magic.
+  assert.equal(Buffer.from(bytes.subarray(68, 72)).toString("hex"), "fabfb5da");
+});
 
 test("every descriptor type's wallet is exactly the one its co-signer inputs define", () => {
   for (const [label, entry] of FIXED) checkWallet(entry, label);

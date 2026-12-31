@@ -87,6 +87,7 @@
           <span data-copy-group data-public-inline><button type="button" class="addr-text key-summary-fingerprint" id="key-summary-fingerprint" data-copy-field data-public-value data-i18n-skip translate="no" disabled></button><span class="copy-status copy-field-status" data-copy-status aria-live="polite"></span></span>
           <p class="key-summary-meta" id="key-summary-method"></p>
           <p class="key-summary-meta" id="key-summary-script"></p>
+          <p class="key-summary-meta" id="key-summary-network"></p>
           <p class="key-summary-meta key-summary-path" id="key-summary-path"></p>
         </div>
         <button class="btn secondary key-summary-edit" id="key-edit-inputs" type="button">Edit Input</button>
@@ -140,6 +141,7 @@ words, pick one of the checksum words.</span></span>
         <div class="passphrase-keyboard-tools" id="passphrase-keyboard-toggle-host" hidden></div>
         <div class="dice-input-shell passphrase-input-shell"><pre class="dice-input-highlight" id="passphrase-highlight" translate="no" aria-hidden="true"></pre><input id="pass" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Enter a passphrase, or leave blank for none" aria-describedby="passphrase-bip39-status"></div>
         <p class="field-note edge-note is-private" id="passphrase-length-note" hidden>Some hardware wallets cannot restore a passphrase longer than 50 characters. Check yours before relying on it.</p>
+        <p class="field-note edge-note is-private" id="pass-mask-note" role="status" data-vault-notice="" hidden></p>
         <p class="field-note passphrase-bip39-status" id="passphrase-bip39-status" aria-live="polite" hidden></p>
       </div>
       <div class="passphrase-keyboard-host" id="passphrase-keyboard-host" hidden></div>
@@ -478,6 +480,7 @@ words, pick one of the checksum words.</span></span>
         <div class="key-summary-text">
           <code class="key-summary-fingerprint" id="msig-summary-policy"></code>
           <p class="key-summary-meta" id="msig-summary-script"></p>
+          <p class="key-summary-meta" id="msig-summary-network"></p>
           <div class="msig-summary-cosigners" id="msig-summary-cosigners" hidden></div>
         </div>
         <button class="btn secondary key-summary-edit" id="msig-edit-inputs" type="button">Edit Input</button>
@@ -637,6 +640,7 @@ words, pick one of the checksum words.</span></span>
         <label class="field">Passphrase (optional)
           <input id="bip47-pass" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Enter a passphrase, or leave blank for none">
         </label>
+        <p class="field-note edge-note is-private" id="bip47-pass-mask-note" role="status" data-vault-notice="" hidden></p>
         <div class="key-settings">
           <div class="key-settings-row">
             <label class="field">Address network
@@ -726,6 +730,7 @@ words, pick one of the checksum words.</span></span>
       <label class="field">Passphrase (optional)
         <input id="sp-pass" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Enter a passphrase, or leave blank for none">
       </label>
+      <p class="field-note edge-note is-private" id="sp-pass-mask-note" role="status" data-vault-notice="" hidden></p>
       <div class="key-settings">
         <div class="key-settings-row">
           <label class="field">Address network
@@ -864,6 +869,7 @@ words, pick one of the checksum words.</span></span>
         <label class="field"><span>Passphrase (optional)</span>
           <input id="psbt-pass" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Enter a passphrase, or leave blank for none">
         </label>
+        <p class="field-note edge-note is-private" id="psbt-pass-mask-note" role="status" data-vault-notice="" hidden></p>
         <p class="edge-note is-private">Session keys remain in this page only and are never intentionally stored or sent. Memory clearing is best-effort because browsers may retain internal copies; close the page before reconnecting the computer.</p>
       </details>
 <details class="derivation-advanced" id="psbt-rbf-options">
@@ -966,6 +972,7 @@ words, pick one of the checksum words.</span></span>
         <label class="field"><span>Passphrase (optional)</span>
           <input id="nonce-pass" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Enter a passphrase, or leave blank for none">
         </label>
+        <p class="field-note edge-note is-private" id="nonce-pass-mask-note" role="status" data-vault-notice="" hidden></p>
         <p class="edge-note is-private">Session keys remain in this page only and are never intentionally stored or sent. Memory clearing is best-effort because browsers may retain internal copies; close the page before reconnecting the computer.</p>
       </details>
       <details class="derivation-advanced" id="nonce-jade-options">
