@@ -787,6 +787,24 @@ test("a BOLT12 invoice distinguishes requests above and below the offer price", 
   }
 });
 
+test("a BOLT12 invoice without a readable amount has no request-against-offer line", () => {
+  const page = invPage();
+  try {
+    const fields = { ...bolt12Decode(OFFER).fields, amount: "1000", quantity: "3" };
+    const out = page.getElementById("ln-inv-out");
+    for (const [shape, invoiceFields] of [["absent", {}], ["malformed", { invoiceAmount: "x" }]]) {
+      for (const [request, amountMsat] of [["above", "3001"], ["below", "2999"]]) {
+        hodlLnInvRenderResult(lnInvoiceResult({ ...fields, ...invoiceFields, amountMsat }));
+        assert.equal(out.querySelector('[data-ln-inv-note="request-above-offer"]'), null, `${shape} invoice amount, ${request} request: no above note`);
+        assert.equal(out.querySelector('[data-ln-inv-warning="request-below-offer"]'), null, `${shape} invoice amount, ${request} request: no below warning`);
+        assert.equal(out.querySelector('[data-ln-inv-amount="invoice"]'), null, `${shape} invoice amount, ${request} request: no invoice amount row`);
+      }
+    }
+  } finally {
+    delete globalThis.document;
+  }
+});
+
 test("a BOLT12 invoice renders a quantity row only when the invoice carries one", () => {
   const page = invPage();
   try {
