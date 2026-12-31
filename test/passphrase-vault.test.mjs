@@ -45,6 +45,41 @@ test("the vault's UTF-8 is the standard encoding, both ways, astral characters i
   }
 });
 
+test("UTF-8 boundary code points encode exactly through setText and replace", () => {
+  const rows = [
+    [0x7f, "7f", true],
+    [0x80, "c280", false],
+    [0x7ff, "dfbf", false],
+    [0x800, "e0a080", false],
+    [0xffff, "efbfbf", false],
+    [0x10000, "f0908080", false],
+    [0x10ffff, "f48fbfbf", false],
+  ];
+
+  for (const [point, expectedBytes, expectedAscii] of rows) {
+    const label = `U+${point.toString(16).toUpperCase().padStart(4, "0")}`;
+    const vault = new PassphraseVault();
+    vault.setText(String.fromCodePoint(point));
+    assert.equal(vault.length, 1, `${label} length after setText`);
+    assert.equal(hex(vault.bytes()), expectedBytes, `${label} bytes after setText`);
+    assert.equal(vault.isAscii, expectedAscii, `${label} isAscii after setText`);
+
+    const fresh = new PassphraseVault();
+    fresh.replace(0, 0, String.fromCodePoint(point));
+    assert.equal(hex(fresh.bytes()), expectedBytes, `${label} bytes after replace`);
+  }
+
+  const allPoints = "U+007F U+0080 U+07FF U+0800 U+FFFF U+10000";
+  const vault = new PassphraseVault();
+  vault.setText("\u007f\u0080\u07ff\u0800\uffff\u{10000}");
+  assert.equal(vault.length, 6, `${allPoints} combined length`);
+  assert.equal(
+    hex(vault.bytes()),
+    "7fc280dfbfe0a080efbfbff0908080",
+    `${allPoints} combined bytes`,
+  );
+});
+
 test("edits land where they are made, and a long passphrase grows the store", () => {
   const vault = new PassphraseVault();
   vault.setText("ace");
