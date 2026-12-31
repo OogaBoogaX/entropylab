@@ -3825,5 +3825,7 @@
   "Network is set to Bitcoin, but coin type 1 is for Testnet, Signet and Regtest. Choose one of those networks, or change the coin type to 0.": "8677b0803ab54ff0c74822200735d01b758624d209c19965b45b102488432cf7",
   "Network is set to {network}, but coin type {coinType} gives real Bitcoin addresses. Change the coin type to 1, or choose Bitcoin as the network.": "9339e46f97b8c64ba449b37d6d84835a546ef708d4556c21ad31674bafd2668b",
   "Coin type": "f9feaaf44fd971ea079448749dee44c30fe5ddcbaad2095a73bf1bdf8f93e6c4",
-  "Sets the network for the whole page.": "622528513531b569630fa14807f5dbfb74a3f77be3e121eefe30b1b38009ca51"
+  "Sets the network for the whole page.": "622528513531b569630fa14807f5dbfb74a3f77be3e121eefe30b1b38009ca51",
+  "That text is only {char} characters, the mask of a hidden field, so it was not entered. Type the character if it is really part of your passphrase.": "43d21f2800d8021d13fc7dcb855b361978af4c03f170e5dd0358476559af5f6f",
+  "Your passphrase contains a literal bullet ({char}). If you copied it from a masked field, you may have copied the mask instead of your passphrase.": "ea8f9d2fc6b98c5403b783e3b22b1993495ccb07ef8cd62a2735267e357300d8"
 }
