@@ -3821,5 +3821,9 @@
   "Quantity": "822bab8d41bca8d7976cd69963d93a335ee21fa46160c4b866e0df7ea4b33196",
   "The quantity is missing or is not one the offer allows.": "e31a66abc2c1dea86bc73fc33f1c78463f6d41fdc88ca6bbc33189c90b2c88af",
   "The payer's request asked to pay more than the offer's price ({price} msat).": "92125dcaaabf64ac4f40142138d63454b8fc23b9ebd265ad9ccc19ffe9807180",
-  "The payer's request is below the offer's price ({price} msat).": "9e4ff88208d7467876ede12717503227828f526ab4b2786038019bbb12eeaa2b"
+  "The payer's request is below the offer's price ({price} msat).": "9e4ff88208d7467876ede12717503227828f526ab4b2786038019bbb12eeaa2b",
+  "Network is set to Bitcoin, but coin type 1 is for Testnet, Signet and Regtest. Choose one of those networks, or change the coin type to 0.": "8677b0803ab54ff0c74822200735d01b758624d209c19965b45b102488432cf7",
+  "Network is set to {network}, but coin type {coinType} gives real Bitcoin addresses. Change the coin type to 1, or choose Bitcoin as the network.": "9339e46f97b8c64ba449b37d6d84835a546ef708d4556c21ad31674bafd2668b",
+  "Coin type": "f9feaaf44fd971ea079448749dee44c30fe5ddcbaad2095a73bf1bdf8f93e6c4",
+  "Sets the network for the whole page.": "622528513531b569630fa14807f5dbfb74a3f77be3e121eefe30b1b38009ca51"
 }
