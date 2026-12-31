@@ -763,7 +763,7 @@ test("an explicit Network choice replaces the reviewed input's saved chain", asy
   await importFile(legacyFile([entry]));
   enableDerivation(c);
   c.hodlKeyManagerUseInStation(c.hodlKeyManagerPending[0]);
-  Object.assign(c, { Event: class {}, CustomEvent: class {}, hodlNetworkDefault: "mainnet" });
+  Object.assign(c, { Event: class {}, CustomEvent: class {}, hodlNetworkDefault: "mainnet", hodlMsigs: [], hodlActiveMsig: -1 });
   c.document = { getElementById: () => null, dispatchEvent() {} };
   runInNewContext(loadSlice("hodlApplyNetworkDefault"), c);
   c.hodlApplyNetworkDefault("regtest");
