@@ -138,7 +138,7 @@ function codex32Dom(t, options) {
       hidden: false,
       attrs: {},
       classes: new Set(),
-      toggleAttribute() {},
+      toggleAttribute(name, on) { if (on) this.attrs[name] = ""; else delete this.attrs[name]; },
       setAttribute(name, value) { this.attrs[name] = value; },
       getAttribute(name) { return this.attrs[name]; },
     });
@@ -356,6 +356,147 @@ test("the primary button runs all three BIP-93 calculations", (t) => {
   assert.equal(field("out").textContent, shareD);
 });
 
+test("choosing the current mode again keeps the result", (t) => {
+  const { field, click, reveal } = codex32Dom(t);
+  const expected = secret2 + "\nd1808e096b35b209ca12132b264662a5";
+  field("shares").value = shareA + "\n" + shareC;
+  click("mode-recover");
+  click("run");
+  reveal();
+  assert.equal(field("out").textContent, expected);
+  click("mode-recover");
+  assert.equal(field("out").textContent, expected);
+  assert.equal(field("result").hidden, false);
+  assert.equal(field("readout").hidden, false);
+  assert.equal(field("reveal").checked, true);
+});
+
+test("a calculated result shows its box before it is revealed", (t) => {
+  const { field, click } = codex32Dom(t);
+  assert.equal(field("result").hidden, true);
+  field("shares").value = shareA + "\n" + shareC;
+  click("mode-recover");
+  click("run");
+  assert.equal(field("result").hidden, false);
+  assert.equal(field("readout").hidden, true);
+  assert.equal(field("out").textContent, "");
+  assert.equal(field("reveal").checked, false);
+});
+
+test("the revealed text is marked as private", (t) => {
+  const { field, click, reveal } = codex32Dom(t);
+  field("shares").value = shareA + "\n" + shareC;
+  click("mode-recover");
+  click("run");
+  assert.equal(field("out").getAttribute("data-private-value"), undefined);
+  reveal();
+  assert.equal(field("out").getAttribute("data-private-value"), "");
+  document.dispatchEvent(new Event("hodl:conceal"));
+  assert.equal(field("out").getAttribute("data-private-value"), undefined);
+  assert.equal(field("out").textContent, "");
+});
+
+test("an error retires the old result", (t) => {
+  const { field, click, reveal } = codex32Dom(t);
+  field("shares").value = shareA + "\n" + shareC;
+  click("mode-recover");
+  click("run");
+  reveal();
+  assert.equal(field("out").textContent, secret2 + "\nd1808e096b35b209ca12132b264662a5");
+  field("shares").value = shareA;
+  click("run");
+  assert.equal(field("out").textContent, "");
+  assert.equal(field("result").hidden, true);
+  assert.equal(field("readout").hidden, true);
+  assert.equal(field("reveal").checked, false);
+  assert.match(field("error").textContent, /exactly 2/);
+  field("shares").value = shareA + "\n" + shareC;
+  click("run");
+  assert.equal(field("error").textContent, "");
+  assert.equal(field("result").hidden, false);
+});
+
+test("Clear empties the station", (t) => {
+  const { field, click, reveal, sizeSyncs } = codex32Dom(t);
+  const syncEvents = [];
+  field("size").addEventListener("entropylab:sync-select", (event) => { syncEvents.push(event); });
+  field("shares").value = shareA + "\n" + shareC;
+  field("index").value = "d";
+  field("size").value = "32";
+  click("mode-derive");
+  click("run");
+  reveal();
+  assert.equal(field("out").textContent, shareD);
+  assert.equal(field("result").hidden, false);
+  click("clear");
+  assert.equal(field("shares").value, "");
+  assert.equal(field("index").value, "");
+  assert.equal(field("size").value, "");
+  assert.equal(field("out").textContent, "");
+  assert.equal(field("result").hidden, true);
+  assert.equal(field("readout").hidden, true);
+  assert.equal(field("reveal").checked, false);
+  assert.equal(field("mode-checksum").getAttribute("aria-pressed"), "true");
+  assert.equal(field("mode-recover").getAttribute("aria-pressed"), "false");
+  assert.equal(field("mode-derive").getAttribute("aria-pressed"), "false");
+  assert.equal(syncEvents.length, 1);
+  assert.equal(syncEvents[0].bubbles, true);
+  assert.equal(sizeSyncs(), 1);
+});
+
+test("a second init changes nothing", (t) => {
+  const { field } = codex32Dom(t, { copyIcon: () => "FIRST" });
+  const initial = field("copy").innerHTML;
+  assert.match(initial, /FIRST/);
+  hodlInitCodex32({ copyIcon: () => "SECOND" });
+  assert.equal(field("copy").innerHTML, initial);
+  assert.match(field("copy").innerHTML, /FIRST/);
+  field("copy").innerHTML = "";
+  hodlCodex32Retranslate();
+  assert.equal(field("copy").innerHTML, initial);
+  assert.match(field("copy").innerHTML, /FIRST/);
+});
+
+test("one header with blank lines around it is one header", (t) => {
+  const { field, click, reveal } = codex32Dom(t);
+  field("shares").value = "\n  " + v1.slice(0, -13) + "  \n   \n\t\n";
+  field("size").value = "16";
+  click("run");
+  reveal();
+  assert.equal(field("error").textContent, "");
+  assert.equal(field("out").textContent.split("\n")[0], v1);
+});
+
+test("a new result wipes the bytes of the old one", (t) => {
+  const { field, click } = codex32Dom(t);
+  field("shares").value = shareA + "\n" + shareC;
+  click("mode-recover");
+  click("run");
+  const expected = secret2 + "\nd1808e096b35b209ca12132b264662a5";
+  const wipedTexts = [];
+  const inheritedFill = Uint8Array.prototype.fill;
+  Uint8Array.prototype.fill = function (...args) {
+    wipedTexts.push(new TextDecoder().decode(this));
+    return inheritedFill.apply(this, args);
+  };
+  try {
+    click("run");
+  } finally {
+    delete Uint8Array.prototype.fill;
+  }
+  assert.ok(wipedTexts.includes(expected));
+});
+
+test("starting the station hides an empty result", (t) => {
+  const { field } = codex32Dom(t);
+  delete field("shares").dataset.codex32Ready;
+  field("result").hidden = false;
+  field("readout").hidden = false;
+  hodlInitCodex32();
+  assert.equal(field("result").hidden, true);
+  assert.equal(field("readout").hidden, true);
+});
+
 test("Calculate Checksum does not substitute a character to repair a bad payload", () => {
   const flipped = v4.slice(0, 12) + (v4[12] === "x" ? "q" : "x") + v4.slice(13);
   assert.equal(flipped.length, v4.length);
@@ -387,6 +528,52 @@ test("the same shares always recover the same secret and derive the same share",
   assert.equal(recoverCodex32Secret([cashA, cashC, cashD]).codex32, secret3);
   assert.equal(recoverCodex32Secret([cashA, cashE, cashF]).codex32, secret3);
   assert.equal(recoverCodex32Secret([cashF, cashE, cashC]).masterSeedHex, "ffeeddccbbaa99887766554433221100");
+});
+
+test("blank entries around the shares are ignored", () => {
+  const expected = { codex32: secret2, masterSeedHex: "d1808e096b35b209ca12132b264662a5" };
+  for (const shares of [
+    ["", shareA, "  ", shareC, ""],
+    ["  " + shareA + "  ", "  " + shareC + "  "],
+    "\n" + shareA + "\n\n, \n" + shareC + "\n",
+  ]) {
+    assert.deepEqual(recoverCodex32Secret(shares), expected);
+  }
+  for (const shares of [null, undefined, [], ["", " "], ""]) {
+    assert.throws(() => recoverCodex32Secret(shares), /Enter MS1 shares/);
+  }
+});
+
+test("a set of nine shares works, the largest threshold", () => {
+  const characters = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+  const indexes = ["a", "c", "d", "e", "f", "g", "h", "j", "k"];
+  const nine = indexes.map((index, i) => completeCodex32Checksum(
+    "ms19test" + index + characters.repeat(2).slice(i, i + 26),
+    16,
+  ));
+  const secret = recoverCodex32Secret(nine);
+  assert.ok(secret.codex32.startsWith("ms19tests"));
+  const derived = deriveCodex32Share(nine, "l").codex32;
+  for (let i = 0; i < nine.length; i++) {
+    const replacement = nine.slice();
+    replacement[i] = derived;
+    assert.deepEqual(recoverCodex32Secret(replacement), secret);
+  }
+  assert.throws(() => recoverCodex32Secret(nine.slice(0, 8)), /exactly 9/);
+});
+
+test("shares of different sets are refused", () => {
+  const thresholdThree = completeCodex32Checksum("ms13namec" + "x".repeat(26), 16);
+  const longer = completeCodex32Checksum("ms12namec" + "x".repeat(52), 32);
+  for (const calculate of [
+    (shares) => recoverCodex32Secret(shares),
+    (shares) => deriveCodex32Share(shares, "d"),
+  ]) {
+    assert.throws(() => calculate([shareA, thresholdThree]), /same threshold/);
+    assert.throws(() => calculate([thresholdThree, shareA]), /exactly 3/);
+    assert.throws(() => calculate([shareA, longer]), /same length/);
+    assert.throws(() => calculate([longer, shareA]), /same length/);
+  }
 });
 
 // The complete BIP-93 invalid-vector list, verbatim from the BIP text.

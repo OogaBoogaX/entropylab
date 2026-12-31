@@ -1119,6 +1119,280 @@ test("the paste and drop events themselves refuse a mask in masked and shown mod
   }
 });
 
+test("deleting with a selection removes the selection and nothing else", () => {
+  for (const type of [
+    "deleteContentBackward", "deleteContentForward", "deleteWordBackward", "deleteWordForward",
+    "deleteSoftLineBackward", "deleteSoftLineForward", "deleteHardLineBackward", "deleteHardLineForward",
+    "deleteByCut", "deleteByDrag",
+  ]) {
+    const { field, vault } = bound();
+    field.type("abcdef");
+    field.select(2, 4);
+    assert.equal(field.edit(type), false, type);
+    assert.equal(vault.text(), "abef", type);
+    masked(field, vault);
+    assert.equal(field.selectionStart, 2, type);
+    assert.equal(field.selectionEnd, 2, type);
+  }
+});
+
+test("deleting at a caret", () => {
+  const backward = ["deleteContentBackward", "deleteWordBackward", "deleteSoftLineBackward", "deleteHardLineBackward"];
+  const forward = ["deleteContentForward", "deleteWordForward", "deleteSoftLineForward", "deleteHardLineForward"];
+  const cases = [
+    [backward[0], "acdef", 1],
+    [forward[0], "abdef", 2],
+    ...backward.slice(1).map((type) => [type, "cdef", 0]),
+    ...forward.slice(1).map((type) => [type, "ab", 2]),
+    ["deleteByCut", "abcdef", 2],
+    ["deleteByDrag", "abcdef", 2],
+  ];
+  for (const [type, text, caret] of cases) {
+    const { field, vault } = bound();
+    field.type("abcdef");
+    field.select(2);
+    assert.equal(field.edit(type), false, type);
+    assert.equal(vault.text(), text, type);
+    masked(field, vault);
+    assert.equal(field.selectionStart, caret, type);
+    assert.equal(field.selectionEnd, caret, type);
+  }
+  for (const [types, at] of [[backward, 0], [forward, 6]]) {
+    for (const type of types) {
+      const { field, vault } = bound();
+      field.type("abcdef");
+      field.select(at);
+      const before = maskFieldState(field, vault);
+      assert.equal(field.edit(type), false, type);
+      assert.deepEqual(maskFieldState(field, vault), before, type);
+    }
+  }
+});
+
+test("Enter, undo and formatting over a selection change nothing", () => {
+  for (const type of ["insertLineBreak", "insertParagraph", "historyUndo", "historyRedo", "formatBold", "formatItalic"]) {
+    const { field, vault } = bound();
+    field.type("abcdef");
+    field.select(2, 4);
+    const before = maskFieldState(field, vault);
+    assert.equal(field.edit(type), false, type);
+    assert.deepEqual(maskFieldState(field, vault), before, type);
+  }
+});
+
+test("an edit that cannot be cancelled is left to the browser and heard once", () => {
+  const { field, vault } = bound();
+  field.type("ab");
+  field.select(1);
+  const inputCount = field.events.filter((type) => type === "input").length;
+  assert.equal(field.edit("insertText", { data: "X", cancelable: false }), true);
+  assert.equal(vault.text(), "aXb");
+  masked(field, vault);
+  assert.equal(field.selectionStart, 2);
+  assert.equal(field.selectionEnd, 2);
+  assert.equal(field.events.filter((type) => type === "input").length, inputCount + 1);
+  assert.deepEqual(field.events.slice(-2), ["beforeinput", "input"]);
+});
+
+test("an insert that carries no text", () => {
+  for (const hasDataTransfer of [true, false]) {
+    for (const [start, end] of [[2, 2], [2, 4]]) {
+      const { field, vault } = bound();
+      field.type("abcdef");
+      field.select(start, end);
+      const before = maskFieldState(field, vault);
+      const event = {
+        type: "beforeinput", inputType: "insertText", data: null,
+        cancelable: true, isComposing: false,
+        ...(hasDataTransfer ? { dataTransfer: null } : {}),
+      };
+      assert.equal(field.dispatchEvent(event), false);
+      if (start === end) {
+        assert.deepEqual(maskFieldState(field, vault), before);
+        continue;
+      }
+      assert.equal(vault.text(), "abef");
+      masked(field, vault);
+      assert.equal(field.selectionStart, 2);
+      assert.equal(field.selectionEnd, 2);
+    }
+  }
+
+  const { field, vault } = bound();
+  field.type("ab");
+  field.select(1);
+  const requested = [];
+  const dataTransfer = {
+    getData: (kind) => {
+      requested.push(kind);
+      return kind === "text/plain" ? "XY" : "WRONG";
+    },
+  };
+  assert.equal(field.dispatchEvent({
+    type: "beforeinput", inputType: "insertFromPaste", data: null,
+    dataTransfer, cancelable: true, isComposing: false,
+  }), false);
+  assert.deepEqual(requested, ["text/plain"]);
+  assert.equal(vault.text(), "aXYb");
+  masked(field, vault);
+  assert.equal(field.selectionStart, 3);
+  assert.equal(field.selectionEnd, 3);
+});
+
+test("a paste with its text in beforeinput is taken over, not left to the browser", () => {
+  const { field, vault, last } = maskBound();
+  field.type("abcdef");
+  field.select(1, 5);
+  const eventCount = field.events.length;
+  assert.equal(field.edit("insertFromPaste", { paste: "XY" }), false);
+  assert.equal(vault.text(), "aXYf");
+  masked(field, vault);
+  assert.equal(field.selectionStart, 3);
+  assert.equal(field.selectionEnd, 3);
+  assert.deepEqual(field.events.slice(eventCount), ["beforeinput", "input"]);
+  assert.deepEqual(last(), null);
+});
+
+test("a shown field's notice comes from beforeinput alone", () => {
+  for (const inputType of ["insertFromPaste", "insertFromDrop"]) {
+    const { field, vault, last } = maskBound(() => false);
+    field.value = "keep";
+    field.select(0, 4);
+    assert.equal(field.edit(inputType, { paste: "a•b" }), true);
+    assert.equal(vault.text(), "");
+    assert.equal(field.value, "a•b");
+    assert.equal(field.selectionStart, 3);
+    assert.equal(field.selectionEnd, 3);
+    assert.deepEqual(field.events, ["beforeinput", "input"]);
+    assert.deepEqual(last(), { code: "mask-char-in-paste", char: "•" });
+  }
+});
+
+test("beforeinput without data keeps what the paste event knew", () => {
+  const { field, vault, last } = maskBound(() => false);
+  field.value = "keep";
+  field.select(0, 4);
+  assert.equal(field.dispatchEvent({
+    type: "paste", cancelable: true,
+    clipboardData: { getData: () => "a•b" },
+  }), true);
+  assert.equal(pasteWithoutData(field, "a•b", true), true);
+  assert.equal(vault.text(), "");
+  assert.equal(field.value, "a•b");
+  assert.equal(field.selectionStart, 3);
+  assert.equal(field.selectionEnd, 3);
+  assert.deepEqual(field.events, ["paste", "beforeinput", "input"]);
+  assert.deepEqual(last(), { code: "mask-char-in-paste", char: "•" });
+});
+
+test("a mask pasted into a shown field that cannot be cancelled is rolled back from beforeinput alone", () => {
+  const { field, vault, last } = maskBound(() => false);
+  field.value = "keep";
+  field.select(1, 3);
+  assert.equal(field.edit("insertFromPaste", { paste: "••••", cancelable: false }), true);
+  assert.equal(vault.text(), "");
+  assert.equal(field.value, "keep");
+  assert.equal(field.selectionStart, 1);
+  assert.equal(field.selectionEnd, 3);
+  assert.deepEqual(field.events, ["beforeinput", "input"]);
+  assert.deepEqual(last(), { code: "mask-paste-refused", char: "•" });
+});
+
+test("only an ordinary cancelable edit ends an open composition", () => {
+  for (const isComposing of [true, false]) {
+    for (const inputType of ["insertCompositionText", "insertText"]) {
+      for (const cancelable of [true, false]) {
+        const label = JSON.stringify({ isComposing, inputType, cancelable });
+        const { field, vault } = bound();
+        field.type("ab");
+        field.select(1);
+        field.dispatchEvent({ type: "compositionstart" });
+        field.value = "•ka•";
+        field.select(3);
+        const eventCount = field.events.length;
+        const proceed = field.dispatchEvent({
+          type: "beforeinput", inputType, data: "z", cancelable, isComposing,
+        });
+        if (!isComposing && inputType === "insertText" && cancelable) {
+          assert.equal(proceed, false, label);
+          assert.equal(vault.text(), "azb", label);
+          masked(field, vault);
+          assert.equal(field.selectionStart, 2, label);
+          assert.equal(field.selectionEnd, 2, label);
+          assert.deepEqual(field.events.slice(eventCount), ["beforeinput", "input"], label);
+          continue;
+        }
+        assert.equal(proceed, true, label);
+        assert.equal(vault.text(), "ab", label);
+        assert.equal(field.value, "•ka•", label);
+        assert.equal(field.selectionStart, 3, label);
+        assert.equal(field.selectionEnd, 3, label);
+        assert.deepEqual(field.events.slice(eventCount), ["beforeinput"], label);
+        field.dispatchEvent({ type: "compositionend", data: "ka" });
+        assert.equal(vault.text(), "akab", label);
+        masked(field, vault);
+        assert.equal(field.selectionStart, 3, label);
+        assert.equal(field.selectionEnd, 3, label);
+        assert.deepEqual(field.events.slice(eventCount), ["beforeinput", "compositionend", "input"], label);
+      }
+    }
+  }
+});
+
+test("without a notice callback the box refuses no paste", () => {
+  for (const type of ["paste", "drop"]) {
+    const { field, vault } = bound();
+    field.type("keep");
+    field.select(1, 3);
+    const before = maskFieldState(field, vault);
+    const transfer = { getData: () => "••••" };
+    const event = { type, cancelable: true };
+    if (type === "paste") event.clipboardData = transfer;
+    else event.dataTransfer = transfer;
+    assert.equal(field.dispatchEvent(event), true, type);
+    assert.deepEqual(maskFieldState(field, vault), before, type);
+  }
+});
+
+test("the paste and drop events ask only for plain text", () => {
+  for (const type of ["paste", "drop"]) {
+    const { field, vault, last } = maskBound();
+    field.type("keep");
+    field.select(1, 3);
+    const before = maskFieldState(field, vault), requested = [];
+    const transfer = {
+      getData: (kind) => {
+        requested.push(kind);
+        return kind === "text/plain" ? "••••" : "WRONG";
+      },
+    };
+    const event = { type, cancelable: true };
+    if (type === "paste") event.clipboardData = transfer;
+    else event.dataTransfer = transfer;
+    assert.equal(field.dispatchEvent(event), false, type);
+    assert.deepEqual(requested, ["text/plain"], type);
+    assert.deepEqual(maskFieldState(field, vault), before, type);
+    assert.deepEqual(last(), { code: "mask-paste-refused", char: "•" }, type);
+  }
+});
+
+test("a paste event without text saves no caret", () => {
+  for (const clipboardData of [{ getData: () => "" }, null]) {
+    const { field, vault, last } = maskBound();
+    field.type("keep");
+    field.select(2);
+    assert.equal(field.dispatchEvent({ type: "paste", cancelable: true, clipboardData }), true);
+    field.value = "••Z••";
+    field.dispatchEvent({ type: "input" });
+    assert.equal(vault.text(), "keep");
+    masked(field, vault);
+    assert.equal(field.selectionStart, 2);
+    assert.equal(field.selectionEnd, 2);
+    assert.deepEqual(field.events.slice(-2), ["paste", "input"]);
+    assert.deepEqual(last(), null);
+  }
+});
+
 test("mixed pasted and dropped text is entered exactly, and only bullets produce a notice", () => {
   for (const [text, char] of [
     ["ab•cd", "•"], ["●pass", "●"], ["pa**word", null], ["* *", null], ["•●", "•"], ["•*", "•"],
