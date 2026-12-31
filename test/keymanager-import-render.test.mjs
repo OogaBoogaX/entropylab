@@ -785,6 +785,8 @@ function reviewedNetworkSelectHarness() {
   const status = { hidden: true, textContent: "" };
   c.hodlNetworkChoice = "mainnet";
   c.hodlNetworkDefault = "mainnet";
+  c.hodlMsigs = [];
+  c.hodlActiveMsig = -1;
   c.document = {
     getElementById: id => id === "key-network" ? select : id === "key-import-context" ? status : null,
     dispatchEvent() {},
