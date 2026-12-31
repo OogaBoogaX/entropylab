@@ -19902,8 +19902,12 @@ function hodlInitSp() {
     button.onclick = () => { hodlSpSetMode(button.dataset.spMode); hodlSpVerifyMatches = null; hodlSpSendLast = null; document.getElementById("sp-out").innerHTML = ""; document.getElementById("sp-error").textContent = ""; hodlSyncSpControls(); };
   });
   document.getElementById("sp-derive").onclick = () => { hodlSpMode = "receive"; hodlRunSp(); };
-  document.getElementById("sp-send-go").onclick = () => { hodlSpMode = "send"; hodlRunSp(); };
-  document.getElementById("sp-verify-go").onclick = () => { hodlSpMode = "verify"; hodlRunSp(); };
+  let commitSpField = () => {
+    let field = document.activeElement;
+    if (field && field.matches("textarea, input") && document.getElementById("sp-card").contains(field)) field.blur();
+  };
+  document.getElementById("sp-send-go").onclick = () => { hodlSpMode = "send"; commitSpField(); hodlRunSp(); };
+  document.getElementById("sp-verify-go").onclick = () => { hodlSpMode = "verify"; commitSpField(); hodlRunSp(); };
   document.getElementById("sp-wipe").onclick = () => {
     hodlSpResetStation(hodlNote("Accessible fields were cleared (best effort)."));
   };
