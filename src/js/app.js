@@ -14670,6 +14670,51 @@ function hodlKeylessNonceMatches(keyed, keyless) {
   }
   return matches;
 }
+// One red paragraph for each repeated r value with an unknown signer, for
+// the PSBT and the raw transaction view.
+function hodlKeylessNonceHtml(matches) {
+  let groups = new Map();
+  for (let pair of matches) {
+    for (let record of pair) {
+      let tag = hodlHex.encode(record.r);
+      let group = groups.get(tag);
+      if (!group) groups.set(tag, (group = { tag, records: [], inputs: new Set(), seen: new Set(), readable: new Set(), lowest: Infinity }));
+      if (group.seen.has(record)) continue;
+      let signature = record.s ? record.input + ":" + hodlHex.encode(record.s) : "";
+      if (signature && group.readable.has(signature)) continue;
+      group.seen.add(record);
+      if (signature) group.readable.add(signature);
+      group.records.push(record);
+      group.inputs.add(record.input);
+      if (record.input < group.lowest) group.lowest = record.input;
+    }
+  }
+  let ordered = Array.from(groups.values()).sort((a, b) => a.lowest - b.lowest || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0));
+  let html = [];
+  for (let group of ordered.slice(0, 5)) {
+    let inputs = Array.from(group.inputs).sort((a, b) => a - b);
+    let count = group.records.length, sentence;
+    if (count === 2 && inputs.length === 2) {
+      let a = inputs[0], b = inputs[1];
+      sentence = hodlT("Two ECDSA signatures (inputs {a} and {b}) share the same r value, and this file does not show which key made at least one of them. Two signatures do not share an r by chance. If the same key made both for different messages, anyone can compute that private key. Do not broadcast until the signatures are checked independently.", { a, b });
+    }
+    else if (inputs.length === 1) sentence = hodlT("{count} ECDSA signatures (all in input {n}) share the same r value, and this file does not show which key made at least one of them. Signatures do not share an r by chance. If the same key made two of them for different messages, anyone can compute that private key. Do not broadcast until the signatures are checked independently.", { count, n: inputs[0] });
+    else {
+      let list = inputs.slice(0, 20).join(", ");
+      if (inputs.length > 20) {
+        let n = inputs.length - 20;
+        list = hodlTText("{list} … and {n} more", { list, n });
+      }
+      sentence = hodlT("{count} ECDSA signatures (inputs {list}) share the same r value, and this file does not show which key made at least one of them. Signatures do not share an r by chance. If the same key made two of them for different messages, anyone can compute that private key. Do not broadcast until the signatures are checked independently.", { count, list });
+    }
+    html.push(`<p class='psbt-bad' data-nonce-finding='ecdsa-unknown' data-nonce-signatures='${count}'><strong>` + hodlT("Repeated ECDSA nonce r, signer unknown.") + `</strong> ` + sentence + `</p>`);
+  }
+  if (ordered.length > 5) {
+    let count = ordered.length - 5;
+    html.push(`<p class='psbt-bad' data-nonce-unknown-more='${count}'>` + (count === 1 ? hodlT("1 more repeated r value is not listed. The same warning applies to it.") : hodlT("{count} more repeated r values are not listed. The same warning applies to them.", { count })) + `</p>`);
+  }
+  return html.join("");
+}
 
 function hodlPsbtResetNonceInspection() {
   hodlPsbtCurrentNonceRecords = [];
@@ -20308,6 +20353,7 @@ function hodlSchnorrReuseHtml(schnorrReused) {
 }
 function hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused = [], ecdsaCompared = 2, schnorrCompared = 0, rfc6979Note = "", incompleteReason = "", crossScheme = [], tapInvalid = 0, ecdsaInvalid = false, crossKey = [], keylessMatches = []) {
   let label = hodlTText("Nonce analysis"), row;
+  const doNotSignOrBroadcast = hodlTText("Do not sign or broadcast this transaction.");
   if (reused.length) row = { label, state: "problem", detail: hodlTText("A repeated ECDSA nonce was detected; open the Nonce Inspector for the affected signatures.") };
   else if (schnorrReused.length) row = { label, state: "problem", detail: schnorrReused.some((pair) => pair.sameKey) ? hodlTText("Two Taproot signatures reuse a nonce under the same key, which can reveal the private key. Open the Nonce Inspector to see which ones.") : hodlNoncePreview && schnorrReused.some((pair) => !pair.keysKnown) ? hodlTText("Two Taproot signatures share a nonce, and at least one signer is unknown. If both are valid and spent from the same address, its private key is exposed. Open the Nonce Inspector to see which ones.") : hodlTText("Two Taproot signatures share a nonce under different keys, which can reveal a private key. Open the Nonce Inspector to see which ones.") };
   else if (crossScheme.length) row = { label, state: "problem", detail: hodlTText("A Taproot signature and an ECDSA signature share a nonce. If both are valid and from the same or related keys, a private key is exposed. Open the Nonce Inspector to see which ones.") };
@@ -20345,6 +20391,7 @@ function hodlPsbtNonceCheck(reused, possible, nonceIncomplete, schnorrReused = [
   // red-team of #1051, F4).
   else if (schnorrCompared) row = { label, state: "complete", detail: ecdsaCompared ? hodlTText("All ECDSA and Taproot signatures in this PSBT had comparable nonce values; no repeated nonce was found for the same key within this file.") : hodlTText("All Taproot signatures in this PSBT had comparable nonce values; no repeated R value was found for the same key within this file.") };
   else row = { label, state: "complete", detail: hodlTText("All ECDSA signatures in this PSBT had comparable nonce values; no repeated r was found for the same key within this file.") };
+  if (reused.length || schnorrReused.length || crossScheme.length || (keylessMatches.length && !crossKey.length)) row.detail += " " + doNotSignOrBroadcast;
   if (rfc6979Note) row.detail += " " + rfc6979Note;
   return row;
 }
@@ -21112,11 +21159,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   if (hodlNoncePreview) schnorrIncomplete += schnorrRecords.filter((record) => record.pubkey?.length > 0 && record.verified === null).length;
   if (reused.length) nonceHtml.push("<p class='psbt-bad'><strong>" + hodlT("Reused nonce detected for the same public key.") + "</strong> " + hodlT("The same r value appears on different message digests. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.") + "</p>");
   else if (possible.length) nonceHtml.push("<p class='psbt-warn'><strong>" + hodlT("Possible repeated nonce for the same public key.") + "</strong> " + hodlT("The message digests could not both be reconstructed, so verify these signatures independently before treating this as a key leak.") + "</p>");
-  if (keylessMatches.length) {
-    let a = keylessMatches[0][0].input, b = keylessMatches[0][1].input;
-    nonceHtml.push(`<p class='psbt-bad' data-nonce-finding='ecdsa-unknown'><strong>` + hodlT("Repeated ECDSA nonce r, signer unknown.") + `</strong> ` +
-      hodlT("Two ECDSA signatures (inputs {a} and {b}) share the same r value, and this file does not show which key made at least one of them. Two signatures do not share an r by chance. If the same key made both for different messages, anyone can compute that private key. Do not broadcast until the signatures are checked independently.", { a, b }) + `</p>`);
-  }
+  if (keylessMatches.length) nonceHtml.push(hodlKeylessNonceHtml(keylessMatches));
   if (crossKey.length) nonceHtml.push("<p class='psbt-bad'><strong>" + hodlT("Same r value claimed under different public keys.") + "</strong> " + hodlT("{count} pair(s) share an r value but name different keys — a mislabeled signature field can hide real nonce reuse this way. Verify every signature against its input's key independently before signing or broadcasting.", { count: crossKey.length }) + "</p>");
   else if (uninspected) nonceHtml.push("<p class='psbt-warn'><strong>" + hodlT("Incomplete nonce coverage.") + "</strong> " + hodlT("Some ECDSA signatures could not be inspected, so this is not a clean verdict.") + "</p>");
   else if (rValues.length >= 2) {
@@ -21426,11 +21469,7 @@ function hodlRenderRawTx(tx, nonceSourceTag = new Uint8Array(), nonceCheckedAt =
   let crossScheme = hodlNoncePreview ? hodlCrossSchemeNonceMatches(rValues, schnorrRecords) : [];
   let schnorrCompared = schnorrRecords.length - unreadable, tapCount = schnorrRecords.filter((record) => record.r).length;
   if (reused.length || possible.length) verdictHtml.push("<p class='psbt-bad'><strong>" + hodlT("Repeated nonce r for the same public key.") + "</strong> " + hodlT("Message digests cannot be rebuilt from a raw transaction without prevouts, so treat this as a warning and do not broadcast until the signatures are checked independently.") + "</p>");
-  if (keylessMatches.length) {
-    let a = keylessMatches[0][0].input, b = keylessMatches[0][1].input;
-    verdictHtml.push(`<p class='psbt-bad' data-nonce-finding='ecdsa-unknown'><strong>` + hodlT("Repeated ECDSA nonce r, signer unknown.") + `</strong> ` +
-      hodlT("Two ECDSA signatures (inputs {a} and {b}) share the same r value, and this file does not show which key made at least one of them. Two signatures do not share an r by chance. If the same key made both for different messages, anyone can compute that private key. Do not broadcast until the signatures are checked independently.", { a, b }) + `</p>`);
-  }
+  if (keylessMatches.length) verdictHtml.push(hodlKeylessNonceHtml(keylessMatches));
   if (crossKey.length) verdictHtml.push("<p class='psbt-warn'><strong>" + hodlT("Same r value claimed under different public keys.") + "</strong> " + hodlT("A key association in a raw transaction is read from the script, not verified; verify these signatures independently before broadcast.") + "</p>");
   else if (uninspected) verdictHtml.push("<p class='psbt-warn'><strong>" + hodlT("Incomplete nonce coverage.") + "</strong> " + hodlT("Some ECDSA signatures could not be inspected.") + "</p>");
   else if (rValues.length >= 2) {
