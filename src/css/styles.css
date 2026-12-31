@@ -3223,8 +3223,9 @@ label.field > span + .field-help-button { display: inline-flex; margin-inline-st
   .key-view-toolbar .segmented-control, .segmented-control.is-wide { width: 100%; }
   .segmented-control.is-wide.is-half { max-width: none; }
   .key-view-toolbar .segmented-control > .tab, .segmented-control.is-wide > .tab { flex: 1 1 auto; padding-inline: 4px; }
-  /* The hint wraps to several lines here; the state label says enough. */
+  /* The hint wraps to several lines here; the state label says enough. Keep the online-lock reason visible. */
   .privacy-bar-hint { display: none; }
+  [data-online-lock-blocked] ~ .privacy-bar-hint { display: block; }
 }
 /* The privacy bar: one switch for every masked value. Fill, edge and wording
    change together, so hidden reads as neutral grey and revealed as alert red

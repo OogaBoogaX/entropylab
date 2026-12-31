@@ -7235,6 +7235,10 @@ function hodlRenderSecureEntryControl() {
   }
   host.hidden = false;
   let on = hodlSecureEntryOn, methodNote = "";
+  let onlineLockBlocked = false;
+  try {
+    onlineLockBlocked = !on && globalThis.hodlFileLock?.secureEntryAllowed?.() === false;
+  } catch {}
   if (on && hodlSecureKeyActive()) {
     if (!hodlSecureKeyFormApplies(hodlKeys[hodlActiveKey])) methodNote = `<p class="field-note edge-note is-muted" id="secure-entry-key-text-backed">${hodlT("This private key came in as text, so it uses standard text entry. Clear the field to enter it securely.")}</p>`;
   } else if (on) {
@@ -7250,16 +7254,16 @@ function hodlRenderSecureEntryControl() {
   host.innerHTML = hodlSwitchBarMarkup({
     id: "secure-entry-switch",
     checked: on,
-    describedBy: "",
-    attributes: hodlJournalKeyDerivation || !(() => {
+    describedBy: onlineLockBlocked ? "online-lock-note" : "",
+    attributes: (hodlJournalKeyDerivation || !(() => {
       try {
         const answer = globalThis.hodlFileLock?.secureEntryAllowed?.();
         if (answer === true || answer === false) return answer;
       } catch {}
       return !(typeof __ENTROPYLAB_PREVIEW__ !== "undefined" && __ENTROPYLAB_PREVIEW__);
-    })() ? "disabled" : "",
+    })() ? "disabled" : "") + (onlineLockBlocked ? " data-online-lock-blocked" : ""),
     state: on ? hodlT("Secure entry: on") : hodlT("Secure entry"),
-    hint: on ? hodlT("Limits copies of secrets during entry. Words are entered one at a time; private keys and dice rolls are hidden by default. Secrets still exist in memory. Applies to all keys in this session.") : hodlT("Off — standard text entry."),
+    hint: on ? hodlT("Limits copies of secrets during entry. Words are entered one at a time; private keys and dice rolls are hidden by default. Secrets still exist in memory. Applies to all keys in this session.") : onlineLockBlocked ? hodlT("Secure entry is unavailable while mainnet seeds and private keys are blocked because this computer is online.") : hodlT("Off — standard text entry."),
     className: "secure-entry-bar",
   }) + methodNote + convertNote;
   let checkbox = document.getElementById("secure-entry-switch");
@@ -29446,6 +29450,7 @@ function hodlInitOnlineLock() {
       first = false;
     }
   };
+  let secureEntryRedrawFor = null;
   function reevaluate({ wipe = false } = {}) {
     if (applying || ended) return;
     applying = true;
@@ -29505,6 +29510,18 @@ function hodlInitOnlineLock() {
       if (secureEntrySwitch) {
         const disabled = Boolean(typeof hodlJournalKeyDerivation !== "undefined" && hodlJournalKeyDerivation) || !secureEntryAllowed();
         if (secureEntrySwitch.disabled !== disabled) secureEntrySwitch.disabled = disabled;
+        try {
+          const wanted = !(typeof hodlSecureEntryOn !== "undefined" && hodlSecureEntryOn === true) && !secureEntryAllowed();
+          const drawn = secureEntrySwitch.dataset?.onlineLockBlocked !== undefined;
+          if (wanted === drawn) {
+            secureEntryRedrawFor = null;
+          } else if (secureEntryRedrawFor !== wanted &&
+            globalThis.hodlFileLock?.secureEntryAllowed === secureEntryAllowed &&
+            typeof hodlRenderSecureEntryControl === "function") {
+            secureEntryRedrawFor = wanted;
+            hodlRenderSecureEntryControl();
+          }
+        } catch {}
       }
       if (wipe) {
         lastActive = isOn && !state.getOptIn() && mainnetRelevance();
