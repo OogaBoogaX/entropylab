@@ -402,14 +402,98 @@ function installMsigNetworkBuild(context, pageNetwork, coinType = "1") {
   return { elements, events, progress: { setTotal() {}, step() {} } };
 }
 
-function networkEditHarness(pageNetwork = "mainnet") {
+function networkEditHarness(pageNetwork = "mainnet", walletNetwork = "regtest") {
   const base = harness();
-  base.original.result = { ...base.original.result, network: "regtest" };
-  base.original.fields = { ...base.original.fields, network: "testnet", coinType: "1" };
+  const coinType = walletNetwork === "mainnet" ? "0" : "1";
+  base.original.result = { ...base.original.result, network: walletNetwork };
+  base.original.fields = { ...base.original.fields, network: walletNetwork === "mainnet" ? "mainnet" : "testnet", coinType };
   base.context.hodlEditMsigInputs();
-  const installed = installMsigNetworkBuild(base.context, pageNetwork, "1");
+  const installed = installMsigNetworkBuild(base.context, pageNetwork, coinType);
   return { ...base, ...installed, lab: base.context.hodlMsigs[0] };
 }
+
+test("a network chosen outside the multisig workspace leaves an edited wallet untouched", () => {
+  const cases = [
+    ["regtest", "1", ["signet", "testnet", "mainnet"]],
+    ["mainnet", "0", ["testnet"]],
+  ];
+  for (const [walletNetwork, coinType, choices] of cases) {
+    for (const workspace of ["psbt", "calc", "journal"]) {
+      for (const choice of choices) {
+        const { context, lab, elements, events } = networkEditHarness(walletNetwork, walletNetwork);
+        context.hodlWorkspace = workspace;
+        const fieldsBefore = json(lab.fields), eventsBefore = [...events];
+        context.hodlApplyNetworkDefault(choice);
+        const where = `${walletNetwork}/${workspace}/${choice}`;
+        assert.equal(context.hodlNetworkChoice, choice, `${where}: page network`);
+        assert.equal(context.hodlNetworkDefault, choice === "mainnet" ? "mainnet" : "testnet", `${where}: page family`);
+        assert.equal(lab.walletNetwork, walletNetwork, `${where}: wallet network`);
+        assert.deepEqual(json(lab.fields), fieldsBefore, `${where}: fields`);
+        assert.equal(elements["msig-network"].value, coinType, `${where}: coin type`);
+        assert.deepEqual(events, eventsBefore, `${where}: events`);
+      }
+    }
+  }
+});
+
+test("the visible edited multisig station adopts cross-family and same-family network choices", () => {
+  for (const [choice, coinType] of [["mainnet", "0"], ["signet", "1"]]) {
+    const { context, lab, elements, events } = networkEditHarness("regtest");
+    context.hodlApplyNetworkDefault(choice);
+    assert.equal(context.hodlWorkspace, "msig");
+    assert.equal(context.hodlNetworkChoice, choice);
+    assert.equal(lab.walletNetwork, choice, choice);
+    assert.equal(elements["msig-network"].value, coinType, choice);
+    assert.deepEqual(events, ["input"], choice);
+  }
+});
+
+test("a hidden network choice keeps the edited wallet's build guard and inputs until its chain is restored", async () => {
+  const { context, original, lab, elements, events, progress } = networkEditHarness("regtest");
+  const fieldsBefore = json(lab.fields), originalBefore = json(original), walletCount = context.hodlMsigs.length;
+  context.hodlWorkspace = "psbt";
+  context.hodlApplyNetworkDefault("signet");
+  assert.equal(lab.walletNetwork, "regtest");
+  assert.deepEqual(events, []);
+  context.hodlWorkspace = "msig";
+
+  assert.equal(await context.hodlBuildMsig(progress), false);
+  assert.deepEqual(json(context.errorSpec?.vars ?? null), {
+    walletNetwork: NETWORK_LABELS.regtest,
+    pageNetwork: NETWORK_LABELS.signet,
+  });
+  assert.equal(context.validationCalls, 0);
+  assert.equal(context.hodlMsigs.length, walletCount);
+  assert.deepEqual(json(lab.fields), fieldsBefore);
+  assert.deepEqual(json(original), originalBefore);
+  assert.equal(elements["msig-network"].value, "1");
+
+  context.hodlApplyNetworkDefault("regtest");
+  assert.equal(lab.walletNetwork, "regtest");
+  assert.deepEqual(events, ["input"]);
+  assert.deepEqual(json(lab.fields), fieldsBefore);
+  assert.equal(elements["msig-network"].value, "1");
+  assert.equal(await context.hodlBuildMsig(progress), true, elements["msig-error"].textContent);
+  assert.equal(context.hodlWalletResult.network, "regtest");
+  assert.equal(context.validationCalls, 1);
+  assert.equal(context.hodlMsigs.length, walletCount + 1);
+  assert.deepEqual(json(context.hodlMsigs[context.hodlActiveMsig].fields), fieldsBefore);
+  assert.deepEqual(json(original), originalBefore);
+});
+
+test("an ordinary hidden multisig station still follows the page network", () => {
+  const { context } = harness();
+  context.hodlActiveMsig = 0;
+  const lab = context.hodlMsigs[0];
+  lab.fields = { ...json(fields), network: "testnet", coinType: "1" };
+  const { elements, events } = installMsigNetworkBuild(context, "regtest", "1");
+  context.hodlWorkspace = "psbt";
+  context.hodlApplyNetworkDefault("mainnet");
+  assert.equal(context.hodlNetworkChoice, "mainnet");
+  assert.equal(lab.walletNetwork, undefined);
+  assert.equal(elements["msig-network"].value, "0");
+  assert.deepEqual(events, ["input"]);
+});
 
 test("a reopened multisig keeps its exact chain until the user chooses another network", async () => {
   const { context, original, lab, elements, progress } = networkEditHarness();

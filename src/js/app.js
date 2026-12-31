@@ -28110,7 +28110,9 @@ function hodlApplyNetworkDefault(network) {
   // A choice made elsewhere must not rewrite the key's own network or path.
   if (ownNetwork && hodlWorkspace === "calc") state.importedNetworkChoice = hodlNetworkChoice;
   let msigState = hodlMsigs[hodlActiveMsig];
-  if (msigState?.isLab && msigState.walletNetwork) msigState.walletNetwork = hodlNetworkChoice;
+  let msigWalletHidden = msigState?.isLab && msigState.walletNetwork && hodlWorkspace !== "msig";
+  // An edited wallet follows the page only while its station is on screen.
+  if (msigState?.isLab && msigState.walletNetwork && hodlWorkspace === "msig") msigState.walletNetwork = hodlNetworkChoice;
   hodlKeyManagerSyncReviewedContext();
   for (let other of hodlKeys) {
     if (other !== state && other?.isLab && other.importedKeyId == null && other.editSourceId == null) other.followNetwork = true;
@@ -28128,7 +28130,7 @@ function hodlApplyNetworkDefault(network) {
     }
   }
   let msigCoinType = document.getElementById("msig-network");
-  if (msigCoinType && (msigState?.isLab || !msigState?.result)) {
+  if (msigCoinType && !msigWalletHidden && (msigState?.isLab || !msigState?.result)) {
     msigCoinType.value = String(hodlDefaultCoinType());
     msigCoinType.dispatchEvent(new Event("input", { bubbles: true }));
   }
