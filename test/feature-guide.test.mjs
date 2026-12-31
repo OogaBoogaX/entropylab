@@ -922,6 +922,7 @@ const fieldHelpPage = () => {
         <p id="passphrase-length-note"></p>
       </div>
       <div class="key-settings-row">
+        <label class="field" for="key-network" id="key-network-field"><span id="key-network-label">Network</span><select id="key-network" aria-labelledby="key-network-label"></select></label>
         <label class="field" for="script-type" id="script-type-field"><span id="script-type-label">Script type</span><select id="script-type" aria-labelledby="script-type-label"></select></label>
         <label class="field derivation-path-field" for="derivation-path" id="derivation-path-field"><span id="derivation-path-label">Derivation path</span><input id="derivation-path" type="text" aria-describedby="derivation-path-help" aria-labelledby="derivation-path-label"><span class="field-note" id="derivation-path-help">BIP-88 full path template · edit directly to use a custom path</span></label>
       </div>
@@ -940,7 +941,7 @@ const fieldHelpDynamicForm = `
 
 test("field help registry has one non-empty note for each confirmed Key Station control", () => {
   const ids = Object.keys(fieldHelpRegistry);
-  const expected = ["modes", "seed", "pass", "dice", "script-type", "derivation-path", "address-start", "secure-key"];
+  const expected = ["modes", "seed", "pass", "dice", "key-network", "script-type", "derivation-path", "address-start", "secure-key"];
   assert.deepEqual(ids.slice().sort(), expected.sort());
   assert.equal(new Set(ids).size, ids.length);
   for (const id of ids) {
