@@ -19630,22 +19630,26 @@ function hodlRenderSpSend() {
   let recipients = parsed.recipients;
   let hrp = hodlSpHrp(hodlSpNetwork());
   for (const recipient of recipients) decodeSilentPaymentAddress(recipient.address, hrp);
-  let keyedVins = [], result;
+  let keyedVins = [], result, inputs;
   try {
-    keyedVins = hodlSpDeriveVinKeys(hodlSpParseVins(document.getElementById("sp-send-vins")?.value));
+    const vins = hodlSpParseVins(document.getElementById("sp-send-vins")?.value);
+    keyedVins = hodlSpDeriveVinKeys(vins);
     result = createSilentPaymentOutputs(keyedVins, recipients, { hrp, includePrivateKeySum: false });
+    inputs = result.outputs.length ? vins.map((vin) => ({ txid: String(vin?.txid || "").toLowerCase(), vout: vin.vout })) : [];
   } finally {
     hodlSpWipeVinKeys(keyedVins);
   }
-  // Only the public result is kept (output keys and what the URI asked for),
-  // so a language switch paints it again without deriving any input key.
+  // Only the public result is kept (output keys, input outpoints and what the
+  // URI asked for), so a language switch paints it again without deriving any
+  // input key.
   hodlSpSendLast = {
     network: hodlSpNetwork(),
+    inputs,
     outputs: result.outputs,
     outputRecipients: result.outputRecipients,
     alternatives: parsed.alternatives,
     lightning: parsed.lightning,
-    recipients: parsed.recipients.map((recipient) => ({ address: recipient.address, fallbackAddress: recipient.fallbackAddress, amountSats: recipient.amountSats })),
+    recipients: parsed.recipients.map((recipient) => ({ address: recipient.address, fallbackAddress: recipient.fallbackAddress, amountSats: recipient.amountSats, count: recipient.count })),
   };
   hodlPaintSpSend();
 }
@@ -19654,6 +19658,10 @@ var hodlSpSendLast = null;
 function hodlPaintSpSend() {
   let out = document.getElementById("sp-out"), sent = hodlSpSendLast;
   if (!out || !sent) return;
+  if (!Array.isArray(sent.inputs)) {
+    out.innerHTML = "";
+    return;
+  }
   if (!sent.outputs.length) {
     // <sub> is not catalog markup, so K_max stays outside the translated
     // sentence: {kmax} survives translation and is filled in after it.
@@ -19682,11 +19690,19 @@ function hodlPaintSpSend() {
   // builder groups by scan key, so this is not always the typed order; a
   // missing mapping names no recipient and claims no order (fail closed).
   const outputRecipients = Array.isArray(sent.outputRecipients) ? sent.outputRecipients : [];
+  const outputCopies = new Map();
   let outputsOutOfOrder = false;
   for (let i = 1; i < outputRecipients.length; i++) {
     if (outputRecipients[i] < outputRecipients[i - 1]) outputsOutOfOrder = true;
   }
+  const networkLabel = network === "testnet" ? hodlTText("Testnet (practice)") : hodlTText("Bitcoin mainnet");
+  const inputsOut = sent.inputs.map((input) => {
+    const outpoint = `${input.txid}:${input.vout}`, escaped = hodlSpEscape(outpoint);
+    return `<p class="muted mono" data-sp-send-input="${escaped}">${escaped}</p>`;
+  }).join("");
   out.innerHTML = `<p class="psbt-ok">${hodlT(count === 1 ? "{count} taproot output." : "{count} taproot outputs.", { count })}</p>`
+    + `<p class="psbt-warn" data-sp-send-inputs>${hodlT("These outputs are valid only for a transaction that spends exactly these inputs on {network}. If any input changes, compute them again.", { network: networkLabel })}</p>`
+    + inputsOut
     + (outputsOutOfOrder ? `<p class="psbt-warn" data-sp-output-order>${hodlT("These outputs are not in the order you entered the recipients. Check the recipient named under each output before you fund it.")}</p>` : "")
     + (repeated ? `<p class="muted">${hodlT(repeated === 1 ? "{count} repeated output kept on purpose: every generated BIP352 output belongs in the transaction." : "{count} repeated outputs kept on purpose: every generated BIP352 output belongs in the transaction.", { count: repeated })}</p>` : "")
     + notes
@@ -19695,7 +19711,14 @@ function hodlPaintSpSend() {
       let address = p2trAddressFromXonly(xonly, network), publicKeyLabel = hodlTText("Output public key"), outputLabel = hodlT("Output {n}", { n: index + 1 });
       let recipientIndex = outputRecipients[index], paysRecipient = "";
       if (Number.isInteger(recipientIndex) && recipientIndex >= 0 && recipientIndex < sent.recipients.length) {
-        paysRecipient = `<p class="muted" data-sp-output-recipient="${recipientIndex + 1}">${hodlT("Pays recipient {n} ({address}…)", { n: recipientIndex + 1, address: sent.recipients[recipientIndex].address.slice(0, 20) })}</p>`;
+        const recipient = sent.recipients[recipientIndex];
+        if (recipient.count > 1) {
+          const copy = (outputCopies.get(recipientIndex) || 0) + 1;
+          outputCopies.set(recipientIndex, copy);
+          paysRecipient = `<p class="muted" data-sp-output-recipient="${recipientIndex + 1}" data-sp-output-copy="${copy}">${hodlT("Pays recipient {n}, copy {i} of {count} ({address}…)", { n: recipientIndex + 1, i: copy, count: recipient.count, address: recipient.address.slice(0, 20) })}</p>`;
+        } else {
+          paysRecipient = `<p class="muted" data-sp-output-recipient="${recipientIndex + 1}">${hodlT("Pays recipient {n} ({address}…)", { n: recipientIndex + 1, address: sent.recipients[recipientIndex].address.slice(0, 20) })}</p>`;
+        }
       }
       return hodlSpCopyGroupHtml(outputLabel, `sp-out-addr-${index}`, address, paysRecipient + `<p>${hodlPublicInlineHtml(xonly, { id: `sp-out-xonly-${index}`, className: "psbt-kv", label: publicKeyLabel })}</p>`, { qrHtml: hodlAddressQrButton(address, outputLabel, { kind: "address", previewOnly: true }) });
     }).join("");

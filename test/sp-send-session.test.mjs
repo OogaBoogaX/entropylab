@@ -383,19 +383,25 @@ test("a language switch paints the last send and scan again from what they kept"
       hodlActiveSp: 0,
     },
   });
-  const english = (html) => html.replace(/<[^>]*>/g, " ").replace(/⟦[^⟧]*⟧/g, " ").split(/[\s·:()…,.=]+/)
+  const english = (html) => html.replace(/<[^>]*>/g, " ").replace(/⟦(?:[^⟦⟧]|⟦[^⟧]*⟧)*⟧/g, " ").split(/[\s·:()…,.=]+/)
     .filter((word) => /[A-Za-z]/.test(word) && !/^(?:bc1pdata|sp1qdata|bc1qdata|BTC|K|max|[0-9a-f]+)$/.test(word));
 
-  sp.__set.hodlSpSendLast({ network: "mainnet", outputs: ["aa", "aa"], alternatives: 2, lightning: true,
-    recipients: [{ address: "sp1qdata", fallbackAddress: "bc1qdata", amountSats: 1000 }] });
+  const sendInputs = [{ txid: "01".repeat(32), vout: 4 }, { txid: "02".repeat(32), vout: 5 }];
+  sp.__set.hodlSpSendLast({ network: "mainnet", inputs: sendInputs, outputs: ["aa", "aa"], outputRecipients: [0, 0], alternatives: 2, lightning: true,
+    recipients: [{ address: "sp1qdata", fallbackAddress: "bc1qdata", amountSats: 1000, count: 2 }] });
   sp.__set.hodlSpSessionShown({ key: "Session key from {name} (BIP39 seed). Kept in page memory only.", vars: { name: { key: "existing key" } } });
   sp.hodlRefreshSpLocale();
   assert.deepEqual(english(elements["sp-out"].innerHTML), [], "the send repaints through the translator");
   assert.match(elements["sp-out"].innerHTML, /⟦2 taproot outputs\.⟧/);
   assert.match(elements["sp-out"].innerHTML, /⟦1 repeated output kept on purpose/);
+  const sendPaint = elements["sp-out"].innerHTML;
+  assert.deepEqual([...sendPaint.matchAll(/data-sp-send-input="([^"]+)"/g)].map((match) => match[1]), sendInputs.map((input) => `${input.txid}:${input.vout}`));
+  assert.deepEqual([...sendPaint.matchAll(/data-sp-output-copy="([^"]+)"/g)].map((match) => match[1]), ["1", "2"]);
+  sp.hodlRefreshSpLocale();
+  assert.equal(elements["sp-out"].innerHTML, sendPaint, "a repaint keeps the same inputs and copy numbers");
   assert.equal(elements["sp-session"].textContent, "⟦Session key from ⟦existing key⟧ (BIP39 seed). Kept in page memory only.⟧");
 
-  sp.__set.hodlSpSendLast({ network: "mainnet", outputs: [], alternatives: 0, lightning: false, recipients: [] });
+  sp.__set.hodlSpSendLast({ network: "mainnet", inputs: [], outputs: [], alternatives: 0, lightning: false, recipients: [] });
   sp.hodlRefreshSpLocale();
   assert.match(elements["sp-out"].innerHTML, /exceeded K<sub>max<\/sub> = 2323\.⟧/, "K_max keeps its markup outside the catalog string");
 
@@ -533,21 +539,21 @@ test("SP session loading refuses a refused or lost passphrase instead of derivin
 // funding "Output 2" as the second typed recipient would pay the wrong
 // person. The painter names the recipient under each output and warns once
 // when the outputs are not in the typed order.
-const spSendPainter = async (parsed, result) => {
+const spSendPainter = async (parsed, result, { network = "mainnet", vins = [], calculate = () => result } = {}) => {
   const readouts = await loadAppFunctions(["hodlPublicInlineHtml", "hodlSpCopyGroupHtml"]);
   const output = { innerHTML: "" };
   const document = { getElementById: (id) => (id === "sp-out" ? output : id === "sp-recipients" ? { value: "" } : id === "sp-send-vins" ? { value: "" } : null) };
-  const render = new Function(
+  const api = new Function(
     "document", "hodlSpParseRecipients", "hodlSpHrp", "hodlSpNetwork", "decodeSilentPaymentAddress",
     "hodlSpParseVins", "hodlSpDeriveVinKeys", "hodlSpWipeVinKeys", "createSilentPaymentOutputs",
     "p2trAddressFromXonly", "hodlT", "hodlTAttr", "hodlTText", "hodlPublicInlineHtml", "hodlSpCopyGroupHtml", "hodlAddressQrButton",
-    `let hodlSpSendLast = null; ${loadSlice("hodlSpEscape")}; ${loadSlice("hodlRenderSpSend")}; ${loadSlice("hodlPaintSpSend")}; return hodlRenderSpSend;`,
+    `let hodlSpSendLast = null; ${loadSlice("hodlSpEscape")}; ${loadSlice("hodlRenderSpSend")}; ${loadSlice("hodlPaintSpSend")}; return { render: hodlRenderSpSend, paint: hodlPaintSpSend, last: () => hodlSpSendLast, setLast: (value) => { hodlSpSendLast = value; } };`,
   )(
-    document, () => parsed, () => "sp", () => "mainnet", () => {},
-    () => [], (vins) => vins, () => {}, () => result,
+    document, () => parsed, () => "sp", () => network, () => {},
+    () => vins, (vins) => vins, () => {}, calculate,
     p2trAddressFromXonly, tHtml, tAttr, tText, readouts.hodlPublicInlineHtml, readouts.hodlSpCopyGroupHtml, () => "",
   );
-  return { output, render };
+  return { output, ...api };
 };
 const spSendParsed = () => {
   const addressA = "sp1q" + "a".repeat(44);
@@ -607,6 +613,148 @@ test("SP send without a mapping, or with an out-of-range index, names no recipie
   assert.ok(html.includes('data-sp-output-recipient="1"'));
   assert.ok(html.includes('data-sp-output-recipient="2"'));
   assert.equal((html.match(/data-sp-output-recipient="/g) || []).length, 2, "the out-of-range output names no recipient");
+});
+
+test("SP send keeps only the public input outpoints and each recipient count", async () => {
+  const { addressA, addressB } = spSendParsed();
+  const privateKey = "11".repeat(32), path = "m/86'/0'/0'/0/0", fingerprint = "deadbeef";
+  const vins = [
+    { txid: "AB".repeat(32), vout: 7, private_key: privateKey, path, fingerprint },
+    { txid: "02".repeat(32), vout: 3 },
+  ];
+  const parsed = {
+    alternatives: 0,
+    lightning: false,
+    recipients: [
+      { address: addressA, count: 2, fallbackAddress: null, amountSats: null },
+      { address: addressB, count: 1, fallbackAddress: null, amountSats: null },
+    ],
+  };
+  const { render, last } = await spSendPainter(parsed, { outputs: ["aa".repeat(32), "bb".repeat(32), "cc".repeat(32)], outputRecipients: [0, 0, 1] }, { vins });
+  render();
+  const kept = last();
+  assert.deepEqual(kept.inputs, [{ txid: "ab".repeat(32), vout: 7 }, { txid: "02".repeat(32), vout: 3 }]);
+  assert.deepEqual(kept.recipients.map((recipient) => recipient.count), [2, 1]);
+  assert.deepEqual(Object.keys(kept).sort(), ["network", "outputs", "outputRecipients", "alternatives", "lightning", "recipients", "inputs"].sort());
+  for (const input of kept.inputs) assert.deepEqual(Object.keys(input).sort(), ["txid", "vout"]);
+  for (const recipient of kept.recipients) assert.deepEqual(Object.keys(recipient).sort(), ["address", "amountSats", "count", "fallbackAddress"]);
+  const keptText = JSON.stringify(kept);
+  for (const secret of [privateKey, path, fingerprint]) assert.ok(!keptText.includes(secret), "the kept result contains key-origin material");
+});
+
+test("SP send with no outputs keeps an empty input list and paints the note, even when a vin has no txid", async () => {
+  const { parsed } = spSendParsed();
+  for (const vins of [
+    [{ vout: 0 }],
+    [{ txid: "AB".repeat(32), vout: 7 }],
+  ]) {
+    const { output, render, last } = await spSendPainter(parsed, { outputs: [], outputRecipients: [] }, { vins });
+    render();
+    assert.deepEqual(last().inputs, []);
+    assert.match(output.innerHTML, /No silent payment outputs\./);
+    assert.ok(!output.innerHTML.includes("data-sp-send-input"), "a no-output result paints no input outpoints");
+  }
+});
+
+test("SP send lets the real calculation refuse malformed outpoints and keeps nothing", async () => {
+  const vector = JSON.parse(readFileSync(join(root, "test/fixtures/bip352-send-and-receive.json"), "utf8"))[0].sending[0];
+  const parsed = {
+    alternatives: 0,
+    lightning: false,
+    recipients: vector.given.recipients.map((recipient) => ({ address: recipient.address, fallbackAddress: null, amountSats: null, count: 1 })),
+  };
+  for (const override of [
+    { txid: "a".repeat(62) },
+    { vout: -1 },
+    { vout: 4294967296 },
+    { vout: "1" },
+  ]) {
+    const vins = vector.given.vin.map((vin, index) => index === 0 ? { ...vin, ...override } : vin);
+    let calculations = 0;
+    const calculate = (...args) => {
+      calculations += 1;
+      return createSilentPaymentOutputs(...args);
+    };
+    const { output, render, last } = await spSendPainter(parsed, null, { vins, calculate });
+    assert.throws(() => render(), /Outpoint (?:txid|vout)/);
+    assert.equal(calculations, 1, "the real calculation, not a renderer precheck, refuses the outpoint");
+    assert.equal(last(), null, "a refused calculation keeps no result");
+    assert.equal(output.innerHTML, "", "a refused calculation paints nothing");
+  }
+});
+
+test("SP send paints the spent inputs in pasted order before the outputs, with the network option text", async () => {
+  const { parsed } = spSendParsed();
+  const vins = [{ txid: "01".repeat(32), vout: 4 }, { txid: "02".repeat(32), vout: 5 }];
+  const outpoints = vins.map((input) => `${input.txid}:${input.vout}`);
+  const result = { outputs: ["aa".repeat(32)], outputRecipients: [0] };
+  for (const [network, expectedNetwork, otherNetwork] of [
+    ["mainnet", tText("Bitcoin mainnet"), tText("Testnet (practice)")],
+    ["testnet", tText("Testnet (practice)"), tText("Bitcoin mainnet")],
+  ]) {
+    const { output, render } = await spSendPainter(parsed, result, { network, vins });
+    render();
+    const html = output.innerHTML;
+    const noteAt = html.indexOf("data-sp-send-inputs"), firstOutputAt = html.indexOf('data-sp-output-recipient="1"');
+    assert.ok(noteAt !== -1, "the input-set note is missing");
+    assert.ok(firstOutputAt !== -1, "the fixture has no named first output");
+    assert.ok(noteAt < firstOutputAt, "the input-set note follows an output");
+    const note = html.slice(noteAt, html.indexOf("</p>", noteAt));
+    assert.ok(note.includes(expectedNetwork), "the note uses the other network's option text");
+    assert.ok(!note.includes(otherNetwork), "the note names both networks");
+    const rows = [...html.matchAll(/data-sp-send-input="([^"]+)"[^>]*>([\s\S]*?)<\/p>/g)];
+    assert.deepEqual(rows.map((row) => row[1]), outpoints);
+    assert.deepEqual(rows.map((row) => row[2].replace(/<[^>]*>/g, "")), outpoints);
+    assert.ok(rows.every((row) => row.index > noteAt && row.index < firstOutputAt), "an input row is outside the block before the outputs");
+  }
+});
+
+test("SP send numbers copies per counted recipient and leaves a count-one output unnumbered", async () => {
+  const { addressA, addressB } = spSendParsed();
+  const parsed = {
+    alternatives: 0,
+    lightning: false,
+    recipients: [
+      { address: addressA, count: 2, fallbackAddress: null, amountSats: null },
+      { address: addressB, count: 1, fallbackAddress: null, amountSats: null },
+    ],
+  };
+  // The counted recipient's second copy is output 3, not output 2: copy
+  // numbers count outputs paying that recipient, not all outputs.
+  const result = { outputs: ["aa".repeat(32), "bb".repeat(32), "cc".repeat(32)], outputRecipients: [0, 1, 0] };
+  const { output, render } = await spSendPainter(parsed, result);
+  render();
+  const lines = [...output.innerHTML.matchAll(/<p[^>]*data-sp-output-recipient="(\d+)"([^>]*)>([\s\S]*?)<\/p>/g)];
+  assert.equal(lines.length, 3);
+  assert.deepEqual(lines.map((line) => line[1]), ["1", "2", "1"]);
+  assert.deepEqual(lines.map((line) => line[2].match(/data-sp-output-copy="(\d+)"/)?.[1] ?? null), ["1", null, "2"]);
+});
+
+test("SP send numbers copies independently for each counted recipient", async () => {
+  const { addressA, addressB } = spSendParsed();
+  const parsed = {
+    alternatives: 0,
+    lightning: false,
+    recipients: [
+      { address: addressA, count: 2, fallbackAddress: null, amountSats: null },
+      { address: addressB, count: 2, fallbackAddress: null, amountSats: null },
+    ],
+  };
+  const result = { outputs: ["aa".repeat(32), "bb".repeat(32), "cc".repeat(32), "dd".repeat(32)], outputRecipients: [0, 1, 1, 0] };
+  const { output, render } = await spSendPainter(parsed, result);
+  render();
+  const lines = [...output.innerHTML.matchAll(/<p[^>]*data-sp-output-recipient="(\d+)"([^>]*)>([\s\S]*?)<\/p>/g)];
+  assert.equal(lines.length, 4);
+  assert.deepEqual(lines.map((line) => line[1]), ["1", "2", "2", "1"]);
+  assert.deepEqual(lines.map((line) => line[2].match(/data-sp-output-copy="(\d+)"/)?.[1] ?? null), ["1", "1", "2", "2"]);
+});
+
+test("a hand-made SP send result without inputs paints no output", async () => {
+  const { output, paint, setLast } = await spSendPainter(spSendParsed().parsed, { outputs: [] });
+  output.innerHTML = "stale output";
+  setLast({ network: "mainnet", outputs: ["aa".repeat(32)], outputRecipients: [], alternatives: 0, lightning: false, recipients: [] });
+  paint();
+  assert.equal(output.innerHTML, "");
 });
 
 test("SP address derivation checks the payment name before moving keys or resetting", async () => {
