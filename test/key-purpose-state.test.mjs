@@ -244,7 +244,7 @@ function savedChoiceHarness(path = DEFAULT_PATH) {
   const progress = { setTotal() {}, step() {} };
   const errors = [];
   const input = { value: "", dataset: {} };
-  let context, scriptType = "bip84", lastPlan = null;
+  let context, scriptType = "bip84", lastPlan = null, planCoinType = 0, planNetwork = "mainnet", walletBuilds = 0, commits = 0;
   const current = () => context.hodlKeys[context.hodlActiveKey];
   const selectedAccount = () => current().result?.accounts.find((account) => account.def.id === scriptType);
   const syncSelected = () => context.hodlSyncPurposeMatchPath(current(), selectedAccount());
@@ -262,13 +262,15 @@ function savedChoiceHarness(path = DEFAULT_PATH) {
     hodlKeyMode: "seed",
     hodlSeedMethod: "words",
     hodlNetworkChoice: "mainnet",
+    hodlNetworkNames: { mainnet: "mainnet", testnet: "testnet", signet: "signet", regtest: "regtest" },
     hodlRevealPrivate: true,
     hodlOutEl: { innerHTML: "" },
     HodlDerivationCancelledError: class extends Error {},
     document: { getElementById: (id) => id === "derivation-path" ? input : null },
     hodlAssertDerivationActive() {},
     hodlSetWorkspaceError: (kind, spec) => { if (spec) errors.push(spec); },
-    hodlErrorSpecFrom: (error) => ({ raw: error.message }),
+    hodlErrorSpecFrom: (error) => ({ raw: error.message, ...error.hodlSpec }),
+    hodlTText: (text, vars) => String(text).replace(/\{(\w+)\}/g, (match, key) => String(vars?.[key] ?? match)),
     hodlFormatErrorSpec: (spec) => spec?.raw || "",
     hodlBrainHdActive: () => false,
     hodlThrowIfPassphraseRefused() {},
@@ -278,8 +280,8 @@ function savedChoiceHarness(path = DEFAULT_PATH) {
       lastPlan = {
         accountPath,
         originPath: parsePath(accountPath).originPath,
-        coinType: 0,
-        network: "mainnet",
+        coinType: planCoinType,
+        network: planNetwork,
         purpose: purpose.index,
         accountIndex: 0,
         hardening: { purpose: purpose.hardened, coinType: true, account: true, branch: false, address: false },
@@ -302,12 +304,16 @@ function savedChoiceHarness(path = DEFAULT_PATH) {
     hodlTargetWordCount: WORDS.split(" ").length,
     hodlValidateTargetMnemonic: () => ({ words: WORDS.split(" ") }),
     hodlThrowIfFailed() {},
-    hodlMnemonicWalletWithProgress: async (...args) => derivedWallet(args.at(-1), true),
+    hodlMnemonicWalletWithProgress: async (...args) => {
+      walletBuilds += 1;
+      return { ...derivedWallet(args.at(-1), true), network: args[2] };
+    },
     hodlConfirmKeyFingerprint: async () => true,
     hodlKeyManagerDecideCommit: async () => ({ kind: "append" }),
     hodlCaptureKey() {},
     hodlSnapshotKeySummary() {},
     hodlCommitDerivedKey: () => {
+      commits += 1;
       current().result = context.hodlWalletResult;
       current().needsDerivation = false;
       syncSelected();
@@ -329,7 +335,7 @@ function savedChoiceHarness(path = DEFAULT_PATH) {
     hodlPaintKeySummary() {},
   });
   vm.runInContext(
-    ["hodlApplyPurposeMatch", "hodlSyncPurposeMatchPath", "hodlCalculateKey"].map(extract).join("\n"),
+    ["hodlApplyPurposeMatch", "hodlSyncPurposeMatchPath", "hodlError", "hodlCalculateKey"].map(extract).join("\n"),
     context,
   );
 
@@ -337,6 +343,11 @@ function savedChoiceHarness(path = DEFAULT_PATH) {
     context,
     state,
     current,
+    errors,
+    builds: () => walletBuilds,
+    commits: () => commits,
+    setPlan: (coinType, network) => { planCoinType = coinType; planNetwork = network; },
+    calculate: (options = {}) => context.hodlCalculateKey(progress, "derive", options),
     fields: () => current().fields,
     paths: () => Object.fromEntries(current().result.accounts.map((account) => [account.def.id, account.accountPath])),
     derive: async () => {
@@ -507,5 +518,64 @@ test("release gate: manual ON from a non-standard purpose returns without a tab 
     assert.equal(ui.fields().purpose, "84'");
     assert.equal(own(ui.fields(), "purposeMatch"), false);
     assert.deepEqual(ui.paths(), STANDARD_PATHS);
+  }
+});
+
+function keyNetworkHarness(coinType, pageNetwork) {
+  const ui = savedChoiceHarness(`m/84'/${coinType}'/0'`);
+  ui.setPlan(coinType, coinType === 1 ? "testnet" : "mainnet");
+  ui.context.hodlNetworkChoice = pageNetwork;
+  return ui;
+}
+
+async function refusedKeyNetwork(ui) {
+  assert.equal(await ui.calculate(), false);
+  assert.equal(ui.errors.length, 1);
+  assert.equal(ui.current().result, null);
+  assert.equal(ui.context.hodlWalletResult, null);
+  assert.equal(ui.context.hodlKeys.length, 1, "a refusal added a key");
+  assert.equal(ui.builds(), 0, "a refusal reached the wallet builder");
+  assert.equal(ui.commits(), 0, "a refusal committed a key");
+  assert.equal(ui.context.hodlCommittedResults.size, 0);
+  return ui.errors[0];
+}
+
+test("Derive Key refuses coin type 1 on Bitcoin and preserves each chosen test chain", async () => {
+  const error = await refusedKeyNetwork(keyNetworkHarness(1, "mainnet"));
+  assert.equal(typeof error.key, "string");
+  assert.equal(own(error, "vars"), false, "the coin-type-1 refusal has no variables");
+  for (const network of ["testnet", "signet", "regtest"]) {
+    const ui = keyNetworkHarness(1, network);
+    await ui.derive();
+    assert.equal(ui.current().result.network, network);
+    assert.equal(ui.builds(), 1);
+    assert.equal(ui.commits(), 1);
+  }
+});
+
+test("Derive Key refuses mainnet coin types on test networks but still allows them on Bitcoin", async () => {
+  for (const coinType of [0, 5]) {
+    for (const network of ["testnet", "signet", "regtest"]) {
+      const error = await refusedKeyNetwork(keyNetworkHarness(coinType, network));
+      assert.equal(typeof error.key, "string");
+      assert.deepEqual(clone(error.vars), { network, coinType });
+    }
+    const ui = keyNetworkHarness(coinType, "mainnet");
+    await ui.derive();
+    assert.equal(ui.current().result.network, "mainnet");
+    assert.equal(ui.builds(), 1);
+    assert.equal(ui.commits(), 1);
+  }
+});
+
+test("a saved key's own network still derives when the page is on the other family", async () => {
+  const blocked = keyNetworkHarness(1, "mainnet");
+  assert.equal(own(await refusedKeyNetwork(blocked), "vars"), false);
+  for (const [coinType, pageNetwork, savedNetwork] of [[1, "mainnet", "regtest"], [0, "regtest", "mainnet"]]) {
+    const ui = keyNetworkHarness(coinType, pageNetwork);
+    assert.equal(await ui.calculate({ networkChoice: savedNetwork }), true, ui.errors.map((error) => error.raw).join("\n"));
+    assert.equal(ui.current().result.network, savedNetwork);
+    assert.equal(ui.builds(), 1);
+    assert.equal(ui.commits(), 1);
   }
 });

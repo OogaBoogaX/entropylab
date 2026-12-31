@@ -134,6 +134,33 @@ test("every enabled button uses orange and black momentary press feedback", () =
   assert.equal(/--selection-fg: #000000;/.test(css), true);
 });
 
+test("Key Station exposes the four-network page choice beside its derivation controls", () => {
+  const networkAt = shell.indexOf('id="key-network"');
+  const scriptAt = shell.indexOf('id="script-type"');
+  const pathAt = shell.indexOf('id="derivation-path"');
+  assert.ok(networkAt >= 0 && networkAt < scriptAt && scriptAt < pathAt);
+
+  const selectStart = shell.lastIndexOf("<select", networkAt);
+  const selectEnd = shell.indexOf("</select>", networkAt);
+  assert.ok(selectStart >= 0 && selectEnd > networkAt);
+  const select = shell.slice(selectStart, selectEnd);
+  const values = [...select.matchAll(/<option value="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(values, ["mainnet", "testnet", "signet", "regtest"]);
+
+  const menuStart = shell.indexOf('id="network-picker-menu"');
+  const menuEnd = shell.indexOf('id="locale-select"', menuStart);
+  const menuValues = [...shell.slice(menuStart, menuEnd).matchAll(/<[^>]*role="menuitemradio"[^>]*>/g)]
+    .map((match) => match[0].match(/data-network="([^"]+)"/)?.[1]);
+  assert.deepEqual(menuValues, values);
+
+  const tag = shell.slice(selectStart, shell.indexOf(">", selectStart) + 1);
+  for (const attribute of ["aria-labelledby", "aria-describedby"]) {
+    const id = tag.match(new RegExp(`${attribute}="([^"]+)"`))?.[1];
+    assert.ok(id && shell.includes(`id="${id}"`), attribute);
+  }
+  assert.equal((shell.match(/id="network"/g) || []).length, 1);
+});
+
 test("wallet coin type indexes enable and default to mainnet", () => {
   assert.match(shell, /<input id="network" type="text" inputmode="numeric" value="0'"/);
   assert.match(shell, /id="msig-origin-state" hidden[\s\S]*<input id="msig-network" type="number" value="0">/);

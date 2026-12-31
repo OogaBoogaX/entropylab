@@ -3769,6 +3769,11 @@ function hodlInitDerivationControls() {
       if (seed) seed.dispatchEvent(new Event("input"));
       return;
     }
+    if (target.id === "key-network") {
+      hodlApplyNetworkDefault(target.value);
+      hodlNetworkPickerRender?.();
+      return;
+    }
   });
   try {
     hodlApplyVisibleDerivationPath();
@@ -9606,6 +9611,10 @@ async function hodlCalculateKey(progress, action = "derive", options = {}) {
     // picker chain with it.
     let derivationPlan = hodlKeyMode === "key" && !hodlBrainHdActive() ? null : hodlReadDerivationPlan(), coinType = derivationPlan?.coinType ?? hodlReadCoinType(document.getElementById("network")), network = derivationPlan?.network ?? hodlNetworkFromCoinType(coinType), chain = savedNetwork ?? (hodlNetworkFamily(hodlNetworkChoice) === network ? hodlNetworkChoice : network), addressWindow = hodlKeyMode === "key" && !hodlBrainHdActive() ? { start: 0, range: 1 } : hodlReadAddressWindow(), branchWindow = hodlKeyMode === "key" && !hodlBrainHdActive() ? { start: 0, range: 2 } : hodlReadBranchWindow(), count = addressWindow.range, addressStart = addressWindow.start, branchStart = branchWindow.start, branchRange = branchWindow.range, passphrase = (passphraseCopy = hodlPassphraseFieldBytes()), scriptType = hodlSelectedScriptType(), purpose = derivationPlan?.purpose ?? 84, account = derivationPlan?.accountIndex ?? 0, hardening = derivationPlan?.hardening ?? hodlDefaultHardening();
     if (savedNetwork !== undefined && (!["mainnet", "testnet", "signet", "regtest"].includes(chain) || hodlNetworkFamily(chain) !== network)) throw hodlError("The saved network does not match these derivation inputs. Review the network and path in Key Station.");
+    if (savedNetwork === undefined && hodlNetworkFamily(hodlNetworkChoice) !== network) {
+      if (network === "testnet") throw hodlError("Network is set to Bitcoin, but coin type 1 is for Testnet, Signet and Regtest. Choose one of those networks, or change the coin type to 0.");
+      throw hodlError("Network is set to {network}, but coin type {coinType} gives real Bitcoin addresses. Change the coin type to 1, or choose Bitcoin as the network.", { network: hodlTText(hodlNetworkNames[hodlNetworkChoice]), coinType });
+    }
     // Only the entered purpose decides the initial link; custom suffixes and
     // a manually unchecked result are never inferred again while rendering.
     if (derivationPlan) derivationPlan.matchPurpose = savedPurposeMatch !== false && hardening.purpose && purpose === hodlScriptDefinition(scriptType).purpose;
@@ -21493,8 +21502,11 @@ function hodlKeyManagerStatus(message, error = false) {
 }
 function hodlKeyManagerSyncReviewedContext() {
   let status = document.getElementById("key-import-context"), state = hodlKeys[hodlActiveKey];
-  if (!status) return;
   let reviewed = state?.isLab && state.importedKeyId != null;
+  let network = reviewed ? state.importedNetworkChoice || state.fields.network : hodlNetworkChoice;
+  let select = document.getElementById("key-network");
+  if (select) hodlSyncSelect(select, ["mainnet", "testnet", "signet", "regtest"].includes(network) ? network : hodlNetworkChoice);
+  if (!status) return;
   status.hidden = !reviewed;
   status.textContent = reviewed ? hodlTText("Reviewing {name} for {network}. Derive to verify these inputs. Use the Network menu to change the saved network.", { name: state.importedName || hodlTText("imported inputs"), network: state.importedNetworkChoice || state.fields.network }) : "";
 }
@@ -22608,6 +22620,14 @@ function hodlSetMode(mode) {
   hodlSyncKeyModeSelect();
   hodlRenderKeyForm();
   hodlRestoreFormFields(state);
+  if (mode === "key" && !hodlBrainHdActive() && state?.importedKeyId == null) {
+    let coinType = document.getElementById("network");
+    if (coinType && hodlNetworkFamily(hodlSelectedKeyNetwork()) !== hodlNetworkFamily(hodlNetworkChoice)) {
+      let hardened = document.getElementById("network-harden")?.checked !== false;
+      coinType.value = `${hodlDefaultCoinType()}${hardened ? "'" : ""}`;
+      coinType.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  }
   hodlUpdateSeedLengthControl();
   hodlUpdateDerivationPathPreview();
   hodlQueueSegmentedControlSync();
@@ -27617,7 +27637,7 @@ async function hodlVanityApplyMatch(index) {
     document.getElementById("calc-card").hidden = hodlWorkspace !== "calc";
     try {
       hodlVanityParkedLab = lab;
-      await hodlDeriveWithProgress("key", (progress) => hodlCalculateKey(progress, "update"));
+      await hodlDeriveWithProgress("key", (progress) => hodlCalculateKey(progress, "update", { networkChoice: state.result?.network }));
     } finally {
       // This is the only await after the lab is parked. If a wipe ran, the
       // restore below is skipped; scrub the detached lab before dropping it.

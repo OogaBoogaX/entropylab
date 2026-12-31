@@ -183,7 +183,7 @@ function importHarness() {
   };
   for (const name of ["hodlNewKeyState", "hodlNewLabState", "hodlKeyManagerImportedState",
     "hodlKeyManagerStates", "hodlKeyManagerUseInStation", "hodlKeyManagerDetachFromStation", "hodlKeyManagerSyncReviewedContext",
-    "hodlCloneDerivedKey", "hodlFillLabFromKey", "hodlKeyWalletIdentity", "hodlCommitDerivedKey", "hodlKeyManagerImportFile", "hodlNormalizeKeyName", "hodlKeyNameTaken",
+    "hodlCloneDerivedKey", "hodlFillLabFromKey", "hodlKeyWalletIdentity", "hodlCommitDerivedKey", "hodlKeyManagerImportFile", "hodlNormalizeKeyName", "hodlKeyNameTaken", "hodlSyncSelect",
     "hodlKeyManagerIgnore", "hodlKeyManagerEntry", "hodlKeyManagerHasInputs", "hodlPrivateKeyValues", "hodlNormalizePrivateKeyKind", "hodlDetectPrivateKeyKind", "hodlKeyManagerArchiveEntry", "hodlKeyLogLabel",
     "hodlKeyManagerRestoreIgnored", "hodlStoredPassphraseBytes", "hodlPassphraseText",
     "hodlKeyManagerDecideCommit", "hodlKeyManagerResultPaths", "hodlKeyManagerDiscardInputs", "hodlKeyManagerCapacityError"])
@@ -772,6 +772,102 @@ test("an explicit Network choice replaces the reviewed input's saved chain", asy
   c.hodlReadDerivationPlan = () => ({ network: "testnet", coinType: 1 });
   assert.equal(await c.hodlCalculateKey({}), true);
   assert.equal(c.hodlKeys[c.hodlActiveKey].result.network, "regtest");
+});
+
+function reviewedNetworkSelectHarness() {
+  const { context: c } = importHarness();
+  const lab = c.hodlKeys[c.hodlActiveKey];
+  lab.isLab = true;
+  lab.importedKeyId = 41;
+  lab.importedNetworkChoice = null;
+  lab.fields.network = "regtest";
+  const select = { value: "mainnet", events: [], dispatchEvent(event) { this.events.push(event.type); } };
+  const status = { hidden: true, textContent: "" };
+  c.hodlNetworkChoice = "mainnet";
+  c.hodlNetworkDefault = "mainnet";
+  c.document = {
+    getElementById: id => id === "key-network" ? select : id === "key-import-context" ? status : null,
+    dispatchEvent() {},
+  };
+  c.Event = class { constructor(type) { this.type = type; } };
+  c.CustomEvent = class { constructor(type) { this.type = type; } };
+  runInNewContext(loadSlice("hodlApplyNetworkDefault"), c);
+  c.hodlKeyManagerSyncReviewedContext();
+  return { c, lab, select, status };
+}
+
+test("the Key Station select follows a reviewed network and returns to the page network", () => {
+  const { c, lab, select, status } = reviewedNetworkSelectHarness();
+  assert.equal(select.value, "regtest");
+  assert.equal(status.hidden, false);
+  lab.importedKeyId = null;
+  c.hodlKeyManagerSyncReviewedContext();
+  assert.equal(select.value, "mainnet");
+  assert.equal(lab.fields.network, "regtest");
+});
+
+test("a new Key Station network choice replaces the reviewed override without rewriting the import", () => {
+  const { c, lab, select } = reviewedNetworkSelectHarness();
+  c.hodlApplyNetworkDefault("signet");
+  assert.equal(select.value, "signet");
+  assert.equal(lab.importedNetworkChoice, "signet");
+  assert.equal(lab.fields.network, "regtest");
+});
+
+test("hodlApplyNetworkDefault moves the Key Station select for all four networks without a review status element", () => {
+  const { c, select } = reviewedNetworkSelectHarness();
+  c.document.getElementById = id => id === "key-network" ? select : null;
+  for (const network of ["mainnet", "testnet", "signet", "regtest"]) {
+    c.hodlApplyNetworkDefault(network);
+    assert.equal(select.value, network);
+    assert.equal(c.hodlNetworkChoice, network);
+    assert.equal(c.hodlNetworkDefault, network === "mainnet" ? "mainnet" : "testnet");
+  }
+});
+
+test("a reviewed regtest input keeps its chain in the select and through the real Derive controller", async () => {
+  const { context: c, importFile } = importHarness();
+  const entry = legacyEntry();
+  Object.assign(entry.fields, { network: "regtest", coinType: "1'", derivationPath: "m/84'/1'/0'/0/0" });
+  await importFile(legacyFile([entry]));
+  enableDerivation(c);
+  c.hodlNetworkChoice = "mainnet";
+  c.hodlNetworkFamily = value => value === "mainnet" ? "mainnet" : "testnet";
+  c.hodlReadDerivationPlan = () => ({ network: "testnet", coinType: 1 });
+  const select = { value: "mainnet", dispatchEvent() {} };
+  const status = { hidden: true, textContent: "" };
+  const fallback = c.document;
+  c.document = {
+    getElementById: id => id === "key-network" ? select : id === "key-import-context" ? status : fallback.getElementById(id),
+    querySelectorAll: () => [],
+    dispatchEvent() {},
+  };
+  c.Event = class { constructor(type) { this.type = type; } };
+  c.hodlKeyManagerUseInStation(c.hodlKeyManagerPending[0]);
+  c.hodlKeyManagerSyncReviewedContext();
+  assert.equal(select.value, "regtest");
+  assert.equal(await c.hodlCalculateKey({}), true);
+  assert.equal(c.hodlKeys[c.hodlActiveKey].result.network, "regtest");
+});
+
+test("the real key-form change handler routes key-network through the page network default", () => {
+  const start = app.indexOf('  panel.addEventListener("change", (event) => {');
+  const end = app.indexOf("\n  });", start);
+  assert.ok(start >= 0 && end > start);
+  const listeners = {}, calls = [];
+  class Element {}
+  const context = {
+    Element,
+    panel: { addEventListener: (type, listener) => { listeners[type] = listener; } },
+    hodlApplyNetworkDefault: value => calls.push(["default", value]),
+    hodlNetworkPickerRender: () => calls.push(["render"]),
+  };
+  runInNewContext(app.slice(start, end + 6), context);
+  const target = new Element();
+  target.id = "key-network";
+  target.value = "regtest";
+  listeners.change({ target });
+  assert.deepEqual(calls, [["default", "regtest"], ["render"]]);
 });
 
 test("Journal batch cancellation restores the draft and refuses a late derived result", async () => {

@@ -138,15 +138,16 @@ an explicit error before those pairs are allocated.
    type 1 uses Bitcoin Testnet, and custom indexes retain Mainnet address
    serialization. Hardened address children require private key material and
    therefore cannot be derived from multisig co-signer xpubs.
-    A network picker in the header (the Bitcoin-orange coin next to the network
+    A network picker in the footer (the Bitcoin-orange coin next to the network
     name) offers Bitcoin, Testnet, Signet, and Regtest; it shows the network
     every tool is set to and switches it — address
    formats, extended key versions, WIF prefixes, and coin-type defaults all
    follow, and each menu entry spells out the checks its choice implies. The
    PSBT tools read the picker's choice directly and have no network control of
    their own. Nothing connects anywhere: the choice only picks formats, and a
-   tool's own advanced fields can still override it. Every load starts on
-   Mainnet again.
+   tool's own advanced fields can still override it. The Key Station form has
+   the same choice above the script type and path, and Derive Key refuses a
+   coin type of the other family. Every load starts on Mainnet again.
 - Derives watch-only multisignature wallets from extended public keys without
   requiring private keys. Multisig script type and purpose are separate as
   well; conventional script choices restore their standard purpose, while
