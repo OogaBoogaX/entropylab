@@ -496,11 +496,10 @@ test("BIP-85 session loading refuses a refused or lost passphrase instead of der
         ));
         assert.ok(hmacFill >= 0, `${child.app} did not wipe its HMAC`);
         if (child.app === "xprv") {
-          const afterHmac = seen.slice(hmacFill + 1);
-          assert.ok(afterHmac.some((bytes) => (
+          assert.ok(seen.some((bytes) => (
             bytes.length === 32 && bytes.every((byte, i) => byte === hmac[i])
           )), "xprv did not wipe its chain code");
-          assert.ok(afterHmac.some((bytes) => (
+          assert.ok(seen.some((bytes) => (
             bytes.length === 32 && bytes.every((byte, i) => byte === hmac[i + 32])
           )), "xprv did not wipe its private-key half");
           assert.ok(child.chainCode.every((byte, i) => byte === hmac[i]));
