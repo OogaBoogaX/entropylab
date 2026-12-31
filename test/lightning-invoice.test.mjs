@@ -828,7 +828,7 @@ test("a BOLT12 invoice distinguishes requests above and below the offer price", 
 test("a BOLT12 invoice without a readable amount has no request-against-offer line", () => {
   const page = invPage();
   try {
-    const fields = { ...bolt12Decode(OFFER).fields, amount: "1000", quantity: "3" };
+    const fields = { ...bolt12Decode(OFFER).fields, amount: "1000", quantity: "3", quantityMax: "3" };
     const out = page.getElementById("ln-inv-out");
     for (const [shape, invoiceFields] of [["absent", {}], ["malformed", { invoiceAmount: "x" }]]) {
       for (const [request, amountMsat] of [["above", "3001"], ["below", "2999"]]) {
