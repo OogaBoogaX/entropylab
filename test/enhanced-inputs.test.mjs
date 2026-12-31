@@ -35,6 +35,7 @@ class FakeElement {
     this.attributes.set(name, String(value));
     if (name === "hidden") this.hidden = true;
   }
+  getAttribute(name) { return this.attributes.get(name) ?? null; }
   removeAttribute(name) {
     this.attributes.delete(name);
     if (name === "hidden") this.hidden = false;
@@ -95,7 +96,7 @@ class FakeMutationObserver {
   }
 }
 
-function makeHarness({ optionIcon, options = [
+function makeHarness({ optionIcon, describedBy, options = [
   { value: "mainnet", textContent: "Bitcoin mainnet", disabled: false, dataset: {} },
   { value: "testnet", textContent: "Testnet (practice)", disabled: false, dataset: {} },
 ], value = "mainnet" } = {}) {
@@ -120,6 +121,7 @@ function makeHarness({ optionIcon, options = [
   select.ownerDocument = document;
   body.ownerDocument = document;
   if (optionIcon) select.entropylabOptionIcon = optionIcon;
+  if (describedBy !== undefined) select.setAttribute("aria-describedby", describedBy);
   new Function("document", "Element", "MutationObserver", "Event", source)(document, FakeElement, FakeMutationObserver, FakeEvent);
   return { select, root: select.afterNode, document, body };
 }
@@ -313,4 +315,25 @@ test("the rows and the button keep an option's data-i18n-skip, and only that opt
   select.dispatchEvent(new FakeEvent("change"));
   assert.equal(label.dataset.i18nSkip, undefined, "the button shows copy again");
   assert.deepEqual(list.children.map((row) => row.dataset.i18nSkip), [undefined, ""]);
+});
+
+test("the button follows the select's aria-describedby", () => {
+  const described = makeHarness({ describedBy: "last-word-help" });
+  assert.equal(described.root.children[0].attributes.get("aria-describedby"), "last-word-help");
+
+  const { select, root } = makeHarness();
+  const button = root.children[0];
+  assert.equal(button.attributes.has("aria-describedby"), false);
+
+  select.setAttribute("aria-describedby", "last-word-help");
+  select.dispatchEvent(new FakeEvent("entropylab:sync-select"));
+  assert.equal(button.attributes.get("aria-describedby"), "last-word-help");
+
+  select.setAttribute("aria-describedby", "other-help");
+  select.dispatchEvent(new FakeEvent("entropylab:sync-select"));
+  assert.equal(button.attributes.get("aria-describedby"), "other-help");
+
+  select.removeAttribute("aria-describedby");
+  select.dispatchEvent(new FakeEvent("entropylab:sync-select"));
+  assert.equal(button.attributes.has("aria-describedby"), false);
 });

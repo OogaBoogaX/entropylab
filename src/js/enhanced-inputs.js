@@ -78,6 +78,9 @@
     };
 
     const sync = () => {
+      const describedBy = select.getAttribute("aria-describedby");
+      if (describedBy) button.setAttribute("aria-describedby", describedBy);
+      else button.removeAttribute("aria-describedby");
       const selected = select.options[select.selectedIndex] || select.options[0];
       const selectedIcon = iconFor(selected);
       if (selectedIcon) label.replaceChildren(selectedIcon, textSpan(selected?.textContent || "Select"));

@@ -7519,10 +7519,32 @@ function hodlUpdateEntropyInput(input, format, targetWords = hodlTargetWordCount
 function hodlRenderLastWordPicker(container, candidates, selected, onPick, settings = {}) {
   if (!container) return;
   container.innerHTML = "";
+  const noteId = `${container.id || "last-words"}-note`;
+  let note = document.getElementById(noteId);
+  if (note && (note.parentNode !== container.parentNode || !note.hasAttribute("data-last-word-note"))) note = null;
+  if (!settings.lastWordNote || !candidates || !candidates.length) {
+    if (note) {
+      note.hidden = true;
+      note.textContent = "";
+    }
+    note = null;
+  } else {
+    if (!note) {
+      note = document.createElement("p");
+      note.id = noteId;
+      note.className = "field-note";
+      note.setAttribute("data-last-word-note", "");
+      if (container.nextSibling) container.parentNode.insertBefore(note, container.nextSibling);
+      else container.parentNode.appendChild(note);
+    }
+    note.hidden = false;
+    note.textContent = hodlTText("Entering a phrase you already have? If its last word is not in this list, check every word and its position against your backup. Do not choose a different last word.");
+  }
   if (!candidates || !candidates.length) return;
   if (candidates.length <= 16 && !settings.forceSelect) {
     container.innerHTML = candidates.map((word) => `<button type="button" class="tab${word === selected ? " active" : ""}" data-lw="${word}" data-i18n-skip aria-pressed="${word === selected}">${word}</button>`).join("");
     container.querySelectorAll("[data-lw]").forEach((button) => {
+      if (note) button.setAttribute("aria-describedby", note.id);
       button.onclick = () => onPick(button.dataset.lw || "");
     });
     return;
@@ -7534,6 +7556,7 @@ function hodlRenderLastWordPicker(container, candidates, selected, onPick, setti
   // The panel's change listener finds this select by this hook: its label is
   // translated, so matching the English text missed it in every other locale.
   select.setAttribute("data-last-word-select", "");
+  if (note) select.setAttribute("aria-describedby", note.id);
   if (!selected) {
     let placeholder = document.createElement("option");
     placeholder.value = placeholderValue;
@@ -8210,7 +8233,7 @@ function hodlRenderKeyForm() {
       let rawValue = input.value, value = rawValue.trim(), meta = hodlElement("#seed-meta"), picker = hodlElement("#last-words"), analysis = hodlRenderSeedInputState(input, config.words);
       if (hodlLooksExtendedKey(value)) {
         let status = hodlSinglesigImportStatus(value, hodlSelectedKeyNetwork());
-        picker.innerHTML = "";
+        hodlRenderLastWordPicker(picker, []);
         meta.textContent = status.message;
         meta.className = "muted " + (status.ok ? status.warning ? "err" : "ok" : "err");
         return;
@@ -8218,14 +8241,14 @@ function hodlRenderKeyForm() {
       if (!/[0-9]/.test(value) && !/[^\x00-\x7F]/.test(value)) {
         let problem = hodlSeedTextProblem(value);
         if (problem) {
-          picker.innerHTML = "";
+          hodlRenderLastWordPicker(picker, []);
           hodlRenderSeedProgress("seed-meta", "words", analysis.tokens.length, config.words, hodlMetaCue(hodlTText(problem.key, problem.vars), "error"));
           return;
         }
       }
       let finalContext = analysis.finalContext, validation = hodlValidateTargetMnemonic(value, config.words), entered = analysis.tokens.length, progress = (cue) => hodlRenderSeedProgress("seed-meta", "words", entered, config.words, cue);
       if (finalContext) {
-        hodlRenderLastWordPicker(picker, finalContext.candidates, finalContext.selected, (word) => hodlReplaceSeedFinalWord(input, finalContext, word), { forceSelect: true, resettable: true, targetWords: config.words, placeholder: hodlTText("Choose {article} {n}th word", { article: hodlTText(config.words === 18 ? "an" : "a"), n: config.words }) });
+        hodlRenderLastWordPicker(picker, finalContext.candidates, finalContext.selected, (word) => hodlReplaceSeedFinalWord(input, finalContext, word), { forceSelect: true, resettable: true, lastWordNote: true, targetWords: config.words, placeholder: hodlTText("Choose {article} {n}th word", { article: hodlTText(config.words === 18 ? "an" : "a"), n: config.words }) });
         // The final pick reads as the BitBox one does, and a checksum-valid
         // phrase as the D++ one does, in the same words.
         if (!finalContext.finalToken) progress(hodlMetaCue(hodlTText("Choose final checksum word below")));
@@ -8234,7 +8257,7 @@ function hodlRenderKeyForm() {
         else progress(hodlMetaCue(hodlTText(finalContext.matchingCandidates.length === 1 ? "{n} valid checksum word starts with “{prefix}”" : "{n} valid checksum words start with “{prefix}”", { n: finalContext.matchingCandidates.length, prefix: finalContext.prefix }), "next"));
         return;
       }
-      picker.innerHTML = "";
+      hodlRenderLastWordPicker(picker, []);
       let invalidWord = analysis.invalidWords[0];
       if (analysis.excessCount) progress(hodlMetaCue(hodlTText(analysis.excessCount === 1 ? "{n} extra word highlighted · remove it to continue" : "{n} extra words highlighted · remove them to continue", { n: analysis.excessCount }), "error"));
       else if (invalidWord) progress(hodlMetaCue(hodlTText("Word {n} (“{word}”) is not on the BIP39 English list · correct to continue", { n: invalidWord.index + 1, word: invalidWord.word }), "error"));
@@ -10402,6 +10425,7 @@ function hodlImportMsigDescriptor() {
   };
   try {
     let imported = hodlParseMsigDescriptor(document.getElementById("msig-descriptor")?.value);
+    if (!imported.kind) throw hodlError("This descriptor has no script wrapper; bare multisig is not supported. Paste the full descriptor from your wallet; do not add a wrapper yourself. Nothing was imported.");
     if (hodlReadMsigXpubs().some((value) => String(value).trim())) throw new Error("Co-signer fields already hold keys. Clear them before importing a descriptor.");
     for (let [index, key] of imported.keys.entries()) {
       if (!key.startsWith("[")) continue;
@@ -10411,7 +10435,6 @@ function hodlImportMsigDescriptor() {
         if (originError) throw hodlError("Co-signer {n}: {reason}", { n: index + 1, reason: hodlFormatNote(originError) });
       }
     }
-    if (!imported.kind && hodlDetectMsigScriptSummary(imported.keys).mixed) throw hodlError("Co-signer keys indicate different script types. Export every key for the same multisig script type before deriving.");
     // The form takes the script type from the keys: a descriptor whose wrapper
     // names a different type than its key origins imports as another wallet.
     let conflict = hodlMsigDescriptorTypeConflict(imported);
@@ -10438,19 +10461,17 @@ function hodlImportMsigDescriptor() {
     }
     let branchHarden = document.getElementById("msig-branch-start-harden");
     if (branchHarden?.checked) branchHarden.click();
-    let selectedKind = hodlScriptKind();
     hodlFillKeys(imported.keys);
-    let filledKind = hodlScriptKind(), resultKind = imported.kind || (filledKind === selectedKind ? null : filledKind);
     hodlSetMsigThresholdLock(true);
     // A co-signer whose fingerprint matches a Key Lab session key shows its
     // lifehash and pressed chip, exactly as if the key was picked by hand.
     hodlRefreshMsigSessionPickers();
     hodlValidatedMsigInputs();
     // Whole sentences, so a translation can place the script and key order.
-    let vars = { m: imported.m, n: imported.n, script: resultKind ? hodlMultisigScriptText(resultKind) : "" };
-    show(true, resultKind
-      ? (imported.sorted ? hodlTText("Imported a {m}-of-{n} descriptor: {script}, sorted key order. Review the co-signers, then derive.", vars) : hodlTText("Imported a {m}-of-{n} descriptor: {script}, as listed key order. Review the co-signers, then derive.", vars))
-      : (imported.sorted ? hodlTText("Imported a {m}-of-{n} descriptor: kept the selected script type, sorted key order. Review the co-signers, then derive.", vars) : hodlTText("Imported a {m}-of-{n} descriptor: kept the selected script type, as listed key order. Review the co-signers, then derive.", vars)));
+    let vars = { m: imported.m, n: imported.n, script: hodlMultisigScriptText(imported.kind) };
+    show(true, imported.sorted
+      ? hodlTText("Imported a {m}-of-{n} descriptor: {script}, sorted key order. Review the co-signers, then derive.", vars)
+      : hodlTText("Imported a {m}-of-{n} descriptor: {script}, as listed key order. Review the co-signers, then derive.", vars));
     hodlSyncMsigClearButton(true);
   } catch (error) {
     show(false, error.message || hodlTText("The descriptor could not be imported."));
@@ -10876,6 +10897,11 @@ function hodlRenderMsigThreshold() {
     fragment.appendChild(tick);
   }
   ticks.replaceChildren(fragment);
+  let oneOfNWarning = document.getElementById("msig-one-of-n-warning"), oneOfN = m === 1 && n >= 2;
+  if (oneOfNWarning) {
+    oneOfNWarning.textContent = oneOfN ? hodlTText("With 1-of-{n}, any one key can spend all funds without the other co-signers.", { n }) : "";
+    oneOfNWarning.hidden = !oneOfN;
+  }
 }
 function hodlSetMsigThresholds(mValue, nValue, changed, moveOther) {
   let mInput = document.getElementById("msig-m"), nInput = document.getElementById("msig-n");
@@ -13122,7 +13148,7 @@ async function hodlBuildMsig(progress, action = "derive") {
       receive: receiveBranch?.rows ?? [],
       change: changeBranch?.rows ?? [],
       notes,
-      warnings: [accountWarning, customWarning].filter(Boolean)
+      warnings: [m === 1 && n >= 2 ? hodlNote("With 1-of-{n}, any one key can spend all funds without the other co-signers.", { n }) : null, accountWarning, customWarning].filter(Boolean)
     };
     hodlCaptureMsig();
     let logDetail = hodlWalletResult.m && hodlWalletResult.n ? `${hodlWalletResult.m}-of-${hodlWalletResult.n}` : "msig";
@@ -29937,6 +29963,10 @@ function hodlInitSecretFieldAutoClear() {
       // was typed (dice rolls, seed words, passphrase, private key).
       document.querySelectorAll(".dice-input-highlight, .dice-word-grid, #last-words, #brain-lab-hex").forEach((highlight) => {
         highlight.textContent = "";
+      });
+      document.querySelectorAll("[data-last-word-note]").forEach((note) => {
+        note.hidden = true;
+        note.textContent = "";
       });
       // The dealt-cards strip, the worked word/number calculations and the die
       // fairness panel render the typed transcript back (card faces, per-word
