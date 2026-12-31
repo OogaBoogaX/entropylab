@@ -3826,5 +3826,7 @@
   "Network is set to Bitcoin, but coin type 1 is for Testnet, Signet and Regtest. Choose one of those networks, or change the coin type to 0.": "La red está configurada en Bitcoin, pero el tipo de moneda 1 es para Testnet, Signet y Regtest. Elige una de esas redes o cambia el tipo de moneda a 0.",
   "Network is set to {network}, but coin type {coinType} gives real Bitcoin addresses. Change the coin type to 1, or choose Bitcoin as the network.": "La red está configurada en {network}, pero el tipo de moneda {coinType} da direcciones de Bitcoin reales. Cambia el tipo de moneda a 1 o elige Bitcoin como la red.",
   "Coin type": "Tipo de moneda",
-  "Sets the network for the whole page.": "Establece la red para toda la página."
+  "Sets the network for the whole page.": "Establece la red para toda la página.",
+  "That text is only {char} characters, the mask of a hidden field, so it was not entered. Type the character if it is really part of your passphrase.": "Ese texto tiene solo {char} caracteres, la máscara de un campo oculto, por lo que no se ingresó. Escribe el carácter si realmente es parte de tu frase de contraseña.",
+  "Your passphrase contains a literal bullet ({char}). If you copied it from a masked field, you may have copied the mask instead of your passphrase.": "Tu frase de contraseña contiene un punto literal ({char}). Si lo copiaste de un campo enmascarado, es posible que hayas copiado la máscara en lugar de tu frase de contraseña."
 }
