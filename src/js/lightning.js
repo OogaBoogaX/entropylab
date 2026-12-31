@@ -89,6 +89,23 @@ export function lnOfferAmountHtml(amount, currency) {
   return escapeHtml(`${shown.value} ${shown.code}`);
 }
 
+// BOLT12's quantity rule: without offer_quantity_max the request must omit
+// invreq_quantity; with one it must be present and positive. A zero maximum
+// means no upper limit. Malformed and out-of-tu64 values fail closed.
+export function lnBolt12QuantityAllowed(fields = {}) {
+  const digits = (value) => (typeof value === "string" && /^\d+$/.test(value) ? value : null);
+  const quantity = fields?.quantity;
+  const maximum = fields?.quantityMax;
+  if (maximum === undefined) return quantity === undefined;
+  const quantityDigits = digits(quantity);
+  const maximumDigits = digits(maximum);
+  if (quantityDigits === null || maximumDigits === null) return false;
+  const value = BigInt(quantityDigits);
+  const limit = BigInt(maximumDigits);
+  if (value > 18446744073709551615n || limit > 18446744073709551615n) return false;
+  return value > 0n && (limit === 0n || value <= limit);
+}
+
 // A BOLT12 invoice is paid its invoice_amount, which need not equal the
 // offer's price. BOLT12 says what it should be: invreq_amount_msat when the
 // request carried one, else offer_amount × invreq_quantity (1 when absent) —
@@ -105,12 +122,12 @@ export function lnBolt12InvoiceAmounts(fields) {
   if (fields.currency === undefined) {
     const amount = digits(fields.amount);
     const quantity = fields.quantity === undefined ? "1" : digits(fields.quantity);
-    if (amount !== null && quantity !== null) offerMsat = (BigInt(amount) * BigInt(quantity)).toString();
+    if (amount !== null && quantity !== null && BigInt(quantity) > 0n) offerMsat = (BigInt(amount) * BigInt(quantity)).toString();
   }
   if (expectedMsat === null) expectedMsat = offerMsat;
   const differs = invoiceMsat !== null && expectedMsat !== null && BigInt(invoiceMsat) !== BigInt(expectedMsat);
   let request = null;
-  if (requestMsat !== null && offerMsat !== null) {
+  if (requestMsat !== null && offerMsat !== null && lnBolt12QuantityAllowed(fields)) {
     const requested = BigInt(requestMsat);
     const offered = BigInt(offerMsat);
     if (requested > offered) request = "above";
@@ -946,6 +963,7 @@ function hodlLnInvRender() {
       if (amounts.invoiceMsat !== null) parts.push(lnInvRow(hodlT("Amount"), `<span data-ln-inv-amount="invoice">${escapeHtml(lnInvFormatMsat(amounts.invoiceMsat))} (${escapeHtml(amounts.invoiceMsat)} msat)</span>`));
       if (r.fields.amount !== undefined) parts.push(lnInvRow(hodlT("Offer amount"), `<span data-ln-inv-amount="offer">${lnOfferAmountHtml(r.fields.amount, r.fields.currency)}</span>`));
       if (r.fields.quantity !== undefined) parts.push(lnInvRow(hodlT("Quantity"), `<span data-ln-inv-quantity>${escapeHtml(r.fields.quantity)}</span>`));
+      if (!lnBolt12QuantityAllowed(r.fields)) parts.push(`<p class="warn" data-ln-inv-warning="quantity">${hodlT("The quantity is missing or is not one the offer allows.")}</p>`);
       if (amounts.differs) parts.push(`<p class="warn" data-ln-inv-warning="amount-differs">${hodlT("The invoice amount is not the amount the offer and the request ask for ({expected} msat).", { expected: amounts.expectedMsat })}</p>`);
       if (r.fields.currency !== undefined && !amounts.differs) parts.push(`<p class="warn" data-ln-inv-warning="amount-not-compared">${hodlT("The offer is priced in {currency}. This page knows no exchange rate, so the invoice amount was not checked against the offer. Check the amount yourself before you pay.", { currency: r.fields.currency })}</p>`);
       if (amounts.invoiceMsat !== null && !amounts.differs && amounts.request === "above") parts.push(`<p class="muted" data-ln-inv-note="request-above-offer">${hodlT("The payer's request asked to pay more than the offer's price ({price} msat).", { price: amounts.offerMsat })}</p>`);
