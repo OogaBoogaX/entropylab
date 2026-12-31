@@ -2303,10 +2303,30 @@ function hodlNonStandardPathWarning(wallet) {
   return { accountIds: affected.map((account) => account.def.id), note: hodlNote("Not on the standard path for: {types}. Keep the full path shown for each with every wallet backup. A wallet searching only standard paths will not find these addresses.", { types }) };
 }
 
+function hodlFarPathWarning(wallet) {
+  if (wallet?.kind !== "hd" || wallet.imported || wallet.rootNode === null) return null;
+  let accounts = Array.isArray(wallet.accounts) ? wallet.accounts : [];
+  for (let account of accounts) {
+    try {
+      let parsed = hodlParseCustomDerivationPath(account?.accountPath), accountNumber = parsed.components[2]?.index;
+      let rows = hodlAccountAddressBranches(account).flatMap((branch) => Array.isArray(branch?.rows) ? branch.rows : []);
+      let indexes = rows.map((row) => row?.index).filter((index) => Number.isSafeInteger(index) && index >= 0);
+      let index = indexes.length ? indexes.reduce((first, value) => Math.min(first, value), Infinity) : 0;
+      if ((accountNumber ?? 0) < 1 && index < 20) continue;
+      if (accountNumber === undefined) return hodlNote("Farther than many wallets look when restoring (starting index {index}). Keep the full path shown with every wallet backup. A wallet that checks only account 0, or only about 20 unused addresses ahead, may not find these addresses.", { index });
+      return hodlNote("Farther than many wallets look when restoring (account {account}, starting index {index}). Keep the full path shown with every wallet backup. A wallet that checks only account 0, or only about 20 unused addresses ahead, may not find these addresses.", { account: accountNumber, index });
+    } catch {
+      // An unreadable account path or branch list has no far-path note.
+    }
+  }
+  return null;
+}
+
 function hodlWalletMessages(wallet, idPrefix) {
   let warnings = [...wallet.warnings || []].filter((message) => !wallet.passphraseUsed || hodlNoteKey(message) !== "note.passphraseInUse"), notes = [...wallet.notes || []];
   if (wallet.passphraseUsed) warnings.unshift(hodlNote("A BIP39 passphrase is in use. It creates a different wallet, is not printed in the recovery sheet, and must be preserved separately to recover this wallet."));
-  let nonStandardPath = hodlNonStandardPathWarning(wallet);
+  let nonStandardPath = hodlNonStandardPathWarning(wallet), farPath = hodlFarPathWarning(wallet);
+  if (farPath) warnings.unshift(farPath);
   if (nonStandardPath) warnings.unshift(nonStandardPath.note);
   if (!warnings.length && !notes.length) return "";
   let items = [...warnings.map((message) => `<li class="is-warning">${hodlEscapeHtml(hodlFormatNote(message))}</li>`), ...notes.map((message) => `<li>${hodlEscapeHtml(hodlFormatNote(message))}</li>`)].join("");
@@ -3091,6 +3111,8 @@ function hodlSheetWarnings(lines, wallet) {
   for (let note of wallet.notes || []) lines.push(`Note: ${hodlFormatNote(note)}`);
   let nonStandardPath = hodlNonStandardPathWarning(wallet);
   if (nonStandardPath) lines.push(`Warning: ${hodlFormatNote(nonStandardPath.note)}`);
+  let farPath = hodlFarPathWarning(wallet);
+  if (farPath) lines.push(`Warning: ${hodlFormatNote(farPath)}`);
   for (let warning of wallet.warnings || []) lines.push(`Warning: ${hodlFormatNote(warning)}`);
   return nonStandardPath;
 }

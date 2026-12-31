@@ -251,6 +251,53 @@ for (const failAt of [1, 5]) test(`interrupted purpose derivation at row ${failA
   assert.deepEqual(initial.seed, mnemonicToSeedSync(WORDS, "TREZOR"));
 });
 
+test("real builders set the account and address-window fields used by both path warnings", async () => {
+  const formatted = [];
+  const api = await load([...names, "hodlWalletMessages"], {
+    stubs: {
+      hodlNote: (text, vars = {}) => ({
+        vars,
+        key: (vars && Object.hasOwn(vars, "types")) ? "note.nonStandardPath" : (vars && Object.hasOwn(vars, "index")) ? "note.farPath" : "note.fixture",
+      }),
+      hodlNoteKey: (note) => note?.key,
+      hodlFormatNote: (note) => {
+        formatted.push(note);
+        return note?.key || "note.fixture";
+      },
+      hodlEscapeHtml: (text) => String(text),
+    },
+  });
+  const planFor = (account, matchPurpose = true) => ({
+    accountPath: `m/84'/0'/${account}'`,
+    originPath: `84h/0h/${account}h`,
+    hasHardenedPrefix: true,
+    matchPurpose,
+  });
+  const messages = (result) => {
+    // Remove this suite's derivation fixture note, leaving only computed lines.
+    result.notes = [];
+    result.warnings = [];
+    formatted.length = 0;
+    api.hodlWalletMessages(result, "wallet");
+    return formatted.map((note) => ({ key: note.key, vars: note.vars }));
+  };
+
+  const standard = await wallet(api, { purpose: 84, count: 1, range: 1, plan: planFor(0) });
+  assert.equal(messages(standard).length, 0, "the published phrase on default standard paths gets neither line");
+
+  const accountOne = await wallet(api, { purpose: 84, account: 1, count: 1, range: 1, plan: planFor(1) });
+  const far = messages(accountOne);
+  assert.equal(far.length, 1);
+  assert.equal(far[0].key, "note.farPath");
+  assert.equal(far[0].vars.account, 1);
+  assert.equal(far[0].vars.index, 0);
+
+  const unmatched = await wallet(api, { purpose: 84, count: 1, range: 1, plan: planFor(0, false) });
+  const offStandard = messages(unmatched);
+  assert.equal(offStandard.length, 1, "one purpose for every type is off-standard, not far");
+  assert.equal(offStandard[0].key, "note.nonStandardPath");
+});
+
 test("a saved OFF choice cannot change public-root or account-import derivation", async () => {
   const api = await load(names), root = referenceRoot(), accountNode = root.derive("m/84'/0'/0'");
   const accountPlan = { accountPath: "m/84'/0'/0'", originPath: "84h/0h/0h", hasHardenedPrefix: true };
