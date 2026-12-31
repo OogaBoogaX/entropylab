@@ -17030,6 +17030,7 @@ function hodlSecureKeyStatus() {
   }
   // At a complete length the line says what Derive would: the same parse and
   // the same kind, network and range checks (MiniMax, round 1).
+  // With an unreadable coin type, the page's network is used here; Derive still refuses.
   let network = hodlPrivateKeyDisplayNetwork();
   let parsed = null;
   try {

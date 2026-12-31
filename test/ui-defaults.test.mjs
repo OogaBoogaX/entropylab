@@ -724,7 +724,7 @@ test("seed phrase mode has a lowercase Jade-style on-screen keyboard", () => {
   assert.match(app, /key\?\.dataset\.privateKeyKind\|\|checkedKeyKind/);
   assert.match(app, /function hodlPrivateKeyPlaceholder\(kind,network="mainnet"\)/);
   assert.match(appWhitespace, /if\(kind==="hex-key"\)return hodlHexPrivateKeyPrefix\(candidate\)/);
-  assert.match(appWhitespace, /return hodlWifPrivateKeyPrefix\(candidate,hodlSelectedNetwork/);
+  assert.match(appWhitespace, /return hodlWifPrivateKeyPrefix\(candidate,hodlPrivateKeyDisplayNetwork\(\)\)/);
   assert.match(app, /inputType==="insertFromPaste"/);
   assert.match(app, /function hodlAssertPrivateKeyKind\(value,network,kind,trimBrainWallet=!1\)/);
   assert.match(app, /keyKind:"wif"/);

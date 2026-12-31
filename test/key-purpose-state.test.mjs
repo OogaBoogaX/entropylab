@@ -862,10 +862,20 @@ test("the real Private key method change finishes with an unreadable coin type o
   }
 });
 
-test("the coin-type reader used by Derive Key still refuses unreadable values", () => {
+test("the coin-type reader used by Derive Key reads valid values and refuses unreadable values", () => {
+  const validUi = privateKeyNetworkHarness("1'", "testnet");
+  let value;
+  assert.doesNotThrow(() => {
+    value = validUi.context.hodlReadCoinType(validUi.network, false);
+  });
+  assert.strictEqual(value, 1);
+
   for (const coinType of ["", "abc"]) {
     const ui = privateKeyNetworkHarness(coinType, "testnet");
-    assert.throws(() => ui.context.hodlReadCoinType(ui.network, false), JSON.stringify(coinType));
+    assert.throws(
+      () => ui.context.hodlReadCoinType(ui.network, false),
+      (error) => error.name === "Error",
+    );
   }
 });
 
