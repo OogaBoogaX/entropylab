@@ -224,6 +224,10 @@ function pageNetworkFixture({
     network,
     events,
     derivationPath: document.getElementById("derivation-path"),
+    show() {
+      fixture.active = 0;
+      pageNetworkKeys.__set.hodlActiveKey(0);
+    },
     apply(choice) {
       pageNetworkKeys.hodlApplyNetworkDefault(choice);
       events.length = 0;
@@ -1220,6 +1224,20 @@ test("an off-screen station follows regtest to Bitcoin once, then needs no secon
   ui.restore();
   assert.equal(ui.network.value, "0'");
   assert.deepEqual(ui.events, [{ type: "input", bubbles: true }], "the second restore sent another event");
+});
+
+test("a station on screen is not marked by its own network choice, and keeps a coin type typed afterwards", () => {
+  const ui = pageNetworkFixture();
+  ui.show();
+  ui.apply("mainnet");
+  assert.equal(Object.hasOwn(ui.away, "followNetwork"), false);
+  ui.network.value = "1'";
+  ui.away.fields.coinType = "1'";
+  ui.events.length = 0;
+  ui.restore();
+  assert.equal(ui.network.value, "1'");
+  assert.equal(ui.away.fields.coinType, "1'");
+  assert.deepEqual(ui.events, []);
 });
 
 test("an off-screen mainnet station follows a page change to Signet", () => {
