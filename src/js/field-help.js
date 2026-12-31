@@ -23,6 +23,11 @@ export const fieldHelpRegistry = {
     label: t("Dice rolls"),
     note: t("Roll the physical dice named in the label above and enter every result, in order. The tool tracks estimated bits and flags input patterns; it cannot prove that your rolls are random."),
   },
+  "key-network": {
+    controls: ["key-network"],
+    label: t("Network"),
+    note: t("Choose Bitcoin for real money. Testnet, Signet and Regtest are test networks whose coins have no value. This choice sets the network for every tool on this page and the coin type in the derivation path."),
+  },
   "script-type": {
     controls: ["script-type"],
     label: t("Script type"),
@@ -44,8 +49,7 @@ export const fieldHelpRegistry = {
     note: t("Enter an existing private key in WIF, 64-character hexadecimal or Casascius mini-key format. WIF and mini-key have a built-in check that catches most typing errors; hexadecimal has none, so a mistyped character gives a different key with no error."),
   },
 };
-// There is deliberately no network entry: #network is the coin-type index,
-// and the mainnet/testnet picker is not a Key Station control.
+// #network in Advanced entry is the coin-type index and has no entry of its own.
 
 const fieldHelpStates = new WeakMap();
 const stateFor = (root) => {

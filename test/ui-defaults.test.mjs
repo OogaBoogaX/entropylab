@@ -2777,7 +2777,7 @@ test("the vanity grinder is a workspace tab that ships collapsed and never auto-
   assert.match(vanityController, /vanityPathIndexes\(fields\.derivationAccountPath \|\| "m\/84'\/0'\/0'"\)/);
   // Update key uses the Key Station edit path and explicitly commits to its
   // source tab, including when a new passphrase changes the fingerprint.
-  assert.match(vanityController, /async function hodlVanityApplyMatch\(index\) \{[\s\S]*?hodlFillLabFromKey\(state\)[\s\S]*?draft\.fields\.pass = hodlStoredPassphraseBytes\(match\.passphrase\);[\s\S]*?draft\.fields\.account = `\$\{match\.index\}[\s\S]*?await hodlDeriveWithProgress\("key", \(progress\) => hodlCalculateKey\(progress, "update"\)\);/);
+  assert.match(vanityController, /async function hodlVanityApplyMatch\(index\) \{[\s\S]*?hodlFillLabFromKey\(state\)[\s\S]*?draft\.fields\.pass = hodlStoredPassphraseBytes\(match\.passphrase\);[\s\S]*?draft\.fields\.account = `\$\{match\.index\}[\s\S]*?await hodlDeriveWithProgress\("key", \(progress\) => hodlCalculateKey\(progress, "update", \{ networkChoice: state\.result\?\.network \}\)\);/);
   assert.match(vanityController, /data-vanity-apply="\$\{index\}"/);
   assert.match(vanityController, /title="\$\{hodlTAttr\("Saved to key \{key\}", \{ key: match\.savedTo \}\)\}" aria-label="\$\{hodlTAttr\("Saved to key \{key\}", \{ key: match\.savedTo \}\)\}"/);
   // The chip picker marks the selected chip with a check, not colour alone.

@@ -10043,7 +10043,7 @@ function hodlMsigSpecStepLabels(id) {
   let spec = hodlMsigSpec(id);
   if (!spec || spec.purpose == null) return [];
   if (id === "bip45") return [hodlTText("Purpose")];
-  let labels = [hodlTText("Purpose"), hodlTText("Network"), hodlTText("Account")];
+  let labels = [hodlTText("Purpose"), hodlTText("Coin type"), hodlTText("Account")];
   return id === "bip48" ? [...labels, hodlTText("Script type")] : labels;
 }
 function hodlMultisigScriptLabel(kind) {

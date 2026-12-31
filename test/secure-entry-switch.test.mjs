@@ -1948,57 +1948,6 @@ for (const outcome of ["wiped", "wiped, then reported a partial wipe", "threw be
   });
 }
 
-async function singleKeyNetworkModeHarness({ coinType = "1'", brainHd = false, reviewed = false, hardened = true } = {}) {
-  const input = { value: coinType, events: [], dispatchEvent(event) { this.events.push(event.type); } };
-  const harden = { checked: hardened };
-  const state = { isLab: reviewed, importedKeyId: reviewed ? 9 : null, fields: {} };
-  const mod = await loadAppFunctions(
-    ["hodlSetMode", "hodlSelectedKeyNetwork", "hodlSelectedNetwork", "hodlNetworkFromCoinType", "hodlNetworkFamily", "hodlDefaultCoinType"],
-    {
-      stubs: {
-        document: { getElementById: id => id === "network" ? input : id === "network-harden" ? harden : null },
-        Event: class { constructor(type, options) { this.type = type; this.bubbles = options?.bubbles; } },
-        hodlCaptureKey() {},
-        hodlNormalizeSeedMethod: () => "words",
-        hodlNormalizeEntropyFormat: () => "hex",
-        hodlSyncKeyModeSelect() {},
-        hodlRenderKeyForm() {},
-        hodlRestoreFormFields() {},
-        hodlUpdateSeedLengthControl() {},
-        hodlUpdateDerivationPathPreview() {},
-        hodlQueueSegmentedControlSync() {},
-        hodlBrainHdActive: () => brainHd,
-        hodlReadCoinType: () => Number.parseInt(input.value, 10),
-        hodlNetworkChoice: "mainnet",
-        hodlNetworkDefault: "mainnet",
-      },
-      settable: ["hodlKeys", "hodlActiveKey", "hodlKeyMode"],
-    },
-  );
-  mod.__set.hodlKeys([state]);
-  mod.__set.hodlActiveKey(0);
-  mod.__set.hodlKeyMode("seed");
-  return { mod, input };
-}
-
-test("entering single-key mode repairs only a coin type from the other family", async () => {
-  const conflict = await singleKeyNetworkModeHarness();
-  conflict.mod.hodlSetMode("key");
-  assert.equal(conflict.input.value, "0'");
-  assert.deepEqual(conflict.input.events, ["input"]);
-
-  for (const options of [{ brainHd: true }, { reviewed: true }, { coinType: "5'" }]) {
-    const fixture = await singleKeyNetworkModeHarness(options);
-    fixture.mod.hodlSetMode("key");
-    assert.equal(fixture.input.value, options.coinType ?? "1'");
-    assert.deepEqual(fixture.input.events, []);
-  }
-
-  const unhardened = await singleKeyNetworkModeHarness({ hardened: false });
-  unhardened.mod.hodlSetMode("key");
-  assert.equal(unhardened.input.value, "0");
-});
-
 test("Convert after Keep writes the vault text back into privateKeys", async () => {
   const previous = globalThis.document;
   globalThis.document = { getElementById: () => null, querySelector: () => null };
