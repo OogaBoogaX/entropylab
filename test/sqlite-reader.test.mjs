@@ -539,23 +539,27 @@ test("refuses an interior cell pointer whose four bytes do not end inside the pa
   }
 });
 
-// Moves an interior table page's cell content down by `shift` bytes into
+// Moves a table b-tree page's cell content down by `shift` bytes into
 // the unallocated gap, adjusting the cell pointers and the content-area
 // field: the writer packs cells to the very end of the page, where a
 // reserved region would then sit.
-const shiftInteriorCellsDown = (db, pageNumber, shift) => {
+const shiftCellsDown = (db, pageNumber, shift) => {
   const view = new DataView(db.buffer, db.byteOffset, db.length);
   const pageSize = view.getUint16(16, false);
   const base = (pageNumber - 1) * pageSize;
-  assert.equal(db[base], 0x05, "an interior table page");
-  const cellCount = view.getUint16(base + 3, false);
-  const contentStart = view.getUint16(base + 5, false);
-  assert.ok(12 + 2 * cellCount <= contentStart - shift, "the cells move into the unallocated gap");
+  const start = pageNumber === 1 ? 100 : 0;
+  const type = db[base + start];
+  assert.ok(type === 0x05 || type === 0x0d, "a table b-tree page");
+  const pointerBase = start + (type === 0x05 ? 12 : 8);
+  const cellCount = view.getUint16(base + start + 3, false);
+  const contentStart = view.getUint16(base + start + 5, false);
+  assert.ok(pointerBase + 2 * cellCount <= contentStart - shift, "the cells move into the unallocated gap");
   db.copyWithin(base + contentStart - shift, base + contentStart, base + pageSize);
   for (let i = 0; i < cellCount; i++) {
-    view.setUint16(base + 12 + 2 * i, view.getUint16(base + 12 + 2 * i, false) - shift, false);
+    const at = base + pointerBase + 2 * i;
+    view.setUint16(at, view.getUint16(at, false) - shift, false);
   }
-  view.setUint16(base + 5, contentStart - shift, false);
+  view.setUint16(base + start + 5, contentStart - shift, false);
 };
 
 // The interior-pointer bound is the page's usable size (the page size minus
@@ -569,7 +573,13 @@ test("the interior cell pointer bound is the usable size, not the page length", 
   const read = reader.readDatabase(db);
   const rootPage = read.schema.find((row) => row.type === "table" && row.name === "main").rootPage;
   assert.equal(db[(rootPage - 1) * read.pageSize], 0x05, "the `main` root is an interior page");
-  shiftInteriorCellsDown(db, rootPage, 8); // the cells end below the reserved region
+  // The leaf cells must move too: every table page's cells end at the usable size.
+  for (let page = 1; page <= db.length / read.pageSize; page++) {
+    const base = (page - 1) * read.pageSize;
+    const start = page === 1 ? 100 : 0;
+    const type = db[base + start];
+    if (type === 0x05 || type === 0x0d) shiftCellsDown(db, page, 8);
+  }
   db[20] = 8; // reserved bytes per page: the usable size is pageSize - 8
   assert.deepEqual(readMainHex(db), BIG_ROWS.map(([key, value]) => [hex(key), hex(value)]), "the file still reads every row");
   const view = new DataView(db.buffer, db.byteOffset, db.length);
@@ -1150,6 +1160,42 @@ test("decodeRecord reports truncated varints and header overruns exactly", () =>
     refuseTable(fileWithKey(0x81), "sqlite read: truncated varint");
   });
 
+  test("b-tree: a leaf cell ending exactly at the usable size is read", () => {
+    const file = oneTableDatabase(2, { reserved: 32 });
+    for (let page = 1; page <= 2; page++) {
+      file.fill(0xee, (page - 1) * S + S - 32, page * S);
+    }
+    assert.equal(view(file).getUint16(S + 8, false) + rowCell.length, S - 32);
+    assertMainRow(reader.readDatabase(file));
+  });
+
+  test("b-tree: leaf cells must not use the reserved bytes", () => {
+    const usable = S - 32;
+    const fileAt = (offset, cell = rowCell) => {
+      const file = oneTableDatabase(2, { reserved: 32 });
+      file.fill(0xee, S + usable, 2 * S);
+      file.set(cell, S + offset);
+      view(file).setUint16(S + 5, offset, false);
+      view(file).setUint16(S + 8, offset, false);
+      return file;
+    };
+
+    // A whole row at 490..499 lies only in the reserved bytes.
+    refuseTable(fileAt(490), "sqlite read: truncated varint");
+
+    // Starting one byte later puts only the last payload byte in the tail.
+    refuseTable(
+      fileAt(usable - rowCell.length + 1),
+      "sqlite read: record payload came up short",
+    );
+
+    // The payload length starts at 479 and continues at 480.
+    refuseTable(
+      fileAt(usable - 1, Uint8Array.of(0x81, 0x00, 1)),
+      "sqlite read: truncated varint",
+    );
+  });
+
   test("header reserved space leaves at least 480 usable bytes per page", () => {
     for (const reserved of [0, 31, 32]) {
       const empty = reader.readDatabase(emptyDatabase(reserved));
@@ -1427,6 +1473,21 @@ test("decodeRecord reports truncated varints and header overruns exactly", () =>
       () => opened.readTable("main"),
       (error) => error.message === "sqlite read: page 3 is outside the file",
     );
+  });
+
+  test("overflow: an overflow pointer crossing the usable size is refused", () => {
+    const { file, value } = makeOverflowFile(512, 32, 924);
+    assertRow(file, value);
+    const data = view(file);
+    const start = data.getUint16(512 + 8, false);
+    const cell = file.slice(512 + start, 512 + 480);
+    assert.equal(start + cell.length, 480);
+
+    // Shift the cell one byte later so its overflow pointer ends at 481.
+    file.set(cell, 512 + start + 1);
+    data.setUint16(512 + 5, start + 1, false);
+    data.setUint16(512 + 8, start + 1, false);
+    refuse(file, "sqlite read: truncated overflow pointer");
   });
 
   test("overflow: a leaf cell's own limits are refused in the reader's own words", () => {

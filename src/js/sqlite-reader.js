@@ -249,7 +249,8 @@ var hodlSqliteReader = (() => {
         }
         if (type === TABLE_LEAF) {
           for (const pointer of pointers) {
-            const row = tableLeafCell(page, pointer, visited);
+            // Leaf cells must end inside the usable size, not the reserved tail.
+            const row = tableLeafCell(page.subarray(0, usable), pointer, visited);
             payloadBytes += row.payload.length;
             if (payloadBytes > bytes.length) throw new Error("sqlite read: the records are larger than the file (corrupt page)");
             rows.push(row);
