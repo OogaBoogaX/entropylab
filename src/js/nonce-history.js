@@ -128,6 +128,7 @@ export function nonceHistoryRecord({ checkedAt: inspectedAt = new Date().toISOSt
     throw new Error("Nonce history public keys must be compressed secp256k1 keys.");
   }
   if (!(r instanceof Uint8Array) || r.length !== 32) throw new Error("Nonce history r values must be 32 bytes.");
+  if (sighash !== null && sighash !== undefined && !(sighash instanceof Uint8Array)) throw new Error("Nonce history message digests must be 32 bytes.");
   if (hasMessage && sighash.length !== 32) throw new Error("Nonce history message digests must be 32 bytes.");
   if (!hasMessage && (!(context instanceof Uint8Array) || !context.length)) throw new Error("Nonce history needs a message digest or source context.");
   return normalizeRecord({
