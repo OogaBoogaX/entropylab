@@ -5354,9 +5354,25 @@ function hodlPassphraseHasLineBreak() {
 function hodlPassphraseVaultActive() {
   return !hodlPassphraseBip39Enabled();
 }
+function hodlPassphraseMaskNotice(field, notice) {
+  let note = document.getElementById(field.id + "-mask-note");
+  if (!note) return;
+  if (!notice) {
+    note.textContent = "";
+    note.hidden = true;
+    note.setAttribute("data-vault-notice", "");
+    return;
+  }
+  let text = notice.code === "mask-paste-refused"
+    ? hodlTText("That text is only {char} characters, the mask of a hidden field, so it was not entered. Type the character if it is really part of your passphrase.", { char: notice.char })
+    : hodlTText("Your passphrase contains a literal bullet ({char}). If you copied it from a masked field, you may have copied the mask instead of your passphrase.", { char: notice.char });
+  note.setAttribute("data-vault-notice", notice.code);
+  note.hidden = false;
+  note.textContent = text;
+}
 function hodlInitPassphraseVault() {
   let field = document.getElementById("pass");
-  if (field && !hodlPassphraseVaultField) hodlPassphraseVaultField = bindVaultField(field, hodlPassphraseVault, { active: hodlPassphraseVaultActive });
+  if (field && !hodlPassphraseVaultField) hodlPassphraseVaultField = bindVaultField(field, hodlPassphraseVault, { active: hodlPassphraseVaultActive, onMaskPaste: (notice) => hodlPassphraseMaskNotice(field, notice) });
 }
 // The passphrase as UTF-8 bytes, a copy the caller wipes; "" when there is
 // none, so the checks for a set passphrase read as before. Without a bound
@@ -5443,7 +5459,7 @@ function hodlInitStationPassphraseVaults() {
     let field = document.getElementById(id);
     if (!field) continue;
     let vault = new PassphraseVault();
-    hodlStationPassphraseFields[id] = { vault, api: bindVaultField(field, vault) };
+    hodlStationPassphraseFields[id] = { vault, api: bindVaultField(field, vault, { onMaskPaste: (notice) => hodlPassphraseMaskNotice(field, notice) }) };
   }
 }
 function hodlStationPassphraseBytes(id) {
