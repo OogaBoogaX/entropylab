@@ -19567,15 +19567,9 @@ function hodlRenderSpSend() {
   let keyedVins = [], result, inputs;
   try {
     const vins = hodlSpParseVins(document.getElementById("sp-send-vins")?.value);
-    inputs = vins.map((vin) => {
-      const txid = String(vin?.txid || "").toLowerCase();
-      if (!/^[0-9a-f]{64}$/.test(txid) || !Number.isInteger(vin?.vout) || vin.vout < 0) {
-        throw new Error(hodlTText("Each input needs a 64-character hexadecimal txid and a non-negative integer vout."));
-      }
-      return { txid, vout: vin.vout };
-    });
     keyedVins = hodlSpDeriveVinKeys(vins);
     result = createSilentPaymentOutputs(keyedVins, recipients, { hrp, includePrivateKeySum: false });
+    inputs = result.outputs.length ? vins.map((vin) => ({ txid: String(vin?.txid || "").toLowerCase(), vout: vin.vout })) : [];
   } finally {
     hodlSpWipeVinKeys(keyedVins);
   }

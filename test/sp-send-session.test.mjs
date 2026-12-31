@@ -539,7 +539,7 @@ test("SP session loading refuses a refused or lost passphrase instead of derivin
 // funding "Output 2" as the second typed recipient would pay the wrong
 // person. The painter names the recipient under each output and warns once
 // when the outputs are not in the typed order.
-const spSendPainter = async (parsed, result, { network = "mainnet", vins = [] } = {}) => {
+const spSendPainter = async (parsed, result, { network = "mainnet", vins = [], calculate = () => result } = {}) => {
   const readouts = await loadAppFunctions(["hodlPublicInlineHtml", "hodlSpCopyGroupHtml"]);
   const output = { innerHTML: "" };
   const document = { getElementById: (id) => (id === "sp-out" ? output : id === "sp-recipients" ? { value: "" } : id === "sp-send-vins" ? { value: "" } : null) };
@@ -550,7 +550,7 @@ const spSendPainter = async (parsed, result, { network = "mainnet", vins = [] } 
     `let hodlSpSendLast = null; ${loadSlice("hodlSpEscape")}; ${loadSlice("hodlRenderSpSend")}; ${loadSlice("hodlPaintSpSend")}; return { render: hodlRenderSpSend, paint: hodlPaintSpSend, last: () => hodlSpSendLast, setLast: (value) => { hodlSpSendLast = value; } };`,
   )(
     document, () => parsed, () => "sp", () => network, () => {},
-    () => vins, (vins) => vins, () => {}, () => result,
+    () => vins, (vins) => vins, () => {}, calculate,
     p2trAddressFromXonly, tHtml, tAttr, tText, readouts.hodlPublicInlineHtml, readouts.hodlSpCopyGroupHtml, () => "",
   );
   return { output, ...api };
@@ -630,7 +630,7 @@ test("SP send keeps only the public input outpoints and each recipient count", a
       { address: addressB, count: 1, fallbackAddress: null, amountSats: null },
     ],
   };
-  const { render, last } = await spSendPainter(parsed, { outputs: [], outputRecipients: [] }, { vins });
+  const { render, last } = await spSendPainter(parsed, { outputs: ["aa".repeat(32), "bb".repeat(32), "cc".repeat(32)], outputRecipients: [0, 0, 1] }, { vins });
   render();
   const kept = last();
   assert.deepEqual(kept.inputs, [{ txid: "ab".repeat(32), vout: 7 }, { txid: "02".repeat(32), vout: 3 }]);
@@ -640,6 +640,47 @@ test("SP send keeps only the public input outpoints and each recipient count", a
   for (const recipient of kept.recipients) assert.deepEqual(Object.keys(recipient).sort(), ["address", "amountSats", "count", "fallbackAddress"]);
   const keptText = JSON.stringify(kept);
   for (const secret of [privateKey, path, fingerprint]) assert.ok(!keptText.includes(secret), "the kept result contains key-origin material");
+});
+
+test("SP send with no outputs keeps an empty input list and paints the note, even when a vin has no txid", async () => {
+  const { parsed } = spSendParsed();
+  for (const vins of [
+    [{ vout: 0 }],
+    [{ txid: "AB".repeat(32), vout: 7 }],
+  ]) {
+    const { output, render, last } = await spSendPainter(parsed, { outputs: [], outputRecipients: [] }, { vins });
+    render();
+    assert.deepEqual(last().inputs, []);
+    assert.match(output.innerHTML, /No silent payment outputs\./);
+    assert.ok(!output.innerHTML.includes("data-sp-send-input"), "a no-output result paints no input outpoints");
+  }
+});
+
+test("SP send lets the real calculation refuse malformed outpoints and keeps nothing", async () => {
+  const vector = JSON.parse(readFileSync(join(root, "test/fixtures/bip352-send-and-receive.json"), "utf8"))[0].sending[0];
+  const parsed = {
+    alternatives: 0,
+    lightning: false,
+    recipients: vector.given.recipients.map((recipient) => ({ address: recipient.address, fallbackAddress: null, amountSats: null, count: 1 })),
+  };
+  for (const override of [
+    { txid: "a".repeat(62) },
+    { vout: -1 },
+    { vout: 4294967296 },
+    { vout: "1" },
+  ]) {
+    const vins = vector.given.vin.map((vin, index) => index === 0 ? { ...vin, ...override } : vin);
+    let calculations = 0;
+    const calculate = (...args) => {
+      calculations += 1;
+      return createSilentPaymentOutputs(...args);
+    };
+    const { output, render, last } = await spSendPainter(parsed, null, { vins, calculate });
+    assert.throws(() => render(), /Outpoint (?:txid|vout)/);
+    assert.equal(calculations, 1, "the real calculation, not a renderer precheck, refuses the outpoint");
+    assert.equal(last(), null, "a refused calculation keeps no result");
+    assert.equal(output.innerHTML, "", "a refused calculation paints nothing");
+  }
 });
 
 test("SP send paints the spent inputs in pasted order before the outputs, with the network option text", async () => {
