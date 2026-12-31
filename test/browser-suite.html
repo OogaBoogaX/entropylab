@@ -35,6 +35,10 @@
   const equal = (actual, expected) => {
     if (actual !== expected) throw new Error(`expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
   };
+  const choosePageNetwork = (network) => {
+    document.getElementById("network-picker-button").click();
+    document.querySelector(`#network-picker-menu [data-network="${network}"]`).click();
+  };
   const workspaceCount = (id) => {
     const badge = document.querySelector(`[data-workspace-count="${id}"]`);
     assert(badge, `missing ${id} count badge`);
@@ -8879,7 +8883,8 @@
     const script = document.querySelector(`#msig-script-tabs [data-msig-script="${kind}"]`);
     assert(script, `script type segment ${kind} is missing`);
     script.click();
-    input(document.getElementById("msig-network"), "0");
+    choosePageNetwork("mainnet");
+    equal(document.getElementById("msig-network").value, "0", "Mainnet did not set the multisig coin type");
     input(document.getElementById("msig-n-number"), "1");
     document.getElementById("msig-n-number").dispatchEvent(new Event("change", { bubbles: true }));
   };
@@ -8929,6 +8934,7 @@
     input(document.getElementById("msig-x-0"), decorated);
     await deriveMsigArrivedSpec();
     equal(firstMsigArrivedSpecAddress(), firstAddress, "the two paste orders derived different first receive addresses");
+    choosePageNetwork("testnet");
   });
 
   await test("multisig paste re-reads a BIP45 key after a Custom card selects BIP45", async () => {
@@ -8940,6 +8946,7 @@
     equal(row.querySelector("[data-msig-spec]").value, "bip45", "the BIP45 origin did not leave Custom for BIP45");
     equal(row.querySelector(".msig-full-path").value, "m/45'", "the Custom parse left a fixed step in the BIP45 path");
     await until(() => !document.getElementById("msig-go").disabled, "Custom-card BIP45 paste derive button");
+    choosePageNetwork("testnet");
   });
 
   await test("multisig paste re-reads a tailed BIP48 key after the card spec changes", async () => {
@@ -8955,6 +8962,7 @@
     equal(document.querySelector("#msig-keys [data-msig-spec]").value, "bip45", "the fresh P2SH card did not start on BIP45");
     input(document.getElementById("msig-x-0"), decorated);
     await assertMsigArrivedSpecBip48Row();
+    choosePageNetwork("testnet");
   });
 
   await test("multisig BIP45 to Custom keeps a pasted tailed key's wallet", async () => {
@@ -8980,6 +8988,7 @@
     await until(() => !document.getElementById("msig-go").disabled, "Custom-to-BIP45 derive button");
     await deriveMsigArrivedSpec();
     equal(firstMsigArrivedSpecAddress(), firstAddress, "the Custom-to-BIP45 switch changed the first receive address");
+    choosePageNetwork("testnet");
   });
 
   await test("multisig rebuild keeps a pasted origin while BIP45 refuses its tail", async () => {
@@ -9003,6 +9012,7 @@
     equal(row.querySelector(".msig-full-path").value, "m/87'/0'/0'", "the rebuild dropped the pasted origin path");
     equal(document.getElementById("msig-x-0").value, `${bareKey}/<0;1>/*`, "the rebuild changed the pasted branch tail");
     await until(() => !document.getElementById("msig-go").disabled, "BIP87 derive button after the rebuild");
+    choosePageNetwork("testnet");
   });
 
   // Fixed public test vector from the arrived-spec scenario. Nothing secret.
@@ -9023,6 +9033,7 @@
     await until(() => !document.getElementById("msig-go").disabled, "the restored BIP87 card did not become derivable");
     await deriveMsigArrivedSpec();
     equal(firstMsigArrivedSpecAddress(), firstAddress, "the spec round-trip changed the first receive address");
+    choosePageNetwork("testnet");
   });
 
   await test("multisig spec switch through BIP45 does not rewrite a pasted key's origin", async () => {
@@ -9036,6 +9047,7 @@
     equal(row.querySelector(".msig-full-path").value, "m/87'/0'/0'", "the destination spec rewrote the pasted key's origin");
     equal(row.querySelector(".msig-master-fingerprint").value, "63969fb2", "the pasted fingerprint changed");
     equal(document.getElementById("msig-go").disabled, true, "BIP44 accepted the pasted BIP87 origin");
+    choosePageNetwork("testnet");
   });
 
   await test("multisig Edit input restores the wallet's pasted keys and settings in the lab", async () => {
@@ -9052,7 +9064,8 @@
       button.click();
     };
     setMsigScript("p2wsh");
-    input(document.getElementById("msig-network"), "0");
+    choosePageNetwork("mainnet");
+    equal(document.getElementById("msig-network").value, "0", "Mainnet did not set the multisig coin type");
     input(document.getElementById("msig-n-number"), "1");
     document.getElementById("msig-n-number").dispatchEvent(new Event("change", { bubbles: true }));
     // The key declares branch 0 only, so the window must be exactly branch 0 (#1518 panel rule).
@@ -9141,6 +9154,7 @@
     assert(note.hidden && update.hidden, "A fresh station retained edit context after success");
     document.querySelector('#workspace [data-workspace="calc"]').click();
     await until(() => !document.getElementById("calc-card").hidden, "key workspace");
+    choosePageNetwork("testnet");
   });
 
   await test("multisig honors deep trailing paths and decodes the BIP type from key origins", async () => {
@@ -9158,7 +9172,8 @@
       button.click();
     };
     setMsigScript("p2wsh");
-    input(document.getElementById("msig-network"), "0");
+    choosePageNetwork("mainnet");
+    equal(document.getElementById("msig-network").value, "0", "Mainnet did not set the multisig coin type");
     input(document.getElementById("msig-n-number"), "1");
     document.getElementById("msig-n-number").dispatchEvent(new Event("change", { bubbles: true }));
     input(document.getElementById("msig-x-0"), `${deepKey}/*`);
@@ -9264,6 +9279,7 @@
       currentBirthday.dispatchEvent(new Event("change", { bubbles: true }));
       document.getElementById(`account-tab-${originalScript}`).click();
     }
+    choosePageNetwork("testnet");
   });
 
   await test("Core JSON preserves custom branches and shows refusals beside the clicked controls", async () => {
@@ -9358,11 +9374,29 @@
       return [...bytes.subarray(68, 72)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
     };
     const pick = async (network) => {
-      document.getElementById("network-picker-button").click();
-      document.querySelector(`#network-picker-menu [data-network="${network}"]`).click();
+      const previousAddress = firstAcctAddress().address;
+      const previousNetwork = document.getElementById("key-summary-network").textContent;
+      const useKeyStation = network === "signet";
+      if (!useKeyStation) {
+        choosePageNetwork(network);
+        assert(!document.getElementById("key-summary").hidden, `${network} hid the finished key`);
+        equal(firstAcctAddress().address, previousAddress, `${network} changed the finished key before its inputs were edited`);
+      }
+      document.getElementById("key-edit-inputs").click();
+      await until(() => document.getElementById("key-summary").hidden, `${network} key inputs`);
+      if (useKeyStation) {
+        const keyNetwork = document.getElementById("key-network");
+        keyNetwork.value = network;
+        keyNetwork.dispatchEvent(new Event("input", { bubbles: true }));
+        keyNetwork.dispatchEvent(new Event("change", { bubbles: true }));
+      }
       const derive = await until(() => !document.getElementById("go").disabled && document.getElementById("go"), `derive button on ${network}`);
       derive.click();
-      await until(() => firstAcctAddress()?.address, `${network} first address`);
+      await until(() => {
+        const address = firstAcctAddress()?.address;
+        return address && !document.getElementById("key-summary").hidden
+          && (address !== previousAddress || document.getElementById("key-summary-network").textContent !== previousNetwork);
+      }, `${network} derived key`);
     };
 
     await pick("regtest");
@@ -9370,12 +9404,7 @@
     assert(regtestLead.startsWith("bcrt1q"), `regtest derive rendered ${regtestLead.slice(0, 12)}… instead of bcrt1q…`);
     equal(await magicOf(), "fabfb5da", "wallet.dat on regtest did not carry the regtest network magic");
 
-    const keyNetwork = document.getElementById("key-network");
-    keyNetwork.value = "signet";
-    keyNetwork.dispatchEvent(new Event("input", { bubbles: true }));
-    keyNetwork.dispatchEvent(new Event("change", { bubbles: true }));
-    const signetDerive = await until(() => !document.getElementById("go").disabled && document.getElementById("go"), "derive button on signet");
-    signetDerive.click();
+    await pick("signet");
     await until(() => firstAcctAddress()?.address.startsWith("tb1q"), "signet first address");
     const signetLead = firstAcctAddress().address;
     assert(signetLead.startsWith("tb1q"), `signet derive rendered ${signetLead.slice(0, 12)}… instead of tb1q…`);
@@ -9385,6 +9414,26 @@
     await pick("testnet");
     assert(firstAcctAddress().address.startsWith("tb1q"), "testnet restore did not render tb1q…");
     equal(await magicOf(), "0b110907", "wallet.dat on testnet did not carry the testnet network magic");
+  });
+
+  await test("a finished key keeps its chain identity when only the page network changes", async () => {
+    const firstAddress = firstAcctAddress().address;
+    const summaryNetwork = document.getElementById("key-summary-network").textContent;
+    const magicOf = async () => {
+      const datButton = await until(() => document.getElementById("download-wallet-dat"), "wallet.dat button");
+      state.lastBlob = null;
+      datButton.click();
+      const bytes = new Uint8Array(await (await until(() => state.lastBlob, "wallet.dat blob")).arrayBuffer());
+      return [...bytes.subarray(68, 72)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    };
+    const magic = await magicOf();
+
+    choosePageNetwork("regtest");
+    assert(!document.getElementById("key-summary").hidden, "Regtest hid the finished key");
+    equal(firstAcctAddress().address, firstAddress, "Regtest changed the finished key's first address");
+    equal(document.getElementById("key-summary-network").textContent, summaryNetwork, "Regtest changed the finished key's summary network");
+    equal(await magicOf(), magic, "Regtest changed the finished key's wallet.dat network magic");
+    choosePageNetwork("testnet");
   });
 
   await test("versioned HTML export downloads the current self-contained release", async () => {

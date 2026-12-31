@@ -611,6 +611,22 @@ function restoreNetworkHarness(state, pageNetwork) {
   return { context, elements };
 }
 
+test("choosing a network does not mark a fresh multisig station as wallet-filled", () => {
+  const { context } = harness();
+  context.hodlActiveMsig = 0;
+  const lab = context.hodlMsigs[0];
+  lab.fields = { coinType: "1", network: "testnet" };
+  installMsigNetworkBuild(context, "testnet", "1");
+
+  context.hodlApplyNetworkDefault("signet");
+  assert.equal(lab.walletNetwork, undefined);
+
+  // Park the station with its Testnet inputs. Restoring it on Bitcoin must
+  // follow the page because no wallet filled this station.
+  const { elements } = restoreNetworkHarness(lab, "mainnet");
+  assert.equal(elements["msig-network"].value, "0");
+});
+
 test("restore updates only a fresh station's coin type to follow the page", () => {
   const cases = [
     ["station stored on Testnet, page on Bitcoin", { isLab: true, fields: { coinType: "1", network: "testnet" }, result: null }, "mainnet", "0"],
