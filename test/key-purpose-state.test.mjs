@@ -639,6 +639,7 @@ if (/^function hodlFollowPageNetwork\(/m.test(source)) modeNetworkFunctions.spli
 
 function modeNetworkHarness({ coinType = "1'", harden = true, brainHd = false, importedKeyId = null, isLab = true, editSourceId = null } = {}) {
   const events = [], state = { isLab, importedKeyId, editSourceId };
+  const followUps = { seedLength: 0, pathPreview: 0, segmentedSync: 0 };
   const network = {
     value: coinType,
     dispatchEvent(event) {
@@ -672,13 +673,16 @@ function modeNetworkHarness({ coinType = "1'", harden = true, brainHd = false, i
     hodlRenderKeyForm() {},
     hodlRestoreFormFields() {},
     hodlBrainHdActive: () => brainHd,
-    hodlUpdateSeedLengthControl() {},
-    hodlUpdateDerivationPathPreview() {},
-    hodlQueueSegmentedControlSync() {},
-    hodlReadCoinType: (select) => Number.parseInt(select.value, 10),
+    hodlUpdateSeedLengthControl() { followUps.seedLength++; },
+    hodlUpdateDerivationPathPreview() { followUps.pathPreview++; },
+    hodlQueueSegmentedControlSync() { followUps.segmentedSync++; },
+    hodlReadCoinType: (select) => {
+      if (!/^\d+['h]?$/.test(select.value)) throw new Error("unreadable coin type");
+      return Number.parseInt(select.value, 10);
+    },
   });
   vm.runInContext(modeNetworkFunctions.map(extract).join("\n"), context);
-  return { context, state, network, events, enter: (mode) => context.hodlSetMode(mode) };
+  return { context, state, network, events, followUps, enter: (mode) => context.hodlSetMode(mode) };
 }
 
 test("entering key mode repairs the other coin-type family with one bubbling input", () => {
@@ -737,4 +741,45 @@ test("entering key mode with no active entry still repairs the coin type", () =>
   ui.enter("key");
   assert.equal(ui.network.value, "0'");
   assert.deepEqual(ui.events, [{ type: "input", bubbles: true }]);
+});
+
+test("entering key mode replaces an unreadable coin type with the page default", () => {
+  for (const coinType of ["", "abc"]) {
+    for (const [pageNetwork, expected] of [
+      ["mainnet", "0"],
+      ["testnet", "1"],
+      ["signet", "1"],
+      ["regtest", "1"],
+    ]) {
+      for (const harden of [true, false]) {
+        const ui = modeNetworkHarness({ coinType, harden });
+        ui.context.hodlNetworkChoice = pageNetwork;
+        ui.context.hodlNetworkDefault = pageNetwork === "mainnet" ? "mainnet" : "testnet";
+        assert.doesNotThrow(() => ui.enter("key"), `${coinType} on ${pageNetwork}`);
+        assert.equal(ui.network.value, `${expected}${harden ? "'" : ""}`, `${coinType} on ${pageNetwork}`);
+        assert.deepEqual(ui.events, [{ type: "input", bubbles: true }], `${coinType} on ${pageNetwork}`);
+      }
+    }
+  }
+});
+
+test("an unreadable coin type does not skip the rest of a method change", () => {
+  const ui = modeNetworkHarness({ coinType: "abc" });
+  assert.doesNotThrow(() => ui.enter("key"));
+  assert.deepEqual(ui.followUps, { seedLength: 1, pathPreview: 1, segmentedSync: 1 });
+});
+
+test("edited, reviewed and finished keys keep an unreadable coin type", () => {
+  for (const [name, options] of [
+    ["key being edited", { editSourceId: 7 }],
+    ["reviewed import", { importedKeyId: 9 }],
+    ["finished key", { isLab: false }],
+  ]) {
+    for (const coinType of ["", "abc"]) {
+      const ui = modeNetworkHarness({ ...options, coinType });
+      assert.doesNotThrow(() => ui.enter("key"), name);
+      assert.equal(ui.network.value, coinType, name);
+      assert.deepEqual(ui.events, [], name);
+    }
+  }
 });

@@ -22616,7 +22616,13 @@ function hodlRestoreFormFields(state) {
 }
 function hodlFollowPageNetwork() {
   let coinType = document.getElementById("network");
-  if (coinType && hodlNetworkFamily(hodlSelectedKeyNetwork()) !== hodlNetworkFamily(hodlNetworkChoice)) {
+  let network;
+  try {
+    network = hodlSelectedKeyNetwork();
+  } catch {
+    // An unreadable coin type belongs to no network, so use the page default.
+  }
+  if (coinType && (network === undefined || hodlNetworkFamily(network) !== hodlNetworkFamily(hodlNetworkChoice))) {
     let hardened = document.getElementById("network-harden")?.checked !== false;
     coinType.value = `${hodlDefaultCoinType()}${hardened ? "'" : ""}`;
     coinType.dispatchEvent(new Event("input", { bubbles: true }));
