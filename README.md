@@ -136,8 +136,10 @@ an explicit error before those pairs are allocated.
    hardened by default; the starting address index is unhardened by default.
    Each can be changed independently. Coin type 0 uses Bitcoin Mainnet, coin
    type 1 uses Bitcoin Testnet, and custom indexes retain Mainnet address
-   serialization. Hardened address children require private key material and
-   therefore cannot be derived from multisig co-signer xpubs.
+   serialization. Derive Key in the Key Station refuses custom indexes while the
+   network is Testnet, Signet or Regtest. Hardened address children require
+   private key material and therefore cannot be derived from multisig co-signer
+   xpubs.
     A network picker in the footer (the Bitcoin-orange coin next to the network
     name) offers Bitcoin, Testnet, Signet, and Regtest; it shows the network
     every tool is set to and switches it — address

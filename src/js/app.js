@@ -9589,6 +9589,8 @@ async function hodlCalculateKey(progress, action = "derive", options = {}) {
     if (options.isCurrent?.() === false || reviewedInput && importGeneration !== hodlJournalGeneration || importedInput && !hodlKeyManagerPending.includes(importedInput)) throw new HodlDerivationCancelledError();
   };
   let savedNetwork = options.networkChoice ?? (reviewedInput ? lab.importedNetworkChoice ?? importedInput?.fields.network ?? lab.fields.network : undefined);
+  // An edit keeps its own chain without becoming a reviewed saved input.
+  let editedNetwork = options.networkChoice == null && lab?.isLab && lab.importedKeyId == null && lab.editSourceId != null && lab.importedNetworkChoice != null ? lab.importedNetworkChoice : undefined;
   let savedPurposeMatch = reviewedInput ? importedInput?.fields.purposeMatch ?? lab.fields.purposeMatch : lab?.fields.purposeMatch;
   try {
     if (hodlKeyMode !== "key" || hodlBrainHdActive()) {
@@ -9609,11 +9611,12 @@ async function hodlCalculateKey(progress, action = "derive", options = {}) {
     // result and its wallet.dat export (issue #329). A tool override that
     // switches family (e.g. coin type 0' under a signet picker) drops the
     // picker chain with it.
-    let derivationPlan = hodlKeyMode === "key" && !hodlBrainHdActive() ? null : hodlReadDerivationPlan(), coinType = derivationPlan?.coinType ?? hodlReadCoinType(document.getElementById("network")), network = derivationPlan?.network ?? hodlNetworkFromCoinType(coinType), chain = savedNetwork ?? (hodlNetworkFamily(hodlNetworkChoice) === network ? hodlNetworkChoice : network), addressWindow = hodlKeyMode === "key" && !hodlBrainHdActive() ? { start: 0, range: 1 } : hodlReadAddressWindow(), branchWindow = hodlKeyMode === "key" && !hodlBrainHdActive() ? { start: 0, range: 2 } : hodlReadBranchWindow(), count = addressWindow.range, addressStart = addressWindow.start, branchStart = branchWindow.start, branchRange = branchWindow.range, passphrase = (passphraseCopy = hodlPassphraseFieldBytes()), scriptType = hodlSelectedScriptType(), purpose = derivationPlan?.purpose ?? 84, account = derivationPlan?.accountIndex ?? 0, hardening = derivationPlan?.hardening ?? hodlDefaultHardening();
+    let derivationPlan = hodlKeyMode === "key" && !hodlBrainHdActive() ? null : hodlReadDerivationPlan(), coinType = derivationPlan?.coinType ?? hodlReadCoinType(document.getElementById("network")), network = derivationPlan?.network ?? hodlNetworkFromCoinType(coinType), chain = savedNetwork ?? (hodlNetworkFamily(editedNetwork ?? hodlNetworkChoice) === network ? (editedNetwork ?? hodlNetworkChoice) : network), addressWindow = hodlKeyMode === "key" && !hodlBrainHdActive() ? { start: 0, range: 1 } : hodlReadAddressWindow(), branchWindow = hodlKeyMode === "key" && !hodlBrainHdActive() ? { start: 0, range: 2 } : hodlReadBranchWindow(), count = addressWindow.range, addressStart = addressWindow.start, branchStart = branchWindow.start, branchRange = branchWindow.range, passphrase = (passphraseCopy = hodlPassphraseFieldBytes()), scriptType = hodlSelectedScriptType(), purpose = derivationPlan?.purpose ?? 84, account = derivationPlan?.accountIndex ?? 0, hardening = derivationPlan?.hardening ?? hodlDefaultHardening();
+    if (editedNetwork !== undefined && !["mainnet", "testnet", "signet", "regtest"].includes(editedNetwork)) throw hodlError("The saved network does not match these derivation inputs. Review the network and path in Key Station.");
     if (savedNetwork !== undefined && (!["mainnet", "testnet", "signet", "regtest"].includes(chain) || hodlNetworkFamily(chain) !== network)) throw hodlError("The saved network does not match these derivation inputs. Review the network and path in Key Station.");
-    if (savedNetwork === undefined && hodlNetworkFamily(hodlNetworkChoice) !== network) {
+    if (savedNetwork === undefined && hodlNetworkFamily(editedNetwork ?? hodlNetworkChoice) !== network) {
       if (network === "testnet") throw hodlError("Network is set to Bitcoin, but coin type 1 is for Testnet, Signet and Regtest. Choose one of those networks, or change the coin type to 0.");
-      throw hodlError("Network is set to {network}, but coin type {coinType} gives real Bitcoin addresses. Change the coin type to 1, or choose Bitcoin as the network.", { network: hodlTText(hodlNetworkNames[hodlNetworkChoice]), coinType });
+      throw hodlError("Network is set to {network}, but coin type {coinType} gives real Bitcoin addresses. Change the coin type to 1, or choose Bitcoin as the network.", { network: hodlTText(hodlNetworkNames[editedNetwork ?? hodlNetworkChoice]), coinType });
     }
     // Only the entered purpose decides the initial link; custom suffixes and
     // a manually unchecked result are never inferred again while rendering.
@@ -21506,7 +21509,8 @@ function hodlKeyManagerStatus(message, error = false) {
 function hodlKeyManagerSyncReviewedContext() {
   let status = document.getElementById("key-import-context"), state = hodlKeys[hodlActiveKey];
   let reviewed = state?.isLab && state.importedKeyId != null;
-  let network = reviewed ? state.importedNetworkChoice || state.fields.network : hodlNetworkChoice;
+  let edited = state?.isLab && state.importedKeyId == null && state.editSourceId != null;
+  let network = reviewed ? state.importedNetworkChoice || state.fields.network : edited ? state.importedNetworkChoice : hodlNetworkChoice;
   let select = document.getElementById("key-network");
   if (select) hodlSyncSelect(select, ["mainnet", "testnet", "signet", "regtest"].includes(network) ? network : hodlNetworkChoice);
   if (!status) return;
@@ -22454,7 +22458,7 @@ function hodlFillLabFromKey(source) {
   let labIndex = hodlKeys.findIndex((state) => state.isLab);
   let existing = labIndex >= 0 ? hodlKeys[labIndex] : hodlNewLabState();
   let lab = hodlCloneDerivedKey(source, existing);
-  Object.assign(lab, { isLab: true, secureSource: false, editSourceId: hodlKeys.includes(source) ? source.id : null, name: "Key Station", result: null, importedKeyId: null, importedName: null, importedNetworkChoice: null, error: "", reveal: false, createdScript: "", createdPath: "" });
+  Object.assign(lab, { isLab: true, secureSource: false, editSourceId: hodlKeys.includes(source) ? source.id : null, name: "Key Station", result: null, importedKeyId: null, importedName: null, importedNetworkChoice: hodlKeys.includes(source) && source.result ? source.result.network ?? "" : null, error: "", reveal: false, createdScript: "", createdPath: "" });
   // Editing or reviewing a key keeps its own network, not the old station's mark.
   delete lab.followNetwork;
   // The editor shows no wallet, so a cleared key's mark stays with the key:
@@ -22621,7 +22625,13 @@ function hodlRestoreFormFields(state) {
 }
 function hodlFollowPageNetwork() {
   let coinType = document.getElementById("network");
-  if (coinType && hodlNetworkFamily(hodlSelectedKeyNetwork()) !== hodlNetworkFamily(hodlNetworkChoice)) {
+  let network;
+  try {
+    network = hodlSelectedKeyNetwork();
+  } catch {
+    // An unreadable coin type belongs to no network, so use the page default.
+  }
+  if (coinType && (network === undefined || hodlNetworkFamily(network) !== hodlNetworkFamily(hodlNetworkChoice))) {
     let hardened = document.getElementById("network-harden")?.checked !== false;
     coinType.value = `${hodlDefaultCoinType()}${hardened ? "'" : ""}`;
     coinType.dispatchEvent(new Event("input", { bubbles: true }));
@@ -26566,12 +26576,14 @@ function hodlJournalCollectBackup() {
   if (draft) {
     let input = hodlKeyManagerArchiveEntry(draft);
     input.name = hodlTText("Unfinished Key Station inputs");
-    // Capturing the form records its encoding family. Preserve the chain
-    // the next derivation uses, including a reviewed setup's explicit choice.
+    // Capturing the form records its encoding family. Keep the chosen chain
+    // even when the coin type conflicts: Derive Key refuses that pair.
     let savedNetwork = draft.importedKeyId != null
       ? draft.importedNetworkChoice ?? hodlKeyManagerPending.find(state => state.id === draft.importedKeyId)?.fields.network ?? draft.fields.network
       : undefined;
-    input.fields.network = savedNetwork ?? (hodlNetworkFamily(hodlNetworkChoice) === draft.fields.network ? hodlNetworkChoice : draft.fields.network);
+    // An edited draft's next derivation uses its key's chain too.
+    let draftNetwork = draft.importedKeyId == null && draft.editSourceId != null && draft.importedNetworkChoice != null ? draft.importedNetworkChoice : hodlNetworkChoice;
+    input.fields.network = savedNetwork ?? draftNetwork;
     inputs.push(input);
   }
   let hasDerived = hodlKeys.some(state => state.result) || hodlMsigs.some(state => state.result)
@@ -28094,7 +28106,7 @@ function hodlApplyNetworkDefault(network) {
   hodlNetworkChoice = ["testnet", "signet", "regtest"].includes(network) ? network : "mainnet";
   hodlNetworkDefault = hodlNetworkChoice === "mainnet" ? "mainnet" : "testnet";
   let state = hodlKeys[hodlActiveKey];
-  if (state?.isLab && state.importedKeyId != null) state.importedNetworkChoice = hodlNetworkChoice;
+  if (state?.isLab && (state.importedKeyId != null || state.editSourceId != null)) state.importedNetworkChoice = hodlNetworkChoice;
   let msigState = hodlMsigs[hodlActiveMsig];
   if (msigState?.isLab && msigState.walletNetwork) msigState.walletNetwork = hodlNetworkChoice;
   hodlKeyManagerSyncReviewedContext();

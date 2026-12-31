@@ -798,6 +798,24 @@ function reviewedNetworkSelectHarness() {
   return { c, lab, select, status };
 }
 
+test("an edited station shows its own network and only the active station takes a new choice", () => {
+  const { c, lab, select, status } = reviewedNetworkSelectHarness();
+  Object.assign(lab, { importedKeyId: null, editSourceId: 7, importedNetworkChoice: "regtest" });
+  c.hodlKeyManagerSyncReviewedContext();
+  assert.equal(select.value, "regtest");
+  assert.equal(status.hidden, true);
+
+  c.hodlApplyNetworkDefault("signet");
+  assert.equal(lab.importedNetworkChoice, "signet");
+  assert.equal(select.value, "signet");
+
+  const other = c.hodlNewKeyState("Other key");
+  c.hodlKeys.push(other);
+  c.hodlActiveKey = c.hodlKeys.indexOf(other);
+  c.hodlApplyNetworkDefault("mainnet");
+  assert.equal(lab.importedNetworkChoice, "signet");
+});
+
 test("the Key Station select follows a reviewed network and returns to the page network", () => {
   const { c, lab, select, status } = reviewedNetworkSelectHarness();
   assert.equal(select.value, "regtest");
@@ -870,6 +888,36 @@ test("a reviewed regtest input keeps its chain in the select and through the rea
   assert.equal(select.value, "regtest");
   assert.equal(await c.hodlCalculateKey({}), true);
   assert.equal(c.hodlKeys[c.hodlActiveKey].result.network, "regtest");
+});
+
+test("the real Derive controllers keep an edited regtest key on regtest without retaining station overrides", async () => {
+  for (const action of ["derive", "update"]) {
+    const { context: c } = importHarness();
+    enableDerivation(c);
+    c.hodlNetworkChoice = "signet";
+    c.hodlNetworkFamily = value => value === "mainnet" ? "mainnet" : "testnet";
+    c.hodlReadDerivationPlan = () => ({ network: "testnet", coinType: 1 });
+
+    const source = c.hodlNewKeyState("Regtest source");
+    source.fields.seed = WORDS;
+    source.result = await c.hodlMnemonicWalletWithProgress(WORDS, "", "regtest");
+    c.hodlKeys.push(source);
+    c.hodlActiveKey = c.hodlFillLabFromKey(source);
+    const lab = c.hodlKeys[c.hodlActiveKey], pageNetwork = c.hodlNetworkChoice;
+
+    assert.equal(await c.hodlCalculateKey({}, action), true, action);
+    const finished = c.hodlKeys[c.hodlActiveKey];
+    assert.equal(finished.isLab, false, action);
+    assert.equal(finished.result.network, "regtest", action);
+    assert.ok(finished.importedNetworkChoice == null, action);
+
+    const station = c.hodlKeys.find(state => state.isLab);
+    assert.ok(station, action);
+    assert.notEqual(station, lab, action);
+    assert.ok(station.editSourceId == null, action);
+    assert.ok(station.importedNetworkChoice == null, action);
+    assert.equal(c.hodlNetworkChoice, pageNetwork, action);
+  }
 });
 
 test("the real key-form change handler routes key-network through the page network default", () => {
