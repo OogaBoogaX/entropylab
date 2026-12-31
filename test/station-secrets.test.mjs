@@ -105,6 +105,8 @@ const pageNetworkSource = readFileSync(new URL("../src/js/app.js", import.meta.u
 const pageNetworkReal = new Set([
   "hodlRestoreKey",
   "hodlCaptureKey",
+  "hodlFillLabFromKey",
+  "hodlCloneDerivedKey",
   "hodlApplyNetworkDefault",
   "hodlSelectedKeyNetwork",
   "hodlSelectedNetwork",
@@ -155,6 +157,7 @@ function pageNetworkFixture({
   pageNetwork = "regtest",
   harden = true,
   importedKeyId = null,
+  editSourceId = null,
   finished = false,
   derivationPath = null,
   derivationAccountPath = null,
@@ -167,6 +170,7 @@ function pageNetworkFixture({
     mode: "key",
     accountId: "bip84",
     importedKeyId,
+    editSourceId,
     fields: {
       coinType,
       derivationPath: derivationPath ?? `${accountPath}/0/7`,
@@ -215,6 +219,8 @@ function pageNetworkFixture({
   pageNetworkKeys.__set.hodlNetworkDefault(pageNetwork === "mainnet" ? "mainnet" : "testnet");
   return {
     away,
+    source: onScreen,
+    keys: fixture.keys,
     network,
     events,
     derivationPath: document.getElementById("derivation-path"),
@@ -1269,6 +1275,46 @@ test("an off-screen reviewed import keeps its own coin type and gets no mark", (
   ui.restore();
   assert.equal(ui.network.value, "1'");
   assert.equal(ui.derivationPath.value, "m/84'/1'/0'/0/7");
+  assert.deepEqual(ui.events, []);
+});
+
+test("an off-screen edit draft keeps its own coin type and path", () => {
+  const ui = pageNetworkFixture({ editSourceId: 7 });
+  ui.apply("mainnet");
+  assert.equal(Object.hasOwn(ui.away, "followNetwork"), false);
+  ui.restore();
+  assert.equal(ui.away.fields.coinType, "1'");
+  assert.equal(ui.network.value, "1'");
+  assert.equal(ui.derivationPath.value, "m/84'/1'/0'/0/7");
+  assert.equal(ui.derivationPath.dataset.accountPath, "m/84'/1'/0'");
+  assert.deepEqual(ui.events, []);
+});
+
+test("filling a marked station from a finished testnet key drops the mark", () => {
+  const ui = pageNetworkFixture();
+  ui.apply("mainnet");
+  assert.equal(ui.away.followNetwork, true);
+  const lab = ui.keys[pageNetworkKeys.hodlFillLabFromKey(ui.source)];
+  assert.equal(lab.editSourceId, ui.source.id);
+  assert.equal(Object.hasOwn(lab, "followNetwork"), false);
+  ui.restore();
+  assert.equal(lab.fields.coinType, "1'");
+  assert.equal(ui.network.value, "1'");
+  assert.deepEqual(ui.events, []);
+});
+
+test("filling a marked station for a reviewed import drops the mark", () => {
+  const ui = pageNetworkFixture();
+  ui.apply("mainnet");
+  assert.equal(ui.away.followNetwork, true);
+  const source = { ...ui.source, id: 9, needsDerivation: true, result: null, fields: { ...ui.source.fields } };
+  const lab = ui.keys[pageNetworkKeys.hodlFillLabFromKey(source)];
+  lab.importedKeyId = source.id;
+  assert.equal(lab.editSourceId, null);
+  assert.equal(Object.hasOwn(lab, "followNetwork"), false);
+  ui.restore();
+  assert.equal(lab.fields.coinType, "1'");
+  assert.equal(ui.network.value, "1'");
   assert.deepEqual(ui.events, []);
 });
 

@@ -22452,6 +22452,8 @@ function hodlFillLabFromKey(source) {
   let existing = labIndex >= 0 ? hodlKeys[labIndex] : hodlNewLabState();
   let lab = hodlCloneDerivedKey(source, existing);
   Object.assign(lab, { isLab: true, secureSource: false, editSourceId: hodlKeys.includes(source) ? source.id : null, name: "Key Station", result: null, importedKeyId: null, importedName: null, importedNetworkChoice: null, error: "", reveal: false, createdScript: "", createdPath: "" });
+  // Editing or reviewing a key keeps its own network, not the old station's mark.
+  delete lab.followNetwork;
   // The editor shows no wallet, so a cleared key's mark stays with the key:
   // a copy here would keep refusing backups after that key is cleared.
   delete lab.secureCleared;
@@ -28079,7 +28081,7 @@ function hodlApplyNetworkDefault(network) {
   if (state?.isLab && state.importedKeyId != null) state.importedNetworkChoice = hodlNetworkChoice;
   hodlKeyManagerSyncReviewedContext();
   for (let other of hodlKeys) {
-    if (other !== state && other?.isLab && other.importedKeyId == null) other.followNetwork = true;
+    if (other !== state && other?.isLab && other.importedKeyId == null && other.editSourceId == null) other.followNetwork = true;
   }
   let coinType = document.getElementById("network");
   if (coinType) {
