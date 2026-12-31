@@ -1871,7 +1871,8 @@ test("saving a vanity passphrase match restores a parked draft and zeroes the wa
   });
   const page = { "calc-card": { hidden: false }, "vanity-error": { textContent: "" } }, byId = context.document.getElementById;
   context.document.getElementById = (id) => page[id] ?? byId(id);
-  for (const name of ["hodlVanityApplyMatch", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved", "hodlFillLabFromKey"]) vm.runInContext(functionSource(name), context);
+  context.VANITY_MAX_INDEX = 0x7fffffff;
+  for (const name of ["hodlVanityApplyMatch", "hodlVanityFarPathWarning", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved", "hodlFillLabFromKey"]) vm.runInContext(functionSource(name), context);
   setIdentity("after-vanity");
   let settled = false;
   const applied = context.hodlVanityApplyMatch(0).finally(() => { settled = true; });
@@ -1924,7 +1925,8 @@ test("vanity Update key keeps the active multisig wallet when MultiSig is open",
   });
   const page = { "calc-card": { hidden: false }, "vanity-error": { textContent: "" } }, byId = context.document.getElementById;
   context.document.getElementById = (id) => page[id] ?? byId(id);
-  for (const name of ["hodlVanityApplyMatch", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved", "hodlFillLabFromKey"]) vm.runInContext(functionSource(name), context);
+  context.VANITY_MAX_INDEX = 0x7fffffff;
+  for (const name of ["hodlVanityApplyMatch", "hodlVanityFarPathWarning", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved", "hodlFillLabFromKey"]) vm.runInContext(functionSource(name), context);
   setIdentity("after-vanity-msig");
   let settled = false;
   const applied = context.hodlVanityApplyMatch(0).finally(() => { settled = true; });
@@ -2026,7 +2028,8 @@ test("a shared wipe during Vanity Update Key scrubs the parked lab and skips its
   });
   const page = { "calc-card": { hidden: false }, "vanity-error": { textContent: "" } }, byId = context.document.getElementById;
   context.document.getElementById = (id) => page[id] ?? byId(id);
-  for (const name of ["hodlVanityApplyMatch", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved", "hodlFillLabFromKey"]) vm.runInContext(functionSource(name), context);
+  context.VANITY_MAX_INDEX = 0x7fffffff;
+  for (const name of ["hodlVanityApplyMatch", "hodlVanityFarPathWarning", "hodlVanityMarkSaved", "hodlVanityKeySignature", "hodlVanityMatchSaved", "hodlFillLabFromKey"]) vm.runInContext(functionSource(name), context);
   // On the unfixed source there is no helper to load; the test must still
   // reach the behavioural assertions rather than fail on a missing slice.
   if (app.includes("function hodlScrubParkedVanityLab(")) vm.runInContext(functionSource("hodlScrubParkedVanityLab"), context);

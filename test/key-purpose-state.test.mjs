@@ -745,6 +745,20 @@ test("off-standard and far notes stay ordered in the key view and far appears on
   assert.equal(far[0].vars.index, 20);
 });
 
+test("the key view lists the off-standard note, then the far note, then the wallet's own warnings", () => {
+  const notes = noteHarness(), wallet = farNoteWallet(1, 20);
+  for (const account of wallet.accounts) account.accountPath = account.accountPath.replace(/^m\/\d+'/, "m/99'");
+  const ownWarning = notes.context.hodlNote("wallet warning");
+  wallet.warnings = [ownWarning];
+
+  notes.context.hodlWalletMessages(wallet, "key");
+  assert.deepEqual(notes.formatted.map((note) => notes.keyOf(note)), [
+    NONSTANDARD_PATH_KEY,
+    FAR_PATH_KEY,
+    notes.keyOf(ownWarning),
+  ]);
+});
+
 test("a saved OFF choice survives Edit Input + Derive and ON removes it again", async () => {
   const ui = savedChoiceHarness();
   await ui.derive();
