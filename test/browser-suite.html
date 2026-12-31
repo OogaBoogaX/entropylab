@@ -9212,6 +9212,7 @@
     assert(bip84Text.includes("bc1qfsyehfm2cq6e7wdyed74tkq06yl4dcy5n2fael2vl63jv3dj9v3sluw4wt"), "BIP84 co-signer receive address is wrong");
     document.querySelector('#workspace [data-workspace="calc"]').click();
     await until(() => !document.getElementById("calc-card").hidden, "key workspace");
+    choosePageNetwork("testnet");
   });
 
   await test("watch-only export omits private recovery material", async () => {
@@ -9279,7 +9280,6 @@
       currentBirthday.dispatchEvent(new Event("change", { bubbles: true }));
       document.getElementById(`account-tab-${originalScript}`).click();
     }
-    choosePageNetwork("testnet");
   });
 
   await test("Core JSON preserves custom branches and shows refusals beside the clicked controls", async () => {
