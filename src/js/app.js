@@ -19632,7 +19632,7 @@ function hodlPaintSpSend() {
   const networkLabel = network === "testnet" ? hodlTText("Testnet (practice)") : hodlTText("Bitcoin mainnet");
   const inputsOut = sent.inputs.map((input) => {
     const outpoint = `${input.txid}:${input.vout}`, escaped = hodlSpEscape(outpoint);
-    return `<p class="muted" data-sp-send-input="${escaped}">${escaped}</p>`;
+    return `<p class="muted mono" data-sp-send-input="${escaped}">${escaped}</p>`;
   }).join("");
   out.innerHTML = `<p class="psbt-ok">${hodlT(count === 1 ? "{count} taproot output." : "{count} taproot outputs.", { count })}</p>`
     + `<p class="psbt-warn" data-sp-send-inputs>${hodlT("These outputs are valid only for a transaction that spends exactly these inputs on {network}. If any input changes, compute them again.", { network: networkLabel })}</p>`
