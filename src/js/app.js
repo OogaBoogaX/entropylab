@@ -14369,7 +14369,7 @@ function hodlFinalSigs(entries, witnessUtxo, tx, index, signatureChecks) {
       malformed = true;
     }
   }
-  let signatures = [], uninspected = 0, scriptCode = hodlInputScriptCode(entries, witnessUtxo);
+  let signatures = [], keyless = [], uninspected = 0, scriptCode = hodlInputScriptCode(entries, witnessUtxo);
   // Its keys are safe candidates only because scriptCode matched the commitment,
   // and they go through the same dedup/32 cap as every other untrusted push: a
   // witnessScript can otherwise carry 511 pubkey-shaped pushes and defeat the
@@ -14414,9 +14414,13 @@ function hodlFinalSigs(entries, witnessUtxo, tx, index, signatureChecks) {
       if (candidates.length === 1) signature.pubkey = candidates[0];
     }
     if (signature.pubkey) signatures.push(signature);
-    else uninspected += 1;
+    else {
+      uninspected += 1;
+      let parts = hodlSigParts(signature.der), looseR = parts ? parts.r : hodlDerRLoose(signature.der);
+      if (looseR) keyless.push({ input: index, r: looseR, hex: hodlHex.encode(looseR), s: parts ? parts.s : null });
+    }
   }
-  return { signatures, uninspected, malformed };
+  return { signatures, keyless, uninspected, malformed };
 }
 // Each BIP32 record is parsed once: signature rows re-read their input's
 // records, and re-parsing every record for each row still stalled the tab on
@@ -20393,6 +20397,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
     splitShown = false,
     shownInputs = 0,
     rValues = [],
+    keyless = [],
     schnorrRecords = [],
     rows = [],
     tapSignatureCount = 0,
@@ -20601,6 +20606,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
       // Finalized signatures moved into the final script fields must not
       // escape repeated-nonce analysis (issue #87).
       let finalMaterial = hodlFinalSigs(entries, witnessUtxo, tx, index, signatureChecks);
+      keyless.push(...finalMaterial.keyless);
       // A finalized P2TR input carries its Schnorr signatures in the final
       // witness instead of 0x13/0x14 fields; they must not escape the BIP340
       // nonce comparison either. The key path and pk()/multi_a script-path
@@ -21074,6 +21080,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
     possible,
     crossKey
   } = hodlCompareNonces(rValues);
+  let keylessMatches = hodlKeylessNonceMatches(rValues, keyless);
   // BIP340 reuse is a key leak whenever one R value appears under one x-only
   // key: BIP341's signature message commits to the input index, the spend
   // path (ext_flag) and the leaf hash, so two such signatures always sign
@@ -21095,6 +21102,11 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   if (hodlNoncePreview) schnorrIncomplete += schnorrRecords.filter((record) => record.pubkey?.length > 0 && record.verified === null).length;
   if (reused.length) nonceHtml.push("<p class='psbt-bad'><strong>" + hodlT("Reused nonce detected for the same public key.") + "</strong> " + hodlT("The same r value appears on different message digests. If both signatures are valid, the private key can be recovered. Do not broadcast this transaction.") + "</p>");
   else if (possible.length) nonceHtml.push("<p class='psbt-warn'><strong>" + hodlT("Possible repeated nonce for the same public key.") + "</strong> " + hodlT("The message digests could not both be reconstructed, so verify these signatures independently before treating this as a key leak.") + "</p>");
+  if (keylessMatches.length) {
+    let a = keylessMatches[0][0].input, b = keylessMatches[0][1].input;
+    nonceHtml.push(`<p class='psbt-bad' data-nonce-finding='ecdsa-unknown'><strong>` + hodlT("Repeated ECDSA nonce r, signer unknown.") + `</strong> ` +
+      hodlT("Two ECDSA signatures (inputs {a} and {b}) share the same r value, and this file does not show which key made at least one of them. Two signatures do not share an r by chance. If the same key made both for different messages, anyone can compute that private key. Do not broadcast until the signatures are checked independently.", { a, b }) + `</p>`);
+  }
   if (crossKey.length) nonceHtml.push("<p class='psbt-bad'><strong>" + hodlT("Same r value claimed under different public keys.") + "</strong> " + hodlT("{count} pair(s) share an r value but name different keys — a mislabeled signature field can hide real nonce reuse this way. Verify every signature against its input's key independently before signing or broadcasting.", { count: crossKey.length }) + "</p>");
   else if (uninspected) nonceHtml.push("<p class='psbt-warn'><strong>" + hodlT("Incomplete nonce coverage.") + "</strong> " + hodlT("Some ECDSA signatures could not be inspected, so this is not a clean verdict.") + "</p>");
   else if (rValues.length >= 2) {
@@ -21166,7 +21178,7 @@ function hodlRenderPsbt(psbt, nonceSourceTag = new Uint8Array(), nonceCheckedAt 
   // A failed Taproot verification or a cross-scheme finding is itself a
   // problem, so it keeps the check counting (Kimi K3, round 26).
   let nonceNothingToCompare = !possible.length && !uninspected && !schnorrIncomplete && !tapUninspected && !unsupportedNonceChecks && !crossKey.length && !crossScheme.length && !tapInvalid && !ecdsaInvalid && !ecdsaNonStrict && (rValues.length === 1 || schnorrCompared === 1 || rValues.length + schnorrCompared === 0);
-  let nonceVerdict = reused.length || schnorrReused.length || crossScheme.length ? "reuse" : crossKey.length ? "cross-key" : possible.length ? "possible" : tapInvalid || ecdsaInvalid ? "invalid" : nonceIncomplete ? "incomplete" : "clean";
+  let nonceVerdict = reused.length || schnorrReused.length || crossScheme.length ? "reuse" : crossKey.length ? "cross-key" : possible.length || keylessMatches.length ? "possible" : tapInvalid || ecdsaInvalid ? "invalid" : nonceIncomplete ? "incomplete" : "clean";
   if (view !== "inspect" && options?.record !== false) {
     if (typeof options?.collect === "function") options.collect({ kind: "psbt", rValues, schnorrRecords, verdict: nonceVerdict, sourceTag: nonceSourceTag, incomplete: Boolean(nonceIncomplete), taprootUnread: tapUninspected, coverageIncomplete, ecdsaUninspected: Boolean(uninspected) });
     else hodlPsbtRecordNonceInspection("psbt", rValues, nonceSourceTag, nonceVerdict, nonceCheckedAt, schnorrRecords, tapUninspected, coverageIncomplete, Boolean(uninspected));

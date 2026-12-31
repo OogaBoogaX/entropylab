@@ -64,6 +64,8 @@ ${[
   "hodlWitnessStackItems",
   "hodlLooksPubkey",
   "hodlLooksSignature",
+  "hodlSigParts",
+  "hodlDerRLoose",
   "hodlFinalSigs",
   "hodlCompareNonces",
 ]
@@ -247,6 +249,46 @@ test("multiple candidate keys without a verifiable digest stay uninspected", () 
   assert.equal(result.uninspected, 1);
 });
 
+test("an unattributable final signature returns its readable r as keyless material", () => {
+  const other = Uint8Array.of(3, ...bytes32(42n));
+  const strict = Uint8Array.of(...derEncode(1n, 2n), 1);
+  // The non-minimal leading zero is rejected by strict DER parsing, while the
+  // loose reader can still recover r; its s must remain unknown.
+  const loose = Uint8Array.of(0x30, 7, 2, 2, 0, 1, 2, 1, 2, 1);
+  const entries = [{
+    type: 7,
+    keydata: new Uint8Array(),
+    val: Uint8Array.of(
+      strict.length, ...strict,
+      loose.length, ...loose,
+      33, ...PUBKEY,
+      33, ...other,
+    ),
+  }];
+  const result = harness.hodlFinalSigs(entries, null, makeTx(0), 0);
+  assert.equal(result.signatures.length, 0);
+  assert.equal(result.uninspected, 2);
+  assert.equal(result.malformed, false);
+  assert.equal(result.keyless?.length, 2);
+  assert.equal(result.keyless[0].input, 0);
+  assert.deepEqual([...result.keyless[0].r], [...bytes32(1n)]);
+  assert.deepEqual([...result.keyless[0].s], [...bytes32(2n)]);
+  assert.equal(result.keyless[0].hex, Buffer.from(bytes32(1n)).toString("hex"));
+  assert.deepEqual([...result.keyless[1].r], [...bytes32(1n)]);
+  assert.equal(result.keyless[1].s, null);
+
+  // The existing single-candidate ownership rule is unchanged.
+  const keyed = harness.hodlFinalSigs([{
+    type: 7,
+    keydata: new Uint8Array(),
+    val: Uint8Array.of(strict.length, ...strict, 33, ...PUBKEY),
+  }], null, makeTx(0), 0);
+  assert.equal(keyed.signatures.length, 1);
+  assert.deepEqual([...keyed.signatures[0].pubkey], [...PUBKEY]);
+  assert.equal(keyed.uninspected, 0);
+  assert.deepEqual(keyed.keyless, []);
+});
+
 test("malformed final fields fail safely under explicit bounds", () => {
   const truncated = harness.hodlFinalSigs(
     [{ type: 8, keydata: new Uint8Array(), val: Uint8Array.of(1, 72, 0x30, 1) }],
@@ -358,7 +400,7 @@ test("a final-field script that does not hash to the previous output is not used
 });
 
 // The whole inspector, as the PSBT tab runs it.
-const view = await loadAppFunctions(["hodlParsePsbt", "hodlRenderPsbt"], {
+const view = await loadAppFunctions(["hodlParsePsbt", "hodlRenderPsbt", "hodlKeylessNonceMatches"], {
   stubs: { document: { getElementById: () => null }, hodlPsbtRecordNonceInspection: () => {} },
   settable: ["hodlPsbtPriv"],
 });
@@ -412,4 +454,86 @@ test("a finalized wrapped or P2WSH pair that reuses a nonce is reported as reuse
     assert.match(html, /Reused nonce detected for the same public key/, label);
     assert.doesNotMatch(html, /Possible repeated nonce|Incomplete nonce coverage/, label);
   }
+});
+
+// Two candidate keys and no previous output leave these finalized signatures
+// unattributable while their independently constructed DER r/s remain readable.
+const keylessFinalEntry = (...signatures) => unkeyed(7, Uint8Array.from([
+  ...signatures.flatMap(([r, s]) => [...push(Uint8Array.of(...derEncode(r, s), 1))]),
+  ...push(PUBKEY),
+  ...push(compressed(11n)),
+]));
+const keylessPsbt = (inputs) => ({
+  tx: {
+    version: 2, locktime: 0, segwit: false,
+    inputs: inputs.map((_, vout) => ({ txid: new Uint8Array(32).fill(0x11), vout, sequence: 0xffffffff, scriptSig: new Uint8Array() })),
+    outputs: [{ amount: 90_000n, script: P2WPKH_SCRIPT }],
+  },
+  inputs,
+  outputs: [[]],
+});
+const renderKeylessPsbt = (psbt) => {
+  const collected = [];
+  const html = view.hodlRenderPsbt(psbt, new Uint8Array(), new Date().toISOString(), "nonce", { collect: (payload) => collected.push(payload) });
+  return { html, collected };
+};
+const unknownFindingText = (html) => {
+  const finding = html.match(/<p[^>]*data-nonce-finding='ecdsa-unknown'[^>]*>[\s\S]*?<\/p>/);
+  assert.ok(finding, "a keyless repeated-r finding is rendered");
+  return finding[0].replace(/<[^>]*>/g, " ");
+};
+
+test("two keyless finalized signatures sharing r warn without entering keyed nonce history", () => {
+  const { html, collected } = renderKeylessPsbt(keylessPsbt([
+    [keylessFinalEntry([1n, 2n])],
+    [keylessFinalEntry([1n, 3n])],
+  ]));
+  assert.deepEqual(unknownFindingText(html).match(/\d+/g), ["0", "1"]);
+  assert.equal(collected.length, 1);
+  assert.equal(collected[0].verdict, "possible");
+  assert.deepEqual(collected[0].rValues, []);
+  assert.match(html, /Incomplete nonce coverage\./);
+  assert.doesNotMatch(html, /No repeated ECDSA nonce/);
+});
+
+test("a keyless finalized r matching a keyed signature in another input is reported", () => {
+  const keyed = { type: 2, keydata: PUBKEY, val: Uint8Array.of(...derEncode(1n, 2n), 1) };
+  const { html, collected } = renderKeylessPsbt(keylessPsbt([
+    [keyed],
+    [keylessFinalEntry([1n, 3n])],
+  ]));
+  assert.deepEqual(unknownFindingText(html).match(/\d+/g), ["0", "1"]);
+  assert.equal(collected[0].verdict, "possible");
+  assert.equal(collected[0].rValues.length, 1);
+  assert.equal(collected[0].rValues[0].input, 0);
+  assert.deepEqual([...collected[0].rValues[0].r], [...bytes32(1n)]);
+});
+
+test("keyless comparison ignores a same-input identical copy and distinct r values without hiding incomplete coverage", () => {
+  const samePsbt = keylessPsbt([[keylessFinalEntry([1n, 2n], [1n, 2n])], []]);
+  const sameMaterial = harness.hodlFinalSigs(samePsbt.inputs[0], null, samePsbt.tx, 0);
+  assert.equal(sameMaterial.uninspected, 2);
+  assert.equal(sameMaterial.keyless?.length, 2);
+  const same = renderKeylessPsbt(samePsbt);
+  assert.doesNotMatch(same.html, /data-nonce-finding='ecdsa-unknown'/);
+  assert.match(same.html, /Incomplete nonce coverage\./);
+  assert.equal(same.collected[0].verdict, "incomplete");
+
+  const distinctPsbt = keylessPsbt([
+    [keylessFinalEntry([1n, 2n])],
+    [keylessFinalEntry([2n, 3n])],
+  ]);
+  assert.equal(harness.hodlFinalSigs(distinctPsbt.inputs[0], null, distinctPsbt.tx, 0).keyless?.length, 1);
+  const distinct = renderKeylessPsbt(distinctPsbt);
+  assert.doesNotMatch(distinct.html, /data-nonce-finding='ecdsa-unknown'/);
+  assert.match(distinct.html, /Incomplete nonce coverage\./);
+  assert.equal(distinct.collected[0].verdict, "incomplete");
+});
+
+test("too many keyless pairs refuse the inspection before any verdict is recorded", () => {
+  // 257 * 256 / 2 = 32,896 pairs, past the published 32,768-pair budget.
+  const psbt = keylessPsbt(Array.from({ length: 257 }, () => [keylessFinalEntry([1n, 2n])]));
+  const collected = [];
+  assert.throws(() => view.hodlRenderPsbt(psbt, new Uint8Array(), new Date().toISOString(), "nonce", { collect: (payload) => collected.push(payload) }), /Nonce comparison limit exceeded/);
+  assert.equal(collected.length, 0);
 });
