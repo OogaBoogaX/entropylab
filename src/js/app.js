@@ -13110,6 +13110,9 @@ async function hodlBuildMsig(progress, action = "derive") {
   let error = document.getElementById("msig-error");
   hodlSetWorkspaceError("msig", null);
   try {
+    let chain = hodlNetworkChoice;
+    let lab = hodlMsigs[hodlActiveMsig], family = hodlNetworkFromCoinType(hodlReadCoinType(document.getElementById("msig-network"))), walletNetwork = lab?.walletNetwork && lab.walletNetwork !== chain ? lab.walletNetwork : (hodlNetworkFamily(chain) === family ? chain : family);
+    if (walletNetwork !== chain) throw hodlError("This wallet is for {walletNetwork}, but the page is set to {pageNetwork}. Choose {walletNetwork} in the Network menu, then derive again.", { walletNetwork: hodlTText(hodlNetworkNames[walletNetwork]), pageNetwork: hodlTText(hodlNetworkNames[chain]) });
     let {
       network,
       coinType,
@@ -13136,7 +13139,7 @@ async function hodlBuildMsig(progress, action = "derive") {
     for (let branch = branchStart; branch < branchStart + branchRange; branch++) {
       let descriptor = hodlMsigBranchDescriptor(keyTokens, kind, m, sorted, branch, bip45), rows = [];
       for (let index = addressStart; index < addressStart + count; index++) {
-        rows.push(hodlMsigAddressRow(descriptor, kind, network, branch, index, bip45));
+        rows.push(hodlMsigAddressRow(descriptor, kind, chain, branch, index, bip45));
         let pause = progress.step();
         if (pause) await pause;
       }
@@ -13154,7 +13157,7 @@ async function hodlBuildMsig(progress, action = "derive") {
     hodlAssertDerivationActive(generation, control);
     hodlWalletResult = {
       kind: "msig",
-      network,
+      network: chain,
       coinType,
       m,
       n,
@@ -22729,6 +22732,12 @@ function hodlPaintKeySummary() {
   }
   if (method) method.textContent = hodlKeySummaryMethodText(state);
   if (script) script.textContent = hodlTText(state?.createdScript || hodlKeySummaryScript(state));
+  let network = document.getElementById("key-summary-network");
+  if (network) {
+    let networkName = hodlNetworkNames[state?.result?.network];
+    network.textContent = networkName ? hodlTText(networkName) : "";
+    network.hidden = !networkName;
+  }
   if (path) {
     let value = state?.createdPath || hodlKeySummaryPath(state);
     path.innerHTML = value ? hodlPublicInlineHtml(value, { clipboard: false }) : "";
@@ -23616,6 +23625,12 @@ function hodlPaintMsigSummary() {
     policy.tabIndex = -1;
   }
   if (script) script.textContent = state?.createdScript || hodlMsigScriptLabel(state?.result?.script);
+  let network = document.getElementById("msig-summary-network");
+  if (network) {
+    let networkName = hodlNetworkNames[state?.result?.network];
+    network.textContent = networkName ? hodlTText(networkName) : "";
+    network.hidden = !networkName;
+  }
   let cosigners = document.getElementById("msig-summary-cosigners");
   if (cosigners) {
     // Each key the multisig needs, named by its master fingerprint and its
@@ -23705,7 +23720,7 @@ function hodlCommitDerivedMsig(action = "derive") {
   let identity = hodlMsigIdentity(lab);
   let existing = -1;
   if (action === "update") existing = hodlMsigs.findIndex((state) => !state.isLab && state.id === lab.editSourceId);
-  else if (lab.editSourceId == null) existing = hodlMsigs.findIndex((state) => !state.isLab && hodlMsigIdentity(state) === identity);
+  else if (lab.editSourceId == null) existing = hodlMsigs.findIndex((state) => !state.isLab && (!state.result || state.result.network === lab.result.network) && hodlMsigIdentity(state) === identity);
   if (action === "update" && existing < 0) throw new Error(hodlTText("The original multisig is no longer available. Derive a new multisig instead."));
   if (existing >= 0) {
     hodlMsigs[existing] = hodlCloneDerivedMsig(lab, hodlMsigs[existing]);
@@ -23736,7 +23751,7 @@ function hodlFillMsigLabFromWallet(source) {
   let labIndex = hodlMsigs.findIndex((state) => state.isLab);
   let existing = labIndex >= 0 ? hodlMsigs[labIndex] : hodlNewMsigLabState();
   let lab = hodlCloneDerivedMsig(source, existing);
-  Object.assign(lab, { isLab: true, editSourceId: source.id, name: "MS Station", result: null, error: "", createdPolicy: "", createdScript: "", createdNetwork: "", createdCosigners: undefined });
+  Object.assign(lab, { isLab: true, editSourceId: source.id, name: "MS Station", result: null, error: "", createdPolicy: "", createdScript: "", createdNetwork: "", createdCosigners: undefined, walletNetwork: source.result?.network || null });
   if (labIndex < 0) {
     hodlMsigs.unshift(lab);
     labIndex = 0;
@@ -23827,6 +23842,7 @@ function hodlRestoreMsig() {
   let reuseSessionKeys = document.getElementById("msig-reuse-session-keys");
   if (reuseSessionKeys) reuseSessionKeys.checked = Boolean(state.fields.reuseSessionKeys);
   state.fields.coinType = String(state.fields.coinType ?? (state.fields.network === "testnet" ? 1 : 0));
+  if (state.isLab && !state.walletNetwork) state.fields.coinType = String(hodlDefaultCoinType());
   let coinType = document.getElementById("msig-network");
   if (coinType) coinType.value = state.fields.coinType;
   state.fields.network = hodlNetworkFromCoinType(state.fields.coinType);
@@ -28260,12 +28276,16 @@ function hodlApplyNetworkDefault(network) {
   let ownNetwork = state?.isLab && (state.importedKeyId != null || state.editSourceId != null);
   // A choice made elsewhere must not rewrite the key's own network or path.
   if (ownNetwork && hodlWorkspace === "calc") state.importedNetworkChoice = hodlNetworkChoice;
+  let msigState = hodlMsigs[hodlActiveMsig];
+  let msigWalletHidden = msigState?.isLab && msigState.walletNetwork && hodlWorkspace !== "msig";
+  // An edited wallet follows the page only while its station is on screen.
+  if (msigState?.isLab && msigState.walletNetwork && hodlWorkspace === "msig") msigState.walletNetwork = hodlNetworkChoice;
   hodlKeyManagerSyncReviewedContext();
   for (let other of hodlKeys) {
     if (other !== state && other?.isLab && other.importedKeyId == null && other.editSourceId == null) other.followNetwork = true;
   }
   let coinType = document.getElementById("network");
-  if (coinType && (!ownNetwork || hodlWorkspace === "calc")) {
+  if (coinType && (state?.isLab || !state?.result) && (!ownNetwork || hodlWorkspace === "calc")) {
     let hardened = document.getElementById("network-harden")?.checked !== false;
     coinType.value = `${hodlDefaultCoinType()}${hardened ? "'" : ""}`;
     coinType.dispatchEvent(new Event("input", { bubbles: true }));
@@ -28277,10 +28297,14 @@ function hodlApplyNetworkDefault(network) {
     }
   }
   let msigCoinType = document.getElementById("msig-network");
-  if (msigCoinType) {
+  if (msigCoinType && !msigWalletHidden && (msigState?.isLab || !msigState?.result)) {
     msigCoinType.value = String(hodlDefaultCoinType());
     msigCoinType.dispatchEvent(new Event("input", { bubbles: true }));
   }
+  // Both workspaces share the wallet slot; the hidden form's handler empties it.
+  // Put back the finished wallet that is still on screen.
+  let shown = hodlWorkspace === "calc" ? state : hodlWorkspace === "msig" ? msigState : null;
+  if (shown && !shown.isLab && shown.result) hodlWalletResult = shown.result;
   for (let id of ["sp-network"]) {
     let select = document.getElementById(id);
     if (!select) continue;

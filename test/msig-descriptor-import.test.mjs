@@ -1025,6 +1025,15 @@ async function deriveMsigForOneOfNTest(m, n, { accountWarning = null, customWarn
     hodlClearMsigOut() {},
     hodlErrorSpecFrom: () => null,
     HodlDerivationCancelledError: class extends Error {},
+    hodlNetworkChoice: "mainnet",
+    hodlMsigs: [{}],
+    hodlActiveMsig: 0,
+    hodlReadCoinType: () => 0,
+    hodlNetworkFromCoinType: (coinType) => coinType === 0 ? "mainnet" : "testnet",
+    hodlNetworkFamily: (network) => network,
+    hodlError: (message) => { throw new Error(message); },
+    hodlTText: (text) => text,
+    hodlNetworkNames: { mainnet: "Mainnet", testnet: "Testnet" },
   };
   const buildSource = "async " + loadSlice("hodlBuildMsig");
   const harness = new Function("stubs", `
@@ -1035,6 +1044,7 @@ async function deriveMsigForOneOfNTest(m, n, { accountWarning = null, customWarn
   `)(stubs);
   const ok = await harness.build({ setTotal() {}, step() { return null; } });
   assert.ok(ok, error.textContent || "the multisig build failed");
+  assert.equal(harness.wallet().network, "mainnet");
   return harness.wallet();
 }
 
