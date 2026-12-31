@@ -313,3 +313,173 @@ test("a derived tab copies its co-signer list instead of sharing the station's a
   assert.deepEqual(json(derived.createdCosigners), [{ fingerprint: "eeeeeeee" }]);
   assert.notEqual(derived.createdCosigners, draft.createdCosigners);
 });
+
+const NETWORK_LABELS = { mainnet: "label-mainnet", testnet: "label-testnet", signet: "label-signet", regtest: "label-regtest" };
+
+function runRealAppSlice(context, name, isAsync = false) {
+  const source = app.match(new RegExp(`^${isAsync ? "async " : ""}function ${name}\\([^]*?^}`, "m"));
+  assert.ok(source, `the real ${name} is available`);
+  vm.runInContext(source[0], context);
+}
+
+function installMsigNetworkBuild(context, pageNetwork, coinType = "1") {
+  const elements = {
+    "msig-error": { textContent: "" },
+    "msig-network": { value: coinType, dispatchEvent() {} },
+  };
+  Object.assign(context, {
+    hodlNetworkChoice: pageNetwork,
+    hodlNetworkNames: NETWORK_LABELS,
+    hodlKeys: [],
+    hodlActiveKey: -1,
+    hodlWalletResult: null,
+    hodlDerivationGeneration: 0,
+    hodlActiveDerivation: null,
+    HodlDerivationCancelledError: class extends Error {},
+    Event: class { constructor(type) { this.type = type; } },
+    CustomEvent: class { constructor(type) { this.type = type; } },
+    document: { getElementById: (id) => elements[id] || null, dispatchEvent() {} },
+    hodlKeyManagerSyncReviewedContext() {},
+    hodlDefaultCoinType: () => context.hodlNetworkChoice === "mainnet" ? 0 : 1,
+    hodlSyncSelect() {},
+    hodlReadDerivationIndex: (input) => {
+      const value = input.value;
+      if (value !== "0" && value !== "1") throw new Error("coin-type-sentinel");
+      return Number(value);
+    },
+    hodlValidatedMsigInputs: () => {
+      context.validationCalls += 1;
+      const parsedCoinType = Number(elements["msig-network"].value);
+      return {
+        network: parsedCoinType === 1 ? "testnet" : "mainnet",
+        coinType: parsedCoinType,
+        count: 0,
+        addressStart: 0,
+        branchStart: 0,
+        branchRange: 1,
+        n: 3,
+        m: 2,
+        kind: "p2wsh",
+        purpose: 48,
+        hardening: {},
+        legacyStandard: "bip48",
+        nodes: [],
+        xpubs: [],
+        keyTokens: ["token-a", "token-b", "token-c"],
+        accountSummary: { account: 0, mixed: false },
+        accountWarning: "",
+        customWarning: "",
+        specCustom: false,
+      };
+    },
+    hodlMsigKeysSorted: () => true,
+    hodlMsigBranchDescriptor: () => "descriptor",
+    hodlMsigAddressRow: () => { throw new Error("no address rows expected"); },
+    hodlDescriptorWithChecksum: (descriptor) => descriptor,
+    hodlWatchOnlyMultipathDescriptor: (descriptor) => descriptor,
+    hodlAddressBranchRole: (branch) => branch === 1 ? "change" : "receive",
+    hodlAddressBranchLabel: (branch) => String(branch),
+    hodlMsigScriptOrder: () => [],
+    hodlNote: (note) => note,
+    hodlAssertDerivationActive() {},
+    hodlCaptureMsig() {
+      const active = context.hodlMsigs[context.hodlActiveMsig];
+      if (active?.isLab) active.result = context.hodlWalletResult;
+    },
+    hodlSnapshotMsigSummary() {},
+    hodlJournalLog() {},
+    hodlFocusWalletResult() {},
+    hodlSetWorkspaceError(scope, spec) { context.errorSpec = spec; },
+    hodlErrorSpecFrom: (error) => error.hodlSpec || { raw: String(error?.message ?? error) },
+    hodlClearMsigOut() {},
+  });
+  context.validationCalls = 0;
+  context.errorSpec = null;
+  for (const name of ["hodlError", "hodlNetworkFamily", "hodlNetworkFromCoinType", "hodlReadCoinType", "hodlApplyNetworkDefault"]) runRealAppSlice(context, name);
+  runRealAppSlice(context, "hodlBuildMsig", true);
+  return { elements, progress: { setTotal() {}, step() {} } };
+}
+
+function networkEditHarness(pageNetwork = "mainnet") {
+  const base = harness();
+  base.original.result = { ...base.original.result, network: "regtest" };
+  base.original.fields = { ...base.original.fields, network: "testnet", coinType: "1" };
+  base.context.hodlEditMsigInputs();
+  const installed = installMsigNetworkBuild(base.context, pageNetwork, "1");
+  return { ...base, ...installed, lab: base.context.hodlMsigs[0] };
+}
+
+test("a reopened multisig keeps its exact chain until the user chooses another network", async () => {
+  const { context, original, lab, elements, progress } = networkEditHarness();
+  const originalBefore = json(original), fieldsBefore = json(lab.fields), walletCount = context.hodlMsigs.length;
+
+  for (const pageNetwork of ["mainnet", "testnet", "signet"]) {
+    context.hodlNetworkChoice = pageNetwork;
+    assert.equal(await context.hodlBuildMsig(progress), false, `${pageNetwork}: derivation must be refused`);
+    assert.deepEqual(json(context.errorSpec?.vars ?? null), {
+      walletNetwork: NETWORK_LABELS.regtest,
+      pageNetwork: NETWORK_LABELS[pageNetwork],
+    });
+    assert.equal(context.hodlMsigs.length, walletCount, "no wallet was added");
+    assert.equal(context.hodlActiveMsig, 0);
+    assert.deepEqual(json(original), originalBefore, "the source wallet was not changed");
+    assert.deepEqual(json(lab.fields), fieldsBefore, "the saved inputs were not changed");
+    assert.equal(lab.result, null);
+  }
+  assert.equal(context.validationCalls, 0, "each refusal happens before co-signer validation");
+
+  context.hodlApplyNetworkDefault("regtest");
+  assert.equal(lab.walletNetwork, "regtest");
+  assert.equal(await context.hodlBuildMsig(progress), true, elements["msig-error"].textContent);
+  assert.equal(context.hodlWalletResult.network, "regtest");
+  assert.equal(context.hodlMsigs.length, walletCount + 1);
+  const derived = context.hodlMsigs[context.hodlActiveMsig];
+  assert.equal(derived.result.network, "regtest");
+  assert.equal(derived.walletNetwork, undefined);
+  assert.equal(derived.fields.walletNetwork, undefined);
+  assert.equal(derived.result.walletNetwork, undefined);
+  assert.deepEqual(json(original), originalBefore);
+
+  // Choosing Signet instead is also an explicit user choice, even though the
+  // reopened wallet was for Regtest.
+  const second = networkEditHarness();
+  second.context.hodlApplyNetworkDefault("signet");
+  assert.equal(second.lab.walletNetwork, "signet");
+  assert.equal(await second.context.hodlBuildMsig(second.progress), true, second.elements["msig-error"].textContent);
+  assert.equal(second.context.hodlWalletResult.network, "signet");
+  assert.equal(second.context.hodlMsigs.length, walletCount + 1);
+});
+
+test("a fresh multisig station refuses a family mismatch before reading a co-signer", async () => {
+  const { context, original } = harness();
+  context.hodlActiveMsig = 0;
+  const lab = context.hodlMsigs[0];
+  lab.fields = { ...json(fields), network: "testnet", coinType: "1" };
+  const { elements, progress } = installMsigNetworkBuild(context, "mainnet", "1");
+  const originalBefore = json(original), fieldsBefore = json(lab.fields);
+  let keyReads = 0;
+  context.hodlValidatedMsigInputs = () => {
+    keyReads += 1;
+    throw new Error("card 1 key is unreadable");
+  };
+
+  assert.equal(await context.hodlBuildMsig(progress), false);
+  assert.equal(keyReads, 0, "the unreadable key in card 1 was never read");
+  assert.deepEqual(json(context.errorSpec?.vars ?? null), {
+    walletNetwork: NETWORK_LABELS.testnet,
+    pageNetwork: NETWORK_LABELS.mainnet,
+  });
+  assert.equal(context.hodlMsigs.length, 2, "no wallet was added");
+  assert.deepEqual(json(original), originalBefore);
+  assert.deepEqual(json(lab.fields), fieldsBefore);
+  assert.equal(lab.result, null);
+
+  // The early network check must not replace the existing coin-type failure
+  // with either a network mismatch or the unreadable co-signer error.
+  elements["msig-network"].value = "unreadable";
+  context.hodlNetworkChoice = "testnet";
+  assert.equal(await context.hodlBuildMsig(progress), false);
+  assert.equal(context.errorSpec.raw, "coin-type-sentinel");
+  assert.equal(keyReads, 0);
+  assert.equal(context.hodlMsigs.length, 2);
+});
