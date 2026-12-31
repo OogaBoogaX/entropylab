@@ -18,6 +18,7 @@ import {
   SECP256K1_ORDER,
   assertValidSecp256k1Secret,
   bip85Path,
+  bip85SecretLength,
   deriveApplication,
   deriveBip39,
   deriveBip85Entropy,
@@ -328,3 +329,153 @@ test("BIP-85 session loading refuses a refused or lost passphrase instead of der
     else globalThis.hodlFileLock = previous;
   }
 });
+
+{
+  const e64 = Uint8Array.from({ length: 64 }, (_, i) => i + 1);
+  const cc = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+  const key = Uint8Array.from({ length: 32 }, (_, i) => 0x40 + i);
+  // Runs fn and returns [its result, a copy of every Uint8Array as it was just before being filled with zeros].
+  const zeroFills = (fn) => {
+    const seen = [];
+    const original = Uint8Array.prototype.fill;
+    Uint8Array.prototype.fill = function (value, ...rest) {
+      if (value === 0 && rest.length === 0) seen.push(Uint8Array.from(this));
+      return original.call(this, value, ...rest);
+    };
+    try { return [fn(), seen]; } finally { Uint8Array.prototype.fill = original; }
+  };
+
+  test("truncateEntropy enforces its input and length bounds", () => {
+    const one = truncateEntropy(e64, 1);
+    assert.equal(one.length, 1);
+    assert.deepEqual(one, Uint8Array.of(1));
+    const all = truncateEntropy(e64, 64);
+    assert.equal(all.length, 64);
+    assert.deepEqual(all, e64);
+    assert.notEqual(all, e64);
+    for (const length of [0, 65, 1.5, "16", NaN, -1, undefined]) {
+      assert.throws(() => truncateEntropy(e64, length), Error);
+    }
+    for (const input of [e64.slice(0, 63), new Uint8Array(65), Array.from(e64), null]) {
+      assert.throws(() => truncateEntropy(input, 64), Error);
+    }
+  });
+
+  test("WIF and XPRV encoding default to mainnet and validate chain codes", () => {
+    const mainnetXprv = encodeXprv(cc, key);
+    assert.equal(mainnetXprv, encodeXprv(cc, key, false));
+    assert.equal(mainnetXprv, "xprv9s21ZrQH143K24wRdsX9TnFuNKBUZJDDM4DfJkKgF4HkNxzHqVaWQNr7moJXDhzKnPaUJA53dysPT91MEUiGujWk3quPSTfWyGYyxWz597U");
+    assert.equal(encodeXprv(cc, key, true), "tprv8ZgxMBicQKsPctAxJSNedRstgSbgnpFDgc8nBAk8j2nEAZjNprvFv8DZgyUBE5Ne9q7FJFgooLTBuzZ6Mh4DinnLaV7h6pPZtNJQQ8aGEVw");
+    for (const chainCode of [cc.slice(0, 31), new Uint8Array(33), Array.from(cc), null]) {
+      assert.throws(() => encodeXprv(chainCode, key), Error);
+    }
+    const mainnetWif = encodeWifCompressed(key);
+    assert.equal(mainnetWif, encodeWifCompressed(key, false));
+    assert.equal(mainnetWif, "KyNcZu2qBVHrfAABmJcTFdAyR3SdyDdfVGsQ7vX25HEgWdcpGBx3");
+    assert.equal(encodeWifCompressed(key, true), "cPjc2p2gcYz7pbdT9iRacwg33Gk3dfjMZK1sELyXaPtgmNfsLRTT");
+    assert.equal(key[0], 0x40);
+    assert.equal(cc[0], 1);
+  });
+
+  test("encodeRfc1924Base85 accepts only complete four-byte groups", () => {
+    assert.equal(encodeRfc1924Base85(new Uint8Array()), "");
+    assert.equal(encodeRfc1924Base85(new Uint8Array(4)), "00000");
+    assert.equal(encodeRfc1924Base85(Uint8Array.of(255, 255, 255, 255)), "|NsC0");
+    assert.equal(encodeRfc1924Base85(Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8)), "0RjUA1qKHQ");
+    for (const length of [1, 3, 5, 7]) {
+      assert.throws(() => encodeRfc1924Base85(new Uint8Array(length)), Error);
+    }
+    for (const input of [[0, 0, 0, 0], null, "abcd"]) {
+      assert.throws(() => encodeRfc1924Base85(input), Error);
+    }
+  });
+
+  test("bip85SecretLength tracks live children and zeroes after wiping", () => {
+    assert.equal(bip85SecretLength(null), 0);
+    assert.equal(bip85SecretLength(undefined), 0);
+    const children = [
+      [deriveHex(root, { numBytes: 16 }), 32],
+      [deriveHex(root, { numBytes: 64 }), 128],
+      [deriveWif(root), 52],
+      [deriveXprv(root), 111],
+      [derivePwdBase64(root, { length: 21 }), 21],
+      [derivePwdBase85(root, { length: 12 }), 12]
+    ];
+    for (const [child, length] of children) {
+      assert.equal(bip85SecretLength(child), length);
+      assert.equal(bip85SecretLength(child), child.secret.length);
+    }
+    const phrase = deriveBip39(root, { words: 12 });
+    assert.equal(bip85SecretLength(phrase), 0);
+    children.push([phrase, 0]);
+    for (const [child] of children) {
+      wipeBip85Result(child);
+      assert.equal(bip85SecretLength(child), 0);
+      assert.equal(child.secret, "");
+      assert.equal(child.entropyHex, "");
+    }
+  });
+
+  test("the testnet XPRV child preserves the BIP-85 key material", () => {
+    const secret = deriveXprv(root, { testnet: true }).secret;
+    assert.equal(secret, "tprv8ZgxMBicQKsPdh5yFmJBEQgjf3oaE8YyyEgS7CnEHXyPe9eGtubocMTq2BdvXjP6E9smCHogUm5ywmbfWPPhpVS3tM2MZbTaCPoTB1Yq51L");
+    const testnet = HDKey.fromExtendedKey(secret, { private: 0x04358394, public: 0x043587cf });
+    const mainnet = HDKey.fromExtendedKey(deriveXprv(root).secret);
+    assert.equal(hexCoder.encode(testnet.privateKey), hexCoder.encode(mainnet.privateKey));
+    assert.equal(hexCoder.encode(testnet.chainCode), hexCoder.encode(mainnet.chainCode));
+    assert.equal(testnet.depth, 0);
+    assert.equal(testnet.index, 0);
+    assert.equal(testnet.parentFingerprint, 0);
+  });
+
+  test("hardened paths reject malformed input and root paths before deriving", () => {
+    for (const indices of [[], "x", null]) {
+      assert.throws(() => hardenedPath(indices), Error);
+    }
+    assert.equal(hardenedPath([0]), "m/0'");
+    const standIn = {
+      calls: 0,
+      privateKey: Uint8Array.from(key),
+      derive() { this.calls++; return this; },
+      wipePrivateData() {}
+    };
+    for (const path of ["m", " m ", "m'", " m' ", "M", "\tM'\n"]) {
+      assert.throws(() => deriveBip85Entropy(standIn, path), Error);
+    }
+    assert.equal(standIn.calls, 0);
+  });
+
+  test("deriveBip85Entropy wipes a derived child but not a root handed back by derive", () => {
+    const k = Uint8Array.from(key);
+    let wiped = 0;
+    const child = { privateKey: k, wipePrivateData() { wiped++; } };
+    const entropy = deriveBip85Entropy({ derive: () => child }, "m/83696968'/0'/0'");
+    assert.equal(entropy.length, 64);
+    assert.equal(wiped, 1);
+    assert.ok(k.every((byte) => byte === 0));
+    const rootKey = Uint8Array.from(key);
+    let rootWiped = 0;
+    const self = {
+      privateKey: rootKey,
+      derive() { return this; },
+      wipePrivateData() { rootWiped++; }
+    };
+    const rootEntropy = deriveBip85Entropy(self, "m/83696968'/0'/0'");
+    assert.equal(rootEntropy.length, 64);
+    assert.equal(rootWiped, 0);
+  });
+
+  test("WIF, XPRV and BIP39 intermediate secret bytes are wiped", () => {
+    const [, wifFills] = zeroFills(() => encodeWifCompressed(key));
+    assert.ok(wifFills.some((bytes) => (
+      bytes.length === 34 &&
+      bytes[0] === 128 &&
+      bytes[33] === 1 &&
+      key.every((byte, i) => bytes[i + 1] === byte)
+    )));
+    const [, xprvFills] = zeroFills(() => encodeXprv(cc, key));
+    assert.ok(xprvFills.some((bytes) => bytes.length === 32 && key.every((byte, i) => bytes[i] === byte)));
+    const [child, seen] = zeroFills(() => deriveBip39(root, { words: 12 }));
+    assert.ok(seen.some((bytes) => bytes.length === 64 && child.entropy.every((byte, i) => bytes[i] === byte)));
+  });
+}
