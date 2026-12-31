@@ -1789,6 +1789,59 @@ test("an uncancelable mask-paste rollback expires with its turn in a shown field
   assert.equal(field.value, "new words");
 });
 
+test("an uncancelable beforeinput mask-paste rollback expires with its turn in a shown field", async () => {
+  const { field, last } = maskBound(() => false);
+  field.value = "old words";
+  assert.equal(field.dispatchEvent({
+    type: "beforeinput",
+    inputType: "insertFromPaste",
+    data: VAULT_MASK.repeat(4),
+    cancelable: false,
+    isComposing: false,
+  }), true);
+  // Nothing was pasted.
+  await turn();
+  field.value = "new words";
+  field.dispatchEvent({ type: "input" });
+  assert.equal(field.value, "new words");
+  assert.equal(last(), null);
+});
+
+test("an uncancelable beforeinput mask-paste rollback expires with its turn in a masked field", async () => {
+  const { field, vault, last } = maskBound();
+  assert.equal(field.dispatchEvent({
+    type: "beforeinput",
+    inputType: "insertFromPaste",
+    data: VAULT_MASK.repeat(4),
+    cancelable: false,
+    isComposing: false,
+  }), true);
+  // Nothing was pasted.
+  await turn();
+  field.value = "filled";
+  field.dispatchEvent({ type: "input" });
+  assert.equal(vault.text(), "filled");
+  masked(field, vault);
+  assert.equal(last(), null);
+});
+
+test("a cancelable beforeinput mask-paste notice expires with its turn in a shown field", async () => {
+  const { field, last } = maskBound(() => false);
+  assert.equal(field.dispatchEvent({
+    type: "beforeinput",
+    inputType: "insertFromPaste",
+    data: `ab${VAULT_MASK}cd`,
+    cancelable: true,
+    isComposing: false,
+  }), true);
+  // Nothing was pasted.
+  await turn();
+  field.value = `x${VAULT_MASK}y`;
+  field.dispatchEvent({ type: "input" });
+  assert.equal(field.value, `x${VAULT_MASK}y`);
+  assert.equal(last(), null);
+});
+
 test("a same-turn paste still lands after an earlier announcement expired", async () => {
   const { field, vault } = maskBound();
   field.type("keep");
