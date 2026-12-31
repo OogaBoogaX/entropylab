@@ -3813,5 +3813,7 @@
   "This output pays your key at an account or index beyond those compared with this session wallet. A wallet restored from your seed may not show these coins. Check the account and index against your wallet before you sign.": "a57ad75acc8c2df1a36768d41906c2113c408345add37c1cf4a18e175c81c28b",
   "{count} outputs worth {amount} BTC are not in this session wallet.": "70705dba93b52351f2cf820cbe2b8ae78b327cc4e64017cae2167b263b90c36d",
   "{change} BTC returns to your key. If any of them is not a payment you meant to make, or you expected more change, do not sign.": "2717c500306b80e95644d5db0125bbcb9458e1330fb81f4348feece697454197",
-  "Clear labels": "db55df8e85738ee8a5e0839b21f02269b8b69a7b762848dc89febfcc0953d37b"
+  "Clear labels": "db55df8e85738ee8a5e0839b21f02269b8b69a7b762848dc89febfcc0953d37b",
+  "Entering a phrase you already have? If its last word is not in this list, check every word and its position against your backup. Do not choose a different last word.": "f31d0504cb6b7cdccd0c8c432d1ac92c3b11eae53c9bc25ceb1596c415618170",
+  "The offer is priced in {currency}. This page knows no exchange rate, so the invoice amount was not checked against the offer. Check the amount yourself before you pay.": "7b1aac64f55bb13ca2d9bb552b7870021e34c5e3cb22a55d6b3153e8f8e6a2c7"
 }
