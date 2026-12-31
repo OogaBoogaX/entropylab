@@ -14417,7 +14417,7 @@ function hodlFinalSigs(entries, witnessUtxo, tx, index, signatureChecks) {
     else {
       uninspected += 1;
       let parts = hodlSigParts(signature.der), looseR = parts ? parts.r : hodlDerRLoose(signature.der);
-      if (looseR) keyless.push({ input: index, r: looseR, hex: hodlHex.encode(looseR), s: parts ? parts.s : null });
+      if (looseR) keyless.push({ input: index, r: looseR, hex: hodlHex.encode(looseR), s: parts ? parts.s : null, der: signature.der });
     }
   }
   return { signatures, keyless, uninspected, malformed };
@@ -14665,6 +14665,7 @@ function hodlKeylessNonceMatches(keyed, keyless) {
           b = group[second].record;
         if (!group[first].unknown && !group[second].unknown) continue;
         if (a.input === b.input && a.s && b.s && hodlEq(a.s, b.s)) continue;
+        if (a.input === b.input && !a.s && !b.s && a.der && b.der && hodlEq(a.der, b.der)) continue;
         matches.push([a, b]);
       }
   }
@@ -14680,7 +14681,7 @@ function hodlKeylessNonceHtml(matches) {
       let group = groups.get(tag);
       if (!group) groups.set(tag, (group = { tag, records: [], inputs: new Set(), seen: new Set(), readable: new Set(), lowest: Infinity }));
       if (group.seen.has(record)) continue;
-      let signature = record.s ? record.input + ":" + hodlHex.encode(record.s) : "";
+      let signature = record.s ? record.input + ":" + hodlHex.encode(record.s) : record.der ? record.input + ":der:" + hodlHex.encode(record.der) : "";
       if (signature && group.readable.has(signature)) continue;
       group.seen.add(record);
       if (signature) group.readable.add(signature);
@@ -21437,7 +21438,7 @@ function hodlRenderRawTx(tx, nonceSourceTag = new Uint8Array(), nonceCheckedAt =
       // but its r is readable and is still compared, as signer unknown. It
       // stays counted as uninspected and out of rValues, the r list and the
       // nonce history.
-      if (looseR) keyless.push({ input: signature.input, r: looseR, hex: hodlHex.encode(looseR), s: parts ? parts.s : null });
+      if (looseR) keyless.push({ input: signature.input, r: looseR, hex: hodlHex.encode(looseR), s: parts ? parts.s : null, der: signature.der });
       return;
     }
     rValues.push({

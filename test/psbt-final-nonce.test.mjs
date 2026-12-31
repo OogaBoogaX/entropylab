@@ -139,6 +139,10 @@ const derEncode = (r, s) => {
   const body = Uint8Array.of(...enc(r), ...enc(s));
   return Uint8Array.of(0x30, body.length, ...body);
 };
+const derEncodeLooseR = (r, s) => {
+  const strict = derEncode(r, s);
+  return Uint8Array.of(strict[0], strict[1] + 1, strict[2], strict[3] + 1, 0, ...strict.slice(4));
+};
 
 // Sign a 32-byte digest with an explicit nonce (test-only; the app never
 // generates or fixes nonces itself).
@@ -459,7 +463,7 @@ test("a finalized wrapped or P2WSH pair that reuses a nonce is reported as reuse
 // Two candidate keys and no previous output leave these finalized signatures
 // unattributable while their independently constructed DER r/s remain readable.
 const keylessFinalEntry = (...signatures) => unkeyed(7, Uint8Array.from([
-  ...signatures.flatMap(([r, s]) => [...push(Uint8Array.of(...derEncode(r, s), 1))]),
+  ...signatures.flatMap(([r, s, encode = derEncode]) => [...push(Uint8Array.of(...encode(r, s), 1))]),
   ...push(PUBKEY),
   ...push(compressed(11n)),
 ]));
@@ -596,7 +600,7 @@ const everyValueRawTx = (inputs) => ({
   segwit: true,
   inputs: inputs.map((signatures, vout) => {
     const witness = [new Uint8Array()];
-    for (const [r, s] of signatures) witness.push(Uint8Array.of(...derEncode(r, s), 1));
+    for (const [r, s, encode = derEncode] of signatures) witness.push(Uint8Array.of(...encode(r, s), 1));
     witness.push(everyValueScript);
     return {
       txid: new Uint8Array(32).fill(0x30 + vout),
@@ -696,6 +700,36 @@ for (const [label, render] of [["PSBT", everyValuePsbt], ["raw", everyValueRaw]]
     everyValueCheck(render(Array.from({ length: 21 }, (_, index) => [[1n, BigInt(index + 2)]])), 21, expected);
   });
 }
+
+const looseSignature = (r, s) => [r, s, derEncodeLooseR];
+
+for (const [label, render] of [["PSBT", everyValuePsbt], ["raw", everyValueRaw]]) {
+  test(`identical loose copies are one signature only within one input in the ${label} view`, () => {
+    assert.equal(everyValueParagraphs(render([
+      [looseSignature(1n, 2n), looseSignature(1n, 2n)],
+    ])).length, 0);
+
+    everyValueCheck(render([
+      [looseSignature(1n, 2n), looseSignature(1n, 3n)],
+    ]), 2, ["2", "0"]);
+
+    everyValueCheck(render([
+      [looseSignature(1n, 2n)],
+      [looseSignature(1n, 2n)],
+    ]), 2, ["0", "1"]);
+
+    everyValueCheck(render([
+      [looseSignature(1n, 2n), looseSignature(1n, 2n)],
+      [looseSignature(1n, 3n)],
+    ]), 2, ["0", "1"]);
+  });
+}
+
+test("hodlKeylessNonceMatches still pairs records without DER or with only one readable s", () => {
+  const looseRecord = { input: 0, r: bytes32(1n), s: null };
+  assert.equal(view.hodlKeylessNonceMatches([], [looseRecord, { ...looseRecord }]).length, 1);
+  assert.equal(view.hodlKeylessNonceMatches([], [looseRecord, { ...looseRecord, s: bytes32(2n) }]).length, 1);
+});
 
 test("hodlKeylessNonceHtml returns empty output for no matches and sorts groups by lowest input", async () => {
   const interpolate = (text, vars = {}) => String(text).replace(/\{(\w+)\}/g, (match, key) => Object.hasOwn(vars, key) ? String(vars[key]) : match);
