@@ -3821,5 +3821,9 @@
   "Quantity": "Quantité",
   "The quantity is missing or is not one the offer allows.": "La quantité est manquante ou n'est pas celle que l'offre autorise.",
   "The payer's request asked to pay more than the offer's price ({price} msat).": "La demande du payeur demandait de payer plus que le prix de l'offre ({price} msat).",
-  "The payer's request is below the offer's price ({price} msat).": "La demande du payeur est inférieure au prix de l'offre ({price} msat)."
+  "The payer's request is below the offer's price ({price} msat).": "La demande du payeur est inférieure au prix de l'offre ({price} msat).",
+  "Network is set to Bitcoin, but coin type 1 is for Testnet, Signet and Regtest. Choose one of those networks, or change the coin type to 0.": "Le réseau est défini sur Bitcoin, mais le type de pièce 1 est pour Testnet, Signet et Regtest. Choisissez l'un de ces réseaux ou changez le type de pièce pour 0.",
+  "Network is set to {network}, but coin type {coinType} gives real Bitcoin addresses. Change the coin type to 1, or choose Bitcoin as the network.": "Le réseau est défini sur {network}, mais le type de pièce {coinType} donne de vraies adresses Bitcoin. Changez le type de pièce pour 1, ou choisissez Bitcoin comme réseau.",
+  "Coin type": "Type de pièce",
+  "Sets the network for the whole page.": "Définit le réseau pour toute la page."
 }
