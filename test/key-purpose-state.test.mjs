@@ -896,6 +896,19 @@ test("Derive Key refuses mainnet coin types on test networks but still allows th
   }
 });
 
+test("a reviewed import with an unreadable network is refused before a wallet is built", async () => {
+  for (const saved of ["", "litecoin"]) {
+    for (const pageNetwork of ["mainnet", "testnet", "signet", "regtest"]) {
+      const coinType = pageNetwork === "mainnet" ? 0 : 1;
+      const ui = keyNetworkHarness(coinType, pageNetwork);
+      Object.assign(ui.current(), { isLab: true, importedKeyId: 9, editSourceId: null, importedNetworkChoice: saved });
+      const error = await refusedKeyNetwork(ui);
+      assert.equal(typeof error.key, "string");
+      assert.equal(own(error, "vars"), false);
+    }
+  }
+});
+
 test("a saved key's own network still derives when the page is on the other family", async () => {
   const blocked = keyNetworkHarness(1, "mainnet");
   assert.equal(own(await refusedKeyNetwork(blocked), "vars"), false);
@@ -1044,6 +1057,7 @@ const privateKeyNetworkFunctions = [
 // regression fails on the throwing network read rather than on an import.
 if (/^function hodlPrivateKeyDisplayNetwork\(/m.test(source)) privateKeyNetworkFunctions.push("hodlPrivateKeyDisplayNetwork");
 if (/^function hodlKeyFormNetworkChoice\(/m.test(source)) privateKeyNetworkFunctions.push("hodlKeyFormNetworkChoice", "hodlNetworkFamily");
+if (/^function hodlKeySavedNetwork\(/m.test(source)) privateKeyNetworkFunctions.push("hodlKeySavedNetwork");
 
 function privateKeyNetworkHarness(coinType, pageNetwork, state = null) {
   const network = {
@@ -1075,6 +1089,7 @@ function privateKeyNetworkHarness(coinType, pageNetwork, state = null) {
     hodlNetworkChoice: pageNetwork,
     hodlKeys: state ? [state] : [],
     hodlActiveKey: 0,
+    hodlKeyManagerPending: [],
     document: {
       getElementById: (id) => id === "network" ? network : id === "key" ? input : id === "private-keyboard" ? keyboard : id === "secure-key-status" ? statusLine : id === "private-key-meta" ? meta : null,
       querySelector: () => ({ value: "wif" }),
@@ -1278,6 +1293,67 @@ test("the ready cue requires a readable coin type in the key form's family", () 
     assert.equal(rows.length, 2, label);
     assert.equal(rows[0][1].value, "1", label);
     assert.deepEqual(cueTones(rows), ["error"], label);
+  }
+  const assertReady = (label, ui) => {
+    const rows = renderReady(ui);
+    assert.equal(rows.length, 3, label);
+    assert.equal(rows[0][1].value, "1", label);
+    assert.deepEqual(cueTones(rows), ["", "error"], label);
+  };
+  const assertNotReady = (label, ui) => {
+    const rows = renderReady(ui);
+    assert.equal(rows.length, 2, label);
+    assert.equal(rows[0][1].value, "1", label);
+    assert.deepEqual(cueTones(rows), ["error"], label);
+  };
+  for (const [coinType, pageNetwork] of [["0'", "mainnet"], ["1'", "testnet"]]) {
+    for (const importedNetworkChoice of ["", "litecoin"]) {
+      assertNotReady(`edited ${importedNetworkChoice}`, privateKeyNetworkHarness(coinType, pageNetwork, { ...edited, importedNetworkChoice }));
+    }
+    for (const network of ["litecoin", ""]) {
+      assertNotReady(`reviewed fields ${network}`, privateKeyNetworkHarness(coinType, pageNetwork, {
+        isLab: true, importedKeyId: 9, editSourceId: null, importedNetworkChoice: null, fields: { network },
+      }));
+    }
+    assertNotReady("reviewed empty choice", privateKeyNetworkHarness(coinType, pageNetwork, {
+      isLab: true, importedKeyId: 9, editSourceId: null, importedNetworkChoice: "", fields: { network: pageNetwork },
+    }));
+    const pendingUnknown = privateKeyNetworkHarness(coinType, pageNetwork, {
+      isLab: true, importedKeyId: 9, editSourceId: null, importedNetworkChoice: null, fields: { network: pageNetwork },
+    });
+    pendingUnknown.context.hodlKeyManagerPending.push({ id: 9, fields: { network: "litecoin" } });
+    assertNotReady("reviewed pending unknown", pendingUnknown);
+    assertReady("reviewed with no saved network", privateKeyNetworkHarness(coinType, pageNetwork, {
+      isLab: true, importedKeyId: 9, editSourceId: null, importedNetworkChoice: undefined, fields: { network: undefined },
+    }));
+    assertReady("edited with no saved network", privateKeyNetworkHarness(coinType, pageNetwork, { ...edited, importedNetworkChoice: null }));
+    assertReady("new key", privateKeyNetworkHarness(coinType, pageNetwork));
+  }
+  assertReady("reviewed signet", privateKeyNetworkHarness("1'", "mainnet", {
+    isLab: true, importedKeyId: 9, editSourceId: null, importedNetworkChoice: "signet", fields: { network: "mainnet" },
+  }));
+});
+
+test("hodlKeySavedNetwork follows Derive Key's saved-network precedence", () => {
+  const ui = privateKeyNetworkHarness("0'", "mainnet");
+  const reviewed = { isLab: true, importedKeyId: 9, editSourceId: null, importedNetworkChoice: null, fields: { network: "testnet" } };
+  const cases = [
+    ["null state", null, undefined, []],
+    ["finished key", { isLab: false, importedKeyId: 9, importedNetworkChoice: "signet" }, undefined, []],
+    ["new key", { isLab: true, importedKeyId: null, editSourceId: null, importedNetworkChoice: "signet" }, undefined, []],
+    ["edited signet", { isLab: true, importedKeyId: null, editSourceId: 7, importedNetworkChoice: "signet" }, "signet", []],
+    ["edited empty", { isLab: true, importedKeyId: null, editSourceId: 7, importedNetworkChoice: "" }, "", []],
+    ["edited null", { isLab: true, importedKeyId: null, editSourceId: 7, importedNetworkChoice: null }, undefined, []],
+    ["reviewed choice first", { ...reviewed, importedNetworkChoice: "signet" }, "signet", [{ id: 9, fields: { network: "regtest" } }]],
+    ["reviewed pending entry", reviewed, "regtest", [{ id: 8, fields: { network: "signet" } }, { id: 9, fields: { network: "regtest" } }]],
+    ["reviewed fields", reviewed, "testnet", []],
+    ["reviewed empty choice", { ...reviewed, importedNetworkChoice: "" }, "", [{ id: 9, fields: { network: "regtest" } }]],
+    ["reviewed empty pending entry", reviewed, "", [{ id: 9, fields: { network: "" } }]],
+    ["reviewed empty fields", { ...reviewed, fields: { network: "" } }, "", []],
+  ];
+  for (const [label, state, expected, pending] of cases) {
+    ui.context.hodlKeyManagerPending = pending;
+    assert.equal(ui.context.hodlKeySavedNetwork(state), expected, label);
   }
 });
 

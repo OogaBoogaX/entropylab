@@ -8564,7 +8564,8 @@ function hodlRenderPrivateKeyInputState(input) {
   let kind = hodlNormalizePrivateKeyKind(document.querySelector('input[name="kk"]:checked')?.value, input.value), network = hodlPrivateKeyDisplayNetwork(), analysis = hodlPrivateKeyInputAnalysis(input.value, kind, network), meta = document.getElementById("private-key-meta"), invalid = analysis.invalidRanges.length > 0, progress = analysis.progress;
   let showReadyCue = false;
   try {
-    showReadyCue = hodlNetworkFamily(hodlSelectedKeyNetwork()) === hodlNetworkFamily(hodlKeyFormNetworkChoice(hodlKeys[hodlActiveKey]));
+    let saved = hodlKeySavedNetwork(hodlKeys[hodlActiveKey]) ?? hodlNetworkChoice;
+    showReadyCue = ["mainnet", "testnet", "signet", "regtest"].includes(saved) && hodlNetworkFamily(hodlSelectedKeyNetwork()) === hodlNetworkFamily(saved);
   } catch {}
   input.classList.toggle("bad", invalid);
   input.setAttribute("aria-invalid", String(invalid));
@@ -21623,6 +21624,16 @@ function hodlKeyFormNetworkChoice(state) {
   let edited = state?.isLab && state.importedKeyId == null && state.editSourceId != null;
   let network = reviewed ? state.importedNetworkChoice || state.fields.network : edited ? state.importedNetworkChoice : hodlNetworkChoice;
   return ["mainnet", "testnet", "signet", "regtest"].includes(network) ? network : hodlNetworkChoice;
+}
+
+function hodlKeySavedNetwork(state) {
+  if (!state?.isLab) return undefined;
+  if (state.importedKeyId != null) {
+    let importedInput = hodlKeyManagerPending.find((entry) => entry.id === state.importedKeyId);
+    return state.importedNetworkChoice ?? importedInput?.fields.network ?? state.fields?.network;
+  }
+  if (state.editSourceId != null) return state.importedNetworkChoice ?? undefined;
+  return undefined;
 }
 
 function hodlKeyManagerSyncReviewedContext() {
