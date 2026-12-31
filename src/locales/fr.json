@@ -3817,5 +3817,9 @@
   "This descriptor has no script wrapper; bare multisig is not supported. Paste the full descriptor from your wallet; do not add a wrapper yourself. Nothing was imported.": "Ce descripteur n'a pas d'enveloppe de script ; le multisig nu n'est pas pris en charge. Collez le descripteur complet de votre portefeuille ; n'ajoutez pas vous-même d'enveloppe. Rien n'a été importé.",
   "With 1-of-{n}, any one key can spend all funds without the other co-signers.": "Avec 1 sur {n}, une seule clé peut dépenser tous les fonds sans les autres co-signataires.",
   "Not on the standard path for: {types}. Keep the full path shown for each with every wallet backup. A wallet searching only standard paths will not find these addresses.": "Pas sur le chemin standard pour : {types}. Conservez le chemin complet indiqué pour chacun avec chaque sauvegarde de portefeuille. Un portefeuille recherchant uniquement les chemins standard ne trouvera pas ces adresses.",
-  "These outputs are valid only for a transaction that spends exactly these inputs on {network}. If any input changes, compute them again.": "Ces sorties ne sont valides que pour une transaction qui dépense exactement ces entrées sur {network}. Si une entrée change, recalculez-les."
+  "These outputs are valid only for a transaction that spends exactly these inputs on {network}. If any input changes, compute them again.": "Ces sorties ne sont valides que pour une transaction qui dépense exactement ces entrées sur {network}. Si une entrée change, recalculez-les.",
+  "Quantity": "Quantité",
+  "The quantity is missing or is not one the offer allows.": "La quantité est manquante ou n'est pas celle que l'offre autorise.",
+  "The payer's request asked to pay more than the offer's price ({price} msat).": "La demande du payeur demandait de payer plus que le prix de l'offre ({price} msat).",
+  "The payer's request is below the offer's price ({price} msat).": "La demande du payeur est inférieure au prix de l'offre ({price} msat)."
 }
