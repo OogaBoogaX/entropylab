@@ -2749,6 +2749,46 @@ test("a redraw that changes nothing is not repeated", () => {
   assert.equal(redraws, 1, "a redraw that left the dataset unchanged was repeated");
 });
 
+test("no redraw while Secure entry is on", () => {
+  const state = createOnlineLockState();
+  const control = { id: "secure-entry-switch", tagName: "INPUT", type: "checkbox", disabled: false, dataset: {} };
+  let redraws = 0;
+  const redraw = () => { redraws += 1; };
+  const page = onlineLockPageHarness({
+    network: "mainnet", onLine: true, keyNetwork: "mainnet", fields: [control],
+    globals: { hodlOnlineLockCreateState: () => state, hodlRenderSecureEntryControl: redraw, hodlSecureEntryOn: true },
+  });
+  page.reevaluate();
+  page.reevaluate();
+  page.reevaluate();
+  assert.equal(redraws, 0, "the control was redrawn while Secure entry was on");
+  assert.equal(control.disabled, true, "the switch stayed enabled while the lock refused Secure entry");
+});
+
+test("a redraw that failed to show the reason is tried again the next time the lock becomes the reason", () => {
+  const state = createOnlineLockState();
+  const control = { id: "secure-entry-switch", tagName: "INPUT", type: "checkbox", disabled: false, dataset: {} };
+  let redraws = 0;
+  const redraw = () => { redraws += 1; };
+  const page = onlineLockPageHarness({
+    network: "mainnet", onLine: true, keyNetwork: "mainnet", fields: [control],
+    globals: { hodlOnlineLockCreateState: () => state, hodlRenderSecureEntryControl: redraw, hodlSecureEntryOn: false },
+  });
+  page.reevaluate();
+  assert.equal(redraws, 1, "the lock did not redraw the control when it became the reason");
+  assert.equal(control.disabled, true, "the switch stayed enabled while the lock refused Secure entry");
+  state.setOptIn(true);
+  page.reevaluate();
+  assert.equal(redraws, 1, "the control was redrawn after the opt-in despite no redraw being needed");
+  assert.equal(control.disabled, false, "the switch stayed disabled after the opt-in");
+  state.setOptIn(false);
+  page.reevaluate();
+  assert.equal(redraws, 2, "the failed redraw was not retried when the lock became the reason again");
+  assert.equal(control.disabled, true, "the switch stayed enabled when the lock refused Secure entry again");
+  page.reevaluate();
+  assert.equal(redraws, 2, "the failed redraw was repeated without a new lock transition");
+});
+
 test("no redraw while the lock is not the reason", () => {
   const state = createOnlineLockState();
   const control = { id: "secure-entry-switch", tagName: "INPUT", type: "checkbox", disabled: false, dataset: {} };
