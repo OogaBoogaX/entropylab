@@ -3826,5 +3826,7 @@
   "The quantity is missing or is not one the offer allows.": "A quantidade está faltando ou não é uma das permitidas pela oferta.",
   "The payer's request asked to pay more than the offer's price ({price} msat).": "A solicitação do pagador pediu para pagar mais do que o preço da oferta ({price} msat).",
   "The payer's request is below the offer's price ({price} msat).": "A solicitação do pagador está abaixo do preço da oferta ({price} msat).",
-  "Sets the network for the whole page.": "Define a rede para toda a página."
+  "Sets the network for the whole page.": "Define a rede para toda a página.",
+  "That text is only {char} characters, the mask of a hidden field, so it was not entered. Type the character if it is really part of your passphrase.": "Esse texto tem apenas {char} caracteres, a máscara de um campo oculto, então não foi inserido. Digite o caractere se ele realmente faz parte da sua passphrase.",
+  "Your passphrase contains a literal bullet ({char}). If you copied it from a masked field, you may have copied the mask instead of your passphrase.": "Sua passphrase contém um caractere de marcador literal ({char}). Se você o copiou de um campo mascarado, pode ter copiado a máscara em vez da sua passphrase."
 }
