@@ -144,6 +144,55 @@ test("ordinary station derivation retains existing identity-based replacement", 
   assert.equal(context.hodlMsigs[1].name, original.name);
 });
 
+test("ordinary station derivation keeps finished wallets on separate networks", () => {
+  const { context, original } = harness();
+  original.result = { ...original.result, network: "testnet" };
+  const derive = (network) => {
+    context.hodlActiveMsig = 0;
+    Object.assign(context.hodlMsigs[0], {
+      fields: json(fields),
+      result: { ...original.result, network },
+    });
+    context.hodlCommitDerivedMsig();
+  };
+
+  derive("testnet");
+  assert.equal(context.hodlMsigs.length, 2);
+  assert.equal(context.hodlActiveMsig, 1);
+  assert.equal(context.hodlMsigs[1].id, original.id);
+
+  derive("regtest");
+  assert.equal(context.hodlMsigs.length, 3);
+  assert.equal(context.hodlActiveMsig, 2);
+  assert.equal(context.hodlMsigs[1].result.network, "testnet");
+  assert.equal(context.hodlMsigs[2].result.network, "regtest");
+  const regtest = context.hodlMsigs[2];
+  const regtestBefore = json(regtest);
+
+  derive("testnet");
+  assert.equal(context.hodlMsigs.length, 3);
+  assert.equal(context.hodlMsigs.filter((state) => !state.isLab).length, 2);
+  assert.equal(context.hodlActiveMsig, 1);
+  assert.equal(context.hodlMsigs[1].id, original.id);
+  assert.equal(context.hodlMsigs[1].name, original.name);
+  assert.equal(context.hodlMsigs[1].result.network, "testnet");
+  assert.equal(context.hodlMsigs[2], regtest);
+  assert.deepEqual(json(regtest), regtestBefore);
+});
+
+test("ordinary station derivation fills a matching entry without a result", () => {
+  const { context, original } = harness();
+  const result = { ...original.result, network: "testnet" };
+  original.result = null;
+  context.hodlActiveMsig = 0;
+  Object.assign(context.hodlMsigs[0], { fields: json(fields), result });
+  context.hodlCommitDerivedMsig();
+  assert.equal(context.hodlMsigs.length, 2);
+  assert.equal(context.hodlActiveMsig, 1);
+  assert.equal(context.hodlMsigs[1].id, original.id);
+  assert.equal(context.hodlMsigs[1].result.network, "testnet");
+});
+
 test("a listed wallet derived from the same keys gets its own tab instead of replacing the sorted one", () => {
   const { context, original } = harness();
   const before = json(original);
@@ -534,6 +583,48 @@ test("a reopened multisig keeps its exact chain until the user chooses another n
   assert.equal(await second.context.hodlBuildMsig(second.progress), true, second.elements["msig-error"].textContent);
   assert.equal(second.context.hodlWalletResult.network, "signet");
   assert.equal(second.context.hodlMsigs.length, walletCount + 1);
+});
+
+test("an edited wallet checks the form family when its network matches the page", async () => {
+  for (const [pageNetwork, coinType, formFamily] of [
+    ["regtest", "0", "mainnet"],
+    ["mainnet", "1", "testnet"],
+  ]) {
+    const { context, original, lab, elements, progress } = networkEditHarness(pageNetwork, pageNetwork);
+    elements["msig-network"].value = coinType;
+    const originalBefore = json(original), fieldsBefore = json(lab.fields);
+    let keyReads = 0;
+    context.hodlValidatedMsigInputs = () => {
+      keyReads += 1;
+      throw new Error("card 1 key is unreadable");
+    };
+
+    assert.equal(await context.hodlBuildMsig(progress), false, `${pageNetwork}: derivation must be refused`);
+    assert.equal(keyReads, 0, `${pageNetwork}: no co-signer was read`);
+    assert.deepEqual(json(context.errorSpec?.vars ?? null), {
+      walletNetwork: NETWORK_LABELS[formFamily],
+      pageNetwork: NETWORK_LABELS[pageNetwork],
+    });
+    assert.equal(context.hodlMsigs.length, 2, "no wallet was added");
+    assert.deepEqual(json(original), originalBefore);
+    assert.deepEqual(json(lab.fields), fieldsBefore);
+    assert.equal(lab.result, null);
+  }
+});
+
+test("an edited Regtest wallet on a Bitcoin page still names Regtest", async () => {
+  const { context, progress } = networkEditHarness("mainnet", "regtest");
+  let keyReads = 0;
+  context.hodlValidatedMsigInputs = () => {
+    keyReads += 1;
+    throw new Error("card 1 key is unreadable");
+  };
+  assert.equal(await context.hodlBuildMsig(progress), false);
+  assert.equal(keyReads, 0);
+  assert.deepEqual(json(context.errorSpec?.vars ?? null), {
+    walletNetwork: NETWORK_LABELS.regtest,
+    pageNetwork: NETWORK_LABELS.mainnet,
+  });
 });
 
 test("a fresh multisig station refuses a family mismatch before reading a co-signer", async () => {

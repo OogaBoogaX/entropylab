@@ -13095,7 +13095,7 @@ async function hodlBuildMsig(progress, action = "derive") {
   hodlSetWorkspaceError("msig", null);
   try {
     let chain = hodlNetworkChoice;
-    let lab = hodlMsigs[hodlActiveMsig], family = hodlNetworkFromCoinType(hodlReadCoinType(document.getElementById("msig-network"))), walletNetwork = lab?.walletNetwork || (hodlNetworkFamily(chain) === family ? chain : family);
+    let lab = hodlMsigs[hodlActiveMsig], family = hodlNetworkFromCoinType(hodlReadCoinType(document.getElementById("msig-network"))), walletNetwork = lab?.walletNetwork && lab.walletNetwork !== chain ? lab.walletNetwork : (hodlNetworkFamily(chain) === family ? chain : family);
     if (walletNetwork !== chain) throw hodlError("This wallet is for {walletNetwork}, but the page is set to {pageNetwork}. Choose {walletNetwork} in the Network menu, then derive again.", { walletNetwork: hodlTText(hodlNetworkNames[walletNetwork]), pageNetwork: hodlTText(hodlNetworkNames[chain]) });
     let {
       network,
@@ -23660,7 +23660,7 @@ function hodlCommitDerivedMsig(action = "derive") {
   let identity = hodlMsigIdentity(lab);
   let existing = -1;
   if (action === "update") existing = hodlMsigs.findIndex((state) => !state.isLab && state.id === lab.editSourceId);
-  else if (lab.editSourceId == null) existing = hodlMsigs.findIndex((state) => !state.isLab && hodlMsigIdentity(state) === identity);
+  else if (lab.editSourceId == null) existing = hodlMsigs.findIndex((state) => !state.isLab && (!state.result || state.result.network === lab.result.network) && hodlMsigIdentity(state) === identity);
   if (action === "update" && existing < 0) throw new Error(hodlTText("The original multisig is no longer available. Derive a new multisig instead."));
   if (existing >= 0) {
     hodlMsigs[existing] = hodlCloneDerivedMsig(lab, hodlMsigs[existing]);

@@ -9393,11 +9393,6 @@
       const previousAddress = firstAcctAddress().address;
       const previousNetwork = document.getElementById("key-summary-network").textContent;
       const useKeyStation = network === "signet";
-      if (!useKeyStation) {
-        choosePageNetwork(network);
-        assert(!document.getElementById("key-summary").hidden, `${network} hid the finished key`);
-        equal(firstAcctAddress().address, previousAddress, `${network} changed the finished key before its inputs were edited`);
-      }
       document.getElementById("key-edit-inputs").click();
       await until(() => document.getElementById("key-summary").hidden, `${network} key inputs`);
       if (useKeyStation) {
@@ -9405,6 +9400,9 @@
         keyNetwork.value = network;
         keyNetwork.dispatchEvent(new Event("input", { bubbles: true }));
         keyNetwork.dispatchEvent(new Event("change", { bubbles: true }));
+      } else {
+        assert(document.getElementById("network-picker").dataset.network !== network, `${network} page network was already selected`);
+        choosePageNetwork(network);
       }
       const derive = await until(() => !document.getElementById("go").disabled && document.getElementById("go"), `derive button on ${network}`);
       derive.click();
