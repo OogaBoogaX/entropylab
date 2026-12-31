@@ -453,42 +453,73 @@ const tooLongKeyA = `[${fingerprint}/48h/0h/0h/2h/7]${zpubA}`;
 const tooShortKeyA = `[${fingerprint}/48h/0h/0h]${zpubA}`;
 const formatImportText = (text, vars = {}) => String(text).replace(/\{(\w+)\}/g, (match, name) => String(vars[name] ?? match));
 
-async function loadImporterStubbed({ scriptKind = () => "p2wsh", onFill = () => {} } = {}) {
+async function loadImporterStubbed({ xpubs = ["", ""], scriptText = { p2sh: "Legacy", p2wsh: "Native SegWit" } } = {}) {
   const calls = [];
+  const fields = {
+    script: "p2sh", purpose: 45, keyOrder: "listed", m: "1", n: "2",
+    branchStart: "7", branchRange: "1", branchHardened: true,
+    xpubs: [...xpubs], locked: false,
+  };
+  const field = (name) => ({
+    get value() { return fields[name]; },
+    set value(value) { fields[name] = value; },
+    dispatchEvent() {},
+  });
+  const elements = {
+    "msig-key-order": field("keyOrder"),
+    "msig-branch-start": field("branchStart"),
+    "msig-branch-range": field("branchRange"),
+    "msig-branch-start-harden": {
+      get checked() { return fields.branchHardened; },
+      click() { fields.branchHardened = false; },
+    },
+  };
   const { hodlImportMsigDescriptor } = await loadAppFunctions(["hodlImportMsigDescriptor"], {
     stubs: {
-      hodlReadMsigXpubs: () => [],
+      hodlReadMsigXpubs: () => fields.xpubs,
       hodlMsigDescriptorTypeConflict: () => null,
-      hodlSetMsigScript: (kind) => calls.push(["script", kind]),
-      hodlSetMsigPurpose: () => {},
+      hodlSetMsigScript: (kind) => {
+        calls.push(["script", kind]);
+        fields.script = kind;
+      },
+      hodlSetMsigPurpose: (purpose) => {
+        fields.purpose = purpose;
+      },
       hodlStandardMsigPurpose: () => 48,
-      hodlSyncSelect: () => {},
-      hodlChangeMsigThreshold: () => {},
+      hodlSyncSelect: (select, value) => {
+        select.value = value;
+      },
+      hodlChangeMsigThreshold: (which, value) => {
+        fields[which] = value;
+      },
       hodlFillKeys: (keys) => {
         calls.push(["fill", keys]);
-        onFill();
+        fields.xpubs = [...keys];
       },
-      hodlSetMsigThresholdLock: (locked) => calls.push(["lock", locked]),
+      hodlSetMsigThresholdLock: (locked) => {
+        calls.push(["lock", locked]);
+        fields.locked = locked;
+      },
       hodlRefreshMsigSessionPickers: () => {},
       hodlValidatedMsigInputs: () => {},
       hodlSyncMsigClearButton: () => {},
-      hodlScriptKind: scriptKind,
-      hodlMultisigScriptText: (kind) => ({ p2sh: "Legacy", p2wsh: "Native SegWit" }[kind] || kind),
+      hodlScriptKind: () => fields.script,
+      hodlMultisigScriptText: (kind) => scriptText[kind] || kind,
       hodlT: formatImportText,
       hodlTText: formatImportText,
     },
   });
-  return { hodlImportMsigDescriptor, calls };
+  return { hodlImportMsigDescriptor, calls, elements, snapshot: () => JSON.stringify(fields) };
 }
 
-function runImporterStubbed(importer, descriptor) {
+function runImporterStubbed(importer, descriptor, elements = {}) {
   const status = { textContent: "", className: "", hidden: true, dataset: {} };
   const previousDocument = globalThis.document;
   globalThis.document = {
     getElementById(id) {
       if (id === "msig-descriptor") return { value: descriptor };
       if (id === "msig-descriptor-status") return status;
-      return null;
+      return elements[id] || null;
     },
   };
   try {
@@ -581,30 +612,82 @@ test("descriptor import skips the origin check for keys without origins", async 
   assert.deepEqual(imported.calls.map(([name]) => name), ["script", "fill", "lock"]);
 });
 
-test("a bare descriptor import names a script type selected by its key fill", async () => {
-  let filled = false;
-  const moved = await loadImporterStubbed({
-    scriptKind: () => filled ? "p2wsh" : "p2sh",
-    onFill: () => {
-      filled = true;
-    },
-  });
-  const movedStatus = runImporterStubbed(moved.hodlImportMsigDescriptor, `sortedmulti(2,${keyA}/0/*,${keyB}/0/*)`);
-  assert.match(movedStatus.textContent, /Native SegWit/);
-  assert.doesNotMatch(movedStatus.textContent, /kept the selected script type/);
-
-  const kept = await loadImporterStubbed();
-  const keptStatus = runImporterStubbed(kept.hodlImportMsigDescriptor, `sortedmulti(2,${keyA}/0/*,${keyB}/0/*)`);
-  assert.match(keptStatus.textContent, /kept the selected script type/);
+test("a successful descriptor import names the wrapper's script type and fills the form", async () => {
+  const scriptText = { p2sh: "token-legacy", "p2sh-p2wsh": "token-nested", p2wsh: "token-native" };
+  const expressions = [keyA, keyB, keyC].map((key) => `${key}/0/*`).join(",");
+  const cases = [
+    [`sh(sortedmulti(2,${expressions}))`, "p2sh", 2, "sorted"],
+    [`sh(wsh(multi(2,${expressions})))`, "p2sh-p2wsh", 2, "listed"],
+    [`wsh(sortedmulti(2,${expressions}))`, "p2wsh", 2, "sorted"],
+    [`wsh(multi(3,${expressions}))`, "p2wsh", 3, "listed"],
+  ];
+  for (const [descriptor, kind, m, keyOrder] of cases) {
+    const imported = await loadImporterStubbed({ scriptText });
+    const status = runImporterStubbed(imported.hodlImportMsigDescriptor, descriptor, imported.elements);
+    const where = `${kind}, ${m}-of-3`;
+    assert.ok(status.textContent.includes(scriptText[kind]), `${where}: wrapper script`);
+    for (const [otherKind, token] of Object.entries(scriptText)) {
+      if (otherKind !== kind) assert.ok(!status.textContent.includes(token), `${where}: unexpected ${otherKind}`);
+    }
+    assert.deepEqual(imported.calls, [
+      ["script", kind],
+      ["fill", [keyA, keyB, keyC]],
+      ["lock", true],
+    ], where);
+    const fields = JSON.parse(imported.snapshot());
+    assert.equal(fields.m, String(m), `${where}: m`);
+    assert.equal(fields.n, "3", `${where}: n`);
+    assert.equal(fields.keyOrder, keyOrder, `${where}: key order`);
+    assert.equal(fields.branchStart, "0", `${where}: branch start`);
+    assert.equal(fields.branchRange, "1", `${where}: branch range`);
+    assert.equal(fields.branchHardened, false, `${where}: branch hardened`);
+    assert.equal(status.hidden, false, where);
+    assert.equal(status.dataset.result, "1", where);
+  }
 });
 
-test("a bare descriptor with keys for different script types is refused before any form change", async () => {
-  const mixedNode = master.derive("m/48'/0'/1'/1'");
-  const mixedKey = `[${fingerprint}/48h/0h/1h/1h]${reversion(mixedNode.publicExtendedKey, ZPUB)}`;
-  const refused = await loadImporterStubbed();
-  const status = runImporterStubbed(refused.hodlImportMsigDescriptor, `sortedmulti(2,${keyA}/0/*,${mixedKey}/0/*)`);
-  assert.match(status.textContent, /different script types/);
-  assert.deepEqual(refused.calls, []);
+test("wrapper-less multi and sortedmulti descriptors are refused without touching the form", async () => {
+  const cases = [
+    ["sortedmulti", [keyA, keyB, keyC]],
+    ["sortedmulti", [zpubA, zpubB, zpubC]],
+    ["multi", [keyA, keyB, keyC]],
+    ["multi", [zpubA, zpubB, zpubC]],
+  ];
+  for (const [operation, keys] of cases) {
+    const body = `${operation}(2,${keys.map((key) => `${key}/0/*`).join(",")})`;
+    for (const descriptor of [body, hodlDescriptorWithChecksum(body)]) {
+      const refused = await loadImporterStubbed();
+      const before = refused.snapshot();
+      const status = runImporterStubbed(refused.hodlImportMsigDescriptor, descriptor, refused.elements);
+      const where = `${operation}, ${keys[0].startsWith("[") ? "origins" : "no origins"}, ${descriptor.includes("#") ? "checksum" : "no checksum"}`;
+      assert.match(status.textContent, /no script wrapper/, where);
+      assert.equal(status.hidden, false, where);
+      assert.equal(status.dataset.result, "1", where);
+      assert.deepEqual(refused.calls, [], where);
+      assert.equal(refused.snapshot(), before, where);
+    }
+  }
+});
+
+test("the wrapper-less refusal precedes occupied co-signer fields but follows checksum validation", async () => {
+  const body = `multi(2,${keyA}/0/*,${keyB}/0/*,${keyC}/0/*)`;
+  const occupied = await loadImporterStubbed({ xpubs: ["keep-a", "keep-b"] });
+  const before = occupied.snapshot();
+  const status = runImporterStubbed(occupied.hodlImportMsigDescriptor, body, occupied.elements);
+  assert.match(status.textContent, /no script wrapper/);
+  assert.equal(status.hidden, false);
+  assert.deepEqual(occupied.calls, []);
+  assert.equal(occupied.snapshot(), before);
+
+  const checksummed = hodlDescriptorWithChecksum(body);
+  const corrupted = checksummed.slice(0, -1) + (checksummed.endsWith("0") ? "1" : "0");
+  const bad = await loadImporterStubbed();
+  const badBefore = bad.snapshot();
+  const badStatus = runImporterStubbed(bad.hodlImportMsigDescriptor, corrupted, bad.elements);
+  assert.match(badStatus.textContent, /checksum does not match/);
+  assert.doesNotMatch(badStatus.textContent, /no script wrapper/);
+  assert.deepEqual(bad.calls, []);
+  assert.equal(bad.snapshot(), badBefore);
 });
 
 test("script tab and key order changes clear the descriptor import result", () => {
@@ -710,4 +793,291 @@ test("multisig row selection restoration checks focus", () => {
   assertGuards(pathSteps, "value", 2);
   assertGuards(fingerprintSource, "fingerprintInput", 1);
   assert.match(fingerprintSource, /if \(document\.activeElement === fingerprintInput\) \{\s*try \{\s*fingerprintInput\.setSelectionRange\([^]*?\);\s*\} catch \{\s*\}\s*\}/);
+});
+
+const msigOneOfNNoteKey = "With 1-of-{n}, any one key can spend all funds without the other co-signers.";
+
+function msigOneOfNControls() {
+  const control = (value = "") => {
+    const listeners = {};
+    return {
+      value: String(value),
+      dataset: {},
+      style: { setProperty() {} },
+      textContent: "",
+      hidden: false,
+      addEventListener(type, listener) {
+        (listeners[type] ||= []).push(listener);
+      },
+      fire(type, event = {}) {
+        for (const listener of listeners[type] || []) listener({ preventDefault() {}, ...event });
+      },
+      setAttribute() {},
+      replaceChildren() {},
+      focus() {},
+      select() {},
+    };
+  };
+  const elements = {
+    "msig-m": control(2),
+    "msig-n": control(3),
+    "msig-threshold-slider": control(),
+    "msig-threshold-ticks": control(),
+    "msig-m-number": control(2),
+    "msig-n-number": control(3),
+    "msig-threshold-control": control(),
+    "msig-threshold-lock": control(),
+    "msig-one-of-n-warning": control(),
+  };
+  elements["msig-threshold-lock"].hidden = true;
+  elements["msig-one-of-n-warning"].hidden = true;
+  const translations = [];
+  const hodlTText = (key, vars) => {
+    translations.push({ key, vars });
+    return "translated";
+  };
+  const documentStub = {
+    getElementById: (id) => elements[id] || null,
+    querySelectorAll: () => [],
+    createDocumentFragment: () => ({ appendChild() {} }),
+    createElement: () => control(),
+  };
+  const stubs = {
+    document: documentStub,
+    hodlMsigSliderBaseMax: 9,
+    hodlMsigSliderLimit: 15,
+    hodlTText,
+    hodlMsigThresholdPointerValue: () => 1,
+    hodlMsigs: [],
+    hodlActiveMsig: 0,
+    hodlMergeMsigXpubs: () => [],
+    hodlReadMsigXpubs: () => [],
+    hodlFillKeys() {},
+    hodlInvalidateMsig() {},
+  };
+  const source = [
+    loadSlice("hodlClampMsigThreshold"),
+    loadSlice("hodlMsigKeyCountWaits"),
+    loadSlice("hodlRenderMsigThreshold"),
+    loadSlice("hodlSetMsigThresholds"),
+    loadSlice("hodlChangeMsigThreshold"),
+    loadSlice("hodlBindMsigThresholdSlider"),
+  ].join("\n");
+  const api = new Function("stubs", `
+    const { ${Object.keys(stubs).join(", ")} } = stubs;
+    ${source}
+    return { hodlRenderMsigThreshold, hodlSetMsigThresholds, hodlChangeMsigThreshold, hodlBindMsigThresholdSlider };
+  `)(stubs);
+  api.hodlBindMsigThresholdSlider();
+  api.hodlRenderMsigThreshold();
+  return { api, elements, translations, documentStub, hodlTText };
+}
+
+function assertMsigOneOfNWarning(harness, shown, n) {
+  const warning = harness.elements["msig-one-of-n-warning"];
+  assert.equal(warning.hidden, !shown);
+  if (!shown) {
+    assert.equal(warning.textContent, "");
+    return;
+  }
+  assert.equal(warning.textContent, "translated");
+  assert.deepEqual(harness.translations.at(-1), { key: msigOneOfNNoteKey, vars: { n } });
+}
+
+test("the pre-derive 1-of-n caution is a polite status immediately after the lock line", () => {
+  const lockAt = shell.indexOf('id="msig-threshold-lock"'), warningAt = shell.indexOf('id="msig-one-of-n-warning"');
+  assert.ok(lockAt >= 0 && warningAt > lockAt, "the caution follows the quorum lock");
+  const tagStart = shell.lastIndexOf("<p", warningAt);
+  assert.equal(shell.slice(shell.indexOf("</p>", lockAt) + 4, tagStart).trim(), "", "no other element separates them");
+  const tag = shell.slice(tagStart, shell.indexOf(">", warningAt) + 1);
+  assert.ok(tag.includes('role="status"') || tag.includes('aria-live="polite"'), "updates are announced politely");
+  assert.ok(tag.includes(" hidden"), "the caution ships hidden");
+  assert.ok(!tag.includes("tabindex"), "the status is not focusable");
+});
+
+test("the committed quorum shows the caution for 1-of-2, 1-of-3, and 1-of-15 only", () => {
+  const harness = msigOneOfNControls();
+  for (const [m, n, shown] of [[1, 2, true], [1, 3, true], [1, 15, true], [2, 3, false], [3, 3, false], [1, 1, false]]) {
+    harness.elements["msig-m"].value = String(m);
+    harness.elements["msig-n"].value = String(n);
+    harness.translations.length = 0;
+    harness.api.hodlRenderMsigThreshold();
+    assertMsigOneOfNWarning(harness, shown, n);
+  }
+});
+
+test("number boxes wait for a committed key count, and boxes and slider agree", () => {
+  const quorum = (harness) => [Number(harness.elements["msig-m"].value), Number(harness.elements["msig-n"].value)];
+  const typing = msigOneOfNControls();
+  typing.elements["msig-n-number"].value = "1";
+  typing.elements["msig-n-number"].fire("input");
+  assert.deepEqual(quorum(typing), [2, 3], "the first digit of 12 is not committed");
+  assertMsigOneOfNWarning(typing, false, 3);
+  typing.elements["msig-n-number"].value = "12";
+  typing.elements["msig-n-number"].fire("input");
+  assertMsigOneOfNWarning(typing, false, 12);
+  typing.elements["msig-n-number"].fire("keydown", { key: "Enter" });
+  assert.deepEqual(quorum(typing), [2, 12]);
+  assertMsigOneOfNWarning(typing, false, 12);
+  typing.elements["msig-m-number"].value = "1";
+  typing.elements["msig-m-number"].fire("input");
+  assert.deepEqual(quorum(typing), [1, 12]);
+  assertMsigOneOfNWarning(typing, true, 12);
+
+  const boxes = msigOneOfNControls();
+  boxes.elements["msig-n-number"].value = "1";
+  boxes.elements["msig-n-number"].fire("change");
+  assert.deepEqual(quorum(boxes), [1, 1]);
+  assertMsigOneOfNWarning(boxes, false, 1);
+  boxes.elements["msig-n-number"].value = "3";
+  boxes.elements["msig-n-number"].fire("change");
+  assert.deepEqual(quorum(boxes), [1, 3]);
+  assertMsigOneOfNWarning(boxes, true, 3);
+  boxes.elements["msig-m-number"].value = "2";
+  boxes.elements["msig-m-number"].fire("input");
+  assert.deepEqual(quorum(boxes), [2, 3]);
+  assertMsigOneOfNWarning(boxes, false, 3);
+
+  boxes.elements["msig-m"].value = "1";
+  boxes.elements["msig-m"].fire("input");
+  assertMsigOneOfNWarning(boxes, true, 3);
+  boxes.elements["msig-n"].value = "1";
+  boxes.elements["msig-n"].fire("input");
+  assert.deepEqual(quorum(boxes), [1, 1]);
+  assertMsigOneOfNWarning(boxes, false, 1);
+  boxes.elements["msig-n"].value = "3";
+  boxes.elements["msig-n"].fire("input");
+  assertMsigOneOfNWarning(boxes, true, 3);
+  boxes.elements["msig-m"].value = "2";
+  boxes.elements["msig-m"].fire("input");
+  assertMsigOneOfNWarning(boxes, false, 3);
+});
+
+test("an imported 1-of-3 descriptor shows the quorum lock and the caution together", () => {
+  const imported = hodlParseMsigDescriptor(`wsh(sortedmulti(1,${keyA}/0/*,${keyB}/0/*,${keyC}/0/*))`);
+  const harness = msigOneOfNControls();
+  harness.api.hodlChangeMsigThreshold("n", String(imported.n), true);
+  harness.api.hodlChangeMsigThreshold("m", String(imported.m), true);
+  assertMsigOneOfNWarning(harness, true, 3);
+  const lock = new Function("document", "hodlTText", `${loadSlice("hodlSetMsigThresholdLock")}; return hodlSetMsigThresholdLock;`)(harness.documentStub, harness.hodlTText);
+  lock(true);
+  assert.equal(harness.elements["msig-threshold-lock"].hidden, false);
+  assert.equal(harness.elements["msig-one-of-n-warning"].hidden, false);
+
+  const importer = loadSlice("hodlImportMsigDescriptor");
+  const nAt = importer.indexOf('hodlChangeMsigThreshold("n", String(imported.n), true)');
+  const mAt = importer.indexOf('hodlChangeMsigThreshold("m", String(imported.m), true)');
+  const lockAt = importer.indexOf("hodlSetMsigThresholdLock(true)");
+  assert.ok(nAt >= 0 && mAt > nAt && lockAt > mAt, "the import commits the quorum before locking it");
+});
+
+test("restoring a saved 1-of-3 policy shows the caution, and restoring a 2-of-3 hides it", () => {
+  const restore = loadSlice("hodlRestoreMsig");
+  assert.ok(restore.includes('hodlSetMsigThresholds(state.fields.m || "2", state.fields.n || "3")'), "a saved quorum is restored through the real setter");
+  const harness = msigOneOfNControls();
+  harness.api.hodlSetMsigThresholds("1", "3");
+  assertMsigOneOfNWarning(harness, true, 3);
+  harness.api.hodlSetMsigThresholds("2", "3");
+  assertMsigOneOfNWarning(harness, false, 3);
+});
+
+async function deriveMsigForOneOfNTest(m, n, { accountWarning = null, customWarning = null } = {}) {
+  const error = { textContent: "" };
+  const stubs = {
+    document: { getElementById: (id) => id === "msig-error" ? error : null },
+    hodlValidatedMsigInputs: () => ({
+      network: "mainnet",
+      coinType: 0,
+      count: 1,
+      addressStart: 0,
+      branchStart: 0,
+      branchRange: 1,
+      n,
+      m,
+      kind: "p2wsh",
+      purpose: 48,
+      hardening: null,
+      legacyStandard: "bip48",
+      nodes: [],
+      xpubs: [],
+      keyTokens: [],
+      accountSummary: { account: 0, mixed: false },
+      accountWarning,
+      customWarning,
+      specCustom: false,
+    }),
+    hodlMsigKeysSorted: () => true,
+    hodlMsigBranchDescriptor: () => "descriptor",
+    hodlMsigAddressRow: (descriptor, kind, network, branch, index) => ({ branch, index }),
+    hodlDescriptorWithChecksum: (descriptor) => descriptor,
+    hodlAddressBranchRole: (branch) => branch,
+    hodlAddressBranchLabel: (branch) => String(branch),
+    hodlNote: (key, vars = {}) => ({ key, vars }),
+    hodlMsigScriptOrder: () => "sorted",
+    hodlWatchOnlyMultipathDescriptor: () => "wallet-descriptor",
+    hodlAssertDerivationActive() {},
+    hodlCaptureMsig() {},
+    hodlSnapshotMsigSummary() {},
+    hodlCommitDerivedMsig() {},
+    hodlJournalLog() {},
+    hodlFocusWalletResult() {},
+    hodlSetWorkspaceError() {},
+    hodlClearMsigOut() {},
+    hodlErrorSpecFrom: () => null,
+    HodlDerivationCancelledError: class extends Error {},
+  };
+  const buildSource = "async " + loadSlice("hodlBuildMsig");
+  const harness = new Function("stubs", `
+    const { ${Object.keys(stubs).join(", ")} } = stubs;
+    let hodlDerivationGeneration = 1, hodlActiveDerivation = {}, hodlWalletResult = null;
+    ${buildSource}
+    return { build: hodlBuildMsig, wallet: () => hodlWalletResult };
+  `)(stubs);
+  const ok = await harness.build({ setTotal() {}, step() { return null; } });
+  assert.ok(ok, error.textContent || "the multisig build failed");
+  return harness.wallet();
+}
+
+function msigMessagesForOneOfNTest(wallet) {
+  const render = new Function(
+    "hodlNoteKey",
+    "hodlNote",
+    "hodlEscapeHtml",
+    "hodlFormatNote",
+    "hodlTAttr",
+    "hodlT",
+    `${loadSlice("hodlNonStandardPathWarning")}
+${loadSlice("hodlWalletMessages")}; return hodlWalletMessages;`,
+  )(
+    (note) => note.key,
+    (key, vars) => ({ key, vars }),
+    (text) => text,
+    (note) => note.key === msigOneOfNNoteKey ? `one-of-${note.vars.n}` : "other",
+    (text) => text,
+    (text) => text,
+  );
+  return render(wallet, "multisig");
+}
+
+test("derived 1-of-n wallets carry the warning first, including after a snapshot restore", async () => {
+  for (const n of [2, 3, 15]) {
+    const wallet = await deriveMsigForOneOfNTest(1, n, {
+      accountWarning: { key: "account", vars: {} },
+      customWarning: { key: "custom", vars: {} },
+    });
+    assert.equal(wallet.warnings[0].key, msigOneOfNNoteKey);
+    assert.equal(wallet.warnings[0].vars.n, n);
+    assert.deepEqual(wallet.warnings.slice(1).map((warning) => warning.key), ["account", "custom"], "existing warnings retain their order after the new first warning");
+    const restored = JSON.parse(JSON.stringify(wallet));
+    assert.deepEqual(restored.warnings, wallet.warnings, "the warning survives the wallet snapshot round trip");
+    if (n === 3) {
+      const html = msigMessagesForOneOfNTest(restored), first = html.indexOf("<p>");
+      assert.ok(first >= 0);
+      assert.equal(html.slice(first + 3, html.indexOf("</p>", first)), "one-of-3", "the restored warning is the result's first paragraph");
+    }
+  }
+  for (const [m, n] of [[2, 3], [3, 3], [1, 1]]) {
+    const wallet = await deriveMsigForOneOfNTest(m, n);
+    assert.ok(!wallet.warnings.some((warning) => warning.key === msigOneOfNNoteKey), `${m}-of-${n} carries no 1-of-n warning`);
+  }
 });

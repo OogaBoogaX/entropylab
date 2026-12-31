@@ -8,11 +8,14 @@ import {
   NONCE_HISTORY_ENCRYPTED_FORMAT,
   NONCE_HISTORY_ENCRYPTED_MAX_TEXT,
   NONCE_HISTORY_MAX_RECORDS,
+  compareNonceHistory,
   decryptNonceHistory,
   encryptNonceHistory,
   isEncryptedNonceHistory,
+  mergeNonceHistory,
   nonceHistoryRecord,
   parseNonceHistory,
+  schnorrNonceHistoryRecord,
   serializeNonceHistory,
 } from "../src/js/nonce-history.js";
 import {
@@ -489,3 +492,267 @@ test("compareNonceItems compares each pair once and skips identical signatures",
     ]);
   });
 });
+
+{
+  const T = "2026-01-02T03:04:05.000Z", T2 = "2026-02-02T03:04:05.000Z";
+  const fill = (n, len) => new Uint8Array(len).fill(n);
+  const pk = (n) => { const b = fill(n, 33); b[0] = 2; return b; };
+  const ecdsa = (k, r, m, valid = true, extra = {}) => nonceHistoryRecord({ checkedAt: T, pubkey: pk(k), r: fill(r, 32), sighash: fill(m, 32), valid, ...extra });
+  const tap = (k, r, s, c = 9, valid = true, extra = {}) => schnorrNonceHistoryRecord({ checkedAt: T, pubkey: k === null ? null : fill(k, 32), r: fill(r, 32), s: fill(s, 32), context: fill(c, 4), valid, ...extra });
+  const emptyComparison = () => ({ reused: [], possible: [], crossKey: [] });
+
+  test("ECDSA history identity includes the key, r and message", () => {
+    assert.equal(mergeNonceHistory([ecdsa(1, 1, 1)], [ecdsa(1, 1, 1)]).length, 1);
+    assert.equal(mergeNonceHistory([ecdsa(1, 1, 1), ecdsa(2, 1, 1)]).length, 2);
+    assert.equal(mergeNonceHistory([ecdsa(1, 1, 1), ecdsa(1, 2, 1)]).length, 2);
+    assert.equal(mergeNonceHistory([ecdsa(1, 1, 1), ecdsa(1, 1, 2)]).length, 2);
+  });
+
+  test("Taproot history identity includes the scheme, key, r and s but not the context", () => {
+    assert.equal(mergeNonceHistory([tap(1, 1, 1), tap(1, 1, 1)]).length, 1);
+    assert.equal(mergeNonceHistory([tap(1, 1, 1), tap(2, 1, 1)]).length, 2);
+    assert.equal(mergeNonceHistory([tap(1, 1, 1), tap(1, 2, 1)]).length, 2);
+    assert.equal(mergeNonceHistory([tap(1, 1, 1), tap(1, 1, 2)]).length, 2);
+    assert.equal(mergeNonceHistory([tap(1, 1, 1, 9), tap(1, 1, 1, 8)]).length, 1);
+    assert.equal(mergeNonceHistory([tap(null, 1, 1), tap(null, 1, 1)]).length, 1);
+    assert.equal(mergeNonceHistory([tap(null, 1, 1), tap(1, 1, 1)]).length, 2);
+    assert.equal(mergeNonceHistory([ecdsa(1, 1, 1), tap(1, 1, 1)]).length, 2);
+  });
+
+  test("ECDSA comparison searches all earlier records under one r", () => {
+    {
+      const present = ecdsa(1, 7, 2);
+      const sameKey = ecdsa(1, 7, 1);
+      const otherKey = ecdsa(2, 7, 3);
+      assert.deepEqual(compareNonceHistory([present], [sameKey, otherKey]), {
+        reused: [[present, sameKey]],
+        possible: [],
+        crossKey: [[present, otherKey]],
+      });
+    }
+    {
+      const present = ecdsa(1, 7, 2);
+      const first = ecdsa(1, 7, 1);
+      const sameMessage = ecdsa(1, 7, 2);
+      assert.deepEqual(compareNonceHistory([present], [first, sameMessage]), {
+        reused: [[present, first]],
+        possible: [],
+        crossKey: [],
+      });
+    }
+  });
+
+  test("ECDSA comparison names the exact pairs and avoids non-findings", () => {
+    {
+      const present = ecdsa(1, 7, 2);
+      const first = ecdsa(2, 7, 3);
+      const second = ecdsa(2, 7, 4);
+      assert.deepEqual(compareNonceHistory([present], [first, second]), {
+        reused: [],
+        possible: [],
+        crossKey: [[present, first]],
+      });
+    }
+
+    assert.deepEqual(
+      compareNonceHistory([ecdsa(1, 7, 2)], [ecdsa(1, 7, 2)]),
+      emptyComparison(),
+    );
+
+    {
+      const present = ecdsa(1, 7, 2);
+      const prior = ecdsa(1, 7, 1, false);
+      assert.deepEqual(compareNonceHistory([present], [prior]), {
+        reused: [],
+        possible: [[present, prior]],
+        crossKey: [],
+      });
+    }
+    {
+      const present = ecdsa(1, 7, 2, false);
+      const prior = ecdsa(1, 7, 1);
+      assert.deepEqual(compareNonceHistory([present], [prior]), {
+        reused: [],
+        possible: [[present, prior]],
+        crossKey: [],
+      });
+    }
+
+    assert.deepEqual(
+      compareNonceHistory([ecdsa(1, 8, 2)], [ecdsa(1, 7, 1)]),
+      emptyComparison(),
+    );
+    assert.deepEqual(
+      compareNonceHistory([tap(1, 7, 2)], [tap(1, 7, 1)]),
+      emptyComparison(),
+    );
+  });
+
+  test("merging a repeated record preserves verification", () => {
+    const verified = ecdsa(1, 1, 1, true);
+    const unverified = ecdsa(1, 1, 1, false, { checkedAt: T2 });
+    for (const merged of [
+      mergeNonceHistory([verified], [unverified]),
+      mergeNonceHistory([unverified], [verified]),
+    ]) {
+      assert.equal(merged.length, 1);
+      assert.equal(merged[0].verified, true);
+    }
+
+    const merged = mergeNonceHistory(
+      [ecdsa(1, 1, 1, false)],
+      [ecdsa(1, 1, 1, false, { checkedAt: T2 })],
+    );
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].verified, false);
+  });
+
+  const tag = (label, bytes) => createHash("sha256").update(Buffer.concat([Buffer.from("EntropyLab nonce history " + label + " v1\0", "utf8"), Buffer.from(bytes)])).digest("hex");
+
+  test("merging a repeated record keeps the earliest date and reconciles fingerprints", () => {
+    const d = (checkedAt) => ecdsa(1, 1, 1, true, { checkedAt });
+    for (const group of [
+      [d(T), d(T2)],
+      [d(T2), d(T)],
+    ]) {
+      const merged = mergeNonceHistory(group);
+      assert.equal(merged.length, 1);
+      assert.equal(merged[0].checkedAt, T);
+    }
+
+    const f = (masterFingerprint) => ecdsa(1, 1, 1, true, { masterFingerprint });
+    for (const [first, second, expected] of [
+      [null, "aabbccdd", "aabbccdd"],
+      ["aabbccdd", null, "aabbccdd"],
+      ["aabbccdd", "aabbccdd", "aabbccdd"],
+      ["aabbccdd", "11223344", null],
+      [null, null, null],
+    ]) {
+      const merged = mergeNonceHistory([f(first), f(second)]);
+      assert.equal(merged.length, 1);
+      assert.equal(merged[0].masterFingerprint, expected);
+    }
+  });
+
+  test("merging enforces the 10,000-record cap across all groups", () => {
+    const raw = (i) => ({
+      checkedAt: T,
+      masterFingerprint: null,
+      keyTag: "11".repeat(32),
+      r: i.toString(16).padStart(64, "0"),
+      messageTag: "22".repeat(32),
+      verified: false,
+    });
+    const many = (n) => Array.from({ length: n }, (_, i) => raw(i));
+
+    assert.equal(mergeNonceHistory(many(10000)).length, 10000);
+    assert.throws(() => mergeNonceHistory(many(10001)), Error);
+    assert.equal(mergeNonceHistory(many(10000), [raw(0)]).length, 10000);
+    assert.throws(() => mergeNonceHistory(many(10000), [raw(10000)]), Error);
+    assert.throws(() => mergeNonceHistory({ 0: raw(0), length: 1 }), Error);
+    assert.deepEqual(mergeNonceHistory(), []);
+  });
+
+  test("nonce history records use the specified tagged SHA-256 identities", () => {
+    const e = ecdsa(1, 5, 6);
+    assert.equal(e.keyTag, tag("key", pk(1)));
+    assert.equal(e.messageTag, tag("message", fill(6, 32)));
+    assert.equal(e.r, "05".repeat(32));
+    assert.equal(e.scheme, "ecdsa");
+    assert.equal(Object.prototype.hasOwnProperty.call(e, "sTag"), false);
+
+    const c = nonceHistoryRecord({ checkedAt: T, pubkey: pk(1), r: fill(5, 32), context: fill(9, 4), valid: true });
+    assert.equal(c.messageTag, tag("context", fill(9, 4)));
+    assert.equal(c.verified, false);
+
+    const t = tap(3, 5, 6, 9);
+    assert.equal(t.keyTag, tag("xonly key", fill(3, 32)));
+    assert.equal(t.sTag, tag("schnorr s", fill(6, 32)));
+    assert.equal(t.messageTag, tag("context", fill(9, 4)));
+    assert.equal(t.scheme, "bip340");
+    assert.equal(t.verified, true);
+  });
+
+  test("ECDSA nonce history records check input sizes and types", () => {
+    const base = () => ({ checkedAt: T, pubkey: pk(1), r: fill(5, 32), sighash: fill(6, 32), valid: true });
+    const key = (prefix, length = 33) => {
+      const value = fill(1, length);
+      value[0] = prefix;
+      return value;
+    };
+
+    assert.equal(nonceHistoryRecord(base()).verified, true);
+    for (const extra of [
+      { pubkey: key(2, 32) },
+      { pubkey: key(2, 34) },
+      { pubkey: key(4) },
+      { pubkey: Array.from(pk(1)) },
+      { r: fill(5, 31) },
+      { r: fill(5, 33) },
+      { r: Array.from(fill(5, 32)) },
+      { sighash: fill(6, 31) },
+      { sighash: fill(6, 33) },
+      { sighash: new Uint8Array() },
+    ]) {
+      assert.throws(() => nonceHistoryRecord({ ...base(), ...extra }), Error);
+    }
+
+    const emptyContext = base();
+    delete emptyContext.sighash;
+    emptyContext.context = new Uint8Array();
+    assert.throws(() => nonceHistoryRecord(emptyContext), Error);
+    assert.throws(() => nonceHistoryRecord(), Error);
+
+    assert.equal(nonceHistoryRecord({ ...base(), pubkey: key(3) }).verified, true);
+
+    const noSighash = base();
+    delete noSighash.sighash;
+    for (const input of [
+      { ...base(), sighash: new Uint8Array(), context: fill(9, 4) },
+      { ...noSighash, context: fill(9, 4) },
+      { ...base(), sighash: Array.from(fill(6, 32)), context: fill(9, 4) },
+    ]) {
+      const record = nonceHistoryRecord(input);
+      assert.equal(record.messageTag, tag("context", fill(9, 4)));
+      assert.equal(record.verified, false);
+    }
+
+    for (const valid of ["yes", 1, false]) {
+      assert.equal(nonceHistoryRecord({ ...base(), valid }).verified, false);
+    }
+  });
+
+  test("BIP340 nonce history records check input sizes and types", () => {
+    const base = () => ({ checkedAt: T, pubkey: fill(3, 32), r: fill(5, 32), s: fill(6, 32), context: fill(9, 4), valid: true });
+    const start = schnorrNonceHistoryRecord(base());
+    assert.equal(start.verified, true);
+    assert.match(start.keyTag, /^[0-9a-f]{64}$/);
+
+    for (const extra of [
+      { pubkey: fill(3, 33) },
+      { pubkey: fill(3, 31) },
+      { pubkey: Array.from(fill(3, 32)) },
+      { r: fill(5, 31) },
+      { r: Array.from(fill(5, 32)) },
+      { s: fill(6, 31) },
+      { s: fill(6, 33) },
+      { s: Array.from(fill(6, 32)) },
+      { context: new Uint8Array() },
+      { context: Array.from(fill(9, 4)) },
+    ]) {
+      assert.throws(() => schnorrNonceHistoryRecord({ ...base(), ...extra }), Error);
+    }
+
+    const missingContext = base();
+    delete missingContext.context;
+    assert.throws(() => schnorrNonceHistoryRecord(missingContext), Error);
+    assert.throws(() => schnorrNonceHistoryRecord(), Error);
+
+    for (const pubkey of [null, undefined, new Uint8Array()]) {
+      const record = schnorrNonceHistoryRecord({ ...base(), pubkey });
+      assert.equal(record.keyTag, null);
+      assert.equal(record.verified, false);
+    }
+    assert.equal(schnorrNonceHistoryRecord({ ...base(), valid: "yes" }).verified, false);
+  });
+}

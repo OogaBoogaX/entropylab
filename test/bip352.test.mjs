@@ -27,6 +27,11 @@ import {
   taggedHash,
   inputHash,
   parseWitnessHex,
+  serializeOutpoint,
+  isP2pkh,
+  isP2sh,
+  isP2wpkh,
+  isP2tr,
   serUint32,
   scalarFromBytes,
   Point,
@@ -752,3 +757,241 @@ test("send outputRecipients has one in-range entry per output for every sending 
     }
   }
 });
+
+{
+  const mk = (hex) => Uint8Array.from(hex.match(/../g) || [], (p) => parseInt(p, 16));
+  const cat = (...parts) => Uint8Array.from(parts.flatMap((p) => [...p]));
+  const direct = (bytes) => cat(Uint8Array.of(bytes.length), bytes);
+  const p2sh = (committed) => cat(mk("a914"), hash160(committed), mk("87"));
+  const id = "11".repeat(31) + "22";
+  const run = (scriptSig, committed, withWitness) => extractInputPubKey({
+    txid: id,
+    vout: 0,
+    scriptSig,
+    prevout: p2sh(committed),
+    witness: withWitness ? [Uint8Array.of(1)] : [],
+  });
+
+  test("serializeOutpoint reverses the txid and validates its fields", () => {
+    assert.equal(bytesToHex(serializeOutpoint(id, 0)), "22" + "11".repeat(31) + "00000000");
+    assert.equal(bytesToHex(serializeOutpoint(id, 0xffffffff)).slice(-8), "ffffffff");
+    assert.equal(bytesToHex(serializeOutpoint(id, 0x01020304)).slice(-8), "04030201");
+    for (const [name, vout] of [
+      ["negative", -1],
+      ["fractional", 1.5],
+      ["too large", 2 ** 32],
+      ["string", "1"],
+      ["NaN", NaN],
+    ]) {
+      assert.throws(() => serializeOutpoint(id, vout), Error, name);
+    }
+    for (const [name, txid] of [
+      ["empty", ""],
+      ["31 bytes", "11".repeat(31)],
+      ["33 bytes", "11".repeat(33)],
+    ]) {
+      assert.throws(() => serializeOutpoint(txid, 0), Error, name);
+    }
+  });
+
+  test("the four script-type checks require their exact fixed bytes and lengths", () => {
+    const real = {
+      p2pkh: mk("76a914" + "ab".repeat(20) + "88ac"),
+      p2sh: mk("a914" + "ab".repeat(20) + "87"),
+      p2wpkh: mk("0014" + "ab".repeat(20)),
+      p2tr: mk("5120" + "ab".repeat(32)),
+    };
+    const rows = [
+      { name: "p2pkh", check: isP2pkh, fixed: [0, 1, 2, 23, 24] },
+      { name: "p2sh", check: isP2sh, fixed: [0, 1, 22] },
+      { name: "p2wpkh", check: isP2wpkh, fixed: [0, 1] },
+      { name: "p2tr", check: isP2tr, fixed: [0, 1] },
+    ];
+    for (const row of rows) {
+      const script = real[row.name];
+      assert.equal(row.check(script), true, `${row.name}: real script`);
+      for (const [otherName, other] of Object.entries(real)) {
+        if (otherName === row.name) continue;
+        assert.equal(row.check(other), false, `${row.name}: ${otherName}`);
+      }
+      assert.equal(row.check(script.slice(0, -1)), false, `${row.name}: truncated`);
+      assert.equal(row.check(cat(script, Uint8Array.of(0))), false, `${row.name}: extra byte`);
+      assert.equal(row.check(new Uint8Array(0)), false, `${row.name}: empty`);
+      for (const index of row.fixed) {
+        const flipped = script.slice();
+        flipped[index] ^= 1;
+        assert.equal(row.check(flipped), false, `${row.name}: fixed byte ${index}`);
+      }
+      const changed = script.slice();
+      changed[5] ^= 0xff;
+      assert.equal(row.check(changed), true, `${row.name}: payload byte`);
+    }
+  });
+
+  test("future SegWit inputs are refused on Send without catching lookalikes", () => {
+    const vin = (spkHex) => ({
+      txid: id,
+      vout: 0,
+      scriptSig: "",
+      txinwitness: "",
+      prevout: { scriptPubKey: { hex: spkHex } },
+    });
+    const send = (spkHex) => createSilentPaymentOutputs([vin(spkHex)], [], { includePrivateKeySum: false });
+    const refused = [
+      ["version 2, shortest", "5202abcd"],
+      ["version 2, longest", "5228" + "ab".repeat(40)],
+      ["version 16", "6020" + "ab".repeat(32)],
+      ["version 16, longest", "6028" + "ab".repeat(40)],
+      ["version 2, four-byte program", "5204abcdabcd"],
+    ];
+    for (const [name, spkHex] of refused) {
+      assert.throws(() => send(spkHex), Error, name);
+    }
+    const lookalikes = [
+      ["too long", "5229" + "ab".repeat(41)],
+      ["too short", "5201ab"],
+      ["wrong length byte", "5203abcd"],
+      ["not a version", "6102abcd"],
+      ["version 1 is not future", "5102abcd"],
+      ["version 0", "0002abcd"],
+      ["OP_1NEGATE", "4f02abcd"],
+      ["version byte alone", "52"],
+    ];
+    for (const [name, spkHex] of lookalikes) {
+      const result = send(spkHex);
+      assert.equal(result.outputs.length, 0, name);
+    }
+  });
+
+  test("P2SH scriptSig pushes are read exactly and malformed spends are refused", () => {
+    const legacy = mk("ac");
+    const empty = new Uint8Array(0);
+    const r75 = new Uint8Array(75).fill(0xab);
+    const r76 = new Uint8Array(76).fill(0xab);
+    const r256 = new Uint8Array(256).fill(0xab);
+    const rows = [
+      { name: "4f then the redeem", scriptSig: cat(mk("4f"), direct(legacy)), committed: legacy, expected: "left out" },
+      { name: "the redeem then 4f", scriptSig: cat(direct(legacy), mk("4f")), committed: legacy, expected: "refused" },
+      { name: "4f alone", scriptSig: mk("4f"), committed: mk("81"), expected: "left out" },
+      { name: "51 then the redeem", scriptSig: cat(mk("51"), direct(legacy)), committed: legacy, expected: "left out" },
+      { name: "60 then the redeem", scriptSig: cat(mk("60"), direct(legacy)), committed: legacy, expected: "left out" },
+      { name: "51 alone", scriptSig: mk("51"), committed: mk("01"), expected: "left out" },
+      { name: "60 alone", scriptSig: mk("60"), committed: mk("10"), expected: "left out" },
+      { name: "51 alone, wrong number", scriptSig: mk("51"), committed: mk("a1"), expected: "refused" },
+      { name: "50 then the redeem", scriptSig: cat(mk("50"), direct(legacy)), committed: legacy, expected: "refused" },
+      { name: "61 then the redeem", scriptSig: cat(mk("61"), direct(legacy)), committed: legacy, expected: "refused" },
+      { name: "50 and five bytes, then the redeem", scriptSig: cat(mk("5001000000aa"), direct(legacy)), committed: legacy, expected: "refused" },
+      { name: "61 and five bytes, then the redeem", scriptSig: cat(mk("6101000000aa"), direct(legacy)), committed: legacy, expected: "refused" },
+      { name: "75-byte redeem, direct push", scriptSig: direct(r75), committed: r75, expected: "left out" },
+      { name: "76-byte redeem, one-byte length", scriptSig: cat(mk("4c4c"), r76), committed: r76, expected: "left out" },
+      { name: "256-byte redeem, two-byte length", scriptSig: cat(mk("4d0001"), r256), committed: r256, expected: "left out" },
+      { name: "one byte 81, four-byte length", scriptSig: mk("4e0100000081"), committed: mk("81"), expected: "left out" },
+      { name: "empty push, one-byte length", scriptSig: mk("4c00"), committed: empty, expected: "left out" },
+      { name: "00 alone", scriptSig: mk("00"), committed: empty, expected: "left out" },
+      { name: "4c alone", scriptSig: mk("4c"), committed: empty, expected: "refused" },
+      { name: "4d with one length byte", scriptSig: mk("4d00"), committed: empty, expected: "refused" },
+      { name: "4e with three length bytes", scriptSig: mk("4e000000"), committed: empty, expected: "refused" },
+      { name: "50 alone", scriptSig: mk("50"), committed: empty, expected: "refused" },
+      { name: "00 then a push of 6 with 5 bytes", scriptSig: mk("0006aabbccddee"), committed: empty, expected: "refused" },
+      { name: "empty scriptSig", scriptSig: empty, committed: empty, expected: "refused" },
+      { name: "prevout commits to another script", scriptSig: direct(legacy), committed: mk("ad"), expected: "refused" },
+      { name: "legacy redeem with a witness", scriptSig: direct(legacy), committed: legacy, expected: "refused", withWitness: true },
+    ];
+    for (const row of rows) {
+      const invoke = () => run(row.scriptSig, row.committed, row.withWitness === true);
+      if (row.expected === "left out") {
+        assert.equal(invoke(), null, row.name);
+      } else {
+        assert.throws(invoke, Error, row.name);
+      }
+    }
+  });
+
+  test("only exact witness-program redeems may carry a witness", () => {
+    const rows = [
+      { name: "v0 two-byte program", redeem: mk("0002aabb"), expected: "left out" },
+      { name: "v0 forty-byte program", redeem: mk("0028" + "ab".repeat(40)), expected: "left out" },
+      { name: "v1 two-byte program", redeem: mk("5102aabb"), expected: "left out" },
+      { name: "v16 two-byte program", redeem: mk("6002aabb"), expected: "left out" },
+      { name: "v1 thirty-two-byte program", redeem: mk("5120" + "ab".repeat(32)), expected: "left out" },
+      { name: "v0 thirty-two-byte program", redeem: mk("0020" + "ab".repeat(32)), expected: "left out" },
+      { name: "v8 twenty-byte program", redeem: mk("5814" + "ab".repeat(20)), expected: "left out" },
+      { name: "non-version 01", redeem: mk("0102aabb"), expected: "refused" },
+      { name: "too short with zero length", redeem: mk("0000"), expected: "refused" },
+      { name: "length byte too large", redeem: mk("0003aabb"), expected: "refused" },
+      { name: "non-version 61", redeem: mk("6102aabb"), expected: "refused" },
+      { name: "three bytes", redeem: mk("0001aa"), expected: "refused" },
+      { name: "forty-three bytes", redeem: mk("0029" + "ab".repeat(41)), expected: "refused" },
+      { name: "OP_1NEGATE is not a version", redeem: mk("4f02aabb"), expected: "refused" },
+      { name: "OP_RESERVED is not a version", redeem: mk("5002aabb"), expected: "refused" },
+      { name: "program has trailing byte", redeem: mk("0002aabbcc"), expected: "refused" },
+      { name: "one-byte program", redeem: mk("0001aabb"), expected: "refused" },
+    ];
+    for (const row of rows) {
+      const scriptSig = direct(row.redeem);
+      assert.equal(run(scriptSig, row.redeem, false), null, `${row.name}: without witness`);
+      if (row.expected === "left out") {
+        assert.equal(run(scriptSig, row.redeem, true), null, `${row.name}: with witness`);
+      } else {
+        assert.throws(() => run(scriptSig, row.redeem, true), Error, `${row.name}: with witness`);
+      }
+    }
+  });
+
+  test("a program redeem must be the single direct push", () => {
+    const wsh = mk("0020" + "ab".repeat(32));
+    assert.throws(() => run(cat(mk("4c22"), wsh), wsh, true), Error);
+    assert.throws(() => run(cat(mk("51"), direct(wsh)), wsh, true), Error);
+  });
+
+  test("parseWitnessHex reads large items and refuses non-minimal or truncated input", () => {
+    const fill = (n, b = "ab") => b.repeat(n);
+    const large = [
+      ["253 bytes", "01" + "fdfd00" + fill(253), 253],
+      ["300 bytes", "01" + "fd2c01" + fill(300), 300],
+      ["65535 bytes", "01" + "fdffff" + fill(65535), 65535],
+      ["65536 bytes", "01" + "fe00000100" + fill(65536), 65536],
+      ["66051 bytes", "01" + "fe03020100" + fill(66051), 66051],
+    ];
+    for (const [name, hex, length] of large) {
+      const stack = parseWitnessHex(hex);
+      assert.equal(stack.length, 1, name);
+      assert.equal(stack[0].length, length, name);
+      assert.ok(stack[0].every((x) => x === 0xab), name);
+    }
+
+    const mixed = parseWitnessHex("03" + "01aa" + "fdfd00" + fill(253, "cd") + "02bbcc");
+    assert.equal(mixed.length, 3);
+    assert.equal(mixed[0].length, 1);
+    assert.equal(bytesToHex(mixed[0]), "aa");
+    assert.equal(mixed[1].length, 253);
+    assert.ok(mixed[1].every((x) => x === 0xcd));
+    assert.equal(mixed[2].length, 2);
+    assert.equal(bytesToHex(mixed[2]), "bbcc");
+
+    const emptyItems = parseWitnessHex("fdfd00" + "00".repeat(253));
+    assert.equal(emptyItems.length, 253);
+    for (const item of emptyItems) {
+      assert.equal(item.length, 0);
+      assert.equal(bytesToHex(item), "");
+    }
+
+    const refused = [
+      ["zero count written the long way", "fd0000"],
+      ["zero item length written the long way", "01" + "fd0000"],
+      ["251 written the long way", "01" + "fdfb00" + fill(251)],
+      ["252 written the long way", "01" + "fdfc00" + fill(252)],
+      ["65535 written the five-byte way", "01" + "feffff0000" + fill(65535)],
+      ["zero written the five-byte way", "01" + "fe00000000"],
+      ["nine-byte length", "01" + "ff0000010000000000" + fill(65536)],
+      ["nine-byte marker with a five-byte length", "01" + "ff00000100" + fill(65536)],
+      ["one byte short", "01" + "fdfd00" + fill(252)],
+      ["one byte too many", "01" + "fdfd00" + fill(254)],
+      ["cut-off fd length", "01" + "fdfd"],
+      ["cut-off fe length", "01" + "fe000001"],
+    ];
+    for (const [name, hex] of refused) {
+      assert.throws(() => parseWitnessHex(hex), Error, name);
+    }
+  });
+}
