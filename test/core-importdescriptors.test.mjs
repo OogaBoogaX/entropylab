@@ -1423,6 +1423,14 @@ for (const network of Object.keys(CHAIN_FIXTURES)) {
     const C = "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
     const a = A.slice(2), b = B.slice(2), c = C.slice(2);
     const rows = [
+      ["tr", `tr(${a},pk(${b}))`],
+      ["wsh", `wsh(pk(${A}))`],
+      ["pk", `wsh(pk(${A}))`],
+      ["and_v", `wsh(and_v(v:pk(${A}),older(144)))`],
+      ["or_d", `wsh(or_d(pk(${A}),pk(${B})))`],
+      ["thresh", `wsh(thresh(2,pk(${A}),s:pk(${B})))`],
+      ["after", `wsh(and_v(v:pk(${A}),after(500000)))`],
+      ["older", `wsh(and_v(v:pk(${A}),older(144)))`],
       ["pkh", `wsh(pkh(${A}))`],
       ["pk_k", `wsh(c:pk_k(${A}))`],
       ["pk_h", `wsh(c:pk_h(${A}))`],
