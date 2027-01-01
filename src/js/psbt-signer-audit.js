@@ -835,7 +835,8 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
   const derivationVerifiedChangeOutputs = changeResult.derivedVerified;
 
   // Pre-pass: pubkeys of every new signature, so the enrichment allowlist can
-  // be decided while the phase-C walk keeps its emission order.
+  // be decided while the phase-C walk keeps its emission order. Key-path
+  // signatures take their x-only keys from the same input of the sent PSBT.
   const newSigPubkeys = new Map();
   const newTaprootSigInputs = new Set();
   for (const change of activeChanges) {
@@ -845,7 +846,8 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
     const set = newSigPubkeys.get(index);
     if (change.name === "PSBT_IN_TAP_KEY_SIG") {
       newTaprootSigInputs.add(index);
-      for (const pair of afterDoc.inputs?.[index] ?? []) {
+      for (const pair of beforeView.inputs?.[index] ?? []) {
+        if (pair.decodeError) continue;
         if ((pair.name === "PSBT_IN_TAP_INTERNAL_KEY" || pair.name === "PSBT_IN_TAP_BIP32_DERIVATION") && pair.decoded?.xonly) {
           set.add(lower(pair.decoded.xonly));
         }
@@ -919,7 +921,10 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
         return newSigPubkeys.get(change.index)?.has(pubkey) ?? false;
       }
       if (change.name === "PSBT_IN_TAP_INTERNAL_KEY") {
-        return newTaprootSigInputs.has(change.index);
+        const pubkey = lower(afterPair?.decoded?.xonly ?? afterPair?.value);
+        return newTaprootSigInputs.has(change.index) &&
+          !afterPair?.decodeError &&
+          (newSigPubkeys.get(change.index)?.has(pubkey) ?? false);
       }
     }
     if (change.scope === "output-map") {

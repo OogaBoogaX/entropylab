@@ -54,7 +54,7 @@ const EXTENDED_PUB_VERSIONS = {
 
 const EXTENDED_PUB_RE =
   /(?:xpub|tpub|ypub|upub|zpub|vpub|Ypub|Zpub|Upub|Vpub)[1-9A-HJ-NP-Za-km-z]{90,}/g;
-const ORIGIN_RE = /\[([0-9a-fA-F]{8})((?:\/[0-9]+['hH]?)*)\]/;
+const ORIGIN_RE = /\[([0-9a-fA-F]{8})((?:\/[0-9]+['h]?)*)\]/;
 
 // Single-signature descriptor templates v1 understands, mapped to the script
 // type addressFor() expects. sh(...) is only supported when it wraps wpkh.
@@ -252,8 +252,8 @@ function parseDescriptorClaims(descriptor) {
   }
   if (originMatch) {
     originFingerprint = originMatch[1].toLowerCase();
-    // HDKey.derive wants 'h'/'H' normalized to "'".
-    originPath = originMatch[2].replace(/[hH]/g, "'");
+    // HDKey.derive wants 'h' normalized to "'".
+    originPath = originMatch[2].replace(/h/g, "'");
     if (!isAccountPath(originPath)) {
       return { error: "descriptor origin is not an account-level path (purpose'/coin'/account')" };
     }
