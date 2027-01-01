@@ -142,6 +142,63 @@ test("ordinary derivation completion unlocks the result controls after clearing 
   assert.equal(states.at(-1), false, "result controls never learned that derivation finished");
 });
 
+test("invalidating a running Key Station derivation cancels it and clears the active run", async () => {
+  const previous = { masterIdentity: "root-A" };
+  const state = { id: 7, isLab: true, result: previous, reveal: true };
+  const buttonStates = [], logNames = [];
+  let markStarted, release;
+  const started = new Promise((resolve) => { markStarted = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  const context = vm.createContext({
+    document: { getElementById: () => null },
+    hodlKeys: [state],
+    hodlActiveKey: 0,
+    hodlWalletResult: previous,
+    hodlRevealPrivate: true,
+    hodlOutEl: { innerHTML: "derived" },
+    hodlActiveDerivation: null,
+    hodlJournalGeneration: 0,
+    hodlJournalLog: (name) => logNames.push(name),
+    hodlDerivationProgressTimers: {},
+    setTimeout: () => 1,
+    hodlDerivationPause: async () => {},
+    hodlCreateDerivationTracker: () => ({ complete() {} }),
+    hodlResetDerivationProgress() {},
+    hodlSetDerivationButtonState: (kind, value) => buttonStates.push([kind, value]),
+    hodlSyncDeriveButton() {},
+    hodlSyncMsigDeriveButton() {},
+    hodlSettleDerivationKeys() {},
+    hodlKeyManagerSyncDerivationUI() {},
+    hodlSyncPurposeMatchControls() {},
+    hodlDisposeDroppedWallets() {},
+    HodlDerivationCancelledError: class extends Error {},
+  });
+  vm.runInContext(["hodlDeriveWithProgress", "hodlInvalidateLiveKeyResult", "hodlStopDerivation"].map(extract).join("\n"), context);
+  const operation = context.hodlDeriveWithProgress("key", async () => {
+    markStarted();
+    await gate;
+    return true;
+  });
+  await started;
+  const control = context.hodlActiveDerivation;
+  assert.ok(control);
+  assert.equal(control.kind, "key");
+  assert.equal(control.cancelled, false);
+
+  // Neither test file has the real panel input listener, so call the same
+  // invalidation entry point that the coin-type input handler calls.
+  context.hodlInvalidateLiveKeyResult();
+  assert.equal(control.cancelled, true);
+  assert.deepEqual(buttonStates.at(-1), ["key", "stopping"]);
+  assert.equal(state.result, null);
+  assert.equal(context.hodlWalletResult, null);
+
+  release();
+  await operation;
+  assert.deepEqual(logNames, ["derive-start", "derive-cancel"]);
+  assert.equal(context.hodlActiveDerivation, null);
+});
+
 // Saved purpose-switch persistence. The wallet boundary is deterministic:
 // cryptographic purpose replacement and its BIP address vectors are pinned in
 // key-purpose-match.test.mjs. These tests execute the real commit, derive-plan,
@@ -951,6 +1008,19 @@ test("Derive Key refuses mainnet coin types on test networks but still allows th
   }
 });
 
+test("a reviewed import with an unreadable network is refused before a wallet is built", async () => {
+  for (const saved of ["", "litecoin"]) {
+    for (const pageNetwork of ["mainnet", "testnet", "signet", "regtest"]) {
+      const coinType = pageNetwork === "mainnet" ? 0 : 1;
+      const ui = keyNetworkHarness(coinType, pageNetwork);
+      Object.assign(ui.current(), { isLab: true, importedKeyId: 9, editSourceId: null, importedNetworkChoice: saved });
+      const error = await refusedKeyNetwork(ui);
+      assert.equal(typeof error.key, "string");
+      assert.equal(own(error, "vars"), false);
+    }
+  }
+});
+
 test("a saved key's own network still derives when the page is on the other family", async () => {
   const blocked = keyNetworkHarness(1, "mainnet");
   assert.equal(own(await refusedKeyNetwork(blocked), "vars"), false);
@@ -1007,6 +1077,16 @@ test("guard: a stale imported network without an edit source leaves the page net
   assert.equal(ui.commits(), 1);
 });
 
+test("guard: an edited draft with no imported network result derives on the page network", async () => {
+  for (const [coinType, pageNetwork] of [[1, "signet"], [1, "regtest"], [1, "testnet"], [0, "mainnet"]]) {
+    const ui = keyNetworkHarness(coinType, pageNetwork, null);
+    await ui.derive();
+    assert.equal(ui.current().result.network, pageNetwork);
+    assert.equal(ui.builds(), 1);
+    assert.equal(ui.commits(), 1);
+  }
+});
+
 // The pre-fix source keeps this repair inline in hodlSetMode. Keeping that
 // source loadable lets the station regression fail on behaviour, not imports.
 const modeNetworkFunctions = [
@@ -1018,9 +1098,11 @@ const modeNetworkFunctions = [
   "hodlDefaultCoinType",
 ];
 if (/^function hodlFollowPageNetwork\(/m.test(source)) modeNetworkFunctions.splice(1, 0, "hodlFollowPageNetwork");
+if (/^function hodlKeyFormNetworkChoice\(/m.test(source)) modeNetworkFunctions.push("hodlKeyFormNetworkChoice");
+if (/^function hodlSettleSingleKeyNetwork\(/m.test(source)) modeNetworkFunctions.push("hodlSettleSingleKeyNetwork");
 
-function modeNetworkHarness({ coinType = "1'", harden = true, brainHd = false, importedKeyId = null, isLab = true, editSourceId = null } = {}) {
-  const events = [], state = { isLab, importedKeyId, editSourceId };
+function modeNetworkHarness({ coinType = "1'", harden = true, brainHd = false, importedKeyId = null, isLab = true, editSourceId = null, importedNetworkChoice = null } = {}) {
+  const events = [], state = { isLab, importedKeyId, editSourceId, importedNetworkChoice, fields: { network: importedNetworkChoice } };
   const followUps = { seedLength: 0, pathPreview: 0, segmentedSync: 0 };
   const network = {
     value: coinType,
@@ -1066,6 +1148,375 @@ function modeNetworkHarness({ coinType = "1'", harden = true, brainHd = false, i
   vm.runInContext(modeNetworkFunctions.map(extract).join("\n"), context);
   return { context, state, network, events, followUps, enter: (mode) => context.hodlSetMode(mode) };
 }
+
+const privateKeyNetworkFunctions = [
+  "hodlUpdatePrivateKeyInputPresentation",
+  "hodlRenderPrivateKeyInputState",
+  "hodlPrivateKeyInputAnalysis",
+  "hodlPrivateKeyPlaceholder",
+  "hodlSelectedKeyNetwork",
+  "hodlSelectedNetwork",
+  "hodlNetworkFromCoinType",
+  "hodlReadCoinType",
+  "hodlReadDerivationIndex",
+  "hodlParseDerivationIndexText",
+  "hodlPrivateKeyboardCanEnterCharacter",
+  "hodlUpdatePrivateKeyKeyboardKeys",
+  "hodlUpdatePrivateKeyInitialKeys",
+  "hodlSecureKeyStatus",
+];
+// On the unchanged source the display functions still load, so their
+// regression fails on the throwing network read rather than on an import.
+if (/^function hodlPrivateKeyDisplayNetwork\(/m.test(source)) privateKeyNetworkFunctions.push("hodlPrivateKeyDisplayNetwork");
+if (/^function hodlKeyFormNetworkChoice\(/m.test(source)) privateKeyNetworkFunctions.push("hodlKeyFormNetworkChoice", "hodlNetworkFamily");
+if (/^function hodlKeySavedNetwork\(/m.test(source)) privateKeyNetworkFunctions.push("hodlKeySavedNetwork");
+
+function privateKeyNetworkHarness(coinType, pageNetwork, state = null) {
+  const network = {
+    value: coinType,
+    classList: { add() {}, remove() {}, toggle() {} },
+    setAttribute() {},
+    removeAttribute() {},
+  };
+  const input = {
+    value: "5",
+    placeholder: "",
+    classList: { toggle() {} },
+    setAttribute() {},
+  };
+  const keyboardKeys = ["5", "K", "L", "9", "c"].map((seedKey) => ({ dataset: { seedKey }, disabled: true }));
+  const keyboard = {
+    dataset: {},
+    classList: { toggle() {} },
+    querySelector: () => null,
+    querySelectorAll: (selector) => selector.includes("[data-seed-character-key]") ? keyboardKeys : [],
+    setAttribute() {},
+  };
+  const statusLine = { className: "", textContent: "" };
+  const statusNetworks = [];
+  const meta = { className: "" };
+  const metaRenders = [];
+  const context = vm.createContext({
+    hodlNetworkDefault: pageNetwork,
+    hodlNetworkChoice: pageNetwork,
+    hodlKeys: state ? [state] : [],
+    hodlActiveKey: 0,
+    hodlKeyManagerPending: [],
+    document: {
+      getElementById: (id) => id === "network" ? network : id === "key" ? input : id === "private-keyboard" ? keyboard : id === "secure-key-status" ? statusLine : id === "private-key-meta" ? meta : null,
+      querySelector: () => ({ value: "wif" }),
+    },
+    hodlNormalizePrivateKeyKind: () => "wif",
+    hodlKeyboardValueAfterInsert: (input, key) => key,
+    hodlWifPrivateKeyPrefix: (candidate, network) => (network === "testnet" ? ["9", "c"] : ["5", "K", "L"]).includes(candidate),
+    hodlPrivateKeyCharacterEntries: (value) => Array.from(value).map((character, index) => ({ character, start: index, end: index + 1 })),
+    hodlBrainWalletTrimEnabled: () => false,
+    hodlAssertPrivateKeyKind() {},
+    hodlSyncBrainOutput() {},
+    hodlRenderInputHighlight() {},
+    hodlRenderMeta: (id, rows) => metaRenders.push(rows),
+    hodlMetaValue: (value, met) => ({ value, met }),
+    hodlMetaCue: (text, tone) => ({ text, tone }),
+    hodlMetaToken: "token",
+    hodlT: (text) => String(text),
+    hodlTText: (text, vars) => String(text).replace(/\{(\w+)\}/g, (match, key) => String(vars?.[key] ?? match)),
+    hodlSecureKeyEntry: () => ({ vault: { length: 51 } }),
+    hodlSecureKeyKind: () => "wif",
+    hodlSecureKeyClearFormatHint() {},
+    hodlSecureKeyLengths: () => [51, 52],
+    hodlSecureKeyParsed: (network) => {
+      statusNetworks.push(network);
+      return { compressed: false, network };
+    },
+    hodlSecureKeyFormatHint() {},
+    hodlError: (text) => new Error(String(text)),
+  });
+  vm.runInContext(privateKeyNetworkFunctions.map(extract).join("\n"), context);
+  return { context, network, input, keyboardKeys, statusNetworks, metaRenders };
+}
+
+function privateKeyNetworkSnapshot(ui) {
+  assert.doesNotThrow(() => ui.context.hodlUpdatePrivateKeyInputPresentation());
+  let analysis;
+  assert.doesNotThrow(() => {
+    analysis = clone(ui.context.hodlRenderPrivateKeyInputState(ui.input));
+  });
+  assert.doesNotThrow(() => ui.context.hodlUpdatePrivateKeyKeyboardKeys(ui.input));
+  assert.doesNotThrow(() => ui.context.hodlSecureKeyStatus());
+  return {
+    placeholder: ui.input.placeholder,
+    analysis,
+    keys: ui.keyboardKeys.map((button) => [button.dataset.seedKey, !button.disabled]),
+    statusNetwork: ui.statusNetworks.at(-1),
+  };
+}
+
+test("private key display falls back to the page family only for an unreadable coin type", () => {
+  const expected = {
+    mainnet: {
+      placeholder: "5… / K… / L…",
+      keys: [["5", true], ["K", true], ["L", true], ["9", false], ["c", false]],
+      statusNetwork: "mainnet",
+    },
+    testnet: {
+      placeholder: "9… / c…",
+      keys: [["5", false], ["K", false], ["L", false], ["9", true], ["c", true]],
+      statusNetwork: "testnet",
+    },
+  };
+  for (const network of ["mainnet", "testnet"]) {
+    const coinType = network === "mainnet" ? "0'" : "1'";
+    const ui = privateKeyNetworkHarness(coinType, network);
+    assert.equal(expected[network].placeholder, ui.context.hodlPrivateKeyPlaceholder("wif", network));
+  }
+  const assertFixedNetwork = (actual, network) => {
+    assert.equal(actual.placeholder, expected[network].placeholder, `${network} placeholder`);
+    assert.deepEqual(actual.keys, expected[network].keys, `${network} keys`);
+    assert.equal(actual.statusNetwork, expected[network].statusNetwork, `${network} status network`);
+  };
+  const readable = {
+    mainnet: privateKeyNetworkSnapshot(privateKeyNetworkHarness("0'", "mainnet")),
+    testnet: privateKeyNetworkSnapshot(privateKeyNetworkHarness("1'", "testnet")),
+  };
+  assertFixedNetwork(readable.mainnet, "mainnet");
+  assertFixedNetwork(readable.testnet, "testnet");
+  assert.notDeepEqual(readable.mainnet, readable.testnet, "the fixture cannot tell the two families apart");
+  for (const pageNetwork of ["mainnet", "testnet"]) {
+    const otherNetwork = pageNetwork === "mainnet" ? "testnet" : "mainnet";
+    for (const coinType of ["", "abc"]) {
+      const actual = privateKeyNetworkSnapshot(privateKeyNetworkHarness(coinType, pageNetwork));
+      assertFixedNetwork(actual, pageNetwork);
+      assert.deepEqual(actual, readable[pageNetwork], `${JSON.stringify(coinType)} on ${pageNetwork}`);
+    }
+    const otherCoinType = otherNetwork === "mainnet" ? "0'" : "1'";
+    const actual = privateKeyNetworkSnapshot(privateKeyNetworkHarness(otherCoinType, pageNetwork));
+    assertFixedNetwork(actual, otherNetwork);
+    assert.deepEqual(actual, readable[otherNetwork], `${otherCoinType} on ${pageNetwork}`);
+  }
+});
+
+test("edited and reviewed keys repair only an unreadable coin type", () => {
+  for (const [name, identity] of [
+    ["key being edited", { editSourceId: 7 }],
+    ["reviewed import", { importedKeyId: 9 }],
+  ]) {
+    for (const coinType of ["", "abc"]) {
+      for (const [ownNetwork, pageNetwork, hardened, unhardened] of [
+        ["testnet", "mainnet", "1'", "1"],
+        ["mainnet", "testnet", "0'", "0"],
+      ]) {
+        for (const harden of [true, false]) {
+          const ui = modeNetworkHarness({ ...identity, coinType, harden, importedNetworkChoice: ownNetwork });
+          ui.context.hodlNetworkChoice = pageNetwork;
+          ui.context.hodlNetworkDefault = pageNetwork;
+          const label = `${name}, ${JSON.stringify(coinType)}, ${ownNetwork}, harden ${harden}`;
+          ui.enter("key");
+          assert.equal(ui.network.value, harden ? hardened : unhardened, label);
+          assert.deepEqual(ui.events, [{ type: "input", bubbles: true }], label);
+        }
+      }
+    }
+    for (const [ownNetwork, pageNetwork, coinType] of [
+      ["testnet", "mainnet", "0'"],
+      ["mainnet", "testnet", "1'"],
+    ]) {
+      const ui = modeNetworkHarness({ ...identity, coinType, importedNetworkChoice: ownNetwork });
+      ui.context.hodlNetworkChoice = pageNetwork;
+      ui.context.hodlNetworkDefault = pageNetwork;
+      ui.enter("key");
+      assert.equal(ui.network.value, coinType, `${name} keeps the other readable family`);
+      assert.deepEqual(ui.events, [], name);
+    }
+  }
+  for (const coinType of ["", "abc"]) {
+    const brain = modeNetworkHarness({ coinType, brainHd: true });
+    brain.enter("key");
+    assert.equal(brain.network.value, coinType, `brain HD ${JSON.stringify(coinType)}`);
+    assert.deepEqual(brain.events, [], `brain HD ${JSON.stringify(coinType)}`);
+    const finished = modeNetworkHarness({ coinType, isLab: false });
+    finished.enter("key");
+    assert.equal(finished.network.value, coinType, `finished key ${JSON.stringify(coinType)}`);
+    assert.deepEqual(finished.events, [], `finished key ${JSON.stringify(coinType)}`);
+  }
+});
+
+test("hodlKeyFormNetworkChoice uses saved networks and rejects unknown names", () => {
+  const reviewed = (importedNetworkChoice, network) => ({
+    isLab: true,
+    importedKeyId: 9,
+    editSourceId: null,
+    importedNetworkChoice,
+    fields: { network },
+  });
+  const edited = (importedNetworkChoice) => ({
+    isLab: true,
+    importedKeyId: null,
+    editSourceId: 7,
+    importedNetworkChoice,
+    fields: { network: "mainnet" },
+  });
+  for (const [name, state, pageNetwork, expected] of [
+    ["reviewed import saved mainnet", reviewed(null, "mainnet"), "testnet", "mainnet"],
+    ["reviewed import saved signet", reviewed(null, "signet"), "testnet", "signet"],
+    ["reviewed import saved regtest", reviewed(null, "regtest"), "testnet", "regtest"],
+    ["reviewed import explicit signet", reviewed("signet", "mainnet"), "testnet", "signet"],
+    ["edited key mainnet", edited("mainnet"), "testnet", "mainnet"],
+    ["edited key testnet", edited("testnet"), "testnet", "testnet"],
+    ["edited key signet", edited("signet"), "testnet", "signet"],
+    ["edited key regtest", edited("regtest"), "testnet", "regtest"],
+    ["edited key null network", edited(null), "testnet", "testnet"],
+    ["edited key empty network", edited(""), "testnet", "testnet"],
+    ["edited key unknown network", edited("litecoin"), "testnet", "testnet"],
+    ["reviewed import unknown saved network", reviewed(null, "litecoin"), "testnet", "testnet"],
+    ["new key", { isLab: true, importedKeyId: null, editSourceId: null, importedNetworkChoice: "mainnet", fields: { network: "mainnet" } }, "testnet", "testnet"],
+    ["finished key", { isLab: false, importedKeyId: 9, editSourceId: 7, importedNetworkChoice: "mainnet", fields: { network: "mainnet" } }, "testnet", "testnet"],
+    ["no state", null, "testnet", "testnet"],
+  ]) {
+    const ui = modeNetworkHarness();
+    ui.context.hodlNetworkChoice = pageNetwork;
+    vm.runInContext(extract("hodlKeyFormNetworkChoice"), ui.context);
+    assert.equal(ui.context.hodlKeyFormNetworkChoice(state), expected, name);
+  }
+});
+
+test("the ready cue requires a readable coin type in the key form's family", () => {
+  const edited = { isLab: true, importedKeyId: null, editSourceId: 7, importedNetworkChoice: "testnet" };
+  const renderReady = (ui) => {
+    ui.context.hodlPrivateKeyInputAnalysis = () => ({
+      invalidRanges: [],
+      progress: { text: "count", value: 1, met: true },
+      ready: true,
+      cues: [{ text: "ready", tone: "" }, { text: "error", tone: "error" }],
+    });
+    ui.context.hodlRenderPrivateKeyInputState(ui.input);
+    return ui.metaRenders.at(-1);
+  };
+  const cueTones = (rows) => Array.from(rows.slice(1).map((row) => row[1].tone));
+  const matching = renderReady(privateKeyNetworkHarness("1'", "mainnet", edited));
+  assert.equal(matching.length, 3);
+  assert.equal(matching[0][1].value, "1");
+  assert.deepEqual(cueTones(matching), ["", "error"]);
+  for (const [label, ui] of [
+    ["empty", privateKeyNetworkHarness("", "mainnet", edited)],
+    ["letters", privateKeyNetworkHarness("abc", "mainnet", edited)],
+    ["other family", privateKeyNetworkHarness("0'", "mainnet", edited)],
+  ]) {
+    const rows = renderReady(ui);
+    assert.equal(rows.length, 2, label);
+    assert.equal(rows[0][1].value, "1", label);
+    assert.deepEqual(cueTones(rows), ["error"], label);
+  }
+  const assertReady = (label, ui) => {
+    const rows = renderReady(ui);
+    assert.equal(rows.length, 3, label);
+    assert.equal(rows[0][1].value, "1", label);
+    assert.deepEqual(cueTones(rows), ["", "error"], label);
+  };
+  const assertNotReady = (label, ui) => {
+    const rows = renderReady(ui);
+    assert.equal(rows.length, 2, label);
+    assert.equal(rows[0][1].value, "1", label);
+    assert.deepEqual(cueTones(rows), ["error"], label);
+  };
+  for (const [coinType, pageNetwork] of [["0'", "mainnet"], ["1'", "testnet"]]) {
+    for (const importedNetworkChoice of ["", "litecoin"]) {
+      assertNotReady(`edited ${importedNetworkChoice}`, privateKeyNetworkHarness(coinType, pageNetwork, { ...edited, importedNetworkChoice }));
+    }
+    for (const network of ["litecoin", ""]) {
+      assertNotReady(`reviewed fields ${network}`, privateKeyNetworkHarness(coinType, pageNetwork, {
+        isLab: true, importedKeyId: 9, editSourceId: null, importedNetworkChoice: null, fields: { network },
+      }));
+    }
+    assertNotReady("reviewed empty choice", privateKeyNetworkHarness(coinType, pageNetwork, {
+      isLab: true, importedKeyId: 9, editSourceId: null, importedNetworkChoice: "", fields: { network: pageNetwork },
+    }));
+    const pendingUnknown = privateKeyNetworkHarness(coinType, pageNetwork, {
+      isLab: true, importedKeyId: 9, editSourceId: null, importedNetworkChoice: null, fields: { network: pageNetwork },
+    });
+    pendingUnknown.context.hodlKeyManagerPending.push({ id: 9, fields: { network: "litecoin" } });
+    assertNotReady("reviewed pending unknown", pendingUnknown);
+    assertReady("reviewed with no saved network", privateKeyNetworkHarness(coinType, pageNetwork, {
+      isLab: true, importedKeyId: 9, editSourceId: null, importedNetworkChoice: undefined, fields: { network: undefined },
+    }));
+    assertReady("edited with no saved network", privateKeyNetworkHarness(coinType, pageNetwork, { ...edited, importedNetworkChoice: null }));
+    assertReady("new key", privateKeyNetworkHarness(coinType, pageNetwork));
+  }
+  assertReady("reviewed signet", privateKeyNetworkHarness("1'", "mainnet", {
+    isLab: true, importedKeyId: 9, editSourceId: null, importedNetworkChoice: "signet", fields: { network: "mainnet" },
+  }));
+});
+
+test("hodlKeySavedNetwork follows Derive Key's saved-network precedence", () => {
+  const ui = privateKeyNetworkHarness("0'", "mainnet");
+  const reviewed = { isLab: true, importedKeyId: 9, editSourceId: null, importedNetworkChoice: null, fields: { network: "testnet" } };
+  const cases = [
+    ["null state", null, undefined, []],
+    ["finished key", { isLab: false, importedKeyId: 9, importedNetworkChoice: "signet" }, undefined, []],
+    ["new key", { isLab: true, importedKeyId: null, editSourceId: null, importedNetworkChoice: "signet" }, undefined, []],
+    ["edited signet", { isLab: true, importedKeyId: null, editSourceId: 7, importedNetworkChoice: "signet" }, "signet", []],
+    ["edited empty", { isLab: true, importedKeyId: null, editSourceId: 7, importedNetworkChoice: "" }, "", []],
+    ["edited null", { isLab: true, importedKeyId: null, editSourceId: 7, importedNetworkChoice: null }, undefined, []],
+    ["reviewed choice first", { ...reviewed, importedNetworkChoice: "signet" }, "signet", [{ id: 9, fields: { network: "regtest" } }]],
+    ["reviewed pending entry", reviewed, "regtest", [{ id: 8, fields: { network: "signet" } }, { id: 9, fields: { network: "regtest" } }]],
+    ["reviewed fields", reviewed, "testnet", []],
+    ["reviewed empty choice", { ...reviewed, importedNetworkChoice: "" }, "", [{ id: 9, fields: { network: "regtest" } }]],
+    ["reviewed empty pending entry", reviewed, "", [{ id: 9, fields: { network: "" } }]],
+    ["reviewed empty fields", { ...reviewed, fields: { network: "" } }, "", []],
+  ];
+  for (const [label, state, expected, pending] of cases) {
+    ui.context.hodlKeyManagerPending = pending;
+    assert.equal(ui.context.hodlKeySavedNetwork(state), expected, label);
+  }
+});
+
+test("the real analysis stays ready when its cue is filtered by the coin type", () => {
+  const edited = { isLab: true, importedKeyId: null, editSourceId: 7, importedNetworkChoice: "testnet" };
+  for (const [label, coinType, expectedNetwork, expectedCueTones] of [
+    ["matching", "1'", "testnet", [""]],
+    ["empty", "", "mainnet", []],
+    ["letters", "abc", "mainnet", []],
+    ["other family", "0'", "mainnet", []],
+  ]) {
+    const ui = privateKeyNetworkHarness(coinType, "mainnet", edited);
+    const displayNetwork = ui.context.hodlPrivateKeyDisplayNetwork();
+    assert.equal(displayNetwork, expectedNetwork, label);
+    const text = `${displayNetwork === "testnet" ? "c" : "K"}${"1".repeat(51)}`;
+    ui.input.value = text;
+    assert.equal(ui.context.hodlPrivateKeyInputAnalysis(text, "wif", displayNetwork).ready, true, label);
+    ui.context.hodlRenderPrivateKeyInputState(ui.input);
+    const rows = ui.metaRenders.at(-1);
+    assert.equal(rows.length, expectedCueTones.length + 1, label);
+    assert.deepEqual(Array.from(rows.slice(1).map((row) => row[1].tone)), expectedCueTones, label);
+  }
+});
+
+test("the real Private key method change finishes with an unreadable coin type on Testnet", () => {
+  for (const coinType of ["", "abc"]) {
+    const ui = modeNetworkHarness({ coinType });
+    ui.context.hodlNetworkChoice = "testnet";
+    ui.context.hodlNetworkDefault = "testnet";
+    assert.doesNotThrow(() => ui.enter("key"), coinType);
+    assert.equal(ui.network.value, "1'", coinType);
+    assert.deepEqual(ui.followUps, { seedLength: 1, pathPreview: 1, segmentedSync: 1 }, coinType);
+  }
+});
+
+test("the coin-type reader used by Derive Key reads valid values and refuses unreadable values", () => {
+  const validUi = privateKeyNetworkHarness("1'", "testnet");
+  let value;
+  assert.doesNotThrow(() => {
+    value = validUi.context.hodlReadCoinType(validUi.network, false);
+  });
+  assert.strictEqual(value, 1);
+
+  for (const coinType of ["", "abc"]) {
+    const ui = privateKeyNetworkHarness(coinType, "testnet");
+    assert.throws(
+      () => ui.context.hodlReadCoinType(ui.network, false),
+      (error) => error.name === "Error",
+    );
+  }
+});
 
 test("entering key mode repairs the other coin-type family with one bubbling input", () => {
   const ui = modeNetworkHarness();
@@ -1151,17 +1602,11 @@ test("an unreadable coin type does not skip the rest of a method change", () => 
   assert.deepEqual(ui.followUps, { seedLength: 1, pathPreview: 1, segmentedSync: 1 });
 });
 
-test("edited, reviewed and finished keys keep an unreadable coin type", () => {
-  for (const [name, options] of [
-    ["key being edited", { editSourceId: 7 }],
-    ["reviewed import", { importedKeyId: 9 }],
-    ["finished key", { isLab: false }],
-  ]) {
-    for (const coinType of ["", "abc"]) {
-      const ui = modeNetworkHarness({ ...options, coinType });
-      assert.doesNotThrow(() => ui.enter("key"), name);
-      assert.equal(ui.network.value, coinType, name);
-      assert.deepEqual(ui.events, [], name);
-    }
+test("a finished key keeps an unreadable coin type", () => {
+  for (const coinType of ["", "abc"]) {
+    const ui = modeNetworkHarness({ isLab: false, coinType });
+    assert.doesNotThrow(() => ui.enter("key"));
+    assert.equal(ui.network.value, coinType);
+    assert.deepEqual(ui.events, []);
   }
 });

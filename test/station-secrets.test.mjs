@@ -76,7 +76,7 @@ const keyboards = await load(["hodlBindSeedKeyboard", "hodlBindPassphraseKeyboar
 const release = await load(["hodlReleaseFormListeners", "hodlBindSeedKeyboard", "hodlBindPassphraseKeyboard", "hodlSeedKeyboardMarkup", "hodlSeedKeyboardToggleMarkup", "hodlPrivateKeyKeyboardMarkup", "hodlPrivateKeyKeyboardToggleMarkup", "hodlPassphraseKeyboardMarkup", "hodlPassphraseKeyboardToggleMarkup"]).catch(() => null);
 // The key fields, with what their handlers update stubbed; new like the release.
 const keyFields = await load(["hodlBindKeyFields", "hodlReleaseFormListeners"], {
-  stubs: Object.fromEntries(["hodlRenderPrivateKeyInputState","hodlUpdatePrivateKeyKeyboardKeys","hodlSyncBrainOutput","hodlUpdateKeyModeControls","hodlRenderPassphraseKeyboard","hodlUpdateDerivationPathPreview","hodlSyncKeyClearButton","hodlSyncDeriveButton","hodlInvalidateLiveKeyResult","hodlRetractBrainWalletResults","hodlSyncDiceHighlight"].map((name) => [name, () => {}])),
+  stubs: Object.fromEntries(["hodlRenderPrivateKeyInputState","hodlUpdatePrivateKeyKeyboardKeys","hodlSyncBrainOutput","hodlUpdateKeyModeControls","hodlRenderPassphraseKeyboard","hodlUpdateDerivationPathPreview","hodlSyncKeyClearButton","hodlSyncDeriveButton","hodlInvalidateLiveKeyResult","hodlRetractBrainWalletResults","hodlSyncDiceHighlight","hodlSettleSingleKeyNetwork"].map((name) => [name, () => {}])),
   settable: ["hodlKeys", "hodlActiveKey"],
 }).catch(() => null);
 const vanityStation = await load(["hodlVanityClearResults"], {

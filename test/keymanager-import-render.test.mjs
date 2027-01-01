@@ -171,6 +171,7 @@ function importHarness() {
     hodlCaptureKey: () => { context.hodlKeys[context.hodlActiveKey].result = context.hodlWalletResult; },
     hodlShowWorkspace: () => { context.hodlWalletResult = context.hodlKeys[context.hodlActiveKey].result; },
     hodlRestoreKey: () => { context.hodlWalletResult = context.hodlKeys[context.hodlActiveKey].result; },
+    hodlSettleSingleKeyNetwork() {},
     // Zeroing dropped wallets and releasing their cloned sessions are covered
     // in secret-clear.test.mjs.
     hodlCommittedResults: new Set(), hodlDisposeDroppedWallets() {},
@@ -182,7 +183,7 @@ function importHarness() {
     hodlSecureDiceActive: () => false, hodlSecureDiceApplies: () => false, hodlSecureDicePad: null, hodlMountSecureDicePad() {},
   };
   for (const name of ["hodlNewKeyState", "hodlNewLabState", "hodlKeyManagerImportedState",
-    "hodlKeyManagerStates", "hodlKeyManagerUseInStation", "hodlKeyManagerDetachFromStation", "hodlKeyManagerSyncReviewedContext",
+    "hodlKeyManagerStates", "hodlKeyManagerUseInStation", "hodlKeyManagerDetachFromStation", "hodlKeyFormNetworkChoice", "hodlKeyManagerSyncReviewedContext",
     "hodlCloneDerivedKey", "hodlFillLabFromKey", "hodlKeyWalletIdentity", "hodlCommitDerivedKey", "hodlKeyManagerImportFile", "hodlNormalizeKeyName", "hodlKeyNameTaken", "hodlSyncSelect",
     "hodlKeyManagerIgnore", "hodlKeyManagerEntry", "hodlKeyManagerHasInputs", "hodlPrivateKeyValues", "hodlNormalizePrivateKeyKind", "hodlDetectPrivateKeyKind", "hodlKeyManagerArchiveEntry", "hodlKeyLogLabel",
     "hodlKeyManagerRestoreIgnored", "hodlStoredPassphraseBytes", "hodlPassphraseText",
@@ -753,6 +754,50 @@ test("Review inputs then ordinary Derive preserves the saved chain", async () =>
     c.hodlKeyManagerUseInStation(c.hodlKeyManagerPending[0]);
     assert.equal(await c.hodlCalculateKey({}), true);
     assert.equal(c.hodlKeys[c.hodlActiveKey].result.network, network);
+  }
+});
+
+test("Reviewing key inputs settles an unreadable coin type on their own network", async () => {
+  for (const [coinType, expectedValue, expectedEvents] of [["abc", "1'", 1], ["0'", "0'", 0]]) {
+    const { context: c, importFile } = importHarness();
+    const entry = legacyEntry();
+    entry.mode = "key";
+    Object.assign(entry.fields, { network: "signet", coinType });
+    await importFile(legacyFile([entry]));
+    const opened = c.hodlKeyManagerPending[0];
+    const events = [];
+    const box = {
+      value: "",
+      dispatchEvent: event => events.push(event),
+    };
+    c.document.getElementById = id => id === "network" ? box : null;
+    c.Event = class {
+      constructor(type, options) {
+        this.type = type;
+        this.bubbles = options.bubbles;
+      }
+    };
+    c.hodlNetworkChoice = "mainnet";
+    c.hodlKeyMode = "key";
+    c.hodlBrainHdActive = () => false;
+    c.hodlReadCoinType = select => {
+      const match = /^(\d+)'?$/.exec(select.value);
+      if (!match) throw new Error("Unreadable coin type");
+      return Number(match[1]);
+    };
+    c.hodlShowWorkspace = () => {
+      box.value = opened.fields.coinType;
+    };
+    for (const name of ["hodlSettleSingleKeyNetwork", "hodlFollowPageNetwork", "hodlSelectedKeyNetwork",
+      "hodlSelectedNetwork", "hodlNetworkFromCoinType", "hodlNetworkFamily"])
+      runInNewContext(loadSlice(name), c);
+    c.hodlKeyManagerUseInStation(opened);
+    assert.equal(box.value, expectedValue, coinType);
+    assert.equal(events.length, expectedEvents, coinType);
+    if (expectedEvents) {
+      assert.equal(events[0].type, "input", coinType);
+      assert.equal(events[0].bubbles, true, coinType);
+    }
   }
 });
 
