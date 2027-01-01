@@ -9697,7 +9697,7 @@ async function hodlCalculateKey(progress, action = "derive", options = {}) {
     hodlAssertDerivationActive(generation, control);
     if (options.isCurrent?.() === false || reviewedInput && importGeneration !== hodlJournalGeneration || importedInput && !hodlKeyManagerPending.includes(importedInput)) throw new HodlDerivationCancelledError();
   };
-  let savedNetwork = options.networkChoice ?? (reviewedInput ? lab.importedNetworkChoice ?? importedInput?.fields.network ?? lab.fields.network : undefined);
+  let savedNetwork = (options.networkChoice ?? (reviewedInput ? lab.importedNetworkChoice ?? importedInput?.fields.network ?? lab.fields.network : undefined)) ?? undefined;
   // An edit keeps its own chain without becoming a reviewed saved input.
   let editedNetwork = options.networkChoice == null && lab?.isLab && lab.importedKeyId == null && lab.editSourceId != null && lab.importedNetworkChoice != null ? lab.importedNetworkChoice : undefined;
   let savedPurposeMatch = reviewedInput ? importedInput?.fields.purposeMatch ?? lab.fields.purposeMatch : lab?.fields.purposeMatch;
