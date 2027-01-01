@@ -473,10 +473,10 @@ test("a new result wipes the bytes of the old one", (t) => {
   click("mode-recover");
   click("run");
   const expected = secret2 + "\nd1808e096b35b209ca12132b264662a5";
-  const wipedTexts = [];
+  const wiped = [];
   const inheritedFill = Uint8Array.prototype.fill;
   Uint8Array.prototype.fill = function (...args) {
-    wipedTexts.push(new TextDecoder().decode(this));
+    wiped.push({ array: this, text: new TextDecoder().decode(this) });
     return inheritedFill.apply(this, args);
   };
   try {
@@ -484,7 +484,11 @@ test("a new result wipes the bytes of the old one", (t) => {
   } finally {
     delete Uint8Array.prototype.fill;
   }
-  assert.ok(wipedTexts.includes(expected));
+  const matches = wiped.filter((entry) => entry.text === expected);
+  assert.ok(matches.length > 0);
+  for (const { array } of matches) {
+    assert.ok(array.every((byte) => byte === 0));
+  }
 });
 
 test("starting the station hides an empty result", (t) => {

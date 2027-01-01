@@ -454,12 +454,16 @@ test("deriving keys and labels wipes what it made", () => {
   const wiped = [];
   const inheritedFill = Uint8Array.prototype.fill;
   Uint8Array.prototype.fill = function (...args) {
-    if (args[0] === 0) wiped.push(bytesToHex(this));
+    if (args[0] === 0) wiped.push({ array: this, hex: bytesToHex(this) });
     return inheritedFill.apply(this, args);
   };
   try {
     generateLabel(BigInt(`0x${scanHex}`), 1);
-    assert.ok(wiped.includes(scanHex));
+    const matches = wiped.filter((entry) => entry.hex === scanHex);
+    assert.ok(matches.length > 0);
+    for (const { array } of matches) {
+      assert.ok(array.every((byte) => byte === 0));
+    }
     generateLabel(caller, 1);
     assert.equal(bytesToHex(caller), callerBefore);
   } finally {
