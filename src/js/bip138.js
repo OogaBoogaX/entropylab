@@ -295,8 +295,8 @@ export function bip138DecodeContentType(bytes, offset) {
     const { value: length, next } = bip138ReadCompactSize(bytes, offset);
     offset = next;
     if (offset + length > bytes.length) fail("truncated");
+    if (type === 3 && length) fail("content-type");
     const params = bytes.slice(offset, offset + length);
-    if (type === 3 && params.length) fail("content-type");
     return { type, bip: undefined, params, next: offset + length };
   }
   fail("content-type");
@@ -315,18 +315,29 @@ export function bip138DecodePayload(bytes) {
   if (!isBytes(bytes) || bytes.length === 0) fail("empty-payload");
   const items = [];
   let offset = 0;
-  while (offset < bytes.length) {
-    if (bytes[offset] === 0) break;
-    const contentType = bip138DecodeContentType(bytes, offset);
-    offset = contentType.next;
-    const { value: length, next } = bip138ReadCompactSize(bytes, offset);
-    offset = next;
-    if (offset + length > bytes.length) fail("truncated");
-    items.push({ type: contentType.type, bip: contentType.bip, params: contentType.params, content: bytes.slice(offset, offset + length) });
-    offset += length;
+  let contentType;
+  try {
+    while (offset < bytes.length) {
+      if (bytes[offset] === 0) break;
+      contentType = bip138DecodeContentType(bytes, offset);
+      offset = contentType.next;
+      const { value: length, next } = bip138ReadCompactSize(bytes, offset);
+      offset = next;
+      if (offset + length > bytes.length) fail("truncated");
+      items.push({ type: contentType.type, bip: contentType.bip, params: contentType.params, content: bytes.slice(offset, offset + length) });
+      contentType = undefined;
+      offset += length;
+    }
+    if (items.length === 0) fail("empty-payload");
+    return items;
+  } catch (error) {
+    for (const item of items) {
+      item.content.fill(0);
+      item.params.fill(0);
+    }
+    if (contentType) contentType.params.fill(0);
+    throw error;
   }
-  if (items.length === 0) fail("empty-payload");
-  return items;
 }
 
 export function bip138Encrypt(secret, nonce, plaintext) {
@@ -729,6 +740,7 @@ export function bip138OpenDescriptorBackup(bytes, key, { includeLabels = false, 
   } finally {
     payload.fill(0);
     // Each item holds its own copy of the plaintext (K3.1, round 1).
+    for (const entry of items) entry.params.fill(0);
     for (const entry of items) entry.content.fill(0);
   }
 }
