@@ -37,7 +37,10 @@ import {
   pbkdf2HmacSha256,
   recoverSlip39,
   slip39RandomValues,
+  slip39ShareDigest,
+  slip39SharesFromDice,
   testSlip39Randomness,
+  wipeSlip39,
 } from "../src/js/slip39.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -308,6 +311,43 @@ test("trivial patterns: zero, one repeated byte, a short repeated block, counter
   }
 });
 
+test("counters that carry, and blocks that only look repeated", () => {
+  const cases = [
+    ["2-byte big-endian carry", "00FE 00FF 0100 0101 0102 0103", "counter"],
+    ["2-byte little-endian carry", "FE00 FF00 0001 0101 0201 0301", "counter"],
+    ["2-byte big-endian borrow", "0102 0101 0100 00FF 00FE 00FD", "counter"],
+    ["three 4-byte big-endian words", "000000FE 000000FF 00000100", "counter"],
+    ["three 4-byte little-endian words", "FE000000 FF000000 00010000", "counter"],
+    ["4-byte carry into the third byte", "0000FFFE 0000FFFF 00010000 00010001", "counter"],
+    ["a 4-byte repeated block", "DE AD BE EF DE AD BE EF DE AD BE EF", "repeated-block"],
+    ["a block that only looks repeated", "01 02 03 02 03 02 03 02 03 02 03 02", null],
+    ["two 4-byte words alone are not a counter", "000000FE 00000100", null],
+    ["a counter only until its last word", "000000FE 000000FF 00000100 00000102", null],
+  ];
+  for (const [name, text, pattern] of cases) {
+    const bytes = Uint8Array.from(Buffer.from(text.replace(/ /g, ""), "hex"));
+    const a = setOf("a", [value("", 254, bytes.length, { bytes })], { identifier: 1 });
+    const b = setOf("b", [value("b r", 254, 12)], { identifier: 2 });
+    const expected = pattern === null ? [] : [{
+      kind: "pattern",
+      set: "a",
+      value: { level: "member", group: 0, x: 254 },
+      pattern,
+    }];
+    assert.deepEqual(compareSlip39Randomness(a, b).findings, expected, name);
+  }
+
+  const bytes = Uint8Array.from(Buffer.from(cases[0][1].replace(/ /g, ""), "hex"));
+  const a = setOf("a", [value("a r", 254, 12)], { identifier: 1 });
+  const b = setOf("b", [value("", 254, bytes.length, { bytes })], { identifier: 2 });
+  assert.deepEqual(compareSlip39Randomness(a, b).findings, [{
+    kind: "pattern",
+    set: "b",
+    value: { level: "member", group: 0, x: 254 },
+    pattern: "counter",
+  }]);
+});
+
 test("the same identifier, the same secret, or both", () => {
   const values = (name) => [value(`${name} r`, 254, 12)];
   const ems = bytesOf("one ems", 16);
@@ -319,6 +359,18 @@ test("the same identifier, the same secret, or both", () => {
   // twice. Its repeats say nothing more, so they are not listed.
   const same = compareSlip39Randomness(setOf("a", values("x"), { identifier: 7, ems }), setOf("b", values("x"), { identifier: 7, ems: Uint8Array.from(ems) }));
   assert.deepEqual(kinds(same.findings), ["same-backup"]);
+});
+
+test("a shorter secret that begins a longer one is not the same secret", () => {
+  const short = bytesOf("short ems", 16);
+  const long = new Uint8Array(32);
+  long.set(short);
+  long.set(bytesOf("long ems tail", 16), 16);
+  for (const [emsA, emsB] of [[short, long], [long, short]]) {
+    const a = setOf("a", [value("a r", 254, 12)], { identifier: 7, ems: emsA });
+    const b = setOf("b", [value("b r", 254, 12)], { identifier: 8, ems: emsB });
+    assert.deepEqual(compareSlip39Randomness(a, b).findings, []);
+  }
 });
 
 // ── The comparison's cost ─────────────────────────────────────────────────
@@ -463,6 +515,27 @@ test("the randomness test refuses a set that does not combine, naming the set", 
   assert.equal(outcome.findings, undefined);
 });
 
+test("randomness refusals name the bad set and return nothing secret", () => {
+  const good = parseAll(vectors[3][1]).shares;
+  const badDigest = parseAll(vectors[12][1]).shares;
+  const assertNoSecrets = (outcome) => {
+    for (const field of SECRET_FIELDS) assert.equal(field in outcome, false, field);
+  };
+
+  const fromA = testSlip39Randomness(badDigest, good);
+  assert.equal(fromA.ok, false);
+  assert.equal(fromA.set, "a");
+  assert.equal(fromA.reason, "digest");
+  assert.equal(fromA.findings, undefined);
+  assertNoSecrets(fromA);
+
+  const fromB = testSlip39Randomness(good, parseAll(vectors[0][1]).shares);
+  assert.equal(fromB.ok, false);
+  assert.equal(fromB.set, "b");
+  assert.equal(fromB.reason, "no-random-values");
+  assertNoSecrets(fromB);
+});
+
 test("one set entered twice is reported as one backup, never refused; a set with no random values is refused", () => {
   // The same share in both sets is not refused: a generator restarted from
   // the same state gives two wallets the same random share, word for word
@@ -483,6 +556,316 @@ test("the randomness test compares two official 2-of-3 sets and finds nothing", 
   assert.equal(outcome.ok, true);
   assert.deepEqual(outcome.findings, []);
   assert.deepEqual(outcome.checked, { a: { values: 1, bytes: 12 }, b: { values: 1, bytes: 28 } });
+});
+
+test("the randomness test returns each set's shape and nothing secret", () => {
+  const sharesA = parseAll(vectors[3][1]).shares;
+  const sharesB = parseAll(vectors[22][1]).shares;
+  const outcome = testSlip39Randomness(sharesA, sharesB);
+  assert.equal(outcome.ok, true);
+
+  const shapeKeys = ["identifier", "extendable", "iterationExponent", "groupThreshold", "groupCount", "length", "groups"];
+  for (const shape of [outcome.a, outcome.b]) {
+    assert.deepEqual(Object.keys(shape).sort(), [...shapeKeys].sort());
+  }
+  for (const holder of [outcome, outcome.a, outcome.b]) {
+    for (const field of SECRET_FIELDS) assert.equal(field in holder, false, field);
+  }
+
+  const headerOf = (mnemonic) => {
+    const [firstWord, secondWord] = mnemonic.trim().split(/\s+/);
+    const first = slip39Wordlist.indexOf(firstWord);
+    const second = slip39Wordlist.indexOf(secondWord);
+    assert.ok(first >= 0 && second >= 0);
+    return {
+      identifier: first * 32 + (second >> 5),
+      extendable: (second & 0x10) !== 0,
+      iterationExponent: second & 0x0f,
+    };
+  };
+  const groupShapeOf = (mnemonics) => {
+    const decoded = mnemonics.map((mnemonic) => {
+      const words = mnemonic.trim().split(/\s+/);
+      const w3 = slip39Wordlist.indexOf(words[2]);
+      const w4 = slip39Wordlist.indexOf(words[3]);
+      assert.ok(w3 >= 0 && w4 >= 0);
+      const bits = w3 * 1024 + w4;
+      return {
+        groupIndex: bits >> 16,
+        groupThreshold: ((bits >> 12) & 0x0f) + 1,
+        groupCount: ((bits >> 8) & 0x0f) + 1,
+        memberIndex: (bits >> 4) & 0x0f,
+        memberThreshold: (bits & 0x0f) + 1,
+      };
+    });
+    const byGroup = new Map();
+    for (const share of decoded) {
+      if (!byGroup.has(share.groupIndex)) byGroup.set(share.groupIndex, []);
+      byGroup.get(share.groupIndex).push(share);
+    }
+    const ordered = [...byGroup.entries()].sort(([a], [b]) => a - b);
+    for (const share of decoded) {
+      assert.equal(share.groupThreshold, decoded[0].groupThreshold);
+      assert.equal(share.groupCount, decoded[0].groupCount);
+    }
+    return {
+      groupThreshold: decoded[0].groupThreshold,
+      groupCount: decoded[0].groupCount,
+      groups: ordered.map(([index, members]) => ({
+        index,
+        threshold: members[0].memberThreshold,
+        members: members.map((member) => member.memberIndex).sort((a, b) => a - b),
+      })),
+    };
+  };
+  assert.deepEqual(outcome.a, {
+    ...headerOf(vectors[3][1][0]),
+    ...groupShapeOf(vectors[3][1]),
+    length: 16,
+  });
+  assert.deepEqual(outcome.b, {
+    ...headerOf(vectors[22][1][0]),
+    ...groupShapeOf(vectors[22][1]),
+    length: 32,
+  });
+});
+
+test("a share's digest depends on every field", () => {
+  const share = parseAll(vectors[3][1]).shares[0];
+  const copy = { ...share, value: Uint8Array.from(share.value) };
+  const digest = slip39ShareDigest(share);
+  assert.equal(digest.length, 32);
+  assert.deepEqual(slip39ShareDigest(copy), digest);
+
+  const preimage = new Uint8Array(9 + share.value.length);
+  preimage.set([
+    share.identifier >>> 8,
+    share.identifier & 0xff,
+    share.extendable ? 1 : 0,
+    share.iterationExponent,
+    share.groupIndex,
+    share.groupThreshold,
+    share.groupCount,
+    share.memberIndex,
+    share.memberThreshold,
+  ]);
+  preimage.set(share.value, 9);
+  assert.equal(hex(digest), createHash("sha256").update(preimage).digest("hex"));
+
+  const variants = [
+    ["identifier + 1", { ...share, identifier: share.identifier + 1 }],
+    ["identifier + 256", { ...share, identifier: share.identifier + 256 }],
+    ["extendable flipped", { ...share, extendable: !share.extendable }],
+  ];
+  for (const field of ["iterationExponent", "groupIndex", "groupThreshold", "groupCount", "memberIndex", "memberThreshold"]) {
+    variants.push([field, { ...share, [field]: share[field] + 1 }]);
+  }
+  const firstValue = Uint8Array.from(share.value);
+  firstValue[0] ^= 1;
+  const lastValue = Uint8Array.from(share.value);
+  lastValue[lastValue.length - 1] ^= 1;
+  variants.push(
+    ["the first value byte", { ...share, value: firstValue }],
+    ["the last value byte", { ...share, value: lastValue }],
+  );
+
+  const seen = new Set([hex(digest)]);
+  for (const [name, variant] of variants) {
+    const altered = slip39ShareDigest(variant);
+    assert.notDeepEqual(altered, digest, name);
+    const key = hex(altered);
+    assert.equal(seen.has(key), false, `${name} duplicates another digest`);
+    seen.add(key);
+  }
+  assert.equal(seen.size, variants.length + 1);
+});
+
+test("a split the dice maker refuses is returned as a refusal", () => {
+  const rolls = Array.from(bytesOf("dice refusal rolls", 50), (byte) => String((byte % 6) + 1)).join("");
+  assert.equal(rolls.length, 50);
+  for (const [options, reason] of [
+    [{ threshold: 3, count: 2 }, "threshold"],
+    [{ threshold: 1, count: 2 }, "threshold-one"],
+    [{ threshold: 2, count: 17 }, "count"],
+  ]) {
+    const outcome = slip39SharesFromDice(rolls, options);
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.reason, reason);
+    for (const field of [...SECRET_FIELDS, "shares"]) assert.equal(field in outcome, false, field);
+  }
+});
+
+test("wiping zeroes everything a result or a share holds", () => {
+  const result = {
+    masterSecret: Uint8Array.from([1, 2, 3]),
+    ems: Uint8Array.from([4, 5, 6]),
+    value: Uint8Array.from([7, 8]),
+    values: [
+      { bytes: Uint8Array.from([9, 10, 11]) },
+      { bytes: Uint8Array.from([12, 13]) },
+    ],
+  };
+  const held = [result.masterSecret, result.ems, result.value, ...result.values.map(({ bytes }) => bytes)];
+  wipeSlip39(result);
+  for (const bytes of held) assert.deepEqual(bytes, new Uint8Array(bytes.length));
+
+  for (const partial of [
+    { masterSecret: Uint8Array.from([1]) },
+    { ems: Uint8Array.from([2]) },
+    { value: Uint8Array.from([3]) },
+    { values: [{ bytes: Uint8Array.from([4]) }] },
+    {},
+  ]) {
+    const partialHeld = [
+      partial.masterSecret,
+      partial.ems,
+      partial.value,
+      ...(partial.values ?? []).map(({ bytes }) => bytes),
+    ].filter((bytes) => bytes !== undefined);
+    assert.doesNotThrow(() => wipeSlip39(partial));
+    for (const bytes of partialHeld) assert.deepEqual(bytes, new Uint8Array(bytes.length));
+  }
+  assert.doesNotThrow(() => wipeSlip39(null));
+  assert.doesNotThrow(() => wipeSlip39(undefined));
+});
+
+const zeroFills = (run) => {
+  const bytes = [];
+  const lists = [];
+  const inheritedFill = Object.getPrototypeOf(Uint8Array.prototype).fill;
+  try {
+    Uint8Array.prototype.fill = function (...args) {
+      if (args.length === 1 && args[0] === 0) bytes.push(hex(this));
+      return inheritedFill.apply(this, args);
+    };
+    Uint32Array.prototype.fill = function (...args) {
+      if (args.length === 1 && args[0] === 0) lists.push(this.length);
+      return inheritedFill.apply(this, args);
+    };
+    return { result: run(), bytes, lists };
+  } finally {
+    delete Uint8Array.prototype.fill;
+    delete Uint32Array.prototype.fill;
+  }
+};
+const countHex = (values, wanted) => values.reduce((count, value) => count + (value === wanted ? 1 : 0), 0);
+
+test("making shares from dice wipes the rolls and what it hashed from them", () => {
+  const rolls = Array.from(bytesOf("dice rolls", 50), (byte) => String((byte % 6) + 1)).join("");
+  assert.equal(rolls.length, 50);
+  const passphrase = ascii("wipe test");
+  const rollBytes = ascii(rolls);
+  const pool = createHash("sha256").update(rollBytes).digest();
+  const streamInput = ascii("EntropyLab SLIP-39 stream" + rolls);
+  const streamKey = createHash("sha256").update(streamInput).digest();
+  const passphraseDigest = createHash("sha256").update(passphrase).digest();
+  const masterSecretHex = hex(pool.subarray(0, 16));
+
+  const { result, bytes } = zeroFills(() => slip39SharesFromDice(rolls, {
+    bytes: 16,
+    threshold: 2,
+    count: 3,
+    passphrase,
+  }));
+  assert.equal(result.ok, true);
+  for (const [name, wanted] of [
+    ["the roll digits", hex(rollBytes)],
+    ["the pool", hex(pool)],
+    ["the stream input", hex(streamInput)],
+    ["the stream key", hex(streamKey)],
+    ["the passphrase digest", hex(passphraseDigest)],
+  ]) {
+    assert.ok(countHex(bytes, wanted) >= 1, `${name} was not wiped`);
+  }
+  assert.equal(hex(result.masterSecret), masterSecretHex);
+
+  const refused = zeroFills(() => slip39SharesFromDice(rolls, { threshold: 3, count: 2 }));
+  assert.equal(refused.result.ok, false);
+  assert.equal(refused.result.reason, "threshold");
+  assert.ok(countHex(refused.bytes, masterSecretHex) >= 1, "the unreturned master secret was not wiped");
+});
+
+test("the randomness test wipes the secrets and values it compared", () => {
+  const sharesA = parseAll(vectors[3][1]).shares;
+  const sharesB = parseAll(vectors[22][1]).shares;
+  const recoveredA = slip39RandomValues(sharesA);
+  const recoveredB = slip39RandomValues(sharesB);
+  assert.equal(recoveredA.ok, true);
+  assert.equal(recoveredB.ok, true);
+  const emsA = hex(recoveredA.ems);
+  const emsB = hex(recoveredB.ems);
+  const valueA = hex(recoveredA.values[0].bytes);
+  const valueB = hex(recoveredB.values[0].bytes);
+
+  const baselineA = zeroFills(() => slip39RandomValues(sharesA));
+  const baselineB = zeroFills(() => slip39RandomValues(sharesB));
+  assert.equal(baselineA.result.ok, true);
+  assert.equal(baselineB.result.ok, true);
+  const watchedA = [
+    ["set a ems", emsA, baselineA],
+    ["set a first value", valueA, baselineA],
+  ];
+  const watchedB = [
+    ["set b ems", emsB, baselineB],
+    ["set b first value", valueB, baselineB],
+  ];
+  const assertExtraWipes = (actual, expected) => {
+    for (const [name, wanted, baseline] of expected) {
+      assert.ok(
+        countHex(actual, wanted) >= countHex(baseline.bytes, wanted) + 1,
+        `${name} did not get an extra wipe`,
+      );
+    }
+  };
+
+  const compared = zeroFills(() => testSlip39Randomness(sharesA, sharesB));
+  assert.equal(compared.result.ok, true);
+  assertExtraWipes(compared.bytes, [...watchedA, ...watchedB]);
+  assert.equal(compared.lists.length, 2);
+
+  const badDigestShares = parseAll(vectors[12][1]).shares;
+  const badDigest = zeroFills(() => testSlip39Randomness(sharesA, badDigestShares));
+  assert.equal(badDigest.result.ok, false);
+  assert.equal(badDigest.result.set, "b");
+  assertExtraWipes(badDigest.bytes, watchedA);
+
+  const sharesWithoutRandom = parseAll(vectors[0][1]).shares;
+  const recoveredWithoutRandom = slip39RandomValues(sharesWithoutRandom);
+  assert.equal(recoveredWithoutRandom.ok, true);
+  assert.equal(recoveredWithoutRandom.values.length, 0);
+  const baselineWithoutRandom = zeroFills(() => slip39RandomValues(sharesWithoutRandom));
+  assert.equal(baselineWithoutRandom.result.ok, true);
+  const noRandom = zeroFills(() => testSlip39Randomness(sharesA, sharesWithoutRandom));
+  assert.equal(noRandom.result.ok, false);
+  assert.equal(noRandom.result.reason, "no-random-values");
+  assert.equal(noRandom.result.set, "b");
+  assertExtraWipes(noRandom.bytes, [
+    ...watchedA,
+    ["set b ems without random values", hex(recoveredWithoutRandom.ems), baselineWithoutRandom],
+  ]);
+});
+
+test("a share's digest leaves no copy of the share", () => {
+  const share = parseAll(vectors[3][1]).shares[0];
+  const preimage = new Uint8Array(9 + share.value.length);
+  preimage.set([
+    share.identifier >>> 8,
+    share.identifier & 0xff,
+    share.extendable ? 1 : 0,
+    share.iterationExponent,
+    share.groupIndex,
+    share.groupThreshold,
+    share.groupCount,
+    share.memberIndex,
+    share.memberThreshold,
+  ]);
+  preimage.set(share.value, 9);
+  const valueBefore = hex(share.value);
+
+  const { result, bytes } = zeroFills(() => slip39ShareDigest(share));
+  assert.equal(result.length, 32);
+  assert.equal(countHex(bytes, hex(preimage)), 1);
+  assert.equal(hex(share.value), valueBefore);
 });
 
 // ── Every share of a backup ───────────────────────────────────────────────
