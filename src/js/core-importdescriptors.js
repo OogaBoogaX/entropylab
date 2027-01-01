@@ -105,8 +105,8 @@ export function canonicalizeWatchDescriptor(descriptor, codec, label = "Descript
   // Hardened origins precede the key and are only metadata. Derivation
   // after a public key must be unhardened, including the final wildcard.
   for (const match of rewritten.matchAll(EXTENDED_PUB)) {
-    const path = rewritten.slice(match.index + match[0].length);
-    if (/^(?:\/\d+)*\/(?:\d+|\*)['hH]/.test(path)) {
+    const path = rewritten.slice(match.index + match[0].length).split(/[,(){}]/, 1)[0];
+    if (/['hH]/.test(path)) {
       throw new Error("Hardened derivation after an extended public key is not supported. Watch-only export refused.");
     }
   }
