@@ -126,6 +126,162 @@ test("Signature strict DER <-> compact round-trip, lax encodings rejected", () =
   assert.throws(() => secp256k1.Signature.fromBytes(sig.slice(0, 63)));
 });
 
+const derOf = (rInt, sInt) => new Uint8Array([
+  0x30,
+  rInt.length + sInt.length + 4,
+  0x02,
+  rInt.length,
+  ...rInt,
+  0x02,
+  sInt.length,
+  ...sInt,
+]);
+
+test("DER output trims leading zeros and keeps one where the top bit is set", () => {
+  const cases = [
+    ["0000000000000000000000000000000000000000000000000000000000000001", "020101"],
+    ["000000000000000000000000000000000000000000000000000000000000007f", "02017f"],
+    ["0000000000000000000000000000000000000000000000000000000000000080", "02020080"],
+    ["00000000000000000000000000000000000000000000000000000000000000ff", "020200ff"],
+    ["0000000000000000000000000000000000000000000000000000000000000100", "02020100"],
+    ["00" + "7f" + "11".repeat(30), "021f7f" + "11".repeat(30)],
+    ["00" + "80" + "11".repeat(30), "02200080" + "11".repeat(30)],
+    ["7f" + "11".repeat(31), "02207f" + "11".repeat(31)],
+    ["80" + "11".repeat(31), "02210080" + "11".repeat(31)],
+  ];
+  const one = cases[0][0];
+  for (const [value, integer] of cases) {
+    for (const asR of [true, false]) {
+      const compact = hexToBytes(asR ? value + one : one + value);
+      const rInteger = asR ? integer : "020101";
+      const sInteger = asR ? "020101" : integer;
+      const length = (rInteger.length + sInteger.length) / 2;
+      const expected = "30" + length.toString(16).padStart(2, "0") + rInteger + sInteger;
+      const der = secp256k1.Signature.fromBytes(compact).toBytes("der");
+      assert.equal(bytesToHex(der), expected);
+      assert.equal(
+        bytesToHex(secp256k1.Signature.fromBytes(der, "der").toBytes("compact")),
+        bytesToHex(compact)
+      );
+      assert.equal(bytesToHex(noble.Signature.fromBytes(compact).toBytes("der")), expected);
+    }
+  }
+});
+
+test("strict DER: one broken rule refuses a signature that is valid otherwise", () => {
+  let msg;
+  let r;
+  let s;
+  let high;
+  for (let i = 0; ; i++) {
+    msg = new Uint8Array(createHash("sha256").update(`EntropyLab DER ${i}`).digest());
+    const sig = noble.sign(msg, KEY, { prehash: false });
+    r = sig.slice(0, 32);
+    s = sig.slice(32);
+    const highValue = CURVE_N - BigInt("0x" + bytesToHex(s));
+    high = hexToBytes(highValue.toString(16).padStart(64, "0"));
+    if (
+      r[0] >= 0x80 &&
+      r[30] >= 0x01 &&
+      r[30] <= 0x7f &&
+      s[0] >= 0x01 &&
+      high[0] >= 0x80
+    ) {
+      break;
+    }
+  }
+
+  const low = derOf([0, ...r], s);
+  const highS = derOf([0, ...r], [0, ...high]);
+  const pubkey = noble.getPublicKey(KEY, true);
+  const options = { prehash: false, format: "der", lowS: false };
+  const good = [
+    [low, new Uint8Array([...r, ...s])],
+    [highS, new Uint8Array([...r, ...high])],
+  ];
+  for (const [der, compact] of good) {
+    assert.equal(secp256k1.verify(der, msg, pubkey, options), true);
+    assert.deepEqual(secp256k1.Signature.fromBytes(der, "der").toBytes("compact"), compact);
+  }
+
+  const editLow = (index, value) => {
+    const copy = low.slice();
+    copy[index] = value;
+    return copy;
+  };
+  const trailing = new Uint8Array([...low, 0x00]);
+  trailing[1] = low[1] + 1;
+  const broken = [
+    ["sequence tag", editLow(0, 0x31)],
+    ["length one too large", editLow(1, low[1] + 1)],
+    ["length one too small", editLow(1, low[1] - 1)],
+    ["r tag", editLow(2, 0x03)],
+    ["s tag", editLow(2 + 2 + 33, 0x03)],
+    ["negative r", derOf(r, s)],
+    ["negative s", derOf([0, ...r], high)],
+    ["33-byte r without zero", derOf([1, ...r], s)],
+    // Copying these 34 bytes to the end of r || s overwrites the last two
+    // bytes of r with themselves, so a lax reader would accept it.
+    ["34-byte s", derOf([0, ...r], [r[30], r[31], ...s])],
+    ["counted trailing byte", trailing],
+    ["plain array", [...low]],
+  ];
+  for (const [name, bytes] of broken) {
+    assert.throws(() => secp256k1.Signature.fromBytes(bytes, "der"));
+    assert.equal(secp256k1.verify(bytes, msg, pubkey, options), false, name);
+  }
+});
+
+test("strict DER: a needless zero byte in a short integer is refused", () => {
+  assert.throws(() => secp256k1.Signature.fromBytes(derOf([0, 1], [1]), "der"));
+  assert.throws(() => secp256k1.Signature.fromBytes(derOf([1], [0, 1]), "der"));
+  const one = "00".repeat(31) + "01";
+  const signature = secp256k1.Signature.fromBytes(derOf([1], [1]), "der");
+  assert.equal(bytesToHex(signature.toBytes("compact")), one + one);
+  assert.throws(() => secp256k1.Signature.fromBytes(derOf([], [1]), "der"));
+  assert.throws(() => secp256k1.Signature.fromBytes(derOf([1], []), "der"));
+});
+
+test("r and s outside 1 to n - 1 are refused", () => {
+  const compact = (r, s) =>
+    hexToBytes(r.toString(16).padStart(64, "0") + s.toString(16).padStart(64, "0"));
+  for (const bad of [0n, CURVE_N, CURVE_N + 1n, (1n << 256n) - 1n]) {
+    for (const [r, s] of [[bad, 1n], [1n, bad]]) {
+      assert.throws(() => secp256k1.Signature.fromBytes(compact(r, s)));
+    }
+  }
+  for (const good of [1n, CURVE_N - 1n]) {
+    for (const [r, s] of [[good, 1n], [1n, good]]) {
+      const bytes = compact(r, s);
+      assert.deepEqual(secp256k1.Signature.fromBytes(bytes).toBytes(), bytes);
+    }
+  }
+});
+
+test("a Signature takes 64 bytes in a known format and shares no array with its caller", () => {
+  const sig = noble.sign(MSG, KEY, { prehash: false });
+  assert.throws(() => secp256k1.Signature.fromBytes(sig, "raw"));
+  assert.throws(() => secp256k1.Signature.fromBytes(sig.slice(0, 63)));
+  assert.throws(() => secp256k1.Signature.fromBytes(new Uint8Array([...sig, 0])));
+  assert.throws(() => secp256k1.Signature.fromBytes([...sig]));
+
+  const input = sig.slice();
+  const signature = secp256k1.Signature.fromBytes(input);
+  input.fill(0);
+  assert.equal(bytesToHex(signature.toBytes()), bytesToHex(sig));
+  const output = signature.toBytes();
+  output.fill(0);
+  assert.equal(bytesToHex(signature.toBytes()), bytesToHex(sig));
+});
+
+test("Point.fromHex takes only whole hexadecimal text", () => {
+  assert.equal(bytesToHex(secp256k1.Point.fromHex(G_COMPRESSED).toBytes(true)), G_COMPRESSED);
+  // parseInt would read "2 " as 2, and a lax length check could drop the last digit.
+  assert.throws(() => secp256k1.Point.fromHex("2 " + G_COMPRESSED.slice(2)));
+  assert.throws(() => secp256k1.Point.fromHex(G_COMPRESSED + "7"));
+  assert.throws(() => secp256k1.Point.fromHex(new String(G_COMPRESSED)));
+});
+
 test("Point: add and multiply match published constants and noble", () => {
   const G = secp256k1.Point.fromBytes(hexToBytes(G_COMPRESSED));
   const twoG = G.add(G);
@@ -374,6 +530,92 @@ test("schnorr.verify never throws on malformed input", () => {
   assert.equal(secp256k1.schnorr.verify(new Uint8Array(64), msg, pub), false);
   assert.equal(secp256k1.schnorr.verify(sig, msg, new Uint8Array(32).fill(0xff)), false); // x >= p
   assert.equal(secp256k1.schnorr.verify("not bytes", msg, pub), false);
+});
+
+test("recover works for the recovery ids 2 and 3", () => {
+  let r = 1n;
+  let x = "";
+  for (;;) {
+    x = (r + CURVE_N).toString(16).padStart(64, "0");
+    try {
+      noble.Point.fromHex("02" + x);
+      break;
+    } catch {
+      // No point has this x coordinate; try the next r.
+      r += 1n;
+    }
+  }
+  const s = 5n;
+  const z = BigInt("0x" + bytesToHex(MSG));
+  const rInv = modPow(r, CURVE_N - 2n, CURVE_N);
+  const compact = hexToBytes(r.toString(16).padStart(64, "0") + s.toString(16).padStart(64, "0"));
+  for (const [parity, prefix] of [[0, "02"], [1, "03"]]) {
+    const R = noble.Point.fromHex(prefix + x);
+    const key = R.multiply((s * rInv) % CURVE_N).add(
+      noble.Point.BASE.multiply((CURVE_N - ((z % CURVE_N) * rInv) % CURVE_N) % CURVE_N)
+    );
+    const expected = key.toBytes(true);
+    assert.deepEqual(secp256k1.recover(MSG, compact, 2 + parity), expected);
+    assert.equal(noble.verify(compact, MSG, expected, { prehash: false }), true);
+    assert.equal(secp256k1.verify(compact, MSG, expected, { prehash: false }), true);
+  }
+});
+
+test("recover takes only 64 bytes and a whole recovery id from 0 to 3", () => {
+  const { msg, compact, expected } = recoverFixtures().find((fixture) => fixture.recid === 0);
+  const recovered = secp256k1.recover(msg, compact, 0);
+  assert.ok(recovered instanceof Uint8Array);
+  assert.equal(bytesToHex(recovered), expected);
+  // Without validation, undefined, null, "0" and 0.5 would all turn into 0 on the way into WebAssembly.
+  for (const recid of [undefined, null, "0", 0.5, NaN, -1, 4]) {
+    assert.equal(secp256k1.recover(msg, compact, recid), null);
+  }
+  assert.equal(secp256k1.recover(msg, [...compact], 0), null);
+  assert.equal(secp256k1.recover(msg, new Uint8Array([...compact, 0]), 0), null);
+});
+
+test("schnorr.verify takes only bytes of the exact size", () => {
+  const { signature, message, pubkey } = BIP340_VECTORS[0];
+  const sig = hexToBytes(signature);
+  const msg = hexToBytes(message);
+  const pub = hexToBytes(pubkey);
+  assert.equal(secp256k1.schnorr.verify(sig, msg, pub), true);
+  const cases = [
+    [[...sig], msg, pub],
+    [new Uint8Array([...sig, 0]), msg, pub],
+    [sig, [...msg], pub],
+    [sig, new Uint8Array([...msg, 0]), pub],
+    [sig, msg, [...pub]],
+    [sig, msg, new Uint8Array([...pub, 0])],
+  ];
+  for (const [candidateSignature, candidateMessage, candidateKey] of cases) {
+    assert.equal(secp256k1.schnorr.verify(candidateSignature, candidateMessage, candidateKey), false);
+  }
+});
+
+test("verify answers false unless the caller says that the message is hashed", () => {
+  const compact = noble.sign(MSG, KEY, { prehash: false });
+  const publicKey = noble.getPublicKey(KEY, true);
+  assert.equal(secp256k1.verify(compact, MSG, publicKey, { prehash: false }), true);
+  assert.equal(secp256k1.verify(compact, MSG, publicKey), false);
+  assert.equal(secp256k1.verify(compact, MSG, publicKey, {}), false);
+  assert.equal(secp256k1.verify(compact, MSG, publicKey, { prehash: true }), false);
+});
+
+test("sign takes only 32 bytes of extra entropy, and null means none", () => {
+  const extraEntropyCases = [
+    new Uint8Array(0),
+    new Uint8Array(31),
+    new Uint8Array(33),
+    new Array(32).fill(0),
+  ];
+  for (const extraEntropy of extraEntropyCases) {
+    assert.throws(() => secp256k1.sign(MSG, KEY, { prehash: false, extraEntropy }));
+  }
+  assert.deepEqual(
+    secp256k1.sign(MSG, KEY, { prehash: false, extraEntropy: null }),
+    noble.sign(MSG, KEY, { prehash: false })
+  );
 });
 
 test("schnorr.verify agrees with noble on noble-produced signatures", () => {

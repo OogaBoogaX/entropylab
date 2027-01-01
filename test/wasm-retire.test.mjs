@@ -15,6 +15,7 @@ import { heap, retireWasm, wasmExports } from "../src/js/entropylab-wasm.js";
 import { sha256 } from "../src/js/hashes.js";
 import { psbtInspectDoc, psbtLoaderHeap, retirePsbtWasm } from "../src/js/psbt-wasm.js";
 import { overwriteWithPatterns } from "../src/js/wasm-stack-scrub.js";
+import { secp256k1 } from "../src/js/secp256k1.js";
 
 // BIP-174 valid vector 2 (hex form), the published vector the PSBT suites run.
 const VALID_PSBT = new Uint8Array(Buffer.from(
@@ -83,4 +84,16 @@ test("retiring the PSBT module zeroes its whole memory and refuses every later c
   assert.ok(allZero(new Uint8Array(memory.buffer)), "bytes survived retirement");
   assert.throws(() => psbtLoaderHeap(), /session has ended/);
   assert.throws(() => psbtInspectDoc(VALID_PSBT), /session has ended/);
+});
+
+test("after End session the signature checks throw instead of answering", () => {
+  retireWasm();
+  const signature = new Uint8Array(64).fill(0x01);
+  const message = new Uint8Array(32).fill(0x02);
+  const key = new Uint8Array(Buffer.from("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", "hex"));
+  const xonly = key.slice(1);
+  // An answer of false would be shown as an invalid signature, a throw as one that could not be checked.
+  assert.throws(() => secp256k1.verify(signature, message, key, { prehash: false }));
+  assert.throws(() => secp256k1.recover(message, signature, 0));
+  assert.throws(() => secp256k1.schnorr.verify(signature, message, xonly));
 });
