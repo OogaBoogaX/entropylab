@@ -779,6 +779,159 @@ for (const inputType of ["insertCompositionText", "insertFromComposition"]) {
   });
 }
 
+test("a selection replaced by as many bullets leaves the passphrase alone", () => {
+  const { field, vault } = bound();
+  field.type("abcd");
+  masked(field, vault);
+  field.select(1, 3);
+  field.edit("insertReplacementText", { data: "••", cancelable: false });
+  assert.equal(vault.text(), "abcd");
+  masked(field, vault);
+
+  field.value = "secret";
+  field.dispatchEvent({ type: "input" });
+  assert.equal(vault.text(), "secret");
+  masked(field, vault);
+});
+
+test("a cancelled composition that leaves fewer bullets puts none into the passphrase", () => {
+  const { field, vault } = bound();
+  field.type("abc");
+  masked(field, vault);
+  field.select(0, 2);
+  field.dispatchEvent({ type: "compositionstart" });
+  field.value = "と•";
+  field.dispatchEvent({ type: "input", inputType: "insertCompositionText", isComposing: true });
+  field.value = "••";
+  field.dispatchEvent({ type: "compositionend", data: "と" });
+  assert.equal(vault.text(), "abc");
+  masked(field, vault);
+});
+
+test("text of a composition the vault has abandoned is never stored, even when it fills the whole field", () => {
+  {
+    const { field, vault, api } = bound();
+    field.type("ab");
+    masked(field, vault);
+    field.select(0, 2);
+    field.dispatchEvent({ type: "compositionstart" });
+    field.value = "と";
+    field.dispatchEvent({ type: "input", inputType: "insertCompositionText", isComposing: true });
+    api.insert("c");
+    assert.equal(vault.text(), "c");
+    masked(field, vault);
+
+    field.value = "とう";
+    field.dispatchEvent({ type: "input", inputType: "insertCompositionText", isComposing: true });
+    assert.equal(vault.text(), "c");
+    masked(field, vault);
+    field.value = "とう";
+    field.dispatchEvent({ type: "compositionend", data: "とう" });
+    assert.equal(vault.text(), "c");
+    masked(field, vault);
+  }
+
+  {
+    // The browser's composition is still open even though this input says
+    // isComposing false.
+    const { field, vault, api } = bound();
+    field.type("ab");
+    masked(field, vault);
+    field.select(0, 2);
+    field.dispatchEvent({ type: "compositionstart" });
+    field.value = "と";
+    field.dispatchEvent({ type: "input", inputType: "insertCompositionText", isComposing: true });
+    api.insert("c");
+    assert.equal(vault.text(), "c");
+    masked(field, vault);
+
+    field.value = "とう";
+    field.dispatchEvent({ type: "input", inputType: "insertCompositionText", isComposing: false });
+    assert.equal(vault.text(), "c");
+    masked(field, vault);
+    field.value = "とう";
+    field.dispatchEvent({ type: "compositionend", data: "とう" });
+    assert.equal(vault.text(), "c");
+    masked(field, vault);
+  }
+
+  {
+    // No compositionstart ever arrived.
+    const { field, vault } = bound();
+    field.type("c");
+    masked(field, vault);
+    field.value = "とう";
+    field.dispatchEvent({ type: "input", inputType: "insertCompositionText", isComposing: true });
+    assert.equal(vault.text(), "c");
+    masked(field, vault);
+  }
+});
+
+test("the on-screen backspace and Clear end a composition", () => {
+  {
+    const { field, vault, api } = bound();
+    field.type("ab");
+    masked(field, vault);
+    field.select(2);
+    field.dispatchEvent({ type: "compositionstart" });
+    api.deleteBackward();
+    assert.equal(vault.text(), "a");
+    masked(field, vault);
+
+    field.value = "•とう";
+    field.dispatchEvent({ type: "compositionend", data: "とう" });
+    assert.equal(vault.text(), "a");
+    masked(field, vault);
+  }
+
+  {
+    const { field, vault, api } = bound();
+    field.type("ab");
+    masked(field, vault);
+    field.select(2);
+    field.dispatchEvent({ type: "compositionstart" });
+    api.clear();
+    assert.equal(vault.length, 0);
+    masked(field, vault);
+
+    field.value = "とうき";
+    field.dispatchEvent({ type: "compositionend", data: "とうき" });
+    assert.equal(vault.length, 0);
+    assert.equal(field.value, "");
+    masked(field, vault);
+  }
+});
+
+test("a composition in a shown field stays as typed", () => {
+  const { field, vault } = bound(() => false);
+  field.value = "plain";
+  field.dispatchEvent({ type: "compositionstart" });
+  field.value = "plainと";
+  field.dispatchEvent({ type: "input", inputType: "insertCompositionText", isComposing: true });
+  field.dispatchEvent({ type: "compositionend", data: "と" });
+  assert.equal(field.value, "plainと");
+  assert.equal(vault.length, 0);
+});
+
+test("dictation after a finished composition is taken at its caret", () => {
+  const { field, vault } = bound();
+  field.type("ab");
+  masked(field, vault);
+  field.select(2);
+  field.dispatchEvent({ type: "compositionstart" });
+  field.value = "••と";
+  field.dispatchEvent({ type: "compositionend", data: "と" });
+  assert.equal(vault.text(), "abと");
+  masked(field, vault);
+
+  field.select(3);
+  field.dispatchEvent({ type: "beforeinput", inputType: "insertCompositionText", data: "x", cancelable: false, isComposing: false });
+  field.value = "•••x";
+  field.dispatchEvent({ type: "input", inputType: "insertCompositionText", isComposing: false });
+  assert.equal(vault.text(), "abとx");
+  masked(field, vault);
+});
+
 test("a stored passphrase loaded after a composition beforeinput leaves no caret for the next fill", () => {
   const { field, vault, api } = bound();
   field.type("ab");
@@ -1917,6 +2070,146 @@ test("an older paste expiry cannot drop a newer announcement", async () => {
         }
       }, 0);
     });
+  }
+});
+
+test("the on-screen backspace with a selection removes the selection and nothing else", () => {
+  const { field, vault, api } = bound();
+  field.type("abcd");
+  masked(field, vault);
+  field.select(1, 3);
+  masked(field, vault);
+  api.deleteBackward();
+  masked(field, vault);
+  assert.equal(vault.text(), "ad");
+  assert.equal(field.selectionStart, 1);
+  assert.equal(field.selectionEnd, 1);
+});
+
+test("a refused mask paste that could not be cancelled puts the mask and the selection back", () => {
+  const { field, vault, last } = maskBound();
+  field.type("keep");
+  masked(field, vault);
+  field.select(1, 3);
+  masked(field, vault);
+  assert.equal(field.edit("insertFromPaste", { paste: "••••", cancelable: false }), true);
+  masked(field, vault);
+  assert.equal(vault.text(), "keep");
+  assert.equal(field.value, "••••");
+  assert.equal(field.selectionStart, 1);
+  assert.equal(field.selectionEnd, 3);
+  assert.deepEqual(last(), { code: "mask-paste-refused", char: "•" });
+});
+
+test("a mask notice goes away with the next edit, script fill, restore and Clear", () => {
+  const announced = () => {
+    const state = maskBound();
+    const { field, vault, last } = state;
+    field.edit("insertFromPaste", { paste: "a•b" });
+    masked(field, vault);
+    assert.equal(vault.text(), "a•b");
+    assert.deepEqual(last(), { code: "mask-char-in-paste", char: "•" });
+    return state;
+  };
+
+  {
+    const { field, vault, last } = announced();
+    field.select(3);
+    masked(field, vault);
+    field.edit("insertText", { data: "x", cancelable: false });
+    masked(field, vault);
+    assert.equal(vault.text(), "a•bx");
+    assert.equal(last(), null);
+  }
+
+  {
+    const { field, vault, last } = announced();
+    field.value = "secret";
+    field.dispatchEvent({ type: "input" });
+    masked(field, vault);
+    assert.equal(vault.text(), "secret");
+    assert.equal(last(), null);
+  }
+
+  {
+    const { field, vault, api, last } = announced();
+    api.setBytes(utf8("new"));
+    masked(field, vault);
+    assert.equal(vault.text(), "new");
+    assert.equal(last(), null);
+  }
+
+  {
+    const { field, vault, api, last } = announced();
+    api.clear();
+    masked(field, vault);
+    assert.equal(vault.length, 0);
+    assert.equal(field.value, "");
+    assert.equal(last(), null);
+  }
+});
+
+test("Clear forgets a paste that was only announced", () => {
+  const { field, vault, api, last } = maskBound();
+  field.type("keep");
+  masked(field, vault);
+  field.select(4);
+  masked(field, vault);
+  assert.equal(field.dispatchEvent({
+    type: "paste",
+    cancelable: true,
+    clipboardData: { getData: () => "ab•cd" },
+  }), true);
+  masked(field, vault);
+  api.clear();
+  masked(field, vault);
+  field.value = "x•y";
+  field.dispatchEvent({ type: "input" });
+  masked(field, vault);
+  assert.equal(vault.text(), "x•y");
+  assert.equal(last(), null);
+});
+
+test("a composition and the on-screen backspace announce what they did", () => {
+  const previousInputEvent = globalThis.InputEvent;
+  try {
+    globalThis.InputEvent = class extends Event {
+      constructor(type, options = {}) {
+        super(type, options);
+        this.inputType = options.inputType;
+        this.data = options.data;
+      }
+    };
+    const { field, vault, api } = bound();
+    const seen = [];
+    field.addEventListener("input", (event) => {
+      if (event instanceof Event) seen.push(event);
+    });
+    field.type("ab");
+    masked(field, vault);
+    field.select(2);
+    masked(field, vault);
+    seen.length = 0;
+    field.dispatchEvent({ type: "compositionstart" });
+    masked(field, vault);
+    field.value = "••と";
+    field.dispatchEvent({ type: "compositionend", data: "と" });
+    masked(field, vault);
+    assert.equal(vault.text(), "abと");
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].inputType, "insertCompositionText");
+    assert.equal(seen[0].data, null);
+
+    seen.length = 0;
+    api.deleteBackward();
+    masked(field, vault);
+    assert.equal(vault.text(), "ab");
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].inputType, "deleteContentBackward");
+    assert.equal(seen[0].data, null);
+  } finally {
+    if (previousInputEvent === undefined) delete globalThis.InputEvent;
+    else globalThis.InputEvent = previousInputEvent;
   }
 });
 
