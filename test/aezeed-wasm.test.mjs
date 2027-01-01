@@ -278,3 +278,165 @@ test("no scrypt or AEZ key material survives a decode in linear memory", () => {
   assert.deepEqual(heapHits(scryptKey), [], "still gone after a second decode");
   assert.deepEqual(heapHits(preRomixB.slice(0, 32)), [], "B still gone after a second decode");
 });
+
+// Published production-parameter vectors from BlueWallet's
+// tests/unit/hd-aezeed.test.js (MIT), commit
+// 66cf16fba3c663a1bd15ca5a027b319bb63b5011.
+const BLUEWALLET_P =
+  "able mix price funny host express lawsuit congress antique float pig exchange " +
+  "vapor drip wide cup style apple tumble verb fix blush tongue market";
+const BLUEWALLET_Q =
+  "abstract rhythm weird food attract treat mosquito sight royal actor surround ride " +
+  "strike remove guilt catch filter summer mushroom protect poverty cruel chaos pattern";
+const BLUEWALLET_Q_ZPUB =
+  "zpub6rkAmx9z6PmK7tBpGQatqpRweZvRw7uqiEMRS9KuZA9VFKUSoz3GQeJFtRQsQwduWugh5mGHro1tGnt78ci9AiB8qEH4hCRBWxdMaxadGVy";
+
+let pFixture;
+let qFixture;
+
+test("a seed with its own passphrase opens with it and with nothing else", () => {
+  const words = BLUEWALLET_P.split(" ");
+  const seed = aezeedWordsToBytes(words);
+  const expectedSalt = seed.slice(24, 29);
+  const raw = decipherRaw(seed, "strongPassword", 15);
+  assert.equal(raw.code, 19, "the published seed deciphers through the raw export");
+  assert.ok(raw.body);
+
+  const decoded = aezeedDecode(words, "strongPassword");
+  assert.deepEqual(decoded.entropy, raw.body.slice(3), "entropy");
+  assert.deepEqual(decoded.salt, expectedSalt, "salt is seed bytes 24..28");
+  assert.equal(decoded.internalVersion, raw.body[0], "internal version");
+  assert.equal(decoded.birthdayDays, (raw.body[1] << 8) | raw.body[2], "birthday days");
+
+  for (const passphrase of ["", undefined, "badpassword", "strongpassword"]) {
+    assert.throws(
+      () => aezeedDecode(words, passphrase),
+      (error) => error.code === "passphrase",
+      `passphrase ${String(passphrase)} must be refused`,
+    );
+  }
+
+  pFixture = { decoded, rawBody: raw.body };
+});
+
+test("a published seed gives the published account key", async () => {
+  const { HDKey: ScureHDKey } = await import("@scure/bip32");
+  const words = BLUEWALLET_Q.split(" ");
+  const seed = aezeedWordsToBytes(words);
+  // The raw helper does not perform the facade's empty-passphrase substitution.
+  const raw = decipherRaw(seed, "aezeed", 15);
+  assert.equal(raw.code, 19, "the published seed deciphers through the raw export");
+  assert.ok(raw.body);
+
+  const withEmpty = aezeedDecode(words, "");
+  const withLiteral = aezeedDecode(words, "aezeed");
+  const withOmitted = aezeedDecode(words);
+  for (const [label, result] of [
+    ["empty", withEmpty],
+    ["literal aezeed", withLiteral],
+    ["omitted", withOmitted],
+  ]) {
+    assert.deepEqual(result.entropy, raw.body.slice(3), `${label} passphrase gives the raw entropy`);
+  }
+
+  const account = ScureHDKey.fromMasterSeed(withEmpty.entropy, {
+    private: 0x04b2430c,
+    public: 0x04b24746,
+  }).derive("m/84'/0'/0'");
+  assert.equal(account.publicExtendedKey, BLUEWALLET_Q_ZPUB);
+
+  qFixture = { decoded: withEmpty, rawBody: raw.body };
+});
+
+test("the birthday is counted in days from the genesis block", () => {
+  assert.ok(pFixture && qFixture, "the earlier tests supplied their decoded fixtures");
+
+  for (const [name, fixture] of [
+    ["P", pFixture],
+    ["Q", qFixture],
+  ]) {
+    const { decoded, rawBody } = fixture;
+    const days = (rawBody[1] << 8) | rawBody[2];
+    assert.ok(decoded.birthdayDays > 0, `${name} has a real-wallet birthday`);
+    assert.equal(decoded.birthdayDays, days, `${name} uses the big-endian birthday bytes`);
+    assert.equal(decoded.birthdayTimestamp, 1231006505 + days * 86400, `${name} birthday timestamp`);
+
+    const year = new Date(decoded.birthdayTimestamp * 1000).getUTCFullYear();
+    assert.ok(year >= 2018 && year <= 2026, `${name} birthday year ${year} is plausible`);
+  }
+});
+
+test("the count error says how many words there were", () => {
+  const words = BLUEWALLET_Q.split(" ");
+  for (const [candidate, n] of [
+    [words.slice(0, 23), 23],
+    [[...words, words[0]], 25],
+  ]) {
+    assert.throws(
+      () => aezeedDecode(candidate, ""),
+      (error) => error.code === "count" && error.vars?.n === n,
+      `${n} words must report their count`,
+    );
+  }
+});
+
+test("an opened seed leaves no copy of its bytes behind", () => {
+  assert.ok(pFixture, "the earlier test supplied its decoded fixture");
+  const words = BLUEWALLET_P.split(" ");
+  const seedBytes = aezeedWordsToBytes(words);
+  const entropyBytes = pFixture.decoded.entropy.slice();
+  const decryptedBytes = pFixture.rawBody.slice();
+  const strongPasswordBytes = textBytes("strongPassword");
+  const badPasswordBytes = textBytes("badpassword");
+  const seedHex = bytesToHex(seedBytes);
+  const bodyHex = bytesToHex(decryptedBytes);
+  const strongPasswordHex = bytesToHex(strongPasswordBytes);
+  const badPasswordHex = bytesToHex(badPasswordBytes);
+
+  const withWipeRecording = (wipes, run) => {
+    const inheritedFill = Object.getPrototypeOf(Uint8Array.prototype).fill;
+    Uint8Array.prototype.fill = function (...args) {
+      if (args.length === 1 && args[0] === 0) {
+        wipes.push(bytesToHex(this));
+      }
+      return inheritedFill.apply(this, args);
+    };
+    try {
+      return run();
+    } finally {
+      delete Uint8Array.prototype.fill;
+    }
+  };
+
+  assert.ok(
+    withInput(seedBytes, () => heapHits(seedBytes)).length > 0,
+    "heapHits finds the seed bytes while withInput holds them",
+  );
+
+  const openedWipes = [];
+  const opened = withWipeRecording(openedWipes, () => aezeedDecode(words, "strongPassword"));
+  for (const [label, hex] of [
+    ["19 decrypted bytes", bodyHex],
+    ["33 seed bytes", seedHex],
+    ["passphrase bytes", strongPasswordHex],
+  ]) {
+    assert.ok(openedWipes.includes(hex), `${label} are recorded before their wipe`);
+  }
+  assert.deepEqual(opened.entropy, pFixture.decoded.entropy, "the returned entropy keeps its bytes");
+  assert.deepEqual(opened.salt, pFixture.decoded.salt, "the returned salt keeps its bytes");
+  assert.deepEqual(heapHits(seedBytes), [], "the opened run leaves no seed bytes in WASM memory");
+  assert.deepEqual(heapHits(strongPasswordBytes), [], "the opened run leaves no passphrase bytes in WASM memory");
+  assert.deepEqual(heapHits(entropyBytes), [], "the opened run leaves no entropy bytes in WASM memory");
+  assert.deepEqual(heapHits(decryptedBytes), [], "the opened run leaves no decrypted bytes in WASM memory");
+
+  const refusedWipes = [];
+  assert.throws(
+    () => withWipeRecording(refusedWipes, () => aezeedDecode(words, "badpassword")),
+    (error) => error.code === "passphrase",
+    "the bad passphrase is refused",
+  );
+  assert.ok(refusedWipes.includes(seedHex), "the refused attempt wipes the seed bytes");
+  assert.ok(refusedWipes.includes(badPasswordHex), "the refused attempt wipes the passphrase bytes");
+  assert.deepEqual(heapHits(seedBytes), [], "the refused run leaves no seed bytes in WASM memory");
+  assert.deepEqual(heapHits(badPasswordBytes), [], "the refused run leaves no passphrase bytes in WASM memory");
+});
