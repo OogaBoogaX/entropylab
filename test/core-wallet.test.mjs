@@ -2714,7 +2714,7 @@ test("a record naming a node the descriptor's embedded key is not is refused", (
 // The UI module is an ES module; strip its imports and provide the app's
 // helpers so the handlers can be exercised against a minimal fake DOM.
 
-const loadCoreWalletUi = () => {
+const loadCoreWalletUi = (hasCoreWallet = true) => {
   const source = read("src/js/core-wallet-ui.js")
     .replace(/^import .*$/gm, "")
     .replace(/^export /gm, "");
@@ -2724,7 +2724,7 @@ const loadCoreWalletUi = () => {
   // A private cell is marked, so a test can tell where its copy would go.
   const expandableHtml = (text, options = {}) => (options.privateValue ? `[private]${text}[/private]` : text);
   const initExpandable = () => {};
-  const hodlCoreWallet = loadModule().core;
+  const hodlCoreWallet = hasCoreWallet ? loadModule().core : undefined;
   const factory = new Function(
     "t", "tAttr", "tHtml", "expandableHtml", "initExpandable", "hodlCoreWallet", "base58checkDecode",
     `${source}\nreturn { initCoreWallet, descriptorHoldsSecret };`,
@@ -2748,7 +2748,7 @@ const makeFakeElement = (id) => ({
   querySelectorAll() { return this.buttons ?? []; },
 });
 
-const setupCoreWalletUi = () => {
+const setupCoreWalletUi = (hasCoreWallet) => {
   const originalDocument = globalThis.document;
   const originalAddEventListener = globalThis.addEventListener;
   const ids = [
@@ -2763,7 +2763,7 @@ const setupCoreWalletUi = () => {
     addEventListener: (type, handler) => { documentListeners[type] = handler; },
   };
   globalThis.addEventListener = () => {};
-  const { initCoreWallet } = loadCoreWalletUi();
+  const { initCoreWallet } = loadCoreWalletUi(hasCoreWallet);
   const imported = [];
   initCoreWallet({
     deps: importDeps,
@@ -2803,6 +2803,17 @@ test("hodl:conceal clears a pasted private descriptor but leaves a watch-only on
   addText.value = `${body}#${sum[0] === "q" ? "p" : "q"}${sum.slice(1)}`;
   documentListeners["hodl:conceal"]();
   assert.equal(addText.value, "", "a descriptor under a checksum that does not match must be cleared on conceal");
+});
+
+test("hodl:conceal while the page is still loading does not throw", (t) => {
+  const { elements, documentListeners, cleanup } = setupCoreWalletUi(false);
+  t.after(cleanup);
+  const addText = elements["core-add-text"];
+  assert.doesNotThrow(() => documentListeners["hodl:conceal"]());
+  assert.equal(addText.value, "");
+  addText.value = "still loading";
+  assert.doesNotThrow(() => documentListeners["hodl:conceal"]());
+  assert.equal(addText.value, "");
 });
 
 test("a failed verification refuses the import handler even if the button is clicked", async (t) => {
