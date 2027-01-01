@@ -837,6 +837,143 @@ test("optional kiosk keyboard (?osk=1) is preview-only, stays off by default, an
   }
 });
 
+test("the hidden passphrase field takes real keys: a word delete empties to the start, and an undo brings nothing back", { timeout: 180000 }, async (t) => {
+  const engine = chromiumEngineFor(t, "Chromium is required for the hidden passphrase real-input browser check");
+  if (!engine) return;
+  if (process.platform === "darwin") { t.skip("macOS does not turn synthetic key events into word deletes and undo"); return; }
+  const { createPipeClient, createPage, spawnBrowser, stopBrowser } = await import("../scripts/residue-audit.mjs");
+  const workDir = mkdtempSync(join(stagingBase(), "passphrase-keys-browser-"));
+  let child, client, page;
+  const server = createServer((request, response) => {
+    if (request.url !== "/") { response.writeHead(404); response.end(); return; }
+    response.setHeader("Content-Type", "text/html");
+    response.end(readFileSync(join(workDir, appFile)));
+  });
+  try {
+    execFileSync(process.execPath, [join(root, "scripts/build.mjs"), "--out", workDir], { stdio: "inherit" });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const profile = join(workDir, "profile");
+    mkdirSync(profile);
+    child = spawnBrowser(engine, { profile, logPath: join(workDir, "browser.log") });
+    client = createPipeClient(child.stdio[3], child.stdio[4], { timeoutMs: 60000 });
+    page = await createPage(client, origin);
+    await page.waitFor("document.getElementById('beta-disclaimer-accept')");
+    const { targetInfos } = await client.send("Target.getTargets");
+    const passTarget = targetInfos.find((target) => target.url.startsWith(origin));
+    assert.ok(passTarget, "the released app has a browser target");
+    const { sessionId } = await client.send("Target.attachToTarget", { targetId: passTarget.targetId, flatten: true });
+    const send = (method, params = {}) => client.send(method, params, sessionId);
+    await client.send("Target.activateTarget", { targetId: passTarget.targetId });
+    await page.waitFor("document.hasFocus()");
+    await page.click("#beta-disclaimer-accept");
+    await page.evaluate(`(() => {
+      const proof = [...document.querySelectorAll('[id^="beta-disclaimer-proof-text-"]')].find((node) => !node.hidden);
+      const input = document.getElementById("beta-disclaimer-proof");
+      input.value = proof.id.split("-").pop();
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await page.click("#beta-disclaimer-confirm");
+    await page.waitFor("!document.getElementById('beta-disclaimer')");
+    await page.waitFor("document.getElementById('pass')");
+
+    const CTRL = 2;
+    const SHIFT = 8;
+    const settle = () => page.evaluate("new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
+    const press = async (key, { code, keyCode, modifiers = 0 }) => {
+      const params = {
+        key,
+        code,
+        windowsVirtualKeyCode: keyCode,
+        nativeVirtualKeyCode: keyCode,
+        modifiers,
+      };
+      await send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...params });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", ...params });
+      await settle();
+    };
+    const typeText = async (text) => {
+      for (const character of text) {
+        await send("Input.dispatchKeyEvent", { type: "keyDown", key: character, text: character });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key: character });
+      }
+      await settle();
+    };
+    const state = () => page.evaluate(`(() => {
+      const field = document.getElementById("pass");
+      return { value: field.value, start: field.selectionStart, end: field.selectionEnd };
+    })()`);
+    // Read the visible overlay, then hide it and restore the field.
+    const shown = () => page.evaluate(`(() => {
+      const field = document.getElementById("pass");
+      const start = field.selectionStart;
+      const end = field.selectionEnd;
+      const reveal = document.getElementById("passphrase-reveal");
+      reveal.click();
+      try {
+        return document.getElementById("passphrase-highlight").textContent;
+      } finally {
+        reveal.click();
+        field.focus();
+        field.setSelectionRange(start, end);
+      }
+    })()`);
+    const check = async (text, length, selection = null) => {
+      const current = await state();
+      assert.match(current.value, /^\u2022*$/);
+      assert.equal(current.value, "\u2022".repeat(length));
+      if (selection) {
+        assert.equal(current.start, selection[0]);
+        assert.equal(current.end, selection[1]);
+      }
+      assert.equal(await shown(), text);
+    };
+
+    await page.evaluate(`document.getElementById("pass").focus()`);
+    await typeText("correct horse battery");
+    await check("correct horse battery", 21, [21, 21]);
+
+    await press("Backspace", { code: "Backspace", keyCode: 8 });
+    await check("correct horse batter", 20, [20, 20]);
+
+    await press("Backspace", { code: "Backspace", keyCode: 8, modifiers: CTRL });
+    await check("", 0, [0, 0]);
+
+    // The page sets the field's value itself after every edit, which empties the browser's undo history,
+    // and it also refuses the undo command; what counts here is the result: nothing that was deleted comes back.
+    await press("z", { code: "KeyZ", keyCode: 90, modifiers: CTRL });
+    await check("", 0, [0, 0]);
+    await press("y", { code: "KeyY", keyCode: 89, modifiers: CTRL });
+    await check("", 0, [0, 0]);
+
+    await typeText("alpha beta gamma");
+    await check("alpha beta gamma", 16, [16, 16]);
+    await page.evaluate(`document.getElementById("pass").setSelectionRange(6, 6)`);
+    await press("Delete", { code: "Delete", keyCode: 46, modifiers: CTRL });
+    await check("alpha ", 6, [6, 6]);
+
+    await press("z", { code: "KeyZ", keyCode: 90, modifiers: CTRL });
+    await check("alpha ", 6, [6, 6]);
+
+    await press("Home", { code: "Home", keyCode: 36 });
+    await press("Backspace", { code: "Backspace", keyCode: 8, modifiers: CTRL });
+    await check("alpha ", 6, [0, 0]);
+    await press("End", { code: "End", keyCode: 35, modifiers: SHIFT });
+    await check("alpha ", 6, [0, 6]);
+    await typeText("z");
+    await check("z", 1, [1, 1]);
+
+    await press("z", { code: "KeyZ", keyCode: 90, modifiers: CTRL });
+    await check("z", 1, [1, 1]);
+  } finally {
+    if (page) await page.close().catch(() => {});
+    if (child) await stopBrowser(child, client);
+    client?.dispose();
+    if (server.listening) await new Promise((resolve) => server.close(resolve));
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  }
+});
+
 test("online lock: real clicks and a touch tap on the Allow switch open the dialog and turn the mode off again", { timeout: 180000 }, async (t) => {
   const engine = chromiumEngineFor(t, "Chromium is required for the online lock real-input browser check");
   if (!engine) return;
