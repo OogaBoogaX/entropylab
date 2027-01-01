@@ -23,7 +23,7 @@
   };
 
   const checkNetwork = () => {
-    setStatus(navigator.onLine === true);
+    setStatus(navigator.onLine !== false);
   };
 
   checkNetwork();
