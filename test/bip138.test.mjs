@@ -463,12 +463,27 @@ test("open refuses a backup whose descriptor does not name the key that opened i
   test("refusals keep their codes", () => {
     assert.equal(code(() => bip138.bip138DecodePayload(Uint8Array.of(0))), "empty-payload");
     assert.equal(code(() => bip138.bip138DecodePayload(new Uint8Array(0))), "empty-payload");
+    const copies = [];
+    const recordSlices = (bytes) => {
+      bytes.slice = function (...args) {
+        const copy = Uint8Array.prototype.slice.apply(this, args);
+        copies.push(copy);
+        return copy;
+      };
+    };
     const input = Uint8Array.from([0x03, 0x02, 7, 7, 1, 0xaa]);
+    recordSlices(input);
     assert.equal(code(() => bip138.bip138DecodePayload(input)), "content-type");
-    const [out, seen] = zeroFills(() => bip138.bip138DecodePayload(input));
+    const [out] = zeroFills(() => bip138.bip138DecodePayload(input));
     assert.ok(out instanceof bip138.Bip138Error);
     assert.equal(out.code, "content-type");
-    assert.equal(wiped(seen, Uint8Array.of(7, 7)), false);
+    assert.equal(copies.length, 0);
+
+    const control = Uint8Array.from([0x02, 0x02, 7, 7, 1, 0xaa]);
+    recordSlices(control);
+    const [item] = bip138.bip138DecodePayload(control);
+    assert.deepEqual(item.params, Uint8Array.of(7, 7));
+    assert.ok(copies.includes(item.params));
   });
 
   test("an opened backup leaves no item copy behind", () => {
