@@ -149,13 +149,18 @@ class Point {
   }
   multiply(scalar) {
     requireReady();
-    const product = withInput(this.#compressed, (p) =>
-      withInput(bigToBytes32(scalar), (s) => withOutput(65, (out) => wasm().secp_point_mul(p, 33, s, out, 1)))
-    );
-    // noble returns the point at infinity for a zero or curve-order scalar;
-    // libsecp256k1 rejects the tweak. Callers here pre-validate the scalar.
-    if (!product) throw new Error("Point multiplication failed.");
-    return new Point(product);
+    const scalarBytes = bigToBytes32(scalar);
+    try {
+      const product = withInput(this.#compressed, (p) =>
+        withInput(scalarBytes, (s) => withOutput(65, (out) => wasm().secp_point_mul(p, 33, s, out, 1)))
+      );
+      // noble returns the point at infinity for a zero or curve-order scalar;
+      // libsecp256k1 rejects the tweak. Callers here pre-validate the scalar.
+      if (!product) throw new Error("Point multiplication failed.");
+      return new Point(product);
+    } finally {
+      scalarBytes.fill(0);
+    }
   }
 }
 

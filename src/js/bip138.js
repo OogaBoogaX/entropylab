@@ -96,7 +96,12 @@ export function bip138ReadCompactSize(bytes, offset) {
 
 export function bip138TaggedHash(tag, bytes) {
   const tagHash = sha256(textEncoder.encode(tag));
-  return sha256(concatBytes([tagHash, tagHash, bytes]));
+  const input = concatBytes([tagHash, tagHash, bytes]);
+  try {
+    return sha256(input);
+  } finally {
+    input.fill(0);
+  }
 }
 
 export function bip138SortKeys(keys) {
@@ -590,30 +595,34 @@ function walkFragment(text, state) {
 export function bip138RecipientKeys(descriptors) {
   if (!Array.isArray(descriptors)) fail("descriptor");
   const records = [];
-  descriptors.forEach((descriptor, index) => {
-    let text = String(descriptor ?? "").trim();
-    const hash = text.lastIndexOf("#");
-    if (hash >= 0) text = text.slice(0, hash);
-    if (!text || /\s/.test(text)) fail("descriptor");
-    walkFragment(text, { descriptor: index, count: 0, records });
-  });
-  const exposed = new Set();
-  for (const record of records) {
-    if (record.inMusig) continue;
-    if (record.kind === "literal" || (record.kind === "xpub" && !record.hasSteps)) exposed.add(bytesToHex(record.x));
+  try {
+    descriptors.forEach((descriptor, index) => {
+      let text = String(descriptor ?? "").trim();
+      const hash = text.lastIndexOf("#");
+      if (hash >= 0) text = text.slice(0, hash);
+      if (!text || /\s/.test(text)) fail("descriptor");
+      walkFragment(text, { descriptor: index, count: 0, records });
+    });
+    const exposed = new Set();
+    for (const record of records) {
+      if (record.inMusig) continue;
+      if (record.kind === "literal" || (record.kind === "xpub" && !record.hasSteps)) exposed.add(bytesToHex(record.x));
+    }
+    const keys = [], exclusions = [];
+    for (const record of records) {
+      const hex = bytesToHex(record.x);
+      let reason = null;
+      if (record.kind === "literal") reason = hex === BIP138_NUMS_XONLY ? "nums" : "literal";
+      else if (!record.inMusig && !record.hasSteps) reason = "exposed";
+      else if (hex === BIP138_NUMS_XONLY) reason = "nums";
+      else if (exposed.has(hex)) reason = "exposed";
+      if (reason) exclusions.push({ descriptor: record.descriptor, index: record.index, internal: record.internal, reason });
+      else keys.push(record.x);
+    }
+    return { keys: bip138SortKeys(keys), exclusions };
+  } finally {
+    for (const record of records) record.x.fill(0);
   }
-  const keys = [], exclusions = [];
-  for (const record of records) {
-    const hex = bytesToHex(record.x);
-    let reason = null;
-    if (record.kind === "literal") reason = hex === BIP138_NUMS_XONLY ? "nums" : "literal";
-    else if (!record.inMusig && !record.hasSteps) reason = "exposed";
-    else if (hex === BIP138_NUMS_XONLY) reason = "nums";
-    else if (exposed.has(hex)) reason = "exposed";
-    if (reason) exclusions.push({ descriptor: record.descriptor, index: record.index, internal: record.internal, reason });
-    else keys.push(record.x);
-  }
-  return { keys: bip138SortKeys(keys), exclusions };
 }
 
 export function bip138SecretBucket(count) {
@@ -632,45 +641,69 @@ export function bip138CreateDescriptorBackup(descriptor) {
   if (!keys.length) return { status: "no-keys", exclusions };
   const content = textEncoder.encode(text);
   const payload = bip138EncodePayload([{ contentType: Uint8Array.of(1, 1, 0x7c), content }]);
-  const secret = bip138DecryptionSecret(keys);
+  let secret = null;
   const real = [];
   const decoys = [];
   try {
-    let nonce = null;
-    for (let counter = 0; counter <= 255; counter++) {
-      const candidate = bip138TaggedHash("ENTROPYLAB_BIP138_NONCE", concatBytes([secret, payload, Uint8Array.of(counter)])).slice(0, 12);
-      if (!candidate.every((byte) => byte === 0)) { nonce = candidate; break; }
-    }
-    if (!nonce) fail("verify");
-    const target = bip138SecretBucket(keys.length);
-    for (const entry of bip138IndividualSecrets(secret, keys)) real.push(entry);
-    for (let j = 0; real.length + decoys.length < target; j++) {
-      const candidate = bip138TaggedHash("ENTROPYLAB_BIP138_DECOY", concatBytes([secret, be32(j)]));
-      if (candidate.every((byte) => byte === 0)) continue;
-      if (real.some((entry) => equalBytes(entry, candidate))) continue;
-      if (decoys.some((entry) => equalBytes(entry, candidate))) continue;
-      decoys.push(candidate);
-    }
-    const bytes = bip138EncodeBackup({ keys, payload, nonce, decoys, derivationPaths: [] });
-    const parsed = bip138ParseBackup(bytes);
-    if (parsed.derivationPaths.length !== 0) fail("verify");
-    if (parsed.secrets.length !== target) fail("verify");
-    for (const key of keys) {
-      const plaintext = bip138DecryptBackup(parsed, key);
-      try {
-        const items = bip138DecodePayload(plaintext);
-        if (items.length !== 1) fail("verify");
-        if (items[0].type !== 1 || items[0].bip !== 380) fail("verify");
-        if (!equalBytes(items[0].content, content)) fail("verify");
-      } finally {
-        plaintext.fill(0);
+    secret = bip138DecryptionSecret(keys);
+    try {
+      let nonce = null;
+      for (let counter = 0; counter <= 255; counter++) {
+        const input = concatBytes([secret, payload, Uint8Array.of(counter)]);
+        let candidate;
+        try {
+          candidate = bip138TaggedHash("ENTROPYLAB_BIP138_NONCE", input).slice(0, 12);
+        } finally {
+          input.fill(0);
+        }
+        if (!candidate.every((byte) => byte === 0)) { nonce = candidate; break; }
       }
+      if (!nonce) fail("verify");
+      const target = bip138SecretBucket(keys.length);
+      for (const entry of bip138IndividualSecrets(secret, keys)) real.push(entry);
+      for (let j = 0; real.length + decoys.length < target; j++) {
+        const input = concatBytes([secret, be32(j)]);
+        let candidate;
+        try {
+          candidate = bip138TaggedHash("ENTROPYLAB_BIP138_DECOY", input);
+        } finally {
+          input.fill(0);
+        }
+        if (candidate.every((byte) => byte === 0)) continue;
+        if (real.some((entry) => equalBytes(entry, candidate))) continue;
+        if (decoys.some((entry) => equalBytes(entry, candidate))) continue;
+        decoys.push(candidate);
+      }
+      const bytes = bip138EncodeBackup({ keys, payload, nonce, decoys, derivationPaths: [] });
+      const parsed = bip138ParseBackup(bytes);
+      if (parsed.derivationPaths.length !== 0) fail("verify");
+      if (parsed.secrets.length !== target) fail("verify");
+      for (const key of keys) {
+        const plaintext = bip138DecryptBackup(parsed, key);
+        let items = null;
+        try {
+          items = bip138DecodePayload(plaintext);
+          if (items.length !== 1) fail("verify");
+          if (items[0].type !== 1 || items[0].bip !== 380) fail("verify");
+          if (!equalBytes(items[0].content, content)) fail("verify");
+        } finally {
+          plaintext.fill(0);
+          if (items) {
+            for (const item of items) {
+              item.content.fill(0);
+              item.params.fill(0);
+            }
+          }
+        }
+      }
+      return { status: "ok", bytes, exclusions };
+    } catch {
+      fail("verify");
     }
-    return { status: "ok", bytes, exclusions };
-  } catch {
-    fail("verify");
   } finally {
-    secret.fill(0);
+    if (secret) secret.fill(0);
+    content.fill(0);
+    payload.fill(0);
     for (const entry of real) entry.fill(0);
     for (const entry of decoys) entry.fill(0);
     for (const key of keys) key.fill(0);
@@ -749,16 +782,20 @@ export function bip138OpenDescriptorBackup(bytes, key, { includeLabels = false, 
 // place, as an xpub or a literal key; false when it cannot be read.
 export function bip138DescriptorNamesKey(descriptor, key) {
   if (!isBytes(key) || key.length !== 32) return false;
+  const records = [];
   try {
     let text = String(descriptor ?? "").trim();
     const hash = text.lastIndexOf("#");
     if (hash >= 0) text = text.slice(0, hash);
     if (!text || /\s/.test(text)) return false;
-    const records = [];
     walkFragment(text, { descriptor: 0, count: 0, records });
     return records.some((record) => isBytes(record.x) && equalBytes(record.x, key));
   } catch {
     return false;
+  } finally {
+    for (const record of records) {
+      if (isBytes(record.x)) record.x.fill(0);
+    }
   }
 }
 

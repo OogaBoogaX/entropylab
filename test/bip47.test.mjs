@@ -1135,8 +1135,8 @@ test("17. receive rows wipe what they derive", () => {
     assert.ok(records.includes(SHARED_X[0]), "the shared x was recorded before a full zero fill");
     assert.equal(
       records.filter((record) => record === b0Hex).length,
-      childB0Wipes + 1,
-      "the row recorded its copy of b0 in addition to the child node's own wipe",
+      childB0Wipes + 2,
+      "the row recorded its copy of b0 and the shared-secret multiplication's copy in addition to the child node's own wipe",
     );
     assert.ok(
       records.includes(bytesToHex(sha256(hexToBytes(SHARED_X[0])))),

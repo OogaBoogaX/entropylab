@@ -138,6 +138,39 @@ test("Point: add and multiply match published constants and noble", () => {
   assert.equal(bytesToHex(secp256k1.Point.fromBytes(fiveG.toBytes(false)).toBytes(true)), bytesToHex(fiveG.toBytes(true)));
 });
 
+test("multiplying a point leaves no copy of the scalar behind", () => {
+  const scalar = BigInt("0x" + bytesToHex(KEY));
+  const arrays = [];
+  const originalUint8Array = globalThis.Uint8Array;
+  const proxy = new Proxy(originalUint8Array, {
+    construct(target, args, newTarget) {
+      const array = Reflect.construct(target, args, newTarget === proxy ? target : newTarget);
+      // Skip whole-memory WASM views; only record buffers smaller than one 65,536-byte page.
+      if (array.buffer.byteLength < 65536) {
+        arrays.push(array);
+      }
+      return array;
+    },
+  });
+  globalThis.Uint8Array = proxy;
+  let point;
+  try {
+    point = secp256k1.Point.BASE.multiply(scalar);
+  } finally {
+    globalThis.Uint8Array = originalUint8Array;
+  }
+  assert.equal(
+    bytesToHex(point.toBytes(true)),
+    bytesToHex(noble.Point.BASE.multiply(scalar).toBytes(true))
+  );
+  const scalarCopies = arrays.filter((array) => array.length === 32);
+  assert.equal(scalarCopies.length, 1);
+  assert.ok(scalarCopies[0].every((byte) => byte === 0));
+  for (const array of arrays) {
+    assert.ok(!bytesToHex(array).includes(bytesToHex(KEY)));
+  }
+});
+
 test("Point rejects non-curve encodings", () => {
   const junk = new Uint8Array(33); // 0x00 prefix and zero x is not a point
   assert.throws(() => secp256k1.Point.fromBytes(junk));
