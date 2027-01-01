@@ -661,6 +661,8 @@ test("the limit of 2,323 outputs holds for each scan key on its own", () => {
   const orders = [
     [recipient(A, BIP352_K_MAX + 1), recipient(B, 1)],
     [recipient(B, 1), recipient(A, BIP352_K_MAX + 1)],
+    // Both entries for A share a scan key, so their output counts add up.
+    [recipient(A, BIP352_K_MAX), recipient(B, 1), recipient(A, 1)],
   ];
   for (const recipients of orders) {
     const result = createSilentPaymentOutputs(vins, recipients);
@@ -670,6 +672,15 @@ test("the limit of 2,323 outputs holds for each scan key on its own", () => {
     assert.deepEqual(result.inputPubKeys, sending.expected.input_pub_keys);
     assert.equal(result.inputPrivateKeySum, sending.expected.input_private_key_sum);
   }
+
+  const repeatedAddress = createSilentPaymentOutputs(vins, [
+    recipient(A, 2),
+    recipient(B, 1),
+    recipient(A, 1),
+  ]);
+  assert.equal(repeatedAddress.outputs.length, 4);
+  assert.equal(new Set(repeatedAddress.outputs).size, 4);
+  assert.deepEqual([...repeatedAddress.outputRecipients].sort(), [0, 0, 1, 2]);
 
   const atLimit = createSilentPaymentOutputs(vins, [
     recipient(A, BIP352_K_MAX),
