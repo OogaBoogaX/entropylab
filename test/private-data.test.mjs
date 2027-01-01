@@ -240,6 +240,7 @@ test("the copy button confirms only a value that the clipboard accepted", async 
     const accepted = field(document);
     const acceptedLabel = accepted.button.getAttribute("aria-label");
     await click(accepted.button);
+    assertNoSecret(accepted.button, SECRET);
     assert.equal(outcomes.length, 2, "accepted control");
     assert.equal(outcomes[1], true, "accepted control");
     assert.equal(appClipboardText(), SECRET, "accepted control");

@@ -170,17 +170,18 @@ test("new events follow the scroll position only near the bottom", () => {
 });
 
 test("only restored pages restart the log and connection APIs are optional", () => {
-  const { win, output, codes } = fixture();
+  const { win, output, codes, log } = fixture();
   const expected = "session-started,network-online";
   const pageShow = (persisted) => {
     const event = new Event("pageshow");
     if (persisted !== undefined) Object.defineProperty(event, "persisted", { value: persisted });
     return event;
   };
+  log.record("page-translated");
   win.dispatchEvent(pageShow());
-  assert.equal(output.children.length, 2);
+  assert.equal(codes().join(","), expected + ",page-translated", "no persisted flag");
   win.dispatchEvent(pageShow(false));
-  assert.equal(output.children.length, 2);
+  assert.equal(codes().join(","), expected + ",page-translated", "persisted false");
   win.dispatchEvent(new Event("pagehide"));
   win.dispatchEvent(pageShow(true));
   assert.equal(output.children.length, 2);
