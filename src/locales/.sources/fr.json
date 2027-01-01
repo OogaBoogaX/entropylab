@@ -3637,7 +3637,6 @@
   "Descriptor {n} cache last hardened key": "97ca51ac6f52b07db259d6e529eba1d612dd13b14bd6fdf6d0fb3ca3bc0c75cb",
   "EntropyLab wiped the keys, seeds and fields this page held, except in workers that were stopped mid-run: a Vanity grind, and a Lightning worker that did not confirm its wipe in time. Closing the tab covers them.": "b9414aa616da4e4f9faa8cdf46515addfb5c926333e03c58232c4b764a61d67c",
   "Offer amount": "76b53bc64550e8bde39c08b4640b223907ba37f007ea8bcdf7ece8485c79e0a5",
-  "The invoice amount is not the amount the offer and the request ask for ({expected} msat).": "af30768e756aa09f50ddca9162013806d029eeb870e1578061aaa086fbbf701a",
   "The supplied file was not compared: this proof names its file by a hash this tool does not compute. The proof's own path matches the supplied header, but nothing here ties it to your file.": "04069d16391440d3b980b5c1c54c9c116d26c9a0969665f64cc9663155cbcc6e",
   "Your edits were replaced by the PSBT above.": "61db19d32862fd60be572cf71d3190172679c716569f6d219b13ebca38722565",
   "Pays recipient {n} ({address}…)": "6a5c55865d06296cefec233f00be376cb14bd0d3f35ace3812b932167c4e31cc",
@@ -3835,5 +3834,7 @@
   "Pays recipient {n}, copy {i} of {count} ({address}…)": "6f0c6b01248aff04c6d213ab5e3275e0c132adb59b1a86736e750c196d02f109",
   "Farther than many wallets look when restoring (account {account}). Keep the full path shown with every wallet backup. A wallet that checks only account 0, or only about 20 unused addresses ahead, may not find these addresses.": "092a5246a8af5bfcd2e09b62a9b4247fec4168f837085c670a590534915d4ba8",
   "Matches in account 1 or higher are farther than many wallets look when restoring. Keep the full path shown with every wallet backup. A wallet that checks only account 0 may not find them.": "81353a2d9cb0385acdf1df8f5487e2401c845d8c28a4753ec013953323537471",
-  "This match is not on the standard path for its address type. Keep the full path shown with every wallet backup. A wallet searching only standard paths will not find this address.": "4ab0e183f0acdd1a391743dc13a00bbcaf8f351836bfbb911c6cbb7427061bc3"
+  "This match is not on the standard path for its address type. Keep the full path shown with every wallet backup. A wallet searching only standard paths will not find this address.": "4ab0e183f0acdd1a391743dc13a00bbcaf8f351836bfbb911c6cbb7427061bc3",
+  "The invoice amount is not the amount the payer's request asked to pay ({expected} msat).": "7de8b7af80098c44e3932e25d660a0382449c9986a8ae44d38f9ba4e3a41b21f",
+  "The invoice amount is not the offer's price ({expected} msat).": "125da302c36a6dbe329ebbb1749077e41a782f9477854a3580c20c1375da199c"
 }
