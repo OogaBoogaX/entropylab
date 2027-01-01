@@ -7,6 +7,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HDKey } from "@scure/bip32";
 import { p2tr } from "@scure/btc-signer";
+import { Address, NETWORK, TEST_NETWORK } from "@scure/btc-signer";
+import { bech32m } from "@scure/base";
 import { secp256k1 } from "../src/js/secp256k1.js";
 import { hash160, sha256 } from "../src/js/hashes.js";
 import { bech32mEncode, toWords } from "../src/js/bech32.js";
@@ -549,6 +551,261 @@ test("sender rejects a private key that does not match its eligible input", () =
     () => createSilentPaymentOutputs(given.vin, given.recipients, { hrp: "sp" }),
     /input 0 private key does not match/i,
   );
+});
+
+test("sending needs the private key of every eligible input", () => {
+  const vector = vectors[0].sending[0];
+  const given = structuredClone(vector.given);
+  const result = createSilentPaymentOutputs(given.vin, given.recipients, { hrp: "sp" });
+  assert.deepEqual(result.outputs, vector.expected.outputs[0]);
+
+  for (const missing of [[0], [1], [0, 1]]) {
+    const withoutKeys = structuredClone(vector.given);
+    for (const index of missing) delete withoutKeys.vin[index].private_key;
+    assert.throws(
+      () => createSilentPaymentOutputs(withoutKeys.vin, withoutKeys.recipients, { hrp: "sp" }),
+      /private key for every eligible input/,
+    );
+  }
+});
+
+test("spscan and spspend carry exactly the two keys", () => {
+  const scanHex = "0f694e068028a717f8af6b9411f9a133dd3565258714cc226594b34db90c1f2c";
+  const spendHex = "9d6ad855ce3417ef84e836892e5a56392bfba05fa5d97ccea30e266f540e08b3";
+  const scan = hexToBytes(scanHex);
+  const spend = hexToBytes(spendHex);
+  const spendPub = secp256k1.getPublicKey(spend, true);
+  const scanBefore = scan.slice();
+  const spendBefore = spend.slice();
+  const spendPubBefore = spendPub.slice();
+  const scanPayload = new Uint8Array([...scan, ...spendPub]);
+  const spendPayload = new Uint8Array([...scan, ...spend]);
+
+  const checkEncoding = (text, expectedPrefix, expectedPayload) => {
+    const { prefix, words } = bech32m.decode(text, false);
+    assert.equal(prefix, expectedPrefix);
+    assert.equal(words[0], 0);
+    assert.deepEqual(
+      Array.from(bech32m.fromWords(words.slice(1))),
+      Array.from(expectedPayload),
+    );
+  };
+
+  for (const [scanKey, spendKey] of [
+    [scan, spend],
+    [BigInt("0x" + scanHex), BigInt("0x" + spendHex)],
+  ]) {
+    checkEncoding(encodeSpscan(scanKey, spendPub), "spscan", scanPayload);
+    checkEncoding(encodeSpspend(scanKey, spendKey), "spspend", spendPayload);
+    checkEncoding(encodeSpscan(scanKey, spendPub, "mainnet"), "spscan", scanPayload);
+    checkEncoding(encodeSpspend(scanKey, spendKey, "mainnet"), "spspend", spendPayload);
+    checkEncoding(encodeSpscan(scanKey, spendPub, "testnet"), "tspscan", scanPayload);
+    checkEncoding(encodeSpspend(scanKey, spendKey, "testnet"), "tspspend", spendPayload);
+  }
+
+  assert.deepEqual(scan, scanBefore);
+  assert.deepEqual(spend, spendBefore);
+  assert.deepEqual(spendPub, spendPubBefore);
+});
+
+test("a descriptor keeps its key origin", () => {
+  assert.equal(
+    formatSpDescriptor("spscan1qexample", "0f056943/352h/0h/0h"),
+    "sp([0f056943/352h/0h/0h]spscan1qexample)",
+  );
+  assert.equal(formatSpDescriptor("spscan1qexample"), "sp(spscan1qexample)");
+});
+
+test("a Taproot output address is the one an independent library gives", () => {
+  const xonly = "3e9fce73d4e77a4809908e3c3a2e54ee147b9312dc5044a193d1fc85de46e3c1";
+  const pubkey = hexToBytes(xonly);
+  const mainnetAddress = Address(NETWORK).encode({ type: "tr", pubkey });
+  const testnetAddress = Address(TEST_NETWORK).encode({ type: "tr", pubkey });
+
+  for (const key of [xonly, pubkey]) {
+    assert.equal(p2trAddressFromXonly(key), mainnetAddress);
+    assert.equal(p2trAddressFromXonly(key, "mainnet"), mainnetAddress);
+    assert.equal(p2trAddressFromXonly(key, "testnet"), testnetAddress);
+    assert.equal(p2trAddressFromXonly(key, "signet"), testnetAddress);
+  }
+
+  assert.throws(() => p2trAddressFromXonly(new Uint8Array(31)), /32 bytes/);
+  assert.throws(() => p2trAddressFromXonly(new Uint8Array(33)), /32 bytes/);
+});
+
+test("without a network, sending accepts mainnet addresses only", () => {
+  const sending = vectors[0].sending[0];
+  const vins = sending.given.vin;
+  const A = spSendWalletA();
+  const recipient = (wallet, count) => ({ address: wallet.address, count });
+  const mainnet = createSilentPaymentOutputs(vins, [recipient(A, 1)]);
+  assert.equal(mainnet.outputs.length, 1);
+
+  const { scan, spend } = decodeSilentPaymentAddress(A.address);
+  const address = encodeSilentPaymentAddress(scan, spend, "tsp");
+  const recipients = [recipient({ address }, 1)];
+  assert.throws(() => createSilentPaymentOutputs(vins, recipients));
+  assert.throws(() =>
+    createSilentPaymentOutputs(vins, recipients, { includePrivateKeySum: false }),
+  );
+  const testnet = createSilentPaymentOutputs(vins, recipients, { hrp: "tsp" });
+  assert.deepEqual(testnet.outputs, mainnet.outputs);
+});
+
+test("the limit of 2,323 outputs holds for each scan key on its own", () => {
+  const sending = vectors[0].sending[0];
+  const vins = sending.given.vin;
+  const A = spSendWalletA();
+  const B = spSendWalletB();
+  const recipient = (wallet, count) => ({ address: wallet.address, count });
+  const orders = [
+    [recipient(A, BIP352_K_MAX + 1), recipient(B, 1)],
+    [recipient(B, 1), recipient(A, BIP352_K_MAX + 1)],
+  ];
+  for (const recipients of orders) {
+    const result = createSilentPaymentOutputs(vins, recipients);
+    assert.deepEqual(result.outputs, []);
+    assert.deepEqual(result.outputRecipients, []);
+    assert.equal(result.sharedSecrets, null);
+    assert.deepEqual(result.inputPubKeys, sending.expected.input_pub_keys);
+    assert.equal(result.inputPrivateKeySum, sending.expected.input_private_key_sum);
+  }
+
+  const atLimit = createSilentPaymentOutputs(vins, [
+    recipient(A, BIP352_K_MAX),
+    recipient(B, 1),
+  ]);
+  assert.equal(atLimit.outputs.length, BIP352_K_MAX + 1);
+  assert.equal(new Set(atLimit.outputs).size, BIP352_K_MAX + 1);
+  assert.equal(atLimit.sharedSecrets.length, 2);
+  assert.equal(atLimit.outputRecipients.length, BIP352_K_MAX + 1);
+  assert.equal(
+    atLimit.outputRecipients.filter((index) => index === 0).length,
+    BIP352_K_MAX,
+  );
+  assert.equal(
+    atLimit.outputRecipients.filter((index) => index === 1).length,
+    1,
+  );
+});
+
+test("a send reports the input keys and their sum as the official data has them", () => {
+  let checked = 0;
+  for (const vector of vectors) {
+    for (const sending of vector.sending || []) {
+      const expected = sending.expected;
+      if (!Array.isArray(expected.input_pub_keys) || expected.input_pub_keys.length === 0) continue;
+      const { vin, recipients } = sending.given;
+      const result = createSilentPaymentOutputs(vin, recipients);
+      assert.deepEqual(result.inputPubKeys, expected.input_pub_keys);
+      if (expected.input_private_key_sum && expected.input_private_key_sum !== "0".repeat(64)) {
+        assert.equal(result.inputPrivateKeySum, expected.input_private_key_sum);
+      }
+
+      const withoutSum = createSilentPaymentOutputs(vin, recipients, { includePrivateKeySum: false });
+      assert.equal(withoutSum.inputPrivateKeySum, null);
+      assert.deepEqual(withoutSum.outputs, result.outputs);
+      checked += 1;
+    }
+  }
+  assert.ok(checked >= 20, `only ${checked} eligible sending vectors were checked`);
+});
+
+test("no eligible input and keys that sum to zero send nothing and say so", () => {
+  const noEligible = vectors.find((vector) => vector.comment.startsWith("No valid inputs"));
+  assert.ok(noEligible, "missing the no-valid-inputs vector");
+  const noEligibleSending = noEligible.sending[0];
+  assert.deepEqual(
+    createSilentPaymentOutputs(noEligibleSending.given.vin, noEligibleSending.given.recipients),
+    { outputs: [], outputRecipients: [], inputPubKeys: [], inputPrivateKeySum: null, sharedSecrets: [] },
+  );
+
+  const zeroSum = vectors.find((vector) => vector.comment.startsWith("Input keys sum up to zero"));
+  assert.ok(zeroSum, "missing the zero-sum-inputs vector");
+  const zeroSumSending = zeroSum.sending[0];
+  const result = createSilentPaymentOutputs(zeroSumSending.given.vin, zeroSumSending.given.recipients);
+  assert.deepEqual(result.outputs, []);
+  assert.deepEqual(result.sharedSecrets, []);
+  assert.deepEqual(result.inputPubKeys, zeroSumSending.expected.input_pub_keys);
+  assert.equal(result.inputPrivateKeySum, "0".repeat(64));
+
+  const withoutSum = createSilentPaymentOutputs(zeroSumSending.given.vin, zeroSumSending.given.recipients, {
+    includePrivateKeySum: false,
+  });
+  assert.equal(withoutSum.inputPrivateKeySum, null);
+});
+
+test("scanning takes outputs as bytes like outputs as text", () => {
+  const receiving = vectors[0].receiving[0];
+  const { given, expected } = receiving;
+  const scanPriv = hexToBytes(given.key_material.scan_priv_key);
+  const spendPriv = hexToBytes(given.key_material.spend_priv_key);
+  const spendPub = secp256k1.getPublicKey(spendPriv, true);
+  const common = { scanPriv, spendPub, vins: given.vin, labels: given.labels || [] };
+
+  const fromHex = scanSilentPaymentOutputs({ ...common, outputs: given.outputs });
+  const outputBytes = given.outputs.map((output) => hexToBytes(output));
+  const originalBytes = outputBytes.map((output) => output.slice());
+  const fromBytes = scanSilentPaymentOutputs({ ...common, outputs: outputBytes });
+
+  assert.deepEqual(fromBytes, fromHex);
+  const wanted = expected.outputs[0];
+  for (const result of [fromHex, fromBytes]) {
+    assert.ok(
+      result.outputs.some(
+        (output) => output.pub_key === wanted.pub_key && output.priv_key_tweak === wanted.priv_key_tweak,
+      ),
+      "the first official output and its tweak were not found",
+    );
+  }
+  assert.deepEqual(outputBytes, originalBytes);
+});
+
+test("the key that spends a found output belongs to that output and has an even public key", () => {
+  const n = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+  let oddPlainSum = 0;
+  let evenPlainSum = 0;
+
+  for (const vector of vectors) {
+    for (const receiving of vector.receiving || []) {
+      const spendHex = receiving.given.key_material.spend_priv_key;
+      const spend = hexToBytes(spendHex);
+      const spendScalar = BigInt(`0x${spendHex}`);
+      const expectedOutputs = Array.isArray(receiving.expected.outputs) ? receiving.expected.outputs : [];
+
+      for (const expected of expectedOutputs.slice(0, 20)) {
+        if (!expected.pub_key || !expected.priv_key_tweak) continue;
+        const tweakHex = expected.priv_key_tweak;
+        const tweak = BigInt(`0x${tweakHex}`);
+        const fromHex = spendPrivForOutput(spend, tweakHex);
+        const fromBytes = spendPrivForOutput(spend, hexToBytes(tweakHex));
+        const fromBigInt = spendPrivForOutput(spend, tweak);
+
+        assert.equal(fromHex.length, 32);
+        assert.equal(fromBytes.length, 32);
+        assert.equal(fromBigInt.length, 32);
+        assert.deepEqual(fromBytes, fromHex);
+        assert.deepEqual(fromBigInt, fromHex);
+
+        const publicKey = secp256k1.getPublicKey(fromHex, true);
+        assert.equal(publicKey[0], 2);
+        assert.equal(bytesToHex(publicKey.slice(1, 33)), expected.pub_key);
+
+        const plainSum = (spendScalar + tweak) % n;
+        const plainSumBytes = hexToBytes(plainSum.toString(16).padStart(64, "0"));
+        const plainPublicKey = secp256k1.getPublicKey(plainSumBytes, true);
+        if (plainPublicKey[0] === 3) {
+          oddPlainSum += 1;
+        } else {
+          assert.equal(plainPublicKey[0], 2);
+          evenPlainSum += 1;
+        }
+      }
+    }
+  }
+
+  assert.ok(oddPlainSum > 0, "no output exercised negating an odd plain-sum public key");
+  assert.ok(evenPlainSum > 0, "no output exercised an already-even plain-sum public key");
 });
 
 test("generateLabel is deterministic", () => {
