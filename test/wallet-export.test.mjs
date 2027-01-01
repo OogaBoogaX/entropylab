@@ -1456,6 +1456,8 @@ test("bitcoind loads a generated msig Taproot watch-only wallet.dat", { skip: !B
 //   change branch, zero units) — fail-open behaviour that must not be
 //   enshrined — so they were deleted and these mutants stay alive until
 //   the source fails closed.
+//   The "starting above 0" tests now check the window boundaries; their
+//   legacy-without-addressBranches cases accept a deliberate refusal.
 // - buildWalletRecords HD xprv routing: needs a valid fixture or a fail-closed
 //   HD-specific error; a watch-only export now refuses an HD xprv outright
 //   (the private-key guard pinned above), so only a spending fixture can
@@ -1620,6 +1622,177 @@ test("msig internal flags mark only branch 1 of a 0/1 window", () => {
   const units = walletDescriptorUnits(MSIG_WALLET, false);
   assert.equal(units[0].internal, false);
   assert.equal(units[1].internal, true);
+});
+
+// See the survivors note: these inconsistent wallets may be refused one day;
+// they must never take another branch's data.
+function unitsOrRefusal(call) {
+  try {
+    return call();
+  } catch (error) {
+    assert.equal(error.name, "Error");
+    return null;
+  }
+}
+
+test("msig branches above 1 do not borrow change descriptors or rows", () => {
+  const { walletDescriptorUnits } = loadModule();
+  const noDescriptor = structuredClone(MSIG_WALLET);
+  noDescriptor.addressBranches = [{ branch: 2, rows: [{ index: 3 }] }];
+  const descriptorUnits = unitsOrRefusal(() => walletDescriptorUnits(noDescriptor, false));
+  if (descriptorUnits !== null) {
+    assert.deepEqual(
+      descriptorUnits.map((unit) => unit.descriptor),
+      [MSIG_WALLET.receiveDescriptor, MSIG_WALLET.changeDescriptor],
+    );
+    assert.deepEqual(descriptorUnits.map((unit) => unit.internal), [false, true]);
+  }
+
+  const noRows = structuredClone(MSIG_WALLET);
+  noRows.change = [{ index: 7 }];
+  noRows.addressBranches = [{ branch: 2, publicDescriptor: msigDesc(2) }];
+  const units = walletDescriptorUnits(noRows, false);
+  assert.equal(units.length, 3);
+  assert.equal(units[2].descriptor, msigDesc(2));
+  assert.equal(units[2].internal, false);
+  assert.equal(units[2].nextIndex, 0);
+  assert.equal(units[2].rangeEnd, 1000);
+  assert.equal(units[2].displayedEnd, undefined);
+});
+
+test("HD branches above 1 do not borrow change descriptors or rows", () => {
+  const { walletDescriptorUnits } = loadModule();
+  const noDescriptor = structuredClone(WATCH_ONLY_WALLET);
+  noDescriptor.accounts = [noDescriptor.accounts[0]];
+  noDescriptor.accounts[0].addressBranches = [{ branch: 2, rows: [{ index: 3 }] }];
+  const descriptorUnits = unitsOrRefusal(() => walletDescriptorUnits(noDescriptor, false));
+  if (descriptorUnits !== null) {
+    assert.deepEqual(
+      descriptorUnits.map((unit) => unit.descriptor),
+      REF_PUBLIC_DESCRIPTORS.slice(0, 2),
+    );
+    assert.deepEqual(descriptorUnits.map((unit) => unit.internal), [false, true]);
+  }
+
+  const noRows = structuredClone(WATCH_ONLY_WALLET);
+  noRows.accounts = [noRows.accounts[0]];
+  noRows.accounts[0].receive = [{ index: 5 }];
+  noRows.accounts[0].change = [{ index: 7 }];
+  noRows.accounts[0].addressBranches = [
+    { branch: 2, publicDescriptor: REF_PUBLIC_DESCRIPTORS[2] },
+  ];
+  const units = walletDescriptorUnits(noRows, false);
+  assert.equal(units.length, 3);
+  assert.equal(units[2].descriptor, REF_PUBLIC_DESCRIPTORS[2]);
+  assert.equal(units[2].internal, false);
+  assert.equal(units[2].nextIndex, 0);
+  assert.equal(units[2].rangeEnd, 1000);
+  assert.equal(units[2].displayedEnd, undefined);
+});
+
+test("HD private export does not borrow a private descriptor for branch 2", () => {
+  const { walletDescriptorUnits } = loadModule();
+  const wallet = structuredClone(PRIVATE_WALLET);
+  wallet.accounts = [wallet.accounts[0]];
+  wallet.accounts[0].addressBranches = [
+    { branch: 2, publicDescriptor: REF_PUBLIC_DESCRIPTORS[2] },
+  ];
+  const units = unitsOrRefusal(() => walletDescriptorUnits(wallet, true));
+  if (units !== null) {
+    assert.equal(units.length, 3);
+    assert.deepEqual(units.map((unit) => unit.descriptor), [
+      REF_PRIVATE_PUBLIC_FORMS[0],
+      REF_PRIVATE_PUBLIC_FORMS[1],
+      REF_PUBLIC_DESCRIPTORS[2],
+    ]);
+    assert.deepEqual(units.map((unit) => unit.privateDescriptor), [
+      REF_PRIVATE_DESCRIPTORS[0],
+      REF_PRIVATE_DESCRIPTORS[1],
+      null,
+    ]);
+    assert.deepEqual(units.map((unit) => unit.internal), [false, true, false]);
+  }
+});
+
+test("msig branch windows starting above 0 export only their derived branches", () => {
+  const { walletDescriptorUnits } = loadModule();
+  const fromOne = structuredClone(MSIG_WALLET);
+  fromOne.branchStart = 1;
+  fromOne.addressBranches = [
+    { branch: 1, publicDescriptor: msigDesc(1) },
+    { branch: 2, publicDescriptor: msigDesc(2) },
+  ];
+  const fromOneUnits = walletDescriptorUnits(fromOne, false);
+  assert.deepEqual(
+    fromOneUnits.map((unit) => ({ descriptor: unit.descriptor, internal: unit.internal })),
+    [
+      { descriptor: msigDesc(1), internal: false },
+      { descriptor: msigDesc(2), internal: false },
+    ],
+  );
+
+  const legacyFromOne = structuredClone(MSIG_WALLET);
+  legacyFromOne.branchStart = 1;
+  delete legacyFromOne.addressBranches;
+  const legacyFromOneUnits = unitsOrRefusal(() => walletDescriptorUnits(legacyFromOne, false));
+  if (legacyFromOneUnits !== null) {
+    assert.deepEqual(
+      legacyFromOneUnits.map((unit) => ({ descriptor: unit.descriptor, internal: unit.internal })),
+      [{ descriptor: MSIG_WALLET.changeDescriptor, internal: false }],
+    );
+  }
+
+  const fromTwo = structuredClone(MSIG_WALLET);
+  fromTwo.branchStart = 2;
+  fromTwo.addressBranches = [{ branch: 2, publicDescriptor: msigDesc(2) }];
+  const fromTwoUnits = walletDescriptorUnits(fromTwo, false);
+  assert.deepEqual(
+    fromTwoUnits.map((unit) => ({ descriptor: unit.descriptor, internal: unit.internal })),
+    [{ descriptor: msigDesc(2), internal: false }],
+  );
+});
+
+test("HD branch windows starting above 0 ignore legacy descriptors outside the window", () => {
+  const { walletDescriptorUnits } = loadModule();
+  const fromOne = structuredClone(WATCH_ONLY_WALLET);
+  fromOne.accounts = [fromOne.accounts[0]];
+  fromOne.accounts[0].branchStart = 1;
+  fromOne.accounts[0].addressBranches = [
+    { branch: 1, publicDescriptor: REF_PUBLIC_DESCRIPTORS[1] },
+    { branch: 2, publicDescriptor: REF_PUBLIC_DESCRIPTORS[2] },
+  ];
+  const fromOneUnits = walletDescriptorUnits(fromOne, false);
+  assert.deepEqual(
+    fromOneUnits.map((unit) => ({ descriptor: unit.descriptor, internal: unit.internal })),
+    [
+      { descriptor: REF_PUBLIC_DESCRIPTORS[1], internal: false },
+      { descriptor: REF_PUBLIC_DESCRIPTORS[2], internal: false },
+    ],
+  );
+
+  const legacyFromOne = structuredClone(WATCH_ONLY_WALLET);
+  legacyFromOne.accounts = [legacyFromOne.accounts[0]];
+  legacyFromOne.accounts[0].branchStart = 1;
+  delete legacyFromOne.accounts[0].addressBranches;
+  const legacyFromOneUnits = unitsOrRefusal(() => walletDescriptorUnits(legacyFromOne, false));
+  if (legacyFromOneUnits !== null) {
+    assert.deepEqual(
+      legacyFromOneUnits.map((unit) => ({ descriptor: unit.descriptor, internal: unit.internal })),
+      [{ descriptor: REF_PUBLIC_DESCRIPTORS[1], internal: false }],
+    );
+  }
+
+  const fromTwo = structuredClone(WATCH_ONLY_WALLET);
+  fromTwo.accounts = [fromTwo.accounts[0]];
+  fromTwo.accounts[0].branchStart = 2;
+  fromTwo.accounts[0].addressBranches = [
+    { branch: 2, publicDescriptor: REF_PUBLIC_DESCRIPTORS[2] },
+  ];
+  const fromTwoUnits = walletDescriptorUnits(fromTwo, false);
+  assert.deepEqual(
+    fromTwoUnits.map((unit) => ({ descriptor: unit.descriptor, internal: unit.internal })),
+    [{ descriptor: REF_PUBLIC_DESCRIPTORS[2], internal: false }],
+  );
 });
 
 test("walletDescriptorUnits refuses non-HD wallets without throwing", () => {
@@ -2486,6 +2659,86 @@ test("the descriptor family must match the wallet kind", () => {
     receiveDescriptor: withChecksum(`wpkh(${xpubA}/0/*)`),
   };
   assert.throws(() => buildWalletRecords(msigWithSingleSig, false, deps, 0), /wallet kind|descriptor family/);
+});
+
+test("the compat form lowercases fingerprints and preserves non-hardened origin steps", () => {
+  const { toCompatForm } = loadModule();
+  for (const [body, compat] of [
+    [`wpkh([AABBCCDD/48h/1]KEY)`, `wpkh([aabbccdd/48'/1]KEY)`],
+    [`wpkh([AABBCCDD/1]KEY)`, `wpkh([aabbccdd/1]KEY)`],
+    [`wpkh([AABBCCDD/1/48H]KEY)`, `wpkh([aabbccdd/1/48']KEY)`],
+  ]) {
+    assert.equal(toCompatForm(body), compat);
+    assert.equal(toCompatForm(compat), compat);
+  }
+});
+
+test("a sortedmulti in plain P2SH exports", () => {
+  const { buildWalletRecords, walletDatSupported } = loadModule();
+  const body = `sh(sortedmulti(2,${msigNode(0).publicExtendedKey}/0/*,${msigNode(1).publicExtendedKey}/0/*))`;
+  const descriptor = `${body}#${descriptorChecksum(body)}`;
+  const wallet = {
+    kind: "msig",
+    network: "mainnet",
+    script: "p2sh",
+    m: 2,
+    n: 2,
+    receiveDescriptor: descriptor,
+  };
+  assert.ok(buildWalletRecords(wallet, false, deps, 0).length > 0);
+  assert.equal(walletDatSupported(wallet), true);
+  assert.throws(() => buildWalletRecords({ ...wallet, script: "p2wsh" }, false, deps, 0), /script type/);
+
+  const records = moduleRecords(wallet, false, REF_CREATION_TIME);
+  const ids = descriptorIds(records);
+  assert.equal(ids.length, 1);
+  // Without origin or hardened step, the compat form is the body itself.
+  const expectedId = bytesToHex(sha256(new TextEncoder().encode(`${body}#${descriptorChecksum(body)}`)));
+  assert.equal(ids[0], expectedId);
+  const value = Buffer.from(records.get(DESCRIPTOR_PREFIX + expectedId), "hex");
+  assert.ok(value[0] <= 253, "the descriptor uses a one- or three-byte CompactSize length");
+  const prefixLength = value[0] < 253 ? 1 : 3;
+  const descriptorLength = value[0] < 253 ? value[0] : value.readUInt16LE(1);
+  const stored = new TextDecoder().decode(value.subarray(prefixLength, prefixLength + descriptorLength));
+  assert.equal(stored, descriptor);
+});
+
+test("a threshold of two digits exports", () => {
+  const { buildWalletRecords } = loadModule();
+  const keys = Array.from({ length: 11 }, (_, account) => `${msigNode(account).publicExtendedKey}/0/*`).join(",");
+  const wallet = (threshold) => {
+    const body = `wsh(multi(${threshold},${keys}))`;
+    return {
+      kind: "msig",
+      network: "mainnet",
+      script: "p2wsh",
+      m: threshold,
+      n: 11,
+      receiveDescriptor: `${body}#${descriptorChecksum(body)}`,
+    };
+  };
+  assert.ok(buildWalletRecords(wallet(10), false, deps, 0).length > 0);
+  assert.ok(buildWalletRecords(wallet(11), false, deps, 0).length > 0);
+  assert.throws(() => buildWalletRecords(wallet(12), false, deps, 0), /threshold/);
+});
+
+test("cacheKeyExpIndex treats hash bodies as hashes, not keys", () => {
+  const { cacheKeyExpIndex } = loadModule();
+  const A = REF_ACCOUNT_TPUB;
+  assert.equal(cacheKeyExpIndex(`wsh(and_v(v:hash256(${NUMS}),pk(${A}/0/*)))`, 0), 0);
+  assert.equal(cacheKeyExpIndex(`wsh(and_v(v:pk(${A}/0/*),hash256(${NUMS})))`, 0), 0);
+  for (const name of ["sha256", "hash256"]) {
+    for (const prefix of ["5", "9", "c"]) {
+      const hash = `${prefix}${"a".repeat(63)}`;
+      assert.equal(cacheKeyExpIndex(`wsh(and_v(v:${name}(${hash}),pk(${A}/0/*)))`, 0), 0);
+      for (const body of [
+        "a".repeat(12) + prefix + "a".repeat(51),
+        "a".repeat(13) + prefix + "a".repeat(50),
+      ]) {
+        assert.equal(cacheKeyExpIndex(`wsh(and_v(v:${name}(${body}),pk(${A}/0/*)))`, 0), 0);
+      }
+    }
+  }
 });
 
 // Round 5, item 3 (support checks): walletDatSupported only ran
