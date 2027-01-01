@@ -319,6 +319,8 @@ test("the default prefix is mainnet's", () => {
   assert.equal(hrpForNetwork("mainnet"), "sp");
 });
 
+// BIP-352 address decoding: v0 requires exactly 66 bytes, v1–v30 read the first
+// 66 bytes and discard the rest, and v31 fails.
 test("address versions", () => {
   const keys = deriveSilentPaymentKeys(hexToBytes("00".repeat(64)));
   for (const version of [-1, 31]) {
