@@ -132,6 +132,70 @@ test("the same key twice in one branch is refused", () => {
   assert.throws(() => buildBip388Policy({ receiveDescriptor: descriptor }), /more than one slot/);
 });
 
+test("a key without a range beside ranged ones is refused", () => {
+  const withSum = (body) => `${body}#${descriptorChecksum(body)}`;
+  const T = (node) => {
+    const bytes = Uint8Array.from(b58checkDecode(node.publicExtendedKey));
+    bytes.set([0x04, 0x35, 0x87, 0xcf], 0);
+    return b58checkEncode(bytes);
+  };
+  const rows = [
+    { label: "main-network keys", first: keyA, second: keyB },
+    { label: "test-network keys", first: T(nodeA), second: T(nodeB) },
+  ];
+  for (const row of rows) {
+    const refused = `wsh(sortedmulti(2,${row.first}/0/*,${row.second}))`;
+    const control = `wsh(sortedmulti(2,${row.first}/0/*,${row.second}/0/*))`;
+    assert.throws(
+      () => buildBip388Policy({ receiveDescriptor: withSum(refused), ...codec }),
+      undefined,
+      row.label,
+    );
+    const policy = buildBip388Policy({ receiveDescriptor: withSum(control), ...codec });
+    assert.equal(policy.descriptorTemplate, "wsh(sortedmulti(2,@0/**,@1/**))", row.label);
+  }
+});
+
+test("test-network keys make the same template", () => {
+  const withSum = (body) => `${body}#${descriptorChecksum(body)}`;
+  const T = (node) => {
+    const bytes = Uint8Array.from(b58checkDecode(node.publicExtendedKey));
+    bytes.set([0x04, 0x35, 0x87, 0xcf], 0);
+    return b58checkEncode(bytes);
+  };
+  const testA = T(nodeA);
+  const testB = T(nodeB);
+  const body = `wsh(sortedmulti(2,[${fingerprint}/48h/1h/0h/2h]${testA}/0/*,${testB}/0/*))`;
+  const policy = buildBip388Policy({ receiveDescriptor: withSum(body), ...codec });
+  assert.equal(policy.descriptorTemplate, "wsh(sortedmulti(2,@0/**,@1/**))");
+  assert.deepEqual(policy.keys, [
+    `[${fingerprint}/48'/1'/0'/2']${testA}`,
+    testB,
+  ]);
+});
+
+test("every hardened step of an origin is written with an apostrophe", () => {
+  const withSum = (body) => `${body}#${descriptorChecksum(body)}`;
+  const body = `wsh(sortedmulti(1,[${fingerprint}/48H/10h/0h/25h/3'/7]${nodeA.publicExtendedKey}/0/*))`;
+  const policy = buildBip388Policy({ receiveDescriptor: withSum(body) });
+  assert.deepEqual(policy.keys, [
+    `[${fingerprint}/48'/10'/0'/25'/3'/7]${nodeA.publicExtendedKey}`,
+  ]);
+});
+
+test("the file name needs both numbers of the policy", () => {
+  const fallback = bip388PolicyFilename({});
+  const rows = [
+    { label: "m without n", wallet: { m: 2 } },
+    { label: "n without m", wallet: { n: 3 } },
+    { label: "n is a string", wallet: { m: 2, n: "3" } },
+  ];
+  for (const row of rows) {
+    assert.equal(bip388PolicyFilename(row.wallet), fallback, row.label);
+  }
+  assert.notEqual(bip388PolicyFilename({ m: 2, n: 3 }), fallback, "integer m and n");
+});
+
 test("filename names the policy", () => {
   assert.equal(bip388PolicyFilename({ m: 2, n: 3 }), "entropylab-msig-2of3-bip388.txt");
   assert.equal(bip388PolicyFilename({}), "entropylab-bip388.txt");
