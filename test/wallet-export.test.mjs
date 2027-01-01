@@ -1793,7 +1793,7 @@ test("buildWalletRecords refuses a hardened step after a public key", () => {
 // secret copy is wiped.
 test("private export zeroes the key buffers passed to injected dependencies", () => {
   const { buildWalletRecords } = loadModule();
-  const capturedRaw = [], capturedSecret = [], capturedKeyHash = [];
+  const capturedRaw = [], capturedSecret = [], capturedKeyHash = [], capturedHashInput = [];
   const wipeDeps = {
     ...deps,
     base58Decode: (text) => {
@@ -1806,6 +1806,7 @@ test("private export zeroes the key buffers passed to injected dependencies", ()
       return deps.publicKeyForPrivate(secret);
     },
     sha256: (bytes) => {
+      if (bytes.length === 247) capturedHashInput.push({ input: bytes, copy: bytes.slice() });
       const hash = deps.sha256(bytes);
       if (bytes.length === 32) capturedKeyHash.push(hash);
       return hash;
@@ -1817,9 +1818,125 @@ test("private export zeroes the key buffers passed to injected dependencies", ()
   assert.ok(capturedRaw.length > 0, "captured raw xprv payloads");
   assert.ok(capturedSecret.length > 0, "captured secrets");
   assert.ok(capturedKeyHash.length > 0, "captured key hashes");
+  assert.ok(capturedHashInput.length > 0, "captured key-hash inputs");
   for (const raw of capturedRaw) assert.ok(raw.every((byte) => byte === 0), "raw xprv payload is wiped");
   for (const secret of capturedSecret) assert.ok(secret.every((byte) => byte === 0), "secret is wiped");
   for (const hash of capturedKeyHash) assert.ok(hash.every((byte) => byte === 0), "key hash is wiped");
+  for (const { input, copy } of capturedHashInput) {
+    assert.equal(copy.length, 247);
+    assert.ok(copy.some((byte) => byte !== 0), "key-hash input copy is preserved");
+    assert.ok(input.every((byte) => byte === 0), "key-hash input is wiped");
+  }
+});
+
+test("a malformed extended private key payload is refused and wiped", () => {
+  const { buildWalletRecords } = loadModule();
+  const makeWallet = () => {
+    const wallet = structuredClone(PRIVATE_WALLET);
+    wallet.accounts = [wallet.accounts[0]];
+    return wallet;
+  };
+
+  let extendedKeyDecodes = 0;
+  let privateKeyRecordDecode = null;
+  const countingDeps = {
+    ...deps,
+    base58Decode: (text) => {
+      if (text.startsWith("xprv") || text.startsWith("tprv")) extendedKeyDecodes += 1;
+      return deps.base58Decode(text);
+    },
+    publicKeyForPrivate: (...args) => {
+      if (privateKeyRecordDecode === null) privateKeyRecordDecode = extendedKeyDecodes;
+      return deps.publicKeyForPrivate(...args);
+    },
+  };
+  buildWalletRecords(makeWallet(), true, countingDeps, 0);
+  // The private key record decodes its key then immediately calls publicKeyForPrivate, so this count is its decode.
+  assert.ok(privateKeyRecordDecode > 0, "found the private key record decode");
+
+  for (const payloadLength of [79, 77, 78]) {
+    let decodeCount = 0;
+    let publicKeyCalls = 0;
+    const capturedRaw = [];
+    const malformedDeps = {
+      ...deps,
+      base58Decode: (text) => {
+        const isExtendedKey = text.startsWith("xprv") || text.startsWith("tprv");
+        if (isExtendedKey) decodeCount += 1;
+        const raw = deps.base58Decode(text);
+        if (!isExtendedKey || decodeCount !== privateKeyRecordDecode) return raw;
+        const malformed = new Uint8Array(payloadLength);
+        malformed.set(raw.subarray(0, Math.min(raw.length, payloadLength)));
+        if (payloadLength === 78) malformed[45] = 2;
+        capturedRaw.push(malformed);
+        raw.fill(0);
+        return malformed;
+      },
+      publicKeyForPrivate: (...args) => {
+        publicKeyCalls += 1;
+        return deps.publicKeyForPrivate(...args);
+      },
+    };
+    assert.throws(
+      () => buildWalletRecords(makeWallet(), true, malformedDeps, 0),
+      /unexpected extended private key payload/,
+    );
+    assert.equal(publicKeyCalls, 0);
+    assert.equal(capturedRaw.length, 1);
+    assert.equal(capturedRaw[0].length, payloadLength);
+    assert.ok(capturedRaw[0].every((byte) => byte === 0), "malformed xprv payload is wiped");
+  }
+
+  let firstDecode = true;
+  const capturedRaw = [];
+  const malformedDeps = {
+    ...deps,
+    base58Decode: (text) => {
+      const raw = deps.base58Decode(text);
+      if (!firstDecode) return raw;
+      firstDecode = false;
+      const malformed = new Uint8Array(79);
+      malformed.set(raw.subarray(0, Math.min(raw.length, malformed.length)));
+      capturedRaw.push(malformed);
+      raw.fill(0);
+      return malformed;
+    },
+  };
+  assert.throws(
+    () => buildWalletRecords(makeWallet(), true, malformedDeps, 0),
+    Error,
+  );
+  assert.equal(capturedRaw.length, 1);
+  assert.equal(capturedRaw[0].length, 79);
+  assert.ok(capturedRaw[0].every((byte) => byte === 0), "earlier guard payload is wiped");
+});
+
+test("a second external branch is stored but not active", () => {
+  const { buildWalletRecords } = loadModule();
+  const wallet = structuredClone(WATCH_ONLY_WALLET);
+  wallet.accounts = [{
+    ...wallet.accounts[0],
+    branchStart: 1,
+    addressBranches: [
+      { branch: 1, publicDescriptor: REF_PUBLIC_DESCRIPTORS[1] },
+      { branch: 2, publicDescriptor: REF_PUBLIC_DESCRIPTORS[0] },
+    ],
+  }];
+  const records = buildWalletRecords(wallet, false, deps, REF_CREATION_TIME);
+  const names = records.map(([key]) => new TextDecoder().decode(key.slice(1, 1 + key[0])));
+  const descriptorId = (descriptor) => {
+    const body = descriptor.replace(/#.*$/, "");
+    const compat = body.replace(/h(?=[/\]])/g, "'");
+    return bytesToHex(sha256(new TextEncoder().encode(`${compat}#${descriptorChecksum(compat)}`)));
+  };
+  const branch1Id = descriptorId(REF_PUBLIC_DESCRIPTORS[1]);
+  const branch2Id = descriptorId(REF_PUBLIC_DESCRIPTORS[0]);
+  assert.equal(names.filter((name) => name === "walletdescriptor").length, 2, "both external branches are stored");
+  assert.deepEqual(descriptorIds(new Map(records.map(([key, value]) => [bytesToHex(key), value]))).sort(), [branch1Id, branch2Id].sort(), "both external branches are stored by DescriptorID");
+  assert.equal(names.filter((name) => name === "activeexternalspk").length, 1, "only the first external branch is active");
+  const activeIndex = names.indexOf("activeexternalspk");
+  assert.equal(bytesToHex(records[activeIndex][1]), branch1Id, "activeexternalspk stores the DescriptorID of branch 1");
+  assert.ok(!names.includes("activeinternalspk"), "no internal branch is active");
 });
 
 test("private export wipes key buffers when the key record build throws", () => {
