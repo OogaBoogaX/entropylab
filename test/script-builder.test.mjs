@@ -83,6 +83,114 @@ test("explicit OP_RETURN modes override every other interpretation", () => {
   assert.throws(() => buildOutputScript("xyz", { mode: "opreturn-hex" }), /even number of 0-9\/a-f digits/);
 });
 
+test("names and small integers give their opcodes", () => {
+  const rows = [
+    { label: "-1", token: "-1", hex: "4f" },
+    { label: "0", token: "0", hex: "00" },
+    { label: "FALSE", token: "FALSE", hex: "00" },
+    { label: "OP_FALSE", token: "OP_FALSE", hex: "00" },
+    { label: "1", token: "1", hex: "51" },
+    { label: "TRUE", token: "TRUE", hex: "51" },
+    { label: "OP_TRUE", token: "OP_TRUE", hex: "51" },
+    { label: "16", token: "16", hex: "60" },
+    { label: "NOP2", token: "NOP2", hex: "b1" },
+    { label: "OP_NOP2", token: "OP_NOP2", hex: "b1" },
+    { label: "OP_CHECKLOCKTIMEVERIFY", token: "OP_CHECKLOCKTIMEVERIFY", hex: "b1" },
+    { label: "NOP3", token: "NOP3", hex: "b2" },
+    { label: "OP_NOP3", token: "OP_NOP3", hex: "b2" },
+    { label: "OP_CHECKSEQUENCEVERIFY", token: "OP_CHECKSEQUENCEVERIFY", hex: "b2" },
+    { label: "op_dup", token: "op_dup", hex: "76" },
+    { label: "dup", token: "dup", hex: "76" }
+  ];
+  for (const { label, token, hex } of rows) {
+    assert.equal(assembleScriptAsm(token), hex, label);
+  }
+
+  const refused = [
+    { label: "17 is not a small integer", token: "17", control: "16", controlHex: "60" },
+    { label: "PUSHDATA1 is not an assembler token", token: "PUSHDATA1 aa", control: "aa", controlHex: "01aa" },
+    { label: "OP_PUSHDATA1 is not an assembler token", token: "OP_PUSHDATA1 aa", control: "aa", controlHex: "01aa" },
+    { label: "OP_PUSHDATA2 is not an assembler token", token: "OP_PUSHDATA2 aa", control: "aa", controlHex: "01aa" },
+    { label: "OP_PUSHDATA4 is not an assembler token", token: "OP_PUSHDATA4 aa", control: "aa", controlHex: "01aa" },
+    { label: "DUPOP_ is not an opcode", token: "DUPOP_", control: "dup", controlHex: "76" },
+    { label: "a0x1 is not hex data", token: "a0x1", control: "0xa1", controlHex: "01a1" }
+  ];
+  for (const { label, token, control, controlHex } of refused) {
+    assert.equal(assembleScriptAsm(control), controlHex, label);
+    assert.throws(() => assembleScriptAsm(token), undefined, label);
+  }
+});
+
+test("ASM of exactly 10,000 bytes is the limit", () => {
+  const atLimit = Array(10000).fill("OP_NOP").join(" ");
+  const scriptHex = assembleScriptAsm(atLimit);
+  const expected = Buffer.alloc(10000, 0x61);
+  assert.equal(scriptHex.length, 20000, "10,000 one-byte opcodes");
+  assert.ok(Buffer.from(scriptHex, "hex").equals(expected), "10,000 one-byte opcodes");
+  assert.throws(() => assembleScriptAsm(`${atLimit} OP_NOP`), undefined, "10,001 one-byte opcodes");
+});
+
+test("text that only contains a marker stays text", () => {
+  const expectedScript = (text) => {
+    const payloadHex = textHex(text);
+    const length = (payloadHex.length / 2).toString(16).padStart(2, "0");
+    return `6a${length}${payloadHex}`;
+  };
+  const rows = [
+    { label: "bc1 inside a sentence", text: "my bc1 note" },
+    { label: "0x inside a token", text: "ab0x12" },
+    { label: "OP_ inside a token", text: "STOP_HERE please" },
+    { label: "silent payment marker followed by text", text: `sp1${"a".repeat(60)} thanks` },
+    { label: "silent payment marker after text", text: `thanks sp1${"a".repeat(60)}` },
+    { label: "one character below the address shape", text: `1${"G".repeat(19)}` }
+  ];
+  for (const { label, text } of rows) {
+    const result = buildOutputScript(text);
+    assert.equal(result.kind, "opreturn", label);
+    assert.equal(result.scriptHex, expectedScript(text), label);
+  }
+
+  const refused = [
+    { label: "bc1 at the start", text: "bc1 note" },
+    { label: "bare BC1Q", text: "BC1Q" },
+    { label: "malformed 0x hex", text: "0x1" },
+    { label: "OP_ at the start", text: "OP_HERE please" },
+    { label: "bare silent payment marker", text: `sp1${"a".repeat(60)}` },
+    { label: "address-shaped Base58 text", text: `1${"G".repeat(20)}` }
+  ];
+  for (const { label, text } of refused) {
+    assert.throws(() => buildOutputScript(text), undefined, label);
+    const result = buildOutputScript(text, { mode: "opreturn-text" });
+    assert.equal(result.kind, "opreturn", label);
+    assert.equal(result.scriptHex, expectedScript(text), label);
+  }
+});
+
+test("an address keeps its meaning with two symbols in front or behind", () => {
+  const regtest = `bcrt1p${"q".repeat(58)}`;
+  const wrapped = `""${regtest}""`;
+  const rows = [
+    { label: "two quotes in front", text: `""${regtest}` },
+    { label: "two quotes behind", text: `${regtest}""` },
+    { label: "two quotes on both sides", text: wrapped },
+    { label: "two opening parentheses in front", text: `((${regtest}` },
+    { label: "two closing parentheses behind", text: `${regtest}))` },
+    { label: "two quotes behind a Base58 address", text: `1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH""` },
+    { label: "two quotes in front of a Base58 address", text: `""1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH` },
+    { label: "two quotes behind a long address with a mistyped prefix", text: `xp1${"q".repeat(70)}""` },
+    { label: "two quotes in front of a long address with a mistyped prefix", text: `""xp1${"q".repeat(70)}` }
+  ];
+  for (const { label, text } of rows) {
+    assert.throws(() => buildOutputScript(text, { network: "regtest" }), undefined, label);
+    const result = buildOutputScript(text, { network: "regtest", mode: "opreturn-text" });
+    assert.equal(result.kind, "opreturn", label);
+  }
+
+  const control = `""${"word-".repeat(12)}word""`;
+  assert.equal(control.length, wrapped.length, "same-length control");
+  assert.equal(buildOutputScript(control, { network: "regtest" }).kind, "opreturn", "same-length non-address control");
+});
+
 test("auto mode rejects the empty description", () => {
   assert.throws(() => buildOutputScript("   "), /Describe the script/);
   assert.throws(() => buildOutputScript("", { mode: "asm" }), /Type the script as ASM/);
