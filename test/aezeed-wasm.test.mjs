@@ -291,22 +291,33 @@ const BLUEWALLET_Q =
 const BLUEWALLET_Q_ZPUB =
   "zpub6rkAmx9z6PmK7tBpGQatqpRweZvRw7uqiEMRS9KuZA9VFKUSoz3GQeJFtRQsQwduWugh5mGHro1tGnt78ci9AiB8qEH4hCRBWxdMaxadGVy";
 
-let pFixture;
-let qFixture;
+const bluewalletSeedCache = new Map();
 
-test("a seed with its own passphrase opens with it and with nothing else", () => {
-  const words = BLUEWALLET_P.split(" ");
-  const seed = aezeedWordsToBytes(words);
-  const expectedSalt = seed.slice(24, 29);
-  const raw = decipherRaw(seed, "strongPassword", 15);
+function bluewalletSeed(which) {
+  const cached = bluewalletSeedCache.get(which);
+  if (cached) return cached;
+
+  const isP = which === "P";
+  const words = (isP ? BLUEWALLET_P : BLUEWALLET_Q).split(" ");
+  const seedBytes = aezeedWordsToBytes(words);
+  // The raw helper does not perform the facade's empty-passphrase substitution.
+  const raw = decipherRaw(seedBytes.slice(), isP ? "strongPassword" : "aezeed", 15);
   assert.equal(raw.code, 19, "the published seed deciphers through the raw export");
   assert.ok(raw.body);
+  const decoded = aezeedDecode(words, isP ? "strongPassword" : "");
+  const fixture = { words, seedBytes, rawBody: raw.body, decoded };
+  bluewalletSeedCache.set(which, fixture);
+  return fixture;
+}
 
-  const decoded = aezeedDecode(words, "strongPassword");
-  assert.deepEqual(decoded.entropy, raw.body.slice(3), "entropy");
+test("a seed with its own passphrase opens with it and with nothing else", () => {
+  const { words, seedBytes: seed, rawBody, decoded } = bluewalletSeed("P");
+  const expectedSalt = seed.slice(24, 29);
+
+  assert.deepEqual(decoded.entropy, rawBody.slice(3), "entropy");
   assert.deepEqual(decoded.salt, expectedSalt, "salt is seed bytes 24..28");
-  assert.equal(decoded.internalVersion, raw.body[0], "internal version");
-  assert.equal(decoded.birthdayDays, (raw.body[1] << 8) | raw.body[2], "birthday days");
+  assert.equal(decoded.internalVersion, rawBody[0], "internal version");
+  assert.equal(decoded.birthdayDays, (rawBody[1] << 8) | rawBody[2], "birthday days");
 
   for (const passphrase of ["", undefined, "badpassword", "strongpassword"]) {
     assert.throws(
@@ -315,20 +326,11 @@ test("a seed with its own passphrase opens with it and with nothing else", () =>
       `passphrase ${String(passphrase)} must be refused`,
     );
   }
-
-  pFixture = { decoded, rawBody: raw.body };
 });
 
 test("a published seed gives the published account key", async () => {
   const { HDKey: ScureHDKey } = await import("@scure/bip32");
-  const words = BLUEWALLET_Q.split(" ");
-  const seed = aezeedWordsToBytes(words);
-  // The raw helper does not perform the facade's empty-passphrase substitution.
-  const raw = decipherRaw(seed, "aezeed", 15);
-  assert.equal(raw.code, 19, "the published seed deciphers through the raw export");
-  assert.ok(raw.body);
-
-  const withEmpty = aezeedDecode(words, "");
+  const { words, rawBody, decoded: withEmpty } = bluewalletSeed("Q");
   const withLiteral = aezeedDecode(words, "aezeed");
   const withOmitted = aezeedDecode(words);
   for (const [label, result] of [
@@ -336,7 +338,7 @@ test("a published seed gives the published account key", async () => {
     ["literal aezeed", withLiteral],
     ["omitted", withOmitted],
   ]) {
-    assert.deepEqual(result.entropy, raw.body.slice(3), `${label} passphrase gives the raw entropy`);
+    assert.deepEqual(result.entropy, rawBody.slice(3), `${label} passphrase gives the raw entropy`);
   }
 
   const account = ScureHDKey.fromMasterSeed(withEmpty.entropy, {
@@ -344,16 +346,12 @@ test("a published seed gives the published account key", async () => {
     public: 0x04b24746,
   }).derive("m/84'/0'/0'");
   assert.equal(account.publicExtendedKey, BLUEWALLET_Q_ZPUB);
-
-  qFixture = { decoded: withEmpty, rawBody: raw.body };
 });
 
 test("the birthday is counted in days from the genesis block", () => {
-  assert.ok(pFixture && qFixture, "the earlier tests supplied their decoded fixtures");
-
   for (const [name, fixture] of [
-    ["P", pFixture],
-    ["Q", qFixture],
+    ["P", bluewalletSeed("P")],
+    ["Q", bluewalletSeed("Q")],
   ]) {
     const { decoded, rawBody } = fixture;
     const days = (rawBody[1] << 8) | rawBody[2];
@@ -381,11 +379,11 @@ test("the count error says how many words there were", () => {
 });
 
 test("an opened seed leaves no copy of its bytes behind", () => {
-  assert.ok(pFixture, "the earlier test supplied its decoded fixture");
-  const words = BLUEWALLET_P.split(" ");
-  const seedBytes = aezeedWordsToBytes(words);
-  const entropyBytes = pFixture.decoded.entropy.slice();
-  const decryptedBytes = pFixture.rawBody.slice();
+  const fixture = bluewalletSeed("P");
+  const { words } = fixture;
+  const seedBytes = fixture.seedBytes.slice();
+  const entropyBytes = fixture.decoded.entropy.slice();
+  const decryptedBytes = fixture.rawBody.slice();
   const strongPasswordBytes = textBytes("strongPassword");
   const badPasswordBytes = textBytes("badpassword");
   const seedHex = bytesToHex(seedBytes);
@@ -422,8 +420,8 @@ test("an opened seed leaves no copy of its bytes behind", () => {
   ]) {
     assert.ok(openedWipes.includes(hex), `${label} are recorded before their wipe`);
   }
-  assert.deepEqual(opened.entropy, pFixture.decoded.entropy, "the returned entropy keeps its bytes");
-  assert.deepEqual(opened.salt, pFixture.decoded.salt, "the returned salt keeps its bytes");
+  assert.deepEqual(opened.entropy, fixture.decoded.entropy, "the returned entropy keeps its bytes");
+  assert.deepEqual(opened.salt, fixture.decoded.salt, "the returned salt keeps its bytes");
   assert.deepEqual(heapHits(seedBytes), [], "the opened run leaves no seed bytes in WASM memory");
   assert.deepEqual(heapHits(strongPasswordBytes), [], "the opened run leaves no passphrase bytes in WASM memory");
   assert.deepEqual(heapHits(entropyBytes), [], "the opened run leaves no entropy bytes in WASM memory");
