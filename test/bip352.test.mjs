@@ -9,6 +9,8 @@ import { HDKey } from "@scure/bip32";
 import { p2tr } from "@scure/btc-signer";
 import { secp256k1 } from "../src/js/secp256k1.js";
 import { hash160, sha256 } from "../src/js/hashes.js";
+import { bech32mEncode, toWords } from "../src/js/bech32.js";
+import { HDKey as PageHDKey } from "../src/js/hdkey.js";
 import {
   BIP352_K_MAX,
   createLabeledSilentPaymentAddress,
@@ -282,6 +284,217 @@ test("a P2SH-P2WPKH input whose redeem script does not hash to its prevout is re
     prevout: "a9149993a429037b5d912407a71c252019287b8d27a587",
   };
   assert.equal(extractInputPubKey(p2shP2wsh), null);
+});
+
+test("an address of another network is refused", () => {
+  const keys = deriveSilentPaymentKeys(hexToBytes("00".repeat(64)));
+  const sp = encodeSilentPaymentAddress(keys.scanPoint, keys.spendPoint, "sp");
+  const tsp = encodeSilentPaymentAddress(keys.scanPoint, keys.spendPoint, "tsp");
+  assert.throws(() => decodeSilentPaymentAddress(tsp, "sp"), /HRP is tsp, expected sp/);
+  assert.throws(() => decodeSilentPaymentAddress(sp, "tsp"), /HRP is sp, expected tsp/);
+  for (const [address, hrp] of [[sp, "sp"], [tsp, "tsp"]]) {
+    for (const expectedHrp of [hrp, undefined]) {
+      const decoded = expectedHrp
+        ? decodeSilentPaymentAddress(address, expectedHrp)
+        : decodeSilentPaymentAddress(address);
+      assert.equal(decoded.hrp, hrp);
+      assert.equal(decoded.version, 0);
+      assert.deepEqual(decoded.scan.toBytes(true), keys.scanPoint.toBytes(true));
+      assert.deepEqual(decoded.spend.toBytes(true), keys.spendPoint.toBytes(true));
+    }
+  }
+  const unknown = encodeSilentPaymentAddress(keys.scanPoint, keys.spendPoint, "bc");
+  assert.throws(() => decodeSilentPaymentAddress(unknown), /Unknown silent payment HRP/);
+  assert.throws(() => decodeSilentPaymentAddress(tsp.toUpperCase(), "sp"), /HRP is tsp, expected sp/);
+});
+
+test("the default prefix is mainnet's", () => {
+  const keys = deriveSilentPaymentKeys(hexToBytes("00".repeat(64)));
+  const explicit = encodeSilentPaymentAddress(keys.scanPoint, keys.spendPoint, "sp");
+  assert.equal(encodeSilentPaymentAddress(keys.scanPoint, keys.spendPoint), explicit);
+  const labeled = createLabeledSilentPaymentAddress(keys.scanPriv, keys.spendPoint, 1);
+  const labeledSp = createLabeledSilentPaymentAddress(keys.scanPriv, keys.spendPoint, 1, "sp");
+  assert.equal(labeled, labeledSp);
+  assert.equal(decodeSilentPaymentAddress(labeled).hrp, "sp");
+  for (const network of ["regtest", "signet", "testnet"]) {
+    assert.equal(hrpForNetwork(network), "tsp");
+  }
+  assert.equal(hrpForNetwork("mainnet"), "sp");
+});
+
+// BIP-352 address decoding: v0 requires exactly 66 bytes, v1–v30 read the first
+// 66 bytes and discard the rest, and v31 fails.
+test("address versions", () => {
+  const keys = deriveSilentPaymentKeys(hexToBytes("00".repeat(64)));
+  for (const version of [-1, 31]) {
+    assert.throws(
+      () => encodeSilentPaymentAddress(keys.scanPoint, keys.spendPoint, "sp", version),
+      /0–30/,
+    );
+  }
+  for (const version of [0, 1, 30]) {
+    const address = encodeSilentPaymentAddress(keys.scanPoint, keys.spendPoint, "sp", version);
+    assert.equal(decodeSilentPaymentAddress(address).version, version);
+  }
+  const payload = new Uint8Array([...keys.scanPub, ...keys.spendPub]);
+  const reserved = bech32mEncode("sp", [31, ...toWords(payload)]);
+  assert.throws(() => decodeSilentPaymentAddress(reserved), /version 31 is reserved/);
+});
+
+test("a v0 address has exactly 66 bytes; a later version may be longer", () => {
+  const keys = deriveSilentPaymentKeys(hexToBytes("00".repeat(64)));
+  const payload = new Uint8Array([...keys.scanPub, ...keys.spendPub]);
+  const oneExtra = new Uint8Array([...payload, 1]);
+  const fiveExtra = new Uint8Array([...payload, 1, 2, 3, 4, 5]);
+  const short = payload.slice(0, 65);
+  const encodePayload = (version, bytes) => bech32mEncode("sp", [version, ...toWords(bytes)]);
+
+  assert.throws(() => decodeSilentPaymentAddress(encodePayload(0, oneExtra)), /must be 66 bytes/);
+  assert.throws(() => decodeSilentPaymentAddress(encodePayload(0, fiveExtra)), /must be 66 bytes/);
+  assert.throws(() => decodeSilentPaymentAddress(encodePayload(0, short)), /must be 66 bytes/);
+
+  const decoded = decodeSilentPaymentAddress(encodePayload(1, fiveExtra));
+  assert.equal(decoded.version, 1);
+  assert.deepEqual(decoded.scan.toBytes(true), keys.scanPoint.toBytes(true));
+  assert.deepEqual(decoded.spend.toBytes(true), keys.spendPoint.toBytes(true));
+  assert.throws(() => decodeSilentPaymentAddress(encodePayload(1, short)), /too short/);
+
+  assert.equal(
+    encodePayload(0, payload),
+    encodeSilentPaymentAddress(keys.scanPoint, keys.spendPoint, "sp"),
+  );
+});
+
+test("coin type and account go up to 2^31 - 1", () => {
+  const seed = hexToBytes("00".repeat(64));
+  const max = 0x7fffffff;
+  const keys = deriveSilentPaymentKeys(seed, { coinType: max, account: max });
+  assert.equal(keys.scanPath, `m/352'/${max}'/${max}'/1'/0`);
+
+  for (const value of [0x80000000, -1, 1.5, NaN, "0"]) {
+    assert.throws(() => deriveSilentPaymentKeys(seed, { coinType: value }), /coin_type is out of range/);
+    assert.throws(() => deriveSilentPaymentKeys(seed, { account: value }), /account is out of range/);
+  }
+  for (const badSeed of [new Uint8Array(), "00".repeat(64), undefined]) {
+    assert.throws(() => deriveSilentPaymentKeys(badSeed), /needs a BIP32 master seed/);
+  }
+});
+
+test("the scan and spend keys are the ones an independent BIP32 library derives", () => {
+  for (const seed of [
+    hexToBytes("000102030405060708090a0b0c0d0e0f"),
+    hexToBytes("00".repeat(64)),
+  ]) {
+    for (const { coinType, account } of [
+      { coinType: 0, account: 0 },
+      { coinType: 1, account: 0 },
+      { coinType: 0, account: 3 },
+      { coinType: 0x7fffffff, account: 0x7fffffff },
+    ]) {
+      const keys = deriveSilentPaymentKeys(seed, { coinType, account });
+      const root = HDKey.fromMasterSeed(seed);
+      const scan = root.derive(`m/352'/${coinType}'/${account}'/1'/0`);
+      const spend = root.derive(`m/352'/${coinType}'/${account}'/0'/0`);
+
+      assert.equal(bytesToHex(keys.scanPriv), bytesToHex(scan.privateKey));
+      assert.equal(bytesToHex(keys.spendPriv), bytesToHex(spend.privateKey));
+      assert.equal(bytesToHex(keys.scanPub), bytesToHex(scan.publicKey));
+      assert.equal(bytesToHex(keys.spendPub), bytesToHex(spend.publicKey));
+      assert.equal(keys.fingerprint, root.fingerprint);
+      assert.notEqual(bytesToHex(keys.scanPriv), bytesToHex(keys.spendPriv));
+    }
+  }
+
+  const seed = hexToBytes("00".repeat(64));
+  const keys = deriveSilentPaymentKeys(seed);
+  const root = HDKey.fromMasterSeed(seed);
+  const scan = root.derive("m/352'/0'/0'/1'/0");
+  const spend = root.derive("m/352'/0'/0'/0'/0");
+  assert.equal(bytesToHex(keys.scanPriv), bytesToHex(scan.privateKey));
+  assert.equal(bytesToHex(keys.spendPriv), bytesToHex(spend.privateKey));
+  assert.equal(bytesToHex(keys.scanPub), bytesToHex(scan.publicKey));
+  assert.equal(bytesToHex(keys.spendPub), bytesToHex(spend.publicKey));
+  assert.equal(keys.fingerprint, root.fingerprint);
+});
+
+test("the derived public keys are compressed and match", () => {
+  const keys = deriveSilentPaymentKeys(hexToBytes("00".repeat(64)));
+  for (const [pub, priv, point] of [
+    [keys.scanPub, keys.scanPriv, keys.scanPoint],
+    [keys.spendPub, keys.spendPriv, keys.spendPoint],
+  ]) {
+    assert.equal(pub.length, 33);
+    assert.ok(pub[0] === 2 || pub[0] === 3);
+    assert.deepEqual(pub, secp256k1.getPublicKey(priv, true));
+    assert.deepEqual(point.toBytes(true), pub);
+  }
+});
+
+test("an input without spend data", () => {
+  for (const vin of [
+    { witness: [] },
+    { witness: [], scriptSig: "", txinwitness: "" },
+    { scriptSig: new Uint8Array(0) },
+    {},
+  ]) {
+    assert.equal(vinHasSpendData(vin), false);
+  }
+  for (const vin of [
+    { witness: [new Uint8Array(0)] },
+    { scriptSig: "00" },
+    { witness: [], txinwitness: "0101aa" },
+  ]) {
+    assert.equal(vinHasSpendData(vin), true);
+  }
+});
+
+test("deriving keys and labels wipes what it made", () => {
+  const seed = hexToBytes("00".repeat(64));
+  const keys = deriveSilentPaymentKeys(seed);
+  const scanHex = bytesToHex(keys.scanPriv);
+  const caller = Uint8Array.from(keys.scanPriv);
+  const callerBefore = bytesToHex(caller);
+  const wiped = [];
+  const inheritedFill = Uint8Array.prototype.fill;
+  Uint8Array.prototype.fill = function (...args) {
+    if (args[0] === 0) wiped.push({ array: this, hex: bytesToHex(this) });
+    return inheritedFill.apply(this, args);
+  };
+  try {
+    generateLabel(BigInt(`0x${scanHex}`), 1);
+    const matches = wiped.filter((entry) => entry.hex === scanHex);
+    assert.ok(matches.length > 0);
+    for (const { array } of matches) {
+      assert.ok(array.every((byte) => byte === 0));
+    }
+    generateLabel(caller, 1);
+    assert.equal(bytesToHex(caller), callerBefore);
+  } finally {
+    delete Uint8Array.prototype.fill;
+  }
+
+  const originalWipe = PageHDKey.prototype.wipePrivateData;
+  const nodes = [];
+  let derived;
+  PageHDKey.prototype.wipePrivateData = function (...args) {
+    nodes.push(this);
+    return originalWipe.apply(this, args);
+  };
+  try {
+    derived = deriveSilentPaymentKeys(seed);
+  } finally {
+    PageHDKey.prototype.wipePrivateData = originalWipe;
+  }
+
+  // derive() wipes the nodes between the root and each final node.
+  assert.equal(nodes.length, 11);
+  assert.equal(new Set(nodes).size, 11);
+  for (const node of nodes) assert.equal(node.hasPrivateKey, false);
+  assert.deepEqual(nodes.map((node) => node.depth).sort((a, b) => a - b), [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5]);
+  assert.ok(derived.scanPriv.some((byte) => byte !== 0));
+  assert.ok(derived.spendPriv.some((byte) => byte !== 0));
+  assert.deepEqual(secp256k1.getPublicKey(derived.scanPriv, true), derived.scanPub);
+  assert.deepEqual(secp256k1.getPublicKey(derived.spendPriv, true), derived.spendPub);
 });
 
 test("hrp follows the wallet network", () => {

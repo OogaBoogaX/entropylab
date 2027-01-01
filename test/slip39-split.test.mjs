@@ -29,11 +29,12 @@
 // Run with: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, hkdfSync } from "node:crypto";
+import { createHash, createHmac, hkdfSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkAllSlip39Shares, combineSlip39, parseSlip39Share, recoverSlip39, slip39DiceRollsNeeded, slip39RandomValues, slip39ResplitFromDice, slip39ResplitRollsNeeded, slip39SharesFromDice, splitSlip39 } from "../src/js/slip39.js";
+import { slip39Wordlist } from "../src/js/slip39-wordlist.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const fixture = JSON.parse(readFileSync(join(root, "test/fixtures/slip39/reference-sets.json"), "utf8"));
@@ -191,6 +192,290 @@ test("impossible splits are refused with no shares", () => {
     assert.equal(result.groups, undefined);
   }
   for (const length of [15, 17, 66]) assert.equal(splitSlip39(new Uint8Array(length), { groups: [[2, 3]], randomBytes: bytes }).reason, "length", String(length));
+});
+
+function wipedDuring(run) {
+  const counts = new Map();
+  const uint8Fill = Uint8Array.prototype.fill;
+  const arrayFill = Object.getOwnPropertyDescriptor(Array.prototype, "fill");
+  const record = (key) => counts.set(key, (counts.get(key) ?? 0) + 1);
+  Uint8Array.prototype.fill = function (value, ...range) {
+    if (value === 0 && range.length === 0) record(hex(this));
+    return uint8Fill.apply(this, [value, ...range]);
+  };
+  Array.prototype.fill = function (value, ...range) {
+    if (value === 0 && range.length === 0) record(JSON.stringify(this));
+    return arrayFill.value.apply(this, [value, ...range]);
+  };
+  let result, error;
+  try {
+    result = run();
+  } catch (caught) {
+    error = caught;
+  } finally {
+    delete Uint8Array.prototype.fill;
+    Object.defineProperty(Array.prototype, "fill", arrayFill);
+  }
+  return { result, error, count: (key) => counts.get(key) ?? 0 };
+}
+
+test("a malformed split is refused before a byte is drawn", () => {
+  const randomBytes = () => assert.fail("the byte source was called");
+  const secret = new Uint8Array(16);
+  const cases = [
+    [secret, { groups: undefined }, "count"],
+    [secret, { groups: null }, "count"],
+    [secret, { groups: "2-of-3" }, "count"],
+    [secret, { groups: { length: 1 } }, "count"],
+    [secret, { groups: [] }, "count"],
+    [secret, { groups: [[1, 0]] }, "count"],
+    [secret, { groups: [[1, 1.5]] }, "count"],
+    [secret, { groups: [[2, 2.5]] }, "count"],
+    [secret, { groups: [[1, "2"]] }, "count"],
+    [secret, { groupThreshold: 0, groups: [[2, 3], [2, 3]] }, "group-threshold"],
+    [secret, { groupThreshold: -1, groups: [[2, 3], [2, 3]] }, "group-threshold"],
+    [secret, { groupThreshold: 1.5, groups: [[2, 3], [2, 3]] }, "group-threshold"],
+    [secret, { groupThreshold: "1", groups: [[2, 3], [2, 3]] }, "group-threshold"],
+    [secret, { groupThreshold: null, groups: [[2, 3], [2, 3]] }, "group-threshold"],
+    [secret, { groups: [[1.5, 3]] }, "threshold"],
+    [secret, { groups: [["2", 3]] }, "threshold"],
+    [secret, { groups: [[-1, 3]] }, "threshold"],
+    [undefined, { groups: [[2, 3]] }, "length"],
+    [null, { groups: [[2, 3]] }, "length"],
+    [new Uint8Array(0), { groups: [[2, 3]] }, "length"],
+    [new Uint8Array(14), { groups: [[2, 3]] }, "length"],
+    [secret, { groups: [[2, 3]], iterationExponent: -1 }, "iteration-exponent"],
+    [secret, { groups: [[2, 3]], iterationExponent: 1.5 }, "iteration-exponent"],
+    [secret, { groups: [[2, 3]], iterationExponent: NaN }, "iteration-exponent"],
+    [secret, { groups: [[2, 3]], iterationExponent: "1" }, "iteration-exponent"],
+  ];
+  for (const [masterSecret, options, reason] of cases) {
+    assert.deepEqual(splitSlip39(masterSecret, { randomBytes, ...options }), { ok: false, reason });
+  }
+});
+
+test("a byte source that gives something else than the bytes asked for is refused", () => {
+  const secret = new Uint8Array(16);
+  const badSources = [
+    (n) => new Uint8Array(n - 1),
+    (n) => new Uint8Array(n + 1),
+    (n) => Array.from({ length: n }, () => 0),
+    () => undefined,
+  ];
+  for (const badSource of badSources) {
+    assert.throws(() => splitSlip39(secret, { groups: [[2, 3]], randomBytes: badSource }), /wrong number of bytes/);
+    let calls = 0;
+    const randomBytes = (n) => {
+      calls += 1;
+      return calls === 1 ? new Uint8Array(n) : badSource(n);
+    };
+    assert.throws(() => splitSlip39(secret, { groups: [[2, 3]], randomBytes }), /wrong number of bytes/);
+    assert.equal(calls, 2);
+  }
+  assert.throws(() => splitSlip39(secret, { groups: [[2, 3]] }), /needs a byte source/);
+});
+
+test("the largest split the format allows", () => {
+  const randomBytes = (n) => new Uint8Array(n).fill(1);
+  const secret = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+  const result = splitSlip39(secret, {
+    groupThreshold: 2,
+    groups: Array.from({ length: 16 }, () => [1, 1]),
+    randomBytes,
+  });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.groups.length, 16);
+  const combined = combineSlip39(parse([result.groups[0][0], result.groups[15][0]]));
+  assert.equal(combined.ok, true, combined.reason);
+  assert.deepEqual(combined.masterSecret, secret);
+
+  const longSecret = Uint8Array.from({ length: 64 }, (_, i) => i);
+  const longSplit = splitSlip39(longSecret, { groups: [[2, 3]], randomBytes });
+  assert.equal(longSplit.ok, true, longSplit.reason);
+  for (const [a, b] of [[0, 1], [0, 2], [1, 2]]) {
+    const pair = combineSlip39(parse([longSplit.groups[0][a], longSplit.groups[0][b]]));
+    assert.equal(pair.ok, true, pair.reason);
+    assert.deepEqual(pair.masterSecret, longSecret);
+  }
+
+  assert.throws(() => splitSlip39(secret, {
+    groups: [[2, 3]],
+    iterationExponent: 15,
+    randomBytes: () => { throw new Error("reached"); },
+  }), /reached/);
+  assert.deepEqual(splitSlip39(secret, {
+    groups: [[2, 3]],
+    iterationExponent: 16,
+    randomBytes: () => assert.fail("the byte source was called"),
+  }), { ok: false, reason: "iteration-exponent" });
+});
+
+test("a split is in the original format unless asked", () => {
+  const source = () => {
+    let next = 0;
+    return (n) => Uint8Array.from({ length: n }, () => next++);
+  };
+  const secret = new Uint8Array(16).fill(7);
+  const implicit = splitSlip39(secret, { groups: [[2, 3]], randomBytes: source() });
+  const explicit = splitSlip39(secret, { groups: [[2, 3]], extendable: false, randomBytes: source() });
+  const extended = splitSlip39(secret, { groups: [[2, 3]], extendable: true, randomBytes: source() });
+  assert.equal(implicit.ok, true, implicit.reason);
+  assert.equal(explicit.ok, true, explicit.reason);
+  assert.equal(extended.ok, true, extended.reason);
+  assert.deepEqual(implicit.groups, explicit.groups);
+  for (const mnemonic of implicit.groups[0]) {
+    const parsed = parseSlip39Share(mnemonic);
+    assert.equal(parsed.ok, true, parsed.reason);
+    assert.equal(parsed.share.extendable, false);
+    assert.equal(parsed.share.iterationExponent, 1);
+  }
+  for (const mnemonic of extended.groups[0]) {
+    const parsed = parseSlip39Share(mnemonic);
+    assert.equal(parsed.ok, true, parsed.reason);
+    assert.equal(parsed.share.extendable, true);
+  }
+});
+
+test("combining gives the wallet and the set's shape, nothing the shares hid", () => {
+  const result = splitSlip39(new Uint8Array(16).fill(9), {
+    groups: [[2, 3]],
+    randomBytes: (n) => new Uint8Array(n).fill(2),
+  });
+  assert.equal(result.ok, true, result.reason);
+  const combined = combineSlip39(parse(result.groups[0].slice(0, 2)));
+  assert.deepEqual(Object.keys(combined).sort(), [
+    "extendable",
+    "groupCount",
+    "groupThreshold",
+    "groups",
+    "identifier",
+    "iterationExponent",
+    "length",
+    "masterSecret",
+    "ok",
+  ]);
+});
+
+test("no rolls at all is zero rolls", () => {
+  for (const rolls of [null, undefined]) {
+    assert.deepEqual(slip39SharesFromDice(rolls, { bytes: 16, threshold: 2, count: 3 }), {
+      ok: false,
+      reason: "too-few-rolls",
+      have: 0,
+      need: 50,
+    });
+  }
+});
+
+test("a split wipes what it computed", () => {
+  const masterSecret = Uint8Array.from({ length: 16 }, (_, i) => i * 11 + 3);
+  const passphrase = ascii("TREZOR");
+  const draws = [];
+  let counter = 0;
+  const randomBytes = (n) => {
+    const draw = Uint8Array.from({ length: n }, () => (counter++ * 37 + 11) % 256);
+    draws.push(draw);
+    return draw;
+  };
+  const wipes = wipedDuring(() => splitSlip39(masterSecret, { groups: [[4, 6]], passphrase, randomBytes }));
+  assert.ifError(wipes.error);
+  const result = wipes.result;
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(draws.map((draw) => draw.length), [2, 16, 16, 12]);
+
+  const recovered = recoverSlip39(parse(result.groups[0].slice(0, 4)));
+  assert.equal(recovered.ok, true, recovered.reason);
+  const ems = recovered.ems;
+  for (let round = 0; round < 4; round++) {
+    const password = Uint8Array.from([round, ...passphrase]);
+    assert.ok(wipes.count(hex(password)) >= 1, `round ${round} password`);
+  }
+  const salt = Uint8Array.from([
+    ...ascii("shamir"),
+    result.identifier >>> 8,
+    result.identifier & 0xff,
+    ...masterSecret.subarray(masterSecret.length / 2),
+  ]);
+  assert.ok(wipes.count(hex(salt)) >= 1, "round 0 salt");
+  for (const half of [ems.subarray(0, ems.length / 2), ems.subarray(ems.length / 2)]) {
+    assert.ok(wipes.count(hex(half)) >= 1, "encrypted master secret half");
+  }
+  assert.ok(wipes.count(hex(ems)) >= 2, "encrypted master secret");
+  const r = draws[draws.length - 1];
+  assert.ok(wipes.count(hex(r)) >= 1, "R");
+  const check = createHmac("sha256", r).update(ems).digest();
+  assert.ok(wipes.count(hex(check)) >= 1, "digest share check");
+  const digestShare = Uint8Array.from([...check.subarray(0, 4), ...r]);
+  assert.ok(wipes.count(hex(digestShare)) >= 1, "digest share");
+
+  const values = result.groups[0].map((mnemonic) => {
+    const parsed = parseSlip39Share(mnemonic);
+    assert.equal(parsed.ok, true, parsed.reason);
+    return hex(parsed.share.value);
+  });
+  assert.equal(values[0], hex(draws[1]));
+  assert.equal(values[1], hex(draws[2]));
+  for (const [index, value] of values.entries()) {
+    assert.ok(wipes.count(value) >= (index < 2 ? 2 : 1), `share ${index} value`);
+  }
+  for (const mnemonic of result.groups[0]) {
+    const indices = mnemonic.split(" ").map((word) => slip39Wordlist.indexOf(word));
+    assert.ok(wipes.count(JSON.stringify(indices)) >= 1, "share word indexes");
+  }
+});
+
+test("combining wipes the encrypted secret", () => {
+  const split = splitSlip39(new Uint8Array(16).fill(5), {
+    groups: [[2, 3]],
+    iterationExponent: 1,
+    randomBytes: (n) => new Uint8Array(n).fill(4),
+  });
+  assert.equal(split.ok, true, split.reason);
+  const recovered = recoverSlip39(parse(split.groups[0].slice(0, 2)));
+  assert.equal(recovered.ok, true, recovered.reason);
+  const emsHex = hex(recovered.ems);
+  const shares = parse(split.groups[0].slice(0, 2));
+
+  const normal = wipedDuring(() => combineSlip39(shares));
+  assert.ifError(normal.error);
+  assert.equal(normal.result.ok, true, normal.result.reason);
+  // recover() wipes one copy of these bytes; combineSlip39 must wipe the second.
+  assert.ok(normal.count(emsHex) >= 2);
+
+  const refused = wipedDuring(() => combineSlip39(shares, new Uint8Array(0), { maxIterationExponent: 0 }));
+  assert.ifError(refused.error);
+  assert.equal(refused.result.ok, false);
+  assert.equal(refused.result.reason, "iteration-exponent");
+  // recover() wipes one copy on this path too; combineSlip39 must wipe the second.
+  assert.ok(refused.count(emsHex) >= 2);
+});
+
+test("refused rolls are wiped", () => {
+  const options = { bytes: 16, threshold: 2, count: 3 };
+  const invalid = wipedDuring(() => slip39SharesFromDice("1234x", options));
+  assert.ifError(invalid.error);
+  assert.equal(invalid.result.reason, "not-dice");
+  assert.ok(invalid.count("3132333400") >= 1);
+
+  const short = wipedDuring(() => slip39SharesFromDice("1234", options));
+  assert.ifError(short.error);
+  assert.equal(short.result.reason, "too-few-rolls");
+  assert.ok(short.count("31323334") >= 1);
+});
+
+test("Make wipes its stream", () => {
+  const entry = fixture.dice[0];
+  const [threshold, count] = entry.groups[0];
+  const wipes = wipedDuring(() => slip39SharesFromDice(entry.rolls, {
+    bytes: entry.masterSecret.length / 2,
+    threshold,
+    count,
+    passphrase: ascii(entry.passphrase),
+  }));
+  assert.ifError(wipes.error);
+  assert.equal(wipes.result.ok, true, wipes.result.reason);
+  const stream = entry.draws.map((draw) => draw.hex).join("");
+  assert.ok(wipes.count(stream) >= 1);
 });
 
 // ── Replace these shares: a re-split of the same encrypted master secret ──
