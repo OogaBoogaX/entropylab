@@ -7,8 +7,13 @@ import { fileURLToPath } from "node:url";
 import {
   NONCE_HISTORY_ENCRYPTED_FORMAT,
   NONCE_HISTORY_ENCRYPTED_MAX_TEXT,
+  NONCE_HISTORY_FORMAT,
   NONCE_HISTORY_MAX_RECORDS,
+  NONCE_HISTORY_MAX_TEXT,
+  compareCrossSchemeNonceHistory,
   compareNonceHistory,
+  compareNonceItems,
+  compareSchnorrNonceHistory,
   decryptNonceHistory,
   encryptNonceHistory,
   isEncryptedNonceHistory,
@@ -366,6 +371,434 @@ test("Taproot history v2", async (t) => {
       () => compareSchnorrNonceHistory(present, historical),
       /Nonce comparison limit exceeded: too many signatures share the same r value\./,
     );
+  });
+});
+
+test("compareNonceItems covers item limits, self-comparison and Taproot verdicts", async (t) => {
+  const checkedAt = "2026-09-10T20:15:30.000Z";
+  const context = new Uint8Array(32).fill(0x66);
+  const pubkey = bytes(`02${"11".repeat(32)}`);
+  const fill = (value) => new Uint8Array(32).fill(value);
+  const ecdsa = (r, message, valid = true, key = pubkey) => nonceHistoryRecord({ checkedAt, pubkey: key, r: fill(r), sighash: fill(message), valid });
+  const taproot = (r, s, valid = true, key = 0x11) => schnorrNonceHistoryRecord({
+    checkedAt,
+    pubkey: key === null ? null : fill(key),
+    r: fill(r),
+    s: fill(s),
+    context,
+    valid,
+  });
+
+  await t.test("accepts exactly 20 items", () => {
+    const items = Array.from({ length: 20 }, (_, index) => ({ n: index + 1, records: [] }));
+    assert.deepEqual(compareNonceItems(items), { ecdsa: [], taproot: [], crossScheme: [] });
+  });
+
+  await t.test("never compares records within the same item", () => {
+    const result = compareNonceItems([{
+      n: 1,
+      records: [
+        ecdsa(0x33, 0x44),
+        ecdsa(0x33, 0x55),
+        taproot(0x66, 0x77),
+        taproot(0x66, 0x88),
+        ecdsa(0x99, 0xaa),
+        taproot(0x99, 0xbb),
+      ],
+    }]);
+    assert.deepEqual(result, { ecdsa: [], taproot: [], crossScheme: [] });
+  });
+
+  await t.test("reports a possible ECDSA verdict when one record is not verified", () => {
+    const result = compareNonceItems([
+      { n: 1, records: [ecdsa(0x33, 0x44, false)] },
+      { n: 2, records: [ecdsa(0x33, 0x55, true)] },
+    ]);
+    assert.deepEqual(result, {
+      ecdsa: [{ a: 1, b: 2, kind: "possible" }],
+      taproot: [],
+      crossScheme: [],
+    });
+  });
+
+  await t.test("reports a crossKey ECDSA verdict for different public keys", () => {
+    const otherPubkey = bytes(`03${"11".repeat(32)}`);
+    const result = compareNonceItems([
+      { n: 1, records: [ecdsa(0x33, 0x44, true)] },
+      { n: 2, records: [ecdsa(0x33, 0x44, true, otherPubkey)] },
+    ]);
+    assert.deepEqual(result, {
+      ecdsa: [{ a: 1, b: 2, kind: "crossKey" }],
+      taproot: [],
+      crossScheme: [],
+    });
+  });
+
+  const taprootCases = [
+    {
+      name: "a verified same-key match decides when another match is unverified",
+      first: [taproot(0x33, 0x44, true)],
+      second: [taproot(0x33, 0x55, true), taproot(0x33, 0x66, false)],
+      expected: { a: 1, b: 2, verified: true },
+    },
+    {
+      name: "same key with only item 1 verified",
+      first: [taproot(0x33, 0x44, true)],
+      second: [taproot(0x33, 0x55, false)],
+      expected: { a: 1, b: 2, verified: false },
+    },
+    {
+      name: "same key with only item 2 verified",
+      first: [taproot(0x33, 0x44, false)],
+      second: [taproot(0x33, 0x55, true)],
+      expected: { a: 1, b: 2, verified: false },
+    },
+    {
+      name: "verified matches under different keys",
+      first: [taproot(0x33, 0x44, true, 0x11)],
+      second: [taproot(0x33, 0x55, true, 0x22)],
+      expected: { a: 1, b: 2, verified: false, differentKeys: true },
+    },
+    {
+      name: "an extra unverified different-key match does not change the entry",
+      first: [taproot(0x33, 0x44, true, 0x11)],
+      second: [taproot(0x33, 0x55, true, 0x22), taproot(0x33, 0x66, false, 0x22)],
+      expected: { a: 1, b: 2, verified: false, differentKeys: true },
+    },
+    {
+      name: "different keys with only item 1 verified",
+      first: [taproot(0x33, 0x44, true, 0x11)],
+      second: [taproot(0x33, 0x55, false, 0x22)],
+      expected: { a: 1, b: 2, verified: false },
+    },
+    {
+      name: "different keys with only item 2 verified",
+      first: [taproot(0x33, 0x44, false, 0x11)],
+      second: [taproot(0x33, 0x55, true, 0x22)],
+      expected: { a: 1, b: 2, verified: false },
+    },
+    {
+      name: "an unverified same-key match and a verified different-key match",
+      first: [taproot(0x33, 0x44, false, 0x11), taproot(0x44, 0x55, true, 0x11)],
+      second: [taproot(0x33, 0x66, true, 0x11), taproot(0x44, 0x77, true, 0x22)],
+      expected: { a: 1, b: 2, verified: false, differentKeys: true },
+    },
+    {
+      name: "verified same-key and different-key matches together",
+      first: [taproot(0x33, 0x44, true, 0x11), taproot(0x44, 0x55, true, 0x11)],
+      second: [taproot(0x33, 0x66, true, 0x11), taproot(0x44, 0x77, true, 0x22)],
+      expected: { a: 1, b: 2, verified: true },
+    },
+    {
+      name: "a record without a key cannot produce a verified entry",
+      first: [taproot(0x33, 0x44, false, null)],
+      second: [taproot(0x33, 0x55, true, 0x11)],
+      expected: { a: 1, b: 2, verified: false },
+    },
+  ];
+  for (const { name, first, second, expected } of taprootCases) {
+    await t.test(name, () => {
+      const result = compareNonceItems([{ n: 1, records: first }, { n: 2, records: second }]);
+      assert.deepEqual(result, { ecdsa: [], taproot: [expected], crossScheme: [] });
+    });
+  }
+
+  const crossSchemeCases = [
+    {
+      name: "verified Taproot in item 1 and verified ECDSA in item 2",
+      first: [taproot(0x33, 0x44, true)],
+      second: [ecdsa(0x33, 0x55, true)],
+      expected: { taproot: 1, ecdsa: 2, verified: true },
+    },
+    {
+      name: "Taproot first with only the Taproot record verified",
+      first: [taproot(0x33, 0x44, true)],
+      second: [ecdsa(0x33, 0x55, false)],
+      expected: { taproot: 1, ecdsa: 2, verified: false },
+    },
+    {
+      name: "Taproot first with only the ECDSA record verified",
+      first: [taproot(0x33, 0x44, false)],
+      second: [ecdsa(0x33, 0x55, true)],
+      expected: { taproot: 1, ecdsa: 2, verified: false },
+    },
+    {
+      name: "ECDSA first with only the Taproot record verified",
+      first: [ecdsa(0x33, 0x55, false)],
+      second: [taproot(0x33, 0x44, true)],
+      expected: { taproot: 2, ecdsa: 1, verified: false },
+    },
+    {
+      name: "ECDSA first with only the ECDSA record verified",
+      first: [ecdsa(0x33, 0x55, true)],
+      second: [taproot(0x33, 0x44, false)],
+      expected: { taproot: 2, ecdsa: 1, verified: false },
+    },
+  ];
+  for (const { name, first, second, expected } of crossSchemeCases) {
+    await t.test(name, () => {
+      const result = compareNonceItems([{ n: 1, records: first }, { n: 2, records: second }]);
+      assert.deepEqual(result, { ecdsa: [], taproot: [], crossScheme: [expected] });
+    });
+  }
+});
+
+test("nonce comparison candidate pair limit includes exactly 32768 pairs", async (t) => {
+  const checkedAt = "2026-09-10T20:15:30.000Z";
+  const keyTag = "11".repeat(32);
+  const r = "33".repeat(32);
+  const ecdsa = (messageTag) => ({
+    checkedAt,
+    masterFingerprint: null,
+    keyTag,
+    r,
+    messageTag,
+    verified: true,
+    scheme: "ecdsa",
+  });
+  const taproot = (sTag, messageTag) => ({
+    checkedAt,
+    masterFingerprint: null,
+    keyTag,
+    r,
+    sTag,
+    messageTag,
+    verified: true,
+    scheme: "bip340",
+  });
+  const many = (count, record) => Array.from({ length: count }, (_, index) => record(index));
+  const tag = (index) => index.toString(16).padStart(64, "0");
+  const cases = [
+    {
+      name: "Schnorr comparison",
+      compare: compareSchnorrNonceHistory,
+      current: (count) => many(count, (index) => taproot(tag(index), "44".repeat(32))),
+      historical: (count) => many(count, (index) => taproot(tag(index + 128), "66".repeat(32))),
+    },
+    {
+      name: "cross-scheme comparison with Taproot records current",
+      compare: compareCrossSchemeNonceHistory,
+      current: (count) => many(count, (index) => taproot(tag(index), "44".repeat(32))),
+      historical: (count) => many(count, (index) => ecdsa(tag(index + 128))),
+    },
+    {
+      name: "cross-scheme comparison with Taproot records historical",
+      compare: compareCrossSchemeNonceHistory,
+      current: (count) => many(count, (index) => ecdsa(tag(index))),
+      historical: (count) => many(count, (index) => taproot(tag(index + 128), "66".repeat(32))),
+    },
+  ];
+  for (const { name, compare, current, historical } of cases) {
+    await t.test(`${name} accepts 32768 pairs and refuses 32769`, () => {
+      assert.equal(compare(current(128), historical(256)).matches.length, 32768);
+      assert.throws(
+        () => compare(current(9), historical(3641)),
+        /too many signatures share the same r value/,
+      );
+    });
+  }
+});
+
+test("Taproot R is reduced by the group order, with its leading zeros, before it meets an ECDSA r", () => {
+  const checkedAt = "2026-09-10T20:15:30.000Z";
+  const keyTag = "11".repeat(32);
+  const orderPlusFive = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364146";
+  const five = "0".repeat(63) + "5";
+  const six = "0".repeat(63) + "6";
+  const ecdsa = (r) => ({
+    checkedAt,
+    masterFingerprint: null,
+    keyTag,
+    r,
+    messageTag: "44".repeat(32),
+    verified: true,
+    scheme: "ecdsa",
+  });
+  const taproot = (r) => ({
+    checkedAt,
+    masterFingerprint: null,
+    keyTag,
+    r,
+    sTag: "55".repeat(32),
+    messageTag: "66".repeat(32),
+    verified: true,
+    scheme: "bip340",
+  });
+
+  const taprootCurrent = compareCrossSchemeNonceHistory([taproot(orderPlusFive)], [ecdsa(five)]);
+  assert.equal(taprootCurrent.matches.length, 1);
+  assert.equal(taprootCurrent.matches[0].present.scheme, "bip340");
+  assert.equal(taprootCurrent.matches[0].prior.scheme, "ecdsa");
+
+  const taprootHistorical = compareCrossSchemeNonceHistory([ecdsa(five)], [taproot(orderPlusFive)]);
+  assert.equal(taprootHistorical.matches.length, 1);
+  assert.equal(taprootHistorical.matches[0].present.scheme, "ecdsa");
+  assert.equal(taprootHistorical.matches[0].prior.scheme, "bip340");
+
+  assert.deepEqual(
+    compareCrossSchemeNonceHistory([taproot(orderPlusFive)], [ecdsa(six)]).matches,
+    [],
+  );
+
+  const repeatedR = "33".repeat(32);
+  assert.equal(
+    compareCrossSchemeNonceHistory([taproot(repeatedR)], [ecdsa(repeatedR)]).matches.length,
+    1,
+  );
+
+  assert.deepEqual(
+    compareNonceItems([
+      { n: 1, records: [taproot(orderPlusFive)] },
+      { n: 2, records: [ecdsa(five)] },
+    ]).crossScheme,
+    [{ taproot: 1, ecdsa: 2, verified: true }],
+  );
+});
+
+test("parseNonceHistory rejects malformed containers and records at its boundaries", async (t) => {
+  const goodRecord = {
+    checkedAt: "2026-09-10T20:15:30.000Z",
+    masterFingerprint: "a1b2c3d4",
+    keyTag: "11".repeat(32),
+    r: "33".repeat(32),
+    messageTag: "44".repeat(32),
+    verified: true,
+  };
+  const file = (version, records) => ({ format: NONCE_HISTORY_FORMAT, version, records });
+  const stringify = (value) => JSON.stringify(value);
+
+  for (const text of ["null", "[]", "5", '"x"', "true"]) {
+    await t.test(`rejects the JSON text ${text}`, () => {
+      assert.throws(() => parseNonceHistory(text), /must contain an object/);
+    });
+  }
+
+  const recordsCases = [
+    ["an object records field", file(1, {})],
+    ["a null records field", file(1, null)],
+    ["a string records field", file(1, "abc")],
+    ["a missing records field", { format: NONCE_HISTORY_FORMAT, version: 1 }],
+  ];
+  for (const [name, value] of recordsCases) {
+    await t.test(`rejects ${name}`, () => {
+      assert.throws(() => parseNonceHistory(stringify(value)), /must contain a records array/);
+    });
+  }
+
+  await t.test("rejects one extra top-level field", () => {
+    const value = { ...file(1, [goodRecord]), extra: true };
+    assert.throws(() => parseNonceHistory(stringify(value)), /contains unsupported fields/);
+  });
+
+  await t.test("rejects a scheme on the second version 1 record", () => {
+    const value = file(1, [goodRecord, { ...goodRecord, scheme: "ecdsa" }]);
+    assert.throws(() => parseNonceHistory(stringify(value)), /version 1 records contain unsupported fields/);
+  });
+
+  for (const [version, options] of [[1, {}], [2, { allowV2: true }]]) {
+    const first = version === 1 ? goodRecord : { ...goodRecord, scheme: "ecdsa" };
+    for (const invalid of [null, [], 5]) {
+      await t.test(`version ${version} rejects ${JSON.stringify(invalid)} after a good record`, () => {
+        const value = file(version, [first, invalid]);
+        assert.throws(() => parseNonceHistory(stringify(value), options), /contains an invalid record/);
+      });
+    }
+  }
+
+  await t.test("rejects a version 2 second record without a scheme", () => {
+    const value = file(2, [{ ...goodRecord, scheme: "ecdsa" }, goodRecord]);
+    assert.throws(
+      () => parseNonceHistory(stringify(value), { allowV2: true }),
+      /Unsupported nonce history format or version/,
+    );
+  });
+
+  await t.test("accepts 10000 records and refuses 10001", () => {
+    const records = (count) => Array.from({ length: count }, (_, index) => ({
+      ...goodRecord,
+      r: (index + 1).toString(16).padStart(64, "0"),
+    }));
+    assert.throws(
+      () => parseNonceHistory(stringify(file(1, records(10001)))),
+      /limited to 10000 records/,
+    );
+    assert.equal(parseNonceHistory(stringify(file(1, records(10000)))).length, 10000);
+  });
+
+  await t.test("accepts the exact text limit and refuses one character more", () => {
+    const goodText = stringify(file(1, [goodRecord]));
+    assert.equal(parseNonceHistory(goodText.padEnd(NONCE_HISTORY_MAX_TEXT, " ")).length, 1);
+    assert.throws(
+      () => parseNonceHistory(goodText.padEnd(NONCE_HISTORY_MAX_TEXT + 1, " ")),
+      /too large/,
+    );
+  });
+});
+
+test("isEncryptedNonceHistory checks text type, size and encrypted format", async (t) => {
+  const falseCases = [
+    ["JSON null", "null"],
+    ["a JSON array", "[]"],
+    ["a JSON number", "5"],
+    ["a JSON string", '"x"'],
+    ["a JSON object without the encrypted format", "{}"],
+    ["cut-off JSON", '{"format":'],
+    ["undefined", undefined],
+    ["null", null],
+    ["a number", 5],
+    ["a non-text object", { format: NONCE_HISTORY_ENCRYPTED_FORMAT }],
+  ];
+  for (const [name, value] of falseCases) {
+    await t.test(`is false for ${name}`, () => {
+      assert.equal(isEncryptedNonceHistory(value), false);
+    });
+  }
+
+  const encrypted = JSON.stringify({ format: NONCE_HISTORY_ENCRYPTED_FORMAT });
+  await t.test("is true for the encrypted format as text, including at the exact limit", () => {
+    assert.equal(isEncryptedNonceHistory(encrypted), true);
+    assert.equal(isEncryptedNonceHistory(encrypted.padEnd(NONCE_HISTORY_ENCRYPTED_MAX_TEXT, " ")), true);
+  });
+  await t.test("is false one character above the limit", () => {
+    assert.equal(isEncryptedNonceHistory(encrypted.padEnd(NONCE_HISTORY_ENCRYPTED_MAX_TEXT + 1, " ")), false);
+  });
+});
+
+test("decryptNonceHistory rejects malformed encrypted files with NONCE_HISTORY_BAD_FILE", async (t) => {
+  const encrypted = await encryptNonceHistory(records(), passphrase);
+  const good = JSON.parse(encrypted);
+  const badFiles = [
+    ["JSON null", "null"],
+    ["a JSON array", "[]"],
+    ["a JSON number", "5"],
+    ["a JSON string", '"x"'],
+    ["cut-off JSON", '{"format":'],
+    ["undefined", undefined],
+    ["a non-text number", 5],
+    ["one character above the text limit", encrypted.padEnd(NONCE_HISTORY_ENCRYPTED_MAX_TEXT + 1, " ")],
+    ["an 11-byte iv", JSON.stringify({ ...good, iv: "00".repeat(11) })],
+    ["a 13-byte iv", JSON.stringify({ ...good, iv: "00".repeat(13) })],
+    ["a numeric iv", JSON.stringify({ ...good, iv: 5 })],
+    ["a non-hex iv", JSON.stringify({ ...good, iv: "zz".repeat(12) })],
+    ["a numeric ciphertext", JSON.stringify({ ...good, ciphertext: 5 })],
+    ["a ciphertext with an odd number of digits", JSON.stringify({ ...good, ciphertext: "abc" })],
+  ];
+  for (const [name, text] of badFiles) {
+    await t.test(name, async () => {
+      await assert.rejects(decryptNonceHistory(text, passphrase), (error) => {
+        assert.equal(error.code, "NONCE_HISTORY_BAD_FILE");
+        return true;
+      });
+    });
+  }
+
+  await t.test("opens the good file padded to exactly the text limit", async () => {
+    const opened = await decryptNonceHistory(
+      encrypted.padEnd(NONCE_HISTORY_ENCRYPTED_MAX_TEXT, " "),
+      passphrase,
+    );
+    assert.equal(opened.length, 2);
+    assert.deepEqual(opened.map((record) => record.r), ["33".repeat(32), "55".repeat(32)]);
   });
 });
 
