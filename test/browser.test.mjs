@@ -427,12 +427,14 @@ const runEngine = (engine, staging, port) => async () => {
       missing.length > 1
         ? `${missing.slice(0, -1).join(", ")} and ${missing[missing.length - 1]}`
         : missing[0];
+    const formatPageTime = (ms) =>
+      ms === null ? "none" : `${Math.round(ms / 1000)} s`;
+    console.log(
+      `${engine.label} reports after: online ${formatPageTime(onlineMs)}, offline ${formatPageTime(offlineMs)}, guide ${formatPageTime(guideMs)}`,
+    );
     assert.ok(
       missing.length === 0,
       `Timed out after ${REPORT_TIMEOUT_MS / 1000} s waiting for ${engine.label}'s ${missingList} report.\n--- ${engine.id}-online.log ---\n${tail(onlineLog)}\n--- ${engine.id}-offline.log ---\n${tail(offlineLog)}\n--- ${engine.id}-guide.log ---\n${tail(guideLog)}`,
-    );
-    console.log(
-      `${engine.label} reports after: online ${Math.round(onlineMs / 1000)} s, offline ${Math.round(offlineMs / 1000)} s, guide ${Math.round(guideMs / 1000)} s`,
     );
 
     const online = parseReport(onlineReport);
