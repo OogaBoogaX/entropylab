@@ -409,6 +409,357 @@ test("single and imported-account setup projections retain their distinct capabi
   assert.equal(imported.capabilities.rootPrivate, false);
 });
 
+test("every source setting of a key survives the key file", () => {
+  const settingNames = [
+    "name", "createdAt", "mode", "diceMethod", "cardMethod", "seedMethod",
+    "seedZeroIndexed", "cardColemanSymbols", "entropyFormat", "seedAutocomplete",
+    "passphraseBip39Words", "brainWalletOutput", "passphraseAutocomplete",
+    "brainWalletTrim", "showCards", "showDiceFairness", "showNumberBaseCalculations",
+    "targetWords", "diceCoinPositions", "lastWord", "dplusLastWord", "accountId",
+    "globalSync", "globalSyncSource", "globalSyncBitCount", "fields",
+  ];
+  const settings = {
+    name: "Every source setting",
+    createdAt: "2031-02-03T04:05:06.007Z",
+    mode: "seed",
+    diceMethod: "manual",
+    cardMethod: "standard",
+    seedMethod: "hex",
+    entropyFormat: "base64",
+    brainWalletOutput: "scalar",
+    targetWords: 23,
+    diceCoinPositions: [3, 1, 4, 2],
+    lastWord: "abandon",
+    dplusLastWord: "ability",
+    accountId: 11,
+    globalSyncSource: "dice:manual",
+    globalSyncBitCount: 173,
+    fields: {
+      seed: "user supplied words for the source settings",
+      pass: "  exact passphrase  ",
+      network: "signet",
+      derivationPath: "m/49'/1'/7'/0/0",
+      nested: { values: [1, "two", false] },
+    },
+  };
+  const booleanSettings = {
+    seedZeroIndexed: true,
+    cardColemanSymbols: true,
+    seedAutocomplete: false,
+    passphraseBip39Words: true,
+    passphraseAutocomplete: false,
+    brainWalletTrim: false,
+    showCards: true,
+    showDiceFairness: true,
+    showNumberBaseCalculations: true,
+    globalSync: true,
+  };
+  const oppositeBooleanSettings = {
+    seedZeroIndexed: false,
+    cardColemanSymbols: false,
+    seedAutocomplete: true,
+    passphraseBip39Words: false,
+    passphraseAutocomplete: true,
+    brainWalletTrim: true,
+    showCards: false,
+    showDiceFairness: false,
+    showNumberBaseCalculations: false,
+    globalSync: false,
+  };
+  const first = key({
+    ...settings,
+    ...booleanSettings,
+    id: 7,
+    verified: true,
+    fingerprint: "first fingerprint",
+    result: null,
+  });
+  const second = key({
+    ...settings,
+    ...oppositeBooleanSettings,
+    name: "Opposite boolean settings",
+    createdAt: "2032-03-04T05:06:07.008Z",
+    id: 8,
+    verified: true,
+    fingerprint: "second fingerprint",
+    result: null,
+  });
+  const opened = parseKeyVault(serializeKeyVault([first, second], [first, second]));
+  for (const [index, input] of [first, second].entries()) {
+    for (const collection of ["keys", "ignoredKeys"]) {
+      const output = opened[collection][index];
+      for (const setting of settingNames) {
+        assert.deepEqual(output[setting], input[setting], `${collection}[${index}].${setting}`);
+      }
+      for (const setting of ["verified", "id", "fingerprint"]) {
+        assert.equal(Object.hasOwn(output, setting), false, `${collection}[${index}] retained ${setting}`);
+      }
+    }
+  }
+});
+
+test("one refused key gives the whole file version 3", () => {
+  const ordinary = key();
+  const refused = key({ passphraseRefused: true });
+  const cases = [
+    { keys: [refused, ordinary], ignoredKeys: [ordinary] },
+    { keys: [ordinary, refused], ignoredKeys: [ordinary] },
+    { keys: [ordinary], ignoredKeys: [refused, ordinary] },
+    { keys: [ordinary], ignoredKeys: [ordinary, refused] },
+    { keys: [ordinary], ignoredKeys: [ordinary, refused, ordinary] },
+  ];
+  for (const { keys, ignoredKeys } of cases) {
+    assert.equal(JSON.parse(serializeKeyVault(keys, ignoredKeys)).version, 3);
+  }
+  assert.equal(JSON.parse(serializeKeyVault([ordinary, ordinary], [ordinary, ordinary])).version, 2);
+});
+
+test("fields that are no object are refused", () => {
+  const invalidEntries = ["text", 5, true, [], null].map((fields) => key({ fields }));
+  invalidEntries.push(null, "text", [], key({ isLab: true }));
+  for (const entry of invalidEntries) {
+    for (const collection of ["keys", "ignoredKeys"]) {
+      const document = {
+        format: KEY_VAULT_FORMAT,
+        version: KEY_VAULT_VERSION,
+        keys: [],
+        ignoredKeys: [],
+      };
+      document[collection] = [entry];
+      assert.throws(() => parseKeyVault(JSON.stringify(document)), /invalid key/);
+      assert.throws(
+        () => serializeKeyVault(
+          collection === "keys" ? [entry] : [],
+          collection === "ignoredKeys" ? [entry] : [],
+        ),
+        /invalid key/,
+      );
+    }
+  }
+  assert.throws(() => parseKeyVault(JSON.stringify({
+    format: KEY_VAULT_FORMAT,
+    version: KEY_VAULT_VERSION,
+    keys: {},
+    ignoredKeys: [],
+  })), /too many keys/);
+});
+
+test("a key's name is cut and its spaces are joined", () => {
+  const missingName = key();
+  delete missingName.name;
+  const exactly120 = "b".repeat(120);
+  const entries = [
+    key({ name: " \n A   B\t\tC " }),
+    key({ name: "a".repeat(130) }),
+    key({ name: "   " }),
+    key({ name: "" }),
+    missingName,
+    key({ name: exactly120 }),
+  ];
+  const expectedNames = [
+    "A B C",
+    "a".repeat(120),
+    "Imported key",
+    "Imported key",
+    "Imported key",
+    exactly120,
+  ];
+  assert.deepEqual(
+    JSON.parse(serializeKeyVault(entries)).keys.map((entry) => entry.name),
+    expectedNames,
+  );
+  const opened = parseKeyVault(
+    JSON.stringify({
+      format: KEY_VAULT_FORMAT,
+      version: KEY_VAULT_VERSION,
+      keys: entries,
+      ignoredKeys: [],
+    }),
+  );
+  assert.deepEqual(
+    opened.keys.map((entry) => entry.name),
+    expectedNames,
+  );
+});
+
+test("an exported key names the network it was derived on only when it has an app ID", () => {
+  const entries = [1, 0, -1, 1.5, "1"].map((id) => key({
+    id,
+    fields: { network: "mainnet" },
+    result: { network: "testnet" },
+  }));
+  const withoutId = key({
+    fields: { network: "mainnet" },
+    result: { network: "testnet" },
+  });
+  delete withoutId.id;
+  entries.push(withoutId);
+  entries.push(
+    key({
+      id: 1,
+      needsDerivation: true,
+      fields: { network: "mainnet" },
+      result: { network: "testnet" },
+    }),
+    key({
+      id: 1,
+      fields: { network: "mainnet" },
+      result: { network: "unknown" },
+    }),
+  );
+  const exported = JSON.parse(serializeKeyVault(entries));
+  assert.deepEqual(exported.keys.map((entry) => entry.fields.network), [
+    "testnet", "mainnet", "mainnet", "mainnet", "mainnet", "mainnet", "mainnet", "mainnet",
+  ]);
+});
+
+test("the setup of every address type is told apart", () => {
+  const addressTypes = [
+    ["bip44", "p2pkh"],
+    ["bip49", "p2sh-p2wpkh"],
+    ["bip84", "p2wpkh"],
+    ["bip86", "p2tr"],
+  ];
+  for (const [selectedScript, script] of addressTypes) {
+    const result = freshResult();
+    result.accounts[0].def = { id: selectedScript, script };
+    const setup = keyManager.keyResultSetup(result, selectedScript);
+    assert.ok(setup, selectedScript);
+    assert.equal(setup.selectedScript, selectedScript);
+    assert.equal(setup.accounts[0].script, script);
+  }
+  assert.equal(keyManager.keyResultSetup(freshResult(), "bip48"), null);
+  const unsupportedScript = freshResult();
+  unsupportedScript.accounts[0].def.script = "p2wsh";
+  assert.equal(keyManager.keyResultSetup(unsupportedScript, "bip84"), null);
+
+  for (const importedFamily of ["x", "y", "z"]) {
+    const result = freshResult();
+    result.accounts[0].importedFamily = importedFamily;
+    const setup = keyManager.keyResultSetup(result, "bip84");
+    assert.ok(setup);
+    assert.equal(setup.accounts[0].importedFamily, importedFamily);
+  }
+  const unsupportedFamily = freshResult();
+  unsupportedFamily.accounts[0].importedFamily = "v";
+  assert.equal(keyManager.keyResultSetup(unsupportedFamily, "bip84"), null);
+
+  const withoutPurposeMatch = freshResult();
+  delete withoutPurposeMatch.purposeMatch;
+  const setupWithoutPurposeMatch = keyManager.keyResultSetup(withoutPurposeMatch, "bip84");
+  assert.ok(setupWithoutPurposeMatch);
+  assert.equal(setupWithoutPurposeMatch.purposeMatch, false);
+  const invalidPurposeMatch = freshResult();
+  invalidPurposeMatch.purposeMatch = "yes";
+  assert.equal(keyManager.keyResultSetup(invalidPurposeMatch, "bip84"), null);
+});
+
+test("the setup of a single key", () => {
+  const single = {
+    kind: "single",
+    network: "mainnet",
+    compressed: true,
+    privateKey: new Uint8Array(32),
+  };
+  for (const compressed of [true, false, null]) {
+    const setup = keyManager.keyResultSetup({ ...single, compressed }, "bip44");
+    assert.ok(setup);
+    assert.equal(setup.compressed, compressed);
+  }
+  for (const compressed of ["true", undefined]) {
+    assert.equal(keyManager.keyResultSetup({ ...single, compressed }, "bip44"), null);
+  }
+  for (const brainWalletOutput of ["scalar", "hd"]) {
+    const setup = keyManager.keyResultSetup({ ...single, brainWalletOutput }, "bip44");
+    assert.ok(setup);
+    assert.equal(setup.brainWalletOutput, brainWalletOutput);
+  }
+  const missingBrainWalletOutput = keyManager.keyResultSetup(single, "bip44");
+  assert.ok(missingBrainWalletOutput);
+  assert.equal(missingBrainWalletOutput.brainWalletOutput, null);
+  assert.equal(keyManager.keyResultSetup({ ...single, brainWalletOutput: "other" }, "bip44"), null);
+
+  const withoutPrivateKey = { ...single };
+  delete withoutPrivateKey.privateKey;
+  const invalidPrivateKeys = [
+    withoutPrivateKey,
+    { ...single, privateKey: new Uint8Array(31) },
+    { ...single, privateKey: new Uint8Array(33) },
+    { ...single, privateKey: "not a private key" },
+  ];
+  for (const result of invalidPrivateKeys) {
+    assert.equal(keyManager.keyResultSetup(result, "bip44"), null);
+  }
+});
+
+test("numbers in a setup stay below 2^31", () => {
+  const invalidNumbers = [2147483648, -1, 1.5, "1"];
+  {
+    const result = freshResult();
+    result.coinType = 2147483647;
+    const setup = keyManager.keyResultSetup(result, "bip84");
+    assert.ok(setup);
+    assert.equal(setup.coinType, 2147483647);
+    for (const value of invalidNumbers) {
+      const candidate = freshResult();
+      candidate.coinType = value;
+      assert.equal(keyManager.keyResultSetup(candidate, "bip84"), null);
+    }
+  }
+  {
+    const result = freshResult();
+    result.accounts[0].branchStart = 2147483647;
+    result.accounts[0].addressBranches[0].branch = 2147483647;
+    const setup = keyManager.keyResultSetup(result, "bip84");
+    assert.ok(setup);
+    assert.equal(setup.accounts[0].branches[0].branch, 2147483647);
+    for (const value of invalidNumbers) {
+      const candidate = freshResult();
+      candidate.accounts[0].branchStart = value;
+      candidate.accounts[0].addressBranches[0].branch = value;
+      assert.equal(keyManager.keyResultSetup(candidate, "bip84"), null);
+    }
+  }
+  {
+    const result = freshResult();
+    result.accounts[0].addressBranches[0].rows[0].index = 2147483647;
+    const setup = keyManager.keyResultSetup(result, "bip84");
+    assert.ok(setup);
+    assert.equal(setup.accounts[0].branches[0].rows[0].index, 2147483647);
+    for (const value of invalidNumbers) {
+      const candidate = freshResult();
+      candidate.accounts[0].addressBranches[0].rows[0].index = value;
+      assert.equal(keyManager.keyResultSetup(candidate, "bip84"), null);
+    }
+  }
+});
+
+test("an entry without an app ID is named by its wallet", () => {
+  assert.equal(keyVaultIdentity({
+    id: 5,
+    result: { masterIdentity: "master identity", rootXpub: "root xpub" },
+  }), "5");
+  const fallbacks = [
+    [{
+      masterIdentity: "master identity",
+      rootXpub: "root xpub",
+      xpub: "xpub",
+      masterFingerprint: "fingerprint",
+    }, "master identity"],
+    [{ rootXpub: "root xpub", xpub: "xpub", masterFingerprint: "fingerprint" }, "root xpub"],
+    [{ xpub: "xpub", masterFingerprint: "fingerprint" }, "xpub"],
+    [{ masterFingerprint: "fingerprint" }, "fingerprint"],
+  ];
+  for (const id of [undefined, 0, -1, 1.5, "5"]) {
+    for (const [result, expected] of fallbacks) {
+      assert.equal(keyVaultIdentity({ id, result }), expected);
+    }
+  }
+  for (const state of [{}, { result: {} }, null, undefined]) {
+    assert.equal(keyVaultIdentity(state), "");
+  }
+});
+
 test(".elkeys reuse deterministic Journal encryption and the Journal password", async () => {
   const journal = await createDocument(password, password);
   const content = serializeKeyVault([key()]);
