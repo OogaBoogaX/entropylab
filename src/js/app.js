@@ -29632,6 +29632,7 @@ function hodlInitOnlineLock() {
           }
         } catch {}
       }
+      syncHelperDisabled();
       if (wipe) {
         lastActive = isOn && !state.getOptIn() && mainnetRelevance();
         lastOnline = isOn;
@@ -29863,17 +29864,46 @@ function hodlInitOnlineLock() {
     ["base32-keyboard", "base32"],
     ["last-words", "seed"],
   ]);
+  const helperField = (control) => {
+    const fieldId = helperFieldIds.get(control.id);
+    return fieldId ? byId(fieldId) : null;
+  };
+  const helperRefused = (field) => {
+    return isRegistered(field)
+      ? decision(field) === "lock"
+      : fields().some((candidate) => keyStation.has(candidate.id) && decision(candidate) === "lock");
+  };
+  const syncHelperDisabled = () => {
+    let helpers = [];
+    try {
+      helpers = document.querySelectorAll("[data-on-screen-keyboard], #last-words, #form .dice-input-pad, #form .card-suit-pad");
+    } catch {}
+    for (const helper of helpers) {
+      try {
+        const field = helperField(helper);
+        const refused = helperRefused(field);
+        for (const key of helper.querySelectorAll("button")) {
+          if (refused) {
+            if (key.getAttribute("aria-disabled") !== "true") {
+              key.setAttribute("aria-disabled", "true");
+              key.dataset.onlineLockDisabled = "1";
+            }
+          } else if (key.dataset.onlineLockDisabled !== undefined) {
+            key.removeAttribute("aria-disabled");
+            delete key.dataset.onlineLockDisabled;
+          }
+        }
+      } catch {}
+    }
+  };
   const onHelperActivation = (event) => {
     const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
     const helper = target?.closest?.("[data-on-screen-keyboard], #last-words");
     const pad = helper ? null : target?.closest?.("#form .dice-input-pad, #form .card-suit-pad");
     const control = helper || pad;
     if (!control) return;
-    const fieldId = helperFieldIds.get(control.id);
-    const field = fieldId ? byId(fieldId) : null;
-    const locked = isRegistered(field)
-      ? decision(field) === "lock"
-      : fields().some((candidate) => keyStation.has(candidate.id) && decision(candidate) === "lock");
+    const field = helperField(control);
+    const locked = helperRefused(field);
     if (!locked) return;
     event.preventDefault();
     event.stopImmediatePropagation();

@@ -220,13 +220,13 @@ button { cursor: pointer; }
    state is intentionally excluded so controls that become unavailable after
    their click transition directly from orange to their disabled treatment.
    A flow-diagram box is pressed as a whole, since its button covers it. */
-button:not(:disabled):active,
+button:not(:disabled):not([aria-disabled="true"]):active,
 .psbted-viz-box:has(> .psbted-viz-open:active) {
   background: var(--selection-accent) !important;
   color: var(--selection-fg) !important;
   border-color: var(--selection-accent) !important;
 }
-button:not(:disabled):active *,
+button:not(:disabled):not([aria-disabled="true"]):active *,
 .psbted-viz-box:has(> .psbted-viz-open:active) :not(input) { color: inherit !important; }
 /* No bottom padding: the closing footer supplies the page's last band of
    space itself, so it sits flush with the bottom of the document. */
@@ -370,7 +370,7 @@ button:not(:disabled):active *,
    for as long as the pointer sat on it. */
 .btn:not(:disabled):hover,
 .segmented-control > .tab:not(:disabled):not(.active):not([aria-pressed="true"]):hover,
-:is(.dice-input-pad button, .card-suit-pad button, .card-undo-button, .seed-keyboard-key, .seed-keyboard-space, .seed-keyboard-mode, .session-key-option, .msig-session-key, .boxed-copy-button):not(:disabled):not(.active):hover,
+:is(.dice-input-pad button, .card-suit-pad button, .card-undo-button, .seed-keyboard-key, .seed-keyboard-space, .seed-keyboard-mode, .session-key-option, .msig-session-key, .boxed-copy-button):not(:disabled):not([aria-disabled="true"]):not(.active):hover,
 :is(.theme-toggle, .seed-keyboard-toggle, .field-help-button, .network-picker-button, .locale-control .custom-select-button, .addr-qr, .beta-warning-dismiss, .intro-dismiss, .psbted-viz-tx, .exp-cell):hover,
 .psbted-viz-box:has(> .psbted-viz-open):not(:has(input:hover)):hover {
   border-color: var(--hover-edge); background: var(--bg); color: var(--hover-ink);
@@ -619,10 +619,13 @@ textarea { display: block; min-height: 96px; letter-spacing: 0.08em; }
 .seed-keyboard-delete svg, .seed-number-pad .seed-number-delete svg { width: 20px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .seed-keyboard-space-row { display: flex; justify-content: center; gap: var(--space-tight); }
 .seed-keyboard-mode { flex: 0 0 clamp(42px, 10vw, 64px); padding-inline: 6px; letter-spacing: -.08em; }
-.seed-keyboard-mode:disabled { cursor: not-allowed; opacity: .42; color: var(--muted); }
+.seed-keyboard-mode:disabled,
+.seed-keyboard-mode[aria-disabled="true"] { cursor: not-allowed; opacity: .42; color: var(--muted); }
 .seed-keyboard-space { width: min(46%, 250px); padding-inline: 14px; color: var(--muted); font-size: var(--text-compact); }
 .seed-keyboard-key:disabled,
-.seed-keyboard-space:disabled { cursor: not-allowed; opacity: .3; color: var(--muted); }
+.seed-keyboard-space:disabled,
+.seed-keyboard-key[aria-disabled="true"],
+.seed-keyboard-space[aria-disabled="true"] { cursor: not-allowed; opacity: .3; color: var(--muted); }
 input[type="radio"], input[type="checkbox"] {
   appearance: auto;
   width: 16px;
@@ -715,7 +718,8 @@ label.field > output { display: block; margin-top: var(--space-control); font-we
 /* Names the coin side a face stands for on the BitBox sixth roll. */
 .dice-input-pad button.has-caption { line-height: 1.1; }
 .dice-key-caption { display: block; font-size: var(--text-caption); line-height: 1.1; color: var(--muted); }
-.dice-input-pad button:disabled {
+.dice-input-pad button:disabled,
+.dice-input-pad button[aria-disabled="true"] {
   cursor: not-allowed; opacity: 0.38; color: var(--muted); border-color: var(--border);
 }
 @media (max-width: 639px) {
@@ -815,7 +819,8 @@ label.field > output { display: block; margin-top: var(--space-control); font-we
 .card-suit-pad button.active {
   background: var(--selection-accent); color: var(--selection-fg); border-color: var(--selection-accent);
 }
-.card-suit-pad button:disabled { cursor: not-allowed; opacity: 0.38; }
+.card-suit-pad button:disabled,
+.card-suit-pad button[aria-disabled="true"] { cursor: not-allowed; opacity: 0.38; }
 /* The secure card pad names each suit ("♠ Spades"): two columns until the four names fit on one row. */
 @media (max-width: 639px) {
   #secure-card-pad .card-suit-pad { grid-template-columns: repeat(2, minmax(0, 1fr)); }
