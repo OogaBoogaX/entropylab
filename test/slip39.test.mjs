@@ -604,6 +604,10 @@ test("the randomness test returns each set's shape and nothing secret", () => {
       byGroup.get(share.groupIndex).push(share);
     }
     const ordered = [...byGroup.entries()].sort(([a], [b]) => a - b);
+    for (const share of decoded) {
+      assert.equal(share.groupThreshold, decoded[0].groupThreshold);
+      assert.equal(share.groupCount, decoded[0].groupCount);
+    }
     return {
       groupThreshold: decoded[0].groupThreshold,
       groupCount: decoded[0].groupCount,
@@ -687,7 +691,7 @@ test("a split the dice maker refuses is returned as a refusal", () => {
     const outcome = slip39SharesFromDice(rolls, options);
     assert.equal(outcome.ok, false);
     assert.equal(outcome.reason, reason);
-    for (const field of ["masterSecret", "shares"]) assert.equal(field in outcome, false, field);
+    for (const field of [...SECRET_FIELDS, "shares"]) assert.equal(field in outcome, false, field);
   }
 });
 
