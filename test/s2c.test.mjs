@@ -71,6 +71,14 @@ test("a wrong host nonce, a tampered r or a foreign opening does not match", () 
   assert.equal(s2cSignatureMatches(r, foreign, host), false, "a different opening point");
 });
 
+test("unreadable signature values and invalid openings return false", () => {
+  assert.equal(s2cSignatureMatches(r, opening, host), true, "the honest transcript control");
+  assert.equal(s2cSignatureMatches(null, opening, host), false, "a null signature value");
+  assert.equal(s2cSignatureMatches(undefined, opening, host), false, "an undefined signature value");
+  assert.equal(s2cSignatureMatches([1.5], opening, host), false, "a non-integer signature value");
+  assert.equal(s2cSignatureMatches(r, new Uint8Array(33), host), false, "an opening that is not a curve point");
+});
+
 test("an invalid opening is refused instead of throwing", () => {
   // A zero tweak or a tweak >= n is refused by the same guard, but neither can
   // be built without a tagged-hash preimage; the invalid-opening path is the
