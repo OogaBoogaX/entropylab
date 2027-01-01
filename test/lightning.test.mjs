@@ -834,6 +834,51 @@ test("the seeds of a derivation are wiped", () => {
   }
 });
 
+test("the kept entropy and salt of an aezeed are wiped when something takes their place", () => {
+  const fills = [];
+  const inheritedFill = Object.getPrototypeOf(Uint8Array.prototype).fill;
+  const entropy = "000102030405060708090a0b0c0d0e0f";
+  const salt = "0001020304";
+  try {
+    Uint8Array.prototype.fill = function (...args) {
+      if (args.length === 1 && args[0] === 0) fills.push(bytesToHex(this));
+      return inheritedFill.apply(this, args);
+    };
+
+    const messages = [
+      { type: "load-hsm", bytes: new Uint8Array([1, 2, 3, 4, 5]) },
+      { type: "derive", format: "bip39", words: BIP39_VECTOR_WORDS.split(" "), passphrase: "" },
+      { type: "derive", format: "nonsense", words: [], passphrase: "" },
+      { type: "drop" },
+    ];
+    for (const message of messages) {
+      const replies = [];
+      const handler = createLnKeyHandler((reply) => replies.push(reply));
+      handler({
+        type: "derive", run: 1, format: "aezeed", words: AEZEED_VECTOR_WORDS.split(" "),
+        passphrase: "", coinType: 0,
+      });
+      assert.equal(replies.at(-1).type, "derived");
+      handler({ type: "reveal", run: 2 });
+      assert.equal(replies.at(-1).secrets?.entropyHex, entropy);
+      assert.equal(replies.at(-1).secrets?.saltHex, salt);
+
+      fills.length = 0;
+      handler(message);
+      assert.ok(fills.includes(entropy), "the entropy was not wiped");
+      assert.ok(fills.includes(salt), "the salt was not wiped");
+      if (message.format === "bip39") {
+        assert.equal(replies.at(-1).type, "derived");
+        handler({ type: "drop" }); // Drop the replacement derivation's secrets too.
+      }
+      handler({ type: "reveal", run: 3 });
+      assert.equal(replies.at(-1).secrets, null);
+    }
+  } finally {
+    delete Uint8Array.prototype.fill;
+  }
+});
+
 test("a refused aezeed derivation wipes the opened seed", () => {
   const fills = [];
   const inheritedFill = Object.getPrototypeOf(Uint8Array.prototype).fill;
