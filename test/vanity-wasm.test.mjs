@@ -1338,9 +1338,9 @@ test("vanity planning refuses a refused or lost passphrase before building a roo
 // and the whole run path (hardened bits included), for either method.
 // Expected values are the contract's own rules, written out by hand — the
 // type's own BIP-44/49/84/86 purpose, coin type 0' or 1', a hardened account,
-// branch 0 or 1, and an unhardened index; Silent Payments judge the first
-// three steps. Account numbers and address indexes are "far", not off
-// standard.
+// branch 0 or 1, and an unhardened index; Silent Payments require purpose
+// 352' (BIP-352) and judge the first three steps. Account numbers and address
+// indexes are "far", not off standard.
 test("hodlVanityPathIsNonStandard flags off-standard paths, not merely far ones", async () => {
   const { hodlVanityPathIsNonStandard } = await loadAppFunctions(["hodlVanityPathIsNonStandard"]);
   // Each address type on its own purpose, coin type 0', account 0', branch 0, index 0.
@@ -1368,16 +1368,44 @@ test("hodlVanityPathIsNonStandard flags off-standard paths, not merely far ones"
   assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0x80000000]), true);
   assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0x80000005]), true);
   assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0x7fffffff]), false);
+  // Every component must be an integer from 0 to 0xffffffff.
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [0x100000000 + 84 + H, H, H, 0, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, 0x100000000 + H, H, 0, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, 0x100000000 + H, 0, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0x100000000, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0x100000000]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, -1]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0.5]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, "0"]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, NaN, 0, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, 0xffffffff, 0, 0]), false);
   // An address path must have exactly five steps.
   assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H, 0, 0, 0]), true);
   assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H, H]), true);
-  // Silent Payments judge three steps and allow a longer path.
+  // Silent Payments require purpose 352' and judge three steps; a longer path
+  // is allowed.
   assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, H]), false);
   assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, 3 + H]), false);
   assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, 0, H]), true);
   assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, H, 0, 0]), false);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [84 + H, H, H]), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [351 + H, H, H]), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [353 + H, H, H]), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352, H, H]), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, 1 + H, H]), false);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, 2 + H, H]), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [0x100000000 + 352 + H, H, H]), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, 0x100000000 + H]), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, H, 0x100000000]), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H]), true);
+  assert.equal(hodlVanityPathIsNonStandard("sp", [352 + H, H, H, -1]), true);
   // Unknown type or malformed path: say more, not less.
   assert.equal(hodlVanityPathIsNonStandard("p2unknown", [84 + H, H, H, 0, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("constructor", [84 + H, H, H, 0, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("toString", [84 + H, H, H, 0, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard("__proto__", [84 + H, H, H, 0, 0]), true);
+  assert.equal(hodlVanityPathIsNonStandard(undefined, [84 + H, H, H, 0, 0]), true);
   assert.equal(hodlVanityPathIsNonStandard("p2wpkh", [84 + H, H]), true);
 });
 
