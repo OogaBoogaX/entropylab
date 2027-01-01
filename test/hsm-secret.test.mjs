@@ -329,6 +329,22 @@ test("deriveClnNode wipes the seed, the node key, the account key and the master
     "the node key was not wiped both as an HKDF block and as the returned key",
   );
 
+  // unwiped() lists non-zero set() sources/targets, including public keys and chain codes, so it need not be empty.
+  const unwiped = observation.unwiped();
+  for (const [name, secret] of [
+    ["seed's first half", seed.subarray(0, 32)],
+    ["node key", nodeKey],
+  ]) {
+    const secretHex = toHex(secret);
+    assert.equal(
+      unwiped.some((bytes) =>
+        toHex(new Uint8Array(bytes.buffer)).includes(secretHex),
+      ),
+      false,
+      `an unwiped array still contains the ${name}`,
+    );
+  }
+
   for (const [depth, name] of [
     [0, "master"],
     [3, "account"],
@@ -437,7 +453,9 @@ test("reading an hsm_secret file wipes its own copy and leaves the file alone", 
   const file = type2File(text);
   const originalFile = file.slice();
   const originalFill = Uint8Array.prototype.fill;
+  const originalDecode = TextDecoder.prototype.decode;
   const noted = [];
+  const decoded = [];
   assert.equal(
     Object.hasOwn(Uint8Array.prototype, "fill"),
     false,
@@ -447,10 +465,20 @@ test("reading an hsm_secret file wipes its own copy and leaves the file alone", 
     if (value === 0) noted.push({ array: this, content: this.slice() });
     return originalFill.call(this, value, ...args);
   };
+  TextDecoder.prototype.decode = function (input, ...args) {
+    if (
+      input instanceof Uint8Array &&
+      input.buffer.byteLength < 65_536
+    ) {
+      decoded.push(input);
+    }
+    return originalDecode.call(this, input, ...args);
+  };
   try {
     assert.equal(readClnMnemonic(file), ABANDON, "reading the type-2 file returned different words");
   } finally {
     delete Uint8Array.prototype.fill;
+    TextDecoder.prototype.decode = originalDecode;
   }
 
   const words = utf8(text);
@@ -462,6 +490,22 @@ test("reading an hsm_secret file wipes its own copy and leaves the file alone", 
   assert.notEqual(wiped.array.buffer, file.buffer, "the wiped mnemonic copy shares the file's buffer");
   assert.ok(wiped.array.every((byte) => byte === 0), "the mnemonic copy was not completely wiped");
   assert.deepEqual(file, originalFile, "reading the mnemonic changed the hsm_secret file bytes");
+  assert.equal(decoded.length, 1, "expected exactly one decoded byte array");
+  const [decodedCopy] = decoded;
+  assert.equal(
+    decodedCopy.length,
+    words.length,
+    "the decoded array did not have the mnemonic's byte length",
+  );
+  assert.notEqual(
+    decodedCopy.buffer,
+    file.buffer,
+    "the decoded array shares the file's buffer",
+  );
+  assert.ok(
+    decodedCopy.every((byte) => byte === 0),
+    "the decoded array was not completely wiped",
+  );
 });
 
 test("input that is neither bytes nor text is refused", () => {
