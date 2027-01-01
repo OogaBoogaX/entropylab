@@ -26,7 +26,7 @@ import { TEST_NETWORK, p2wpkh } from "@scure/btc-signer";
 import { MiniDocument, MiniElement } from "./mini-dom.mjs";
 import { VAULT_MASK } from "../src/js/passphrase-vault.js";
 import { mountSlip39Check } from "../src/js/slip39-check.js";
-import { parseSlip39Share, slip39ResplitFromDice, slip39SharesFromDice, splitSlip39 } from "../src/js/slip39.js";
+import { checkAllSlip39Shares, parseSlip39Share, slip39ResplitFromDice, slip39SharesFromDice, splitSlip39 } from "../src/js/slip39.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const vectors = JSON.parse(readFileSync(join(root, "test/fixtures/slip39/vectors.json"), "utf8"));
@@ -122,6 +122,136 @@ test("share fields opt out of the browser's text services", () => {
   for (const field of [...ui.fields("backup"), ...ui.fields("a"), ...ui.fields("b")]) {
     for (const [name, value] of [["spellcheck", "false"], ["autocomplete", "off"], ["autocapitalize", "off"], ["autocorrect", "off"]]) assert.equal(field.getAttribute(name), value, `${field.id} ${name}`);
   }
+});
+
+test("passphrase and dice boxes opt out of the browser's text services", () => {
+  const ui = mount();
+  const passphrases = ["slip39-check-pass", "slip39-check-make-pass"];
+  for (const id of [...passphrases, "slip39-check-make-dice", "slip39-check-resplit-dice"]) {
+    const field = ui.$(id);
+    for (const [name, value] of [["spellcheck", "false"], ["autocomplete", "off"], ["autocapitalize", "off"], ["autocorrect", "off"]]) assert.equal(field.getAttribute(name), value, `${id} ${name}`);
+  }
+  for (const id of passphrases) {
+    const field = ui.$(id);
+    assert.equal(field.getAttribute("translate"), "no", `${id} translate`);
+    assert.notEqual(field.getAttribute("data-i18n-skip"), null, `${id} data-i18n-skip`);
+  }
+
+  makeShares(ui, diceSet("dice 2-of-3, 128-bit"));
+  const checkMadeValues = () => {
+    const shares = madeShares(ui);
+    assert.ok(shares.length > 0);
+    for (const share of shares) {
+      const value = share.querySelector("[data-i18n-skip]");
+      assert.ok(value);
+      assert.equal(value.getAttribute("translate"), "no");
+    }
+  };
+  const reveal = ui.$("slip39-check-made-reveal");
+  assert.equal(reveal.getAttribute("aria-pressed"), "false");
+  checkMadeValues();
+  reveal.click();
+  assert.equal(reveal.getAttribute("aria-pressed"), "true");
+  checkMadeValues();
+});
+
+test("the mode, size and reveal buttons say which one is pressed", () => {
+  const ui = mount();
+  const checkGroup = (id) => {
+    const buttons = ui.$(id).querySelectorAll("[data-value]");
+    assert.ok(buttons.length > 1);
+    for (const chosen of buttons) {
+      chosen.click();
+      for (const button of buttons) {
+        assert.equal(button.getAttribute("aria-pressed"), String(button === chosen), `${id} ${button.getAttribute("data-value")}`);
+      }
+    }
+  };
+  checkGroup("slip39-check-mode");
+  checkGroup("slip39-check-make-size");
+
+  makeShares(ui, diceSet("dice 2-of-3, 128-bit"));
+  const reveal = ui.$("slip39-check-made-reveal");
+  assert.equal(reveal.getAttribute("aria-pressed"), "false");
+  reveal.click();
+  assert.equal(reveal.getAttribute("aria-pressed"), "true");
+  reveal.click();
+  assert.equal(reveal.getAttribute("aria-pressed"), "false");
+});
+
+test("an untouched panel shows no status, and spaces are a blank field", () => {
+  const ui = mount();
+  assert.equal(ui.$("slip39-check-status").hidden, true);
+  assert.equal(ui.$("slip39-check-made").hidden, true);
+  assert.equal(ui.state(), "empty");
+
+  const v = vector(4);
+  const first = ui.fields("backup")[0];
+  first.value = v.mnemonics[0];
+  first.dispatchEvent({ type: "input" });
+  assert.equal(ui.state(), "empty");
+  assert.equal(ui.$("slip39-check-status").hidden, true);
+
+  ui.fill("backup", [...v.mnemonics, " \n\t \n "]);
+  ui.typePassphrase(VECTOR_PASSPHRASE);
+  ui.$("slip39-check-run").click();
+  restores(ui, v.secret);
+  const blank = ui.statusOf("backup", String(v.mnemonics.length + 1));
+  assert.equal(blank.getAttribute("data-slip39-share-state"), null);
+});
+
+test("the findings list and the compared line show only when they have something to say", () => {
+  const ui = mount();
+  const list = ui.$("slip39-check-findings");
+  const compared = ui.$("slip39-check-checked");
+  assert.equal(list.hidden, true);
+  assert.equal(compared.hidden, true);
+
+  ui.choose("randomness");
+  ui.fill("a", vector(4).mnemonics);
+  ui.fill("b", vector(23).mnemonics);
+  ui.$("slip39-check-compare").click();
+  assert.equal(ui.state(), "no-repeats");
+  assert.equal(ui.findings().length, 0);
+  assert.equal(list.hidden, true);
+  assert.equal(compared.hidden, false);
+
+  ui.fill("b", vector(4).mnemonics);
+  ui.$("slip39-check-compare").click();
+  assert.equal(ui.state(), "repeats");
+  assert.ok(ui.findings().length > 0);
+  assert.equal(list.hidden, false);
+  assert.equal(compared.hidden, false);
+
+  ui.$("slip39-check-clear").click();
+  assert.equal(list.hidden, true);
+  assert.equal(compared.hidden, true);
+});
+
+test("a second refusal keeps the state to return to", () => {
+  withPanelLock((setLocked) => {
+    setLocked(false);
+    const ui = mount();
+    makeShares(ui, diceSet("dice 2-of-3, 128-bit"));
+    const count = madeShares(ui).length;
+    assert.ok(count > 0);
+    const previousState = ui.state();
+
+    setLocked(true);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      ui.$("slip39-check-make-run").click();
+      assert.equal(ui.state(), "failed");
+      assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+      assert.equal(madeShares(ui).length, count);
+    }
+
+    setLocked(false);
+    ui.$("slip39-check-made-reveal").click();
+    assert.equal(ui.state(), previousState);
+    assert.equal(ui.$("slip39-check-status").hidden, true);
+    assert.equal(ui.$("slip39-check-status").getAttribute("data-slip39-reason"), null);
+    assert.equal(madeShares(ui).length, count);
+  });
 });
 
 test("a valid set restores: fingerprint and addresses match the reference, with the passphrase", () => {
@@ -1839,6 +1969,255 @@ test("the backup check does not combine with a refused passphrase", () => {
     ui.$("slip39-check-run").click();
     restores(ui, v.secret);
   });
+});
+
+test("an unreadable share beside a full good set is refused", () => {
+  const v = vector(4);
+  const bad = vector(2).mnemonics[0];
+  for (const badIndex of [v.mnemonics.length, 0]) {
+    const mnemonics = [...v.mnemonics];
+    mnemonics.splice(badIndex, 0, bad);
+    const ui = mount();
+    ui.fill("backup", mnemonics);
+    ui.typePassphrase(VECTOR_PASSPHRASE);
+    ui.$("slip39-check-run").click();
+    assert.equal(ui.state(), "failed");
+    showsNothing(ui);
+    mnemonics.forEach((_, i) => {
+      assert.equal(
+        ui.statusOf("backup", String(i + 1)).getAttribute("data-slip39-share-state"),
+        i === badIndex ? "error" : "ok",
+      );
+    });
+    const field = ui.fields("backup")[badIndex];
+    field.value = "";
+    field.dispatchEvent({ type: "input" });
+    ui.$("slip39-check-run").click();
+    restores(ui, v.secret);
+  }
+});
+
+test("a panel lock that throws counts as locked", () => {
+  withPanelLock((setActive) => {
+    setActive(false);
+    const diceEntry = diceSet("dice 2-of-3, 128-bit");
+    const entry = resplitSet("re-split 5-of-8");
+    const makeUi = mount();
+    const resplitUi = mount();
+    combineOld(resplitUi, entry);
+    const panelLocked = globalThis.hodlFileLock.panelLocked;
+    globalThis.hodlFileLock.panelLocked = () => {
+      throw new Error("panel lock threw");
+    };
+    try {
+      makeShares(makeUi, diceEntry);
+      assert.equal(madeShares(makeUi).length, 0);
+      assert.equal(makeUi.$("slip39-check-status").getAttribute("data-slip39-reason"), "online-lock");
+      resplit(resplitUi, entry);
+      assert.equal(madeShares(resplitUi).length, 0);
+      assert.equal(resplitUi.$("slip39-check-resplit-status").getAttribute("data-slip39-reason"), "online-lock");
+    } finally {
+      globalThis.hodlFileLock.panelLocked = panelLocked;
+    }
+    setActive(false);
+    makeShares(makeUi, diceEntry);
+    assert.equal(makeUi.state(), "made");
+    assert.ok(madeShares(makeUi).length > 0);
+    resplit(resplitUi, entry);
+    assert.equal(resplitUi.state(), "made");
+    assert.ok(madeShares(resplitUi).length > 0);
+  });
+});
+
+test("the combined master secret and the shares read from the fields are wiped after the check", () => {
+  const v = vector(4);
+  const expected = reference(v.secret);
+  const addresses = Object.fromEntries(
+    ["mainnet", "testnet", "signet", "regtest"].map((network) => [network, reference(v.secret, network).addresses]),
+  );
+  let keptSecret = null;
+  let copiedSecret = null;
+  const keptShares = [];
+  const ui = mount({
+    derive: (secret) => {
+      keptSecret = secret;
+      copiedSecret = Uint8Array.from(secret);
+      assert.equal(Buffer.from(copiedSecret).toString("hex"), v.secret);
+      return { fingerprint: expected.fingerprint, addresses };
+    },
+    checkAllShares: (shares) => {
+      keptShares.push(...shares);
+      return checkAllSlip39Shares(shares);
+    },
+  });
+  ui.fill("backup", v.mnemonics);
+  ui.typePassphrase(VECTOR_PASSPHRASE);
+  ui.$("slip39-check-run").click();
+  restores(ui, v.secret);
+  assert.ok(keptSecret);
+  assert.ok(keptShares.length > 0);
+  assert.equal(Buffer.from(copiedSecret).toString("hex"), v.secret);
+  assert.ok(keptSecret.every((byte) => byte === 0));
+  for (const share of keptShares) assert.ok(share.value.every((byte) => byte === 0));
+});
+
+test("a derivation that throws ends as a failed check and wipes the secret", () => {
+  const v = vector(4);
+  let keptSecret = null;
+  const keptShares = [];
+  const ui = mount({
+    derive: (secret) => {
+      keptSecret = secret;
+      throw new Error("derivation threw");
+    },
+    checkAllShares: (shares) => {
+      keptShares.push(...shares);
+      return checkAllSlip39Shares(shares);
+    },
+  });
+  ui.fill("backup", v.mnemonics);
+  ui.typePassphrase(VECTOR_PASSPHRASE);
+  ui.$("slip39-check-run").click();
+  assert.equal(ui.state(), "failed");
+  showsNothing(ui);
+  assert.ok(ui.$("slip39-check-status").textContent.length > 0);
+  assert.ok(keptSecret);
+  assert.ok(keptShares.length > 0);
+  assert.ok(keptSecret.every((byte) => byte === 0));
+  for (const share of keptShares) assert.ok(share.value.every((byte) => byte === 0));
+});
+
+test("a re-split whose check throws makes nothing and wipes the shares it read", () => {
+  const entry = resplitSet("re-split 5-of-8");
+  const keptShares = [];
+  let calls = 0;
+  const ui = mount({
+    checkAllShares: (shares) => {
+      calls += 1;
+      keptShares.push(...shares);
+      if (calls > 1) throw new Error("re-split check threw");
+      return checkAllSlip39Shares(shares);
+    },
+  });
+  combineOld(ui, entry);
+  assert.equal(ui.state(), "restored");
+  resplit(ui, entry);
+  assert.equal(calls, 2);
+  assert.equal(ui.state(), "restored");
+  assert.equal(madeShares(ui).length, 0);
+  const status = ui.$("slip39-check-resplit-status");
+  assert.equal(status.hidden, false);
+  assert.ok(status.textContent.length > 0);
+  assert.ok(keptShares.length > 0);
+  for (const share of keptShares) assert.ok(share.value.every((byte) => byte === 0));
+});
+
+// A translation that keeps only the placeholders: the filled text is then the values alone, in the order of the sentence, whatever its wording.
+const valuesOnly = (text) => (text.match(/\{[a-z]+\}/gi) ?? []).join("|");
+
+test("each made share carries its own number", () => {
+  const ui = mount({ translate: valuesOnly });
+  makeShares(ui, diceSet("dice 2-of-3, 128-bit"));
+  const shares = madeShares(ui);
+  assert.equal(shares.length, 3);
+  for (const [i, share] of shares.entries()) {
+    const place = i + 1;
+    assert.equal(share.getAttribute("data-slip39-made-share"), String(place));
+    assert.equal(share.children[0].textContent, `${place}|3`);
+  }
+});
+
+test("a share's note counts group and member from one, and a refusal names the field as typed", () => {
+  const v = vector(18);
+  const ui = mount({ translate: valuesOnly });
+  ui.fill("backup", [v.mnemonics[0], "", ...v.mnemonics.slice(1)]);
+  ui.typePassphrase(VECTOR_PASSPHRASE);
+  ui.$("slip39-check-run").click();
+  assert.equal(ui.state(), "restored");
+  let notes = 0;
+  for (const field of ui.fields("backup")) {
+    const mnemonic = field.value.trim();
+    if (!mnemonic) continue;
+    const parsed = parseSlip39Share(mnemonic);
+    assert.equal(parsed.ok, true);
+    const { share } = parsed;
+    const note = ui.statusOf("backup", field.getAttribute("data-slip39-share"));
+    assert.equal(note.textContent, `${share.groupIndex + 1}|${share.groupCount}|${share.memberIndex + 1}|${share.memberThreshold}`);
+    notes++;
+  }
+  assert.equal(notes, v.mnemonics.length);
+
+  const first = v.mnemonics[0];
+  ui.fill("backup", [first, "", first]);
+  ui.$("slip39-check-run").click();
+  const status = ui.$("slip39-check-status");
+  assert.equal(status.hidden, false);
+  const group = parseSlip39Share(first).share.groupIndex + 1;
+  assert.equal(status.textContent.trim(), `3|${group}`);
+});
+
+test("the summary of a backup with several groups names its groups, and a re-split names its threshold", () => {
+  const multi = vector(18);
+  const ui = mount({ translate: valuesOnly });
+  ui.fill("backup", multi.mnemonics);
+  ui.typePassphrase(VECTOR_PASSPHRASE);
+  ui.$("slip39-check-run").click();
+  assert.equal(ui.state(), "restored");
+  const shares = multi.mnemonics.map((mnemonic) => parseSlip39Share(mnemonic).share);
+  const groups = [...new Set(shares.map((share) => share.groupIndex))]
+    .sort((a, b) => a - b)
+    .map((index) => index + 1)
+    .join(", ");
+  const prefix = `${shares[0].groupThreshold}|${shares[0].groupCount}|${groups}`;
+  assert.ok(ui.$("slip39-check-summary").textContent.startsWith(`${prefix} `));
+
+  const oneGroup = vector(1);
+  const singleUi = mount({ translate: valuesOnly });
+  singleUi.fill("backup", oneGroup.mnemonics);
+  singleUi.typePassphrase(VECTOR_PASSPHRASE);
+  singleUi.$("slip39-check-run").click();
+  assert.equal(singleUi.state(), "restored");
+  const threshold = parseSlip39Share(oneGroup.mnemonics[0]).share.memberThreshold;
+  assert.ok(singleUi.$("slip39-check-summary").textContent.startsWith(`${threshold} `));
+
+  const entry = resplitSet("re-split 5-of-8");
+  const resplitUi = mount({ translate: valuesOnly });
+  combineOld(resplitUi, entry);
+  resplit(resplitUi, entry);
+  assert.ok(resplitUi.$("slip39-check-summary").textContent.startsWith(`${entry.groups[0][0]} `));
+});
+
+test("exactly enough rolls are enough", () => {
+  const rolls = (count) => Array.from({ length: count }, (_, i) => String((i % 6) + 1)).join("");
+  const stateWith = (dice, count, n) => {
+    dice.value = rolls(n);
+    dice.dispatchEvent({ type: "input" });
+    return count.getAttribute("data-slip39-rolls-state");
+  };
+
+  const entry = diceSet("dice 2-of-3, 128-bit");
+  const ui = mount();
+  ui.choose("make");
+  ui.$("slip39-check-make-size").querySelector(`[data-value="${entry.masterSecret.length / 2}"]`).click();
+  const makeDice = ui.$("slip39-check-make-dice"), makeCount = ui.$("slip39-check-make-count");
+  const need = Number(makeCount.getAttribute("data-slip39-rolls-needed"));
+  assert.ok(need > 0);
+  assert.equal(stateWith(makeDice, makeCount, need - 1), "short");
+  assert.equal(stateWith(makeDice, makeCount, need), "ok");
+  makeShares(ui, { ...entry, rolls: rolls(need) });
+  assert.equal(madeShares(ui).length, 3);
+
+  const restored = mount();
+  combineOld(restored, resplitSet("re-split 5-of-8"));
+  assert.equal(restored.state(), "restored");
+  const resplitDice = restored.$("slip39-check-resplit-dice"), resplitCount = restored.$("slip39-check-resplit-count");
+  const resplitNeed = Number(resplitCount.getAttribute("data-slip39-rolls-needed"));
+  assert.ok(resplitNeed > 0);
+  assert.equal(stateWith(resplitDice, resplitCount, resplitNeed - 1), "short");
+  assert.equal(stateWith(resplitDice, resplitCount, resplitNeed), "ok");
+  const resplitEntry = resplitSet("re-split 5-of-8");
+  resplit(restored, resplitEntry, rolls(resplitNeed));
+  assert.equal(madeShares(restored).length, resplitEntry.groups[0][1]);
 });
 
 test("a locked Show my shares after a successful check clears each share's ok note", () => {
