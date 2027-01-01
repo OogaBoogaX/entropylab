@@ -344,6 +344,351 @@ const SLIP132 = [
   ["vpub", 0x045f1cf6, false, "testnet"], ["vprv", 0x045f18bc, true, "testnet"],
 ];
 
+test("a 12- or 24-word phrase with a wrong checksum is unknown", () => {
+  const cases = [
+    ["12 words", Array(12).fill("abandon").join(" "), ABANDON_12, 12],
+    ["24 words", Array(24).fill("abandon").join(" "), ABANDON_24, 24],
+  ];
+  for (const [label, text, controlText, wordCount] of cases) {
+    const payload = bytesOf(text);
+    assert.deepEqual(
+      classifyQrPayload(payload),
+      { format: "unknown", length: payload.length },
+      `${label}: wrong checksum`,
+    );
+    const control = classifyQrPayload(bytesOf(controlText));
+    assert.equal(control.format, "words", `${label}: valid control`);
+    assert.equal(control.words, wordCount, `${label}: valid control word count`);
+  }
+});
+
+test("a word outside the English list is unknown even when a listed word would make the phrase valid", () => {
+  const middle = Array(10).fill("abandon");
+  const invalidAbility = bytesOf(["abilitx", ...middle, "accuse"].join(" "));
+  assert.deepEqual(
+    classifyQrPayload(invalidAbility),
+    { format: "unknown", length: invalidAbility.length },
+    "abilitx is not a word",
+  );
+  const abilityControl = classifyQrPayload(bytesOf(["ability", ...middle, "accuse"].join(" ")));
+  assert.equal(abilityControl.format, "words", "ability is the valid one-letter control");
+  assert.deepEqual(
+    [...abilityControl.indices],
+    [1, ...Array(10).fill(0), bip39English.indexOf("accuse")],
+    "the control has the expected word numbers",
+  );
+
+  const invalidAbandon = bytesOf(ABANDON_12.replace(/^abandon/, "abandom"));
+  assert.deepEqual(
+    classifyQrPayload(invalidAbandon),
+    { format: "unknown", length: invalidAbandon.length },
+    "abandom is not a word",
+  );
+  assert.equal(classifyQrPayload(bytesOf(ABANDON_12)).format, "words", "abandon is the valid control");
+});
+
+test("Standard SeedQR takes word 2047 and rejects non-digit characters", () => {
+  const zooDigits = "2047".repeat(11) + "0007";
+  assert.equal(zooDigits.length, 48, "the zoo fixture has 12 groups");
+  const zoo = classifyQrPayload(bytesOf(zooDigits));
+  assert.equal(zoo.format, "standard-seedqr", "word number 2047 is accepted");
+  assert.equal(zoo.words, 12);
+  assert.deepEqual([...zoo.indices], [...Array(11).fill(2047), 7]);
+
+  const tenThenNine = "0010" + "0000".repeat(10) + "0009";
+  assert.equal(tenThenNine.length, 48);
+  const tenControl = classifyQrPayload(bytesOf(tenThenNine));
+  assert.equal(tenControl.format, "standard-seedqr", "the 0010 control is valid");
+  assert.deepEqual([...tenControl.indices], [10, ...Array(10).fill(0), 9]);
+
+  const entropy = Uint8Array.from([0x01, 0x20, ...Array(14).fill(0)]);
+  const nineFirstDigits = Array.from(
+    indicesFromEntropy(entropy),
+    (index) => String(index).padStart(4, "0"),
+  ).join("");
+  assert.equal(nineFirstDigits.length, 48);
+  assert.ok(nineFirstDigits.startsWith("0009"), "the first word number is 9");
+  const nineControl = classifyQrPayload(bytesOf(nineFirstDigits));
+  assert.equal(nineControl.format, "standard-seedqr", "the 0009 control is valid");
+
+  // Without a digit check, "000:" arithmetic gives 10 and "001/" gives 9.
+  const cases = [
+    ["colon in the first group", "000:" + tenThenNine.slice(4)],
+    ["slash in the first group", "001/" + nineFirstDigits.slice(4)],
+    ["colon as the last character", nineFirstDigits.slice(0, -1) + ":"],
+    ["slash as the last character", nineFirstDigits.slice(0, -1) + "/"],
+    ["slash as the last character, counting as the right number", tenThenNine.slice(0, -4) + "001/"],
+  ];
+  for (const [label, digits] of cases) {
+    assert.equal(digits.length, 48, label);
+    assert.deepEqual(
+      classifyQrPayload(bytesOf(digits)),
+      { format: "unknown", length: 48 },
+      label,
+    );
+  }
+});
+
+test("16 bytes are CompactSeedQR entropy only when they are not text", () => {
+  const payloadWith = (tail) => Uint8Array.from([
+    ...bytesOf("a".repeat(16 - tail.length)),
+    ...tail,
+  ]);
+  const compactCases = [
+    ["U+0000", [0x00]],
+    ["U+001F", [0x1f]],
+    ["U+007F", [0x7f]],
+    ["U+0080", [0xc2, 0x80]],
+    ["U+009F", [0xc2, 0x9f]],
+    ["invalid UTF-8 byte ff", [0xff]],
+  ];
+  for (const [label, tail] of compactCases) {
+    const payload = payloadWith(tail);
+    assert.equal(payload.length, 16, label);
+    const result = classifyQrPayload(payload);
+    assert.equal(result.format, "compact-seedqr", label);
+    assert.equal(result.words, 12, label);
+  }
+
+  const textCases = [
+    ["tab", [0x09], [0x00]],
+    ["line feed", [0x0a], [0x00]],
+    ["carriage return", [0x0d], [0x00]],
+    ["space", [0x20], [0x1f]],
+    ["tilde", [0x7e], [0x7f]],
+    ["U+00A0", [0xc2, 0xa0], [0xc2, 0x80]],
+  ];
+  for (const [label, tail, controlTail] of textCases) {
+    const payload = payloadWith(tail);
+    assert.equal(payload.length, 16, `${label}: payload length`);
+    assert.deepEqual(
+      classifyQrPayload(payload),
+      { format: "unknown", length: 16 },
+      `${label}: text is unknown`,
+    );
+    const controlPayload = payloadWith(controlTail);
+    assert.equal(controlPayload.length, 16, `${label}: control length`);
+    const control = classifyQrPayload(controlPayload);
+    assert.equal(control.format, "compact-seedqr", `${label}: non-text control`);
+    assert.equal(control.words, 12, `${label}: non-text control word count`);
+  }
+});
+
+test("non-Uint8Array values are unknown and extended-key payloads are limited to 256 bytes", () => {
+  const standardArray = Array.from(bytesOf(seedQrDigits(ABANDON_12)));
+  const xpubArray = Array.from(bytesOf(TV1_XPUB));
+  const cases = [
+    ["null", null, null],
+    ["undefined", undefined, undefined],
+    ["valid phrase text", ABANDON_12, ABANDON_12],
+    ["an array of payload numbers", standardArray, xpubArray],
+  ];
+  for (const [label, qrInput, extendedInput] of cases) {
+    assert.deepEqual(
+      classifyQrPayload(qrInput),
+      { format: "unknown", length: 0 },
+      `${label}: QR classifier`,
+    );
+    assert.deepEqual(
+      classifyExtendedKeyPayload(extendedInput),
+      { format: "unknown", length: 0 },
+      `${label}: extended-key classifier`,
+    );
+  }
+  assert.equal(classifyQrPayload(bytesOf(ABANDON_12)).format, "words", "phrase bytes are the accepted control");
+  assert.equal(
+    classifyQrPayload(Uint8Array.from(standardArray)).format,
+    "standard-seedqr",
+    "Standard SeedQR bytes are the accepted control",
+  );
+  assert.equal(
+    classifyExtendedKeyPayload(Uint8Array.from(xpubArray)).format,
+    "xkey",
+    "xpub bytes are the accepted control",
+  );
+
+  const atCap = bytesOf(TV1_XPUB + " ".repeat(256 - TV1_XPUB.length));
+  assert.equal(atCap.length, 256);
+  const accepted = classifyExtendedKeyPayload(atCap);
+  assert.equal(accepted.format, "xkey", "256 bytes with trailing spaces are accepted");
+  assert.ok(
+    Buffer.from(accepted.bytes).equals(Buffer.from(bytesOf(TV1_XPUB))),
+    "the accepted result is the exact xpub text",
+  );
+  const overCap = bytesOf(TV1_XPUB + " ".repeat(257 - TV1_XPUB.length));
+  assert.equal(overCap.length, 257);
+  assert.deepEqual(
+    classifyExtendedKeyPayload(overCap),
+    { format: "unknown", length: 257 },
+    "257 bytes are refused",
+  );
+});
+
+test("classification wipes secret working copies and preserves inputs and returned values", () => {
+  const sequence = (length) => Array.from({ length }, (_, index) => index + 1);
+  // A Uint16Array is wiped through its byte view: the bytes use the machine's own order.
+  const indexBytes = (indices) => new Uint8Array(Uint16Array.from(indices).buffer);
+  const digitsFor = (indices) => indices.map((index) => String(index).padStart(4, "0")).join("");
+  const oneToTwelve = sequence(12);
+  const oneToEleven = oneToTwelve.slice(0, 11);
+  const badChecksumDigits = bytesOf(digitsFor(oneToTwelve));
+  const outOfRangeDigits = bytesOf(digitsFor([...oneToEleven, 2048]));
+  const badChecksumWords = bytesOf(oneToTwelve.map((index) => bip39English[index]).join(" "));
+  const unknownLastWord = bytesOf([
+    ...oneToEleven.map((index) => bip39English[index]),
+    "abilitx",
+  ].join(" "));
+  const twelveIndexBytes = indexBytes(oneToTwelve);
+  const elevenIndicesAndZero = indexBytes([...oneToEleven, 0]);
+
+  const validEntropy = Uint8Array.from(sequence(16));
+  const validIndices = Array.from(indicesFromEntropy(validEntropy));
+  const validStandardInput = bytesOf(digitsFor(validIndices));
+  const validIndexBytes = indexBytes(validIndices);
+
+  const wifKeyBytes = Uint8Array.from(sequence(32));
+  const wifText = wifFor(Uint8Array.from(wifKeyBytes), { testnet: false, compressed: true });
+  const wifInput = bytesOf(wifText);
+  const wifTextBytes = bytesOf(wifText);
+  const xprvInput = bytesOf(TV1_XPRV);
+  const xprvPayload = Uint8Array.from(xkeyBody(TV1_XPRV));
+  assert.equal(xprvPayload.length, 78, "the decoded xprv fixture has a 78-byte payload");
+
+  const records = [];
+  const expectWipe = (label, expected) => {
+    const matches = records.filter(({ before }) =>
+      before.length === expected.length && Buffer.from(before).equals(Buffer.from(expected))
+    );
+    const count = matches.length;
+    assert.ok(count >= 1, label);
+    assert.ok(
+      matches.every(({ array }) => array.every((byte) => byte === 0)),
+      `${label}: every matching array is zero`,
+    );
+  };
+  const run = (label, input, action) => {
+    const before = Uint8Array.from(input);
+    records.length = 0;
+    const result = action();
+    assert.ok(
+      input.length === before.length && Buffer.from(input).equals(Buffer.from(before)),
+      `${label}: caller input is unchanged`,
+    );
+    return result;
+  };
+
+  const originalFill = Object.getPrototypeOf(Uint8Array.prototype).fill;
+  const ownFill = Object.getOwnPropertyDescriptor(Uint8Array.prototype, "fill");
+  Uint8Array.prototype.fill = function (...args) {
+    if (args[0] === 0) {
+      records.push({ array: this, before: Uint8Array.from(this) });
+    }
+    return originalFill.apply(this, args);
+  };
+  try {
+    const refusalCases = [
+      ["Standard SeedQR with a wrong checksum", badChecksumDigits, twelveIndexBytes],
+      ["Standard SeedQR with word number 2048", outOfRangeDigits, elevenIndicesAndZero],
+      ["words with a wrong checksum", badChecksumWords, twelveIndexBytes],
+      ["words with an unknown last word", unknownLastWord, elevenIndicesAndZero],
+    ];
+    for (const [label, input, expected] of refusalCases) {
+      const result = run(label, input, () => classifyQrPayload(input));
+      assert.deepEqual(
+        result,
+        { format: "unknown", length: input.length },
+        `${label}: unknown result`,
+      );
+      expectWipe(`${label}: index bytes were wiped`, expected);
+    }
+
+    const standard = run(
+      "valid Standard SeedQR",
+      validStandardInput,
+      () => classifyQrPayload(validStandardInput),
+    );
+    assert.equal(standard.format, "standard-seedqr", "valid Standard SeedQR is accepted");
+    expectWipe("valid Standard SeedQR: entropy was wiped", validEntropy);
+    expectWipe("valid Standard SeedQR: comparison indices were wiped", validIndexBytes);
+    assert.deepEqual([...standard.indices], validIndices, "the returned indices are intact");
+    assert.ok(standard.indices.some((index) => index !== 0), "the returned indices were not zeroed");
+
+    const wif = run("valid WIF", wifInput, () => classifyQrPayload(wifInput));
+    assert.equal(wif.format, "wif", "valid WIF is accepted");
+    expectWipe("valid WIF: private key bytes were wiped", wifKeyBytes);
+    expectWipe("valid WIF: working text copy was wiped", wifTextBytes);
+    assert.ok(
+      Buffer.from(wif.bytes).equals(Buffer.from(wifTextBytes)),
+      "the returned WIF bytes are still the text",
+    );
+
+    const xprv = run(
+      "valid xprv",
+      xprvInput,
+      () => classifyExtendedKeyPayload(xprvInput),
+    );
+    assert.equal(xprv.format, "xkey", "valid xprv is accepted");
+    expectWipe("valid xprv: decoded payload was wiped", xprvPayload);
+  } finally {
+    if (ownFill) Object.defineProperty(Uint8Array.prototype, "fill", ownFill);
+    else Reflect.deleteProperty(Uint8Array.prototype, "fill");
+  }
+});
+
+test("copies made with slice() from scanned WIF bytes are zeroed, except the returned bytes", () => {
+  const key = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
+  const text = wifFor(key);
+
+  const scan = (input) => {
+    const copies = [];
+    const originalSlice = Object.getPrototypeOf(Uint8Array.prototype).slice;
+    const ownSlice = Object.getOwnPropertyDescriptor(Uint8Array.prototype, "slice");
+    Object.defineProperty(Uint8Array.prototype, "slice", {
+      configurable: true,
+      writable: true,
+      value: function (...args) {
+        const result = Reflect.apply(originalSlice, this, args);
+        if (this === input) copies.push(result);
+        return result;
+      },
+    });
+
+    let result;
+    try {
+      result = classifyQrPayload(input);
+    } finally {
+      if (ownSlice) {
+        Object.defineProperty(Uint8Array.prototype, "slice", ownSlice);
+      } else {
+        Reflect.deleteProperty(Uint8Array.prototype, "slice");
+      }
+    }
+    return { result, copies };
+  };
+
+  const input = bytesOf(text);
+  const { result, copies } = scan(input);
+  assert.equal(result.format, "wif");
+  assert.ok(copies.includes(result.bytes));
+  assert.ok(Buffer.from(result.bytes).equals(Buffer.from(text)));
+
+  const otherCopies = copies.filter((copy) => copy !== result.bytes);
+  assert.ok(otherCopies.length >= 1);
+  for (const copy of otherCopies) {
+    assert.equal(copy.length, input.length);
+    assert.ok(copy.every((byte) => byte === 0));
+  }
+  assert.ok(Buffer.from(input).equals(Buffer.from(text)));
+
+  const badText = text.slice(0, -1) + (text.endsWith("1") ? "2" : "1");
+  const bad = scan(bytesOf(badText));
+  assert.deepEqual(bad.result, { format: "unknown", length: 52 });
+  assert.ok(bad.copies.length >= 1);
+  for (const copy of bad.copies) {
+    assert.ok(copy.every((byte) => byte === 0));
+  }
+});
+
 test("the extended-key fixtures decode with their published version and checksum", () => {
   assert.equal(withChecksum(xkeyBody(TV1_XPRV)), TV1_XPRV);
   assert.equal(withChecksum(xkeyBody(TV1_XPUB)), TV1_XPUB);
