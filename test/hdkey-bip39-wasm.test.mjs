@@ -173,6 +173,233 @@ test("BIP32 fromExtendedKey round-trips and rejects malformed input", () => {
   assert.throws(() => HDKey.fromMasterSeed(new Uint8Array(65)), /seed length/);
 });
 
+test("BIP32 published vector 5: every invalid extended key is refused", () => {
+  const masterXprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
+  const masterXpub = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
+  assert.equal(HDKey.fromExtendedKey(masterXprv).privateExtendedKey, masterXprv);
+  assert.equal(HDKey.fromExtendedKey(masterXpub).publicExtendedKey, masterXpub);
+  const invalid = [
+    ["xpub661MyMwAqRbcEYS8w7XLSVeEsBXy79zSzH1J8vCdxAZningWLdN3zgtU6LBpB85b3D2yc8sfvZU521AAwdZafEz7mnzBBsz4wKY5fTtTQBm", "pubkey version / prvkey mismatch"],
+    ["xprv9s21ZrQH143K24Mfq5zL5MhWK9hUhhGbd45hLXo2Pq2oqzMMo63oStZzFGTQQD3dC4H2D5GBj7vWvSQaaBv5cxi9gafk7NF3pnBju6dwKvH", "prvkey version / pubkey mismatch"],
+    ["xpub661MyMwAqRbcEYS8w7XLSVeEsBXy79zSzH1J8vCdxAZningWLdN3zgtU6Txnt3siSujt9RCVYsx4qHZGc62TG4McvMGcAUjeuwZdduYEvFn", "invalid pubkey prefix 04"],
+    ["xprv9s21ZrQH143K24Mfq5zL5MhWK9hUhhGbd45hLXo2Pq2oqzMMo63oStZzFGpWnsj83BHtEy5Zt8CcDr1UiRXuWCmTQLxEK9vbz5gPstX92JQ", "invalid prvkey prefix 04"],
+    ["xpub661MyMwAqRbcEYS8w7XLSVeEsBXy79zSzH1J8vCdxAZningWLdN3zgtU6N8ZMMXctdiCjxTNq964yKkwrkBJJwpzZS4HS2fxvyYUA4q2Xe4", "invalid pubkey prefix 01"],
+    ["xprv9s21ZrQH143K24Mfq5zL5MhWK9hUhhGbd45hLXo2Pq2oqzMMo63oStZzFAzHGBP2UuGCqWLTAPLcMtD9y5gkZ6Eq3Rjuahrv17fEQ3Qen6J", "invalid prvkey prefix 01"],
+    ["xprv9s2SPatNQ9Vc6GTbVMFPFo7jsaZySyzk7L8n2uqKXJen3KUmvQNTuLh3fhZMBoG3G4ZW1N2kZuHEPY53qmbZzCHshoQnNf4GvELZfqTUrcv", "zero depth with non-zero parent fingerprint"],
+    ["xpub661no6RGEX3uJkY4bNnPcw4URcQTrSibUZ4NqJEw5eBkv7ovTwgiT91XX27VbEXGENhYRCf7hyEbWrR3FewATdCEebj6znwMfQkhRYHRLpJ", "zero depth with non-zero parent fingerprint"],
+    ["xprv9s21ZrQH4r4TsiLvyLXqM9P7k1K3EYhA1kkD6xuquB5i39AU8KF42acDyL3qsDbU9NmZn6MsGSUYZEsuoePmjzsB3eFKSUEh3Gu1N3cqVUN", "zero depth with non-zero index"],
+    ["xpub661MyMwAuDcm6CRQ5N4qiHKrJ39Xe1R1NyfouMKTTWcguwVcfrZJaNvhpebzGerh7gucBvzEQWRugZDuDXjNDRmXzSZe4c7mnTK97pTvGS8", "zero depth with non-zero index"],
+    ["DMwo58pR1QLEFihHiXPVykYB6fJmsTeHvyTp7hRThAtCX8CvYzgPcn8XnmdfHGMQzT7ayAmfo4z3gY5KfbrZWZ6St24UVf2Qgo6oujFktLHdHY4", "unknown extended key version"],
+    ["DMwo58pR1QLEFihHiXPVykYB6fJmsTeHvyTp7hRThAtCX8CvYzgPcn8XnmdfHPmHJiEDXkTiJTVV9rHEBUem2mwVbbNfvT2MTcAqj3nesx8uBf9", "unknown extended key version"],
+    ["xprv9s21ZrQH143K24Mfq5zL5MhWK9hUhhGbd45hLXo2Pq2oqzMMo63oStZzF93Y5wvzdUayhgkkFoicQZcP3y52uPPxFnfoLZB21Teqt1VvEHx", "private key 0 not in 1..n-1"],
+    ["xprv9s21ZrQH143K24Mfq5zL5MhWK9hUhhGbd45hLXo2Pq2oqzMMo63oStZzFAzHGBP2UuGCqWLTAPLcMtD5SDKr24z3aiUvKr9bJpdrcLg1y3G", "private key n not in 1..n-1"],
+    ["xpub661MyMwAqRbcEYS8w7XLSVeEsBXy79zSzH1J8vCdxAZningWLdN3zgtU6Q5JXayek4PRsn35jii4veMimro1xefsM58PgBMrvdYre8QyULY", "invalid pubkey 020000000000000000000000000000000000000000000000000000000000000007"],
+    ["xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHL", "invalid checksum"],
+  ];
+  for (const [extendedKey, reason] of invalid) {
+    assert.throws(
+      () => HDKey.fromExtendedKey(extendedKey),
+      reason.startsWith("zero depth") ? /zero depth/ : undefined,
+      reason,
+    );
+  }
+});
+
+test("a path that is not one is refused, and the caller's key stays usable", () => {
+  const seedHex = "000102030405060708090a0b0c0d0e0f";
+  const root = HDKey.fromMasterSeed(hexToBytes(seedHex));
+  const rootKey = root.privateKey;
+  const invalidPaths = ["m/abc", "m/", "m//1", "m/-1", "m/+1", "m/x5", "m/ 1", "m/1 ", "m/1.5", "m/1e3", "m/0x1", "m/1''", "m/1'h", "m/m", "m/0/m", "0/1", "", "/1", "n/1"];
+  try {
+    for (const path of invalidPaths) {
+      assert.throws(() => root.derive(path), undefined, path);
+      assert.deepEqual(root.privateKey, rootKey, path);
+    }
+    assert.equal(root.derive("m"), root);
+    assert.equal(root.derive("M"), root);
+    const expected = ScureHDKey.fromMasterSeed(hexToBytes(seedHex)).derive("m/0'");
+    const actual = root.derive("m/0'");
+    assert.equal(actual.privateExtendedKey, expected.privateExtendedKey);
+    assert.equal(actual.publicExtendedKey, expected.publicExtendedKey);
+    assert.equal(bytesToHex(actual.privateKey), bytesToHex(expected.privateKey));
+    assert.deepEqual(root.privateKey, rootKey);
+  } finally {
+    root.wipePrivateData();
+  }
+});
+
+test("deriveChild refuses an index that is no uint32", () => {
+  const seed = hexToBytes("000102030405060708090a0b0c0d0e0f");
+  const root = HDKey.fromMasterSeed(seed);
+  const neutered = HDKey.fromExtendedKey(root.publicExtendedKey);
+  const invalid = [-1, 2 ** 32, 2 ** 53, 1.5, NaN, Infinity, "0", null, undefined];
+  for (const [kind, node] of [["private", root], ["neutered", neutered]]) {
+    for (const index of invalid) {
+      assert.throws(() => node.deriveChild(index), /uint32/, `${kind}: ${String(index)}`);
+    }
+  }
+  const maxIndex = 2 ** 32 - 1;
+  const ours = root.deriveChild(maxIndex);
+  const theirs = ScureHDKey.fromMasterSeed(seed).deriveChild(maxIndex);
+  assert.equal(ours.index, maxIndex);
+  assert.equal(ours.privateExtendedKey, theirs.privateExtendedKey);
+  assert.equal(ours.publicExtendedKey, theirs.publicExtendedKey);
+});
+
+test("a seed that is not bytes is refused", () => {
+  const invalid = [
+    "0".repeat(32),
+    "a".repeat(16),
+    Array(16).fill(0),
+    new ArrayBuffer(16),
+    null,
+    undefined,
+  ];
+  for (const seed of invalid) {
+    assert.throws(() => HDKey.fromMasterSeed(seed), /Uint8Array/);
+  }
+  for (const length of [15, 65]) {
+    assert.throws(() => HDKey.fromMasterSeed(new Uint8Array(length)), RangeError);
+  }
+  for (const length of [16, 64]) {
+    const seed = Uint8Array.from({ length }, (_, i) => i + 1);
+    const ours = HDKey.fromMasterSeed(seed);
+    const theirs = ScureHDKey.fromMasterSeed(seed);
+    assert.equal(ours.privateExtendedKey, theirs.privateExtendedKey, `xprv, ${length}-byte seed`);
+    assert.equal(ours.publicExtendedKey, theirs.publicExtendedKey, `xpub, ${length}-byte seed`);
+  }
+});
+
+test("depth 255 is the last one", () => {
+  const source = ScureHDKey.fromMasterSeed(hexToBytes("000102030405060708090a0b0c0d0e0f")).derive("m/0'/1");
+  const atDepth = (depth) => new ScureHDKey({
+    versions: source.versions,
+    depth,
+    index: source.index,
+    parentFingerprint: source.parentFingerprint,
+    chainCode: source.chainCode,
+    privateKey: source.privateKey,
+  });
+
+  const theirs254 = atDepth(254);
+  const ours254 = HDKey.fromExtendedKey(theirs254.privateExtendedKey);
+  const ours255 = ours254.deriveChild(0);
+  const theirs255 = theirs254.deriveChild(0);
+  const ours255Hardened = ours254.deriveChild(0x80000000);
+  const theirs255Hardened = theirs254.deriveChild(0x80000000);
+  for (const [label, ours, theirs] of [
+    ["0", ours255, theirs255],
+    ["0'", ours255Hardened, theirs255Hardened],
+  ]) {
+    assert.equal(ours.depth, 255, label);
+    assert.equal(ours.privateExtendedKey, theirs.privateExtendedKey, `xprv ${label}`);
+    assert.equal(ours.publicExtendedKey, theirs.publicExtendedKey, `xpub ${label}`);
+  }
+
+  const importedPrivate = HDKey.fromExtendedKey(ours255.privateExtendedKey);
+  const importedPublic = HDKey.fromExtendedKey(ours255.publicExtendedKey);
+  assert.equal(importedPrivate.depth, 255);
+  assert.equal(importedPrivate.privateExtendedKey, theirs255.privateExtendedKey);
+  assert.equal(importedPrivate.publicExtendedKey, theirs255.publicExtendedKey);
+  assert.equal(importedPublic.depth, 255);
+  assert.equal(importedPublic.publicExtendedKey, theirs255.publicExtendedKey);
+  assert.equal(importedPublic.privateKey, null);
+
+  assert.throws(() => ours255.deriveChild(0), /255/);
+  assert.throws(() => importedPublic.deriveChild(0), /255/);
+  assert.equal(ours255.privateExtendedKey, theirs255.privateExtendedKey);
+  assert.equal(ours255.publicExtendedKey, theirs255.publicExtendedKey);
+  assert.equal(bytesToHex(ours255.privateKey), bytesToHex(theirs255.privateKey));
+  assert.equal(ours255.fingerprint, theirs255.fingerprint);
+
+  const theirs250 = atDepth(250);
+  const ours250 = HDKey.fromExtendedKey(theirs250.privateExtendedKey);
+  const original = HDKey.prototype.deriveChild;
+  let calls = 0;
+  HDKey.prototype.deriveChild = function (index) {
+    calls += 1;
+    return original.call(this, index);
+  };
+  try {
+    const oursFive = ours250.derive("m/0/1/2/3/4");
+    const theirsFive = theirs250.derive("m/0/1/2/3/4");
+    assert.equal(calls, 5);
+    assert.equal(oursFive.depth, 255);
+    assert.equal(oursFive.privateExtendedKey, theirsFive.privateExtendedKey);
+    assert.equal(oursFive.publicExtendedKey, theirsFive.publicExtendedKey);
+    calls = 0;
+    assert.throws(() => ours250.derive("m/0/1/2/3/4/5"), /255/);
+    assert.equal(calls, 0);
+  } finally {
+    HDKey.prototype.deriveChild = original;
+  }
+});
+
+test("BIP32 constructor: a node made from parts must be complete and consistent", () => {
+  const privateKey = hexToBytes("0000000000000000000000000000000000000000000000000000000000000001");
+  const publicKey = hexToBytes("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
+  const base = {
+    depth: 0,
+    index: 0,
+    parentFingerprint: 0,
+    chainCode: new Uint8Array(32),
+    privateKey,
+  };
+
+  const valid = new HDKey(base);
+  assert.equal(valid.depth, 0);
+  assert.equal(valid.index, 0);
+  assert.equal(valid.parentFingerprint, 0);
+  assert.deepEqual(valid.privateKey, privateKey);
+  valid.wipePrivateData();
+
+  for (const depth of [-1, 256, 1.5, "1"]) {
+    assert.throws(() => new HDKey({ ...base, depth }), /depth/, `depth=${depth}`);
+  }
+  for (const field of ["index", "parentFingerprint"]) {
+    for (const value of [-1, 2 ** 32, 1.5]) {
+      assert.throws(() => new HDKey({ ...base, [field]: value }), /uint32/, `${field}=${value}`);
+    }
+  }
+  for (const parts of [{ index: 1 }, { parentFingerprint: 1 }, { index: 1, parentFingerprint: 1 }]) {
+    assert.throws(() => new HDKey({ ...base, ...parts }), /zero depth/);
+  }
+  for (const length of [31, 33]) {
+    assert.throws(() => new HDKey({ ...base, chainCode: new Uint8Array(length) }), /chainCode/, `chainCode length=${length}`);
+  }
+  assert.throws(() => new HDKey({ ...base, publicKey }), /publicKey and privateKey/);
+  assert.throws(() => new HDKey({ ...base, privateKey: undefined }), /no public or private key/);
+  for (const options of [undefined, null, "x"]) {
+    assert.throws(() => new HDKey(options), /options object/, String(options));
+  }
+});
+
+test("BIP32 identifier and pubKeyHash are HASH160 of the public key", () => {
+  const seed = hexToBytes("000102030405060708090a0b0c0d0e0f");
+  const oursRoot = HDKey.fromMasterSeed(seed);
+  const theirsRoot = ScureHDKey.fromMasterSeed(seed);
+  for (const path of ["m", "m/0'"]) {
+    const ours = oursRoot.derive(path);
+    const theirs = theirsRoot.derive(path);
+    const expected = {
+      identifier: bytesToHex(theirs.identifier),
+      pubKeyHash: bytesToHex(theirs.pubKeyHash),
+    };
+    for (const property of ["identifier", "pubKeyHash"]) {
+      const returned = ours[property];
+      assert.ok(returned instanceof Uint8Array);
+      assert.equal(returned.length, 20);
+      assert.equal(bytesToHex(returned), expected[property], `${property} ${path}`);
+      assert.notStrictEqual(ours[property], returned, `${property} ${path} must return a fresh copy`);
+      returned[0] ^= 0xff;
+      assert.equal(bytesToHex(ours[property]), expected[property], `${property} ${path} aliases node state`);
+      assert.equal(bytesToHex(ours.identifier), expected.identifier, `identifier after ${property} mutation ${path}`);
+      assert.equal(bytesToHex(ours.pubKeyHash), expected.pubKeyHash, `pubKeyHash after ${property} mutation ${path}`);
+      assert.equal(ours.fingerprint, theirs.fingerprint, `fingerprint after ${property} mutation ${path}`);
+    }
+  }
+});
+
 test("BIP39 published vectors (trezor/python-mnemonic subset)", () => {
   const vectors = [
     ["00000000000000000000000000000000", "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"],
