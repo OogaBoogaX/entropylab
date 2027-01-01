@@ -875,7 +875,8 @@ test("the hidden passphrase field takes real keys: a word delete empties to the 
     })()`);
     await page.click("#beta-disclaimer-confirm");
     await page.waitFor("!document.getElementById('beta-disclaimer')");
-    await page.waitFor("document.getElementById('pass')");
+    // Wait for self-tests to pass and the page to bind its handlers.
+    await page.waitFor(`document.documentElement?.dataset.selfTestsFailed === "0"`);
 
     const CTRL = 2;
     const SHIFT = 8;
