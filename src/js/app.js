@@ -27313,21 +27313,21 @@ function hodlVanityPlan(state, method, scriptId) {
 // The standard address path has exactly five steps: the type's own hardened
 // BIP-44/49/84/86 purpose, coin type 0' or 1', a hardened account, branch 0
 // or 1, and an unhardened address index. Silent Payments judge only the
-// first three steps: a hardened purpose, coin type 0' or 1', and a hardened
-// account; a longer path is allowed. The account search supplies its starting
-// account in the hardened form it searches. Account numbers and address
-// indexes describe distance from the usual restore window, not whether the
-// path is standard. An unknown type or a malformed path says more, not less.
+// first three steps: purpose 352' (BIP-352), coin type 0' or 1', and a
+// hardened account; a longer path is allowed. The account search supplies its
+// starting account in the hardened form it searches. Account numbers and
+// address indexes describe distance from the usual restore window, not whether
+// the path is standard. An unknown type or a malformed path says more, not less.
 function hodlVanityPathIsNonStandard(scriptId, accountPath) {
   if (!Array.isArray(accountPath) || accountPath.length < 3) return true;
-  for (let component of accountPath) if (!Number.isInteger(component)) return true;
+  for (let component of accountPath) if (!Number.isInteger(component) || component < 0 || component > 0xffffffff) return true;
   let purpose = accountPath[0], coinType = accountPath[1], account = accountPath[2];
   if (purpose < VANITY_HARDENED || account < VANITY_HARDENED) return true;
   if (coinType !== VANITY_HARDENED && coinType !== VANITY_HARDENED + 1) return true;
-  if (scriptId === "sp") return false;
-  let standard = { p2pkh: 44, "p2sh-p2wpkh": 49, p2wpkh: 84, p2tr: 86 }[scriptId];
+  if (scriptId === "sp") return purpose !== 352 + VANITY_HARDENED;
+  let standard = { __proto__: null, p2pkh: 44, "p2sh-p2wpkh": 49, p2wpkh: 84, p2tr: 86 }[scriptId];
   if (standard === undefined || accountPath.length !== 5) return true;
-  if ((purpose & VANITY_MAX_INDEX) !== standard) return true;
+  if (purpose !== standard + VANITY_HARDENED) return true;
   let branch = accountPath[3], index = accountPath[4];
   if (branch !== 0 && branch !== 1) return true;
   return index < 0 || index >= VANITY_HARDENED;
