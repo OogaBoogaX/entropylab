@@ -814,11 +814,47 @@ test("a BOLT12 invoice distinguishes requests above and below the offer price", 
     assert.equal(out.querySelector('[data-ln-inv-note="request-above-offer"]'), null, "an equal request has no above note");
     assert.equal(out.querySelector('[data-ln-inv-warning="request-below-offer"]'), null, "an equal request has no below warning");
 
-    for (const [invoiceAmount, amountMsat] of [["3002", "3001"], ["2998", "2999"]]) {
+    for (const [invoiceAmount, amountMsat, request] of [["3002", "3001", "above"], ["2998", "2999", "below"]]) {
       hodlLnInvRenderResult(lnInvoiceResult({ ...fields, invoiceAmount, amountMsat }));
-      assert.ok(out.querySelector('[data-ln-inv-warning="amount-differs"]'), "the fixture's invoice and expected amounts differ");
-      assert.equal(out.querySelector('[data-ln-inv-note="request-above-offer"]'), null, "a differing invoice amount suppresses the above note");
-      assert.equal(out.querySelector('[data-ln-inv-warning="request-below-offer"]'), null, "a differing invoice amount suppresses the below warning");
+      const differs = out.querySelector('[data-ln-inv-warning="amount-differs"]');
+      assert.ok(differs, "the fixture's invoice and expected amounts differ");
+      assert.equal(out.querySelector('[data-ln-inv-expected="request"]'), differs, "the request supplies the expected amount");
+      const lineAttribute = request === "above" ? 'data-ln-inv-note="request-above-offer"' : 'data-ln-inv-warning="request-below-offer"';
+      const line = out.querySelector(`[${lineAttribute}]`);
+      assert.ok(line, `a differing invoice amount shows the ${request} line`);
+      assert.ok(line.textContent.includes("3000"), "the line carries the quantity-scaled offer price");
+      const oppositeSelector = request === "above" ? '[data-ln-inv-warning="request-below-offer"]' : '[data-ln-inv-note="request-above-offer"]';
+      assert.equal(out.querySelector(oppositeSelector), null, "a differing invoice amount does not show the opposite line");
+      const html = out.innerHTML;
+      assert.ok(html.indexOf('data-ln-inv-warning="amount-differs"') < html.indexOf(lineAttribute), "the amount-differs warning is first");
+    }
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test("a BOLT12 invoice amount mismatch identifies the expected amount source", () => {
+  const page = invPage();
+  try {
+    const fields = { ...bolt12Decode(OFFER).fields, amount: "10000" };
+    const out = page.getElementById("ln-inv-out");
+    const cases = [
+      [{ invoiceAmount: "9000", amountMsat: "8000" }, "request", "below", "8000"],
+      [{ invoiceAmount: "10000", amountMsat: "12000" }, "request", "above", "12000"],
+      [{ invoiceAmount: "9000" }, "offer", null, "10000"],
+      [{ invoiceAmount: "9000", amountMsat: "10000" }, "request", null, "10000"],
+    ];
+    for (const [invoiceFields, expectedSource, request, expectedAmount] of cases) {
+      hodlLnInvRenderResult(lnInvoiceResult({ ...fields, ...invoiceFields }));
+      const differs = out.querySelector('[data-ln-inv-warning="amount-differs"]');
+      assert.ok(differs, "the invoice and expected amounts differ");
+      assert.ok(differs.textContent.includes(expectedAmount), "the amount-differs warning contains the expected amount");
+      if (request !== null) {
+        assert.ok(!differs.textContent.includes("10000"), "the amount-differs warning does not contain the offer price");
+      }
+      assert.equal(out.querySelector(`[data-ln-inv-expected="${expectedSource}"]`), differs, `the expected amount comes from the ${expectedSource}`);
+      assert.equal(out.querySelector('[data-ln-inv-note="request-above-offer"]') !== null, request === "above", "the above note follows the request against the offer");
+      assert.equal(out.querySelector('[data-ln-inv-warning="request-below-offer"]') !== null, request === "below", "the below warning follows the request against the offer");
     }
   } finally {
     delete globalThis.document;
