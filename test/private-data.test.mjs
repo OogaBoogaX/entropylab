@@ -169,6 +169,172 @@ for (const locale of ["es", "pt", "fr", "de"]) {
   }
 }
 
+test("unusable copy click targets copy nothing and never start a copy", async () => {
+  let starts = 0;
+  await withPage(async ({ document, click }) => {
+    const plain = field(document);
+    const disabled = field(document);
+    disabled.button.disabled = true;
+    const hiddenButton = field(document);
+    const buttonWrapper = document.createElement("span");
+    buttonWrapper.append(hiddenButton.button);
+    hiddenButton.container.append(buttonWrapper);
+    buttonWrapper.hidden = true;
+    const hiddenValue = field(document);
+    hiddenValue.value.hidden = true;
+    const cases = [
+      ["a target without closest", {}],
+      ["a disabled button", disabled.button],
+      ["a button in a hidden wrapper", hiddenButton.button],
+      ["a hidden value", hiddenValue.button],
+    ];
+    for (const [label, target] of cases) {
+      await click(target);
+      assert.equal(appClipboardText(), "", label);
+      assert.equal(starts, 0, label);
+    }
+    await click(plain.button);
+    assert.equal(appClipboardText(), SECRET, "plain field control");
+    assert.equal(starts, 1, "plain field control");
+  }, { onCopyStart: () => { starts += 1; } });
+});
+
+test("an outer button cannot copy a nested field and an empty value cannot start a copy", async () => {
+  let starts = 0;
+  await withPage(async ({ document, click }) => {
+    const inner = field(document);
+    const outer = document.createElement("div");
+    outer.setAttribute("data-private-field", "");
+    outer.innerHTML = privateCopyButtonHtml(copyIcon);
+    const outerButton = outer.querySelector("button");
+    outer.append(inner.container);
+    document.body.append(outer);
+    await click(outerButton);
+    assert.equal(appClipboardText(), "", "outer button");
+    assert.equal(starts, 0, "outer button");
+    await click(inner.button);
+    assert.equal(appClipboardText(), SECRET, "inner button control");
+    assert.equal(starts, 1, "inner button control");
+    appClipboardClear();
+    const empty = field(document, "");
+    await click(empty.button);
+    assert.equal(appClipboardText(), "", "empty value");
+    assert.equal(starts, 1, "empty value");
+    empty.value.textContent = SECRET;
+    await click(empty.button);
+    assert.equal(appClipboardText(), SECRET, "nonempty value control");
+    assert.equal(starts, 2, "nonempty value control");
+  }, { onCopyStart: () => { starts += 1; } });
+});
+
+test("the copy button confirms only a value that the clipboard accepted", async () => {
+  const outcomes = [];
+  await withPage(async ({ document, click }) => {
+    const refused = field(document, "\ud800");
+    const refusedLabel = refused.button.getAttribute("aria-label");
+    await click(refused.button);
+    assert.equal(appClipboardText(), "", "lone surrogate");
+    assert.equal(outcomes.length, 1, "lone surrogate");
+    assert.equal(outcomes[0], false, "lone surrogate");
+    assert.equal(refused.button.getAttribute("aria-label"), refusedLabel, "lone surrogate");
+    const accepted = field(document);
+    const acceptedLabel = accepted.button.getAttribute("aria-label");
+    await click(accepted.button);
+    assert.equal(outcomes.length, 2, "accepted control");
+    assert.equal(outcomes[1], true, "accepted control");
+    assert.equal(appClipboardText(), SECRET, "accepted control");
+    assert.notEqual(accepted.button.getAttribute("aria-label"), acceptedLabel, "accepted control");
+  }, { onCopyStart: () => (copied) => { outcomes.push(copied); } });
+});
+
+test("hiding the value or button during a copy prevents confirmation but not the clipboard write", async () => {
+  for (const [label, hide] of [
+    ["value hidden during copy", "value"],
+    ["button wrapper hidden during copy", "button"],
+    ["nothing hidden during copy control", "none"],
+  ]) {
+    let active;
+    await withPage(async ({ document, click }) => {
+      const current = field(document);
+      const wrapper = document.createElement("span");
+      wrapper.append(current.button);
+      current.container.append(wrapper);
+      active = { value: current.value, wrapper };
+      const before = current.button.getAttribute("aria-label");
+      await click(current.button);
+      assert.equal(appClipboardText(), SECRET, label);
+      if (hide === "none") assert.notEqual(current.button.getAttribute("aria-label"), before, label);
+      else assert.equal(current.button.getAttribute("aria-label"), before, label);
+    }, { onCopyStart: () => (copied) => {
+      if (!copied) return;
+      if (hide === "value") active.value.hidden = true;
+      if (hide === "button") active.wrapper.hidden = true;
+    } });
+  }
+});
+
+test("annotated private text marks valid spans and clears old marks for invalid or missing spans", () => {
+  const text = "abcde1234";
+  const readoutWithMarks = (matchingText = false) => {
+    const document = new MiniDocument();
+    const readout = document.createElement("div");
+    const label = document.createElement("span");
+    label.setAttribute("data-report-private-label", "");
+    label.textContent = matchingText ? "abcde" : "old";
+    const value = document.createElement("span");
+    value.setAttribute("data-report-private-value", "");
+    value.textContent = matchingText ? "1234" : "stale";
+    readout.append(label);
+    readout.append(value);
+    document.body.append(readout);
+    return readout;
+  };
+  const marked = readoutWithMarks();
+  privateData.renderAnnotatedPrivateText(marked, text, [
+    { start: 0, end: 5, kind: "label" },
+    { start: 5, end: 9, kind: "value" },
+  ]);
+  const labels = marked.querySelectorAll("[data-report-private-label]");
+  const values = marked.querySelectorAll("[data-report-private-value]");
+  assert.equal(labels.length, 1, "touching valid spans");
+  assert.equal(values.length, 1, "touching valid spans");
+  assert.equal(labels[0].textContent, "abcde", "touching valid spans");
+  assert.equal(values[0].textContent, "1234", "touching valid spans");
+  assert.equal(marked.textContent, text, "touching valid spans");
+  const invalidCases = [
+    ["an empty span", [{ start: 3, end: 3, kind: "label" }]],
+    ["a fractional start", [{ start: 0.5, end: 5, kind: "label" }]],
+    ["a NaN start", [{ start: NaN, end: 5, kind: "label" }]],
+    ["a fractional end", [{ start: 0, end: 2.5, kind: "label" }]],
+    ["a NaN end", [{ start: 0, end: NaN, kind: "label" }]],
+    ["overlapping spans", [
+      { start: 0, end: 5, kind: "label" },
+      { start: 4, end: 9, kind: "value" },
+    ]],
+    ["an unknown kind after a valid span", [
+      { start: 0, end: 5, kind: "label" },
+      { start: 5, end: 9, kind: "other" },
+    ]],
+    ["an unknown kind before a valid span", [
+      { start: 0, end: 5, kind: "other" },
+      { start: 5, end: 9, kind: "value" },
+    ]],
+  ];
+  for (const [label, spans] of invalidCases) {
+    const readout = readoutWithMarks();
+    privateData.renderAnnotatedPrivateText(readout, text, spans);
+    assert.equal(readout.querySelectorAll("[data-report-private-label]").length, 0, label);
+    assert.equal(readout.querySelectorAll("[data-report-private-value]").length, 0, label);
+    assert.equal(readout.textContent, text, label);
+  }
+  const unchanged = readoutWithMarks(true);
+  assert.equal(unchanged.textContent, text, "no spans with unchanged text");
+  privateData.renderAnnotatedPrivateText(unchanged, text);
+  assert.equal(unchanged.querySelectorAll("[data-report-private-label]").length, 0, "no spans with unchanged text");
+  assert.equal(unchanged.querySelectorAll("[data-report-private-value]").length, 0, "no spans with unchanged text");
+  assert.equal(unchanged.textContent, text, "no spans with unchanged text");
+});
+
 test("clicking a private value never writes to the clipboard", () => withPage(async ({ document, writes, click }) => {
   const { value } = field(document);
   await click(value);

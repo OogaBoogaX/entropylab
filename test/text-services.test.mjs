@@ -393,6 +393,217 @@ for (const [attribute, value] of [
   });
 }
 
+test("standalone text inputs and textareas are stamped, but checkboxes and divs are not", () => {
+  const doc = new MiniDocument();
+  const all = { ...GRAMMARLY, ...PASSWORD_MANAGERS, autocomplete: "off", autocorrect: "off" };
+  const cases = [
+    ["an input without a type", "input", undefined, true],
+    ["an input with type text", "input", "text", true],
+    ["a textarea", "textarea", undefined, true],
+    ["a checkbox", "input", "checkbox", false],
+    ["a div", "div", undefined, false],
+    ["an input with type CHECKBOX", "input", "CHECKBOX", false],
+    ["an input with type TEXT", "input", "TEXT", true],
+  ];
+  for (const [label, tagName, type, stamped] of cases) {
+    const field = doc.createElement(tagName);
+    if (type !== undefined) field.setAttribute("type", type);
+    optOutTextFields(field);
+    if (stamped) {
+      assertAttrs(field, all, label);
+      continue;
+    }
+    for (const name of Object.keys(all)) {
+      assert.equal(field.hasAttribute(name), false, `${label}: ${name} must not be added`);
+    }
+  }
+});
+
+test("the opt-out observer handles text nodes and stamps an input in a later record", (t) => {
+  const doc = new MiniDocument();
+  const html = new MiniElement("html", doc);
+  html.append(doc.body);
+  doc.documentElement = html;
+  doc.addEventListener = () => {};
+  const observers = [];
+  const original = globalThis.MutationObserver;
+  t.after(() => { globalThis.MutationObserver = original; });
+  globalThis.MutationObserver = class {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe(target, options) { this.target = target; this.options = options; }
+  };
+  initTextServiceOptOuts(doc);
+  assert.equal(observers.length, 1, "the opt-out service must install one observer");
+
+  const input = doc.createElement("input");
+  observers[0].callback([
+    { type: "childList", addedNodes: [doc.createTextNode("ordinary text"), doc.createElement("div")] },
+    { type: "childList", addedNodes: [input] },
+  ]);
+  const all = { ...GRAMMARLY, ...PASSWORD_MANAGERS, autocomplete: "off", autocorrect: "off" };
+  assertAttrs(input, all, "a standalone input in the second record");
+});
+
+test("the focus listener ignores non-elements and checkboxes but stamps a focused textarea", (t) => {
+  const doc = new MiniDocument();
+  const html = new MiniElement("html", doc);
+  html.append(doc.body);
+  doc.documentElement = html;
+  const focusListeners = [];
+  doc.addEventListener = (type, listener, capture) => {
+    if (type === "focusin") focusListeners.push({ listener, capture });
+  };
+  const original = globalThis.MutationObserver;
+  t.after(() => { globalThis.MutationObserver = original; });
+  globalThis.MutationObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe() {}
+  };
+  initTextServiceOptOuts(doc);
+  assert.equal(focusListeners.length, 1, "the opt-out service must install one focus listener");
+  const listener = focusListeners[0].listener;
+  const all = { ...GRAMMARLY, ...PASSWORD_MANAGERS, autocomplete: "off", autocorrect: "off" };
+
+  const checkbox = doc.createElement("input");
+  checkbox.setAttribute("type", "checkbox");
+  listener({ target: checkbox });
+  for (const name of Object.keys(all)) {
+    assert.equal(checkbox.hasAttribute(name), false, `a focused checkbox must not gain ${name}`);
+  }
+  assert.doesNotThrow(() => listener({ target: null }), "a null event target must be ignored");
+  assert.doesNotThrow(() => listener({ target: { nodeType: 9 } }), "a non-element target must be ignored");
+
+  const textarea = doc.createElement("textarea");
+  listener({ target: textarea });
+  assertAttrs(textarea, all, "a focused textarea");
+});
+
+test("Edge markers warn wherever they are added, but a stale attribute record does not warn", async (t) => {
+  const detectionCase = async (label, makeRecords) => {
+    await t.test(label, (t) => {
+      const page = translationFixture(t);
+      page.observer.callback(makeRecords(page));
+      page.assertDetected();
+    });
+  };
+
+  await detectionCase("a marker on the added element itself warns", ({ doc, content }) => {
+    const marked = doc.createElement("span");
+    marked.setAttribute("_msthash", "1");
+    return [{ type: "childList", target: content, addedNodes: [marked] }];
+  });
+
+  await detectionCase("a marker deep inside the added element warns", ({ doc, content }) => {
+    const outer = doc.createElement("div");
+    const inner = doc.createElement("div");
+    const marked = doc.createElement("span");
+    marked.setAttribute("_msttexthash", "1");
+    inner.append(marked);
+    outer.append(inner);
+    return [{ type: "childList", target: content, addedNodes: [outer] }];
+  });
+
+  for (const [position, markedIndex] of [["first", 0], ["middle", 2], ["last", 4]]) {
+    await detectionCase(`one marker in the ${position} of several added nodes warns`, ({ doc, content }) => {
+      const nodes = [
+        doc.createElement("span"),
+        doc.createTextNode("text before the middle"),
+        doc.createElement("span"),
+        doc.createTextNode("text after the middle"),
+        doc.createElement("span"),
+      ];
+      nodes[markedIndex].setAttribute("_msthash", "1");
+      return [{ type: "childList", target: content, addedNodes: nodes }];
+    });
+  }
+
+  await detectionCase("a marker in only the middle of several records warns", ({ doc, content }) => {
+    const marked = doc.createElement("span");
+    marked.setAttribute("_mstmutation", "1");
+    return [
+      { type: "childList", target: content, addedNodes: [doc.createElement("div")] },
+      { type: "childList", target: content, addedNodes: [doc.createTextNode("ordinary text"), marked] },
+      { type: "childList", target: content, addedNodes: [doc.createElement("div")] },
+    ];
+  });
+
+  await t.test("an attribute record for a marker removed before the callback does not warn", (t) => {
+    const page = translationFixture(t);
+    const target = page.doc.createElement("span");
+    target.setAttribute("_msthash", "1");
+    target.removeAttribute("_msthash");
+    page.observer.callback([{ type: "attributes", target, attributeName: "_msthash" }]);
+    page.assertNotDetected();
+  });
+});
+
+test("Chrome's root class warns only on whole names; the warning needs no details element and is optional", async (t) => {
+  const classCases = [
+    ["translated-ltr", true],
+    ["translated-rtl", true],
+    ["theme translated-rtl", true],
+    ["translated-ltr theme", true],
+    ["a\ttranslated-ltr\nb", true],
+    ["xtranslated-ltr", false],
+    ["translated-ltrx", false],
+    ["translated-", false],
+    ["not-translated-ltr", false],
+    ["translated-rtl-theme", false],
+  ];
+  for (const [className, warns] of classCases) {
+    const label = `root class ${JSON.stringify(className)}`;
+    await t.test(`${label} ${warns ? "warns" : "does not warn"}`, (t) => {
+      const page = translationFixture(t, ({ html }) => { html.setAttribute("class", className); });
+      if (warns) page.assertDetected();
+      else page.assertNotDetected();
+    });
+  }
+
+  await t.test("a root without a class does not warn", (t) => {
+    const page = translationFixture(t);
+    page.assertNotDetected();
+  });
+
+  const makeDocument = (bodyHtml) => {
+    const doc = new MiniDocument();
+    const html = doc.createElement("html");
+    html.append(doc.createElement("head"), doc.body);
+    doc.documentElement = html;
+    doc.body.innerHTML = bodyHtml;
+    return { doc, html };
+  };
+  const stubObservers = (t) => {
+    const observers = [];
+    const original = globalThis.MutationObserver;
+    t.after(() => { globalThis.MutationObserver = original; });
+    globalThis.MutationObserver = class {
+      constructor(callback) { this.callback = callback; observers.push(this); }
+      observe(target, options) { this.target = target; this.options = options; }
+      disconnect() { this.disconnected = true; }
+    };
+    return observers;
+  };
+
+  await t.test("a warning directly in the body is shown without a details element", (t) => {
+    const { doc, html } = makeDocument('<p id="translated-warning" hidden></p>');
+    html.setAttribute("class", "translated-ltr");
+    stubObservers(t);
+    let detections = 0;
+    initTranslationWarning(doc, () => detections++);
+    assert.equal(doc.getElementById("translated-warning").hidden, false, "the standalone warning must be shown");
+    assert.equal(detections, 1, "the standalone warning must report detection");
+  });
+
+  await t.test("a marked root without the warning element neither throws nor reports", (t) => {
+    const { doc, html } = makeDocument('<div id="content"></div>');
+    html.setAttribute("class", "translated-rtl");
+    stubObservers(t);
+    let detections = 0;
+    assert.doesNotThrow(() => initTranslationWarning(doc, () => detections++));
+    assert.equal(detections, 0, "a page without the warning element must not report detection");
+  });
+});
+
 test("ordinary subtree and text insertion do not warn; Chrome classes only count on the root", (t) => {
   const page = translationFixture(t);
   const wrapper = page.doc.createElement("div");
