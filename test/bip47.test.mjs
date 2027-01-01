@@ -560,6 +560,206 @@ test("11. designated input: input 0 without a key and input 1 P2WPKH uses input 
   }
 });
 
+test("11a. a nested P2WPKH input is read, and every deviation from that form is skipped", () => {
+  const sig = Uint8Array.from([0x30, 0x44, ...new Array(68).fill(0x11), 0x01]);
+  assert.equal(sig.length, 71);
+  const keys = [];
+  for (let n = 1n; keys.length < 2; n += 1n) {
+    const priv = toBytes32(n);
+    const pubkey = secp256k1.getPublicKey(priv, true);
+    if (!keys.some((entry) => entry.pubkey[0] === pubkey[0])) keys.push({ priv, pubkey });
+  }
+  const manualNeeded = { status: "manual-needed", pubkey: null, inputIndex: null, kind: "manual-unverified" };
+  const read = (scriptSig, witness) => {
+    const input = { ...vectorInputBase(), scriptSig, witness };
+    const tx = serializeTxLocal({ inputs: [input], outputs: [opReturnOutput(hexToBytes(NOTIFY.blinded))] });
+    return extractDesignatedPubKey(parseRawTx(tx));
+  };
+  for (const [index, { priv, pubkey }] of keys.entries()) {
+    const redeem = Uint8Array.from([0x00, 0x14, ...hash160(pubkey)]);
+    const scriptSig = Uint8Array.from([0x16, ...redeem]);
+    assert.deepEqual(read(scriptSig, [sig, pubkey]), {
+      status: "found",
+      pubkey,
+      compressedPubkey: pubkey,
+      inputIndex: 0,
+      kind: "p2sh-p2wpkh",
+    });
+
+    const wrongFirst = redeem.slice();
+    wrongFirst[0] = 0x01;
+    const wrongSecond = redeem.slice();
+    wrongSecond[1] = 0x15;
+    const wrongHash = Uint8Array.from([0x00, 0x14, ...hash160(keys[1 - index].pubkey)]);
+    const uncompressed = secp256k1.getPublicKey(priv, false);
+    const uncompressedScript = Uint8Array.from([0x16, 0x00, 0x14, ...hash160(uncompressed)]);
+    const deviations = [
+      ["two pushes", Uint8Array.from([0x16, ...redeem, 0x01, 0x00]), [sig, pubkey]],
+      ["21-byte push", Uint8Array.from([0x15, ...redeem.slice(0, 21)]), [sig, pubkey]],
+      ["23-byte push", Uint8Array.from([0x17, ...redeem, 0x00]), [sig, pubkey]],
+      ["first byte 01", Uint8Array.from([0x16, ...wrongFirst]), [sig, pubkey]],
+      ["second byte 15", Uint8Array.from([0x16, ...wrongSecond]), [sig, pubkey]],
+      ["another key's hash", Uint8Array.from([0x16, ...wrongHash]), [sig, pubkey]],
+      ["one witness item", scriptSig, [sig]],
+      ["three witness items", scriptSig, [sig, pubkey, new Uint8Array([0x00])]],
+      ["32-byte witness key", scriptSig, [sig, pubkey.slice(0, 32)]],
+      ["uncompressed witness key", uncompressedScript, [sig, uncompressed]],
+    ];
+    for (const [name, badScript, badWitness] of deviations) {
+      assert.deepEqual(read(badScript, badWitness), manualNeeded, name);
+    }
+  }
+});
+
+test("11a. both signs of a key are accepted in every form", () => {
+  const sig = Uint8Array.from([0x30, 0x44, ...new Array(68).fill(0x11), 0x01]);
+  const keys = [];
+  for (let n = 1n; keys.length < 2; n += 1n) {
+    const pubkey = secp256k1.getPublicKey(toBytes32(n), true);
+    if (!keys.some((key) => key[0] === pubkey[0])) keys.push(pubkey);
+  }
+  for (const pubkey of keys) {
+    const p2pkhSig = Uint8Array.from([sig.length, ...sig, pubkey.length, ...pubkey]);
+    const forms = [
+      { kind: "p2pkh", scriptSig: p2pkhSig, witness: [], manual: false },
+      { kind: "p2wpkh", scriptSig: new Uint8Array(), witness: [sig, pubkey], manual: false },
+      { kind: "manual-unverified", scriptSig: new Uint8Array(), witness: [], manual: true },
+    ];
+    for (const form of forms) {
+      const input = { ...vectorInputBase(), scriptSig: form.scriptSig, witness: form.witness };
+      const tx = serializeTxLocal({ inputs: [input], outputs: [opReturnOutput(hexToBytes(NOTIFY.blinded))] });
+      const parsed = parseRawTx(tx);
+      const found = form.manual ? extractDesignatedPubKey(parsed, pubkey, 0) : extractDesignatedPubKey(parsed);
+      assert.deepEqual(found, {
+        status: "found",
+        pubkey,
+        compressedPubkey: pubkey,
+        inputIndex: 0,
+        kind: form.kind,
+      });
+    }
+  }
+});
+
+test("11a. inputs that are no key reveal are skipped", () => {
+  const priv = toBytes32(1n);
+  const pubkey = secp256k1.getPublicKey(priv, true);
+  const uncompressed = secp256k1.getPublicKey(priv, false);
+  const otherPubkey = secp256k1.getPublicKey(toBytes32(2n), true);
+  const sig = Uint8Array.from([0x30, 0x44, ...new Array(68).fill(0x11), 0x01]);
+  const twentyBytes = Uint8Array.from({ length: 20 }, (_, i) => i + 1);
+  const noPoint = Uint8Array.from([0x02, ...new Array(32).fill(0xff)]);
+  const twoPushes = (first, second) => Uint8Array.from([first.length, ...first, second.length, ...second]);
+  const wrongPrefix = Uint8Array.from([0x05, ...pubkey.slice(1)]);
+  const hybrid = (prefix) => {
+    const key = uncompressed.slice();
+    key[0] = prefix;
+    return key;
+  };
+  const empty = new Uint8Array();
+  const badReveals = [
+    { scriptSig: twoPushes(twentyBytes, pubkey), witness: [] },
+    { scriptSig: twoPushes(sig, twentyBytes), witness: [] },
+    { scriptSig: twoPushes(sig, wrongPrefix), witness: [] },
+    { scriptSig: twoPushes(sig, hybrid(0x06)), witness: [] },
+    { scriptSig: twoPushes(sig, hybrid(0x07)), witness: [] },
+    { scriptSig: twoPushes(sig, noPoint), witness: [] },
+    { scriptSig: empty, witness: [sig, pubkey, new Uint8Array([0x00])] },
+    { scriptSig: empty, witness: [sig, noPoint] },
+  ];
+  for (const bad of badReveals) {
+    const first = { txid: hexToBytes("55".repeat(32)), vout: 0, sequence: 0xffffffff, ...bad };
+    const second = { txid: hexToBytes("66".repeat(32)), vout: 1, sequence: 0xffffffff, scriptSig: empty, witness: [sig, otherPubkey] };
+    const tx = serializeTxLocal({ inputs: [first, second], outputs: [opReturnOutput(hexToBytes(NOTIFY.blinded))] });
+    assert.deepEqual(extractDesignatedPubKey(parseRawTx(tx)), {
+      status: "found",
+      pubkey: otherPubkey,
+      compressedPubkey: otherPubkey,
+      inputIndex: 1,
+      kind: "p2wpkh",
+    });
+  }
+});
+
+test("11a. a signature is recognised with and without its sighash byte", () => {
+  const pubkey = hexToBytes(NOTIFY.pubkey);
+  const body = Uint8Array.from({ length: 68 }, (_, i) => (i * 7) & 255);
+  const withoutSighash = Uint8Array.from([0x30, body.length, ...body]);
+  const withSighash = Uint8Array.from([...withoutSighash, 0x01]);
+  const shortest = Uint8Array.from([0x30, 0x06, 0, 0, 0, 0, 0, 0, 0x01]);
+  const read = (sig) => {
+    const push = sig.length <= 75
+      ? [sig.length, ...sig]
+      : [0x4c, sig.length, ...sig];
+    const scriptSig = Uint8Array.from([...push, pubkey.length, ...pubkey]);
+    const input = { ...vectorInputBase(), scriptSig, witness: [] };
+    const tx = serializeTxLocal({ inputs: [input], outputs: [opReturnOutput(hexToBytes(NOTIFY.blinded))] });
+    return extractDesignatedPubKey(parseRawTx(tx));
+  };
+  for (const sig of [withoutSighash, withSighash, shortest]) {
+    assert.deepEqual(read(sig), {
+      status: "found",
+      pubkey,
+      compressedPubkey: pubkey,
+      inputIndex: 0,
+      kind: "p2pkh",
+    });
+  }
+  const wrongStart = withSighash.slice();
+  wrongStart[0] = 0x31;
+  const length80 = withoutSighash.slice();
+  length80[1] = 0x80;
+  const lengthFf = withoutSighash.slice();
+  lengthFf[1] = 0xff;
+  const longFormBody = Uint8Array.from({ length: 128 }, (_, i) => (i * 7) & 255);
+  const longFormWithSighash = Uint8Array.from([0x30, 0x80, ...longFormBody, 0x01]);
+  const longFormWithoutSighash = longFormWithSighash.slice(0, -1);
+  const invalid = [
+    withoutSighash.slice(0, -1),
+    Uint8Array.from([...withoutSighash, 0x01, 0x02]),
+    wrongStart,
+    length80,
+    lengthFf,
+    longFormWithSighash,
+    longFormWithoutSighash,
+    Uint8Array.from([0x30, 0x06, 0, 0, 0, 0, 0, 0]),
+  ];
+  for (const sig of invalid) {
+    assert.deepEqual(read(sig), { status: "manual-needed", pubkey: null, inputIndex: null, kind: "manual-unverified" });
+  }
+});
+
+test("11a. a manual key may be typed as hex, with spaces around it", () => {
+  const priv = toBytes32(1n);
+  const compressed = secp256k1.getPublicKey(priv, true);
+  const uncompressed = secp256k1.getPublicKey(priv, false);
+  const input = { ...vectorInputBase(), scriptSig: new Uint8Array(), witness: [] };
+  const tx = serializeTxLocal({ inputs: [input], outputs: [opReturnOutput(hexToBytes(NOTIFY.blinded))] });
+  const parsed = parseRawTx(tx);
+  for (const pubkey of [compressed, uncompressed]) {
+    const fromBytes = extractDesignatedPubKey(parsed, pubkey, 0);
+    const fromHex = extractDesignatedPubKey(parsed, "  " + bytesToHex(pubkey) + "\n", 0);
+    assert.deepEqual(fromHex, fromBytes);
+    assert.deepEqual(fromHex, {
+      status: "found",
+      pubkey,
+      compressedPubkey: compressed,
+      inputIndex: 0,
+      kind: "manual-unverified",
+    });
+  }
+});
+
+test("11a. a transaction that shows no key asks for one", () => {
+  const input = { ...vectorInputBase(), scriptSig: new Uint8Array(), witness: [] };
+  const tx = serializeTxLocal({ inputs: [input], outputs: [opReturnOutput(hexToBytes(NOTIFY.blinded))] });
+  const result = bip47DecodeNotificationTx(bytesToHex(tx), toBytes32(1n));
+  assert.equal(result.status, "manual-needed");
+  assert.equal(result.inputIndex, null);
+  assert.equal(result.kind, "manual-unverified");
+  assert.deepEqual(Object.keys(result).sort(), ["inputIndex", "kind", "status"]);
+});
+
 test("11b. a manual designated key must name its input; the mask uses that input's outpoint", () => {
   const aPriv = wifToPriv(NOTIFY.wif);
   const priv = bobNotifPrivFromMnemonic();
@@ -791,6 +991,215 @@ test("15. lifecycle: private and shared buffers are zeroed after a successful ro
 });
 
 // ── 16. Removed exports ──────────────────────────────────────────────────────
+
+test("17. a notification payload of another version is reported, not decoded", () => {
+  const tx = parseRawTx(hexToBytes(NOTIFY.tx));
+  const payload = hexToBytes(NOTIFY.blinded);
+  payload[0] = 0x02;
+  const outputs = tx.outputs.map((output) => output.script[0] === 0x6a ? opReturnOutput(payload) : output);
+  const rebuilt = serializeTxLocal({ version: tx.version, inputs: tx.inputs, outputs, locktime: tx.locktime });
+  const notificationPriv = bobNotifPrivFromMnemonic();
+  const expected = { status: "unsupported-version", version: 2 };
+  try {
+    assert.deepEqual(bip47DecodeNotificationTx(rebuilt, notificationPriv), expected);
+    assert.deepEqual(bip47DecodeNotificationTx(rebuilt, null), expected);
+  } finally {
+    notificationPriv.fill(0);
+  }
+});
+
+test("17. the notification transaction may be given as bytes or as text with spaces around it", () => {
+  const notificationPriv = bobNotifPrivFromMnemonic();
+  try {
+    const expected = bip47DecodeNotificationTx(NOTIFY.tx, notificationPriv);
+    assert.deepEqual(bip47DecodeNotificationTx(hexToBytes(NOTIFY.tx), notificationPriv), expected);
+    assert.deepEqual(bip47DecodeNotificationTx(` \t\n${NOTIFY.tx}\n\t `, notificationPriv), expected);
+  } finally {
+    notificationPriv.fill(0);
+  }
+});
+
+test("17. the payload's push must account for every byte", () => {
+  const plain = hexToBytes(NOTIFY.plain);
+  const input = { ...vectorInputBase(), scriptSig: new Uint8Array(), witness: [] };
+  const payloadOf = (script) => bip47Module.bip47NotificationPayload(parseRawTx(serializeTxLocal({
+    inputs: [input],
+    outputs: [{ amount: 0n, script }],
+  })));
+  const ambiguous = (error) => error instanceof Bip47Error && error.code === "AMBIGUOUS_PAYLOAD";
+  assert.throws(
+    () => payloadOf(Uint8Array.from([0x6a, 0x4c, 0x4f, ...plain.subarray(0, 79), 0x61])),
+    ambiguous,
+    "the stray opcode must not make a 79-byte push acceptable",
+  );
+  for (const script of [
+    Uint8Array.from([0x6a, 0x4c, 0x50, ...plain]),
+    Uint8Array.from([0x6a, 0x4d, 0x50, 0x00, ...plain]),
+    Uint8Array.from([0x6a, 0x4e, 0x50, 0x00, 0x00, 0x00, ...plain]),
+  ]) {
+    assert.deepEqual(payloadOf(script), plain);
+  }
+});
+
+test("17. equal bytes are equal in length too", () => {
+  const filled = Uint8Array.from([0, 1, 2, 255]);
+  assert.equal(equalBytes(filled, filled.slice()), true);
+  const differentFirst = filled.slice();
+  differentFirst[0] = 1;
+  assert.equal(equalBytes(filled, differentFirst), false);
+  const differentLast = filled.slice();
+  differentLast[differentLast.length - 1] = 254;
+  assert.equal(equalBytes(filled, differentLast), false);
+  for (const other of [
+    filled.slice(0, filled.length - 1),
+    Uint8Array.from([...filled, 0]),
+    new Uint8Array(),
+  ]) {
+    assert.equal(equalBytes(filled, other), false);
+    assert.equal(equalBytes(other, filled), false);
+  }
+  assert.equal(equalBytes(new Uint8Array(), new Uint8Array()), true);
+  for (const other of [Array.from(filled), null]) {
+    assert.equal(equalBytes(filled, other), false);
+    assert.equal(equalBytes(other, filled), false);
+  }
+});
+
+test("17. an output without a script does not count as a payment to the notification address", () => {
+  const notificationPriv = bobNotifPrivFromMnemonic();
+  try {
+    const tx = parseRawTx(hexToBytes(NOTIFY.tx));
+    const ownScript = p2pkhScript(secp256k1.getPublicKey(notificationPriv, true));
+    let replacements = 0;
+    const outputs = tx.outputs.map((output) => {
+      if (!equalBytes(output.script, ownScript)) return output;
+      replacements += 1;
+      return { ...output, script: new Uint8Array() };
+    });
+    assert.equal(replacements, 1);
+    const rebuilt = serializeTxLocal({ version: tx.version, inputs: tx.inputs, outputs, locktime: tx.locktime });
+    const withoutPayment = bip47DecodeNotificationTx(rebuilt, notificationPriv);
+    assert.equal(withoutPayment.hasOutputToNotificationAddress, false);
+    assert.equal(withoutPayment.recipientCheck, "does-not-pay-this-notification-address");
+    const unchanged = bip47DecodeNotificationTx(NOTIFY.tx, notificationPriv);
+    assert.equal(unchanged.hasOutputToNotificationAddress, true);
+    assert.equal(unchanged.recipientCheck, "pays-this-notification-address");
+  } finally {
+    notificationPriv.fill(0);
+  }
+});
+
+test("17. an unknown network is refused", () => {
+  const root = aliceRootFromSeed();
+  const badNetwork = (error) => error instanceof Bip47Error && error.code === "BAD_NETWORK";
+  try {
+    for (const network of [undefined, "", "main", "Mainnet", "bitcoin"]) {
+      assert.throws(() => bip47AccountNode(root, network), badNetwork);
+    }
+  } finally {
+    root.wipePrivateData();
+  }
+});
+
+test("17. receive rows wipe what they derive", () => {
+  const bobRoot = bobRootFromMnemonic();
+  const bobAccount = bip47AccountNode(bobRoot, "mainnet");
+  const b0Node = bobRoot.derive("m/47'/0'/0'/0");
+  const b0 = b0Node.privateKey;
+  const aliceDecoded = decodePaymentCode(ALICE.code);
+  const recordWipes = (fn) => {
+    const records = [];
+    const inheritedFill = Object.getPrototypeOf(Uint8Array.prototype).fill;
+    Uint8Array.prototype.fill = function (value, start, end) {
+      if (value === 0 && start === undefined && end === undefined) records.push(bytesToHex(this));
+      return inheritedFill.call(this, value, start, end);
+    };
+    try {
+      fn();
+    } finally {
+      delete Uint8Array.prototype.fill;
+    }
+    return records;
+  };
+  let row = null;
+  try {
+    const b0Hex = bytesToHex(b0);
+    assert.equal(b0Hex, BOB.b[0]);
+    const childRecords = recordWipes(() => {
+      bobAccount.deriveChild(0).wipePrivateData();
+    });
+    const childB0Wipes = childRecords.filter((record) => record === b0Hex).length;
+    const records = recordWipes(() => {
+      row = bip47ReceiveRow(bobAccount, aliceDecoded, 0, "mainnet");
+    });
+    assert.ok(records.includes(SHARED_X[0]), "the shared x was recorded before a full zero fill");
+    assert.equal(
+      records.filter((record) => record === b0Hex).length,
+      childB0Wipes + 1,
+      "the row recorded its copy of b0 in addition to the child node's own wipe",
+    );
+    assert.ok(
+      records.includes(bytesToHex(sha256(hexToBytes(SHARED_X[0])))),
+      "the tweak was recorded before a full zero fill",
+    );
+    assert.ok(row);
+    assert.equal(row.index, 0);
+    assert.equal(row.address, PAIR_ADDRESSES[0]);
+    assert.equal(bytesToHex(row.privateKey), "d687f6b820e6e3d47296b01f3b73ccdc930eded39d559921a7dd8ed81b2c8f82");
+  } finally {
+    if (row && row.privateKey) row.privateKey.fill(0);
+    b0.fill(0);
+    b0Node.wipePrivateData();
+    bobAccount.wipePrivateData();
+    bobRoot.wipePrivateData();
+  }
+});
+
+test("17. hex text is checked before it is read", () => {
+  for (const value of ["0", "abc", "zz", "0g", " 00", "00 ", null, 12]) {
+    assert.throws(() => hexToBytes(value), /Invalid hexadecimal input\./);
+  }
+  const empty = hexToBytes("");
+  assert.deepEqual(empty, new Uint8Array());
+  assert.equal(bytesToHex(empty), "");
+  const bytes = hexToBytes("00FFab");
+  assert.deepEqual(bytes, Uint8Array.from([0, 255, 171]));
+  assert.equal(bytesToHex(bytes), "00ffab");
+});
+
+test("17. a payment code is refused when a part has the wrong shape", () => {
+  const { publicKey, chainCode } = decodePaymentCode(ALICE.code);
+  for (const key of [
+    publicKey.slice(0, 32),
+    Uint8Array.from([...publicKey, 0]),
+    secp256k1.Point.fromBytes(publicKey).toBytes(false),
+  ]) {
+    assert.throws(() => bip47Payload(key, chainCode), /compressed 33-byte/);
+  }
+  const invalidKeys = [
+    publicKey.slice(0, 32),
+    Uint8Array.from([...publicKey, 0]),
+    Uint8Array.from([0x02, ...Array(32).fill(0xff)]),
+    Array.from(publicKey),
+  ];
+  for (const key of invalidKeys) assert.throws(() => bip47Payload(key, chainCode));
+  for (const chain of [chainCode.slice(0, 31), Uint8Array.from([...chainCode, 0])]) {
+    assert.throws(() => bip47Payload(publicKey, chain));
+  }
+  for (const features of [-1, 256, 1.5, "1"]) {
+    assert.throws(() => bip47Payload(publicKey, chainCode, features));
+  }
+  for (const reserved of [new Uint8Array(12), new Uint8Array(14), Array(13).fill(0)]) {
+    assert.throws(() => bip47Payload(publicKey, chainCode, 0, reserved));
+  }
+  const reserved = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+  for (const features of [0, 255]) {
+    const payload = bip47Payload(publicKey, chainCode, features, reserved);
+    const expected = Uint8Array.from([0x01, features, ...publicKey, ...chainCode, ...reserved]);
+    assert.equal(payload.length, 80);
+    assert.deepEqual(payload, expected);
+  }
+});
 
 test("16. the blinded-payload exports no longer exist", () => {
   assert.equal(bip47Module.bip47BlindNotification, undefined);

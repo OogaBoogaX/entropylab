@@ -10,9 +10,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { HDKey as ScureHDKey } from "@scure/bip32";
-import { mnemonicToSeedSync as scureMnemonicToSeed } from "@scure/bip39";
+import { entropyToMnemonic, mnemonicToSeedSync as scureMnemonicToSeed, validateMnemonic as scureValidateMnemonic } from "@scure/bip39";
+import { wordlist as scureBip39English } from "@scure/bip39/wordlists/english.js";
 import { deriveLndNode, deriveLdkNode, isKnownInternalVersion, hodlInitLn, hodlLnWipeMem, hodlLnSetWorkerFactory } from "../src/js/lightning.js";
-import { createLnKeyHandler } from "../src/js/lightning-derive.js";
+import { createLnKeyHandler, deriveLightning } from "../src/js/lightning-derive.js";
+import { HDKey } from "../src/js/hdkey.js";
 import { aezeedDecode } from "../src/js/aezeed.js";
 import { hashesReady } from "../src/js/hashes.js";
 import { secp256k1Ready } from "../src/js/secp256k1.js";
@@ -540,6 +542,322 @@ const clnExpectedAddresses = (mnemonic, network) => {
   const hrp = network === "testnet" ? "tb" : "bc";
   return Array.from({ length: 10 }, (_, index) => p2wpkh(chain.deriveChild(index).publicKey, hrp));
 };
+
+test("a mistyped LDK phrase is refused and derives nothing", () => {
+  const phrases = [];
+  for (const entropyLength of [16, 20, 24, 28, 32]) {
+    const entropy = Uint8Array.from({ length: entropyLength }, (_, index) => (index * 31 + entropyLength) & 0xff);
+    const phrase = entropyToMnemonic(entropy, scureBip39English);
+    const words = phrase.split(" ");
+    assert.equal(words.length, (entropyLength * 3) / 4);
+    assert.ok(scureValidateMnemonic(phrase, scureBip39English));
+    phrases.push(phrase);
+    const derived = deriveLightning({ format: "bip39", words });
+    assert.equal(derived.result.nodePubKey, ldkExpected(phrase, "").nodePubKey);
+  }
+
+  const refusal = (words) => {
+    let error = null;
+    try {
+      deriveLightning({ format: "bip39", words });
+    } catch (thrown) {
+      error = thrown;
+    }
+    assert.ok(error, "a mistyped phrase derived");
+    return error;
+  };
+
+  const words12 = phrases[0].split(" ");
+  let swapped = null;
+  for (let left = 0; left < words12.length && swapped === null; left++) {
+    for (let right = left + 1; right < words12.length; right++) {
+      if (words12[left] === words12[right]) continue;
+      const candidate = [...words12];
+      [candidate[left], candidate[right]] = [candidate[right], candidate[left]];
+      if (!scureValidateMnemonic(candidate.join(" "), scureBip39English)) {
+        swapped = candidate;
+        break;
+      }
+    }
+  }
+  assert.ok(swapped, "no different-word swap produced a bad checksum");
+
+  const replaced = [...words12];
+  const replacement = scureBip39English.find((word) => {
+    if (word === replaced[replaced.length - 1]) return false;
+    const candidate = [...replaced];
+    candidate[candidate.length - 1] = word;
+    return !scureValidateMnemonic(candidate.join(" "), scureBip39English);
+  });
+  assert.ok(replacement, "no replacement word produced a bad checksum");
+  replaced[replaced.length - 1] = replacement;
+
+  for (const candidate of [swapped, replaced, Array(12).fill("abandon")]) {
+    assert.equal(scureValidateMnemonic(candidate.join(" "), scureBip39English), false);
+    assert.match(refusal(candidate).message, /checksum/i);
+  }
+
+  for (const n of [11, 13, 25]) {
+    assert.deepEqual(refusal(Array(n).fill("abandon")).vars, { n });
+  }
+  const emptyError = refusal([]);
+  assert.ok(typeof emptyError.key === "string" && emptyError.key.length > 0);
+
+  const unknownAt3 = [...words12];
+  unknownAt3[2] = "abandn";
+  assert.deepEqual(refusal(unknownAt3).vars, { n: 3, word: "abandn" });
+  const unknownAt3And7 = [...unknownAt3];
+  unknownAt3And7[6] = "notaword";
+  assert.deepEqual(refusal(unknownAt3And7).vars, { n: 3, word: "abandn" });
+});
+
+test("every well-formed passphrase is accepted for LDK", () => {
+  const words = BIP39_VECTOR_WORDS.split(" ");
+  const accepted = [
+    "\uE000",
+    "\uFFFD",
+    "\uFFFF",
+    "\uD7FF",
+    "\uFF50\uFF41\uFF53\uFF53",
+    "\u{10000}",
+    "\u{10FFFF}",
+    "\u0061\u{10FFFF}\uE000",
+  ];
+  for (const passphrase of accepted) {
+    const expected = ldkExpected(BIP39_VECTOR_WORDS, passphrase);
+    const derived = deriveLightning({ format: "bip39", words, passphrase });
+    assert.equal(derived.result.nodePubKey, expected.nodePubKey);
+    assert.equal(derived.secret.rootXprv, expected.rootXprv);
+  }
+
+  const refused = [
+    "\uD800\uE000",
+    "\uDBFF\uE000",
+    "\uDBFF",
+    "\uDFFF",
+    "\uDFFF\u0061",
+    "\u{10000}\uDC00",
+    "\uDC00\uD800",
+  ];
+  for (const passphrase of refused) {
+    let error = null;
+    try {
+      deriveLightning({ format: "bip39", words, passphrase });
+    } catch (thrown) {
+      error = thrown;
+    }
+    assert.ok(error, "an ill-formed passphrase derived");
+    assert.equal(error.code, "passphrase-utf8");
+  }
+});
+
+test("an unknown seed format is refused", () => {
+  const words = BIP39_VECTOR_WORDS.split(" ");
+  for (const [index, format] of [undefined, "", "BIP39", "bip-39", "aezeed2"].entries()) {
+    assert.throws(() => deriveLightning({ format, words }));
+
+    const messages = [];
+    const handler = createLnKeyHandler((message) => messages.push(message));
+    const run = 100 + index;
+    handler({ type: "derive", run, format: "bip39", words, passphrase: "" });
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].type, "derived");
+    assert.equal(messages[0].run, run);
+
+    handler({ type: "reveal", run: run + 100 });
+    assert.equal(messages.length, 2);
+    assert.equal(messages[1].type, "revealed");
+    assert.equal(messages[1].run, run + 100);
+    assert.equal(
+      messages[1].secrets.rootXprv,
+      ldkExpected(BIP39_VECTOR_WORDS, "").rootXprv,
+    );
+
+    handler({ type: "derive", run: run + 200, format, words });
+    assert.equal(messages.length, 3);
+    assert.equal(messages[2].type, "error");
+    assert.equal(messages[2].run, run + 200);
+
+    handler({ type: "reveal", run: run + 300 });
+    assert.equal(messages.length, 4);
+    assert.equal(messages[3].type, "revealed");
+    assert.equal(messages[3].run, run + 300);
+    assert.equal(messages[3].secrets, null);
+  }
+});
+
+test("a chosen hsm_secret file drops the secrets of the result before it", () => {
+  const words = BIP39_VECTOR_WORDS.split(" ");
+  const expectedXprv = ldkExpected(BIP39_VECTOR_WORDS, "").rootXprv;
+  const files = [new Uint8Array([1, 2, 3, 4, 5]), clnType2File(CLN_ABANDON)];
+
+  for (let index = 0; index < files.length; index++) {
+    const messages = [];
+    const handler = createLnKeyHandler((message) => messages.push(message));
+    const run = index * 10 + 1;
+    handler({ type: "derive", run, format: "bip39", words });
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].type, "derived");
+
+    handler({ type: "reveal", run: run + 1 });
+    const before = messages[messages.length - 1];
+    assert.equal(before.type, "revealed");
+    assert.ok(before.secrets);
+    assert.equal(before.secrets.rootXprv, expectedXprv);
+
+    handler({ type: "load-hsm", run: run + 2, bytes: files[index] });
+    handler({ type: "reveal", run: run + 3 });
+    const after = messages[messages.length - 1];
+    assert.equal(after.type, "revealed");
+    assert.equal(after.run, run + 3);
+    assert.equal(after.secrets, null);
+  }
+});
+
+test("the nodes of a derivation are wiped", () => {
+  const records = [];
+  const originalWipe = HDKey.prototype.wipePrivateData;
+  try {
+    HDKey.prototype.wipePrivateData = function () {
+      const privateKey = this.privateKey;
+      records.push(privateKey ? bytesToHex(privateKey) : null);
+      return originalWipe.call(this);
+    };
+
+    const entropy = hexToBytes("000102030405060708090a0b0c0d0e0f");
+    const lndMaster = ScureHDKey.fromMasterSeed(entropy);
+    const lndNode = lndMaster.derive("m/1017'/0'/6'/0/0");
+    const expectedLnd = [bytesToHex(lndNode.privateKey), bytesToHex(lndMaster.privateKey)];
+    deriveLndNode(entropy, 0);
+    assert.deepEqual(records.filter((key) => key !== null).slice(-2), expectedLnd);
+
+    records.length = 0;
+    const ldkSeed = scureMnemonicToSeed(BIP39_VECTOR_WORDS, "");
+    const firstMaster = ScureHDKey.fromMasterSeed(ldkSeed);
+    const secondMaster = ScureHDKey.fromMasterSeed(firstMaster.privateKey);
+    const ldkNode = secondMaster.deriveChild(0x80000000);
+    const expectedLdk = [
+      bytesToHex(ldkNode.privateKey),
+      bytesToHex(secondMaster.privateKey),
+      bytesToHex(firstMaster.privateKey),
+    ];
+    deriveLdkNode(BIP39_VECTOR_WORDS, "");
+    assert.deepEqual(records.filter((key) => key !== null).slice(-3), expectedLdk);
+
+    records.length = 0;
+    const clnSeed = scureMnemonicToSeed(CLN_ABANDON, "");
+    const clnMaster = ScureHDKey.fromMasterSeed(clnSeed);
+    const clnAccount = clnMaster.derive("m/86'/0'/0'");
+    const clnChain = clnAccount.deriveChild(0);
+    const expectedCln = [];
+    for (let index = 0; index < 10; index++) {
+      expectedCln.push(bytesToHex(clnChain.deriveChild(index).privateKey));
+    }
+    expectedCln.push(
+      bytesToHex(clnChain.privateKey),
+      bytesToHex(clnAccount.privateKey),
+      bytesToHex(clnMaster.privateKey),
+    );
+
+    const messages = [];
+    const handler = createLnKeyHandler((message) => messages.push(message));
+    handler({
+      type: "derive",
+      run: 9,
+      format: "cln-hsm",
+      network: "bitcoin",
+      words: CLN_ABANDON.split(" "),
+      text: CLN_ABANDON,
+    });
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].type, "derived");
+    const nonNull = records.filter((key) => key !== null);
+    assert.deepEqual(nonNull.slice(-expectedCln.length), expectedCln);
+  } finally {
+    HDKey.prototype.wipePrivateData = originalWipe;
+  }
+});
+
+test("the seeds of a derivation are wiped", () => {
+  const ldkSeedHex = bytesToHex(scureMnemonicToSeed(BIP39_VECTOR_WORDS, ""));
+  const clnSeedHex = bytesToHex(scureMnemonicToSeed(CLN_ABANDON, ""));
+  const fills = [];
+  const returnedPrivateKeys = [];
+  const inheritedFill = Object.getPrototypeOf(Uint8Array.prototype).fill;
+  const privateKeyDescriptor = Object.getOwnPropertyDescriptor(HDKey.prototype, "privateKey");
+  assert.ok(privateKeyDescriptor && privateKeyDescriptor.get);
+
+  try {
+    Uint8Array.prototype.fill = function (...args) {
+      if (args.length === 1 && args[0] === 0) fills.push(bytesToHex(this));
+      return inheritedFill.apply(this, args);
+    };
+    Object.defineProperty(HDKey.prototype, "privateKey", {
+      ...privateKeyDescriptor,
+      get() {
+        const privateKey = privateKeyDescriptor.get.call(this);
+        if (privateKey instanceof Uint8Array) returnedPrivateKeys.push(privateKey);
+        return privateKey;
+      },
+    });
+
+    deriveLdkNode(BIP39_VECTOR_WORDS, "");
+    assert.ok(fills.includes(ldkSeedHex), "the LDK seed was not filled with zero");
+    assert.ok(returnedPrivateKeys.length > 0, "the privateKey getter returned no arrays");
+    for (const privateKey of returnedPrivateKeys) {
+      assert.ok(privateKey.every((byte) => byte === 0), "a returned private key was not wiped");
+    }
+
+    fills.length = 0;
+    returnedPrivateKeys.length = 0;
+    const messages = [];
+    const handler = createLnKeyHandler((message) => messages.push(message));
+    handler({
+      type: "derive",
+      run: 10,
+      format: "cln-hsm",
+      network: "bitcoin",
+      words: CLN_ABANDON.split(" "),
+      text: CLN_ABANDON,
+    });
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].type, "derived");
+    // deriveClnNode and hodlLnDeriveClnAccount each wipe the CLN seed once.
+    assert.equal(
+      fills.filter((fill) => fill === clnSeedHex).length,
+      2,
+      "the CLN seed was not filled with zero by both derivations",
+    );
+  } finally {
+    Object.defineProperty(HDKey.prototype, "privateKey", privateKeyDescriptor);
+    delete Uint8Array.prototype.fill;
+  }
+});
+
+test("a refused aezeed derivation wipes the opened seed", () => {
+  const fills = [];
+  const inheritedFill = Object.getPrototypeOf(Uint8Array.prototype).fill;
+  try {
+    Uint8Array.prototype.fill = function (...args) {
+      if (args.length === 1 && args[0] === 0) fills.push(bytesToHex(this));
+      return inheritedFill.apply(this, args);
+    };
+
+    const words = (
+      "ability result leisure oven shiver wedding toe broccoli exclude " +
+      "mosquito kind van action waste merit bundle robust source able " +
+      "advice core humor kitchen siren"
+    ).split(" ");
+    assert.throws(
+      () => deriveLightning({ format: "aezeed", words, passphrase: "", coinType: 2 }),
+      /Coin type/,
+    );
+    assert.ok(fills.includes("000102030405060708090a0b0c0d0e0f"), "the entropy was not wiped");
+    assert.ok(fills.includes("0001020304"), "the salt was not wiped");
+  } finally {
+    delete Uint8Array.prototype.fill;
+  }
+});
 
 test("the test's bech32 encoder matches the BIP173 example", () => {
   const publicKey = hexToBytes("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
