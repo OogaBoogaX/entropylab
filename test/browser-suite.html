@@ -3756,6 +3756,30 @@
     await until(() => document.getElementById("vanity-status").textContent.includes("account 3 is now on the key"), "Update key to set the account", 60000);
     assert(document.getElementById("vanity-source-path").textContent.includes("m/84'/0'/3'/{0-1}/{0-9}"), "the selected-key panel shows the new BIP-88 path template");
     equal([...document.querySelectorAll("#key-tabs .key-tab")].map((tab) => tab.textContent.trim()).join(","), "Key Station,c55401c7", "an account change keeps the same fingerprint and tab");
+    // Vanity: impossible nested SegWit prefixes explain the rejection and stay disabled.
+    {
+      const script = document.getElementById("vanity-script");
+      script.value = "p2sh-p2wpkh";
+      script.dispatchEvent(new Event("change", { bubbles: true }));
+      await wait(0);
+      const note = document.getElementById("vanity-estimate");
+      const button = document.getElementById("vanity-go");
+      input(document.getElementById("vanity-prefix"), "A");
+      assert(!note.hidden, "A possible prefix shows an estimate");
+      assert(note.textContent.includes("1 in 23 "), "A possible prefix has the expected estimate");
+      assert(!button.disabled, "A possible prefix enables the button");
+      const possibleText = note.textContent;
+      input(document.getElementById("vanity-prefix"), "S");
+      assert(!note.hidden, "An impossible prefix shows an explanation");
+      assert(note.textContent !== "", "An impossible prefix has a nonempty explanation");
+      assert(note.textContent !== possibleText, "An impossible prefix replaces the estimate");
+      assert(note.textContent.includes("3S"), "The explanation names the impossible prefix");
+      assert(!note.textContent.includes("1 in "), "An impossible prefix has no estimate");
+      assert(button.disabled, "An impossible prefix disables the button");
+      input(document.getElementById("vanity-prefix"), "");
+      assert(note.hidden, "An empty prefix hides the note");
+      assert(button.disabled, "An empty prefix disables the button");
+    }
     // Silent Payments: the prefix filter lowercases, "sp1qq" is fixed, and
     // account 1' of this key is sp1qqtjetnp0fgkeulzm….
     const script = document.getElementById("vanity-script");

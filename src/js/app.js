@@ -27290,10 +27290,17 @@ function hodlVanityEstimate() {
       : hodlVanityBenchPending ? hodlTText("Measuring this device…") : method === "derivation" ? hodlTText("Derivation grind: each candidate is a few BIP32 child steps.") : hodlTText("Passphrase grind: each candidate is a full BIP39 seed stretch.");
     estimateEl.textContent = hodlTText("Prefix “{prefix}” matches about 1 in {count} {type} candidates on average.", { prefix, count: hodlVanityFormatCount(work), type: hodlVanityScript().label }) + " " + timing;
     estimateEl.hidden = false;
-  } catch {
-    // A grey note with nothing in it would still draw its box.
-    estimateEl.textContent = "";
-    estimateEl.hidden = true;
+  } catch (error) {
+    if (error?.code === "impossible-prefix") {
+      estimateEl.textContent = scriptId === "p2sh-p2wpkh"
+        ? hodlTText("No {type} address can start with “{prefix}”: they run from {first} to {last}.", { type: hodlVanityScript().label, prefix: hodlVanityPrefixValue(), first: "31h1…", last: "3R2c…" })
+        : hodlTText("No {type} address can start with “{prefix}”.", { type: hodlVanityScript().label, prefix: hodlVanityPrefixValue() });
+      estimateEl.hidden = false;
+    } else {
+      // A grey note with nothing in it would still draw its box.
+      estimateEl.textContent = "";
+      estimateEl.hidden = true;
+    }
   }
 }
 function hodlVanityStopFirstChanged() {
