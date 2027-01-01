@@ -845,6 +845,36 @@ test("the randomness test wipes the secrets and values it compared", () => {
   ]);
 });
 
+test("the randomness test zeroes the hash lists themselves", () => {
+  const sharesA = parseAll(vectors[3][1]).shares;
+  const sharesB = parseAll(vectors[22][1]).shares;
+  const inheritedSort = Object.getPrototypeOf(Uint32Array.prototype).sort;
+  const lists = [];
+  Uint32Array.prototype.sort = function (...args) {
+    const list = inheritedSort.apply(this, args);
+    lists.push({ list, before: Array.from(list) });
+    return list;
+  };
+  let result;
+  try {
+    result = testSlip39Randomness(sharesA, sharesB);
+  } finally {
+    delete Uint32Array.prototype.sort;
+  }
+  assert.ok(result.ok, "randomness comparison succeeded");
+  assert.equal(
+    lists.length,
+    result.checked.a.values + result.checked.b.values,
+    "captured one hash list per compared value",
+  );
+  lists.forEach(({ list, before }, index) => {
+    const label = `hash list ${index + 1}`;
+    assert.ok(list.length > 0, `${label} has numbers`);
+    assert.ok(before.some((value) => value !== 0), `${label} had a nonzero number before wiping`);
+    assert.ok(list.every((value) => value === 0), `${label} itself was zero-filled`);
+  });
+});
+
 test("a share's digest leaves no copy of the share", () => {
   const share = parseAll(vectors[3][1]).shares[0];
   const preimage = new Uint8Array(9 + share.value.length);
