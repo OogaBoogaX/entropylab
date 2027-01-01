@@ -108,6 +108,33 @@ test("multi-chunk HMAC concatenates like noble 1.x semantics", () => {
   assert.equal(bytesToHex(hmacSha512(key, a, b)), bytesToHex(nobleHmac(nobleSha512, key, joined)));
 });
 
+test("PBKDF2 accepts only whole-number rounds and lengths within its range", () => {
+  const password = utf8("password");
+  const salt = utf8("salt");
+
+  for (const length of [1, 64, 4096]) {
+    const expected = pbkdf2Sync(password, salt, 1, length, "sha512");
+    assert.equal(
+      bytesToHex(pbkdf2Sha512(password, salt, 1, length)),
+      bytesToHex(expected),
+      `one round and ${length} bytes match node:crypto`,
+    );
+  }
+
+  for (const length of [4097, 0, -1, 1.5, "64", NaN]) {
+    assert.throws(() => pbkdf2Sha512(password, salt, 1, length), Error, `length ${String(length)} is refused`);
+  }
+
+  assert.equal(
+    bytesToHex(pbkdf2Sha512(password, salt, 1, 64)),
+    bytesToHex(pbkdf2Sync(password, salt, 1, 64, "sha512")),
+    "one round is accepted as the control for invalid round counts",
+  );
+  for (const rounds of [0, -1, 1.5, "1", NaN]) {
+    assert.throws(() => pbkdf2Sha512(password, salt, rounds, 64), Error, `round count ${String(rounds)} is refused`);
+  }
+});
+
 test("input validation rejects non-bytes and bad PBKDF2 parameters", () => {
   assert.throws(() => sha256("abc"), /Uint8Array/);
   assert.throws(() => hmacSha512("key", utf8("x")), /Uint8Array/);
