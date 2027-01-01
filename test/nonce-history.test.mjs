@@ -697,6 +697,19 @@ test("compareNonceItems compares each pair once and skips identical signatures",
       assert.throws(() => nonceHistoryRecord({ ...base(), ...extra }), Error);
     }
 
+    for (const sighash of [
+      Array.from(fill(6, 32)),
+      "06".repeat(32),
+      6,
+      false,
+      new ArrayBuffer(32),
+    ]) {
+      assert.throws(
+        () => nonceHistoryRecord({ ...base(), sighash, context: fill(9, 4) }),
+        new Error("Nonce history message digests must be 32 bytes."),
+      );
+    }
+
     const emptyContext = base();
     delete emptyContext.sighash;
     emptyContext.context = new Uint8Array();
@@ -710,7 +723,8 @@ test("compareNonceItems compares each pair once and skips identical signatures",
     for (const input of [
       { ...base(), sighash: new Uint8Array(), context: fill(9, 4) },
       { ...noSighash, context: fill(9, 4) },
-      { ...base(), sighash: Array.from(fill(6, 32)), context: fill(9, 4) },
+      { ...base(), sighash: null, context: fill(9, 4) },
+      { ...base(), sighash: undefined, context: fill(9, 4) },
     ]) {
       const record = nonceHistoryRecord(input);
       assert.equal(record.messageTag, tag("context", fill(9, 4)));
