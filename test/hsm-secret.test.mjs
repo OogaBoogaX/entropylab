@@ -64,6 +64,14 @@ const wipedDuring = (run) => {
     return originalFill.apply(this, args);
   };
 
+  const used = new Set();
+  const originalSet = Uint8Array.prototype.set;
+  Uint8Array.prototype.set = function (...args) {
+    used.add(this);
+    if (args[0] instanceof Uint8Array) used.add(args[0]);
+    return originalSet.apply(this, args);
+  };
+
   let result;
   let error;
   try {
@@ -72,12 +80,24 @@ const wipedDuring = (run) => {
     error = caught;
   } finally {
     delete Uint8Array.prototype.fill;
+    delete Uint8Array.prototype.set;
   }
 
   return {
     result,
     error,
     count: (bytes) => counts.get(toHex(bytes)) ?? 0,
+    unwiped: (...ours) => {
+      // Skip caller/result buffers, WebAssembly memory (>= 64 KiB), and public counters.
+      const buffers = new Set(ours.map((bytes) => bytes.buffer));
+      return [...used].filter(
+        (bytes) =>
+          !buffers.has(bytes.buffer) &&
+          bytes.buffer.byteLength < 65_536 &&
+          bytes.length !== 1 &&
+          bytes.some((byte) => byte !== 0),
+      );
+    },
   };
 };
 
@@ -145,7 +165,7 @@ test("hmacSha256 wipes its key block, pads and hashes", () => {
     const outerInput = Uint8Array.from([...outer, ...innerHash]);
     const expected = sha256(outerInput);
 
-    const { result, error, count } = wipedDuring(() => hmacSha256(key, message));
+    const { result, error, count, unwiped } = wipedDuring(() => hmacSha256(key, message));
     assert.ifError(error, `hmacSha256 threw for a ${keyLength}-byte key`);
     assert.equal(
       toHex(result),
@@ -173,6 +193,11 @@ test("hmacSha256 wipes its key block, pads and hashes", () => {
         `the ${name} was not wiped for a ${keyLength}-byte key`,
       );
     }
+    assert.equal(
+      unwiped(key, message, result).length,
+      0,
+      `an array it used still holds data for a ${keyLength}-byte key`,
+    );
   }
 });
 
@@ -191,7 +216,7 @@ test("hkdfSha256 wipes its key, its blocks and its inputs", () => {
   const t2 = new Uint8Array(createHmac("sha256", prk).update(input2).digest());
   const expected = Uint8Array.from([...t1, ...t2]).slice(0, 42);
 
-  const { result, error, count } = wipedDuring(() =>
+  const { result, error, count, unwiped } = wipedDuring(() =>
     hkdfSha256(ikm, salt, info, 42),
   );
   assert.ifError(error, "HKDF threw for RFC 5869 test case 1");
@@ -213,6 +238,11 @@ test("hkdfSha256 wipes its key, its blocks and its inputs", () => {
   ]) {
     assert.ok(count(bytes) >= 1, `HKDF did not wipe ${name}`);
   }
+  assert.equal(
+    unwiped(ikm, salt, info, result).length,
+    0,
+    "HKDF: an array it used still holds data",
+  );
 });
 
 test("hkdfSha256 wipes the output made so far when a later block fails", () => {
@@ -236,7 +266,7 @@ test("hkdfSha256 wipes the output made so far when a later block fails", () => {
     },
   });
 
-  const { error, count } = wipedDuring(() => hkdfSha256(ikm, salt, info, 42));
+  const { error, count, unwiped } = wipedDuring(() => hkdfSha256(ikm, salt, info, 42));
   assert.equal(error, infoError, "HKDF did not propagate the info.length failure");
   assert.ok(reads >= 3, "HKDF did not reach the failing third info.length read");
   assert.ok(
@@ -245,6 +275,11 @@ test("hkdfSha256 wipes the output made so far when a later block fails", () => {
   );
   assert.ok(count(prk) >= 1, "HKDF did not wipe the PRK after the info failure");
   assert.ok(count(t1) >= 1, "HKDF did not wipe T1 after the info failure");
+  assert.equal(
+    unwiped(ikm, salt, info).length,
+    0,
+    "HKDF failure: an array it used still holds data",
+  );
 });
 
 test("deriveClnNode wipes the seed, the node key, the account key and the master key", () => {
