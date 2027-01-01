@@ -3637,7 +3637,6 @@
   "Descriptor {n} cache last hardened key": "Deskriptor {n} Cache letzter gehärteter Schlüssel",
   "EntropyLab wiped the keys, seeds and fields this page held, except in workers that were stopped mid-run: a Vanity grind, and a Lightning worker that did not confirm its wipe in time. Closing the tab covers them.": "EntropyLab hat die Schlüssel, Seeds und Felder, die diese Seite enthielt, gelöscht, außer in Workern, die mitten im Lauf gestoppt wurden: ein Vanity-Grind und ein Lightning-Worker, der sein Löschen nicht rechtzeitig bestätigte. Das Schließen des Tabs deckt sie ab.",
   "Offer amount": "Angebotener Betrag",
-  "The invoice amount is not the amount the offer and the request ask for ({expected} msat).": "Der Rechnungsbetrag ist nicht der Betrag, den das Angebot und die Anfrage verlangen ({expected} msat).",
   "The supplied file was not compared: this proof names its file by a hash this tool does not compute. The proof's own path matches the supplied header, but nothing here ties it to your file.": "Die bereitgestellte Datei wurde nicht verglichen: Dieser Nachweis benennt seine Datei anhand eines Hashs, den dieses Tool nicht berechnet. Der eigene Pfad des Nachweises stimmt mit dem bereitgestellten Header überein, aber nichts hier verbindet ihn mit Ihrer Datei.",
   "Your edits were replaced by the PSBT above.": "Ihre Bearbeitungen wurden durch die obige PSBT ersetzt.",
   "Start with a blank grid": "Beginnen Sie mit einem leeren Raster",
