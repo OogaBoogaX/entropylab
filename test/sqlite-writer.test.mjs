@@ -42,6 +42,8 @@ result = {
   "app_id": con.execute("PRAGMA application_id").fetchone()[0] & 0xFFFFFFFF,
   "schema": con.execute("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY rowid").fetchall(),
   "rows": [[k.hex(), v.hex()] for k, v in con.execute("SELECT key, value FROM main")],
+  "rowids": [r[0] for r in con.execute("SELECT rowid FROM main ORDER BY rowid")],
+  "master_rowids": [r[0] for r in con.execute("SELECT rowid FROM sqlite_master ORDER BY rowid")],
 }
 con.close()
 print(json.dumps(result))
@@ -166,6 +168,178 @@ test("empty tables are rejected", () => {
   const { createDatabase } = loadModule();
   assert.throws(() => createDatabase({ tables: [] }), /no tables/);
   assert.throws(() => createDatabase({ tables: [{ name: "main", sql: MAIN_SQL, rows: [] }] }), /no rows/);
+});
+
+test("integers are stored in 0, 1, 2, 3, 4 or 8 bytes as SQLite reads them", () => {
+  const { encodeRecord } = loadModule();
+  const cases = [
+    [0, "0208"],
+    [1, "0209"],
+    [127, "02017f"],
+    [128, "02020080"],
+    [-1, "0201ff"],
+    [-128, "020180"],
+    [-129, "0202ff7f"],
+    [-200, "0202ff38"],
+    [32767, "02027fff"],
+    [32768, "0203008000"],
+    [-32769, "0203ff7fff"],
+    [8388607, "02037fffff"],
+    [8388608, "020400800000"],
+    [2147483647, "02047fffffff"],
+    [2147483648, "02060000000080000000"],
+    [-(2n ** 63n), "02068000000000000000"],
+  ];
+  for (const [value, expected] of cases) {
+    assert.equal(hex(encodeRecord([value])), expected, String(value));
+  }
+  assert.throws(() => encodeRecord([2n ** 63n]), /sqlite integer out of range/);
+  assert.throws(() => encodeRecord([[]]), /unsupported sqlite column value/);
+});
+
+test("an index record of 1,002 bytes fits and one of 1,003 is refused", () => {
+  const { createDatabase } = loadModule();
+  const makeDatabase = (keyLength) =>
+    createDatabase({
+      tables: [
+        {
+          name: "main",
+          sql: MAIN_SQL,
+          primaryKey: 0,
+          rows: [[new Uint8Array(keyLength), new Uint8Array(1)]],
+        },
+      ],
+    });
+  const db = makeDatabase(998);
+  assert.ok(db.length > 0);
+  assert.equal(db.length % 4096, 0);
+  if (PYTHON_SQLITE) sqliteVerify(db, {});
+  assert.throws(() => makeDatabase(999), /inline limit/);
+});
+
+const NO_INDEX_SQL = "CREATE TABLE main(key BLOB NOT NULL, value BLOB NOT NULL)";
+
+test("a table record of 4,061 bytes fits and one of 4,062 is refused", () => {
+  const { createDatabase } = loadModule();
+  const makeDatabase = (valueLength) =>
+    createDatabase({
+      tables: [
+        {
+          name: "main",
+          sql: NO_INDEX_SQL,
+          rows: [[new Uint8Array(1), new Uint8Array(valueLength)]],
+        },
+      ],
+    });
+  const db = makeDatabase(4056);
+  assert.ok(db.length > 0);
+  assert.equal(db.length % 4096, 0);
+  if (PYTHON_SQLITE) {
+    sqliteVerify(db, {
+      rows: [[hex(new Uint8Array(1)), hex(new Uint8Array(4056))]],
+      schema: [["table", "main", "main", NO_INDEX_SQL]],
+    });
+  }
+  assert.throws(() => makeDatabase(4057), /inline limit/);
+});
+
+test("an index whose dividers do not fit one page is refused", () => {
+  const { createDatabase } = loadModule();
+  const makeRows = (count, keyLength = 997) =>
+    Array.from({ length: count }, (_, i) => {
+      const key = new Uint8Array(keyLength);
+      key[0] = (i >> 8) & 0xff;
+      key[1] = i & 0xff;
+      return [key, new Uint8Array(1)];
+    });
+  const makeDatabase = (rows) =>
+    createDatabase({
+      tables: [{ name: "main", sql: MAIN_SQL, primaryKey: 0, rows }],
+    });
+  const rows = makeRows(20);
+  const db = makeDatabase(rows);
+  assert.ok(db.length > 0);
+  assert.equal(db.length % 4096, 0);
+  if (PYTHON_SQLITE) {
+    sqliteVerify(db, {
+      rows: rows.map(([key, value]) => [hex(key), hex(value)]),
+    });
+  }
+  assert.throws(() => makeDatabase(makeRows(40)), /interior page overflow/);
+
+  const edgeRows = makeRows(25, 805);
+  const edgeDb = makeDatabase(edgeRows);
+  assert.ok(edgeDb.length > 0);
+  assert.equal(edgeDb.length % 4096, 0);
+  if (PYTHON_SQLITE) {
+    sqliteVerify(edgeDb, {
+      rows: edgeRows.map(([key, value]) => [hex(key), hex(value)]),
+    });
+  }
+  assert.throws(() => makeDatabase(makeRows(30, 805)), /interior page overflow/);
+});
+
+test("200 leaf pages fit and 201 are refused", () => {
+  const { createDatabase } = loadModule();
+  const makeDatabase = (count) =>
+    createDatabase({
+      tables: [
+        {
+          name: "main",
+          sql: NO_INDEX_SQL,
+          rows: Array.from({ length: count }, () => [new Uint8Array(1), new Uint8Array(4000)]),
+        },
+      ],
+    });
+  const db = makeDatabase(200);
+  assert.equal(db.length, 202 * 4096);
+  if (PYTHON_SQLITE) {
+    sqliteVerify(db, {
+      rows: Array.from({ length: 200 }, () => [hex(new Uint8Array(1)), hex(new Uint8Array(4000))]),
+      schema: [["table", "main", "main", NO_INDEX_SQL]],
+    });
+  }
+  assert.throws(() => makeDatabase(201), /too many leaf pages/);
+});
+
+test("the header fields and row ids follow the SQLite file format", () => {
+  const { createDatabase } = loadModule();
+  const rows = [
+    [fromHex("01"), fromHex("10")],
+    [fromHex("02"), fromHex("20")],
+    [fromHex("03"), fromHex("30")],
+  ];
+  const db = createDatabase({
+    tables: [{ name: "main", sql: MAIN_SQL, primaryKey: 0, rows }],
+  });
+  const view = new DataView(db.buffer, db.byteOffset, db.byteLength);
+  const u32 = (offset) => view.getUint32(offset, false);
+  assert.equal(u32(24), 1);
+  assert.equal(u32(28), db.length / 4096);
+  assert.equal(u32(40), 1);
+  assert.equal(u32(44), 4);
+  assert.equal(u32(56), 1);
+  assert.equal(u32(92), u32(24));
+  assert.ok(u32(96) >= 3000000 && u32(96) <= 3999999, `SQLite version number was ${u32(96)}`);
+
+  if (PYTHON_SQLITE) {
+    const report = sqliteVerify(db, {
+      rows: rows.map(([key, value]) => [hex(key), hex(value)]),
+    });
+    assert.deepEqual(report.rowids, [1, 2, 3]);
+    assert.deepEqual(report.master_rowids, [1, 2]);
+
+    const tablesWithoutIndex = [
+      { name: "main", sql: NO_INDEX_SQL, rows },
+      { name: "main", sql: NO_INDEX_SQL, primaryKey: null, rows },
+    ];
+    for (const table of tablesWithoutIndex) {
+      const noIndexReport = sqliteVerify(createDatabase({ tables: [table] }), {
+        schema: [["table", "main", "main", NO_INDEX_SQL]],
+      });
+      assert.deepEqual(noIndexReport.master_rowids, [1]);
+    }
+  }
 });
 
 test("build script and template ship the module", () => {
