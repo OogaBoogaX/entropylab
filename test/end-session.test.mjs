@@ -370,6 +370,142 @@ test("End Session confirm blocks a second run and unlocks after either kind of f
   }
 });
 
+const withEndDialog = (run, { navigator } = {}) => {
+  const previousDocument = globalThis.document;
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const replaceNavigator = navigator !== undefined;
+  const doc = new MiniDocument();
+  try {
+    globalThis.document = doc;
+    if (replaceNavigator) {
+      Object.defineProperty(globalThis, "navigator", {
+        configurable: true,
+        value: navigator,
+      });
+    }
+    doc.body.innerHTML = '<button id="opener" type="button"></button>';
+    const calls = { count: 0 };
+    const dialog = endSessionModule.initEndSessionConfirm(() => { calls.count += 1; });
+    const overlay = doc.getElementById("end-session-overlay");
+    const confirm = overlay.querySelector("#end-session-confirm");
+    const cancel = overlay.querySelector("#end-session-cancel");
+    const opener = doc.getElementById("opener");
+    const card = overlay.querySelector("#end-session-dialog");
+    // MiniDocument does not track focus, so each focus target records itself.
+    for (const element of [opener, confirm, cancel, card]) {
+      element.focus = () => { doc.activeElement = element; };
+    }
+    const press = (key, shiftKey = false) => overlay.dispatchEvent({
+      type: "keydown",
+      key,
+      shiftKey,
+      target: doc.activeElement,
+      preventDefault() {},
+    });
+    return run({ doc, dialog, overlay, confirm, cancel, opener, calls, press });
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+    if (replaceNavigator) {
+      if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+      else delete globalThis.navigator;
+    }
+  }
+};
+
+test("Escape, a click on the dimmed page and Cancel close the End Session dialog and end nothing", () => {
+  withEndDialog(({ doc, dialog, overlay, cancel, opener, calls, press }) => {
+    const dismissals = [
+      () => press("Escape"),
+      () => overlay.dispatchEvent({ type: "click", target: overlay }),
+      () => cancel.dispatchEvent({ type: "click", target: cancel }),
+    ];
+    for (const dismiss of dismissals) {
+      dialog.open(opener);
+      assert.equal(dialog.isOpen(), true);
+      assert.equal(doc.activeElement, cancel);
+      dismiss();
+      assert.equal(dialog.isOpen(), false);
+      assert.equal(calls.count, 0);
+      assert.equal(doc.activeElement, opener);
+    }
+  });
+});
+
+test("Tab stays between End Session and Cancel in both directions", () => {
+  withEndDialog(({ doc, dialog, confirm, cancel, opener, calls, press }) => {
+    dialog.open(opener);
+    assert.equal(doc.activeElement, cancel);
+    press("Tab");
+    assert.equal(doc.activeElement, confirm);
+    press("Tab");
+    assert.equal(doc.activeElement, cancel);
+    press("Tab", true);
+    assert.equal(doc.activeElement, confirm);
+    press("Tab", true);
+    assert.equal(doc.activeElement, cancel);
+    assert.equal(dialog.isOpen(), true);
+    assert.equal(calls.count, 0);
+    cancel.dispatchEvent({ type: "click", target: cancel });
+  });
+});
+
+test("End Session in the dialog closes it and runs the end once", () => {
+  withEndDialog(({ doc, dialog, overlay, confirm, opener, calls }) => {
+    dialog.open(opener);
+    assert.equal(dialog.isOpen(), true);
+    confirm.dispatchEvent({ type: "click", target: confirm });
+    assert.equal(dialog.isOpen(), false);
+    assert.equal(calls.count, 1);
+    assert.equal(endSessionModule.initEndSessionConfirm(() => {}), null);
+    assert.equal(doc.querySelectorAll("#end-session-overlay").length, 1);
+    assert.equal(doc.getElementById("end-session-overlay"), overlay);
+  });
+});
+
+test("the dialog itself carries the quit-Edge text only in Edge", () => {
+  withEndDialog(({ doc }) => {
+    const paragraph = doc.getElementById("end-session-edge");
+    assert.ok(paragraph);
+    assert.equal(
+      paragraph.textContent,
+      endSessionModule.endSessionEdgeWarning({ userAgent: EDGE_WINDOWS }),
+    );
+    const card = doc.getElementById("end-session-dialog");
+    const describedBy = card.getAttribute("aria-describedby").split(" ");
+    for (const id of describedBy) assert.ok(doc.getElementById(id));
+    assert.ok(describedBy.includes("end-session-edge"));
+  }, { navigator: { userAgent: EDGE_WINDOWS } });
+
+  withEndDialog(({ doc }) => {
+    assert.equal(doc.getElementById("end-session-edge"), null);
+    const card = doc.getElementById("end-session-dialog");
+    const describedBy = card.getAttribute("aria-describedby").split(" ");
+    assert.equal(describedBy.includes("end-session-edge"), false);
+  }, { navigator: { userAgent: CHROME_WINDOWS } });
+});
+
+test("the ended screen is announced, and without a clipboard function claims no emptied clipboard", async () => {
+  const { doc, win } = fakePage();
+  await endSession({ win, doc });
+  const screenParagraphs = (cleared) => {
+    const doc = new MiniDocument();
+    renderSessionEnded(doc, { clipboardCleared: cleared });
+    return doc.querySelectorAll("[data-session-ended] p").length;
+  };
+  const paragraphs = doc.querySelectorAll("[data-session-ended] p");
+  assert.equal(paragraphs.length, screenParagraphs(false));
+  assert.equal(paragraphs.length, screenParagraphs(true) - 1);
+
+  const endedScreen = doc.querySelector("[data-session-ended]");
+  assert.ok(endedScreen);
+  const statuses = endedScreen.querySelectorAll('[role="status"]');
+  assert.equal(statuses.length, 1);
+  for (const paragraph of paragraphs) {
+    assert.equal(paragraph.closest('[role="status"]'), statuses[0]);
+  }
+});
+
 // Key workers (the Lightning tool's): End session gives each worker it is
 // told about a bounded chance to confirm its own wipe, and the ended screen
 // claims a complete wipe only when every one confirmed.
