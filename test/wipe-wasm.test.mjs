@@ -132,13 +132,14 @@ for (const [name, invalid, capacity] of [
 
 test("bech32m encoding and decoding wipe text, words and prefix from linear memory", async () => {
   const wasm = wasmExports();
-  const prefix = "qjxvkwmzqjxvkwmzqjxv";
+  const prefix = "qjxvkwmzqjxvkwmzqjxvkwmzwvtzpyrjqkxhmbod";
   const words = [0, ...toWords(pattern(65, 37))];
-  const text = bech32mEncode(prefix, words);
-  // Interior markers avoid allocator bookkeeping at the start of freed blocks.
-  const textPart = Uint8Array.from(text.slice(30, 90), (character) => character.charCodeAt(0));
-  const wordPart = Uint8Array.from(words.slice(10, 70));
-  const prefixBytes = Uint8Array.from(prefix, (character) => character.charCodeAt(0));
+  const expected = "qjxvkwmzqjxvkwmzqjxvkwmzwvtzpyrjqkxhmbod1qy49xl99emcpjsntjj77wzp3t2p6e40lypyh9x7yactnscv2k0wsvt6s0x3vhag7ga5frwhyp5m9lq9f6t7z2nnhnrq7k9pav68mpksr9dlfvu4";
+  // The allocator may overwrite the first 24 bytes of a freed block; start every
+  // marker at byte 24 or later so allocator bookkeeping cannot hide a missing wipe.
+  const textPart = Uint8Array.from(expected.slice(50, 110), (character) => character.charCodeAt(0));
+  const wordPart = Uint8Array.from(words.slice(30, 90));
+  const prefixPart = Uint8Array.from(prefix.slice(24), (character) => character.charCodeAt(0));
   const control = wasm.el_alloc(textPart.length);
   try {
     heap().set(textPart, control);
@@ -147,12 +148,17 @@ test("bech32m encoding and decoding wipe text, words and prefix from linear memo
     wasm.el_free(control, textPart.length);
   }
   await settled();
+  assert.equal(wasmMemoryContains(textPart), false, "positive control: the scanner must lose the freed text part");
+  const text = bech32mEncode(prefix, words);
+  assert.equal(text, expected, "bech32m encode: the encoded text must match the expected text");
+  await settled();
   assert.equal(wasmMemoryContains(textPart), false, "bech32m encode: the text part survived in linear memory");
   assert.equal(wasmMemoryContains(wordPart), false, "bech32m encode: the words survived in linear memory");
+  assert.equal(wasmMemoryContains(prefixPart), false, "bech32m encode: the prefix survived in linear memory");
   assert.deepEqual(bech32mDecode(text), { prefix, words }, "bech32m decode: the encoded control must be accepted");
   await settled();
   assert.equal(wasmMemoryContains(wordPart), false, "bech32m decode: the words survived in linear memory");
-  assert.equal(wasmMemoryContains(prefixBytes), false, "bech32m decode: the prefix survived in linear memory");
+  assert.equal(wasmMemoryContains(prefixPart), false, "bech32m decode: the prefix survived in linear memory");
   assert.equal(wasmMemoryContains(textPart), false, "bech32m decode: the text part survived in linear memory");
 });
 
