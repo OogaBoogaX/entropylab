@@ -373,3 +373,123 @@ test("open refuses a backup whose descriptor does not name the key that opened i
   assert.equal(bip138.bip138DescriptorNamesKey(DESC, keyC), false);
   assert.equal(bip138.bip138DescriptorNamesKey("not a descriptor", keyA), false);
 });
+
+{
+  // Runs fn; returns [its result or the error it threw, a copy of every Uint8Array as it was just before being zero-filled].
+  const zeroFills = (fn) => {
+    const seen = [], original = Uint8Array.prototype.fill;
+    Uint8Array.prototype.fill = function (value, ...rest) {
+      if (value === 0) seen.push(Uint8Array.from(this));
+      return original.call(this, value, ...rest);
+    };
+    let out;
+    try { out = fn(); } catch (error) { out = error; } finally { delete Uint8Array.prototype.fill; }
+    return [out, seen];
+  };
+  const A = Uint8Array.from({ length: 20 }, (_, i) => 0x41 + i);
+  const B = Uint8Array.from({ length: 5 }, (_, i) => 0x61 + i);
+  const itemA = [0x01, 0x01, 0x7c, 20, ...A];
+  const wiped = (seen, bytes) => seen.some((s) => s.length === bytes.length && hex(s) === hex(bytes));
+
+  test("a payload refused part-way leaves no copy behind", () => {
+    const rows = [
+      { bytes: [...itemA, 0x01, 0x01, 0x7c, 5, 0xaa, 0xbb], code: "truncated" },
+      { bytes: [...itemA, 0x80], code: "content-type" },
+      { bytes: [...itemA, 0x01, 0x01], code: "truncated" },
+      { bytes: [...itemA, 0x01, 0x01, 0x7c], code: "truncated" },
+      { bytes: [...itemA, 0x01, 0x01, 0x7c, 0xfd, 5, 0, ...B], code: "varint" },
+    ];
+    for (const row of rows) {
+      const input = Uint8Array.from(row.bytes);
+      const before = hex(input);
+      const [out, seen] = zeroFills(() => bip138.bip138DecodePayload(input));
+      assert.ok(out instanceof bip138.Bip138Error);
+      assert.equal(out.code, row.code);
+      assert.equal(wiped(seen, A), true);
+      assert.equal(hex(input), before);
+    }
+  });
+
+  test("the parameters of the item being decoded are wiped too", () => {
+    for (const row of [
+      [0x02, 0x03, 9, 9, 9, 5, 0xaa],
+      [0x02, 0x03, 9, 9, 9],
+    ]) {
+      const input = Uint8Array.from(row);
+      const [out, seen] = zeroFills(() => bip138.bip138DecodePayload(input));
+      assert.ok(out instanceof bip138.Bip138Error);
+      assert.equal(out.code, "truncated");
+      assert.equal(wiped(seen, Uint8Array.of(9, 9, 9)), true);
+    }
+
+    const input = Uint8Array.of(0x02, 0x03, 9, 9, 9, 2, 0xaa, 0xbb, 0x80);
+    const [out, seen] = zeroFills(() => bip138.bip138DecodePayload(input));
+    assert.ok(out instanceof bip138.Bip138Error);
+    assert.equal(out.code, "content-type");
+    assert.equal(wiped(seen, Uint8Array.of(9, 9, 9)), true);
+    assert.equal(wiped(seen, Uint8Array.of(0xaa, 0xbb)), true);
+  });
+
+  test("a payload that decodes is left to the caller", () => {
+    let input = Uint8Array.from([...itemA, 0x01, 0x01, 0x7c, 5, ...B]);
+    let [items, seen] = zeroFills(() => bip138.bip138DecodePayload(input));
+    assert.equal(items.length, 2);
+    assert.equal(hex(items[0].content), hex(A));
+    assert.equal(hex(items[1].content), hex(B));
+    assert.equal(seen.length, 0);
+
+    input = Uint8Array.from([...itemA, 0x00, 0xff, 0xff]);
+    [items, seen] = zeroFills(() => bip138.bip138DecodePayload(input));
+    assert.equal(items.length, 1);
+    assert.equal(hex(items[0].content), hex(A));
+    assert.equal(seen.length, 0);
+
+    input = Uint8Array.from([0x02, 0x03, 9, 9, 9, 2, 0xaa, 0xbb]);
+    [items, seen] = zeroFills(() => bip138.bip138DecodePayload(input));
+    assert.equal(items.length, 1);
+    assert.equal(items[0].type, 2);
+    assert.equal(hex(items[0].params), "090909");
+    assert.equal(hex(items[0].content), "aabb");
+    assert.equal(seen.length, 0);
+
+    input = Uint8Array.from([0x03, 0x00, 1, 0xaa]);
+    [items, seen] = zeroFills(() => bip138.bip138DecodePayload(input));
+    assert.equal(items.length, 1);
+    assert.equal(items[0].type, 3);
+    assert.equal(items[0].params.length, 0);
+    assert.equal(seen.length, 0);
+  });
+
+  test("refusals keep their codes", () => {
+    assert.equal(code(() => bip138.bip138DecodePayload(Uint8Array.of(0))), "empty-payload");
+    assert.equal(code(() => bip138.bip138DecodePayload(new Uint8Array(0))), "empty-payload");
+    const input = Uint8Array.from([0x03, 0x02, 7, 7, 1, 0xaa]);
+    assert.equal(code(() => bip138.bip138DecodePayload(input)), "content-type");
+    const [out, seen] = zeroFills(() => bip138.bip138DecodePayload(input));
+    assert.ok(out instanceof bip138.Bip138Error);
+    assert.equal(out.code, "content-type");
+    assert.equal(wiped(seen, Uint8Array.of(7, 7)), false);
+  });
+
+  test("an opened backup leaves no item copy behind", () => {
+    const keyA = bip138.bip138KeyFromXpubText(XPUB_A).key;
+    const keyB = bip138.bip138KeyFromXpubText(XPUB_B).key;
+    const nonce = new Uint8Array(12).fill(1);
+    const build = (items) => bip138.bip138EncodeBackup({ keys: [keyA, keyB], payload: bip138.bip138EncodePayload(items), nonce });
+    const descriptorItem = () => ({ contentType: Uint8Array.of(1, 1, 0x7c), content: utf8(DESC) });
+    const type2Item = () => ({ contentType: Uint8Array.of(2, 3, 9, 8, 7), content: Uint8Array.of(0xaa, 0xbb, 0xcc) });
+    const backup = build([descriptorItem(), type2Item()]);
+    const [opened, seen] = zeroFills(() => bip138.bip138OpenDescriptorBackup(backup, keyA));
+    assert.equal(opened.descriptor, DESC);
+    assert.equal(wiped(seen, Uint8Array.of(9, 8, 7)), true);
+    assert.equal(wiped(seen, Uint8Array.of(0xaa, 0xbb, 0xcc)), true);
+    assert.equal(wiped(seen, utf8(DESC)), true);
+
+    const unsupported = build([type2Item()]);
+    const [refused, seenRefused] = zeroFills(() => bip138.bip138OpenDescriptorBackup(unsupported, keyA));
+    assert.ok(refused instanceof bip138.Bip138Error);
+    assert.equal(refused.code, "unsupported-content");
+    assert.equal(wiped(seenRefused, Uint8Array.of(9, 8, 7)), true);
+    assert.equal(wiped(seenRefused, Uint8Array.of(0xaa, 0xbb, 0xcc)), true);
+  });
+}
