@@ -4716,14 +4716,18 @@ test("Round 43: a header field occurs once and has no key data", () => {
       undefined,
       `${label} with key data`,
     );
-    const twice = r43V2();
-    const entry = twice.globals.find((candidate) => candidate.type === type);
-    twice.globals.push({ ...entry, keyData: Uint8Array.of(1) });
-    assert.throws(
-      () => readPsbtMaps(serializeTestPsbt(twice)),
-      undefined,
-      `${label} twice`,
-    );
+    // The same key twice is refused while the map is read. A second record with key data is another key:
+    // the first record is in order, so only the count of records for this field refuses it.
+    for (const keyData of [new Uint8Array(), Uint8Array.of(1)]) {
+      const twice = r43V2();
+      const entry = twice.globals.find((candidate) => candidate.type === type);
+      twice.globals.push({ ...entry, keyData });
+      assert.throws(
+        () => readPsbtMaps(serializeTestPsbt(twice)),
+        undefined,
+        `${label} twice, ${keyData.length} bytes of key data in the second`,
+      );
+    }
   }
   for (const type of [0x04, 0x05]) {
     const count = r43V2();
