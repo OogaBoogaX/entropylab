@@ -1686,6 +1686,40 @@ test("a final field that breaks a spending rule is invalid, next to the same fie
   }
 });
 
+// r and s both take 33 bytes. Signers make a low s; consensus takes n - s too.
+// The keys are fixed, so the signatures are the same in every run.
+test("a signature of 73 bytes, the longest there is, is valid as a partial and as a final one", () => {
+  const n = nobleSecp256k1.Point.CURVE().n;
+  const highSignedBy = (digest, key) => {
+    const low = nobleSecp256k1.Signature.fromBytes(signedBy(digest, key).slice(0, -1), "der");
+    return concat(new nobleSecp256k1.Signature(low.r, n - low.s).toBytes("der"), Uint8Array.of(0x01));
+  };
+  const longest = { single: 0, multisig: 0 };
+  for (let i = 1; i <= 32; i++) {
+    const key = new Uint8Array(32).fill(i);
+    const pub = nobleSecp256k1.getPublicKey(key, true);
+    const spk = spkOf(btc.p2wpkh(pub));
+    const script = concat(Uint8Array.of(0x76, 0xa9, 0x14), hodlHash160(pub), Uint8Array.of(0x88, 0xac));
+    const signature = highSignedBy(spendOf(spk).preimageWitnessV0(0, script, btc.SigHash.ALL, 100_000n), key);
+    if (signature.length === 73) longest.single++;
+    assert.deepEqual(finalVerdicts({ spk, witness: witnessOf([signature, pub]) }), [true], `final, key ${i}`);
+
+    const before = psbtInspectDoc(spendOf(spk).toPSBT());
+    const after = structuredClone(before);
+    after.inputs[0].push({ key: "02" + hexOf(pub), name: "PSBT_IN_PARTIAL_SIG", value: hexOf(signature), decoded: { pubkey: hexOf(pub) } });
+    assert.deepEqual(psbtSignerAuditVerification(before, after).signatures.map(({ valid }) => valid), [true], `partial, key ${i}`);
+
+    const multisig = concat(Uint8Array.of(0x51, 0x21), pub, Uint8Array.of(0x51, 0xae));
+    const verdict = witnessScriptVerdict(multisig, (digest) => {
+      const item = highSignedBy(digest, key);
+      if (item.length === 73) longest.multisig++;
+      return [new Uint8Array(), item];
+    });
+    assert.deepEqual(verdict, [true], `multisig, key ${i}`);
+  }
+  assert.ok(longest.single > 0 && longest.multisig > 0, "fixture: signatures of 73 bytes in both");
+});
+
 test("a final scriptSig is read in every push form, and a broken one is not checked", () => {
   const spk = concat(
     Uint8Array.of(0x76, 0xa9, 0x14),

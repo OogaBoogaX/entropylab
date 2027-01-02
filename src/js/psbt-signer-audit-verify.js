@@ -747,10 +747,10 @@ const verifyTapScriptSig = (ctx, index, pair) => {
 // key-path one), and the cap applies to that signature only: another
 // signer's signature in the same input is not blamed. A problem that names
 // no key, or an exhausted decoder budget, makes the input's other results
-// uncertain (never valid, never invalid). One that names no input makes
-// every result uncertain. "No problem" still proves nothing
-// (the header), so the recomputation above stays the only source of `true`;
-// a cap can only lower a result, never raise one.
+// uncertain: none is called valid, and one found invalid here stays invalid.
+// One that names no input does that for every input. "No problem" still
+// proves nothing (the header), so the recomputation above stays the only
+// source of `true`; a cap can only lower a result, never raise one.
 const SIG_PROBLEMS = {
   partial_sig_invalid: ["partial", "invalid"],
   partial_sig_unchecked: ["partial", "unchecked"],
