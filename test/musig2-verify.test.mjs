@@ -182,6 +182,8 @@ test("a tweak is 32 bytes and below the group order", () => {
     { label: "plain array tweak", ctx: context, tweak: Array.from(goodTweak) },
     { label: "undefined context", ctx: undefined, tweak: goodTweak },
     { label: "empty object context", ctx: {}, tweak: goodTweak },
+    { label: "context without a key, zero tweak", ctx: { ...context, Q: undefined }, tweak: new Uint8Array(32) },
+    { label: "context with the key as bytes, zero tweak", ctx: { ...context, Q: key(1n) }, tweak: new Uint8Array(32) },
   ];
   for (const row of rows) {
     assert.throws(() => applyTweak(row.ctx, row.tweak, false), undefined, row.label);
