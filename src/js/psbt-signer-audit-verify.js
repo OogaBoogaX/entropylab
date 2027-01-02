@@ -474,6 +474,8 @@ const finalWitnessItems = (value, limit = 128) => {
     if (at + 1 + size > value.length) return null;
     let out = 0;
     for (let i = 0; i < size; i++) out += value[at + 1 + i] * 2 ** (8 * i);
+    // Bitcoin Core (ReadCompactSize) refuses a length that has a shorter form.
+    if (out < (size === 2 ? 0xfd : 2 ** (4 * size))) return null;
     return [out, at + 1 + size];
   };
   const [count, start] = readVarInt(0) ?? [];
@@ -745,7 +747,8 @@ const verifyTapScriptSig = (ctx, index, pair) => {
 // key-path one), and the cap applies to that signature only: another
 // signer's signature in the same input is not blamed. A problem that names
 // no key, or an exhausted decoder budget, makes the input's other results
-// uncertain (never valid, never invalid). "No problem" still proves nothing
+// uncertain (never valid, never invalid). One that names no input makes
+// every result uncertain. "No problem" still proves nothing
 // (the header), so the recomputation above stays the only source of `true`;
 // a cap can only lower a result, never raise one.
 const SIG_PROBLEMS = {
@@ -756,12 +759,16 @@ const SIG_PROBLEMS = {
 };
 const decoderCaps = (doc) => {
   const caps = new Map(), problems = Array.isArray(doc?.problems) ? doc.problems : [];
-  let budget = false;
+  let budget = false, placeless = false;
   for (const problem of problems) {
     if (problem?.code === "verification_budget") budget = true;
-    const match = /^input (\d+)$/.exec(String(problem?.scope ?? ""));
     const kind = SIG_PROBLEMS[problem?.code];
-    if (!match || !kind) continue;
+    if (!kind) continue;
+    const match = /^input (\d+)$/.exec(String(problem.scope ?? ""));
+    if (!match) {
+      placeless = true;
+      continue;
+    }
     const [family, verdict] = kind, index = Number(match[1]), message = String(problem.message ?? "");
     const cap = caps.get(index) ?? { keyed: [], keyPath: null, unattributed: new Set() };
     // Exactly the decoder's form, anchored at the start of its own sentence
@@ -774,7 +781,7 @@ const decoderCaps = (doc) => {
     else cap.unattributed.add(family);
     caps.set(index, cap);
   }
-  return { caps, budget };
+  return { caps, budget, placeless };
 };
 // The cap for one signature: the verdict of a problem that names its key
 // (invalid wins over unchecked), else "uncertain" when an unattributed
@@ -795,10 +802,10 @@ const capFor = (cap, pair, sameKeyLeaves) => {
   if (verdicts.length) return "unchecked";
   return cap.unattributed.has(family) ? "uncertain" : null;
 };
-const capped = (valid, cap, decoderBudget) => {
+const capped = (valid, cap, uncertain) => {
   if (cap === "invalid") return false;
   if (cap === "unchecked") return null;
-  return (cap === "uncertain" || decoderBudget) && valid === true ? null : valid;
+  return (cap === "uncertain" || uncertain) && valid === true ? null : valid;
 };
 
 // The pubkey the engine's Phase F reports: the partial signature's keydata,
@@ -908,8 +915,9 @@ export function psbtSignerAuditVerification(beforeDoc, afterDoc) {
     }
     return bip341 && ctx.takeDigestBytes(256) ? bip341 : null;
   };
-  const { caps, budget: decoderBudget } = decoderCaps(afterDoc);
+  const { caps, budget: decoderBudget, placeless } = decoderCaps(afterDoc);
   if (decoderBudget) complete = false;
+  const uncertain = decoderBudget || placeless;
   for (let index = 0; index < inputCount; index++) {
     const beforeKeys = new Set(mapPairs(beforeDoc, index).map((pair) => lower(pair?.key)));
     const sameKeyLeaves = new Map();
@@ -923,7 +931,7 @@ export function psbtSignerAuditVerification(beforeDoc, afterDoc) {
     for (const pair of mapPairs(afterDoc, index)) {
       if (!pair || beforeKeys.has(lower(pair.key))) continue;
       if (FINAL_FIELD_NAMES.has(pair.name)) {
-        const valid = capped(ctx.finalFieldFor(index, pair), null, decoderBudget);
+        const valid = capped(ctx.finalFieldFor(index, pair), null, uncertain);
         if (ctx.budgetExhausted) complete = false;
         signatures.push({ index, name: pair.name, key: lower(pair.key), pubkey: null, valid });
         continue;
@@ -933,7 +941,7 @@ export function psbtSignerAuditVerification(beforeDoc, afterDoc) {
         : pair.name === "PSBT_IN_PARTIAL_SIG" ? verifyPartialSig(ctx, index, pair)
         : pair.name === "PSBT_IN_TAP_KEY_SIG" ? verifyTapKeySig(ctx, index, pair)
         : verifyTapScriptSig(ctx, index, pair);
-      const valid = capped(recomputed, pair.synthetic ? null : capFor(caps.get(index), pair, sameKeyLeaves), decoderBudget);
+      const valid = capped(recomputed, pair.synthetic ? null : capFor(caps.get(index), pair, sameKeyLeaves), uncertain);
       if (ctx.budgetExhausted) complete = false;
       signatures.push({ index, name: pair.name, key: lower(pair.key), pubkey: entryPubkey(pair), valid });
     }

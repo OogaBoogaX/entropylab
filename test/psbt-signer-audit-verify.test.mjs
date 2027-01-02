@@ -19,7 +19,7 @@ import { hex as hodlHex } from "../src/js/coders.js";
 import { secp256k1, secp256k1Ready } from "../src/js/secp256k1.js";
 import { psbtInspectDoc, psbtWasmReady } from "../src/js/psbt-wasm.js";
 import { auditSigner } from "../src/js/psbt-signer-audit.js";
-import { psbtSignerAuditVerification, psbtSegwitV0Context, SIGNER_AUDIT_MAX_SIGNATURE_CHECKS, SIGNER_AUDIT_MAX_DIGEST_BYTES } from "../src/js/psbt-signer-audit-verify.js";
+import { psbtSignerAuditVerification, psbtSegwitV0Context, SIGNER_AUDIT_MAX_SIGNATURE_CHECKS, SIGNER_AUDIT_MAX_DIGEST_BYTES, psbtTaprootVerification } from "../src/js/psbt-signer-audit-verify.js";
 
 await Promise.all([secp256k1Ready, psbtWasmReady]);
 
@@ -1152,6 +1152,1430 @@ test("a malformed final witness cannot make its sibling scriptSig valid", () => 
   }
 });
 
+const SPEND_ANY = { ...SCURE_ANY, allowLegacyWitnessUtxo: true };
+// One input that spends `script`, one output: what every row below signs.
+const spendOf = (script) => {
+  const tx = new btc.Transaction(SPEND_ANY);
+  tx.addInput({
+    txid: "a1".repeat(32),
+    index: 0,
+    witnessUtxo: { script, amount: 100_000n },
+  });
+  tx.addOutput({ script: DEST, amount: 90_000n });
+  return tx;
+};
+// A signature over `digest` followed by its hash type byte.
+const signedBy = (digest, key = PRIV, hashType = 0x01) => concat(
+  nobleSecp256k1.sign(digest, key, { prehash: false, format: "der" }),
+  Uint8Array.of(hashType),
+);
+// Script pushes and witness items in their shortest form.
+const pushOf = (item) => concat(
+  item.length <= 0x4b
+    ? Uint8Array.of(item.length)
+    : item.length <= 0xff
+      ? Uint8Array.of(0x4c, item.length)
+      : Uint8Array.of(0x4d, item.length & 0xff, item.length >> 8),
+  item,
+);
+const compactSize = (n) => n < 0xfd
+  ? Uint8Array.of(n)
+  : n <= 0xffff
+    ? Uint8Array.of(0xfd, n & 0xff, n >> 8)
+    : concat(Uint8Array.of(0xfe), u32le(n));
+const witnessOf = (items) => concat(
+  compactSize(items.length),
+  ...items.flatMap((item) => [compactSize(item.length), item]),
+);
+// The verdicts for the final fields given, added to a document without them.
+const finalVerdicts = ({ spk, scriptSig, witness }) => {
+  const before = psbtInspectDoc(spendOf(spk).toPSBT());
+  const after = structuredClone(before);
+  if (scriptSig) {
+    after.inputs[0].push({
+      key: "07",
+      name: "PSBT_IN_FINAL_SCRIPTSIG",
+      value: hexOf(scriptSig),
+      decoded: { hex: hexOf(scriptSig) },
+    });
+  }
+  if (witness) {
+    after.inputs[0].push({
+      key: "08",
+      name: "PSBT_IN_FINAL_SCRIPTWITNESS",
+      value: hexOf(witness),
+      decoded: {},
+    });
+  }
+  return psbtSignerAuditVerification(before, after).signatures.map((entry) => entry.valid);
+};
+const p2wshOf = (script) => concat(Uint8Array.of(0x00, 0x20), hodlSha256(script));
+const p2shOf = (redeem) => concat(
+  Uint8Array.of(0xa9, 0x14),
+  hodlHash160(redeem),
+  Uint8Array.of(0x87),
+);
+// The same script as a witness script and as a bare output, each with correct signatures.
+const witnessScriptVerdict = (script, stack) => {
+  const spk = p2wshOf(script);
+  const digest = spendOf(spk).preimageWitnessV0(0, script, btc.SigHash.ALL, 100_000n);
+  return finalVerdicts({ spk, witness: witnessOf([...stack(digest), script]) });
+};
+const bareScriptVerdict = (script, stack) => {
+  const digest = spendOf(script).preimageLegacy(0, script, btc.SigHash.ALL);
+  return finalVerdicts({ spk: script, scriptSig: concat(...stack(digest).map(pushOf)) });
+};
+
+test("only the exact script shapes name the keys a final signature is checked against", () => {
+  const K = PUB;
+  const U = nobleSecp256k1.getPublicKey(PRIV, false);
+  const H = hodlHash160(PUB);
+  const A = concat(Uint8Array.of(0x21), MULTI_PUB[0]);
+  const B = concat(Uint8Array.of(0x21), MULTI_PUB[1]);
+  const one = (digest) => [signedBy(digest)];
+  const withKey = (digest) => [signedBy(digest), PUB];
+  const first = (digest) => [new Uint8Array(), signedBy(digest, MULTI_PRIV[0])];
+  const both = (digest) => [
+    new Uint8Array(),
+    signedBy(digest, MULTI_PRIV[0]),
+    signedBy(digest, MULTI_PRIV[1]),
+  ];
+  const bothSame = (digest) => [
+    new Uint8Array(),
+    signedBy(digest, MULTI_PRIV[0]),
+    signedBy(digest, MULTI_PRIV[0]),
+  ];
+  const p2pkhScript = concat(
+    Uint8Array.of(0x76, 0xa9, 0x14),
+    H,
+    Uint8Array.of(0x88, 0xac),
+  );
+  const sixteenPrivateKeys = Array.from({ length: 16 }, (_, i) => new Uint8Array(32).fill(i + 1));
+  const sixteenPublicKeys = sixteenPrivateKeys.map((key) => nobleSecp256k1.getPublicKey(key, true));
+
+  const rows = [
+    ["P2PK with a compressed key", concat(Uint8Array.of(0x21), K, Uint8Array.of(0xac)), one, true],
+    ["P2PK with an uncompressed key", concat(Uint8Array.of(0x41), U, Uint8Array.of(0xac)), one, true],
+    ["P2PKH", p2pkhScript, withKey, true],
+    ["one-of-one multisig", concat(Uint8Array.of(0x51), A, Uint8Array.of(0x51, 0xae)), first, true],
+    ["one-of-two multisig", concat(Uint8Array.of(0x51), A, B, Uint8Array.of(0x52, 0xae)), first, true],
+    ["two-of-two multisig", concat(Uint8Array.of(0x52), A, B, Uint8Array.of(0x52, 0xae)), both, true],
+    [
+      "one-of-one multisig with an uncompressed key",
+      concat(Uint8Array.of(0x51, 0x41), U, Uint8Array.of(0x51, 0xae)),
+      (digest) => [new Uint8Array(), signedBy(digest)],
+      true,
+    ],
+    [
+      "sixteen-of-sixteen multisig",
+      concat(
+        Uint8Array.of(0x60),
+        ...sixteenPublicKeys.map((key) => concat(Uint8Array.of(0x21), key)),
+        Uint8Array.of(0x60, 0xae),
+      ),
+      (digest) => [
+        new Uint8Array(),
+        ...sixteenPrivateKeys.map((key) => signedBy(digest, key)),
+      ],
+      true,
+    ],
+
+    ["P2PK with a NOP behind it", concat(Uint8Array.of(0x21), K, Uint8Array.of(0xac, 0x61)), one, null],
+    ["P2PK with a second signature check", concat(Uint8Array.of(0x21), K, Uint8Array.of(0xac, 0xac)), one, null],
+    ["P2PK with CHECKSIGVERIFY", concat(Uint8Array.of(0x21), K, Uint8Array.of(0xad)), one, null],
+    ["P2PK with a long key push", concat(Uint8Array.of(0x22), K, Uint8Array.of(0xac)), one, null],
+    ["P2PK with a NOP in front", concat(Uint8Array.of(0x61, 0x21), K, Uint8Array.of(0xac)), one, null],
+    ["uncompressed P2PK with a NOP behind it", concat(Uint8Array.of(0x41), U, Uint8Array.of(0xac, 0x61)), one, null],
+    ["uncompressed P2PK with a second signature check", concat(Uint8Array.of(0x41), U, Uint8Array.of(0xac, 0xac)), one, null],
+    ["uncompressed P2PK with CHECKSIGVERIFY", concat(Uint8Array.of(0x41), U, Uint8Array.of(0xad)), one, null],
+    ["uncompressed P2PK with a long key push", concat(Uint8Array.of(0x42), U, Uint8Array.of(0xac)), one, null],
+
+    ["P2PKH with a NOP instead of DUP", concat(Uint8Array.of(0x61, 0xa9, 0x14), H, Uint8Array.of(0x88, 0xac)), withKey, null],
+    ["P2PKH with HASH256", concat(Uint8Array.of(0x76, 0xaa, 0x14), H, Uint8Array.of(0x88, 0xac)), withKey, null],
+    ["P2PKH with a long hash push", concat(Uint8Array.of(0x76, 0xa9, 0x15), H, Uint8Array.of(0x88, 0xac)), withKey, null],
+    ["P2PKH with EQUAL instead of EQUALVERIFY", concat(Uint8Array.of(0x76, 0xa9, 0x14), H, Uint8Array.of(0x87, 0xac)), withKey, null],
+    ["P2PKH with CHECKSIGVERIFY", concat(Uint8Array.of(0x76, 0xa9, 0x14), H, Uint8Array.of(0x88, 0xad)), withKey, null],
+    ["P2PKH with a NOP behind it", concat(Uint8Array.of(0x76, 0xa9, 0x14), H, Uint8Array.of(0x88, 0xac, 0x61)), withKey, null],
+    ["P2PKH with a second signature check", concat(Uint8Array.of(0x76, 0xa9, 0x14), H, Uint8Array.of(0x88, 0xac, 0xac)), withKey, null],
+
+    ["multisig with CHECKMULTISIGVERIFY", concat(Uint8Array.of(0x51), A, Uint8Array.of(0x51, 0xaf)), first, null],
+    ["multisig with a NOP before the key count", concat(Uint8Array.of(0x51), A, Uint8Array.of(0x61, 0x51, 0xae)), first, null],
+    ["multisig with a NOP after the key count", concat(Uint8Array.of(0x51), A, Uint8Array.of(0x51, 0x61, 0xae)), first, null],
+    ["multisig with an extra OP_1", concat(Uint8Array.of(0x51), A, Uint8Array.of(0x51, 0x51, 0xae)), first, null],
+    ["multisig with a NOP instead of the signature count", concat(Uint8Array.of(0x61), A, Uint8Array.of(0x51, 0xae)), first, null],
+    ["multisig with OP_RESERVED instead of the signature count", concat(Uint8Array.of(0x50), A, Uint8Array.of(0x51, 0xae)), first, null],
+    ["multisig with OP_RESERVED as the key count", concat(Uint8Array.of(0x51), A, Uint8Array.of(0x50, 0xae)), first, null],
+    ["multisig with a NOP as the key count", concat(Uint8Array.of(0x51), A, Uint8Array.of(0x61, 0xae)), first, null],
+    ["multisig with OP_0 as the key count", concat(Uint8Array.of(0x51), A, Uint8Array.of(0x00, 0xae)), first, null],
+    ["only CHECKMULTISIG", Uint8Array.of(0xae), first, null],
+    ["multisig without a key", Uint8Array.of(0x51, 0xae), first, null],
+    ["multisig with an x-only key", concat(Uint8Array.of(0x51, 0x20), MULTI_PUB[0].subarray(1), Uint8Array.of(0x51, 0xae)), first, null],
+
+    ["two signatures with one declared key", concat(Uint8Array.of(0x52), A, Uint8Array.of(0x51, 0xae)), bothSame, false],
+    ["one key with OP_2 as the key count", concat(Uint8Array.of(0x51), A, Uint8Array.of(0x52, 0xae)), first, false],
+    ["two keys with OP_1 as the key count", concat(Uint8Array.of(0x51), A, B, Uint8Array.of(0x51, 0xae)), first, false],
+    ["multisig without keys or a key push", Uint8Array.of(0x51, 0x51, 0xae), first, false],
+  ];
+  for (const [label, script, stack, expected] of rows) {
+    assert.deepEqual(witnessScriptVerdict(script, stack), [expected], `${label} as a witness script`);
+    assert.deepEqual(bareScriptVerdict(script, stack), [expected], `${label} as a bare output`);
+  }
+
+  // Scure cannot read this truncated key push as a bare output.
+  const truncatedKeyScript = concat(
+    Uint8Array.of(0x51, 0x21),
+    MULTI_PUB[0].subarray(0, 20),
+    Uint8Array.of(0x51, 0xae),
+  );
+  assert.deepEqual(witnessScriptVerdict(truncatedKeyScript, first), [null]);
+});
+
+test("a final signature with another hash type than ALL is never called valid", () => {
+  const H = hodlHash160(PUB);
+  const keyScript = concat(Uint8Array.of(0x21), PUB, Uint8Array.of(0xac));
+  const keyHashScript = concat(
+    Uint8Array.of(0x76, 0xa9, 0x14),
+    H,
+    Uint8Array.of(0x88, 0xac),
+  );
+  const A = concat(Uint8Array.of(0x21), MULTI_PUB[0]);
+  const B = concat(Uint8Array.of(0x21), MULTI_PUB[1]);
+  const multiScript = concat(Uint8Array.of(0x52), A, B, Uint8Array.of(0x52, 0xae));
+  const wpkhSpk = spkOf(btc.p2wpkh(PUB));
+  const wpkhDigest = spendOf(wpkhSpk).preimageWitnessV0(
+    0,
+    keyHashScript,
+    btc.SigHash.ALL,
+    100_000n,
+  );
+
+  // Keep the ALL digest so only the appended hash type changes.
+  for (const hashType of [0x00, 0x02, 0x03, 0x81, 0x82, 0x83, 0x01]) {
+    const expected = hashType === 0x01 ? true : null;
+    assert.deepEqual(
+      finalVerdicts({
+        spk: wpkhSpk,
+        witness: witnessOf([signedBy(wpkhDigest, PRIV, hashType), PUB]),
+      }),
+      [expected],
+      `P2WPKH hash type ${hashType}`,
+    );
+    assert.deepEqual(
+      witnessScriptVerdict(keyScript, (digest) => [signedBy(digest, PRIV, hashType)]),
+      [expected],
+      `P2PK witness hash type ${hashType}`,
+    );
+    assert.deepEqual(
+      bareScriptVerdict(keyHashScript, (digest) => [signedBy(digest, PRIV, hashType), PUB]),
+      [expected],
+      `P2PKH bare hash type ${hashType}`,
+    );
+    assert.deepEqual(
+      witnessScriptVerdict(multiScript, (digest) => [
+        new Uint8Array(),
+        signedBy(digest, MULTI_PRIV[0], hashType),
+        signedBy(digest, MULTI_PRIV[1]),
+      ]),
+      [expected],
+      `first multisig signature hash type ${hashType}`,
+    );
+    assert.deepEqual(
+      witnessScriptVerdict(multiScript, (digest) => [
+        new Uint8Array(),
+        signedBy(digest, MULTI_PRIV[0]),
+        signedBy(digest, MULTI_PRIV[1], hashType),
+      ]),
+      [expected],
+      `second multisig signature hash type ${hashType}`,
+    );
+  }
+});
+
+test("a final field that breaks a spending rule is invalid, next to the same field in order", () => {
+  const rows = [];
+  const add = (label, fields, expected) => rows.push([label, fields, expected]);
+  const H = hodlHash160(PUB);
+  const keyHashScript = concat(
+    Uint8Array.of(0x76, 0xa9, 0x14),
+    H,
+    Uint8Array.of(0x88, 0xac),
+  );
+  const U = nobleSecp256k1.getPublicKey(PRIV, false);
+  const C = concat(Uint8Array.of(0x21), PUB, Uint8Array.of(0xac));
+  const uncompressedScript = concat(Uint8Array.of(0x41), U, Uint8Array.of(0xac));
+  const A = concat(Uint8Array.of(0x21), MULTI_PUB[0]);
+  const B = concat(Uint8Array.of(0x21), MULTI_PUB[1]);
+  const oneOfTwoScript = concat(Uint8Array.of(0x51), A, B, Uint8Array.of(0x52, 0xae));
+  const empty = new Uint8Array();
+  const otherScript = concat(Uint8Array.of(0x21), MULTI_PUB[0], Uint8Array.of(0xac));
+
+  const W = spkOf(btc.p2wpkh(PUB));
+  const wpkhDigest = spendOf(W).preimageWitnessV0(0, keyHashScript, btc.SigHash.ALL, 100_000n);
+  const wpkhSig = signedBy(wpkhDigest);
+  add("P2WPKH with a good witness", { spk: W, witness: witnessOf([wpkhSig, PUB]) }, [true]);
+  add("P2WPKH without its public key", { spk: W, witness: witnessOf([wpkhSig]) }, [false]);
+  add("P2WPKH with an extra empty item", { spk: W, witness: witnessOf([wpkhSig, PUB, empty]) }, [false]);
+  add("P2WPKH with an empty item first", { spk: W, witness: witnessOf([empty, wpkhSig, PUB]) }, [false]);
+  add(
+    "P2WPKH with another key and its own good signature",
+    { spk: W, witness: witnessOf([signedBy(wpkhDigest, MULTI_PRIV[0]), MULTI_PUB[0]]) },
+    [false],
+  );
+
+  const nestedWpkhSpk = p2shOf(W);
+  const nestedWpkhDigest = spendOf(nestedWpkhSpk).preimageWitnessV0(
+    0,
+    keyHashScript,
+    btc.SigHash.ALL,
+    100_000n,
+  );
+  const nestedWpkhSig = signedBy(nestedWpkhDigest);
+  const nestedWpkhGoodWitness = witnessOf([nestedWpkhSig, PUB]);
+  add(
+    "P2SH-P2WPKH with a good witness",
+    { spk: nestedWpkhSpk, scriptSig: pushOf(W), witness: nestedWpkhGoodWitness },
+    [true, true],
+  );
+  add(
+    "P2SH-P2WPKH without its public key",
+    { spk: nestedWpkhSpk, scriptSig: pushOf(W), witness: witnessOf([nestedWpkhSig]) },
+    [false, false],
+  );
+  add(
+    "P2SH-P2WPKH with an extra empty item",
+    { spk: nestedWpkhSpk, scriptSig: pushOf(W), witness: witnessOf([nestedWpkhSig, PUB, empty]) },
+    [false, false],
+  );
+  add(
+    "P2SH-P2WPKH with another public key",
+    { spk: nestedWpkhSpk, scriptSig: pushOf(W), witness: witnessOf([nestedWpkhSig, MULTI_PUB[0]]) },
+    [false, false],
+  );
+  add(
+    "P2SH-P2WPKH with an extra scriptSig item",
+    {
+      spk: nestedWpkhSpk,
+      scriptSig: concat(Uint8Array.of(0x01, 0x01), pushOf(W)),
+      witness: nestedWpkhGoodWitness,
+    },
+    [false, false],
+  );
+  add(
+    "P2SH-P2WPKH with another witness program",
+    {
+      spk: nestedWpkhSpk,
+      scriptSig: pushOf(spkOf(btc.p2wpkh(MULTI_PUB[0]))),
+      witness: nestedWpkhGoodWitness,
+    },
+    [false, false],
+  );
+  add(
+    "P2SH-P2WPKH with another key and its own good signature",
+    {
+      spk: nestedWpkhSpk,
+      scriptSig: pushOf(W),
+      witness: witnessOf([signedBy(nestedWpkhDigest, MULTI_PRIV[0]), MULTI_PUB[0]]),
+    },
+    [false, false],
+  );
+
+  const p2wshSpk = p2wshOf(C);
+  const p2wshDigest = spendOf(p2wshSpk).preimageWitnessV0(0, C, btc.SigHash.ALL, 100_000n);
+  const p2wshSig = signedBy(p2wshDigest);
+  add("P2WSH with a good witness", { spk: p2wshSpk, witness: witnessOf([p2wshSig, C]) }, [true]);
+  add("P2WSH with no witness items", { spk: p2wshSpk, witness: witnessOf([]) }, [false]);
+  add(
+    "P2WSH with another witness script",
+    { spk: p2wshSpk, witness: witnessOf([p2wshSig, uncompressedScript]) },
+    [false],
+  );
+  add(
+    "P2WSH with another script and a good signature for it",
+    {
+      spk: p2wshSpk,
+      witness: witnessOf([
+        signedBy(
+          spendOf(p2wshSpk).preimageWitnessV0(0, otherScript, btc.SigHash.ALL, 100_000n),
+          MULTI_PRIV[0],
+        ),
+        otherScript,
+      ]),
+    },
+    [false],
+  );
+
+  const program = p2wshOf(C);
+  const nestedWshSpk = p2shOf(program);
+  const nestedWshDigest = spendOf(nestedWshSpk).preimageWitnessV0(0, C, btc.SigHash.ALL, 100_000n);
+  const nestedWshSig = signedBy(nestedWshDigest);
+  const nestedWshGoodWitness = witnessOf([nestedWshSig, C]);
+  add(
+    "P2SH-P2WSH with a good witness",
+    { spk: nestedWshSpk, scriptSig: pushOf(program), witness: nestedWshGoodWitness },
+    [true, true],
+  );
+  add(
+    "P2SH-P2WSH with no witness items",
+    { spk: nestedWshSpk, scriptSig: pushOf(program), witness: witnessOf([]) },
+    [false, false],
+  );
+  add(
+    "P2SH-P2WSH with another witness script",
+    { spk: nestedWshSpk, scriptSig: pushOf(program), witness: witnessOf([nestedWshSig, uncompressedScript]) },
+    [false, false],
+  );
+  add(
+    "P2SH-P2WSH with an extra scriptSig item",
+    {
+      spk: nestedWshSpk,
+      scriptSig: concat(Uint8Array.of(0x01, 0x01), pushOf(program)),
+      witness: nestedWshGoodWitness,
+    },
+    [false, false],
+  );
+  add(
+    "P2SH-P2WSH with another script and a good signature for it",
+    {
+      spk: nestedWshSpk,
+      scriptSig: pushOf(program),
+      witness: witnessOf([
+        signedBy(
+          spendOf(nestedWshSpk).preimageWitnessV0(0, otherScript, btc.SigHash.ALL, 100_000n),
+          MULTI_PRIV[0],
+        ),
+        otherScript,
+      ]),
+    },
+    [false, false],
+  );
+  add(
+    "P2SH-P2WSH with its program in a longer push form",
+    {
+      spk: nestedWshSpk,
+      scriptSig: concat(Uint8Array.of(0x4c, 0x22), program),
+      witness: nestedWshGoodWitness,
+    },
+    [false, false],
+  );
+
+  const keyHashWshSpk = p2wshOf(keyHashScript);
+  const keyHashWshDigest = spendOf(keyHashWshSpk).preimageWitnessV0(
+    0,
+    keyHashScript,
+    btc.SigHash.ALL,
+    100_000n,
+  );
+  const keyHashWshSig = signedBy(keyHashWshDigest);
+  add(
+    "P2WSH key hash script with a good witness",
+    { spk: keyHashWshSpk, witness: witnessOf([keyHashWshSig, PUB, keyHashScript]) },
+    [true],
+  );
+  add(
+    "P2WSH key hash script with another key",
+    {
+      spk: keyHashWshSpk,
+      witness: witnessOf([signedBy(keyHashWshDigest, MULTI_PRIV[0]), MULTI_PUB[0], keyHashScript]),
+    },
+    [false],
+  );
+
+  const oneOfTwoSpk = p2wshOf(oneOfTwoScript);
+  const oneOfTwoDigest = spendOf(oneOfTwoSpk).preimageWitnessV0(
+    0,
+    oneOfTwoScript,
+    btc.SigHash.ALL,
+    100_000n,
+  );
+  const oneOfTwoSig = signedBy(oneOfTwoDigest, MULTI_PRIV[0]);
+  const changedSig = oneOfTwoSig.slice();
+  changedSig[0] = 0x31;
+  const shortSig = oneOfTwoSig.slice(0, 8);
+  const longSig = concat(
+    oneOfTwoSig.slice(0, -1),
+    new Uint8Array(74 - oneOfTwoSig.length),
+    oneOfTwoSig.slice(-1),
+  );
+  add(
+    "P2WSH one-of-two with a good witness",
+    { spk: oneOfTwoSpk, witness: witnessOf([empty, oneOfTwoSig, oneOfTwoScript]) },
+    [true],
+  );
+  add(
+    "P2WSH one-of-two with a changed DER prefix",
+    { spk: oneOfTwoSpk, witness: witnessOf([empty, changedSig, oneOfTwoScript]) },
+    [false],
+  );
+  add(
+    "P2WSH one-of-two with a short signature",
+    { spk: oneOfTwoSpk, witness: witnessOf([empty, shortSig, oneOfTwoScript]) },
+    [false],
+  );
+  add(
+    "P2WSH one-of-two with a padded signature",
+    { spk: oneOfTwoSpk, witness: witnessOf([empty, longSig, oneOfTwoScript]) },
+    [false],
+  );
+
+  const twoOfTwoScript = concat(Uint8Array.of(0x52), A, B, Uint8Array.of(0x52, 0xae));
+  const twoOfTwoSpk = p2wshOf(twoOfTwoScript);
+  const twoOfTwoDigest = spendOf(twoOfTwoSpk).preimageWitnessV0(
+    0,
+    twoOfTwoScript,
+    btc.SigHash.ALL,
+    100_000n,
+  );
+  const first = signedBy(twoOfTwoDigest, MULTI_PRIV[0]);
+  const second = signedBy(twoOfTwoDigest, MULTI_PRIV[1]);
+  add(
+    "P2WSH two-of-two with both signatures",
+    { spk: twoOfTwoSpk, witness: witnessOf([empty, first, second, twoOfTwoScript]) },
+    [true],
+  );
+  add(
+    "P2WSH two-of-two with the second signature cut short",
+    { spk: twoOfTwoSpk, witness: witnessOf([empty, first, second.slice(0, 8), twoOfTwoScript]) },
+    [false],
+  );
+
+  const tapSpk = spkOf(btc.p2tr(TAP_INTERNAL));
+  const tapTx = spendOf(tapSpk);
+  tapTx.updateInput(0, { tapInternalKey: TAP_INTERNAL });
+  tapTx.sign(TAP_PRIV);
+  const tapSig = tapTx.getInput(0).tapKeySig;
+  add("taproot key path with a good signature", { spk: tapSpk, witness: witnessOf([tapSig]) }, [true]);
+  add("taproot key path with a short signature", { spk: tapSpk, witness: witnessOf([tapSig.slice(0, 63)]) }, [false]);
+  add(
+    "taproot key path with an oversized signature",
+    { spk: tapSpk, witness: witnessOf([concat(tapSig, Uint8Array.of(0x01, 0x00))]) },
+    [false],
+  );
+
+  const p2shSpk = p2shOf(C);
+  const p2shDigest = spendOf(p2shSpk).preimageLegacy(0, C, btc.SigHash.ALL);
+  const p2shSig = signedBy(p2shDigest);
+  add(
+    "P2SH with a good redeem script",
+    { spk: p2shSpk, scriptSig: concat(pushOf(p2shSig), pushOf(C)) },
+    [true],
+  );
+  add(
+    "P2SH with another redeem script",
+    { spk: p2shSpk, scriptSig: concat(pushOf(p2shSig), pushOf(uncompressedScript)) },
+    [false],
+  );
+  add(
+    "P2SH with another redeem script and a good signature for it",
+    {
+      spk: p2shSpk,
+      scriptSig: concat(
+        pushOf(
+          signedBy(
+            spendOf(p2shSpk).preimageLegacy(0, otherScript, btc.SigHash.ALL),
+            MULTI_PRIV[0],
+          ),
+        ),
+        pushOf(otherScript),
+      ),
+    },
+    [false],
+  );
+
+  for (const [label, fields, expected] of rows) {
+    assert.deepEqual(finalVerdicts(fields), expected, label);
+  }
+});
+
+test("a final scriptSig is read in every push form, and a broken one is not checked", () => {
+  const spk = concat(
+    Uint8Array.of(0x76, 0xa9, 0x14),
+    hodlHash160(PUB),
+    Uint8Array.of(0x88, 0xac),
+  );
+  const digest = spendOf(spk).preimageLegacy(0, spk, btc.SigHash.ALL);
+  const s = signedBy(digest);
+  const pubPush = pushOf(PUB);
+  const good = concat(pushOf(s), pubPush);
+  const rows = [
+    ["shortest pushes", good, [true]],
+    ["PUSHDATA1 for the signature", concat(Uint8Array.of(0x4c, s.length), s, pubPush), [true]],
+    ["PUSHDATA2 for the signature", concat(Uint8Array.of(0x4d, s.length, 0x00), s, pubPush), [true]],
+    ["PUSHDATA4 for the signature", concat(Uint8Array.of(0x4e), u32le(s.length), s, pubPush), [true]],
+    ["an empty item before the signature", concat(Uint8Array.of(0x00), good), [true]],
+    [
+      "a 75-byte item before the signature",
+      concat(Uint8Array.of(0x4b), new Uint8Array(75).fill(0x01), good),
+      [true],
+    ],
+    [
+      "a 76-byte item before the signature",
+      concat(Uint8Array.of(0x4c, 0x4c), new Uint8Array(76).fill(0x01), good),
+      [true],
+    ],
+    [
+      "a 256-byte PUSHDATA2 item before the signature",
+      concat(Uint8Array.of(0x4d, 0x00, 0x01), new Uint8Array(256).fill(0x01), good),
+      [true],
+    ],
+    [
+      "a 256-byte PUSHDATA4 item before the signature",
+      concat(Uint8Array.of(0x4e, 0x00, 0x01, 0x00, 0x00), new Uint8Array(256).fill(0x01), good),
+      [true],
+    ],
+    [
+      "126 extra pushes before the signature",
+      concat(...Array.from({ length: 126 }, () => Uint8Array.of(0x01, 0x01)), good),
+      [true],
+    ],
+    [
+      "127 extra pushes before the signature",
+      concat(...Array.from({ length: 127 }, () => Uint8Array.of(0x01, 0x01)), good),
+      [null],
+    ],
+    ["a trailing PUSHDATA1 opcode", concat(good, Uint8Array.of(0x4c)), [null]],
+    ["a trailing PUSHDATA2 opcode", concat(good, Uint8Array.of(0x4d)), [null]],
+    ["a truncated PUSHDATA2 length", concat(good, Uint8Array.of(0x4d, 0x01)), [null]],
+    ["a trailing PUSHDATA4 opcode", concat(good, Uint8Array.of(0x4e)), [null]],
+    ["a truncated PUSHDATA4 length", concat(good, Uint8Array.of(0x4e, 0x01)), [null]],
+    ["two bytes of a PUSHDATA4 length", concat(good, Uint8Array.of(0x4e, 0x01, 0x00)), [null]],
+    ["a NOP that would read as a long push", concat(Uint8Array.of(0x61, 0x01, 0x00, 0x00, 0x00, 0x01), good), [null]],
+    ["a nearly complete PUSHDATA4 length", concat(good, Uint8Array.of(0x4e, 0x01, 0x00, 0x00)), [null]],
+    ["an oversized PUSHDATA4 length", concat(good, Uint8Array.of(0x4e, 0xff, 0xff, 0xff, 0xff)), [null]],
+    ["a PUSHDATA1 item without its data", concat(good, Uint8Array.of(0x4c, 0x01)), [null]],
+    ["a direct push without its data", concat(good, Uint8Array.of(0x05, 0x01)), [null]],
+  ];
+  for (const opcode of [0x4f, 0x50, 0x51, 0x60, 0x61]) {
+    rows.push([
+      "a non-push opcode before the signature",
+      concat(Uint8Array.of(opcode), good),
+      [null],
+    ]);
+  }
+
+  // Extra legacy stack items are allowed, but malformed pushes are not checked.
+  for (const [label, scriptSig, expected] of rows) {
+    assert.deepEqual(finalVerdicts({ spk, scriptSig }), expected, label);
+  }
+});
+test("a final witness is read with Bitcoin Core's rules for lengths", () => {
+  const keys = Array.from({ length: 8 }, (_, i) => new Uint8Array(32).fill(i + 1));
+  const script8 = concat(
+    hex("51"),
+    ...keys.map((key) => concat(hex("21"), nobleSecp256k1.getPublicKey(key, true))),
+    hex("58ae"),
+  );
+  assert.equal(script8.length, 275);
+  const spk = p2wshOf(script8);
+  const digest = spendOf(spk).preimageWitnessV0(0, script8, btc.SigHash.ALL, 100_000n);
+  const sig = signedBy(digest, keys[0]);
+  const parts = ({
+    count = hex("03"),
+    empty = hex("00"),
+    sigLength = compactSize(sig.length),
+    scriptLength = hex("fd1301"),
+  } = {}) => concat(count, empty, sigLength, sig, scriptLength, script8);
+  const good = parts();
+  assert.deepEqual(good, witnessOf([new Uint8Array(), sig, script8]));
+  const verdicts = (witness) =>
+    finalVerdicts({ spk, witness });
+  assert.deepEqual(verdicts(good), [true]);
+
+  for (const witness of [
+    parts({ count: hex("fd0300") }),
+    parts({ count: hex("fe03000000") }),
+    parts({ empty: hex("fd0000") }),
+    parts({ sigLength: concat(hex("fd"), compactSize(sig.length), hex("00")) }),
+    parts({ scriptLength: hex("fe13010000") }),
+    parts({ scriptLength: concat(hex("ff1301"), new Uint8Array(6)) }),
+    hex("fd"),
+    hex("fd03"),
+    hex("03"),
+    good.slice(0, -1),
+    concat(good, hex("00")),
+    hex("01ff"),
+    hex("01fe000001"),
+  ]) {
+    assert.deepEqual(verdicts(witness), [null], hexOf(witness.subarray(0, 12)));
+  }
+
+  const other = (n) => new Uint8Array(n).fill(0x61);
+  for (const witness of [
+    concat(hex("01fc"), other(252)),
+    concat(hex("01fdfd00"), other(253)),
+    concat(hex("01fdffff"), other(65535)),
+    concat(hex("01fe00000100"), other(65536)),
+  ]) {
+    assert.deepEqual(verdicts(witness), [false], hexOf(witness.subarray(0, 12)));
+  }
+  for (const witness of [
+    concat(hex("01fdfc00"), other(252)),
+    concat(hex("01feffff0000"), other(65535)),
+  ]) {
+    assert.deepEqual(verdicts(witness), [null], hexOf(witness.subarray(0, 12)));
+  }
+
+  const empties = (n) => Array.from({ length: n }, () => new Uint8Array());
+  assert.deepEqual(verdicts(witnessOf([...empties(126), sig, script8])), [false]);
+  assert.deepEqual(verdicts(witnessOf([...empties(127), sig, script8])), [null]);
+});
+
+test("a decoder problem counts only for the input, the family and the signature it names", () => {
+  const docWith = (after, problems) => {
+    const doc = structuredClone(psbtInspectDoc(after));
+    doc.problems = [...(doc.problems ?? []), ...problems];
+    return doc;
+  };
+  const verify = ({ before, after }, problems = []) =>
+    psbtSignerAuditVerification(
+      psbtInspectDoc(before),
+      docWith(
+        after,
+        problems.map((problem) => ({
+          scope: "input 0",
+          severity: "warning",
+          ...problem,
+        })),
+      ),
+    );
+  const validOf = (fixture, problem) =>
+    verify(fixture, problem === undefined ? [] : [problem]).signatures[0].valid;
+
+  const keyFixture = taprootKeyFixture();
+  const scriptFixture = taprootScriptFixture();
+  const ecdsaFixture = segwitFixture();
+  for (const fixture of [keyFixture, scriptFixture, ecdsaFixture]) {
+    assert.equal(validOf(fixture), true);
+  }
+
+  const leafMessage =
+    `script-path signature (xonly ${hexOf(LEAF_XONLY).slice(0, 16)}…) does not verify`;
+  assert.equal(
+    validOf(keyFixture, {
+      code: "tap_sig_invalid",
+      message: "key-path signature does not verify",
+    }),
+    false,
+  );
+  assert.equal(
+    validOf(keyFixture, {
+      code: "tap_sig_invalid",
+      message: "the key-path signature does not verify",
+    }),
+    null,
+  );
+  assert.equal(
+    validOf(keyFixture, { code: "tap_sig_invalid", message: leafMessage }),
+    true,
+  );
+  assert.equal(
+    validOf(keyFixture, { code: "partial_sig_invalid", message: "unattributed" }),
+    true,
+  );
+  assert.equal(
+    validOf(keyFixture, {
+      code: "partial_sig_invalid",
+      message: "key-path signature does not verify",
+    }),
+    true,
+  );
+  assert.equal(
+    validOf(ecdsaFixture, {
+      code: "partial_sig_invalid",
+      message: "key-path signature does not verify",
+    }),
+    null,
+  );
+  assert.equal(
+    validOf(keyFixture, { code: "partial_sig_on_taproot", message: "unattributed" }),
+    true,
+  );
+
+  assert.equal(
+    validOf(scriptFixture, { code: "tap_sig_invalid", message: leafMessage }),
+    false,
+  );
+  assert.equal(
+    validOf(scriptFixture, {
+      code: "tap_sig_invalid",
+      message: "key-path signature does not verify",
+    }),
+    true,
+  );
+  assert.equal(
+    validOf(scriptFixture, { code: "tap_sig_invalid", message: "unattributed" }),
+    null,
+  );
+  assert.equal(
+    validOf(scriptFixture, {
+      code: "partial_sig_invalid",
+      message:
+        `partial signature (pubkey ${hexOf(LEAF_XONLY).slice(0, 16)}…) does not verify`,
+    }),
+    true,
+  );
+
+  const mine =
+    `partial signature (pubkey ${hexOf(PUB).slice(0, 16)}…) does not verify`;
+  assert.equal(
+    validOf(ecdsaFixture, { code: "partial_sig_invalid", message: mine }),
+    false,
+  );
+  assert.equal(
+    validOf(ecdsaFixture, { code: "tap_sig_invalid", message: "unattributed" }),
+    true,
+  );
+  assert.equal(
+    validOf(ecdsaFixture, {
+      code: "tap_sig_invalid",
+      message: "key-path signature does not verify",
+    }),
+    true,
+  );
+  assert.equal(
+    validOf(ecdsaFixture, {
+      code: "partial_sig_invalid",
+      message: "ECDSA " + mine,
+    }),
+    false,
+  );
+  for (const problems of [
+    [
+      { code: "partial_sig_unchecked", message: mine },
+      { code: "partial_sig_invalid", message: mine },
+    ],
+    [
+      { code: "partial_sig_invalid", message: mine },
+      { code: "partial_sig_unchecked", message: mine },
+    ],
+  ]) {
+    assert.equal(verify(ecdsaFixture, problems).signatures[0].valid, false);
+  }
+  // A signature problem that names no input could mean any of them.
+  for (const scope of ["input 00x", "the input 0", "input 0 and more", "input", ""]) {
+    const { complete, signatures } = verify(ecdsaFixture, [{ scope, code: "partial_sig_invalid", message: mine }]);
+    assert.deepEqual(signatures.map((signature) => signature.valid), [null], scope);
+    assert.equal(complete, true, scope);
+  }
+  const finalFixture = finalSegwitFixture();
+  assert.equal(validOf(finalFixture), true);
+  assert.equal(
+    validOf(finalFixture, { scope: "input", code: "partial_sig_invalid", message: mine }),
+    null,
+  );
+  assert.equal(
+    validOf(ecdsaFixture, { code: "missing_witness_utxo", message: "unattributed" }),
+    true,
+  );
+
+  const tx = new btc.Transaction(SCURE_ANY);
+  for (let i = 0; i < 12; i++) {
+    tx.addInput({
+      txid: (i + 1).toString(16).padStart(2, "0").repeat(32),
+      index: 0,
+      witnessUtxo: { script: spkOf(btc.p2wpkh(PUB)), amount: 100_000n },
+    });
+  }
+  tx.addOutput({ script: DEST, amount: 90_000n });
+  const before = tx.toPSBT();
+  tx.sign(PRIV);
+  const many = { before, after: tx.toPSBT() };
+  for (const [scope, bad] of [["input 11", 11], ["input 1", 1]]) {
+    const valids = verify(many, [
+      { scope, code: "partial_sig_invalid", message: mine },
+    ]).signatures.map((signature) => signature.valid);
+    assert.deepEqual(valids, Array.from({ length: 12 }, (_, i) => i !== bad));
+  }
+  const everywhere = verify(many, [{ scope: "input", code: "partial_sig_invalid", message: mine }]).signatures.map((signature) => signature.valid);
+  assert.deepEqual(everywhere, Array.from({ length: 12 }, () => null));
+});
+
+test("one key in two leaves: a problem that names the key leaves each signature unchecked, never invalid", () => {
+  const leafA = LEAF_SCRIPT;
+  const leafB = concat(hex("20"), LEAF_XONLY, hex("ad51"));
+  const payment = btc.p2tr(
+    TAP_INTERNAL,
+    [
+      { script: leafA, leafVersion: 0xc0 },
+      { script: leafB, leafVersion: 0xc0 },
+    ],
+    undefined,
+    true,
+  );
+  const spk = spkOf(payment);
+  const makeTx = () => {
+    const tx = new btc.Transaction(SCURE_ANY);
+    tx.addInput({
+      txid: "88".repeat(32),
+      index: 0,
+      witnessUtxo: { script: spk, amount: 50_000n },
+      tapInternalKey: TAP_INTERNAL,
+      tapLeafScript: payment.tapLeafScript,
+    });
+    tx.addOutput({ script: DEST, amount: 40_000n });
+    return tx;
+  };
+  const tx = makeTx();
+  const digestFor = (leaf) =>
+    tx.preimageWitnessV1(
+      0,
+      [spk],
+      btc.SigHash.DEFAULT,
+      [50_000n],
+      undefined,
+      leaf,
+      0xc0,
+    );
+  const entryFor = (leaf) => [
+    { pubKey: LEAF_XONLY, leafHash: leafHashOf(leaf) },
+    nobleSchnorr.sign(digestFor(leaf), LEAF_PRIV),
+  ];
+  const entryA = entryFor(leafA);
+  const entryB = entryFor(leafB);
+  const before = tx.toPSBT();
+  tx.updateInput(0, { tapScriptSig: [entryA, entryB] }, true);
+  const after = tx.toPSBT();
+  const problem = {
+    scope: "input 0",
+    code: "tap_sig_invalid",
+    severity: "warning",
+    message:
+      `script-path signature (xonly ${hexOf(LEAF_XONLY).slice(0, 16)}…) does not verify`,
+  };
+  const valids = (afterPsbt, problems = []) => {
+    const doc = structuredClone(psbtInspectDoc(afterPsbt));
+    doc.problems = [...(doc.problems ?? []), ...problems];
+    return psbtSignerAuditVerification(psbtInspectDoc(before), doc).signatures.map(
+      (signature) => signature.valid,
+    );
+  };
+  assert.deepEqual(valids(after), [true, true]);
+  assert.deepEqual(valids(after, [problem]), [null, null]);
+
+  const onlyB = makeTx();
+  onlyB.updateInput(0, { tapScriptSig: [entryB] }, true);
+  assert.deepEqual(valids(onlyB.toPSBT(), [problem]), [false]);
+});
+
+test("a leaf with OP_CODESEPARATOR is never called valid, and its neighbour is checked", () => {
+  const leafA = concat(hex("ab20"), MULTI_PUB[0].slice(1), hex("ac"));
+  const leafB = LEAF_SCRIPT;
+  const payment = btc.p2tr(
+    TAP_INTERNAL,
+    [
+      { script: leafA, leafVersion: 0xc0 },
+      { script: leafB, leafVersion: 0xc0 },
+    ],
+    undefined,
+    true,
+  );
+  const spk = spkOf(payment);
+  const keyFor = (leaf, pubKey) =>
+    "14" + hexOf(pubKey) + hexOf(leafHashOf(leaf));
+  const verdictsFor = (separatorOfA) => {
+    const tx = new btc.Transaction(SCURE_ANY);
+    tx.addInput({
+      txid: "88".repeat(32),
+      index: 0,
+      witnessUtxo: { script: spk, amount: 50_000n },
+      tapInternalKey: TAP_INTERNAL,
+      tapLeafScript: payment.tapLeafScript,
+    });
+    tx.addOutput({ script: DEST, amount: 40_000n });
+    const digestFor = (leaf, separator) =>
+      tx.preimageWitnessV1(
+        0,
+        [spk],
+        btc.SigHash.DEFAULT,
+        [50_000n],
+        separator,
+        leaf,
+        0xc0,
+      );
+    const entryFor = (leaf, pubKey, privKey, separator) => [
+      { pubKey, leafHash: leafHashOf(leaf) },
+      nobleSchnorr.sign(digestFor(leaf, separator), privKey),
+    ];
+    const before = tx.toPSBT();
+    tx.updateInput(
+      0,
+      {
+        tapScriptSig: [
+          entryFor(
+            leafA,
+            MULTI_PUB[0].slice(1),
+            MULTI_PRIV[0],
+            separatorOfA,
+          ),
+          entryFor(leafB, LEAF_XONLY, LEAF_PRIV, undefined),
+        ],
+      },
+      true,
+    );
+    const result = psbtSignerAuditVerification(
+      psbtInspectDoc(before),
+      psbtInspectDoc(tx.toPSBT()),
+    );
+    const signatureA = result.signatures.find(
+      (signature) => signature.key === keyFor(leafA, MULTI_PUB[0].slice(1)),
+    );
+    const signatureB = result.signatures.find(
+      (signature) => signature.key === keyFor(leafB, LEAF_XONLY),
+    );
+    assert.ok(signatureA);
+    assert.ok(signatureB);
+    return [signatureA.valid, signatureB.valid];
+  };
+  assert.deepEqual(
+    verdictsFor(0),
+    [null, true],
+    "signed for the separator's position",
+  );
+  // The decoder knows the separator's position and reports this one as invalid.
+  assert.deepEqual(
+    verdictsFor(undefined),
+    [false, true],
+    "signed as if the leaf had no separator",
+  );
+});
+
+test("the check limit holds for every kind of signature", () => {
+  const repeated = (doc, count) => {
+    const copy = structuredClone(doc);
+    const input = copy.tx.inputs[0];
+    const pairs = copy.inputs[0];
+    copy.tx.inputs = Array.from({ length: count }, (_, index) => ({
+      ...structuredClone(input),
+      txid: (index + 1).toString(16).padStart(64, "0"),
+    }));
+    copy.inputs = Array.from({ length: count }, () => structuredClone(pairs));
+    return copy;
+  };
+  const fixtures = [
+    segwitFixture,
+    legacyFixture,
+    taprootKeyFixture,
+    taprootScriptFixture,
+    finalSegwitFixture,
+    finalLegacyFixture,
+    finalTaprootKeyFixture,
+  ];
+  for (const fixture of fixtures) {
+    const { before, after } = fixture();
+    const beforeDoc = psbtInspectDoc(before);
+    const afterDoc = psbtInspectDoc(after);
+    for (const count of [
+      SIGNER_AUDIT_MAX_SIGNATURE_CHECKS,
+      SIGNER_AUDIT_MAX_SIGNATURE_CHECKS + 1,
+    ]) {
+      const result = psbtSignerAuditVerification(
+        repeated(beforeDoc, count),
+        repeated(afterDoc, count),
+      );
+      const list = result.signatures;
+      assert.equal(
+        result.complete,
+        count === SIGNER_AUDIT_MAX_SIGNATURE_CHECKS,
+        fixture.name,
+      );
+      assert.equal(list.length, count, fixture.name);
+      assert.ok(list.every((signature, index) => (
+        signature.valid === (index < SIGNER_AUDIT_MAX_SIGNATURE_CHECKS ? false : null)
+      )), fixture.name);
+    }
+  }
+  // A final script-path spend is read by psbtTaprootVerification only.
+  const finalScript = psbtInspectDoc(finalTaprootScriptFixture().after);
+  for (const count of [SIGNER_AUDIT_MAX_SIGNATURE_CHECKS, SIGNER_AUDIT_MAX_SIGNATURE_CHECKS + 1]) {
+    const { complete, entries } = psbtTaprootVerification(repeated(finalScript, count));
+    assert.equal(complete, count === SIGNER_AUDIT_MAX_SIGNATURE_CHECKS, "final script path");
+    assert.equal(entries.length, count, "final script path");
+    assert.ok(entries.every((entry, index) => (
+      entry.kind === "final-script" &&
+      entry.valid === (index < SIGNER_AUDIT_MAX_SIGNATURE_CHECKS ? false : null)
+    )), "final script path");
+  }
+});
+
+test("a partial signature that is malformed or of another type is left unchecked", () => {
+  const { before, after } = segwitFixture();
+  const pair = psbtInspectDoc(after).inputs[0].find(
+    (current) => current.name === "PSBT_IN_PARTIAL_SIG",
+  );
+  const good = pair.value;
+  const change = (changed, dropUtxo = false) => {
+    const beforeDoc = psbtInspectDoc(before);
+    const afterDoc = psbtInspectDoc(after);
+    afterDoc.inputs[0] = afterDoc.inputs[0]
+      .filter((current) => !dropUtxo || current.name !== "PSBT_IN_WITNESS_UTXO")
+      .map((current) => (
+        current.name === "PSBT_IN_PARTIAL_SIG" ? structuredClone(changed) : current
+      ));
+    return psbtSignerAuditVerification(beforeDoc, afterDoc).signatures[0].valid;
+  };
+
+  assert.equal(change(pair), true, "unchanged partial signature");
+
+  const badValues = [
+    ["sighash type zero", good.slice(0, -2) + "00"],
+    ["sighash type none", good.slice(0, -2) + "02"],
+    ["sighash type single", good.slice(0, -2) + "03"],
+    ["sighash all with anyone can pay", good.slice(0, -2) + "81"],
+    ["sighash none with anyone can pay", good.slice(0, -2) + "82"],
+    ["sighash single with anyone can pay", good.slice(0, -2) + "83"],
+    ["eight byte signature", "30" + "11".repeat(6) + "01"],
+    ["seventy four byte signature", "30" + "11".repeat(72) + "01"],
+    ["non hexadecimal signature", "zz"],
+    ["odd length signature", good.slice(0, -1)],
+  ];
+  for (const [label, value] of badValues) {
+    assert.equal(change({ ...pair, value }), null, label);
+  }
+
+  const withoutDecoded = structuredClone(pair);
+  delete withoutDecoded.decoded;
+  assert.equal(
+    change(withoutDecoded),
+    true,
+    "public key recovered from the pair key",
+  );
+
+  const malformedKey = structuredClone(pair);
+  delete malformedKey.decoded;
+  malformedKey.key = "02" + "zz".repeat(33);
+  assert.equal(change(malformedKey), null, "malformed public key in the pair key");
+
+  const otherKey = structuredClone(pair);
+  otherKey.decoded = { pubkey: hexOf(MULTI_PUB[0]) };
+  assert.equal(change(otherKey), false, "partial signature for another public key");
+  assert.equal(change(pair, true), null, "missing witness utxo");
+});
+
+test("a Taproot signature must have a right size, type, output, key and leaf", () => {
+  const fixture = taprootScriptFixture();
+  const pair = psbtInspectDoc(fixture.after).inputs[0].find(
+    (current) => current.name === "PSBT_IN_TAP_SCRIPT_SIG",
+  );
+  const verify = (beforeDoc, afterDoc) => (
+    psbtSignerAuditVerification(beforeDoc, afterDoc).signatures[0].valid
+  );
+  const change = (changed, { dropLeaf = false, dropSentUtxo = false } = {}) => {
+    const beforeDoc = psbtInspectDoc(fixture.before);
+    const afterDoc = psbtInspectDoc(fixture.after);
+    afterDoc.inputs[0] = afterDoc.inputs[0].map((current) => (
+      current.name === "PSBT_IN_TAP_SCRIPT_SIG" ? structuredClone(changed) : current
+    ));
+    if (dropLeaf) {
+      afterDoc.inputs[0] = afterDoc.inputs[0].filter(
+        (current) => current.name !== "PSBT_IN_TAP_LEAF_SCRIPT",
+      );
+    }
+    if (dropSentUtxo) {
+      beforeDoc.inputs[0] = beforeDoc.inputs[0].filter(
+        (current) => current.name !== "PSBT_IN_WITNESS_UTXO",
+      );
+    }
+    return verify(beforeDoc, afterDoc);
+  };
+
+  const payment = btc.p2tr(TAP_INTERNAL, {
+    script: LEAF_SCRIPT,
+    leafVersion: 0xc0,
+  });
+  const spk = spkOf(payment);
+  const tx = new btc.Transaction(SCURE_ANY);
+  tx.addInput({
+    txid: "33".repeat(32),
+    index: 0,
+    witnessUtxo: { script: spk, amount: 50_000n },
+    tapInternalKey: TAP_INTERNAL,
+    tapLeafScript: payment.tapLeafScript,
+  });
+  tx.addOutput({ script: DEST, amount: 40_000n });
+  const signedLeaf = (type) => nobleSchnorr.sign(
+    tx.preimageWitnessV1(
+      0,
+      [spk],
+      type,
+      [50_000n],
+      undefined,
+      LEAF_SCRIPT,
+      0xc0,
+    ),
+    LEAF_PRIV,
+  );
+  const D = hexOf(signedLeaf(btc.SigHash.DEFAULT));
+  const A = hexOf(signedLeaf(btc.SigHash.ALL));
+
+  const valueCases = [
+    ["default signature", D, true],
+    ["explicit all signature", A + "01", true],
+    ["default signature with an all type", D + "01", false],
+    ["all signature with no type byte", A, false],
+    ["all signature with a zero type", A + "00", null],
+    ["all signature with a none type", A + "02", null],
+    ["all signature with a single type", A + "03", null],
+    ["all signature with all anyone can pay", A + "81", null],
+    ["all signature with none anyone can pay", A + "82", null],
+    ["all signature with single anyone can pay", A + "83", null],
+    ["all signature with an unknown type", A + "04", null],
+    ["default signature missing one byte", D.slice(0, -2), null],
+    ["signature with two trailing bytes", A + "0100", null],
+  ];
+  for (const [label, value, expected] of valueCases) {
+    assert.equal(change({ ...pair, value }), expected, label);
+  }
+
+  const withoutDecoded = structuredClone(pair);
+  delete withoutDecoded.decoded;
+  assert.equal(
+    change(withoutDecoded),
+    true,
+    "leaf key and hash recovered from the pair key",
+  );
+
+  const leafHash = hexOf(leafHashOf(LEAF_SCRIPT));
+  const decodedCases = [
+    [
+      "thirty one byte leaf key",
+      { xonly: hexOf(LEAF_XONLY).slice(2), leafHash },
+      null,
+    ],
+    [
+      "thirty one byte leaf hash",
+      { xonly: hexOf(LEAF_XONLY), leafHash: "11".repeat(31) },
+      null,
+    ],
+    [
+      "undeclared leaf hash",
+      { xonly: hexOf(LEAF_XONLY), leafHash: "11".repeat(32) },
+      null,
+    ],
+    [
+      "another leaf key",
+      { xonly: hexOf(TAP_INTERNAL), leafHash },
+      false,
+    ],
+  ];
+  for (const [label, decoded, expected] of decodedCases) {
+    const changed = structuredClone(pair);
+    changed.decoded = decoded;
+    assert.equal(change(changed), expected, label);
+  }
+
+  assert.equal(
+    change(pair, { dropLeaf: true }),
+    null,
+    "missing tap leaf script",
+  );
+  assert.equal(
+    change(pair, { dropSentUtxo: true }),
+    null,
+    "missing witness utxo in the sent document",
+  );
+
+  const segwit = segwitFixture();
+  const sent = psbtInspectDoc(segwit.before);
+  const returned = structuredClone(sent);
+  returned.inputs[0].push(structuredClone(pair));
+  assert.equal(
+    verify(sent, returned),
+    false,
+    "taproot leaf signature on a non taproot output",
+  );
+
+  const keyFixture = taprootKeyFixture();
+  const keyPair = psbtInspectDoc(keyFixture.after).inputs[0].find(
+    (current) => current.name === "PSBT_IN_TAP_KEY_SIG",
+  );
+  const changeKey = (changed) => {
+    const afterDoc = psbtInspectDoc(keyFixture.after);
+    afterDoc.inputs[0] = afterDoc.inputs[0].map((current) => (
+      current.name === "PSBT_IN_TAP_KEY_SIG" ? structuredClone(changed) : current
+    ));
+    return verify(psbtInspectDoc(keyFixture.before), afterDoc);
+  };
+  assert.equal(changeKey(keyPair), true, "unchanged taproot key signature");
+
+  const keyCases = [
+    ["key signature with an all type", keyPair.value + "01", false],
+    ["key signature with a zero type", keyPair.value + "00", null],
+    ["key signature with a none type", keyPair.value + "02", null],
+    ["key signature missing one byte", keyPair.value.slice(0, -2), null],
+  ];
+  for (const [label, value, expected] of keyCases) {
+    assert.equal(changeKey({ ...keyPair, value }), expected, label);
+  }
+});
+
+test("a final scriptSig keeps the size limits of a stack item, a redeem script and a script", () => {
+  const C = concat(Uint8Array.of(0x21), PUB, Uint8Array.of(0xac));
+  const spk = p2shOf(C);
+  const sig = signedBy(spendOf(spk).preimageLegacy(0, C, btc.SigHash.ALL));
+  const filler = (n) => new Uint8Array(n).fill(0x61);
+  const rows = [
+    [
+      "an unused item of 520 bytes",
+      { spk, scriptSig: concat(pushOf(filler(520)), pushOf(sig), pushOf(C)) },
+      [true],
+    ],
+    [
+      "an unused item of 521 bytes",
+      { spk, scriptSig: concat(pushOf(filler(521)), pushOf(sig), pushOf(C)) },
+      [false],
+    ],
+    [
+      "nineteen unused items of 500 bytes",
+      {
+        spk,
+        scriptSig: concat(
+          ...Array.from({ length: 19 }, () => pushOf(filler(500))),
+          pushOf(sig),
+          pushOf(C),
+        ),
+      },
+      [true],
+    ],
+    [
+      "twenty unused items of 500 bytes, more than 10,000 bytes",
+      {
+        spk,
+        scriptSig: concat(
+          ...Array.from({ length: 20 }, () => pushOf(filler(500))),
+          pushOf(sig),
+          pushOf(C),
+        ),
+      },
+      [false],
+    ],
+    [
+      "a redeem script of 520 bytes that is not read here",
+      { spk: p2shOf(filler(520)), scriptSig: pushOf(filler(520)) },
+      [null],
+    ],
+    [
+      "a redeem script of 521 bytes",
+      { spk: p2shOf(filler(521)), scriptSig: pushOf(filler(521)) },
+      [false],
+    ],
+  ];
+  for (const [label, input, expected] of rows) {
+    assert.deepEqual(finalVerdicts(input), expected, label);
+  }
+});
+
+test("a Taproot signature is checked only against a leaf record that can be read", () => {
+  const { before, after } = taprootScriptFixture();
+  const rows = [
+    ["unchanged", null, true],
+    [
+      "a decode error",
+      (pair) => {
+        pair.decodeError = "bad";
+      },
+      null,
+    ],
+    [
+      "decoded deleted",
+      (pair) => {
+        delete pair.decoded;
+      },
+      null,
+    ],
+    [
+      "another pair name",
+      (pair) => {
+        pair.name = "PSBT_IN_TAP_LEAF_OTHER";
+      },
+      null,
+    ],
+    [
+      "a two-byte leaf version",
+      (pair) => {
+        pair.decoded = { ...pair.decoded, leafVersion: "c0c0" };
+      },
+      null,
+    ],
+    [
+      "a non-hex leaf version",
+      (pair) => {
+        pair.decoded = { ...pair.decoded, leafVersion: "zz" };
+      },
+      null,
+    ],
+    [
+      "an unsupported leaf version",
+      (pair) => {
+        pair.decoded = { ...pair.decoded, leafVersion: "c2" };
+      },
+      null,
+    ],
+    [
+      "a non-hex script",
+      (pair) => {
+        pair.decoded = { ...pair.decoded, script: "zz" };
+      },
+      null,
+    ],
+  ];
+  for (const [label, change, expected] of rows) {
+    const beforeDoc = psbtInspectDoc(before);
+    const afterDoc = psbtInspectDoc(after);
+    const pair = afterDoc.inputs[0].find((pair) => pair.name === "PSBT_IN_TAP_LEAF_SCRIPT");
+    if (change) change(pair);
+    assert.equal(psbtSignerAuditVerification(beforeDoc, afterDoc).signatures[0].valid, expected, label);
+  }
+});
+
+// The leaf hash covers version, length and script without separators, so a record with a longer version can have the hash of another script.
+test("a leaf record whose version hides the start of the script is not used", () => {
+  const signed = concat(hex("012375"), LEAF_SCRIPT);
+  const shown = concat(hex("75"), LEAF_SCRIPT);
+  assert.deepEqual(taggedHash("TapLeaf", hex("c02501"), Uint8Array.of(shown.length), shown), leafHashOf(signed));
+  const payment = btc.p2tr(TAP_INTERNAL, { script: LEAF_SCRIPT, leafVersion: 0xc0 });
+  const spk = spkOf(payment);
+  const tx = new btc.Transaction();
+  tx.addInput({ txid: "33".repeat(32), index: 0, witnessUtxo: { script: spk, amount: 50_000n }, tapInternalKey: TAP_INTERNAL, tapLeafScript: payment.tapLeafScript });
+  tx.addOutput({ script: DEST, amount: 40_000n });
+  const signature = nobleSchnorr.sign(tx.preimageWitnessV1(0, [spk], btc.SigHash.DEFAULT, [50_000n], undefined, signed, 0xc0), LEAF_PRIV);
+  const verdict = (record) => {
+    const before = psbtInspectDoc(tx.toPSBT());
+    const after = structuredClone(before);
+    const pair = after.inputs[0].find((pair) => pair.name === "PSBT_IN_TAP_LEAF_SCRIPT");
+    pair.decoded = { ...pair.decoded, ...record };
+    after.inputs[0].push({ name: "PSBT_IN_TAP_SCRIPT_SIG", key: "14" + hexOf(LEAF_XONLY) + hexOf(leafHashOf(signed)), value: hexOf(signature), decoded: { xonly: hexOf(LEAF_XONLY), leafHash: hexOf(leafHashOf(signed)), signature: hexOf(signature) } });
+    return psbtSignerAuditVerification(before, after).signatures.map((entry) => entry.valid);
+  };
+  assert.deepEqual(verdict({ script: hexOf(signed), leafVersion: "c0" }), [true]);
+  assert.deepEqual(verdict({ script: hexOf(shown), leafVersion: "c02501" }), [null]);
+  assert.deepEqual(verdict({ script: hexOf(shown), leafVersion: "c0" }), [null]);
+});
+
+test("an empty record in an input changes no verdict", () => {
+  for (const fixture of [
+    segwitFixture,
+    taprootKeyFixture,
+    taprootScriptFixture,
+    finalSegwitFixture,
+    finalLegacyFixture,
+    finalTaprootKeyFixture,
+  ]) {
+    const { before, after } = fixture();
+    const first = psbtSignerAuditVerification(psbtInspectDoc(before), psbtInspectDoc(after))
+      .signatures.map(({ valid }) => valid);
+    assert.ok(first.every((valid) => valid === true), fixture.name);
+
+    const beforeDoc = psbtInspectDoc(before);
+    const afterDoc = psbtInspectDoc(after);
+    for (const doc of [beforeDoc, afterDoc]) {
+      doc.inputs[0].unshift(null);
+      doc.inputs[0].push(null);
+    }
+    const second = psbtSignerAuditVerification(beforeDoc, afterDoc)
+      .signatures.map(({ valid }) => valid);
+    assert.deepEqual(second, first, fixture.name);
+  }
+});
+
 // #1485 contract: a supported final spend is valid only with its actual
 // sibling fields, one coherent UTXO claim, a serializable transaction and
 // available verification budgets. BIP-141/147 stack rules remain consensus
@@ -1490,6 +2914,22 @@ test("near-miss segwit v0 outputs never get a BIP-143 context", () => {
   }
   assert.equal(psbtSegwitV0Context(ctxDoc("0020" + hexOf(hodlSha256(W)), [ws]), 0)?.form, "p2wsh");
   assert.equal(psbtSegwitV0Context(ctxDoc("001f" + hexOf(hodlSha256(W)), [ws]), 0), null);
+  const redeemOf = (script) => ({
+    key: "04",
+    name: "PSBT_IN_REDEEM_SCRIPT",
+    value: hexOf(script),
+    decoded: { hex: hexOf(script) },
+  });
+  const nestedKey = hex("0014" + h);
+  assert.equal(
+    psbtSegwitV0Context(ctxDoc(hexOf(p2shOf(nestedKey)), [redeemOf(nestedKey)]), 0)?.form,
+    "p2sh-p2wpkh",
+  );
+  const nestedScript = p2wshOf(W);
+  assert.equal(
+    psbtSegwitV0Context(ctxDoc(hexOf(p2shOf(nestedScript)), [redeemOf(nestedScript), ws]), 0)?.form,
+    "p2sh-p2wsh",
+  );
 });
 
 const partialDoc = (spk, extra = []) => {
