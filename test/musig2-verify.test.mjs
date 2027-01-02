@@ -128,6 +128,166 @@ test("applyTweak matches the BIP-327 tweak vectors", () => {
 
 // BIP-341 wallet test vectors, scriptPubKey section:
 // https://github.com/bitcoin/bips/blob/21bfd24d6e397a7d3d169e86be9f6b54f6c8cce0/bip-0341/wallet-test-vectors.json
+const key = (n) => secp256k1.Point.BASE.multiply(n).toBytes(true);
+const bytes32 = (value) => hexToBytes(value.toString(16).padStart(64, "0"));
+
+test("key sorting takes an array of 33-byte keys and returns copies", () => {
+  const input = [key(1n), key(3n), key(2n)];
+  const before = input.map((pubkey) => pubkey.slice());
+  const sorted = keySort(input);
+  assert.deepEqual(sorted, [key(1n), key(2n), key(3n)], "lexicographic key order");
+  assert.deepEqual(input, before, "sorting does not reorder the input");
+  sorted[0][0] ^= 0xff;
+  assert.deepEqual(input, before, "returned keys are copies");
+
+  const control = [key(1n), key(2n)];
+  assert.deepEqual(keySort(control), control, "valid control");
+  const tooLong = new Uint8Array(34);
+  tooLong.set(key(1n));
+  const rows = [
+    { label: "undefined input", value: undefined },
+    { label: "Uint8Array input", value: key(1n) },
+    { label: "32-byte key", value: [key(1n).slice(1), key(2n)] },
+    { label: "34-byte key", value: [tooLong, key(2n)] },
+    { label: "hex text key", value: [bytesToHex(key(1n)), key(2n)] },
+    { label: "plain array key", value: [Array.from(key(1n)), key(2n)] },
+    { label: "bad key in second place", value: [key(1n), key(2n).slice(1)] },
+  ];
+  for (const row of rows) {
+    assert.throws(() => keySort(row.value), undefined, row.label);
+  }
+});
+
+test("a tweak is 32 bytes and below the group order", () => {
+  const context = keyAgg([key(1n), key(2n)]);
+  const accepted = [
+    { label: "tweak of one", value: 1n },
+    { label: "group order minus one", value: ORDER - 1n },
+  ];
+  for (const row of accepted) {
+    const result = applyTweak(context, bytes32(row.value), false);
+    assert.equal(result.tacc, row.value, row.label);
+  }
+
+  const goodTweak = bytes32(1n);
+  const longTweak = new Uint8Array(33);
+  longTweak.set(goodTweak, 1);
+  const rows = [
+    { label: "tweak equal to the group order", ctx: context, tweak: bytes32(ORDER) },
+    { label: "tweak above the group order", ctx: context, tweak: bytes32(ORDER + 1n) },
+    { label: "32 bytes of ff", ctx: context, tweak: new Uint8Array(32).fill(0xff) },
+    { label: "31-byte tweak", ctx: context, tweak: goodTweak.slice(1) },
+    { label: "33-byte tweak", ctx: context, tweak: longTweak },
+    { label: "hex text tweak", ctx: context, tweak: bytesToHex(goodTweak) },
+    { label: "plain array tweak", ctx: context, tweak: Array.from(goodTweak) },
+    { label: "undefined context", ctx: undefined, tweak: goodTweak },
+    { label: "empty object context", ctx: {}, tweak: goodTweak },
+  ];
+  for (const row of rows) {
+    assert.throws(() => applyTweak(row.ctx, row.tweak, false), undefined, row.label);
+  }
+});
+
+test("a zero tweak keeps the key, and as an x-only tweak makes it even", () => {
+  let even;
+  let odd;
+  for (let n = 2n; n < 100n && (!even || !odd); n += 1n) {
+    const candidate = keyAgg([key(1n), key(n)]);
+    if (plain(candidate)[0] === 0x02 && !even) even = candidate;
+    if (plain(candidate)[0] === 0x03 && !odd) odd = candidate;
+  }
+  assert.ok(even, "even aggregate found");
+  assert.ok(odd, "odd aggregate found");
+
+  const rows = [
+    { label: "even aggregate", ctx: even },
+    { label: "odd aggregate", ctx: odd },
+  ];
+  for (const row of rows) {
+    const zeros = new Uint8Array(32);
+    const beforePlain = plain(row.ctx);
+    const beforeX = xonly(row.ctx);
+    const untweaked = applyTweak(row.ctx, zeros, false);
+    assert.deepEqual(plain(untweaked), beforePlain, `${row.label}: zero plain tweak`);
+    const madeEven = applyTweak(row.ctx, zeros, true);
+    assert.equal(plain(madeEven)[0], 0x02, `${row.label}: x-only tweak makes the key even`);
+    assert.deepEqual(xonly(madeEven), beforeX, `${row.label}: x-only tweak keeps x`);
+  }
+});
+
+test("the running factors describe the tweaked key", () => {
+  let even;
+  let odd;
+  for (let n = 2n; n < 100n && (!even || !odd); n += 1n) {
+    const candidate = keyAgg([key(1n), key(n)]);
+    if (plain(candidate)[0] === 0x02 && !even) even = candidate;
+    if (plain(candidate)[0] === 0x03 && !odd) odd = candidate;
+  }
+  assert.ok(even, "even aggregate found");
+  assert.ok(odd, "odd aggregate found");
+
+  const pairs = [
+    { label: "even aggregate", ctx: even },
+    { label: "odd aggregate", ctx: odd },
+  ];
+  const steps = [
+    { label: "tweak 5 x-only", tweak: 5n, isXonly: true },
+    { label: "tweak 7 plain", tweak: 7n, isXonly: false },
+    { label: "tweak 11 x-only", tweak: 11n, isXonly: true },
+    { label: "tweak 13 x-only", tweak: 13n, isXonly: true },
+  ];
+  let sawNegation = false;
+  for (const pair of pairs) {
+    const Q0 = pair.ctx.Q;
+    let ctx = pair.ctx;
+    for (const step of steps) {
+      ctx = applyTweak(ctx, bytes32(step.tweak), step.isXonly);
+      const label = `${pair.label}: ${step.label}`;
+      assert.ok(ctx.gacc >= 0n && ctx.gacc < ORDER, `${label}: gacc below order`);
+      assert.ok(ctx.tacc >= 0n && ctx.tacc < ORDER, `${label}: tacc below order`);
+      assert.ok(ctx.gacc === 1n || ctx.gacc === ORDER - 1n, `${label}: gacc value`);
+      const expected = Q0.multiply(ctx.gacc).add(secp256k1.Point.BASE.multiply(ctx.tacc));
+      assert.deepEqual(plain(ctx), expected.toBytes(true), `${label}: running factors`);
+      if (ctx.gacc === ORDER - 1n) sawNegation = true;
+    }
+  }
+  assert.ok(sawNegation, "gacc is ORDER - 1 at least once");
+});
+
+test("a Taproot internal key and a merkle root are 32 bytes", () => {
+  const internal = xonly(keyAgg([key(1n), key(2n)]));
+  const root = new Uint8Array(32).fill(7);
+  const withoutRoot = taprootOutputKey(internal);
+  const withNull = taprootOutputKey(internal, null);
+  assert.deepEqual(withoutRoot, withNull, "omitted and null roots agree");
+  const withRoot = taprootOutputKey(internal, root);
+  assert.notDeepEqual(withRoot, withoutRoot, "merkle root changes the output key");
+  assert.equal(withoutRoot.length, 32, "output key without a root is 32 bytes");
+  assert.equal(withRoot.length, 32, "output key with a root is 32 bytes");
+  assert.notDeepEqual(withoutRoot, internal, "output key without a root differs from internal");
+  assert.notDeepEqual(withRoot, internal, "output key with a root differs from internal");
+
+  const internal33 = new Uint8Array(33);
+  internal33.set(internal, 1);
+  const root33 = new Uint8Array(33);
+  root33.set(root, 1);
+  const rows = [
+    { label: "31-byte internal key", internal: internal.slice(1), root: null },
+    { label: "33-byte internal key", internal: internal33, root: null },
+    { label: "hex text internal key", internal: bytesToHex(internal), root: null },
+    { label: "plain array internal key", internal: Array.from(internal), root: null },
+    { label: "31-byte merkle root", internal, root: root.slice(1) },
+    { label: "33-byte merkle root", internal, root: root33 },
+    { label: "empty merkle root", internal, root: new Uint8Array() },
+    { label: "hex text merkle root", internal, root: bytesToHex(root) },
+    { label: "plain array merkle root", internal, root: Array.from(root) },
+    { label: "false merkle root", internal, root: false },
+  ];
+  for (const row of rows) {
+    assert.throws(() => taprootOutputKey(row.internal, row.root), undefined, row.label);
+  }
+});
+
 test("taprootOutputKey matches the BIP-341 wallet test vectors", () => {
   const vectors = [
     ["187791b6f712a8ea41c8ecdd0ee77fab3e85263b37e1ec18a3651926b3a6cf27", "5b75adecf53548f3ec6ad7d78383bf84cc57b55a3127c72b9a2481752dd88b21", "147c9c57132f6e7ecddba9800bb0c4449251c92a1e60371ee77557b6620f3ea3"],
@@ -536,6 +696,243 @@ test("a MuSig2 internal key with a merkle root commits to the tweaked output key
   assert.equal(changed.commitment, "mismatch");
 });
 
+// BIP-341 output keys of the fixture's aggregate key as internal key, computed outside
+// this project: without a script tree, and with a merkle root of 32 bytes of 0x42.
+const AGGREGATE_OUTPUT_KEY = "2967d2d020a9795da72b51be4f3fca25bb0e57e91c5b3e7a81abfa7232a34942";
+const AGGREGATE_OUTPUT_KEY_ROOT_42 = "71e813129e0045f8d4e7c1c6e57c8b5b4878d9d9e52b2daa67ea63e11a145543";
+
+const inputRecord = (pairs, aggregate, participants) => {
+  const vectors = fixture("bip373-vectors.json");
+  const aggregateHex = aggregate ?? vectors.aggregatePubkey;
+  const participantHex = participants ?? vectors.participants.join("");
+  const records = musig2PsbtEvidence({
+    inputs: [[
+      { key: "1a" + aggregateHex, value: participantHex },
+      ...pairs,
+    ]],
+    outputs: [],
+    tx: { outputs: [] },
+  });
+  assert.equal(records.length, 1);
+  return records[0];
+};
+const witnessUtxo = (scriptHex, length = (scriptHex.length / 2).toString(16).padStart(2, "0")) => "00".repeat(8) + length + scriptHex;
+
+test("only a 34-byte Taproot script holds an output key", () => {
+  const x = fixture("bip373-vectors.json").aggregatePubkey.slice(2);
+  const rows = [
+    { label: "Taproot control", script: "5120" + x, commitment: "verified-output" },
+    { label: "witness version zero", script: "0020" + x, commitment: "missing", reason: "not-taproot" },
+    { label: "wrong push length", script: "5121" + x, commitment: "missing", reason: "not-taproot" },
+    { label: "one byte too many", script: "5120" + x + "00", commitment: "missing", reason: "not-taproot" },
+    { label: "one byte too few", script: "5120" + x.slice(0, -2), commitment: "missing", reason: "not-taproot" },
+  ];
+  for (const row of rows) {
+    const record = inputRecord([{ key: "01", value: witnessUtxo(row.script) }]);
+    assert.equal(record.commitment, row.commitment, row.label);
+    if (row.reason !== undefined) {
+      assert.equal(record.commitmentReason, row.reason, row.label);
+    }
+  }
+});
+
+test("a witness UTXO's script length must match its bytes", () => {
+  const x = fixture("bip373-vectors.json").aggregatePubkey.slice(2);
+  const script = "5120" + x;
+  const longScript = "51".repeat(300);
+  const rows = [
+    { label: "Taproot control", value: witnessUtxo(script), commitment: "verified-output" },
+    { label: "length 22 with one byte more", value: witnessUtxo(script + "00", "22"), commitment: "malformed", reason: "witness-utxo" },
+    { label: "length 22 with one byte less", value: witnessUtxo(script.slice(0, -2), "22"), commitment: "malformed", reason: "witness-utxo" },
+    { label: "fd length reads 300 bytes", value: witnessUtxo(longScript, "fd2c01"), commitment: "missing", reason: "not-taproot" },
+    { label: "fe length reads 300 bytes", value: witnessUtxo(longScript, "fe2c010000"), commitment: "missing", reason: "not-taproot" },
+    { label: "fd length with one byte more", value: witnessUtxo(longScript + "51", "fd2c01"), commitment: "malformed", reason: "witness-utxo" },
+    { label: "fe length with one byte more", value: witnessUtxo(longScript + "51", "fe2c010000"), commitment: "malformed", reason: "witness-utxo" },
+    { label: "truncated fd length", value: witnessUtxo("", "fd2c"), commitment: "malformed", reason: "witness-utxo" },
+    { label: "truncated fe length", value: witnessUtxo("", "fe2c0100"), commitment: "malformed", reason: "witness-utxo" },
+    { label: "ff length is refused", value: witnessUtxo(longScript, "ff2c01000000000000"), commitment: "malformed", reason: "witness-utxo" },
+  ];
+  for (const row of rows) {
+    const record = inputRecord([{ key: "01", value: row.value }]);
+    assert.equal(record.commitment, row.commitment, row.label);
+    if (row.reason !== undefined) {
+      assert.equal(record.commitmentReason, row.reason, row.label);
+    }
+  }
+});
+
+test("a repeated or misshapen field of an input is malformed", () => {
+  const x = fixture("bip373-vectors.json").aggregatePubkey.slice(2);
+  const root = "42".repeat(32);
+  const pairs = [
+    { key: "17", value: x },
+    { key: "18", value: root },
+    { key: "01", value: witnessUtxo("5120" + AGGREGATE_OUTPUT_KEY_ROOT_42) },
+  ];
+  const rows = [
+    { label: "singleton control", pairs, commitment: "verified-internal" },
+    { label: "duplicate internal key", pairs: [...pairs, pairs[0]], commitment: "malformed", reason: "duplicate-field" },
+    { label: "duplicate merkle root", pairs: [...pairs, pairs[1]], commitment: "malformed", reason: "duplicate-field" },
+    { label: "duplicate witness UTXO", pairs: [...pairs, pairs[2]], commitment: "malformed", reason: "duplicate-field" },
+    {
+      label: "one-byte merkle root",
+      pairs: pairs.map((pair) => pair.key === "18" ? { ...pair, value: "42" } : pair),
+      commitment: "malformed",
+      reason: "merkle-root",
+    },
+    {
+      label: "33-byte merkle root",
+      pairs: pairs.map((pair) => pair.key === "18" ? { ...pair, value: root + "42" } : pair),
+      commitment: "malformed",
+      reason: "merkle-root",
+    },
+    {
+      label: "33-byte internal key",
+      pairs: pairs.map((pair) => pair.key === "17" ? { ...pair, value: x + "00" } : pair),
+      commitment: "malformed",
+      reason: "internal-key",
+    },
+  ];
+  for (const row of rows) {
+    const record = inputRecord(row.pairs);
+    assert.equal(record.commitment, row.commitment, row.label);
+    if (row.reason !== undefined) {
+      assert.equal(record.commitmentReason, row.reason, row.label);
+    }
+  }
+});
+
+test("a leaf script without its merkle root leaves the internal key unchecked", () => {
+  const x = fixture("bip373-vectors.json").aggregatePubkey.slice(2);
+  const root = "42".repeat(32);
+  const leaf = { key: "15c0" + x, value: "51c0" };
+  const pairs = [
+    { key: "17", value: x },
+    { key: "18", value: root },
+    { key: "01", value: witnessUtxo("5120" + AGGREGATE_OUTPUT_KEY_ROOT_42) },
+    leaf,
+  ];
+  const rows = [
+    { label: "leaf with its merkle root", pairs, commitment: "verified-internal" },
+    {
+      label: "leaf without its merkle root",
+      pairs: pairs.filter((pair) => pair.key !== "18"),
+      commitment: "not-checked",
+      reason: "script-tree",
+    },
+    {
+      label: "leaf without an internal key",
+      pairs: [leaf, { key: "01", value: witnessUtxo("5120" + x) }],
+      commitment: "verified-output",
+    },
+  ];
+  for (const row of rows) {
+    const record = inputRecord(row.pairs);
+    assert.equal(record.commitment, row.commitment, row.label);
+    if (row.reason !== undefined) {
+      assert.equal(record.commitmentReason, row.reason, row.label);
+    }
+  }
+});
+
+test("the order of the participants and an impossible key are reported", () => {
+  const keys = [1n, 3n, 2n].map((n) => bytesToHex(secp256k1.Point.BASE.multiply(n).toBytes(true)));
+  const aggregateFor = (list) => bytesToHex(keyAggregate(list.map((key) => hexToBytes(key))).aggPublicKey.toBytes(true));
+  const byteOrder = [...keys].sort();
+  const rows = [
+    { label: "byte order", participants: byteOrder, sorted: true },
+    { label: "reverse byte order", participants: [...byteOrder].reverse(), sorted: false },
+    { label: "last two swapped", participants: [byteOrder[0], byteOrder[2], byteOrder[1]], sorted: false },
+  ];
+  for (const row of rows) {
+    const record = inputRecord([], aggregateFor(row.participants), row.participants.join(""));
+    assert.equal(record.keyAgg, "verified", row.label);
+    assert.equal(record.sorted, row.sorted, row.label);
+  }
+  const impossibleParticipants = [...keys];
+  impossibleParticipants[impossibleParticipants.length - 1] = "02" + "ff".repeat(32);
+  const record = inputRecord([], aggregateFor(keys), impossibleParticipants.join(""));
+  assert.equal(record.keyAgg, "malformed", "impossible participant key");
+  assert.equal(record.reason, "participant-pubkey", "impossible participant key");
+});
+
+test("a decoded script is used only when there is no raw one", () => {
+  const x = fixture("bip373-vectors.json").aggregatePubkey.slice(2);
+  const script = "5120" + x;
+  const rows = [
+    {
+      label: "decoded script string",
+      pair: { key: "01", value: null, decoded: { scriptPubKey: script } },
+      commitment: "verified-output",
+    },
+    {
+      label: "decoded script hex object",
+      pair: { key: "01", value: null, decoded: { scriptPubKey: { hex: script } } },
+      commitment: "verified-output",
+    },
+    {
+      label: "raw script takes precedence",
+      pair: { key: "01", value: witnessUtxo("0014" + "00".repeat(20)), decoded: { scriptPubKey: script } },
+      commitment: "missing",
+      reason: "not-taproot",
+    },
+    {
+      label: "decoded null",
+      pair: { key: "01", value: null, decoded: null },
+      commitment: "malformed",
+      reason: "witness-utxo",
+    },
+    {
+      label: "decoded empty object",
+      pair: { key: "01", value: null, decoded: {} },
+      commitment: "malformed",
+      reason: "witness-utxo",
+    },
+    {
+      label: "decoded invalid hex",
+      pair: { key: "01", value: null, decoded: { scriptPubKey: "zz" } },
+      commitment: "malformed",
+      reason: "witness-utxo",
+    },
+    {
+      label: "decoded script object without hex",
+      pair: { key: "01", value: null, decoded: { scriptPubKey: {} } },
+      commitment: "malformed",
+      reason: "witness-utxo",
+    },
+  ];
+  for (const row of rows) {
+    const record = inputRecord([row.pair]);
+    assert.equal(record.commitment, row.commitment, row.label);
+    if (row.reason !== undefined) {
+      assert.equal(record.commitmentReason, row.reason, row.label);
+    }
+  }
+});
+
+test("a longer key is not the witness UTXO, the internal key or the merkle root", () => {
+  const x = fixture("bip373-vectors.json").aggregatePubkey.slice(2);
+  const root = "42".repeat(32);
+  const pairs = [
+    { key: "17", value: x },
+    { key: "18", value: root },
+    { key: "01", value: witnessUtxo("5120" + AGGREGATE_OUTPUT_KEY_ROOT_42) },
+  ];
+  const rows = [
+    { label: "bare fields control", pairs },
+    { label: "non-bare witness UTXO key", pairs: [...pairs, { key: "01aa", value: "00" }] },
+    { label: "non-bare internal key", pairs: [...pairs, { key: "17aa", value: "00" }] },
+    { label: "non-bare merkle root", pairs: [...pairs, { key: "18aa", value: "00" }] },
+    { label: "non-bare witness UTXO key in front", pairs: [{ key: "01aa", value: "00" }, ...pairs] },
+    { label: "non-bare internal key in front", pairs: [{ key: "17aa", value: "00" }, ...pairs] },
+    { label: "non-bare merkle root in front", pairs: [{ key: "18aa", value: "00" }, ...pairs] },
+  ];
+  for (const row of rows) {
+    const record = inputRecord(row.pairs);
+    assert.equal(record.commitment, "verified-internal", row.label);
+  }
+});
+
 test("a 1-byte witness UTXO is malformed, not absent", () => {
   const vectors = fixture("bip373-vectors.json");
   const aggregate = vectors.aggregatePubkey;
@@ -587,6 +984,223 @@ test("two 0x17 pairs are a duplicate field", () => {
   const [record] = musig2PsbtEvidence(doc);
   assert.equal(record.commitment, "malformed");
   assert.equal(record.commitmentReason, "duplicate-field");
+});
+
+test("a repeated script and a repeated or misshapen internal key of an output are malformed", () => {
+  const { aggregatePubkey: aggregate, participants: keys } = fixture("bip373-vectors.json");
+  const participants = keys.join("");
+  const x = aggregate.slice(2);
+  const script = "5120" + AGGREGATE_OUTPUT_KEY;
+  const fields = [
+    { key: "08" + aggregate, value: participants },
+    { key: "05", value: x },
+    { key: "04", value: script },
+  ];
+  const control = musig2PsbtEvidence({ outputs: [fields] });
+  assert.equal(control.length, 1, "control");
+  assert.equal(control[0].keyAgg, "verified", "control");
+  assert.equal(control[0].commitment, "verified-internal", "control");
+
+  const withInternal = (value) => fields.map((field) => (
+    field.key === "05" ? { ...field, value } : field
+  ));
+  const rows = [
+    {
+      label: "duplicate output script",
+      fields: [...fields, { key: "04", value: script }],
+      commitment: "malformed",
+      reason: "duplicate-field",
+    },
+    {
+      label: "duplicate internal key",
+      fields: [...fields, { key: "05", value: x }],
+      commitment: "malformed",
+      reason: "duplicate-field",
+    },
+    {
+      label: "31-byte internal key",
+      fields: withInternal(x.slice(0, -2)),
+      commitment: "malformed",
+      reason: "internal-key",
+    },
+    {
+      label: "33-byte internal key",
+      fields: withInternal(x + "00"),
+      commitment: "malformed",
+      reason: "internal-key",
+    },
+    {
+      label: "unknown 04aa field",
+      fields: [...fields, { key: "04aa", value: "00" }],
+      same: true,
+    },
+    {
+      label: "unknown 05aa field",
+      fields: [...fields, { key: "05aa", value: "00" }],
+      same: true,
+    },
+  ];
+  for (const row of rows) {
+    const records = musig2PsbtEvidence({ outputs: [row.fields] });
+    assert.equal(records.length, 1, row.label);
+    if (row.same) {
+      assert.deepEqual(records[0], control[0], row.label);
+    } else {
+      assert.equal(records[0].commitment, row.commitment, row.label);
+      assert.equal(records[0].commitmentReason, row.reason, row.label);
+    }
+  }
+});
+
+test("an output's script is read from every shape of the transaction", () => {
+  const { aggregatePubkey: aggregate, participants: keys } = fixture("bip373-vectors.json");
+  const participants = keys.join("");
+  const x = aggregate.slice(2);
+  const taprootScript = "5120" + x;
+  const participant = { key: "08" + aggregate, value: participants };
+  const shapes = [
+    { label: "scriptPubKey string", make: (script) => ({ scriptPubKey: script }) },
+    { label: "script string", make: (script) => ({ script: script }) },
+    { label: "script_pubkey string", make: (script) => ({ script_pubkey: script }) },
+    { label: "scriptPubKey hex object", make: (script) => ({ scriptPubKey: { hex: script } }) },
+    { label: "script hex object", make: (script) => ({ script: { hex: script } }) },
+  ];
+  for (const list of ["outputs", "output", "vout"]) {
+    for (const shape of shapes) {
+      const label = list + " " + shape.label;
+      const tx = { [list]: [shape.make(taprootScript)] };
+      const records = musig2PsbtEvidence({ tx, outputs: [[participant]] });
+      assert.equal(records.length, 1, label);
+      assert.equal(records[0].commitment, "verified-output", label);
+
+      const capitalLabel = label + " with capital PSBT script";
+      const capitalRecords = musig2PsbtEvidence({
+        tx,
+        outputs: [[participant, { key: "04", value: taprootScript.toUpperCase() }]],
+      });
+      assert.equal(capitalRecords.length, 1, capitalLabel);
+      assert.equal(capitalRecords[0].commitment, "verified-output", capitalLabel);
+    }
+  }
+
+  const missingRows = [
+    { label: "transaction missing", doc: { outputs: [[participant]] } },
+    { label: "empty transaction", doc: { tx: {}, outputs: [[participant]] } },
+    { label: "null transaction", doc: { tx: null, outputs: [[participant]] } },
+    { label: "empty transaction outputs", doc: { tx: { outputs: [] }, outputs: [[participant]] } },
+    { label: "empty transaction output", doc: { tx: { outputs: [{}] }, outputs: [[participant]] } },
+    { label: "null transaction output", doc: { tx: { outputs: [null] }, outputs: [[participant]] } },
+  ];
+  for (const row of missingRows) {
+    const records = musig2PsbtEvidence(row.doc);
+    assert.equal(records.length, 1, row.label);
+    assert.equal(records[0].commitment, "missing", row.label);
+    assert.equal(records[0].commitmentReason, undefined, row.label);
+  }
+
+  const firstScript = "0014" + "0".repeat(40);
+  const records = musig2PsbtEvidence({
+    tx: {
+      outputs: [
+        { scriptPubKey: firstScript },
+        { scriptPubKey: taprootScript },
+      ],
+    },
+    outputs: [[participant], [participant]],
+  });
+  assert.equal(records.length, 2, "two outputs");
+  assert.equal(records[0].commitment, "missing", "first of two outputs");
+  assert.equal(records[0].where.index, 0, "first of two outputs");
+  assert.equal(records[1].commitment, "verified-output", "second of two outputs");
+  assert.equal(records[1].where.index, 1, "second of two outputs");
+});
+
+test("the fields of a map are read in every shape", () => {
+  const { aggregatePubkey: aggregate, participants: keys } = fixture("bip373-vectors.json");
+  const participants = keys.join("");
+  const x = aggregate.slice(2);
+  const taprootScript = "5120" + x;
+  const pairs = [
+    { key: "1a" + aggregate, value: participants },
+    { key: "01", value: "00".repeat(8) + "22" + taprootScript },
+  ];
+  const hexPairs = pairs.map((pair) => ({
+    key: { hex: pair.key },
+    value: { hex: pair.value },
+  }));
+  const acceptedRows = [
+    { label: "pair list", input: pairs },
+    { label: "list inside a list", input: [pairs] },
+    { label: "pairs property", input: { pairs } },
+    { label: "known and unknown lists", input: { known: [pairs[0]], unknown: [pairs[1]] } },
+    { label: "nested object properties", input: { a: { b: pairs } } },
+    { label: "hex objects for keys and values", input: hexPairs },
+    {
+      label: "hex-keyed plain map",
+      input: {
+        [pairs[0].key]: pairs[0].value,
+        [pairs[1].key]: pairs[1].value,
+      },
+    },
+    { label: "four levels of objects", input: { a: { a: { a: { a: pairs } } } } },
+  ];
+  for (const row of acceptedRows) {
+    const records = musig2PsbtEvidence({ inputs: [row.input] });
+    assert.equal(records.length, 1, row.label);
+    assert.equal(records[0].keyAgg, "verified", row.label);
+    assert.equal(records[0].commitment, "verified-output", row.label);
+  }
+
+  const emptyRows = [
+    { label: "null map", input: null },
+    { label: "text map", input: "pairs" },
+    { label: "number map", input: 7 },
+    { label: "empty list", input: [] },
+    { label: "empty object", input: {} },
+    { label: "plain map whose participant value is no hex text", input: { [pairs[0].key]: "not hex" } },
+    { label: "five levels of objects", input: { a: { a: { a: { a: { a: pairs } } } } } },
+  ];
+  for (const row of emptyRows) {
+    assert.deepEqual(musig2PsbtEvidence({ inputs: [row.input] }), [], row.label);
+  }
+  const malformedParticipantsRows = musig2PsbtEvidence({
+    inputs: [[{ ...pairs[0], value: "not hex" }]],
+  });
+  assert.equal(malformedParticipantsRows.length, 1, "malformed participants: record count");
+  assert.equal(malformedParticipantsRows[0].keyAgg, "malformed", "malformed participants: keyAgg");
+  assert.equal(malformedParticipantsRows[0].reason, "participants-hex", "malformed participants: reason");
+});
+
+test("a document without lists has no records", () => {
+  const refusalRows = [
+    { label: "undefined document", value: undefined },
+    { label: "null document", value: null },
+    { label: "text document", value: "inspect" },
+  ];
+  for (const row of refusalRows) {
+    assert.throws(() => musig2PsbtEvidence(row.value), undefined, row.label);
+  }
+
+  const emptyRows = [
+    { label: "empty document", doc: {} },
+    { label: "null lists", doc: { inputs: null, outputs: null } },
+    { label: "non-array lists", doc: { inputs: {}, outputs: "x" } },
+  ];
+  for (const row of emptyRows) {
+    assert.deepEqual(musig2PsbtEvidence(row.doc), [], row.label);
+  }
+
+  const { aggregatePubkey: aggregate, participants: keys } = fixture("bip373-vectors.json");
+  const participants = keys.join("");
+  const input = [{ key: "1a" + aggregate, value: participants }];
+  const output = [{ key: "08" + aggregate, value: participants }];
+  const records = musig2PsbtEvidence({ inputs: [input], outputs: [output] });
+  assert.equal(records.length, 2, "participant fields in both lists");
+  assert.deepEqual(
+    records.map((record) => record.where.scope),
+    ["input", "output"],
+    "participant fields in both lists",
+  );
 });
 
 test("an output whose tx script and PSBT_OUT_SCRIPT differ is a mismatch", () => {
