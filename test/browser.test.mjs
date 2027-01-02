@@ -530,6 +530,8 @@ test("released PSBT scan refuses an unfocused grant and collects after focus ret
     child = spawnBrowser(engine, { profile, logPath: join(workDir, "browser.log") });
     client = createPipeClient(child.stdio[3], child.stdio[4], { timeoutMs: 60000 });
     page = await createPage(client, origin);
+    // The page binds its buttons before its self-tests pass.
+    await page.waitFor(`document.documentElement?.dataset.selfTestsFailed === "0"`);
     await page.waitFor("document.getElementById('beta-disclaimer-accept')");
     const { targetInfos } = await client.send("Target.getTargets");
     const scanTarget = targetInfos.find(target => target.url.startsWith(origin));
@@ -858,6 +860,8 @@ test("the hidden passphrase field takes real keys: a word delete empties to the 
     child = spawnBrowser(engine, { profile, logPath: join(workDir, "browser.log") });
     client = createPipeClient(child.stdio[3], child.stdio[4], { timeoutMs: 60000 });
     page = await createPage(client, origin);
+    // The page binds its buttons before its self-tests pass.
+    await page.waitFor(`document.documentElement?.dataset.selfTestsFailed === "0"`);
     await page.waitFor("document.getElementById('beta-disclaimer-accept')");
     const { targetInfos } = await client.send("Target.getTargets");
     const passTarget = targetInfos.find((target) => target.url.startsWith(origin));
@@ -875,9 +879,6 @@ test("the hidden passphrase field takes real keys: a word delete empties to the 
     })()`);
     await page.click("#beta-disclaimer-confirm");
     await page.waitFor("!document.getElementById('beta-disclaimer')");
-    // Wait for self-tests to pass and the page to bind its handlers.
-    await page.waitFor(`document.documentElement?.dataset.selfTestsFailed === "0"`);
-
     const CTRL = 2;
     const SHIFT = 8;
     const settle = () => page.evaluate("new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");

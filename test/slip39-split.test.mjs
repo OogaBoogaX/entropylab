@@ -33,7 +33,7 @@ import { createHash, createHmac, hkdfSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkAllSlip39Shares, combineSlip39, parseSlip39Share, recoverSlip39, slip39DiceRollsNeeded, slip39RandomValues, slip39ResplitFromDice, slip39ResplitRollsNeeded, slip39SharesFromDice, splitSlip39 } from "../src/js/slip39.js";
+import { checkAllSlip39Shares, combineSlip39, parseSlip39Share, recoverSlip39, slip39DiceRollsNeeded, slip39RandomValues, slip39ResplitFromDice, slip39ResplitRollsNeeded, slip39ShareDigest, slip39SharesFromDice, splitSlip39, testSlip39Randomness, wipeSlip39 } from "../src/js/slip39.js";
 import { slip39Wordlist } from "../src/js/slip39-wordlist.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -354,6 +354,262 @@ test("combining gives the wallet and the set's shape, nothing the shares hid", (
     "masterSecret",
     "ok",
   ]);
+});
+
+// Every Uint8Array, Uint16Array and Uint32Array made during run(), by
+// constructor, of(), from() or slice().
+// Views of WebAssembly memory (64 KiB or more) are left out. Arrays of at
+// most 5 elements are listed apart, as small: they hold the public set
+// header, labels and HKDF counters, and the copies of a very short
+// passphrase.
+// Not seen: plain number lists, text, arrays from map() or filter(), which
+// this code never uses on typed arrays, and subarray() views, which share the
+// memory of an array that is seen.
+function arraysMadeDuring(run) {
+  const made = [];
+  const small = [];
+  const note = (array) => {
+    if (array.length > 5 && array.buffer.byteLength < 65_536) made.push(array);
+    if (array.length > 0 && array.length <= 5 && array.buffer.byteLength < 65_536) small.push(array);
+    return array;
+  };
+  const originals = [];
+  for (const name of ["Uint8Array", "Uint16Array", "Uint32Array"]) {
+    const Real = globalThis[name];
+    const slice = Real.prototype.slice;
+    const Observed = new Proxy(Real, {
+      construct: (target, args, newTarget) => note(Reflect.construct(target, args, newTarget === Observed ? target : newTarget)),
+      get: (target, key) => (key === "from" ? (...args) => note(Real.from(...args)) : Reflect.get(target, key)),
+    });
+    originals.push([name, Real]);
+    Real.prototype.slice = function (...args) { return note(slice.apply(this, args)); };
+    globalThis[name] = Observed;
+  }
+  let result, error;
+  try { result = run(); } catch (caught) { error = caught; } finally {
+    for (const [name, Real] of originals) {
+      globalThis[name] = Real;
+      delete Real.prototype.slice;
+    }
+  }
+  return { result, error, made, small, left: (...kept) => made.filter((array) => !kept.includes(array) && array.some((value) => value !== 0)) };
+}
+
+test("no typed array the SLIP-39 code makes keeps a secret, on success or refusal", () => {
+  const setNamed = (name) => fixture.sets.find((candidate) => candidate.name === name);
+  const rows = [];
+  const masterSecret = Uint8Array.from({ length: 16 }, (_, i) => i * 11 + 3);
+  const passphrase = ascii("TREZOR");
+  let counter = 0;
+  const draws = [];
+  // The draws are the byte source's own arrays.
+  const randomBytes = (n) => {
+    const bytes = Uint8Array.from({ length: n }, () => (counter++ * 37 + 11) % 256);
+    draws.push(bytes);
+    return bytes;
+  };
+  rows.push(
+    ["split 4-of-6", () => splitSlip39(masterSecret, { groups: [[4, 6]], passphrase, randomBytes }), { ok: true }, () => draws],
+    ["split groups", () => splitSlip39(masterSecret, { groupThreshold: 2, groups: [[1, 1], [2, 3], [3, 5]], randomBytes }), { ok: true }, () => draws],
+  );
+
+  for (const name of [
+    "2-of-3, 128-bit, passphrase",
+    "5-of-8, 128-bit, not extendable",
+    "3 of 4 groups, 256-bit",
+  ]) {
+    const set = fixture.sets.find((candidate) => candidate.name === name);
+    const mnemonics = set.groups
+      .slice(0, set.groupThreshold)
+      .flatMap(([threshold], index) => set.mnemonics[index].slice(0, threshold));
+    const shares = parse(mnemonics);
+    const all = parse(set.mnemonics.flat());
+    const badDigest = parse(mnemonics);
+    badDigest[badDigest.length - 1].value[3] ^= 1;
+    rows.push(
+      [`${name}: recover`, () => recoverSlip39(shares), { ok: true }, (result) => [result.ems]],
+      [
+        `${name}: random values`,
+        () => slip39RandomValues(shares),
+        { ok: true },
+        (result) => [result.ems, ...result.values.map((value) => value.bytes)],
+      ],
+      [`${name}: combine`, () => combineSlip39(shares), { ok: true }, (result) => [result.masterSecret]],
+      [
+        `${name}: iteration exponent refusal`,
+        () => combineSlip39(shares, new Uint8Array(0), { maxIterationExponent: -1 }),
+        { ok: false, reason: "iteration-exponent" },
+        () => [],
+      ],
+      [`${name}: recover digest refusal`, () => recoverSlip39(badDigest), { ok: false, reason: "digest" }, () => []],
+      [`${name}: random values digest refusal`, () => slip39RandomValues(badDigest), { ok: false, reason: "digest" }, () => []],
+      [`${name}: combine digest refusal`, () => combineSlip39(badDigest), { ok: false, reason: "digest" }, () => []],
+      [`${name}: check all`, () => checkAllSlip39Shares(all), { ok: true }, () => []],
+      [`${name}: check all digest refusal`, () => checkAllSlip39Shares(badDigest), { ok: false, reason: "digest" }, () => []],
+      [
+        `${name}: random values wiped by the caller`,
+        () => {
+          const result = slip39RandomValues(shares);
+          wipeSlip39(result);
+          return result;
+        },
+        { ok: true },
+        () => [],
+      ],
+      [
+        `${name}: combined and wiped by the caller`,
+        () => {
+          const result = combineSlip39(shares);
+          wipeSlip39(result);
+          return result;
+        },
+        { ok: true },
+        () => [],
+      ],
+      [
+        `${name}: share digest`,
+        () => ({ ok: true, digest: slip39ShareDigest(shares[0]) }),
+        { ok: true },
+        (result) => [result.digest],
+      ],
+    );
+  }
+
+  const stray = parse(setNamed("2-of-3, 128-bit, passphrase").mnemonics.flat());
+  stray[stray.length - 1].value[3] ^= 1;
+  const first = parse(setNamed("run 1").mnemonics[0].slice(0, 3));
+  const second = parse(setNamed("run 2").mnemonics[0].slice(0, 3));
+  rows.push(
+    [
+      "a spare share with one byte changed",
+      () => checkAllSlip39Shares(stray),
+      { ok: false, reason: "stray-share" },
+      () => [],
+    ],
+    [
+      "the randomness test",
+      () => testSlip39Randomness(first, second),
+      { ok: true },
+      () => [],
+    ],
+  );
+
+  for (const entry of fixture.dice) {
+    const options = {
+      bytes: entry.masterSecret.length / 2,
+      threshold: entry.groups[0][0],
+      count: entry.groups[0][1],
+      passphrase: ascii(entry.passphrase),
+    };
+    rows.push([
+      `${entry.name}: shares from dice`,
+      () => slip39SharesFromDice(entry.rolls, options),
+      { ok: true },
+      (result) => [result.masterSecret],
+    ]);
+  }
+  rows.push(
+    [
+      "dice threshold refusal",
+      () => slip39SharesFromDice(fixture.dice[0].rolls, { bytes: 16, threshold: 20, count: 3 }),
+      { ok: false, reason: "threshold" },
+      () => [],
+    ],
+    [
+      "dice passphrase refusal",
+      () => slip39SharesFromDice(fixture.dice[0].rolls, { bytes: 16, threshold: 2, count: 3, passphrase: Uint8Array.of(7) }),
+      { ok: false, reason: "passphrase" },
+      () => [],
+    ],
+  );
+
+  for (const entry of fixture.resplit) {
+    const shares = parse(entry.old);
+    rows.push([
+      `${entry.name}: resplit`,
+      () => slip39ResplitFromDice(shares, entry.rolls, {
+        threshold: entry.groups[0][0],
+        count: entry.groups[0][1],
+      }),
+      { ok: true },
+      () => [],
+    ]);
+  }
+
+  const refused = fixture.resplitRefused[0];
+  const oldShares = parse(refused.old);
+  rows.push(
+    [
+      "resplit same-identifier refusal",
+      () => slip39ResplitFromDice(oldShares, refused.rolls, { threshold: 2, count: 3 }),
+      { ok: false, reason: "same-identifier" },
+      () => [],
+    ],
+    [
+      "resplit too-few-rolls refusal",
+      () => slip39ResplitFromDice(oldShares, "12341234", { threshold: 2, count: 3 }),
+      { ok: false, reason: "too-few-rolls" },
+      () => [],
+    ],
+    [
+      "dice too-few-rolls refusal",
+      () => slip39SharesFromDice("12341234", { bytes: 16, threshold: 2, count: 3 }),
+      { ok: false, reason: "too-few-rolls" },
+      () => [],
+    ],
+    [
+      "dice not-dice refusal",
+      () => slip39SharesFromDice("12341234x", { bytes: 16, threshold: 2, count: 3 }),
+      { ok: false, reason: "not-dice" },
+      () => [],
+    ],
+  );
+
+  for (const [label, run, expectation, kept] of rows) {
+    const { result, error, made, left } = arraysMadeDuring(run);
+    assert.ifError(error, label);
+    assert.equal(result.ok, expectation.ok, label);
+    if (!expectation.ok) assert.equal(result.reason, expectation.reason, label);
+    assert.ok(made.length > 0, label);
+    assert.equal(left(...kept(result)).length, 0, label);
+  }
+});
+
+test("a passphrase of three bytes stays in no array, however small", () => {
+  const passphrase = ascii("abc");
+  const masterSecret = Uint8Array.from({ length: 16 }, (_, i) => i * 11 + 3);
+  const shares = parse(
+    fixture.sets.find((set) => set.name === "2-of-3, 128-bit, passphrase")
+      .mnemonics[0].slice(0, 2),
+  );
+  const randomBytes = (n) => new Uint8Array(n).fill(0x5a);
+  const entry = fixture.dice[0];
+
+  for (const [label, run] of [
+    ["split", () => splitSlip39(masterSecret, {
+      groups: [[2, 3]], passphrase, randomBytes,
+    })],
+    ["combine", () => combineSlip39(shares, passphrase)],
+    ["shares from dice", () => slip39SharesFromDice(entry.rolls, {
+      bytes: entry.masterSecret.length / 2,
+      threshold: entry.groups[0][0],
+      count: entry.groups[0][1],
+      passphrase,
+    })],
+  ]) {
+    const { result, error, made, small } = arraysMadeDuring(run);
+    assert.ifError(error, label);
+    assert.equal(result.ok, true, label);
+    assert.ok(
+      small.some((array) => array.length === 4),
+      label + ": the round number and the passphrase were recorded",
+    );
+    for (const array of [...made, ...small]) {
+      const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
+      assert.ok(!hex(bytes).includes("616263"), label);
+    }
+  }
+  assert.equal(hex(passphrase), "616263");
 });
 
 test("no rolls at all is zero rolls", () => {
@@ -861,7 +1117,8 @@ test("a re-split wipes the rolls, the stream and its key, the old set's values, 
       assert.ok(wipes.count(hex(bytes)) >= 1, `${entry.name}: old set value ${index} wipe`);
     }
     for (const [index, share] of newShares.slice(0, threshold).entries()) {
-      assert.ok(wipes.count(hex(share.value)) >= 2, `${entry.name}: new share ${index + 1} value made and read-back wipes`);
+      // A randomly drawn value also has its drawn copy wiped.
+      assert.ok(wipes.count(hex(share.value)) >= (index < threshold - 2 ? 3 : 2), `${entry.name}: new share ${index + 1} value made and read-back wipes`);
     }
     // 5 and 4 are the copy counts the code makes today; a version with
     // fewer copies may lower them.

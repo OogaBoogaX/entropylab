@@ -250,6 +250,9 @@ test("the network change line covers every ordered stored and chosen network pai
       assert.ok(line.textContent.includes(original.name), pair);
       if (to === "mainnet") {
         assert.ok(line.textContent.endsWith(calls[3].text), pair);
+        assert.ok(line.textContent.includes("real money"), pair);
+      } else {
+        assert.ok(!line.textContent.includes("real money"), pair);
       }
       assert.equal(calls[0].text, hodlNetworkNames[from], pair);
       assert.equal(calls[1].text, hodlNetworkNames[to], pair);
