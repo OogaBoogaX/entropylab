@@ -282,6 +282,71 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+test("PUSHDATA4 and OP_1NEGATE are read as the pushes they are", () => {
+  const hex = (text) => Uint8Array.from(text.match(/../g), (byte) => parseInt(byte, 16));
+  const rows = [
+    { label: "PUSHDATA4 with one byte", script: "6a4e0100000041", pushes: ["41"], payload: "41" },
+    { label: "PUSHDATA4 with no byte", script: "6a4e00000000", pushes: [""], payload: "" },
+    { label: "PUSHDATA4 with 256 bytes", script: "6a4e00010000" + "ab".repeat(256), pushes: ["ab".repeat(256)], payload: "ab".repeat(256) },
+    { label: "PUSHDATA4 with 65,536 bytes", script: "6a4e00000100" + "cd".repeat(65536), pushes: ["cd".repeat(65536)], payload: "cd".repeat(65536) },
+    { label: "a push after PUSHDATA4", script: "6a4e02000000414201" + "43", pushes: ["4142", "43"], payload: "414243" },
+    { label: "OP_1NEGATE", script: "6a4f", pushes: ["81"], payload: "81" },
+    { label: "a push after OP_1NEGATE", script: "6a4f0141", pushes: ["81", "41"], payload: "8141" },
+  ];
+  for (const { label, script, pushes, payload } of rows) {
+    const parsed = parseOpReturn(hex(script));
+    assert.equal(parsed.ok, true, label);
+    assert.equal(parsed.error, null, label);
+    assert.equal(parsed.pushnum, false, label);
+    assert.equal(parsed.pushes.length, pushes.length, label);
+    for (let index = 0; index < pushes.length; index += 1) {
+      assert.equal(Buffer.from(parsed.pushes[index]).toString("hex"), pushes[index], label + " push " + index);
+    }
+    assert.equal(Buffer.from(parsed.payload).toString("hex"), payload, label);
+  }
+  for (const [script, preview] of [
+    ["6a4e0100000041", "text: A"],
+    ["6a4f", "hex: 81"],
+  ]) {
+    const lines = describeOpReturn({
+      ...parseOpReturn(hex(script)),
+      amount: 0n,
+      burned: false,
+    });
+    assert.ok(lines.includes(preview), `${script}: preview`);
+    assert.equal(
+      lines.some((line) => line.startsWith("malformed")),
+      false,
+      `${script}: not malformed`,
+    );
+    assert.equal(
+      lines.some((line) => line.startsWith("uses OP_1")),
+      false,
+      `${script}: no number note`,
+    );
+  }
+});
+
+test("a cut-off PUSHDATA4 and OP_RESERVED stay malformed", () => {
+  const hex = (text) => Uint8Array.from(text.match(/../g), (byte) => parseInt(byte, 16));
+  const rows = [
+    { label: "no length", script: "6a4e", error: /^truncated PUSHDATA4$/ },
+    { label: "three length bytes", script: "6a4e010000", error: /^truncated PUSHDATA4$/ },
+    { label: "one byte short", script: "6a4e0200000041", error: /^truncated PUSHDATA4 payload$/ },
+    { label: "third length byte counts", script: "6a4e0000010041", error: /^truncated PUSHDATA4 payload$/ },
+    { label: "highest length", script: "6a4effffffff41", error: /^truncated PUSHDATA4 payload$/ },
+    { label: "highest bit of the length", script: "6a4e0100008041", error: /^truncated PUSHDATA4 payload$/ },
+    { label: "OP_RESERVED", script: "6a50", error: /^non-push opcode after OP_RETURN$/ },
+  ];
+  for (const { label, script, error } of rows) {
+    const parsed = parseOpReturn(hex(script));
+    assert.equal(parsed.ok, false, label);
+    assert.match(parsed.error, error, label);
+    assert.equal(parsed.pushes.length, 0, label);
+    assert.equal(parsed.payloadBytes, 0, label);
+  }
+});
+
 test("inspector source decodes OP_RETURN in the shared output renderer", () => {
   const app = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "src/js/app.js"), "utf8");
   assert.match(app, /from "\.\/opreturn\.js"/);

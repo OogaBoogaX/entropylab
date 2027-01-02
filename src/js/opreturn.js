@@ -7,6 +7,7 @@ const OP_RETURN = 0x6a;
 const OP_PUSHDATA1 = 0x4c;
 const OP_PUSHDATA2 = 0x4d;
 const OP_PUSHDATA4 = 0x4e;
+const OP_1NEGATE = 0x4f;
 
 // Consensus caps a script at 10,000 bytes; the builder refuses earlier than
 // that only through this limit, not through the 80-byte standardness policy
@@ -56,12 +57,26 @@ function readPushes(script, start) {
       i += length;
       continue;
     }
-    if (op === OP_PUSHDATA4) return { error: "PUSHDATA4 in OP_RETURN" };
+    if (op === OP_PUSHDATA4) {
+      if (i + 4 > script.length) return { error: "truncated PUSHDATA4" };
+      const length = ((script[i] | (script[i + 1] << 8) | (script[i + 2] << 16) | (script[i + 3] << 24)) >>> 0);
+      i += 4;
+      if (i + length > script.length) return { error: "truncated PUSHDATA4 payload" };
+      pushes.push(script.slice(i, i + length));
+      i += length;
+      continue;
+    }
+    if (op === OP_1NEGATE) {
+      // Pushes the number -1, one byte 81. It does not set pushnum.
+      pushes.push(Uint8Array.of(0x81));
+      continue;
+    }
     if (op >= 0x51 && op <= 0x60) {
       pushnum = true;
       pushes.push(Uint8Array.of(op - 0x50));
       continue;
     }
+    // OP_RESERVED (50) too: it pushes nothing, although Core's policy lets it pass.
     return { error: "non-push opcode after OP_RETURN" };
   }
   return { pushes, pushnum };
