@@ -932,10 +932,7 @@ export function auditSigner(beforeDoc, afterDoc, options = {}) {
         if (!verifiedChangeOutputs.has(change.index)) return false;
         const facts = walletFacts(options.wallet);
         if (!facts) return false;
-        const fingerprint = lower(afterPair?.decoded?.fingerprint);
-        const scriptPubKey = lower(afterDoc.tx?.outputs?.[change.index]?.scriptPubKey);
-        if (facts.fingerprints.length > 0) return facts.fingerprints.includes(fingerprint);
-        return facts.scripts.length > 0 && facts.scripts.includes(scriptPubKey);
+        return facts.fingerprints.includes(lower(afterPair?.decoded?.fingerprint));
       }
       if (change.name === "PSBT_OUT_TAP_INTERNAL_KEY") {
         if (!derivationVerifiedChangeOutputs.has(change.index) || afterPair?.decodeError) return false;

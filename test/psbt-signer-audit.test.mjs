@@ -760,6 +760,58 @@ test("F18c beside a Taproot signature an added key record is expected only for a
   }
 });
 
+test("F18d an origin record added to a change output is expected only under a fingerprint of the wallet", () => {
+  const script = changeDoc().tx.outputs[1].scriptPubKey;
+  const origin = (fingerprint) => pair("02" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+    pubkey: P1_HEX,
+    fingerprint,
+    path: "m/84'/0'/0'/0/1",
+  });
+  const rows = [
+    {
+      label: "own fingerprint, script list",
+      fingerprint: "12345678",
+      wallet: { fingerprints: ["12345678"], scriptPubKeys: [script] },
+      expected: ["METADATA_ENRICHMENT", "info"],
+    },
+    {
+      label: "own fingerprint in capitals",
+      fingerprint: "ABCDEF12",
+      wallet: { fingerprints: ["abcdef12"], scriptPubKeys: [script] },
+      expected: ["METADATA_ENRICHMENT", "info"],
+    },
+    {
+      label: "foreign fingerprint",
+      fingerprint: "87654321",
+      wallet: { fingerprints: ["12345678"], scriptPubKeys: [script] },
+      expected: ["METADATA_ADDED", "warning"],
+    },
+    {
+      label: "script list without fingerprints",
+      fingerprint: "12345678",
+      wallet: { scriptPubKeys: [script] },
+      expected: ["METADATA_ADDED", "warning"],
+    },
+    {
+      label: "script list with an empty fingerprint list",
+      fingerprint: "12345678",
+      wallet: { fingerprints: [], scriptPubKeys: [script] },
+      expected: ["METADATA_ADDED", "warning"],
+    },
+  ];
+  for (const row of rows) {
+    const before = changeDoc({ outputs: [[], []] });
+    const after = changeDoc({ outputs: [[], [origin(row.fingerprint)]] });
+    const result = auditSigner(before, after, { wallet: row.wallet });
+    assert.deepEqual(
+      result.findings.map((finding) => [finding.code, finding.severity]).sort(),
+      [["CHANGE_VERIFIED", "info"], row.expected].sort(),
+      `${row.label}: findings`,
+    );
+    assert.equal(result.verdict, "pass", `${row.label}: verdict`);
+  }
+});
+
 test("#1670 a tap internal key is not enrichment for script-list-only verification", () => {
   const xonly = P1_HEX.slice(2);
   const internalKey = (value) => pair("05", value, "PSBT_OUT_TAP_INTERNAL_KEY", { xonly: value });
