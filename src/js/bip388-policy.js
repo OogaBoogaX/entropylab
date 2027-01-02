@@ -48,7 +48,19 @@ function toTemplate(body, keys) {
     template = template.split(`${info}/0/*`).join(`@${i}/**`);
     template = template.split(`${info}/1/*`).join(`@${i}/**`);
   }
-  if (PRIVATE_KEY.test(template) || /[xt]pub|[xt]prv/i.test(template)) {
+  const withoutHashes = template.replace(
+    /\b(?:(?:sha256|hash256)\([0-9a-fA-F]{64}\)|(?:ripemd160|hash160)\([0-9a-fA-F]{40}\))/g,
+    "",
+  );
+  // BIP 388 allows no key without a placeholder. The longest policy name
+  // (sortedmulti_a) has 13 word characters, numbers at most 10, and every key
+  // form is longer than 16.
+  if (
+    PRIVATE_KEY.test(template) ||
+    /[xt]pub|[xt]prv/i.test(template) ||
+    /[\[\]]/.test(template) ||
+    /\w{17,}/.test(withoutHashes)
+  ) {
     throw new Error("BIP 388 export: leftover extended key after building the template.");
   }
   if (/\/\d+\/\*/.test(template)) throw new Error("BIP 388 export: only /0/* and /1/* tails are supported (no BIP45).");

@@ -243,6 +243,33 @@ test("Key Station refuses hardened public paths but keeps prederived hardened br
   assert.throws(() => ui.hodlCoreImportDescriptorsJson("calc"), /hardened.*public key/i);
 });
 
+test("a hardened step anywhere in a multipath path is refused", () => {
+  const key = nodeB.publicExtendedKey;
+  const rows = [
+    ["a wildcard hardened with h", "/<0;1>/*h", "/<0;1>/*"],
+    ["a wildcard hardened with an apostrophe", "/<0;1>/*'", "/<0;1>/*"],
+    ["hardened multipath alternatives", "/<0h;1h>/*", "/<0;1>/*"],
+    ["an uppercase hardened multipath alternative", "/<0;1H>/*", "/<0;1>/*"],
+    ["a hardened step after multipath", "/<0;1>/2h/*", "/<0;1>/2/*"],
+  ];
+  for (const [label, tail, controlTail] of rows) {
+    const bodies = [
+      [`wpkh(${key}${tail})`, `wpkh(${key}${controlTail})`],
+      [
+        `wsh(sortedmulti(2,${key}${tail},${keyA}/0/*))`,
+        `wsh(sortedmulti(2,${key}${controlTail},${keyA}/0/*))`,
+      ],
+    ];
+    for (const [body, control] of bodies) {
+      assert.throws(() => canonicalizeWatchDescriptor(body), /hardened.*public key/i, label);
+      assert.ok(
+        canonicalizeWatchDescriptor(control).startsWith(`${control}#`),
+        label,
+      );
+    }
+  }
+});
+
 test("watch-only JSON preserves hardened origins and unhardened multi-step public paths", () => {
   const branch = master.derive("m/84'/0'/0'/2'");
   for (const body of [

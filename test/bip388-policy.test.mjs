@@ -126,6 +126,176 @@ test("the same xpub with a missing origin in two slots is refused", () => {
   assert.throws(() => buildBip388Policy({ receiveDescriptor: descriptor }), /more than one slot/);
 });
 
+test("a key that gets no placeholder is refused", () => {
+  const withSum = (body) => `${body}#${descriptorChecksum(body)}`;
+  const RAW = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+  const RAW_LONG = "04c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee51ae168fea63dc339a3c58419466ceaeef7f632653266d0e1236431a950cfe52a";
+  const X = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+  const HASH = "ab".repeat(32);
+  const rows = [
+    [
+      "an origin without a path",
+      `wpkh([${fingerprint}]${nodeA.publicExtendedKey}/0/*)`,
+      `wpkh([${fingerprint}/84h/0h/0h]${nodeA.publicExtendedKey}/0/*)`,
+      "wpkh(@0/**)",
+    ],
+    [
+      "an origin whose fingerprint is too long",
+      `wpkh([${fingerprint}00/84h]${nodeA.publicExtendedKey}/0/*)`,
+      `wpkh([${fingerprint}/84h]${nodeA.publicExtendedKey}/0/*)`,
+      "wpkh(@0/**)",
+    ],
+    [
+      "a raw compressed public key",
+      `wsh(multi(1,${keyA}/0/*,${RAW}))`,
+      `wsh(multi(1,${keyA}/0/*,${keyB}/0/*))`,
+      "wsh(multi(1,@0/**,@1/**))",
+    ],
+    [
+      "a raw compressed public key starting 03",
+      `wsh(multi(1,${keyA}/0/*,03${RAW.slice(2)}))`,
+      `wsh(multi(1,${keyA}/0/*,${keyB}/0/*))`,
+      "wsh(multi(1,@0/**,@1/**))",
+    ],
+    [
+      "an extended key without a range",
+      `wsh(multi(1,${keyA}/0/*,${keyB}))`,
+      `wsh(multi(1,${keyA}/0/*,${keyB}/0/*))`,
+      "wsh(multi(1,@0/**,@1/**))",
+    ],
+    [
+      "an extended key without an origin and a range",
+      `wsh(multi(1,${keyA}/0/*,${nodeB.publicExtendedKey}))`,
+      `wsh(multi(1,${keyA}/0/*,${keyB}/0/*))`,
+      "wsh(multi(1,@0/**,@1/**))",
+    ],
+    [
+      "a raw uncompressed public key",
+      `sh(multi(1,${keyA}/0/*,${RAW_LONG}))`,
+      `sh(multi(1,${keyA}/0/*,${keyB}/0/*))`,
+      "sh(multi(1,@0/**,@1/**))",
+    ],
+    [
+      "an x-only key in a Taproot tree",
+      `tr(${keyA}/0/*,{pk(${keyB}/0/*),pk(${X})})`,
+      `tr(${keyA}/0/*,{pk(${keyB}/0/*),pk(${keyC}/0/*)})`,
+      "tr(@0/**,{pk(@1/**),pk(@2/**)})",
+    ],
+    [
+      "an x-only key in capitals",
+      `tr(${keyA}/0/*,{pk(${keyB}/0/*),pk(${X.toUpperCase()})})`,
+      `tr(${keyA}/0/*,{pk(${keyB}/0/*),pk(${keyC}/0/*)})`,
+      "tr(@0/**,{pk(@1/**),pk(@2/**)})",
+    ],
+    [
+      "an x-only key behind a hash",
+      `tr(${keyA}/0/*,and_v(v:sha256(${HASH}),pk(${X})))`,
+      `tr(${keyA}/0/*,and_v(v:sha256(${HASH}),pk(${keyB}/0/*)))`,
+      `tr(@0/**,and_v(v:sha256(${HASH}),pk(@1/**)))`,
+    ],
+    [
+      "an x-only key next to a hash",
+      `tr(${keyA}/0/*,and_v(v:pk(${X}),sha256(${HASH})))`,
+      `tr(${keyA}/0/*,and_v(v:pk(${keyB}/0/*),sha256(${HASH})))`,
+      `tr(@0/**,and_v(v:pk(@1/**),sha256(${HASH})))`,
+    ],
+    [
+      "a raw key with a letter in front",
+      `wsh(multi(1,${keyA}/0/*,z${RAW}))`,
+      `wsh(multi(1,${keyA}/0/*,${keyB}/0/*))`,
+      `wsh(multi(1,@0/**,@1/**))`,
+    ],
+    [
+      "a raw key with a letter behind",
+      `wsh(multi(1,${keyA}/0/*,${RAW}q))`,
+      `wsh(multi(1,${keyA}/0/*,${keyB}/0/*))`,
+      `wsh(multi(1,@0/**,@1/**))`,
+    ],
+    [
+      "a raw key with a letter in the middle",
+      `wsh(multi(1,${keyA}/0/*,${RAW.slice(0, 33)}q${RAW.slice(33)}))`,
+      `wsh(multi(1,${keyA}/0/*,${keyB}/0/*))`,
+      `wsh(multi(1,@0/**,@1/**))`,
+    ],
+    [
+      "an x-only key in a shorter hash function",
+      `wsh(multi(1,${keyA}/0/*,hash160(${X})))`,
+      `wsh(multi(1,${keyA}/0/*,${keyB}/0/*))`,
+      `wsh(multi(1,@0/**,@1/**))`,
+    ],
+    [
+      "an origin without its closing bracket",
+      `wpkh([${fingerprint}/84h${nodeA.publicExtendedKey}/0/*)`,
+      `wpkh([${fingerprint}/84h]${nodeA.publicExtendedKey}/0/*)`,
+      `wpkh(@0/**)`,
+    ],
+    [
+      "an origin without its opening bracket",
+      `wpkh(${fingerprint}/84h]${nodeA.publicExtendedKey}/0/*)`,
+      `wpkh([${fingerprint}/84h]${nodeA.publicExtendedKey}/0/*)`,
+      `wpkh(@0/**)`,
+    ],
+    [
+      "an extended key cut short",
+      `wsh(multi(1,${keyA}/0/*,${nodeB.publicExtendedKey.slice(0, 12)}))`,
+      `wsh(multi(1,${keyA}/0/*,${keyB}/0/*))`,
+      `wsh(multi(1,@0/**,@1/**))`,
+    ],
+  ];
+  for (const [label, body, control, descriptorTemplate] of rows) {
+    assert.throws(
+      () => buildBip388Policy({ receiveDescriptor: withSum(body) }),
+      /leftover extended key/,
+      label,
+    );
+    assert.equal(
+      buildBip388Policy({ receiveDescriptor: withSum(control) }).descriptorTemplate,
+      descriptorTemplate,
+      label,
+    );
+  }
+});
+
+test("a hash stays in the policy template", () => {
+  const HASH = "ab".repeat(31);
+  const rows = [
+    ...["02", "03", "04"].map((start) => [
+      `sha256 hash starting with ${start}`,
+      `wsh(and_v(v:pk(${keyA}/0/*),sha256(${start}${HASH})))`,
+      `wsh(and_v(v:pk(@0/**),sha256(${start}${HASH})))`,
+    ]),
+    ...["02", "03", "04"].map((start) => [
+      `hash256 hash starting with ${start}`,
+      `wsh(and_v(v:pk(${keyA}/0/*),hash256(${start}${HASH})))`,
+      `wsh(and_v(v:pk(@0/**),hash256(${start}${HASH})))`,
+    ]),
+    [
+      "two hashes in one policy",
+      `wsh(and_v(v:pk(${keyA}/0/*),and_v(v:sha256(02${HASH}),hash256(03${HASH}))))`,
+      `wsh(and_v(v:pk(@0/**),and_v(v:sha256(02${HASH}),hash256(03${HASH}))))`,
+    ],
+    [
+      "40-digit hash160 hash",
+      `wsh(and_v(v:pk(${keyA}/0/*),hash160(${"02".repeat(20)})))`,
+      `wsh(and_v(v:pk(@0/**),hash160(${"02".repeat(20)})))`,
+    ],
+    [
+      "40-digit ripemd160 hash",
+      `wsh(and_v(v:pk(${keyA}/0/*),ripemd160(${"02".repeat(20)})))`,
+      `wsh(and_v(v:pk(@0/**),ripemd160(${"02".repeat(20)})))`,
+    ],
+  ];
+
+  for (const [label, body, template] of rows) {
+    const receiveDescriptor = `${body}#${descriptorChecksum(body)}`;
+    assert.equal(
+      buildBip388Policy({ receiveDescriptor }).descriptorTemplate,
+      template,
+      label,
+    );
+  }
+});
+
 test("the same key twice in one branch is refused", () => {
   const body = `wsh(sortedmulti(2,${keyA}/0/*,${keyA}/0/*,${keyC}/0/*))`;
   const descriptor = `${body}#${descriptorChecksum(body)}`;
