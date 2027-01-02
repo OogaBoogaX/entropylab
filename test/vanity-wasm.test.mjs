@@ -946,7 +946,7 @@ test("the pool zeroes its own key and salt", () => {
 });
 
 test("the Base58 estimate counts the addresses that really start with the prefix", () => {
-  // Computed outside this project and compared with a random sample.
+  // Computed outside this project; the short ones also compared with a random sample.
   const cases = [
     ["1A", "p2pkh", 23n],
     ["1Q", "p2pkh", 66n],
@@ -964,9 +964,14 @@ test("the Base58 estimate counts the addresses that really start with the prefix
     ["31h", "p2sh-p2wpkh", 1375n],
     ["31h1", "p2sh-p2wpkh", 1021642n],
     ["32", "p2sh-p2wpkh", 23n],
+    ["1".repeat(20), "p2pkh", 2n ** 152n],
+    ["1".repeat(21), "p2pkh", 2n ** 160n],
+    ["1A1zP1eP5QGefi2DMPTfTL5SLm", "p2pkh", 48185079203814675355368594267128779784904307n],
+    ["1A1zP1eP5QGefi2DMPTfTL5SLmv7", "p2pkh", 146150163733090291820368483271628301965593254298n],
+    ["3R2cuenjG5nFubqX9Wzuukdin2Yf", "p2sh-p2wpkh", 2n ** 159n],
   ];
   for (const [prefix, script, expected] of cases) {
-    assert.equal(estimateVanityWork(prefix, script), expected);
+    assert.equal(estimateVanityWork(prefix, script), expected, prefix);
   }
 });
 
@@ -980,6 +985,15 @@ test("a prefix no Base58 address can have is refused", () => {
     ["311", "p2sh-p2wpkh"],
     ["1R" + "1".repeat(32), "p2pkh"],
     ["1".repeat(26), "p2pkh"],
+    ["1".repeat(22), "p2pkh"],
+    ["1".repeat(25), "p2pkh"],
+    ["1".repeat(25) + "2", "p2pkh"],
+    ["1".repeat(21) + "5", "p2pkh"],
+    ["1Q" + "1".repeat(32), "p2pkh"],
+    // Real addresses with a wrong last character.
+    ["1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb", "p2pkh"],
+    ["3R2cuenjG5nFubqX9Wzuukdin2YfBbQ6Kx", "p2sh-p2wpkh"],
+    ["31h1vYVSYuKP6AhS86fbRdMw9XHieotbSS", "p2sh-p2wpkh"],
   ];
   for (const [prefix, script] of refused) {
     assert.throws(() => validateVanityPrefix(prefix, script), { code: "impossible-prefix" }, prefix);
@@ -989,12 +1003,26 @@ test("a prefix no Base58 address can have is refused", () => {
     ["3R2c", "p2sh-p2wpkh"],
     ["31h1", "p2sh-p2wpkh"],
     ["3R", "p2sh-p2wpkh"],
-    ["1Q" + "1".repeat(32), "p2pkh"],
-    ["1".repeat(25), "p2pkh"],
     ["1R", "p2pkh"],
   ];
   for (const [prefix, script] of accepted) {
     assert.equal(validateVanityPrefix(prefix, script), prefix);
+  }
+
+  // The hashes of the first and last of each type are all 00 and all ff.
+  const addresses = [
+    ["1111111111111111111114oLvT2", "p2pkh"],
+    ["1QLbz7JHiBTspS962RLKV8GndWFwi5j6Qr", "p2pkh"],
+    ["1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", "p2pkh"],
+    ["31h1vYVSYuKP6AhS86fbRdMw9XHieotbST", "p2sh-p2wpkh"],
+    ["3R2cuenjG5nFubqX9Wzuukdin2YfBbQ6Kw", "p2sh-p2wpkh"],
+  ];
+  for (const [address, script] of addresses) {
+    for (let length = 2; length <= address.length; length++) {
+      const prefix = address.slice(0, length);
+      assert.equal(validateVanityPrefix(prefix, script), prefix, prefix);
+    }
+    assert.equal(estimateVanityWork(address, script), 2n ** 160n);
   }
 });
 

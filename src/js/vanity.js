@@ -22,7 +22,7 @@
 // passphrases sharing leading characters, or a run of account indexes). One
 // Web Worker grinds one range at a time; workers are spawned from an inline
 // Blob source so the shipped file stays self-contained (CSP worker-src blob:).
-import { hash160 } from "./hashes.js";
+import { hash160, sha256 } from "./hashes.js";
 import { addressFromScript } from "./addresses.js";
 import { bech32mEncode, toWords } from "./bech32.js";
 import { VANITY_WASM_B64 } from "./vanity-wasm-b64.js";
@@ -71,10 +71,27 @@ const wasmBytes = (() => {
 const vanityScript = (script) => VANITY_SCRIPTS[script] ?? VANITY_SCRIPTS.p2wpkh;
 const vanityMethod = (method) => VANITY_METHODS[method] ?? VANITY_METHODS.passphrase;
 
-// Count how many of the 2^192 equally likely 25-byte values of this address
-// type (version byte fixed) have Base58 text starting with prefix. Every
-// leading zero byte is written as one "1"; the number behind has at most 35
-// digits. The prefix has passed the alphabet and first-character checks.
+// Count the addresses below a 25-byte limit. Every smaller payload counts
+// once; the payload of the limit itself counts only if its checksum is below
+// the last four bytes of the limit.
+function base58AddressesBelow(limit) {
+  const payload = limit >> 32n;
+  const bytes = new Uint8Array(21);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[20 - i] = Number((payload >> BigInt(8 * i)) & 0xffn);
+  }
+  const digest = sha256(sha256(bytes));
+  let checksum = 0n;
+  for (const byte of digest.subarray(0, 4)) {
+    checksum = (checksum << 8n) | BigInt(byte);
+  }
+  return payload + (checksum < (limit & 0xffffffffn) ? 1n : 0n);
+}
+
+// Count how many of the 2^160 addresses of this type start with prefix.
+// Each is a 25-byte value: version byte, hash, checksum. Every leading zero
+// byte is written as one "1"; the number behind has at most 35 digits. The
+// prefix has passed the alphabet and first-character checks.
 function base58Matches(prefix, version) {
   const space = 2n ** 192n;
   let low = BigInt(version) * space;
@@ -93,7 +110,7 @@ function base58Matches(prefix, version) {
     }
   }
 
-  if (!digits) return high - low;
+  if (!digits) return base58AddressesBelow(high) - base58AddressesBelow(low);
 
   let value = 0n;
   for (const character of digits) {
@@ -107,7 +124,7 @@ function base58Matches(prefix, version) {
     const end = (value + 1n) * scale;
     const from = start > low ? start : low;
     const to = end < high ? end : high;
-    if (to > from) matches += to - from;
+    if (to > from) matches += base58AddressesBelow(to) - base58AddressesBelow(from);
   }
   return matches;
 }
@@ -157,7 +174,7 @@ export function validateVanityMnemonic(mnemonic) {
 }
 
 // Expected candidates per matching address: a Base58 estimate counts the
-// matching values, and its prefix must have passed validateVanityPrefix. Each
+// matching addresses, and its prefix must have passed validateVanityPrefix. Each
 // free bech32 character is one of 32 (or, for the Silent Payment parity
 // character, one of 8).
 export function estimateVanityWork(prefix, script = "p2wpkh") {
@@ -166,7 +183,7 @@ export function estimateVanityWork(prefix, script = "p2wpkh") {
   if (!free) return 1n;
   if (!meta.bech32) {
     const matches = base58Matches(String(prefix), meta.version);
-    return (2n ** 192n + matches / 2n) / matches;
+    return (2n ** 160n + matches / 2n) / matches;
   }
   const per = 32n;
   return meta.firstFree ? BigInt(meta.firstFree.length) * per ** BigInt(free - 1) : per ** BigInt(free);
