@@ -889,6 +889,230 @@ test("mixed-case bech32 address is invalid (BIP-173) → inconsistent", () => {
   assert.equal(out.mismatchAt, "Receive address");
 });
 
+// computed outside this project from the same test phrase.
+const NON_ACCOUNT_UNHARDENED_ACCOUNT_XPUB = "xpub6CUKTjzrR1jPBqxH1Hgf7T57kBXDaZPsif6evpAcd7iuwFgAUcYeThkxnXkgT1CP1aVGr7itMxWNGkvp3vT4YWbvP2oBUwLS79ek6VATF1h";
+const NON_ACCOUNT_MASTER_XPUB = "xpub661MyMwAqRbcFkPHucMnrGNzDwb6teAX1RbKQmqtEF8kK3Z7LZ59qafCjB9eCRLiTVG3uxBxgKvRgbubRhqSKXnGGb1aoaqLrpMBDrVxga8";
+const NON_ACCOUNT_HARDENED_CHILD_XPUB = "xpub68jrRzQopSUQm76hJ6TNtiJMJfhj38u1X12xCzExrw388hcN443UVnYpswdUkV7vPJ3KayiCdp3Q5E23s4wvkucohVTh7eSstJdBFyn2DMx";
+const NON_ACCOUNT_RECEIVE_CHAIN_XPUB = "xpub6FPnz8nmUypv2k1tV1EdhXJ8FLeQZCMJmUxozcTCyRSoPW7xuYnMyTJ5VrmfS9fTBAViJ6HBrGMyRTWrTDxwKq8Gx1RMNEK7D3g8yHeDPHU";
+
+function expectOutcome(label, artifacts, expected, opts = {}) {
+  const result = compareRecoveryArtifacts(artifacts, { network: "mainnet", receiveIndex: 0, ...opts });
+  assert.equal(result.verdict, expected === null ? "consistent" : "inconsistent", label);
+  assert.equal(result.mismatchAt, expected ?? undefined, label);
+  return result;
+}
+
+test("a key prefix that names another purpose does not match the seed", () => {
+  const rows = [
+    {
+      label: "mainnet 84' key as ypub",
+      artifacts: { seed: BIP39_SEED_HEX, slip132: toVersion(BIP84_XPUB, 0x049d7cb2) },
+      expected: "Account key",
+    },
+    {
+      label: "mainnet 84' key as zpub control",
+      artifacts: { seed: BIP39_SEED_HEX, slip132: BIP84_ZPUB },
+      expected: null,
+    },
+    {
+      label: "testnet 84' key as upub",
+      artifacts: { seed: BIP39_SEED_HEX, slip132: toVersion(BIP84_TESTNET_TPUB, 0x044a5262) },
+      expected: "Account key",
+      opts: { network: "testnet" },
+    },
+    {
+      label: "testnet 84' key as vpub control",
+      artifacts: { seed: BIP39_SEED_HEX, slip132: BIP84_TESTNET_VPUB },
+      expected: null,
+      opts: { network: "testnet" },
+    },
+    {
+      label: "testnet 49' key as vpub",
+      artifacts: { seed: BIP39_SEED_HEX, slip132: toVersion(BIP49_TESTNET_TPUB, 0x045f1cf6) },
+      expected: "Account key",
+      opts: { network: "testnet" },
+    },
+    {
+      label: "testnet 49' key as upub control",
+      artifacts: { seed: BIP39_SEED_HEX, slip132: BIP49_TESTNET_UPUB },
+      expected: null,
+      opts: { network: "testnet" },
+    },
+  ];
+  for (const row of rows) {
+    expectOutcome(row.label, row.artifacts, row.expected, row.opts);
+  }
+});
+
+test("a seed must be the whole seed of the phrase", () => {
+  const changedLastDigit =
+    BIP39_SEED_HEX.slice(0, -1) + (BIP39_SEED_HEX.endsWith("0") ? "1" : "0");
+  const rows = [
+    { label: "truncated seed", seed: BIP39_SEED_HEX.slice(0, 32) },
+    { label: "changed last digit", seed: changedLastDigit },
+    { label: "other seed", seed: OTHER_SEED_HEX },
+  ];
+  for (const row of rows) {
+    for (const withAddress of [false, true]) {
+      const suffix = withAddress ? " with address" : " alone";
+      const extra = withAddress ? { address: BIP84_ADDR0 } : {};
+      expectOutcome(
+        `${row.label}${suffix}`,
+        { mnemonic: BIP84_MNEMONIC, seed: row.seed, ...extra },
+        "Seed",
+      );
+      expectOutcome(
+        `${row.label}: whole seed control${suffix}`,
+        { mnemonic: BIP84_MNEMONIC, seed: BIP39_SEED_HEX, ...extra },
+        null,
+      );
+    }
+  }
+});
+
+test("an address with capitals only in its first letters is no address", () => {
+  const rows = [
+    {
+      label: "capital prefix followed by lowercase",
+      address: "BC1" + BIP84_ADDR0.slice(3),
+      expected: "Receive address",
+    },
+    { label: "all lowercase control", address: BIP84_ADDR0, expected: null },
+    { label: "all capitals control", address: BIP84_ADDR0.toUpperCase(), expected: null },
+  ];
+  for (const row of rows) {
+    expectOutcome(
+      row.label,
+      { descriptor: BIP84_DESC, address: row.address },
+      row.expected,
+    );
+  }
+});
+
+test("a key that is no account key is refused even with its own address", () => {
+  const rows = [
+    {
+      label: "m/84'/0/0",
+      key: NON_ACCOUNT_UNHARDENED_ACCOUNT_XPUB,
+      address: "bc1qqnl539l7s96yd7e7pzez8gt7td3p8teac2lumu",
+    },
+    {
+      label: "m",
+      key: NON_ACCOUNT_MASTER_XPUB,
+      address: "bc1qrh98qvlnec9k9au5auntfj3y2tmmw9w0353lqd",
+    },
+    {
+      label: "m/0'",
+      key: NON_ACCOUNT_HARDENED_CHILD_XPUB,
+      address: "bc1qgv52mt89gpev6p56huggl970sppqkgftxakv7f",
+    },
+    {
+      label: "m/84'/0'/0'/0'",
+      key: NON_ACCOUNT_RECEIVE_CHAIN_XPUB,
+      address: "bc1qjyfkc0xv7ue7ls8rhkem5cuhvgg2644xyyekfu",
+    },
+  ];
+  const descriptorControl = {
+    descriptor: desc(`wpkh(${BIP84_XPUB}/0/*)`),
+    address: BIP84_ADDR0,
+  };
+  const xpubControl = { xpub: BIP84_XPUB, address: BIP84_ADDR0 };
+  for (const row of rows) {
+    expectOutcome(
+      `${row.label} descriptor`,
+      { descriptor: desc(`wpkh(${row.key}/0/*)`), address: row.address },
+      "Support",
+    );
+    expectOutcome(`${row.label} descriptor control`, descriptorControl, null);
+    expectOutcome(
+      `${row.label} xpub`,
+      { xpub: row.key, address: row.address },
+      "Support",
+    );
+    expectOutcome(`${row.label} xpub control`, xpubControl, null);
+  }
+});
+
+test("the origin must fit the key's depth, without any seed", () => {
+  const rows = [
+    {
+      label: "m/0' key",
+      key: NON_ACCOUNT_HARDENED_CHILD_XPUB,
+      address: "bc1qgv52mt89gpev6p56huggl970sppqkgftxakv7f",
+    },
+    {
+      label: "m/84'/0'/0'/0' key",
+      key: NON_ACCOUNT_RECEIVE_CHAIN_XPUB,
+      address: "bc1qjyfkc0xv7ue7ls8rhkem5cuhvgg2644xyyekfu",
+    },
+  ];
+  for (const row of rows) {
+    expectOutcome(
+      row.label,
+      {
+        descriptor: desc(`wpkh([73c5da0a/84'/0'/0']${row.key}/0/*)`),
+        address: row.address,
+      },
+      "Origin",
+    );
+    expectOutcome(
+      `${row.label} control`,
+      { descriptor: BIP84_DESC, address: BIP84_ADDR0 },
+      null,
+    );
+  }
+});
+
+test("two spellings of one key must name the same script type", () => {
+  const rows = [
+    {
+      label: "zpub with a ypub spelling",
+      artifacts: {
+        xpub: BIP84_ZPUB,
+        slip132: toVersion(BIP84_XPUB, 0x049d7cb2),
+      },
+      expected: "Script type",
+    },
+    {
+      label: "matching zpub spellings control",
+      artifacts: { xpub: BIP84_ZPUB, slip132: BIP84_ZPUB },
+      expected: null,
+    },
+    {
+      label: "49' origin under wpkh",
+      artifacts: {
+        descriptor: desc(`wpkh([73c5da0a/49'/0'/0']${BIP49_XPUB}/0/*)`),
+        address: "bc1qlxgx0xk2lcjuyas4xua5p0ezg3kjfl6yd3h8y6",
+      },
+      expected: "Script type",
+    },
+    {
+      label: "49' origin under sh(wpkh) control",
+      artifacts: {
+        descriptor: desc(`sh(wpkh([73c5da0a/49'/0'/0']${BIP49_XPUB}/0/*))`),
+        address: "37VucYSaXLCAsxYyAPfbSi9eh4iEcbShgf",
+      },
+      expected: null,
+    },
+    {
+      label: "84' origin under sh(wpkh)",
+      artifacts: {
+        descriptor: desc(`sh(wpkh([73c5da0a/84'/0'/0']${BIP84_XPUB}/0/*))`),
+        address: "3GtVZYzsKF6Feikdjd4bDyPdAiyeHANY9b",
+      },
+      expected: "Script type",
+    },
+    {
+      label: "84' origin under wpkh control",
+      artifacts: { descriptor: BIP84_DESC, address: BIP84_ADDR0 },
+      expected: null,
+    },
+  ];
+  for (const row of rows) {
+    expectOutcome(row.label, row.artifacts, row.expected);
+  }
+});
+
 test("Base58 address compares exactly (case matters) → inconsistent", () => {
   const out = compareRecoveryArtifacts(
     { slip132: BIP49_YPUB, address: "37VucYSaXLCAsxYyAPfbSi9eh4iEcbShgf".toLowerCase() },
@@ -1172,6 +1396,165 @@ test("a descriptor key with two origins, or an origin not directly before it, is
   assert.equal(compareRecoveryArtifacts({ mnemonic: BIP84_MNEMONIC, descriptor: BIP84_DESC }, opts).verdict, "consistent");
 });
 
+// computed outside this project from the same test phrase.
+const COMPRESSED_KEY = "0330d54fd0dd420a6e5f8d3624f5f3482cae350f79d5f0753bf5beef9c2d91af3c";
+
+test("every refused descriptor names its reason", () => {
+  const ORIGIN = "[73c5da0a/84'/0'/0']";
+  const X = BIP84_XPUB;
+  const D = desc;
+  const rows = [
+    [
+      "changed checksum",
+      BIP84_DESC.slice(0, -1) + (BIP84_DESC.endsWith("q") ? "p" : "q"),
+      /checksum/,
+    ],
+    ["short checksum", BIP84_DESC.slice(0, -1), /checksum/],
+    ["long checksum", BIP84_DESC + "q", /checksum/],
+    ["wsh template", D(`wsh(pk(${ORIGIN}${X}/0/*))`), /template/],
+    ["sh(pkh) template", D(`sh(pkh(${ORIGIN}${X}/0/*))`), /template/],
+    ["multi template", D(`multi(1,${ORIGIN}${X}/0/*)`), /template/],
+    ["bare key in parentheses", "(" + X + ")", /template/],
+    ["text after the expression", D(`wpkh(${ORIGIN}${X}/0/*)x`), /outside/],
+    ["unclosed key argument", "wpkh(" + ORIGIN + X + "/0/*", /argument/],
+    ["tr script tree", D(`tr(${ORIGIN}${X}/0/*,pk(${X}/0/*))`), /script tree/],
+    ["non-extended key", D(`wpkh(${ORIGIN}${COMPRESSED_KEY})`), /not a single extended/],
+    ["two extended keys", D(`wpkh(${ORIGIN}${X}/0/${X}/0/*)`), /more than one/],
+    [
+      "multisig Zpub",
+      D(`wpkh(${ORIGIN}${toVersion(X, 0x02aa7ed3)}/0/*)`),
+      /multisig/,
+    ],
+    ["other key branch", D(`wpkh(${ORIGIN}${X}/2/*)`), /key path/],
+    ["missing wildcard", D(`wpkh(${ORIGIN}${X}/0)`), /key path/],
+    ["hardened wildcard", D(`wpkh(${ORIGIN}${X}/0/*h)`), /key path/],
+    ["reversed multipath", D(`wpkh(${ORIGIN}${X}/<1;0>/*)`), /key path/],
+    ["non-account origin", D(`wpkh([73c5da0a/84'/0']${X}/0/*)`), /account-level/],
+    [
+      "short origin fingerprint",
+      D(`wpkh([73c5da0/84'/0'/0']${X}/0/*)`),
+      /could not be parsed/,
+    ],
+  ];
+
+  for (const [label, descriptor, pattern] of rows) {
+    const result = expectOutcome(
+      label,
+      { mnemonic: BIP84_MNEMONIC, descriptor },
+      "Support",
+    );
+    const failed = result.steps.filter((step) => !step.ok);
+    assert.equal(failed.length, 1, label);
+    assert.match(failed[0].detail ?? "", pattern, label);
+  }
+
+  const control = expectOutcome(
+    "valid descriptor control",
+    { mnemonic: BIP84_MNEMONIC, descriptor: BIP84_DESC },
+    null,
+  );
+  assert.equal(
+    control.steps.filter((step) => !step.ok).length,
+    0,
+    "valid descriptor control",
+  );
+});
+
+test("blanks around a value do not count, and a blank value is no value", () => {
+  const paddedRows = [
+    [
+      "padded mnemonic",
+      { mnemonic: `  ${BIP84_MNEMONIC}\n`, descriptor: BIP84_DESC },
+    ],
+    [
+      "padded descriptor",
+      { mnemonic: BIP84_MNEMONIC, descriptor: `  ${BIP84_DESC}\n` },
+    ],
+    [
+      "padded address",
+      {
+        mnemonic: BIP84_MNEMONIC,
+        descriptor: BIP84_DESC,
+        address: `  ${BIP84_ADDR0}\n`,
+      },
+    ],
+  ];
+
+  for (const [label, artifacts] of paddedRows) {
+    const result = expectOutcome(label, artifacts, null);
+    assert.equal(result.checksum, "verified", label);
+  }
+
+  const emptyRows = [
+    ["blank xpub", { mnemonic: BIP84_MNEMONIC, xpub: "  " }],
+    ["blank address", { descriptor: BIP84_DESC, address: "" }],
+    ["empty object", {}],
+    ["undefined artifacts", undefined],
+    ["null artifacts", null],
+  ];
+
+  for (const [label, artifacts] of emptyRows) {
+    let result;
+    assert.doesNotThrow(() => {
+      result = compareRecoveryArtifacts(artifacts, {
+        network: "mainnet",
+        receiveIndex: 0,
+      });
+    }, label);
+    assert.equal(result.verdict, "insufficient", label);
+    assert.equal(result.steps.length, 0, label);
+  }
+
+  for (const blank of [{ xpub: "  " }, { address: "\n" }, { seed: "\t" }]) {
+    const field = Object.keys(blank)[0];
+    const alone = compareRecoveryArtifacts(
+      { mnemonic: "not a seed phrase" },
+      { network: "mainnet", receiveIndex: 0 },
+    );
+    const result = compareRecoveryArtifacts(
+      { mnemonic: "not a seed phrase", ...blank },
+      { network: "mainnet", receiveIndex: 0 },
+    );
+    assert.deepEqual(result, alone, field);
+  }
+});
+
+test("the checksum status is told only for a descriptor that could be read", () => {
+  const withChecksum = expectOutcome(
+    "descriptor with checksum",
+    { mnemonic: BIP84_MNEMONIC, descriptor: BIP84_DESC },
+    null,
+  );
+  assert.equal(withChecksum.checksum, "verified", "descriptor with checksum");
+
+  const withoutChecksum = expectOutcome(
+    "descriptor without checksum",
+    {
+      mnemonic: BIP84_MNEMONIC,
+      descriptor: BIP84_DESC.slice(0, BIP84_DESC.lastIndexOf("#")),
+    },
+    null,
+  );
+  assert.equal(withoutChecksum.checksum, "absent", "descriptor without checksum");
+
+  const withoutDescriptor = expectOutcome(
+    "no descriptor",
+    { mnemonic: BIP84_MNEMONIC, slip132: BIP84_ZPUB },
+    null,
+  );
+  assert.ok(!("checksum" in withoutDescriptor), "no descriptor");
+
+  const refused = expectOutcome(
+    "refused descriptor",
+    {
+      mnemonic: BIP84_MNEMONIC,
+      descriptor: desc(`wpkh([73c5da0a/84'/0'/0']${BIP84_XPUB}/2/*)`),
+    },
+    "Support",
+  );
+  assert.ok(!("checksum" in refused), "refused descriptor");
+});
+
 test("a descriptor containing whitespace is refused", () => {
   // Muse (review of 57e9d37): "[origin] key" read as "[origin]key".
   const opts = { network: "mainnet", receiveIndex: 0 };
@@ -1219,6 +1602,247 @@ test("a seed outside BIP-32's 16 to 64 bytes is refused", () => {
   // The edges are accepted: the 64-byte BIP-39 seed already verifies above,
   // and a 16-byte seed parses (it only has to derive the same keys).
   assert.notEqual(compareRecoveryArtifacts({ seed: "00".repeat(16), xpub: BIP84_XPUB }, opts).mismatchAt, "Support");
+});
+
+// computed outside this project from the same test phrase.
+const BIP44_ACCOUNT_XPUB = "xpub6BosfCnifzxcFwrSzQiqu2DBVTshkCXacvNsWGYJVVhhawA7d4R5WSWGFNbi8Aw6ZRc1brxMyWMzG3DSSSSoekkudhUd9yLb6qx39T9nMdj";
+const PURPOSE48_ACCOUNT_XPUB = "xpub6CKZtUaK1YHpQbg6CLaGRmsMKLQB1iKzsvmxtyHD6X7gzLqCB2VNZYd1XCxrccQnE8hhDxtYbR1Sakkvisy2J4CcTxWeeGjmkasCoNS9vZm";
+const COIN60_ACCOUNT_XPUB = "xpub6CP3hHgp39MnY21CX5XpMRL19i2ubb2mTVPitD7LzWgJeeTv8J1Rvkx2ynUZGyZ64ZMzAGrEaKoo1AgFT371RKViGAfXLBU4LrMNTiKK5FY";
+const ACCOUNT12_XPUB = "xpub6CatWdiZiodmzjpL5ZhHffYCrqvi5YVyzYgd5WMjKuG7eZAVKGBDhTrxif2e7h4USPEP73fZ51NJtku48UkciheRmJaQFDZAeSuF89D3BbX";
+const LAST_ACCOUNT_XPUB = "xpub6CatWdii4UAje9kEdzVRcY2PB8VVjUdAjb9wXoBixPiXtNmyvjb1eK36UvZLGZg9cwoyKmxb1MDdEKTphdXkctxQjxcciuvXva8LXDEWq2a";
+
+// computed outside this project from the seed 00000000000000000000000000000004.
+const LEADING_ZERO_FPR_SEED = "00000000000000000000000000000004";
+const LEADING_ZERO_FPR_XPUB = "xpub6CLTZ5hbKn4hgutnVqw6sZu53GfnSze2CoonvYdtWdL9KxnvKaBok9gjYNPhX7ZWVe2nTJRgxfxwzo6PRM4eszGPtfNY2obvzRnSmEcCB8H";
+
+test("a seed in hex is read exactly", () => {
+  const rows = [
+    { label: "canonical hex", seed: BIP39_SEED_HEX, expected: null },
+    { label: "uppercase hex", seed: BIP39_SEED_HEX.toUpperCase(), expected: null },
+    { label: "surrounding spaces", seed: ` ${BIP39_SEED_HEX} `, expected: null },
+    {
+      label: "non-hex prefix",
+      seed: `zz${BIP39_SEED_HEX.slice(0, 126)}`,
+      expected: "Support",
+    },
+    {
+      label: "non-hex suffix",
+      seed: `${BIP39_SEED_HEX.slice(0, 126)}zz`,
+      expected: "Support",
+    },
+    { label: "41 hex digits", seed: `${"00".repeat(20)}0`, expected: "Support" },
+    { label: "130 hex digits", seed: `${BIP39_SEED_HEX}00`, expected: "Support" },
+  ];
+
+  for (const row of rows) {
+    if (row.expected !== null) {
+      expectOutcome(`${row.label}: accepted control`, {
+        seed: BIP39_SEED_HEX,
+        xpub: BIP84_XPUB,
+      }, null);
+    }
+    expectOutcome(row.label, { seed: row.seed, xpub: BIP84_XPUB }, row.expected);
+  }
+
+  expectOutcome("64-byte seed beside its mnemonic", { mnemonic: BIP84_MNEMONIC, seed: BIP39_SEED_HEX }, null);
+  for (const [label, seed] of [
+    ["65-byte seed beside its mnemonic", BIP39_SEED_HEX + "00"],
+    ["15-byte seed beside its mnemonic", BIP39_SEED_HEX.slice(0, 30)],
+  ]) {
+    const result = expectOutcome(label, { mnemonic: BIP84_MNEMONIC, seed }, "Support");
+    assert.equal(result.steps.some((step) => step.name === "Seed"), false, label);
+  }
+});
+
+test("the address is looked for among the first 20 of each branch", () => {
+  const receive19 = "bc1q27yd7vz8m5kz230wuyncfe3pyazez6ah58yzy0";
+  const change19 = "bc1q5w6rj60jh35g859xfq4harfxf6ta3mq6nxekfl";
+  const rows = [
+    { label: "receive index 19", address: receive19, expected: null },
+    { label: "change index 19", address: change19, expected: null },
+    {
+      label: "receive index 20",
+      address: "bc1qy62dyq937vfjr5e8tj3ltx7zc6fw958tmvqa5l",
+      control: receive19,
+      expected: "Receive address",
+    },
+    {
+      label: "change index 20",
+      address: "bc1qtwzctyjdc3zstm2qmzsj0eujlf8x3jla2v4zwm",
+      control: change19,
+      expected: "Receive address",
+    },
+  ];
+
+  for (const row of rows) {
+    if (row.control) {
+      expectOutcome(`${row.label}: in-range control`, {
+        xpub: BIP84_ZPUB,
+        address: row.control,
+      }, null);
+    }
+    expectOutcome(row.label, {
+      xpub: BIP84_ZPUB,
+      address: row.address,
+    }, row.expected);
+  }
+});
+
+test("a receive index outside BIP 32 is refused, the last one is used", () => {
+  const artifactSets = [
+    {
+      label: "descriptor and mnemonic",
+      artifacts: { mnemonic: BIP84_MNEMONIC, descriptor: BIP84_DESC },
+    },
+    {
+      label: "xpub and address",
+      artifacts: { xpub: BIP84_ZPUB, address: BIP84_ADDR0 },
+    },
+  ];
+  const rows = [
+    { label: "NaN", value: NaN },
+    { label: "string zero", value: "0" },
+    { label: "negative one", value: -1 },
+    { label: "fraction", value: 1.5 },
+    { label: "above BIP 32", value: 2147483648 },
+    { label: "null", value: null },
+  ];
+
+  for (const row of rows) {
+    for (const set of artifactSets) {
+      expectOutcome(`${set.label}: ${row.label} control`, set.artifacts, null);
+      expectOutcome(`${set.label}: ${row.label}`, set.artifacts, "Support", {
+        receiveIndex: row.value,
+      });
+    }
+  }
+
+  const lastIndexArtifacts = {
+    mnemonic: BIP84_MNEMONIC,
+    descriptor: BIP84_DESC,
+    address: "bc1qkev33hvxz82vkshaz62kwwxnpdcae3hhuvjcnt",
+  };
+  expectOutcome("last receive index", lastIndexArtifacts, null, {
+    receiveIndex: 2147483647,
+  });
+  expectOutcome("last receive index does not use the index zero address", {
+    ...lastIndexArtifacts,
+    address: BIP84_ADDR0,
+  }, "Receive address", { receiveIndex: 2147483647 });
+});
+
+test("descriptors of other account paths match their seed", () => {
+  const rows = [
+    {
+      label: "pkh 44'/0'/0'",
+      body: `pkh([${BIP84_FPR}/44'/0'/0']${BIP44_ACCOUNT_XPUB}/0/*)`,
+      address: BIP44_ADDR0,
+    },
+    {
+      label: "wpkh 48'/0'/0'",
+      body: `wpkh([${BIP84_FPR}/48'/0'/0']${PURPOSE48_ACCOUNT_XPUB}/0/*)`,
+    },
+    {
+      label: "wpkh 84'/60'/0'",
+      body: `wpkh([${BIP84_FPR}/84'/60'/0']${COIN60_ACCOUNT_XPUB}/0/*)`,
+    },
+    {
+      label: "wpkh 84'/0'/12'",
+      body: `wpkh([${BIP84_FPR}/84'/0'/12']${ACCOUNT12_XPUB}/0/*)`,
+      address: "bc1qhgae24u8c826029mtg664swltqjd32ludjjmjv",
+    },
+    {
+      label: "wpkh 84'/0'/2147483647'",
+      body: `wpkh([${BIP84_FPR}/84'/0'/2147483647']${LAST_ACCOUNT_XPUB}/0/*)`,
+      address: "bc1qhpwnmdc4uvkckx47q73suqw7mye6nsv8gp35qs",
+    },
+  ];
+
+  for (const row of rows) {
+    const descriptor = desc(row.body);
+    expectOutcome(`${row.label}: mnemonic`, {
+      mnemonic: BIP84_MNEMONIC,
+      descriptor,
+      ...(row.address ? { address: row.address } : {}),
+    }, null);
+
+    const seedControl = { seed: BIP39_SEED_HEX, descriptor };
+    expectOutcome(`${row.label}: seed control`, seedControl, null);
+    expectOutcome(`${row.label}: another seed`, {
+      ...seedControl,
+      seed: OTHER_SEED_HEX,
+    }, "Account key");
+  }
+});
+
+test("hardened steps may be written with h, and the origin has three of them", () => {
+  const body = BIP84_DESC.slice(0, BIP84_DESC.lastIndexOf("#"));
+  const canonicalOrigin = "/84'/0'/0'";
+  const base = { mnemonic: BIP84_MNEMONIC, address: BIP84_ADDR0 };
+  const rows = [
+    { label: "lowercase h", path: "/84h/0h/0h", expected: null },
+    { label: "uppercase H", path: "/84H/0H/0H", expected: "Support" },
+    { label: "four origin steps", path: "/84'/0'/0'/0'", expected: "Support" },
+    { label: "two origin steps", path: "/84'/0'", expected: "Support" },
+    { label: "unhardened account", path: "/84'/0'/0", expected: "Support" },
+    {
+      label: "origin step above BIP 32",
+      path: "/84'/0'/2147483648'",
+      expected: "Support",
+    },
+  ];
+
+  for (const row of rows) {
+    if (row.expected !== null) {
+      expectOutcome(`${row.label}: accepted control`, {
+        ...base,
+        descriptor: desc(body),
+      }, null);
+    }
+    const result = expectOutcome(row.label, {
+      ...base,
+      descriptor: desc(body.replace(canonicalOrigin, row.path)),
+    }, row.expected);
+    // Uppercase H is refused later, so its checksum status is left open.
+    if (row.expected !== null && row.label !== "uppercase H") {
+      assert.equal(Object.hasOwn(result, "checksum"), false, row.label + ": checksum must remain unread");
+    }
+  }
+});
+
+test("a seed finds its testnet keys and addresses", () => {
+  const rows = [
+    { label: "BIP 84 tpub", xpub: BIP84_TESTNET_TPUB },
+    { label: "BIP 84 vpub", xpub: BIP84_TESTNET_VPUB },
+    { label: "BIP 49 upub", xpub: BIP49_TESTNET_UPUB },
+  ];
+  for (const row of rows) {
+    expectOutcome(row.label, { seed: BIP39_SEED_HEX, xpub: row.xpub }, null, {
+      network: "testnet",
+    });
+  }
+
+  const testnetControl = {
+    seed: BIP39_SEED_HEX,
+    address: "tb1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqcpvkl",
+  };
+  expectOutcome("testnet receive address", testnetControl, null, { network: "testnet" });
+  expectOutcome("another seed does not own the testnet address", {
+    ...testnetControl,
+    seed: OTHER_SEED_HEX,
+  }, "Receive address", { network: "testnet" });
+
+  const zeroFingerprintBody = `wpkh([06511f23/84'/0'/0']${LEADING_ZERO_FPR_XPUB}/0/*)`;
+  const zeroFingerprintArtifacts = {
+    seed: LEADING_ZERO_FPR_SEED,
+    descriptor: desc(zeroFingerprintBody),
+    address: "bc1qzk3q3lmuvadnwkedat267kfpe2c8zfavu5da8w",
+  };
+  expectOutcome("master fingerprint with a leading zero", zeroFingerprintArtifacts, null);
+  expectOutcome("master fingerprint keeps its leading zero", {
+    ...zeroFingerprintArtifacts,
+    descriptor: desc(zeroFingerprintBody.replace("[06511f23/", "[6511f230/")),
+  }, "Master fingerprint");
 });
 
 test("a passphrase without a mnemonic is refused, not silently ignored", () => {
