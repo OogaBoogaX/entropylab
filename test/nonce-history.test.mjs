@@ -802,6 +802,73 @@ test("decryptNonceHistory rejects malformed encrypted files with NONCE_HISTORY_B
   });
 });
 
+test("a nonce history file needs its own format name and a known version", () => {
+  const record = { checkedAt: "2026-09-10T20:15:30.000Z", masterFingerprint: "a1b2c3d4", keyTag: "11".repeat(32), r: "33".repeat(32), messageTag: "44".repeat(32), verified: true };
+  const withScheme = { ...record, scheme: "ecdsa" };
+
+  assert.equal(parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: [record] })).length, 1);
+  assert.equal(parseNonceHistory(JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 2, records: [withScheme] }), { allowV2: true }).length, 1);
+
+  const refused = [
+    ["another format, version 1", { format: "something-else", version: 1, records: [record] }, {}],
+    ["no format, version 1", { version: 1, records: [record] }, {}],
+    ["another format, version 2", { format: "something-else", version: 2, records: [withScheme] }, { allowV2: true }],
+    ["version 3", { format: NONCE_HISTORY_FORMAT, version: 3, records: [withScheme] }, { allowV2: true }],
+    ["version 0", { format: NONCE_HISTORY_FORMAT, version: 0, records: [record] }, { allowV2: true }],
+    ["version as text", { format: NONCE_HISTORY_FORMAT, version: "1", records: [record] }, {}],
+  ];
+
+  for (const [label, file, options] of refused) {
+    assert.throws(() => parseNonceHistory(JSON.stringify(file), options), /Unsupported nonce history format or version/, label);
+  }
+});
+
+test("the record limit counts the records in the file, equal ones too", () => {
+  const record = { checkedAt: "2026-09-10T20:15:30.000Z", masterFingerprint: "a1b2c3d4", keyTag: "11".repeat(32), r: "33".repeat(32), messageTag: "44".repeat(32), verified: true };
+  const file = (count) => JSON.stringify({ format: NONCE_HISTORY_FORMAT, version: 1, records: Array.from({ length: count }, () => record) });
+
+  assert.equal(parseNonceHistory(file(10000)).length, 1);
+  assert.throws(() => parseNonceHistory(file(10001)), /limited to 10000 records/);
+});
+
+test("a signature without a match does not count as a pair", () => {
+  const taproot = (index, over = {}) => ({ checkedAt: "2026-09-10T20:15:30.000Z", masterFingerprint: null, keyTag: "11".repeat(32), r: "33".repeat(32), sTag: index.toString(16).padStart(64, "0"), messageTag: "44".repeat(32), verified: true, scheme: "bip340", ...over });
+  const current = Array.from({ length: 128 }, (_, index) => taproot(index));
+  const historical = Array.from({ length: 256 }, (_, index) => taproot(index + 128, { messageTag: "66".repeat(32) }));
+  const alone = taproot(1000, { r: "77".repeat(32) });
+
+  assert.equal(compareSchnorrNonceHistory([...current, alone], historical).matches.length, 32768);
+});
+
+test("a match is unknown when either signature's key is unknown", () => {
+  const taproot = (sTag, over = {}) => ({ checkedAt: "2026-09-10T20:15:30.000Z", masterFingerprint: null, keyTag: "11".repeat(32), r: "33".repeat(32), sTag: sTag.repeat(32), messageTag: "44".repeat(32), verified: true, scheme: "bip340", ...over });
+  const unknownKey = { keyTag: null, verified: false };
+  const rows = [
+    ["both known, the same", taproot("aa"), taproot("bb"), "same"],
+    ["both known, different", taproot("aa"), taproot("bb", { keyTag: "22".repeat(32) }), "different"],
+    ["the newer one unknown", taproot("aa", unknownKey), taproot("bb"), "unknown"],
+    ["the older one unknown", taproot("aa"), taproot("bb", unknownKey), "unknown"],
+    ["both unknown", taproot("aa", unknownKey), taproot("bb", unknownKey), "unknown"],
+  ];
+  for (const [label, present, prior, expected] of rows) {
+    assert.deepEqual(compareSchnorrNonceHistory([present], [prior]).matches.map((match) => match.keys), [expected], label);
+  }
+});
+
+test("nonce items must come as an array", () => {
+  for (const value of [undefined, null, {}, { length: 1 }, "ab"]) {
+    assert.throws(() => compareNonceItems(value), /must be an array/, String(value));
+  }
+
+  assert.deepEqual(compareNonceItems([]), { ecdsa: [], taproot: [], crossScheme: [] });
+});
+
+test("both kinds of nonce history file end with one line break", async () => {
+  for (const text of [serializeNonceHistory(records()), await encryptNonceHistory(records(), passphrase)]) {
+    assert.ok(text.endsWith("}\n"));
+  }
+});
+
 test("version 2 nonce history files load only with the preview option (round 22)", async () => {
   // Rock's reader accepted only version 1 and refused everything else with
   // "Unsupported nonce history format or version."; a release build must
