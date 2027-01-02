@@ -2701,6 +2701,96 @@ test("a finalization counts only with a valid check of each final field", () => 
   }
 });
 
+test("every new final field needs its own check, in either order", () => {
+  const scriptSig = { key: "07", name: "PSBT_IN_FINAL_SCRIPTSIG" };
+  const witness = { key: "08", name: "PSBT_IN_FINAL_SCRIPTWITNESS" };
+  const rows = [
+    {
+      label: "a scriptSig alone, checked",
+      added: [scriptSig],
+      checked: [scriptSig],
+      valid: true,
+    },
+    {
+      label: "a scriptSig alone, not checked",
+      added: [scriptSig],
+      checked: [],
+      valid: false,
+    },
+    {
+      label: "both, both checked",
+      added: [scriptSig, witness],
+      checked: [scriptSig, witness],
+      valid: true,
+    },
+    {
+      label: "both, only the scriptSig checked",
+      added: [scriptSig, witness],
+      checked: [scriptSig],
+      valid: false,
+    },
+    {
+      label: "both, only the witness checked",
+      added: [scriptSig, witness],
+      checked: [witness],
+      valid: false,
+    },
+    {
+      label: "witness first, both checked, the checks in the same order",
+      added: [witness, scriptSig],
+      checked: [witness, scriptSig],
+      valid: true,
+    },
+    {
+      label: "witness first, both checked, the checks in the other order",
+      added: [witness, scriptSig],
+      checked: [scriptSig, witness],
+      valid: true,
+    },
+    {
+      label: "witness first, only the witness checked",
+      added: [witness, scriptSig],
+      checked: [witness],
+      valid: false,
+    },
+    {
+      label: "witness first, only the scriptSig checked",
+      added: [witness, scriptSig],
+      checked: [scriptSig],
+      valid: false,
+    },
+  ];
+
+  for (const row of rows) {
+    const before = baseDoc({ inputs: [[gapUtxo()]] });
+    const after = baseDoc({ inputs: [[gapUtxo(), ...row.added.map(({ key, name }) => pair(key, "bb", name))]] });
+    const signatures = row.checked.map(({ key, name }) => gapEntry({ name, key }));
+    const report = auditSigner(before, after, {
+      verification: { complete: true, signatures },
+    });
+
+    assert.deepEqual(
+      gapCodes(report),
+      row.valid ? ["FINALIZED:info"] : ["FINALIZATION_INVALID:critical"],
+      row.label + ": codes",
+    );
+    assert.equal(report.verdict, row.valid ? "pass" : "fail", row.label + ": verdict");
+    if (row.valid) {
+      assert.deepEqual(
+        [...report.findings[0].evidence.finalFields].sort(),
+        row.added.map(({ name }) => name).sort(),
+        row.label + ": final fields",
+      );
+    } else {
+      assert.equal(
+        report.findings[0].evidence.reason,
+        "no_signatures",
+        row.label + ": reason",
+      );
+    }
+  }
+});
+
 test("an input that is final already takes no other final field", () => {
   const rows = [
     {
