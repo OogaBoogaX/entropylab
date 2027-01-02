@@ -264,8 +264,13 @@ test("the vanity note says why a prefix can never match", async () => {
     hodlVanityEstimate();
   };
   const rows = [
-    ["p2sh-p2wpkh", "S", "refused"],
-    ["p2sh-p2wpkh", "R3", "refused"],
+    ["p2sh-p2wpkh", "S", "refused", "range"],
+    ["p2sh-p2wpkh", "R3", "refused", "range"],
+    ["p2sh-p2wpkh", "S" + "1".repeat(26), "refused", "range"],
+    // Inside the range, with a checksum that fits no address.
+    ["p2sh-p2wpkh", "A" + "1".repeat(27), "refused"],
+    ["p2sh-p2wpkh", "1h1vYVSYuKP6AhS86fbRdMw9XHieotbSU", "refused"],
+    ["p2pkh", "1".repeat(21), "refused"],
     ["p2pkh", "R" + "1".repeat(32), "refused"],
     ["p2sh-p2wpkh", "A", "estimate"],
     ["p2pkh", "a", "estimate"],
@@ -273,7 +278,7 @@ test("the vanity note says why a prefix can never match", async () => {
   ];
   const refusedCalls = [];
   let estimateKey;
-  for (const [nextScript, typed, state] of rows) {
+  for (const [nextScript, typed, state, reason] of rows) {
     run(nextScript, typed);
     if (state === "refused") {
       assert.equal(note.hidden, false);
@@ -282,6 +287,7 @@ test("the vanity note says why a prefix can never match", async () => {
       assert.ok(call);
       assert.equal(call.vars.type, VANITY_SCRIPTS[script].label);
       assert.equal(call.vars.prefix, VANITY_SCRIPTS[script].prefix + typed);
+      assert.equal(Boolean(call.vars.first && call.vars.last), reason === "range", typed);
       refusedCalls.push(call);
     } else if (state === "estimate") {
       assert.equal(note.hidden, false);

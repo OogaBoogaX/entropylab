@@ -27292,7 +27292,8 @@ function hodlVanityEstimate() {
     estimateEl.hidden = false;
   } catch (error) {
     if (error?.code === "impossible-prefix") {
-      estimateEl.textContent = scriptId === "p2sh-p2wpkh"
+      // Up to 28 characters only the range rules a prefix out. A longer one can lie inside it and have a wrong checksum.
+      estimateEl.textContent = scriptId === "p2sh-p2wpkh" && hodlVanityPrefixValue().length <= 28
         ? hodlTText("No {type} address can start with “{prefix}”: they run from {first} to {last}.", { type: hodlVanityScript().label, prefix: hodlVanityPrefixValue(), first: "31h1…", last: "3R2c…" })
         : hodlTText("No {type} address can start with “{prefix}”.", { type: hodlVanityScript().label, prefix: hodlVanityPrefixValue() });
       estimateEl.hidden = false;
