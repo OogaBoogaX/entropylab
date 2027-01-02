@@ -4648,6 +4648,448 @@ test("Round 42: duplicate outpoints in a v0 unsigned transaction are malformed",
   ));
 });
 
+// Round 43: header fields, lengths and limits of the reader.
+const r43Header = "70736274ff01fb0402000000010204020000000104010001050100";
+const r43WithField = (hex, value = new Uint8Array()) => joinTestBytes(
+  hexToBytes(r43Header + hex),
+  value,
+  Uint8Array.of(0),
+);
+const r43V2 = () => ({
+  globals: [
+    { type: 0xfb, keyData: new Uint8Array(), value: testLittleEndian(2n, 4) },
+    { type: 0x02, keyData: new Uint8Array(), value: testLittleEndian(2n, 4) },
+    { type: 0x04, keyData: new Uint8Array(), value: Uint8Array.of(0) },
+    { type: 0x05, keyData: new Uint8Array(), value: Uint8Array.of(0) },
+  ],
+  inputs: [],
+  outputs: [],
+});
+
+test("Round 43: lengths and key types are read in their shortest form only", () => {
+  for (const [label, hex, length] of [
+    ["253 in three bytes", "01fcfdfd00", 253],
+    ["65,535 in three bytes", "01fcfdffff", 65535],
+    ["65,536 in five bytes", "01fcfe00000100", 65536],
+  ]) {
+    const value = new Uint8Array(length).fill(0x5a);
+    value[length - 1] = 0xa5;
+    const field = readPsbtMaps(r43WithField(hex, value)).globals.find((entry) => entry.type === 0xfc);
+    assert.ok(field, label);
+    assert.ok(Buffer.from(field.value).equals(Buffer.from(value)), label);
+  }
+  for (const [label, hex, length] of [
+    ["252 in three bytes", "01fcfdfc00", 252],
+    ["300 in five bytes", "01fcfe2c010000", 300],
+    ["65,535 in five bytes", "01fcfeffff0000", 65535],
+    ["70,000 in nine bytes", "01fcff7011010000000000", 70000],
+  ]) {
+    assert.throws(
+      () => readPsbtMaps(r43WithField(hex, new Uint8Array(length).fill(0x5a))),
+      undefined,
+      label,
+    );
+  }
+  const largest = readPsbtMaps(r43WithField("09ffffffffffffff1f0000"));
+  assert.ok(largest.globals.some((entry) => entry.type === Number.MAX_SAFE_INTEGER));
+  assert.throws(
+    () => readPsbtMaps(r43WithField("09ff000000000000200000")),
+    undefined,
+    "type above the safe numbers",
+  );
+  assert.ok(readPsbtMaps(r43WithField("010900")).globals.some((entry) => entry.type === 9));
+  assert.throws(
+    () => readPsbtMaps(r43WithField("03fd090000")),
+    undefined,
+    "type 9 in three bytes",
+  );
+});
+
+test("Round 43: a header field occurs once and has no key data", () => {
+  assert.equal(readPsbtMaps(serializeTestPsbt(r43V2())).version, 2);
+  for (const type of [0xfb, 0x02, 0x04, 0x05]) {
+    const label = `field ${type.toString(16)}`;
+    const keyed = r43V2();
+    keyed.globals.find((entry) => entry.type === type).keyData = Uint8Array.of(1);
+    assert.throws(
+      () => readPsbtMaps(serializeTestPsbt(keyed)),
+      undefined,
+      `${label} with key data`,
+    );
+    const twice = r43V2();
+    const entry = twice.globals.find((candidate) => candidate.type === type);
+    twice.globals.push({ ...entry, keyData: Uint8Array.of(1) });
+    assert.throws(
+      () => readPsbtMaps(serializeTestPsbt(twice)),
+      undefined,
+      `${label} twice`,
+    );
+  }
+  for (const type of [0x04, 0x05]) {
+    const count = r43V2();
+    count.globals.find((entry) => entry.type === type).value = Uint8Array.of(0, 0);
+    assert.throws(
+      () => readPsbtMaps(serializeTestPsbt(count)),
+      undefined,
+      `count ${type} with an extra byte`,
+    );
+  }
+});
+
+test("Round 43: the first five bytes and the fields of fixed length must be exact", () => {
+  const good = serializeTestPsbt(r43V2());
+  for (let i = 0; i < 5; i++) {
+    const changed = good.slice();
+    changed[i] ^= 1;
+    assert.throws(() => readPsbtMaps(changed), undefined, `byte ${i}`);
+  }
+  assert.throws(() => readPsbtMaps(good.slice(0, 4)), undefined, "four bytes");
+  for (const length of [3, 5]) {
+    const transactionVersion = r43V2();
+    transactionVersion.globals.find((entry) => entry.type === 0x02).value = new Uint8Array(length);
+    assert.throws(
+      () => readPsbtMaps(serializeTestPsbt(transactionVersion)),
+      undefined,
+      `transaction version of ${length} bytes`,
+    );
+  }
+  const both = r43V2();
+  both.globals.push({
+    type: 0x00,
+    keyData: new Uint8Array(),
+    value: joinTestBytes(
+      testLittleEndian(2n, 4),
+      Uint8Array.of(1),
+      new Uint8Array(37),
+      testLittleEndian(0xffffffffn, 4),
+      Uint8Array.of(1),
+      new Uint8Array(9),
+      new Uint8Array(4),
+    ),
+  });
+  assert.throws(() => readPsbtMaps(serializeTestPsbt(both)), undefined, "unsigned transaction");
+  assert.equal(readPsbtMaps(r31V2Psbt(r31V2Input, r31V2Output)).version, 2);
+  const rows = [];
+  for (const length of [7, 9]) {
+    rows.push([
+      `amount of ${length} bytes`,
+      r31V2Psbt(
+        r31V2Input,
+        r30Map(r30Field(0x03, new Uint8Array(length)), r30Field(0x04, new Uint8Array(34))),
+      ),
+    ]);
+  }
+  for (const length of [31, 33]) {
+    rows.push([
+      `txid of ${length} bytes`,
+      r31V2Psbt(
+        r30Map(
+          r30Field(0x0e, new Uint8Array(length).fill(0x33)),
+          r30Field(0x0f, r30U32(0)),
+        ),
+        r31V2Output,
+      ),
+    ]);
+  }
+  for (const length of [3, 5]) {
+    rows.push([
+      `output index of ${length} bytes`,
+      r31V2Psbt(
+        r30Map(
+          r30Field(0x0e, new Uint8Array(32).fill(0x33)),
+          r30Field(0x0f, new Uint8Array(length)),
+        ),
+        r31V2Output,
+      ),
+    ]);
+  }
+  for (const [label, bytes] of rows) {
+    assert.throws(() => readPsbtMaps(bytes), undefined, label);
+  }
+});
+
+test("Round 43: an input with both lock times, or with none, fits a time-only or a height-only input", () => {
+  const flexible = [["both", r34V2Input(0x31, 500000000, 1)], ["none", r34V2Input(0x31)]];
+  for (const [label, other] of [
+    ["height only", r34V2Input(0x32, null, 1)],
+    ["time only", r34V2Input(0x32, 500000000)],
+  ]) {
+    for (const [name, input] of flexible) {
+      assert.equal(readPsbtMaps(r34V2Psbt([input, other])).version, 2, `${name} and ${label}`);
+      assert.equal(readPsbtMaps(r34V2Psbt([other, input])).version, 2, `${name} and ${label}`);
+    }
+  }
+});
+
+test("Round 43: the Inspector stops at 257 inputs or outputs, the reader does not", async () => {
+  const { inspectSilentPaymentPsbt } = await import("../src/js/sp-psbt-check.js");
+  const wide = (inputCount, outputCount) => spRound28Psbt(
+    [],
+    Array.from({ length: inputCount }, (_, i) => {
+      const txid = new Uint8Array(32).fill(0x42);
+      txid[0] = i & 0xff;
+      txid[1] = i >> 8;
+      return spRound28Input(txid);
+    }),
+    Array.from({ length: outputCount }, () => spRound28Output([
+      spRound28Field(0x04, Uint8Array.of(0x51)),
+    ])),
+  );
+  const full = inspectSilentPaymentPsbt(wide(256, 256));
+  assert.equal(full.overall, "ok");
+  assert.equal(full.problems.length, 0);
+  assert.equal(full.applies, false);
+  for (const [inputCount, outputCount] of [[257, 1], [1, 257]]) {
+    const label = `${inputCount} inputs, ${outputCount} outputs`;
+    const bytes = wide(inputCount, outputCount);
+    const report = inspectSilentPaymentPsbt(bytes);
+    assert.equal(report.overall, "incomplete", label);
+    assert.equal(report.problems[0].code, "inspection-limit", label);
+    const maps = readPsbtMaps(bytes);
+    assert.equal(maps.inputs.length, inputCount, label);
+    assert.equal(maps.outputs.length, outputCount, label);
+    assert.equal(checkSilentPaymentPsbt(bytes).overall, "ok", label);
+  }
+});
+
+// Round 44: which outpoint counts, how outputs are numbered, and segwit previous transactions.
+// BIP352 written out for input secret 1 and scan secret 2.
+const r44Script = (outpoints, spendPoint, k) => {
+  const smallest = hexToBytes(outpoints.map((outpoint) => bytesToHex(outpoint)).sort()[0]);
+  const inputsHash = testBytesToBigInt(taggedHash("BIP0352/Inputs", smallest, Point.BASE.toBytes(true)));
+  const shared = Point.BASE.multiply((2n * inputsHash) % testCurveOrder);
+  const tweak = testBytesToBigInt(taggedHash("BIP0352/SharedSecret", shared.toBytes(true), serUint32(k)));
+  return joinTestBytes(Uint8Array.of(0x51, 0x20), testXOnly(spendPoint.add(Point.BASE.multiply(tweak))));
+};
+const r44Mismatch = (report, label) => {
+  assert.equal(report.overall, "fail", label);
+  assert.ok(report.problems.some((problem) => problem.code === "output-mismatch"), label);
+};
+
+test("Round 44: the smallest outpoint is found behind equal first bytes", () => {
+  const txid = new Uint8Array(32).fill(0x11);
+  const smaller = txid.slice();
+  smaller[31] = 0x10;
+  const rows = [
+    ["last byte of the txid", [txid, 0n], [smaller, 0n]],
+    ["output index 256 sorts before 1", [txid, 1n], [txid, 256n]],
+  ];
+  for (const [label, first, second] of rows) {
+    const fixture = makeTestSpPsbt(Point.BASE.toBytes(false));
+    const outpoints = [first, second].map(([id, index]) => joinTestBytes(id, testLittleEndian(index, 4)));
+    for (let i = 0; i < 2; i += 1) {
+      setTestPsbtField(fixture.psbt.inputs[i], 0x0e, outpoints[i].slice(0, 32));
+      setTestPsbtField(fixture.psbt.inputs[i], 0x0f, outpoints[i].slice(32));
+    }
+    setTestPsbtField(fixture.psbt.outputs[0], 0x04, r44Script(outpoints, fixture.spendPoint, 0));
+    const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+    assert.equal(report.overall, "ok", label);
+    assert.equal(report.outputs[0].matches, true, label);
+    setTestPsbtField(fixture.psbt.outputs[0], 0x04, r44Script([outpoints[0]], fixture.spendPoint, 0));
+    r44Mismatch(checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt)), label);
+  }
+});
+
+test("Round 44: outputs for one scan key are numbered by spend key, not by their place", () => {
+  const spends = [];
+  for (let n = 3n; spends.length < 2; n += 1n) {
+    const point = Point.BASE.multiply(n);
+    if (testPointHasEvenY(point)) spends.push(point);
+  }
+  spends.sort((a, b) => (bytesToHex(a.toBytes(true)) < bytesToHex(b.toBytes(true)) ? 1 : -1));
+  const build = (numbers) => {
+    const fixture = makeTestSpPsbt();
+    const outpoint = joinTestBytes(new Uint8Array(32).fill(0x11), new Uint8Array(4));
+    setTestPsbtField(fixture.psbt.globals, 0x05, Uint8Array.of(2));
+    fixture.psbt.outputs = spends.map((spend, i) => [
+      { type: 0x03, keyData: new Uint8Array(), value: testLittleEndian(40000n, 8) },
+      { type: 0x04, keyData: new Uint8Array(), value: r44Script([outpoint], spend, numbers[i]) },
+      {
+        type: 0x09,
+        keyData: new Uint8Array(),
+        value: joinTestBytes(fixture.scanPoint.toBytes(true), spend.toBytes(true)),
+      },
+    ]);
+    return checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+  };
+  const sorted = build([1, 0]);
+  assert.equal(sorted.overall, "ok", JSON.stringify(sorted.problems));
+  assert.deepEqual(sorted.outputs.map((output) => output.matches), [true, true]);
+  const byPlace = build([0, 1]);
+  r44Mismatch(byPlace, "numbered by place");
+  assert.deepEqual(byPlace.outputs.map((output) => output.matches), [false, false]);
+});
+
+test("Round 44: an output script with a byte more or less does not match", () => {
+  const control = makeTestSpPsbt();
+  assert.equal(checkSilentPaymentPsbt(serializeTestPsbt(control.psbt)).outputs[0].matches, true);
+  const rows = [
+    ["one byte more", (script) => joinTestBytes(script, Uint8Array.of(0))],
+    ["one byte less", (script) => script.slice(0, -1)],
+  ];
+  for (const [label, change] of rows) {
+    const fixture = makeTestSpPsbt();
+    setTestPsbtField(fixture.psbt.outputs[0], 0x04, change(fixture.spScript));
+    const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+    r44Mismatch(report, label);
+    assert.equal(report.outputs[0].matches, false, label);
+  }
+});
+
+test("Round 44: a previous transaction in segwit form is read and its txid leaves the witness out", () => {
+  const script = joinTestBytes(Uint8Array.of(0x00, 0x14), hash160(Point.BASE.toBytes(true)));
+  const build = (witnesses, flag = 1, tail = new Uint8Array()) => {
+    const version = testLittleEndian(2n, 4);
+    const locktime = testLittleEndian(0x01020304n, 4);
+    const body = joinTestBytes(
+      Uint8Array.of(witnesses.length),
+      ...witnesses.map((_, i) => joinTestBytes(
+        new Uint8Array(32).fill(0x70 + i),
+        testLittleEndian(BigInt(i), 4),
+        Uint8Array.of(0),
+        testLittleEndian(0xfffffffdn, 4),
+      )),
+      Uint8Array.of(2),
+      testLittleEndian(100000n, 8),
+      Uint8Array.of(script.length),
+      script,
+      testLittleEndian(5000n, 8),
+      Uint8Array.of(1, 0x51),
+    );
+    const txid = sha256(sha256(joinTestBytes(version, body, locktime)));
+    const fixture = makeTestSpPsbt();
+    const [input] = fixture.psbt.inputs;
+    setTestPsbtField(input, 0x00, joinTestBytes(
+      version,
+      Uint8Array.of(0, flag),
+      body,
+      ...witnesses.map(serializeTestWitness),
+      locktime,
+      tail,
+    ));
+    setTestPsbtField(input, 0x0e, txid);
+    const outpoint = joinTestBytes(txid, new Uint8Array(4));
+    setTestPsbtField(fixture.psbt.outputs[0], 0x04, r44Script([outpoint], fixture.spendPoint, 0));
+    return checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+  };
+  const signature = new Uint8Array(71).fill(0x30);
+  const key = Point.BASE.toBytes(true);
+  const accepted = [
+    ["first input signed", [[signature, key], []]],
+    ["second input signed", [[], [signature.slice(0, 64)]]],
+    ["a witness for both inputs", [[signature, key], [key]]],
+    ["one empty item", [[new Uint8Array()], []]],
+  ];
+  for (const [label, witnesses] of accepted) {
+    const report = build(witnesses);
+    assert.equal(report.overall, "ok", `${label}: ${JSON.stringify(report.problems)}`);
+    assert.deepEqual(report.unprovenPrevouts, [], label);
+  }
+  const refused = [
+    ["flag 2", build([[signature, key], []], 2)],
+    ["a byte behind the lock time", build([[signature, key], []], 1, Uint8Array.of(0))],
+  ];
+  for (const [label, report] of refused) {
+    assert.equal(report.overall, "fail", label);
+  }
+});
+
+// Round 45: lengths of a DLEQ proof and its message, and the first byte of uncompressed keys.
+// BIP374 GenerateProof with a fixed nonce. Its message has 32 bytes; other lengths are only for the refused rows.
+const r45Proof = (message = new Uint8Array()) => {
+  const secret = 5n;
+  const nonce = 7n;
+  const publicPoint = Point.BASE.multiply(3n);
+  const points = [Point.BASE.multiply(secret), publicPoint, publicPoint.multiply(secret)];
+  const challenge = testBytesToBigInt(taggedHash(
+    "BIP0374/challenge",
+    ...points.map((point) => point.toBytes(true)),
+    Point.BASE.toBytes(true),
+    Point.BASE.multiply(nonce).toBytes(true),
+    publicPoint.multiply(nonce).toBytes(true),
+    message,
+  )) % testCurveOrder;
+  const [A, B, C] = points.map((point) => point.toBytes(true));
+  const proof = joinTestBytes(
+    testBigIntToBytes(challenge),
+    testBigIntToBytes((nonce + challenge * secret) % testCurveOrder),
+  );
+  return { A, B, C, proof };
+};
+
+test("Round 45: a DLEQ proof has 64 bytes, its message 32, and its points must be readable", () => {
+  const plain = r45Proof();
+  const message = new Uint8Array(32).fill(0x4d);
+  const signed = { ...r45Proof(message), message };
+  assert.equal(verifyDleqProof(plain), true);
+  assert.equal(verifyDleqProof(signed), true);
+  const unreadable = joinTestBytes(Uint8Array.of(0x02), new Uint8Array(32).fill(0xff));
+  const rows = [
+    ["proof with a byte more", { ...plain, proof: joinTestBytes(plain.proof, Uint8Array.of(0)) }],
+    ["proof with a byte less", { ...plain, proof: plain.proof.slice(0, 63) }],
+    ["proof as a list", { ...plain, proof: Array.from(plain.proof) }],
+    ["proof as text", { ...plain, proof: bytesToHex(plain.proof) }],
+    ["message of 31 bytes", { ...r45Proof(message.slice(1)), message: message.slice(1) }],
+    [
+      "message of 33 bytes",
+      {
+        ...r45Proof(joinTestBytes(message, Uint8Array.of(0))),
+        message: joinTestBytes(message, Uint8Array.of(0)),
+      },
+    ],
+    ["empty message", { ...plain, message: new Uint8Array() }],
+    ["message as a list", { ...signed, message: Array.from(message) }],
+    ["proof for a message, checked without it", { ...signed, message: undefined }],
+    ["another message", { ...signed, message: new Uint8Array(32).fill(0x4e) }],
+    ["unreadable A", { ...plain, A: unreadable }],
+    ["unreadable B", { ...plain, B: unreadable }],
+    ["unreadable C", { ...plain, C: unreadable }],
+    ["uncompressed A", { ...plain, A: Point.BASE.multiply(5n).toBytes(false) }],
+    ["nothing", undefined],
+  ];
+  for (const [label, input] of rows) {
+    assert.equal(verifyDleqProof(input), false, label);
+  }
+});
+
+test("Round 45: an uncompressed key starts with 04, or with the hybrid byte that fits its y", () => {
+  // The generator has an even y, its negative an odd one.
+  const even = Point.BASE.toBytes(false);
+  const odd = Point.BASE.multiply(testCurveOrder - 1n).toBytes(false);
+  const withFirst = (key, first) => joinTestBytes(Uint8Array.of(first), key.slice(1));
+  const entry = (keyData) => ({ type: 0x06, keyData, value: new Uint8Array(4) });
+  const accepted = [
+    ["04, even", even],
+    ["04, odd", odd],
+    ["06, even", withFirst(even, 6)],
+    ["07, odd", withFirst(odd, 7)],
+  ];
+  for (const [label, key] of accepted) {
+    const fixture = makeTestSpPsbt();
+    fixture.psbt.inputs[0].push(entry(key));
+    const report = checkSilentPaymentPsbt(serializeTestPsbt(fixture.psbt));
+    assert.equal(report.overall, "ok", `${label}: ${JSON.stringify(report.problems)}`);
+  }
+  const offCurve = even.slice();
+  offCurve[64] ^= 1;
+  const refused = [
+    withFirst(odd, 5),
+    withFirst(even, 5),
+    withFirst(even, 0),
+    withFirst(even, 2),
+    withFirst(odd, 3),
+    withFirst(even, 8),
+    withFirst(odd, 6),
+    withFirst(even, 7),
+    offCurve,
+    even.slice(0, 64),
+    joinTestBytes(even, Uint8Array.of(0)),
+  ];
+  for (const key of refused) {
+    round40AssertInvalidKey(entry(key), "PSBT_IN_BIP32_DERIVATION key data must be a valid public key.");
+  }
+});
+
 // Silent Payment verification in the PSBT Inspector.
 {
   // Published inputs and expected results pinned in sp-psbt-check.test.mjs.
