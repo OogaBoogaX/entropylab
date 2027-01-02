@@ -11,6 +11,7 @@
 // Run with `npm test`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { makeStackScrub, stackRegion } from "../src/js/wasm-stack-scrub.js";
 import { heap, retireWasm, wasmExports } from "../src/js/entropylab-wasm.js";
 import { sha256 } from "../src/js/hashes.js";
 import { psbtInspectDoc, psbtLoaderHeap, retirePsbtWasm } from "../src/js/psbt-wasm.js";
@@ -51,6 +52,397 @@ test("the pattern overwrite writes each pattern over every byte, in order, and e
   overwriteWithPatterns(bytes, onPass);
   assert.deepEqual(seen, PASSES.map((pattern) => [pattern, true]));
   assert.ok(allZero(bytes));
+});
+
+const WASM_HEADER = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+const uleb = (value) => {
+  const bytes = [];
+  do {
+    let byte = value & 0x7f;
+    value >>>= 7;
+    if (value !== 0) byte |= 0x80;
+    bytes.push(byte);
+  } while (value !== 0);
+  return bytes;
+};
+const sleb = (value) => {
+  const bytes = [];
+  let done = false;
+  while (!done) {
+    let byte = value & 0x7f;
+    value >>= 7;
+    done = (value === 0 && (byte & 0x40) === 0)
+      || (value === -1 && (byte & 0x40) !== 0);
+    if (!done) byte |= 0x80;
+    bytes.push(byte);
+  }
+  return bytes;
+};
+const wasmSection = (id, content) => [id, ...uleb(content.length), ...content];
+const wasmModule = (...sections) => Uint8Array.from([...WASM_HEADER, ...sections.flat()]);
+const i32Expression = (value) => [0x41, ...sleb(value), 0x0b];
+const wasmGlobal = (type, mutable, expression) => [type, mutable ? 1 : 0, ...expression];
+const globalSection = (...globals) => wasmSection(6, [
+  ...uleb(globals.length),
+  ...globals.flat(),
+]);
+const stackGlobal = (value) => wasmGlobal(0x7f, true, i32Expression(value));
+const moduleWithStack = (value = 1024, ...sections) => wasmModule(
+  globalSection(stackGlobal(value)),
+  ...sections,
+);
+const dataSegment = (offset, bytes = []) => [
+  0x00,
+  ...i32Expression(offset),
+  ...uleb(bytes.length),
+  ...bytes,
+];
+const expressionDataSegment = (expression, bytes = []) => [
+  0x00,
+  ...expression,
+  ...uleb(bytes.length),
+  ...bytes,
+];
+const passiveDataSegment = (bytes = []) => [0x01, ...uleb(bytes.length), ...bytes];
+const memoryDataSegment = (memoryNumber, offset, bytes = []) => [
+  0x02,
+  ...uleb(memoryNumber),
+  ...i32Expression(offset),
+  ...uleb(bytes.length),
+  ...bytes,
+];
+const dataSection = (...segments) => wasmSection(11, [
+  ...uleb(segments.length),
+  ...segments.flat(),
+]);
+
+test("stackRegion reads the mutable i32 stack pointer across LEB sizes and skips other globals and custom sections", () => {
+  assert.equal(
+    stackRegion(moduleWithStack(1048576)),
+    1048576,
+    "one mutable i32 global",
+  );
+  const neighbours = [
+    {
+      label: "constant i32",
+      global: wasmGlobal(0x7f, false, i32Expression(2000000)),
+    },
+    {
+      label: "mutable i64",
+      global: wasmGlobal(0x7e, true, [0x42, ...sleb(7), 0x0b]),
+    },
+    {
+      label: "mutable f32",
+      global: wasmGlobal(0x7d, true, [0x43, 0x01, 0x02, 0x03, 0x04, 0x0b]),
+    },
+    {
+      label: "mutable f64",
+      global: wasmGlobal(0x7c, true, [
+        0x44, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x0b,
+      ]),
+    },
+    {
+      label: "mutable i32 initialized with global.get",
+      global: wasmGlobal(0x7f, true, [0x23, ...uleb(0), 0x0b]),
+    },
+  ];
+  for (const { label, global } of neighbours) {
+    assert.equal(
+      stackRegion(wasmModule(globalSection(global, stackGlobal(1048576)))),
+      1048576,
+      `${label} before the stack pointer`,
+    );
+    assert.equal(
+      stackRegion(wasmModule(globalSection(stackGlobal(1048576), global))),
+      1048576,
+      `${label} after the stack pointer`,
+    );
+  }
+  const allTogether = wasmModule(
+    wasmSection(0, [0x00, 0xaa, 0xbb]),
+    globalSection(
+      neighbours[0].global,
+      neighbours[1].global,
+      stackGlobal(1048576),
+      neighbours[2].global,
+      neighbours[3].global,
+      neighbours[4].global,
+    ),
+    wasmSection(0, [0x00, 0xcc]),
+  );
+  assert.equal(
+    stackRegion(allTogether),
+    1048576,
+    "all global kinds together with custom sections on both sides",
+  );
+  // 64 and 8192 need an extra signed-LEB byte to keep their sign bit clear.
+  for (const value of [16, 64, 1024, 8192, 1048576]) {
+    assert.equal(
+      stackRegion(moduleWithStack(value)),
+      value,
+      `stack pointer ${value}`,
+    );
+  }
+});
+
+test("stackRegion refuses modules whose stack pointer cannot be read for certain", () => {
+  const control = moduleWithStack(1024);
+  const cases = [
+    {
+      label: "import section",
+      bytes: wasmModule(
+        wasmSection(2, [0x00]),
+        globalSection(stackGlobal(1024)),
+      ),
+    },
+    {
+      label: "no mutable i32 global",
+      bytes: wasmModule(globalSection()),
+    },
+    {
+      label: "two mutable i32 stack pointers",
+      bytes: wasmModule(globalSection(stackGlobal(1024), stackGlobal(2048))),
+    },
+    {
+      label: "zero stack pointer",
+      bytes: moduleWithStack(0),
+    },
+    {
+      label: "negative stack pointer",
+      bytes: moduleWithStack(-16),
+    },
+    {
+      label: "ref.null initializer",
+      bytes: wasmModule(globalSection(
+        wasmGlobal(0x7f, true, [0xd0, 0x70, 0x0b]),
+      )),
+    },
+    {
+      label: "unsupported initializer opcode after the stack pointer",
+      bytes: wasmModule(globalSection(
+        stackGlobal(1024),
+        wasmGlobal(0x7f, true, [0x01, 0x0b]),
+      )),
+    },
+    {
+      label: "initializer with instructions after i32.const",
+      bytes: wasmModule(globalSection(
+        wasmGlobal(0x7f, true, [0x41, 0x10, 0x41, 0x10, 0x6a, 0x0b]),
+      )),
+    },
+  ];
+  for (const { label, bytes } of cases) {
+    assert.throws(() => stackRegion(bytes), Error, `${label}: refused`);
+    assert.equal(stackRegion(control), 1024, `${label}: accepted control`);
+  }
+});
+
+test("stackRegion checks every data segment against the stack top", () => {
+  const moduleWithData = (...segments) => moduleWithStack(
+    1024,
+    dataSection(...segments),
+  );
+  const accepts = (label, ...segments) => {
+    assert.equal(stackRegion(moduleWithData(...segments)), 1024, label);
+  };
+  const refuses = (label, segments, controlSegments) => {
+    assert.throws(
+      () => stackRegion(moduleWithData(...segments)),
+      Error,
+      `${label}: refused`,
+    );
+    assert.equal(
+      stackRegion(moduleWithData(...controlSegments)),
+      1024,
+      `${label}: accepted control`,
+    );
+  };
+
+  accepts("data at the stack top", dataSegment(1024));
+  accepts("data above the stack top", dataSegment(2000));
+  refuses("data below the stack top", [dataSegment(1023)], [dataSegment(1024)]);
+  refuses(
+    "low data segment after a high one",
+    [dataSegment(2000), dataSegment(1023)],
+    [dataSegment(2000), dataSegment(1024)],
+  );
+  refuses(
+    "low data segment before a high one",
+    [dataSegment(1023), dataSegment(2000)],
+    [dataSegment(1024), dataSegment(2000)],
+  );
+  refuses("negative data offset", [dataSegment(-1)], [dataSegment(1024)]);
+  const passiveBytes = [0xde, 0xad];
+  refuses(
+    "passive data segment",
+    [passiveDataSegment(passiveBytes)],
+    [dataSegment(1024, passiveBytes)],
+  );
+  // 65 bytes make the length byte 0x41 (i32.const) if the flags check is missing.
+  const disguisedPassiveBytes = [
+    ...sleb(2000),
+    0x0b,
+    0x00,
+    ...new Array(61).fill(0x00),
+  ];
+  refuses(
+    "passive data segment with an i32.const length byte",
+    [passiveDataSegment(disguisedPassiveBytes)],
+    [dataSegment(1024, disguisedPassiveBytes)],
+  );
+  refuses(
+    "data offset from global.get",
+    [expressionDataSegment([0x23, 0x00, 0x0b])],
+    [dataSegment(1024)],
+  );
+  accepts(
+    "memory-zero data segment above the stack top",
+    memoryDataSegment(0, 2000),
+  );
+  refuses(
+    "memory-zero data segment below the stack top",
+    [memoryDataSegment(0, 1023)],
+    [memoryDataSegment(0, 1024)],
+  );
+
+  // 200 bytes need a two-byte LEB length; zero payload exposes a misaligned next segment.
+  const longPayload = new Array(200).fill(0x00);
+  refuses(
+    "two-byte data length before a low segment",
+    [dataSegment(1024, longPayload), dataSegment(1023)],
+    [dataSegment(1024, longPayload), dataSegment(1024)],
+  );
+  accepts(
+    "two-byte data length before a high segment",
+    dataSegment(1024, longPayload),
+    dataSegment(2000),
+  );
+});
+
+test("bind refuses a heap below the stack top and accepts other heap layouts", () => {
+  const bytes = moduleWithStack(1024);
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const instanceWithHeap = (value) => ({
+    exports: { memory, __heap_base: { value } },
+  });
+
+  const lowHeap = makeStackScrub(bytes);
+  assert.equal(lowHeap.stackTop, 1024, "reported stack top");
+  assert.throws(
+    () => lowHeap.bind(instanceWithHeap(1023)),
+    Error,
+    "heap below the stack top",
+  );
+  const boundaryHeap = makeStackScrub(bytes);
+  assert.doesNotThrow(
+    () => boundaryHeap.bind(instanceWithHeap(1024)),
+    "heap at the stack top control",
+  );
+  const highHeap = makeStackScrub(bytes);
+  assert.doesNotThrow(
+    () => highHeap.bind(instanceWithHeap(5000)),
+    "heap above the stack top",
+  );
+  const noHeapBase = makeStackScrub(bytes);
+  assert.doesNotThrow(
+    () => noHeapBase.bind({ exports: { memory } }),
+    "exports without __heap_base",
+  );
+});
+
+test("scrubStack zeroes exactly the stack and guard scrubs once per task after exports", async () => {
+  const flushScrub = () => new Promise((resolve) => setImmediate(resolve));
+  const scrub = makeStackScrub(moduleWithStack(1024));
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const bytes = new Uint8Array(memory.buffer);
+  const stackBytes = bytes.subarray(0, 1024);
+  bytes.fill(0xa5);
+  assert.doesNotThrow(() => scrub.scrubStack(), "scrub before bind does not throw");
+  assert.ok(
+    bytes.every((byte) => byte === 0xa5),
+    "scrub before bind leaves memory unchanged",
+  );
+
+  scrub.bind({ exports: { memory } });
+  scrub.scrubStack();
+  assert.ok(
+    stackBytes.every((byte) => byte === 0),
+    "scrub zeroes bytes 0 through 1023",
+  );
+  assert.ok(
+    bytes.subarray(1024).every((byte) => byte === 0xa5),
+    "scrub leaves every byte from 1024 onward unchanged",
+  );
+
+  const received = [];
+  const marker = { value: 7 };
+  const failure = new Error("export failed");
+  const guarded = scrub.guard({
+    calculate: (left, right) => {
+      received.push(left, right);
+      return left + right;
+    },
+    fail: () => {
+      throw failure;
+    },
+    marker,
+  });
+  assert.ok(Object.isFrozen(guarded), "guarded exports are frozen");
+  assert.ok(guarded.marker === marker, "non-function exports are handed on unchanged");
+
+  bytes.fill(0xa5);
+  assert.equal(guarded.calculate(20, 22), 42, "wrapped function return value");
+  assert.equal(received.length, 2, "wrapped function argument count");
+  assert.equal(received[0], 20, "first wrapped function argument");
+  assert.equal(received[1], 22, "second wrapped function argument");
+  assert.ok(
+    stackBytes.every((byte) => byte === 0xa5),
+    "returning export has not scrubbed synchronously",
+  );
+  await flushScrub();
+  assert.ok(
+    stackBytes.every((byte) => byte === 0),
+    "returning export scrubs after microtasks",
+  );
+
+  bytes.fill(0xa5);
+  let caught = null;
+  try {
+    guarded.fail();
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught === failure, "throwing export passes its error to the caller");
+  assert.ok(
+    stackBytes.every((byte) => byte === 0xa5),
+    "throwing export has not scrubbed synchronously",
+  );
+  await flushScrub();
+  assert.ok(
+    stackBytes.every((byte) => byte === 0),
+    "throwing export scrubs after microtasks",
+  );
+
+  let reads = 0;
+  const realMemory = new WebAssembly.Memory({ initial: 1 });
+  const countingMemory = {
+    get buffer() {
+      reads += 1;
+      return realMemory.buffer;
+    },
+  };
+  const batched = makeStackScrub(moduleWithStack(1024));
+  batched.bind({ exports: { memory: countingMemory } });
+  const run = batched.guard({ run: () => 0 }).run;
+  run();
+  run();
+  assert.equal(reads, 0, "two calls in one task have not scrubbed synchronously");
+  await flushScrub();
+  assert.equal(reads, 1, "two calls in one task cause one scrub");
+  run();
+  assert.equal(reads, 1, "a later call has not scrubbed synchronously");
+  await flushScrub();
+  assert.equal(reads, 2, "a later call causes another scrub");
 });
 
 test("retiring the crypto module zeroes its whole memory and refuses every later call", () => {

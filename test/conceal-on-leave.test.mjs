@@ -87,6 +87,63 @@ test("engaging print mode conceals even without a beforeprint event", () => {
   assert.equal(p.calls(), 1, "print mode engaged without concealing");
 });
 
+test("each conceal trigger supplies its reason", () => {
+  const p = page();
+  const reasons = [];
+  initConcealOnLeave({
+    conceal: ({ reason }) => { reasons.push(reason); },
+    idleMs: IDLE,
+    win: p.win,
+    doc: p.doc,
+  });
+  p.fire("win", "blur");
+  p.fire("win", "beforeprint");
+  p.media.get("print").listeners.get("change")({ matches: true });
+  p.doc.visibilityState = "hidden";
+  p.fire("doc", "visibilitychange");
+  p.advance(IDLE);
+  assert.equal(reasons.length, 5);
+  assert.equal(reasons.join(","), "blur,print,print,hidden,idle");
+});
+
+test("legacy print listeners work and missing print APIs still allow blur concealment", () => {
+  const legacy = page();
+  let printListener;
+  legacy.win.matchMedia = () => ({
+    addListener(listener) { printListener = listener; },
+  });
+  const legacyReasons = [];
+  initConcealOnLeave({
+    conceal: ({ reason }) => { legacyReasons.push(reason); },
+    idleMs: IDLE,
+    win: legacy.win,
+    doc: legacy.doc,
+  });
+  assert.equal(typeof printListener, "function");
+  printListener({ matches: false });
+  assert.equal(legacyReasons.length, 0);
+  printListener({ matches: true });
+  assert.equal(legacyReasons.join(","), "print");
+
+  const startAndBlur = (label, prepare) => {
+    const p = page();
+    prepare(p);
+    const reasons = [];
+    initConcealOnLeave({
+      conceal: ({ reason }) => { reasons.push(reason); },
+      idleMs: IDLE,
+      win: p.win,
+      doc: p.doc,
+    });
+    assert.equal(reasons.length, 0, `${label}: startup`);
+    p.fire("win", "blur");
+    assert.equal(reasons.join(","), "blur", label);
+  };
+  startAndBlur("media query without listener methods", (p) => { p.win.matchMedia = () => ({}); });
+  startAndBlur("matchMedia returning null", (p) => { p.win.matchMedia = () => null; });
+  startAndBlur("window without matchMedia", (p) => { delete p.win.matchMedia; });
+});
+
 test("an idle page conceals once the idle period has passed", () => {
   const p = start();
   p.advance(IDLE - 1);

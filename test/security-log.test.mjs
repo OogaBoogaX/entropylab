@@ -88,6 +88,121 @@ test("refresh preserves event order and timestamps and absent markup is harmless
   assert.equal(initSecurityLog({ doc: new MiniDocument(), win: new EventTarget(), nav: {} }), null);
 });
 
+test("each security event has a distinct message and its specified level", () => {
+  const { log, output, codes } = fixture();
+  const expectedCodes = ["session-started", "network-online", "network-offline", "network-unknown", "page-translated"];
+  for (const code of expectedCodes.slice(2)) log.record(code);
+  assert.equal(codes().join(","), expectedCodes.join(","));
+  const messages = output.children.map((row) => row.querySelector("[data-security-message]").textContent);
+  assert.equal(messages.length, expectedCodes.length);
+  assert.ok(messages.every((text) => text.length > 0), "all event messages are present");
+  assert.equal(new Set(messages).size, messages.length, "event messages are distinct");
+  const expectedLevels = {
+    "session-started": "info",
+    "network-online": "warning",
+    "network-offline": "info",
+    "network-unknown": "warning",
+    "page-translated": "warning",
+  };
+  for (const row of output.children) {
+    const label = `event ${row.dataset.event}`;
+    assert.ok(row.querySelector("[data-security-level]").textContent, label);
+    assert.equal(row.dataset.level, expectedLevels[row.dataset.event], label);
+  }
+});
+
+test("refresh redraws the history and stays empty after the page is left", () => {
+  const { win, log, output } = fixture();
+  log.record("page-translated");
+  const before = output.children.map((row) => ({
+    code: row.dataset.event,
+    time: row.querySelector("time").getAttribute("datetime"),
+    text: row.textContent,
+  }));
+  assert.equal(before.length, 3);
+  output.replaceChildren();
+  assert.equal(output.children.length, 0);
+  log.refresh();
+  assert.equal(output.children.length, before.length);
+  for (const [index, expected] of before.entries()) {
+    const row = output.children[index];
+    const label = `row ${index}`;
+    assert.equal(row.dataset.event, expected.code, label);
+    assert.equal(row.querySelector("time").getAttribute("datetime"), expected.time, label);
+    assert.equal(row.textContent, expected.text, label);
+  }
+  win.dispatchEvent(new Event("pagehide"));
+  log.refresh();
+  assert.equal(output.children.length, 0);
+});
+
+test("the history is capped at the limit and refresh preserves the retained times", () => {
+  const { log, output } = fixture();
+  for (let i = output.children.length; i < SECURITY_LOG_LIMIT + 10; i++) log.record("page-translated");
+  assert.equal(output.children.length, SECURITY_LOG_LIMIT);
+  const before = output.children.map((row) => row.querySelector("time").getAttribute("datetime"));
+  // Ten entries overflowed, so timestamps 0 through 9 are gone.
+  assert.equal(before[0], new Date(Date.UTC(2026, 9, 4, 12, 0, 10)).toISOString());
+  log.refresh();
+  const after = output.children.map((row) => row.querySelector("time").getAttribute("datetime"));
+  assert.equal(after.length, SECURITY_LOG_LIMIT);
+  const a = before.join("\n");
+  const b = after.join("\n");
+  assert.equal(a.length, b.length);
+  assert.ok(a === b);
+
+  const exact = fixture();
+  for (let i = exact.output.children.length; i < SECURITY_LOG_LIMIT; i++) exact.log.record("page-translated");
+  assert.equal(exact.output.children.length, SECURITY_LOG_LIMIT);
+  assert.equal(exact.output.children[0].dataset.event, "session-started");
+});
+
+test("new events follow the scroll position only near the bottom", () => {
+  const { log, output } = fixture();
+  output.scrollHeight = 500;
+  output.clientHeight = 100;
+  // 376 leaves exactly 24 pixels below the viewport; 375 leaves 25.
+  for (const [start, expected] of [[400, 500], [376, 500], [375, 375], [0, 0]]) {
+    output.scrollTop = start;
+    log.record("page-translated");
+    assert.equal(output.scrollTop, expected, `scrollTop ${start}`);
+  }
+});
+
+test("only restored pages restart the log and connection APIs are optional", () => {
+  const { win, output, codes, log } = fixture();
+  const expected = "session-started,network-online";
+  const pageShow = (persisted) => {
+    const event = new Event("pageshow");
+    if (persisted !== undefined) Object.defineProperty(event, "persisted", { value: persisted });
+    return event;
+  };
+  log.record("page-translated");
+  win.dispatchEvent(pageShow());
+  assert.equal(codes().join(","), expected + ",page-translated", "no persisted flag");
+  win.dispatchEvent(pageShow(false));
+  assert.equal(codes().join(","), expected + ",page-translated", "persisted false");
+  win.dispatchEvent(new Event("pagehide"));
+  win.dispatchEvent(pageShow(true));
+  assert.equal(output.children.length, 2);
+  assert.equal(codes().join(","), expected);
+
+  const startWith = (nav) => {
+    const doc = new MiniDocument();
+    doc.body.innerHTML = '<section id="security-log"><ol id="security-log-output"></ol></section>';
+    initSecurityLog({ doc, win: new EventTarget(), nav, now: () => new Date(0) });
+    return doc.getElementById("security-log-output");
+  };
+  for (const [label, nav] of [
+    ["no connection object", { onLine: true }],
+    ["connection without addEventListener", { onLine: true, connection: {} }],
+  ]) {
+    const started = startWith(nav);
+    assert.equal(started.children.length, 2, label);
+    assert.equal(started.children.map((row) => row.dataset.event).join(","), expected, label);
+  }
+});
+
 test("restoring a page retains a latched translation warning in the new history", () => {
   const { doc, win, codes } = fixture();
   doc.body.append(doc.createElement("aside"));
