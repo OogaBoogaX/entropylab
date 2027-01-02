@@ -2512,3 +2512,3101 @@ test("#1670 an output with no readable derivation keeps the undecodable reason",
     assert.equal(finding.severity, "warning");
   }
 });
+
+const gapCodes = (report) => report.findings.map((finding) => `${finding.code}:${finding.severity}`);
+const gapEntry = (overrides = {}) => ({
+  index: 0,
+  name: "PSBT_IN_PARTIAL_SIG",
+  pubkey: P1_HEX,
+  key: "02" + P1_HEX,
+  valid: true,
+  ...overrides,
+});
+const gapUtxo = () => pair("01", "cc", "PSBT_IN_WITNESS_UTXO", {
+  value: "150000",
+  scriptPubKey: SCRIPT1,
+});
+
+test("a verification entry counts only for its own input, field and key", () => {
+  const rows = [
+    {
+      label: "matching entry",
+      entries: [gapEntry()],
+      codes: ["SIGNATURE_ADDED:info"],
+      verdict: "pass",
+    },
+    {
+      label: "uppercase key",
+      entries: [gapEntry({ key: ("02" + P1_HEX).toUpperCase() })],
+      codes: ["SIGNATURE_ADDED:info"],
+      verdict: "pass",
+    },
+    {
+      label: "different input",
+      entries: [gapEntry({ index: 1 })],
+      codes: ["SIGNATURE_ADDED:info", "SIGNATURE_UNVERIFIED:critical"],
+      verdict: "fail",
+    },
+    {
+      label: "different field",
+      entries: [gapEntry({ name: "PSBT_IN_TAP_KEY_SIG" })],
+      codes: ["SIGNATURE_ADDED:info", "SIGNATURE_UNVERIFIED:critical"],
+      verdict: "fail",
+    },
+    {
+      label: "different key",
+      entries: [gapEntry({ key: "02" + P2_HEX })],
+      codes: ["SIGNATURE_ADDED:info", "SIGNATURE_UNVERIFIED:critical"],
+      verdict: "fail",
+    },
+    {
+      label: "undefined key",
+      entries: [gapEntry({ key: undefined })],
+      codes: ["SIGNATURE_ADDED:info", "SIGNATURE_UNVERIFIED:critical"],
+      verdict: "fail",
+    },
+  ];
+
+  for (const row of rows) {
+    const before = baseDoc();
+    const after = withSig(baseDoc(), P1_HEX, "01");
+    const report = auditSigner(before, after, {
+      verification: { complete: true, signatures: row.entries },
+    });
+    assert.deepEqual(gapCodes(report), row.codes, row.label);
+    assert.equal(report.verdict, row.verdict, row.label);
+    if (row.verdict === "fail") {
+      assert.equal(report.checks.signatures, "unverified", row.label);
+    }
+  }
+});
+
+test("one verification entry covers one signature, also when two have the same key", () => {
+  const rows = [
+    { label: "one entry for two signatures", entries: 1, unverified: 1, verdict: "fail" },
+    { label: "two entries for two signatures", entries: 2, unverified: 0, verdict: "pass" },
+  ];
+
+  for (const row of rows) {
+    const before = baseDoc();
+    const after = withSig(baseDoc(), P1_HEX, "01");
+    const signaturePair = after.inputs[0][after.inputs[0].length - 1];
+    after.inputs[0].push(structuredClone(signaturePair));
+    const report = auditSigner(before, after, {
+      verification: {
+        complete: true,
+        signatures: Array.from({ length: row.entries }, () => gapEntry()),
+      },
+    });
+    const unverified = report.findings.filter((finding) => finding.code === "SIGNATURE_UNVERIFIED");
+    assert.equal(unverified.length, row.unverified, row.label);
+    assert.equal(report.verdict, row.verdict, row.label);
+  }
+});
+
+test("a finalization counts only with a valid check of each final field", () => {
+  const rows = [
+    {
+      label: "valid final field check",
+      entries: [gapEntry({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08" })],
+      codes: ["FINALIZED:info"],
+      verdict: "pass",
+      evidence: {
+        index: 0,
+        finalFields: ["PSBT_IN_FINAL_SCRIPTWITNESS"],
+        removedFields: [],
+        signatures: 1,
+      },
+    },
+    {
+      label: "check for another input",
+      entries: [gapEntry({ index: 1, name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08" })],
+      codes: ["FINALIZATION_INVALID:critical"],
+      verdict: "fail",
+      reason: "no_signatures",
+    },
+    {
+      label: "check for another key",
+      entries: [gapEntry({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "07" })],
+      codes: ["FINALIZATION_INVALID:critical"],
+      verdict: "fail",
+      reason: "no_signatures",
+    },
+    {
+      label: "check with undefined key",
+      entries: [gapEntry({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: undefined })],
+      codes: ["FINALIZATION_INVALID:critical"],
+      verdict: "fail",
+      reason: "no_signatures",
+    },
+    {
+      label: "check for another final field",
+      entries: [gapEntry({ name: "PSBT_IN_FINAL_SCRIPTSIG", key: "08" })],
+      codes: ["FINALIZATION_INVALID:critical"],
+      verdict: "fail",
+      reason: "no_signatures",
+    },
+    {
+      label: "check for a non-final field",
+      entries: [gapEntry({ name: "PSBT_IN_PARTIAL_SIG", key: "08" })],
+      codes: ["FINALIZATION_INVALID:critical"],
+      verdict: "fail",
+      reason: "no_signatures",
+    },
+    {
+      label: "an invalid check poisons finalization",
+      entries: [
+        gapEntry({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08" }),
+        gapEntry({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08", valid: false }),
+      ],
+      codes: ["FINALIZATION_INVALID:critical"],
+      verdict: "fail",
+      reason: "signature_invalid",
+    },
+    {
+      label: "an unverified check poisons finalization",
+      entries: [
+        gapEntry({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08" }),
+        gapEntry({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08", valid: null }),
+      ],
+      codes: ["FINALIZATION_INVALID:critical"],
+      verdict: "fail",
+      reason: "unverified",
+    },
+    {
+      label: "no checks",
+      entries: [],
+      codes: ["FINALIZATION_INVALID:critical"],
+      verdict: "fail",
+      reason: "no_signatures",
+    },
+  ];
+
+  for (const row of rows) {
+    const before = baseDoc({ inputs: [[gapUtxo()]] });
+    const after = baseDoc({
+      inputs: [[gapUtxo(), pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS")]],
+    });
+    const report = auditSigner(before, after, {
+      verification: { complete: true, signatures: row.entries },
+    });
+    assert.deepEqual(gapCodes(report), row.codes, row.label);
+    assert.equal(report.verdict, row.verdict, row.label);
+    if (row.evidence) {
+      assert.deepEqual(report.findings[0].evidence, row.evidence, row.label);
+    } else {
+      assert.equal(report.findings[0].evidence.reason, row.reason, row.label);
+    }
+  }
+});
+
+test("an input that is final already takes no other final field", () => {
+  const rows = [
+    {
+      label: "final witness changed",
+      before: [pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS")],
+      after: [pair("08", "cc", "PSBT_IN_FINAL_SCRIPTWITNESS")],
+      codes: ["SIGNATURE_CHANGED:critical"],
+    },
+    {
+      label: "final scriptSig added beside final witness",
+      before: [pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS")],
+      after: [
+        pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS"),
+        pair("07", "bb", "PSBT_IN_FINAL_SCRIPTSIG"),
+      ],
+      codes: ["SIGNATURE_CHANGED:critical"],
+    },
+    {
+      label: "final witness added beside final scriptSig",
+      before: [pair("07", "bb", "PSBT_IN_FINAL_SCRIPTSIG")],
+      after: [
+        pair("07", "bb", "PSBT_IN_FINAL_SCRIPTSIG"),
+        pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS"),
+      ],
+      codes: ["SIGNATURE_CHANGED:critical"],
+    },
+    {
+      label: "final field and derivation removed",
+      before: [
+        pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS"),
+        pair("06" + P1_HEX, DERIV_VALUE, "PSBT_IN_BIP32_DERIVATION", {
+          pubkey: P1_HEX,
+          fingerprint: "12345678",
+          path: "m/84'/0'/0'/0/0",
+        }),
+      ],
+      after: [],
+      codes: ["FIELD_REMOVED:critical", "SIGNATURE_REMOVED:critical"],
+      sorted: true,
+    },
+  ];
+
+  for (const row of rows) {
+    const before = baseDoc({ inputs: [[gapUtxo(), ...row.before]] });
+    const after = baseDoc({ inputs: [[gapUtxo(), ...row.after]] });
+    const report = auditSigner(before, after, {
+      verification: {
+        complete: true,
+        signatures: [
+          gapEntry({ name: "PSBT_IN_FINAL_SCRIPTSIG", key: "07" }),
+          gapEntry({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08" }),
+        ],
+      },
+    });
+    const codes = gapCodes(report);
+    if (row.sorted) codes.sort();
+    assert.deepEqual(codes, row.codes, row.label);
+    assert.equal(report.verdict, "fail", row.label);
+    if (!row.sorted) {
+      assert.equal(report.checks.signatures, "removed_or_changed", row.label);
+    }
+  }
+});
+
+test("MuSig2 fields may be added, and go only with a verified finalization", () => {
+  const fields = [
+    ["1a", "PSBT_IN_MUSIG2_PARTICIPANT_PUBKEYS"],
+    ["1b", "PSBT_IN_MUSIG2_PUB_NONCE"],
+    ["1c", "PSBT_IN_MUSIG2_PARTIAL_SIG"],
+  ];
+
+  for (const [type, name] of fields) {
+    const key = type + P1_HEX;
+    const rows = [
+      {
+        label: "added",
+        before: [],
+        after: [pair(key, "aa", name)],
+        codes: ["MUSIG2_MATERIAL_ADDED:warning"],
+        verdict: "pass",
+      },
+      {
+        label: "changed",
+        before: [pair(key, "aa", name)],
+        after: [pair(key, "bb", name)],
+        codes: ["SIGNATURE_CHANGED:critical"],
+        verdict: "fail",
+      },
+      {
+        label: "removed",
+        before: [pair(key, "aa", name)],
+        after: [],
+        codes: ["SIGNATURE_REMOVED:critical"],
+        verdict: "fail",
+      },
+      {
+        label: "removed during verified finalization",
+        before: [pair(key, "aa", name)],
+        after: [pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS")],
+        codes: ["FINALIZED:info"],
+        verdict: "pass",
+        verified: true,
+        removedFields: [name],
+      },
+      {
+        label: "removed during unverified finalization",
+        before: [pair(key, "aa", name)],
+        after: [pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS")],
+        codes: ["FINALIZATION_INVALID:critical"],
+        verdict: "fail",
+      },
+    ];
+
+    for (const row of rows) {
+      const label = `${name}: ${row.label}`;
+      const before = baseDoc({ inputs: [[gapUtxo(), ...row.before]] });
+      const after = baseDoc({ inputs: [[gapUtxo(), ...row.after]] });
+      const options = row.verified ? {
+        verification: {
+          complete: true,
+          signatures: [gapEntry({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08" })],
+        },
+      } : {};
+      const report = auditSigner(before, after, options);
+      assert.deepEqual(gapCodes(report), row.codes, label);
+      assert.equal(report.verdict, row.verdict, label);
+      if (row.removedFields) {
+        const finalized = report.findings.find((finding) => finding.code === "FINALIZED");
+        assert.deepEqual(finalized.evidence.removedFields, row.removedFields, label);
+      }
+    }
+  }
+});
+
+test("a verified finalization clears the fields BIP 174 lets it clear, in this input only", () => {
+  const fields = [
+    ["02", "PSBT_IN_PARTIAL_SIG"],
+    ["03", "PSBT_IN_SIGHASH_TYPE"],
+    ["04", "PSBT_IN_REDEEM_SCRIPT"],
+    ["05", "PSBT_IN_WITNESS_SCRIPT"],
+    ["06", "PSBT_IN_BIP32_DERIVATION"],
+    ["09", "PSBT_IN_POR_COMMITMENT"],
+    ["0a", "PSBT_IN_RIPEMD160"],
+    ["0b", "PSBT_IN_SHA256"],
+    ["0c", "PSBT_IN_HASH160"],
+    ["0d", "PSBT_IN_HASH256"],
+    ["13", "PSBT_IN_TAP_KEY_SIG"],
+    ["14", "PSBT_IN_TAP_SCRIPT_SIG"],
+    ["15", "PSBT_IN_TAP_LEAF_SCRIPT"],
+    ["16", "PSBT_IN_TAP_BIP32_DERIVATION"],
+    ["17", "PSBT_IN_TAP_INTERNAL_KEY"],
+    ["18", "PSBT_IN_TAP_MERKLE_ROOT"],
+  ];
+  const rows = [
+    { label: "cleared by verified finalization", finalizes: true },
+    { label: "removed without a final field", finalizes: false },
+  ];
+
+  for (const [type, name] of fields) {
+    for (const row of rows) {
+      const label = `${name}: ${row.label}`;
+      const before = baseDoc({
+        inputs: [[gapUtxo(), pair(type + "ab", "aa", name)]],
+      });
+      const afterPairs = [gapUtxo()];
+      if (row.finalizes) {
+        afterPairs.push(pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS"));
+      }
+      const after = baseDoc({ inputs: [afterPairs] });
+      const options = row.finalizes ? {
+        verification: {
+          complete: true,
+          signatures: [gapEntry({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08" })],
+        },
+      } : {};
+      const report = auditSigner(before, after, options);
+      if (row.finalizes) {
+        assert.deepEqual(gapCodes(report), ["FINALIZED:info"], label);
+        assert.equal(report.verdict, "pass", label);
+        assert.deepEqual(report.findings[0].evidence.removedFields, [name], label);
+      } else {
+        assert.equal(report.verdict, "fail", label);
+        assert.ok(report.findings.some((finding) => finding.severity === "critical"), label);
+      }
+    }
+  }
+
+  const refusedRows = [
+    {
+      label: "output derivation removed during finalization",
+      kind: "output",
+      code: "METADATA_REMOVED:critical",
+    },
+    {
+      label: "input redeem script changed during finalization",
+      kind: "changed",
+      code: "METADATA_CHANGED:critical",
+    },
+    {
+      label: "unknown input field removed during finalization",
+      kind: "unknown",
+      code: "FIELD_REMOVED:critical",
+    },
+    {
+      label: "derivation of another input removed during finalization",
+      kind: "other-input",
+      code: "FIELD_REMOVED:critical",
+    },
+  ];
+
+  for (const row of refusedRows) {
+    let beforeExtra = [];
+    let afterExtra = [];
+    let beforeOutputs = [[]];
+    const afterOutputs = [[]];
+    let beforeInputs;
+    let afterInputs;
+    if (row.kind === "output") {
+      beforeOutputs = [[pair("02" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+        pubkey: P1_HEX,
+        fingerprint: "12345678",
+        path: "m/84'/0'/0'/0/1",
+      })]];
+    } else if (row.kind === "changed") {
+      beforeExtra = [pair("04ab", "aa", "PSBT_IN_REDEEM_SCRIPT")];
+      afterExtra = [pair("04ab", "bb", "PSBT_IN_REDEEM_SCRIPT")];
+    } else if (row.kind === "other-input") {
+      beforeInputs = [
+        [gapUtxo()],
+        [gapUtxo(), pair("06" + P1_HEX, DERIV_VALUE, "PSBT_IN_BIP32_DERIVATION", {
+          pubkey: P1_HEX,
+          fingerprint: "12345678",
+          path: "m/84'/0'/0'/0/0",
+        })],
+      ];
+      afterInputs = [
+        [gapUtxo(), pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS")],
+        [gapUtxo()],
+      ];
+    } else {
+      beforeExtra = [pair("1dab", "aa", null)];
+    }
+    const before = baseDoc({
+      inputs: beforeInputs ?? [[gapUtxo(), ...beforeExtra]],
+      outputs: beforeOutputs,
+    });
+    const after = baseDoc({
+      inputs: afterInputs ?? [[
+        gapUtxo(),
+        ...afterExtra,
+        pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS"),
+      ]],
+      outputs: afterOutputs,
+    });
+    if (row.kind === "other-input") {
+      before.tx.inputs = [
+        { txid: "11".repeat(32), vout: 0, scriptSig: "", sequence: 4294967295 },
+        { txid: "11".repeat(32), vout: 1, scriptSig: "", sequence: 4294967295 },
+      ];
+      after.tx.inputs = [
+        { txid: "11".repeat(32), vout: 0, scriptSig: "", sequence: 4294967295 },
+        { txid: "11".repeat(32), vout: 1, scriptSig: "", sequence: 4294967295 },
+      ];
+    }
+    const report = auditSigner(before, after, {
+      verification: {
+        complete: true,
+        signatures: [gapEntry({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08" })],
+      },
+    });
+    const codes = gapCodes(report);
+    assert.equal(report.verdict, "fail", row.label);
+    assert.ok(codes.includes("FINALIZED:info"), row.label);
+    assert.ok(codes.includes(row.code), row.label);
+  }
+});
+
+test("a document the audit cannot read gives no result", () => {
+  const rows = [
+    { label: "null document", make: () => null },
+    { label: "text document", make: () => "text" },
+    { label: "numeric document", make: () => 7 },
+    {
+      label: "null tx",
+      make: () => {
+        const doc = changeDoc();
+        doc.tx = null;
+        return doc;
+      },
+    },
+    {
+      label: "null tx.inputs",
+      make: () => {
+        const doc = changeDoc();
+        doc.tx.inputs = null;
+        return doc;
+      },
+    },
+    {
+      label: "null transaction input",
+      make: () => {
+        const doc = changeDoc();
+        doc.tx.inputs = [null];
+        return doc;
+      },
+    },
+    {
+      label: "null tx.outputs",
+      make: () => {
+        const doc = changeDoc();
+        doc.tx.outputs = null;
+        return doc;
+      },
+    },
+    {
+      label: "null second transaction output",
+      make: () => {
+        const doc = changeDoc();
+        doc.tx.outputs[1] = null;
+        return doc;
+      },
+    },
+    {
+      label: "null inputs",
+      make: () => {
+        const doc = changeDoc();
+        doc.inputs = null;
+        return doc;
+      },
+    },
+    {
+      label: "null first input map",
+      make: () => {
+        const doc = changeDoc();
+        doc.inputs[0] = null;
+        return doc;
+      },
+    },
+    {
+      label: "null second transaction input",
+      make: () => {
+        const doc = changeDoc();
+        doc.tx.inputs.push(null);
+        doc.inputs.push([]);
+        return doc;
+      },
+    },
+    {
+      label: "null second input map",
+      make: () => {
+        const doc = changeDoc();
+        doc.tx.inputs.push({ txid: "22".repeat(32), vout: 0, scriptSig: "", sequence: 4294967295 });
+        doc.inputs.push(null);
+        return doc;
+      },
+    },
+    {
+      label: "null input pair",
+      make: () => {
+        const doc = changeDoc();
+        doc.inputs[0].push(null);
+        return doc;
+      },
+    },
+    {
+      label: "extra input map",
+      make: () => {
+        const doc = changeDoc();
+        doc.inputs.push([]);
+        return doc;
+      },
+    },
+    {
+      label: "null outputs",
+      make: () => {
+        const doc = changeDoc();
+        doc.outputs = null;
+        return doc;
+      },
+    },
+    {
+      label: "null second output map",
+      make: () => {
+        const doc = changeDoc();
+        doc.outputs[1] = null;
+        return doc;
+      },
+    },
+    {
+      label: "missing output map",
+      make: () => {
+        const doc = changeDoc();
+        doc.outputs.pop();
+        return doc;
+      },
+    },
+    {
+      label: "null globals",
+      make: () => {
+        const doc = changeDoc();
+        doc.globals = null;
+        return doc;
+      },
+    },
+    {
+      label: "null global pair",
+      make: () => {
+        const doc = changeDoc();
+        doc.globals.push(null);
+        return doc;
+      },
+    },
+  ];
+  const expected = (side) => ({
+    verdict: "fail",
+    equal: false,
+    checks: {
+      transactionBody: "unknown",
+      utxoDeclarations: "unknown",
+      signatures: "unknown",
+      sighashPolicy: "unknown",
+      signerKeys: "unknown",
+      metadata: "unknown",
+      nonceReuse: "unknown",
+      antiExfil: "unknown",
+      changeOutputs: "unknown",
+      walletInputs: "not_checked",
+    },
+    findings: [{
+      code: "DOC_UNDECODABLE",
+      severity: "critical",
+      scope: null,
+      index: null,
+      field: null,
+      evidence: { side, reason: "malformed_document" },
+    }],
+    stats: null,
+    diff: null,
+  });
+
+  for (const row of rows) {
+    for (const side of ["before", "after"]) {
+      const label = `${row.label}; ${side} document`;
+      const broken = row.make();
+      const before = side === "before" ? broken : changeDoc();
+      const after = side === "after" ? broken : changeDoc();
+      assert.deepEqual(auditSigner(before, after), expected(side), label);
+    }
+  }
+});
+
+test("a document its parser complained about fails the audit", () => {
+  const rows = [
+    {
+      label: "rust-bitcoin error",
+      reason: "rust_bitcoin_error",
+      apply: (doc) => {
+        doc.rustBitcoinError = "x";
+      },
+    },
+    {
+      label: "transaction sanity error",
+      reason: "tx_sanity_error",
+      apply: (doc) => {
+        doc.txSanityError = "x";
+      },
+    },
+    {
+      label: "duplicate keys",
+      reason: "duplicate_keys",
+      apply: (doc) => {
+        doc.sanitize = { duplicateKeys: { state: "problem" } };
+      },
+    },
+  ];
+
+  for (const row of rows) {
+    for (const side of ["before", "after"]) {
+      const label = `${row.label}; ${side} document`;
+      const before = baseDoc();
+      const after = baseDoc();
+      row.apply(side === "before" ? before : after);
+      const report = auditSigner(before, after);
+      assert.deepEqual(gapCodes(report), ["DOC_UNDECODABLE:critical"], label);
+      assert.equal(report.verdict, "fail", label);
+      assert.deepEqual(report.findings[0].evidence, { side, reason: row.reason }, label);
+    }
+  }
+
+  for (const side of ["before", "after"]) {
+    const label = `duplicate-key check passed; ${side} document`;
+    const before = baseDoc();
+    const after = baseDoc();
+    const doc = side === "before" ? before : after;
+    doc.sanitize = { duplicateKeys: { state: "ok" } };
+    const report = auditSigner(before, after);
+    assert.deepEqual(gapCodes(report), [], label);
+    assert.equal(report.verdict, "pass", label);
+  }
+});
+
+test("records without a decoded part are judged, never thrown on", () => {
+  const records = [
+    { scope: "input-map", name: "PSBT_IN_NON_WITNESS_UTXO", key: "00" },
+    { scope: "input-map", name: "PSBT_IN_WITNESS_UTXO", key: "01" },
+    { scope: "input-map", name: "PSBT_IN_PARTIAL_SIG", key: "02" + P1_HEX },
+    { scope: "input-map", name: "PSBT_IN_SIGHASH_TYPE", key: "03" },
+    { scope: "input-map", name: "PSBT_IN_BIP32_DERIVATION", key: "06" + P2_HEX },
+    { scope: "input-map", name: "PSBT_IN_TAP_KEY_SIG", key: "13" },
+    {
+      scope: "input-map",
+      name: "PSBT_IN_TAP_SCRIPT_SIG",
+      key: "14" + P1_HEX.slice(2) + "aa".repeat(32),
+    },
+    {
+      scope: "input-map",
+      name: "PSBT_IN_TAP_BIP32_DERIVATION",
+      key: "16" + P1_HEX.slice(2),
+    },
+    { scope: "input-map", name: "PSBT_IN_TAP_INTERNAL_KEY", key: "17" },
+    { scope: "output-map", name: "PSBT_OUT_BIP32_DERIVATION", key: "02" + P1_HEX },
+    {
+      scope: "output-map",
+      name: "PSBT_OUT_TAP_BIP32_DERIVATION",
+      key: "07" + P1_HEX.slice(2),
+    },
+    { scope: "output-map", name: "PSBT_OUT_TAP_INTERNAL_KEY", key: "05" },
+  ];
+  const operations = [
+    { label: "added", beforePresent: false, afterPresent: true, afterValue: "aa" },
+    { label: "removed", beforePresent: true, afterPresent: false, afterValue: "aa" },
+    { label: "changed", beforePresent: true, afterPresent: true, afterValue: "bb" },
+  ];
+  const makeDoc = (record, present, value) => {
+    const doc = baseDoc();
+    const map = present ? [pair(record.key, value, record.name)] : [];
+    if (record.scope === "input-map") doc.inputs[0] = map;
+    else doc.outputs[0] = map;
+    return doc;
+  };
+  const makeOptions = () => ({
+    checkInputs: true,
+    verification: { complete: true, signatures: [] },
+    wallet: { fingerprints: ["12345678"], deriveScript: () => null },
+  });
+
+  for (const record of records) {
+    for (const operation of operations) {
+      const label = `${record.scope} ${record.name}; ${operation.label}`;
+      const before = makeDoc(record, operation.beforePresent, "aa");
+      const after = makeDoc(record, operation.afterPresent, operation.afterValue);
+      let report;
+      assert.doesNotThrow(() => {
+        report = auditSigner(before, after, makeOptions());
+      }, label);
+      assert.ok(
+        report.findings.some((item) => item.severity === "warning" || item.severity === "critical"),
+        label,
+      );
+      if (operation.label !== "added") {
+        assert.equal(report.verdict, "fail", label);
+      }
+    }
+  }
+});
+
+test("after a reorder with two equal entries nothing is paired up, and the other half is still checked", () => {
+  const outputDerivation = () => pair(
+    "02" + P1_HEX,
+    DERIV_VALUE,
+    "PSBT_OUT_BIP32_DERIVATION",
+    { pubkey: P1_HEX, fingerprint: "12345678", path: "m/84'/0'/0'/0/1" },
+  );
+  const duplicateInputDoc = (reversed, withOutputMetadata = false) => {
+    const doc = baseDoc();
+    const first = { txid: "11".repeat(32), vout: 0, scriptSig: "", sequence: 1 };
+    const second = { txid: "11".repeat(32), vout: 0, scriptSig: "", sequence: 2 };
+    doc.tx.inputs = reversed ? [second, first] : [first, second];
+    const firstMap = [pair("0a" + "cd".repeat(20), "aa", "PSBT_IN_RIPEMD160")];
+    const secondMap = [];
+    doc.inputs = reversed ? [secondMap, firstMap] : [firstMap, secondMap];
+    if (withOutputMetadata) doc.outputs[0].push(outputDerivation());
+    return doc;
+  };
+  const duplicateOutputDoc = (reversed, withInputMetadata = false) => {
+    const doc = baseDoc();
+    const first = { value: 50000, scriptPubKey: "0014" + "ab".repeat(20) };
+    const second = { value: 50000, scriptPubKey: "0014" + "AB".repeat(20) };
+    doc.tx.outputs = reversed ? [second, first] : [first, second];
+    const firstMap = [outputDerivation()];
+    const secondMap = [];
+    doc.outputs = reversed ? [secondMap, firstMap] : [firstMap, secondMap];
+    if (withInputMetadata) {
+      doc.inputs[0].push(pair("0a" + "cd".repeat(20), "aa", "PSBT_IN_RIPEMD160"));
+    }
+    return doc;
+  };
+  const controlDoc = (reversed) => {
+    const doc = baseDoc();
+    const first = { txid: "11".repeat(32), vout: 0, scriptSig: "", sequence: 1 };
+    const second = { txid: "11".repeat(32), vout: 1, scriptSig: "", sequence: 2 };
+    const firstMap = [gapUtxo()];
+    const secondMap = [];
+    doc.tx.inputs = reversed ? [second, first] : [first, second];
+    doc.inputs = reversed ? [secondMap, firstMap] : [firstMap, secondMap];
+    return doc;
+  };
+  const rows = [
+    {
+      label: "ambiguous input reorder",
+      dimension: "inputs",
+      expected: ["TX_REORDERED:critical", "TX_INPUT_CHANGED:critical"],
+      run: () => auditSigner(duplicateInputDoc(false), duplicateInputDoc(true)),
+    },
+    {
+      label: "ambiguous input reorder still checks output metadata",
+      dimension: null,
+      expected: ["TX_REORDERED:critical", "TX_INPUT_CHANGED:critical", "METADATA_ADDED:warning"],
+      run: () => auditSigner(duplicateInputDoc(false), duplicateInputDoc(true, true)),
+    },
+    {
+      label: "ambiguous output reorder",
+      dimension: "outputs",
+      expected: ["TX_REORDERED:critical", "TX_OUTPUT_CHANGED:critical"],
+      run: () => auditSigner(duplicateOutputDoc(false), duplicateOutputDoc(true)),
+    },
+    {
+      label: "ambiguous output reorder still checks input metadata",
+      dimension: null,
+      expected: ["TX_REORDERED:critical", "TX_OUTPUT_CHANGED:critical", "METADATA_ADDED:warning"],
+      run: () => auditSigner(duplicateOutputDoc(false), duplicateOutputDoc(true, true)),
+    },
+  ];
+
+  for (const row of rows) {
+    const report = row.run();
+    const actualCodes = [...gapCodes(report)].sort();
+    assert.deepEqual(actualCodes, [...row.expected].sort(), row.label);
+    if (row.dimension) {
+      const code = row.dimension === "inputs" ? "TX_INPUT_CHANGED" : "TX_OUTPUT_CHANGED";
+      const ambiguous = report.findings.find((item) => item.code === code);
+      assert.ok(ambiguous, row.label);
+      assert.deepEqual(ambiguous.evidence, {
+        kind: "unpaired",
+        reason: "ambiguous_identity",
+        dimension: row.dimension,
+      }, row.label);
+    }
+  }
+
+  const stationaryInputLabel = "equal inputs staying in place produce no finding";
+  const stationaryInputReport = auditSigner(duplicateInputDoc(false), duplicateInputDoc(false));
+  assert.deepEqual(gapCodes(stationaryInputReport), [], stationaryInputLabel);
+  assert.equal(stationaryInputReport.verdict, "pass", stationaryInputLabel);
+  const stationaryOutputLabel = "equal outputs staying in place produce no finding";
+  const stationaryOutputReport = auditSigner(duplicateOutputDoc(false), duplicateOutputDoc(false));
+  assert.deepEqual(gapCodes(stationaryOutputReport), [], stationaryOutputLabel);
+  assert.equal(stationaryOutputReport.verdict, "pass", stationaryOutputLabel);
+  const controlLabel = "distinct inputs reorder with their maps";
+  const controlReport = auditSigner(controlDoc(false), controlDoc(true));
+  assert.deepEqual(gapCodes(controlReport), ["TX_REORDERED:critical"], controlLabel);
+});
+
+test("an odd key or an empty record never counts as proof and never throws", () => {
+  const x = P1_HEX.slice(2);
+  const tapUtxo = pair("01", "cc", "PSBT_IN_WITNESS_UTXO", {
+    value: "150000",
+    scriptPubKey: "5120" + "22".repeat(32),
+  });
+  const keySig = pair("13", "11".repeat(64), "PSBT_IN_TAP_KEY_SIG", {});
+  const internal = pair("17", x, "PSBT_IN_TAP_INTERNAL_KEY", { xonly: x });
+  const internalWithoutDecoded = pair("17", x, "PSBT_IN_TAP_INTERNAL_KEY");
+  const rows = [
+    {
+      label: "numeric signature verification key",
+      before: [tapUtxo, internal],
+      after: [tapUtxo, internal, keySig],
+      name: "PSBT_IN_TAP_KEY_SIG",
+      key: 13,
+      codes: ["SIGNATURE_ADDED:info", "SIGNATURE_UNVERIFIED:critical"],
+      verdict: "fail",
+    },
+    {
+      label: "string signature verification key control",
+      before: [tapUtxo, internal],
+      after: [tapUtxo, internal, keySig],
+      name: "PSBT_IN_TAP_KEY_SIG",
+      key: "13",
+      codes: ["SIGNATURE_ADDED:info"],
+      verdict: "pass",
+    },
+    {
+      label: "list finalization verification key",
+      before: [gapUtxo()],
+      after: [gapUtxo(), pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS")],
+      name: "PSBT_IN_FINAL_SCRIPTWITNESS",
+      key: ["08"],
+      codes: ["FINALIZATION_INVALID:critical"],
+      verdict: "fail",
+    },
+    {
+      label: "string finalization verification key control",
+      before: [gapUtxo()],
+      after: [gapUtxo(), pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS")],
+      name: "PSBT_IN_FINAL_SCRIPTWITNESS",
+      key: "08",
+      codes: ["FINALIZED:info"],
+      verdict: "pass",
+    },
+    {
+      label: "internal key record without decoded data",
+      before: [tapUtxo, internalWithoutDecoded],
+      after: [tapUtxo, internalWithoutDecoded, keySig],
+      name: "PSBT_IN_TAP_KEY_SIG",
+      key: "13",
+      codes: ["SIGNATURE_ADDED:info"],
+      verdict: "pass",
+    },
+    {
+      label: "non-witness transaction record without an output",
+      before: [pair("00", "aa", "PSBT_IN_NON_WITNESS_UTXO", {})],
+      after: [pair("00", "bb", "PSBT_IN_NON_WITNESS_UTXO", {})],
+      name: "PSBT_IN_TAP_KEY_SIG",
+      key: "13",
+      codes: ["UTXO_DECLARATION_CHANGED:critical"],
+      verdict: "fail",
+      evidence: {
+        index: 0,
+        name: "PSBT_IN_NON_WITNESS_UTXO",
+        kind: "changed",
+      },
+    },
+  ];
+
+  for (const row of rows) {
+    const before = structuredClone(baseDoc({ inputs: [[...row.before]] }));
+    const after = structuredClone(baseDoc({ inputs: [[...row.after]] }));
+    const report = auditSigner(before, after, {
+      verification: {
+        complete: true,
+        signatures: [gapEntry({ name: row.name, key: row.key })],
+      },
+    });
+    assert.deepEqual(gapCodes(report), row.codes, `${row.label}: codes`);
+    assert.equal(report.verdict, row.verdict, `${row.label}: verdict`);
+    if (row.evidence) {
+      assert.deepEqual(report.findings[0].evidence, row.evidence, `${row.label}: evidence`);
+    }
+  }
+});
+
+test("origin problems are passed on as warnings", () => {
+  const originItem = () => ({
+    scope: "input-map",
+    index: 0,
+    name: "PSBT_IN_BIP32_DERIVATION",
+    fingerprint: "12345678",
+    reason: "mismatch",
+  });
+  const run = (side, origin) => {
+    const before = baseDoc();
+    const after = baseDoc();
+    const doc = side === "before" ? before : after;
+    doc.sanitize = { xpubDerivesChild: origin };
+    return auditSigner(before, after);
+  };
+
+  const problemLabel = "after document reports an origin mismatch";
+  const problemReport = run("after", { state: "problem", findings: [originItem()] });
+  assert.deepEqual(gapCodes(problemReport), ["ORIGIN_INCONSISTENT:warning"], problemLabel);
+  assert.deepEqual(problemReport.findings[0], {
+    code: "ORIGIN_INCONSISTENT",
+    severity: "warning",
+    scope: "input-map",
+    index: 0,
+    field: "PSBT_IN_BIP32_DERIVATION",
+    evidence: {
+      scope: "input-map",
+      index: 0,
+      name: "PSBT_IN_BIP32_DERIVATION",
+      fingerprint: "12345678",
+      reason: "mismatch",
+    },
+  }, problemLabel);
+
+  const emptyLabel = "origin item without fields";
+  const emptyReport = run("after", { state: "problem", findings: [{}] });
+  assert.deepEqual(gapCodes(emptyReport), ["ORIGIN_INCONSISTENT:warning"], emptyLabel);
+  assert.equal(emptyReport.findings[0].scope, null, emptyLabel);
+  assert.equal(emptyReport.findings[0].index, null, emptyLabel);
+  assert.equal(emptyReport.findings[0].field, null, emptyLabel);
+
+  const controls = [
+    {
+      label: "ok origin state ignores its items",
+      side: "after",
+      origin: () => ({ state: "ok", findings: [originItem()] }),
+    },
+    {
+      label: "problem state without findings",
+      side: "after",
+      origin: () => ({ state: "problem" }),
+    },
+    {
+      label: "origin problem only in the before document",
+      side: "before",
+      origin: () => ({ state: "problem", findings: [originItem()] }),
+    },
+  ];
+
+  for (const row of controls) {
+    const report = run(row.side, row.origin());
+    assert.deepEqual(gapCodes(report), [], row.label);
+  }
+});
+
+test("only a final field on an open input excuses a removal", () => {
+  const derivation = pair("06" + P1_HEX, DERIV_VALUE, "PSBT_IN_BIP32_DERIVATION", { pubkey: P1_HEX, fingerprint: "12345678", path: "m/84'/0'/0'/0/0" });
+  const redeem = pair("04", "aa", "PSBT_IN_REDEEM_SCRIPT");
+  const partial = pair("02" + P1_HEX, derSig("11") + "01", "PSBT_IN_PARTIAL_SIG", { pubkey: P1_HEX });
+  const sighash = pair("03", "01000000", "PSBT_IN_SIGHASH_TYPE", { sighashType: 1 });
+  const nonce = pair("1b" + P1_HEX, "aa", "PSBT_IN_MUSIG2_PUB_NONCE");
+  const finalScriptSig = pair("07", "bb", "PSBT_IN_FINAL_SCRIPTSIG");
+  const finalWitness = pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS");
+  const sequence = pair("10", "ffffffff", "PSBT_IN_SEQUENCE");
+  const rows = [
+    { label: "metadata addition does not excuse derivation removal", before: [derivation], after: [redeem], codes: ["FIELD_REMOVED:critical", "METADATA_ADDED:warning"] },
+    { label: "metadata addition does not excuse partial signature removal", before: [partial], after: [redeem], codes: ["METADATA_ADDED:warning", "SIGNATURE_REMOVED:critical"] },
+    { label: "metadata addition does not excuse sighash removal", before: [sighash], after: [redeem], codes: ["METADATA_ADDED:warning", "SIGHASH_DECLARATION_CHANGED:critical"] },
+    { label: "metadata addition does not excuse nonce removal", before: [nonce], after: [redeem], codes: ["METADATA_ADDED:warning", "SIGNATURE_REMOVED:critical"] },
+    { label: "final field on an already final input does not excuse removal", before: [finalWitness, derivation], after: [finalWitness, finalScriptSig], codes: ["FIELD_REMOVED:critical", "SIGNATURE_CHANGED:critical"] },
+    { label: "finalization does not excuse sequence removal", before: [sequence], after: [finalWitness], codes: ["FIELD_REMOVED:critical", "FINALIZED:info"] },
+    { label: "final field on an open input excuses derivation removal", before: [derivation], after: [finalWitness], codes: ["FINALIZED:info"], verdict: "pass" },
+  ];
+
+  for (const row of rows) {
+    const before = baseDoc({ inputs: [[gapUtxo(), ...structuredClone(row.before)]] });
+    const after = baseDoc({ inputs: [[gapUtxo(), ...structuredClone(row.after)]] });
+    const report = auditSigner(before, after, {
+      verification: {
+        complete: true,
+        signatures: [
+          gapEntry({ name: "PSBT_IN_FINAL_SCRIPTSIG", key: "07" }),
+          gapEntry({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08" }),
+        ],
+      },
+    });
+    assert.deepEqual(gapCodes(report).sort(), [...row.codes].sort(), row.label);
+    assert.equal(report.verdict, row.verdict ?? "fail", row.label);
+  }
+
+  const label = "only checks of final fields count as finalized signatures";
+  const before = baseDoc({ inputs: [[gapUtxo()]] });
+  const after = baseDoc({
+    inputs: [[gapUtxo(), pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS")]],
+  });
+  const report = auditSigner(before, after, {
+    verification: {
+      complete: true,
+      signatures: [
+        gapEntry({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08" }),
+        gapEntry(),
+      ],
+    },
+  });
+  assert.deepEqual(gapCodes(report), ["FINALIZED:info"], label);
+  assert.equal(report.verdict, "pass", label);
+  const finalized = report.findings.find((finding) => finding.code === "FINALIZED");
+  assert.equal(finalized?.evidence?.signatures, 1, label);
+});
+
+test("a partial signature must have the shape of a DER signature", () => {
+  const byte = (value) => value.toString(16).padStart(2, "0");
+  const build = (parts = {}) => {
+    const r = parts.r ?? "11".repeat(32);
+    const s = parts.s ?? "22".repeat(32);
+    const extra = parts.extra ?? "";
+    const body = (parts.rTag ?? "02") + byte(parts.rLength ?? r.length / 2) + r
+      + (parts.sTag ?? "02") + byte(parts.sLength ?? s.length / 2) + s + extra;
+    const total = body.length / 2 + (parts.totalDelta ?? 0);
+    return (parts.tag ?? "30") + byte(total) + body + "01";
+  };
+  const added = ["SIGNATURE_ADDED:info"];
+  const malformed = ["SIGNATURE_ADDED:info", "SIGNATURE_MALFORMED:critical"];
+  const rows = [
+    { label: "one-byte r and s", parts: { r: "11", s: "22" }, codes: added, pass: true },
+    { label: "33-byte r and s", parts: { r: "11".repeat(33), s: "22".repeat(33) }, codes: added, pass: true },
+    { label: "one-byte r and 33-byte s", parts: { r: "11", s: "22".repeat(33) }, codes: added, pass: true },
+    { label: "wrong outer tag", parts: { tag: "31" }, codes: malformed },
+    { label: "total one too small", parts: { totalDelta: -1 }, codes: malformed },
+    { label: "total one too large", parts: { totalDelta: 1 }, codes: malformed },
+    { label: "wrong r tag", parts: { rTag: "03" }, codes: malformed },
+    { label: "wrong s tag", parts: { sTag: "03" }, codes: malformed },
+    { label: "empty r", parts: { r: "" }, codes: malformed },
+    { label: "empty s", parts: { s: "" }, codes: malformed },
+    { label: "34-byte r", parts: { r: "11".repeat(34) }, codes: malformed },
+    { label: "34-byte s", parts: { s: "22".repeat(34) }, codes: malformed },
+    { label: "s length exceeds its bytes", parts: { sLength: 33 }, codes: malformed },
+    { label: "extra byte with old total", parts: { extra: "aa", totalDelta: -1 }, codes: malformed },
+    { label: "extra byte with increased total", parts: { extra: "aa" }, codes: malformed },
+    { label: "non-hex r", parts: { r: "zz" + "11".repeat(31) }, codes: malformed },
+    { label: "odd-length field value", truncate: true, codes: malformed },
+    { label: "decode error", decodeError: "bad", codes: malformed },
+    { label: "missing decoded part", decoded: false, codes: malformed },
+  ];
+  for (const row of rows) {
+    const before = baseDoc();
+    const after = baseDoc();
+    let value = build(row.parts);
+    if (row.truncate) value = value.slice(0, -1);
+    const key = "02" + P1_HEX;
+    const eventPair = row.decoded === false
+      ? pair(key, value, "PSBT_IN_PARTIAL_SIG")
+      : pair(key, value, "PSBT_IN_PARTIAL_SIG", { pubkey: P1_HEX });
+    if (row.decodeError) eventPair.decodeError = row.decodeError;
+    after.inputs[0].push(eventPair);
+    const report = auditSigner(before, after, {
+      verification: {
+        complete: true,
+        signatures: [{ index: 0, name: eventPair.name, key: eventPair.key, valid: true }],
+      },
+    });
+    assert.deepEqual(gapCodes(report), row.codes, row.label);
+    assert.equal(report.verdict, row.pass ? "pass" : "fail", row.label);
+    if (row.decodeError) {
+      const finding = report.findings.find((item) => item.code === "SIGNATURE_MALFORMED");
+      assert.ok(finding, row.label);
+      assert.equal(finding.evidence.decodeError, row.decodeError, row.label);
+    }
+  }
+});
+
+test("a Taproot signature is 64 bytes, or 65 with a sighash byte that is not zero", () => {
+  const x = P1_HEX.slice(2);
+  const scriptPubKey = "5120" + "22".repeat(32);
+  const makeDoc = () => {
+    const doc = baseDoc();
+    doc.inputs[0] = [
+      pair("01", "cc", "PSBT_IN_WITNESS_UTXO", { value: "150000", scriptPubKey }),
+      pair("17", x, "PSBT_IN_TAP_INTERNAL_KEY", { xonly: x }),
+    ];
+    return doc;
+  };
+  const added = ["SIGNATURE_ADDED:info"];
+  const malformed = ["SIGNATURE_ADDED:info", "SIGNATURE_MALFORMED:critical"];
+  const rows = [
+    { label: "64 bytes", value: "11".repeat(64), appended: 0, codes: added, pass: true },
+    { label: "65 bytes with SIGHASH_ALL", value: "11".repeat(64) + "01", appended: 1, codes: added, pass: true },
+    { label: "63 bytes", value: "11".repeat(63), codes: malformed },
+    { label: "66 bytes", value: "11".repeat(66), codes: malformed },
+    { label: "explicit zero sighash", value: "11".repeat(64) + "00", codes: malformed },
+  ];
+  for (const row of rows) {
+    const before = makeDoc();
+    const after = makeDoc();
+    const eventPair = pair("13", row.value, "PSBT_IN_TAP_KEY_SIG", {});
+    after.inputs[0].push(eventPair);
+    const report = auditSigner(before, after, {
+      verification: {
+        complete: true,
+        signatures: [{ index: 0, name: eventPair.name, key: eventPair.key, valid: true }],
+      },
+    });
+    assert.deepEqual(gapCodes(report), row.codes, row.label);
+    assert.equal(report.verdict, row.pass ? "pass" : "fail", row.label);
+    if (row.appended !== undefined) {
+      const finding = report.findings.find((item) => item.code === "SIGNATURE_ADDED");
+      assert.ok(finding, row.label);
+      assert.equal(finding.evidence.sighashAppended, row.appended, row.label);
+    }
+  }
+});
+
+test("who may sign is read from the PSBT that was sent", () => {
+  const x = P1_HEX.slice(2);
+  const x2 = P2_HEX.slice(2);
+  const tapScript = "5120" + "22".repeat(32);
+  const tapUtxo = () => pair("01", "cc", "PSBT_IN_WITNESS_UTXO", {
+    value: "150000",
+    scriptPubKey: tapScript,
+  });
+  const derivation = () => pair("06" + P1_HEX, DERIV_VALUE, "PSBT_IN_BIP32_DERIVATION", {
+    pubkey: P1_HEX,
+    fingerprint: "12345678",
+    path: "m/84'/0'/0'/0/0",
+  });
+  const brokenDerivation = () => {
+    const result = derivation();
+    result.decodeError = "bad";
+    return result;
+  };
+  const tapDerivation = () => pair("16" + x, "00", "PSBT_IN_TAP_BIP32_DERIVATION", {
+    xonly: x,
+    fingerprint: "12345678",
+    path: "m/86'/0'/0'/0/0",
+  });
+  const internal = (xonly = x) => pair("17", xonly, "PSBT_IN_TAP_INTERNAL_KEY", { xonly });
+  const keySig = () => pair("13", "11".repeat(64), "PSBT_IN_TAP_KEY_SIG", {});
+  const partial = (pubkey, decoded = { pubkey }) => pair(
+    "02" + pubkey,
+    derSig("11") + "01",
+    "PSBT_IN_PARTIAL_SIG",
+    decoded,
+  );
+  const leaf = (pubkey = x, leafByte = "aa", decoded = { xonly: pubkey }) => pair(
+    "14" + pubkey + leafByte.repeat(32),
+    "11".repeat(64),
+    "PSBT_IN_TAP_SCRIPT_SIG",
+    decoded,
+  );
+  const added = ["SIGNATURE_ADDED:info"];
+  const rows = [
+    {
+      label: "key signature without taproot material",
+      input: () => [tapUtxo()],
+      event: keySig,
+      codes: ["SIGNER_UNKNOWN:critical"],
+    },
+    {
+      label: "ECDSA derivation does not authorize a taproot key signature",
+      input: () => [tapUtxo(), derivation()],
+      event: keySig,
+      codes: ["SIGNER_UNKNOWN:critical"],
+    },
+    {
+      label: "taproot derivation authorizes a key signature",
+      input: () => [tapUtxo(), tapDerivation()],
+      event: keySig,
+      codes: added,
+    },
+    {
+      label: "internal key authorizes a leaf signature",
+      input: () => [tapUtxo(), internal()],
+      event: () => leaf(),
+      codes: added,
+    },
+    {
+      label: "taproot derivation authorizes a leaf signature",
+      input: () => [tapUtxo(), tapDerivation()],
+      event: () => leaf(),
+      codes: added,
+    },
+    {
+      label: "an existing leaf signature authorizes the same key on another leaf",
+      input: () => [tapUtxo(), leaf()],
+      event: () => leaf(x, "bb"),
+      codes: added,
+    },
+    {
+      label: "a different x-only key is unexpected",
+      input: () => [tapUtxo(), internal(x)],
+      event: () => leaf(x2),
+      codes: ["UNEXPECTED_SIGNER:critical"],
+    },
+    {
+      label: "a derivation with a decode error is not identity evidence",
+      input: () => [gapUtxo(), brokenDerivation()],
+      event: () => partial(P1_HEX),
+      codes: ["SIGNER_UNKNOWN:critical"],
+    },
+    {
+      label: "an existing partial signature limits the expected keys",
+      input: () => [gapUtxo(), partial(P1_HEX)],
+      event: () => partial(P2_HEX),
+      codes: ["UNEXPECTED_SIGNER:critical"],
+      expectedKeys: [P1_HEX],
+    },
+    {
+      label: "partial signature pubkey falls back to its key",
+      event: () => partial(P1_HEX, {}),
+      codes: added,
+      expectedPubkey: P1_HEX,
+    },
+    {
+      label: "leaf signature pubkey falls back to its key",
+      input: () => [tapUtxo(), internal()],
+      event: () => leaf(x, "aa", {}),
+      codes: added,
+      expectedPubkey: x,
+    },
+  ];
+  for (const row of rows) {
+    const makeDoc = () => {
+      const doc = baseDoc();
+      if (row.input) doc.inputs[0] = row.input();
+      return doc;
+    };
+    const before = makeDoc();
+    const after = makeDoc();
+    const eventPair = row.event();
+    after.inputs[0].push(eventPair);
+    const report = auditSigner(before, after, {
+      verification: {
+        complete: true,
+        signatures: [{ index: 0, name: eventPair.name, key: eventPair.key, valid: true }],
+      },
+    });
+    assert.deepEqual(gapCodes(report), row.codes, row.label);
+    assert.equal(
+      report.verdict,
+      row.codes.some((code) => code.endsWith(":critical")) ? "fail" : "pass",
+      row.label,
+    );
+    if (row.expectedKeys) {
+      const finding = report.findings.find((item) => item.code === "UNEXPECTED_SIGNER");
+      assert.ok(finding, row.label);
+      assert.deepEqual(finding.evidence.expectedKeys, row.expectedKeys, row.label);
+    }
+    if (row.expectedPubkey) {
+      const finding = report.findings.find((item) => item.code === "SIGNATURE_ADDED");
+      assert.ok(finding, row.label);
+      assert.equal(finding.evidence.pubkey, row.expectedPubkey, row.label);
+    }
+  }
+  {
+    const label = "an internal key that only the returned file has";
+    const before = baseDoc({ inputs: [[tapUtxo()]] });
+    const after = baseDoc({ inputs: [[tapUtxo(), internal(), keySig()]] });
+    const report = auditSigner(before, after, {
+      verification: {
+        complete: true,
+        signatures: [gapEntry({ name: "PSBT_IN_TAP_KEY_SIG", key: "13" })],
+      },
+    });
+    assert.ok(gapCodes(report).includes("SIGNER_UNKNOWN:critical"), label);
+    assert.equal(report.verdict, "fail", label);
+  }
+});
+
+test("a sighash byte outside the defined ones is refused, a weak one is flagged", () => {
+  const x = P1_HEX.slice(2);
+  const tapScript = "5120" + "22".repeat(32);
+  const rows = [
+    ...["00", "04", "41", "80", "ff"].map((byte) => ({
+      label: "partial signature undefined " + byte,
+      byte,
+      tap: false,
+      kind: "undefined",
+    })),
+    ...["02", "03", "81", "82", "83"].map((byte) => ({
+      label: "partial signature weak " + byte,
+      byte,
+      tap: false,
+      kind: "weak",
+    })),
+    { label: "taproot signature undefined 05", byte: "05", tap: true, kind: "undefined" },
+    ...["02", "03", "81", "82", "83"].map((byte) => ({
+      label: "taproot signature weak " + byte,
+      byte,
+      tap: true,
+      kind: "weak",
+    })),
+  ];
+  for (const row of rows) {
+    const makeDoc = () => {
+      const doc = baseDoc();
+      if (row.tap) {
+        doc.inputs[0] = [
+          pair("01", "cc", "PSBT_IN_WITNESS_UTXO", { value: "150000", scriptPubKey: tapScript }),
+          pair("17", x, "PSBT_IN_TAP_INTERNAL_KEY", { xonly: x }),
+        ];
+      }
+      return doc;
+    };
+    const before = makeDoc();
+    const after = makeDoc();
+    const eventPair = row.tap
+      ? pair("13", "11".repeat(64) + row.byte, "PSBT_IN_TAP_KEY_SIG", {})
+      : pair("02" + P1_HEX, derSig("11") + row.byte, "PSBT_IN_PARTIAL_SIG", { pubkey: P1_HEX });
+    after.inputs[0].push(eventPair);
+    const report = auditSigner(before, after, {
+      verification: {
+        complete: true,
+        signatures: [{ index: 0, name: eventPair.name, key: eventPair.key, valid: true }],
+      },
+    });
+    const expected = row.kind === "undefined"
+      ? ["SIGNATURE_ADDED:info", "SIGHASH_UNDEFINED:critical"]
+      : ["SIGNATURE_ADDED:info", "SIGHASH_WEAK:critical"];
+    assert.deepEqual(gapCodes(report), expected, row.label);
+    assert.equal(report.verdict, "fail", row.label);
+    if (row.kind === "undefined") {
+      const finding = report.findings.find((item) => item.code === "SIGHASH_UNDEFINED");
+      assert.ok(finding, row.label);
+      assert.deepEqual(finding.evidence, {
+        index: 0,
+        source: "appended",
+        value: parseInt(row.byte, 16),
+      }, row.label);
+      assert.equal(report.checks.sighashPolicy, "undefined", row.label);
+    }
+  }
+});
+
+test("a signature must use the sighash type that was declared", () => {
+  const x = P1_HEX.slice(2);
+  const tapScript = "5120" + "22".repeat(32);
+  const byte = (value) => value.toString(16).padStart(2, "0");
+  const littleEndian = (value) => value.toString(16).padStart(8, "0").match(/../g).reverse().join("");
+  const makeDoc = (tap, declaration) => {
+    const doc = baseDoc();
+    if (tap) {
+      doc.inputs[0] = [
+        pair("01", "cc", "PSBT_IN_WITNESS_UTXO", { value: "150000", scriptPubKey: tapScript }),
+        pair("17", x, "PSBT_IN_TAP_INTERNAL_KEY", { xonly: x }),
+      ];
+    }
+    if (declaration !== null) {
+      doc.inputs[0].push(pair(
+        "03",
+        littleEndian(declaration),
+        "PSBT_IN_SIGHASH_TYPE",
+        { sighashType: declaration },
+      ));
+    }
+    return doc;
+  };
+  const added = ["SIGNATURE_ADDED:info"];
+  const rows = [
+    { label: "taproot default declaration accepts appended ALL", tap: true, scope: "both", declared: 0, appended: 1, codes: added },
+    { label: "taproot ALL declaration accepts default signature", tap: true, scope: "both", declared: 1, appended: 0, codes: added },
+    {
+      label: "taproot NONE declaration rejects default signature",
+      tap: true,
+      scope: "both",
+      declared: 2,
+      appended: 0,
+      codes: ["SIGNATURE_ADDED:info", "SIGHASH_MISMATCH:critical"],
+      mismatch: { declared: 2, appended: 0, source: "original" },
+    },
+    {
+      label: "taproot default declaration rejects NONE",
+      tap: true,
+      scope: "both",
+      declared: 0,
+      appended: 2,
+      codes: ["SIGNATURE_ADDED:info", "SIGHASH_MISMATCH:critical", "SIGHASH_WEAK:critical"],
+    },
+    {
+      label: "taproot NONE declaration rejects appended ALL",
+      tap: true,
+      scope: "both",
+      declared: 2,
+      appended: 1,
+      codes: ["SIGNATURE_ADDED:info", "SIGHASH_MISMATCH:critical"],
+    },
+    {
+      label: "taproot ALL declaration rejects ANYONECANPAY",
+      tap: true,
+      scope: "both",
+      declared: 1,
+      appended: 0x81,
+      codes: ["SIGNATURE_ADDED:info", "SIGHASH_MISMATCH:critical", "SIGHASH_WEAK:critical"],
+    },
+    {
+      label: "taproot weak sighash used as requested",
+      tap: true,
+      scope: "both",
+      declared: 0x81,
+      appended: 0x81,
+      codes: added,
+      policy: "weak_as_requested",
+    },
+    { label: "partial signature matches declared ALL", scope: "both", declared: 1, appended: 1, codes: added },
+    {
+      label: "partial signature conflicts with declared NONE",
+      scope: "both",
+      declared: 2,
+      appended: 1,
+      codes: ["SIGNATURE_ADDED:info", "SIGHASH_MISMATCH:critical"],
+    },
+    {
+      label: "zero declaration is invalid for a partial signature",
+      scope: "both",
+      declared: 0,
+      appended: 1,
+      codes: [
+        "SIGNATURE_ADDED:info",
+        "SIGHASH_DECLARATION_INVALID:warning",
+        "SIGHASH_UNDEFINED:critical",
+        "SIGHASH_MISMATCH:critical",
+      ],
+    },
+    {
+      label: "returned ALL declaration matches",
+      scope: "after",
+      declared: 1,
+      appended: 1,
+      codes: ["SIGHASH_DECLARATION_ADDED:info", "SIGNATURE_ADDED:info"],
+    },
+    {
+      label: "returned NONE declaration conflicts",
+      scope: "after",
+      declared: 2,
+      appended: 1,
+      codes: [
+        "SIGHASH_DECLARATION_ADDED:critical",
+        "SIGNATURE_ADDED:info",
+        "SIGHASH_MISMATCH:critical",
+      ],
+      mismatch: { declared: 2, appended: 1, source: "returned" },
+    },
+    {
+      label: "returned ALL declaration rejects weak signature",
+      scope: "after",
+      declared: 1,
+      appended: 2,
+      codes: [
+        "SIGHASH_DECLARATION_ADDED:info",
+        "SIGNATURE_ADDED:info",
+        "SIGHASH_MISMATCH:critical",
+        "SIGHASH_WEAK:critical",
+      ],
+    },
+    {
+      label: "returned taproot default declaration without a signature",
+      tap: true,
+      scope: "after",
+      declared: 0,
+      appended: null,
+      codes: ["SIGHASH_DECLARATION_ADDED:info"],
+    },
+    {
+      label: "returned taproot ALL declaration without a signature",
+      tap: true,
+      scope: "after",
+      declared: 1,
+      appended: null,
+      codes: ["SIGHASH_DECLARATION_ADDED:info"],
+    },
+    ...[2, 3, 0x81].map((declared) => ({
+      label: "returned weak taproot declaration " + declared,
+      tap: true,
+      scope: "after",
+      declared,
+      appended: null,
+      codes: ["SIGHASH_DECLARATION_ADDED:critical"],
+    })),
+  ];
+  for (const row of rows) {
+    const before = makeDoc(row.tap, row.scope === "both" ? row.declared : null);
+    const after = makeDoc(row.tap, row.declared);
+    let eventPair = null;
+    if (row.appended !== null) {
+      eventPair = row.tap
+        ? pair(
+          "13",
+          "11".repeat(64) + (row.appended === 0 ? "" : byte(row.appended)),
+          "PSBT_IN_TAP_KEY_SIG",
+          {},
+        )
+        : pair(
+          "02" + P1_HEX,
+          derSig("11") + byte(row.appended),
+          "PSBT_IN_PARTIAL_SIG",
+          { pubkey: P1_HEX },
+        );
+      after.inputs[0].push(eventPair);
+    }
+    const options = eventPair ? {
+      verification: {
+        complete: true,
+        signatures: [{ index: 0, name: eventPair.name, key: eventPair.key, valid: true }],
+      },
+    } : {};
+    const report = auditSigner(before, after, options);
+    assert.deepEqual(gapCodes(report), row.codes, row.label);
+    assert.equal(
+      report.verdict,
+      row.codes.some((code) => code.endsWith(":critical")) ? "fail" : "pass",
+      row.label,
+    );
+    if (row.policy) assert.equal(report.checks.sighashPolicy, row.policy, row.label);
+    if (row.mismatch) {
+      const finding = report.findings.find((item) => item.code === "SIGHASH_MISMATCH");
+      assert.ok(finding, row.label);
+      for (const [key, value] of Object.entries(row.mismatch)) {
+        assert.equal(finding.evidence[key], value, row.label);
+      }
+    }
+  }
+});
+
+test("a declared sighash is read from four little-endian bytes", () => {
+  const invalid = ["SIGNATURE_ADDED:info", "SIGHASH_DECLARATION_INVALID:warning"];
+  const added = ["SIGNATURE_ADDED:info"];
+  const mismatch = ["SIGNATURE_ADDED:info", "SIGHASH_MISMATCH:critical"];
+  const rows = [
+    { label: "one-byte declaration", value: "02", appended: "01", codes: invalid },
+    { label: "five-byte declaration", value: "0200000000", appended: "01", codes: invalid },
+    { label: "non-hex declaration", value: "0200000g", appended: "01", codes: invalid },
+    {
+      label: "declared NONE used as requested",
+      value: "02000000",
+      appended: "02",
+      codes: added,
+      policy: "weak_as_requested",
+    },
+    {
+      label: "declared NONE mismatches appended ALL",
+      value: "02000000",
+      appended: "01",
+      codes: mismatch,
+      declared: 2,
+    },
+    {
+      label: "decode error makes decoded declaration unavailable",
+      value: "02000000",
+      appended: "01",
+      decoded: { sighashType: 1 },
+      decodeError: "bad",
+      codes: mismatch,
+      declared: 2,
+    },
+    {
+      label: "string decoded sighash is not a number",
+      value: "02000000",
+      appended: "01",
+      decoded: { sighashType: "1" },
+      codes: mismatch,
+      declared: 2,
+    },
+    {
+      label: "big-endian-looking declaration is interpreted little-endian",
+      value: "00000002",
+      appended: "01",
+      undefinedValue: 33554432,
+    },
+  ];
+  for (const row of rows) {
+    const makeDoc = () => {
+      const doc = baseDoc();
+      const declaration = row.decoded === undefined
+        ? pair("03", row.value, "PSBT_IN_SIGHASH_TYPE")
+        : pair("03", row.value, "PSBT_IN_SIGHASH_TYPE", { ...row.decoded });
+      if (row.decodeError) declaration.decodeError = row.decodeError;
+      doc.inputs[0].push(declaration);
+      return doc;
+    };
+    const before = makeDoc();
+    const after = makeDoc();
+    const eventPair = pair(
+      "02" + P1_HEX,
+      derSig("11") + row.appended,
+      "PSBT_IN_PARTIAL_SIG",
+      { pubkey: P1_HEX },
+    );
+    after.inputs[0].push(eventPair);
+    const report = auditSigner(before, after, {
+      verification: {
+        complete: true,
+        signatures: [{ index: 0, name: eventPair.name, key: eventPair.key, valid: true }],
+      },
+    });
+    if (row.codes) {
+      assert.deepEqual(gapCodes(report), row.codes, row.label);
+    } else {
+      assert.ok(gapCodes(report).includes("SIGHASH_UNDEFINED:critical"), row.label);
+    }
+    if (row.policy) assert.equal(report.checks.sighashPolicy, row.policy, row.label);
+    if (row.declared !== undefined) {
+      const finding = report.findings.find((item) => item.code === "SIGHASH_MISMATCH");
+      assert.ok(finding, row.label);
+      assert.equal(finding.evidence.declared, row.declared, row.label);
+    }
+    if (row.undefinedValue !== undefined) {
+      const finding = report.findings.find((item) => item.code === "SIGHASH_UNDEFINED");
+      assert.ok(finding, row.label);
+      assert.equal(finding.evidence.value, row.undefinedValue, row.label);
+    }
+  }
+});
+
+test("whether an input is Taproot is read from the output it spends", () => {
+  const x = P1_HEX.slice(2);
+  const taprootScript = "5120" + "ab".repeat(32);
+  const verificationOptions = () => ({
+    verification: {
+      complete: true,
+      signatures: [
+        { index: 0, name: "PSBT_IN_TAP_KEY_SIG", key: "13", valid: true },
+      ],
+    },
+  });
+  const makeUtxo = (kind, scriptPubKey) => {
+    if (kind === "witness") {
+      return pair("01", "cc", "PSBT_IN_WITNESS_UTXO", { value: "150000", scriptPubKey });
+    }
+    return pair("00", "dd", "PSBT_IN_NON_WITNESS_UTXO", {
+      prevout: { value: "150000", scriptPubKey },
+    });
+  };
+  const run = (utxoFactory, options) => {
+    const before = baseDoc();
+    const after = baseDoc();
+    const internalKey = () => pair("17", x, "PSBT_IN_TAP_INTERNAL_KEY", { xonly: x });
+    before.inputs[0] = [internalKey(), utxoFactory()];
+    after.inputs[0] = [
+      internalKey(),
+      utxoFactory(),
+      pair("13", "11".repeat(64), "PSBT_IN_TAP_KEY_SIG", {}),
+    ];
+    return auditSigner(before, after, options);
+  };
+  const scriptRows = [
+    {
+      label: "canonical P2TR script",
+      scriptPubKey: taprootScript,
+      codes: ["SIGNATURE_ADDED:info"],
+      verdict: "pass",
+    },
+    {
+      label: "capitalized P2TR script",
+      scriptPubKey: taprootScript.toUpperCase(),
+      codes: ["SIGNATURE_ADDED:info"],
+      verdict: "pass",
+    },
+    {
+      label: "P2WPKH script",
+      scriptPubKey: SCRIPT1,
+      codes: ["SIGNATURE_ADDED:info", "SIGNATURE_MALFORMED:critical"],
+      verdict: "fail",
+    },
+    {
+      label: "P2TR prefix with a short key",
+      scriptPubKey: "5120" + "ab".repeat(31),
+      codes: ["SIGNATURE_ADDED:info", "SIGNATURE_MALFORMED:critical"],
+      verdict: "fail",
+    },
+    {
+      label: "P2TR prefix with a long key",
+      scriptPubKey: "5120" + "ab".repeat(33),
+      codes: ["SIGNATURE_ADDED:info", "SIGNATURE_MALFORMED:critical"],
+      verdict: "fail",
+    },
+    {
+      label: "wrong witness version",
+      scriptPubKey: "5220" + "ab".repeat(32),
+      codes: ["SIGNATURE_ADDED:info", "SIGNATURE_MALFORMED:critical"],
+      verdict: "fail",
+    },
+    {
+      label: "extra leading byte",
+      scriptPubKey: "00" + taprootScript,
+      codes: ["SIGNATURE_ADDED:info", "SIGNATURE_MALFORMED:critical"],
+      verdict: "fail",
+    },
+  ];
+  const kinds = [
+    { label: "witness UTXO", kind: "witness" },
+    { label: "non-witness UTXO", kind: "non-witness" },
+  ];
+  for (const kind of kinds) {
+    for (const row of scriptRows) {
+      const label = `${kind.label}: ${row.label}`;
+      const report = run(() => makeUtxo(kind.kind, row.scriptPubKey), verificationOptions());
+      assert.deepEqual(gapCodes(report), row.codes, label);
+      assert.equal(report.verdict, row.verdict, label);
+    }
+  }
+  const undecodedRows = [
+    {
+      label: "undecoded UTXO with signature verification",
+      options: verificationOptions,
+      codes: ["SIGNATURE_ADDED:info"],
+      verdict: "pass",
+    },
+    {
+      label: "undecoded UTXO with empty options",
+      options: () => ({}),
+      codes: ["SIGNATURE_ADDED:info", "SIGNATURE_UNVERIFIED:critical"],
+      verdict: "fail",
+    },
+  ];
+  for (const row of undecodedRows) {
+    const report = run(
+      () => pair("01", "cc", "PSBT_IN_WITNESS_UTXO"),
+      row.options(),
+    );
+    assert.deepEqual(gapCodes(report), row.codes, row.label);
+    assert.equal(report.verdict, row.verdict, row.label);
+  }
+});
+
+test("a change path is normal only with plain steps and the account of an input", () => {
+  const normal = ["CHANGE_UNVERIFIED:warning"];
+  const unusual = ["CHANGE_UNUSUAL_PATH:critical"];
+  const rows = [
+    {
+      label: "ordinary change path",
+      output: "m/84'/0'/0'/1/3",
+      input: "m/84'/0'/0'/0/0",
+      codes: normal,
+    },
+    {
+      label: "alternative hardened suffixes",
+      output: "m/84h/0H/0'/1/3",
+      input: "m/84'/0'/0'/0/0",
+      codes: normal,
+    },
+    {
+      label: "largest non-hardened numeric component",
+      output: "m/84'/0'/2147483647'/1/3",
+      input: "m/84'/0'/2147483647'/0/0",
+      codes: normal,
+    },
+    {
+      label: "largest bounded address index",
+      output: "m/84'/0'/0'/1/999999",
+      input: "m/84'/0'/0'/0/0",
+      codes: normal,
+    },
+    {
+      label: "two-step paths with an empty account prefix",
+      output: "m/1/0",
+      input: "m/0/5",
+      codes: normal,
+    },
+    {
+      label: "path does not start at m",
+      output: "x/84'/0'/0'/1/3",
+      input: "m/84'/0'/0'/0/0",
+      codes: unusual,
+    },
+    {
+      label: "an extra step that is no number",
+      output: "m/84'/0'/0'/x/1/3",
+      input: "m/84'/0'/0'/0/0",
+      codes: unusual,
+    },
+    {
+      label: "account step without its hardening",
+      output: "m/84'/0'/0/1/3",
+      input: "m/84'/0'/0'/0/0",
+      codes: unusual,
+    },
+    {
+      label: "non-numeric branch",
+      output: "m/84'/0'/0'/x1/3",
+      input: "m/84'/0'/0'/0/0",
+      codes: unusual,
+    },
+    {
+      label: "trailing junk on the branch",
+      output: "m/84'/0'/0'/1x/3",
+      input: "m/84'/0'/0'/0/0",
+      codes: unusual,
+    },
+    {
+      label: "trailing junk on the address index",
+      output: "m/84'/0'/0'/1/3x",
+      input: "m/84'/0'/0'/0/0",
+      codes: unusual,
+    },
+    {
+      label: "address index beyond the bound",
+      output: "m/84'/0'/0'/1/1000000",
+      input: "m/84'/0'/0'/0/0",
+      codes: unusual,
+    },
+    {
+      label: "component beyond the BIP-32 numeric range",
+      output: "m/84'/0'/2147483648'/1/3",
+      input: "m/84'/0'/2147483648'/0/0",
+      codes: unusual,
+    },
+    {
+      label: "component beyond the safe integer range",
+      output: "m/84'/0'/9007199254740993'/1/3",
+      input: "m/84'/0'/9007199254740993'/0/0",
+      codes: unusual,
+    },
+    {
+      label: "path too short to have a branch and address index",
+      output: "m/0",
+      input: "m/0",
+      codes: unusual,
+    },
+  ];
+  for (const row of rows) {
+    const report = auditChangePath(row.output, row.input);
+    assert.deepEqual(gapCodes(report), row.codes, row.label);
+  }
+
+  const inputRows = [
+    {
+      label: "input derivation with a decode error",
+      adjust: (doc) => {
+        doc.inputs[0][1].decodeError = "bad";
+      },
+      codes: unusual,
+    },
+    {
+      label: "input derivation under another fingerprint",
+      adjust: (doc) => {
+        doc.inputs[0][1].decoded.fingerprint = "87654321";
+      },
+      codes: unusual,
+    },
+    {
+      label: "input derivation with a numeric fingerprint",
+      adjust: (doc) => {
+        doc.inputs[0][1].decoded.fingerprint = 12345678;
+      },
+      codes: unusual,
+    },
+    {
+      label: "input record is not a derivation",
+      adjust: (doc) => {
+        doc.inputs[0][1].name = "PSBT_IN_WITNESS_SCRIPT";
+      },
+      codes: unusual,
+    },
+    {
+      label: "Taproot input derivation supplies the account prefix",
+      adjust: (doc) => {
+        doc.inputs[0][1].name = "PSBT_IN_TAP_BIP32_DERIVATION";
+      },
+      codes: normal,
+    },
+    {
+      label: "fingerprints compare without letter case",
+      adjust: (doc) => {
+        doc.inputs[0][1].decoded.fingerprint = "ABCDEF12";
+        doc.outputs[1][0].decoded.fingerprint = "abcdef12";
+      },
+      wallet: { fingerprints: ["abcdef12"] },
+      codes: normal,
+    },
+  ];
+  for (const row of inputRows) {
+    const doc = changeDoc();
+    doc.outputs[1][0].decoded.path = "m/84'/0'/0'/1/3";
+    row.adjust(doc);
+    const wallet = row.wallet ?? { fingerprints: ["12345678"] };
+    const report = auditSigner(doc, doc, { wallet });
+    assert.deepEqual(gapCodes(report), row.codes, row.label);
+  }
+});
+
+test("every own record of a map is derived with its own key", () => {
+  const x1 = P1_HEX.slice(2);
+  const x2 = P2_HEX.slice(2);
+  const own = "5120" + "ab".repeat(32);
+  const other = "5120" + "cd".repeat(32);
+  const tapPath = "m/86'/0'/0'/0/0";
+  const makeDeriveScript = (calls) => (fingerprint, path, facts) => {
+    calls.push([facts.pubkey, facts.leafHashCount]);
+    return facts.pubkey === x1 ? own : other;
+  };
+  const outputRows = [
+    {
+      label: "a later output record with another key is checked",
+      records: [
+        { xonly: x1, leafHashes: [] },
+        { xonly: x2, leafHashes: [] },
+      ],
+      codes: ["CHANGE_NOT_FROM_WALLET:critical"],
+      calls: [[x1, 0], [x2, 0]],
+    },
+    {
+      label: "output records are checked in reverse order too",
+      records: [
+        { xonly: x2, leafHashes: [] },
+        { xonly: x1, leafHashes: [] },
+      ],
+      codes: ["CHANGE_NOT_FROM_WALLET:critical"],
+      calls: [[x2, 0], [x1, 0]],
+    },
+    {
+      label: "identical output records share one derivation",
+      records: [
+        { xonly: x1, leafHashes: [] },
+        { xonly: x1, leafHashes: [] },
+      ],
+      codes: ["CHANGE_VERIFIED:info"],
+      calls: [[x1, 0]],
+    },
+    {
+      label: "leaf hash count distinguishes otherwise identical records",
+      records: [
+        { xonly: x1, leafHashes: [] },
+        { xonly: x1, leafHashes: ["aa".repeat(32)] },
+      ],
+      codes: ["CHANGE_VERIFIED:info"],
+      calls: [[x1, 0], [x1, 1]],
+    },
+  ];
+  for (const row of outputRows) {
+    const calls = [];
+    const doc = changeDoc();
+    doc.tx.outputs[1].scriptPubKey = own;
+    doc.inputs[0][1].decoded.path = tapPath;
+    doc.outputs[1] = row.records.map((record) => pair(
+      "07" + record.xonly,
+      "00",
+      "PSBT_OUT_TAP_BIP32_DERIVATION",
+      {
+        xonly: record.xonly,
+        fingerprint: "12345678",
+        path: "m/86'/0'/0'/1/3",
+        leafHashes: [...record.leafHashes],
+      },
+    ));
+    const report = auditSigner(doc, doc, {
+      wallet: { fingerprints: ["12345678"], deriveScript: makeDeriveScript(calls) },
+    });
+    assert.deepEqual(gapCodes(report), row.codes, row.label);
+    assert.deepEqual(calls, row.calls, row.label);
+  }
+
+  const inputRows = [
+    {
+      label: "a later input record with another key is checked",
+      records: [x1, x2],
+      codes: ["INPUT_NOT_FROM_WALLET:critical"],
+      calls: [[x1, 0], [x2, 0]],
+      evidencePath: tapPath,
+    },
+    {
+      label: "one matching Taproot input record verifies",
+      records: [x1],
+      codes: ["INPUT_VERIFIED:info"],
+      calls: [[x1, 0]],
+    },
+  ];
+  for (const row of inputRows) {
+    const calls = [];
+    const doc = baseDoc();
+    doc.inputs[0] = [
+      pair("01", "cc", "PSBT_IN_WITNESS_UTXO", { value: "150000", scriptPubKey: own }),
+      ...row.records.map((xonly) => pair(
+        "16" + xonly,
+        "00",
+        "PSBT_IN_TAP_BIP32_DERIVATION",
+        {
+          xonly,
+          fingerprint: "12345678",
+          path: tapPath,
+          leafHashes: [],
+        },
+      )),
+    ];
+    const report = auditSigner(doc, doc, {
+      checkInputs: true,
+      wallet: { fingerprints: ["12345678"], deriveScript: makeDeriveScript(calls) },
+    });
+    assert.deepEqual(gapCodes(report), row.codes, row.label);
+    assert.deepEqual(calls, row.calls, row.label);
+    if (row.evidencePath !== undefined) {
+      assert.equal(report.findings[0].evidence.path, row.evidencePath, row.label);
+    }
+  }
+
+  const bip32Rows = [
+    {
+      label: "BIP-32 input records use their respective compressed keys",
+      pubkeys: [P1_HEX, P2_HEX],
+    },
+  ];
+  for (const row of bip32Rows) {
+    const calls = [];
+    const doc = baseDoc();
+    doc.inputs[0] = [
+      gapUtxo(),
+      ...row.pubkeys.map((pubkey) => pair(
+        "06" + pubkey,
+        DERIV_VALUE,
+        "PSBT_IN_BIP32_DERIVATION",
+        {
+          pubkey,
+          fingerprint: "12345678",
+          path: "m/84'/0'/0'/0/0",
+        },
+      )),
+    ];
+    const deriveScript = (fingerprint, path, facts) => {
+      calls.push(facts.pubkey);
+      return facts.pubkey === P1_HEX ? SCRIPT1 : SCRIPT2;
+    };
+    const report = auditSigner(doc, doc, {
+      checkInputs: true,
+      wallet: { fingerprints: ["12345678"], deriveScript },
+    });
+    assert.deepEqual(gapCodes(report), ["INPUT_NOT_FROM_WALLET:critical"], row.label);
+    assert.deepEqual(calls, [P1_HEX, P2_HEX], row.label);
+  }
+});
+
+test("an input is checked only against one clear record of what it spends", () => {
+  const nonWitness = (scriptPubKey = SCRIPT1, value = "150000") => pair(
+    "00",
+    "dd",
+    "PSBT_IN_NON_WITNESS_UTXO",
+    { prevout: { value, scriptPubKey } },
+  );
+  const witnessValue = (value) => {
+    const utxo = gapUtxo();
+    utxo.decoded.value = value;
+    return utxo;
+  };
+  const witnessScript = (scriptPubKey) => {
+    const utxo = gapUtxo();
+    utxo.decoded.scriptPubKey = scriptPubKey;
+    return utxo;
+  };
+  const verified = "INPUT_VERIFIED:info";
+  const noUtxo = "INPUT_UNVERIFIED:warning";
+  const conflict = "INPUT_UNVERIFIED:critical";
+  const rows = [
+    {
+      label: "one witness UTXO",
+      pairs: () => [gapUtxo()],
+      code: verified,
+    },
+    {
+      label: "one non-witness UTXO with a decoded prevout",
+      pairs: () => [nonWitness()],
+      code: verified,
+    },
+    {
+      label: "witness and non-witness declarations agree",
+      pairs: () => [gapUtxo(), nonWitness()],
+      code: verified,
+    },
+    {
+      label: "script letter case does not make declarations disagree",
+      pairs: () => [
+        witnessScript(("0014" + "ab".repeat(20)).toUpperCase()),
+        nonWitness("0014" + "ab".repeat(20)),
+      ],
+      derived: "0014" + "ab".repeat(20),
+      code: verified,
+    },
+    {
+      label: "a canonical zero value is valid",
+      pairs: () => [witnessValue("0")],
+      code: verified,
+    },
+    {
+      label: "no UTXO declaration",
+      pairs: () => [],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "duplicate witness UTXO declarations",
+      pairs: () => [gapUtxo(), gapUtxo()],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "duplicate non-witness UTXO declarations",
+      pairs: () => [nonWitness(), nonWitness()],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "witness UTXO has the wrong key",
+      pairs: () => [{ ...gapUtxo(), key: "0a" }],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "witness UTXO has a decode error",
+      pairs: () => [{ ...gapUtxo(), decodeError: "bad" }],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "non-witness UTXO has no decoded part",
+      pairs: () => [pair("00", "dd", "PSBT_IN_NON_WITNESS_UTXO")],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "non-witness UTXO has no decoded prevout",
+      pairs: () => [pair("00", "dd", "PSBT_IN_NON_WITNESS_UTXO", {})],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "value has a leading zero",
+      pairs: () => [witnessValue("0150000")],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "value is a number",
+      pairs: () => [witnessValue(150000)],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "value is empty",
+      pairs: () => [witnessValue("")],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "value contains non-digits",
+      pairs: () => [witnessValue("15x")],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "value has too many digits",
+      pairs: () => [witnessValue("1".repeat(21))],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "script is not hexadecimal",
+      pairs: () => [witnessScript("zz")],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "script is a number",
+      pairs: () => [witnessScript(1234)],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "script has an odd number of hexadecimal digits",
+      pairs: () => [witnessScript("001")],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "script is empty",
+      pairs: () => [witnessScript("")],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "script is absent",
+      pairs: () => [witnessScript(undefined)],
+      code: noUtxo,
+      reason: "no_utxo",
+    },
+    {
+      label: "UTXO declarations disagree about the script",
+      pairs: () => [gapUtxo(), nonWitness(SCRIPT2)],
+      code: conflict,
+      reason: "utxo_conflict",
+    },
+    {
+      label: "UTXO declarations disagree about the value",
+      pairs: () => [gapUtxo(), nonWitness(SCRIPT1, "150001")],
+      code: conflict,
+      reason: "utxo_conflict",
+    },
+  ];
+  for (const row of rows) {
+    const doc = baseDoc();
+    const derivation = doc.inputs[0][1];
+    doc.inputs[0] = [...row.pairs(), derivation];
+    const report = auditSigner(doc, doc, {
+      checkInputs: true,
+      wallet: { fingerprints: ["12345678"], deriveScript: () => row.derived ?? SCRIPT1 },
+    });
+    assert.deepEqual(gapCodes(report), [row.code], row.label);
+    if (row.reason !== undefined) {
+      assert.equal(report.findings[0].evidence.reason, row.reason, row.label);
+    }
+  }
+});
+
+test("the summary says what the findings say", () => {
+  const quiet = {
+    transactionBody: "unchanged",
+    utxoDeclarations: "unchanged",
+    signatures: "none_added",
+    sighashPolicy: "none",
+    signerKeys: "no_new_signatures",
+    metadata: "unchanged",
+    nonceReuse: "not_checked",
+    antiExfil: "not_available",
+    changeOutputs: "not_checked",
+    walletInputs: "not_checked"
+  };
+  const partial = (pubkey, end) => pair("02" + pubkey, derSig("11") + end, "PSBT_IN_PARTIAL_SIG", { pubkey });
+  const declared = (n) => pair("03", "0" + n + "000000", "PSBT_IN_SIGHASH_TYPE", { sighashType: n });
+  const signed = { signatures: "valid", sighashPolicy: "full_commitment", signerKeys: "match" };
+  const good = (overrides = {}) => ({ verification: { complete: true, signatures: [gapEntry(overrides)] } });
+  const rows = [
+    { label: "nothing changed", checks: {}, verdict: "pass" },
+    { label: "valid partial signature", edit: (before, after) => after.inputs[0].push(partial(P1_HEX, "01")), options: good(), checks: signed, verdict: "pass" },
+    { label: "invalid partial signature", edit: (before, after) => after.inputs[0].push(partial(P1_HEX, "01")), options: good({ valid: false }), checks: { ...signed, signatures: "invalid" }, verdict: "fail" },
+    { label: "partial signature without verification", edit: (before, after) => after.inputs[0].push(partial(P1_HEX, "01")), options: {}, checks: { ...signed, signatures: "unverified" }, verdict: "fail" },
+    { label: "malformed partial signature", edit: (before, after) => after.inputs[0].push(pair("02" + P1_HEX, "aa01", "PSBT_IN_PARTIAL_SIG", { pubkey: P1_HEX })), options: good(), checks: { signatures: "unverified", signerKeys: "match" }, verdict: "fail" },
+    {
+      label: "existing partial signature changed",
+      edit: (before, after) => {
+        before.inputs[0].push(partial(P1_HEX, "01"));
+        after.inputs[0].push({ ...partial(P1_HEX, "01"), value: derSig("22") + "01" });
+      },
+      checks: { signatures: "removed_or_changed" },
+      verdict: "fail"
+    },
+    { label: "existing partial signature removed", edit: (before, after) => before.inputs[0].push(partial(P1_HEX, "01")), checks: { signatures: "removed_or_changed" }, verdict: "fail" },
+    {
+      label: "partial signature key replaced",
+      edit: (before, after) => {
+        before.inputs[0].push(partial(P2_HEX, "01"));
+        after.inputs[0].push(partial(P1_HEX, "01"));
+      },
+      options: good({ valid: false }),
+      checks: { ...signed, signatures: "removed_or_changed" },
+      verdict: "fail"
+    },
+    { label: "unexpected signer key", edit: (before, after) => after.inputs[0].push(partial(P2_HEX, "01")), options: good({ pubkey: P2_HEX, key: "02" + P2_HEX }), checks: { ...signed, signerKeys: "unexpected" }, verdict: "fail" },
+    {
+      label: "unknown signer key",
+      edit: (before, after) => {
+        before.inputs[0] = [gapUtxo()];
+        after.inputs[0] = [gapUtxo()];
+        after.inputs[0].push(partial(P1_HEX, "01"));
+      },
+      options: good(),
+      checks: { ...signed, signerKeys: "unknown" },
+      verdict: "fail"
+    },
+    { label: "undefined sighash", edit: (before, after) => after.inputs[0].push(partial(P1_HEX, "04")), options: good(), checks: { ...signed, sighashPolicy: "undefined" }, verdict: "fail" },
+    { label: "weak sighash", edit: (before, after) => after.inputs[0].push(partial(P1_HEX, "02")), options: good(), checks: { ...signed, sighashPolicy: "weak" }, verdict: "fail" },
+    {
+      label: "signature sighash mismatches declaration",
+      edit: (before, after) => {
+        before.inputs[0].push(declared(1));
+        after.inputs[0].push(declared(1), partial(P1_HEX, "02"));
+      },
+      options: good(),
+      checks: { ...signed, sighashPolicy: "mismatch" },
+      verdict: "fail"
+    },
+    {
+      label: "weak sighash as requested",
+      edit: (before, after) => {
+        before.inputs[0].push(declared(2));
+        after.inputs[0].push(declared(2), partial(P1_HEX, "02"));
+      },
+      options: good(),
+      checks: { ...signed, sighashPolicy: "weak_as_requested" },
+      verdict: "pass"
+    },
+    {
+      label: "sighash declaration changed",
+      edit: (before, after) => {
+        before.inputs[0].push(declared(1));
+        after.inputs[0].push(declared(2));
+      },
+      checks: { sighashPolicy: "mismatch" },
+      verdict: "fail"
+    },
+    { label: "weak sighash declaration added", edit: (before, after) => after.inputs[0].push(declared(2)), checks: { sighashPolicy: "weak" }, verdict: "fail" },
+    { label: "full commitment sighash declaration added", edit: (before, after) => after.inputs[0].push(declared(1)), checks: {}, verdict: "pass" },
+    { label: "input redeem script added", edit: (before, after) => after.inputs[0].push(pair("04", "aa", "PSBT_IN_REDEEM_SCRIPT")), checks: { metadata: "additions" }, verdict: "pass" },
+    { label: "global xpub added", edit: (before, after) => after.globals.push(pair("01" + "aa".repeat(78), DERIV_VALUE, "PSBT_GLOBAL_XPUB")), checks: { metadata: "additions" }, verdict: "pass" },
+    {
+      label: "input redeem script mutated",
+      edit: (before, after) => {
+        before.inputs[0].push(pair("04", "aa", "PSBT_IN_REDEEM_SCRIPT"));
+        after.inputs[0].push(pair("04", "bb", "PSBT_IN_REDEEM_SCRIPT"));
+      },
+      checks: { metadata: "mutated" },
+      verdict: "fail"
+    },
+    { label: "input redeem script removed", edit: (before, after) => before.inputs[0].push(pair("04", "aa", "PSBT_IN_REDEEM_SCRIPT")), checks: { metadata: "mutated" }, verdict: "fail" },
+    { label: "output redeem script removed", edit: (before, after) => before.outputs[0].push(pair("00", "aa", "PSBT_OUT_REDEEM_SCRIPT")), checks: { metadata: "mutated" }, verdict: "fail" },
+    {
+      label: "input derivation mutated",
+      edit: (before, after) => {
+        after.inputs[0][1].value = "99";
+        after.inputs[0][1].decoded.path = "m/84'/0'/0'/0/9";
+      },
+      checks: { metadata: "mutated" },
+      verdict: "fail"
+    },
+    { label: "witness UTXO mutated", edit: (before, after) => { after.inputs[0][0].value = "dd"; }, checks: { utxoDeclarations: "changed" }, verdict: "fail" },
+    { label: "transaction version changed", edit: (before, after) => { after.tx.version = 1; }, checks: { transactionBody: "changed" }, verdict: "fail" },
+    { label: "transaction locktime changed", edit: (before, after) => { after.tx.locktime = 1; }, checks: { transactionBody: "changed" }, verdict: "fail" },
+    { label: "input sequence changed", edit: (before, after) => { after.tx.inputs[0].sequence = 1; }, checks: { transactionBody: "changed" }, verdict: "fail" },
+    {
+      label: "transaction outputs reordered",
+      doc: changeDoc,
+      edit: (before, after) => {
+        after.tx.outputs.reverse();
+        after.outputs.reverse();
+      },
+      checks: { transactionBody: "reordered" },
+      verdict: "fail"
+    },
+    { label: "MuSig2 public nonce added", edit: (before, after) => after.inputs[0].push(pair("1b" + P1_HEX, "aa", "PSBT_IN_MUSIG2_PUB_NONCE")), checks: {}, verdict: "pass" },
+    { label: "nonce reuse clean", options: { nonce: { status: "clean" } }, checks: { nonceReuse: "none_found" }, verdict: "pass" },
+    { label: "nonce reuse found", options: { nonce: { status: "reuse" } }, checks: { nonceReuse: "reuse" }, verdict: "fail" },
+    { label: "cross-key nonce reuse found", options: { nonce: { status: "cross-key" } }, checks: { nonceReuse: "cross_key" }, verdict: "fail" },
+    { label: "possible nonce reuse", options: { nonce: { status: "possible" } }, checks: { nonceReuse: "possible" }, verdict: "pass" },
+    { label: "incomplete nonce reuse check", options: { nonce: { status: "incomplete" } }, checks: { nonceReuse: "incomplete" }, verdict: "pass" },
+    { label: "unknown nonce reuse status", options: { nonce: { status: "other" } }, checks: {}, verdict: "pass" },
+    { label: "anti-exfil verified", options: { antiExfil: { status: "verified" } }, checks: { antiExfil: "verified" }, verdict: "pass" },
+    { label: "anti-exfil failed", options: { antiExfil: { status: "failed" } }, checks: { antiExfil: "failed" }, verdict: "fail" },
+    { label: "unknown anti-exfil status", options: { antiExfil: { status: "other" } }, checks: {}, verdict: "pass" },
+    {
+      label: "final script witness verified",
+      edit: (before, after) => after.inputs[0].push(pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS")),
+      options: good({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08" }),
+      checks: { signatures: "valid" },
+      verdict: "pass"
+    },
+    {
+      label: "final script witness invalid",
+      edit: (before, after) => after.inputs[0].push(pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS")),
+      options: good({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08", valid: false }),
+      checks: { signatures: "invalid" },
+      verdict: "fail"
+    },
+    {
+      label: "final script witness unverified",
+      edit: (before, after) => after.inputs[0].push(pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS")),
+      options: {},
+      checks: { signatures: "unverified" },
+      verdict: "fail"
+    }
+  ];
+
+  for (const row of rows) {
+    const makeDoc = row.doc ?? baseDoc;
+    const before = makeDoc();
+    const after = makeDoc();
+    row.edit?.(before, after);
+    const report = auditSigner(before, after, row.options ?? {});
+    assert.deepEqual(report.checks, { ...quiet, ...row.checks }, `${row.label}: checks`);
+    assert.equal(report.verdict, row.verdict, `${row.label}: verdict`);
+  }
+});
+
+test("the summary says what the wallet check found", () => {
+  const quiet = {
+    transactionBody: "unchanged",
+    utxoDeclarations: "unchanged",
+    signatures: "none_added",
+    sighashPolicy: "none",
+    signerKeys: "no_new_signatures",
+    metadata: "unchanged",
+    nonceReuse: "not_checked",
+    antiExfil: "not_available",
+    changeOutputs: "not_checked",
+    walletInputs: "not_checked"
+  };
+  const rows = [
+    { label: "script list verifies the change output", change: true, options: { wallet: { fingerprints: ["12345678"], scriptPubKeys: [SCRIPT2] } }, checks: { changeOutputs: "verified" }, verdict: "pass" },
+    { label: "script list rejects a different change script", change: true, options: { wallet: { fingerprints: ["12345678"], scriptPubKeys: [SCRIPT3] } }, checks: { changeOutputs: "not_from_wallet" }, verdict: "fail" },
+    {
+      label: "a derivation on another output does not verify change",
+      change: true,
+      edit: (before, after) => {
+        before.outputs[0].push(structuredClone(before.outputs[1][0]));
+        after.outputs[0].push(structuredClone(after.outputs[1][0]));
+      },
+      options: { wallet: { fingerprints: ["12345678"], scriptPubKeys: [SCRIPT2] } },
+      checks: { changeOutputs: "not_from_wallet" },
+      verdict: "fail"
+    },
+    { label: "a wallet without a script source leaves change unverified", change: true, options: { wallet: { fingerprints: ["12345678"] } }, checks: { changeOutputs: "unverified" }, verdict: "pass" },
+    {
+      label: "an unexpected change path is unverified and fails",
+      change: true,
+      edit: (before, after) => {
+        for (const doc of [before, after]) {
+          doc.outputs[1][0].decoded.path = "m/84'/0'/0'/5/1";
+        }
+      },
+      options: { wallet: { fingerprints: ["12345678"] } },
+      checks: { changeOutputs: "unverified" },
+      verdict: "fail"
+    },
+    { label: "no presented change key belongs to the wallet", change: true, options: { wallet: { fingerprints: ["87654321"] } }, checks: { changeOutputs: "none_presented" }, verdict: "pass" },
+    { label: "a non-list fingerprint option is ignored", change: true, options: { wallet: { fingerprints: "12345678" } }, checks: {}, verdict: "pass" },
+    { label: "derived script verifies change", change: true, options: { wallet: { fingerprints: ["12345678"], deriveScript: () => SCRIPT2 } }, checks: { changeOutputs: "verified" }, verdict: "pass" },
+    { label: "derived script rejects change", change: true, options: { wallet: { fingerprints: ["12345678"], deriveScript: () => SCRIPT3 } }, checks: { changeOutputs: "not_from_wallet" }, verdict: "fail" },
+    { label: "taproot tree change may be spent by others", change: true, options: { wallet: { fingerprints: ["12345678"], deriveScript: () => ({ taprootTree: true }) } }, checks: { changeOutputs: "others_may_spend" }, verdict: "fail" },
+    { label: "unchecked change script may be spent by others", change: true, options: { wallet: { fingerprints: ["12345678"], deriveScript: () => ({ uncheckedScript: true }) } }, checks: { changeOutputs: "others_may_spend" }, verdict: "fail" },
+    { label: "unmatched change script may be spent by others", change: true, options: { wallet: { fingerprints: ["12345678"], deriveScript: () => ({ scriptUnmatched: true }) } }, checks: { changeOutputs: "others_may_spend" }, verdict: "fail" },
+    { label: "missing change script may be spent by others", change: true, options: { wallet: { fingerprints: ["12345678"], deriveScript: () => ({ scriptMissing: true }) } }, checks: { changeOutputs: "others_may_spend" }, verdict: "fail" },
+    { label: "exhausted change derivation is unverified and fails", change: true, options: { wallet: { fingerprints: ["12345678"], deriveScript: () => ({ exhausted: true }) } }, checks: { changeOutputs: "unverified" }, verdict: "fail" },
+    { label: "null change derivation is unverified and passes", change: true, options: { wallet: { fingerprints: ["12345678"], deriveScript: () => null } }, checks: { changeOutputs: "unverified" }, verdict: "pass" },
+    { label: "derived input script is verified", options: { checkInputs: true, wallet: { fingerprints: ["12345678"], deriveScript: () => SCRIPT1 } }, checks: { changeOutputs: "none_presented", walletInputs: "verified" }, verdict: "pass" },
+    { label: "derived input script is not from the wallet", options: { checkInputs: true, wallet: { fingerprints: ["12345678"], deriveScript: () => SCRIPT2 } }, checks: { changeOutputs: "none_presented", walletInputs: "not_from_wallet" }, verdict: "fail" },
+    { label: "unchecked input script fails", options: { checkInputs: true, wallet: { fingerprints: ["12345678"], deriveScript: () => ({ uncheckedScript: true }) } }, checks: { changeOutputs: "none_presented", walletInputs: "unchecked_script" }, verdict: "fail" },
+    { label: "exhausted input derivation is unverified and fails", options: { checkInputs: true, wallet: { fingerprints: ["12345678"], deriveScript: () => ({ exhausted: true }) } }, checks: { changeOutputs: "none_presented", walletInputs: "unverified" }, verdict: "fail" },
+    { label: "null input derivation is unverified and passes", options: { checkInputs: true, wallet: { fingerprints: ["12345678"], deriveScript: () => null } }, checks: { changeOutputs: "none_presented", walletInputs: "unverified" }, verdict: "pass" },
+    { label: "no input key is claimed by the wallet", options: { checkInputs: true, wallet: { fingerprints: ["87654321"], deriveScript: () => SCRIPT1 } }, checks: { changeOutputs: "none_presented", walletInputs: "none_claimed" }, verdict: "pass" },
+    {
+      label: "only some inputs are checked",
+      edit: (before, after) => {
+        for (const doc of [before, after]) {
+          doc.tx.inputs.push({ txid: "22".repeat(32), vout: 0, scriptSig: "", sequence: 4294967295 });
+          const derivation = structuredClone(doc.inputs[0][1]);
+          derivation.decoded.fingerprint = "87654321";
+          doc.inputs.push([gapUtxo(), derivation]);
+        }
+      },
+      options: { checkInputs: true, wallet: { fingerprints: ["12345678"], deriveScript: () => SCRIPT1 } },
+      checks: { changeOutputs: "none_presented", walletInputs: "partly_checked" },
+      verdict: "pass"
+    },
+    { label: "input wallet checks can be disabled", options: { wallet: { fingerprints: ["12345678"], deriveScript: () => SCRIPT1 } }, checks: { changeOutputs: "none_presented", walletInputs: "not_checked" }, verdict: "pass" }
+  ];
+  for (const row of rows) {
+    const before = row.change ? changeDoc() : baseDoc();
+    const after = row.change ? changeDoc() : baseDoc();
+    row.edit?.(before, after);
+    const report = auditSigner(before, after, row.options);
+    assert.deepEqual(report.checks, { ...quiet, ...row.checks }, `${row.label}: checks`);
+    assert.equal(report.verdict, row.verdict, `${row.label}: verdict`);
+  }
+});
+
+test("the numbers and the equal flag of a report", () => {
+  const equalLabel = "equal change documents";
+  const equalReport = auditSigner(changeDoc(), changeDoc());
+  assert.equal(equalReport.equal, true, equalLabel);
+  assert.deepEqual(equalReport.stats, {
+    inputs: 1,
+    outputs: 2,
+    newSignatures: 0,
+    feeBefore: 10000,
+    feeAfter: 10000
+  }, equalLabel);
+
+  const signedLabel = "unknown fee before and two new signatures";
+  const signedBefore = changeDoc();
+  signedBefore.fee = { known: false, sats: "7" };
+  const signedAfter = changeDoc();
+  signedAfter.fee = { known: true, sats: "20000" };
+  signedAfter.inputs[0].push(
+    pair("02" + P1_HEX, derSig("11") + "01", "PSBT_IN_PARTIAL_SIG"),
+    pair("02" + P2_HEX, derSig("22") + "01", "PSBT_IN_PARTIAL_SIG")
+  );
+  const signedReport = auditSigner(signedBefore, signedAfter);
+  assert.equal(signedReport.stats.feeBefore, null, signedLabel);
+  assert.equal(signedReport.stats.feeAfter, 20000, signedLabel);
+  assert.equal(signedReport.stats.newSignatures, 2, signedLabel);
+  assert.equal(signedReport.equal, false, signedLabel);
+
+  const unknownAfterLabel = "unknown fee after";
+  const unknownAfter = changeDoc();
+  unknownAfter.fee = { known: false, sats: "7" };
+  const unknownAfterReport = auditSigner(changeDoc(), unknownAfter);
+  assert.equal(unknownAfterReport.stats.feeAfter, null, unknownAfterLabel);
+
+  const reorderRows = [
+    {
+      label: "outputs reordered with their maps",
+      make: () => {
+        const before = changeDoc();
+        const after = structuredClone(before);
+        after.tx.outputs.reverse();
+        after.outputs.reverse();
+        return { before, after };
+      }
+    },
+    {
+      label: "inputs reordered with their maps",
+      make: () => {
+        const before = baseDoc();
+        before.tx.inputs.push({ txid: "22".repeat(32), vout: 0, scriptSig: "", sequence: 4294967295 });
+        before.inputs.push([]);
+        const after = structuredClone(before);
+        after.tx.inputs.reverse();
+        after.inputs.reverse();
+        return { before, after };
+      }
+    }
+  ];
+  for (const row of reorderRows) {
+    const { before, after } = row.make();
+    const report = auditSigner(before, after);
+    assert.equal(report.equal, false, row.label);
+    assert.equal(report.diff.equal, true, row.label);
+  }
+
+  const nonceLabel = "nonce reuse";
+  const nonceReport = auditSigner(changeDoc(), changeDoc(), { nonce: { status: "reuse" } });
+  assert.equal(nonceReport.equal, true, nonceLabel);
+  assert.equal(nonceReport.verdict, "fail", nonceLabel);
+
+  const antiExfilRows = [
+    { label: "anti-exfil failure with signer", options: { antiExfil: { status: "failed", signer: "A" } }, evidence: { signer: "A" } },
+    { label: "anti-exfil failure without signer", options: { antiExfil: { status: "failed" } }, evidence: { signer: null } }
+  ];
+  for (const row of antiExfilRows) {
+    const report = auditSigner(changeDoc(), changeDoc(), row.options);
+    assert.deepEqual(report.findings, [{
+      code: "ANTIEXFIL_FAILED",
+      severity: "critical",
+      scope: null,
+      index: null,
+      field: null,
+      evidence: row.evidence
+    }], row.label);
+  }
+});
+
+test("the wallet gets exact facts about the scripts of a record", () => {
+  const x = P1_HEX.slice(2);
+  const maps = [
+    {
+      label: "output",
+      path: "m/84'/0'/0'/0/1",
+      scriptPubKey: SCRIPT2,
+      redeem: ["00", "PSBT_OUT_REDEEM_SCRIPT"],
+      witness: ["01", "PSBT_OUT_WITNESS_SCRIPT"],
+      internal: ["05", "PSBT_OUT_TAP_INTERNAL_KEY"],
+      trees: [["06", "PSBT_OUT_TAP_TREE"]],
+      ecdsa: ["02" + P1_HEX, "PSBT_OUT_BIP32_DERIVATION"],
+      tap: ["07" + x, "PSBT_OUT_TAP_BIP32_DERIVATION"]
+    },
+    {
+      label: "input",
+      path: "m/84'/0'/0'/0/0",
+      scriptPubKey: SCRIPT1,
+      redeem: ["04", "PSBT_IN_REDEEM_SCRIPT"],
+      witness: ["05", "PSBT_IN_WITNESS_SCRIPT"],
+      internal: ["17", "PSBT_IN_TAP_INTERNAL_KEY"],
+      trees: [["18", "PSBT_IN_TAP_MERKLE_ROOT"], ["15aa", "PSBT_IN_TAP_LEAF_SCRIPT"]],
+      ecdsa: ["06" + P1_HEX, "PSBT_IN_BIP32_DERIVATION"],
+      tap: ["16" + x, "PSBT_IN_TAP_BIP32_DERIVATION"]
+    }
+  ];
+  const ecdsa = (map, decoded = {}) => pair(map.ecdsa[0], DERIV_VALUE, map.ecdsa[1], {
+    pubkey: P1_HEX,
+    fingerprint: "12345678",
+    path: map.path,
+    ...decoded
+  });
+  const tapDerivation = (map, decoded = {}) => pair(map.tap[0], DERIV_VALUE, map.tap[1], {
+    xonly: x,
+    fingerprint: "12345678",
+    path: map.path,
+    ...decoded
+  });
+  const rec = (spec, value, decoded) => pair(spec[0], value, spec[1], decoded);
+  const wrong = (spec, value, decoded) => pair(spec[0] + "aa", value, spec[1], decoded);
+  const broken = (spec, value, decoded) => ({ ...rec(spec, value, decoded), decodeError: "bad" });
+  const twice = (spec, value, decoded) => [rec(spec, value, decoded), rec(spec, value, decoded)];
+  const rf = (redeemScript) => ({ redeemScript, redeemScriptDeclared: true });
+  const wf = (witnessScript) => ({ witnessScript, witnessScriptDeclared: true });
+  const rowsFor = (map) => [
+    { label: "no other record", facts: {} },
+    { label: "redeem mixed case", records: [rec(map.redeem, "AaBb")], facts: rf("aabb") },
+    { label: "redeem empty", records: [rec(map.redeem, "")], facts: rf("") },
+    { label: "redeem 520 bytes", records: [rec(map.redeem, "ab".repeat(520))], facts: rf("ab".repeat(520)) },
+    { label: "redeem 521 bytes", records: [rec(map.redeem, "ab".repeat(521))], facts: rf(null) },
+    { label: "redeem non-hex", records: [rec(map.redeem, "zz")], facts: rf("") },
+    { label: "redeem odd hex", records: [rec(map.redeem, "abc")], facts: rf("") },
+    { label: "redeem wrong key", records: [wrong(map.redeem, "aabb")], facts: rf("") },
+    { label: "redeem broken", records: [broken(map.redeem, "aabb")], facts: rf("") },
+    { label: "redeem duplicate", records: twice(map.redeem, "aabb"), facts: rf("") },
+    { label: "witness mixed case", records: [rec(map.witness, "AaBb")], facts: wf("aabb") },
+    { label: "witness 10000 bytes", records: [rec(map.witness, "ab".repeat(10000))], facts: wf("ab".repeat(10000)) },
+    { label: "witness 10001 bytes", records: [rec(map.witness, "ab".repeat(10001))], facts: wf(null) },
+    { label: "witness non-hex", records: [rec(map.witness, "zz")], facts: wf(null) },
+    { label: "witness odd hex", records: [rec(map.witness, "abc")], facts: wf(null) },
+    { label: "witness wrong key", records: [wrong(map.witness, "aabb")], facts: wf(null) },
+    { label: "witness broken", records: [broken(map.witness, "aabb")], facts: wf(null) },
+    { label: "witness duplicate", records: twice(map.witness, "aabb"), facts: wf(null) },
+    { label: "internal decoded mixed case", records: [rec(map.internal, x, { xonly: x.toUpperCase() })], facts: { tapInternalKey: x } },
+    { label: "internal raw value", records: [rec(map.internal, x)], facts: { tapInternalKey: x } },
+    { label: "internal numeric xonly", records: [rec(map.internal, x, { xonly: 7 })], facts: { tapInternalKey: "" } },
+    { label: "internal short xonly", records: [rec(map.internal, x, { xonly: x.slice(2) })], facts: { tapInternalKey: "" } },
+    { label: "internal wrong key", records: [wrong(map.internal, x, { xonly: x })], facts: { tapInternalKey: "" } },
+    { label: "internal broken", records: [broken(map.internal, x, { xonly: x })], facts: { tapInternalKey: "" } },
+    { label: "internal duplicate", records: twice(map.internal, x, { xonly: x }), facts: { tapInternalKey: "" } },
+    ...map.trees.map((tree) => ({
+      label: tree[1],
+      records: [rec(tree, "aa")],
+      facts: { hasTapTree: true }
+    })),
+    { label: "ecdsa uppercase pubkey", derivation: ecdsa(map, { pubkey: P1_HEX.toUpperCase() }), facts: { pubkey: P1_HEX } },
+    { label: "ecdsa xonly pubkey", derivation: ecdsa(map, { pubkey: x }), facts: { pubkey: null } },
+    { label: "ecdsa numeric pubkey", derivation: ecdsa(map, { pubkey: 7 }), facts: { pubkey: null } },
+    { label: "ecdsa oversized pubkey", derivation: ecdsa(map, { pubkey: P1_HEX + "aa" }), facts: { pubkey: null } },
+    { label: "tap empty leaf hashes", derivation: tapDerivation(map, { leafHashes: [] }), facts: { pubkey: x, leafHashCount: 0 } },
+    { label: "tap two leaf hashes", derivation: tapDerivation(map, { leafHashes: ["aa", "bb"] }), facts: { pubkey: x, leafHashCount: 2 } },
+    { label: "tap absent leaf hashes", derivation: tapDerivation(map), facts: { pubkey: x, leafHashCount: null } },
+    { label: "tap non-list leaf hashes", derivation: tapDerivation(map, { leafHashes: "aabb" }), facts: { pubkey: x, leafHashCount: null } },
+    { label: "tap invalid xonly", derivation: tapDerivation(map, { xonly: P1_HEX, leafHashes: [] }), facts: { pubkey: null, leafHashCount: 0 } }
+  ];
+  for (const map of maps) {
+    for (const row of rowsFor(map)) {
+      const label = `${map.label}: ${row.label}`;
+      const before = map.label === "output" ? changeDoc() : baseDoc();
+      const pairs = [row.derivation ?? ecdsa(map), ...(row.records ?? [])];
+      if (map.label === "output") {
+        before.outputs[1] = pairs;
+      } else {
+        before.inputs[0] = [gapUtxo(), ...pairs];
+      }
+      const after = structuredClone(before);
+      const calls = [];
+      const options = {
+        wallet: {
+          fingerprints: ["12345678"],
+          deriveScript: (fingerprint, path, facts) => {
+            calls.push({ fingerprint, path, facts: structuredClone(facts) });
+            return null;
+          }
+        }
+      };
+      if (map.label === "input") {
+        options.checkInputs = true;
+      }
+      auditSigner(before, after, options);
+      assert.equal(calls.length, 1, `${label}: call count`);
+      assert.equal(calls[0].fingerprint, "12345678", `${label}: fingerprint`);
+      assert.equal(calls[0].path, map.path, `${label}: path`);
+      assert.deepEqual(calls[0].facts, {
+        scriptPubKey: map.scriptPubKey,
+        pubkey: P1_HEX,
+        redeemScript: null,
+        witnessScript: null,
+        redeemScriptDeclared: false,
+        witnessScriptDeclared: false,
+        tapInternalKey: null,
+        leafHashCount: null,
+        hasTapTree: false,
+        ...row.facts
+      }, `${label}: facts`);
+    }
+  }
+});
+
+test("a wallet result counts only as plain hex or as an exact marker", () => {
+  const rows = [
+    {
+      label: "uppercase matching script",
+      value: "0014" + "AB".repeat(20),
+      script: "0014" + "ab".repeat(20),
+      codes: ["CHANGE_VERIFIED:info"],
+    },
+    { label: "other plain hex", value: "00", codes: ["CHANGE_NOT_FROM_WALLET:critical"] },
+    { label: "empty string", value: "", codes: ["CHANGE_UNVERIFIED:warning"], reason: "derivation" },
+    { label: "truncated script", value: SCRIPT2.slice(0, -1), codes: ["CHANGE_UNVERIFIED:warning"], reason: "derivation" },
+    { label: "non-hex suffix", value: SCRIPT2 + "zz", codes: ["CHANGE_UNVERIFIED:warning"], reason: "derivation" },
+    { label: "number", value: 7, codes: ["CHANGE_UNVERIFIED:warning"], reason: "derivation" },
+    { label: "undefined", value: undefined, codes: ["CHANGE_UNVERIFIED:warning"], reason: "derivation" },
+    { label: "plain object", value: {}, codes: ["CHANGE_UNVERIFIED:warning"], reason: "derivation" },
+    { label: "taproot marker with extra key", value: { taprootTree: true, other: 1 }, codes: ["CHANGE_UNVERIFIED:warning"], reason: "derivation" },
+    { label: "non-boolean taproot marker", value: { taprootTree: "yes" }, codes: ["CHANGE_UNVERIFIED:warning"], reason: "derivation" },
+    { label: "unrelated marker", value: { other: true }, codes: ["CHANGE_UNVERIFIED:warning"], reason: "derivation" },
+    { label: "array with taproot marker", value: Object.assign([], { taprootTree: true }), codes: ["CHANGE_UNVERIFIED:warning"], reason: "derivation" },
+    { label: "throwing deriveScript", throws: true, codes: ["CHANGE_UNVERIFIED:warning"], reason: "derivation" },
+    { label: "exact taproot marker", value: { taprootTree: true }, codes: ["CHANGE_TAPROOT_TREE:critical"] },
+    { label: "exact unchecked marker", value: { uncheckedScript: true }, codes: ["CHANGE_UNCHECKED_SCRIPT:critical"] },
+    { label: "exact unmatched marker", value: { scriptUnmatched: true }, codes: ["CHANGE_SCRIPT_UNMATCHED:critical"] },
+    { label: "exact missing marker", value: { scriptMissing: true }, codes: ["CHANGE_SCRIPT_MISSING:critical"] },
+    { label: "exact exhausted marker", value: { exhausted: true }, codes: ["CHANGE_UNVERIFIED:critical"], reason: "exhausted" }
+  ];
+  for (const row of rows) {
+    const before = changeDoc();
+    if (row.script) {
+      before.tx.outputs[1].scriptPubKey = row.script;
+    }
+    const after = structuredClone(before);
+    const report = auditSigner(before, after, {
+      wallet: {
+        fingerprints: ["12345678"],
+        deriveScript: () => {
+          if (row.throws) {
+            throw new Error("boom");
+          }
+          return row.value;
+        }
+      }
+    });
+    assert.deepEqual(gapCodes(report), row.codes, `${row.label}: codes`);
+    if (row.reason) {
+      assert.equal(report.findings[0]?.evidence?.reason, row.reason, `${row.label}: reason`);
+    }
+  }
+});
+
+test("with two own records the worst result counts", () => {
+  const secondPath = "m/84'/0'/0'/0/2";
+  const rows = [
+    { label: "not from wallet beats taproot tree", results: [{ taprootTree: true }, SCRIPT3], codes: ["CHANGE_NOT_FROM_WALLET:critical"], calls: 2 },
+    { label: "unchecked beats missing", results: [{ scriptMissing: true }, { uncheckedScript: true }], codes: ["CHANGE_UNCHECKED_SCRIPT:critical"], path: secondPath, calls: 2 },
+    { label: "unmatched beats missing", results: [{ scriptMissing: true }, { scriptUnmatched: true }], codes: ["CHANGE_SCRIPT_UNMATCHED:critical"], path: secondPath, calls: 2 },
+    { label: "taproot tree beats unchecked", results: [{ uncheckedScript: true }, { taprootTree: true }], codes: ["CHANGE_TAPROOT_TREE:critical"], path: secondPath, calls: 2 },
+    { label: "unverified beats verified", results: [SCRIPT2, null], codes: ["CHANGE_UNVERIFIED:warning"], calls: 2 },
+    { label: "both verified", results: [SCRIPT2, SCRIPT2], codes: ["CHANGE_VERIFIED:info"], calls: 2 },
+    { label: "first exhausted short-circuits", results: [{ exhausted: true }, SCRIPT3], codes: ["CHANGE_UNVERIFIED:critical"], calls: 1 },
+    { label: "second exhausted", results: [null, { exhausted: true }], codes: ["CHANGE_UNVERIFIED:critical"], calls: 2 }
+  ];
+  for (const row of rows) {
+    const before = changeDoc();
+    before.outputs[1] = [
+      pair("06" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+        pubkey: P1_HEX,
+        fingerprint: "12345678",
+        path: "m/84'/0'/0'/0/1"
+      }),
+      pair("06" + P2_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+        pubkey: P2_HEX,
+        fingerprint: "12345678",
+        path: secondPath
+      })
+    ];
+    const after = structuredClone(before);
+    let calls = 0;
+    const report = auditSigner(before, after, {
+      wallet: {
+        fingerprints: ["12345678"],
+        deriveScript: (fingerprint, path, facts) => {
+          calls += 1;
+          return facts.pubkey === P1_HEX ? row.results[0] : row.results[1];
+        }
+      }
+    });
+    assert.deepEqual(gapCodes(report), row.codes, `${row.label}: codes`);
+    if (row.path) {
+      assert.equal(report.findings[0]?.evidence?.path, row.path, `${row.label}: path`);
+    }
+    assert.equal(calls, row.calls, `${row.label}: calls`);
+  }
+  {
+    const label = "one key at two paths is derived twice";
+    const firstPath = "m/84'/0'/0'/0/1";
+    const secondPath = "m/84'/0'/0'/0/2";
+    const before = changeDoc();
+    before.outputs[1] = [
+      pair("06" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+        pubkey: P1_HEX,
+        fingerprint: "12345678",
+        path: firstPath,
+      }),
+      pair("06" + P1_HEX + "aa", DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+        pubkey: P1_HEX,
+        fingerprint: "12345678",
+        path: secondPath,
+      }),
+    ];
+    const after = structuredClone(before);
+    const derivedPaths = [];
+    const report = auditSigner(before, after, {
+      wallet: {
+        fingerprints: ["12345678"],
+        deriveScript: (fingerprint, path) => {
+          derivedPaths.push(path);
+          return path === firstPath ? SCRIPT2 : SCRIPT3;
+        },
+      },
+    });
+    assert.deepEqual(gapCodes(report), ["CHANGE_NOT_FROM_WALLET:critical"], label);
+    assert.deepEqual(derivedPaths, [firstPath, secondPath], label);
+  }
+});
+
+test("an added derivation record is expected only for the key that signed", () => {
+  const x = P1_HEX.slice(2);
+  const x2 = P2_HEX.slice(2);
+  const tapUtxo = pair("01", "cc", "PSBT_IN_WITNESS_UTXO", { value: "150000", scriptPubKey: "5120" + "22".repeat(32) });
+  const partial = (pubkey) => pair("02" + pubkey, derSig("11") + "01", "PSBT_IN_PARTIAL_SIG", { pubkey });
+  const leaf = (xonly) => pair("14" + xonly + "aa".repeat(32), "11".repeat(64), "PSBT_IN_TAP_SCRIPT_SIG", { xonly });
+  const deriv = (pubkey) => pair("06" + pubkey, DERIV_VALUE, "PSBT_IN_BIP32_DERIVATION", { pubkey, fingerprint: "12345678", path: "m/84'/0'/0'/0/0" });
+  const tapDeriv = (xonly) => pair("16" + xonly, DERIV_VALUE, "PSBT_IN_TAP_BIP32_DERIVATION", { xonly, fingerprint: "12345678", path: "m/86'/0'/0'/0/0" });
+  const internal = (xonly) => pair("17", xonly, "PSBT_IN_TAP_INTERNAL_KEY", { xonly });
+  const rows = [
+    { label: "segwit added derivation for another key", before: [gapUtxo(), deriv(P1_HEX)], added: [partial(P1_HEX), deriv(P2_HEX)], codes: ["METADATA_ADDED:warning", "SIGNATURE_ADDED:info"] },
+    { label: "segwit added derivation for the signer", before: [gapUtxo()], added: [partial(P1_HEX), deriv(P1_HEX)], codes: ["METADATA_ENRICHMENT:info", "SIGNER_UNKNOWN:critical"] },
+    { label: "segwit added derivation without a signature", before: [gapUtxo(), deriv(P1_HEX)], added: [deriv(P2_HEX)], codes: ["METADATA_ADDED:warning"] },
+    { label: "taproot script signature with matching derivation", before: [tapUtxo, internal(x)], added: [leaf(x), tapDeriv(x)], codes: ["METADATA_ENRICHMENT:info", "SIGNATURE_ADDED:info"] },
+    { label: "taproot script signature with another key's derivation", before: [tapUtxo, internal(x)], added: [leaf(x), tapDeriv(x2)], codes: ["METADATA_ADDED:warning", "SIGNATURE_ADDED:info"] },
+    { label: "taproot script signature with internal key", before: [tapUtxo, tapDeriv(x)], added: [leaf(x), internal(x)], codes: ["METADATA_ENRICHMENT:info", "SIGNATURE_ADDED:info"] },
+    { label: "taproot key signature with internal key", before: [tapUtxo, tapDeriv(x)], added: [pair("13", "11".repeat(64), "PSBT_IN_TAP_KEY_SIG", {}), internal(x)], codes: ["METADATA_ENRICHMENT:info", "SIGNATURE_ADDED:info"] },
+    { label: "taproot internal key without a signature", before: [tapUtxo, tapDeriv(x)], added: [internal(x)], codes: ["METADATA_ADDED:warning"] },
+    { label: "segwit signature with taproot internal key", before: [gapUtxo(), deriv(P1_HEX)], added: [partial(P1_HEX), internal(x)], codes: ["METADATA_ADDED:warning", "SIGNATURE_ADDED:info"] },
+    { label: "segwit signature with redeem script", before: [gapUtxo(), deriv(P1_HEX)], added: [partial(P1_HEX), pair("04", "aa", "PSBT_IN_REDEEM_SCRIPT")], codes: ["METADATA_ADDED:warning", "SIGNATURE_ADDED:info"] }
+  ];
+  const signatureNames = new Set(["PSBT_IN_PARTIAL_SIG", "PSBT_IN_TAP_SCRIPT_SIG", "PSBT_IN_TAP_KEY_SIG"]);
+  for (const row of rows) {
+    const before = baseDoc({ inputs: [structuredClone(row.before)] });
+    const after = structuredClone(before);
+    const added = structuredClone(row.added);
+    after.inputs[0].push(...added);
+    const report = auditSigner(before, after, {
+      verification: {
+        complete: true,
+        signatures: added.filter((p) => signatureNames.has(p.name)).map((p) => gapEntry({ name: p.name, key: p.key }))
+      }
+    });
+    assert.deepEqual(gapCodes(report).sort(), row.codes, row.label);
+  }
+  const label = "two inputs keep metadata findings on their own input";
+  const before = baseDoc({ inputs: [[gapUtxo(), deriv(P1_HEX)], [gapUtxo()]] });
+  before.tx.inputs.push({ txid: "22".repeat(32), vout: 0, scriptSig: "", sequence: 4294967295 });
+  const after = structuredClone(before);
+  const signature = partial(P1_HEX);
+  after.inputs[0].push(signature);
+  after.inputs[1].push(deriv(P1_HEX));
+  const report = auditSigner(before, after, {
+    verification: {
+      complete: true,
+      signatures: [gapEntry({ name: signature.name, key: signature.key })]
+    }
+  });
+  assert.deepEqual(gapCodes(report).sort(), ["METADATA_ADDED:warning", "SIGNATURE_ADDED:info"], label);
+  const metadata = report.findings.find((finding) => finding.code === "METADATA_ADDED");
+  assert.equal(metadata?.index, 1, label);
+});
+
+test("an added record of an output is expected only for the wallet's own, checked output", () => {
+  const x = P1_HEX.slice(2);
+  const x2 = P2_HEX.slice(2);
+  const own = pair("06" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", { pubkey: P1_HEX, fingerprint: "12345678", path: "m/84'/0'/0'/0/1" });
+  const foreign = pair("06" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", { pubkey: P1_HEX, fingerprint: "87654321", path: "m/84'/0'/0'/0/1" });
+  const tapScript = "5120" + "ab".repeat(32);
+  const ownTap = pair("07" + x, DERIV_VALUE, "PSBT_OUT_TAP_BIP32_DERIVATION", { xonly: x, fingerprint: "12345678", path: "m/84'/0'/0'/0/1", leafHashes: [] });
+  const outInternal = (xonly) => pair("05", xonly, "PSBT_OUT_TAP_INTERNAL_KEY", { xonly });
+  const checked = { fingerprints: ["12345678"], scriptPubKeys: [SCRIPT2] };
+  const derived = (script) => ({ fingerprints: ["12345678"], deriveScript: () => script });
+  const verifiedEnrichment = ["CHANGE_VERIFIED:info", "METADATA_ENRICHMENT:info"];
+  const verifiedAdded = ["CHANGE_VERIFIED:info", "METADATA_ADDED:warning"];
+  const rows = [
+    { label: "own derivation on checked output", before: [], added: [own], wallet: checked, codes: verifiedEnrichment },
+    { label: "foreign derivation on checked output", before: [], added: [foreign], wallet: checked, codes: verifiedAdded },
+    { label: "foreign derivation without fingerprints", before: [], added: [foreign], wallet: { scriptPubKeys: [SCRIPT2] }, codes: verifiedEnrichment },
+    { label: "own derivation without wallet", before: [], added: [own], codes: ["METADATA_ADDED:warning"] },
+    { label: "own derivation outside wallet scripts", before: [], added: [own], wallet: { fingerprints: ["12345678"], scriptPubKeys: [SCRIPT3] }, codes: ["CHANGE_NOT_FROM_WALLET:critical", "METADATA_ADDED:warning"] },
+    { label: "redeem script added to own output", before: [own], added: [pair("00", "aa", "PSBT_OUT_REDEEM_SCRIPT")], wallet: checked, codes: verifiedAdded },
+    { label: "matching taproot internal key", script: tapScript, before: [ownTap], added: [outInternal(x)], wallet: derived(tapScript), codes: verifiedEnrichment },
+    { label: "matching taproot internal key without decoded data", script: tapScript, before: [ownTap], added: [pair("05", x, "PSBT_OUT_TAP_INTERNAL_KEY")], wallet: derived(tapScript), codes: verifiedEnrichment },
+    { label: "different taproot internal key", script: tapScript, before: [ownTap], added: [outInternal(x2)], wallet: derived(tapScript), codes: verifiedAdded },
+    { label: "short taproot internal key", script: tapScript, before: [ownTap], added: [outInternal(x.slice(2))], wallet: derived(tapScript), codes: verifiedAdded },
+    { label: "undecodable taproot internal key", script: tapScript, before: [ownTap], added: [{ ...outInternal(x), decodeError: "bad" }], wallet: derived(tapScript), codes: verifiedAdded },
+    { label: "taproot internal key without taproot derivation", script: tapScript, before: [own], added: [outInternal(x)], wallet: derived(tapScript), codes: verifiedAdded },
+    { label: "taproot internal key on non-taproot script", script: SCRIPT2, before: [ownTap], added: [outInternal(x)], wallet: derived(SCRIPT2), codes: verifiedAdded },
+    { label: "taproot internal key with script list wallet", script: tapScript, before: [ownTap], added: [outInternal(x)], wallet: { fingerprints: ["12345678"], scriptPubKeys: [tapScript] }, codes: verifiedAdded }
+  ];
+  for (const row of rows) {
+    const before = changeDoc();
+    const after = changeDoc();
+    for (const doc of [before, after]) {
+      doc.tx.outputs[1].scriptPubKey = row.script ?? SCRIPT2;
+      doc.outputs[1] = structuredClone(row.before);
+    }
+    after.outputs[1].push(...structuredClone(row.added));
+    const options = row.wallet === undefined ? {} : { wallet: row.wallet };
+    const report = auditSigner(before, after, options);
+    assert.deepEqual(gapCodes(report).sort(), row.codes, row.label);
+  }
+});
+
+test("changed and removed records keep their weight, also next to a finalization", () => {
+  const final = pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS");
+  const rows = [
+    { label: "input proprietary changed", target: "input", record: pair("fc01", "aa", "PSBT_IN_PROPRIETARY"), codes: ["METADATA_CHANGED:warning"], verdict: "pass" },
+    { label: "unknown input record changed", target: "input", record: pair("f001", "aa", null), codes: ["METADATA_CHANGED:warning"], verdict: "pass" },
+    { label: "output proprietary changed", target: "output", record: pair("fc01", "aa", "PSBT_OUT_PROPRIETARY"), codes: ["METADATA_CHANGED:warning"], verdict: "pass" },
+    { label: "global proprietary changed", target: "global", record: pair("fc01", "aa", "PSBT_GLOBAL_PROPRIETARY"), codes: ["METADATA_CHANGED:warning"], verdict: "pass" },
+    { label: "input RIPEMD160 changed", target: "input", record: pair("0a" + "cd".repeat(20), "aa", "PSBT_IN_RIPEMD160"), codes: ["METADATA_CHANGED:critical"], verdict: "fail" },
+    { label: "global xpub changed", target: "global", record: pair("01" + "aa".repeat(78), DERIV_VALUE, "PSBT_GLOBAL_XPUB"), value: "99", codes: ["METADATA_CHANGED:critical"], verdict: "fail" },
+    { label: "global xpub removed", target: "global", record: pair("01" + "aa".repeat(78), DERIV_VALUE, "PSBT_GLOBAL_XPUB"), removed: true, codes: ["METADATA_REMOVED:critical"], verdict: "fail" },
+    { label: "input proprietary removed", target: "input", record: pair("fc01", "aa", "PSBT_IN_PROPRIETARY"), removed: true, codes: ["FIELD_REMOVED:critical"], verdict: "fail" },
+    { label: "input proprietary removed next to finalization", target: "input", record: pair("fc01", "aa", "PSBT_IN_PROPRIETARY"), removed: true, final: true, codes: ["FIELD_REMOVED:critical", "FINALIZED:info"], verdict: "fail" },
+    { label: "redeem script changed next to finalization", target: "input", record: pair("04", "aa", "PSBT_IN_REDEEM_SCRIPT"), final: true, codes: ["FINALIZED:info", "METADATA_CHANGED:critical"], verdict: "fail" },
+    {
+      label: "output derivation removed next to finalization",
+      target: "output",
+      record: pair("02" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+        pubkey: P1_HEX,
+        fingerprint: "12345678",
+        path: "m/84'/0'/0'/0/1",
+      }),
+      removed: true,
+      final: true,
+      codes: ["FINALIZED:info", "METADATA_REMOVED:critical"],
+      verdict: "fail",
+    },
+    {
+      label: "derivation fingerprint mismatch",
+      target: "derivation",
+      change: "fingerprint",
+      codes: ["FINGERPRINT_MISMATCH:critical"],
+      verdict: "fail",
+      evidence: {
+        scope: "input-map",
+        index: 0,
+        name: "PSBT_IN_BIP32_DERIVATION",
+        pubkey: P1_HEX,
+        fingerprintBefore: "12345678",
+        fingerprintAfter: "87654321",
+      },
+    },
+    {
+      label: "derivation path mismatch",
+      target: "derivation",
+      change: "path",
+      codes: ["FINGERPRINT_MISMATCH:critical"],
+      verdict: "fail",
+      evidence: {
+        scope: "input-map",
+        index: 0,
+        name: "PSBT_IN_BIP32_DERIVATION",
+        pubkey: P1_HEX,
+        pathBefore: "m/84'/0'/0'/0/0",
+        pathAfter: "m/84'/0'/0'/0/9",
+      },
+    },
+    { label: "derivation decode error", target: "derivation", change: "decodeError", codes: ["METADATA_CHANGED:critical"], verdict: "fail" },
+  ];
+  const mapFor = (doc, target) => {
+    if (target === "global") {
+      return doc.globals;
+    }
+    return target === "output" ? doc.outputs[0] : doc.inputs[0];
+  };
+  const optionsFor = (finalized) => ({
+    verification: {
+      complete: true,
+      signatures: finalized
+        ? [gapEntry({ name: "PSBT_IN_FINAL_SCRIPTWITNESS", key: "08" })]
+        : [],
+    },
+  });
+  for (const row of rows) {
+    const before = baseDoc();
+    const after = baseDoc();
+    if (row.target === "derivation") {
+      const record = after.inputs[0][1];
+      record.value = "99";
+      if (row.change === "fingerprint") {
+        record.decoded.fingerprint = "87654321";
+      } else if (row.change === "path") {
+        record.decoded.path = "m/84'/0'/0'/0/9";
+      } else {
+        record.decodeError = "bad";
+      }
+    } else {
+      mapFor(before, row.target).push(structuredClone(row.record));
+      if (!row.removed) {
+        const record = structuredClone(row.record);
+        record.value = row.value ?? "bb";
+        mapFor(after, row.target).push(record);
+      }
+    }
+    if (row.final) {
+      after.inputs[0].push(structuredClone(final));
+    }
+    const report = auditSigner(before, after, optionsFor(row.final));
+    assert.deepEqual(gapCodes(report).sort(), row.codes, `${row.label}: codes`);
+    assert.equal(report.verdict, row.verdict, `${row.label}: verdict`);
+    if (row.evidence) {
+      assert.deepEqual(report.findings[0].evidence, row.evidence, `${row.label}: evidence`);
+    }
+  }
+});
+
+test("a derived script in capitals is no mismatch next to a second record", () => {
+  const script = "0014" + "ab".repeat(20);
+  const rows = [
+    {
+      label: "capitals and unchecked",
+      results: [script.toUpperCase(), { uncheckedScript: true }],
+      codes: ["CHANGE_UNCHECKED_SCRIPT:critical"],
+    },
+    {
+      label: "capitals and no answer",
+      results: [script.toUpperCase(), null],
+      codes: ["CHANGE_UNVERIFIED:warning"],
+    },
+    {
+      label: "capitals twice",
+      results: [script.toUpperCase(), script.toUpperCase()],
+      codes: ["CHANGE_VERIFIED:info"],
+    },
+    {
+      label: "another script in capitals",
+      results: [("0014" + "cd".repeat(20)).toUpperCase(), { uncheckedScript: true }],
+      codes: ["CHANGE_NOT_FROM_WALLET:critical"],
+    },
+  ];
+
+  for (const row of rows) {
+    const before = changeDoc();
+    before.tx.outputs[1].scriptPubKey = script;
+    before.outputs[1] = [
+      pair("06" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+        pubkey: P1_HEX,
+        fingerprint: "12345678",
+        path: "m/84'/0'/0'/0/1",
+      }),
+      pair("06" + P2_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+        pubkey: P2_HEX,
+        fingerprint: "12345678",
+        path: "m/84'/0'/0'/0/2",
+      }),
+    ];
+    const report = auditSigner(before, structuredClone(before), {
+      wallet: {
+        fingerprints: ["12345678"],
+        deriveScript: (fingerprint, path, facts) =>
+          facts.pubkey === P1_HEX ? row.results[0] : row.results[1],
+      },
+    });
+    assert.deepEqual(gapCodes(report), row.codes, row.label);
+  }
+});
