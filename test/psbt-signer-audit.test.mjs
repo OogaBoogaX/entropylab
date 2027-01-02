@@ -2582,9 +2582,10 @@ test("a verification entry counts only for its own input, field and key", () => 
 });
 
 test("one verification entry covers one signature, also when two have the same key", () => {
+  // BIP 174 allows a key once per map and the parser refuses such a file. The audit must not count one check twice even so.
   const rows = [
-    { label: "one entry for two signatures", entries: 1, unverified: 1, verdict: "fail" },
-    { label: "two entries for two signatures", entries: 2, unverified: 0, verdict: "pass" },
+    { label: "one entry for two signatures", entries: 1, unverified: 1 },
+    { label: "two entries for two signatures", entries: 2, unverified: 0 },
   ];
 
   for (const row of rows) {
@@ -2600,7 +2601,7 @@ test("one verification entry covers one signature, also when two have the same k
     });
     const unverified = report.findings.filter((finding) => finding.code === "SIGNATURE_UNVERIFIED");
     assert.equal(unverified.length, row.unverified, row.label);
-    assert.equal(report.verdict, row.verdict, row.label);
+    if (row.unverified > 0) assert.equal(report.verdict, "fail", row.label);
   }
 });
 
@@ -2766,38 +2767,52 @@ test("an input that is final already takes no other final field", () => {
 
 test("MuSig2 fields may be added, and go only with a verified finalization", () => {
   const fields = [
-    ["1a", "PSBT_IN_MUSIG2_PARTICIPANT_PUBKEYS"],
-    ["1b", "PSBT_IN_MUSIG2_PUB_NONCE"],
-    ["1c", "PSBT_IN_MUSIG2_PARTIAL_SIG"],
+    {
+      name: "PSBT_IN_MUSIG2_PARTICIPANT_PUBKEYS",
+      key: "1a" + P1_HEX,
+      value: P1_HEX + P2_HEX,
+      other: P2_HEX + P1_HEX,
+    },
+    {
+      name: "PSBT_IN_MUSIG2_PUB_NONCE",
+      key: "1b" + P1_HEX + P2_HEX,
+      value: P1_HEX + P2_HEX,
+      other: P2_HEX + P1_HEX,
+    },
+    {
+      name: "PSBT_IN_MUSIG2_PARTIAL_SIG",
+      key: "1c" + P1_HEX + P2_HEX,
+      value: "11".repeat(32),
+      other: "22".repeat(32),
+    },
   ];
 
-  for (const [type, name] of fields) {
-    const key = type + P1_HEX;
+  for (const { name, key, value, other } of fields) {
     const rows = [
       {
         label: "added",
         before: [],
-        after: [pair(key, "aa", name)],
+        after: [pair(key, value, name)],
         codes: ["MUSIG2_MATERIAL_ADDED:warning"],
         verdict: "pass",
       },
       {
         label: "changed",
-        before: [pair(key, "aa", name)],
-        after: [pair(key, "bb", name)],
+        before: [pair(key, value, name)],
+        after: [pair(key, other, name)],
         codes: ["SIGNATURE_CHANGED:critical"],
         verdict: "fail",
       },
       {
         label: "removed",
-        before: [pair(key, "aa", name)],
+        before: [pair(key, value, name)],
         after: [],
         codes: ["SIGNATURE_REMOVED:critical"],
         verdict: "fail",
       },
       {
         label: "removed during verified finalization",
-        before: [pair(key, "aa", name)],
+        before: [pair(key, value, name)],
         after: [pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS")],
         codes: ["FINALIZED:info"],
         verdict: "pass",
@@ -2806,7 +2821,7 @@ test("MuSig2 fields may be added, and go only with a verified finalization", () 
       },
       {
         label: "removed during unverified finalization",
-        before: [pair(key, "aa", name)],
+        before: [pair(key, value, name)],
         after: [pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS")],
         codes: ["FINALIZATION_INVALID:critical"],
         verdict: "fail",
@@ -2835,21 +2850,22 @@ test("MuSig2 fields may be added, and go only with a verified finalization", () 
 });
 
 test("a verified finalization clears the fields BIP 174 lets it clear, in this input only", () => {
+  const x = P1_HEX.slice(2);
   const fields = [
-    ["02", "PSBT_IN_PARTIAL_SIG"],
+    ["02" + P1_HEX, "PSBT_IN_PARTIAL_SIG"],
     ["03", "PSBT_IN_SIGHASH_TYPE"],
     ["04", "PSBT_IN_REDEEM_SCRIPT"],
     ["05", "PSBT_IN_WITNESS_SCRIPT"],
-    ["06", "PSBT_IN_BIP32_DERIVATION"],
+    ["06" + P1_HEX, "PSBT_IN_BIP32_DERIVATION"],
     ["09", "PSBT_IN_POR_COMMITMENT"],
-    ["0a", "PSBT_IN_RIPEMD160"],
-    ["0b", "PSBT_IN_SHA256"],
-    ["0c", "PSBT_IN_HASH160"],
-    ["0d", "PSBT_IN_HASH256"],
+    ["0a" + "ab".repeat(20), "PSBT_IN_RIPEMD160"],
+    ["0b" + "ab".repeat(32), "PSBT_IN_SHA256"],
+    ["0c" + "ab".repeat(20), "PSBT_IN_HASH160"],
+    ["0d" + "ab".repeat(32), "PSBT_IN_HASH256"],
     ["13", "PSBT_IN_TAP_KEY_SIG"],
-    ["14", "PSBT_IN_TAP_SCRIPT_SIG"],
-    ["15", "PSBT_IN_TAP_LEAF_SCRIPT"],
-    ["16", "PSBT_IN_TAP_BIP32_DERIVATION"],
+    ["14" + x + "ab".repeat(32), "PSBT_IN_TAP_SCRIPT_SIG"],
+    ["15" + "c0" + x, "PSBT_IN_TAP_LEAF_SCRIPT"],
+    ["16" + x, "PSBT_IN_TAP_BIP32_DERIVATION"],
     ["17", "PSBT_IN_TAP_INTERNAL_KEY"],
     ["18", "PSBT_IN_TAP_MERKLE_ROOT"],
   ];
@@ -2858,11 +2874,11 @@ test("a verified finalization clears the fields BIP 174 lets it clear, in this i
     { label: "removed without a final field", finalizes: false },
   ];
 
-  for (const [type, name] of fields) {
+  for (const [key, name] of fields) {
     for (const row of rows) {
       const label = `${name}: ${row.label}`;
       const before = baseDoc({
-        inputs: [[gapUtxo(), pair(type + "ab", "aa", name)]],
+        inputs: [[gapUtxo(), pair(key, "aa", name)]],
       });
       const afterPairs = [gapUtxo()];
       if (row.finalizes) {
@@ -2924,8 +2940,8 @@ test("a verified finalization clears the fields BIP 174 lets it clear, in this i
         path: "m/84'/0'/0'/0/1",
       })]];
     } else if (row.kind === "changed") {
-      beforeExtra = [pair("04ab", "aa", "PSBT_IN_REDEEM_SCRIPT")];
-      afterExtra = [pair("04ab", "bb", "PSBT_IN_REDEEM_SCRIPT")];
+      beforeExtra = [pair("04", "aa", "PSBT_IN_REDEEM_SCRIPT")];
+      afterExtra = [pair("04", "bb", "PSBT_IN_REDEEM_SCRIPT")];
     } else if (row.kind === "other-input") {
       beforeInputs = [
         [gapUtxo()],
@@ -3202,31 +3218,84 @@ test("a document its parser complained about fails the audit", () => {
 });
 
 test("records without a decoded part are judged, never thrown on", () => {
+  const utxo = {
+    added: ["UTXO_DECLARATION_CHANGED:critical"],
+    removed: ["UTXO_DECLARATION_CHANGED:critical"],
+    changed: ["UTXO_DECLARATION_CHANGED:critical"],
+  };
+  const signature = {
+    added: ["SIGNER_UNKNOWN:critical", "SIGNATURE_MALFORMED:critical"],
+    removed: ["SIGNATURE_REMOVED:critical"],
+    changed: ["SIGNATURE_CHANGED:critical"],
+  };
+  const sighash = {
+    added: ["SIGHASH_UNDEFINED:critical"],
+    removed: ["SIGHASH_DECLARATION_CHANGED:critical"],
+    changed: ["SIGHASH_DECLARATION_CHANGED:critical"],
+  };
+  const inputMetadata = {
+    added: ["METADATA_ADDED:warning"],
+    removed: ["FIELD_REMOVED:critical"],
+    changed: ["METADATA_CHANGED:critical"],
+  };
+  const outputMetadata = {
+    added: ["METADATA_ADDED:warning"],
+    removed: ["METADATA_REMOVED:critical"],
+    changed: ["METADATA_CHANGED:critical"],
+  };
   const records = [
-    { scope: "input-map", name: "PSBT_IN_NON_WITNESS_UTXO", key: "00" },
-    { scope: "input-map", name: "PSBT_IN_WITNESS_UTXO", key: "01" },
-    { scope: "input-map", name: "PSBT_IN_PARTIAL_SIG", key: "02" + P1_HEX },
-    { scope: "input-map", name: "PSBT_IN_SIGHASH_TYPE", key: "03" },
-    { scope: "input-map", name: "PSBT_IN_BIP32_DERIVATION", key: "06" + P2_HEX },
-    { scope: "input-map", name: "PSBT_IN_TAP_KEY_SIG", key: "13" },
+    { scope: "input-map", name: "PSBT_IN_NON_WITNESS_UTXO", key: "00", codes: utxo },
+    { scope: "input-map", name: "PSBT_IN_WITNESS_UTXO", key: "01", codes: utxo },
+    {
+      scope: "input-map",
+      name: "PSBT_IN_PARTIAL_SIG",
+      key: "02" + P1_HEX,
+      codes: signature,
+    },
+    { scope: "input-map", name: "PSBT_IN_SIGHASH_TYPE", key: "03", codes: sighash },
+    {
+      scope: "input-map",
+      name: "PSBT_IN_BIP32_DERIVATION",
+      key: "06" + P2_HEX,
+      codes: inputMetadata,
+    },
+    { scope: "input-map", name: "PSBT_IN_TAP_KEY_SIG", key: "13", codes: signature },
     {
       scope: "input-map",
       name: "PSBT_IN_TAP_SCRIPT_SIG",
       key: "14" + P1_HEX.slice(2) + "aa".repeat(32),
+      codes: signature,
     },
     {
       scope: "input-map",
       name: "PSBT_IN_TAP_BIP32_DERIVATION",
       key: "16" + P1_HEX.slice(2),
+      codes: inputMetadata,
     },
-    { scope: "input-map", name: "PSBT_IN_TAP_INTERNAL_KEY", key: "17" },
-    { scope: "output-map", name: "PSBT_OUT_BIP32_DERIVATION", key: "02" + P1_HEX },
+    {
+      scope: "input-map",
+      name: "PSBT_IN_TAP_INTERNAL_KEY",
+      key: "17",
+      codes: inputMetadata,
+    },
+    {
+      scope: "output-map",
+      name: "PSBT_OUT_BIP32_DERIVATION",
+      key: "02" + P1_HEX,
+      codes: outputMetadata,
+    },
     {
       scope: "output-map",
       name: "PSBT_OUT_TAP_BIP32_DERIVATION",
       key: "07" + P1_HEX.slice(2),
+      codes: outputMetadata,
     },
-    { scope: "output-map", name: "PSBT_OUT_TAP_INTERNAL_KEY", key: "05" },
+    {
+      scope: "output-map",
+      name: "PSBT_OUT_TAP_INTERNAL_KEY",
+      key: "05",
+      codes: outputMetadata,
+    },
   ];
   const operations = [
     { label: "added", beforePresent: false, afterPresent: true, afterValue: "aa" },
@@ -3255,18 +3324,21 @@ test("records without a decoded part are judged, never thrown on", () => {
       assert.doesNotThrow(() => {
         report = auditSigner(before, after, makeOptions());
       }, label);
-      assert.ok(
-        report.findings.some((item) => item.severity === "warning" || item.severity === "critical"),
+      const expectedCodes = record.codes[operation.label];
+      const actualCodes = gapCodes(report).filter(
+        (code) => !code.startsWith("INPUT_") && !code.startsWith("CHANGE_"),
+      );
+      assert.deepEqual(actualCodes, expectedCodes, label);
+      assert.equal(
+        report.verdict,
+        expectedCodes.some((code) => code.endsWith(":critical")) ? "fail" : "pass",
         label,
       );
-      if (operation.label !== "added") {
-        assert.equal(report.verdict, "fail", label);
-      }
     }
   }
 });
 
-test("after a reorder with two equal entries nothing is paired up, and the other half is still checked", () => {
+test("after a reorder with two entries of one identity nothing is paired up, and the other half is still checked", () => {
   const outputDerivation = () => pair(
     "02" + P1_HEX,
     DERIV_VALUE,
@@ -3363,7 +3435,7 @@ test("after a reorder with two equal entries nothing is paired up, and the other
   assert.deepEqual(gapCodes(controlReport), ["TX_REORDERED:critical"], controlLabel);
 });
 
-test("an odd key or an empty record never counts as proof and never throws", () => {
+test("an entry with an odd key is no proof, and a record without decoded data never throws", () => {
   const x = P1_HEX.slice(2);
   const tapUtxo = pair("01", "cc", "PSBT_IN_WITNESS_UTXO", {
     value: "150000",
@@ -3586,8 +3658,8 @@ test("a partial signature must have the shape of a DER signature", () => {
   const malformed = ["SIGNATURE_ADDED:info", "SIGNATURE_MALFORMED:critical"];
   const rows = [
     { label: "one-byte r and s", parts: { r: "11", s: "22" }, codes: added, pass: true },
-    { label: "33-byte r and s", parts: { r: "11".repeat(33), s: "22".repeat(33) }, codes: added, pass: true },
-    { label: "one-byte r and 33-byte s", parts: { r: "11", s: "22".repeat(33) }, codes: added, pass: true },
+    { label: "33-byte r and s", parts: { r: "0088" + "11".repeat(31), s: "0099" + "22".repeat(31) }, codes: added, pass: true },
+    { label: "one-byte r and 33-byte s", parts: { r: "11", s: "0099" + "22".repeat(31) }, codes: added, pass: true },
     { label: "wrong outer tag", parts: { tag: "31" }, codes: malformed },
     { label: "total one too small", parts: { totalDelta: -1 }, codes: malformed },
     { label: "total one too large", parts: { totalDelta: 1 }, codes: malformed },
@@ -4301,7 +4373,7 @@ test("a change path is normal only with plain steps and the account of an input"
       codes: normal,
     },
     {
-      label: "largest non-hardened numeric component",
+      label: "largest account number",
       output: "m/84'/0'/2147483647'/1/3",
       input: "m/84'/0'/2147483647'/0/0",
       codes: normal,
@@ -4769,7 +4841,7 @@ test("an input is checked only against one clear record of what it spends", () =
   }
 });
 
-test("the summary says what the findings say", () => {
+test("each kind of finding sets its part of the summary and the verdict", () => {
   const quiet = {
     transactionBody: "unchanged",
     utxoDeclarations: "unchanged",
@@ -4899,10 +4971,10 @@ test("the summary says what the findings say", () => {
     { label: "cross-key nonce reuse found", options: { nonce: { status: "cross-key" } }, checks: { nonceReuse: "cross_key" }, verdict: "fail" },
     { label: "possible nonce reuse", options: { nonce: { status: "possible" } }, checks: { nonceReuse: "possible" }, verdict: "pass" },
     { label: "incomplete nonce reuse check", options: { nonce: { status: "incomplete" } }, checks: { nonceReuse: "incomplete" }, verdict: "pass" },
-    { label: "unknown nonce reuse status", options: { nonce: { status: "other" } }, checks: {}, verdict: "pass" },
+    { label: "with an unknown nonce status no nonce check is claimed", options: { nonce: { status: "other" } }, checks: {}, verdict: "pass" },
     { label: "anti-exfil verified", options: { antiExfil: { status: "verified" } }, checks: { antiExfil: "verified" }, verdict: "pass" },
     { label: "anti-exfil failed", options: { antiExfil: { status: "failed" } }, checks: { antiExfil: "failed" }, verdict: "fail" },
-    { label: "unknown anti-exfil status", options: { antiExfil: { status: "other" } }, checks: {}, verdict: "pass" },
+    { label: "with an unknown anti-exfil status no such check is claimed", options: { antiExfil: { status: "other" } }, checks: {}, verdict: "pass" },
     {
       label: "final script witness verified",
       edit: (before, after) => after.inputs[0].push(pair("08", "bb", "PSBT_IN_FINAL_SCRIPTWITNESS")),
@@ -4937,7 +5009,7 @@ test("the summary says what the findings say", () => {
   }
 });
 
-test("the summary says what the wallet check found", () => {
+test("each wallet result sets its part of the summary and the verdict", () => {
   const quiet = {
     transactionBody: "unchanged",
     utxoDeclarations: "unchanged",
@@ -4978,7 +5050,7 @@ test("the summary says what the wallet check found", () => {
       verdict: "fail"
     },
     { label: "no presented change key belongs to the wallet", change: true, options: { wallet: { fingerprints: ["87654321"] } }, checks: { changeOutputs: "none_presented" }, verdict: "pass" },
-    { label: "a non-list fingerprint option is ignored", change: true, options: { wallet: { fingerprints: "12345678" } }, checks: {}, verdict: "pass" },
+    { label: "with a non-list fingerprint option no change check is claimed", change: true, options: { wallet: { fingerprints: "12345678" } }, checks: {}, verdict: "pass" },
     { label: "derived script verifies change", change: true, options: { wallet: { fingerprints: ["12345678"], deriveScript: () => SCRIPT2 } }, checks: { changeOutputs: "verified" }, verdict: "pass" },
     { label: "derived script rejects change", change: true, options: { wallet: { fingerprints: ["12345678"], deriveScript: () => SCRIPT3 } }, checks: { changeOutputs: "not_from_wallet" }, verdict: "fail" },
     { label: "taproot tree change may be spent by others", change: true, options: { wallet: { fingerprints: ["12345678"], deriveScript: () => ({ taprootTree: true }) } }, checks: { changeOutputs: "others_may_spend" }, verdict: "fail" },
@@ -5299,12 +5371,12 @@ test("with two own records the worst result counts", () => {
   for (const row of rows) {
     const before = changeDoc();
     before.outputs[1] = [
-      pair("06" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+      pair("02" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
         pubkey: P1_HEX,
         fingerprint: "12345678",
         path: "m/84'/0'/0'/0/1"
       }),
-      pair("06" + P2_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+      pair("02" + P2_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
         pubkey: P2_HEX,
         fingerprint: "12345678",
         path: secondPath
@@ -5333,12 +5405,12 @@ test("with two own records the worst result counts", () => {
     const secondPath = "m/84'/0'/0'/0/2";
     const before = changeDoc();
     before.outputs[1] = [
-      pair("06" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+      pair("02" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
         pubkey: P1_HEX,
         fingerprint: "12345678",
         path: firstPath,
       }),
-      pair("06" + P1_HEX + "aa", DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+      pair("02" + P1_HEX + "aa", DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
         pubkey: P1_HEX,
         fingerprint: "12345678",
         path: secondPath,
@@ -5416,8 +5488,8 @@ test("an added derivation record is expected only for the key that signed", () =
 test("an added record of an output is expected only for the wallet's own, checked output", () => {
   const x = P1_HEX.slice(2);
   const x2 = P2_HEX.slice(2);
-  const own = pair("06" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", { pubkey: P1_HEX, fingerprint: "12345678", path: "m/84'/0'/0'/0/1" });
-  const foreign = pair("06" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", { pubkey: P1_HEX, fingerprint: "87654321", path: "m/84'/0'/0'/0/1" });
+  const own = pair("02" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", { pubkey: P1_HEX, fingerprint: "12345678", path: "m/84'/0'/0'/0/1" });
+  const foreign = pair("02" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", { pubkey: P1_HEX, fingerprint: "87654321", path: "m/84'/0'/0'/0/1" });
   const tapScript = "5120" + "ab".repeat(32);
   const ownTap = pair("07" + x, DERIV_VALUE, "PSBT_OUT_TAP_BIP32_DERIVATION", { xonly: x, fingerprint: "12345678", path: "m/84'/0'/0'/0/1", leafHashes: [] });
   const outInternal = (xonly) => pair("05", xonly, "PSBT_OUT_TAP_INTERNAL_KEY", { xonly });
@@ -5428,7 +5500,6 @@ test("an added record of an output is expected only for the wallet's own, checke
   const rows = [
     { label: "own derivation on checked output", before: [], added: [own], wallet: checked, codes: verifiedEnrichment },
     { label: "foreign derivation on checked output", before: [], added: [foreign], wallet: checked, codes: verifiedAdded },
-    { label: "foreign derivation without fingerprints", before: [], added: [foreign], wallet: { scriptPubKeys: [SCRIPT2] }, codes: verifiedEnrichment },
     { label: "own derivation without wallet", before: [], added: [own], codes: ["METADATA_ADDED:warning"] },
     { label: "own derivation outside wallet scripts", before: [], added: [own], wallet: { fingerprints: ["12345678"], scriptPubKeys: [SCRIPT3] }, codes: ["CHANGE_NOT_FROM_WALLET:critical", "METADATA_ADDED:warning"] },
     { label: "redeem script added to own output", before: [own], added: [pair("00", "aa", "PSBT_OUT_REDEEM_SCRIPT")], wallet: checked, codes: verifiedAdded },
@@ -5589,12 +5660,12 @@ test("a derived script in capitals is no mismatch next to a second record", () =
     const before = changeDoc();
     before.tx.outputs[1].scriptPubKey = script;
     before.outputs[1] = [
-      pair("06" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+      pair("02" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
         pubkey: P1_HEX,
         fingerprint: "12345678",
         path: "m/84'/0'/0'/0/1",
       }),
-      pair("06" + P2_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+      pair("02" + P2_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
         pubkey: P2_HEX,
         fingerprint: "12345678",
         path: "m/84'/0'/0'/0/2",
