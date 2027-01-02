@@ -478,6 +478,34 @@ test("Make wipes its stream", () => {
   assert.ok(wipes.count(stream) >= 1);
 });
 
+test("Make wipes the roll digits, their hash, the stream key and the settings the stream is bound to", () => {
+  for (const entry of fixture.dice) {
+    const [threshold, count] = entry.groups[0];
+    const bytes = entry.masterSecret.length / 2;
+    const passphrase = ascii(entry.passphrase);
+    const passphraseDigest = createHash("sha256").update(passphrase).digest();
+    const info = Buffer.concat([
+      Buffer.from("EntropyLab SLIP-39 shares"),
+      Buffer.from([bytes, threshold, count]),
+      passphraseDigest,
+    ]);
+    const wipes = wipedDuring(() => slip39SharesFromDice(entry.rolls, {
+      bytes,
+      threshold,
+      count,
+      passphrase,
+    }));
+    assert.equal(wipes.error, undefined, `${entry.name}: Make error`);
+    assert.equal(wipes.result?.ok, true, `${entry.name}: Make result.ok`);
+    assert.ok(wipes.count(hex(ascii(entry.rolls))) >= 1, `${entry.name}: roll digits wipe`);
+    assert.ok(wipes.count(hex(ascii("EntropyLab SLIP-39 stream" + entry.rolls))) >= 1, `${entry.name}: stream key input wipe`);
+    assert.ok(wipes.count(entry.pool) >= 1, `${entry.name}: pool wipe`);
+    assert.ok(wipes.count(entry.streamKey) >= 1, `${entry.name}: stream key wipe`);
+    assert.ok(wipes.count(hex(passphraseDigest)) >= 1, `${entry.name}: passphrase SHA-256 wipe`);
+    assert.ok(wipes.count(hex(info)) >= 1, `${entry.name}: stream info wipe`);
+  }
+});
+
 // ── Replace these shares: a re-split of the same encrypted master secret ──
 
 test("rolls needed follow the Key Station's table: 50, 62, 75, 87 and 100 for 16 to 32 bytes", () => {
@@ -795,6 +823,50 @@ test("the re-split stream is bound to the new settings and the old set, as node:
     assert.equal(streamKey.toString("hex"), entry.streamKey, entry.name);
     const stream = Buffer.from(hkdfSync("sha256", streamKey, Buffer.alloc(0), info, 2));
     if (!entry.keptIdentifier) assert.equal(((stream[0] << 8) | stream[1]) & 0x7fff, entry.identifier, entry.name);
+  }
+});
+
+test("a re-split wipes the rolls, the stream and its key, the old set's values, the new shares it read back and the encrypted secret", () => {
+  for (const entry of fixture.resplit) {
+    const base = fixture.sets.find((set) => set.name === entry.base);
+    const [threshold, count] = entry.groups[0];
+    const ems = Buffer.from(base.encryptedMasterSecret, "hex");
+    const values = drawnValues(base, base.groups.slice(0, base.groupThreshold).map((_, group) => group));
+    const parts = [Buffer.from([base.identifier >> 8, base.identifier & 255, base.extendable ? 1 : 0, base.iterationExponent, ems.length]), ems];
+    for (const { level, group, x, bytes } of values) parts.push(Buffer.from([level === "group" ? 0 : 1, group ?? 255, x, bytes.length]), bytes);
+    const digestInput = Buffer.concat(parts);
+    const binding = createHash("sha256").update(digestInput).digest();
+    assert.equal(binding.toString("hex"), entry.binding, `${entry.name}: old set digest input SHA-256`);
+    const info = Buffer.concat([Buffer.from("EntropyLab SLIP-39 re-split"), Buffer.from([base.encryptedMasterSecret.length / 2, threshold, count]), binding]);
+    const streamKey = createHash("sha256").update("EntropyLab SLIP-39 re-split stream").update(entry.rolls).digest();
+    const n = ems.length;
+    const streamLength = (entry.keptIdentifier ? 0 : 2) + (threshold - 2) * n + n - 4;
+    const stream = Buffer.from(hkdfSync("sha256", streamKey, Buffer.alloc(0), info, streamLength));
+    const identifierDraw = entry.keptIdentifier ? null : stream.subarray(0, 2);
+    const oldShares = parse(entry.old);
+    const newShares = parse(entry.mnemonics);
+    const wipes = wipedDuring(() => slip39ResplitFromDice(oldShares, entry.rolls, { threshold, count }));
+    const result = wipes.result;
+    assert.equal(wipes.error, undefined, `${entry.name}: re-split error`);
+    assert.equal(result?.ok, true, `${entry.name}: re-split result.ok`);
+    assert.ok(wipes.count(hex(ascii(entry.rolls))) >= 1, `${entry.name}: roll digits wipe`);
+    assert.ok(wipes.count(hex(ascii("EntropyLab SLIP-39 re-split stream" + entry.rolls))) >= 1, `${entry.name}: stream key input wipe`);
+    assert.ok(wipes.count(entry.streamKey) >= 1, `${entry.name}: stream key wipe`);
+    assert.ok(wipes.count(entry.binding) >= 1, `${entry.name}: old set digest wipe`);
+    assert.ok(wipes.count(hex(info)) >= 1, `${entry.name}: stream info wipe`);
+    assert.ok(wipes.count(hex(stream)) >= 1, `${entry.name}: stream wipe`);
+    assert.ok(wipes.count(hex(digestInput)) >= 1, `${entry.name}: old set digest input wipe`);
+    if (!entry.keptIdentifier) assert.ok(wipes.count(hex(identifierDraw)) >= 1, `${entry.name}: new identifier draw wipe`);
+    for (const [index, { bytes }] of values.entries()) {
+      assert.ok(wipes.count(hex(bytes)) >= 1, `${entry.name}: old set value ${index} wipe`);
+    }
+    for (const [index, share] of newShares.slice(0, threshold).entries()) {
+      assert.ok(wipes.count(hex(share.value)) >= 2, `${entry.name}: new share ${index + 1} value made and read-back wipes`);
+    }
+    // 5 and 4 are the copy counts the code makes today; a version with
+    // fewer copies may lower them.
+    const expectedEmsWipes = base.groups.length === 1 ? 5 : 4;
+    assert.ok(wipes.count(hex(ems)) >= expectedEmsWipes, `${entry.name}: encrypted secret wipe count`);
   }
 });
 
