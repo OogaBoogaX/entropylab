@@ -555,6 +555,263 @@ test("F18b enrichment consistency: unmatched derivation, verified output, global
   assert.deepEqual(xpubReport.findings.map((f) => [f.code, f.severity]), [["METADATA_ENRICHMENT", "info"]]);
 });
 
+test("F18c beside a Taproot signature an added key record is expected only for a key that was sent or signed", () => {
+  const x = P1_HEX.slice(2);
+  const other = P2_HEX.slice(2);
+  const utxo = pair("01", "cc", "PSBT_IN_WITNESS_UTXO", { value: "150000", scriptPubKey: "5120" + "22".repeat(32) });
+  const internal = (k) => pair("17", k, "PSBT_IN_TAP_INTERNAL_KEY", { xonly: k });
+  const origin = (k) => pair("16" + k, DERIV_VALUE, "PSBT_IN_TAP_BIP32_DERIVATION", { xonly: k, fingerprint: "12345678", path: "m/86'/0'/0'/0/0" });
+  const keySig = pair("13", "11".repeat(64), "PSBT_IN_TAP_KEY_SIG", {});
+  const leafSig = pair("14" + x + "aa".repeat(32), "11".repeat(64), "PSBT_IN_TAP_SCRIPT_SIG", { xonly: x });
+  const rows = [
+    {
+      label: "key-path signature and matching origin",
+      before: [utxo, internal(x)],
+      signature: keySig,
+      added: origin(x),
+      code: "METADATA_ENRICHMENT",
+      severity: "info",
+    },
+    {
+      label: "key-path signature and unrelated origin",
+      before: [utxo, internal(x)],
+      signature: keySig,
+      added: origin(other),
+      code: "METADATA_ADDED",
+      severity: "warning",
+    },
+    {
+      label: "key-path signature and matching internal key",
+      before: [utxo, origin(x)],
+      signature: keySig,
+      added: internal(x),
+      code: "METADATA_ENRICHMENT",
+      severity: "info",
+    },
+    {
+      label: "key-path signature and unrelated internal key",
+      before: [utxo, origin(x)],
+      signature: keySig,
+      added: internal(other),
+      code: "METADATA_ADDED",
+      severity: "warning",
+    },
+    {
+      label: "script signature and matching internal key",
+      before: [utxo, origin(x)],
+      signature: leafSig,
+      added: internal(x),
+      code: "METADATA_ENRICHMENT",
+      severity: "info",
+    },
+    {
+      label: "script signature and unrelated internal key",
+      before: [utxo, origin(x)],
+      signature: leafSig,
+      added: internal(other),
+      code: "METADATA_ADDED",
+      severity: "warning",
+    },
+    {
+      label: "returned internal key has a decode error",
+      before: [utxo, origin(x)],
+      signature: keySig,
+      added: { ...internal(x), decodeError: "bad" },
+      code: "METADATA_ADDED",
+      severity: "warning",
+    },
+    {
+      label: "sent origin has a decode error",
+      before: [utxo, origin(x), { ...origin(other), decodeError: "bad" }],
+      signature: keySig,
+      added: pair("16" + other + "00", DERIV_VALUE, "PSBT_IN_TAP_BIP32_DERIVATION", { xonly: other, fingerprint: "12345678", path: "m/86'/0'/0'/0/1" }),
+      code: "METADATA_ADDED",
+      severity: "warning",
+    },
+    {
+      label: "sent file names no key, internal key added",
+      unknownSigner: true,
+      before: [utxo],
+      signature: keySig,
+      added: internal(x),
+      code: "METADATA_ADDED",
+      severity: "warning",
+    },
+    {
+      label: "sent file names no key, origin added",
+      unknownSigner: true,
+      before: [utxo],
+      signature: keySig,
+      added: origin(x),
+      code: "METADATA_ADDED",
+      severity: "warning",
+    },
+    {
+      label: "sent file names no key, script signature names it",
+      unknownSigner: true,
+      before: [utxo],
+      signature: leafSig,
+      added: internal(x),
+      code: "METADATA_ENRICHMENT",
+      severity: "info",
+    },
+    {
+      label: "sent internal key in capitals",
+      before: [utxo, { ...internal(x), decoded: { xonly: x.toUpperCase() } }],
+      signature: keySig,
+      added: origin(x),
+      code: "METADATA_ENRICHMENT",
+      severity: "info",
+    },
+    {
+      label: "added internal key in capitals",
+      before: [utxo, origin(x)],
+      signature: keySig,
+      added: { ...internal(x), decoded: { xonly: x.toUpperCase() } },
+      code: "METADATA_ENRICHMENT",
+      severity: "info",
+    },
+  ];
+  for (const row of rows) {
+    const before = baseDoc({ inputs: [row.before] });
+    const after = baseDoc({ inputs: [[...row.before, row.signature, row.added]] });
+    const out = auditSigner(before, after, {
+      verification: {
+        complete: true,
+        signatures: [{
+          index: 0,
+          name: row.signature.name,
+          key: row.signature.key,
+          valid: true,
+        }],
+      },
+    });
+    assert.equal(out.verdict, row.unknownSigner ? "fail" : "pass", row.label);
+    assert.deepEqual(
+      out.findings.map((finding) => [finding.code, finding.severity]).sort(),
+      [
+        [row.code, row.severity],
+        row.unknownSigner
+          ? ["SIGNER_UNKNOWN", "critical"]
+          : ["SIGNATURE_ADDED", "info"],
+      ].sort(),
+      row.label,
+    );
+  }
+
+  const addedCodes = (report) =>
+    report.findings
+      .filter((f) => f.code.startsWith("METADATA_"))
+      .map((f) => [f.code, f.severity, f.index]);
+
+  {
+    const two = baseDoc();
+    const inputs = [two.tx.inputs[0], { ...two.tx.inputs[0], vout: 7 }];
+    const first = [utxo, internal(other)];
+    const second = [utxo, internal(x)];
+    const docOf = (maps) => baseDoc({ tx: { ...two.tx, inputs }, inputs: maps });
+    const run = (added) => {
+      const before = docOf([first, second]);
+      const after = docOf([first, [...second, keySig, added]]);
+      return auditSigner(before, after, {
+        verification: {
+          complete: true,
+          signatures: [
+            { index: 1, name: keySig.name, key: keySig.key, valid: true },
+          ],
+        },
+      });
+    };
+    assert.deepEqual(
+      addedCodes(run(origin(x))),
+      [["METADATA_ENRICHMENT", "info", 1]],
+      "own key of the second input",
+    );
+    assert.deepEqual(
+      addedCodes(run(origin(other))),
+      [["METADATA_ADDED", "warning", 1]],
+      "key of the first input",
+    );
+  }
+
+  {
+    const p2wpkh = {
+      ...utxo,
+      decoded: {
+        ...utxo.decoded,
+        scriptPubKey: "0014" + "22".repeat(20),
+      },
+    };
+    const before = baseDoc({ inputs: [[p2wpkh]] });
+    const after = baseDoc({
+      inputs: [
+        [
+          p2wpkh,
+          pair("02" + x, "30".repeat(70), "PSBT_IN_PARTIAL_SIG", { pubkey: x }),
+          internal(x),
+        ],
+      ],
+    });
+    assert.deepEqual(
+      addedCodes(auditSigner(before, after)),
+      [["METADATA_ADDED", "warning", 0]],
+      "a 32-byte key beside an ECDSA record",
+    );
+  }
+});
+
+test("F18d an origin record added to a change output is expected only under a fingerprint of the wallet", () => {
+  const script = changeDoc().tx.outputs[1].scriptPubKey;
+  const origin = (fingerprint) => pair("02" + P1_HEX, DERIV_VALUE, "PSBT_OUT_BIP32_DERIVATION", {
+    pubkey: P1_HEX,
+    fingerprint,
+    path: "m/84'/0'/0'/0/1",
+  });
+  const rows = [
+    {
+      label: "own fingerprint, script list",
+      fingerprint: "12345678",
+      wallet: { fingerprints: ["12345678"], scriptPubKeys: [script] },
+      expected: ["METADATA_ENRICHMENT", "info"],
+    },
+    {
+      label: "own fingerprint in capitals",
+      fingerprint: "ABCDEF12",
+      wallet: { fingerprints: ["abcdef12"], scriptPubKeys: [script] },
+      expected: ["METADATA_ENRICHMENT", "info"],
+    },
+    {
+      label: "foreign fingerprint",
+      fingerprint: "87654321",
+      wallet: { fingerprints: ["12345678"], scriptPubKeys: [script] },
+      expected: ["METADATA_ADDED", "warning"],
+    },
+    {
+      label: "script list without fingerprints",
+      fingerprint: "12345678",
+      wallet: { scriptPubKeys: [script] },
+      expected: ["METADATA_ADDED", "warning"],
+    },
+    {
+      label: "script list with an empty fingerprint list",
+      fingerprint: "12345678",
+      wallet: { fingerprints: [], scriptPubKeys: [script] },
+      expected: ["METADATA_ADDED", "warning"],
+    },
+  ];
+  for (const row of rows) {
+    const before = changeDoc({ outputs: [[], []] });
+    const after = changeDoc({ outputs: [[], [origin(row.fingerprint)]] });
+    const result = auditSigner(before, after, { wallet: row.wallet });
+    assert.deepEqual(
+      result.findings.map((finding) => [finding.code, finding.severity]).sort(),
+      [["CHANGE_VERIFIED", "info"], row.expected].sort(),
+      `${row.label}: findings`,
+    );
+    assert.equal(result.verdict, "pass", `${row.label}: verdict`);
+  }
+});
+
 test("#1670 a tap internal key is not enrichment for script-list-only verification", () => {
   const xonly = P1_HEX.slice(2);
   const internalKey = (value) => pair("05", value, "PSBT_OUT_TAP_INTERNAL_KEY", { xonly: value });

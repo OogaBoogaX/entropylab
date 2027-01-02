@@ -310,6 +310,35 @@ test("descriptor origin that is not an account path → inconsistent at Support"
 
 // ---- Descriptor key path (RE-2) ----------------------------------------
 
+test("a capital H in the descriptor origin is refused like in Bitcoin Core", () => {
+  for (const origin of [
+    `${BIP84_FPR}/84H/0H/0H`,
+    `${BIP84_FPR}/84'/0'/0H`,
+  ]) {
+    const label = `rejected origin ${origin}`;
+    const out = compareRecoveryArtifacts(
+      { mnemonic: BIP84_MNEMONIC, descriptor: desc(`wpkh([${origin}]${BIP84_XPUB}/0/*)`) },
+      { network: "mainnet", receiveIndex: 0 },
+    );
+    assert.equal(out.verdict, "inconsistent", label);
+    assert.equal(out.mismatchAt, "Support", label);
+    const support = out.steps.find((step) => step.name === "Support");
+    assert.ok(support, label);
+    assert.match(support.detail, /could not be parsed/, label);
+  }
+  for (const origin of [
+    `${BIP84_FPR}/84h/0h/0h`,
+    `${BIP84_FPR}/84'/0'/0'`,
+  ]) {
+    const label = `accepted origin ${origin}`;
+    const out = compareRecoveryArtifacts(
+      { mnemonic: BIP84_MNEMONIC, descriptor: desc(`wpkh([${origin}]${BIP84_XPUB}/0/*)`) },
+      { network: "mainnet", receiveIndex: 0 },
+    );
+    assert.equal(out.verdict, "consistent", label);
+  }
+});
+
 test("change-branch descriptor (/1/*) of the same wallet → consistent", () => {
   const changeDesc = desc(`wpkh([${BIP84_FPR}/84'/0'/0']${BIP84_XPUB}/1/*)`);
   const out = compareRecoveryArtifacts(
