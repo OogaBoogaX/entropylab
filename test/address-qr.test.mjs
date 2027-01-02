@@ -13,6 +13,7 @@ import { psbtDiffHtml } from "../src/js/psbt-editor.js";
 import { hodlInitLn, hodlLnSetWorkerFactory } from "../src/js/lightning.js";
 import { mountSeedQrCheck } from "../src/js/seedqr-check.js";
 import { loadAppFunctions } from "./app-slice-harness.mjs";
+import { VANITY_SCRIPTS } from "../src/js/vanity.js";
 
 const ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
 
@@ -232,6 +233,82 @@ test("a cancelled vanity update cannot mark its match saved on the active key", 
     if (saved) Object.defineProperty(globalThis, "document", saved);
     else delete globalThis.document;
   }
+});
+
+test("the vanity note says why a prefix can never match", async () => {
+  let script = "p2sh-p2wpkh";
+  const calls = [];
+  const elements = {
+    "vanity-estimate": { textContent: "", hidden: true },
+    "vanity-prefix": { value: "" },
+  };
+  const stubs = {
+    document: { getElementById: (id) => elements[id] ?? null },
+    hodlVanityScriptId: () => script,
+    hodlVanityScript: () => VANITY_SCRIPTS[script],
+    hodlVanityMethod: () => "derivation",
+    hodlVanityExpectedRate: () => 0,
+    hodlVanityBenchPending: false,
+    hodlVanityRunning: false,
+    hodlTText: (key, vars) => { calls.push({ key, vars }); return key; },
+    hodlVanityFormatCount: String,
+  };
+  const { hodlVanityEstimate } = await loadAppFunctions(["hodlVanityEstimate"], { stubs });
+  const note = elements["vanity-estimate"];
+  const run = (nextScript, typed) => {
+    script = nextScript;
+    elements["vanity-prefix"].value = typed;
+    note.textContent = "";
+    note.hidden = true;
+    calls.length = 0;
+    hodlVanityEstimate();
+  };
+  const rows = [
+    ["p2sh-p2wpkh", "S", "refused", "range"],
+    ["p2sh-p2wpkh", "R3", "refused", "range"],
+    ["p2sh-p2wpkh", "S" + "1".repeat(26), "refused", "range"],
+    // Inside the range, with a checksum that fits no address.
+    ["p2sh-p2wpkh", "A" + "1".repeat(27), "refused"],
+    ["p2sh-p2wpkh", "1h1vYVSYuKP6AhS86fbRdMw9XHieotbSU", "refused"],
+    ["p2pkh", "1".repeat(21), "refused"],
+    ["p2pkh", "R" + "1".repeat(32), "refused"],
+    ["p2sh-p2wpkh", "A", "estimate"],
+    ["p2pkh", "a", "estimate"],
+    ["p2sh-p2wpkh", "", "nothing"],
+  ];
+  const refusedCalls = [];
+  let estimateKey;
+  for (const [nextScript, typed, state, reason] of rows) {
+    run(nextScript, typed);
+    if (state === "refused") {
+      assert.equal(note.hidden, false);
+      assert.notEqual(note.textContent, "");
+      const call = calls[calls.length - 1];
+      assert.ok(call);
+      assert.equal(call.vars.type, VANITY_SCRIPTS[script].label);
+      assert.equal(call.vars.prefix, VANITY_SCRIPTS[script].prefix + typed);
+      assert.equal(Boolean(call.vars.first && call.vars.last), reason === "range", typed);
+      refusedCalls.push(call);
+    } else if (state === "estimate") {
+      assert.equal(note.hidden, false);
+      const estimate = calls.find((call) => call.vars?.prefix && call.vars?.count);
+      assert.ok(estimate);
+      estimateKey = estimate.key;
+    } else {
+      assert.equal(note.hidden, true);
+      assert.equal(note.textContent, "");
+    }
+  }
+  assert.ok(estimateKey);
+  for (const call of refusedCalls) {
+    assert.notEqual(call.key, estimateKey);
+  }
+  run("p2sh-p2wpkh", "S");
+  assert.equal(note.hidden, false);
+  elements["vanity-prefix"].value = "";
+  hodlVanityEstimate();
+  assert.equal(note.hidden, true);
+  assert.equal(note.textContent, "");
 });
 
 test("an empty address renders no button", () => {

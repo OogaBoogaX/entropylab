@@ -434,6 +434,116 @@ test("validateVanityRange bounds the counter to the passphrase space (u64)", () 
   assert.throws(() => validateVanityRange(11, 0n, 1n << 64n), /64-bit counter/);
 });
 
+test("a prefix with one bad character among good ones is refused", () => {
+  const rows = [
+    { label: "p2wpkh trailing b", script: "p2wpkh", prefix: "bc1qqb", control: "bc1qqq" },
+    { label: "p2wpkh leading b", script: "p2wpkh", prefix: "bc1qbq", control: "bc1qqq" },
+    { label: "p2pkh trailing zero", script: "p2pkh", prefix: "1A0", control: "1AA" },
+    { label: "p2pkh leading zero", script: "p2pkh", prefix: "10A", control: "1AA" },
+    { label: "p2tr trailing 1", script: "p2tr", prefix: "bc1pq1", control: "bc1pqq" },
+    { label: "sp trailing b", script: "sp", prefix: "sp1qqgb", control: "sp1qqgq" },
+  ];
+  for (const row of rows) {
+    assert.throws(() => validateVanityPrefix(row.prefix, row.script), undefined, row.label);
+    assert.equal(validateVanityPrefix(row.control, row.script), row.control, `${row.label} control`);
+  }
+  assert.equal(validateVanityPrefix(" bc1qq "), "bc1qq", "surrounding spaces");
+  for (const row of [
+    { label: "undefined prefix", prefix: undefined },
+    { label: "null prefix", prefix: null },
+  ]) {
+    assert.throws(() => validateVanityPrefix(row.prefix), undefined, row.label);
+  }
+});
+
+test("the longest inputs are accepted", () => {
+  const longestPrefix = "bc1" + "q".repeat(33) + "9e75rs";
+  assert.equal(validateVanityPrefix(longestPrefix), longestPrefix, "42-character p2wpkh prefix");
+  assert.throws(() => validateVanityPrefix(longestPrefix + "q"), undefined, "43-character p2wpkh prefix");
+
+  const longestMnemonic = "x".repeat(VANITY_MAX_MNEMONIC_LEN);
+  assert.equal(validateVanityMnemonic(longestMnemonic), longestMnemonic, "mnemonic at the byte limit");
+  assert.throws(() => validateVanityMnemonic(longestMnemonic + "x"), undefined, "mnemonic one byte over the limit");
+  assert.throws(() => validateVanityMnemonic(undefined), undefined, "undefined mnemonic");
+  assert.equal(validateVanityPassphrase(undefined), "", "undefined passphrase");
+
+  assert.deepEqual(
+    validateVanityRange(32, 0n, 1n),
+    { passLen: 32, start: 0n, count: 1n },
+    "32-character passphrase range",
+  );
+  assert.throws(() => validateVanityRange(33, 0n, 1n), undefined, "33-character passphrase range");
+});
+
+test("a derivation path is read exactly", () => {
+  const accepted = [
+    { label: "zero index", path: "m/0", indexes: [0] },
+    { label: "largest unhardened index", path: "m/2147483647", indexes: [2147483647] },
+    { label: "largest hardened index", path: "m/2147483647'", indexes: [4294967295] },
+    { label: "surrounding spaces", path: " m/1 ", indexes: [1] },
+    { label: "sixteen components", path: "m" + "/1".repeat(16), indexes: Array(16).fill(1) },
+  ];
+  for (const row of accepted) {
+    assert.deepEqual(vanityPathIndexes(row.path), row.indexes, row.label);
+  }
+
+  const refused = [
+    { label: "missing first slash", path: "m84/0" },
+    { label: "trailing slash", path: "m/84'/" },
+    { label: "suffix after hardened marker", path: "m/84'x/0" },
+    { label: "non-numeric component", path: "m/x84'/0" },
+    { label: "negative index", path: "m/-1" },
+    { label: "prefix before m", path: "am/5" },
+    { label: "missing m", path: "/5m" },
+    { label: "empty component", path: "m//1" },
+    { label: "two hardened markers", path: "m/1''" },
+    { label: "fractional index", path: "m/1.5" },
+    { label: "space inside component", path: "m/ 1" },
+    { label: "undefined path", path: undefined },
+    { label: "null path", path: null },
+  ];
+  for (const row of refused) {
+    assert.throws(() => vanityPathIndexes(row.path), undefined, row.label);
+  }
+});
+
+test("the buckets hold every candidate once", () => {
+  assert.deepEqual(
+    vanityBuckets(10n, 7n, 3),
+    [
+      { start: 10n, count: 3n },
+      { start: 13n, count: 2n },
+      { start: 15n, count: 2n },
+    ],
+    "three uneven buckets",
+  );
+
+  for (const row of [
+    { label: "zero workers", workers: 0 },
+    { label: "negative workers", workers: -1 },
+    { label: "NaN workers", workers: NaN },
+  ]) {
+    assert.deepEqual(vanityBuckets(10n, 7n, row.workers), [{ start: 10n, count: 7n }], row.label);
+  }
+
+  const buckets = vanityBuckets(0n, 100n, 100);
+  assert.equal(buckets.length, 64, "100 workers capped at 64");
+  assert.equal(buckets.reduce((sum, bucket) => sum + bucket.count, 0n), 100n);
+  assert.equal(buckets[0].start, 0n);
+  for (let i = 1; i < buckets.length; i++) {
+    const previous = buckets[i - 1];
+    assert.equal(buckets[i].start, previous.start + previous.count);
+  }
+  assert.deepEqual(
+    vanityBuckets(10n, 2n, 5),
+    [
+      { start: 10n, count: 1n },
+      { start: 11n, count: 1n },
+    ],
+    "five workers for two candidates",
+  );
+});
+
 test("validateVanityIndexRange bounds the account index to 2^31", () => {
   assert.deepEqual(validateVanityIndexRange(0n, 100n), { start: 0n, count: 100n });
   assert.deepEqual(validateVanityIndexRange(BigInt(VANITY_MAX_INDEX), 1n), { start: BigInt(VANITY_MAX_INDEX), count: 1n });
@@ -469,9 +579,9 @@ test("vanityPathIndexes and vanityPathString round-trip BIP32 paths", () => {
 });
 
 test("estimateVanityWork uses the selected address alphabet", () => {
-  assert.equal(estimateVanityWork("1a", "p2pkh"), 58n);
-  assert.equal(estimateVanityWork("1ab", "p2pkh"), 3364n);
-  assert.equal(estimateVanityWork("1abc", "p2pkh"), 195112n);
+  assert.equal(estimateVanityWork("1a", "p2pkh"), 1354n);
+  assert.equal(estimateVanityWork("1ab", "p2pkh"), 78509n);
+  assert.equal(estimateVanityWork("1abc", "p2pkh"), 4553521n);
   assert.equal(estimateVanityWork("bc1qz", "p2wpkh"), 32n);
   assert.equal(estimateVanityWork("bc1qzz", "p2wpkh"), 1024n);
   assert.equal(estimateVanityWork("bc1pz", "p2tr"), 32n);
@@ -479,6 +589,482 @@ test("estimateVanityWork uses the selected address alphabet", () => {
   assert.equal(estimateVanityWork("sp1qqg", "sp"), 8n);
   assert.equal(estimateVanityWork("sp1qqgz", "sp"), 256n);
   assert.equal(estimateVanityWork("sp1qq", "sp"), 1n);
+  // All 160 bits of the hash, and nothing for the checksum behind them.
+  assert.equal(estimateVanityWork("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "p2wpkh"), 2n ** 160n);
+});
+
+function fakePool(callbacks = {}) {
+  const workers = [];
+  const log = [];
+  const loggedCallbacks = {};
+  for (const name of ["onProgress", "onMatch", "onDone", "onError"]) {
+    loggedCallbacks[name] = (argument) => {
+      log.push([name, argument]);
+      callbacks[name]?.(argument);
+    };
+  }
+  const grinder = new VanityGrinder(loggedCallbacks, () => {
+    const worker = {
+      posted: [],
+      terminated: false,
+      onmessage: null,
+      onerror: null,
+      postMessage(message, transfer) {
+        this.posted.push([message, transfer]);
+      },
+      terminate() {
+        this.terminated = true;
+      },
+      say(data) {
+        this.onmessage({ data });
+      },
+      breakDown(message) {
+        this.onerror({ message });
+      },
+    };
+    workers.push(worker);
+    return { worker, url: null };
+  });
+  return { grinder, workers, log };
+}
+
+function runOptions(extra = {}) {
+  return {
+    method: "derivation",
+    script: "p2wpkh",
+    prefix: "bc1qq",
+    start: 0n,
+    count: 100n,
+    workers: 2,
+    passphrase: "secret",
+    path: [0],
+    node: new Uint8Array(64).fill(7),
+    counterSlot: 0,
+    pathPrefix: [],
+    ...extra,
+  };
+}
+
+test("a worker that reports an error ends the run once", () => {
+  const check = (report, expected, withoutMessage = false) => {
+    const { grinder, workers, log } = fakePool();
+    grinder.start(runOptions());
+    for (const worker of workers) worker.say({ type: "ready" });
+    if (withoutMessage) {
+      report(workers[0]);
+    } else {
+      report(workers[0], "broken");
+    }
+    report(workers[1], "later");
+    assert.deepEqual(log.map(([name]) => name), ["onError", "onDone"]);
+    if (expected === undefined) {
+      assert.equal(typeof log[0][1], "string");
+      assert.ok(log[0][1].length > 0);
+    } else {
+      assert.equal(log[0][1], expected);
+    }
+    assert.equal(log[1][1].stopped, true);
+    assert.equal(grinder.running, false);
+    assert.ok(workers.every((worker) => worker.terminated));
+  };
+  check((worker, message) => worker.say({ type: "error", message }), "broken");
+  check((worker, message) => worker.breakDown(message), "broken");
+  check((worker, message) => worker.breakDown(message), undefined, true);
+});
+
+test("a worker that is ready only after stop() is terminated without the job", () => {
+  const { grinder, workers, log } = fakePool();
+  grinder.start(runOptions());
+  workers[0].say({ type: "ready" });
+  grinder.stop();
+  workers[1].say({ type: "ready" });
+  assert.equal(workers[1].terminated, true);
+  assert.equal(
+    workers[1].posted.some(([message]) => message.type === "grind"),
+    false,
+  );
+  assert.deepEqual(log, []);
+  workers[0].say({ type: "done", done: 50n, stopped: false });
+  assert.deepEqual(log.map(([name]) => name), ["onDone"]);
+  assert.equal(log[0][1].stopped, true);
+  assert.equal(log[0][1].done, 50n);
+  assert.equal(log[0][1].total, 100n);
+});
+
+test("stop() tells every worker", () => {
+  const { grinder, workers } = fakePool();
+  grinder.start(runOptions());
+  for (const worker of workers) worker.say({ type: "ready" });
+  grinder.stop();
+  for (const worker of workers) {
+    assert.deepEqual(worker.posted.at(-1)[0], { type: "stop" });
+  }
+});
+
+test("a second start() ends the first run, and its late messages are ignored", () => {
+  const sendLateMessages = (worker) => {
+    const posted = worker.posted.length;
+    worker.say({ type: "progress", done: 9n, matches: [] });
+    worker.say({ type: "done", done: 50n, stopped: false });
+    worker.say({ type: "error", message: "late" });
+    worker.say({ type: "ready" });
+    assert.equal(worker.posted.length, posted);
+  };
+  {
+    const { grinder, workers, log } = fakePool();
+    grinder.start(runOptions());
+    const oldWorkers = [...workers];
+    for (const worker of oldWorkers) worker.say({ type: "ready" });
+    grinder.start(runOptions());
+    assert.equal(workers.length, 4);
+    assert.ok(oldWorkers.every((worker) => worker.terminated));
+    sendLateMessages(oldWorkers[0]);
+    assert.deepEqual(log, []);
+  }
+  {
+    const { grinder, workers, log } = fakePool();
+    grinder.start(runOptions());
+    for (const worker of workers) worker.say({ type: "ready" });
+    grinder.cancel();
+    assert.ok(workers.every((worker) => worker.terminated));
+    sendLateMessages(workers[0]);
+    assert.deepEqual(log, []);
+  }
+  {
+    const { grinder, workers, log } = fakePool();
+    grinder.start(runOptions());
+    for (const worker of workers) worker.say({ type: "ready" });
+    workers[0].say({ type: "error", message: "broken" });
+    assert.deepEqual(log.map(([name]) => name), ["onError", "onDone"]);
+    const entries = log.length;
+    sendLateMessages(workers[0]);
+    assert.equal(log.length, entries);
+    assert.equal(log.at(-1)[0], "onDone");
+  }
+});
+
+test("the derivation grind sends no passphrase to the workers", () => {
+  const startJobs = (options) => {
+    const { grinder, workers } = fakePool();
+    grinder.start(options);
+    for (const worker of workers) worker.say({ type: "ready" });
+    return workers.map((worker) => {
+      const [message, transfer] = worker.posted.at(-1);
+      assert.equal(message.type, "grind");
+      assert.equal(transfer.length, 2);
+      assert.equal(transfer[0], message.key);
+      assert.equal(transfer[1], message.salt);
+      return message;
+    });
+  };
+  const assertPrivateBuffers = (jobs) => {
+    assert.notEqual(jobs[0].key, jobs[1].key);
+    assert.notEqual(jobs[0].salt, jobs[1].salt);
+  };
+  const options = runOptions();
+  const derivationJobs = startJobs(options);
+  for (const job of derivationJobs) {
+    assert.equal(job.salt.byteLength, 0);
+    assert.deepEqual(new Uint8Array(job.key), options.node);
+  }
+  assertPrivateBuffers(derivationJobs);
+
+  const encoder = new TextEncoder();
+  const passphraseJobs = startJobs(runOptions({
+    method: "passphrase",
+    mnemonic: "words",
+    passphrase: "secret",
+    passLen: 2,
+  }));
+  for (const job of passphraseJobs) {
+    assert.deepEqual(new Uint8Array(job.salt), encoder.encode("secret"));
+    assert.deepEqual(new Uint8Array(job.key), encoder.encode("words"));
+  }
+  assertPrivateBuffers(passphraseJobs);
+});
+
+test("progress carries what is done, the total and the rate", () => {
+  const { grinder, workers, log } = fakePool();
+  grinder.start(runOptions());
+  for (const worker of workers) worker.say({ type: "ready" });
+  workers[0].say({ type: "progress", done: 10n, matches: [] });
+  workers[1].say({ type: "progress", done: 15n, matches: [] });
+  const updates = log.filter(([name]) => name === "onProgress");
+  assert.equal(updates.length, 2);
+  const progress = updates.at(-1)[1];
+  assert.equal(progress.done, 25n);
+  assert.equal(progress.total, 100n);
+  assert.ok(Number.isFinite(progress.rate));
+  assert.ok(progress.rate >= 0);
+});
+
+test("the buckets cover the run", () => {
+  const { grinder, workers, log } = fakePool();
+  grinder.start(runOptions({ start: 5n, count: 101n }));
+  for (const worker of workers) worker.say({ type: "ready" });
+  const jobs = workers.map((worker) => worker.posted.at(-1)[0]);
+  assert.deepEqual(
+    jobs.map(({ start, count }) => ({ start, count })),
+    [
+      { start: 5n, count: 51n },
+      { start: 56n, count: 50n },
+    ],
+  );
+  workers[0].say({ type: "done", done: 51n, stopped: false });
+  assert.deepEqual(log, []);
+  workers[1].say({ type: "done", done: 50n, stopped: false });
+  assert.deepEqual(log.map(([name]) => name), ["onDone"]);
+  assert.equal(log[0][1].stopped, false);
+  assert.equal(log[0][1].done, 101n);
+  assert.equal(log[0][1].nextStart, 106n);
+  assert.equal(grinder.running, false);
+});
+
+test("a stop or a cancel does not reach into the next run", () => {
+  const { grinder, workers } = fakePool();
+
+  grinder.start(runOptions());
+  grinder.stop();
+  grinder.start(runOptions());
+  assert.equal(workers.length, 4, "the second start creates two new workers");
+  workers[2].say({ type: "ready" });
+  workers[3].say({ type: "ready" });
+  for (let index = 2; index < 4; index += 1) {
+    assert.ok(
+      workers[index].posted.some(([message]) => message.type === "grind"),
+      `worker ${index} is not blocked by the previous run's stop`,
+    );
+  }
+
+  grinder.cancel();
+  assert.equal(grinder.running, false, "cancel marks the grinder as not running");
+
+  grinder.start(runOptions());
+  assert.equal(workers.length, 6, "the third start creates two new workers");
+  const earlierCounts = workers.slice(0, 4).map((worker) => worker.posted.length);
+  grinder.stop();
+
+  for (let index = 0; index < earlierCounts.length; index += 1) {
+    assert.equal(
+      workers[index].posted.length,
+      earlierCounts[index],
+      `the last stop does not message earlier worker ${index}`,
+    );
+  }
+  for (let index = 4; index < 6; index += 1) {
+    assert.deepEqual(
+      workers[index].posted.at(-1)?.[0],
+      { type: "stop" },
+      `the last message to current worker ${index} is stop`,
+    );
+  }
+});
+
+test("the end of a run is told once, and the run is over by then", () => {
+  const runningAtDone = [];
+  const pool = fakePool({
+    onDone: () => {
+      runningAtDone.push(pool.grinder.running);
+    },
+  });
+
+  pool.grinder.start(runOptions());
+  pool.workers[0].say({ type: "ready" });
+  pool.workers[1].say({ type: "ready" });
+  pool.workers[0].say({ type: "done", done: 50n, stopped: false });
+  pool.workers[1].say({ type: "done", done: 50n, stopped: false });
+  pool.workers[0].say({ type: "error", message: "late" });
+
+  const completions = pool.log.filter(([name]) => name === "onDone");
+  assert.equal(completions.length, 1, "a late worker error does not finish the run again");
+  assert.equal(completions[0][1].stopped, false, "the natural completion is not marked stopped");
+  assert.deepEqual(runningAtDone, [false], "running is false before onDone is called");
+});
+
+test("the pool zeroes its own key and salt", () => {
+  const mnemonic = "w".repeat(64);
+  const passphrase = "correct horse";
+  const keyText = new TextEncoder().encode(mnemonic);
+  const saltText = new TextEncoder().encode(passphrase);
+  const seen = new Set();
+  const originalSlice = Uint8Array.prototype.slice;
+  const startPool = () => {
+    const pool = fakePool();
+    pool.grinder.start(runOptions({
+      method: "passphrase",
+      mnemonic,
+      passphrase,
+      passLen: 2,
+    }));
+    return pool;
+  };
+
+  Uint8Array.prototype.slice = function () {
+    if (this.length === 64 || this.length === saltText.length) {
+      seen.add(this);
+    }
+    return Reflect.apply(originalSlice, this, arguments);
+  };
+
+  try {
+    const first = startPool();
+    first.workers[0].say({ type: "ready" });
+    first.workers[1].say({ type: "ready" });
+
+    assert.equal(seen.size, 2, "ready workers slice only the pool key and salt");
+    const firstArrays = [...seen];
+    const firstKey = firstArrays.find((array) => array.length === 64);
+    const firstSalt = firstArrays.find((array) => array.length === saltText.length);
+    assert.ok(firstKey && firstSalt, "the observed arrays have the key and salt lengths");
+    assert.ok(firstKey.every((byte) => byte === 0), "the pool key is zeroed after both workers are ready");
+    assert.ok(firstSalt.every((byte) => byte === 0), "the pool salt is zeroed after both workers are ready");
+
+    for (const [index, worker] of first.workers.entries()) {
+      const posted = worker.posted.find(([message]) => message.type === "grind");
+      assert.ok(posted, `worker ${index} has a grind message`);
+      const [message] = posted;
+      assert.deepEqual(new Uint8Array(message.key), keyText, `worker ${index}'s key copy survives the pool wipe`);
+      assert.deepEqual(new Uint8Array(message.salt), saltText, `worker ${index}'s salt copy survives the pool wipe`);
+    }
+
+    seen.clear();
+    const second = startPool();
+    second.workers[0].say({ type: "ready" });
+
+    assert.equal(seen.size, 2, "one ready worker still slices only the pool key and salt");
+    const secondArrays = [...seen];
+    const secondKey = secondArrays.find((array) => array.length === 64);
+    const secondSalt = secondArrays.find((array) => array.length === saltText.length);
+    assert.ok(secondKey && secondSalt, "the second run observes its own key and salt");
+    assert.deepEqual(secondKey, keyText, "the key remains intact for the second worker");
+    assert.deepEqual(secondSalt, saltText, "the salt remains intact for the second worker");
+
+    second.grinder.cancel();
+    assert.ok(secondKey.every((byte) => byte === 0), "cancel zeroes the pool key");
+    assert.ok(secondSalt.every((byte) => byte === 0), "cancel zeroes the pool salt");
+  } finally {
+    delete Uint8Array.prototype.slice;
+  }
+});
+
+test("the Base58 estimate counts the addresses that really start with the prefix", () => {
+  // Computed outside this project; the short ones also compared with a random sample.
+  const cases = [
+    ["1A", "p2pkh", 23n],
+    ["1Q", "p2pkh", 66n],
+    ["1R", "p2pkh", 1354n],
+    ["11", "p2pkh", 256n],
+    ["111", "p2pkh", 65536n],
+    ["11a", "p2pkh", 78509n],
+    ["1Love", "p2pkh", 4476343n],
+    ["3A", "p2sh-p2wpkh", 23n],
+    ["3Q", "p2sh-p2wpkh", 23n],
+    ["3R", "p2sh-p2wpkh", 836n],
+    ["3R2", "p2sh-p2wpkh", 2186n],
+    ["3R2c", "p2sh-p2wpkh", 86484n],
+    ["31", "p2sh-p2wpkh", 75n],
+    ["31h", "p2sh-p2wpkh", 1375n],
+    ["31h1", "p2sh-p2wpkh", 1021642n],
+    ["32", "p2sh-p2wpkh", 23n],
+    ["1".repeat(20), "p2pkh", 2n ** 152n],
+    ["1".repeat(21), "p2pkh", 2n ** 160n],
+    ["1A1zP1eP5QGefi2DMPTfTL5SLm", "p2pkh", 48185079203814675355368594267128779784904307n],
+    ["1A1zP1eP5QGefi2DMPTfTL5SLmv7", "p2pkh", 146150163733090291820368483271628301965593254298n],
+    ["3R2cuenjG5nFubqX9Wzuukdin2Yf", "p2sh-p2wpkh", 2n ** 159n],
+  ];
+  for (const [prefix, script, expected] of cases) {
+    assert.equal(estimateVanityWork(prefix, script), expected, prefix);
+  }
+});
+
+test("a prefix no Base58 address can have is refused", () => {
+  const refused = [
+    ["3S", "p2sh-p2wpkh"],
+    ["3z", "p2sh-p2wpkh"],
+    ["3R3", "p2sh-p2wpkh"],
+    ["3R2d", "p2sh-p2wpkh"],
+    ["31g", "p2sh-p2wpkh"],
+    ["311", "p2sh-p2wpkh"],
+    ["1R" + "1".repeat(32), "p2pkh"],
+    ["1".repeat(26), "p2pkh"],
+    ["1".repeat(22), "p2pkh"],
+    ["1".repeat(25), "p2pkh"],
+    ["1".repeat(25) + "2", "p2pkh"],
+    ["1".repeat(21) + "5", "p2pkh"],
+    ["1Q" + "1".repeat(32), "p2pkh"],
+    // Real addresses with a wrong last character.
+    ["1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb", "p2pkh"],
+    ["3R2cuenjG5nFubqX9Wzuukdin2YfBbQ6Kx", "p2sh-p2wpkh"],
+    ["31h1vYVSYuKP6AhS86fbRdMw9XHieotbSS", "p2sh-p2wpkh"],
+  ];
+  for (const [prefix, script] of refused) {
+    assert.throws(() => validateVanityPrefix(prefix, script), { code: "impossible-prefix" }, prefix);
+  }
+
+  const accepted = [
+    ["3R2c", "p2sh-p2wpkh"],
+    ["31h1", "p2sh-p2wpkh"],
+    ["3R", "p2sh-p2wpkh"],
+    ["1R", "p2pkh"],
+  ];
+  for (const [prefix, script] of accepted) {
+    assert.equal(validateVanityPrefix(prefix, script), prefix);
+  }
+
+  // The hashes of the first and last of each type are all 00 and all ff.
+  const addresses = [
+    ["1111111111111111111114oLvT2", "p2pkh"],
+    ["1QLbz7JHiBTspS962RLKV8GndWFwi5j6Qr", "p2pkh"],
+    ["1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", "p2pkh"],
+    ["31h1vYVSYuKP6AhS86fbRdMw9XHieotbST", "p2sh-p2wpkh"],
+    ["3R2cuenjG5nFubqX9Wzuukdin2YfBbQ6Kw", "p2sh-p2wpkh"],
+  ];
+  for (const [address, script] of addresses) {
+    for (let length = 2; length <= address.length; length++) {
+      const prefix = address.slice(0, length);
+      assert.equal(validateVanityPrefix(prefix, script), prefix, prefix);
+    }
+    assert.equal(estimateVanityWork(address, script), 2n ** 160n);
+  }
+});
+
+test("a bech32 prefix with a wrong checksum or padding is refused", () => {
+  // From BIP 173, BIP 350 and BIP 352; the last one is the hash of 20 zero bytes.
+  const addresses = [
+    ["bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "p2wpkh"],
+    ["bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0", "p2tr"],
+    ["sp1qqgste7k9hx0qftg6qmwlkqtwuy6cycyavzmzj85c6qdfhjdpdjtdgqjuexzk6murw56suy3e0rd2cgqvycxttddwsvgxe2usfpxumr70xc9pkqwv", "sp"],
+    ["bc1" + "q".repeat(33) + "9e75rs", "p2wpkh"],
+  ];
+  for (const [address, script] of addresses) {
+    for (let length = VANITY_SCRIPTS[script].prefix.length + 1; length <= address.length; length++) {
+      const prefix = address.slice(0, length);
+      assert.equal(validateVanityPrefix(prefix, script), prefix, prefix);
+    }
+    for (let index = address.length - 6; index < address.length; index++) {
+      const wrong = address[index] === "q" ? "p" : "q";
+      for (const text of [
+        address.slice(0, index) + wrong,
+        address.slice(0, index) + wrong + address.slice(index + 1),
+      ]) {
+        assert.throws(() => validateVanityPrefix(text, script), { code: "impossible-prefix" }, text);
+      }
+    }
+    assert.equal(estimateVanityWork(address, script), estimateVanityWork(address.slice(0, -6), script));
+  }
+
+  // The last data character carries padding bits that are always zero.
+  const padded = [
+    ["bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vp", "p2tr"],
+    ["sp1qqgste7k9hx0qftg6qmwlkqtwuy6cycyavzmzj85c6qdfhjdpdjtdgqjuexzk6murw56suy3e0rd2cgqvycxttddwsvgxe2usfpxumr70xp", "sp"],
+  ];
+  for (const [text, script] of padded) {
+    assert.throws(() => validateVanityPrefix(text, script), { code: "impossible-prefix" }, text);
+  }
+  assert.throws(
+    () => validateVanityPrefix("bc1q" + "q".repeat(38), "p2wpkh"),
+    { code: "impossible-prefix" },
+  );
 });
 
 test("the method and script tables match the WASM contract", () => {

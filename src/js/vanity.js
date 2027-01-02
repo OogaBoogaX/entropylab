@@ -22,9 +22,9 @@
 // passphrases sharing leading characters, or a run of account indexes). One
 // Web Worker grinds one range at a time; workers are spawned from an inline
 // Blob source so the shipped file stays self-contained (CSP worker-src blob:).
-import { hash160 } from "./hashes.js";
+import { hash160, sha256 } from "./hashes.js";
 import { addressFromScript } from "./addresses.js";
-import { bech32mEncode, toWords } from "./bech32.js";
+import { bech32mEncode, fromWords, toWords } from "./bech32.js";
 import { VANITY_WASM_B64 } from "./vanity-wasm-b64.js";
 import { VANITY_WORKER_SOURCE } from "./vanity-worker.js";
 
@@ -44,8 +44,8 @@ const VANITY_BECH32_ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 // second is 010xx or 011xx — one of only eight characters — so the fixed
 // prefix is "sp1qq" and the first free character is drawn from `firstFree`.
 export const VANITY_SCRIPTS = Object.freeze({
-  "p2pkh": Object.freeze({ code: 0, label: "Legacy P2PKH", prefix: "1", max: 34, bech32: false }),
-  "p2sh-p2wpkh": Object.freeze({ code: 1, label: "Nested SegWit P2SH-P2WPKH", prefix: "3", max: 34, bech32: false }),
+  "p2pkh": Object.freeze({ code: 0, version: 0, label: "Legacy P2PKH", prefix: "1", max: 34, bech32: false }),
+  "p2sh-p2wpkh": Object.freeze({ code: 1, version: 5, label: "Nested SegWit P2SH-P2WPKH", prefix: "3", max: 34, bech32: false }),
   "p2wpkh": Object.freeze({ code: 2, label: "Native SegWit P2WPKH", prefix: "bc1q", max: 42, bech32: true }),
   "p2tr": Object.freeze({ code: 3, label: "Taproot P2TR", prefix: "bc1p", max: 62, bech32: true }),
   "sp": Object.freeze({ code: 4, label: "Silent Payments BIP-352", prefix: "sp1qq", max: 116, bech32: true, firstFree: "gf2tvdw0" }),
@@ -71,6 +71,85 @@ const wasmBytes = (() => {
 const vanityScript = (script) => VANITY_SCRIPTS[script] ?? VANITY_SCRIPTS.p2wpkh;
 const vanityMethod = (method) => VANITY_METHODS[method] ?? VANITY_METHODS.passphrase;
 
+// Count the addresses below a 25-byte limit. Every smaller payload counts
+// once; the payload of the limit itself counts only if its checksum is below
+// the last four bytes of the limit.
+function base58AddressesBelow(limit) {
+  const payload = limit >> 32n;
+  const bytes = new Uint8Array(21);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[20 - i] = Number((payload >> BigInt(8 * i)) & 0xffn);
+  }
+  const digest = sha256(sha256(bytes));
+  let checksum = 0n;
+  for (const byte of digest.subarray(0, 4)) {
+    checksum = (checksum << 8n) | BigInt(byte);
+  }
+  return payload + (checksum < (limit & 0xffffffffn) ? 1n : 0n);
+}
+
+// Count how many of the 2^160 addresses of this type start with prefix.
+// Each is a 25-byte value: version byte, hash, checksum. Every leading zero
+// byte is written as one "1"; the number behind has at most 35 digits. The
+// prefix has passed the alphabet and first-character checks.
+function base58Matches(prefix, version) {
+  const space = 2n ** 192n;
+  let low = BigInt(version) * space;
+  let high = low + space;
+  let ones = 0;
+  while (prefix[ones] === "1") ones++;
+  const digits = prefix.slice(ones);
+
+  if (version === 0) {
+    if (ones > 25 || (ones === 25 && digits)) return 0n;
+    const upper = 256n ** BigInt(25 - ones);
+    if (upper < high) high = upper;
+    if (digits) {
+      const lower = 256n ** BigInt(24 - ones);
+      if (lower > low) low = lower;
+    }
+  }
+
+  if (!digits) return base58AddressesBelow(high) - base58AddressesBelow(low);
+
+  let value = 0n;
+  for (const character of digits) {
+    value = value * 58n + BigInt(VANITY_BASE58_ALPHABET.indexOf(character));
+  }
+
+  let matches = 0n;
+  for (let length = digits.length; length <= 35; length++) {
+    const scale = 58n ** BigInt(length - digits.length);
+    const start = value * scale;
+    const end = (value + 1n) * scale;
+    const from = start > low ? start : low;
+    const to = end < high ? end : high;
+    if (to > from) matches += base58AddressesBelow(to) - base58AddressesBelow(from);
+  }
+  return matches;
+}
+
+// The last six characters of a bech32 address are a checksum of the ones before.
+const BECH32_CHECKSUM_LENGTH = 6;
+
+// A bech32 prefix that holds every data character belongs to one payload only,
+// so it must be the start of that payload's address: the padding bits are zero
+// and each checksum character is right. Whether the keys in it are valid points
+// is not asked.
+function bech32PrefixPossible(value, script) {
+  const dataEnd = vanityScript(script).max - BECH32_CHECKSUM_LENGTH;
+  if (value.length < dataEnd) return true;
+  // The data starts behind "bc1q", "bc1p" or "sp1q".
+  const words = [...value.slice(4, dataEnd)].map((character) => VANITY_BECH32_ALPHABET.indexOf(character));
+  let payload;
+  try {
+    payload = fromWords(words);
+  } catch {
+    return false;
+  }
+  return vanityAddressFromRecord({ payload }, script).startsWith(value);
+}
+
 // A vanity prefix must start with the selected address type's fixed leading
 // characters. That fixed prefix alone would match every address of the type,
 // so at least one more character is required to keep results meaningful (and
@@ -88,6 +167,10 @@ export function validateVanityPrefix(prefix, script = "p2wpkh") {
   }
   if (meta.firstFree && !meta.firstFree.includes(value[meta.prefix.length])) {
     throw new Error(`The character after “${meta.prefix}” encodes the scan key's parity: every ${meta.label} code continues with one of ${[...meta.firstFree].join(", ")}.`);
+  }
+  const possible = meta.bech32 ? bech32PrefixPossible(value, script) : base58Matches(value, meta.version) > 0n;
+  if (!possible) {
+    throw Object.assign(new Error(`No ${meta.label} address can start with “${value}”.`), { code: "impossible-prefix" });
   }
   return value;
 }
@@ -112,15 +195,21 @@ export function validateVanityMnemonic(mnemonic) {
   return text;
 }
 
-// Expected candidates per matching address: each free base58 character is one
-// of 58 possibilities; each free bech32 character is one of 32 (or, for the
-// Silent Payment parity character, one of 8).
+// Expected candidates per matching address: a Base58 estimate counts the
+// matching addresses, and its prefix must have passed validateVanityPrefix. Each
+// free bech32 character is one of 32 (or, for the Silent Payment parity
+// character, one of 8).
+// The checksum characters follow from the others and count nothing.
 export function estimateVanityWork(prefix, script = "p2wpkh") {
   const meta = vanityScript(script);
   const free = Math.max(0, String(prefix ?? "").length - meta.prefix.length);
   if (!free) return 1n;
-  const per = BigInt(meta.bech32 ? 32 : 58);
-  return meta.firstFree ? BigInt(meta.firstFree.length) * per ** BigInt(free - 1) : per ** BigInt(free);
+  if (!meta.bech32) {
+    const matches = base58Matches(String(prefix), meta.version);
+    return (2n ** 160n + matches / 2n) / matches;
+  }
+  const counted = BigInt(Math.min(free, meta.max - BECH32_CHECKSUM_LENGTH - meta.prefix.length));
+  return meta.firstFree ? BigInt(meta.firstFree.length) * 32n ** (counted - 1n) : 32n ** counted;
 }
 
 // Passphrase grind: the counter space is 62^passLen odometer strings.
