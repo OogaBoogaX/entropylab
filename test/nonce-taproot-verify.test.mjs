@@ -425,6 +425,97 @@ test("(m13) finalized multi_a signatures use reverse-order key attribution and s
   ]);
 });
 
+test("(m16) a declared signature with other bytes does not hide the one in the final witness", () => {
+  const { declared, doc } = signedBothWays();
+  const changed = structuredClone(declared);
+  changed.value = changed.value.slice(0, -2) + (changed.value.slice(-2) === "00" ? "01" : "00");
+  doc.inputs[0].push(changed);
+  const L = hexOf(leafHashOf(LEAF_SCRIPT));
+  assert.deepEqual(
+    taprootVerification(doc).entries.map(({ kind, leafHash, valid }) => [kind, leafHash, valid]),
+    [["script", L, false], ["final-script", L, true]],
+  );
+});
+
+test("(m17) a final witness that is not a readable leaf spend has no entry that counts", () => {
+  const rows = [
+    ["unchanged", null, [["final-script", true]]],
+    [
+      "a key with extra bytes",
+      (pair) => {
+        pair.key = "0801";
+      },
+      [],
+    ],
+    [
+      "a leaf with an unknown opcode",
+      (pair, stack) => {
+        const items = [stack[0], concat(Uint8Array.of(0x50), stack[1]), stack[2]];
+        pair.value = hexOf(finalStackBytes(items));
+      },
+      [],
+    ],
+    [
+      "two signatures for one key",
+      (pair, stack) => {
+        const items = [stack[0], stack[0], stack[1], stack[2]];
+        pair.value = hexOf(finalStackBytes(items));
+      },
+      [],
+    ],
+    [
+      "a control block one byte short",
+      (pair, stack) => {
+        const items = [stack[0], stack[1], stack[2].slice(0, -1)];
+        pair.value = hexOf(finalStackBytes(items));
+      },
+      [],
+    ],
+  ];
+  for (const [label, change, expected] of rows) {
+    const doc = psbtInspectDoc(makeFinalScriptPath(LEAF_SCRIPT, (tx) => tx.sign(LEAF_PRIV)));
+    const pair = doc.inputs[0].find((pair) => pair.name === "PSBT_IN_FINAL_SCRIPTWITNESS");
+    const stack = finalStack(doc);
+    if (change) change(pair, stack);
+    assert.deepEqual(
+      taprootVerification(doc).entries.map(({ kind, valid }) => [kind, valid]),
+      expected,
+      label,
+    );
+  }
+
+  const keyRows = [
+    ["a key signature", null, [["final-key", true]]],
+    [
+      "a key signature under a key with extra bytes",
+      (pair) => {
+        pair.key = "0801";
+      },
+      [],
+    ],
+  ];
+  for (const [label, change, expected] of keyRows) {
+    const tx = new btc.Transaction();
+    tx.addInput({
+      txid: "88".repeat(32),
+      index: 0,
+      witnessUtxo: { script: TAP_SPK, amount: 50_000n },
+      tapInternalKey: TAP_INTERNAL,
+    });
+    tx.addOutput({ script: DEST, amount: 40_000n });
+    tx.sign(TAP_PRIV);
+    tx.finalize();
+    const doc = psbtInspectDoc(tx.toPSBT());
+    const pair = doc.inputs[0].find((pair) => pair.name === "PSBT_IN_FINAL_SCRIPTWITNESS");
+    if (change) change(pair);
+    assert.deepEqual(
+      taprootVerification(doc).entries.map(({ kind, valid }) => [kind, valid]),
+      expected,
+      label,
+    );
+  }
+});
+
 // --- Application wiring -----------------------------------------------------
 // The app fixtures carry no raw bytes: a fixed verification result is supplied
 // through the memoization seam, isolating rendering and verdict behaviour.
