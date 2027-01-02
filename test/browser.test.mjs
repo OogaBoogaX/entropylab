@@ -353,13 +353,17 @@ const spawnBrowser = (engine, { profile, url, logPath, cwd }) => {
   return process;
 };
 
+const REPORT_TIMEOUT_MS = 420000;
 const waitForFile = async (file, timeoutMs) => {
-  const deadline = Date.now() + timeoutMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
   while (Date.now() < deadline) {
-    if (existsSync(file) && statSync(file).size > 0) return true;
+    if (existsSync(file) && statSync(file).size > 0) {
+      return Date.now() - startedAt;
+    }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  return false;
+  return null;
 };
 
 const parseReport = (file) => {
@@ -403,18 +407,34 @@ const runEngine = (engine, staging, port) => async () => {
     const onlineReport = join(downloadDir, "online-results.txt");
     const offlineReport = join(downloadDir, "offline-results.txt");
     const guideReport = join(downloadDir, "guide-preview-results.txt");
-    // Watchdog, not a performance budget: this only detects a hung browser.
-    // CI runners render in software and the online and offline instances share
-    // a CPU. Firefox there needs close to a minute alone, and longer when the
-    // job is also launching Chromium. 150s timed out on #802 with no report.
-    const [onlineDone, offlineDone, guideDone] = await Promise.all([
-      waitForFile(onlineReport, 240000),
-      waitForFile(offlineReport, 240000),
-      waitForFile(guideReport, 240000),
+    // Watchdog for a hung browser, not a performance budget. The pages run
+    // side by side on CI machines that render in software. On 2027-01-01 the
+    // Firefox step took 147 to 234 seconds in 24 green runs, and 240 seconds
+    // failed a healthy one. The CI job itself ends after 15 minutes.
+    const [onlineMs, offlineMs, guideMs] = await Promise.all([
+      waitForFile(onlineReport, REPORT_TIMEOUT_MS),
+      waitForFile(offlineReport, REPORT_TIMEOUT_MS),
+      waitForFile(guideReport, REPORT_TIMEOUT_MS),
     ]);
+    const missing = [
+      ["online", onlineMs],
+      ["offline", offlineMs],
+      ["guide", guideMs],
+    ]
+      .filter(([, elapsed]) => elapsed === null)
+      .map(([name]) => name);
+    const missingList =
+      missing.length > 1
+        ? `${missing.slice(0, -1).join(", ")} and ${missing[missing.length - 1]}`
+        : missing[0];
+    const formatPageTime = (ms) =>
+      ms === null ? "none" : `${Math.round(ms / 1000)} s`;
+    console.log(
+      `${engine.label} reports after: online ${formatPageTime(onlineMs)}, offline ${formatPageTime(offlineMs)}, guide ${formatPageTime(guideMs)}`,
+    );
     assert.ok(
-      onlineDone && offlineDone && guideDone,
-      `Timed out waiting for ${engine.label} test reports.\n--- ${engine.id}-online.log ---\n${tail(onlineLog)}\n--- ${engine.id}-offline.log ---\n${tail(offlineLog)}\n--- ${engine.id}-guide.log ---\n${tail(guideLog)}`,
+      missing.length === 0,
+      `Timed out after ${REPORT_TIMEOUT_MS / 1000} s waiting for ${engine.label}'s ${missingList} report.\n--- ${engine.id}-online.log ---\n${tail(onlineLog)}\n--- ${engine.id}-offline.log ---\n${tail(offlineLog)}\n--- ${engine.id}-guide.log ---\n${tail(guideLog)}`,
     );
 
     const online = parseReport(onlineReport);
