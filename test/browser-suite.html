@@ -3766,7 +3766,9 @@
       const button = document.getElementById("vanity-go");
       input(document.getElementById("vanity-prefix"), "A");
       assert(!note.hidden, "A possible prefix shows an estimate");
-      assert(note.textContent.includes("1 in 23 "), "A possible prefix has the expected estimate");
+      // A number that stands alone is the estimate; the words around it are free.
+      const estimates = () => note.textContent.match(/(?<=^|\s)\d[\d,]*(?=\s|$)/g) ?? [];
+      assert(estimates().includes("23"), "A possible prefix has the expected estimate");
       assert(!button.disabled, "A possible prefix enables the button");
       const possibleText = note.textContent;
       input(document.getElementById("vanity-prefix"), "S");
@@ -3774,7 +3776,7 @@
       assert(note.textContent !== "", "An impossible prefix has a nonempty explanation");
       assert(note.textContent !== possibleText, "An impossible prefix replaces the estimate");
       assert(note.textContent.includes("3S"), "The explanation names the impossible prefix");
-      assert(!note.textContent.includes("1 in "), "An impossible prefix has no estimate");
+      equal(estimates().length, 0, "An impossible prefix has no estimate");
       assert(button.disabled, "An impossible prefix disables the button");
       input(document.getElementById("vanity-prefix"), "");
       assert(note.hidden, "An empty prefix hides the note");

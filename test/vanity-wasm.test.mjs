@@ -457,7 +457,7 @@ test("a prefix with one bad character among good ones is refused", () => {
 });
 
 test("the longest inputs are accepted", () => {
-  const longestPrefix = "bc1q" + "q".repeat(38);
+  const longestPrefix = "bc1" + "q".repeat(33) + "9e75rs";
   assert.equal(validateVanityPrefix(longestPrefix), longestPrefix, "42-character p2wpkh prefix");
   assert.throws(() => validateVanityPrefix(longestPrefix + "q"), undefined, "43-character p2wpkh prefix");
 
@@ -589,6 +589,8 @@ test("estimateVanityWork uses the selected address alphabet", () => {
   assert.equal(estimateVanityWork("sp1qqg", "sp"), 8n);
   assert.equal(estimateVanityWork("sp1qqgz", "sp"), 256n);
   assert.equal(estimateVanityWork("sp1qq", "sp"), 1n);
+  // All 160 bits of the hash, and nothing for the checksum behind them.
+  assert.equal(estimateVanityWork("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "p2wpkh"), 2n ** 160n);
 });
 
 function fakePool(callbacks = {}) {
@@ -1024,6 +1026,45 @@ test("a prefix no Base58 address can have is refused", () => {
     }
     assert.equal(estimateVanityWork(address, script), 2n ** 160n);
   }
+});
+
+test("a bech32 prefix with a wrong checksum or padding is refused", () => {
+  // From BIP 173, BIP 350 and BIP 352; the last one is the hash of 20 zero bytes.
+  const addresses = [
+    ["bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "p2wpkh"],
+    ["bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0", "p2tr"],
+    ["sp1qqgste7k9hx0qftg6qmwlkqtwuy6cycyavzmzj85c6qdfhjdpdjtdgqjuexzk6murw56suy3e0rd2cgqvycxttddwsvgxe2usfpxumr70xc9pkqwv", "sp"],
+    ["bc1" + "q".repeat(33) + "9e75rs", "p2wpkh"],
+  ];
+  for (const [address, script] of addresses) {
+    for (let length = VANITY_SCRIPTS[script].prefix.length + 1; length <= address.length; length++) {
+      const prefix = address.slice(0, length);
+      assert.equal(validateVanityPrefix(prefix, script), prefix, prefix);
+    }
+    for (let index = address.length - 6; index < address.length; index++) {
+      const wrong = address[index] === "q" ? "p" : "q";
+      for (const text of [
+        address.slice(0, index) + wrong,
+        address.slice(0, index) + wrong + address.slice(index + 1),
+      ]) {
+        assert.throws(() => validateVanityPrefix(text, script), { code: "impossible-prefix" }, text);
+      }
+    }
+    assert.equal(estimateVanityWork(address, script), estimateVanityWork(address.slice(0, -6), script));
+  }
+
+  // The last data character carries padding bits that are always zero.
+  const padded = [
+    ["bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vp", "p2tr"],
+    ["sp1qqgste7k9hx0qftg6qmwlkqtwuy6cycyavzmzj85c6qdfhjdpdjtdgqjuexzk6murw56suy3e0rd2cgqvycxttddwsvgxe2usfpxumr70xp", "sp"],
+  ];
+  for (const [text, script] of padded) {
+    assert.throws(() => validateVanityPrefix(text, script), { code: "impossible-prefix" }, text);
+  }
+  assert.throws(
+    () => validateVanityPrefix("bc1q" + "q".repeat(38), "p2wpkh"),
+    { code: "impossible-prefix" },
+  );
 });
 
 test("the method and script tables match the WASM contract", () => {

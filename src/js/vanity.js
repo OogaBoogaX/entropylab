@@ -24,7 +24,7 @@
 // Blob source so the shipped file stays self-contained (CSP worker-src blob:).
 import { hash160, sha256 } from "./hashes.js";
 import { addressFromScript } from "./addresses.js";
-import { bech32mEncode, toWords } from "./bech32.js";
+import { bech32mEncode, fromWords, toWords } from "./bech32.js";
 import { VANITY_WASM_B64 } from "./vanity-wasm-b64.js";
 import { VANITY_WORKER_SOURCE } from "./vanity-worker.js";
 
@@ -129,6 +129,27 @@ function base58Matches(prefix, version) {
   return matches;
 }
 
+// The last six characters of a bech32 address are a checksum of the ones before.
+const BECH32_CHECKSUM_LENGTH = 6;
+
+// A bech32 prefix that holds every data character belongs to one payload only,
+// so it must be the start of that payload's address: the padding bits are zero
+// and each checksum character is right. Whether the keys in it are valid points
+// is not asked.
+function bech32PrefixPossible(value, script) {
+  const dataEnd = vanityScript(script).max - BECH32_CHECKSUM_LENGTH;
+  if (value.length < dataEnd) return true;
+  // The data starts behind "bc1q", "bc1p" or "sp1q".
+  const words = [...value.slice(4, dataEnd)].map((character) => VANITY_BECH32_ALPHABET.indexOf(character));
+  let payload;
+  try {
+    payload = fromWords(words);
+  } catch {
+    return false;
+  }
+  return vanityAddressFromRecord({ payload }, script).startsWith(value);
+}
+
 // A vanity prefix must start with the selected address type's fixed leading
 // characters. That fixed prefix alone would match every address of the type,
 // so at least one more character is required to keep results meaningful (and
@@ -147,7 +168,8 @@ export function validateVanityPrefix(prefix, script = "p2wpkh") {
   if (meta.firstFree && !meta.firstFree.includes(value[meta.prefix.length])) {
     throw new Error(`The character after “${meta.prefix}” encodes the scan key's parity: every ${meta.label} code continues with one of ${[...meta.firstFree].join(", ")}.`);
   }
-  if (!meta.bech32 && base58Matches(value, meta.version) === 0n) {
+  const possible = meta.bech32 ? bech32PrefixPossible(value, script) : base58Matches(value, meta.version) > 0n;
+  if (!possible) {
     throw Object.assign(new Error(`No ${meta.label} address can start with “${value}”.`), { code: "impossible-prefix" });
   }
   return value;
@@ -177,6 +199,7 @@ export function validateVanityMnemonic(mnemonic) {
 // matching addresses, and its prefix must have passed validateVanityPrefix. Each
 // free bech32 character is one of 32 (or, for the Silent Payment parity
 // character, one of 8).
+// The checksum characters follow from the others and count nothing.
 export function estimateVanityWork(prefix, script = "p2wpkh") {
   const meta = vanityScript(script);
   const free = Math.max(0, String(prefix ?? "").length - meta.prefix.length);
@@ -185,8 +208,8 @@ export function estimateVanityWork(prefix, script = "p2wpkh") {
     const matches = base58Matches(String(prefix), meta.version);
     return (2n ** 160n + matches / 2n) / matches;
   }
-  const per = 32n;
-  return meta.firstFree ? BigInt(meta.firstFree.length) * per ** BigInt(free - 1) : per ** BigInt(free);
+  const counted = BigInt(Math.min(free, meta.max - BECH32_CHECKSUM_LENGTH - meta.prefix.length));
+  return meta.firstFree ? BigInt(meta.firstFree.length) * 32n ** (counted - 1n) : 32n ** counted;
 }
 
 // Passphrase grind: the counter space is 62^passLen odometer strings.
