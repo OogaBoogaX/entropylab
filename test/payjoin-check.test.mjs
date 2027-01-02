@@ -690,6 +690,335 @@ test("a non-ALL sighash on both sides is refused (GLM)", () => {
   }
 });
 
+test("the payment output is found by its script, wherever it stands", () => {
+  const orig = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(40_000, spk(CHANGE)), txout(50_000, spk(PAYMENT))]),
+    [[witnessUtxo(100_000, p2trSpk(SENDER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const proposalWithChange = (sats) => psbtInspectDoc(psbt(
+    tx(
+      [txin(0x11, 0), txin(0x22, 1)],
+      [txout(sats, spk(CHANGE)), txout(80_000, spk(PAYMENT))],
+    ),
+    [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+
+  // BIP-78 finds the payment by script; only a separate change output can pay the fee.
+  const result = checkPayjoinProposal(
+    orig,
+    proposalWithChange(39_000),
+    options({ feeOutputIndex: 0, maxAdditionalFeeContribution: 1000 }),
+  );
+  assert.equal(result.status, "ok");
+  assert.equal(result.senderSpendBefore, "60000");
+  assert.equal(result.senderSpendAfter, "61000");
+  assert.equal(result.paymentBefore, "50000");
+  assert.equal(result.paymentAfter, "80000");
+
+  const cut = checkPayjoinProposal(
+    orig,
+    proposalWithChange(10_000),
+    options({ allowOutputSubstitution: true, feeOutputIndex: undefined }),
+  );
+  assert.deepEqual(
+    cut.problems.find((p) => p.code === "sender_output_decreased"),
+    { code: "sender_output_decreased", output: 0 },
+  );
+  assert.ok(cut.problems.some((p) => p.code === "sender_overpays"));
+
+  const paymentAsFee = checkPayjoinProposal(
+    orig,
+    proposalWithChange(39_000),
+    options({ feeOutputIndex: 1 }),
+  );
+  assert.deepEqual(
+    paymentAsFee.problems.find((p) => p.code === "sender_output_decreased"),
+    { code: "sender_output_decreased", output: 0 },
+  );
+});
+
+test("a Taproot sender signs the whole transaction too", () => {
+  // BIP-341 only permits the Taproot default sighash as the alternative to SIGHASH_ALL here.
+  for (const type of [0x02, 0x03, 0x81, 0x82, 0x83]) {
+    const label = `sighash 0x${type.toString(16).padStart(2, "0")}`;
+    const result = withSenderSighash(type, p2trSpk(SENDER_SPK), p2trSpk(RECEIVER_SPK));
+    assert.equal(result.status, "problems", label);
+    assert.ok(
+      result.problems.some((p) => p.code === "sender_sighash_not_all" && p.input === 0),
+      label,
+    );
+    assert.ok(!result.problems.some((p) => p.code === "sender_sighash_changed"), label);
+  }
+});
+
+test("a previous transaction that disagrees with the witness claim is refused on both sides", () => {
+  const run = (side, claim) => {
+    const senderSide = side === "original";
+    const prev = prevTx(
+      senderSide ? 100_000 : 30_000,
+      p2trSpk(senderSide ? SENDER_SPK : RECEIVER_SPK),
+    );
+    const nonWitness = pair(Uint8Array.of(0x00), prev.bytes);
+    if (senderSide) {
+      const orig = psbtInspectDoc(psbt(
+        tx([txinRaw(prev.txid, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+        [[nonWitness, claim, finalWitness()]],
+        [[], []],
+      ));
+      const prop = psbtInspectDoc(psbt(
+        tx(
+          [txinRaw(prev.txid, 0), txin(0x22, 1)],
+          [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))],
+        ),
+        [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
+        [[], []],
+      ));
+      return checkPayjoinProposal(orig, prop, options());
+    }
+    const prop = psbtInspectDoc(psbt(
+      tx(
+        [txin(0x11, 0), txinRaw(prev.txid, 0)],
+        [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))],
+      ),
+      [[], [nonWitness, claim, finalWitness()]],
+      [[], []],
+    ));
+    return checkPayjoinProposal(taprootOriginal(), prop, options());
+  };
+
+  // A proven previous output wins over a conflicting witness claim on either side.
+  const cases = [
+    [
+      "sender amount disagreement",
+      "original",
+      witnessUtxo(90_000, p2trSpk(SENDER_SPK)),
+      { code: "utxo_mismatch", input: 0, doc: "original" },
+    ],
+    [
+      "sender script disagreement",
+      "original",
+      witnessUtxo(100_000, p2trSpk(0xdd)),
+      { code: "utxo_mismatch", input: 0, doc: "original" },
+    ],
+    [
+      "receiver amount disagreement",
+      "proposal",
+      witnessUtxo(20_000, p2trSpk(RECEIVER_SPK)),
+      { code: "utxo_mismatch", input: 1, doc: "proposal" },
+    ],
+    [
+      "receiver script disagreement",
+      "proposal",
+      witnessUtxo(30_000, p2trSpk(0xdd)),
+      { code: "utxo_mismatch", input: 1, doc: "proposal" },
+    ],
+  ];
+  for (const [label, side, claim, expected] of cases) {
+    const result = run(side, claim);
+    assert.deepEqual(result.problems.filter((p) => p.code === "utxo_mismatch"), [expected], label);
+  }
+
+  const senderPrev = prevTx(100_000, p2trSpk(SENDER_SPK));
+  const receiverPrev = prevTx(30_000, p2trSpk(RECEIVER_SPK));
+  const orig = psbtInspectDoc(psbt(
+    tx([txinRaw(senderPrev.txid, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[
+      pair(Uint8Array.of(0x00), senderPrev.bytes),
+      witnessUtxo(100_000, p2trSpk(SENDER_SPK)),
+      finalWitness(),
+    ]],
+    [[], []],
+  ));
+  const prop = psbtInspectDoc(psbt(
+    tx(
+      [txinRaw(senderPrev.txid, 0), txinRaw(receiverPrev.txid, 0)],
+      [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))],
+    ),
+    [
+      [],
+      [
+        pair(Uint8Array.of(0x00), receiverPrev.bytes),
+        witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)),
+        finalWitness(),
+      ],
+    ],
+    [[], []],
+  ));
+  const control = checkPayjoinProposal(orig, prop, options());
+  assert.ok(!control.problems.some((p) => p.code === "utxo_mismatch"));
+  assert.equal(control.status, "ok");
+});
+
+test("one receiver amount that is only claimed leaves the fee rules unchecked", () => {
+  const checkReceivers = (receivers) => {
+    const prop = psbtInspectDoc(psbt(
+      tx(
+        [txin(0x11, 0), ...receivers.map((receiver) => receiver.input)],
+        [txout(110_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))],
+      ),
+      [[], ...receivers.map((receiver) => receiver.map)],
+      [[], []],
+    ));
+    return checkPayjoinProposal(original(), prop, options({ minFeeRate: 1 }));
+  };
+
+  const provenPrev = prevTx(30_000, spk(RECEIVER_SPK));
+  const proven = {
+    input: txinRaw(provenPrev.txid, 0),
+    map: [pair(Uint8Array.of(0x00), provenPrev.bytes), finalWitness()],
+  };
+  const claimed = {
+    input: txin(0x22, 1),
+    map: [witnessUtxo(30_000, spk(RECEIVER_SPK)), finalWitness()],
+  };
+
+  // Without Taproot's all-amount commitment, passed fee rules remain only claimed for an unproven amount.
+  for (const [label, receivers] of [
+    ["proven input first", [proven, claimed]],
+    ["claimed input first", [claimed, proven]],
+  ]) {
+    const result = checkReceivers(receivers);
+    assert.equal(result.status, "incomplete", label);
+    assert.deepEqual(result.problems, [], label);
+    assert.deepEqual(
+      [...result.claimedRules].sort(),
+      ["below_min_fee_rate", "contribution_not_fee", "fee_decreased"],
+      label,
+    );
+  }
+
+  const secondPrev = prevTx(30_000, spk(RECEIVER_SPK), 1);
+  const secondProven = {
+    input: txinRaw(secondPrev.txid, 1),
+    map: [pair(Uint8Array.of(0x00), secondPrev.bytes), finalWitness()],
+  };
+  const control = checkReceivers([proven, secondProven]);
+  assert.equal(control.status, "ok");
+  assert.deepEqual(control.claimedRules, []);
+});
+
+test("the witness program inside a P2SH input is told from its scriptSig", () => {
+  const p2shP2wshScriptSig = (byte) => Uint8Array.of(0x22, 0x00, 0x20, ...Array(32).fill(byte));
+  const orig = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[
+      witnessUtxo(100_000, p2shSpk(SENDER_SPK)),
+      finalScriptSig(p2shP2wpkhScriptSig(SENDER_SPK)),
+      finalWitness(),
+    ]],
+    [[], []],
+  ));
+
+  // BIP-141 identifies a P2SH witness program by the exact scriptSig push.
+  const cases = [
+    ["P2SH-P2WSH", p2shP2wshScriptSig(RECEIVER_SPK)],
+    ["another witness program", Uint8Array.of(0x16, 0x51, 0x14, ...Array(20).fill(RECEIVER_SPK))],
+    ["trailing byte", concat([p2shP2wpkhScriptSig(RECEIVER_SPK), Uint8Array.of(0x00)])],
+  ];
+  for (const [label, scriptSig] of cases) {
+    const prop = psbtInspectDoc(psbt(
+      tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))]),
+      [[], [
+        witnessUtxo(30_000, p2shSpk(RECEIVER_SPK)),
+        finalScriptSig(scriptSig),
+        finalWitness(),
+      ]],
+      [[], []],
+    ));
+    const result = checkPayjoinProposal(orig, prop, options());
+    assert.ok(result.problems.some((p) => p.code === "mixed_input_type"), label);
+  }
+
+  const p2wshOrig = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[
+      witnessUtxo(100_000, p2shSpk(SENDER_SPK)),
+      finalScriptSig(p2shP2wshScriptSig(SENDER_SPK)),
+      finalWitness(),
+    ]],
+    [[], []],
+  ));
+  const p2wshProp = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))]),
+    [[], [
+      witnessUtxo(30_000, p2shSpk(RECEIVER_SPK)),
+      finalScriptSig(p2shP2wshScriptSig(RECEIVER_SPK)),
+      finalWitness(),
+    ]],
+    [[], []],
+  ));
+  const bothP2wsh = checkPayjoinProposal(p2wshOrig, p2wshProp, options());
+  assert.ok(!bothP2wsh.problems.some((p) => p.code === "mixed_input_type"));
+  assert.ok(!bothP2wsh.unchecked.includes("mixed_input_type"));
+  // A P2WSH witness depends on its script, so the added-input size bound cannot run.
+  assert.ok(bothP2wsh.unchecked.includes("contribution_over_added_inputs"));
+
+  const anotherProgramProp = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))]),
+    [[], [
+      witnessUtxo(30_000, p2shSpk(RECEIVER_SPK)),
+      finalScriptSig(Uint8Array.of(0x22, 0x51, 0x20, ...Array(32).fill(RECEIVER_SPK))),
+      finalWitness(),
+    ]],
+    [[], []],
+  ));
+  const anotherProgram = checkPayjoinProposal(p2wshOrig, anotherProgramProp, options());
+  assert.ok(
+    anotherProgram.problems.some((p) => p.code === "mixed_input_type"),
+    "another witness program of the same length",
+  );
+});
+
+test("finals that contradict the script of an input are refused", () => {
+  const scriptSigAndWitness = [finalScriptSig(Uint8Array.of(0x51)), finalWitness()];
+  const scriptSigOnly = [finalScriptSig(Uint8Array.of(0x51))];
+  const witnessOnly = [finalWitness()];
+  const p2wsh = Uint8Array.of(0x00, 0x20, ...Array(32).fill(RECEIVER_SPK));
+  const p2pkh = Uint8Array.of(0x76, 0xa9, 0x14, ...Array(20).fill(RECEIVER_SPK), 0x88, 0xac);
+  const cases = [
+    ["p2wpkh with scriptSig and witness", spk(RECEIVER_SPK), scriptSigAndWitness],
+    ["p2wpkh with scriptSig only", spk(RECEIVER_SPK), scriptSigOnly],
+    ["p2wpkh with empty scriptSig only", spk(RECEIVER_SPK), [finalScriptSig(new Uint8Array(0))]],
+    ["p2wsh with scriptSig and witness", p2wsh, scriptSigAndWitness],
+    ["p2wsh with scriptSig only", p2wsh, scriptSigOnly],
+    ["p2tr with scriptSig and witness", p2trSpk(RECEIVER_SPK), scriptSigAndWitness],
+    ["p2tr with scriptSig only", p2trSpk(RECEIVER_SPK), scriptSigOnly],
+    ["p2sh with witness only", p2shSpk(RECEIVER_SPK), witnessOnly],
+    ["p2pkh with scriptSig and witness", p2pkh, scriptSigAndWitness],
+    ["p2pkh with witness only", p2pkh, witnessOnly],
+    ["p2pkh with empty scriptSig only", p2pkh, [finalScriptSig(new Uint8Array(0))]],
+  ];
+
+  // BIP-141 and BIP-341 witness inputs cannot carry a scriptSig; P2SH and P2PKH require their own final form.
+  for (const [label, script, finals] of cases) {
+    const receiverProp = psbtInspectDoc(psbt(
+      tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))]),
+      [[], [witnessUtxo(30_000, script), ...finals]],
+      [[], []],
+    ));
+    const receiverResult = checkPayjoinProposal(taprootOriginal(), receiverProp, options());
+    assert.deepEqual(
+      receiverResult.problems.filter((p) => p.code === "input_type_mismatch"),
+      [{ code: "input_type_mismatch", input: 1 }],
+      `${label}: receiver`,
+    );
+
+    const senderOrig = psbtInspectDoc(psbt(
+      tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+      [[witnessUtxo(100_000, script), ...finals]],
+      [[], []],
+    ));
+    const senderResult = checkPayjoinProposal(senderOrig, taprootProposal(), options());
+    assert.deepEqual(
+      senderResult.problems.filter((p) => p.code === "input_type_mismatch"),
+      [{ code: "input_type_mismatch", input: 0 }],
+      `${label}: sender`,
+    );
+  }
+});
+
 test("SIGHASH_ALL is accepted on a sender input", () => {
   const result = withSenderSighash(0x01, p2trSpk(SENDER_SPK), p2trSpk(RECEIVER_SPK));
   assert.equal(result.problems.some((p) => p.code === "sender_sighash_not_all"), false);
@@ -1134,6 +1463,248 @@ test("a P2PKH sender gets a two-vbyte re-sign allowance (K3.1)", () => {
   assert.equal(taproot.status, "ok");
 });
 
+test("the contribution may cover the added inputs and not one sat more", () => {
+  // BIP-78 allows the original fee rate times each added sender-type input, rounded up.
+  const cases = [
+    [38_600, 32_800, 1, true],
+    [38_600, 32_799, 1, false],
+    [40_000, 34_912, 1, true],
+    [40_000, 34_911, 1, false],
+    [38_600, 27_000, 2, true],
+    [38_600, 26_999, 2, false],
+  ];
+  for (const [originalChange, proposalChange, receiverCount, allowed] of cases) {
+    const label = `change ${originalChange} -> ${proposalChange} with ${receiverCount} receiver input(s)`;
+    const receivers = Array.from({ length: receiverCount }, (_, index) => txin(0x22 + index, 1));
+    const receiverMaps = receivers.map(() => [
+      witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)),
+      finalWitness(),
+    ]);
+    const payment = receiverCount === 1 ? 80_000 : 110_000;
+    const orig = psbtInspectDoc(psbt(
+      tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(originalChange, spk(CHANGE))]),
+      [[witnessUtxo(100_000, p2trSpk(SENDER_SPK)), finalWitness()]],
+      [[], []],
+    ));
+    const prop = psbtInspectDoc(psbt(
+      tx(
+        [txin(0x11, 0), ...receivers],
+        [txout(payment, spk(PAYMENT)), txout(proposalChange, spk(CHANGE))],
+      ),
+      [[], ...receiverMaps],
+      [[], []],
+    ));
+    const result = checkPayjoinProposal(orig, prop, options({ maxAdditionalFeeContribution: 20_000 }));
+    if (allowed) {
+      assert.equal(result.status, "ok", label);
+    } else {
+      assert.deepEqual(result.problems, [{ code: "contribution_over_added_inputs", output: 1 }], label);
+    }
+  }
+});
+
+test("the maximum contribution may be used in full", () => {
+  // BIP-78 permits the contribution to equal the sender's configured maximum.
+  const atMaximum = checkPayjoinProposal(taprootOriginal(), taprootProposal(), options());
+  assert.equal(atMaximum.status, "ok");
+
+  const overMaximum = checkPayjoinProposal(
+    taprootOriginal(),
+    taprootProposal(),
+    options({ maxAdditionalFeeContribution: 999 }),
+  );
+  assert.deepEqual(overMaximum.problems, [
+    { code: "contribution_over_max", output: 1 },
+    { code: "sender_overpays" },
+  ]);
+
+  for (const maximum of [1000, 1000n, "1000"]) {
+    const label = `maximum ${String(maximum)} (${typeof maximum})`;
+    const result = checkPayjoinProposal(
+      taprootOriginal(),
+      taprootProposal(),
+      options({ maxAdditionalFeeContribution: maximum }),
+    );
+    assert.equal(result.status, "ok", label);
+  }
+
+  // An invalid maximum counts as zero, so it permits a proposal with no contribution.
+  const noContributionProposal = () => psbtInspectDoc(psbt(
+    tx(
+      [txin(0x11, 0), txin(0x22, 1)],
+      [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))],
+    ),
+    [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const invalidMaxima = [-1, -1000n, 1000.5, "1e3", "-1000", "", null, undefined, NaN, true];
+  for (const maximum of invalidMaxima) {
+    const label = `maximum ${String(maximum)} (${typeof maximum})`;
+    const result = checkPayjoinProposal(
+      taprootOriginal(),
+      taprootProposal(),
+      options({ maxAdditionalFeeContribution: maximum }),
+    );
+    assert.ok(
+      result.problems.some((problem) => problem.code === "contribution_over_max" && problem.output === 1),
+      label,
+    );
+    const noContribution = checkPayjoinProposal(
+      taprootOriginal(),
+      noContributionProposal(),
+      options({ maxAdditionalFeeContribution: maximum }),
+    );
+    assert.equal(noContribution.status, "ok", `${label}: no contribution`);
+  }
+});
+
+test("the minimum fee rate may be reached exactly", () => {
+  // BIP-141 vsize plus the re-sign allowance is 157 vB, so 15,700 sats is exactly 100 sat/vB.
+  const orig = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(38_600, spk(CHANGE))]),
+    [[witnessUtxo(100_000, p2trSpk(SENDER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const prop = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT)), txout(34_300, spk(CHANGE))]),
+    [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
+    [[], []],
+  ));
+  const run = (minFeeRate) => checkPayjoinProposal(
+    orig,
+    prop,
+    options({ maxAdditionalFeeContribution: 20_000, minFeeRate }),
+  );
+
+  assert.equal(run(100).status, "ok");
+  assert.equal(run(0).status, "ok");
+  assert.deepEqual(run(100.01).problems, [{ code: "below_min_fee_rate" }]);
+
+  for (const minFeeRate of ["10", NaN, Infinity, -1, null]) {
+    const label = `minimum fee rate ${String(minFeeRate)}`;
+    const result = run(minFeeRate);
+    assert.equal(result.status, "incomplete", label);
+    assert.deepEqual(result.unchecked, ["below_min_fee_rate"], label);
+  }
+});
+
+test("an unknown amount or size leaves the rules that need it unchecked", () => {
+  const missingAmount = JSON.parse(JSON.stringify(taprootProposal()));
+  const witness = missingAmount.inputs[1].find((pair) => pair.key === "01");
+  delete witness.decoded.value;
+  const amountResult = checkPayjoinProposal(
+    taprootOriginal(),
+    missingAmount,
+    options({ minFeeRate: 1 }),
+  );
+  assert.equal(amountResult.status, "incomplete");
+  for (const code of ["below_min_fee_rate", "contribution_not_fee", "fee_decreased"]) {
+    const label = `unknown receiver amount: ${code}`;
+    assert.ok(amountResult.unchecked.includes(code), label);
+    assert.equal(amountResult.problems.some((problem) => problem.code === code), false, label);
+  }
+
+  // BIP-141 size cannot be determined without the receiver's final witness.
+  const missingFinal = JSON.parse(JSON.stringify(taprootProposal()));
+  missingFinal.inputs[1] = missingFinal.inputs[1].filter((pair) => pair.key !== "08");
+  const finalResult = checkPayjoinProposal(
+    taprootOriginal(),
+    missingFinal,
+    options({ minFeeRate: 1 }),
+  );
+  assert.ok(finalResult.unchecked.includes("below_min_fee_rate"));
+
+  const twoInputOriginal = psbtInspectDoc(psbt(
+    tx(
+      [txin(0x11, 0), txin(0x12, 0)],
+      [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))],
+    ),
+    [
+      [witnessUtxo(100_000, p2trSpk(SENDER_SPK)), finalWitness()],
+      [finalWitness()],
+    ],
+    [[], []],
+  ));
+  const twoInputProposal = psbtInspectDoc(psbt(
+    tx(
+      [txin(0x11, 0), txin(0x12, 0), txin(0x22, 1)],
+      [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))],
+    ),
+    [
+      [],
+      [],
+      [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()],
+    ],
+    [[], []],
+  ));
+  const spendResult = checkPayjoinProposal(twoInputOriginal, twoInputProposal, options());
+  assert.equal(spendResult.status, "incomplete");
+  for (const code of ["sender_spend", "fee_decreased", "contribution_over_added_inputs"]) {
+    assert.ok(spendResult.unchecked.includes(code), `unknown second input: ${code}`);
+  }
+  assert.equal(spendResult.senderSpendBefore, null);
+  assert.equal(spendResult.senderSpendAfter, null);
+});
+
+test("without the sender's fee output the contribution rules are unchecked", () => {
+  // BIP-78 contribution checks need the sender output whose decrease measures the contribution.
+  const paymentOnly = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0), txin(0x22, 1)], [txout(80_000, spk(PAYMENT))]),
+    [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
+    [[]],
+  ));
+  const contributionRules = [
+    "contribution_over_max",
+    "contribution_not_fee",
+    "contribution_over_added_inputs",
+  ];
+  const missing = checkPayjoinProposal(taprootOriginal(), paymentOnly, options());
+  assert.ok(
+    missing.problems.some((problem) => problem.code === "sender_output_missing" && problem.output === 1),
+  );
+  assert.deepEqual(missing.unchecked, contributionRules);
+
+  const withoutFeeIndex = checkPayjoinProposal(
+    taprootOriginal(),
+    paymentOnly,
+    options({ feeOutputIndex: undefined }),
+  );
+  assert.deepEqual(withoutFeeIndex.unchecked, []);
+});
+
+test("sender inputs of two types have no common input size, and one that is not Taproot commits to no amount", () => {
+  // BIP-78 has no single input size here, and BIP-341 does not prove the receiver amount for the P2WPKH input.
+  const orig = psbtInspectDoc(psbt(
+    tx(
+      [txin(0x11, 0), txin(0x12, 0)],
+      [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))],
+    ),
+    [
+      [witnessUtxo(60_000, p2trSpk(SENDER_SPK)), finalWitness()],
+      [witnessUtxo(40_000, spk(SENDER_SPK)), finalWitness()],
+    ],
+    [[], []],
+  ));
+  const prop = psbtInspectDoc(psbt(
+    tx(
+      [txin(0x11, 0), txin(0x12, 0), txin(0x22, 1)],
+      [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))],
+    ),
+    [
+      [],
+      [],
+      [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()],
+    ],
+    [[], []],
+  ));
+  const result = checkPayjoinProposal(orig, prop, options());
+  assert.ok(result.problems.some((problem) => problem.code === "mixed_input_type"));
+  assert.ok(result.unchecked.includes("contribution_over_added_inputs"));
+  for (const code of ["fee_decreased", "contribution_not_fee"]) {
+    assert.ok(result.claimedRules.includes(code), code);
+  }
+});
+
 test("a non-witness UTXO for another txid is refused (K3)", () => {
   // The previous transaction has vout 1, so only the txid can be wrong.
   const prev = prevTx(30_000, spk(RECEIVER_SPK), 1);
@@ -1372,6 +1943,357 @@ test("a field decode error is a problem for the document that carries it", () =>
     assert.equal(result.problems.some((p) => p.code === "original_field_malformed"), false);
     assert.equal(result.problems.some((p) => p.code === "proposal_field_malformed"), false);
   }
+});
+
+test("signatures beside a large redeem or witness script are still counted", () => {
+  const signature = Uint8Array.of(
+    0x30, 0x44,
+    0x02, 0x20, ...Array(32).fill(0x01),
+    0x02, 0x20, ...Array(32).fill(0x02),
+    0x01,
+  );
+  const compactSize = (length) => {
+    if (length < 0xfd) return varint(length);
+    assert.ok(length <= 0xffff, "fixture lengths fit a three-byte CompactSize");
+    return Uint8Array.of(0xfd, length & 0xff, Math.floor(length / 256));
+  };
+  const longPair = (key, value) =>
+    concat([varint(key.length), key, compactSize(value.length), value]);
+  const feeOptions = (minFeeRate) => ({
+    paymentScript: hex(spk(PAYMENT)),
+    maxAdditionalFeeContribution: 1000,
+    minFeeRate,
+  });
+
+  const redeemScript = new Uint8Array(300).fill(0x02);
+  const scriptSig = Uint8Array.of(
+    0x00,
+    0x47, ...signature,
+    0x47, ...signature,
+    0x4d, 0x2c, 0x01,
+    ...redeemScript,
+  );
+  const finalizedScriptSig = longPair(Uint8Array.of(0x07), scriptSig);
+  const legacyPrev = prevTx(30_000, p2shSpk(RECEIVER_SPK));
+  const legacyOriginal = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[witnessUtxo(100_550, p2shSpk(SENDER_SPK)), finalizedScriptSig]],
+    [[], []],
+  ));
+  const legacyProposal = psbtInspectDoc(psbt(
+    tx(
+      [txin(0x11, 0), txinRaw(legacyPrev.txid, 0)],
+      [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))],
+    ),
+    [[], [pair(Uint8Array.of(0x00), legacyPrev.bytes), finalizedScriptSig]],
+    [[], []],
+  ));
+  // BIP-78's fee check counts both signatures: 1,054 vB plus four growth
+  // bytes is 1,058 vB.
+
+  const pushdata1RedeemScript = new Uint8Array(106).fill(0x02);
+  const pushdata1ScriptSig = Uint8Array.of(
+    0x00,
+    0x47, ...signature,
+    0x47, ...signature,
+    0x4c, 0x6a,
+    ...pushdata1RedeemScript,
+  );
+  const finalizedPushdata1ScriptSig = longPair(Uint8Array.of(0x07), pushdata1ScriptSig);
+  const pushdata1Prev = prevTx(30_000, p2shSpk(RECEIVER_SPK));
+  const pushdata1Original = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[witnessUtxo(96_670, p2shSpk(SENDER_SPK)), finalizedPushdata1ScriptSig]],
+    [[], []],
+  ));
+  const pushdata1Proposal = psbtInspectDoc(psbt(
+    tx(
+      [txin(0x11, 0), txinRaw(pushdata1Prev.txid, 0)],
+      [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))],
+    ),
+    [[], [pair(Uint8Array.of(0x00), pushdata1Prev.bytes), finalizedPushdata1ScriptSig]],
+    [[], []],
+  ));
+  // The 253-byte scriptSig takes a three-byte CompactSize: 664 vB plus four
+  // growth bytes is 668 vB, and 6,670 / 668 is below 10 but above 9.98.
+
+  const witnessScript = new Uint8Array(300).fill(0x02);
+  const p2wshScript = Uint8Array.of(
+    0x00, 0x20, ...createHash("sha256").update(witnessScript).digest(),
+  );
+  const witness = Uint8Array.of(
+    0x05,
+    0x00,
+    0x47, ...signature,
+    0x47, ...signature,
+    0x47, ...signature,
+    0xfd, 0x2c, 0x01,
+    ...witnessScript,
+  );
+  const finalizedWitness = longPair(Uint8Array.of(0x08), witness);
+  const witnessPrev = prevTx(30_000, p2wshScript);
+  const p2wshOriginal = psbtInspectDoc(psbt(
+    tx([txin(0x11, 0)], [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))]),
+    [[witnessUtxo(94_160, p2wshScript), finalizedWitness]],
+    [[], []],
+  ));
+  const p2wshProposal = psbtInspectDoc(psbt(
+    tx(
+      [txin(0x11, 0), txinRaw(witnessPrev.txid, 0)],
+      [txout(80_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))],
+    ),
+    [[], [pair(Uint8Array.of(0x00), witnessPrev.bytes), finalizedWitness]],
+    [[], []],
+  ));
+  // BIP-141 discounts the six witness-growth bytes: 415 vB plus the rounded
+  // growth allowance is 417 vB.
+
+  for (const [label, orig, prop, lowerRate] of [
+    ["legacy P2SH", legacyOriginal, legacyProposal, 9.97],
+    ["P2WSH", p2wshOriginal, p2wshProposal, 9.97],
+    ["legacy P2SH with a 253-byte scriptSig", pushdata1Original, pushdata1Proposal, 9.98],
+  ]) {
+    const atMinimum = checkPayjoinProposal(orig, prop, feeOptions(10));
+    assert.deepEqual(
+      atMinimum.problems,
+      [{ code: "below_min_fee_rate" }],
+      `${label} at 10 sat/vB`,
+    );
+    const relaxed = checkPayjoinProposal(orig, prop, feeOptions(lowerRate));
+    assert.equal(relaxed.status, "ok", `${label} at ${lowerRate} sat/vB`);
+  }
+});
+
+test("a document with one broken field is a bad document", () => {
+  const expected = {
+    status: "problems",
+    problems: [{ code: "bad_document" }],
+    unchecked: [],
+    claimedRules: [],
+    senderInputs: [],
+    receiverInputs: [],
+    senderSpendBefore: null,
+    senderSpendAfter: null,
+    paymentBefore: null,
+    paymentAfter: null,
+  };
+  const changed = (doc, change) => {
+    const copy = JSON.parse(JSON.stringify(doc));
+    change(copy);
+    return copy;
+  };
+  const changes = [
+    ["tx.version is a string", (doc) => { doc.tx.version = "2"; }],
+    ["tx.locktime is null", (doc) => { doc.tx.locktime = null; }],
+    ["tx.inputs is an object", (doc) => { doc.tx.inputs = {}; }],
+    ["tx.outputs is null", (doc) => { doc.tx.outputs = null; }],
+    ["inputs is null", (doc) => { doc.inputs = null; }],
+    ["outputs is an object", (doc) => { doc.outputs = {}; }],
+    ["one input map too few", (doc) => { doc.inputs.pop(); }],
+    ["one input map too many", (doc) => { doc.inputs.push([]); }],
+    ["one output map too many", (doc) => { doc.outputs.push([]); }],
+    ["txid is one character short", (doc) => {
+      doc.tx.inputs[0].txid = doc.tx.inputs[0].txid.slice(0, -1);
+    }],
+    ["txid has 66 characters", (doc) => { doc.tx.inputs[0].txid += "00"; }],
+    ["txid contains g", (doc) => {
+      doc.tx.inputs[0].txid = `g${doc.tx.inputs[0].txid.slice(1)}`;
+    }],
+    ["vout is negative", (doc) => { doc.tx.inputs[0].vout = -1; }],
+    ["vout is fractional", (doc) => { doc.tx.inputs[0].vout = 0.5; }],
+    ["sequence is a string", (doc) => { doc.tx.inputs[0].sequence = "0"; }],
+    ["output value is a number", (doc) => { doc.tx.outputs[0].value = 50_000; }],
+    ["output value is negative", (doc) => { doc.tx.outputs[0].value = "-1"; }],
+    ["output value is fractional", (doc) => { doc.tx.outputs[0].value = "1.5"; }],
+    ["output value is empty", (doc) => { doc.tx.outputs[0].value = ""; }],
+    ["scriptPubKey is a number", (doc) => { doc.tx.outputs[0].scriptPubKey = 0; }],
+    ["scriptPubKey contains zz", (doc) => {
+      doc.tx.outputs[0].scriptPubKey = `zz${doc.tx.outputs[0].scriptPubKey.slice(2)}`;
+    }],
+    ["scriptPubKey is one character short", (doc) => {
+      doc.tx.outputs[0].scriptPubKey = doc.tx.outputs[0].scriptPubKey.slice(0, -1);
+    }],
+    ["an input map is an object", (doc) => { doc.inputs[0] = {}; }],
+    ["an output map contains null", (doc) => { doc.outputs[0] = [null]; }],
+    ["pair key is a number", (doc) => {
+      doc.outputs[0] = [{ key: 0, value: "" }];
+    }],
+    ["pair key is empty", (doc) => {
+      doc.outputs[0] = [{ key: "", value: "" }];
+    }],
+    ["pair key is one character", (doc) => {
+      doc.outputs[0] = [{ key: "0", value: "" }];
+    }],
+    ["pair key is not hex", (doc) => {
+      doc.outputs[0] = [{ key: "zz", value: "" }];
+    }],
+  ];
+
+  // BIP-78 checks cannot run on a document that fails structural validation.
+  const control = checkPayjoinProposal(
+    JSON.parse(JSON.stringify(taprootOriginal())),
+    JSON.parse(JSON.stringify(taprootProposal())),
+    options(),
+  );
+  assert.equal(control.status, "ok");
+
+  for (const [label, change] of changes) {
+    const asOriginal = checkPayjoinProposal(
+      changed(taprootOriginal(), change),
+      taprootProposal(),
+      options(),
+    );
+    assert.deepEqual(asOriginal, expected, `${label} as original`);
+
+    const asProposal = checkPayjoinProposal(
+      taprootOriginal(),
+      changed(taprootProposal(), change),
+      options(),
+    );
+    assert.deepEqual(asProposal, expected, `${label} as proposal`);
+  }
+});
+
+test("a decode error or a repeated key in the global map is a problem", () => {
+  const changed = (doc, change) => {
+    const copy = JSON.parse(JSON.stringify(doc));
+    change(copy);
+    return copy;
+  };
+  const malformed = { key: "fc01", value: "01", decodeError: "x" };
+
+  // BIP-174 requires decodable fields and unique keys in the global map too.
+  const inProposal = checkPayjoinProposal(
+    taprootOriginal(),
+    changed(taprootProposal(), (doc) => { doc.globals.push(malformed); }),
+    options(),
+  );
+  assert.equal(inProposal.status, "problems");
+  assert.deepEqual(inProposal.problems, [{ code: "proposal_field_malformed" }]);
+
+  const inOriginal = checkPayjoinProposal(
+    changed(taprootOriginal(), (doc) => { doc.globals.push(malformed); }),
+    taprootProposal(),
+    options(),
+  );
+  assert.equal(inOriginal.status, "problems");
+  assert.deepEqual(inOriginal.problems, [{ code: "original_field_malformed" }]);
+
+  const repeated = changed(taprootOriginal(), (doc) => {
+    doc.globals.push(
+      { key: "fc01", value: "01" },
+      { key: "FC01", value: "01" },
+    );
+  });
+  const duplicate = checkPayjoinProposal(repeated, taprootProposal(), options());
+  assert.equal(duplicate.status, "problems");
+  assert.deepEqual(duplicate.problems, [
+    { code: "duplicate_key", doc: "original", map: "global" },
+  ]);
+
+  const withoutGlobals = checkPayjoinProposal(
+    changed(taprootOriginal(), (doc) => { delete doc.globals; }),
+    changed(taprootProposal(), (doc) => { delete doc.globals; }),
+    options(),
+  );
+  assert.equal(withoutGlobals.status, "ok");
+});
+
+test("inputs and outputs are named by their place in the proposal", () => {
+  const makeProposal = ({
+    senderSequence = 0xfffffffd,
+    senderMap = [],
+    outputMaps = [[], []],
+  } = {}) => psbtInspectDoc(psbt(
+    tx(
+      [txin(0x22, 1), txin(0x11, 0, senderSequence)],
+      [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))],
+    ),
+    [
+      [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()],
+      senderMap,
+    ],
+    outputMaps,
+  ));
+  const orig = taprootOriginal();
+
+  // BIP-78 findings use proposal positions even when the receiver is first.
+  const clean = checkPayjoinProposal(orig, makeProposal(), options());
+  assert.equal(clean.status, "ok");
+  assert.deepEqual(clean.senderInputs, [1]);
+  assert.deepEqual(clean.receiverInputs, [0]);
+
+  const cases = [
+    [
+      "changed sequence",
+      makeProposal({ senderSequence: 0xfffffffe }),
+      ["sender_sequence_changed"],
+    ],
+    [
+      "final witness",
+      makeProposal({ senderMap: [finalWitness()] }),
+      ["sender_input_finalized"],
+    ],
+    [
+      "witness UTXO",
+      makeProposal({ senderMap: [witnessUtxo(100_000, p2trSpk(SENDER_SPK))] }),
+      ["sender_input_utxo_present"],
+    ],
+    [
+      "sighash",
+      makeProposal({ senderMap: [sighashType(0x02)] }),
+      ["sender_sighash_not_all", "sender_sighash_changed"],
+    ],
+  ];
+  for (const [label, prop, codes] of cases) {
+    const result = checkPayjoinProposal(orig, prop, options());
+    for (const code of codes) {
+      assert.deepEqual(
+        result.problems.filter((problem) => problem.code === code),
+        [{ code, input: 1 }],
+        `${label}: ${code}`,
+      );
+    }
+  }
+
+  const outputResult = checkPayjoinProposal(
+    orig,
+    makeProposal({ outputMaps: [[], [outputKeypath()]] }),
+    options(),
+  );
+  assert.deepEqual(
+    outputResult.problems.filter((problem) => problem.code === "output_keypaths"),
+    [{ code: "output_keypaths", output: 1 }],
+  );
+});
+
+test("two different sequence numbers are mixed", () => {
+  const run = (originalSequence, senderSequence, receiverSequence) => {
+    const orig = psbtInspectDoc(psbt(
+      tx(
+        [txin(0x11, 0, originalSequence)],
+        [txout(50_000, spk(PAYMENT)), txout(40_000, spk(CHANGE))],
+      ),
+      [[witnessUtxo(100_000, p2trSpk(SENDER_SPK)), finalWitness()]],
+      [[], []],
+    ));
+    const prop = psbtInspectDoc(psbt(
+      tx(
+        [txin(0x11, 0, senderSequence), txin(0x22, 1, receiverSequence)],
+        [txout(80_000, spk(PAYMENT)), txout(39_000, spk(CHANGE))],
+      ),
+      [[], [witnessUtxo(30_000, p2trSpk(RECEIVER_SPK)), finalWitness()]],
+      [[], []],
+    ));
+    return checkPayjoinProposal(orig, prop, options());
+  };
+
+  // BIP-78 rejects mixed sequence numbers, but one shared value is valid.
+  const mixed = run(0xfffffffd, 0xfffffffd, 0xfffffffe);
+  assert.deepEqual(mixed.problems, [{ code: "mixed_sequence" }]);
+
+  const uniform = run(0xfffffffe, 0xfffffffe, 0xfffffffe);
+  assert.equal(uniform.status, "ok");
 });
 
 test("a non-empty second-parser error is a bad document", () => {
