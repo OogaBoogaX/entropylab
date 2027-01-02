@@ -1536,3 +1536,80 @@ test("open refuses a backup whose descriptor does not name the key that opened i
     assert.equal(wiped(seenRefused, Uint8Array.of(0xaa, 0xbb, 0xcc)), true);
   });
 }
+
+test("making and opening a backup leaves no array with its secret, a key or the content", () => {
+  const observe = (run) => {
+    const OriginalUint8Array = globalThis.Uint8Array;
+    const arrays = [];
+    const record = (value) => {
+      if (value.length > 0 && value.buffer.byteLength < 65536) arrays.push(value);
+      return value;
+    };
+    const proxy = new Proxy(OriginalUint8Array, {
+      construct(target, args, newTarget) {
+        return record(Reflect.construct(target, args, newTarget === proxy ? target : newTarget));
+      },
+      get(target, property, receiver) {
+        if (property === "from" || property === "of") {
+          return (...args) => record(Reflect.apply(target[property], target, args));
+        }
+        return Reflect.get(target, property, receiver);
+      }
+    });
+    const slice = OriginalUint8Array.prototype.slice;
+    const encode = TextEncoder.prototype.encode;
+    globalThis.Uint8Array = proxy;
+    OriginalUint8Array.prototype.slice = function (...args) {
+      return record(slice.apply(this, args));
+    };
+    TextEncoder.prototype.encode = function (...args) {
+      return record(encode.apply(this, args));
+    };
+    try {
+      return { result: run(), arrays };
+    } finally {
+      globalThis.Uint8Array = OriginalUint8Array;
+      delete OriginalUint8Array.prototype.slice;
+      TextEncoder.prototype.encode = encode;
+    }
+  };
+  const resultBuffers = (value, buffers = new Set(), seen = new Set()) => {
+    if (value instanceof Uint8Array) {
+      buffers.add(value.buffer);
+    } else if (value && typeof value === "object" && !seen.has(value)) {
+      seen.add(value);
+      for (const entry of Object.values(value)) resultBuffers(entry, buffers, seen);
+    }
+    return buffers;
+  };
+  const keyA = bip138.bip138KeyFromXpubText(XPUB_A).key;
+  const keyB = bip138.bip138KeyFromXpubText(XPUB_B).key;
+  const keys = [keyA, keyB];
+  const values = [
+    { name: "decryption secret", value: bip138.bip138DecryptionSecret(keys) },
+    { name: "individual secret A", value: bip138.bip138TaggedHash("BIP138_INDIVIDUAL_SECRET", keyA) },
+    { name: "individual secret B", value: bip138.bip138TaggedHash("BIP138_INDIVIDUAL_SECRET", keyB) },
+    { name: "key A", value: keyA },
+    { name: "key B", value: keyB },
+    { name: "content", value: utf8(DESC) }
+  ];
+  const created = observe(() => bip138.bip138CreateDescriptorBackup(DESC));
+  assert.ok(created.arrays.length > 50);
+  const runs = [
+    { name: "create", ...created },
+    { name: "open", ...observe(() => bip138.bip138OpenDescriptorBackup(created.result.bytes, keyA)) },
+    { name: "decryption secret", ...observe(() => bip138.bip138DecryptionSecret(keys)) },
+    { name: "recipient keys", ...observe(() => bip138.bip138RecipientKeys([DESC])) }
+  ];
+  for (const run of runs) {
+    const buffers = resultBuffers(run.result);
+    for (const { name, value } of values) {
+      const wanted = hex(value);
+      const left = run.arrays.some((array) => !buffers.has(array.buffer) && hex(array).includes(wanted));
+      assert.equal(left, false, `${run.name}: ${name}`);
+    }
+  }
+  const control = observe(() => keyA.slice());
+  assert.equal(control.arrays.length, 1);
+  assert.ok(hex(control.arrays[0]).includes(hex(keyA)));
+});
