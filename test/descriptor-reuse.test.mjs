@@ -354,6 +354,55 @@ test("a non-ranged key is refused", () => {
   assertCode(() => checkDescriptorKeyReuse(`wpkh(${X})`), "unranged");
 });
 
+test("a key that is missing or hardened at its end, and an empty text, are refused with the right reason", () => {
+  const rows = [
+    ["wpkh(/0/*)", "unsupported"],
+    ["wpkh([aabbccdd/84h/0h/0h]/0/*)", "unsupported"],
+    [`wpkh(${X}/0/*h)`, "hardened"],
+    [`wpkh(${X}/0/*')`, "hardened"],
+    ["", "unsupported"],
+    ["   ", "unsupported"],
+    [undefined, "unsupported"],
+  ];
+  for (const [text, code] of rows) {
+    assertCode(() => checkDescriptorKeyReuse(text, { indexes: 1 }), code);
+  }
+  assert.equal(checkDescriptorKeyReuse(`wpkh([aabbccdd/84h/0h/0h]${X}/0/*)`, { indexes: 1 }).keys, 1);
+  const messageOf = (text) => { try { checkDescriptorKeyReuse(text); } catch (error) { return error.message; } return null; };
+  const empty = messageOf("");
+  assert.equal(empty, messageOf("   "));
+  assert.equal(empty, messageOf(undefined));
+  assert.notEqual(empty, null);
+  const other = messageOf("no descriptor");
+  assert.notEqual(other, null);
+  assert.notEqual(empty, other);
+});
+
+test("white space around a pasted descriptor is dropped; white space inside it or a wrong text behind it is refused", () => {
+  const body = `wpkh(${X}/<0;1>/*)`;
+  const pasted = `${body}#${descriptorChecksum(body)}`;
+  const control = checkDescriptorKeyReuse(pasted, { indexes: 2 });
+  for (const text of [
+    `${pasted}\n`,
+    `\n${pasted}`,
+    `  ${pasted}\r\n`,
+  ]) {
+    assert.deepEqual(checkDescriptorKeyReuse(text, { indexes: 2 }), control, JSON.stringify(text));
+  }
+  assert.equal(control.branches, 2);
+  assert.equal(checkDescriptorKeyReuse(`${body}\n`, { indexes: 2 }).branches, 2, "a line break and no checksum");
+  const rows = [
+    [`${body}\n#${descriptorChecksum(body)}`, "unsupported"],
+    [`wpkh(${X}\n/<0;1>/*)`, "unsupported"],
+    [`${pasted}x`, "checksum"],
+    [`${body}#`, "checksum"],
+    [`${pasted}#${descriptorChecksum(body)}`, "unsupported"],
+  ];
+  for (const [text, code] of rows) {
+    assertCode(() => checkDescriptorKeyReuse(text, { indexes: 2 }), code);
+  }
+});
+
 test("limits are refused", () => {
   const descriptor = `wpkh(${X}/<0;1>/*)`;
   assertCode(() => checkDescriptorKeyReuse(descriptor, { indexes: 0 }), "limit");
