@@ -271,6 +271,102 @@ test("a truncated AEXB or AEXT message reports its own decode error first", () =
   }
 });
 
+test("blank input is no transcript at all", () => {
+  for (const value of ["", " ", "\n\t ", null, undefined]) {
+    assert.equal(readAntiExfil(value), null, JSON.stringify(value) ?? "undefined");
+  }
+});
+
+test("AEXB messages may start with 0x, and blanks around them do not matter", () => {
+  const two = positive.messages.find((message) => message.stage === 2).message_hex;
+  const three = positive.messages.find((message) => message.stage === 3).message_hex;
+  const inputs = [
+    `0x${two}\n0x${three}`,
+    `0X${two} 0X${three}`,
+    `0x${two}\n${three}`,
+    `  ${two}\n${three}  `,
+    `\n 0x${two}\n\n0x${three}\n`,
+  ];
+  for (const input of inputs) {
+    const result = readAntiExfil(input);
+    assert.equal(result.kind, "aexb", input);
+    assert.deepEqual(result.transcript.messages.map((message) => message.stage), [2, 3], input);
+    assert.equal(result.transcript.kind, "aexb", input);
+    assert.equal(result.transcript.decoded.stage, 2, input);
+    assert.deepEqual(result.candidates, ["aexb"], input);
+    assert.equal(result.warning, null, input);
+    assert.equal(result.warningCode, null, input);
+  }
+});
+
+test("an AEXB message given as bytes is read, with its stage", () => {
+  for (const { stage, message_hex } of positive.messages) {
+    const label = `stage ${stage}`;
+    const result = readAntiExfil(hexDecode(message_hex));
+    assert.equal(result.kind, "aexb", label);
+    assert.equal(result.transcript.kind, "aexb", label);
+    assert.equal(result.transcript.decoded.stage, stage, label);
+    assert.deepEqual(result.candidates, ["aexb"], label);
+    assert.equal(result.warning, null, label);
+    assert.equal(result.warningCode, null, label);
+  }
+});
+
+test("a BitBox transcript names one device", () => {
+  const input = `${bitboxHost} ${bitboxCommitment} ${bitboxOpening}`;
+  const result = readAntiExfil(input);
+  assert.equal(result.kind, "bitbox02", input);
+  assert.deepEqual(result.candidates, ["bitbox02"], input);
+  assert.equal(result.warning, null, input);
+});
+
+test("an AEXB magic in spaced pairs gets the AEXB error, one inside other hex does not", () => {
+  const rows = [
+    ["41 45 58 42 " + "00 ".repeat(10), true],
+    ["0x41 45 58 54 " + "00 ".repeat(10), true],
+    ["4145 5842" + "00".repeat(10), true],
+    ["11".repeat(14) + "41455842" + "11".repeat(14), false],
+    ["41 45 58 43 " + "00 ".repeat(10), false],
+    ["414558", false],
+  ];
+  for (const [input, isAexb] of rows) {
+    const result = readAntiExfil(input);
+    assert.equal(result.kind, null, input);
+    if (isAexb) {
+      assert.match(result.error, /AEXB|AEXT/, input);
+      assert.doesNotMatch(result.error, /Jade/, input);
+    } else {
+      assert.doesNotMatch(result.error, /AEXB|AEXT/, input);
+    }
+  }
+});
+
+test("checkAntiExfilSignature needs openings, and refuses an AEXB record by either of its marks", () => {
+  const r = new Uint8Array(32);
+  const falseRows = [
+    ["null", null],
+    ["undefined", undefined],
+    ["empty object", {}],
+    ["string openings", { openings: "02" }],
+    ["empty openings", { host: hexDecode(jadeHost), openings: [] }],
+  ];
+  for (const [label, transcript] of falseRows) {
+    assert.equal(checkAntiExfilSignature(r, transcript), false, label);
+  }
+  const throwingRows = [
+    ["kind mark", { kind: "aexb" }],
+    ["decoded mark", { decoded: {} }],
+    ["kind mark with openings", { kind: "aexb", openings: [] }],
+  ];
+  for (const [label, transcript] of throwingRows) {
+    assert.throws(
+      () => checkAntiExfilSignature(r, transcript),
+      /AEXB transcripts are verified with aexbVerify/,
+      label,
+    );
+  }
+});
+
 test("detect never throws", () => {
   const inputs = [
     "",

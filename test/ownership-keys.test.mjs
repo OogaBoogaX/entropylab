@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { HDKey } from "@scure/bip32";
 import { mnemonicToSeedSync } from "@scure/bip39";
 import { p2pkh, p2sh, p2tr, p2wpkh, TEST_NETWORK } from "@scure/btc-signer";
-import { indexSingleKey, indexHdKey, matchOwnership, normalizeAddress, pathLabel } from "../src/js/ownership.js";
+import { indexSingleKey, indexHdKey, matchOwnership, normalizeAddress, pathLabel, addressFromPubkey } from "../src/js/ownership.js";
 import { secp256k1 } from "../src/js/secp256k1.js";
 import { HDKey as WasmHDKey } from "../src/js/hdkey.js";
 
@@ -170,6 +170,86 @@ test("indexHdKey below the master with no known family scans all four types, eac
     }
     for (const meta of map.values()) assert.equal(meta.familyUnknown, true);
   }
+});
+
+test("a match names its standard, its address and its chain", () => {
+  const map = indexSingleKey(KEY1, "mainnet", secp256k1.getPublicKey);
+  const rows = [
+    ["p2pkh", "bip44"],
+    ["p2sh-p2wpkh", "bip49"],
+    ["p2wpkh", "bip84"],
+    ["p2tr", "bip86"],
+    ["p2pkhUncompressed", "bip44"],
+  ];
+  for (const [name, bip] of rows) {
+    const address = KEY1_MAINNET[name];
+    const hit = matchOwnership(map, address);
+    assert.equal(hit.bip, bip, name);
+    assert.equal(hit.address, address, name);
+    assert.equal(hit.role, "key", name);
+    assert.equal(hit.chain, "key", name);
+  }
+});
+
+test("records below an account key say receive or change, and their path from that key", () => {
+  const rows = [
+    [0, 2, "receive"],
+    [1, 0, "change"],
+  ];
+  for (const options of [{ family: "p2wpkh", gap: 3 }, { gap: 3 }]) {
+    const map = indexHdKey(wasmAccount(), "mainnet", options);
+    for (const [chain, index, role] of rows) {
+      const label = `${options.family ?? "all"} ${chain}/${index}`;
+      const hit = matchOwnership(map, accountAddresses(chain, index).p2wpkh);
+      assert.equal(hit.role, role, label);
+      assert.equal(hit.chain, role, label);
+      assert.equal(hit.index, index, label);
+      assert.equal(hit.account, null, label);
+      assert.equal(hit.path, `m/${chain}/${index}`, label);
+    }
+  }
+  const map = indexHdKey(WasmHDKey.fromMasterSeed(ACCOUNT_SEED), "mainnet", { gap: 3, accounts: 1 });
+  for (const [chain, index, role] of rows) {
+    const label = `master ${chain}/${index}`;
+    const hit = matchOwnership(map, accountAddresses(chain, index).p2wpkh);
+    assert.equal(hit.role, role, label);
+    assert.equal(hit.chain, role, label);
+    assert.equal(hit.index, index, label);
+    assert.equal(hit.account, 0, label);
+    assert.equal(hit.path, `m/84h/0h/0h/${chain}/${index}`, label);
+  }
+});
+
+test("without a network the coin type is Bitcoin's, and without a key nothing is listed", () => {
+  const pubkey = HDKey.fromMasterSeed(ACCOUNT_SEED).derive("m/84'/0'/0'").deriveChild(0).deriveChild(0).publicKey;
+  for (const network of [undefined, null]) {
+    const label = `network ${String(network)}`;
+    const map = indexHdKey(WasmHDKey.fromMasterSeed(ACCOUNT_SEED), network, { gap: 1, accounts: 1 });
+    const hit = matchOwnership(map, p2wpkh(pubkey).script);
+    assert.equal(hit.state, "ours", label);
+    assert.equal(hit.path, "m/84h/0h/0h/0/0", label);
+    assert.equal(hit.address, "", label);
+  }
+  assert.equal(indexHdKey(null, "mainnet").size, 0, "no key");
+});
+
+test("text that only looks like a script is external", () => {
+  const map = indexSingleKey(KEY1, "mainnet", secp256k1.getPublicKey);
+  const rows = [
+    `garbage${KEY1_P2WPKH_SCRIPT}`,
+    `scripts ${KEY1_P2WPKH_SCRIPT}`,
+    `script ${KEY1_P2WPKH_SCRIPT.slice(0, -2)}`,
+  ];
+  for (const text of rows) {
+    assert.deepEqual(matchOwnership(map, text), { state: "external", searched: map.size }, text);
+  }
+  assert.deepEqual(matchOwnership(map, new Uint8Array(22)), { state: "external", searched: map.size }, "new Uint8Array(22)");
+});
+
+test("a key of the wrong size has no address", () => {
+  assert.equal(addressFromPubkey("p2wpkh", new Uint8Array(5), "mainnet"), null, "wrong size");
+  assert.equal(addressFromPubkey("p2wpkh", secp256k1.getPublicKey(KEY1, true), "nonsense"), null, "unknown network");
+  assert.equal(addressFromPubkey("p2wpkh", secp256k1.getPublicKey(KEY1, true), "mainnet"), KEY1_MAINNET.p2wpkh, "valid key");
 });
 
 test("indexHdKey at the master ignores the family option and marks nothing", () => {

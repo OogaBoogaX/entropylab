@@ -282,6 +282,111 @@ test("invalid comparison inputs fail explicitly", () => {
   assert.throws(() => comparePsbtDocs(null, {}), /Both PSBT inspection documents are required/);
 });
 
+test("only two documents can be compared", () => {
+  for (const bad of [undefined, null, "", "psbt", 7, true]) {
+    const label = `${typeof bad} ${String(bad)}`;
+    assert.throws(
+      () => comparePsbtDocs(bad, doc()),
+      /Both PSBT inspection documents are required/,
+      `${label} first`,
+    );
+    assert.throws(
+      () => comparePsbtDocs(doc(), bad),
+      /Both PSBT inspection documents are required/,
+      `${label} second`,
+    );
+  }
+});
+
+test("the records of an input or output that only one file has are compared too", () => {
+  const one = doc();
+  const more = doc();
+  const secondInput = structuredClone(more.tx.inputs[0]);
+  secondInput.vout = 1;
+  more.tx.inputs.push(secondInput);
+  more.tx.outputs.push(structuredClone(more.tx.outputs[0]));
+  more.inputs.push([
+    { key: "03", value: "01000000", name: "PSBT_IN_SIGHASH_TYPE" },
+  ]);
+  more.outputs.push([
+    { key: "02aa", value: "bb", name: "PSBT_OUT_BIP32_DERIVATION" },
+  ]);
+
+  const rows = [
+    {
+      label: "added",
+      before: one,
+      after: more,
+      expected: [
+        {
+          scope: "input-map",
+          index: 1,
+          key: "03",
+          name: "PSBT_IN_SIGHASH_TYPE",
+          kind: "added",
+          before: null,
+          after: "01000000",
+          afterOrdinal: 0,
+          category: "signing",
+        },
+        {
+          scope: "output-map",
+          index: 1,
+          key: "02aa",
+          name: "PSBT_OUT_BIP32_DERIVATION",
+          kind: "added",
+          before: null,
+          after: "bb",
+          afterOrdinal: 0,
+          category: "metadata",
+        },
+      ],
+    },
+    {
+      label: "removed",
+      before: more,
+      after: one,
+      expected: [
+        {
+          scope: "input-map",
+          index: 1,
+          key: "03",
+          name: "PSBT_IN_SIGHASH_TYPE",
+          kind: "removed",
+          before: "01000000",
+          after: null,
+          beforeOrdinal: 0,
+          category: "signing",
+        },
+        {
+          scope: "output-map",
+          index: 1,
+          key: "02aa",
+          name: "PSBT_OUT_BIP32_DERIVATION",
+          kind: "removed",
+          before: "bb",
+          after: null,
+          beforeOrdinal: 0,
+          category: "metadata",
+        },
+      ],
+    },
+  ];
+
+  for (const { label, before, after, expected } of rows) {
+    const result = comparePsbtDocs(before, after);
+    const changes = result.changes.filter(
+      ({ scope }) => scope === "input-map" || scope === "output-map",
+    );
+    assert.deepEqual(changes, expected, `${label} map changes`);
+    assert.equal(result.transactionChanged, true, `${label} transactionChanged`);
+    assert.equal(result.signingChanged, true, `${label} signingChanged`);
+    assert.equal(result.metadataChanged, true, `${label} metadataChanged`);
+    assert.equal(result.spendDataChanged, false, `${label} spendDataChanged`);
+    assert.equal(result.equal, false, `${label} equal`);
+  }
+});
+
 // --- The editor's comparison report (psbtDiffHtml) ------------------------
 
 test("the report announces semantically identical PSBTs", () => {
