@@ -275,6 +275,8 @@ test("watch-only JSON preserves hardened origins and unhardened multi-step publi
   for (const body of [
     `wpkh([${fingerprint}/84h/0h/0h/2h]${branch.publicExtendedKey}/*)`,
     `sh(sortedmulti(1,${keyA}/0/0/*))`,
+    // A key without an origin, then one whose origin is hardened.
+    `wsh(sortedmulti(2,${nodeB.publicExtendedKey}/0/*,${keyA}/0/*))`,
   ]) {
     const descriptor = `${body}#${harnessChecksum(body)}`;
     assert.equal(parse(buildImportDescriptorsJson({ receiveDescriptor: descriptor }))[0].desc, descriptor);
@@ -794,13 +796,15 @@ test("the file name needs both numbers of the policy", () => {
 test("the checksum matches published and separately computed values", () => {
   const key = "xpub6FC1fXFP1GXLX5TKtcjHGT4q89SDRehkQLtbKJ2PzWcvbBHtyDsJPLtpLtkGqYNYZdVVAjRQ5kug9CsapegmmeRutpP7PW4u4wVF9JfkDhw";
   // The first value is BIP 380's own test vector; the others were computed with BIP 380's reference code.
-  // The body lengths leave 1, 2, 0, 2 and 1 characters over when divided by 3.
+  // The body lengths leave 1, 2, 0, 2, 1 and 1 characters over when divided by 3. What is left over adds
+  // the group of its characters to the checksum: 0 for a closing bracket, 2 for the "w" that ends the last text.
   const rows = [
     ["BIP 380 vector", "raw(deadbeef)", "89f8spxm"],
     ["separately computed pkh of a compressed key", "pkh(02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5)", "8fhd9pwu"],
     ["separately computed wpkh of a compressed key", "wpkh(02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9)", "8zl0zxma"],
     ["separately computed pkh vector", `pkh(${key})`, "aptwsna3"],
     ["separately computed ranged wpkh vector", `wpkh(${key}/0/*)`, "umh52mla"],
+    ["separately computed checksum of a text cut off behind its key", `pkh(${key}`, "2ejap28f"],
   ];
   for (const [label, body, expected] of rows) {
     assert.equal(descriptorChecksum(body), expected, label);
@@ -826,6 +830,11 @@ test("both Core exports refuse a unit without its flags, a blank descriptor and 
   for (const [name, build] of builders) {
     assert.doesNotThrow(() => build([good]), `${name}: complete unit control`);
     assert.doesNotThrow(() => build([good, good]), `${name}: complete units control`);
+    // Units that are no list are refused like an empty one, not by chance further on.
+    const messageOf = (units) => { try { build(units); } catch (error) { return error.message; } return null; };
+    const empty = messageOf([]);
+    assert.notEqual(empty, null, `${name}: empty list`);
+    for (const units of ["abc", null, { length: 1, 0: good }]) assert.equal(messageOf(units), empty, `${name}: ${JSON.stringify(units).slice(0, 20)}`);
     for (const [label, units] of refusals) {
       assert.throws(() => build(units), undefined, `${name}: ${label}`);
     }
@@ -912,7 +921,7 @@ test("only the last step in front of the wildcard may differ between receive and
   }
 });
 
-test("a SLIP-132 key needs a decoder that gives exactly 78 bytes", () => {
+test("a SLIP-132 key needs a whole codec whose decoder gives exactly 78 bytes", () => {
   const raw = new Uint8Array(b58checkDecode(bip84.publicExtendedKey));
   raw.set([0x04, 0xb2, 0x47, 0x46], 0);
   const zpub = b58checkEncode(raw);
@@ -936,7 +945,32 @@ test("a SLIP-132 key needs a decoder that gives exactly 78 bytes", () => {
       label,
     );
   }
-  assert.throws(() => canonicalizeWatchDescriptor(descriptor), undefined, "missing codec");
+  const messageOf = (given) => { try { canonicalizeWatchDescriptor(descriptor, given); } catch (error) { return error.message; } return null; };
+  const missing = messageOf(undefined);
+  assert.notEqual(missing, null, "missing codec");
+  for (const half of [{ decode: b58checkDecode }, { encode: b58checkEncode }]) {
+    assert.equal(messageOf(half), missing, "half a codec is refused like none");
+  }
+});
+
+test("the Core export drops white space around a pasted descriptor; white space inside it or a wrong text behind it is refused", () => {
+  for (const text of [
+    `${bip84Receive}\n`,
+    `\n${bip84Receive}`,
+    `  ${bip84Receive}\r\n`,
+    `${bip84ReceiveBody}\n`,
+  ]) {
+    assert.equal(canonicalizeWatchDescriptor(text, codec), bip84Receive, JSON.stringify(text));
+  }
+  for (const text of [
+    `${bip84ReceiveBody}\n#${harnessChecksum(bip84ReceiveBody)}`,
+    `${bip84Receive}x`,
+    `${bip84ReceiveBody}#`,
+    `${bip84Receive}#${harnessChecksum(bip84ReceiveBody)}`,
+    `${bip84ReceiveBody.replace("/0/*", "\n/0/*")}`,
+  ]) {
+    assert.throws(() => canonicalizeWatchDescriptor(text, codec), undefined, JSON.stringify(text));
+  }
 });
 
 test("filename includes the m-of-n policy when present", () => {
@@ -1418,6 +1452,34 @@ for (const network of Object.keys(CHAIN_FIXTURES)) {
       undefined,
       "extra tree prefix",
     );
+  });
+
+  test("the policy reader itself refuses what it cannot draw", () => {
+    // The descriptor parser behind the reader refuses these too; the reader must not count on it. Its refusal is the one an unknown network gets.
+    const messageOf = (text, network = "mainnet") => { try { inspectPolicy(text, network); } catch (error) { return error.message; } return null; };
+    const own = messageOf(`wsh(pk(${A}))`, "nonet");
+    assert.notEqual(own, null);
+    const a = A.slice(2), b = B.slice(2);
+    const rows = [
+      ["lock with a leading zero", `wsh(and_v(v:pk(${A}),after(0144)))`, `wsh(and_v(v:pk(${A}),after(144)))`],
+      ["absolute lock 0", `wsh(and_v(v:pk(${A}),after(0)))`, `wsh(and_v(v:pk(${A}),after(1)))`],
+      ["name in front of a brace", `tr(${a},x{pk(${b}),pk(${a})})`, `tr(${a},{pk(${b}),pk(${a})})`],
+      ["two wrapper groups", `wsh(and_v(v:c:pk_k(${A}),pk(${B})))`, `wsh(and_v(vc:pk_k(${A}),pk(${B})))`],
+      ["unknown wrapper letter", `wsh(thresh(1,pk(${A}),z:pk(${B})))`, `wsh(thresh(1,pk(${A}),s:pk(${B})))`],
+      ["text behind the policy", `wsh(pk(${A}))x`, `wsh(pk(${A}))`],
+    ];
+    for (const [label, refused, accepted] of rows) {
+      assert.equal(messageOf(refused), own, label);
+      assert.equal(messageOf(accepted), null, `${label} control`);
+    }
+    // Owner and recovery must be two keys, also when one is written in capitals.
+    for (const recovery of [A, A.toUpperCase()]) {
+      let message = null;
+      try { delayedRecovery(A, recovery, "144", "mainnet"); } catch (error) { message = error.message; }
+      assert.equal(message, own, recovery.slice(0, 6));
+    }
+    assert.doesNotThrow(() => delayedRecovery(A, B, "144", "mainnet"), "two keys control");
+    assert.equal(inspectPolicy(`wsh(pk(${A}))\n`, "mainnet").descriptor, inspectPolicy(`wsh(pk(${A}))`, "mainnet").descriptor, "a line break behind the policy");
   });
 
   test("policy text typed into the two key fields is refused", () => {

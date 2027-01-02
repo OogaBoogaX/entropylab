@@ -307,6 +307,10 @@ test("a mistyped address wrapped in or starting with a symbol is still a mistype
     assert.throws(() => buildOutputScript(input), /does not decode on mainnet/, input);
     assert.equal(buildOutputScript(input, { mode: "opreturn-text" }).kind, "opreturn", input);
   }
+  // Two symbols inside the text count as well; a third one makes it text.
+  const inside = (symbols) => `x${mainnet.slice(1, 12)}-${mainnet.slice(12, 24)}-${mainnet.slice(24, 30)}${symbols}${mainnet.slice(30)}`;
+  assert.throws(() => buildOutputScript(inside("")), /does not decode on mainnet/, "two symbols inside");
+  assert.equal(buildOutputScript(inside("-")).kind, "opreturn", "three symbols inside");
   assert.throws(() => buildOutputScript("[mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn]", { network: "testnet" }), /does not decode on testnet/);
   // URLs, e-mail addresses and hyphenated phrases keep their text intent.
   for (const input of ["https://example.com/proof-of-existence", "mailto:someone@example.com", "entropylab-proof-of-existence", "entropylab-reproducible-build-2026-11-03"]) {
