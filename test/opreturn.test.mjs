@@ -97,12 +97,27 @@ test("PUSHDATA4 and OP_1NEGATE are read as the pushes they are", () => {
     }
     assert.equal(Buffer.from(parsed.payload).toString("hex"), payload, label);
   }
-  const lines = describeOpReturn({
-    ...parseOpReturn(hex("6a4e0100000041")),
-    amount: 0n,
-    burned: false,
-  });
-  assert.equal(lines.some((line) => line.startsWith("malformed")), false, "PUSHDATA4 with one byte");
+  for (const [script, preview] of [
+    ["6a4e0100000041", "text: A"],
+    ["6a4f", "hex: 81"],
+  ]) {
+    const lines = describeOpReturn({
+      ...parseOpReturn(hex(script)),
+      amount: 0n,
+      burned: false,
+    });
+    assert.ok(lines.includes(preview), `${script}: preview`);
+    assert.equal(
+      lines.some((line) => line.startsWith("malformed")),
+      false,
+      `${script}: not malformed`,
+    );
+    assert.equal(
+      lines.some((line) => line.startsWith("uses OP_1")),
+      false,
+      `${script}: no number note`,
+    );
+  }
 });
 
 test("a cut-off PUSHDATA4 and OP_RESERVED stay malformed", () => {
