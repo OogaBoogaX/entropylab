@@ -583,8 +583,6 @@ test("script-path witnesses the reader cannot attribute return null; shapes are 
   assert.equal(hodlTapWitnessShape([new Uint8Array(72).fill(0x30), new Uint8Array(33).fill(0x02)]), null, "a P2WPKH witness");
 });
 
-// Equal s is a duplicate only under the same key or an unknown one (Kimi K3
-// red team of the Taproot branch).
 test("control blocks require tapscript versions and 33 plus 32m bytes", () => {
   const item = (length, first = 0xc0) => {
     const bytes = new Uint8Array(length);
@@ -754,6 +752,8 @@ test("script-path signatures follow reverse leaf-key order and keep unreadable i
   }
 });
 
+// Equal s is a duplicate only under the same key or an unknown one (Kimi K3
+// red team of the Taproot branch).
 test("hodlCompareSchnorrNonces: equal R and s under different known keys is reported", () => {
   // Round 20 gates the cross-key equal-s rule behind { crossKeySameS: true }.
   const eq = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
