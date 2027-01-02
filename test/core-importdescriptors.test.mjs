@@ -3,7 +3,7 @@
 // Run with: node --test test/core-importdescriptors.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { inspectPolicy, delayedRecovery } from "../src/js/watch-policy.js";
+import { inspectPolicy, delayedRecovery, policyHasPrivateKey } from "../src/js/watch-policy.js";
 import vm from "node:vm";
 import { MiniDocument } from "./mini-dom.mjs";
 import { mountWatchPolicy } from "../src/js/watch-policy-view.js";
@@ -744,6 +744,201 @@ test("branch-unit serialization preserves explicit flags and rejects private or 
   assert.throws(() => buildImportDescriptorsJson({ descriptorUnits: [{ ...unit, descriptor: corrupted }] }), /checksum/);
 });
 
+test("the time of an import is 0 unless it is now", () => {
+  const readTimestamp = (timestamp) => parse(buildImportDescriptorsJson({
+    receiveDescriptor: bip84Receive,
+    timestamp,
+  }))[0].timestamp;
+  const accepted = [
+    ["undefined", undefined],
+    ["zero", 0],
+    ["genesis", "genesis"],
+  ];
+  for (const [label, timestamp] of accepted) {
+    assert.equal(readTimestamp(timestamp), 0, label);
+  }
+  assert.equal(readTimestamp("now"), "now", "now");
+  const refused = [
+    ["null", null],
+    ["one", 1],
+    ["string zero", "0"],
+    ["capitalized now", "Now"],
+    ["empty string", ""],
+  ];
+  for (const [label, timestamp] of refused) {
+    assert.equal(readTimestamp(0), 0, `${label} control`);
+    assert.throws(() => buildImportDescriptorsJson({
+      receiveDescriptor: bip84Receive,
+      timestamp,
+    }), undefined, label);
+  }
+});
+
+test("the file name needs both numbers of the policy", () => {
+  assert.equal(
+    coreImportDescriptorsFilename({ m: 2, n: 3 }),
+    "entropylab-msig-2of3-importdescriptors.json",
+    "complete policy",
+  );
+  const fallback = coreImportDescriptorsFilename({});
+  const rows = [
+    ["missing n", { m: 2 }],
+    ["missing m", { n: 3 }],
+    ["string n", { m: 2, n: "3" }],
+  ];
+  for (const [label, policy] of rows) {
+    assert.equal(coreImportDescriptorsFilename(policy), fallback, label);
+  }
+});
+
+test("the checksum matches published and separately computed values", () => {
+  const key = "xpub6FC1fXFP1GXLX5TKtcjHGT4q89SDRehkQLtbKJ2PzWcvbBHtyDsJPLtpLtkGqYNYZdVVAjRQ5kug9CsapegmmeRutpP7PW4u4wVF9JfkDhw";
+  // The first value is BIP 380's own test vector; the others were computed with BIP 380's reference code.
+  // The body lengths leave 1, 2, 0, 2 and 1 characters over when divided by 3.
+  const rows = [
+    ["BIP 380 vector", "raw(deadbeef)", "89f8spxm"],
+    ["separately computed pkh of a compressed key", "pkh(02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5)", "8fhd9pwu"],
+    ["separately computed wpkh of a compressed key", "wpkh(02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9)", "8zl0zxma"],
+    ["separately computed pkh vector", `pkh(${key})`, "aptwsna3"],
+    ["separately computed ranged wpkh vector", `wpkh(${key}/0/*)`, "umh52mla"],
+  ];
+  for (const [label, body, expected] of rows) {
+    assert.equal(descriptorChecksum(body), expected, label);
+  }
+  assert.throws(() => descriptorChecksum("pkh(é)"), undefined, "invalid descriptor character");
+});
+
+test("both Core exports refuse a unit without its flags, a blank descriptor and an empty list", () => {
+  const builders = [
+    ["json", units => buildImportDescriptorsJson({ descriptorUnits: units })],
+    ["lines", units => buildDeriveAddressesCommands({ descriptorUnits: units })],
+  ];
+  const good = { descriptor: bip84Receive, internal: false, active: true, rangeEnd: 1000, displayedEnd: 5 };
+  const refusals = [
+    ["empty list", []],
+    ["null unit", [null]],
+    ["missing internal", [{ ...good, internal: undefined }]],
+    ["missing active", [{ ...good, active: undefined }]],
+    ["non-boolean internal", [{ ...good, internal: "false" }]],
+    ["blank descriptor", [{ ...good, descriptor: "  " }]],
+    ["later unit missing internal", [good, { ...good, internal: undefined }]],
+  ];
+  for (const [name, build] of builders) {
+    assert.doesNotThrow(() => build([good]), `${name}: complete unit control`);
+    assert.doesNotThrow(() => build([good, good]), `${name}: complete units control`);
+    for (const [label, units] of refusals) {
+      assert.throws(() => build(units), undefined, `${name}: ${label}`);
+    }
+  }
+});
+
+test("units of different keys need branchHardened in both Core exports", () => {
+  const otherBody = `wpkh(${master.derive("m/84'/0'/1'").publicExtendedKey}/1/*)`;
+  const other = `${otherBody}#${harnessChecksum(otherBody)}`;
+  const base = { active: true, rangeEnd: 1000, displayedEnd: 5 };
+  const receive = { ...base, descriptor: bip84Receive, internal: false };
+  const change = { ...base, descriptor: bip84Change, internal: true };
+  const foreign = { ...base, descriptor: other, internal: true };
+  const builders = [
+    ["json", (units, options = {}) => buildImportDescriptorsJson({ descriptorUnits: units, ...options })],
+    ["lines", (units, options = {}) => buildDeriveAddressesCommands({ descriptorUnits: units, ...options })],
+  ];
+  for (const [name, build] of builders) {
+    const accept = (units, options, label) => {
+      const output = options === undefined ? build(units) : build(units, options);
+      if (name === "json") {
+        assert.equal(parse(output).length, units.length, label);
+      } else {
+        assert.equal(output.trimEnd().split("\n").length, units.length, label);
+      }
+    };
+    accept([receive, change], undefined, `${name}: matching branches`);
+    assert.throws(() => build([receive, foreign]), undefined, `${name}: different keys without branchHardened`);
+    assert.throws(() => build([receive, foreign], { branchHardened: false }), undefined, `${name}: different keys with branchHardened false`);
+    accept([receive, foreign], { branchHardened: true }, `${name}: different keys with branchHardened true`);
+    assert.throws(() => build([receive, change, foreign]), undefined, `${name}: later different keys without branchHardened`);
+    accept([receive, change, foreign], { branchHardened: true }, `${name}: later different keys with branchHardened true`);
+  }
+});
+
+test("a change descriptor alone is exported as change", () => {
+  const expected = [{ desc: bip84Change, active: true, internal: true, timestamp: 0, range: [0, 1000] }];
+  assert.deepEqual(parse(buildImportDescriptorsJson({ changeDescriptor: bip84Change })), expected, "change-only json");
+  assert.deepEqual(parse(buildImportDescriptorsJson({ receiveDescriptor: "  ", changeDescriptor: bip84Change })), expected, "blank receive with change json");
+  assert.equal(
+    buildDeriveAddressesCommands({ changeDescriptor: bip84Change, displayedEnd: 5 }),
+    `deriveaddresses "${bip84Change}" "[0,5]"\n`,
+    "change-only deriveaddresses",
+  );
+  const receiveOnly = parse(buildImportDescriptorsJson({ receiveDescriptor: bip84Receive, changeDescriptor: "  " }));
+  assert.equal(receiveOnly.length, 1, "blank change leaves one receive entry");
+  assert.throws(() => buildImportDescriptorsJson({}), undefined, "json without descriptors");
+  assert.throws(() => buildDeriveAddressesCommands({ displayedEnd: 5 }), undefined, "lines without descriptors");
+});
+
+test("hardened steps of any length after a public key are refused", () => {
+  const key = bip84.publicExtendedKey;
+  const rows = [
+    ["one h step", "/10h/*", "/10/*"],
+    ["one quoted step", "/10'/*", "/10/*"],
+    ["hardened second step", "/10/5h/*", "/10/5/*"],
+    ["hardened step after a long path", "/1234/10h/*", "/1234/10/*"],
+    ["hardened wildcard", "/10/*h", "/10/*"],
+  ];
+  for (const [label, tail, controlTail] of rows) {
+    assert.throws(() => canonicalizeWatchDescriptor(`wpkh(${key}${tail})`), undefined, label);
+    const control = canonicalizeWatchDescriptor(`wpkh(${key}${controlTail})`);
+    assert.ok(control.startsWith(`wpkh(${key}${controlTail})#`), `${label} control`);
+  }
+});
+
+test("only the last step in front of the wildcard may differ between receive and change", () => {
+  const key = bip84.publicExtendedKey;
+  const rows = [
+    ["different address branches", "/10/*", "/11/*", false],
+    ["different last steps after a shared prefix", "/3/0/*", "/3/1/*", false],
+    ["full unhardened index range", "/0/*", "/2147483647/*", false],
+    ["different earlier steps", "/3/0/*", "/4/0/*", true],
+    ["different earlier and last steps", "/3/10/*", "/4/11/*", true],
+  ];
+  for (const [label, receiveTail, changeTail, refused] of rows) {
+    const receive = `wpkh(${key}${receiveTail})`;
+    const change = `wpkh(${key}${changeTail})`;
+    if (refused) {
+      assert.throws(() => assertMatchingWatchDescriptors(receive, change), undefined, label);
+    } else {
+      assert.doesNotThrow(() => assertMatchingWatchDescriptors(receive, change), label);
+    }
+  }
+});
+
+test("a SLIP-132 key needs a decoder that gives exactly 78 bytes", () => {
+  const raw = new Uint8Array(b58checkDecode(bip84.publicExtendedKey));
+  raw.set([0x04, 0xb2, 0x47, 0x46], 0);
+  const zpub = b58checkEncode(raw);
+  assert.ok(zpub.startsWith("zpub"));
+  const descriptor = `wpkh(${zpub}/0/*)`;
+  assert.ok(
+    canonicalizeWatchDescriptor(descriptor, codec).startsWith(`wpkh(${bip84.publicExtendedKey}/0/*)#`),
+    "codec rewrites the SLIP-132 key",
+  );
+  const tooLong = new Uint8Array(79);
+  tooLong.set(raw);
+  const rows = [
+    ["77-byte decode", () => raw.slice(0, 77)],
+    ["79-byte decode", () => tooLong],
+    ["array decode", () => Array.from(raw)],
+  ];
+  for (const [label, decode] of rows) {
+    assert.throws(
+      () => canonicalizeWatchDescriptor(descriptor, { decode, encode: b58checkEncode }),
+      undefined,
+      label,
+    );
+  }
+  assert.throws(() => canonicalizeWatchDescriptor(descriptor), undefined, "missing codec");
+});
+
 test("filename includes the m-of-n policy when present", () => {
   assert.equal(coreImportDescriptorsFilename({ m: 3, n: 7 }), "entropylab-msig-3of7-importdescriptors.json");
   assert.equal(coreImportDescriptorsFilename({}), "entropylab-importdescriptors.json");
@@ -1118,6 +1313,261 @@ for (const network of Object.keys(CHAIN_FIXTURES)) {
       assert.throws(() => inspectPolicy(input,"mainnet"));
     for (const delay of ["0","65536","1.1","1e3"," 1","-1","1),pk("]) assert.throws(() => delayedRecovery(A,B,delay,"mainnet"));
     for (const key of [A, A.toUpperCase(), "02"+"ff".repeat(32), B+"),pk("+A]) assert.throws(() => delayedRecovery(A,key,"12","mainnet"));
+  });
+
+  test("keys in capitals and keys starting with 03 are read", () => {
+    const control = delayedRecovery(A, B, "144", "mainnet").address;
+    assert.equal(delayedRecovery(A.toUpperCase(), B, "144", "mainnet").address, control, "owner capitals");
+    assert.equal(delayedRecovery(A, B.toUpperCase(), "144", "mainnet").address, control, "recovery capitals");
+    const negated = "03" + A.slice(2);
+    const rows = [
+      ["delayed recovery negation", delayedRecovery(negated, B, "144", "mainnet").address, control],
+      [
+        "policy negation",
+        inspectPolicy(`wsh(pk(${negated}))`, "mainnet").address,
+        inspectPolicy(`wsh(pk(${A}))`, "mainnet").address,
+      ],
+    ];
+    for (const [label, address, other] of rows) {
+      assert.ok(address.startsWith("bc1"), label);
+      assert.notEqual(address, other, label);
+    }
+  });
+
+  test("policyHasPrivateKey knows every Base58 form", () => {
+    const payload = new Uint8Array(78);
+    payload.set([0x04, 0x88, 0xad, 0xe4]);
+    payload.fill(2, 13, 45);
+    payload.fill(1, 46);
+    const decoded = b58checkDecode(b58checkEncode(payload));
+    const extended = (version) => {
+      const bytes = new Uint8Array(decoded);
+      bytes.set([
+        (version >>> 24) & 0xff,
+        (version >>> 16) & 0xff,
+        (version >>> 8) & 0xff,
+        version & 0xff,
+      ]);
+      return b58checkEncode(bytes);
+    };
+    const wif = (version, compressed) => {
+      const bytes = [version, ...Array(32).fill(1)];
+      if (compressed) bytes.push(1);
+      return b58checkEncode(Uint8Array.from(bytes));
+    };
+    const rows = [
+      ["xprv", extended(0x0488ade4)],
+      ["yprv", extended(0x049d7878)],
+      ["zprv", extended(0x04b2430c)],
+      ["Yprv", extended(0x0295b005)],
+      ["Zprv", extended(0x02aa7a99)],
+      ["tprv", extended(0x04358394)],
+      ["uprv", extended(0x044a4e28)],
+      ["vprv", extended(0x045f18bc)],
+      ["Uprv", extended(0x024285b5)],
+      ["Vprv", extended(0x02575048)],
+      ["c", wif(0xef, true)],
+      ["9", wif(0xef, false)],
+      ["5", wif(0x80, false)],
+      ["K", wif(0x80, true)],
+    ];
+    for (const [label, secret] of rows) {
+      assert.ok(secret.startsWith(label), label);
+      assert.equal(policyHasPrivateKey(secret), true, `${label} alone`);
+      assert.equal(policyHasPrivateKey(`wsh(pk([1234abcd/0h]${secret}))`), true, `${label} origin`);
+    }
+    const publicRows = [
+      ["compressed public key", A],
+      ["x-only public key", A.slice(2)],
+      ["public key descriptor", `wsh(pk(${A}))`],
+      ["truncated xprv", rows[0][1].slice(0, -30)],
+    ];
+    for (const [label, value] of publicRows) {
+      assert.equal(policyHasPrivateKey(value), false, label);
+    }
+  });
+
+  test("wrappers and numbers are read by their rules", () => {
+    const read = (descriptor) => inspectPolicy(descriptor, "mainnet").address;
+    const accepted = [
+      ["d", `wsh(and_v(v:pk(${A}),or_d(pk(${B}),dv:older(144))))`],
+      ["l and n", `wsh(thresh(2,pk(${A}),s:pk(${B}),sln:older(144)))`],
+      ["u", `wsh(thresh(2,pk(${A}),s:pk(${B}),sun:older(144)))`],
+      ["j", `wsh(or_b(pk(${A}),aj:and_v(v:pk(${B}),older(144))))`],
+    ];
+    for (const [label, descriptor] of accepted) {
+      assert.ok(read(descriptor).startsWith("bc1"), label);
+    }
+    assert.ok(read(`wsh(and_v(v:pk(${A}),older(144)))`).startsWith("bc1"), "older control");
+    assert.throws(
+      () => read(`wsh(and_v(v:pk(${A}),older(0144)))`),
+      undefined,
+      "older leading zero",
+    );
+    assert.ok(read(`wsh(and_v(vc:pk_k(${A}),pk(${B})))`).startsWith("bc1"), "vc control");
+    assert.throws(
+      () => read(`wsh(and_v(v:c:pk_k(${A}),pk(${B})))`),
+      undefined,
+      "split vc wrapper",
+    );
+    const a = A.slice(2);
+    const b = B.slice(2);
+    assert.ok(read(`tr(${a},{pk(${b}),pk(${a})})`).startsWith("bc1"), "tree control");
+    assert.throws(
+      () => read(`tr(${a},x{pk(${b}),pk(${a})})`),
+      undefined,
+      "extra tree prefix",
+    );
+  });
+
+  test("policy text typed into the two key fields is refused", () => {
+    const C = "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+    const owner = `${A}),or_i(pk(${C}`;
+    const recovery = `${B})`;
+    const policy = `wsh(or_d(pk(${A}),or_i(pk(${C}),and_v(v:older(144),pk(${B})))))`;
+
+    assert.ok(inspectPolicy(policy, "mainnet").address.startsWith("bc1"));
+    assert.ok(delayedRecovery(A, B, "144", "mainnet").address.startsWith("bc1"));
+
+    assert.throws(
+      () => delayedRecovery(owner, recovery, "144", "mainnet"),
+      undefined,
+      "policy text split across both key fields",
+    );
+    assert.throws(
+      () => delayedRecovery(owner, B, "144", "mainnet"),
+      undefined,
+      "policy text in the owner key field",
+    );
+    assert.throws(
+      () => delayedRecovery(A, recovery, "144", "mainnet"),
+      undefined,
+      "policy text in the recovery key field",
+    );
+  });
+
+  test("every listed operation is read", () => {
+    const C = "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+    const a = A.slice(2), b = B.slice(2), c = C.slice(2);
+    const rows = [
+      ["tr", `tr(${a},pk(${b}))`],
+      ["wsh", `wsh(pk(${A}))`],
+      ["pk", `wsh(pk(${A}))`],
+      ["and_v", `wsh(and_v(v:pk(${A}),older(144)))`],
+      ["or_d", `wsh(or_d(pk(${A}),pk(${B})))`],
+      ["thresh", `wsh(thresh(2,pk(${A}),s:pk(${B})))`],
+      ["after", `wsh(and_v(v:pk(${A}),after(500000)))`],
+      ["older", `wsh(and_v(v:pk(${A}),older(144)))`],
+      ["pkh", `wsh(pkh(${A}))`],
+      ["pk_k", `wsh(c:pk_k(${A}))`],
+      ["pk_h", `wsh(c:pk_h(${A}))`],
+      ["and_b", `wsh(and_b(pk(${A}),s:pk(${B})))`],
+      ["andor", `wsh(andor(pk(${A}),older(144),pk(${B})))`],
+      ["or_b", `wsh(or_b(pk(${A}),s:pk(${B})))`],
+      ["or_c", `wsh(t:or_c(pk(${A}),v:pk(${B})))`],
+      ["or_i", `wsh(or_i(pk(${A}),pk(${B})))`],
+      ["multi", `wsh(multi(2,${A},${B}))`],
+      ["sortedmulti", `wsh(sortedmulti(2,${A},${B}))`],
+      ["multi_a", `tr(${a},multi_a(2,${b},${c}))`],
+      ["sortedmulti_a", `tr(${a},sortedmulti_a(2,${b},${c}))`]
+    ];
+    const collect = (node) => [
+      ...(node.op ? [node.op.split(":").at(-1)] : []),
+      ...(node.children || []).flatMap(collect)
+    ];
+    for (const [name, policy] of rows) {
+      const r = inspectPolicy(policy, "mainnet");
+      assert.match(r.address, /^bc1/, name);
+      assert.ok(collect(r.tree).includes(name), name);
+    }
+  });
+
+  test("a policy's extended keys must belong to the chosen network", () => {
+    const bytes = Uint8Array.from(b58checkDecode(X));
+    bytes.set([0x04, 0x35, 0x87, 0xcf]);
+    const T = b58checkEncode(bytes);
+    const rows = [
+      ["xpub", X, ["mainnet"], ["testnet", "signet", "regtest"]],
+      ["tpub", T, ["testnet", "signet", "regtest"], ["mainnet"]]
+    ];
+    for (const [label, key, accepted, refused] of rows) {
+      for (const network of accepted) {
+        assert.ok(inspectPolicy(`wsh(pk(${key}/0/*))`, network).address, `${label} on ${network}`);
+      }
+      for (const network of refused) {
+        assert.throws(() => inspectPolicy(`wsh(pk(${key}/0/*))`, network), undefined, `${label} on ${network}`);
+      }
+    }
+    for (const network of ["mainnet", "testnet", "signet", "regtest"]) {
+      assert.ok(inspectPolicy(`wsh(pk(${A}))`, network).address, `plain key on ${network}`);
+    }
+    const invalidNetworks = [
+      ["empty network", ""],
+      ["main network", "main"],
+      ["toString network", "toString"],
+      ["undefined network", undefined]
+    ];
+    for (const [label, network] of invalidNetworks) {
+      assert.throws(() => inspectPolicy(`wsh(pk(${A}))`, network), undefined, label);
+    }
+  });
+
+  test("relative time locks keep only the units BIP 68 defines", () => {
+    const lock = (n) => inspectPolicy(`wsh(and_v(v:pk(${A}),older(${n})))`, "mainnet").tree.children[0].children[1].lock;
+    const accepted = [
+      ["one block", 1, { kind: "blocks", value: 1 }],
+      ["maximum block count", 65535, { kind: "blocks", value: 65535 }],
+      ["one time unit", 4194305, { kind: "seconds", value: 512 }],
+      ["maximum time value", 4259839, { kind: "seconds", value: 33553920 }]
+    ];
+    for (const [label, value, expected] of accepted) {
+      assert.deepEqual(lock(value), expected, label);
+    }
+    const refused = [
+      ["zero", 0],
+      ["block count 65536", 65536],
+      ["reserved bit 16", 65537],
+      ["seconds flag without a number", 4194304],
+      ["seconds flag with reserved bit 16", 4259840],
+      ["reserved bit 23", 8388609]
+    ];
+    for (const [label, value] of refused) {
+      assert.throws(() => lock(value), undefined, label);
+    }
+  });
+
+  test("depth, nodes and length of a policy have exact limits", () => {
+    const C = "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+    const chain = (n) => {
+      let tail = `pk(${B})`;
+      for (let i = 1; i < n; i++) tail = `and_v(v:older(1),${tail})`;
+      return `wsh(and_v(v:pk(${A}),${tail}))`;
+    };
+    assert.ok(inspectPolicy(chain(18), "mainnet").address, "depth 20");
+    assert.throws(() => inspectPolicy(chain(19), "mainnet"), undefined, "depth 21");
+
+    const join = (parts) => {
+      while (parts.length > 1) {
+        const next = [];
+        for (let i = 0; i < parts.length; i += 2) {
+          next.push(i + 1 < parts.length ? `and_v(${parts[i]},${parts[i + 1]})` : parts[i]);
+        }
+        parts = next;
+      }
+      return parts[0];
+    };
+    const older = Array(41).fill("v:older(1)");
+    const at128 = "wsh(" + join([...older, `multi(1,${A},${B})`]) + ")";
+    assert.ok(inspectPolicy(at128, "mainnet").address, "128 nodes");
+    const at129 = "wsh(" + join([...older, `multi(1,${A},${B},${C})`]) + ")";
+    assert.throws(() => inspectPolicy(at129, "mainnet"), undefined, "129 nodes");
+
+    const at4096 = `wsh(pk([1234abcd/10${"/0".repeat(2004)}]${A}))`;
+    assert.equal(at4096.length, 4096, "4096 characters");
+    assert.ok(inspectPolicy(at4096, "mainnet").address, "4096 characters");
+    const at4097 = `wsh(pk([1234abcd/100${"/0".repeat(2004)}]${A}))`;
+    assert.equal(at4097.length, 4097, "4097 characters");
+    assert.throws(() => inspectPolicy(at4097, "mainnet"), undefined, "4097 characters");
   });
 
   test("BIP68 units, reserved bits and the consensus locktime threshold are unambiguous", () => {

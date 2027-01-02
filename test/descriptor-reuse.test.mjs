@@ -144,6 +144,202 @@ test("private key material is refused without echoing the key", () => {
   }
 });
 
+test("every spelling of a private key is refused as a private key", () => {
+  const xprv = master.derive("m/84'/0'/0'").privateExtendedKey;
+  const wif = (version, compressed) => {
+    const bytes = [version, ...Array(32).fill(1)];
+    if (compressed) bytes.push(1);
+    return base58checkEncode(Uint8Array.from(bytes));
+  };
+  const rows = [
+    ["yprv", withVersion(xprv, 0x049d7878)],
+    ["Yprv", withVersion(xprv, 0x0295b005)],
+    ["Zprv", withVersion(xprv, 0x02aa7a99)],
+    ["tprv", withVersion(xprv, 0x04358394)],
+    ["uprv", withVersion(xprv, 0x044a4e28)],
+    ["vprv", withVersion(xprv, 0x045f18bc)],
+    ["Uprv", withVersion(xprv, 0x024285b5)],
+    ["Vprv", withVersion(xprv, 0x02575048)],
+    ["c", wif(0xef, true)],
+    ["9", wif(0xef, false)],
+    ["5", wif(0x80, false)],
+  ];
+  for (const [label, secret] of rows) {
+    assert.ok(secret.startsWith(label), label);
+    assertCode(() => checkDescriptorKeyReuse(`wpkh(${secret}/0/*)`, { indexes: 1 }), "private");
+  }
+  assert.equal(checkDescriptorKeyReuse(`wpkh(${X}/0/*)`, { indexes: 1 }).keys, 1, "xpub control");
+});
+
+test("every supported wrapper gives its keys", () => {
+  const twoKeyWrappers = [
+    ["wsh(multi)", (a, b) => `wsh(multi(2,${a},${b}))`],
+    ["wsh(sortedmulti)", (a, b) => `wsh(sortedmulti(2,${a},${b}))`],
+    ["sh(multi)", (a, b) => `sh(multi(2,${a},${b}))`],
+    ["sh(sortedmulti)", (a, b) => `sh(sortedmulti(2,${a},${b}))`],
+    ["sh(wsh(multi))", (a, b) => `sh(wsh(multi(2,${a},${b})))`],
+    ["sh(wsh(sortedmulti))", (a, b) => `sh(wsh(sortedmulti(2,${a},${b})))`],
+    ["tr(multi_a)", (a, b) => `tr(${NUMS},multi_a(2,${a},${b}))`],
+    ["tr(sortedmulti_a)", (a, b) => `tr(${NUMS},sortedmulti_a(2,${a},${b}))`],
+    ["tr with uppercase NUMS", (a, b) => `tr(${NUMS.toUpperCase()},multi_a(2,${a},${b}))`]
+  ];
+  for (const [label, wrapper] of twoKeyWrappers) {
+    const repeated = checkDescriptorKeyReuse(wrapper(`${X}/0/*`, `${X}/0/*`), { indexes: 1 });
+    assert.equal(repeated.keys, 2, label);
+    assert.equal(repeated.collisionCount, 1, label);
+    assert.equal(repeated.collisions[0].first.slot, 0, label);
+    assert.equal(repeated.collisions[0].second.slot, 1, label);
+    const distinct = checkDescriptorKeyReuse(wrapper(`${X}/0/*`, `${Y}/0/*`), { indexes: 1 });
+    assert.equal(distinct.keys, 2, label);
+    assert.equal(distinct.collisionCount, 0, label);
+  }
+
+  const oneKeyWrappers = [
+    ["pkh", (a) => `pkh(${a})`],
+    ["wpkh", (a) => `wpkh(${a})`],
+    ["sh(wpkh)", (a) => `sh(wpkh(${a}))`],
+    ["tr key path", (a) => `tr(${a})`]
+  ];
+  for (const [label, wrapper] of oneKeyWrappers) {
+    const repeated = checkDescriptorKeyReuse(wrapper(`${X}/<0;0>/*`), { indexes: 1 });
+    assert.equal(repeated.keys, 1, label);
+    assert.equal(repeated.branches, 2, label);
+    assert.equal(repeated.collisionCount, 1, label);
+    const distinct = checkDescriptorKeyReuse(wrapper(`${X}/<0;1>/*`), { indexes: 1 });
+    assert.equal(distinct.collisionCount, 0, label);
+  }
+});
+
+test("a wrapper that is misshapen or not supported is refused", () => {
+  const a = `${X}/0/*`;
+  const b = `${Y}/0/*`;
+  const rows = [
+    ["pkh takes one key", `pkh(${a},${b})`, `pkh(${a})`],
+    ["sh takes one argument", `sh(wpkh(${a}),wpkh(${b}))`, `sh(wpkh(${a}))`],
+    ["sh(wpkh) takes one key", `sh(wpkh(${a},${b}))`, `sh(wpkh(${a}))`],
+    ["sh does not accept pkh", `sh(pkh(${a}))`, `sh(wpkh(${a}))`],
+    ["sh(wsh) takes one script", `sh(wsh(multi(1,${a}),multi(1,${b})))`, `sh(wsh(multi(1,${a})))`],
+    ["sh(wsh) does not accept thresh", `sh(wsh(thresh(1,${a})))`, `sh(wsh(multi(1,${a})))`],
+    ["wsh takes one argument", `wsh(multi(1,${a}),multi(1,${b}))`, `wsh(multi(1,${a}))`],
+    ["wsh does not accept thresh", `wsh(thresh(1,${a}))`, `wsh(multi(1,${a}))`],
+    ["tr script path requires NUMS", `tr(${a},multi_a(1,${b}))`, `tr(${NUMS},multi_a(1,${b}))`],
+    ["tr does not accept thresh", `tr(${NUMS},thresh(1,${a}))`, `tr(${NUMS},multi_a(1,${a}))`],
+    ["multi threshold must be numeric", `wsh(multi(x,${a}))`, `wsh(multi(1,${a}))`],
+    ["multi needs a key", `wsh(multi(1))`, `wsh(multi(1,${a}))`],
+    ["trailing text is not a descriptor", `wpkh(${a})x`, `wpkh(${a})`]
+  ];
+  for (const [label, refused, control] of rows) {
+    assertCode(() => checkDescriptorKeyReuse(refused, { indexes: 1 }), "unsupported");
+    assert.ok(checkDescriptorKeyReuse(control, { indexes: 1 }).keys > 0, label);
+  }
+});
+
+test("a key origin in front of the key is read and a malformed one refused", () => {
+  const baseline = checkDescriptorKeyReuse(`wsh(multi(2,${X}/0/*,${X}/0/*))`, { indexes: 1 });
+  assert.equal(baseline.collisionCount, 1);
+  const origins = [
+    ["h suffix origin steps", "[aabbccdd/48h/0h/0h/2h]"],
+    ["apostrophe origin steps", "[aabbccdd/48'/0'/0'/2']"],
+    ["mixed origin steps", "[aabbccdd/48H/5]"],
+    ["fingerprint-only origin", "[aabbccdd]"]
+  ];
+  for (const [label, origin] of origins) {
+    const result = checkDescriptorKeyReuse(`wsh(multi(2,${origin}${X}/0/*,${X}/0/*))`, { indexes: 1 });
+    assert.deepEqual(result, baseline, label);
+  }
+
+  const malformed = [
+    ["seven fingerprint digits", "[aabbccd/48h]"],
+    ["non-hex fingerprint digit", "[aabbccdg/48h]"],
+    ["letter in an origin step", "[aabbccdd/4x]"],
+    ["double hardened suffix", "[aabbccdd/48hh]"],
+    ["missing closing bracket", "[aabbccdd/48h"]
+  ];
+  for (const [label, origin] of malformed) {
+    assertCode(() => checkDescriptorKeyReuse(`wpkh(${origin}${X}/0/*)`, { indexes: 1 }), "unsupported");
+    const control = checkDescriptorKeyReuse(`wpkh([aabbccdd/48h]${X}/0/*)`, { indexes: 1 });
+    assert.ok(control.keys > 0, label);
+  }
+});
+
+test("steps below the key", () => {
+  const rows = [
+    ["hardened h in the first step", "/0h/0/*", "hardened", "/0/0/*"],
+    ["hardened H in the second step", "/0/0H/*", "hardened", "/0/0/*"],
+    ["hardened numeric step", "/2147483648/*", "hardened", "/2147483647/*"],
+    ["multipath before another step", "/<0;1>/2/*", "unsupported", "/2/<0;1>/*"],
+    ["non-numeric multipath value", "/<0;x>/*", "unsupported", "/<0;1>/*"],
+    ["hardened numeric multipath value", "/<0;2147483648>/*", "unsupported", "/<0;2147483647>/*"],
+    ["empty path step", "//0/*", "unsupported", "/0/*"],
+    ["apostrophe after the key", "'/0/*", "unsupported", "/0/*"]
+  ];
+  for (const [label, tail, code, controlTail] of rows) {
+    assertCode(() => checkDescriptorKeyReuse(`wpkh(${X}${tail})`, { indexes: 1 }), code);
+    const control = checkDescriptorKeyReuse(`wpkh(${X}${controlTail})`, { indexes: 1 });
+    assert.ok(control.keys > 0, label);
+  }
+});
+
+test("every SLIP-132 public spelling is read as the same key", () => {
+  const rows = [
+    ["ypub", 0x049d7cb2],
+    ["zpub", 0x04b24746],
+    ["Ypub", 0x0295b43f],
+    ["Zpub", 0x02aa7ed3],
+    ["tpub", 0x043587cf],
+    ["upub", 0x044a5262],
+    ["vpub", 0x045f1cf6],
+    ["Upub", 0x024289ef],
+    ["Vpub", 0x02575483]
+  ];
+  for (const [prefix, version] of rows) {
+    const key = withVersion(X, version);
+    assert.ok(key.startsWith(prefix), prefix);
+    const result = checkDescriptorKeyReuse(`wsh(multi(2,${key}/0/*,${X}/0/*))`, { indexes: 1 });
+    assert.equal(result.collisionCount, 1, prefix);
+    assert.equal(result.collisions[0].second.path, "xpub…/0/0", prefix);
+    assert.equal(result.collisions[0].first.path, `${prefix}…/0/0`, prefix);
+  }
+
+  const unknown = withVersion(X, 0x049d7cb3);
+  assert.ok(unknown.startsWith("ypub"), "unknown version keeps the ypub spelling");
+  assertCode(() => checkDescriptorKeyReuse(`wpkh(${unknown}/0/*)`, { indexes: 1 }), "unsupported");
+  const control = checkDescriptorKeyReuse(`wpkh(${withVersion(X, 0x049d7cb2)}/0/*)`, { indexes: 1 });
+  assert.ok(control.keys > 0, "known ypub version is the control");
+});
+
+test("the limits hold at their exact values", () => {
+  const single = `wpkh(${X}/0/*)`;
+  const one = checkDescriptorKeyReuse(single, { indexes: 1 });
+  assert.equal(one.indexes, 1);
+  assert.equal(checkDescriptorKeyReuse(single, { indexes: 1000 }).indexes, 1000);
+
+  const twentyKeys = Array(20).fill(`${X}/0/*`).join(",");
+  assert.equal(checkDescriptorKeyReuse(`wsh(multi(1,${twentyKeys}))`, { indexes: 1 }).keys, 20);
+  assert.equal(checkDescriptorKeyReuse(`wpkh(${X}/<0;1;2;3;4;5;6;7>/*)`, { indexes: 1 }).branches, 8);
+  assert.deepEqual(checkDescriptorKeyReuse(`  \n${single}  \n`, { indexes: 1 }), one);
+
+  const tenKeys = Array(10).fill(`${X}/<0;1>/*`).join(",");
+  const descriptor = `wsh(multi(1,${tenKeys}))`;
+  // Ten keys need 10 * 2 * (1 + indexes) derivations: 20,000 at 999 and 20,020 at 1000.
+  assert.equal(checkDescriptorKeyReuse(descriptor, { indexes: 999 }).keys, 10);
+  assertCode(() => checkDescriptorKeyReuse(descriptor, { indexes: 1000 }), "limit");
+});
+
+test("a hit names where the key was first seen and every later place", () => {
+  const result = checkDescriptorKeyReuse(`wsh(multi(2,${X}/5/<0;1>/*,${X}/5/1/*))`, { indexes: 1 });
+  assert.equal(result.branches, 2);
+  assert.equal(result.collisionCount, 2);
+  const P = { branch: 0, slot: 1, index: 0, path: "xpub…/5/1/0" };
+  assert.deepEqual(
+    result.collisions.map(({ first, second }) => [first, second]),
+    [
+      [P, { branch: 1, slot: 0, index: 0, path: "xpub…/5/1/0" }],
+      [P, { branch: 1, slot: 1, index: 0, path: "xpub…/5/1/0" }]
+    ]
+  );
+});
+
 test("multipath length mismatch is refused", () => {
   assertCode(() => checkDescriptorKeyReuse(`wsh(multi(2,${X}/<0;1>/*,${Y}/<0;1;2>/*))`), "multipath-length");
 });
