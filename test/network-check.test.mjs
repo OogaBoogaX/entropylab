@@ -588,6 +588,19 @@ test("never leaves a stale offline tag standing when the adapter returns", () =>
   assertOffline(el);
 });
 
+test("an unknown onLine value reads online, only an explicit false reads offline", () => {
+  for (const onLine of [undefined, null, 0, "", "false"]) {
+    const { el, listeners, nav } = loadModule({ onLine });
+    assertOnline(el);
+    nav.onLine = false;
+    listeners.offline();
+    assertOffline(el);
+    nav.onLine = undefined;
+    listeners.online();
+    assertOnline(el);
+  }
+});
+
 test("does not throw when the status tag is missing", () => {
   assert.doesNotThrow(() => loadModule({ onLine: true, hasElement: false }));
   assert.doesNotThrow(() => loadModule({ onLine: false, hasElement: false }));

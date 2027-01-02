@@ -1149,6 +1149,33 @@ test("saved key derivation rejects unknown chains and chain/path family conflict
   }
 });
 
+test("a reviewed import whose file names no network is checked against the page's network", async () => {
+  for (const value of [undefined, null]) {
+    for (const [pageNetwork, plan, expected] of [
+      ["mainnet", { network: "testnet", coinType: 1 }, false],
+      ["regtest", { network: "testnet", coinType: 1 }, true],
+      ["regtest", { network: "mainnet", coinType: 0 }, false],
+    ]) {
+      const { context: c, importFile } = importHarness();
+      await importFile(legacyFile([legacyEntry()]));
+      c.hodlKeyManagerPending[0].fields.network = value;
+      c.hodlKeyManagerUseInStation(c.hodlKeyManagerPending[0]);
+      enableDerivation(c);
+      c.hodlNetworkFamily = value => value === "mainnet" ? "mainnet" : "testnet";
+      c.hodlNetworkChoice = pageNetwork;
+      c.hodlReadDerivationPlan = () => plan;
+      const label = `${value} ${pageNetwork} ${plan.coinType}`;
+      assert.equal(await c.hodlCalculateKey({}, "derive"), expected, label);
+      if (expected) {
+        assert.equal(c.hodlKeys[c.hodlActiveKey].result.network, "regtest", label);
+        continue;
+      }
+      assert.equal(c.hodlKeyManagerPending.length, 1, label);
+      assert.equal(c.hodlKeys.some(state => !state.isLab), false, label);
+    }
+  }
+});
+
 test("combined import previews before mutating and derives only the accepted new inputs", async () => {
   const { context: c } = importHarness();
   let decision = null, queued = null;
