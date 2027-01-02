@@ -274,6 +274,173 @@ test("descriptorDerive refuses indexes outside 0 to 2^31 - 1 instead of wrapping
   }
 });
 
+const KEY_2G = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+const KEY_3G = "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+const OFF_CURVE = "eefdea4cdb677750a420fee807eacf21eb9898ae79b9768766e4faa04a2d4a34";
+
+test("descriptorDerive lists the participant keys in the order of the descriptor", async () => {
+  const keys = [KEY_3G, bytesToHex(G_COMPRESSED), KEY_2G];
+  const joined = keys.join(",");
+  for (const [name, descriptor] of [
+    ["multi", `wsh(multi(2,${joined}))`],
+    ["sortedmulti", `wsh(sortedmulti(2,${joined}))`],
+  ]) {
+    assert.deepEqual(descriptorDerive(descriptor, 0, "mainnet").pubkeys, keys, name);
+  }
+  assert.deepEqual(descriptorDerive(`wpkh(${KEY_2G})`, 0, "mainnet").pubkeys, [KEY_2G], "wpkh");
+
+  const { HDKey: ScureHDKey } = await import("@scure/bip32");
+  const root1 = ScureHDKey.fromMasterSeed(new Uint8Array(32).fill(21));
+  const root2 = ScureHDKey.fromMasterSeed(new Uint8Array(32).fill(22));
+  const account1 = root1.derive("m/48'/0'/0'/2'");
+  const account2 = root2.derive("m/48'/0'/0'/2'");
+  const derived1 = bytesToHex(account1.deriveChild(0).deriveChild(5).publicKey);
+  const derived2 = bytesToHex(account2.deriveChild(0).deriveChild(5).publicKey);
+  const accountDescriptor = (first, second) => `wsh(sortedmulti(2,${first}/0/*,${second}/0/*))`;
+
+  // sortedmulti sorts the script, not the reported participant list.
+  assert.deepEqual(
+    descriptorDerive(accountDescriptor(account1.publicExtendedKey, account2.publicExtendedKey), 5, "mainnet").pubkeys,
+    [derived1, derived2],
+    "account keys keep descriptor order"
+  );
+  assert.deepEqual(
+    descriptorDerive(accountDescriptor(account2.publicExtendedKey, account1.publicExtendedKey), 5, "mainnet").pubkeys,
+    [derived2, derived1],
+    "swapped account keys keep descriptor order"
+  );
+});
+
+test("a hardened step on a raw public key is refused whatever the key starts with", () => {
+  for (const prefix of ["02", "03", "04", "79", "ff"]) {
+    const key = prefix + "11".repeat(31);
+    for (const path of ["/0h", "/0'", "/1/2h"]) {
+      const descriptor = `tr(${key}${path})`;
+      assert.throws(() => descriptorDerive(descriptor, 0, "mainnet"), /hardened/, descriptor);
+    }
+  }
+  assert.throws(
+    () => descriptorDerive(`pk(${KEY_2G}/0h)`, 0, "mainnet"),
+    /hardened/,
+    "compressed raw key"
+  );
+  assert.throws(
+    () => descriptorDerive(`pk(${bytesToHex(G_UNCOMPRESSED)}/0')`, 0, "mainnet"),
+    /hardened/,
+    "uncompressed raw key"
+  );
+});
+
+test("the Taproot builders take an x-only key of exactly 32 bytes", () => {
+  const xonly = G_COMPRESSED.slice(1);
+  const leaf = hexToBytes("20" + bytesToHex(hexToBytes(KEY_2G).slice(1)) + "ac");
+  const builders = [
+    ["p2trKeyScript", (key) => p2trKeyScript(key)],
+    ["p2trLeafScript", (key) => p2trLeafScript(key, leaf)],
+  ];
+  const badKeys = [
+    ["0 bytes", new Uint8Array(0)],
+    ["31 bytes", G_COMPRESSED.slice(0, 31)],
+    ["33 bytes", G_COMPRESSED],
+    ["64 bytes", G_UNCOMPRESSED.slice(1)],
+  ];
+  for (const [name, build] of builders) {
+    for (const [label, key] of badKeys) {
+      assert.throws(() => build(key), /must be 32 bytes/, `${name}: ${label}`);
+    }
+  }
+
+  const keyScript = p2trKeyScript(xonly);
+  const leafScript = p2trLeafScript(xonly, leaf);
+  for (const [name, script] of [["key path", keyScript], ["leaf", leafScript]]) {
+    assert.equal(script.length, 34, `${name} script length`);
+    assert.equal(bytesToHex(script).slice(0, 4), "5120", `${name} script prefix`);
+  }
+  const reference = p2tr(xonly, { script: leaf }, NETWORK);
+  assert.equal(bytesToHex(leafScript), bytesToHex(reference.script), "leaf script matches @scure/btc-signer");
+});
+
+test("every script builder refuses text, arrays and buffers in place of bytes", () => {
+  const xonly = G_COMPRESSED.slice(1);
+  const leaf = hexToBytes("20" + bytesToHex(xonly) + "ac");
+  const script = hexToBytes("51");
+  const cases = [
+    ["p2pkhScript", (value) => p2pkhScript(value), G_COMPRESSED],
+    ["p2wpkhScript", (value) => p2wpkhScript(value), G_COMPRESSED],
+    ["p2shP2wpkhScript", (value) => p2shP2wpkhScript(value), G_COMPRESSED],
+    ["p2trKeyScript", (value) => p2trKeyScript(value), xonly],
+    ["p2shScript", (value) => p2shScript(value), script],
+    ["p2wshScript", (value) => p2wshScript(value), script],
+    ["p2trLeafScript wrong key", (value) => p2trLeafScript(value, leaf), xonly],
+    ["p2trLeafScript wrong leaf", (value) => p2trLeafScript(xonly, value), leaf],
+    ["multisigScript", (value) => multisigScript(1, [value]), G_COMPRESSED],
+    ["multisigTrScript", (value) => multisigTrScript(1, [value]), xonly],
+    ["addressFromScript", (value) => addressFromScript(value, "mainnet"), script],
+  ];
+
+  // Each case keeps valid byte content and changes only its representation.
+  for (const [name, call, fitting] of cases) {
+    const values = [
+      ["hex text", bytesToHex(fitting)],
+      ["plain array", Array.from(fitting)],
+      ["ArrayBuffer", fitting.buffer],
+      ["null", null],
+      ["undefined", undefined],
+    ];
+    for (const [kind, value] of values) {
+      assert.throws(() => call(value), /must be a Uint8Array/, `${name}: ${kind}`);
+    }
+  }
+});
+
+test("a point off the curve, a wrong key length or an impossible threshold throws instead of giving a script", () => {
+  const off = hexToBytes("02" + OFF_CURVE);
+  const x = hexToBytes(OFF_CURVE);
+  const leaf = hexToBytes("20" + bytesToHex(G_COMPRESSED.slice(1)) + "ac");
+  const invalidCases = [
+    ["p2pkhScript", () => p2pkhScript(off), /Invalid/],
+    ["p2wpkhScript", () => p2wpkhScript(off), /compressed/],
+    ["p2shP2wpkhScript", () => p2shP2wpkhScript(off), /compressed/],
+    ["multisigScript off-curve key", () => multisigScript(1, [off]), /Invalid/],
+    ["p2trKeyScript", () => p2trKeyScript(x), /Invalid/],
+    ["p2trLeafScript", () => p2trLeafScript(x, leaf), /Invalid/],
+    ["multisigTrScript off-curve key", () => multisigTrScript(1, [x]), /Invalid/],
+  ];
+  for (const [name, call, pattern] of invalidCases) {
+    assert.throws(call, pattern, name);
+  }
+
+  const thresholdCases = [
+    ["multisigScript", (m, keys) => multisigScript(m, keys), [G_COMPRESSED, hexToBytes(KEY_2G)]],
+    ["multisigTrScript", (m, keys) => multisigTrScript(m, keys), [G_COMPRESSED.slice(1), hexToBytes(KEY_2G).slice(1)]],
+  ];
+  for (const [name, call, validKeys] of thresholdCases) {
+    assert.throws(() => call(0, validKeys), /Invalid/, `${name}: zero threshold`);
+    assert.throws(() => call(validKeys.length + 1, validKeys), /Invalid/, `${name}: threshold above key count`);
+    assert.throws(() => call(1, []), /Invalid/, `${name}: no keys`);
+  }
+
+  assert.throws(
+    () => multisigScript(1, [G_COMPRESSED.slice(1)]),
+    /must be 33 bytes/,
+    "multisigScript rejects a 32-byte key"
+  );
+  assert.throws(
+    () => multisigScript(1, [G_UNCOMPRESSED]),
+    /must be 33 bytes/,
+    "multisigScript rejects an uncompressed key"
+  );
+  assert.throws(
+    () => multisigTrScript(1, [G_COMPRESSED]),
+    /must be 32 bytes/,
+    "multisigTrScript rejects a 33-byte key"
+  );
+
+  for (const [name, type] of [["p2wsh", "p2wsh"], ["undefined", undefined], ["uppercase P2TR", "P2TR"]]) {
+    assert.throws(() => addressFor(type, G_COMPRESSED, "mainnet"), /Unknown script type/, name);
+  }
+});
+
 test("base58check and coders match @scure/base", async () => {
   const { createBase58check, hex: scureHex, base64: scureBase64 } = await import("@scure/base");
   const { sha256 } = await import("../src/js/hashes.js");

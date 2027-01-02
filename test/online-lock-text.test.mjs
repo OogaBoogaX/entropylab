@@ -137,6 +137,256 @@ const badChecksum = (text) => {
   throw new Error("could not construct a bad-checksum fixture");
 };
 
+const utf8 = (text) => new TextEncoder().encode(text);
+const checksumBytes = (bytes) => checksumText(new TextDecoder().decode(bytes));
+const wifOf = (version, keyByte, compressed) => encodeCheck(Uint8Array.from([
+  version,
+  ...Array(32).fill(keyByte),
+  ...(compressed ? [0x01] : []),
+]));
+
+test("mainnet keys that start with 5, K and L are recognised as text and as bytes", () => {
+  const fixtures = [
+    { label: "5 uncompressed", prefix: "5", length: 51, keyByte: 0x11, compressed: false },
+    { label: "K compressed", prefix: "K", length: 52, keyByte: 0x11, compressed: true },
+    { label: "L compressed", prefix: "L", length: 52, keyByte: 0xee, compressed: true },
+  ];
+  // The same key bytes on testnet are negative controls for every entry point.
+  for (const { label, prefix, length, keyByte, compressed } of fixtures) {
+    const key = wifOf(0x80, keyByte, compressed);
+    const testnetKey = wifOf(0xef, keyByte, compressed);
+    assert.ok(key.startsWith(prefix), `${label}: fixture prefix`);
+    assert.equal(key.length, length, `${label}: fixture length`);
+
+    assert.equal(onlineLock.isMainnetPrivateKeyText(key), true, `${label}: text without a check`);
+    assert.equal(onlineLock.isMainnetPrivateKeyText(key, checksumText), true, `${label}: text with a check`);
+    assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(key)), true, `${label}: bytes without a check`);
+    assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(key), checksumBytes), true, `${label}: bytes with a check`);
+    const sentence = `note: ${key} end`;
+    assert.equal(contains(sentence), true, `${label}: sentence without a check`);
+    assert.equal(contains(sentence, checksumText), true, `${label}: sentence with a check`);
+
+    assert.equal(onlineLock.isMainnetPrivateKeyText(testnetKey), false, `${label}: testnet text without a check`);
+    assert.equal(onlineLock.isMainnetPrivateKeyText(testnetKey, checksumText), false, `${label}: testnet text with a check`);
+    assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(testnetKey)), false, `${label}: testnet bytes without a check`);
+    assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(testnetKey), checksumBytes), false, `${label}: testnet bytes with a check`);
+    const testnetSentence = `note: ${testnetKey} end`;
+    assert.equal(contains(testnetSentence), false, `${label}: testnet sentence without a check`);
+    assert.equal(contains(testnetSentence, checksumText), false, `${label}: testnet sentence with a check`);
+  }
+});
+
+test("a key of 51 or 52 characters is found in pieces", () => {
+  const keys = [
+    ["5 key", wifOf(0x80, 0x11, false)],
+    ["K key", wifOf(0x80, 0x11, true)],
+    ["L key", wifOf(0x80, 0xee, true)],
+  ];
+  const layouts = [
+    ["after 20", (text) => [text.slice(0, 20), text.slice(20)]],
+    ["after 17 and 34", (text) => [text.slice(0, 17), text.slice(17, 34), text.slice(34)]],
+  ];
+  const separators = [
+    ["newline", "\n"],
+    ["space", " "],
+    ["zero-width space", "\u200B"],
+  ];
+  // Fixed split columns exercise both two-run and three-run joins.
+  for (const [keyLabel, key] of keys) {
+    const badKey = badChecksum(key);
+    for (const [layoutLabel, split] of layouts) {
+      for (const [separatorLabel, separator] of separators) {
+        const label = `${keyLabel}, ${layoutLabel}, ${separatorLabel}`;
+        const text = split(key).join(separator);
+        assert.equal(contains(text), true, `${label}: without a check`);
+        assert.equal(contains(text, checksumText), true, `${label}: with a check`);
+        const badText = split(badKey).join(separator);
+        assert.equal(contains(badText, checksumText), false, `${label}: bad checksum`);
+      }
+    }
+  }
+});
+
+test("every kind of mainnet extended private key is recognised as bytes", () => {
+  const keys = [
+    ["xprv", XPRV],
+    ...SLIP132_PRIVATE.map(({ prefix, text }) => [prefix, text]),
+  ];
+  for (const [label, text] of [["xpub", XPUB], ["tprv", TPRV]]) {
+    assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(text)), false, `${label}: rejected without a check`);
+  }
+  for (const [label, text] of keys) {
+    assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(text)), true, `${label}: bytes without a check`);
+    assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(text), checksumBytes), true, `${label}: bytes with a check`);
+    // Nearby Base58 shapes are not extended private keys without validation.
+    const variants = [
+      ["first character removed", text.slice(1)],
+      ["last character removed", text.slice(0, -1)],
+      ["trailing 1", `${text}1`],
+      ["third character replaced", `${text.slice(0, 2)}1${text.slice(3)}`],
+    ];
+    for (const [change, candidate] of variants) {
+      assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(candidate)), false, `${label}: ${change}`);
+    }
+  }
+});
+
+test("a check that throws counts as a key", () => {
+  let calls = 0;
+  const check = () => {
+    calls += 1;
+    throw new Error("check failed");
+  };
+  // A validator failure fails closed, while testnet text never reaches it.
+  for (const [label, text] of [
+    ["compressed WIF", MAINNET_WIF],
+    ["uncompressed WIF", MAINNET_UNCOMPRESSED_WIF],
+    ["xprv", XPRV],
+  ]) {
+    calls = 0;
+    assert.equal(onlineLock.isMainnetPrivateKeyText(text, check), true, `${label}: throwing text check`);
+    assert.equal(calls, 1, `${label}: text check calls`);
+    assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(text), check), true, `${label}: throwing byte check`);
+    assert.equal(calls, 2, `${label}: byte check calls`);
+    assert.equal(contains(text, check), true, `${label}: throwing contains check`);
+    assert.equal(calls, 3, `${label}: contains check calls`);
+  }
+  calls = 0;
+  assert.equal(onlineLock.isMainnetPrivateKeyText(TESTNET_WIF, check), false, "testnet WIF: text");
+  assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(TESTNET_WIF), check), false, "testnet WIF: bytes");
+  assert.equal(calls, 0, "testnet WIF: the check is not called");
+});
+
+test("one dictionary word among the pieces does not exempt a key", () => {
+  const pieces = ["K" + "1".repeat(20), "zoo", "2".repeat(28)];
+  assert.equal(pieces.join("").length, 52, "joined fixture length");
+  // The word-list exemption applies only when every piece is a word.
+  assert.equal(onlineLock.isMainnetPrivateKeyText(pieces.join(" ")), true, "one word among space-separated pieces");
+  assert.equal(onlineLock.isMainnetPrivateKeyText(pieces.join("\n")), true, "one word among newline-separated pieces");
+  assert.equal(onlineLock.isMainnetPrivateKeyText(pieces.join("")), true, "joined pieces");
+  assert.equal(onlineLock.isMainnetPrivateKeyText("zoo zoo zoo"), false, "three dictionary words");
+});
+
+test("a longer text that only begins or ends like a key is not a key", () => {
+  const fixtures = [["WIF", MAINNET_WIF], ["xprv", XPRV]];
+  for (const [name, text] of fixtures) {
+    // Check the fixtures before adding visible Base58 characters.
+    assert.equal(onlineLock.isMainnetPrivateKeyText(text, checksumText), true, `${name}: valid text fixture`);
+    assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(text), checksumBytes), true, `${name}: valid byte fixture`);
+    const longer = [
+      ["one suffix character", text + "1"],
+      ["one prefix character", "1" + text],
+      ["two suffix characters", text + "11"],
+      ["two prefix characters", "11" + text],
+    ];
+    for (const [change, candidate] of longer) {
+      const label = `${name}: ${change}`;
+      assert.equal(onlineLock.isMainnetPrivateKeyText(candidate), false, `${label}: text`);
+      assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(candidate)), false, `${label}: bytes`);
+      assert.equal(contains(candidate), false, `${label}: contains`);
+    }
+  }
+});
+
+test("a character outside Base58 inside a key's length is refused, not skipped", () => {
+  const text = "K" + "1".repeat(51);
+  const replace30 = (character) => text.slice(0, 29) + character + text.slice(30);
+  const insert30 = (character) => text.slice(0, 29) + character + text.slice(29);
+  assert.equal(text.length, 52, "shape fixture length");
+  assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(text)), true, "52-character Base58 shape");
+
+  for (const character of "0OIl!~:@[`{/") {
+    const label = `non-Base58 ${JSON.stringify(character)}`;
+    const replaced = replace30(character);
+    const inserted = insert30(character);
+    assert.equal(replaced.length, 52, `${label}: replacement length`);
+    assert.equal(inserted.length, 53, `${label}: insertion length`);
+    assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(replaced)), false, `${label}: replacement`);
+    assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(inserted)), false, `${label}: insertion`);
+  }
+  for (const character of ALPHABET) {
+    assert.equal(
+      onlineLock.isMainnetPrivateKeyBytes(utf8(replace30(character))),
+      true,
+      `Base58 character ${character}: replacement`,
+    );
+  }
+  for (const character of [" ", "\n", "\x7f"]) {
+    assert.equal(
+      onlineLock.isMainnetPrivateKeyBytes(utf8(insert30(character))),
+      true,
+      `skipped character ${JSON.stringify(character)}: insertion`,
+    );
+  }
+});
+
+test("extended keys of 110 to 112 characters reach the check, others do not", () => {
+  for (const length of [109, 110, 111, 112, 113]) {
+    const text = "x" + "1".repeat(length - 1);
+    const calls = [];
+    const check = (bytes) => {
+      // Copy the bytes before the classifier erases its compact buffer.
+      calls.push(new TextDecoder().decode(bytes));
+      return true;
+    };
+    const reachesCheck = length >= 110 && length <= 112;
+    const label = `extended candidate length ${length}`;
+    assert.equal(onlineLock.isMainnetPrivateKeyBytes(utf8(text), check), reachesCheck, `${label}: result`);
+    assert.deepEqual(calls, reachesCheck ? [text] : [], `${label}: check calls`);
+  }
+
+  const text = "x" + "1".repeat(110);
+  assert.equal(
+    onlineLock.isMainnetPrivateKeyBytes(utf8(text), () => "yes"),
+    false,
+    "only literal true accepts a candidate",
+  );
+});
+
+test("values that are not text or bytes are not a key", () => {
+  const values = [
+    ["undefined", undefined],
+    ["null", null],
+    ["number", 42],
+    ["object", {}],
+    ["array", []],
+    ["key-like toString", { toString: () => MAINNET_WIF }],
+  ];
+  for (const [label, value] of values) {
+    assert.equal(onlineLock.isMainnetPrivateKeyText(value), false, `${label}: text`);
+    assert.equal(contains(value), false, `${label}: contains`);
+    assert.equal(onlineLock.isMainnetPrivateKeyBytes(value), false, `${label}: bytes`);
+  }
+  assert.equal(onlineLock.isMainnetPrivateKeyBytes(MAINNET_WIF), false, "a string is not a byte view");
+  assert.equal(onlineLock.isMainnetPrivateKeyText(utf8(MAINNET_WIF)), false, "bytes are not text");
+});
+
+test("an empty or missing field network is mainnet", () => {
+  const networks = [
+    ["empty", ""],
+    ["null", null],
+    ["missing", undefined],
+    ["mainnet", "mainnet"],
+  ];
+  for (const [label, fieldNetwork] of networks) {
+    const decision = { online: true, optIn: false, fieldNetwork, value: "" };
+    assert.equal(onlineLock.lockDecision(decision), "lock", `${label}: default decision`);
+    assert.equal(onlineLock.lockDecision({ ...decision, optIn: true }), "allow", `${label}: opted in`);
+    assert.equal(onlineLock.lockDecision({ ...decision, online: false }), "allow", `${label}: offline`);
+  }
+  assert.equal(
+    onlineLock.lockDecision({ online: true, optIn: false, fieldNetwork: "testnet", value: "" }),
+    "test-note",
+    "testnet with an empty value",
+  );
+});
+
+test("a long text of short Base58 pieces is not reported as a key", () => {
+  // Joins stop at 111 characters, keeping this scan below the step limit.
+  const text = "K11 ".repeat(1500);
+  assert.equal(contains(text, checksumText), false, "repeated short Base58 pieces");
+});
+
 function appSlice(name) {
   const start = appSource.indexOf(`function ${name}(`);
   assert.ok(start >= 0, name);

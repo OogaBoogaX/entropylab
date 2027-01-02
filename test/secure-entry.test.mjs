@@ -77,6 +77,233 @@ test("seedSet refuses positions and indices outside the contract", () => {
   assert.equal(entry.count, 0);
 });
 
+test("a full buffer takes nothing more", () => {
+  for (const length of [12, 15, 18, 21, 24]) {
+    const entry = seedEntry(length);
+    for (let position = 0; position < length; position += 1) seedSet(entry, position, 2047);
+    const rev = entry.rev;
+    const label = `${length} words`;
+    assert.throws(() => seedSet(entry, length, 5), code("BAD_POSITION"), label);
+    assert.throws(() => seedSet(entry, length + 1, 5), code("BAD_POSITION"), label);
+    assert.equal(entry.count, length, label);
+    assert.equal(entry.rev, rev, label);
+    assert.ok(entry.indices.every((index) => index === 2047), label);
+  }
+
+  // A refused push or undo leaves the count and buffer alone.
+  const rolls = rollsEntry("m", 1);
+  rollsPush(rolls, 6);
+  assert.equal(rolls.count, 1);
+  assert.equal(rollAt(rolls, 0), 6);
+  const fullRollsRev = rolls.rev;
+  assert.throws(() => rollsPush(rolls, 5), code("FULL"));
+  assert.equal(rolls.count, 1);
+  assert.equal(rolls.rev, fullRollsRev);
+  assert.equal(rollAt(rolls, 0), 6);
+  assert.deepEqual(rolls.rolls, Uint8Array.of(6));
+  rollsUndo(rolls);
+  assert.equal(rolls.count, 0);
+  assert.deepEqual(rolls.rolls, Uint8Array.of(0));
+  const emptyRollsRev = rolls.rev;
+  assert.throws(() => rollsUndo(rolls), code("EMPTY"));
+  assert.equal(rolls.count, 0);
+  assert.equal(rolls.rev, emptyRollsRev);
+  assert.deepEqual(rolls.rolls, Uint8Array.of(0));
+
+  const cards = cardsEntry("m", 1);
+  cardsPush(cards, 51);
+  assert.equal(cards.count, 1);
+  assert.equal(cardAt(cards, 0), 51);
+  const fullCardsRev = cards.rev;
+  assert.throws(() => cardsPush(cards, 50), code("FULL"));
+  assert.equal(cards.count, 1);
+  assert.equal(cards.rev, fullCardsRev);
+  assert.equal(cardAt(cards, 0), 51);
+  assert.deepEqual(cards.cards, Uint8Array.of(51));
+  cardsUndo(cards);
+  assert.equal(cards.count, 0);
+  assert.deepEqual(cards.cards, Uint8Array.of(0));
+  const emptyCardsRev = cards.rev;
+  assert.throws(() => cardsUndo(cards), code("EMPTY"));
+  assert.equal(cards.count, 0);
+  assert.equal(cards.rev, emptyCardsRev);
+  assert.deepEqual(cards.cards, Uint8Array.of(0));
+});
+
+test("an undo or a new card makes an earlier guard and an earlier turn-off plan stale", () => {
+  const checkStale = (label, method, entry, buffer, edit) => {
+    const session = createSecureSession();
+    sessionSet(session, 1, method, entry);
+    const guard = sessionGuard(session);
+    const plan = planTurnOff(session, { [method]: () => "x" });
+    const rev = entry.rev;
+    assert.equal(guard.current(), true, label);
+    assert.equal(plan.ok, true, label);
+
+    // The edit moves both the session generation and the entry revision.
+    edit();
+    const count = entry.count;
+    const contents = Array.from(buffer);
+    assert.equal(guard.current(), false, label);
+    assert.equal(entry.rev, rev + 1, label);
+    assert.throws(() => commitTurnOff(session, plan, "convert"), code("PLAN_STALE"), label);
+    assert.equal(sessionGet(session, 1, method), entry, label);
+    assert.equal(entry.wiped, false, label);
+    assert.equal(entry.count, count, label);
+    assert.deepEqual(Array.from(buffer), contents, label);
+    assert.ok(contents.some((value) => value !== 0), label);
+  };
+
+  const seed = seedEntry(12);
+  seedSet(seed, 0, 2047);
+  seedSet(seed, 1, 2046);
+  checkStale("seed undo", "seed", seed, seed.indices, () => seedUndo(seed));
+
+  const rolls = rollsEntry("m", 2);
+  rollsPush(rolls, 6);
+  rollsPush(rolls, 5);
+  checkStale("rolls undo", "rolls", rolls, rolls.rolls, () => rollsUndo(rolls));
+
+  const cards = cardsEntry("m", 2);
+  cardsPush(cards, 51);
+  cardsPush(cards, 50);
+  checkStale("cards undo", "cards", cards, cards.cards, () => cardsUndo(cards));
+
+  const pushedCards = cardsEntry("m", 3);
+  cardsPush(pushedCards, 51);
+  cardsPush(pushedCards, 50);
+  checkStale("cards push", "cards", pushedCards, pushedCards.cards, () => cardsPush(pushedCards, 49));
+});
+
+test("a session refuses each malformed entry and takes the largest valid one", () => {
+  // Each builder starts valid; overrides make one part unacceptable.
+  const makeSeed = (overrides = {}) => {
+    const entry = seedEntry(12);
+    entry.indices.fill(2047);
+    entry.count = entry.length;
+    return Object.assign(entry, overrides);
+  };
+  const makeRolls = (overrides = {}) => {
+    const entry = rollsEntry("m", 2);
+    entry.rolls.fill(6);
+    entry.count = entry.rolls.length;
+    return Object.assign(entry, overrides);
+  };
+  const makeCards = (overrides = {}) => {
+    const entry = cardsEntry("m", 2);
+    entry.cards.fill(51);
+    entry.count = entry.cards.length;
+    return Object.assign(entry, overrides);
+  };
+  const makeKey = (overrides = {}) => Object.assign(keyEntry(), overrides);
+
+  for (const [label, method, entry] of [
+    ["good seed", "seed", makeSeed()],
+    ["good rolls", "rolls", makeRolls()],
+    ["good cards", "cards", makeCards()],
+    ["good key", "key", makeKey()],
+  ]) {
+    const session = createSecureSession();
+    sessionSet(session, 1, method, entry);
+    assert.equal(sessionGet(session, 1, method), entry, label);
+    assert.equal(session.entries.size, 1, label);
+  }
+
+  const badWord = new Uint16Array(12).fill(2047);
+  badWord[3] = 2048;
+  const malformed = [
+    ["seed length 13", "seed", makeSeed({ length: 13, count: 13, indices: new Uint16Array(13).fill(2047) })],
+    ["seed buffer length 15", "seed", makeSeed({ indices: new Uint16Array(15).fill(2047) })],
+    ["seed Uint8Array", "seed", makeSeed({ indices: new Uint8Array(12).fill(7) })],
+    ["seed count -1", "seed", makeSeed({ count: -1 })],
+    ["seed count 1.5", "seed", makeSeed({ count: 1.5 })],
+    ["seed count string", "seed", makeSeed({ count: "1" })],
+    ["seed count NaN", "seed", makeSeed({ count: NaN })],
+    ["seed count 13", "seed", makeSeed({ count: 13 })],
+    ["seed word 2048", "seed", makeSeed({ indices: badWord })],
+    ["rolls plain array", "rolls", makeRolls({ rolls: [6, 6] })],
+    ["rolls count -1", "rolls", makeRolls({ count: -1 })],
+    ["rolls count 0.5", "rolls", makeRolls({ count: 0.5 })],
+    ["rolls count string", "rolls", makeRolls({ count: "1" })],
+    ["rolls count above buffer", "rolls", makeRolls({ count: 3 })],
+    ["rolls face 0", "rolls", makeRolls({ rolls: Uint8Array.of(0, 6) })],
+    ["rolls face 7", "rolls", makeRolls({ rolls: Uint8Array.of(7, 6) })],
+    ["cards Uint16Array", "cards", makeCards({ cards: new Uint16Array(2).fill(51) })],
+    ["cards count -1", "cards", makeCards({ count: -1 })],
+    ["cards count 0.5", "cards", makeCards({ count: 0.5 })],
+    ["cards count string", "cards", makeCards({ count: "1" })],
+    ["cards count above buffer", "cards", makeCards({ count: 3 })],
+    ["card 52", "cards", makeCards({ cards: Uint8Array.of(52, 51) })],
+    ["key plain vault", "key", makeKey({ vault: { clear() {} } })],
+    ["wiped seed", "seed", makeSeed({ wiped: true })],
+    ["wiped rolls", "rolls", makeRolls({ wiped: true })],
+    ["wiped cards", "cards", makeCards({ wiped: true })],
+    ["wiped key", "key", makeKey({ wiped: true })],
+    ["unknown kind and method", "hex", makeSeed({ kind: "hex" })],
+  ];
+
+  for (const [label, method, entry] of malformed) {
+    const session = createSecureSession();
+    assert.throws(() => sessionSet(session, 1, method, entry), code("BAD_ENTRY"), label);
+    assert.equal(session.entries.size, 0, label);
+    assert.equal(Object.prototype.hasOwnProperty.call(entry, "owner"), false, label);
+  }
+});
+
+test("each reader and editor takes only its own kind", () => {
+  const makeLive = {
+    seed: () => {
+      const entry = seedEntry(12);
+      seedSet(entry, 0, 2047);
+      return entry;
+    },
+    rolls: () => {
+      const entry = rollsEntry("m", 2);
+      rollsPush(entry, 6);
+      return entry;
+    },
+    cards: () => {
+      const entry = cardsEntry("m", 2);
+      cardsPush(entry, 51);
+      return entry;
+    },
+  };
+  const bufferOf = (entry) => entry.indices ?? entry.rolls ?? entry.cards;
+  const operations = [
+    ["seedSet", "seed", (entry) => seedSet(entry, 0, 5)],
+    ["seedUndo", "seed", (entry) => seedUndo(entry)],
+    ["seedIndices", "seed", (entry) => seedIndices(entry)],
+    ["rollsPush", "rolls", (entry) => rollsPush(entry, 6)],
+    ["rollsUndo", "rolls", (entry) => rollsUndo(entry)],
+    ["rollAt", "rolls", (entry) => rollAt(entry, 0)],
+    ["rollsCopy", "rolls", (entry) => rollsCopy(entry)],
+    ["cardsPush", "cards", (entry) => cardsPush(entry, 51)],
+    ["cardsUndo", "cards", (entry) => cardsUndo(entry)],
+    ["cardAt", "cards", (entry) => cardAt(entry, 0)],
+    ["cardsCopy", "cards", (entry) => cardsCopy(entry)],
+  ];
+
+  // A wrong-kind call fails before changing a count or a buffer.
+  for (const [name, ownKind, invoke] of operations) {
+    for (const input of [null, "text"]) {
+      const label = `${name}: ${String(input)}`;
+      assert.throws(() => invoke(input), code("BAD_ENTRY"), label);
+    }
+    for (const kind of Object.keys(makeLive)) {
+      if (kind === ownKind) continue;
+      const label = `${name}: ${kind}`;
+      const entry = makeLive[kind]();
+      const buffer = bufferOf(entry);
+      const count = entry.count;
+      const contents = Array.from(buffer);
+      assert.throws(() => invoke(entry), code("BAD_ENTRY"), label);
+      assert.equal(entry.count, count, label);
+      assert.equal(bufferOf(entry), buffer, label);
+      assert.deepEqual(Array.from(buffer), contents, label);
+    }
+  }
+});
+
 test("seed words fill in order and a middle word is replaced without shifting the rest", () => {
   const entry = seedEntry(12);
   const words = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
@@ -1322,6 +1549,272 @@ test("discarding a plan whose staged entry is installed leaves the live entry al
   assert.equal(live.wiped, false);
   assert.equal(live.indices[0], 5);
   assert.equal(sessionGet(session, 1, "seed"), live);
+});
+
+test("an entry of the wrong shape blocks the turn-on, and the secret in it is zeroed", () => {
+  const vault = {
+    calls: 0,
+    clear() { this.calls += 1; },
+  };
+  const cases = [
+    {
+      method: "seed",
+      entry: { kind: "seed", length: 12, indices: new Uint8Array(12).fill(7), count: 12, wiped: false },
+      buffers: ["indices"],
+    },
+    {
+      method: "rolls",
+      entry: { kind: "rolls", rolls: new Uint16Array(4).fill(6), count: 4, wiped: false },
+      buffers: ["rolls"],
+    },
+    {
+      method: "seed",
+      entry: {
+        kind: "words",
+        indices: new Uint16Array(12).fill(7),
+        rolls: new Uint8Array(4).fill(6),
+        cards: new Uint8Array(4).fill(9),
+        count: 12,
+        wiped: false,
+        vault,
+      },
+      buffers: ["indices", "rolls", "cards"],
+      vault,
+    },
+    {
+      method: "cards",
+      entry: { kind: "cards", cards: new Uint16Array(4).fill(9), count: 4, wiped: false },
+      buffers: ["cards"],
+    },
+  ];
+  for (const { method, entry, buffers, vault: expectedVault } of cases) {
+    const label = `${method}/${entry.kind}`;
+    const session = createSecureSession();
+    const plan = planTurnOn(session, [{ keyId: 1, methods: { [method]: "text" } }], { [method]: () => entry });
+    assert.equal(plan.ok, false, label);
+    assert.equal(plan.staged.length, 0, label);
+    assert.deepEqual(plan.blockers, [{ keyId: "1", method, reason: "invalid" }], label);
+    for (const field of buffers) {
+      assert.ok(entry[field].every((value) => value === 0), `${label}: ${field}`);
+    }
+    assert.equal(entry.count, 0, label);
+    assert.equal(entry.wiped, true, label);
+    if (expectedVault) assert.equal(expectedVault.calls, 1, label);
+  }
+
+  // Freezing the entry does not freeze the contents of its typed array.
+  const frozen = Object.freeze({
+    kind: "seed",
+    length: 12,
+    indices: new Uint8Array(12).fill(5),
+    count: 12,
+    wiped: false,
+  });
+  const frozenPlan = planTurnOn(createSecureSession(), [{ keyId: 1, methods: { seed: "text" } }], { seed: () => frozen });
+  assert.equal(frozenPlan.ok, false);
+  assert.equal(frozenPlan.staged.length, 0);
+  assert.deepEqual(frozenPlan.blockers, [{ keyId: "1", method: "seed", reason: "invalid" }]);
+  assert.ok(frozen.indices.every((value) => value === 0));
+
+  const nonEntries = [
+    ["null", null],
+    ["undefined", undefined],
+    ["number", 5],
+    ["string", "text"],
+  ];
+  for (const [label, value] of nonEntries) {
+    const plan = planTurnOn(createSecureSession(), [{ keyId: 1, methods: { seed: "text" } }], { seed: () => value });
+    assert.equal(plan.ok, false, label);
+    assert.equal(plan.staged.length, 0, label);
+    assert.deepEqual(plan.blockers, [{ keyId: "1", method: "seed", reason: "invalid" }], label);
+  }
+});
+
+test("a serializer that gives no text blocks the turn-off and leaves the entries as they were", () => {
+  const session = createSecureSession();
+  const seed = seedEntry(12);
+  for (let index = 0; index < 12; index += 1) seedSet(seed, index, index + 1);
+  const rolls = rollsEntry("base10", 3);
+  for (const face of [2, 4, 6]) rollsPush(rolls, face);
+  sessionSet(session, 1, "seed", seed);
+  sessionSet(session, 2, "rolls", rolls);
+  session.on = true;
+  const words = seed.indices.slice();
+  const faces = rolls.rolls.slice();
+  const invalidTexts = [
+    ["undefined", undefined],
+    ["null", null],
+    ["number", 5],
+    ["object", {}],
+    ["boxed string", new String("123")],
+    ["typed array", new Uint8Array([1, 2, 3])],
+  ];
+  for (const [label, text] of invalidTexts) {
+    const plan = planTurnOff(session, { seed: () => "words", rolls: () => text });
+    assert.equal(plan.ok, false, label);
+    assert.deepEqual(plan.blockers, [{ keyId: "2", method: "rolls", reason: "invalid" }], label);
+    assert.equal(plan.staged.length, 0, label);
+    assert.equal(session.pending.size, 0, label);
+    assert.equal(JSON.stringify(plan).includes("words"), false, label);
+    assert.throws(() => commitTurnOff(session, plan, "convert"), code("PLAN_BLOCKED"), label);
+    assert.equal(session.on, true, label);
+    assert.equal(sessionGet(session, 1, "seed"), seed, label);
+    assert.equal(sessionGet(session, 2, "rolls"), rolls, label);
+    assert.equal(seed.wiped, false, label);
+    assert.equal(rolls.wiped, false, label);
+    assert.equal(seed.count, 12, label);
+    assert.equal(rolls.count, 3, label);
+    assert.deepEqual(seed.indices, words, label);
+    assert.deepEqual(rolls.rolls, faces, label);
+  }
+});
+
+test("installing an entry again under its own id keeps what it holds", () => {
+  const session = createSecureSession();
+  const entry = seedEntry(12);
+  seedSet(entry, 0, 11);
+  seedSet(entry, 1, 12);
+  const words = seedIndices(entry);
+  sessionSet(session, 1, "seed", entry);
+  sessionSet(session, 1, "seed", entry);
+  sessionSet(session, "1", "seed", entry);
+  assert.equal(entry.wiped, false);
+  assert.equal(entry.count, 2);
+  assert.deepEqual(seedIndices(entry), words);
+  assert.equal(session.entries.size, 1);
+
+  const zeroSession = createSecureSession();
+  const zeroEntry = seedEntry(12);
+  seedSet(zeroEntry, 0, 13);
+  seedSet(zeroEntry, 1, 14);
+  const zeroWords = seedIndices(zeroEntry);
+  sessionSet(zeroSession, 0, "seed", zeroEntry);
+  sessionSet(zeroSession, 0, "seed", zeroEntry);
+  sessionSet(zeroSession, "0", "seed", zeroEntry);
+  assert.equal(zeroEntry.wiped, false);
+  assert.equal(zeroEntry.count, 2);
+  assert.deepEqual(seedIndices(zeroEntry), zeroWords);
+  assert.equal(zeroSession.entries.size, 1);
+
+  const other = createSecureSession();
+  assert.throws(() => sessionSet(other, 1, "seed", entry), code("BAD_ENTRY"));
+  assert.equal(other.entries.size, 0);
+  assert.equal(sessionGet(session, 1, "seed"), entry);
+  assert.equal(entry.wiped, false);
+  assert.deepEqual(seedIndices(entry), words);
+});
+
+test("deleting a key reports a wipe that failed and still empties what it can", () => {
+  const session = createSecureSession();
+  const broken = { kind: "seed", length: 12, count: 0, wiped: false };
+  session.entries.set("1:seed", broken);
+  session.meta.set("1:seed", { keyId: "1", method: "seed" });
+  const rolls = rollsEntry("base10", 3);
+  rollsPush(rolls, 2);
+  rollsPush(rolls, 4);
+  rollsPush(rolls, 6);
+  sessionSet(session, 1, "rolls", rolls);
+  const seed = seedEntry(12);
+  seedSet(seed, 0, 19);
+  seedSet(seed, 1, 20);
+  sessionSet(session, 2, "seed", seed);
+  const rollsBuffer = rolls.rolls;
+  const words = seed.indices.slice();
+  const guard = sessionGuard(session);
+
+  assert.throws(() => sessionDeleteKey(session, 1), code("WIPE_PARTIAL"));
+  assert.equal(sessionGet(session, 1, "seed"), null);
+  assert.equal(sessionGet(session, 1, "rolls"), null);
+  assert.equal(session.entries.size, 1);
+  assert.ok(rollsBuffer.every((value) => value === 0));
+  assert.equal(rolls.wiped, true);
+  assert.equal(sessionGet(session, 2, "seed"), seed);
+  assert.equal(seed.wiped, false);
+  assert.equal(seed.count, 2);
+  assert.deepEqual(seed.indices, words);
+  assert.equal(guard.current(), false);
+});
+
+test("a failed wipe of a planned entry is reported by a key delete and by End Session", () => {
+  const ways = [
+    ["key delete", (session) => sessionDeleteKey(session, 9)],
+    ["End Session", (session) => sessionWipe(session)],
+  ];
+  for (const [way, finish] of ways) {
+    for (const damaged of [true, false]) {
+      const label = `${way}, ${damaged ? "failed wipe" : "clean wipe"}`;
+      const session = createSecureSession();
+      const entry = seedEntry(12);
+      for (let index = 0; index < 12; index += 1) seedSet(entry, index, index + 1);
+      const buffer = entry.indices;
+      const plan = planTurnOn(session, [{ keyId: 9, methods: { seed: "text" } }], { seed: () => entry });
+      assert.equal(plan.ok, true, label);
+      assert.equal(plan.staged.length, 1, label);
+      assert.equal(session.pending.size, 1, label);
+      if (damaged) {
+        plan.staged[0].entry.kind = "other";
+        assert.throws(() => finish(session), code("WIPE_PARTIAL"), label);
+      } else {
+        assert.doesNotThrow(() => finish(session), label);
+      }
+      assert.ok(buffer.every((value) => value === 0), label);
+      assert.equal(entry.count, 0, label);
+      assert.equal(entry.wiped, true, label);
+      assert.equal(plan.staged.length, 0, label);
+      assert.equal(session.pending.size, 0, label);
+    }
+  }
+});
+
+test("fields without text do not block the switch, and a plan with swapped keys is refused", () => {
+  const emptySession = createSecureSession();
+  const empty = planTurnOn(emptySession, [{
+    keyId: 1,
+    methods: { seed: undefined, key: null, rolls: "", cards: undefined },
+  }]);
+  assert.equal(empty.ok, true);
+  assert.deepEqual(empty.blockers, []);
+  assert.equal(empty.staged.length, 0);
+
+  const key = keyEntry();
+  const keyed = planTurnOn(emptySession, [{
+    keyId: 1,
+    methods: { seed: undefined, key: "text", rolls: "", cards: undefined },
+  }], { key: () => key });
+  assert.equal(keyed.ok, true);
+  assert.deepEqual(keyed.blockers, []);
+  assert.equal(keyed.staged.length, 1);
+  assert.equal(keyed.staged[0].keyId, "1");
+  assert.equal(keyed.staged[0].method, "key");
+  assert.equal(keyed.staged[0].entry, key);
+
+  const session = createSecureSession();
+  const first = seedEntry(12);
+  seedSet(first, 0, 101);
+  seedSet(first, 1, 102);
+  const second = seedEntry(12);
+  seedSet(second, 0, 201);
+  seedSet(second, 1, 202);
+  sessionSet(session, 1, "seed", first);
+  sessionSet(session, 2, "seed", second);
+  session.on = true;
+  const firstWords = seedIndices(first);
+  const secondWords = seedIndices(second);
+  const plan = planTurnOff(session, {
+    seed: (entry) => entry === first ? "first words" : "second words",
+  });
+  assert.equal(plan.ok, true);
+  assert.equal(plan.staged.length, 2);
+  const swapped = plan.staged[0].keyId;
+  plan.staged[0].keyId = plan.staged[1].keyId;
+  plan.staged[1].keyId = swapped;
+  assert.throws(() => commitTurnOff(session, plan, "convert"), code("PLAN_BLOCKED"));
+  assert.equal(sessionGet(session, 1, "seed"), first);
+  assert.equal(sessionGet(session, 2, "seed"), second);
+  assert.equal(first.wiped, false);
+  assert.equal(second.wiped, false);
+  assert.deepEqual(seedIndices(first), firstWords);
+  assert.deepEqual(seedIndices(second), secondWords);
 });
 
 test("a turn-on plan commits only into the session it was made for", () => {
