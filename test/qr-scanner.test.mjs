@@ -163,8 +163,9 @@ test("a reply whose code is not the payload length is an error, never a scan", a
   assert.deepEqual(statuses.slice(-1), ["error"]);
 });
 
-test("the ImageData buffer is zeroed after a frame", async () => {
+test("the ImageData buffer is zeroed after a frame", async (t) => {
   const { media, canvas, frames, scanner } = build();
+  t.after(() => scanner.stop());
   scanner.start();
   media.pending[0].resolve(makeStream());
   await tick();
@@ -209,8 +210,9 @@ test("no secure context reports unsupported", () => {
   assert.equal(media.calls.length, 0);
 });
 
-test("a two-code frame reports two-codes and keeps scanning", async () => {
+test("a two-code frame reports two-codes and keeps scanning", async (t) => {
   const { media, frames, decoder, statuses, scanner } = build();
+  t.after(() => scanner.stop());
   scanner.start();
   media.pending[0].resolve(makeStream());
   await tick();
@@ -247,8 +249,9 @@ test("the timeout stops the camera and start() resumes", async (t) => {
   assert.deepEqual(statuses, ["scanning", "timeout", "scanning", "stopped"]);
 });
 
-test("only one decode is in flight", async () => {
+test("only one decode is in flight", async (t) => {
   const { media, frames, decoder, scanner } = build();
+  t.after(() => scanner.stop());
   scanner.start();
   media.pending[0].resolve(makeStream());
   await tick();
