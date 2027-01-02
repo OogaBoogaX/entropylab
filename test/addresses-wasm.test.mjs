@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { NETWORK, TEST_NETWORK, WIF, p2ms, p2pkh, p2sh, p2tr, p2tr_ms, p2wpkh, p2wsh } from "@scure/btc-signer";
 import { bech32m } from "@scure/base";
-import { base58checkEncode, base58checkDecode } from "../src/js/base58.js";
+import { base58checkEncode, base58checkDecode, base58checkDecodeBytes } from "../src/js/base58.js";
 import { bech32mDecode, bech32mEncode, fromWords, toWords } from "../src/js/bech32.js";
 import { addressFor, addressFromScript, descriptorDerive, multisigScript, multisigTrScript, p2pkhScript, p2shP2wpkhScript, p2shScript, p2trKeyScript, p2trLeafScript, p2wpkhScript, p2wshScript } from "../src/js/addresses.js";
 import { hex, base64 } from "../src/js/coders.js";
@@ -456,6 +456,76 @@ test("base58check and coders match @scure/base", async () => {
   }
   assert.throws(() => base58checkDecode("0OIl"));
   assert.throws(() => hex.decode("xyz"));
+});
+
+test("byte coders require Uint8Array input and hex decoding requires whole bytes of hexadecimal digits", () => {
+  const numbers = [0xab, 0xcd, 0x01];
+  const bytes = Uint8Array.from(numbers);
+
+  assert.throws(() => hex.encode(numbers), Error, "hex.encode refuses a plain array");
+  assert.equal(hex.encode(bytes), "abcd01", "hex.encode accepts the same numbers in a Uint8Array");
+
+  assert.throws(() => base64.encode(numbers), Error, "base64.encode refuses a plain array");
+  assert.equal(base64.encode(bytes), "q80B", "base64.encode accepts the same numbers in a Uint8Array");
+
+  const payloadNumbers = Array.from({ length: 21 }, (_, index) => index);
+  const payload = Uint8Array.from(payloadNumbers);
+  assert.throws(() => base58checkEncode(payloadNumbers), Error, "base58checkEncode refuses a plain array");
+  const encoded = base58checkEncode(payload);
+  assert.equal(typeof encoded, "string", "base58checkEncode accepts the same numbers in a Uint8Array");
+
+  const asciiNumbers = Array.from(encoded, (character) => character.charCodeAt(0));
+  const asciiBytes = Uint8Array.from(asciiNumbers);
+  assert.throws(() => base58checkDecodeBytes(asciiNumbers), Error, "base58checkDecodeBytes refuses a plain array");
+  assert.deepEqual(base58checkDecodeBytes(asciiBytes), payload, "base58checkDecodeBytes accepts the same ASCII numbers in a Uint8Array");
+  assert.deepEqual(asciiBytes, new Uint8Array(asciiNumbers), "base58checkDecodeBytes leaves accepted ASCII bytes unchanged");
+
+  const refusedAsciiBytes = asciiBytes.slice();
+  refusedAsciiBytes[refusedAsciiBytes.length - 1] = (encoded.endsWith("1") ? "2" : "1").charCodeAt(0);
+  const refusedAsciiNumbers = Array.from(refusedAsciiBytes);
+  assert.throws(() => base58checkDecodeBytes(refusedAsciiBytes), Error, "base58checkDecodeBytes refuses ASCII bytes with an invalid checksum");
+  assert.deepEqual(refusedAsciiBytes, new Uint8Array(refusedAsciiNumbers), "base58checkDecodeBytes leaves refused ASCII bytes unchanged");
+
+  assert.deepEqual(hex.decode("11"), new Uint8Array([0x11]), "hex.decode accepts a whole byte of hexadecimal digits");
+  for (const text of ["zz11", "11zz", "1g", "abc", "a", " 11", "0x11"]) {
+    assert.throws(() => hex.decode(text), Error, `hex.decode refuses ${JSON.stringify(text)}`);
+  }
+  assert.deepEqual(hex.decode(""), new Uint8Array(), "empty hexadecimal text gives no bytes");
+  assert.deepEqual(hex.decode("AbCd"), new Uint8Array([0xab, 0xcd]), "mixed-case hexadecimal is accepted");
+  assert.deepEqual(hex.decode("abcd"), new Uint8Array([0xab, 0xcd]), "lowercase hexadecimal is accepted");
+});
+
+test("bech32 word decoding requires zero spare bits and refuses an extra word that fills no byte", () => {
+  // Spare bits left after converting 1, 2, 3, 4 and 5 bytes to 5-bit words.
+  const spareBits = [2, 4, 1, 3, 0];
+  for (let length = 1; length <= 5; length++) {
+    const payload = new Uint8Array(length).fill(0xa5);
+    const words = toWords(payload);
+    const label = `${length}-byte payload`;
+    assert.deepEqual(fromWords(words), payload, `${label}: unchanged words round-trip`);
+
+    for (let value = 1; value < 2 ** spareBits[length - 1]; value++) {
+      const changed = words.slice();
+      changed[changed.length - 1] |= value;
+      assert.throws(() => fromWords(changed), Error, `${label}: spare-bit value ${value} is refused`);
+    }
+  }
+
+  // For 2 and 4 bytes, the extra word instead adds a valid whole zero byte.
+  for (const length of [1, 3, 5]) {
+    const payload = new Uint8Array(length).fill(0xa5);
+    const words = toWords(payload);
+    assert.deepEqual(fromWords(words), payload, `${length}-byte payload without an extra word is accepted`);
+    assert.throws(() => fromWords(words.concat(0)), Error, `${length}-byte payload with an extra zero word is refused`);
+  }
+});
+
+test("bech32m encoding requires a nonempty string prefix", () => {
+  const words = [0, 1, 2];
+  assert.equal(typeof bech32mEncode("sp", words), "string", "the string prefix sp is accepted with the same words");
+  for (const prefix of [["sp"], 5, null, undefined, ""]) {
+    assert.throws(() => bech32mEncode(prefix, words), Error, `prefix case ${String(prefix)} of type ${typeof prefix} is refused`);
+  }
 });
 
 test("descriptorDerive wipes its UTF-8 descriptor copy", () => {

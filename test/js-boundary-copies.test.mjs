@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { wasmReady } from "../src/js/entropylab-wasm.js";
 import { base58checkDecode, base58checkEncode } from "../src/js/base58.js";
 import { bech32mDecode, bech32mEncode, toWords } from "../src/js/bech32.js";
+import { hmacSha512 } from "../src/js/hashes.js";
 import { encodeSpscan } from "../src/js/bip352.js";
 import { entropyToMnemonic, mnemonicToEntropy } from "../src/js/bip39.js";
 import { descriptorDerive } from "../src/js/addresses.js";
@@ -103,6 +104,93 @@ test("bech32m decoding zeroes the byte copy behind the returned words", () => {
   assert.equal(decoded.prefix, "sp");
   assert.deepEqual(decoded.words, words);
   assertZeroed(seen, "sp decode");
+});
+
+test("Base58Check and bech32m decoding zero the text bytes of secrets", () => {
+  const payload = Uint8Array.from([0x80, ...new Uint8Array(32).fill(0x11), 0x01]);
+  const wif = base58checkEncode(payload);
+  const badWif = `${wif.slice(0, -1)}${wif.endsWith("1") ? "2" : "1"}`;
+  const words = [0, ...toWords(new Uint8Array(65).fill(0x22))];
+  const text = bech32mEncode("spscan", words);
+  const badText = `${text.slice(0, -1)}${text.endsWith("p") ? "q" : "p"}`;
+  const seen = [];
+  const encode = TextEncoder.prototype.encode;
+  TextEncoder.prototype.encode = function (...args) {
+    const bytes = Reflect.apply(encode, this, args);
+    seen.push({ bytes, content: Array.from(bytes) });
+    return bytes;
+  };
+  const exercise = (label, encoded, call) => {
+    seen.length = 0;
+    call();
+    assert.equal(seen.length, 1, `${label}: exactly one text-byte temporary must be produced`);
+    const [{ bytes, content }] = seen;
+    assert.deepEqual(content, Array.from(encoded, (character) => character.charCodeAt(0)), `${label}: the retained temporary must have held the encoded text`);
+    assert.ok(bytes.every((byte) => byte === 0), `${label}: the text-byte temporary was not zeroed`);
+  };
+  try {
+    exercise("valid WIF", wif, () => {
+      assert.deepEqual(base58checkDecode(wif), payload, "valid WIF: the unchanged control must be accepted");
+    });
+    exercise("WIF with a changed last character", badWif, () => {
+      assert.throws(() => base58checkDecode(badWif), Error, "WIF with a changed last character: the checksum failure must be refused");
+    });
+    exercise("valid spscan text", text, () => {
+      assert.deepEqual(bech32mDecode(text), { prefix: "spscan", words }, "valid spscan text: the unchanged control must be accepted");
+    });
+    exercise("spscan text with a changed last character", badText, () => {
+      assert.equal(bech32mDecode(badText), null, "spscan text with a changed last character: the checksum failure must return null");
+    });
+  } finally {
+    TextEncoder.prototype.encode = encode;
+  }
+});
+
+test("HMAC zeroes its joined message without changing the caller's key or messages", () => {
+  const key = new Uint8Array(20).fill(0x07);
+  const first = new Uint8Array(32).fill(0x42);
+  const second = new Uint8Array(5).fill(0x43);
+  const joined = Uint8Array.from([...first, ...second]);
+  const seen = [];
+  const prototype = Uint8Array.prototype;
+  const originalSet = Object.getPrototypeOf(prototype).set;
+  const cleanUpSlice = () => {
+    if (Object.prototype.hasOwnProperty.call(prototype, "slice")) delete prototype.slice;
+  };
+  prototype.set = function (...args) {
+    Reflect.apply(originalSet, this, args);
+    if (this.length === joined.length) seen.push({ bytes: this, content: Array.from(this) });
+  };
+  const exercise = (label, call) => {
+    seen.length = 0;
+    call();
+    assert.ok(seen.length > 0, `${label}: no joined-message receiver was retained`);
+    const receivers = [...new Set(seen.map((entry) => entry.bytes))];
+    assert.equal(receivers.length, 1, `${label}: there must be exactly one joined-message receiver`);
+    const [message] = receivers;
+    assert.deepEqual(seen[seen.length - 1].content, Array.from(joined), `${label}: the retained receiver must have held the joined message`);
+    assert.ok(message.every((byte) => byte === 0), `${label}: the joined message was not zeroed`);
+    assert.deepEqual(key, new Uint8Array(20).fill(0x07), `${label}: the caller's key must be unchanged`);
+    assert.deepEqual(first, new Uint8Array(32).fill(0x42), `${label}: the first caller message must be unchanged`);
+    assert.deepEqual(second, new Uint8Array(5).fill(0x43), `${label}: the second caller message must be unchanged`);
+  };
+  try {
+    exercise("successful HMAC", () => {
+      assert.equal(hmacSha512(key, first, second).length, 64, "successful HMAC: the unchanged control must be accepted");
+    });
+    exercise("failed HMAC", () => {
+      assert.throws(
+        () => failing(prototype, "slice", "forced HMAC result-copy failure", () => hmacSha512(key, first, second)),
+        Error,
+        "failed HMAC: the forced result-copy failure must escape"
+      );
+      cleanUpSlice();
+      assert.equal(Object.prototype.hasOwnProperty.call(prototype, "slice"), false, "failed HMAC: no own slice method may be left behind");
+    });
+  } finally {
+    delete prototype.set;
+    cleanUpSlice();
+  }
 });
 
 test("the spscan key expression keeps no copy of the toWords array", () => {
