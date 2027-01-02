@@ -3859,7 +3859,29 @@
     await until(() => document.getElementById("vanity-status").textContent.includes("Range complete"), "the range to complete", 60000);
     assert(document.querySelector("#vanity-out table tbody tr").children[3].textContent.includes(vanityAddress), "the hit address is the pinned vector");
     // The reported case: the key's address start moves 0 → 7 in place.
-    await rederive(() => input(document.getElementById("address-start"), "7"), "the key to re-derive from address 7");
+    await rederive(() => {
+      const line = document.getElementById("key-network-change");
+      assert(line, "the key network change status line is missing");
+      equal(line.textContent, "", "the network change line started filled");
+      equal(getComputedStyle(line).display, "none", "an empty network change line is displayed");
+      equal(line.parentElement.getAttribute("role"), "status", "the network change line's parent is not a status region");
+      assert(getComputedStyle(line.parentElement).display !== "none", "the network change status region is not displayed");
+      for (const id of ["go", "key-update"]) {
+        assert(document.getElementById(id).getAttribute("aria-describedby").split(/\s+/).includes(line.id), `${id} does not describe the network change line`);
+      }
+      const network = document.getElementById("key-network");
+      network.value = "testnet";
+      network.dispatchEvent(new Event("input", { bubbles: true }));
+      network.dispatchEvent(new Event("change", { bubbles: true }));
+      assert(line.textContent, "changing the draft network did not fill the status line");
+      assert(getComputedStyle(line).display !== "none", "the filled network change line is not displayed");
+      assert(line.compareDocumentPosition(document.getElementById("go")) & Node.DOCUMENT_POSITION_FOLLOWING, "the network change line does not precede Derive New Key");
+      network.value = "mainnet";
+      network.dispatchEvent(new Event("input", { bubbles: true }));
+      network.dispatchEvent(new Event("change", { bubbles: true }));
+      equal(line.textContent, "", "returning to the stored network did not empty the status line");
+      input(document.getElementById("address-start"), "7");
+    }, "the key to re-derive from address 7");
     await refused("Update key to refuse a key whose address start moved");
     await openKeys();
     assert(firstAcctAddress()?.path.endsWith("/0/7"), "a refused Update key leaves the edited path alone");

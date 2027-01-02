@@ -3,19 +3,22 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { KEY_VAULT_MAX_KEYS, keyVaultIdentity } from "../src/js/keymanager.js";
+import { hodlNetworkNames } from "../src/js/i18n-labels.js";
 
 const app = readFileSync(new URL("../src/js/app.js", import.meta.url), "utf8");
 const originalFields = { seed: "published BIP39 vector 1", pass: "", derivationPath: "m/84'/0'/0'/{0-1}/{0-9}" };
 const copy = value => JSON.parse(JSON.stringify(value));
 
 function harness() {
-  const original = { id: 1, number: 1, name: "Family savings", fields: copy(originalFields), result: { masterIdentity: "wallet-A", masterFingerprint: "aabbccdd" } };
+  const original = { id: 1, number: 1, name: "Family savings", fields: copy(originalFields), result: { masterIdentity: "wallet-A", masterFingerprint: "aabbccdd", network: "mainnet" } };
   const lab = { id: 0, number: 0, name: "Key Station", isLab: true, fields: {}, result: null };
   let nextId = 3;
+  const tTextCalls = [];
   const context = vm.createContext({
     hodlPassphraseVaultField: null, hodlPassphraseShown: false, TextEncoder, TextDecoder,
     hodlVanityApplying: false, hodlJournalUnlocked: () => false,
     hodlKeys: [lab, original], hodlActiveKey: 1,
+    hodlNetworkNames, hodlNetworkChoice: "mainnet",
     hodlNewKeyState: () => ({ id: nextId, number: nextId++, name: "New key", fields: {}, result: null }),
     hodlNewLabState: () => ({ id: 0, number: 0, name: "Key Station", isLab: true, fields: {}, result: null }),
     hodlCaptureKey() {}, hodlRenderKeyTabs() {}, hodlRestoreKey() {},
@@ -29,15 +32,18 @@ function harness() {
     hodlSelectLab: () => { context.hodlActiveKey = 0; },
     hodlKeyManagerPending: [], hodlKeyManagerIgnored: [], hodlKeyManagerIds: new Set(), hodlKeyManagerActiveId: "",
     hodlKeyVaultMaxKeys: KEY_VAULT_MAX_KEYS, keyVaultIdentity,
-    hodlTText: (value, vars) => value.replace("{name}", String(vars?.name ?? "")),
+    hodlTText: (value, vars) => {
+      tTextCalls.push({ text: value, params: vars });
+      return value.replace("{name}", String(vars?.name ?? ""));
+    },
     hodlT: (value, vars) => value.replace("{n}", String(vars?.n ?? "")).replace("{suffix}", String(vars?.suffix ?? "")),
   });
-  for (const name of ["hodlNormalizeKeyName", "hodlKeyNameTaken", "hodlDefaultKeyName", "hodlCloneDerivedKey", "hodlKeyWalletIdentity", "hodlKeyManagerStates", "hodlKeyManagerHasInputs", "hodlKeyManagerCapacityError", "hodlCommitDerivedKey", "hodlFillLabFromKey", "hodlEditKeyInputs", "hodlStoredPassphraseBytes"]) {
+  for (const name of ["hodlNormalizeKeyName", "hodlKeyNameTaken", "hodlDefaultKeyName", "hodlCloneDerivedKey", "hodlKeyWalletIdentity", "hodlKeyManagerStates", "hodlKeyManagerHasInputs", "hodlKeyManagerCapacityError", "hodlCommitDerivedKey", "hodlKeyFormNetworkChoice", "hodlFillLabFromKey", "hodlEditKeyInputs", "hodlStoredPassphraseBytes"]) {
     const source = app.match(new RegExp(`^function ${name}\\([^]*?^}`, "m"));
     assert.ok(source, name);
     vm.runInContext(source[0], context);
   }
-  return { context, original };
+  return { context, original, tTextCalls };
 }
 
 test("Edit Input copies inputs; Derive New keeps the original even for identical wallet identity", () => {
@@ -192,6 +198,120 @@ test("an invalid or missing edit context keeps Update unavailable and uses text-
   context.hodlSyncDeriveButton();
   assert.equal(elements["key-update"].disabled, true);
   assert.equal(elements.go.disabled, false);
+});
+
+function networkChangeHarness() {
+  const { context, original, tTextCalls } = harness();
+  const elements = Object.fromEntries(["go", "key-update", "key-edit-note", "key-network-change"].map(id => [id, {
+    id, hidden: true, disabled: true, dataset: {}, attributes: {}, style: { removeProperty() {} },
+    getBoundingClientRect: () => ({ width: 100 }),
+    setAttribute(name, value) { this.attributes[name] = value; },
+    removeAttribute(name) { delete this.attributes[name]; },
+    set innerHTML(_) { assert.fail("Network change status must not become an HTML sink"); },
+  }]));
+  const line = elements["key-network-change"];
+  let lineText = "", lineWrites = 0;
+  Object.defineProperty(line, "textContent", {
+    get: () => lineText,
+    set: value => { lineText = value; lineWrites += 1; },
+  });
+  context.document = { getElementById: id => elements[id] || null };
+  context.hodlActiveDerivation = null;
+  context.hodlCanDeriveCurrentKey = () => true;
+  for (const name of ["hodlDerivationButton", "hodlSetDerivationButtonState", "hodlSyncDeriveButton"]) {
+    vm.runInContext(app.match(new RegExp(`^function ${name}\\([^]*?^}`, "m"))[0], context);
+  }
+  context.hodlDerivationButton = () => null;
+  context.hodlSetDerivationButtonState = () => {};
+  context.hodlEditKeyInputs();
+  return { context, original, tTextCalls, draft: context.hodlKeys[0], line, lineWrites: () => lineWrites };
+}
+
+test("the network change line covers every ordered stored and chosen network pair", () => {
+  const { context, original, tTextCalls, draft, line } = networkChangeHarness();
+  const sync = () => {
+    tTextCalls.length = 0;
+    context.hodlSyncDeriveButton();
+    return tTextCalls.slice(1);
+  };
+  for (const from of Object.keys(hodlNetworkNames)) {
+    for (const to of Object.keys(hodlNetworkNames)) {
+      original.result.network = from;
+      draft.importedNetworkChoice = to;
+      const calls = sync();
+      const pair = `${from} -> ${to}`;
+      if (from === to) {
+        assert.equal(line.textContent, "", pair);
+        assert.equal(calls.length, 0, pair);
+        continue;
+      }
+      assert.ok(line.textContent, pair);
+      assert.equal(calls.length, to === "mainnet" ? 4 : 3, pair);
+      assert.ok(line.textContent.includes(original.name), pair);
+      if (to === "mainnet") {
+        assert.ok(line.textContent.endsWith(calls[3].text), pair);
+      }
+      assert.equal(calls[0].text, hodlNetworkNames[from], pair);
+      assert.equal(calls[1].text, hodlNetworkNames[to], pair);
+      assert.equal(calls[2].params.name, original.name, pair);
+      assert.equal(calls[2].params.from, hodlNetworkNames[from], pair);
+      assert.equal(calls[2].params.to, hodlNetworkNames[to], pair);
+    }
+  }
+});
+
+test("returning to the stored key's network empties the network change line", () => {
+  const { context, draft, line } = networkChangeHarness();
+  draft.importedNetworkChoice = "testnet";
+  context.hodlSyncDeriveButton();
+  assert.ok(line.textContent);
+  draft.importedNetworkChoice = "mainnet";
+  context.hodlSyncDeriveButton();
+  assert.equal(line.textContent, "");
+});
+
+test("the network change line renders a stored key name as text only", () => {
+  const { context, original, draft, line } = networkChangeHarness();
+  original.name = "<img src=x onerror=alert(1)>";
+  draft.importedNetworkChoice = "testnet";
+  context.hodlSyncDeriveButton();
+  assert.ok(line.textContent.includes(original.name));
+});
+
+test("the network change line stays empty without a valid edited source network", () => {
+  for (const scenario of ["not an edit", "deleted", undefined, "", "constructor"]) {
+    const { context, original, draft, line } = networkChangeHarness();
+    draft.importedNetworkChoice = "testnet";
+    if (scenario === "not an edit") draft.editSourceId = null;
+    else if (scenario === "deleted") context.hodlKeys.splice(1, 1);
+    else original.result.network = scenario;
+    context.hodlSyncDeriveButton();
+    assert.equal(line.textContent, "", String(scenario));
+  }
+});
+
+test("an unchanged network line is not rewritten and survives an active derivation", () => {
+  const { context, draft, line, lineWrites } = networkChangeHarness();
+  draft.importedNetworkChoice = "testnet";
+  const initialWrites = lineWrites();
+  context.hodlSyncDeriveButton();
+  assert.equal(lineWrites(), initialWrites + 1);
+  const text = line.textContent, writes = lineWrites();
+  context.hodlSyncDeriveButton();
+  assert.equal(lineWrites(), writes);
+  context.hodlActiveDerivation = { kind: "key", cancelled: false };
+  context.hodlSyncDeriveButton();
+  assert.ok(line.textContent);
+  assert.equal(line.textContent, text);
+  assert.equal(lineWrites(), writes);
+});
+
+test("the page network does not fill the line when the draft keeps the stored network", () => {
+  const { context, draft, line } = networkChangeHarness();
+  context.hodlNetworkChoice = "testnet";
+  draft.importedNetworkChoice = "mainnet";
+  context.hodlSyncDeriveButton();
+  assert.equal(line.textContent, "");
 });
 
 test("a running key edit action owns Stop and disables its peer", () => {
